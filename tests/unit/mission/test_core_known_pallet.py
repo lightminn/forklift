@@ -278,3 +278,20 @@ def test_the_frozen_revision_is_the_one_the_job_is_judged_on():
     rev = core.targets.revision
     core.known_pallet_request(11.0, REAR, inputs, PICKUP, targets_revision=rev)
     assert core.pending.ctx["targets_revision"] == rev
+
+
+def test_the_registered_approach_asks_for_the_second_plan_only_with_its_option():
+    """Mock day 2026-12-17: the worker plans once more when the first plan reverses inside the D5 lead."""
+    core, _ms, state, _started, inputs, _calls = known_core()
+    ask(core, inputs)
+    assert "lead_retry" not in core.jobs.submitted[-1][1]
+    core, _ms, state, _started, inputs, _calls = known_core(known_approach_lead_retry=True)
+    core.geometry = SimpleNamespace(alignment_straight_m=0.8)
+    ask(core, inputs)
+    lead = 0.8 + core.KNOWN_FRAME_LEAD_M
+    got = core.jobs.submitted[-1][1]["lead_retry"]
+    assert got == {"lead_m": pytest.approx(lead), "straight_m": pytest.approx(lead + 0.01)}
+    retry = {**got, "status": "success", "taken": True}
+    core.jobs.answers[core.pending.job] = (True, {"result": MissionPlan(), "trace": [], "lead_retry": retry})
+    core.job_hold(12.0, REAR, 0.0, False)
+    assert core.commands.status == "running" and state["async_plans"][-1]["lead_retry"] == retry

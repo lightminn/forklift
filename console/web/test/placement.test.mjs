@@ -58,14 +58,6 @@ test("the pallet on the forks: the depth goes in metres, and the page says to ba
   assert.equal(checkLine(s).text, "차와 너무 가깝습니다");
 });
 
-test("refused for a pallet too near, the page says to push the truck back", () => {
-  const near = (reason) => step(base({ mode: "STOPPED", permit: { state: "LATCHED", reason } }));
-  const got = near("exception:RealRequireFailed:case_a:approach_reverse_in_d5_lead");
-  assert.equal(got.key, "rearm");
-  assert.match(got.text, /2 m 쯤 뒤로 민 뒤/);
-  assert.doesNotMatch(near("stop").text, /2 m/);
-});
-
 test("numbers taped at one stand are dropped once the truck moved", () => {
   const typed = ["46", "", "", ""];
   assert.equal(gapsOfOldStand(5, { still_serial: 5 }, typed), false);
@@ -367,6 +359,36 @@ test("a spot that could not be judged is told of that placing only", () => {
   assert.equal(runWarningRows(s).length, 0);
 });
 
+test("an approach that backs up says so on the card itself, for its own mission and only on the approach", () => {
+  const reverse = { reverse_m: 0.86, reverse_after_m: 0, starts_after_s: 5 };
+  const at = (phase, view) => base({ mission: { status: "running", mission_id: "m2", phase }, warnings: [], // the list keeps eight
+    case_a_view: { mission_id: "m2", replanned_since: false, reverse, ...view } });
+  const s = step(at("approach", {}));
+  assert.match(s.text, /먼저 0\.86 m 후진.*뒤쪽을 비우세요.*5초 뒤 출발/);
+  assert.equal(s.tone, "ask");
+  assert.deepEqual(s.buttons, []); // told, nothing asked
+  assert.equal(step(at("insert", {})).text, "");
+  for (const view of [{ mission_id: "m1" }, { reverse: null }, { replanned_since: true }]) assert.equal(step(at("approach", view)).text, "");
+  // the full panel keeps it too once the warning has been pushed out of the list, and says it once while it is there
+  assert.equal(runWarningRows(at("approach", {})).filter((r) => r.text.includes("후진")).length, 1);
+  const listed = { ...at("approach", {}), warnings: [{ kind: "case_a_path", mission_id: "m2", reasons: ["case_a:approach_reverse"], ...reverse }] };
+  assert.equal(runWarningRows(listed).filter((r) => r.text.includes("후진")).length, 1);
+});
+
+test("refused for no room to back off, the page says how much room is missing and how far to push the truck", () => {
+  const near = (reason, more) => step(base({ mode: "STOPPED", permit: { state: "LATCHED", reason }, ...more }));
+  const why = "exception:RealRequireFailed:case_a:approach_reverse_in_d5_lead";
+  const got = near(why, { case_a_no_room: { need_m: 0.86, push_m: 0.65 } });
+  assert.equal(got.key, "rearm");
+  assert.match(got.title, /물러날 자리가 모자랍니다/);
+  assert.match(got.text, /차 뒤로 약 0\.9 m.*0\.7 m 쯤 뒤로 민 뒤 정지를 풀고 \[시작\]/);
+  assert.match(near(why).text, /2 m 쯤 뒤로 민 뒤/); // a vehicle that does not tell the numbers
+  const behind = near(why, { case_a_no_room: { need_m: 0.86, push_m: 0.65, pallets: ["P1-2"] } });
+  assert.match(behind.text, /내려놓은 팔레트가 물러날 길을 막고 있습니다.*× 를 누르/);
+  assert.doesNotMatch(behind.text, /뒤로 민/); // not into that pallet
+  assert.doesNotMatch(near("stop", { case_a_no_room: { need_m: 0.86, push_m: 0.65 } }).text, /뒤로 민/);
+});
+
 test("a pallet too close to drive straight in is told where the camera has no part, not before", () => {
   const s = base();
   s.placement.check.too_close = true;
@@ -381,6 +403,10 @@ test("a pallet too close to drive straight in is told where the camera has no pa
   delete s.recognition; // no camera on this run
   assert.equal(step(s).tone, "bad");
   assert.equal(checkLine(s).tone, "bad");
+  s.placement.check.pallets = ["P1-3"]; // the way back is another pallet's: the truck is not sent back
+  assert.match(checkLine(s).text, /내려놓은 팔레트가 물러날 길을 막고 있습니다/);
+  assert.doesNotMatch(checkLine(s).text, /차를 뒤로 빼/);
+  delete s.placement.check.pallets;
   s.placement.put_down = [{ id: "P1-2", pose: [6, 1, 0], under: "drop" }]; // still where this one goes: said as well
   assert.match(step(s).text, /너무 가까워.*지난번에 내려놓은 팔레트가 있습니다/);
 });

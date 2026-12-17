@@ -305,7 +305,8 @@ def planning_settings(data: dict, kin) -> tuple:
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
 
 
-def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, insert_follow: bool = True) -> dict:
+def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
+                 insert_follow: bool = True) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -333,6 +334,9 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, insert
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's
             # 1.5 m ended a pallet past about 2.7 m; mock day 2026-12-17)
             "known_approach_late_hold": True,
+            # its plan reversing inside the D5 lead is planned once more with a longer straight: the truck backs up
+            # first instead of ending there (lead 2026-12-17). The operating run alone, whose adoption refuses it
+            "known_approach_lead_retry": bool(lead_retry),
             # and with D5 bypassed follows it to the insert's end (docs/plans/2026-12-17-insert-follow-slam.md)
             "known_insert_follow": bool(insert_follow),
             "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
@@ -1853,10 +1857,11 @@ def placement_judge(prep):
     from forklift_core.mission.core import MissionCore
     from forklift_core.planning.geometry import Bounds
 
+    lead = prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
                                  "occupancy": prep.occupancy, "planner": prep.planner,
                                  "parts": truck_parts(prep.geometry),
-                                 "lead_m": prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M},
+                                 "lead_m": lead, "retry_straight_m": lead + MissionCore.LEAD_RETRY_MARGIN_M},
                           home=prep.cfg.wait_pose, make=prep.jobs_factory)
 
 
@@ -1882,7 +1887,18 @@ def _case_a_started(prep, box=None):
         seg = rca.corridor(cfg.start_rear, pose_, prep.geometry.inserted_offset_m)
         check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
                                + float(MissionCore.KNOWN_FRAME_LEAD_M))
+        core_ = getattr(loop_, "core", None)
+        again = ((core_.state.get("async_plans") or [{}])[-1].get("lead_retry") if core_ is not None else None) or {}
+        check.figures["planned_again"] = bool(again.get("taken"))
         if check.refusals:
+            if loop_ is not None and check.refusals[0] == "case_a:approach_reverse_in_d5_lead":
+                # the second plan did not go either: the way back it lacked (its straight is that much longer than the
+                # refused first plan's), and how far back the first plan would have had the truck
+                back = float(check.figures["reverse_m"])
+                loop_.case_a_no_room = {"need_m": back + MissionCore.KNOWN_FRAME_LEAD_M
+                                        + MissionCore.LEAD_RETRY_MARGIN_M, "push_m": back,
+                                        # put down earlier, in that way back: the truck is not to be pushed there
+                                        "pallets": list(again.get("blocking_pallets", ()))}
             raise asm.RealRequireFailed(check.refusals[0])
         if loop_ is not None:
             loop_.case_a_adopted(t, plan, check, seg)
@@ -2294,6 +2310,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             jobs=prep.jobs, hooks=hooks,
             extra_options=core_options(prep.settings, prep.rear_offset_m,
                                        None if prep.lift is None else prep.lift.plan,
+                                       lead_retry=sources.client is Client.REAL,
                                        insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})

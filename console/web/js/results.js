@@ -70,6 +70,7 @@ export const REASONS = {
   "kinematic_refusal": "조향이 그 곡률을 낼 수 없어 멈췄습니다(실차 운동학)",
   "clock_rate_unverified": "보드 시계 속도를 확인하지 못해 출발을 기다리다 임무를 취소했습니다",
   "handover_unconfirmed": "콘솔 인계가 확인되지 않아 출발을 기다리다 임무를 취소했습니다",
+  "reverse_notice_unpublished": "후진하는 경로를 화면에 보내지 못해 출발을 기다리다 임무를 취소했습니다",
   "extract_connection": "다시 넣은 뒤 빼는 경로를 잇지 못했습니다",
   "--insert-depth-check redrive does not go with a raised job": "깊이 확인 재진입은 들어 올린 작업과 함께 쓸 수 없는 설정입니다",
   "--steer-half-play-rad": "조향 반유격 설정이 잘못됐습니다",

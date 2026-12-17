@@ -474,6 +474,16 @@ export function requestText(status) {
 
 // PR-c2 (Cx-P2-4): the run's live warnings, the zero cap holding now and a record close under way -- orange rows
 // beside the preconditions, never blocking.
+const startsAfter = (w) => Number(w.starts_after_s) > 0 ? ` (화면에 나온 지 ${Math.round(Number(w.starts_after_s))}초 뒤 출발)` : "";
+export const reverseText = (w) => (Number(w.reverse_after_m) >= 0.01
+  ? `${Number(w.reverse_after_m).toFixed(2)} m 앞으로 간 뒤 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`
+  : `먼저 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`);
+// The running approach's reverse, from its adopted path: the warnings' list keeps the last few only.
+export function reverseNow(status) {
+  const v = status?.case_a_view;
+  return status?.mission?.phase === "approach" && v?.reverse && !v.replanned_since && v.mission_id === status.mission.mission_id
+    ? reverseText(v.reverse) : null;
+}
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
@@ -490,7 +500,7 @@ const WARN_TEXT = {
   // refusal bundle 2 (plan 4): the start and placement allowance
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
-    : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
+    : reverseText(w))).join(" · "),
   placements_unreadable: () => "저장해 둔 배치를 읽지 못했습니다 · 지도에 다시 놓으면 됩니다",
   placements_not_saved: () => "놓은 자리를 저장하지 못했습니다 · 이번 실행에는 그대로 쓰고, 다음 실행에는 다시 놓아야 합니다",
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
@@ -575,6 +585,8 @@ export function runWarningRows(status) {
       : w.kind === "case_a_placement" ? `${w.kind}:${w.pallet_id}` : w.kind;
     rows.push({ key: k, cls: "note", text: f ? f(w, counts[w.kind] ?? 1) : `경고: ${w.kind}` });
   });
+  const back = reverseNow(status);
+  if (back && !rows.some((r) => r.text.includes(back))) rows.push({ key: "reverse", cls: "note", text: back });
   const p = status.prepare_wait;
   if (p) {
     const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산이 끝나 채택되기를 기다립니다";
