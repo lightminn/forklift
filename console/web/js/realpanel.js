@@ -486,6 +486,8 @@ const WARN_TEXT = {
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
     : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
+  placements_unreadable: () => "저장해 둔 배치를 읽지 못했습니다 · 지도에 다시 놓으면 됩니다",
+  placements_not_saved: () => "놓은 자리를 저장하지 못했습니다 · 이번 실행에는 그대로 쓰고, 다음 실행에는 다시 놓아야 합니다",
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on

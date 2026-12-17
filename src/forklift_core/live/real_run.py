@@ -35,6 +35,7 @@ from forklift_core.live import real_assembly as asm
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live.real_assembly import AssemblyRefused
 from forklift_core.live.real_channels import RealChannels, RealLink
+from forklift_core.live.real_placement import make_placement
 from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, RealLoop, RealSession, motion_allowed)
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FaultFlag
@@ -572,6 +573,9 @@ class RunPrep:
     # whether the reference plan (``check_plan``) succeeded; False only when the caller let it through
     # (``prepare_run(check_plan_refuses=False)``: the survey registration warns, lead 2026-12-08)
     check_plan_ok: bool = True
+    # map placement: the surveyed grid itself (slam_map.Grid, unknown cells kept) for the console's picture; None on a
+    # run whose map is the HIL scene's or a bundle's occupancy alone
+    map_grid: object = None
     # 17-a (plan 1.2): the frozen lift plan (real_lift_plan.RealLift; no plan for a floor job)
     lift: object = None
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
@@ -839,6 +843,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                                     bundle_root=paths.bundle_root, encoder_model=rs_.REAL_ENCODER_MODEL)
         except rs_.SiteRefused as err:
             raise AssemblyRefused([err.reason]) from err
+    map_grid = None
     if paths.replay is not None:
         # 7r plan 4: the record and its bundle stand for the HIL scene (no hil: part, no zero start); the configs and
         # the record are checked before anything starts
@@ -858,7 +863,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         except rs_.SiteRefused as err:
             raise AssemblyRefused([err.reason]) from err
         try:
-            occupancy = map_occupancy(grid)
+            occupancy, map_grid = map_occupancy(grid), grid
         except ValueError as err:  # e.g. a rotated origin: a structured refusal, never an escape (round 2 P3)
             raise AssemblyRefused([f"{rs_.PREFIX}:bundle_grid:{err}"]) from err
     elif paths.map_bundle is not None:
@@ -975,7 +980,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=bool(plan.success),
-                   lift=lift)
+                   lift=lift, map_grid=map_grid)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 
@@ -1781,14 +1786,16 @@ def _case_a_started(prep, box=None):
             # C's (c_fork_clearance, the judge) -- the taped corridor is A's
             return
         cfg = prep.cfg
-        if cfg.check_pallet_pose is None:
+        loop_ = None if box is None else box.get("loop")
+        # the loop's reference is where the pallet is placed now (map placement D6), fixed while a mission runs
+        pose_ = cfg.check_pallet_pose if loop_ is None else loop_.check_pallet_pose
+        if pose_ is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
-        seg = rca.corridor(cfg.start_rear, cfg.check_pallet_pose, prep.geometry.inserted_offset_m)
+        seg = rca.corridor(cfg.start_rear, pose_, prep.geometry.inserted_offset_m)
         check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
                                + float(MissionCore.KNOWN_FRAME_LEAD_M))
         if check.refusals:
             raise asm.RealRequireFailed(check.refusals[0])
-        loop_ = None if box is None else box.get("loop")
         if loop_ is not None:
             loop_.case_a_adopted(t, plan, check, seg)
 
@@ -2329,6 +2336,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             loop.preconditions_passed = ASSEMBLY_CHECKS
             loop.precondition_warnings = [dict(w) for w in prep.precondition_warnings]  # refusal bundle 2 (2.2)
             loop.operator_load = prep.operator_load
+        # map placement (docs/plans/2026-12-17-map-placement.md): the last step that can fail, its writer a thread
+        loop.placement = make_placement(cfg, bundle_root=prep.paths.bundle_root if operating else None, map_id=prep.map_id)
+        if operating:
+            loop.placement.restore(loop)
         # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew
         # 27 -> 45 ms over 500 s); the run's record file holds every tick
         loop.records = collections.deque(loop.records, maxlen=RUN_RECORDS_KEPT)
@@ -2811,6 +2822,9 @@ class RealRun:
                 close_id()
         except Exception as err:  # noqa: BLE001
             late.append(f"insert_depth:{err}")
+        placement = getattr(self.loop, "placement", None)
+        if placement is not None and not placement.close():
+            late.append("site_placements")
         for fn in self.sources.closers:
             try:
                 fn()

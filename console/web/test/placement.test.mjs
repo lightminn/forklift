@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey,
-  registeredNow, shownItems, startLines } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
@@ -151,6 +150,42 @@ test("the pallet confirmation the start gives is not what blocks the start", () 
   const at = (item) => step(base({ preconditions: { runtime: [row(item)] } }), { skipCamera: 4 });
   assert.doesNotMatch(at("pallet_confirm").text, /시작할 수 없습니다/);
   assert.match(at("scan").text, /시작할 수 없습니다/);
+});
+
+test("the bypass a start without the camera turns on itself does not read as blocked", () => {
+  const s = base({ recognition: null, preconditions: { runtime: [{ id: "C8", item: "d5_pocket", state: "blocked", why: "x" }] } });
+  assert.match(step(s).text, /시작할 수 없습니다/); // nothing turns it on
+  s.placement.start_bypass = ["d5_pocket"];
+  assert.doesNotMatch(step(s).text, /시작할 수 없습니다/);
+});
+
+test("each item is offered its own supports when the vehicle's two heights differ", () => {
+  const s = base();
+  s.placement.supports = [{ id: "pallet_support", item: "pallet" }, { id: "drop_support", item: "drop" }];
+  s.placement.kinds[0].support = "pallet_support";
+  assert.deepEqual(supportsFor(s.placement, "drop").map((x) => x.id), ["drop_support"]);
+  Object.assign(s.placement, { pallet: null, drop: null });
+  assert.equal(placeFields(s, "pallet", [1, 2, 0]).support, "pallet_support");
+  assert.equal(placeFields(s, "drop", [1, 2, 0]).support, "drop_support");
+});
+
+test("the pallet is drawn in the drop from the moment its lowering is confirmed", () => {
+  const s = base({ mission: { status: "running", phase: "lower" }, map: { pose: { x_m: 0, y_m: 0, yaw_rad: 0 } } });
+  assert.equal(displayState(s).load.state, "loaded");
+  assert.equal(shownItems(s).pallet, undefined);
+  s.placement.pallet = null;
+  assert.equal(displayState(s).load, null);
+  assert.deepEqual(shownItems(s).pallet.pose, [6, 1, 0]);
+});
+
+test("a spot kept from an earlier run is told apart until it is placed again or the camera finds it", () => {
+  const s = base({ recognition: null });
+  assert.doesNotMatch(step(s).text, /지난번/);
+  s.placement.pallet.restored = true;
+  assert.ok(shownItems(s).pallet.last && !shownItems(s).drop.last);
+  assert.match(step(s).text, /지난번에 놓은 자리/);
+  assert.equal(step(s).buttons.at(-1).do, "start"); // told, not refused
+  assert.ok(!shownItems(s, null, { item: "pallet", pose: [4, 2, 0] }).pallet.last);
 });
 
 test("a changed B plan is named, with what to look at before going on", () => {
