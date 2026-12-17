@@ -27,6 +27,7 @@ pytest.importorskip("websockets")
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tests" / "unit" / "plant"))
+import rt_evidence  # noqa: E402
 import test_real_run_hil as base  # noqa: E402
 import test_real_run_hil_transport as tp  # noqa: E402
 from test_real_play import entry  # noqa: E402
@@ -83,8 +84,10 @@ def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
         except subprocess.TimeoutExpired:
             forced = True  # ended by the test: not a valid run of either kind (Codex PR-2b r2 P2)
             code = run.finish(signal.SIGTERM, timeout=30)
-    assert not forced, "the run did not end by itself"
     rows = run.rows()
+    ends = base.events(rows, "end")
+    rt_evidence.run_end(f"play_{name}", ends[-1] if ends else {"reason": "no end row"}, rows, out)
+    assert not forced, "the run did not end by itself"
     axis = [line.split() for line in (out / "axis.log").read_text().splitlines()]
     trace = [line.split() for line in (out / "hil_truth.log").read_text().splitlines()]
     return base.end_of(rows), rows, axis, code, trace
