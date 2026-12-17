@@ -92,10 +92,14 @@ def operating_verdict(end: dict, closing, reason, results, *, mode: str, insert_
     """PR-c2 exit contract, the operating run's body verdict: ``end["verdict"]`` set (``done``, ``not_done`` or why a
     done run is no success), the end cause in ``end["reason"]`` never rewritten. Full transport: 0 only on
     ``mission_done`` with this claim's insert record closed. S10 as before: a confirmed closing at the deadline or a
-    signal. A record missing its own fields (``end_fields_error``) is no clean run either way."""
+    signal. The last carrying mission decides (``mission_done``). A record missing its own fields
+    (``end_fields_error``) is no clean run either way."""
     if mode == "full":
-        code, why = exit_verdict(closing, reason, results, ("mission_done",), full_transport=True,
+        # the deadline and a signal too: a run that went on after its transport ends there (map placement D8)
+        code, why = exit_verdict(closing, reason, results, ("mission_done", "deadline", "signal"), full_transport=True,
                                  insert_record=insert_record, closes_under_way=closes_under_way, operating=True)
+        if code == EXIT_OK and (end.get("end_snapshot") or {}).get("status") in RealLoop.MISSION_ACTIVE:
+            code, why = EXIT_NOT_DONE, reason  # turned off in the middle of the next one
         verdict = "done" if code == EXIT_OK else ("not_done" if why == reason else why)
     else:
         code = EXIT_OK if closing == "confirmed" and reason in ("deadline", "signal") else EXIT_NOT_DONE
@@ -527,6 +531,8 @@ class RunPaths:
     # transport plan PR-a 1 / PR-c2 C6: the full transport mission (S10's stop at the carry height off); the CLI
     # resolves it (the default on the operating and synthetic HIL runs, never on a replay)
     full_transport: bool = False
+    # map placement D8: an operating run goes on to the next pallet unless it is told to end after its first transport
+    one_mission: bool = False
     # PR-c1 C5 (Cx2-P2-2): the synthetic HIL run keeps the layer file's inside-body value (HIL only)
     layer_file_inside_free: bool = False
     # B3 (docs/plans/2026-12-11-real-insert-depth-observe.md): the insert-depth check observed (off | observe), a run
@@ -1797,10 +1803,14 @@ def session_duration(*, requested_s: float | None) -> dict:
 def placement_judge(prep):
     """What is placed on the map, judged with the mission's own geometry, planner and survey map (map placement PR-4)."""
     from forklift_core.live.placement_judge import PlacementJudge
+    from forklift_core.live.real_recognition import truck_parts
+    from forklift_core.mission.core import MissionCore
     from forklift_core.planning.geometry import Bounds
 
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
-                                 "occupancy": prep.occupancy, "planner": prep.planner},
+                                 "occupancy": prep.occupancy, "planner": prep.planner,
+                                 "parts": truck_parts(prep.geometry),
+                                 "lead_m": prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M},
                           home=prep.cfg.wait_pose, make=prep.jobs_factory)
 
 
@@ -2615,6 +2625,29 @@ RECORD_CLOSE_END_WAIT_S = 1.0  # P4b-2b-3b: the end path's wait for a close unde
 RECORD_CLOSE_SEND_S = 0.5  # and the console server's chance to send the answers that came
 
 
+def _transport_ends_run(run, now_ns: int) -> bool:
+    """Whether the last finished transport ends the run. Map placement D8: an operating run stays for the next pallet
+    once that transport's insert record is closed (a close under way is waited for as at the end); one that did not
+    close ends it as before, for the next run's field recovery -- whatever was asked for meanwhile."""
+    loop, results = run.loop, run.loop.session.results
+    from forklift_core.live.real_loop import mission_done
+
+    if not getattr(loop, "operating", False) or run.prep.paths.one_mission:
+        return mission_done(results)
+    if len(results) != getattr(run, "_results_seen", 0):
+        run._results_seen = len(results)
+        if getattr(run, "_settling", None) is None and mission_done(results):
+            run._settling = int(now_ns)
+    since = getattr(run, "_settling", None)
+    if since is None:
+        return False
+    settled = loop.insert_record_settled()
+    if settled:
+        run._settling = None
+        return False
+    return settled is False or now_ns - since >= RECORD_CLOSE_END_WAIT_S * 1e9
+
+
 class RealRun:
     """The assembled loop with its wall-clock schedule and its end."""
 
@@ -2664,9 +2697,7 @@ class RealRun:
             return why  # replay_eof: the normal closing (7r plan 2)
         paths = getattr(getattr(self, "prep", None), "paths", None)
         if getattr(paths, "full_transport", False):
-            from forklift_core.live.real_loop import mission_done
-
-            if mission_done(loop.session.results):
+            if _transport_ends_run(self, now_ns):
                 return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
         if now_ns >= deadline_ns and not self.finishing():
             if note is not None:
