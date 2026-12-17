@@ -221,13 +221,14 @@ class MapPlacement:
         if int(loop.core.targets.revision) == revision:
             loop.core.targets.picked_anew()
 
-    def _keep_stands(self) -> None:
-        """The job's pallet left its spot for the drop: what it stood on and what it stands on now stay on the site,
-        where the operator placed them (raised drop 2). One recorded where either went says nothing any more."""
+    def _keep_stands(self, put_down: bool) -> None:
+        """The job's pallet left its spot, for the drop or by hand: what it stood on and, put down, what it stands on now
+        stay on the site where the operator placed them (raised drop 2), until the operator takes one off the map. One
+        recorded where either went says nothing any more."""
         if not rlp.RAISED_DROP:
             return
         for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
-            if it is None:
+            if it is None or (item == "drop" and not put_down):
                 continue
             here = [p for p in self.stands if stands_on(p, it["pose"])]
             if item == "pallet" and any(p["surface_m"] == height for p in here):
@@ -236,7 +237,7 @@ class MapPlacement:
             if height > 0.0:
                 depth, width = self.support_size[item]
                 used = {p["id"] for p in self.stands}
-                self.stands = self.stands[-(sp.PUT_MAX - 1):] + [{
+                self.stands = self.stands + [{
                     "id": next(n for n in (f"support-{k}" for k in itertools.count(1)) if n not in used),
                     "pose": support_pose(it["pose"], self.size[0], depth), "surface_m": height,
                     "depth_m": depth, "width_m": width}]
@@ -316,7 +317,14 @@ class MapPlacement:
         put = next((p for p in self.put if p["id"] == pallet_id), None)
         if put is not None and loop.core.commands.status not in loop.MISSION_ACTIVE \
                 and loop.core.targets.pallets[self.pallet_id].state != "carried":
-            put["pose"] = self._item("pallet", pose)["pose"]
+            was, put["pose"] = dict(put), self._item("pallet", pose)["pose"]
+            if not any(stands_on(p, put["pose"]) and p["surface_m"] == put.get("surface_m") for p in self.stands):
+                put.pop("surface_m", None)  # moved by hand off the support it was put on: on the floor (Codex #1004 P1)
+            why, fields = self.request(loop, {"item": "pallet", "id": self.pallet_id, "pose": pose})
+            if why is not None:
+                put.clear()
+                put.update(was)
+            return why, fields
         return self.request(loop, {"item": "pallet", "id": self.pallet_id, "pose": pose})
 
     def _measured(self, loop, msg: dict) -> tuple:
@@ -567,8 +575,7 @@ class MapPlacement:
     def _leave(self, pose=None) -> None:
         """Where the pallet stood is empty now, whatever the mission's end; ``pose``: where it stands since. Both go into
         the file at once (a signal on the way home ends the run without another tick, Codex PR-6 round 1 P2-6)."""
-        if pose is not None:
-            self._keep_stands()
+        self._keep_stands(put_down=pose is not None)
         self.put = [p for p in self.put if not self._is_pick(p)]  # carried off from where it had been put
         if pose is not None:
             used = {p["id"] for p in self.put} | self._listed

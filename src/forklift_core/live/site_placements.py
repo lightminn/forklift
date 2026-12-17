@@ -87,7 +87,7 @@ def _checked_items(items: dict) -> dict:
     if not isinstance(put, list) or len(put) > PUT_MAX or any(p is None for p in put):
         raise ValueError(f"{PUT} is not a list of pallets")
     stands, sizes = items.get(STANDS, []), items.get(SIZES, {})
-    if not isinstance(stands, list) or len(stands) > PUT_MAX or any(p is None for p in stands):
+    if not isinstance(stands, list) or any(p is None for p in stands):
         raise ValueError(f"{STANDS} is not a list of supports")
     if not isinstance(sizes, dict) or set(sizes) - set(ITEMS):
         raise ValueError(f"{SIZES} is not of the pallet and the drop")

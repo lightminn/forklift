@@ -118,6 +118,42 @@ def test_a_raised_pick_leaves_its_own_support_and_a_floor_job_over_one_takes_it_
     assert carried_over(r).stands == []
 
 
+def test_the_numbers_of_one_moved_off_its_support_say_the_floor_and_a_refused_one_changes_nothing(monkeypatch):
+    """Codex #1004 round 1 P1."""
+    r = full_rig(lift_inputs=inputs())
+    assert ask(r, "pallet", list(PALLET))[0] is None and ask(r, "drop", AT, surface_m=0.1)[0] is None
+    pl = carried_over(r)
+    (put,) = pl.put
+    was = dict(put)
+    nudged = [put["pose"][0], put["pose"][1] + 0.05, put["pose"][2]]
+    assert pl.register(r.loop, put["id"], nudged)[0] is None and now_m(r) == 0.1  # still over it
+    put.update(was)
+    with monkeypatch.context() as m:
+        m.setattr(pl, "_height_why", lambda *pairs: "lift_plan:surface_too_high")
+        assert pl.register(r.loop, put["id"], ELSEWHERE)[0] == "lift_plan:surface_too_high" and pl.put == [was]
+    assert pl.register(r.loop, put["id"], ELSEWHERE)[0] is None and now_m(r) == 0.0 and "surface_m" not in pl.put[0]
+
+
+def test_a_pallet_taken_off_the_forks_by_hand_leaves_its_support_too():
+    """Codex #1004 round 1 P2: a raised pick whose carry ended in the field recovery."""
+    r = full_rig(lift_inputs=inputs())
+    assert ask(r, "pallet", list(PALLET), surface_m=0.12)[0] is None and ask(r, "drop", AT, surface_m=0.1)[0] is None
+    r.core.targets.carried(PID)
+    r.core.targets.unlocate(PID)
+    r.tick(2)
+    pl = r.loop.placement
+    assert pl.pallet is None and [p["surface_m"] for p in pl.stands] == [0.12] and stands_on(pl.stands[0], PALLET[:2])
+
+
+def test_no_support_goes_without_the_operator_however_many(tmp_path):
+    many = [{"id": f"support-{k}", "pose": [50.0 + 2 * k, 0.0, 0.0], "surface_m": 0.1, "depth_m": 0.6, "width_m": 0.8}
+            for k in range(1, 61)]
+    write_placements(tmp_path, "map-1", {"supports": many})
+    r = full_rig(lift_inputs=inputs(), saved=read_placements(tmp_path, "map-1")[0])
+    assert ask(r, "pallet", list(PALLET), surface_m=0.12)[0] is None
+    assert len(carried_over(r).stands) == 61
+
+
 def test_heights_supports_and_sizes_come_back_on_the_next_run(tmp_path):
     r = full_rig(lift_inputs=inputs(), writer=PlacementWriter(tmp_path, "map-1"))
     assert ask(r, "pallet", list(PALLET))[0] is None
