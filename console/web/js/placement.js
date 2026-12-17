@@ -312,7 +312,7 @@ function stepOf(ctx) {
     return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
   }
   if (Number.isInteger(status.relocalize_generation)) {
-    return step("relocalize", 2, "차의 위치를 다시 확인해 주세요", { text: "아래 '자세한 상태'의 재위치 확인을 누르세요", tone: "bad", more: true });
+    return step("relocalize", 2, "차의 위치를 다시 확인해 주세요", { text: "아래 '자세한 상태'에서 [재위치 확인]을 누르세요", tone: "bad", more: true });
   }
   for (const item of ["pallet", "drop"]) {
     if (p[item] && arm !== item) continue;
