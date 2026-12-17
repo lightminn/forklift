@@ -118,8 +118,10 @@ async def _carry(p: Person, n: int, pallet: list, drop: list, tried: list | None
                 answered.add(op["serial"])
         if now[1] == "recovery_required":
             raise Stopped(f"pallet {n} ended in {now[0]}: {m.get('end_reason')}")
-        if ran and now[1] == "idle" and now[3] == "LATCHED" and (s.get("permit") or {}).get("start_rearms"):
-            break
+        permit = s.get("permit") or {}
+        if ran and now[1] == "idle" and now[3] == "LATCHED" and (
+                permit.get("start_rearms") or str(permit.get("reason")).startswith("mission_end:")):
+            break  # ended, or failed: only a finished one is let go by the next [시작] (29839 waited a failed one out)
         if time.monotonic() - t0 > 1700.0:
             raise Stopped(f"pallet {n} did not end in 1700 s: {now}")
         await asyncio.sleep(0.05)

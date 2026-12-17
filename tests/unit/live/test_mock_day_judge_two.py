@@ -88,3 +88,20 @@ def test_a_touch_between_two_tenths_of_a_second_counts():
     """Codex #999 round 2: the truth comes at 50 Hz, and every row is asked."""
     rows = np.array([[k, 4.0 + (0.02 if k == 3 else 0.0), 0.0, 0.0] for k in range(6)])
     assert judge_two.gap(rows, judge_two.TRUCK, [(5.5, 0.0, 0.0, 0.2, 0.2)]) == 0.0
+
+
+def test_the_stops_on_the_way_are_in_a_table_with_what_came_of_them(tmp_path):
+    """The rows of ws1 29839: one replanned, one that ended the mission with its replans spent."""
+    run = tmp_path / "home/hwday/operating/run_1"
+    run.mkdir(parents=True)
+    stall = {"t": "cusp_stall", "reason": "cusp_pending", "phase": "transport", "leg": 2, "position_error_m": 0.0284,
+             "yaw_error_rad": -0.0778, "time_s": 1191.85}
+    warn = {"t": "warning", "kind": "cusp_off_tolerance", "mission_id": "m2", "phase": "transport", "leg": 2}
+    rows = [{"t": "state"}, stall, {**warn, "replan_asked": True},
+            {**stall, "phase": "return_home", "leg": 3, "reason": "no_progress", "position_error_m": 0.0538, "yaw_error_rad": 0.057},
+            {**warn, "phase": "return_home", "leg": 3}, {"t": "mission_result", "mission_id": "m2", "stop_replans": [{}, {}]}]
+    (run / "run.jsonl").write_text("\n".join(map(json.dumps, rows)) + '\n{"t": "cusp_stall", "cut')
+    got = judge_two.cusps(tmp_path)
+    assert [(r["mission"], r["phase"], r["off_cm"], r["off_deg"], r["then"]) for r in got["stops"]] == [
+        ("m2", "transport", 2.8, -4.5, "replanned"), ("m2", "return_home", 5.4, 3.3, "ended")]
+    assert got["replans"] == {"m2": 2} and judge_two.cusps(tmp_path / "none") == {"stops": [], "replans": {}}

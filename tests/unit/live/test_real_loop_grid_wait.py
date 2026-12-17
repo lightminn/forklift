@@ -200,3 +200,39 @@ def test_a_plan_asked_on_an_older_grid_generation_is_dropped_even_when_the_corre
     assert (core.commands.status, core.commands.end_reason) == ("done", "complete")
     job, plans = bumped[0]
     assert {row["job"]: row for row in plans}[job].get("dropped") == "correction"
+
+
+def test_a_plan_with_steering_room_dropped_for_a_correction_is_asked_again_without_it_on_a_fresh_limit(monkeypatch):
+    """Codex curvature room round 2 P2-1: the try with room (PlannerConfig.margin_ratio) can take longer than the grid
+    wait's limit on the truck's computer; a correction landing in it then dropped the answer and ended the mission on
+    the limit. That first drop starts the limit again, once, and the leg is asked as before the room existed."""
+    from dataclasses import replace
+
+    r, box = gated(ready_after_s=0.0)
+    core = r.core
+    roomy = replace(core.options.planner_config, margin_ratio=0.9)
+    monkeypatch.setattr(core.options, "planner_config", roomy)
+    monkeypatch.setattr(core.options, "travel_config", roomy)
+    orig, plain, dropped, asked = MissionCore._job_invalid, core.jobs.submit, [], []
+
+    def submit(name, payload):
+        if name == "leg" and core.ms.phase == "transport":
+            asked.append([c.margin_ratio for c in (*payload["args"], payload["kwargs"].get("travel_config"),
+                                                   *payload["tight_args"], payload["tight_kwargs"].get("travel_config"))
+                          if hasattr(c, "margin_ratio")])
+        return plain(name, payload)
+
+    def invalid(self, p, t, rear):
+        if p.site == "live_leg" and p.phase == "transport" and len(dropped) < 2:
+            dropped.append(t)
+            if len(dropped) == 1:
+                self.grid_since = t - self.GRID_WAIT_S - 2.0  # the search with room took that long
+            return "correction"
+        return orig(self, p, t, rear)
+    monkeypatch.setattr(core.jobs, "submit", submit)
+    monkeypatch.setattr(MissionCore, "_job_invalid", invalid)
+    run_until(r, lambda rec: len(dropped) == 2)
+    assert core.grid_since == dropped[0]  # once: the second drop goes on inside the same limit
+    run_until(r, lambda rec: core.commands.status in ("done", "failed", "cancelled", "recovery_required"))
+    assert (core.commands.status, core.commands.end_reason) == ("done", "complete")
+    assert set(asked[0]) == {0.9} and asked[1:] and all(set(a) == {None} for a in asked[1:]), asked

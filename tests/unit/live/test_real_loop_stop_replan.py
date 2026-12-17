@@ -533,3 +533,21 @@ def test_a_final_transport_end_stall_does_not_arrive_while_the_delivery_straight
     rows = [w for w in warnings(r, "endpoint_off_tolerance") if w.get("phase") == "transport"]
     assert refused and rows, (refused[:3], rows)
     assert rows[0]["time_s"] - max(refused) >= 1.0 - 1e-6, (max(refused), rows[0])
+
+
+def test_a_stops_replan_searches_at_the_limit_alone_the_legs_before_it_kept_their_room():
+    """Codex 2026-12-17 P2: the need ends after ten seconds; a first try with steering room in front of the search may use
+    them up, so a stopped truck's way is searched for at the full limit at once."""
+    import dataclasses
+
+    r = transport_cusp()
+    o = r.core.options
+    o.planner_config = o.travel_config = dataclasses.replace(o.planner_config, margin_ratio=0.9)
+    asked, request = [], r.core._request  # noqa: SLF001
+    r.core._request = lambda site, name, payload, *a, **k: (asked.append((site, payload)), request(site, name, payload, *a, **k))[1]  # noqa: E501,SLF001
+    run_until(r, lambda rec: any(site == "stop_replan" for site, _ in asked))
+    (payload,) = [p for site, p in asked if site == "stop_replan"]
+    configs = [*(c for c in (*payload["args"], *payload["tight_args"]) if hasattr(c, "margin_ratio")),
+               payload["kwargs"]["travel_config"], payload["tight_kwargs"]["travel_config"]]
+    assert len(configs) == 4 and all(c.margin_ratio is None for c in configs)
+    assert o.planner_config.margin_ratio == 0.9
