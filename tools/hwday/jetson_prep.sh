@@ -13,8 +13,8 @@ fails=()
 say() { echo "$*" | tee -a "$log"; }
 run() { local what="$1"; shift; if "$@" >> "$log" 2>&1; then say "OK    $what"; else say "FAIL  $what (see $log)"; fails+=("$what"); fi; }
 run "repo -> ~/forklift ($(cd "$HW_REPO" && git rev-parse --short HEAD))" jsync
-run "venv .[real,console] up to date (needs internet)" \
-  jssh 'cd ~/forklift && .venv/bin/python -m pip install -q -e ".[real,console]" && .venv/bin/python -c "import forklift_core"'
+run "venv .[real,console,perf] up to date (needs internet)" \
+  jssh 'cd ~/forklift && .venv/bin/python -m pip install -q -e ".[real,console,perf]" && .venv/bin/python -c "import forklift_core"'
 run "D435i: pyrealsense2 from the source build still imports" \
   jssh 'cd ~/forklift && .venv/bin/python -c "import pyrealsense2; print(pyrealsense2.__file__)"'
 img="$(python3 "$HW_REPO/tools/scan_image.py" configured --arch arm64)" || img="(lidar.yaml scan_image unreadable)"

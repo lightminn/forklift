@@ -70,6 +70,19 @@ def test_a_packed_day_runs_on_the_copys_own_settings(tmp_path):
     assert json.loads((tmp_path / "out/loop_ticks.json").read_text())["ticks"]["n"] == 4
 
 
+def test_the_maps_limits_are_the_trees_own_not_the_packed_days(tmp_path):
+    """The day is packed once and measured on later code: its copy of the layer's limits was the old ones (2026-12-18)."""
+    repo, env = tree(tmp_path, RAN + 'cat config/real/obstacle_layer.yaml > "$1/layer"; printf "operate\\t0\\t5\\n" > "$1/steps.tsv"\n')
+    (repo / "config/real/obstacle_layer.yaml").write_text("overdue: now\n")
+    (tmp_path / "day_repo/config/real/obstacle_layer.yaml").write_text("overdue: packed\n")
+    with open(tmp_path / "day.tar", "wb") as f:
+        subprocess.run(["bash", str(TOOLS / "mock_timing_pack.sh"), str(tmp_path / "day/j"), str(tmp_path / "day_repo"),
+                        "bundled"], stdout=f, check=True, env=env)
+    p = timed(tmp_path, repo, env)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (tmp_path / "out/mock/day/layer").read_text() == "overdue: now\n"
+
+
 def test_a_link_in_the_settings_is_refused_before_anything_is_written(tmp_path):
     repo, env = tree(tmp_path, RAN)
     outside = tmp_path / "real.yaml"

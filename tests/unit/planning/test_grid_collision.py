@@ -1,8 +1,10 @@
 """Occupancy-grid footprint checks (priority-5 plan D3); synthetic geometry only."""
 
 import math
+from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from forklift_core.planning import Bounds, Footprint, FootprintCollisionChecker, Rectangle
 from forklift_core.planning.grid_collision import (
@@ -106,3 +108,50 @@ def test_hybrid_astar_accepts_a_split_grid():
         PlannerConfig(obstacle_heuristic_resolution_m=0.1), occupancy=SplitOccupancy(grid, grid, 0.3),
     )
     assert result.success
+
+
+def test_the_fast_clear_table_is_the_reference_one_cell_for_cell():
+    """The kernel modes' table (slices of an edge-padded sum) against the reference's clipped indices: sizes under and
+    over the largest level, and grids empty, full and sparse."""
+    from forklift_core.planning import grid_collision as gc_
+
+    rng = np.random.default_rng(20261218)
+    for shape in ((1, 1), (1, 40), (37, 5), (180, 140), (300, 131)):
+        for share in (0.0, 0.0005, 0.01, 0.4, 1.0):
+            occ = rng.random(shape) < share
+            want, got = gc_._clear_radius_cells(occ), gc_._clear_radius_cells_fast(occ)
+            assert got.dtype == want.dtype and np.array_equal(got, want), (shape, share)
+
+
+def test_the_kernel_mode_picks_the_table(monkeypatch):
+    from forklift_core import kernels
+    from forklift_core.planning import grid_collision as gc_
+
+    asked = []
+    monkeypatch.setattr(gc_, "_clear_radius_cells", lambda o: asked.append("reference") or np.zeros(o.shape, np.int64))
+    monkeypatch.setattr(gc_, "_clear_radius_cells_fast", lambda o: asked.append("fast") or np.zeros(o.shape, np.int64))
+    before = kernels.mode()
+    try:
+        for mode in ("reference", "numpy"):
+            kernels.set_mode(mode)
+            OccupancyGrid(0.0, 0.0, 0.05, np.zeros((4, 4), dtype=bool))
+    finally:
+        kernels.set_mode(before)
+    assert asked == ["reference", "fast"]
+
+
+def test_a_grid_given_its_near_view_keeps_the_table_it_has(monkeypatch):
+    from forklift_core.planning import grid_collision as gc_
+
+    occ, near = np.zeros((30, 20), dtype=bool), np.zeros((30, 20), dtype=bool)
+    occ[4, 5] = occ[20, 3] = near[4, 5] = True
+    grid = OccupancyGrid(1.0, 2.0, 0.05, occ, version=7)
+    want = replace(grid, near=near)
+    monkeypatch.setattr(gc_, "_clear_radius_cells", lambda o: pytest.fail("the table was made again"))
+    monkeypatch.setattr(gc_, "_clear_radius_cells_fast", lambda o: pytest.fail("the table was made again"))
+    got = grid.with_near(near)
+    for name in ("origin_x_m", "origin_y_m", "resolution_m", "version"):
+        assert getattr(got, name) == getattr(want, name)
+    for name in ("occupied", "near", "_clear_cells"):
+        assert np.array_equal(getattr(got, name), getattr(want, name)), name
+    assert grid.near is None and not got.occupied.flags.writeable
