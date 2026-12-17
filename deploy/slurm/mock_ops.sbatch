@@ -76,6 +76,8 @@ PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" 
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
 [ -s "$W/truth_now" ] || { echo "the world did not come up"; cat "$J/log/world.log"; exit 1; }
 DEV=$(run -c 'import json,sys; print(json.load(open(sys.argv[1]))["pts"])' "$W/bench.json")
+# without the model's own port a launch script would open its default: the real board's (Codex 2026-12-17)
+case "$DEV" in /dev/pts/[0-9]*) ;; *) echo "no model port ($DEV)"; exit 1 ;; esac
 S=$XDG_RUNTIME_DIR/forklift
 common="SLAM_BUNDLE_ROOT=$SLAM_BUNDLE_ROOT"
 cat > "$HOME/.config/forklift-console/env" <<C
@@ -105,8 +107,13 @@ OPERATING_IMU=none
 OPERATING_RECORD_RECOGNITION=off
 C
 
+for m in console teleop operating; do
+  [ "$m" = teleop ] && teleop_env ""
+  [ -s "$HOME/.config/forklift-$m/env" ] || { echo "$m's settings were not written"; exit 1; }
+done
+grep -q -- "^TELEOP_DEVICE=$DEV$" "$HOME/.config/forklift-teleop/env" && grep -q -- "^CONSOLE_DEVICE=$DEV$" "$HOME/.config/forklift-console/env" \
+  && grep -q -- "--bench $W/bench.json" "$HOME/.config/forklift-teleop/env" || { echo "the settings do not name the model's port"; exit 1; }
 [ -n "${MOCK_PLAY_ENTRY:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
-teleop_env ""
 bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }
