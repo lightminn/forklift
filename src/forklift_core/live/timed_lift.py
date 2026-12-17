@@ -2,8 +2,9 @@
 
 One place answers "how high are the forks" (:meth:`TimedLift.of`): the encoder while it reads, else the height estimated
 from the drive time -- the one of that STATE, never the current one for an older STATE. :meth:`TimedLift.step` turns a
-goal height into presses. The floor is known only from the operator's own confirmations (:meth:`TimedLift.floor`): a
-press the board ended early is no evidence of it. With no measured table nothing here is active."""
+goal height into presses. A lift never read starts at 0: the operator starts with the forks down, and is told so. Later
+the floor is known only from the operator's confirmation (:meth:`TimedLift.floor`): a press the board ended early is no
+evidence of it. With no measured table nothing here is active."""
 
 from __future__ import annotations
 
@@ -69,6 +70,8 @@ class TimedLift:
             if self._read is not None:
                 self.est.set_height(self._read)
                 self.lost = True
+            elif self.est.height_m is None:
+                self.est.set_height(0.0)  # never read: the forks start on the floor, as the operator is told
             self._drive = None
         self._read = float(state.lift_m) if reads and not self.active else None
         h = self.est.feed(state, loaded=self._loaded, volts=volts)
@@ -84,7 +87,13 @@ class TimedLift:
 
     def of(self, state) -> float:
         """The fork height at ``state``; NaN when it is not known."""
-        h = self._heights.get((int(state.boot_id), int(state.mcu_time_us)), math.nan) if self.active else state.lift_m
+        key = (int(state.boot_id), int(state.mcu_time_us))
+        if key in self._heights:
+            h = self._heights[key]
+        elif self.active and (not self._heights or key[1] > next(reversed(self._heights))[1]):
+            h = self.est.height_m  # newer than the last one observed
+        else:
+            h = state.lift_m
         return math.nan if h is None else float(h)
 
     # ------------------------------------------------------------------ the presses

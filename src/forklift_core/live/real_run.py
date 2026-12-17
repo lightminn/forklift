@@ -37,7 +37,8 @@ from forklift_core.live import real_autonomy as ra
 from forklift_core.live.real_assembly import AssemblyRefused
 from forklift_core.live.real_channels import RealChannels, RealLink
 from forklift_core.live.real_placement import make_placement
-from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, RealLoop, RealSession, motion_allowed)
+from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, RealLoop, RealSession, lift_of,
+                                              motion_allowed)
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.plant.mcu_host import HostConfig
@@ -591,6 +592,8 @@ class RunPaths:
     # docs/plans/2026-12-17-insert-follow-slam.md: with D5 bypassed the registered pallet's insert follows the SLAM to
     # its end (on), or holds one correction from before the pocket as earlier runs did (off)
     insert_follow_slam: str = "on"
+    # docs/plans/2026-12-17-lift-by-drive-time.md: the lift's speed by drive time, for a truck without its encoder
+    lift_timed: Path = REPO / "config/real/lift_timed.yaml"
 
 
 @dataclass
@@ -646,6 +649,8 @@ class RunPrep:
     # map placement D9: what another pick height's plan is made of (real_lift_plan.LiftInputs), or why there is none
     lift_inputs: object = None
     lift_inputs_error: str | None = None
+    lift_timed: object = None  # plant.lift_timed.LiftTimedTable, None while not measured (or unreadable: the error)
+    lift_timed_error: str | None = None
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -1030,6 +1035,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
     odo = layer_cfg.get("odometry_age") if isinstance(layer_cfg, dict) else None
     hashes["odometry_age"] = _sha_or_none(REPO / odo) if odo else None
+    hashes["lift_timed"] = _sha_or_none(paths.lift_timed)
+    lift_timed_, lift_timed_why = lift_timed_table(paths.lift_timed)
     hashes["chassis_params"] = _sha_or_none(chassis_p if chassis_p is not None else chassis_model_path(paths.vehicle))
     hashes["chassis_urdf"] = _sha_or_none(urdf)
     moved = [name for name, sha in hashes.items() if name in hashes_at_start and hashes_at_start.get(name) != sha]
@@ -1054,7 +1061,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=None if plan.status == NOT_PLACED else bool(plan.success),
-                   lift=lift, lift_inputs=lift_in, lift_inputs_error=lift_why, map_grid=map_grid)
+                   lift=lift, lift_inputs=lift_in, lift_inputs_error=lift_why, map_grid=map_grid,
+                   lift_timed=lift_timed_, lift_timed_error=lift_timed_why)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 
@@ -2133,9 +2141,40 @@ def lidar_mount(prep: RunPrep, sensor: str = "lidar") -> tuple:
     return _layer_sensors(prep.layer_cfg)[sensor][0]
 
 
-def measurement_view(host):
+def lift_timed_table(path) -> tuple:
+    """``(table, None)``, ``(None, None)`` while the file says it is not measured, ``(None, why)`` when unreadable."""
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    try:
+        return load_lift_timed(path), None
+    except (OSError, ValueError) as err:
+        return None, f"{type(err).__name__}:{err}"
+
+
+def wire_timed_lift(loop, prep, sources) -> None:
+    """The lift by drive time on the loop (docs/plans/2026-12-17-lift-by-drive-time.md 4): nothing without a measured
+    table, and nothing on a board whose product string does not name the open-loop press (``ol=1``) -- it would refuse
+    every one. A transport without a product string (the model's pty) is taken as having it."""
+    from forklift_core.live.teleop_lift import open_press_board
+    from forklift_core.live.timed_lift import TimedLift
+    from forklift_core.mcu_link.battery import battery_volts, load_battery_scale
+
+    product = getattr(sources.transport, "usb_product", None)
+    if prep.lift_timed is None or (product is not None and not open_press_board(product)):
+        return
+    lift_ = getattr(prep.vehicle, "lift", None)
+    loop.timed_lift = TimedLift(prep.lift_timed, duty_sign=1 if lift_ is None else int(lift_.value("duty_sign")))
+    loop.port.lift_of = lambda state: lift_of(loop, state)  # the port's movable frames read the same height
+    try:
+        scale = load_battery_scale()
+    except (OSError, ValueError):
+        return  # no volts: the measured speeds as they are
+    loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
+
+
+def measurement_view(host, timed_lift=None):
     """The production measurement evidence from the newest STATE (design 10.1): steering and lift valid and in range,
-    the wheel counts' faults clear."""
+    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too."""
     s = host.state
     if s is None:
         return ra.MeasurementView(False, False, False, False)
@@ -2144,6 +2183,8 @@ def measurement_view(host):
         float(s.steering_rad))
     lift = not (f & FaultFlag.LIFT_SENSOR_INVALID) and math.isfinite(float(s.lift_m))
     origin = lift and not (f & FaultFlag.LIFT_OUT_OF_RANGE)
+    if timed_lift is not None and timed_lift.active and timed_lift.height_m is not None:
+        lift = origin = True
     return ra.MeasurementView(bool(steer), bool(lift), bool(origin), not (f & ENCODER_CUT))
 
 
@@ -2287,7 +2328,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if inside_gate is not None:
             layer.inside_free_gate = inside_gate.verdict
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
-        hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
+        hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None
+                              else float(host.state.lift_m if "loop" not in box else lift_of(box["loop"], host.state)),
+                              lift_drive=lambda: box["loop"].lift_drive() if "loop" in box else None,
                               # refusal bundle 4 item 3: the raise's stand is judged on distinct, fresh STATEs
                               lift_sample=lambda: (box["loop"].lift_sample() if "loop" in box
                                                    else (float("nan"), None, None, False, float("nan"),
@@ -2382,7 +2425,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         evidence = ra.Evidence(
             worker_ok=worker_ok, baseline_ok=lambda n: core.baseline is not None,
             layer_ok=lambda n: layer.ok(t_of(n)), link_reason=link_reason,
-            measurement=lambda n: measurement_view(host),
+            measurement=lambda n: measurement_view(host, box["loop"].timed_lift),
             odometry_continuous=lambda n: box["loop"].odom_continuous,
             # the loop replaces pose_reply_ns with its own epoch's freshness (an epoch-contract source, 5c-2 design 6, 4)
             # the hold's owner is the mission it began in (core.hold_slam) against the running mission -- both mission
@@ -2457,6 +2500,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
+        wire_timed_lift(loop, prep, sources)
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
         core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
         loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
