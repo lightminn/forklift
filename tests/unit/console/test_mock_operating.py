@@ -268,6 +268,8 @@ def test_the_pick_height_is_chosen_and_the_floor_is_one_put_downs():
     assert rig.ask("place", item="drop", id="D1", pose=[4.4, 1.0, 0.0], surface_m=0.1)["reason"] == "unsupported"
     rig.v.put_down = [{"id": "P1-2", "pose": [4.4, 3.0, 0.0]}]
     assert rig.v.real_status()["placement"]["pick_height"]["now_m"] == 0.0
+    assert rig.ask("pallet_register", pallet_id="P1-2", pose=[5.4, 3.0, 0.0], surface_m=0.2)["t"] == "ack"
+    assert rig.v.real_status()["placement"]["pick_height"]["now_m"] == 0.0 and rig.v.put_down[0]["pose"][0] == 5.4
     rig.v.start_bound, serial = {"old": 1}, rig.v.register_serial
     assert rig.ask("place", item="pallet", id="P1-2", pose=None, surface_m=0.1)["reason"] == "unsupported"
     assert rig.ask("place", item="pallet", id="P1-2", pose=None)["t"] == "ack"  # raised now: confirmed again

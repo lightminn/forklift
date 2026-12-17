@@ -368,7 +368,8 @@ class OperatingVehicle(MockVehicle):
                 if q["id"] == msg.get("pallet_id"):  # where that one stands now: the next pick there
                     q["pose"] = [float(v) for v in msg["pose"]]
                     msg = {**msg, "pallet_id": "P1"}
-            return self._req_place({**msg, "item": "pallet", "id": msg.get("pallet_id")})
+            return self._req_place({k: msg[k] for k in ("t", "request_id", "pose") if k in msg}
+                                   | {"item": "pallet", "id": msg.get("pallet_id")})
         cand = next((c for c in self.candidates if c["candidate_id"] == msg["candidate_id"]), None)
         if cand is None:
             return self._reply(msg, reason="candidate_unknown")

@@ -108,7 +108,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (name === "disarm") { s.arm = null; return undefined; }
     if (name === "rearm") return ask("rearm", {});
     // a finger still holds the pallet, or its new place is on the way: what is on the map is not the vehicle's yet
-    if ((s.local || height.waiting()) && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
+    if ((s.local || height.held()) && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
       return say("바꾼 내용을 차에 보낸 뒤 다시 누르세요");
     }
     if (name === "skip_camera") {
@@ -310,5 +310,5 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   }
 
   return { pointer, render, sync, drawing: () => ({ status: status(), targets: m.session.targets, local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
-    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); height.reset(); } };
+    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); height.reset(); }, heightHeld: height.held };
 }

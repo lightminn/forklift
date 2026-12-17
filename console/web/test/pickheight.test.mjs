@@ -53,6 +53,10 @@ test("a raised pallet goes to the start without the camera's step", () => {
   assert.equal(step({}), "camera");
   assert.equal(step({ chosen_m: 0.12, now_m: 0.12 }), "start");
   assert.equal(step({ chosen_m: 0.12, now_m: 0 }), "camera"); // on the floor all the same
+  const seen = base({ chosen_m: 0.12, now_m: 0.12 });
+  seen.recognition.registration = { pallet_id: "P1", stage: "B", valid: true, targets_revision: 3, register_serial: 3, pose: [4, 3, 0] };
+  const back = nextStep({ status: seen, targets: { targets_revision: 3, pallets: [], destinations: [] }, mine: true });
+  assert.deepEqual([back.key, back.buttons[0].do], ["raised_again", "skip_camera"]); // registered on the full panel all the same
 });
 
 test("the reasons read as words elsewhere too", () => {
@@ -63,18 +67,22 @@ test("the reasons read as words elsewhere too", () => {
 test("a height on its way holds the start; the one refused leaves the field at the one in force", async () => {
   const box = () => ({ dataset: {}, parentElement: {}, value: "", focus() {}, blur() {} });
   const els = { "op-height": box(), "op-height-mode": box(), "op-height-cm": box(), "op-height-note": box() };
-  globalThis.document = { getElementById: (id) => els[id], activeElement: null };
+  const on = {};
+  globalThis.document = { getElementById: (id) => els[id], activeElement: null, addEventListener: (k, f) => { on[k] = f; } };
   try {
     const m = { session: { realStatus: base() } };
     let answer;
     const h = bindPickHeight(m, { editable: () => true, send: () => new Promise((ok) => { answer = ok; }) });
     const type = (v) => { els["op-height-mode"].value = "cm"; els["op-height-mode"].onchange(); els["op-height-cm"].value = v; els["op-height-cm"].onchange(); };
     const settle = () => new Promise((ok) => { setTimeout(ok, 0); });
+    on.pointerdown(); // on the start button: leaving the field sends the height
     type("25");
     assert.equal(h.waiting(), true);
     answer({ t: "reject", reason: "lift_plan:surface_too_high" });
     await settle();
-    assert.equal(h.waiting(), false);
+    assert.deepEqual([h.waiting(), h.held()], [false, true]); // the same press ends after the refusal: it starts nothing
+    on.pointerdown();
+    assert.equal(h.held(), false);
     assert.equal(els["op-height-cm"].value, "");
     assert.match(els["op-height-note"].textContent, /^25 cm: .*지금은 바닥에서 집습니다$/);
     type("12");

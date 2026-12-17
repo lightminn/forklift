@@ -299,6 +299,10 @@ function stepOf(ctx) {
   // without the camera: only while the placed pallet's own registration is the one in force
   // D9: a pallet standing above the floor is picked from its own spot only, never from the camera's
   const raised = p.pick_height?.now_m > 0;
+  if (raised && isCamera(reg)) {
+    return step("raised_again", 1, "찍은 자리로 다시 정하세요", { text: "높은 곳의 팔레트는 카메라로 찾은 자리로는 집지 못합니다",
+      buttons: [{ do: "skip_camera", label: "찍은 자리로 정하기", primary: true }] });
+  }
   const camera = rec && !raised && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
   const near = Boolean(status.recognition_handoff); // in front of the pallet: the near look comes next
   if (camera && (!isCamera(reg) || reg.invalid || (near && reg.stage !== "C"))) {

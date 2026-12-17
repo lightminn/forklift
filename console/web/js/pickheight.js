@@ -48,7 +48,7 @@ export function heightFields(status, surface_m) {
 export function bindPickHeight(m, { editable, send }) {
   const $ = (id) => document.getElementById(id);
   const [box, sel, input, note] = ["op-height", "op-height-mode", "op-height-cm", "op-height-note"].map($);
-  const s = { open: false, refused: null, sent: null };
+  const s = { open: false, refused: null, sent: null, sends: 0, press: null };
   const status = () => m.session.realStatus;
   // A height on its way: until the status carries it nothing starts (Codex PR-7 round 2 P1-1: the truck went at the
   // height before, the new one refused).
@@ -57,8 +57,13 @@ export function bindPickHeight(m, { editable, send }) {
     if (sent && (placementOf(status())?.rev >= sent.rev || performance.now() - sent.at > SENT_MS)) s.sent = null;
     return Boolean(s.sent);
   }
+  // Whether what is pressed now was pressed before the height last went out: leaving the field for the button sends it,
+  // and a refusal can be back before that press ends (Codex PR-7 round 3 P1-1).
+  const held = () => waiting() || (s.press !== null && s.press !== s.sends);
+  for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, () => { s.press = s.sends; }, true);
   async function put(surface_m) {
     const sent = { at: performance.now() };
+    s.sends += 1;
     Object.assign(s, { sent, refused: null });
     render();
     const r = await send(surface_m).catch(() => null);
@@ -96,5 +101,5 @@ export function bindPickHeight(m, { editable, send }) {
     if (note.textContent !== n.text) note.textContent = n.text;
     note.dataset.tone = n.tone;
   }
-  return { render, waiting, reset() { Object.assign(s, { open: false, refused: null, sent: null }); } };
+  return { render, waiting, held, reset() { Object.assign(s, { open: false, refused: null, sent: null }); } };
 }
