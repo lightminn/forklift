@@ -29,6 +29,7 @@ MAP_ID = "mock-hall-1"
 MAP_RES_M, MAP_MARGIN_M = 0.05, 0.4
 SPEED_MPS, SLOW_MPS = 0.30, 0.12
 OBSERVE_S, ANSWER_LIFT_M = 2.0, 0.08
+OPERATOR_WAIT_S, RESUME_S = 10.0, 1.0  # the arbiter's grace_s; from the standstill and [이어가기] to a new pose and map
 LENS = {"c_stop_distance_m": 0.70, "lens_to_fork_tip_m": 0.30}  # where a B mission stops: the lens off the entry face
 STAND_OFF_M = 1.75  # the camera stand: this far from the pallet's centre to the rear axle
 KINDS = {"bundled": ("기본 제공 팔레트", 0.40, 0.30, "floor"), "epal6": ("유로 팔레트 EPAL 6", 0.60, 0.80, "floor"),
@@ -93,6 +94,7 @@ class OperatingVehicle(MockVehicle):
         self.placement_rev = 0
         self.put_down: list = []  # what earlier missions put down, there still (plan D8)
         self._puts = 0
+        self.wait = None  # the lost operator waited for (docs/plans/2026-12-17-operator-loss-pause.md)
         self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
         self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
         self.check = None
@@ -225,6 +227,9 @@ class OperatingVehicle(MockVehicle):
                        "start_rearms": self._latch is not None and self._latch[1:] == ("done", self.control_gen)},
             "mission": {"status": m["status"] if m else "idle", "mission_id": m["mission_id"] if m else None,
                         "phase": m["phase"] if m else None, "end_reason": self.end_reason},
+            "operator_wait": self.wait and {"left_s": max(0.0, self.wait["until"] - now), "phase": m["phase"],
+                                            **{k: self.wait[k] for k in ("id", "reason", "losses", "resume")},
+                                            "loaded": m["phase"] in ("lift", "extract", "transport", "lower")},
             "operator_request": dict(self.ask) if self.ask else None, "field_recovery": None,
             "operator_start": {"shown": True} if self.start_bound else None,
             "operator_start_binding": self.start_bound, "register_serial": self.register_serial, "still_serial": still,
@@ -469,7 +474,57 @@ class OperatingVehicle(MockVehicle):
             self.still_serial += 1
         self._was_still = self.stopped_confirmed
 
+    def _release_lease(self, reserve: bool) -> None:
+        super()._release_lease(reserve)
+        if not reserve and self.wait:
+            return self._end("failed", "real:lease_released")
+        if not reserve or not self._active():
+            return
+        if self.ask is not None:  # a stop being confirmed is not waited for: as before, the mission ends
+            return self._end("failed", "real:disconnected")
+        w = self.wait or {"id": round(self._now() * 1e9), "until": self._now() + OPERATOR_WAIT_S, "losses": 0}  # the first loss sets the time
+        self.wait = {**w, "reason": "disconnected", "losses": w["losses"] + 1, "resume": False, "since": None}
+        self.reserved["until"] = self.wait["until"]  # nobody else gets the control meanwhile
+
+    def _stop(self, source: str) -> None:
+        super()._stop(source)
+        if self.wait:
+            self._end("failed", "stop")
+
+    def _req_disarm(self, msg) -> dict:
+        if self.wait:
+            self._end("failed", "real:disarm")
+        return super()._req_disarm(msg)
+
+    def _req_mission_resume(self, msg) -> dict:
+        if self.wait is None:
+            return super()._req_mission_resume(msg)
+        if not self._mission_matches(msg):
+            return self._reply(msg, reason="invalid")
+        self.wait["resume"] = True
+        return self._reply(msg)
+
+    def _waiting(self) -> bool:
+        """The wheels stand while the operator is waited for; on once asked to, standing, and the map is new."""
+        w, now = self.wait, self._now()
+        if w is None:
+            return False
+        if now >= w["until"]:
+            phase = self.mission["phase"]
+            self._end("failed", "real:operator_lost")
+            self.mission["phase"], self._latch = phase, ("operator_lost", "failed", self.control_gen)
+            return True
+        if not (w["resume"] and self.lease and self.stopped_confirmed):
+            w["since"] = None
+            return True
+        if w["since"] is None:
+            w["since"] = now
+        if now - w["since"] >= RESUME_S:
+            self.wait = None
+        return self.wait is not None
+
     def _end(self, status: str, reason: str | None) -> None:
+        self.wait = None
         self.mission.update(status=status, reason=reason, phase=None)
         self.end_reason, self.legs, self.ask = reason, [], None
         self.applied_speed_mps = 0.0
@@ -492,7 +547,7 @@ class OperatingVehicle(MockVehicle):
     def _req_mission_cancel(self, msg) -> dict:
         out = super()._req_mission_cancel(msg)
         if out["t"] == "ack":
-            self.legs, self.ask, self.start_bound, self._plan_job = [], None, None, None
+            self.legs, self.ask, self.start_bound, self._plan_job, self.wait = [], None, None, None, None
         return out
 
     def _next_phase(self) -> None:
@@ -516,6 +571,8 @@ class OperatingVehicle(MockVehicle):
         m = self.mission
         self.applied_speed_mps = 0.0
         if m is None or m["status"] != "running":
+            return
+        if self._waiting():
             return
         m["phase_t"] += dt_s
         if self._plan_job is not None:
@@ -567,4 +624,6 @@ class OperatingVehicle(MockVehicle):
                 raise ValueError("truck_to_stand: place a pallet first")
             self.pose, self.handoff = Pose(*to), None
             return self._start_check("pallet")
+        if kind == "lose_operator":  # the page's connection breaks without its socket closing
+            return self._release_lease(reserve=True) if self.lease else None
         super().inject(kind)
