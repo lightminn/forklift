@@ -4121,10 +4121,11 @@ class MissionCore:
                 self._end_miss = key_
             elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
                     and not tracking.at_cusp and not tracking.off_path
-                    and trackers[ms.phase].remaining_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m):
+                    and trackers[ms.phase].here_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m):
                 # the last 8 mm of the way with the side outside them: nothing drives the side in there, and the
                 # permission may not let the last millimetre be crept (mock day 29704 stood 1.1 mm before its end) --
-                # the end is here, as it is for a truck on the path
+                # the end is here, as it is for a truck on the path. The way left is the present pose's: one a
+                # correction moved back drives on (Codex round 4)
                 self._end_miss, beside_ = key_, True
             c_end_ = self._end_miss == key_
         if c_end_:
@@ -4220,6 +4221,7 @@ class MissionCore:
             ms.slam_stall_ticks = 0
             row_ = {"phase": ms.phase, "position_error_m": float(tracking.position_error_m),
                     "yaw_error_rad": float(tracking.yaw_error_rad), "failure": tracking.failure,
+                    "way_left_m": trackers[ms.phase].here_to_goal_m(),  # in the insert: the depth it falls short by
                     "rear": [float(v) for v in rear], "stand_since_s": float(stand_since_)}
             rows_ = state.setdefault("endpoint_off_tolerance", [])
             if not (rows_ and rows_[-1]["phase"] == ms.phase and rows_[-1]["stand_since_s"] == row_["stand_since_s"]):

@@ -155,4 +155,7 @@ standing, the encoders' speed bound is 0.017 m/s either way, over the 0.0169 the
 
 3. **The end beside the path (3.6) begins 8 mm before it**, not at its very end: from there nothing drives the side in, and a truck on the
    path is called arrived at the same distance. The wheels go to zero, the second's stand follows, ``endpoint_off_tolerance`` is told and the
-   margin of 45 mm decides, as before.
+   margin of 45 mm decides, as before. The way left there is recorded
+   (``way_left_m``): in the insert it is depth the forks fall short by, out of the 16 mm reserve.
+
+Codex on 3 (taken): P2 the way left was the nearest there had been, so a truck a correction moved 40 mm back still ended there.
