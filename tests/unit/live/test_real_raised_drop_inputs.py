@@ -97,10 +97,14 @@ def test_a_pallet_further_in_than_its_supports_edge_is_still_gone_for():
     r = full_rig(lift_inputs=inputs())
     pl = r.loop.placement
     stand = {"id": "support-1", "pose": [2.0, 1.0, 0.0], "surface_m": 0.1, "depth_m": 0.5, "width_m": 0.6}
-    edge = 2.0 - 0.25
     for further, cut in ((-0.02, 0.0), (0.03, 0.03), (0.09, 0.05)):
-        pose, depth, width = pl._front_cut(stand, [edge + further + pl.size[0] / 2, 1.0, 0.0])  # noqa: SLF001
-        assert (depth, width) == pytest.approx((0.5 - cut, 0.6)) and pose[0] + depth / 2 == pytest.approx(2.25)
+        at = [1.75 + further + pl.size[0] / 2, 1.0, 0.0]
+        pl.stands, pl.put = [stand], [{"id": "P-S10-2", "pose": at, "surface_m": 0.1}]
+        assert ask(r, "pallet", at)[0] is None
+        got = pl.route_supports(r.loop)
+        for leg, d in (("insert", 0.5 - cut), ("extract", 0.5 - cut), ("transport", 0.5), ("return", 0.5)):  # gone round whole
+            (o,) = got.on(leg)
+            assert (o.depth_m, o.x_m + o.depth_m / 2, o.width_m) == pytest.approx((d, 2.25, 0.6)), leg
 
 
 def test_a_support_shorter_than_half_the_pallet_is_one_support():

@@ -128,7 +128,7 @@ for m in console teleop operating; do
 done
 grep -q -- "^TELEOP_DEVICE=$DEV$" "$HOME/.config/forklift-teleop/env" && grep -q -- "^CONSOLE_DEVICE=$DEV$" "$HOME/.config/forklift-console/env" \
   && grep -q -- "--bench $W/bench.json" "$HOME/.config/forklift-teleop/env" || { echo "the settings do not name the model's port"; exit 1; }
-[ -n "${MOCK_PLAY_ENTRY:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+[ -n "${MOCK_PLAY_ENTRY:-}${MOCK_TWO_SPOTS:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
 bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }

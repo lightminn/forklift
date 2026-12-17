@@ -89,13 +89,19 @@ def test_a_stand_is_met_by_what_is_low_enough(monkeypatch):
     monkeypatch.setattr(judge_two.world, "STANDS", [(1.5, 0.0, 0.0, 0.1, 0.25, 0.25)])
     rows = lambda *x_lift: np.array([[k * S, x, 0, 0, 0, 0, 0, z] for k, (x, z) in enumerate(x_lift)], float)  # noqa: E731
     up = {"event": "lifted", "mono_ns": 0, "taken": True, "pallet_in_rear": REL}
-    down = {"event": "lowered", "mono_ns": 2 * S, "surface_m": 0.1}
+    down = {"event": "lowered", "mono_ns": 2 * S, "surface_m": 0.1, "pallet": [1.5, 0.0, 0.0]}
     (r,) = judge_two.stands(rows((-1, .24), (0, .24), (0, .15), (0, .1), (0, .1), (0, .1), (0, .1), (0, .1), (0, .1), (-1, .1), (-1, 0)),
                             [up, down, {"event": "forks_out", "mono_ns": 9 * S}])
     assert r["body_m"] == pytest.approx(0.32) and r["forks_m"] == pytest.approx(0.96) and r["load_m"] is None
     assert r["forks_over_it_m"] == [0.0, 0.0]
     (r,) = judge_two.stands(rows((-1, .12), (0, .12), (0, .0), (0, 0)), [up, down])
     assert r["forks_m"] == 0.0 and r["load_m"] == 0.0 and "forks_over_it_m" not in r
+    half = judge_two.world.FORK_Y[0] - judge_two.world.FORK_Y[1] - 0.01  # between the blades
+    monkeypatch.setattr(judge_two.world, "STANDS", [(1.2, 0.0, 0.0, 0.1, 0.1, half), (4.0, 0.0, 0.0, 0.1, 0.25, 0.25)])
+    between, other = judge_two.stands(rows(*[(0, 0.1)] * 9), [up, down, {"event": "forks_out", "mono_ns": 8 * S}])
+    assert between["forks_m"] is None and "forks_over_it_m" not in other  # put on neither
+    (between, _other) = judge_two.stands(rows((0, 0), (0, 0)), [])
+    assert between["forks_m"] == pytest.approx(0.01, abs=1e-3)
 
 
 def test_a_touch_between_two_tenths_of_a_second_counts():

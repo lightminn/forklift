@@ -217,6 +217,12 @@ class Support:
     width_m: float
     height_m: float
     role: str = "left"
+    ahead_m: float = 0.0  # what of its front edge is before the pallet's face: the straights of the pick leave it out
+
+    def seen(self, leg: str, body_only: bool) -> OtherPallet:
+        cut = self.ahead_m if leg in ("insert", "extract") else 0.0
+        return OtherPallet(self.name, self.x_m + cut / 2 * math.cos(self.yaw_rad), self.y_m + cut / 2 * math.sin(self.yaw_rad),
+                           self.yaw_rad, self.depth_m - cut, self.width_m, body_only=body_only)
 
 
 OVER_SUPPORT_M = 0.065  # the carried pallet's underside this far above a support passes over it (``LiftPlan``'s rise)
@@ -243,7 +249,7 @@ class SupportsOnRoute:
             else:  # extract, transport, delivery: a straight out of or in over the job's own support is not gone round
                 over = {"extract": "pick", "delivery": "drop"}.get(leg, "-") in s.role \
                     or self.rides_m - s.height_m >= OVER_SUPPORT_M - 1e-9
-            out.append(OtherPallet(s.name, s.x_m, s.y_m, s.yaw_rad, s.depth_m, s.width_m, body_only=over))
+            out.append(s.seen(leg, over))
         return tuple(out)
 
 

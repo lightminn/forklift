@@ -21,6 +21,9 @@ import world  # noqa: E402
 PALLET_HALF = (judge.HALF_D, judge.HALF_W)  # the world's pallet along and across its entry
 TRUCK = tuple(((front + back) / 2, 0.0, 0.0, (front - back) / 2, half) for back, front, half in (judge.BODY, judge.FORKS))
 HOME_M, HOME_DEG = 0.10, 5.0  # a truck this near where it started is home
+# the two blades apart: what stands between them is not met
+BLADES = tuple(((world.FORK_TIP_M + judge.FORKS[0]) / 2, side * world.FORK_Y[0], 0.0, (world.FORK_TIP_M - judge.FORKS[0]) / 2,
+                world.FORK_Y[1]) for side in (1, -1))
 OUT_S = 2.0  # past the tips' leaving the face: from here the forks count against the pallet too
 
 
@@ -73,7 +76,7 @@ def stands(truth, events) -> list:
     out, low = [], truth[:, 7] + world.BLADE_BOTTOM_M if truth.shape[1] > 7 else None
     for x, y, yaw, h, half_d, half_w in world.STANDS:
         rect = [(x, y, yaw, half_d, half_w)]
-        row = {"surface_m": h, "body_m": gap(truth, TRUCK[:1], rect), "forks_m": gap(truth[low < h], TRUCK[1:], rect)}
+        row = {"surface_m": h, "body_m": gap(truth, TRUCK[:1], rect), "forks_m": gap(truth[low < h], BLADES, rect)}
         up = None
         for e in events:
             if e["event"] == "lifted" and e["taken"]:
@@ -83,7 +86,7 @@ def stands(truth, events) -> list:
                 g = gap(rows[rows[:, 7] - world.PLACED_LIFT_M < h - 0.005], [(*up["pallet_in_rear"], *PALLET_HALF)], rect)
                 row["load_m"] = min((v for v in (row.get("load_m"), g) if v is not None), default=None)
                 up = None
-                if e.get("surface_m") == h:
+                if e.get("surface_m") == h and _outside(np.array([e["pallet"][:2]]), (x, y, yaw), (half_d, half_w))[0] == 0.0:
                     ends = [o["mono_ns"] for o in events if o["event"] == "forks_out" and o["mono_ns"] > e["mono_ns"]]
                     lifts = truth[(truth[:, 0] > e["mono_ns"] + 5e9) & (truth[:, 0] <= min(ends, default=0)), 7]
                     if len(lifts):

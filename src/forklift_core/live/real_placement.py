@@ -250,13 +250,12 @@ class MapPlacement:
                     "pose": support_pose(it["pose"], self.size[0], depth), "surface_m": height,
                     "depth_m": depth, "width_m": width}]
 
-    def _front_cut(self, stand: dict, pallet) -> tuple:
-        """(pose, depth, width) of a recorded support without what little of it sticks out before the pallet's face."""
+    def _ahead_m(self, stand: dict, pallet) -> float:
+        """How much of a recorded support's front sticks out before the face of the pallet on it, ``ENTRY_CUT_M`` at most."""
         x, y, yaw = (float(v) for v in stand["pose"])
-        depth, c, s = float(stand["depth_m"]), math.cos(yaw), math.sin(yaw)
         face = [float(pallet[k]) - self.size[0] / 2 * f(float(pallet[2])) for k, f in ((0, math.cos), (1, math.sin))]
-        cut = min(max((face[0] - x) * c + (face[1] - y) * s + depth / 2, 0.0), ENTRY_CUT_M, depth / 2)
-        return (x + cut / 2 * c, y + cut / 2 * s, yaw), depth - cut, float(stand["width_m"])
+        out = (face[0] - x) * math.cos(yaw) + (face[1] - y) * math.sin(yaw) + stand["depth_m"] / 2
+        return min(max(out, 0.0), ENTRY_CUT_M, stand["depth_m"] / 2)
 
     def route_supports(self, loop):
         """The supports for the plans of the job placed now (raised drop 5): the two it uses and what earlier jobs left,
@@ -277,11 +276,12 @@ class MapPlacement:
                     own.append(it["pose"])
                     continue
             depth, width = self.support_size[item]
-            pose = support_pose(it["pose"], self.size[0], depth)
+            pose, ahead = support_pose(it["pose"], self.size[0], depth), 0.0
             if same is not None:
-                pose, depth, width = self._front_cut(same, it["pose"])
+                pose, depth, width = (float(v) for v in same["pose"]), float(same["depth_m"]), float(same["width_m"])
+                ahead = self._ahead_m(same, it["pose"])
             own.append(it["pose"])
-            out.append(Support(f"{item}_support", *pose, depth, width, height, role))
+            out.append(Support(f"{item}_support", *pose, depth, width, height, role, ahead))
         out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
                         float(p["surface_m"])) for p in self.stands if not any(stands_on(p, at, self.size) for at in own)]
         if not out:
