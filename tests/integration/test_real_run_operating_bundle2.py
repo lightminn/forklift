@@ -179,3 +179,53 @@ def test_the_assembly_warnings_reach_the_record_stderr_the_status_and_the_panel(
         assert sorted((w["file"], w["key"]) for w in pre["warned"]) == sorted(keys)
         assert "C5" not in pre["passed"] and "C12" not in pre["passed"] and "C1" in pre["passed"]
         assert code == 0, _explain(run)
+
+
+
+
+def test_a_start_25_cm_before_the_pallet_backs_off_and_comes_in(mcu_model, tmp_path):
+    """docs/plans/2026-12-17-gap-correction.md: where the truck was stopped to tape the gaps it is started again. The
+    first plan's reverse (0.6 m) ends inside the D5 lead, so it is planned once more with the straight past the lead
+    (``known_approach_lead_retry``): it is adopted, told on the console five seconds before the ARM, and the truck rolls
+    back that far and then forward. It needs 1.1 m of surveyed floor behind the rear axle (the overhang is 0.17 m)."""
+    site = Site(tmp_path / "site", bounds=[-1.5, 6.0, -2.5, 2.5])
+    pose = (1.84, 0.0, 0.0)  # its face 25 cm before the tips (1.29 + 0.25 + 0.6 / 2)
+    with operating(mcu_model, tmp_path, site, duration_s=180) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        xs = []  # the odometry's forward travel along +x, read off the console's status
+
+        def rolled(cond, timeout):
+            end = time.monotonic() + timeout
+            while time.monotonic() < end and c.status.get("mission", {}).get("status") != "idle":
+                at = ((c.status.get("map") or {}).get("pose") or {}).get("x_m")
+                if at is not None:
+                    xs.append(at)
+                if xs and cond(xs):
+                    return True
+                time.sleep(0.05)
+            return False
+
+        try:
+            _ready_to_submit(c)
+            reg = _register_at(c, pose)
+            assert _confirm_pallet(c, reg)["t"] == "ack"
+            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
+                      targets_revision=reg["targets_revision"])
+            assert r["t"] == "ack", r
+            c.wait(lambda s: s["mission"]["status"] == "running", 60)
+            done = rolled(lambda v: min(v) < -0.75 and v[-1] > min(v) + 0.2, 110)
+        finally:
+            code = _close(run, c)
+        rows = run.rows()
+        path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path"]
+        assert path and "case_a:approach_reverse" in path[0]["reasons"], _explain(run)
+        assert path[0]["planned_again"] is True, path[0]
+        assert path[0]["reverse_m"] == pytest.approx(0.86, abs=0.1), path[0]
+        assert done and min(xs) == pytest.approx(-path[0]["reverse_m"], abs=0.1), (min(xs), xs[-1], path[0], _explain(run))
+        shown = _events(rows, "case_a_view_published")
+        arm = [w for w in _events(rows, "frame_written") if w["kind"] == "ARM"]
+        assert shown and arm and (arm[0]["written_ns"] - shown[0]["mono_ns"]) / 1e9 >= 5.0, (shown[:1], arm[:1])
+        back, ahead = _moving(rows, -1), _moving(rows, 1)
+        assert back and ahead and back[0]["written_ns"] < ahead[0]["written_ns"], _explain(run)
+        assert code == 0, _explain(run)

@@ -75,16 +75,20 @@ def answer_all(c, run, state, timeout_s):
     raise AssertionError(f"not ended in {timeout_s} s; asked {asked}; status {c.status}")
 
 
-def test_a_conveyor_pick_is_put_on_the_floor(mcu_model, tmp_path):
+@pytest.mark.parametrize("chosen", ["in the job file", "during the run"])
+def test_a_conveyor_pick_is_put_on_the_floor(mcu_model, tmp_path, chosen):
+    """``during the run`` (map placement D9): the job file says the floor, the operator gives the height on the page."""
+    live = chosen == "during the run"
+    job = REPO / "config/real/s10a_hil.yaml" if live else raised_s10a(tmp_path)
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S,
-                 extra_args=[*args_for(state), "--s10a", str(raised_s10a(tmp_path))], mode="default")
+                 extra_args=[*args_for(state), "--s10a", str(job)], mode="default")
     code, forced = None, False
     outer = time.monotonic() + FULL_DURATION_S + 180
     with session(run) as c, explained(run):
-        start_s10(c, answer=False)
+        start_s10(c, answer=False, surface_m=PICK_M if live else None)
         asked = answer_all(c, run, state, outer - time.monotonic())
         try:
             code = run.finish(signal.SIGTERM, timeout=60)  # the delivery is closed: the return is not judged here

@@ -86,8 +86,14 @@ FLOWS = {
     # map placement (docs/plans/2026-12-17-map-placement.md): place, and a typed pose that goes the same way
     ("src/forklift_core/live/real_loop.py", "self.placement.request(self, msg)"): (
         "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"request"}))]),
+    ("src/forklift_core/live/real_loop.py", "self.placement.register(self, msg['pallet_id'], msg['pose'])"): (
+        "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"request"}))]),
     ("src/forklift_core/live/real_placement.py", "why"): (
         "call", "place_pallet", [("src/forklift_core/live/real_placement.py", frozenset({"place_pallet"}))]),
+    # map placement D9: the pick height; the lift plan's own reasons are read in the test below
+    ("src/forklift_core/live/real_placement.py", "no_height"): (
+        "call", "_height_why", [("src/forklift_core/live/real_placement.py", frozenset({"_height_why"}))]),
+    ("src/forklift_core/live/real_placement.py", "self._lift_in.refusal(surface_m)"): ("direct", None, []),
     ("src/forklift_core/live/real_placement.py", "refused"): [  # on the forks, by the gaps (plans 2026-12-17)
         ("call", name, [("src/forklift_core/live/real_placement.py", frozenset({"_on_forks", "_by_gaps", "_truck_stood"}))])
         for name in ("_measured", "_truck_stood")],
@@ -293,6 +299,13 @@ def test_every_reason_a_vehicle_can_refuse_with_has_a_text():
     assert not unknown, f"run-time refusal reasons with no rule in FLOWS: {unknown}"
     missing = sorted(r for r in found if not explained(r, table()))
     assert not missing, missing
+
+
+def test_every_pick_height_refusal_has_a_text():
+    source = "".join((ROOT / f"src/forklift_core/{p}").read_text() for p in ("live/real_lift_plan.py", "mission/lift_plan.py"))
+    reasons = {f"lift_plan:{r}" for r in re.findall(r'LiftPlanRefused\("(\w+)"', source)}
+    reasons |= set(re.findall(r'"((?:lift_plan|precondition):[\w:]+)"', source))
+    assert len(reasons) >= 4 and [r for r in reasons if not explained(r, table())] == []
 
 
 def test_the_scan_reaches_through_the_flows_and_the_fake_vehicle():

@@ -744,8 +744,10 @@ class RealLoop:
         self._gate_figs: dict | None = None
         self._plan_start_rear = None
         self.case_a_view: dict | None = None
+        self.case_a_no_room: dict | None = None  # the last start refused for no way back: {need_m, push_m, pallets}
         self._prepare: dict | None = None  # the preparation under way: its mission, start, dropped plans, last row
         self._case_a_paths: tuple = ()
+        self._reverse_notice: list | None = None  # [mission id, since ns: its reversing approach on the channel]
         self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
@@ -1398,7 +1400,8 @@ class RealLoop:
             if core.commands.status in ("accepted", "preparing", "running", "paused", "resuming", "held",
                                         "cancelling", "recovering"):
                 return "mission_active", {}
-            if msg["pallet_id"] not in core.targets.pallets:
+            placing = self.placement is not None and "candidate_id" not in msg and self.placement.names(msg["pallet_id"])
+            if msg["pallet_id"] not in core.targets.pallets and not placing:
                 return "unknown_pallet", {}
             if "candidate_id" in msg:
                 if self.recognition is None:
@@ -1406,9 +1409,8 @@ class RealLoop:
                 self._rec_boundary()  # round 2 P2-3
                 self._handoff_guard(now_ns)  # 10b-3a: a moved handoff is dropped before a C registers on it
                 return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
-            if self.placement is not None and msg["pallet_id"] == self.placement.pallet_id:
-                msg = {"item": "pallet", "id": msg["pallet_id"], "pose": msg["pose"]}  # the numbers are a placing too
-                return self.placement.request(self, msg)
+            if placing:
+                return self.placement.register(self, msg["pallet_id"], msg["pose"])
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required() and self.recognition is None:
                 return None, {"targets_revision": rev_}
@@ -1676,6 +1678,7 @@ class RealLoop:
             "run_left_s": None if not self.operating or self.run_ends_ns is None
             else max(0, -((int(now_ns) - int(self.run_ends_ns)) // 10 ** 9)),  # rounded up: 0 is over
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
+            "case_a_no_room": self.case_a_no_room,
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "plan_wait": self._plan_wait_view(self._t(now_ns)),
@@ -1684,12 +1687,28 @@ class RealLoop:
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
         }
 
+    def set_pick_lift(self, lift) -> None:
+        """Map placement D9: the next pick's plan, whole -- the core's targets, the tips' geometry, the pallet
+        confirmation's load. Between missions only (``MapPlacement.request``)."""
+        self.raised_lift, self.core.options.lift_plan = lift, lift.plan
+        if self.operator_load is not None:
+            load = {k: v for k, v in self.operator_load.items() if k not in ("carry_m", "pick_surface_m")}
+            if lift.plan is not None:
+                load.update(carry_m=float(lift.plan.carry_command_m), pick_surface_m=float(lift.plan.pick_m))
+            self.operator_load = load
+
+    def record_pick_lift(self) -> None:
+        """The plan this pick goes by from here on, in the record: none for one off the floor."""
+        plan = self.core._raised_plan()  # noqa: SLF001
+        self._emit({"t": "lift_plan", "ns": int(self.clock()), "pick_m": 0.0 if plan is None else float(plan.pick_m),
+                    "lift_plan": None if plan is None or self.raised_lift is None else self.raised_lift.record})
+
     def start_warnings(self, t: float) -> None:
         """PR-c2 (plan row 4b): a full transport whose row-4b approval cannot free a cargo state's scans on the board of
         now -- none written, or one bound to another boot, origin, epoch, calibration or LiDAR file, or its terms
         unmeasured (``InsideFreeGate.start_issues``, Codex PR-c2 impl round 2 P2) -- goes on with the existing obstacle
         handling over the body: one ``layer_inside_free_unconfirmed`` warning naming those states and why."""
-        lift_ = self.raised_lift
+        lift_ = self.raised_lift if self.core._raised_plan() is not None else None  # noqa: SLF001 -- this pick's (D9)
         for w in ([] if lift_ is None else lift_.warnings):
             # 17-a (plan 1.3): a raised pick goes on with what is not proven named
             self.warn(t, w["kind"], {k: v for k, v in w.items() if k != "kind"}, key=("lift", "plan"))
@@ -4089,10 +4108,16 @@ class RealLoop:
             self._status_results = n_results
             try:
                 self.channels.put(None, self.real_status(now_ns))  # 5c-1: the console's real fields (design 5)
+                out_ns, n_ = int(self.clock()), self._reverse_notice  # one time for the record, the notice and its limit
                 if view_key != self._view_sent and view_ is not None:
-                    self._emit({"t": "case_a_view_published", "mission_id": view_["mission_id"],
-                                "mono_ns": int(self.clock())})
+                    self._emit({"t": "case_a_view_published", "mission_id": view_["mission_id"], "mono_ns": out_ns})
+                    if n_ is not None and n_[0] == view_["mission_id"] and n_[1] is None:
+                        n_[1] = out_ns
                 self._view_sent = view_key
+                h_ = self._rate_hold
+                if h_ is not None and not h_[2] and out_ns - h_[1] <= RATE_HOLD_S * 1e9 \
+                        and self._arm_hold_reason(now_ns) == "reverse_notice_unpublished":
+                    self._rate_hold = (h_[0], h_[1], True)  # out in time, the rest met: only its own seconds are left
             except Exception:  # noqa: BLE001 -- a status the console misses is not a reason to stop
                 pass
         return rec
@@ -4103,7 +4128,8 @@ class RealLoop:
         restart it) and its deadline is judged before a verdict may release it (impl r2 P2-3). While it holds, the work
         clocks stand still (impl r2 P2-1) and the host's lift ramp does not step (``ramp_hold``, impl r2 P2-2)."""
         cmds, permit = self.core.commands, self.permit
-        pending = (((self.rate is not None and self.rate.strict) or self.handover is not None)
+        pending = (((self.rate is not None and self.rate.strict) or self.handover is not None
+                    or self._reverse_notice is not None)
                    and cmds.status == "running"
                    and cmds.adopted_id == cmds.mission_id and ms.phase == "approach"
                    and self.adopted_for != cmds.mission_id and permit.state == ra.OFF)
@@ -4118,19 +4144,23 @@ class RealLoop:
             self._rate_hold = hold = (cmds.mission_id, int(now_ns), False)
         if hold is None:
             return False
+        why = self._arm_hold_reason(now_ns)
         if not hold[2] and now_ns - hold[1] > RATE_HOLD_S * 1e9:
             self._rate_hold = None
             # closes the hold's wait too; the reason is the hold's own (the clock rate first, then the hand-over)
-            cmds.terminate("cancelled", t, self._arm_hold_reason(now_ns) or "clock_rate_unverified")
+            cmds.terminate("cancelled", t, why or "clock_rate_unverified")
             self._rate_wait = None
             return True
-        if self._arm_hold_reason(now_ns) is None:
+        if why is None:
             # verified (or out of range: the ARM's readiness latches it) within the deadline: released, the deadline no
             # longer counts while another wait keeps the ARM back
             self._rate_hold = (hold[0], hold[1], True)
             return False
-        if hold[2]:
-            self._rate_hold = hold = (hold[0], hold[1], False)  # a boot change took the verdict back: waiting again
+        # a reversing approach already on the channel has only its own seconds left: the limit, for what may never come,
+        # was kept. Otherwise it counts (again: a boot change took the verdict back)
+        shown = why == "reverse_notice_unpublished" and self._reverse_notice[1] is not None
+        if hold[2] != shown:
+            self._rate_hold = hold = (hold[0], hold[1], shown)
         if not (cmds.waits and cmds.waits[-1][1] is None):
             cmds.begin_wait(t)
             self._rate_wait = cmds.waits[-1]
@@ -4159,7 +4189,8 @@ class RealLoop:
         cmds, r = self.core.commands, self._start_retry
         if r is None:
             return None
-        if self._rate_hold is not None and not self._rate_hold[2]:
+        if self._rate_hold is not None and self._arm_hold_reason(now_ns) in ("clock_rate_unverified",
+                                                                             "handover_unconfirmed"):
             r["since_ns"] = int(now_ns)  # the clock rate's (or the hand-over's) hold keeps the ARM, on its own limit
         armed = self.permit.state in (ra.READY, ra.DRIVING)
         gone = cmds.status != "running" or cmds.mission_id != r["mission_id"]
@@ -4173,11 +4204,15 @@ class RealLoop:
         return r["why"] if late and not (armed or gone) else None
 
     def _arm_hold_reason(self, now_ns: int) -> str | None:
-        """What holds a submitted mission's ARM: the clock-rate verdict (D3), then the hub's hand-over stand."""
+        """What holds a submitted mission's ARM: the clock-rate verdict (D3), then the hub's hand-over stand, then the
+        notice of an approach that backs up."""
+        notice = self._reverse_notice_on(now_ns)  # read first: its seconds run beside the others'
         if self.rate is not None and self.rate.strict and self.rate.waiting():
             return "clock_rate_unverified"
         if self.handover is not None and self.handover.motion_hold(int(now_ns)) is not None:
             return "handover_unconfirmed"
+        if notice:
+            return "reverse_notice_unpublished"  # as an end: the view never went out within the hold's limit
         return None
 
     def _rate_latch(self, now_ns: int) -> None:
@@ -4898,6 +4933,18 @@ class RealLoop:
 
     VIEW_SPACING_M = 0.05
     VIEW_MAX_POSES = 400
+    REVERSE_NOTICE_S = 5.0  # the adopted approach backs up: shown this long before the ARM, which then goes by itself
+
+    def _reverse_notice_on(self, now_ns: int) -> bool:
+        """The running mission's approach reverses and its view has been on the console's channel for less than
+        REVERSE_NOTICE_S, or is not there yet (lead 2026-12-17: the operator can clear the rear or cancel; no answer
+        is asked)."""
+        n = self._reverse_notice
+        if n is None or n[0] != self.core.commands.mission_id:
+            return False
+        if n[1] is None and not self._view_unsent():
+            n[1] = int(now_ns)
+        return n[1] is None or now_ns - n[1] < self.REVERSE_NOTICE_S * 1e9
 
     def case_a_adopted(self, t: float, plan, check, segment) -> None:
         """Refusal bundle 2 (plan 1.2, 4): the operating A adoption passed its structural checks -- the approach's first
@@ -4910,7 +4957,11 @@ class RealLoop:
         if check.warnings:
             self.warn(t, "case_a_path", {"reasons": list(check.warnings), "stage": f["stage"],
                                          "max_off_m": float(f["max_off_m"]), "half_m": float(f["half_m"]),
-                                         "reverse_m": float(f["reverse_m"])})
+                                         "reverse_m": float(f["reverse_m"]),
+                                         "reverse_after_m": f.get("reverse_after_m"),
+                                         "planned_again": bool(f.get("planned_again")),
+                                         "starts_after_s": self.REVERSE_NOTICE_S if f["reverse_m"] > 0.0 else 0.0})
+        self._reverse_notice = [mid, None] if f["reverse_m"] > 0.0 else None
         poses = []
         for name in ("approach", "insert"):
             stage = getattr(plan, name)
@@ -4933,7 +4984,11 @@ class RealLoop:
             poses = [poses[i] for i in sorted(must | pick)]
         self.case_a_view = {"mission_id": mid, "adopted_s": float(t), "poses": poses,
                             "corridor": [[float(v) for v in segment[0]], [float(v) for v in segment[1]]],
-                            "half_m": float(f["half_m"]), "breach": list(check.warnings) or None}
+                            "half_m": float(f["half_m"]), "breach": list(check.warnings) or None,
+                            # what the operator is told before the ARM: here, not in the last few warnings
+                            "reverse": None if self._reverse_notice is None else {
+                                "reverse_m": float(f["reverse_m"]), "reverse_after_m": f.get("reverse_after_m"),
+                                "starts_after_s": self.REVERSE_NOTICE_S}}
         self._case_a_paths = (self.core.paths.get("approach"), self.core.paths.get("insert"))
 
     def _case_a_view_now(self) -> dict | None:
@@ -5003,7 +5058,10 @@ class RealLoop:
             return  # latched already: its DISARM is retried every 100 ms, not renewed each tick (round 2 P2-2)
         # a mission the permit does not collect yet (before its ARM) ends with any latch, whatever the cause (5a,
         # Codex impl round 6 P2-2): read before the latch moves the permit off OFF
-        before_arm = self.real_layer is not None and self._before_arm()
+        # -- one paused before its ARM too: neither the permit collects it nor would it end (Codex 2026-12-17)
+        before_arm = self.real_layer is not None and (self._before_arm() or (
+            self.core.commands.status == "paused" and self.permit.state == ra.OFF
+            and self.adopted_for != self.core.commands.mission_id))
         # the DISARM is tried before the arbiter's stop and the collection (4b design 7)
         self._bind_permit(now_ns)
         try:
@@ -5490,7 +5548,8 @@ class RealLoop:
             self._emergency(now_ns, f"pre_arm:{expired_}")
             return
         rate_held = self._rate_hold_step(now_ns, t, ms)
-        held = arm_due and self.parent_read_gate is not None and self.parent_read_gate.hold_arm()
+        held = (arm_due and not self._reverse_notice_on(now_ns) and self.parent_read_gate is not None
+                and self.parent_read_gate.hold_arm())
         if not held:
             self._parent_hold_since_ns = None
         else:
