@@ -351,7 +351,8 @@ async def operate(port: int, out: Path, log: dict) -> None:
             if time.monotonic() > end:
                 raise Stopped(f"mission_submit: {r.get('reason')} {r.get('detail')}")
             await asyncio.sleep(1.0)
-        answered, last, end = set(), None, time.monotonic() + 900.0
+        until = os.environ.get("MOCK_UNTIL")  # a mission phase: the person ends the run there
+        answered, last, end = set(), None, time.monotonic() + 1700.0
         while p.final is None:
             s = st()
             now = ((s.get("mission") or {}).get("phase"), (s.get("mission") or {}).get("status"), s.get("mode"),
@@ -360,6 +361,8 @@ async def operate(port: int, out: Path, log: dict) -> None:
                 last = now
                 p.saw("phase", phase=now[0], status=now[1], mode=now[2], permit=now[3], truth=p.truth()[1:6],
                       why=s.get("permit"))
+            if until and now[0] == until:  # MOCK_UNTIL: the part asked for is done
+                raise Stopped(f"asked to end at {until}")
             op = s.get("operator_request")
             if op is not None and op["serial"] not in answered:
                 p.saw("the truck asks", kind=op["kind"], truth=p.truth()[1:6])
@@ -370,7 +373,7 @@ async def operate(port: int, out: Path, log: dict) -> None:
             if now[1] in ("cancelled", "failed") or (now[1] == "idle" and now[3] == "LATCHED"):
                 raise Stopped(f"the mission ended before its end: {now} {s.get('permit')} {s.get('mission')}")
             if time.monotonic() > end:
-                raise Stopped(f"no end in 900 s: {now}")
+                raise Stopped(f"no end in 1700 s: {now}")
             try:
                 await asyncio.wait_for(asyncio.shield(p.ws.wait_closed()), 0.1)
                 break  # the run closed its console

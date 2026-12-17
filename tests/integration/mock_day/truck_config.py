@@ -58,6 +58,21 @@ def fill() -> None:
     (REAL / "lidar.yaml").write_text(yaml.safe_dump(lidar, sort_keys=False))
 
 
+def play_entry(half_rad: float) -> None:
+    """``MOCK_PLAY_ENTRY``: what rows 4 / 4a of the order sheet would enter for the model's own steering play (the same
+    half both ways, ``world.py --model-arg=--steer-play``): the compensation on in every condition."""
+    d = yaml.safe_load((REAL / "vehicle.yaml").read_text())
+    d["steering_control"]["play_compensation"] = {
+        "mode": "fixed", "half_up_rad": half_rad, "half_down_rad": half_rad, "full_play_upper_rad": 2 * half_rad,
+        "mechanism_end_rad": 0.529,
+        "conditions": ["unloaded_forward", "unloaded_reverse", "loaded_forward", "loaded_reverse"],
+        "evidence": {"record": "mock_day", "e_up_rad": 0.005, "e_down_rad": 0.005,
+                     "cross_check": {"complete": True, "crossed": True, "at_cap": False, "uncrossed_m": 0.0,
+                                     "mismatch_m": 0.0}, "lead_agreement": "mock day"},
+        "provenance": {"source": "mock_day", "measured": True, "until": "remeasured"}}
+    (REAL / "vehicle.yaml").write_text(yaml.safe_dump(d, sort_keys=False))
+
+
 class Truck(op.Site):
     """The operating test's site with this checkout's own files and the S10-A the registration wrote."""
 
@@ -78,6 +93,8 @@ def main() -> int:
     if sys.argv[1:] == ["day1"]:
         day1()
     elif len(sys.argv) == 3 and sys.argv[1] == "s10":
+        if os.environ.get("MOCK_PLAY_ENTRY"):
+            play_entry(float(os.environ["MOCK_PLAY_ENTRY"]))
         truck = Truck(sys.argv[2])
         truck.write_record(truck.full_record())
         (Path(os.environ["MOCK_DAY_BENCH"]).parent / "truck_s10.yaml").write_bytes(truck.record.read_bytes())

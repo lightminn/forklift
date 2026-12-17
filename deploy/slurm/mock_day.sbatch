@@ -9,7 +9,7 @@
 # drive, unload, return -> complete. Run from a throw-away copy of the repository (no .git: its config/real is
 # rewritten). The launch scripts of deploy/jetson, the build and the registration run as on the truck; what differs is
 # in the plan's table. Wall-clock: no measurement job beside it.
-#   [MOCK_ARGS="--model-arg=--steer-play --model-arg=0.0585:0.0585"] [MOCK_PALLET=3.0,0.05,0] sbatch -o <dir>/%j.log deploy/slurm/mock_day.sbatch DIR
+#   [MOCK_ARGS="--model-arg=--steer-play --model-arg=0.0585:0.0585"] [MOCK_PLAY_ENTRY=0.0585] [MOCK_PALLET=3.0,0.05,0] sbatch -o <dir>/%j.log deploy/slurm/mock_day.sbatch DIR
 # DIR (short: a socket path under it must fit 107 bytes) gets home/ (the truck's ~), steps.tsv (step, exit, seconds),
 # the world's truth and every log. Steps after a failed one still run where they can (STOP_AT_FIRST=1: they do not).
 set -u
