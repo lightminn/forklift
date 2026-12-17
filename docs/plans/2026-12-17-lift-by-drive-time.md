@@ -42,7 +42,7 @@
 
 `config/real/lift_timed.yaml`: `up_duty`·`down_duty`(잰 duty; 다른 duty 로 움직이면 경고), `up_mps`·`down_mps`(짐 실은 값이 있으면 함께), `start_delay_s`, `top_m`, `battery_v`, `sink_m_per_min`, `measured`. `vehicle.yaml` 에 넣지 않는 까닭: C2·C13 기록이 그 파일 전체의 해시에 묶여, 속도를 고칠 때마다 정지 시험 기록이 무효가 된다.
 
-도구 `tools/hwday/lift_timed.py`: 원격조종 기록에서 누른 시간을 읽고 줄자 값(cm)을 받아 직선을 맞춰 이 파일을 쓴다. 원격조종 R1/L1 은 센서가 없을 때 열린 루프로 움직인다(지금은 다회전 이미지의 L1 만).
+도구 `tools/hwday/lift_timed.py`: 원격조종 기록에서 누른 시간을 읽고 줄자 값(cm)을 받아 직선을 맞춰 이 파일을 쓴다. 원격조종 R1/L1 은 제품 문자열에 `ol=1` 이 있는 보드에서 센서가 없을 때 열린 루프로 움직인다. duty 는 무장할 때마다 이 파일에서 읽는다. 모터가 반대로 돌면 `reverse: true` 로 뒤집는다(다시 굽지 않는다). 원격조종에는 바닥 확인이 없으므로 높이는 보이지 않는다.
 
 ## 4. PR 3 — 자율 루프
 

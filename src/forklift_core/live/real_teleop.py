@@ -25,12 +25,15 @@ from forklift_core.mcu_link.messages import (
 )
 from forklift_core.safety.real_watch import current_skip
 from forklift_core.plant.bringup import Sample
+from forklift_core.plant.lift_timed import LiftPress
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
 from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
 from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
-from forklift_core.live.teleop_lift import LIFT_AFTER_WHEELS_S, LIFT_JOG_HI_M, LIFT_JOG_LO_M, LiftStep, TeleopLiftJog
+from forklift_core.live.teleop_lift import (
+    LIFT_AFTER_WHEELS_S, LIFT_JOG_HI_M, LIFT_JOG_LO_M, OPEN_LOOP, LiftStep, TeleopLiftJog,
+)
 from forklift_core.live.teleop_parts import MISSING, OK, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
@@ -856,7 +859,7 @@ class TeleopBridge:
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
                  obstacle_advisory: bool = False,
                  lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
-                 lift_lower_calibration: int | None = None, raw_of=None, handover=None) -> None:
+                 lift_lower_calibration: int | None = None, lift_press=None, raw_of=None, handover=None) -> None:
         self.link, self.arbiter = link, link.a
         # the console hub's hand-over gate (handover_gate; plan 2026-12-10-console-hub 3): a hub-started session holds
         # every ARM -- the DEGRADE exception included -- and its automatic DISARM until its own connection saw a stand
@@ -951,6 +954,15 @@ class TeleopBridge:
         # bridge from the link's opening); None: this session never lowers
         self.lift_lower_calibration = lift_lower_calibration
         self.lift_lower_board = False
+        # lift by drive time (docs/plans/2026-12-17-lift-by-drive-time.md 3): a board that names ``ol=1`` raises (R1)
+        # and lowers (L1) a lift its sensor cut, multi-turn or not, at the duties ``lift_press()`` gives -- read again
+        # at every arming, so the operator's next try needs no restart
+        self.lift_open_board = False
+        self._press_source = lift_press
+        self.lift_press = LiftPress() if lift_press is None else lift_press()
+        self._press_arm: tuple | None = None
+        self._press_dir = 0  # the way of the press in force: +1 R1, -1 L1
+        self._raise_why: str | None = "board_no_raise"
         self._lower_frames: list = []  # the lowering DRIVEs queued in this press: dropped when it ends
         self._lower_why: str | None = "unsupported"
         # a press that ended while L1 stayed down (a stop, a blocker, R1 alongside, lift off -> on) does not start again
@@ -1033,6 +1045,8 @@ class TeleopBridge:
                 self._lift_cut = (st.boot_id, st.arm_gen)  # the firmware keeps the axis cut for this arming (1.3)
         if self.lift_jog is not None:
             self.lift_jog.arming((st.boot_id, st.arm_gen) if st.mode == Mode.ARMED else None)
+            if st.mode == Mode.ARMED:
+                self._read_press((st.boot_id, st.arm_gen))
             self.lift_jog.observe(st)
 
     # ------------------------------------------------------------------ the host's freshness source (D5 3.3a)
@@ -2091,14 +2105,24 @@ class TeleopBridge:
             return "motion_held"
         return self._stopped_above()
 
-    def _lower_blocker(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
-        """Why L1 may not lower the lift open loop this cycle (None: it may) -- lift L2a-2 (plan 3): the firmware takes
-        the DRIVE flag only on a multi-turn image, in DEGRADE, with the lift cut by its sensor (not switched off); any
-        other DRIVE with it is a bad value, so the host checks each of those first."""
-        if self.lift_lower_calibration is None:
-            return "unsupported"
-        if not self.lift_lower_board:
-            return "board_single_turn"
+    def _read_press(self, arm: tuple) -> None:
+        if arm != self._press_arm:
+            self._press_arm = arm
+            if self._press_source is not None:
+                self.lift_press = self._press_source()
+
+    def _lower_blocker(self, out, active: bool, held: bool, *, pressing: bool, way: int = -1) -> str | None:
+        """Why L1 (``way`` -1) or R1 (+1) may not move the lift open loop this cycle (None: it may) -- lift L2a-2 (plan
+        3), lift by drive time: the firmware takes the DRIVE flag only with the lift cut by its sensor (not switched
+        off), upward only on an image that names ``ol=1``, downward before that only on a multi-turn one; any other
+        DRIVE with it is a bad value, so the host checks each of those first."""
+        if not self.lift_open_board:
+            if way > 0:
+                return "board_no_raise"
+            if self.lift_lower_calibration is None:
+                return "unsupported"
+            if not self.lift_lower_board:
+                return "board_single_turn"
         why = self._lift_common(out, active, held, pressing=pressing)
         if why is not None:
             return why
@@ -2172,27 +2196,29 @@ class TeleopBridge:
                 and (self._lower_need_msg is None or msg[0] != self._lower_need_msg[0]
                      or msg[1] > self._lower_need_msg[1])):
             self._lower_need_release = False  # the jog's rule (teleop_lift._after_need)
-        lower_why = self._lower_blocker(out, active, held, pressing=True)
+        lower_why = self._lower_blocker(out, active, held, pressing=True, way=lift_dir or -1)
         self._lower_why = self._lower_blocker(out, active, held, pressing=False)
+        self._raise_why = self._lower_blocker(out, active, held, pressing=False, way=1)
         if lower_why is not None and (lift_dir < 0 or released is False):
             # L1 held while lowering may not run (lift off, a jog, settling, ...), or a lift button held without a
             # release (L1 with R1 sends 0, not released): it lowers only after a release (Codex L2a-2 r2 P1-2, r3 P1-2)
             self._lower_need_release = True
             self._lower_need_msg = msg
-        if lift_dir < 0 and lower_why is None and not step.jog:
-            # L2a-2: L1 held on a cut multi-turn lift -- the board lowers open loop while each DRIVE asks (3 s per press
-            # at most, stopped on the bottom current or a standing count); the wheels stay at 0
-            step = LiftStep(0.0, "lower", True, False, step.ended)
-            self._lower_active = True
+        if lift_dir != 0 and lower_why is None and not step.jog and self._press_dir in (0, lift_dir):
+            # L2a-2, lift by drive time: L1 or R1 held on a cut lift -- the board moves it open loop while each DRIVE
+            # asks (3 s per press at most); the wheels stay at 0. ``lift_m`` carries the press's duty, 0 the board's own
+            mode, duty = self.lift_press.frame(lift_dir) if self.lift_open_board else ("lower", 0.0)
+            step = LiftStep(duty, mode, True, False, step.ended)
+            self._lower_active, self._press_dir = True, lift_dir
         else:
             if self._lower_active:
-                self._lower_active = False
+                self._lower_active, self._press_dir = False, 0
                 if not (released is True and lift_dir == 0 and msg is not None):
                     # ended with L1 down or by the press timing out: a later release starts the next; a message
                     # that is itself the release counts (Codex L2a-2 r2 P2-3)
                     self._lower_need_release = True
                     self._lower_need_msg = msg
-        if step.mode != "lower" and self._lower_frames:
+        if step.mode not in OPEN_LOOP and self._lower_frames:
             # the press ended (released or no longer allowed): its lowering frames still queued or being written never
             # reach the board after it, as a jog's do not
             frames = tuple(self._lower_frames)
@@ -2226,8 +2252,11 @@ class TeleopBridge:
         s = self._lift_step
         # lift L2a-2: whether L1 may lower the cut lift open loop now, why not, and whether this cycle lowers
         st = self.host.state
+        pressing = self._press_dir if s is not None and s.mode in OPEN_LOOP else 0
+        v["raise"] = {"available": self._raise_why is None, "why": self._raise_why, "active": pressing > 0,
+                      "duty": self.lift_press.up_duty}
         v["lower"] = {"available": self._lower_why is None, "why": self._lower_why,
-                      "active": s is not None and s.mode == "lower",
+                      "active": pressing < 0,
                       "calibration_mismatch": self.lift_lower_calibration is not None and st is not None
                       and int(st.vehicle_calibration) != self.lift_lower_calibration}
         return v
@@ -2311,7 +2340,7 @@ class TeleopBridge:
         if self.lift_jog is not None:
             if lift is not None:
                 self.lift_jog.frame_queued(self.host.last_queued, self.host.last_queued_seq, lift)
-                if lift.mode == "lower":
+                if lift.mode in OPEN_LOOP:
                     self._lower_frames.append(self.host.last_queued)
                     del self._lower_frames[:-32]
             if speed != 0.0:
