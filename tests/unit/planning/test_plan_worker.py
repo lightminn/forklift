@@ -126,6 +126,21 @@ def test_a_near_try_out_of_time_keeps_the_first_answer_and_says_late(monkeypatch
     assert out["result"].status == "invalid_goal" and out["late"] is True and "near_growth" not in out
 
 
+def test_the_near_grids_tight_retry_keeps_the_time_the_one_before_ran_out_of(monkeypatch):
+    def fake(*args, **kwargs):
+        if kwargs["occupancy"].occupied.any():
+            return SimpleNamespace(status="invalid_goal", success=False)
+        if args[0] == "tight":
+            return SimpleNamespace(status="path_collision", success=False)
+        return SimpleNamespace(status="no_path", success=False, other_pallets={"out_of_time": True})
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", fake)
+    kwargs = {"occupancy": _far_and_near()}
+    out = pw._run("leg", {"kind": "transport", "args": ("cfg",), "kwargs": kwargs, "tight_args": ("tight",),
+                          "tight_kwargs": kwargs, "retry_on": ("no_path",)})
+    assert out["result"].status == "invalid_goal" and out["late"] is True
+
+
 def test_a_near_grid_with_the_same_cells_is_not_searched_again(monkeypatch):
     calls, cells = [], np.ones((4, 4), bool)
     monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg",
@@ -133,21 +148,6 @@ def test_a_near_grid_with_the_same_cells_is_not_searched_again(monkeypatch):
     pw._run("leg", {"kind": "transport", "args": (),
                     "kwargs": {"occupancy": OccupancyGrid(0.0, 0.0, 0.05, cells, near=cells.copy())}})
     assert len(calls) == 1
-
-
-def test_a_withdraw_a_grown_wall_blocks_is_checked_once_on_the_near_grid(monkeypatch):
-    """The put-down the near grid let the truck drive to must let it out again (Codex review P1)."""
-    def fake(start, length, obstacles, footprint, bounds, clearance, occupancy, pallet, others=None):
-        ok = not occupancy.occupied.any()
-        return SimpleNamespace(status="success" if ok else "straight_collision", success=ok), {"near": ok}
-
-    monkeypatch.setattr("forklift_core.planning.pallet_mission.withdraw_from_stop", fake)
-    payload = dict.fromkeys(("start", "length_m", "obstacles", "footprint", "bounds", "clearance_m"))
-    grid = _far_and_near()
-    out = pw._run("withdraw", {**payload, "occupancy": grid})
-    assert out["result"].success and out["evidence"] == {"near": True} and out["near_growth"] == "straight_collision"
-    out = pw._run("withdraw", {**payload, "occupancy": OccupancyGrid(0.0, 0.0, 0.05, np.ones((4, 4), bool))})
-    assert not out["result"].success and set(out) == {"result", "evidence"}
 
 
 def test_a_grid_without_its_near_one_is_recorded_as_before():

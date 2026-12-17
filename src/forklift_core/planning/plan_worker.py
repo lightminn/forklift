@@ -11,7 +11,7 @@ Jobs (each a module-level planner and a copy of its arguments):
   arguments comes back filled.
 - ``leg``: ``plan_transport_leg`` or ``plan_return_leg``, then once more with the tight arguments when the first
   status is one of ``retry_on`` -- the caller's own fallback, run here so both share one deadline.
-  These, ``plan_approach`` and ``withdraw``, when they plan nothing on the obstacle grid, are asked once more on the
+  These and ``plan_approach``, when they plan nothing on the obstacle grid, are asked once more on the
   grid's ``near`` one when it carries it (the real layer's: a far wall grown as from near); a path from it is named
   (``near_growth``: the first status).
 - ``dock``: ``scan_docking.dock(*args, **kwargs)`` and its wall time (real-time plan D9b).
@@ -156,13 +156,12 @@ def _run(name: str, payload: dict):
                 and {first, result.status} & set(payload.get("near_on", NEAR_ON)) else None)
         if near is not None:  # a far wall grown for its range is in the way: once more as it looks from near
             again, near_tight = fn(*payload["args"], **near), False
+            near_late = _out_of_time(again)  # kept when the first answer stands: more time may help
             if again.status in payload.get("retry_on", ()):
                 again = fn(*payload["tight_args"], **(near_kwargs(payload["tight_kwargs"]) or payload["tight_kwargs"]))
-                near_tight = True
+                near_tight, near_late = True, near_late or _out_of_time(again)
             if again.success:
                 result, tight, near_from = again, near_tight, first
-            else:
-                near_late = _out_of_time(again)  # the first answer stands, and that more time may help is kept
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
         from forklift_core.planning.path_compare import same_as_answer
@@ -209,17 +208,10 @@ def _run(name: str, payload: dict):
         result = recommend(payload["snapshot"])
         return {"result": result, "wall_s": time.monotonic() - started}
     if name == "withdraw":  # transport plan PR-b 1: the withdraw from where the truck stands, checked
-        def withdraw(occupancy):
-            return pm.withdraw_from_stop(payload["start"], payload["length_m"], payload["obstacles"],
-                                         payload["footprint"], payload["bounds"], payload["clearance_m"],
-                                         occupancy, payload.get("pallet"), others=payload.get("others"))
-
-        result, evidence = withdraw(payload.get("occupancy"))
-        near = None if getattr(result, "success", True) else near_kwargs({"occupancy": payload.get("occupancy")})
-        if near is not None:
-            again, evidence_near = withdraw(near["occupancy"])
-            if again.success:
-                return {"result": again, "evidence": evidence_near, "near_growth": result.status}
+        result, evidence = pm.withdraw_from_stop(payload["start"], payload["length_m"], payload["obstacles"],
+                                                 payload["footprint"], payload["bounds"], payload["clearance_m"],
+                                                 payload.get("occupancy"), payload.get("pallet"),
+                                                 others=payload.get("others"))
         return {"result": result, "evidence": evidence}
     if name == "echo":  # the tests' job
         if payload.get("sleep_s"):

@@ -277,6 +277,37 @@ def test_check_one_is_checked_again_on_the_grid_of_the_adoption():
     assert "grid_wait_timeout:withdraw" in str(r.core.commands.end_reason)
 
 
+def test_the_recheck_and_the_first_drive_take_the_grid_as_it_looks_from_near():
+    """Plan 2026-12-17-far-growth-replan (Codex round 2 P1): a wall grown for its range covers the put-down on the grid
+    the core checks the answer on, its near cells do not -- lowered, pulled out and done, the first failure recorded."""
+    from dataclasses import replace
+
+    from forklift_core.planning.geometry import Bounds, Rectangle
+    from forklift_core.planning.grid_collision import rasterize
+
+    r = rig()
+    orig = r.core.hooks.grid_kwargs
+    box = {"on": False}
+
+    def grid_kwargs(*a, **k):
+        out = dict(orig(*a, **k))
+        if box["on"]:
+            out["occupancy"] = box["grid"]
+        return out
+    r.core.hooks.grid_kwargs = grid_kwargs
+    run_until(r, lambda rec: withdraw_jobs(r))
+    x, y, yaw = withdraw_jobs(r)[0][1]["pallet"]["pose"]
+    under = Rectangle(x + 0.25 * math.cos(yaw), y + 0.25 * math.sin(yaw), 0.06, 0.06, yaw)
+    grown = rasterize([under], Bounds(x - 5, x + 5, y - 5, y + 5), 0.02)
+    box["grid"] = replace(grown, near=np.zeros_like(grown.occupied))
+    box["on"] = True
+    run_until(r, lambda rec: ended(r) or r.core.ms.phase != "transport")
+    row = r.core.state["withdraw_checks"][0]
+    assert row["ok"] and row["rechecked"] and row["near_growth"] == "pallet_outline_collision"
+    run_until(r, lambda rec: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
 def test_an_unanswered_check_ends_at_the_limit():
     """Codex PR-b round 5 P2-1: a check whose answer never comes is held to the same limit as a grid wait."""
     r = rig()

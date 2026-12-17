@@ -187,3 +187,27 @@ def test_the_docking_grids_near_one_is_without_the_target_too():
     got = docking_occupancy(both, PalletSite(*PAL), G)
     i, j = got.cell_of(PAL[0], PAL[1])
     assert got.near is not None and not got.near[i, j] and got.near.any()
+
+
+def test_a_withdraw_is_checked_on_the_near_grid_with_the_clearance_then_without():
+    from forklift_core.planning.geometry import Bounds, Pose2D
+    from forklift_core.planning.grid_collision import OccupancyGrid
+    from forklift_core.planning.pallet_mission import withdraw_from_stop
+
+    def column(gap_m):  # beside the load, its near face gap_m off the outline
+        cells = np.zeros((200, 200), bool)
+        cells[100:110, int(round((5.0 + G.loaded_footprint.half_width_m + gap_m) / 0.05)):] = True
+        return cells
+
+    def check(near):
+        grid = OccupancyGrid(-5.0, -5.0, 0.05, column(0.0), near=near)
+        return withdraw_from_stop(Pose2D(0.0, 0.0, 0.0), 0.7, (), G.loaded_footprint, Bounds(-5.0, 5.0, -5.0, 5.0),
+                                  0.10, grid)
+
+    for gap, clearance in ((0.20, 0.10), (0.05, 0.0)):
+        plan, evidence = check(column(gap))
+        assert plan.success and evidence["near_clearance_m"] == clearance
+        assert evidence["near_growth"] == "straight_collision"
+    for near in (None, column(0.0)):
+        plan, evidence = check(near)
+        assert not plan.success and "near_growth" not in evidence and evidence["blocked_samples"] > 0
