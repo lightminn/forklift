@@ -11206,6 +11206,12 @@ class MissionCore:
             payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+        # the need ends after its limit: no first try with steering room in front of the search, which may use it up
+        # (PlannerConfig.margin_ratio; 8 s against 22 s for one transport, 2026-12-17)
+        bare_ = lambda c: c if getattr(c, "margin_ratio", None) is None else replace(c, margin_ratio=None)  # noqa: E731
+        for a_, k_ in (("args", "kwargs"), ("tight_args", "tight_kwargs")):
+            payload[a_] = tuple(bare_(v) for v in payload[a_])
+            payload[k_]["travel_config"] = bare_(payload[k_]["travel_config"])
         if getattr(payload["args"][0], "others", None) is not None:
             for kw_ in (payload["kwargs"], payload["tight_kwargs"]):
                 kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)

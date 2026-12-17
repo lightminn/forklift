@@ -101,7 +101,8 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
             mission_stages=data["mission_stages"], curvatures={"preview": cap},
             layer=SimpleNamespace(known_enabled=False), applied=(0.0, 0.0, 0.0),
             slam_tracker=SimpleNamespace(mode="none", applied=None), jobs=None, hooks=hooks,
-            extra_options=rr.core_options(settings, rear_offset), stop_at_lift=transport_mode == "s10",
+            extra_options={**rr.core_options(settings, rear_offset), **rr.loaded_planning(planner, kin)},
+            stop_at_lift=transport_mode == "s10",
             full_transport_allowed=True)
     except asm.AssemblyRefused as err:
         record.update(assembled=False, refused=err.reasons)

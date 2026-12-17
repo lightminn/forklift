@@ -1,0 +1,72 @@
+"""How long the real run's mission plan takes on this computer: the planner at the steering range's end alone, and with
+the try 0.02 rad inside it first (real_run.planning_settings, 2026-12-17). An empty 8 x 5 m zone, the bundled pallet;
+an easy place and one near the zone's edge (a server's 2 s and 16 s). A measurement only: no pass or fail.
+
+    python tools/hwday/plan_time_bench.py [--json OUT] [--places easy,edge]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+from forklift_core.live import real_run as rr  # noqa: E402
+from forklift_core.planning import placement_check as pc  # noqa: E402
+from forklift_core.planning.geometry import Bounds  # noqa: E402
+from forklift_core.planning.grid_collision import OccupancyGrid  # noqa: E402
+from forklift_core.planning.pallet_mission import make_transport_planner_config, margin_record  # noqa: E402
+from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: E402
+
+DEPTH_M, WIDTH_M = 0.295, 0.455
+BOUNDS = Bounds(-1.0, 7.0, -2.5, 2.5)
+DOWN = -math.pi / 2
+PLACES = {"easy": ((3.6, 0.0, 0.0), (4.0, -1.5, DOWN)),
+          "edge": ((5.4, -1.7, 0.0), (4.0, -1.5, DOWN))}
+
+
+def plan(pallet, drop, geometry, occupancy, cap, margin):
+    config = make_transport_planner_config(curvature_limit_inv_m=cap, **({} if margin is None else {"margin_ratio": margin}))
+    begun = time.monotonic()
+    _, got = pc.check_route(pallet, drop, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), geometry=geometry, bounds=BOUNDS,
+                            occupancy=occupancy, planner=config)
+    wall = time.monotonic() - begun
+    legs = {n: margin_record(getattr(got, n)) for n in ("approach", "transport", "return_home")
+            if getattr(got, n, None) is not None}
+    return {"s": round(wall, 2), "found": bool(got.success), "why": str(got.status),
+            "first_try_s": round(sum((v.get("margin_attempt") or {}).get("wall_s", 0.0) for v in legs.values()), 2),
+            "kept": {n: v.get("path_source") for n, v in legs.items() if v}}
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--json", type=Path)
+    p.add_argument("--places", default="easy,edge")
+    a = p.parse_args(argv)
+    vehicle_yaml = ROOT / "config" / "real" / "vehicle.yaml"
+    vehicle = load_real_vehicle(vehicle_yaml)
+    geometry = rr.mission_geometry(chassis_model_path(vehicle_yaml).parent / "forklift.urdf", DEPTH_M, WIDTH_M)
+    low, high = vehicle.auto_command_curvature_range
+    cap = min(-float(low), float(high))
+    shape = (round((BOUNDS.x_max_m - BOUNDS.x_min_m) / 0.05), round((BOUNDS.y_max_m - BOUNDS.y_min_m) / 0.05))
+    empty = OccupancyGrid(BOUNDS.x_min_m, BOUNDS.y_min_m, 0.05, np.zeros(shape, bool))
+    share, rows = rr.planning_margin_ratio(vehicle.steering, cap), []
+    for name in a.places.split(","):
+        for margin in (None, share):
+            rows.append({"place": name, "margin_ratio": margin, **plan(*PLACES[name], geometry, empty, cap, margin)})
+            print(json.dumps(rows[-1]), flush=True)
+    if a.json:
+        a.json.write_text(json.dumps({"cap_inv_m": cap, "rows": rows}, indent=1) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

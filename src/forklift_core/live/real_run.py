@@ -302,11 +302,30 @@ def play_outline_envelope(comp, steering, stopping, *, envelope_m: float, footpr
     return None, max(float(envelope_m), play_outline_deviation_m(comp, steering, stopping, **kw))
 
 
-# With the play compensation on, the planner first looks for a way this far inside the AUTO steering range, then at the
-# whole of it (PlannerConfig.margin_ratio, docs/plans/2026-12-11-mission-curvature-ladder.md): planned on the range's end
-# the follower has nothing left for an entry a little off the truck's play (lead 2026-12-17,
+# The planner first looks for a way this far inside the AUTO steering range, then at the whole of it
+# (PlannerConfig.margin_ratio, docs/plans/2026-12-11-mission-curvature-ladder.md): planned on the range's end the follower
+# has nothing left to correct with, and a cusp missed by 3 deg ended a return 20 cm off (lead 2026-12-17,
 # docs/validation/2026-12-17-curvature-room).
 PLAN_STEER_ROOM_RAD = 0.02
+
+
+def planning_margin_ratio(steering, cap: float) -> float | None:
+    """The curvature ``PLAN_STEER_ROOM_RAD`` inside the steering map's +-cap, the smaller side, as a share of the cap;
+    None when a side has no such room before straight."""
+    room = min(float(steering.curvature(steering.angle(cap) - PLAN_STEER_ROOM_RAD)),
+               -float(steering.curvature(steering.angle(-cap) + PLAN_STEER_ROOM_RAD)))
+    return room / cap if room > 0.0 else None
+
+
+def loaded_planning(planner, kin) -> dict:
+    """The core's configs for the leg driven with the pallet on, when they are not the run's own: its steering room is
+    for a truck whose play is compensated with the pallet on (lead 2026-12-17: a carry without it is planned as before)."""
+    play = getattr(kin, "play", None)
+    measured = () if play is None else play.comp.conditions
+    if planner.margin_ratio is None or {"loaded_forward", "loaded_reverse"} <= set(measured):
+        return {}
+    loaded = replace(planner, margin_ratio=None)
+    return {"loaded_planner_config": loaded, "loaded_travel_config": loaded}
 
 
 def planning_settings(data: dict, kin) -> tuple:
@@ -319,12 +338,8 @@ def planning_settings(data: dict, kin) -> tuple:
     settings = {k: data[k] for k in ("lift_target_m", "lift_rate_mps", "drive_acceleration_mps2",
                                      "withdraw_speed_mps")}
     settings.update(steering_command_rate_rad_s=kin.steering_rate_rad_s, tracker_curvature_inv_m=cap)
-    ratio = {}
-    if getattr(kin, "play", None) is not None:
-        s = kin.cfg.steering
-        room = min(float(s.curvature(s.angle(cap) - PLAN_STEER_ROOM_RAD)), -float(s.curvature(s.angle(-cap) + PLAN_STEER_ROOM_RAD)))
-        ratio = {"margin_ratio": room / cap}
-    return settings, pm.make_transport_planner_config(curvature_limit_inv_m=cap, **ratio), cap
+    return settings, pm.make_transport_planner_config(
+        curvature_limit_inv_m=cap, margin_ratio=planning_margin_ratio(kin.cfg.steering, cap)), cap
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
@@ -2315,10 +2330,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
-            extra_options=core_options(prep.settings, prep.rear_offset_m,
-                                       None if prep.lift is None else prep.lift.plan,
-                                       lead_retry=sources.client is Client.REAL,
-                                       insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
+            extra_options={**core_options(prep.settings, prep.rear_offset_m,
+                                          None if prep.lift is None else prep.lift.plan,
+                                          lead_retry=sources.client is Client.REAL,
+                                          insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
+                           **loaded_planning(prep.planner, kin)},
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
