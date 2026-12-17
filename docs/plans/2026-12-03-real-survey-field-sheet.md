@@ -79,11 +79,11 @@ Jetson 이 켜지면 콘솔 서비스가 바로 뜨고, 그 뒤 systemd-timesync
 머지하고, 0-A·0-0·0-5 의 `lidar.yaml` 은 0-6 에서 한 번에 머지한다. `jsync` 는 지난 동기화 뒤 Jetson 에서 바뀌었고 노트북에 없는 `config/real` 파일이 있으면 아무것도 복사하지 않고
 `jsync: refused …` 로 멈춘다(끝 코드 3). 그 파일을 가져와 머지한 뒤 다시 돌린다. 버려도 되는 값이면 `JSYNC_OVERWRITE_CONFIG=1` 을 앞에 붙인다.
 
-**조사 전에 보드 고장 표시가 없어야 한다.** 특히 승강 센서(`LIFT_SENSOR_INVALID`; 2026-12-07 책상 리허설의 STATE 에는 모두
-있었다)와 조향 센서(`STEER_SENSOR_INVALID`; 조향 KTH 점퍼가 간헐적으로 끊긴 적이 있다)가 연결돼 정상이어야 한다. 조사
-다리(비DEGRADE)는 둘 중 하나만 있어도 ARM 이 `SENSOR_INVALID` 로 거부된다. 0-S8 계산은 바퀴 비트(엔코더·좌우 드라이버·좌우
+**조사 전에 조향 센서와 바퀴의 고장 표시가 없어야 한다.** 특히 조향 센서(`STEER_SENSOR_INVALID`; 조향 KTH 점퍼가 간헐적으로 끊긴
+적이 있다)가 연결돼 정상이어야 한다. 승강 센서(`LIFT_SENSOR_INVALID`)는 없어도 조사할 수 있다: #916 뒤의 이미지는 센서가 없어도 무장하고
+승강 축만 끄며, 조사 프로그램은 조향·바퀴 표시만 정지로 다룬다(그 전 이미지는 `SENSOR_INVALID` 로 무장을 거부한다). 0-S8 계산은 바퀴 비트(엔코더·좌우 드라이버·좌우
 과전류)만 `wheel_fault` 로 거부하고, 그 밖의 비트는 기록에 남기고 `warning: faults_recorded` 로 알린다(총괄 결정 2026-12-08).
-조향 센서가 무효인 STATE 는 조향 확인에서 빠지고 `warning: steering_unchecked` 가 나온다(조향을 곧게 두는 것은 손으로 지킨다). 그래도 조사 앞에서 KTH 는 고쳐야 한다.
+조향 센서가 무효인 STATE 는 조향 확인에서 빠지고 `warning: steering_unchecked` 가 나온다(조향을 곧게 두는 것은 손으로 지킨다). 그래도 조사 앞에서 조향 KTH 는 고쳐야 한다.
 0-S2 의 확인에서 걸리면 0 절을 멈추고 총괄에 알린다.
 
 승강 감속비 메모(총괄 2026-12-08): 펌웨어의 승강 각도 환산 `sensor_per_joint` 10(`board_config.c`)과 `vehicle.yaml`

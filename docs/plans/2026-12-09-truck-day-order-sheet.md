@@ -13,7 +13,7 @@
 
 - **노트북** 줄은 메인 체크아웃(`data/hwday/` 가 있는 곳)에서, **Jetson** 줄은 `cd ~/forklift` 뒤에 친다.
 - `<날짜>` 는 `YYYY-MM-DD`. Jetson 셸의 첫 줄은 `export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` 이다.
-- 텔레옵 기록은 Jetson 의 최신 세션이다: `R=$(ls -t ~/teleop_runs/*/teleop.jsonl | head -1)`.
+- 텔레옵 기록은 Jetson 의 최신 세션이다: `R=$(ls -t ~/teleop_runs/*/teleop.jsonl | head -1)`. 콘솔을 다시 켜면 새 기록이 생기니 이 줄도 다시 친다.
 - 아래 Python 한 줄에서 `S` 는 그 기록의 STATE 행이다:
   `P='import json,sys; S=[r for r in map(json.loads, open(sys.argv[1])) if r.get("t")=="state"]'`.
 - **재는 정밀도**: 거리는 줄자 cm, 각도는 도. mm 로 적는 것은 ④ 의 바퀴 유격과 ⑨d·⑨e 의 포크 틈뿐이다.
@@ -46,7 +46,7 @@
 | 0-S8 | 바퀴 반지름: 3 m 를 세 번 직진 | 10 + PR | [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절의 `0-S8` 줄 | `config written`, 종료 0 → PR·동기 | 주행을 한 번 더. 또 안 되면 지금 반지름(0.125 m)으로 조사까지 간다. 2 일차 정지 시험(1.5)에는 잰 값이 필요하니 **2 일차 1.1 을 시작하기 전에** 다시 재고, 값이 바뀌면 조사를 다시 한다 |
 | 0-K | 바닥 kff: 듀티 상한 네 칸에서 3 초씩 직진 | 5 | [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절의 `0-K` 줄 | 칸마다 출발했는지를 총괄에 | 지금 값으로 간다(경고만) |
 | ⑧a | 승강 감속비·부호([운영 현장 줄](2026-12-08-real-hwday-operating-lines.md) 1.0) | 10 | 무장 뒤 R1/L1 로 포크를 높이 여섯쯤에 차례로 두고 높이마다 1 초 넘게 멈춘 채 줄자 값(cm)을 적는다, R1 을 짧게 눌러 처음 움직이는 방향을 두 번 본다, 원시 0 근처를 위·아래 천천히 지난다 → Jetson: `.venv/bin/python tools/hwday/lift_ratio.py $R --pick … --tape-cm …` | 끝 0, `ok` true, `max_residual_cm` ≤ 0.5, 원시 0 통과에서 `lift_epoch` 가 늘지 않음 | R1/L1 이 범위 결함으로 막히면 건너뛰고 총괄에 알린다. 조사는 그대로 하되, 승강 값이 나중에 들어가면 조사를 다시 한다 |
-| ⑧a-2 | **승강 엔코더가 없으면 ⑧a 대신**: 포크 속도를 구동 시간으로 잰다([계획](2026-12-17-lift-by-drive-time.md), 아래 「⑧a-2 적는 법」) | 15 | 무장 뒤 R1/L1 로 1·2·3 초씩 올리고 1·2·3 초씩 내리며 누를 때마다 줄자 값(cm)을 적는다. 빈 포크로 한 번, 동봉 팔레트를 싣고 한 번 → Jetson: `.venv/bin/python tools/hwday/lift_timed.py $R` 로 번호를 보고 `--pick … --height-cm … --load empty --write`, 짐 쪽은 `--load loaded --write` | 끝 0, 두 번 모두 `올림`·`내림` 속도가 나오고 `config/real/lift_timed.yaml` 이 `measured: true` | 속도가 안 나오면 그 누름만 다시 한다. 그래도 안 되면 R1/L1 로 눈으로 보며 쓰고 총괄에 알린다 |
+| ⑧a-2 | **승강 엔코더가 없으면 ⑧a 대신**: 포크 속도를 구동 시간으로 잰다([계획](2026-12-17-lift-by-drive-time.md), 아래 「⑧a-2 적는 법」) | 15 | 무장 뒤 R1/L1 로 1·2·3 초씩 올리고 1·2·3 초씩 내리며 누를 때마다 줄자 값(cm)을 적는다. 빈 포크로 한 번, 동봉 팔레트를 싣고 한 번 → Jetson: `.venv/bin/python tools/hwday/lift_timed.py $R` 로 번호를 보고 `--pick … --height-cm … --load empty --write`, 짐 쪽은 `--load loaded --write` | 끝 0, 두 번 모두 `올림`·`내림` 속도가 나오고 `config/real/lift_timed.yaml` 이 `measured: true` | 속도가 안 나오면 그 누름만 다시 한다. 그래도 안 되면 조사까지는 그대로 하고(R1/L1 은 눈으로 보며 쓴다) 총괄에 알린다. 속도 표가 없으면 2 일차 운영이 거부되므로(C11) **2 일차 1.4 앞까지 이 줄을 다시 해서 값을 얻는다** |
 | (PR 하나) | ⑥ 영점·0-K·⑧a 값을 `vehicle.yaml` 에 — **조사보다 먼저**(조사 지도가 이 값에 묶인다) | 5 (대기) | Claude 가 PR·머지 → 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` | `synced` | 못 정한 값은 빼고 나머지만 넣는다. 0-S2 의 CPR 이 5 % 넘게 다르거나 kff 가 바뀌었으면 ② 로 한 번 더 굽는다(+10 분) |
 | ✂ | **끊어도 되는 곳 2 (약 2.5 시간). 차에서 잴 값은 끝. 조사(약 1 시간)는 2 일차 맨 앞에서 해도 된다** | | | | |
 | 0-A | LiDAR 자리·가림 각도: 줄자(cm)와 화면 값 | 10 | [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절의 `0-A` 줄 | `True` 와 잰 값 | 건너뛰지 않는다(조사 지도가 이 파일에 묶인다). `near returns` 줄이 안 나오면 사람이 1 m 밖으로 나가 다시 |
@@ -85,7 +85,7 @@
 | 1.1 | 워치독이 멈춘 보드를 다시 켜는지(시험 이미지 하나를 굽고 본다. 바퀴는 돌지 않는다) | 10 | [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.1 | 다음 부팅의 리셋 원인이 `IWDG` | 한 번 더. 또 안 되면 총괄에 보내고 답을 기다린다. 그동안 포크 간격(⑨d 1)과 팔레트 무게를 잰다 |
 | 1.2 | 최종 이미지 굽기 | 10 | [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.2(굽는 줄은 ②) | `VERIFY_OK`, 보정 ID 가 지금 `vehicle.yaml` 과 같다 | ② 의 DFU 순서로 다시. 이 뒤에 다시 구우면 1.1 부터 다시 본다 |
 | 1.3 | 바퀴를 띄우고 천천히 돌리면서 둘을 본다: ① 엔코더 커넥터를 뽑는다 ② 보드를 리셋한다(포크는 바닥에) | 10 | [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.3 | ① 뽑은 쪽 바퀴의 `ENCODER_STUCK`·`JUMP`·`POLARITY` 가운데 하나(`ENCODER_GAP` 만 뜬 것은 합격이 아니다) ② 바퀴가 튀지 않고 힘이 빠져 1 초 안에 서고, 다시 켜진 뒤에도 저절로 돌지 않는다(폰으로 찍는다). 새 부팅의 `reset_cause` 가 `PIN` | 한 번 더. ② 에서 바퀴가 계속 돌거나 다시 돌면 주 전원을 끊고 총괄에 보낸다 |
-| 1.4 | 승강 유지: 동봉 팔레트의 **무게를 저울로 재고**(kg), 올려서 목표 높이와 가장 불리한 높이 | 10 | [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.4(팔레트 하나만, 24.5 cm 행은 하지 않는다) | 바닥·목표에서 줄자와 `lift_m` 차이 1 cm 안, `lift_m` 이 바닥 0 ± 5 mm·목표 ± 5 mm, 목표 높이는 **줄자로도 ± 5 mm**, 60 초 처짐이 (3.70 + 무게) × 9.81 ÷ 3838 × 100 cm 안(0.1 cm 올림, 1 kg 이면 1.3 cm). 승강 엔코더가 없으면 `lift_m` 은 보지 않고 줄자로 처짐만 잰다(「⑧a-2 적는 법」 6) | 한 번 더. 처짐이 한도를 넘으면 값을 총괄에 보낸다(운영이 거부된다). 그동안 1.5 는 한다 |
+| 1.4 | 승강 유지: 동봉 팔레트의 **무게를 저울로 재고**(kg), 올려서 목표 높이와 가장 불리한 높이 | 10 | [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.4(팔레트 하나만. 24.5 cm 행과 1.4a 는 이날 '높이 고르기'까지 할 때만 여기서 이어서 한다, 약 10 분 더) | 바닥·목표에서 줄자와 `lift_m` 차이 1 cm 안, `lift_m` 이 바닥 0 ± 5 mm·목표 ± 5 mm, 목표 높이는 **줄자로도 ± 5 mm**, 60 초 처짐이 (3.70 + 무게) × 9.81 ÷ 3838 × 100 cm 안(0.1 cm 올림, 1 kg 이면 1.3 cm). 승강 엔코더가 없으면 `lift_m` 은 보지 않고 줄자로 처짐만 잰다(「⑧a-2 적는 법」 6) | 한 번 더. 처짐이 한도를 넘으면 값을 총괄에 보낸다(운영이 거부된다). 그동안 1.5 는 한다 |
 | 1.5 | 정지 시험 처음: 받침대 다섯 가지 10 분, 바닥 네 번 20 분, 주 전원 차단·Jetson 사라짐 10 분 | 40 | [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.5. Jetson 재부팅은 맨 끝에 한다(다시 뜨는 동안 1.6 을 시작한다) | 바닥: `bringup.py analyze --floor` 가 `official: true`, 멈출 때까지 0.5 초·10 cm 안. 통신 끊김은 `worst_case_met: true`, `DISARM` 은 `software.duty_zero_ms` 100 안(보드가 알린 출력값. 오실로스코프로 쟀으면 그 값으로 본다). 나머지는 그 장의 `pass`(Jetson 사라짐은 앞뒤 STATE 의 `boot_id`·`arm_gen` 이 같고 `COMMAND_TIMEOUT`) | 그 시험만 한 번 더(약 5 분). 또 넘으면 **0.06 m/s 로 낮춰 다시 잰다**(`--rate 0.55`, 두 가지 5 분) → 10 cm 안에 서면 그 속도로 진행한다(아래 「정지가 길면 속도를 낮춘다」). **명령을 끊어도 계속 가면(0.06 m/s 에서도 10 cm 를 넘으면) 주 전원을 끊고 그날 바닥 주행을 멈춘다** |
 | 1.6 | 잰 값 쓰기(Claude 가 PR → 동기) | 10 | [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.6 의 1·2. C4 와 `overdue_end` 는 총괄이 0-S8 기록을 보고 정해 둔 대로 쓴다 | `synced` | PR 이 늦으면 아래 운영 설정을 먼저 한다. 마지막 확인은 `synced` 뒤에 한다 |
 | (운영 설정) | 운영을 켜기 **전에** 한 번. 1.6 의 PR 을 기다리는 동안 포크 간격(⑨d 1)과 함께 한다 | 1.6 에 포함 | Jetson `~/.config/forklift-operating/env` 에 `OPERATING_EXTRA='--insert-depth-check observe'`(⑩ 의 기록). 터미널에서 직접 띄우면 그 인자를 명령 줄에 더한다 | 파일에 그 줄이 있다 | `camera:`·`camera_unopenable`·`camera_start_failed` 로 시작이 거부되면 같은 파일에 `OPERATING_IMU=none` 을 넣고(터미널이면 `--imu-device d435i --record-recognition` 대신 `--imu-device none`) 다시 켠다(첫 운영은 카메라를 쓰지 않는다. 인식 기록만 빠진다) |
@@ -127,7 +127,7 @@
 | ⑨c | (선택) 비스듬한 팔레트 관측 두 장(총괄 2026-12-17, 0-C 뒤). 실촬영에 비스듬한 앞면이 하나도 없다([찾는 폭 비교](../validation/2026-12-17-pallet-pick-range.md)) | 5 | 동봉 팔레트를 45.5 cm 면 가운데가 렌즈에서 1.60 m 되게 놓고 약 20° 돌린다(바닥 테이프와 각도기, 눈대중이면 된다) → Jetson: `systemctl --user stop forklift-console; cd ~/forklift && OUT=~/recog_runs/oblique_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_oblique_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT CAPTURE_EXIT=$?"; systemctl --user start forklift-console` — 첫 물음에 Enter, 팔레트를 약 40° 로 돌리고 둘째 물음에 Enter | `CAPTURE_EXIT=0`, 두 칸(`toy_1p60m_yaw20_640`·`toy_1p60m_yaw40_640`)이 저장됐다. 실제 돌린 각과 `OUT=` 경로를 적는다(판정은 뒤에, 합격·불합격 없음). `camera-mount`(조사 0-C)를 마친 뒤에 한다 | 건너뛴다 |
 | ⑦ | 조향 최대 속도 기록 추출 | — | Jetson: `.venv/bin/python tools/steer_rate_from_records.py ~/teleop_runs/teleop_<날짜 YYYYMMDD>_*` | `PREMISE S1 HOLDS`. `DOES NOT HOLD` 면 출력 값을 총괄에(`steering_rate_rad_s` 올리는 PR), `NO VERDICT` 면 끝까지 꺾는 주행을 더 한다 | `steering_rate_rad_s` 는 지금 값 |
 | ⑪ | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | — | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 | 다음 운반 기록으로 |
-| ⑫ | 계획 시간(기록만, 첫 자율 운반 뒤, Claude). 옆 팔레트를 돌아가는 길을 찾는 동안 차가 선다 | — | 같은 `run.jsonl` 에서 `plan_wait` 로 이어진 구간의 길이·단계를 뽑고, 임무 결과의 `stop_replans`·`blocked_replans` 줄에서 `second_try_s`(10 s 안에 시간이 모자라 60 s 까지 늘려 다시 찾음)와 답까지 걸린 시간을 본다. [시작]마다 작업을 받은 때부터 ARM 까지의 시간도 뽑는다 | [시작]부터 ARM 까지의 시간, 단계별 가장 긴 계획 대기, `second_try_s` 가 있는 줄의 수와 그 결과, 서서 다시 계획한 횟수(한도는 같은 자리 30 cm 안에서 2, 한 단계에서 6, [계획](2026-12-18-stop-replans-by-place.md))를 총괄에 보냈다. 비교: [시작]부터 ARM 까지 ws1 HIL 14.2 초·11.5 초. 비교: 모의 주행의 귀환 우회 22.5 s(ws1), 노트북 17 s, 세 배 느리게 흉내 내면 31 s([계획](2026-12-17-standing-detour-second-try.md)) | 다음 운반 기록으로 |
+| ⑫ | 계획 시간(기록만, 첫 자율 운반 뒤, Claude). 옆 팔레트를 돌아가는 길을 찾는 동안 차가 선다 | — | 같은 `run.jsonl` 에서 `plan_wait` 로 이어진 구간의 길이·단계를 뽑고, 임무 결과의 `stop_replans`·`blocked_replans` 줄에서 `second_try_s`(10 s 안에 시간이 모자라 60 s 까지 늘려 다시 찾음)와 답까지 걸린 시간을 본다. [시작]마다 작업을 받은 때부터 ARM 까지의 시간도 뽑는다 | [시작]부터 ARM 까지의 시간, 단계별 가장 긴 계획 대기, `second_try_s` 가 있는 줄의 수와 그 결과, 전환점을 벗어나 서서 다시 계획한 횟수(`stop_replans`, 한도는 같은 자리 30 cm 안에서 2, 한 단계에서 6, [계획](2026-12-18-stop-replans-by-place.md))를 총괄에 보냈다. 비교: [시작]부터 ARM 까지 ws1 HIL 14.2 초·11.5 초. 비교: 모의 주행의 귀환 우회 22.5 s(ws1), 노트북 17 s, 세 배 느리게 흉내 내면 31 s([계획](2026-12-17-standing-detour-second-try.md)) | 다음 운반 기록으로 |
 
 ## ②a DFU 웜 리셋 시험 (2026-12-13 개정)
 
@@ -237,7 +237,7 @@ T2·T3 dmesg 판정 칸:
   `crossing.verdict` 가 `crossed` 일 때만 쓴다. 보상 항목은 `python tools/play_compensation_entry.py --half-up … --half-down … --e-up … --e-down …
   --full-play-upper … --learn unloaded_forward=data/jetson_check/<날짜>/steer_yaw-play/learn.json --record … --lead "lead <날짜>"
   --source hwday_<날짜>_row4_row4a` 로 만든다. 학습 반유격이 ④ 의 값과 오차 안인 조건만 들어가고 나머지는 꺼진 채 경고한다. `e` 가 약 0.010 rad 를
-  넘으면(정착 뒤 허용 폭 5 mrad 를 더해 0.015) 실행 조립이 외곽 여유로 거부한다. 크게 다르면 보상을 켜지 않는다. 켜지 못하면 예비 값 0.045 를 넣는다(「팔레트 삽입 전 준비」 1). 총괄 동의 뒤 `vehicle.yaml` PR 이고,
+  넘으면(정착 뒤 허용 폭 5 mrad 를 더해 0.015) 실행 조립이 외곽 여유로 거부한다. 크게 다르면 잰 값을 쓰지 않고 예비 값 0.045 를 넣는다(「팔레트 삽입 전 준비」 1). 총괄 동의 뒤 `vehicle.yaml` PR 이고,
   보정 ID 에 들지 않으므로 조사 뒤에 머지해도 된다(결속 기록 1.6 보다는 먼저). 후진 조건은 같은 순서를 후진으로 `HW_PART=playr`(약 10 분, 선택), 적재
   두 조건은 이날 하지 않는다(같은 계획 4b).
 - ⑥ (줄임)은 영점만 정한다. 맞추기는 두 접근(위·아래) 각각에서 곡률 부호가 양쪽 다 있어야 영점을 내므로, 직진만으로는 `no q0` 로 끝나고 ±9° 네 번이
@@ -364,12 +364,12 @@ C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일
    | 화면 | 얼마나 |
    |---|---|
    | 출발 준비 중 N s | [시작] 뒤 바퀴가 켜질 때까지. 길을 찾을 때 조향 여유를 두면서 길어졌다: ws1 HIL 에서 12–14 초(각 한 번). Jetson 에서는 더 걸릴 수 있다(⑨b 의 `plan_time.json` 으로 본다) |
-   | 경로를 계산하는 중 N s / 우회 경로를 찾는 중 N s / 최대 M s | 화면의 최대 시간까지. 앞의 것은 시간 제한이 없다 |
+   | 경로를 계산하는 중 N s / 우회 경로를 찾는 중 N s / 최대 M s | 최대 시간이 나오면 그때까지, 안 나오면 사라질 때까지 |
    | 위치 계산을 기다리는 중 N s / 5 s | 5 초. 넘으면 작업이 끝난다 |
    | 컴퓨터가 느려 잠깐 섰습니다 N s / 10 s | 10 초. 넘거나 1 분에 열 번이면 작업이 끝난다 |
    | 앞이 막혀 기다리는 중 N s / 60 s | 60 초. 앞에 있는 것을 치우면 이어 간다 |
 
-   전환점을 벗어나 서면 그 자리에서 다시 계획한다. 같은 자리(30 cm 안)에서 두 번, 한 단계에서 여섯 번까지 스스로 한다. 작업이 끝났다고 나오면 첫 운반 줄의 '안 되면'대로 한다.
+   전환점을 벗어나 서면 그 자리에서 다시 계획한다. 같은 자리(30 cm 안)에서 두 번, 한 단계에서 여섯 번까지 스스로 한다(장애물에 막혀 다시 계획하는 것은 따로 한 작업에 다섯 번). 작업이 끝났다고 나오면 첫 운반 줄의 '안 되면'대로 한다.
 
 ### 운영 실행이 열리는 데 필요한 것 (main `fea65d600` 설정으로 `operating_preconditions` 를 돌린 거부 16 개; 그중 watch `current`·`wheel` 둘은 2026-12-12 부터 경고라 지금은 14 개)
 
