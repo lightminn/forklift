@@ -453,10 +453,13 @@ class OperatingVehicle(MockVehicle):
         self.check = {"path": [], **got, "rev": self.placement_rev}
         if got["state"] == "ok" and all(spots.values()):
             self.check.update(item=None, state="checking")
-            self._job = self.executor.submit(judge, self._route_args())
+            self._job, self._job_at = self.executor.submit(judge, self._route_args()), self._now()
 
     def _poll_check(self) -> None:
-        if self._job is None or not self._job.done():
+        if self._job is None:
+            return
+        if not self._job.done():
+            self.check["for_s"] = int(self._now() - self._job_at)
             return
         job, self._job = self._job, None
         self.check = {"path": [], **job.result()[0], "rev": self.placement_rev}
