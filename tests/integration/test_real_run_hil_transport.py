@@ -5,7 +5,8 @@ answers (lifted, settled, withdrawn), every stage judged on what was written (th
 and lower on wheels 0 with the lift target changing, settle and home_settle on wheels 0), the insert record opened
 before the insertion and closed as ``withdrawn``, the closing's DISARM answered, ``done`` and exit 0. Then the three
 record cases the claim meets: a run stopped with its insert record open leaves it open for the next claim (no
-motion), and a missing or a broken record opens unconfirmed (no motion).
+motion), and a missing or a broken record opens unconfirmed (no motion). The second full transport, on the layer file's
+inside-free value, is in test_real_run_hil_transport_layer_file.py: the realtime shards are dealt by file.
 
 The synthetic LiDAR's pallet box is fixed: in the full transport it leaves the scan once the pallet is loaded
 (``make_hil_sources``; PR-c's moving model replaces this). The synthetic scan and the identity SLAM come from the same
@@ -28,6 +29,7 @@ pytest.importorskip("websockets")
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
+import rt_evidence  # noqa: E402
 from test_real_run_hil import (  # noqa: E402,F401 -- mcu_model is the module's fixture
     Console, Runner, complete, end_of, events, explained, frame_purpose, mcu_model, model_complete, start_s10)
 
@@ -179,13 +181,14 @@ def args_for(state: Path) -> list:
 def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
     """Every operator request answered ``confirm`` until the runner process ends by itself (``mission_done`` through
     the closing -- whose ticks publish no status, so the console's LATCHED may never be seen; Codex round 23 P2) or
-    the permit latches; the kinds answered."""
+    the permit latches; the kinds answered. A mission that ended without ever driving fails at once."""
     answered, seen = [], set()
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
         if run.proc.poll() is not None:
             return answered
         s = c.status
+        c.check_started()  # after the read: note_start runs before the status is set
         if s is not None and s["permit"]["state"] == "LATCHED":
             return answered
         op = None if s is None else s.get("operator_request")
@@ -205,6 +208,12 @@ def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
             answered.append(op["kind"])
         time.sleep(0.05)
     raise AssertionError(f"not ended in {timeout_s} s; answered {answered}; status {c.status}")
+
+
+def last_end(rows) -> dict:
+    """The end row, or a stand-in for run_end's line when the record has none (judged after it)."""
+    ends = events(rows, "end")
+    return ends[-1] if ends else {"reason": "no end row"}
 
 
 def stage_of_frames(rows) -> dict:
@@ -256,6 +265,7 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
         # the insert record opens before the insertion (read while the run goes on)
         t_end = time.monotonic() + 120
         while time.monotonic() < t_end and not opened_seen:
+            c.check_started()
             opened_seen = record_status(state) == "open"
             if c.status is not None and c.status.get("operator_request") is not None:
                 break
@@ -271,6 +281,7 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
         except subprocess.TimeoutExpired:  # latched and waiting (a FAULT's DISARM never reads DISARMED): judged
             code = run.finish(signal.SIGTERM, timeout=30)  # after a signal, so the message tells the story
     rows = run.rows()
+    rt_evidence.run_end("transport_full", last_end(rows), rows, out)
     try:
         judge_full(rows, code, state, opened_seen, answered)
     except AssertionError as exc:
@@ -334,6 +345,7 @@ def test_a_run_stopped_with_its_insert_record_open_leaves_it_for_the_next_claim(
         start_s10(c, answer=False)
         t_end = time.monotonic() + 180
         while time.monotonic() < t_end and record_status(state) != "open":
+            c.check_started()
             time.sleep(0.05)
         assert record_status(state) == "open", "the insert record never opened"
     held = rec.read_record(paths)
@@ -368,64 +380,3 @@ def test_a_missing_or_broken_record_opens_unconfirmed_and_nothing_moves(mcu_mode
     after = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
     assert after.status == "open" and after.opened["previous"] == case, after
     assert end_of(rows)["claim_released"] is True
-
-
-def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tmp_path):
-    """PR-c1 C5 (Cx2-P2-2): ``--layer-file-inside-free`` keeps the synthetic HIL run on the layer file's value -- the
-    assembled grid frees nothing inside the body (the file has no 4b mapping, so no per-scan gate either) -- and one
-    full transport runs on it and is recorded (plan: "runs one full transport and records it").
-
-    #23 (docs/plans/2026-12-07-real-return-progress.md): ws1 jobs 25551/25688/25691/25693 delivered the pallet and
-    then ended the return on ``obstacle_no_progress`` 34-47 s after a stop replan (the watch kept the old path's
-    baseline), 25657 on the tracking timeout. On the real core neither judgement ends a return now (C2) and the watch
-    restarts on every installed tracker (C1), so the test holds the completion: the delivery with its ``withdrawn``
-    answer taken, the record closed ``withdrawn``, ``mission_done``, no progress judgement ending anything, and no
-    ``progress_stalled`` within 60 s after a stop replan's install (C1 in the run; its proof is the unit test). A run
-    that still reaches its own deadline is a finding to diagnose (plan 8.1), not a pass. The process's deadline
-    (900 s) is well past the recorded completes (463 s) and the waits below outlast it."""
-    out, state = tmp_path / "run", tmp_path / "state"
-    out.mkdir()
-    closed_record(state)
-    run = Runner(mcu_model, out, duration_s=FULL_DURATION_S,
-                 extra_args=[*args_for(state), "--layer-file-inside-free"], mode="default")
-    code, forced = None, False
-    # one outer limit for the answers and the process (Codex #23 impl round 1 P2-2): the run's own deadline counts
-    # from its session start (after the preparation), its closing then needs its seconds -- the test never signals the
-    # run before that; a forced end after it is a failure of its own
-    outer = time.monotonic() + FULL_DURATION_S + 180
-    with session(run) as c, explained(run):
-        start_s10(c, answer=False)
-        answered = answer_until_ended(c, run, outer - time.monotonic())
-        try:
-            code = run.finish(timeout=max(1.0, outer - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            forced = True
-            code = run.finish(signal.SIGTERM, timeout=30)
-    assert not forced, "the run did not end by itself within its own deadline and closing"
-    rows = run.rows()
-    cfg = events(rows, "inside_free_config")
-    assert cfg == [{"t": "inside_free_config", "grid": False, "per_scan_gate": False, "keep_file": True}], cfg
-    story = f"{transport_story(rows)}; runner exit {code}"
-    print(f"-- the transport on the layer file's value: {story}")
-    assert {"lifted", "settled", "withdrawn"} <= set(answered), (answered, story)  # delivered and withdrawn
-    final = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
-    assert final.status == "closed" and final.closed["how"] == "withdrawn", (final, story)
-    end = end_of(rows)
-    assert end["record_incomplete"] is None, f"inconclusive: host record {end['record_incomplete']}"
-    model_complete(end)
-    assert end.get("closing") == "confirmed", story
-    assert end.get("claim_released") is True, story
-    text = json.dumps(rows)
-    assert "obstacle_no_progress" not in text and "Tracking timeout" not in text, story  # no progress judgement ended it
-    results = end.get("results") or []
-    last = results[-1] if results else {}
-    assert (last.get("outcome"), last.get("reason")) == ("done", "complete"), story
-    assert code == 0 and end["reason"] == "mission_done", story
-    stalls = [w for w in events(rows, "warning") if w.get("kind") == "progress_stalled"]
-    for r_ in results:
-        for sr in r_.get("stop_replans") or []:
-            if sr.get("status") != "success":
-                continue
-            near = [w for w in stalls if w.get("mission_id") == r_.get("mission_id") and w.get("phase") == sr.get("phase")
-                    and 0.0 <= float(w["time_s"]) - float(sr["taken_s"]) < 60.0]
-            assert not near, (sr, near, story)  # the new path's own baseline (C1)
