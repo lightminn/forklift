@@ -68,6 +68,7 @@ PREFIXES = {
     # the mission's own work: that mission fails
     "Tracking timeout": MISSION, "Tracking failed": MISSION, "obstacle_": MISSION,
     "layer_latency_exceeded": MISSION,  # the layer latency budget's watchdog held over its limit (plan 2026-11-11)
+    "layer_first_map_missing": MISSION,  # the real run's start: scans came, no obstacle map did (2026-12-17)
     # the layer latency budget's setup checks, refused before Isaac (plan 2026-11-11)
     "--latency-layer declared is not combined with a layer latency budget": SESSION, "--layer-worker-k ": SESSION,
     "sensor_timeout_s ": SESSION,

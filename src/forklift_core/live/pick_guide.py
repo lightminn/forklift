@@ -13,6 +13,9 @@ VIEW_HALF_DEG = 37.0
 # the face's turn off the view: the synthetic sweep found 92/95 pallets below it and 19/65 above, at any distance
 # (validation 2026-12-17): the guide says so, the observation is not refused
 OBLIQUE_DEG = 30.0
+# where the guide stands the truck for a pallet picked by hand: B takes 1.5-2.0 m, and the D435i captures of 2026-10-16
+# read 5/6 windows at 1.5 m against 2/6 at 2.0 m; 0.1 m inside the near end for the pick's and the truck's own error
+PICK_OBSERVE_M = 1.60
 STATES = ("ok", "too_near", "too_far", "out_of_view", "oblique")
 
 
@@ -63,4 +66,4 @@ def observe_guide(rear, centre, *, deck_depth_m: float, deck_width_m: float, obs
                      "turn_deg": round(math.degrees(math.remainder(syaw - yaw, math.tau)), 1)}}
 
 
-__all__ = ["STATES", "VIEW_HALF_DEG", "observe_guide", "observe_stand"]
+__all__ = ["OBLIQUE_DEG", "PICK_OBSERVE_M", "STATES", "VIEW_HALF_DEG", "observe_guide", "observe_stand"]

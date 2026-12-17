@@ -160,6 +160,31 @@ class Result:
     warnings: dict = field(default_factory=dict)  # the read's own (its frames'), this observation's only
     counts: dict = field(default_factory=dict)    # B: fit failures, evidence-only reads, oversize (the record)
     frames: tuple = ()                            # B: (got, wanted)
+    seen: tuple = ()                              # B: every pallet read, in range or not (``SeenPallet``)
+
+
+@dataclass(frozen=True)
+class SeenPallet:
+    """A pallet B read, whatever the placement range says (plan 2026-12-17 other pallets): its row's candidate ID, or
+    its own name when it has no row, and its face in odom."""
+    name: str
+    face_odom: tuple
+    frames: int
+
+
+def seen_of(seen, rows, back) -> tuple:
+    """``bd.seen_pallets``' objects in odom (``back``), each named by the row it shares readings with -- the most
+    first, one to one; one that shares none keeps its own name, however near a row stands (Codex round 3 P2-3).
+    ``rows``: (candidate_id, its ``Cluster``)."""
+    ids = [{(k, id(e)) for k, e in s.reads} for s in seen]
+    shared = sorted(((-len(q & {(k, id(e)) for k, e in c.reads}), i, j)
+                     for i, q in enumerate(ids) for j, (_, c) in enumerate(rows)))
+    names: dict = {}
+    for n, i, j in shared:
+        if n < 0 and i not in names and rows[j][0] not in names.values():
+            names[i] = rows[j][0]
+    return tuple(SeenPallet(names.get(i) or f"S{next(_ids)}", compose(back, s.face), len(s.reads))
+                 for i, s in enumerate(seen))
 
 
 # --- the computation (off the tick) ----------------------------------------------------------------------------------
@@ -194,17 +219,21 @@ def _compute(fz: Frozen, *, read) -> Result:
     reads = read(fz.frames, fz.spec, fz.stage, fz.params, through)
     if fz.stage == "B":
         odom = tuple(bd.moved(r, base) for r in reads)
-        dec = bd.range_stage([bd.moved(r, fz.correction) for r in odom], fz.range_map, fz.decision,
+        in_map = [bd.moved(r, fz.correction) for r in odom]
+        dec = bd.range_stage(in_map, fz.range_map, fz.decision,
                              deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted)
         back = inverse(fz.correction)
+        rows = dec.clusters if dec.status in B_STATUSES else ()
         cands = tuple(
             Candidate(f"B{next(_ids)}", "B", fz.pallet_id, compose(back, (c.x, c.y, c.yaw)), fz.stop_id, fz.token,
                       fz.reloc_key, fz.correction, fz.mount_record, None, c.votes, c.openings_through,
                       confidence=c.confidence, flags=tuple(f for f in c.flags if f not in B_GATES_PROJECTED),
                       rank=c.rank, shape=c.shape, blocked=c.blocked, range_votes=c.range_votes, members=c.members,
                       reasons=c.reasons)
-            for c in (dec.clusters if dec.status in B_STATUSES else ()))
-        return Result(fz, dec.status, cands, odom, dict(dec.dropped), counts=dict(dec.counts), frames=dec.frames)
+            for c in rows)
+        return Result(fz, dec.status, cands, odom, dict(dec.dropped), counts=dict(dec.counts), frames=dec.frames,
+                      seen=seen_of(bd.seen_pallets(in_map, deck_depth_m=fz.deck_depth_m),
+                                   [(c.candidate_id, q) for c, q in zip(cands, rows, strict=True)], back))
     if fz.handoff is None:
         raise ValueError("C needs the handover record")
     window = (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"]))

@@ -839,3 +839,22 @@ def test_bundle1_a_hold_over_its_limit_warns_once_per_hold_with_travel_and_limit
     r.core.commands.mission_id = "another"  # the collection's next mission id: still the same hold
     r.loop._hold_expired("collection", "hold_too_long")
     assert [w["kind"] for w in r.loop.warnings].count("slam_hold_too_long") == 1
+
+
+def test_a_standing_trucks_rounding_in_the_correction_is_no_new_grid_generation():
+    """Mock day 2026-12-17 (the real bridge on the MCU model): the correction's last bits differ on every scan, each
+    was a new grid generation, and the planning grid of the current one never came -- a submitted mission stood in
+    ``preparing`` for 900 s. A change past the stand's width is a new generation as before."""
+    r = Rig(frames=True, real_requests=True, reloc=True, real_layer=True, operating=True)
+    r.start()
+    r.tick(40)
+    version, n = r.core.obstacle["version"], r.slam._scan  # noqa: SLF001
+    for i in range(100):
+        r.slam.correction = (0.0, -1e-16 * (i + 1), 0.0)
+        r.tick()
+    assert r.slam._scan - n >= 15  # noqa: SLF001 -- as many replies, each with its own last bits
+    assert r.core.obstacle["version"] == version
+    r.slam.correction = (0.04, 0.0, 0.0)
+    r.tick(20)
+    assert r.core.obstacle["version"] == version + 1
+    assert r.core.obstacle["applied"] == (0.04, 0.0, 0.0)
