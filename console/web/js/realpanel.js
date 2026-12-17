@@ -198,7 +198,7 @@ const PRE_ITEM = { "lidar:mount": "LiDAR 장착 위치", "vehicle:wheel_counts.l
   "vehicle:wheel_feedforward": "바퀴 피드포워드", "vehicle:fork_spacing": "포크 중심 간격",
   "vehicle:wheel_counts.right": "오른쪽 바퀴 카운트", "vehicle:wheel_radius": "바퀴 반지름",
   "vehicle:steering_map": "조향 맵", "vehicle:wheel_rate_limit": "바퀴 속도 상한",
-  "vehicle:steering_control": "조향 제어 값" };
+  "vehicle:steering_control": "조향 제어 값", "vehicle:steering_control.play_compensation": "바퀴 유격 보상" };
 // hardware-day review item 1 (user 2026-12-08): the record items the run goes on without, and why (unset or a bind)
 const REC_ITEM = { scan_load: "스캔 부하", scan_coverage: "스캔 덮음", s10_speed: "S10 속도 승인",
   start_taped: "시작점 줄자", firmware_build: "펌웨어 빌드 기록", jetson_load: "Jetson 부하" };
@@ -214,6 +214,10 @@ function warnedText(w) {
   if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
   // plan 2026-12-11-fw-minimal-stops row 24: the board converts the lift heights with another calibration
   if (w.file === "board" && w.key === "vehicle_calibration") return "보정값 불일치: 승강 높이 신뢰 낮음 — 경고 후 진행";
+  if (w.key === "steering_control.play_compensation") {  // the order sheet's fallback: the permit's outline is wider too
+    const cm = Number(w.applied?.envelope_m) * 100;
+    return `바퀴 유격 보상 미측정 — 임시 값 ${Number(w.applied?.half_rad).toFixed(3)} rad 사용${cm ? ` · 장애물 여유 ${cm.toFixed(0)} cm 로 넓힘` : ""}`;
+  }
   return `${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정 — 공칭값 사용`;
 }
 const BYPASS_NOTE = { imu: " (기울기 감시 꺼짐)" };
@@ -240,7 +244,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
       text: w.file === "record" ? `경고 — ${w.precondition} ${warnedText(w)}`
-        : w.file === "board" && w.key === "vehicle_calibration" ? `경고 — ${w.precondition} ${warnedText(w)}`
+        : (w.file === "board" && w.key === "vehicle_calibration") || w.key === "steering_control.play_compensation" ? `경고 — ${w.precondition} ${warnedText(w)}`
         : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }
   for (const r of Array.isArray(pre.runtime) ? pre.runtime : []) {
@@ -489,6 +493,7 @@ const WARN_TEXT = {
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
   operator_wait_lift_sank: (w) => `기다리는 동안 포크가 ${Math.round(Number(w.sank_m) * 1000)} mm 내려갔습니다 · 이어가면 먼저 올립니다`,
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
+  play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
   arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
   withdraw_plan_blocked: (w) => `내려놓은 뒤 포크를 뺄 길이나 내려놓을 자리가 막혔습니다${byPallet(w)} · 다시 확인합니다`,
