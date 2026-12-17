@@ -4360,7 +4360,7 @@ class RealLoop:
         if interval is not None:
             # the start interval (design 3): three in a row over 30 ms, or one over 60 ms (Codex 4c impl P1-11)
             self.slow_starts = self.slow_starts + 1 if interval > SLOW_TICK_S else 0
-            slow_ = "loop_slow" if interval > LATE_TICK_S else self._slow_start(t) if self.slow_starts >= SLOW_STARTS else None
+            slow_ = "loop_slow" if interval > LATE_TICK_S else self._slow_start(now_ns, t) if self.slow_starts >= SLOW_STARTS else None
             if slow_ is not None:
                 rec.branch, rec.reason = "emergency", slow_
                 self._emergency(now_ns, slow_)
@@ -5057,7 +5057,7 @@ class RealLoop:
     def _emergency(self, now_ns: int, reason: str) -> None:
         self._emit({"t": "cause", "ns": int(now_ns), "why": str(reason), "where": "emergency"})
         self._operator_row_end(self._t(now_ns), str(reason))
-        self._slow_hold_end(self._t(now_ns), str(reason))
+        self._slow_hold_end(now_ns, self._t(now_ns), str(reason))
         self._lift_back = None
         self._stale_wait_drop(now_ns, f"emergency:{reason}")  # refusal bundle 1: the wait's end row (Codex r2 P3)
         if self._cause is None:
@@ -5540,7 +5540,7 @@ class RealLoop:
             # follow before readiness is read (Codex 5a impl P2-1); then the computation the placements asked for
             self._layer_tick(t, rear)
             self.real_layer.flush(t)
-        if self._slow_hold is not None and t - self._slow_hold["time"] >= self.SLOW_HOLD_S:
+        if self._slow_hold is not None and now_ns - self._slow_hold["ns"] >= self.SLOW_HOLD_S * 1e9:
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
             return
@@ -6943,6 +6943,10 @@ class RealLoop:
             if self.core.mission_kind == "C":
                 # Codex 3b-2 r1 P3 (R1): C is always the D5 bypass form over its region, whatever the session toggle
                 self._mission_bypass.add("d5_pocket")
+            # whatever ended it: a hold of this mission is no wait of the next one's (the permit's own latch comes here
+            # without ``_emergency``), and its standing is off this one's work clock
+            self._slow_hold_end(now_ns, t, str(self.core.commands.end_reason or "end"))
+            self._lift_back = None
             used, self._mission_bypass = sorted(self._mission_bypass | self._shown_bypass()), set()
             self._clean_end_stops, n_ = None, len(self.session.results)
             self.session.end_mission(t, lift_m=self._measured_lift(), release_allowed=release, bypassed=used)
@@ -7127,8 +7131,7 @@ class RealLoop:
             self._emit({**self._operator_row, "time": float(t)})
             self.port.new_control_generation()  # no frame of the lost authority stays queued
             if self._slow_hold is not None:  # this wait stands the truck from here: one closed wait for each
-                self._clock_without(self._slow_hold["time"], t, now_ns)
-                self._slow_hold_end(t, "operator_lost")
+                self._slow_hold_end(now_ns, t, "operator_lost")
             self._lift_back_open(t, now_ns)
         self._cusp_withhold(now_ns)
         self._lift_sank(t)
@@ -7151,37 +7154,39 @@ class RealLoop:
     SLOW_HOLDS_WINDOW_S = 60.0
     SLOW_HOLD_S = 10.0  # standing this long without going on ends the mission
 
-    def _slow_start(self, t: float) -> str | None:
+    def _slow_start(self, now_ns: int, t: float) -> str | None:
         """The starts were slow SLOW_STARTS times in a row: the reason the mission ends for, or None -- the driving
         truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
         times, permit = self._slow_times, self.permit.state
-        times.append(float(t))
-        while times[0] <= t - self.SLOW_HOLDS_WINDOW_S:
+        times.append(int(now_ns))
+        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
             times.popleft()
         self.slow_starts = 0
         n = len(times)
         self.warn(t, "loop_slow", {"count": n, "window_s": self.SLOW_HOLDS_WINDOW_S, "phase": self.core.ms.phase}, key=float(t))
-        if n >= self.SLOW_HOLDS_MAX and permit != ra.OFF:
-            return "computer_too_slow"
         if permit == ra.OFF:
             return None
         if permit != ra.DRIVING or self.core.commands.status != "running" or self._s10_stopping or self.closing \
                 or self.core.end_release_due is not None:
             return "loop_slow"
+        if n >= self.SLOW_HOLDS_MAX:
+            return "computer_too_slow"
         if self.link.a.operator_wait is not None:
             return None  # it stands already, and goes on after the operator's own loss only
         again = self._slow_hold is not None
         self._slow_hold = {"t": "slow_hold", "event": "again" if again else "start",
-                           "time": self._slow_hold["time"] if again else float(t), "slow_s": float(t), "in_window": n,
+                           "time": self._slow_hold["time"] if again else float(t),
+                           "ns": self._slow_hold["ns"] if again else int(now_ns), "slow_ns": int(now_ns), "in_window": n,
                            "phase": self.core.ms.phase, "mission_id": self.core.commands.mission_id}
         self._emit(dict(self._slow_hold))
         if not again:
-            self._lift_back_open(t, int(round(self.start_ns + t * 1e9)))
+            self._lift_back_open(t, now_ns)
         return None
 
-    def _slow_hold_end(self, t: float, why: str) -> None:
+    def _slow_hold_end(self, now_ns: int, t: float, why: str) -> None:
         row, self._slow_hold = self._slow_hold, None
         if row is not None:
+            self._clock_without(row["time"], t, now_ns)
             self._emit({**row, "event": "end", "start_s": row["time"], "time": float(t), "length_s": float(t) - row["time"],
                         "why": why})
 
@@ -7201,20 +7206,22 @@ class RealLoop:
         if not (self.link.a.stop_confirmed and layer_stop is None and not self._stale_read
                 and (self.real_layer is None or not self.real_layer.installing())
                 and self._ready(now_ns, "drive") is None
-                and self._evidence_after(self.start_ns + int(round(h["slow_s"] * 1e9)))):
+                and self._evidence_after(h["slow_ns"])
+                and int(self.clock()) - h["ns"] < self.SLOW_HOLD_S * 1e9):  # the decision's own instant
             return True
-        self._clock_without(h["time"], t, now_ns)
-        self._slow_hold_end(t, "resumed")
+        self._slow_hold_end(now_ns, t, "resumed")
         self._lift_back_begin(t)
         return False
 
     def _lift_back_open(self, t: float, now_ns: int) -> None:
         """The height held from here on, kept for the raise after the hold."""
         if self._lift_back is None:
-            self._lift_back = {"height_m": self._measured_lift(), "sank_m": 0.0, "since": None, "key": float(t)}
+            self._lift_back = {"height_m": self._measured_lift(), "sank_m": 0.0, "since": None, "key": float(t),
+                               "raised_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
             self._clock_without(self._lift_back["since"], t, now_ns)
-            self._lift_back.update(sank_m=0.0, since=None, key=float(t))
+            self._lift_back.update(sank_m=0.0, key=float(t), raised_s=self._lift_back["raised_s"] + t - self._lift_back["since"],
+                                   since=None)  # one limit for one height, however often it is held again
 
     def _lift_back_begin(self, t: float) -> None:
         """At the resume: the raise of forks that sank begins, or is not needed (or not this stage's)."""
@@ -7253,7 +7260,7 @@ class RealLoop:
             return False
         lift = self._measured_lift()
         reached = lift is not None and back["height_m"] - float(lift) <= self.core.LIFT_REACH_M
-        if not reached and t - back["since"] < self.core.LIFT_REACH_LIMIT_S:
+        if not reached and back["raised_s"] + t - back["since"] < self.core.LIFT_REACH_LIMIT_S:
             self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:
