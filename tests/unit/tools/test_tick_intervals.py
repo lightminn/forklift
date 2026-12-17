@@ -106,6 +106,8 @@ def test_a_record_short_of_rows_says_so():
     rows = ticks([0.02, 0.02]) + [{"t": "end", "verdict": "done", "reason": "mission_done", "ticks": 6, "record_incomplete": "queue_full"}]
     r = ti.summary(rows)["record"]
     assert r == {"tick_rows": 3, "ticks_run": 6, "incomplete": "queue_full"}
+    rows.append({"t": "tick", "ns": rows[2]["ns"] + 1, "interval_s": 0.02, "branch": "closing"})  # the end counts none of them
+    assert ti.summary(rows)["record"]["tick_rows"] == 3
 
 
 def test_the_loops_own_slow_count_is_told_beside_the_recount():

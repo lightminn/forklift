@@ -63,7 +63,7 @@ def summary(rows: list) -> dict:
                   "elapsed_max_ms": round(1e3 * max((float(r.get("elapsed_s") or 0.0) for r in ticks), default=0.0), 2)},
         # the loop's own count of three in a row (real_loop._slow_start: one over 60 ms among them ends the mission instead)
         "loop_slow": {"times": len(slow), "most_in_60_s": max(slow, default=0)},
-        "record": {"tick_rows": sum(r.get("t") == "tick" for r in rows), "ticks_run": (end or {}).get("ticks"),
+        "record": {"tick_rows": len(ticks), "ticks_run": (end or {}).get("ticks"),
                    "incomplete": (end or {}).get("record_incomplete")},
         "longest": [{"interval_ms": round(v / 1e6, 2), "ns": ns, "permit_before": None if b is None else b.get("permit"),
                      **{k: r.get(k) for k in ("phase", "permit", "branch", "reason")}}

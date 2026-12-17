@@ -33,13 +33,13 @@ unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read thes
 # another hub on these ports would be asked to operate (Codex 2026-12-18)
 at_ports() { ss -ltnpH "( sport = :$PORT or sport = :$((PORT + 1)) )"; }
 hub_ours() {  # the page's port is this day's hub, and whoever listens at either is it or its child
-  local line p
-  at_ports | grep -q ":$PORT " || { echo "nobody listens at $PORT"; return 1; }
+  local line p now
+  now=$(at_ports) && grep -q ":$PORT " <<< "$now" || { echo "nobody listens at $PORT"; return 1; }
   while IFS= read -r line; do
     p=$(grep -o 'pid=[0-9]*' <<< "$line" | head -1 | cut -d= -f2)
     while [ "${p:-1}" -gt 1 ] && [ "$p" != "$HUB" ]; do p=$(ps -o ppid= -p "$p" | tr -d ' '); done
     [ "${p:-}" = "$HUB" ] || { echo "not this day's hub: $line"; return 1; }
-  done < <(at_ports)
+  done <<< "$now"
 }
 asked() { hub_ours && run "$@"; }
 [ -z "$(at_ports)" ] || { echo "the ports are taken: $(at_ports)"; exit 1; }

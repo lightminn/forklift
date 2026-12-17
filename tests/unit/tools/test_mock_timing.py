@@ -147,6 +147,16 @@ hub_ours; echo "OURS $?"; kill $X $C $HUB"""
     assert f"OURS {0 if ok else 1}" in p.stdout, p.stdout + p.stderr
 
 
+def test_an_ss_that_fails_is_no_owner(tmp_path):
+    """One reading for the whole judgement: a second one that failed passed as nobody else's (Codex 2026-12-18)."""
+    block = OWN[OWN.index("at_ports() {"):OWN.index("\n}\n", OWN.index("hub_ours() {")) + 3]
+    script = f"""PORT=20002; HUB=$$; n={tmp_path}/n
+ss() {{ echo >> $n; [ "$(wc -l < $n)" -gt 1 ] && return 1; echo 'LISTEN 0 1 127.0.0.1:20002 0.0.0.0:* users:(("p",pid=1,fd=3))'; }}
+{block}
+hub_ours; echo "OURS $?\""""
+    assert "OURS 1" in subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30).stdout
+
+
 def test_every_request_of_the_day_asks_whose_hub_it_is_and_taken_ports_start_nothing():
     assert OWN.index("the ports are taken") < OWN.index("world.py")
     asks = [x for x in OWN.splitlines() if "person.py\"" in x or "person_two.py\"" in x]
