@@ -203,19 +203,21 @@ def test_the_outline_check_counts_the_settle_band():
     assert play_outline_refusal(comp, v.steering, STOP, envelope_m=env, footprints=fp, max_speed_mps=0.15) is not None
 
 
-def test_an_unmeasured_entry_past_the_outline_margin_is_warned_a_measured_one_refused():
-    """0.045 rad wrong altogether moves the outline less than the bare play does with no entry, which no check stops."""
-    from forklift_core.live.real_run import play_entry_verdict
+def test_an_unmeasured_entry_widens_the_permits_outline_by_its_error_a_measured_one_is_refused():
+    """Codex 2026-12-17 P1: the permit walks one arc with 10 mm around it; what a guess may turn the wheels wrong by is
+    added to it, so the forks stay inside what was checked."""
+    from forklift_core.live.real_run import play_outline_envelope
 
     kw = dict(envelope_m=0.01, footprints=FP, max_speed_mps=0.15)
     big = {**entry()["evidence"], "e_up_rad": 0.045, "e_down_rad": 0.045}
-    v = _load(entry(half_up_rad=0.045, half_down_rad=0.045, full_play_upper_rad=0.117))
+    v = _load(entry())
     guess = play_for_vehicle(entry(half_up_rad=0.045, half_down_rad=0.045, full_play_upper_rad=0.117,
                                    evidence={**big, "cross_check": None},
                                    provenance={"source": "x", "measured": False, "until": "y"}), v)
-    why, warning = play_entry_verdict(guess, v.steering, STOP, **kw)
-    assert why is None and warning["half_up_rad"] == 0.045 and warning["outline"].startswith("play_compensation_outline:")
-    why, warning = play_entry_verdict(play_for_vehicle(entry(evidence=big), v), v.steering, STOP, **kw)
-    assert why.startswith("play_compensation_outline:") and warning is None
+    why, envelope = play_outline_envelope(guess, v.steering, STOP, **kw)
+    assert why is None and envelope == pytest.approx(_deviation(v, 0.045 + 0.005, 0.15)) and envelope > 0.02
+    assert play_outline_envelope(guess, v.steering, STOP, **{**kw, "envelope_m": 0.2}) == (None, 0.2)  # never narrower
+    why, envelope = play_outline_envelope(play_for_vehicle(entry(evidence=big), v), v.steering, STOP, **kw)
+    assert why.startswith("play_compensation_outline:") and envelope == 0.01
     small = {**entry()["evidence"], "e_up_rad": 0.005, "e_down_rad": 0.004}
-    assert play_entry_verdict(play_for_vehicle(entry(evidence=small), v), v.steering, STOP, **kw) == (None, None)
+    assert play_outline_envelope(play_for_vehicle(entry(evidence=small), v), v.steering, STOP, **kw) == (None, 0.01)

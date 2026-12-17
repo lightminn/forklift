@@ -153,14 +153,3 @@ def test_a_collected_result_goes_out_on_that_ticks_status():
     r.console_out.clear()
     r.tick(1)
     assert [m for m in r.console_out if m.get("t") == "real_status"] == []  # once per new result
-
-
-def test_a_play_compensation_not_measured_is_named_at_the_start_once():
-    r = rig()
-    r.loop.start_warnings(1.0)
-    assert _warnings(r, "play_compensation_unmeasured") == []
-    r.loop.play_warning = {"half_up_rad": 0.045, "half_down_rad": 0.045, "source": "seen", "outline": "why"}
-    r.loop.start_warnings(1.0)
-    r.loop.start_warnings(2.0)
-    (w,) = _warnings(r, "play_compensation_unmeasured")
-    assert w["half_up_rad"] == 0.045 and w["outline"] == "why"

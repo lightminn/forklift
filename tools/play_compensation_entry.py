@@ -23,7 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from forklift_core.plant.real_play import CONDITIONS, play_for_vehicle  # noqa: E402
+from forklift_core.plant.real_play import CONDITIONS, play_for_vehicle, unmeasured_error_rad  # noqa: E402
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, load_real_vehicle  # noqa: E402
 
 MEASURED_ARGS = ("half_up", "half_down", "e_up", "e_down", "full_play_upper")
@@ -92,7 +92,7 @@ def unmeasured_entry(args) -> dict:
     """The day's fallback (order sheet, "before the pallet" item 1): one half both ways in every condition, named as not
     measured; its error bound is the larger of no play at all and the widest play the stop bounds assume."""
     half = float(args.unmeasured)
-    e = max(half, STEERING_BACKLASH_RAD / 2.0 - half)
+    e = unmeasured_error_rad(half)
     entry = {"mode": "fixed", "half_up_rad": half, "half_down_rad": half, "full_play_upper_rad": STEERING_BACKLASH_RAD,
              "mechanism_end_rad": args.mechanism_end, "conditions": list(CONDITIONS),
              "evidence": {"record": args.record, "e_up_rad": e, "e_down_rad": e, "cross_check": None,

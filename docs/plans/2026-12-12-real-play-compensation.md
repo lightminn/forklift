@@ -130,9 +130,11 @@ missing (④ per-side halves, `e_side`, the ④a cross-check, the lead's record)
 whose mission needs a condition outside its list runs with the option off (D1), never refused. The values: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
 `q_auto + h` above `mechanism_end_rad - margin`, the ④a / ④ agreement or the lead's record missing.
 Since 2026-12-17 (lead): a day the play could not be measured enters 0.045 rad from 12-08's look as `provenance.measured: false` with
-`cross_check: null` (`tools/play_compensation_entry.py --unmeasured`); the run warns `play_compensation_unmeasured` and goes on, past D1's
-outline margin too. Wrong altogether it moves the outline up to 24 mm over the stop distance; the bare play with no entry, which no check
-stops, 31 mm (a 0.1475 m stop, the margin 10 mm).
+`cross_check: null` (`tools/play_compensation_entry.py --unmeasured`), one half both ways, the full play 0.117 and an error bound that holds
+no play at all. The operating run warns it (C12, `NOMINAL_WARN`) and goes on. D1's outline margin does not refuse it: the permit's outline
+envelope is widened to what that error may move the outline over the stop distance instead (29.6 mm at the 0.15 m/s cap for 0.045, the
+file's is 10 mm), so the obstacle check covers where the truck may really go (Codex 2026-12-17 P1). With no entry at all nothing is
+widened, as before: the bare play's 0.0585 would be 37.6 mm by the same formula.
 
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
 core's own `pocket_phase` condition, core 2899: it starts up to 0.20 m before the docking straight on a known pallet,
