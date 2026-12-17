@@ -195,7 +195,7 @@ export function relocalizeResult(ack, status) {
 const RUNTIME_LABELS = { imu: "IMU", d5_pocket: "D5 포켓", pallet_confirm: "팔레트 확인", scan: "스캔" };
 // refusal bundle 2: the warned precondition keys in the operator's words
 const PRE_ITEM = { "lidar:mount": "LiDAR 장착 위치", "vehicle:wheel_counts.left": "왼쪽 바퀴 카운트",
-  "vehicle:wheel_feedforward": "바퀴 피드포워드",
+  "vehicle:wheel_feedforward": "바퀴 피드포워드", "vehicle:fork_spacing": "포크 중심 간격",
   "vehicle:wheel_counts.right": "오른쪽 바퀴 카운트", "vehicle:wheel_radius": "바퀴 반지름",
   "vehicle:steering_map": "조향 맵", "vehicle:wheel_rate_limit": "바퀴 속도 상한",
   "vehicle:steering_control": "조향 제어 값" };
@@ -476,8 +476,13 @@ export function requestText(status) {
 // beside the preconditions, never blocking.
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
-  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
-  withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다",
+  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
+  operator_wait_lift_sank: (w) => `기다리는 동안 포크가 ${Math.round(Number(w.sank_m) * 1000)} mm 내려갔습니다 · 이어가면 먼저 올립니다`,
+  operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
+  arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
+  placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
+  withdraw_plan_blocked: (w) => `내려놓은 뒤 포크를 뺄 길이나 내려놓을 자리가 막혔습니다${byPallet(w)} · 다시 확인합니다`,
+  withdraw_blocked: (w) => `포크 빼기 경로가 막혔습니다${byPallet(w)} · 포크가 물린 채라 현장 복구 절차로 마칩니다`,
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   // 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md): a raised pick is tried with what is not yet proven named
   raised_surface_real: (w) => `받침 ${Number(w.pick_m).toFixed(2)} m 위 팔레트 · 운반 높이 ${Number(w.carry_command_m).toFixed(2)} m · 미검증: ${(w.unproven ?? []).map((u) => RAISED_UNPROVEN[u] ?? u).join(", ")}`,
@@ -486,7 +491,10 @@ const WARN_TEXT = {
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
     : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
+  placements_unreadable: () => "저장해 둔 배치를 읽지 못했습니다 · 지도에 다시 놓으면 됩니다",
+  placements_not_saved: () => "놓은 자리를 저장하지 못했습니다 · 이번 실행에는 그대로 쓰고, 다음 실행에는 다시 놓아야 합니다",
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
+  gap_correction_far: (w) => `잰 틈으로 팔레트를 ${Math.round(Number(w.moved_m) * 1000)} mm 옮겼습니다 (보통 ${Math.round(Number(w.of_m) * 1000)} mm 안) · 잰 값을 확인하세요`,
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
   start_off_mission: (w) => `${w.case} 출발 자세에서 ${(Number(w.start_m) * 100).toFixed(1)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남 (허용 ${(Number(w.tol_m) * 100).toFixed(0)} cm·${Number(w.tol_deg).toFixed(1)}°) · 계속 진행`,
@@ -504,8 +512,10 @@ const WARN_TEXT = {
     ? `${PHASE_TEXT[w.phase] ?? w.phase} 장애물로 1 s 멈춤 · 우회 경로를 다시 계획합니다 (${w.count}번째)`
     : w.installed
       ? `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로로 바꿨습니다 (${Number(w.length_m).toFixed(1)} m)`
-      : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status}) · 장애물이 치워지기를 기다립니다`),
-  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다 · ${blockedEnd(w.phase)}`,
+      : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status})${blockedWhy(w)} · 장애물이 치워지기를 기다립니다`),
+  insert_margin_unknown: () => "포켓 여유를 알 수 없어 포크가 옆으로 어긋나도 멈추지 않습니다 · 들어갈 때 지켜봐 주세요",
+  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다${blockedWhy(w)} · ${blockedEnd(w.phase)}`,
+  other_pallet_close: (w) => `다른 팔레트 ${(w.pallets ?? []).join(", ")} 가까이 지나는 경로입니다 · 계속 진행`,
   obstacle_at_goal: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 목표 바로 앞이 막혔습니다 (남은 ${Number(w.remaining_m).toFixed(2)} m) · ${blockedEnd(w.phase)}`,
   // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
   slam_not_localized: () => "출발점에서 위치를 찾지 못했습니다 · 이 세션은 자율 불가 · 세션을 끝내고 차를 출발점에 놓은 뒤 다시 시작",
@@ -517,26 +527,48 @@ const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
 const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", no_s9a_tip_test: "S9a 끝단 시험 없음",
   conveyor_sweep_assumed: "받침 아래 빈 공간 가정", lift_rate_above_board: "승강 속도가 보드 한도 초과" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
-  dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김" };
-// D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged
-// by #23 C3 at the end (teleop finish or the field recovery, Codex impl r1 P2-5); a transport ends in the field recovery
-// (the operator is not told to stop)
+  dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김", invalid_start: "선 자리가 장애물에 너무 가까움" };
+// docs/plans/2026-12-11-real-blocked-escape.md section 9: how far back the plan looked and the cell in the way (map, m)
+const byPallet = (w) => (w.blocking_pallets?.length ? ` · 다른 팔레트 ${w.blocking_pallets.join(", ")} 가 길을 막습니다` : "");
+const blockedWhy = (w) => {
+  if (w.blocking_pallets?.length) return byPallet(w);
+  const m = (v) => Number(v).toFixed(2);
+  const cell = Array.isArray(w.cell_xy) ? `막는 칸 (${m(w.cell_xy[0])}, ${m(w.cell_xy[1])})` : null;
+  if (w.backoff_status === "unmet:no_advice" && w.backoff_limit_m != null) {
+    const at = w.backoff_blocked === "here" ? " · 선 자리에서 이미 닿아 있음"
+      : w.backoff_blocked === "behind" ? ` · 뒤로 ${m(w.backoff_blocked_at_m)} m 에서 막힘` : "";
+    return ` · 뒤로 ${m(w.backoff_limit_m)} m 안에 빠질 자리가 없습니다${at}${cell ? ` · ${cell}` : ""}`;
+  }
+  if (w.backoff_status === "unmet:clipped" && w.backoff_need_m != null) {
+    return ` · 뒤로 ${m(w.backoff_need_m)} m 에 자리가 나지만 더 물러설 여유가 모자랍니다`;
+  }
+  if (w.backoff_tried_m != null) {
+    const why = String(w.backoff_status).slice("unmet:search_".length);
+    return ` · 뒤로 ${m(w.backoff_tried_m)} m 물러선 자리에서 귀환 경로를 찾지 못했습니다 (${BLOCKED_STATUS[why] ?? why})`;
+  }
+  return cell ? ` · ${cell}` : "";
+};
+// D5: what is left while the truck stands on the hold. The run's time does not end a transport under way (map placement
+// D7), so the operator ends the run: a return is then judged by #23 C3 (teleop finish or the field recovery, Codex impl
+// r1 P2-5), a transport goes to the field recovery
 const blockedEnd = (phase) => (phase === "return_home"
-  ? "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 끝나고, 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
-  : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
+  ? "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내세요. 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
+  : "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내고 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
+const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it names a place: an earlier mission's is not this one's
 export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];
   const list = Array.isArray(status.warnings) ? status.warnings : [];
   // the two repeating kinds of this mission only (the rows are the session's last few; Codex #23 impl round 1 P3)
   const mid = status.mission?.mission_id;
-  const mine = (w) => !LATEST_ONLY.has(w.kind) || (mid != null && w.mission_id === mid);
+  const mine = (w) => !THIS_MISSION.has(w.kind) || (mid != null && w.mission_id === mid);
   const last = new Map(list.map((w, i) => [w, i]).filter(([w]) => mine(w)).map(([w, i]) => [w.kind, i]));
   const counts = status.warning_counts ?? {};
   list.forEach((w, i) => {
-    if (LATEST_ONLY.has(w.kind) && (!mine(w) || last.get(w.kind) !== i)) return;
+    if (w.kind === "placement_check_failed" && w.rev !== status.placement?.rev) return; // of a placing before this one
+    if (!mine(w) || (LATEST_ONLY.has(w.kind) && last.get(w.kind) !== i)) return;
     const f = WARN_TEXT[w.kind];
     // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart
     const k = w.kind === "precondition_unmeasured" ? `${w.kind}:${w.file}:${w.key}`
@@ -548,6 +580,12 @@ export function runWarningRows(status) {
     const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산이 끝나 채택되기를 기다립니다";
     const dropped = p.dropped > 0 ? ` · 위치 보정이 바뀌어 버린 계획 ${p.dropped}건` : "";
     rows.push({ key: "prepare_wait", cls: "note", text: `출발 준비 중 ${Math.round(Number(p.since_s))} s · ${what}${dropped}` });
+  }
+  const d = status.plan_wait;  // the truck stands for a plan (docs/plans/2026-12-17-standing-detour-second-try.md)
+  if (d) {
+    const limit = d.limit_s != null ? ` / 최대 ${Math.round(Number(d.limit_s))} s` : "";
+    rows.push({ key: "plan_wait", cls: "note",
+      text: `${PHASE_TEXT[d.phase] ?? "다음"} ${d.detour ? "우회 경로를 찾는 중" : "경로를 계산하는 중"} ${Math.round(Number(d.since_s))} s${limit} · 그동안 차는 서 있습니다` });
   }
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });

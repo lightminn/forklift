@@ -31,6 +31,8 @@ DYNAMIC = {
     "c_region_unknown, insert_start_misaligned, insert_yaw_bound, past_forward_limit, c_registration_lost (10b-3b-2)",
     ("src/forklift_core/mission/core.py", "str(why_c)"): "the same verdict as text (10b-3b-2)",
     ("src/forklift_core/live/real_loop.py", "fd_end_"): "_first_drive_end: stop_ended or first_drive_unproven (10b-2)",
+    ("src/forklift_core/live/real_loop.py", "dock_end_[1]"): "docking_end: insert_side_margin or insert_slam_jump, :before or "
+    ":inside (2026-12-17 insert follow)",
     ("src/forklift_core/live/real_loop.py", "kind_"): "_cusp_stand's stop with no replan left: cusp_off_tolerance, "
     "cross_track_off or mid_leg_stall (PR-b 4+0)",
     ("src/forklift_core/live/real_loop.py", "self._arm_hold_reason(now_ns) or 'clock_rate_unverified'"):
@@ -155,3 +157,28 @@ def test_a_far_capture_bound_to_its_zone_has_its_own_explanation():
     assert head == "observe:all_candidates_exhausted:perception_no_pallet:no_expected_candidate"
     # the inside-the-circle, outside-the-rectangle variant (core: no_expected_candidate:outside_zone) too
     assert next(h for h in heads if (reason.replace("candidate:", "candidate:outside_zone:")).startswith(h)) == head
+
+
+def test_a_leg_that_ended_on_another_pallet_names_it():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("node") is None:
+        pytest.skip("no node")
+    codes = ["grid_wait_timeout:stop_replan: blocked_by_pallet:P-NEXT:", "grid_wait_timeout:stop_replan",
+             "obstacle_live_plan_failed in return_home: blocked_by_pallet:P2,S1:no_path"]
+    js = (f"import {{ reasonText }} from {json.dumps((ROOT / 'console/web/js/results.js').as_uri())};\n"
+          f"console.log(JSON.stringify({json.dumps(codes)}.map((c) => reasonText(c).text)));")
+    got = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert got[0] == "다른 팔레트가 길을 막았습니다 — P-NEXT" and "팔레트" not in got[1]
+    assert got[2] == "다른 팔레트가 귀환 길을 막았습니다 — P2, S1"
+
+
+def test_an_unanswered_arm_says_how_to_start_again():
+    heads = table_heads()
+    assert "real:arm_failed" in heads  # longer than "real:", so results.js picks it
+    line = next(x for x in (ROOT / "console/web/js/results.js").read_text().splitlines() if '"real:arm_failed"' in x)
+    assert "정지를 푼 뒤 다시 [시작]" in line

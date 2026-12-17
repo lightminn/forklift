@@ -140,6 +140,16 @@ C_MISSION_OPEN = True
 _REGISTRABLE = {"B": rw.B_STATUSES, "C": ("c_result",)}
 
 
+def truck_parts(geometry, blades=None) -> list:
+    """The truck's outline from the rear axle as (front, rear, half width, lateral offset): the body to the carriage's
+    front and the two fork blades (the configured ones, else the nominal real fork)."""
+    from forklift_core.live import fork_trial as ft
+
+    fp, tip = geometry.unloaded_footprint, float(geometry.axle_to_fork_tip_m)
+    return [[tip - float(geometry.carriage_limit_m), float(fp.rear_m), float(fp.half_width_m), 0.0],
+            *([tip, 0.0, float(w) / 2, float(y)] for y, w in (blades or ft.NOMINAL_REAL_FORK["blades"]))]
+
+
 class Recognition:
     def __init__(self, setup: Setup, *, session: str, approved: bool, emit: Callable | None = None,
                  evidence_pending: bool = False):
@@ -163,6 +173,10 @@ class Recognition:
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
         self.registration: Registration | None = None
+        # plan 2026-12-17 other pallets: what else the registered B observation saw ({"pallet_id", "rows"}), kept
+        # through C's own observation, which drops B's candidates; gone with a new B or A registration of it or a
+        # new placement
+        self.others: dict | None = None
         # 10b-2 (plan decision 2, handoff): the B end's row, in memory (handoff_not_durable); every new registration
         # and every invalidation bumps the generation and drops it
         self.handoff: dict | None = None
@@ -371,6 +385,7 @@ class Recognition:
         self.discard("placement_changed", pallet_id)
         if self.busy() and (self._ctx or {}).get("pallet_id") == pallet_id:
             self._drop_observation("placement_changed")
+        self._forget_others(pallet_id)
         # without a handoff too: a B end about to publish that pallet's own (the registration's) is stale
         owner = self.handoff["pallet_id"] if self.handoff is not None else getattr(self.registration, "pallet_id", None)
         if owner == pallet_id:
@@ -530,6 +545,12 @@ class Recognition:
         self.registration = Registration(cand.pallet_id, cand.stage, cand, res, int(fields["register_serial"]),
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
                                          int(fz.range_revision), extra)
+        if cand.stage == "B":
+            # their size is the recognised pallet's, whatever the run takes the target to be (Codex round 2 P1-3)
+            self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
+                           "face_odom": tuple(float(v) for v in cand.face_odom),
+                           "deck_width_m": getattr(fz.spec, "deck_width_m", None),
+                           "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
         if self._emit is not None:
             ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
             pos, yaw = rw.projection_drift([cand.face_odom], fz.correction, view.correction)
@@ -542,7 +563,9 @@ class Recognition:
                         "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings,
                         "drift": {"pos_m": float(pos), "yaw_rad": float(yaw)},
                         "parent_serial": cand.parent_serial,
-                        **({"c_region": fields["c_region"]} if cand.stage == "C" else {})})
+                        **({"c_region": fields["c_region"]} if cand.stage == "C" else {}),
+                        **({"other_pallets": rows} if (rows := self.other_pallets(cand.pallet_id, view.correction))
+                           else {})})
         more = {} if cand.stage != "C" else {"parent_serial": int(cand.parent_serial)}
         fields = {k: v for k, v in fields.items() if k != "c_warnings"}
         return None, {**fields, "stage": cand.stage, "scope": SCOPE[cand.stage], "candidate_id": cand.candidate_id,
@@ -652,6 +675,19 @@ class Recognition:
         if self.s.mount_now() != cand.mount_record:
             return "mount_changed"
         return rw.recheck(cand, res, view.correction)
+
+    def _forget_others(self, pallet_id: str) -> None:
+        if self.others is not None and self.others["pallet_id"] == pallet_id:
+            self.others = None
+
+    def other_pallets(self, pallet_id: str | None, correction) -> list:
+        """The pallets seen beside the registered ``pallet_id`` (any: None): their name and centre in the map under
+        ``correction``."""
+        got = self.others
+        if got is None or correction is None or pallet_id not in (None, got["pallet_id"]):
+            return []
+        return [{"id": o.name, "pose": [float(v) for v in bd.pallet_centre(rw.compose(correction, o.face_odom),
+                                                                          got["deck_depth_m"])]} for o in got["rows"]]
 
     def b_start_warnings(self) -> list:
         """10b-2 (lead 2026-12-06): what the existing start confirmation shows for a B -- no button, no step:
@@ -763,6 +799,8 @@ class Recognition:
             self.invalidate_handoff(f"registered:{stage}")
         if stage == "A" and self.registration is not None and self.registration.pallet_id == pallet_id:
             self.registration = None  # an A pose replaces the recognition registration of that pallet
+        if stage == "A":
+            self._forget_others(pallet_id)
 
     def submit_refusal(self, sub) -> str | None:
         """Plan 3.4: classify first by the pallet's origin, whatever the revision; then the registration the console
@@ -871,12 +909,45 @@ class Recognition:
         hull_t = (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)
         area_t = (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad)
         stand_t = (stand.x_m, stand.y_m, stand.yaw_rad)
+        # what else was seen, in odom: each request puts it in the map under its own correction (plan 2026-12-17)
+        reg, others, kept = self.registration, [], self.others
+        if reg is not None and reg.pallet_id == pallet_id and reg.stage == "B" and kept is not None:
+            others = [{"name": o["id"], "odom": o["pose"], **self._other_size(float(footprint[1]))}
+                      for o in self.other_pallets(pallet_id, (0.0, 0.0, 0.0))]
         # the planner's stop is the moved stand's (Codex 10b-2 impl round 5 P2): the lens that much farther out
         return {"c_stop_distance_m": float(s.c_stop_distance_m) + back, "c_stop_nominal_m": float(s.c_stop_distance_m),
                 "lens_to_fork_tip_m": lens_to_tip,
                 "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
                 "bounds": dict(s.b_bounds), "stop_reach_m": reach, "hull_reach_m": float(hull_reach_m),
-                "stand_moved_back_m": back, "warnings": warnings}
+                "stand_moved_back_m": back, "warnings": warnings,
+                **({} if not others else {"others": others, "truck_parts": self._truck_parts(geometry)})}
+
+    def _truck_parts(self, geometry) -> list:
+        return truck_parts(geometry, self.s.fork_blades)
+
+    def _other_size(self, width_m: float) -> dict:
+        """A seen pallet's size and its observation's error; ``width_m`` where the recognised kind names none."""
+        kept = self.others
+        return {"depth_m": kept["deck_depth_m"],
+                "width_m": float(width_m if kept["deck_width_m"] is None else kept["deck_width_m"]),
+                "error_m": float(self.s.b_bounds["observed_pose_error_m"]),
+                "error_deg": float(self.s.b_bounds["observed_pose_error_deg"])}
+
+    def others_for(self, pallet_id: str, correction, geometry) -> list:
+        """The pallets B saw beside ``pallet_id``, for any plan of its mission (other_pallets.OtherPallet). A row less
+        than half a pallet from the registered one is that pallet read twice: judged as both were seen, in odom, so no
+        later correction makes a neighbour of it (Codex PR B round 1 P1-3)."""
+        from forklift_core.planning.other_pallets import OtherPallet
+
+        size = None if self.others is None else self._other_size(float(geometry.pallet_width_m))
+        rows = self.other_pallets(pallet_id, correction)
+        if not rows:
+            return []
+        own = self.others["face_odom"]
+        apart = {o.name for o in self.others["rows"]
+                 if math.hypot(o.face_odom[0] - own[0], o.face_odom[1] - own[1])
+                 > min(size["depth_m"], size["width_m"]) / 2}
+        return [OtherPallet(o["id"], *o["pose"], **size) for o in rows if o["id"] in apart]
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:
         """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""
@@ -930,7 +1001,9 @@ class Recognition:
                 "evidence_pending": self.evidence_pending,
                 "warnings": {} if self.s.warnings is None else dict(self.s.warnings(self._frame_warnings)),
                 "observe": None if self.observe is None else dict(self.observe), "candidates": cands,
-                "registration": registration, "guide": self._guide(view)}
+                "registration": registration, "guide": self._guide(view),
+                # plan 2026-12-17: named in a plan's blocked_by_pallet reason, drawn by their pose
+                "other_pallets": self.other_pallets(None, view.correction)}
 
     def _rear_map(self, view: View) -> tuple:
         return rw.compose(view.correction, view.odom_rear)

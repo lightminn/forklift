@@ -39,6 +39,7 @@ PAYLOADS = {
     "relocalize_declare": {"generation": 1},
     "recovery": {"recovery_id": 1, "action": "done"},
     "recognize": {"stage": "B", "pallet_id": "P1"},  # 10b plan 3.1
+    "place": {"item": "pallet", "id": "P1", "pose": [3.0, 0.0, 0.0]},  # map placement plan 4
 }
 
 
@@ -204,3 +205,48 @@ def test_submit_carries_the_registration_serial_and_omits_it_from_records_while_
     assert "register_serial" not in [f.name for f in recorded_fields(Submit("P", "D", 0))]
     assert "register_serial" in [f.name for f in recorded_fields(Submit("P", "D", 0, register_serial=4))]
     assert [f.name for f in dataclasses.fields(Submit)][-1] == "kind"
+
+
+@pytest.mark.parametrize("change, ok", [
+    ({}, True), ({"pose": None}, True), ({"item": "drop", "id": "D1", "support": "floor"}, True),
+    ({"item": "wall"}, False), ({"id": ""}, False), ({"pose": [1.0, 2.0]}, False), ({"pose": [1.0, 2.0, float("nan")]}, False),
+    ({"pose": [10 ** 400, 0.0, 0.0]}, False), ({"pose": [True, 0.0, 0.0]}, False), ({"kind": 3}, False),
+])
+def test_a_place_names_its_item_and_a_pose_or_null(change, ok):
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    reply = leased(a, "laptop", lease_id, "place", "r1", 0.1, **{**PAYLOADS["place"], **change})
+    assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
+
+
+@pytest.mark.parametrize("change, ok", [
+    ({}, True), ({"item": "drop", "id": "D1"}, False), ({"pose": [3.0, 0.0, 0.0]}, False), ({"pose": None}, False),
+    ({"forks": {"depth_m": 0.0}}, False), ({"forks": {"depth_m": 1.2}}, False), ({"forks": {"depth_m": True}}, False),
+    ({"forks": {"depth_m": float("nan")}}, False), ({"forks": {"depth_m": "17"}}, False), ({"forks": {}}, False),
+    ({"forks": None}, False), ({"kind": 3}, False),
+])
+def test_a_place_on_the_forks_names_the_pallet_and_a_depth_alone(change, ok):
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    reply = leased(a, "laptop", lease_id, "place", "r1", 0.1,
+                   **{"item": "pallet", "id": "P1", "forks": {"depth_m": 0.177}, **change})
+    assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
+
+
+@pytest.mark.parametrize("gaps, ok", [
+    ({}, True), ({"face_left_m": 0.2, "face_right_m": 0.21}, True), ({"left_m": -0.004}, True),
+    ({"face_left_m": 0.2}, False), ({"left_m": 0.31}, False), ({"right_m": True}, False), ({"left_m": float("nan")}, False),
+    ({"left_m": "3"}, False), ({"face_left_m": 0.0, "face_right_m": 0.2}, False), ({"other": 0.1}, False),
+])
+def test_a_place_by_the_gaps_names_both_sides_and_both_distances_or_none(gaps, ok):
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    reply = leased(a, "laptop", lease_id, "place", "r1", 0.1, item="pallet", id="P1",
+                   gaps={"left_m": 0.02, "right_m": 0.03, **gaps})
+    assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
+
+
+def test_a_place_without_its_pose_is_not_a_clear():
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    assert leased(a, "laptop", lease_id, "place", "r1", 0.1, item="pallet", id="P1")["reason"] == "invalid" and not calls

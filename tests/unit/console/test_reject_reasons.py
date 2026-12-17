@@ -83,6 +83,14 @@ FLOWS = {
     ("src/forklift_core/live/real_loop.py",
      "self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)"): (
         "direct", None, [(REC, frozenset({"register"}))]),
+    # map placement (docs/plans/2026-12-17-map-placement.md): place, and a typed pose that goes the same way
+    ("src/forklift_core/live/real_loop.py", "self.placement.request(self, msg)"): (
+        "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"request"}))]),
+    ("src/forklift_core/live/real_placement.py", "why"): (
+        "call", "place_pallet", [("src/forklift_core/live/real_placement.py", frozenset({"place_pallet"}))]),
+    ("src/forklift_core/live/real_placement.py", "refused"): [  # on the forks, by the gaps (plans 2026-12-17)
+        ("call", name, [("src/forklift_core/live/real_placement.py", frozenset({"_on_forks", "_by_gaps", "_truck_stood"}))])
+        for name in ("_measured", "_truck_stood")],
     (REC, "out['why']"): ("direct", None, [(REC, frozenset({"_register_locked"}))]),
     (REC, "stale"): [("call", "currency", [(REC, frozenset({"currency"}))]),
                      ("call", "candidate_why", [(REC, frozenset({"candidate_why"}))])],

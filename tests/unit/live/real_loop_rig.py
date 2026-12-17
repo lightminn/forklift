@@ -483,6 +483,7 @@ class Rig:
                               c_transition=lambda t: loop_box["loop"].c_transition_check(t),
                               c_insert_end=lambda t: loop_box["loop"].c_insert_end_check(t),  # refusal bundle 4
                               lift_sample=lambda: loop_box["loop"].lift_sample(),  # as real_run
+                              others=lambda: loop_box["loop"].others_on_route(),  # as real_run
                               # 10b-3b (R9): as real_run -- the operating client's C confirmed region, any depth source
                               c_confirmed_region=(lambda: loop_box["loop"].c_confirmed_region()) if operating else None)
         base_cfg = cfg or replace(ra.load_s10a(ROOT / "config/real/s10a.yaml"), map_id="hall-1", pallet_depth_m=0.6,
@@ -583,6 +584,7 @@ class Rig:
         self.loop.odom_listeners.append(self._pallet_note)  # PR-c1 C5: the settled tick's pose (round 4 P2)
         # 5c-2 (design 6, 2b): the arbiter's stop evidence is the physical stand (no SLAM term)
         self.arbiter.stop_evidence = lambda now: self.loop.physical_stop(now)
+        self.arbiter.unpowered = self.loop.disarmed_now
         self.core = core
         # 5c-1: the real console's connection carries a request token (its real requests go through the ledger)
         self.token = 900_001 if real_requests else None

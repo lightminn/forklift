@@ -3,7 +3,7 @@
 
     python -m console.mock_vehicle --operating
 
-For the page only. The judgement and the path come from ``forklift_core.planning.placement_check`` (the real planner on
+``--no-camera``: a run without the depth camera, whose start needs the pocket bypass on first. For the page only. The judgement and the path come from ``forklift_core.planning.placement_check`` (the real planner on
 the mock hall); the driving, the camera's candidates and the confirmations are a fake and prove nothing about the truck.
 """
 
@@ -15,19 +15,22 @@ from dataclasses import asdict
 
 from console.mock_vehicle.core import MockVehicle
 from console.mock_vehicle.world import CHASSIS, Pose, World
+from forklift_core.live.real_placement import FORK_SPACING_M, GAP_NEAR_M, gap_pose
+from forklift_core.live.real_recognition import truck_parts
 from forklift_core.planning import placement_check as pc
 from forklift_core.planning.b_approach import b_geometry, plan_approach
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.grid_collision import OccupancyGrid, rasterize
 from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario, site_poses
 
-REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer"})
+REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer", "check_bypass"})
 HALL = (8.0, 6.0)
 ZONE = Bounds(0.15, HALL[0] - 0.15, 0.15, HALL[1] - 0.15)
 MAP_ID = "mock-hall-1"
 MAP_RES_M, MAP_MARGIN_M = 0.05, 0.4
 SPEED_MPS, SLOW_MPS = 0.30, 0.12
 OBSERVE_S, ANSWER_LIFT_M = 2.0, 0.08
+OPERATOR_WAIT_S, RESUME_S = 10.0, 1.0  # the arbiter's grace_s; from the standstill and [이어가기] to a new pose and map
 LENS = {"c_stop_distance_m": 0.70, "lens_to_fork_tip_m": 0.30}  # where a B mission stops: the lens off the entry face
 STAND_OFF_M = 1.75  # the camera stand: this far from the pallet's centre to the rear axle
 KINDS = {"bundled": ("기본 제공 팔레트", 0.40, 0.30, "floor"), "epal6": ("유로 팔레트 EPAL 6", 0.60, 0.80, "floor"),
@@ -83,12 +86,17 @@ class InlineExecutor:
 
 
 class OperatingVehicle(MockVehicle):
-    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None):
+    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None, camera=True):
         super().__init__(clock, token, config, world or hall(), session_epoch)
         self.executor = executor or InlineExecutor()
         self.occupancy = occupancy_of(self.world)
+        self.camera, self.bypassed = camera, set()
         self.placed: dict = {"pallet": None, "drop": None}
         self.placement_rev = 0
+        self.put_down: list = []  # what earlier missions put down, there still (plan D8)
+        self._puts = 0
+        self.wait = None  # the lost operator waited for (docs/plans/2026-12-17-operator-loss-pause.md)
+        self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
         self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
         self.check = None
         self._job: Future | None = None  # the route search; replaced on every new placement, so an old answer is dropped
@@ -128,6 +136,16 @@ class OperatingVehicle(MockVehicle):
         t, pose = msg["t"], msg.get("pose")
         good = isinstance(pose, list) and len(pose) == 3 and all(
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)
+        if t == "place" and "forks" in msg:
+            depth = msg["forks"].get("depth_m") if isinstance(msg["forks"], dict) else None
+            return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str)
+                    and isinstance(depth, (int, float)) and not isinstance(depth, bool) and 0 < depth <= 1)
+        if t == "place" and "gaps" in msg:
+            g = msg["gaps"]
+            return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str)
+                    and isinstance(g, dict) and set(g) in ({"left_m", "right_m"},
+                                                           {"left_m", "right_m", "face_left_m", "face_right_m"})
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1 for v in g.values()))
         if t == "place":
             return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
                     and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
@@ -138,6 +156,12 @@ class OperatingVehicle(MockVehicle):
     def _reliable(self, client_id, msg, conn_id):
         if msg["t"] == "place" and self._active():
             return self._reply(msg, reason="mission_active")
+        if msg["t"] in REQUESTS and self.mode == "STOPPED":
+            self.mode = "PAUSED"  # the truck takes these locked too: only the mission waits for the rearm
+            try:
+                return super()._reliable(client_id, msg, conn_id)
+            finally:
+                self.mode = "STOPPED"
         return super()._reliable(client_id, msg, conn_id)
 
     def _active(self) -> bool:
@@ -209,34 +233,67 @@ class OperatingVehicle(MockVehicle):
         return {
             "t": "real_status", "session_epoch": self.session_epoch, "control_gen": self.control_gen,
             "lease": {"holder": self.lease["client_id"] if self.lease else None},
-            "permit": {"state": "ARMED" if self._active() else "OFF", "reason": None},
+            "permit": {"state": "ARMED" if self._active() else "LATCHED" if self._latch else "OFF",
+                       "reason": self._latch and self._latch[0],
+                       "start_rearms": self._latch is not None and self._latch[1:] == ("done", self.control_gen)},
             "mission": {"status": m["status"] if m else "idle", "mission_id": m["mission_id"] if m else None,
                         "phase": m["phase"] if m else None, "end_reason": self.end_reason},
+            "operator_wait": self.wait and {"left_s": max(0.0, self.wait["until"] - now), "phase": m["phase"],
+                                            **{k: self.wait[k] for k in ("id", "reason", "losses", "resume")},
+                                            "loaded": m["phase"] in ("lift", "extract", "transport", "lower")},
             "operator_request": dict(self.ask) if self.ask else None, "field_recovery": None,
             "operator_start": {"shown": True} if self.start_bound else None,
             "operator_start_binding": self.start_bound, "register_serial": self.register_serial, "still_serial": still,
             "register_region": region, "relocalize_generation": None, "relocalize": {"state": "idle"},
-            "recognition": {
+            "recognition": None if not self.camera else {
                 "approved": True, "observe_only": False, "observe": self.observe and {k: v for k, v in self.observe.items() if k != "until"},
                 "candidates": [{**c, "expires_in_s": max(0.0, c["until"] - now), "registrable": not self._active()} for c in self.candidates],
                 "registration": reg and {k: v for k, v in reg.items() if k != "pose"}, "guide": self.guide()},
             "recognition_handoff": self.handoff and dict(self.handoff), "b_confirm": self._b_confirm(region), "b_preview": None,
-            "targets_revision": self.targets_revision, "bypassed": [], "mode": self.mode,
+            "targets_revision": self.targets_revision, "bypassed": sorted(self.bypassed), "mode": self.mode,
             "standing": self.stopped_confirmed, "operating": True, "preconditions": None, "transport_mode": "full", "warnings": [],
             "map": {"pose": asdict(self.pose), "site_map": self.site_map()},
             "placement": {
-                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind,
+                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind, "fork_spacing_m": FORK_SPACING_M,
                 "kinds": [{"id": k, "label": v[0], "depth_m": v[1], "width_m": v[2], "support": v[3]} for k, v in KINDS.items()],
                 "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
-                "check": self.check},
+                "put_down": [{**q, "under": self._under(q)} for q in self.put_down],
+                "start_bypass": [] if self.camera or self.bypassed else ["d5_pocket"], "check": self.check},
         }
 
     # ---------------------------------------------------------------------------------------------------- requests
     def _req_place(self, msg) -> dict:
         item, pose = msg["item"], msg.get("pose")
+        if item == "pallet" and pose is None and any(q["id"] == msg["id"] for q in self.put_down):
+            self.put_down = [q for q in self.put_down if q["id"] != msg["id"]]
+            self.placement_rev += 1
+            return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and msg["id"] != "P1":
             return self._reply(msg, reason="unknown_pallet")
+        forks = msg.get("forks")
+        if forks is not None:  # on the forks of the standing truck (plan 2026-12-17-register-on-forks)
+            if not self.stopped_confirmed:
+                return self._reply(msg, reason="not_still")
+            depth = KINDS[self.last_kind][1]
+            ahead = geometry_of(self.last_kind).axle_to_fork_tip_m - forks["depth_m"] + depth / 2
+            pose = [self.pose.x_m + ahead * math.cos(self.pose.yaw_rad), self.pose.y_m + ahead * math.sin(self.pose.yaw_rad),
+                    self.pose.yaw_rad]
+        gaps = msg.get("gaps")
+        if gaps is not None:  # taped before its pockets (plan 2026-12-17-gap-correction)
+            if self.placed["pallet"] is None:
+                return self._reply(msg, reason="pallet_not_registered")
+            if not self.stopped_confirmed:
+                return self._reply(msg, reason="not_still")
+            def put(g):
+                return gap_pose((self.pose.x_m, self.pose.y_m, self.pose.yaw_rad), self.placed["pallet"]["pose"], g,
+                                tip_m=geometry_of(self.last_kind).axle_to_fork_tip_m, depth_m=KINDS[self.last_kind][1],
+                                spacing_m=FORK_SPACING_M)
+
+            if put({k: gaps[k] for k in ("left_m", "right_m")})[1]["tip_to_face_m"] > GAP_NEAR_M:
+                return self._reply(msg, reason="gaps_not_here")
+            pose, got = put(gaps)
+            gaps = {**gaps, **got}
         if pose is None:
             self.placed[item] = None
         else:
@@ -244,7 +301,8 @@ class OperatingVehicle(MockVehicle):
             if item == "pallet":
                 self.last_kind = kind
             self.placed[item] = {"id": msg["id"], "support": msg.get("support", "floor"),
-                                 "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {})}
+                                 "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {}),
+                                 **({"forks": dict(forks)} if forks else {}), **({"gaps": gaps} if gaps else {})}
         self.placement_rev += 1
         self.targets_revision += 1
         self.start_bound = None
@@ -257,6 +315,21 @@ class OperatingVehicle(MockVehicle):
         self._start_check(item)
         out = {"placement_rev": self.placement_rev, "targets_revision": self.targets_revision}
         return self._reply(msg, **out, **({"register_serial": self.register_serial} if item == "pallet" else {}))
+
+    def _under(self, put: dict) -> str | None:
+        """The placed item over it: the pallet (it is that one), or the drop (somebody took it away)."""
+        for item, near in (("pallet", 0.15), ("drop", 0.35)):
+            at = self.placed["pallet"] and self.placed[item]  # with none placed it lies where it was put
+            if at and math.dist(at["pose"][:2], put["pose"][:2]) < near:
+                return item
+        return None
+
+    def _req_rearm(self, msg) -> dict:
+        out = super()._req_rearm(msg)
+        if out["t"] == "ack":
+            self._latch = None
+            out["control_gen"] = self.control_gen
+        return out
 
     def _drop_candidates(self) -> None:
         self.candidates, self.observe = [], None
@@ -278,6 +351,8 @@ class OperatingVehicle(MockVehicle):
                 "hull": region["region"], "area": region["region"], "stand": stand}
 
     def _req_recognize(self, msg) -> dict:
+        if not self.camera:
+            return self._reply(msg, reason="recognition_off")
         if self.placed["pallet"] is None:
             return self._reply(msg, reason="no_recognition_range")
         if (msg.get("stage") == "C") != (self.handoff is not None):
@@ -304,6 +379,8 @@ class OperatingVehicle(MockVehicle):
         self.candidates = [at(0.04, -0.03, 0.03, 10, "high", True)]
         if stage == "B":
             self.candidates.append(at(0.10, 0.55, -0.2, 4, "low", False))
+            for c in self.candidates:  # two in view: the vehicle suggests none of them
+                c["suggested"] = False
         self.observe.update(status="done", have=10)
 
     def _req_pallet_register(self, msg) -> dict:
@@ -323,6 +400,12 @@ class OperatingVehicle(MockVehicle):
         self._start_check("pallet")
         return self._reply(msg, targets_revision=self.targets_revision, register_serial=self.register_serial, stage=cand["stage"],
                            scope="approach" if cand["stage"] == "B" else "insert", candidate_id=cand["candidate_id"], warnings=[])
+
+    def _req_check_bypass(self, msg) -> dict:
+        if self.camera or msg.get("check") != "d5_pocket":
+            return self._reply(msg, reason="unknown_check")
+        (self.bypassed.add if msg.get("on") else self.bypassed.discard)("d5_pocket")
+        return self._reply(msg, applies="next_tick")
 
     def _req_operator_start(self, msg) -> dict:
         now = {"pallet_id": "P1", "targets_revision": self.targets_revision, "register_serial": self.register_serial,
@@ -347,6 +430,8 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, reason="invalid")
         if self.registration and msg.get("register_serial") != self.register_serial:
             return self._reply(msg, reason="registration_changed")
+        if not self.camera and not self.bypassed:
+            return self._reply(msg, reason="d5_pocket:no_depth_source")
         if self.start_bound is None:
             return self._reply(msg, reason="operator_start")
         only = self.registration is not None and self.registration["stage"] == "B"
@@ -385,8 +470,10 @@ class OperatingVehicle(MockVehicle):
         return (self.pose.x_m, self.pose.y_m, self.pose.yaw_rad)
 
     def _route_args(self) -> dict:
-        home = self.world.home
-        return {**self._scene(), "pallet": tuple(self._pose_of("pallet")), "drop": tuple(self._pose_of("drop")),
+        home, scene = self.world.home, self._scene()
+        others = pc.others_of([(q["id"], q["pose"]) for q in self.put_down if self._under(q) is None], scene["geometry"],
+                              truck_parts(scene["geometry"]))
+        return {**scene, "others": others, "pallet": tuple(self._pose_of("pallet")), "drop": tuple(self._pose_of("drop")),
                 "truck": self._truck(), "home": (home.x_m, home.y_m, home.yaw_rad)}
 
     def _start_check(self, item: str) -> None:
@@ -401,10 +488,13 @@ class OperatingVehicle(MockVehicle):
         self.check = {"path": [], **got, "rev": self.placement_rev}
         if got["state"] == "ok" and all(spots.values()):
             self.check.update(item=None, state="checking")
-            self._job = self.executor.submit(judge, self._route_args())
+            self._job, self._job_at = self.executor.submit(judge, self._route_args()), self._now()
 
     def _poll_check(self) -> None:
-        if self._job is None or not self._job.done():
+        if self._job is None:
+            return
+        if not self._job.done():
+            self.check["for_s"] = int(self._now() - self._job_at)
             return
         job, self._job = self._job, None
         self.check = {"path": [], **job.result()[0], "rev": self.placement_rev}
@@ -422,16 +512,70 @@ class OperatingVehicle(MockVehicle):
             self.still_serial += 1
         self._was_still = self.stopped_confirmed
 
+    def _release_lease(self, reserve: bool) -> None:
+        super()._release_lease(reserve)
+        if not reserve and self.wait:
+            return self._end("failed", "real:lease_released")
+        if not reserve or not self._active():
+            return
+        if self.ask is not None:  # a stop being confirmed is not waited for: as before, the mission ends
+            return self._end("failed", "real:disconnected")
+        w = self.wait or {"id": round(self._now() * 1e9), "until": self._now() + OPERATOR_WAIT_S, "losses": 0}  # the first loss sets the time
+        self.wait = {**w, "reason": "disconnected", "losses": w["losses"] + 1, "resume": False, "since": None}
+        self.reserved["until"] = self.wait["until"]  # nobody else gets the control meanwhile
+
+    def _stop(self, source: str) -> None:
+        super()._stop(source)
+        if self.wait:
+            self._end("failed", "stop")
+
+    def _req_disarm(self, msg) -> dict:
+        if self.wait:
+            self._end("failed", "real:disarm")
+        return super()._req_disarm(msg)
+
+    def _req_mission_resume(self, msg) -> dict:
+        if self.wait is None:
+            return super()._req_mission_resume(msg)
+        if not self._mission_matches(msg):
+            return self._reply(msg, reason="invalid")
+        self.wait["resume"] = True
+        return self._reply(msg)
+
+    def _waiting(self) -> bool:
+        """The wheels stand while the operator is waited for; on once asked to, standing, and the map is new."""
+        w, now = self.wait, self._now()
+        if w is None:
+            return False
+        if now >= w["until"]:
+            phase = self.mission["phase"]
+            self._end("failed", "real:operator_lost")
+            self.mission["phase"], self._latch = phase, ("operator_lost", "failed", self.control_gen)
+            return True
+        if not (w["resume"] and self.lease and self.stopped_confirmed):
+            w["since"] = None
+            return True
+        if w["since"] is None:
+            w["since"] = now
+        if now - w["since"] >= RESUME_S:
+            self.wait = None
+        return self.wait is not None
+
     def _end(self, status: str, reason: str | None) -> None:
+        self.wait = None
         self.mission.update(status=status, reason=reason, phase=None)
         self.end_reason, self.legs, self.ask = reason, [], None
         self.applied_speed_mps = 0.0
         self.start_bound = None
-        self._set_mode("PAUSED")
+        self._set_mode("STOPPED")  # as the truck: each mission's end locks it
+        self._latch = (f"mission_end:{reason}", status, self.control_gen)
 
     def _clear_delivered(self) -> None:
         """It lies in the drop now, however the mission ends: the next one is placed anew (plan D2). The mission goes on
         with the plan it has."""
+        self.put_down = [q for q in self.put_down if self._under(q) is None]  # (the placed pallet is still set here)
+        self._puts += 1
+        self.put_down.append({"id": f"P1-{self._puts + 1}", "pose": list(self.placed["drop"]["pose"])})
         self.placed["pallet"] = None
         self._drop_recognition()
         self.placement_rev += 1
@@ -441,7 +585,7 @@ class OperatingVehicle(MockVehicle):
     def _req_mission_cancel(self, msg) -> dict:
         out = super()._req_mission_cancel(msg)
         if out["t"] == "ack":
-            self.legs, self.ask, self.start_bound, self._plan_job = [], None, None, None
+            self.legs, self.ask, self.start_bound, self._plan_job, self.wait = [], None, None, None, None
         return out
 
     def _next_phase(self) -> None:
@@ -465,6 +609,8 @@ class OperatingVehicle(MockVehicle):
         m = self.mission
         self.applied_speed_mps = 0.0
         if m is None or m["status"] != "running":
+            return
+        if self._waiting():
             return
         m["phase_t"] += dt_s
         if self._plan_job is not None:
@@ -516,4 +662,6 @@ class OperatingVehicle(MockVehicle):
                 raise ValueError("truck_to_stand: place a pallet first")
             self.pose, self.handoff = Pose(*to), None
             return self._start_check("pallet")
+        if kind == "lose_operator":  # the page's connection breaks without its socket closing
+            return self._release_lease(reserve=True) if self.lease else None
         super().inject(kind)

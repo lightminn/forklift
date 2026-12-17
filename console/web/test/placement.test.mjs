@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey,
-  registeredNow, shownItems, startLines } from "../js/placement.js";
+import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
+import { runWarningRows } from "../js/realpanel.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
 const [W, H] = [800, 600];
@@ -46,6 +46,76 @@ test("a place request keeps kind and support, wraps the heading, and a new kind 
   assert.deepEqual(placeFields(s, "pallet", [0, 0, 0]), { item: "pallet", id: "P1", kind: "e", support: "rack", pose: [0, 0, 0] });
 });
 
+test("the pallet on the forks: the depth goes in metres, and the page says to back out while the truck is under it", () => {
+  const s = base();
+  assert.deepEqual(forksFields(s, "17.5"), { item: "pallet", id: "P1", forks: { depth_m: 0.175 } });
+  assert.equal(forksFields(s, ""), null);
+  assert.equal(forksFields(s, "0"), null);
+  s.placement.pallet.forks = { depth_m: 0.175 };
+  s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_truck", move: null };
+  assert.equal(checkLine(s).text, "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요");
+  delete s.placement.pallet.forks;
+  assert.equal(checkLine(s).text, "차와 너무 가깝습니다");
+});
+
+test("refused for a pallet too near, the page says to push the truck back", () => {
+  const near = (reason) => step(base({ mode: "STOPPED", permit: { state: "LATCHED", reason } }));
+  const got = near("exception:RealRequireFailed:case_a:approach_reverse_in_d5_lead");
+  assert.equal(got.key, "rearm");
+  assert.match(got.text, /2 m 쯤 뒤로 민 뒤/);
+  assert.doesNotMatch(near("stop").text, /2 m/);
+});
+
+test("numbers taped at one stand are dropped once the truck moved", () => {
+  const typed = ["46", "", "", ""];
+  assert.equal(gapsOfOldStand(5, { still_serial: 5 }, typed), false);
+  assert.equal(gapsOfOldStand(5, { still_serial: null }, typed), true);
+  assert.equal(gapsOfOldStand(5, { still_serial: 6 }, typed), true);
+  assert.equal(gapsOfOldStand(5, { still_serial: 6 }, ["", "", "", ""]), false);
+  assert.equal(gapsOfOldStand(null, {}, typed), false);
+});
+
+test("the taped gaps: half their difference is the side error, 20 mm of it goes in", () => {
+  const s = base({ insert_follow: { on: true, why: null } });
+  assert.deepEqual(gapsFields(s, ["12", "30", "", ""]).gaps, { left_m: 0.012, right_m: 0.03 });
+  assert.deepEqual(gapsFields(s, ["12", "30", "200", "204"]).gaps, { left_m: 0.012, right_m: 0.03, face_left_m: 0.2, face_right_m: 0.204 });
+  for (const bad of [["12", "", "", ""], ["12", "30", "200", ""], ["x", "30", "", ""], ["12", "400", "", ""]]) assert.equal(gapsFields(s, bad), null);
+  assert.match(gapsNote(s, ["26", "66", "", ""]).text, /20\.0 mm · 20 mm 안/);
+  assert.equal(gapsNote(s, ["26", "67", "", ""]).tone, "bad");
+  assert.doesNotMatch(gapsNote(s, ["26", "66", "", ""]).text, /간격/);
+  s.placement.fork_spacing_m = 0.19;
+  assert.match(gapsNote(s, ["26", "66", "", ""]).text, /포크 중심 간격 19\.0 cm 기준$/);
+  assert.match(gapsNote(s, ["13", "-11", "", ""]).text, /오른쪽 포크가 벽에/); // 12 mm aside, and it would not go in
+  assert.match(gapsNote(s, ["-5", "-5", "", ""]).text, /포크 간격부터/);
+  s.placement.pallet.kind = "bundled";
+  assert.match(gapsNote(s, ["113", "114", "", ""]).text, /좁게 모여/); // the forks set too near each other, in the middle
+  assert.match(gapsNote(s, ["70", "94", "", ""]).text, /오른쪽 포크가 안쪽 받침에/);
+  assert.equal(gapsNote(s, ["46", "46", "", ""]).tone, "ok");
+  s.placement.pallet.gaps = { moved_m: 0.009, tip_to_face_m: 0.22, moving_m: 0 };
+  assert.match(gapsNote(s, ["", "", "", ""]).text, /9 mm 옮겼습니다 · 시작하면/);
+  s.placement.pallet.gaps.tip_to_face_m = 1.2;
+  assert.match(gapsNote(s, ["", "", "", ""]).text, /120 cm/);
+  s.placement.pallet = null;
+  assert.equal(gapsFields(s, ["12", "30", "", ""]), null);
+});
+
+test("the registration on the forks warns when the insertion does not follow the SLAM", () => {
+  assert.match(forksNote(base()).text, /경고/); // a vehicle that does not say
+  assert.match(forksNote(base({ insert_follow: { on: false, why: "switched_off" } })).text, /보정이 꺼져/);
+  assert.match(forksNote(base({ insert_follow: { on: false, why: "d5_pocket_on" } })).text, /우회를 켜야/);
+  const s = base({ insert_follow: { on: false, why: "d5_pocket_on" } });
+  s.placement.start_bypass = ["d5_pocket"]; // [시작] turns it on itself
+  assert.equal(forksNote(s).tone, "");
+  const ok = base({ insert_follow: { on: true, why: null } });
+  assert.equal(forksNote(ok).tone, "");
+  ok.placement.pallet.forks = { depth_m: 0.175, moving_m: 0.004 };
+  assert.match(forksNote(ok).text, /^등록했습니다/);
+  ok.placement.pallet.forks.moving_m = 0.025;
+  assert.match(forksNote(ok).text, /25 mm .*다시 누르세요/);
+  ok.placement.pallet.forks.moving_m = 0.0104;
+  assert.match(forksNote(ok).text, /11 mm .*다시 누르세요/);
+});
+
 test("a bad spot says why and which way on the screen; an older judgement says nothing", () => {
   const s = base();
   s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_wall", move: [-0.2, 0.1] };
@@ -53,6 +123,13 @@ test("a bad spot says why and which way on the screen; an older judgement says n
   assert.equal(moveText([0, -0.95]), "아래쪽으로 95 cm");
   s.placement.check.rev = 3;
   assert.equal(checkLine(s), null);
+});
+
+test("a pallet put down earlier in the way: the page says it can be taken off the map", () => {
+  const s = base();
+  s.placement.check = { rev: 4, item: null, state: "bad", reason: "pallet_in_way", move: null, pallets: ["P-S10-2"] };
+  assert.match(checkLine(s).text, /앞서 내려놓은 팔레트가 길을 막고 있습니다 · 치웠으면 지도에서/);
+  assert.match(step(s).title, /치우거나 자리를 바꾸세요/);
 });
 
 test("a bad spot is advice: it can be moved at one press, and the step's own buttons stay", () => {
@@ -153,6 +230,42 @@ test("the pallet confirmation the start gives is not what blocks the start", () 
   assert.match(at("scan").text, /시작할 수 없습니다/);
 });
 
+test("the bypass a start without the camera turns on itself does not read as blocked", () => {
+  const s = base({ recognition: null, preconditions: { runtime: [{ id: "C8", item: "d5_pocket", state: "blocked", why: "x" }] } });
+  assert.match(step(s).text, /시작할 수 없습니다/); // nothing turns it on
+  s.placement.start_bypass = ["d5_pocket"];
+  assert.doesNotMatch(step(s).text, /시작할 수 없습니다/);
+});
+
+test("each item is offered its own supports when the vehicle's two heights differ", () => {
+  const s = base();
+  s.placement.supports = [{ id: "pallet_support", item: "pallet" }, { id: "drop_support", item: "drop" }];
+  s.placement.kinds[0].support = "pallet_support";
+  assert.deepEqual(supportsFor(s.placement, "drop").map((x) => x.id), ["drop_support"]);
+  Object.assign(s.placement, { pallet: null, drop: null });
+  assert.equal(placeFields(s, "pallet", [1, 2, 0]).support, "pallet_support");
+  assert.equal(placeFields(s, "drop", [1, 2, 0]).support, "drop_support");
+});
+
+test("the pallet is drawn in the drop from the moment its lowering is confirmed", () => {
+  const s = base({ mission: { status: "running", phase: "lower" }, map: { pose: { x_m: 0, y_m: 0, yaw_rad: 0 } } });
+  assert.equal(displayState(s).load.state, "loaded");
+  assert.equal(shownItems(s).pallet, undefined);
+  s.placement.pallet = null;
+  assert.equal(displayState(s).load, null);
+  assert.deepEqual(shownItems(s).pallet.pose, [6, 1, 0]);
+});
+
+test("a spot kept from an earlier run is told apart until it is placed again or the camera finds it", () => {
+  const s = base({ recognition: null });
+  assert.doesNotMatch(step(s).text, /지난번/);
+  s.placement.pallet.restored = true;
+  assert.ok(shownItems(s).pallet.last && !shownItems(s).drop.last);
+  assert.match(step(s).text, /지난번에 놓은 자리/);
+  assert.equal(step(s).buttons.at(-1).do, "start"); // told, not refused
+  assert.ok(!shownItems(s, null, { item: "pallet", pose: [4, 2, 0] }).pallet.last);
+});
+
 test("a changed B plan is named, with what to look at before going on", () => {
   const s = base({ mission: { status: "failed", end_reason: "b_plan_changed" }, b_preview: { pallet_id: "P1", hash: "h" } });
   assert.match(step(s, { skipCamera: 4 }).text, /새 길/);
@@ -209,4 +322,74 @@ test("a pallet put down stays drawn in the drop after its own place was cleared"
   const s = base({ mission: { status: "running", phase: "withdraw" } });
   s.placement = { ...s.placement, pallet: null, drop: { id: "D1", pose: [5, 1, 0] } };
   assert.deepEqual(shownItems(s).pallet.pose, [5, 1, 0]);
+});
+
+test("the run's time left is shown, and past it that the job under way is still finished", () => {
+  assert.equal(leftText(base()), ""); // a vehicle that does not say
+  assert.equal(leftText(base({ run_left_s: 2530 })), "운영 시간이 42분 남았습니다");
+  assert.equal(leftText(base({ run_left_s: 30 })), "운영 시간이 1분도 남지 않았습니다");
+  const last = { run_left_s: 0, mission: { status: "running", phase: "transport" } };
+  assert.match(leftText(base({ ...last, transport_mode: "full" })), /이 작업을 끝까지 한 뒤 꺼집니다/);
+  assert.match(leftText(base({ ...last, transport_mode: "s10" })), /꺼지고 있습니다/); // ends at its time
+  assert.match(leftText(base({ run_left_s: 0 })), /꺼지고 있습니다/);
+});
+
+test("a mission's own clean end is released by the next start; anything else asks for it", () => {
+  const latched = (more) => base({ mode: "STOPPED", permit: { state: "LATCHED", reason: "mission_end:complete", ...more } });
+  assert.equal(step(latched({ start_rearms: true })).key, "camera");
+  assert.equal(step(latched({ start_rearms: true }), { skipCamera: 4 }).key, "start");
+  assert.equal(step(latched({ start_rearms: false })).key, "rearm");
+  assert.equal(shownMode(latched({ start_rearms: true })), "PAUSED"); // no red stop where nothing is wrong
+  assert.equal(shownMode(latched({ start_rearms: false })), "STOPPED");
+  assert.equal(step(latched({})).key, "rearm"); // a vehicle that does not say
+  const map = { pose: null, site_map: null };
+  assert.equal(displayState({ ...latched({ start_rearms: true }), map }).mode_text, "대기");
+  assert.equal(displayState({ ...latched({}), map }).mode_text, "정지됨");
+});
+
+test("what was put down before is on the map with a mark that takes it off, unless something is placed over it", () => {
+  const s = base();
+  s.placement.put_down = [{ id: "P1-2", pose: [5, 4, Math.PI / 2], under: null }, { id: "P1-3", pose: [6, 1, 0], under: "drop" }];
+  assert.deepEqual(putDown(s).map((p) => p.id), ["P1-2"]);
+  const [x, y] = putMark(view, W, H, [5, 4, Math.PI / 2], size);
+  near([x, y], [P(5.15, 4.2).x, P(5.15, 4.2).y]);
+  assert.equal(putHit(view, W, H, s, x + 5, y - 5), "P1-2");
+  assert.equal(putHit(view, W, H, s, P(5, 4).x, P(5, 4).y), null);
+  assert.match(step(s).text, /^내려놓을 자리에 지난번에 내려놓은 팔레트가 있습니다/); // said, not asked
+  s.placement.put_down.pop();
+  assert.doesNotMatch(step(s).text, /지난번에 내려놓은/);
+});
+
+test("a spot that could not be judged is told of that placing only", () => {
+  const s = base({ warnings: [{ kind: "placement_check_failed", rev: 4, detail: "died" }] });
+  assert.equal(runWarningRows(s).length, 1);
+  s.placement.rev = 5;
+  assert.equal(runWarningRows(s).length, 0);
+});
+
+test("a pallet too close to drive straight in is told where the camera has no part, not before", () => {
+  const s = base();
+  s.placement.check.too_close = true;
+  assert.equal(checkLine(s, { direct: false }).tone, "ok");
+  assert.match(checkLine(s, { direct: false }).text, /카메라 없이 바로 들어가기에는 너무 가깝습니다/);
+  assert.equal(step(s).key, "camera"); // the camera's way goes up to the pallet's front first
+  assert.notEqual(step(s).tone, "bad");
+  const direct = step(s, { skipCamera: 4 });
+  assert.deepEqual([direct.key, direct.tone, direct.title], ["start", "bad", "차와 팔레트 사이를 벌리세요"]);
+  assert.match(direct.text, /차에서 너무 가까워 바로 들어갈 수 없습니다/);
+  assert.ok(direct.buttons.some((b) => b.do === "start" && !b.off)); // told, not blocked
+  delete s.recognition; // no camera on this run
+  assert.equal(step(s).tone, "bad");
+  assert.equal(checkLine(s).tone, "bad");
+  s.placement.put_down = [{ id: "P1-2", pose: [6, 1, 0], under: "drop" }]; // still where this one goes: said as well
+  assert.match(step(s).text, /너무 가까워.*지난번에 내려놓은 팔레트가 있습니다/);
+});
+
+test("a long search says how long, as the vehicle counts it, and what helps", () => {
+  const s = base();
+  const said = (for_s) => { s.placement.check = { rev: 4, state: "checking", for_s }; return checkLine(s).text; };
+  assert.equal(said(undefined), "놓은 자리를 확인하고 있습니다");
+  assert.equal(said(1), "놓은 자리를 확인하고 있습니다");
+  assert.equal(said(8), "길을 찾고 있습니다 · 8초째");
+  assert.match(said(25), /25초째.*좁은 자리라 오래 걸리거나 안 될 수 있습니다.*더 띄워 보세요/);
 });

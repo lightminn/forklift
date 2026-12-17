@@ -3,11 +3,13 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES } from "./placement.js";
+import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
+  placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
 const TARGETS_MS = 1000;
+const BYPASS_MS = 3000;
+const REARM_MS = 3000;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -17,7 +19,7 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null };
+  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
   const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
   // only a status that came under this lease counts, as on the operating panel
@@ -50,12 +52,32 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     const [st, targets] = [status(), m.session.targets];
     const reg = registeredNow(st, targets);
     const held = () => JSON.stringify([status()?.session_epoch, m.session.generations.lease_id, m.session.generations.control_gen]);
-    const before = held();
+    let before = held();
     const fields = startFields(reg, st, targets);
     const revision = submitRevision(reg, st, targets);
     if (fields === null || revision === null) return say("차의 새 상태를 기다리고 있습니다 · 잠시 뒤 다시 누르세요");
     s.pending = true;
     try {
+      if (startRearms(st)) { // the last mission's own end is all that holds the truck: the same press lets it go (plan D8)
+        const r = await ask("rearm", {});
+        if (r?.t !== "ack") return undefined;
+        for (const t0 = performance.now(); !(status()?.control_gen === r.control_gen && m.session.generations.control_gen === r.control_gen && status().permit?.state === "OFF");) {
+          if (performance.now() - t0 > REARM_MS) return say("차가 아직 준비되지 않았습니다 · 다시 누르세요");
+          await new Promise((ok) => { setTimeout(ok, 50); });
+        }
+        if (JSON.stringify(JSON.parse(held()).slice(0, 2)) !== JSON.stringify(JSON.parse(before).slice(0, 2))) return say("그사이 조종 권한이 바뀌었습니다 · 다시 누르세요");
+        before = held();
+      }
+      // without the camera the vehicle takes a start only under its pocket bypass (plan D5): on first, seen on, then the
+      // confirmation -- of what was on screen at the press, which the vehicle still compares with its own
+      for (const check of placementOf(st).start_bypass ?? []) {
+        if ((await ask("check_bypass", { check, on: true, for_start: true }))?.t !== "ack") return undefined;
+        for (const t0 = performance.now(); !status()?.bypassed?.includes(check);) {
+          if (performance.now() - t0 > BYPASS_MS) return say("차가 아직 준비되지 않았습니다 · 다시 누르세요");
+          await new Promise((r) => { setTimeout(r, 50); });
+        }
+      }
+      if (held() !== before) return say("그사이 조종 권한이나 정지 상태가 바뀌었습니다 · 다시 누르세요");
       const ok = await ask("operator_start", fields);
       if (ok?.t !== "ack") return undefined;
       if (held() !== before) return say("그사이 조종 권한이나 정지 상태가 바뀌었습니다 · 다시 누르세요");
@@ -110,6 +132,23 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (btn.dataset.candidate) pick(btn.dataset.candidate);
     else act(btn.dataset.do, btn);
   });
+  $("op-forks").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fields = forksFields(status(), ev.target.querySelector("input").value);
+    if (fields === null) return say("포크가 들어간 깊이를 cm 로 넣으세요");
+    [s.arm, s.local] = [null, null];
+    say("");
+    return ask("place", fields);
+  });
+  const gapTexts = () => [...$("op-gaps").querySelectorAll("input")].map((i) => i.value);
+  $("op-gaps").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fields = gapsFields(status(), gapTexts());
+    if (fields === null) return say("왼쪽 틈과 오른쪽 틈을 mm 로 넣으세요 (앞면까지 거리는 둘 다 넣거나 둘 다 비우세요)");
+    [s.arm, s.local] = [null, null];
+    say("");
+    return ask("place", fields).then((r) => { if (r?.t === "ack") ev.target.reset(); });
+  });
   for (const item of ["pallet", "drop"]) {
     $(`op-place-${item}`).onclick = () => { s.arm = s.arm === item ? null : item; say(""); };
     $(`op-clear-${item}`).onclick = () => place(item, null);
@@ -135,6 +174,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (s.arm) s.drag = { arm: s.arm, down: at };
       else {
         const items = shownItems(status(), m.session.targets, s.local);
+        const gone = putHit(m.view, w, h, status(), at.x, at.y);
+        if (gone) { s.drag = { gone, down: at }; return true; }
         const hit = hitItem(m.view, w, h, items, at.x, at.y);
         if (!hit) return false;
         s.drag = { hit, down: at, pose: items[hit.item].pose };
@@ -148,6 +189,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         s.hover = editable() && !s.arm ? hitItem(m.view, w, h, shownItems(status(), m.session.targets, s.local), at.x, at.y) : null;
         return false;
       }
+      if (d.gone) return true;
       if (!d.arm && !d.moved && Math.hypot(at.x - d.down.x, at.y - d.down.y) < 4) return true; // a click moves nothing
       d.moved = true;
       s.local = d.arm ? { item: d.arm, pose: placeGesture(m.view, w, h, d.down, at, truck()) }
@@ -159,6 +201,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       s.drag = null;
       if (d) {
         if (cancelled) s.local = null;
+        else if (d.gone) { if (click && editable()) ask("place", { item: "pallet", id: d.gone, pose: null }); }
         else if (d.moved && s.local) place(s.local.item, s.local.pose);
         else if (click) { const id = candidatePick(m.view, w, h, status(), at.x, at.y); if (id && s.step?.key === "pick") pick(id); }
         return true;
@@ -199,6 +242,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (!s.local?.sentAt) s.local = null;
     }
     if (s.local?.sentAt && performance.now() - s.local.sentAt > SENT_MS) s.local = null; // no answer: the vehicle's own
+    const left = leftText(st);
+    if ($("op-left").textContent !== left) $("op-left").textContent = left;
     const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) });
     s.step = step;
     const sig = JSON.stringify([step, step.buttons.map((x) => keyOf(x.do, st)), s.note]);
@@ -228,10 +273,25 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         ...(step.lines.length ? [lines] : []), buttons, ...(s.note ? [el("p", "op-note", s.note)] : []));
       if (step.more) $("op-more").open = true;
     }
-    const line = checkLine(st);
+    const line = checkLine(st, { direct: !byCamera({ status: st, targets: m.session.targets, skipCamera: s.skipCamera }) });
     $("op-check").hidden = !line || Boolean(s.local && s.drag);
     if (line) { $("op-check").textContent = line.text; $("op-check").dataset.tone = line.tone; }
     const on = editable();
+    $("op-forks").querySelector("button").disabled = !on;
+    const note = forksNote(st);
+    $("op-forks-note").textContent = note.text;
+    $("op-forks-note").dataset.tone = note.tone;
+    $("op-item-gaps").hidden = !p.pallet;
+    $("op-gaps").querySelector("button").disabled = !on;
+    if (gapTexts().every((t) => t === "")) s.gapStand = st?.still_serial ?? null; // the stand the next numbers are of
+    if (gapsOfOldStand(s.gapStand, st, gapTexts())) {
+      $("op-gaps").reset();
+      say("차가 움직여 잰 틈을 지웠습니다 · 선 자리에서 다시 재세요");
+    }
+    const gap = gapsNote(st, gapTexts());
+    $("op-gaps-note").textContent = gap.text;
+    $("op-gaps-note").dataset.tone = gap.tone;
+    $("op-item-pallet-kind").hidden = !p.pallet;
     for (const item of ["pallet", "drop"]) {
       const now = p[item];
       const b = $(`op-place-${item}`);
@@ -247,7 +307,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         [...form.querySelectorAll("input")].forEach((i, k) => { if (i.value !== v[k]) i.value = v[k]; });
       }
       form.querySelector("button").disabled = !on;
-      fill($(`op-support-${item}`), p.supports ?? [], now?.support);
+      fill($(`op-support-${item}`), supportsFor(p, item), now?.support);
       $(`op-support-${item}`).disabled = !on || !now;
     }
     fill($("op-kind"), p.kinds ?? [], p.pallet?.kind ?? p.default_kind);

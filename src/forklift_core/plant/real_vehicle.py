@@ -35,7 +35,7 @@ CURVATURE_EDGE_TOL = 1e-9  # numerical noise at the reachable edge is normalised
 FLOAT32_EDGE_ULPS = 2  # float32 steps at each end -- an edge angle sent or read as an mcu-link f32
 _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map", "wheel_rate_limit",
         "steering_control", "teleop_speed_limit", "encoder_jump_limit"}
-_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_count_sign", "wheel_feedforward"}  # lift: absent or
+_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_count_sign", "wheel_feedforward", "fork_spacing"}  # lift: absent or
 # null is the provisional section (lift multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts
 # plan 2.2); wheel_count_sign: absent is (+1, +1), the board's old fixed encoder sign (lead 2026-12-09);
 # wheel_feedforward: absent is the old derived kff, 1 / (wheel_rate_limit x KFF_HEADROOM) (lead 2026-12-07)
@@ -203,6 +203,8 @@ class RealVehicleConfig:
     # polarity check compares the duty in the vehicle's direction (x wheel_duty_sign) with a count in the same one. In
     # the calibration id only when it is not (+1, +1), as wheel_duty_sign (lead 2026-12-09: L counted forward negative)
     wheel_count_sign: tuple[int, int] = (1, 1)
+    # between the fork blades' middles, set by hand (m); host only, not in the calibration id. None: not stated
+    fork_spacing_m: float | None = None
 
     @property
     def wheel_kff_duty_per_rad_s(self) -> float:
@@ -396,6 +398,15 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
             if start_duty >= 1.0:
                 raise ValueError("wheel_feedforward.start_duty must be below 1")
         prov["wheel_feedforward"] = _provenance(ff, "wheel_feedforward")
+    spacing = None
+    if "fork_spacing" in data:
+        fs = data["fork_spacing"]
+        if not isinstance(fs, dict) or set(fs) != {"m", "provenance"}:
+            raise ValueError("fork_spacing must hold m and provenance")
+        spacing = _positive(fs["m"], "fork_spacing.m")
+        if not 0.055 <= spacing <= 0.38:  # the carriage's range (docs/validation/2026-09-23-chassis-intake.md 7)
+            raise ValueError("fork_spacing.m must be in [0.055, 0.38]")
+        prov["fork_spacing"] = _provenance(fs, "fork_spacing")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
                                 jump, lift, duty_sign, kff, start_duty, count_sign)
     if partial.enc_gap_max_us < 2000:
@@ -406,7 +417,7 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
         play_for_vehicle(control["play_compensation"], partial)  # D3: an incomplete entry refuses the file
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
                              _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign, kff,
-                             start_duty, count_sign)
+                             start_duty, count_sign, spacing)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:

@@ -77,6 +77,7 @@ from forklift_core.mission.baseline import start_digest
 from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState
 from forklift_core.safety.pallet_permit import RECOGNISED_MARGIN_M
 from forklift_core.mission.commands import MissionCommands, Pause
+from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, fork_side_m
 from forklift_core.control.speed_chain import creep, slew_cap_stop
 from forklift_core.mission.targets import Pose as TargetPose
 from forklift_core.mission.targets import TargetsBook
@@ -94,6 +95,7 @@ from forklift_core.perception.bottom_deck_evidence import BottomDeckTarget
 from forklift_core.perception.pocket_detector import DetectorParams, ExpectedSite
 from forklift_core.localization.scan_docking import laser_points
 from forklift_core.localization.slam_pose import compose, invert
+from forklift_core.planning import other_pallets
 from forklift_core.planning import PlanResult, Rectangle, collision_free_pose
 from forklift_core.planning.pallet_mission import SearchBudget, failed_plan_reason
 from forklift_core.planning import Pose2D as PlanningPose
@@ -116,6 +118,7 @@ OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-g
 NEAR_LOOSE_DEADLINE_MARGIN_S = OBSERVE_END_STAND_S + 1.0 + 1.0
 STALL_REPLANS = 2  # the stall replans per mission (transport and return; #117's R2 band reads the same count)
 REAL_PROGRESS_WARN_PHASES = ("transport", "return_home")  # #23 C2 (lead 2026-12-07): progress judgements warn here on the real core
+TRACKING_GOES_ON_M = 0.05  # nearer by this in a stretch of the time limit: a slow approach or insert, not a standing one
 CLEAR_OUT_BUDGET_M = 1.0  # plan D4b: the most a cancelled truck backs out to where the next preparation can start
 CLEAR_OUT_MARGIN_M = 0.08  # its end: clear with the arrival and tracking tolerances (0.03 + 0.008 + 0.02 rad x 1.66 m)
 OBSERVE_BACKOFF_LIMIT_M = 0.30  # plan 2026-10-26-observe-start-backoff B3: the most a start backoff goes
@@ -141,6 +144,23 @@ def moved_slot_props(prepared_destination, world) -> list:
             p_ = replace(p_, rectangle=replace(r_, x_m=x_, y_m=y_, yaw_rad=yaw_))
         props.append(p_)
     return props
+
+
+def blocked_by(plan) -> str:
+    """What a failed leg's reason begins with: the pallets in its way, none: nothing (docs/plans/2026-12-17-other-
+    pallets-as-obstacles.md)."""
+    names = (getattr(plan, "other_pallets", None) or {}).get("blocking")
+    return f"blocked_by_pallet:{','.join(names)}:" if names else ""
+
+
+def named_failure(plan) -> str:
+    return f"{blocked_by(plan)}{plan.status}"
+
+
+def out_of_time(plan) -> bool:
+    """A failed leg whose search ended with its time, not with no way (docs/plans/
+    2026-12-17-standing-detour-second-try.md 2.1)."""
+    return plan.status == "timeout" or bool((getattr(plan, "other_pallets", None) or {}).get("out_of_time"))
 
 
 def boxed_backoff_kwargs(options) -> dict:
@@ -615,7 +635,10 @@ class MissionCore:
         # seen, and a later SLAM correction cannot slide the truck against the
         # pallet estimate (plan v3.5; S2 seed 0 on v3.4 hit a block that way).
         # A registered pallet's approach on the real truck holds from the stand for the pocket instead (follow).
-        if ms.phase in ("approach", "insert", "lower") and slam["tracker"].mode == "tracking" \
+        # Where the docking follows the SLAM to the insert's end, the hold begins with the lift.
+        follows_ = self.docking_follows_slam()
+        if ms.phase in (("lift", "lower") if follows_ else ("approach", "insert", "lower")) \
+                and slam["tracker"].mode == "tracking" \
                 and not (ms.phase == "approach" and self.late_approach_hold()):
             # the capture's estimate was made with this correction; an operator's map pose was not (design
             # 2026-11-19-known-pallet-start 1: it stays a map estimate at the end release)
@@ -1033,6 +1056,8 @@ class MissionCore:
                    "footprint": self.geometry.unloaded_footprint, "bounds": world_.bounds,
                    "clearance_m": float(options.planner_config.clearance_m),
                    "occupancy": hooks.grid_kwargs(None).get("occupancy")}
+        if getattr(world_, "others", None) is not None:  # the pallets that are not the target (plan 2026-12-17)
+            payload["others"] = world_.others
         if stage == "before_lower":
             payload["pallet"] = {"pose": [float(v) for v in self._pallet_at(rear_)[0]],
                                  "length_m": float(self.geometry.pallet_depth_m),
@@ -1076,7 +1101,8 @@ class MissionCore:
         payload_ = self._withdraw_payload(from_, stage, float(p.ctx["length_m"]))
         plan_, evidence_ = withdraw_from_stop(payload_["start"], payload_["length_m"], payload_["obstacles"],
                                               payload_["footprint"], payload_["bounds"], payload_["clearance_m"],
-                                              payload_["occupancy"], payload_.get("pallet"))
+                                              payload_["occupancy"], payload_.get("pallet"),
+                                              **({"others": payload_["others"]} if "others" in payload_ else {}))
         if not plan_.success:
             return {"result": plan_, "start": list(rear_), "evidence": {**evidence_, **seen_}}
         return {**value, "result": plan_, "start": list(rear_),
@@ -2065,7 +2091,7 @@ class MissionCore:
                 # five times, before giving up (L3c v41 seed 4: no_path at the
                 # first transport plan, which v38 planned through).
                 tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {live.status}")
+                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
                 obstacle["live_replanned"][ms.phase] = False
                 obstacle["live_retry_after_s"] = t + 1.0
             else:
@@ -2923,6 +2949,9 @@ class MissionCore:
         acting, docking_straight = self.permission_acting()
         pocket_phase = self.pocket_phase_active(docking_straight)
         first_frame_ = self._known_first_frame(t, rear, speed_)
+        if first_frame_ is None:
+            stand_ = self.slam_jump_why() or self.insert_side_why()  # stood as the first frame is
+            first_frame_ = None if stand_ is None else (0.0, stand_)
         if first_frame_ is not None:
             # design 2026-11-19-known-pallet-start 2: a known start has no capture -- the check's first depth frame is
             # taken standing before the straight it applies to; the straight is not entered without it
@@ -3615,18 +3644,29 @@ class MissionCore:
         """The follower's time limit (M-a1 slice 2): work time in the phase against ``tracking_limit``. Off the real core
         and in the other phases its overrun ends the mission as always; on the real core in transport / return_home
         (#23 C2) it is a ``tracking_slow`` warning at each multiple of the limit, ``phase_started`` untouched, the count
-        restarting with the tracking clock (a site that sets ``phase_started``), each warning its own key."""
+        restarting with the tracking clock (a site that sets ``phase_started``), each warning its own key. The approach
+        and the insert there too while the truck goes on (lead 2026-12-17): less than ``TRACKING_GOES_ON_M`` nearer in
+        the whole stretch since the last multiple is the end."""
         ms = self.ms
         limit = self.tracking_limit(t)
         elapsed = self.commands.work_elapsed(ms.phase_started, t)
-        if self.real_transport_core() and ms.phase in REAL_PROGRESS_WARN_PHASES:
+        docking_ = ms.phase in ("approach", "insert")
+        if self.real_transport_core() and (docking_ or ms.phase in REAL_PROGRESS_WARN_PHASES):
             clock_ = (ms.phase, float(ms.phase_started))
             slow_ = getattr(self, "_tracking_slow", None)
             if slow_ is None or slow_[0] != clock_:
-                slow_ = self._tracking_slow = [clock_, 1]
+                slow_ = self._tracking_slow = [clock_, 1, None]
+            if docking_ and slow_[2] is None:
+                slow_[2] = self.trackers[ms.phase].here_to_goal_m()  # from the first pose the follower read
             if elapsed >= slow_[1] * limit:
                 last_ = ms.last_tracking
                 remaining_ = self.trackers[ms.phase].remaining_to_goal_m() if ms.phase in self.trackers else None
+                if docking_:
+                    here_ = self.trackers[ms.phase].here_to_goal_m()
+                    if here_ is None or slow_[2] - here_ < TRACKING_GOES_ON_M - 1e-9:
+                        self.hooks.dump_tracking("timeout", last_)
+                        self.hooks.require(False, f"Tracking timeout in {ms.phase}")
+                    slow_[2] = here_
                 self.hooks.warn(t, "tracking_slow", {
                     "phase": ms.phase, "elapsed_s": float(elapsed), "limit_s": float(limit), "count": int(slow_[1]),
                     "remaining_m": None if remaining_ is None else float(remaining_),
@@ -3642,9 +3682,145 @@ class MissionCore:
     _slam_standing = False  # the real loop's word of this tick (``slam_stand``); the simulation never says it, so its
     # recorded ticks read the tracker as before
 
+    # --- the docking that follows the SLAM to the insert's end (docs/plans/2026-12-17-insert-follow-slam.md) ----------
+    insert_side_margin_m = None  # the forks' room to the pocket's walls on each side (the loop's, from the pallet's
+    # spec and the fork setting); None: not known, warned once and nothing limited
+
+    def docking_follows_slam(self) -> bool:
+        """The one rule of who keeps taking the SLAM's corrections through the approach's end and the insert instead of
+        holding one: the real truck's registered A pallet (a map pose) with D5 bypassed, ``known_insert_follow`` on.
+        The steering's play turns the truck with the motor standing, so a held 1.4 m goes where nobody sees."""
+        return (bool(getattr(self.options, "known_insert_follow", False)) and self._real_vehicle()
+                and bool(getattr(self, "d5_bypassed", False)) and self.late_approach_hold())
+
+    _insert_base = (None, None)  # (the insert: its mission and start, the correction its depth is driven by)
+
+    def insert_follow_pose(self, rear):
+        """The pose the insert's follower drives by: the SLAM's sideways and in heading, the wheels' along the way in --
+        from one correction for the whole insert, as a hold's: of the answers taken in the docking's window before it, the
+        middle one along the way in (one answer, or a jump confirmed at the approach's end and gone in the insert, left
+        the forks up to 68 mm short -- Codex round 2). A correction leaning along the pallet is seen by neither the jump
+        nor the side check and drove the forks deeper, and one gone and back used the path up before its end (round 1);
+        the play does not touch the way driven."""
+        ms = self.ms
+        if ms.phase != "insert" or not self.docking_follows_slam():
+            return rear
+        key = (self.commands.mission_id, float(ms.phase_started))
+        yaw = float(self.trackers["insert"].path_arrays()[0][-1][2])
+        c, s = math.cos(yaw), math.sin(yaw)
+        applied = tuple(float(v) for v in self.slam["tracker"].applied[0])
+        odom = compose(invert(applied), tuple(float(v) for v in rear))
+        if self._insert_base[0] != key:
+            seen = sorted(getattr(self.slam["tracker"], "watch_taken", None) or [applied],
+                          key=lambda a: (lambda p: p[0] * c + p[1] * s)(compose(a, odom)))
+            self._insert_base = (key, seen[(len(seen) - 1) // 2])
+        held = compose(self._insert_base[1], odom)
+        along = (held[0] - float(rear[0])) * c + (held[1] - float(rear[1])) * s
+        self.state["insert_along_max_m"] = max(abs(along), float(self.state.get("insert_along_max_m", 0.0)))
+        return np.array([float(rear[0]) + along * c, float(rear[1]) + along * s, float(rear[2])])
+
+    def _docking_window(self) -> bool:
+        """The insert, a raised pick's stand-and-lift or the approach's last straight before it, of a docking that follows
+        the SLAM."""
+        ms = self.ms
+        if not self.docking_follows_slam():
+            return False
+        return ms.phase in ("insert", "raise_pick") or (
+            ms.phase == "approach" and "approach" in self.trackers
+            and self.trackers["approach"].remaining_to_goal_m() <= self.geometry.alignment_straight_m
+            + self.KNOWN_FRAME_LEAD_M)
+
+    def _jump_watch(self) -> None:
+        """Before this tick's replies: the tracker watches for a jump at the truck's place now, in the window only."""
+        watch = getattr(self.slam["tracker"], "watch_jumps", None)  # the tests' own trackers have none
+        if watch is None or not self._real_vehicle():
+            return
+        if self._docking_of != self.commands.mission_id:
+            # what a mission before counted and waited for is not this one's (Codex implementation review P2-4)
+            self._docking_of, self._side_seen, self._slam_jump = self.commands.mission_id, (None, 0), None
+            watch(None)
+        if self._docking_window():
+            watch(self.hooks.slam_odom_base(), JUMP_LIMIT)
+        elif getattr(self.slam["tracker"], "jump_watch", None) is not None:
+            watch(None)
+            self._slam_jump = None
+
+    _docking_of = None  # the mission the two below are of
+    _slam_jump = None  # the jump waiting for its second answer: its row in ``slam_jumps``
+    _jump_clock = (None, 0.0)  # (the last tick ``docking_end`` judged it, the standing counted so far, s)
+    _note_times = (None, None)  # the last two ticks' times: a tick the jump was not judged at adds nothing
+
+    def _jump_note(self, t: float) -> None:
+        """After this tick's replies: the jump's row opened, or closed with how it ended."""
+        tracker, open_ = self.slam["tracker"], self._slam_jump
+        self._note_times = (self._note_times[1], float(t))
+        waiting = getattr(tracker, "jump", None)
+        if waiting is not None and open_ is None:
+            self._slam_jump = {"phase": self.ms.phase, "time_s": float(t), "correction": [float(v) for v in waiting],
+                               "applied": [float(v) for v in tracker.applied[0]], "how": None, "waited_s": None}
+            self.state.setdefault("slam_jumps", []).append(self._slam_jump)
+            self._jump_clock = (None, 0.0)
+        elif waiting is None and open_ is not None:
+            open_.update(how=tracker.jump_end, waited_s=float(t) - open_["time_s"])
+            self._slam_jump = None
+
+    def slam_jump_why(self) -> str | None:
+        """Why the wheels stand while a jump waits for its second answer (None: none does)."""
+        return "slam_jump" if self._slam_jump is not None and self._docking_window() else None
+
+    _side_seen = (None, 0)  # (the last answer judged, how many in a row had the forks outside the margin)
+
+    def insert_side_why(self) -> str | None:
+        """Why the wheels stand while the forks read outside the margin and the next answers are waited for."""
+        return "insert_side" if self._side_seen[1] > 0 and self._docking_window() else None
+
+    def docking_end(self, t: float, rear, tracking) -> tuple[str, str] | None:
+        """(outcome, reason) when a docking that follows the SLAM must end here: no two answers agree on a jump, or the
+        forks are outside the pocket's margin -- judged on each processed answer (the received correction: a stand
+        keeps small ones from the applied one) in the insert, and at the approach's end and a raised pick's stand
+        (``tracking`` None) before anything of the pocket begins. ``before``: the cargo is free; ``inside``: the field
+        recovery. A jump's seconds count the ticks asked here only: a silent SLAM is the stale wait's, with its own end."""
+        ms, slam = self.ms, self.slam
+        if slam is None or not self._docking_window():
+            self._side_seen = (None, 0)
+            return None
+        where, outcome = ("inside", "recovery_required") if ms.phase == "insert" else ("before", "failed")
+        jump = self._slam_jump
+        if jump is not None:
+            last, stood = self._jump_clock
+            stood += float(t) - last if last is not None and last == self._note_times[0] else 0.0
+            self._jump_clock = (float(t), stood)
+            return (outcome, f"insert_slam_jump:{where}") if stood >= JUMP_WAIT_S else None
+        pickup = self.pocket.get("planning_pickup")
+        if pickup is None or not (ms.phase in ("insert", "raise_pick") or tracking.status == "arrived"
+                                  or self._side_seen[1] > 0):
+            return None
+        margin = self.insert_side_margin_m
+        if margin is None:
+            self.hooks.warn(t, "insert_margin_unknown", {"phase": ms.phase})
+            return None
+        tracker = slam["tracker"]
+        pose = compose(tuple(tracker.received[0]), compose(invert(tuple(tracker.applied[0])), tuple(float(v) for v in rear)))
+        tips, face = fork_side_m(pose, (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
+                                 tip_m=float(self.geometry.axle_to_fork_tip_m),
+                                 pallet_depth_m=float(self.geometry.pallet_depth_m))
+        side = max(abs(tips), abs(face))
+        self.state["insert_side_max_m"] = max(side, float(self.state.get("insert_side_max_m", 0.0)))
+        scan, count = int(tracker.received[2]), self._side_seen[1]
+        if scan != self._side_seen[0]:
+            count = count + 1 if side > margin else 0
+            self._side_seen = (scan, count)
+        if count < SIDE_ANSWERS:
+            return None
+        self.state["insert_side"] = {"phase": ms.phase, "time_s": float(t), "tips_m": float(tips), "face_m": float(face),
+                                     "side_m": float(side), "margin_m": float(margin), "rear": [float(v) for v in pose]}
+        return outcome, f"insert_side_margin:{where}"
+
     def _goal_hold_due(self, signed_speed: float) -> bool:
         """The SLAM is tracking and the phase's final goal within its hold's window (``follow``'s last rule)."""
         ms = self.ms
+        if ms.phase == "approach" and self.docking_follows_slam():
+            return False
         return (
             ms.phase in ("observe", "approach", "transport", "return_home")
             and self.slam["tracker"].mode == "tracking"
@@ -3676,7 +3852,7 @@ class MissionCore:
             # follower reads the pose -- an arrival is judged and held on the latest one (Codex on #948)
             if self.slam_stand(t, False):
                 rear = hooks.slam_rear(t)
-        tracking = trackers[ms.phase].update(rear, signed_speed, dt)
+        tracking = trackers[ms.phase].update(self.insert_follow_pose(rear), signed_speed, dt)
         if real_diag_:
             tr_ = trackers[ms.phase]
             self._raw_tracking = {"t": float(t), "tracker": id(tr_), **(getattr(tr_, "last_endpoint", None) or {}),
@@ -3931,15 +4107,31 @@ class MissionCore:
         # physical gates (the transition's measured fit, the insert end's settle and stand); A's the same with no fit
         # judgement (docs/plans/2026-12-07-a-endpoint-warn.md 1-2: the insert, the insert end's warning)
         # only after the final heading miss itself (Codex r4 P1): a plain stall at the path end stays the tracker's
-        c_end_ = self._real_latched_endpoint()
+        c_end_, beside_ = self._real_latched_endpoint(), False
         if c_end_:
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
                     and tracking.failure == "endpoint_heading" and not tracking.at_cusp and not tracking.off_path):
                 self._end_miss = key_
+            elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
+                    and tracking.speed_mps == 0.0 and not tracking.at_cusp and not tracking.off_path
+                    and trackers[ms.phase].remaining_to_goal_m() <= 1e-6):
+                # the path is run out and the truck beside its end: no hold freezes the last centimetres here, and the
+                # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1)
+                self._end_miss = key_
+            elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
+                    and not tracking.at_cusp and not tracking.off_path
+                    and trackers[ms.phase].here_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m):
+                # the last 8 mm of the way with the side outside them: nothing drives the side in there, and the
+                # permission may not let the last millimetre be crept (mock day 29704 stood 1.1 mm before its end) --
+                # the end is here, as it is for a truck on the path. The way left is the present pose's: one a
+                # correction moved back drives on (Codex round 4)
+                self._end_miss, beside_ = key_, True
             c_end_ = self._end_miss == key_
         if c_end_:
             endpoint_phases_ = endpoint_phases_ + (ms.phase,)
+        if beside_:
+            tracking = replace(tracking, speed_mps=0.0)
         goal_heading_miss = (
             slam is not None
             and not dock_stop
@@ -3983,6 +4175,7 @@ class MissionCore:
                 goal_heading_miss
                 or creep_band
                 or end_stall_
+                or beside_
                 or (
                     tracking.status == "tracking"
                     and trackers[ms.phase].remaining_to_goal_m() <= 1e-6
@@ -3998,7 +4191,7 @@ class MissionCore:
         )
         real_end_ = (not d7_owned and ms.phase in endpoint_phases_
                      and (c_end_ or (self.real_transport_core() and ms.phase not in ("approach", "insert"))))
-        if real_end_ and (stalled or goal_heading_miss or end_stall_):
+        if real_end_ and (stalled or goal_heading_miss or end_stall_ or beside_):
             # transport plan PR-b 1 (Codex PR-b round 3 P1-2): the miss's wheels 0 from the tick it is seen, as a step
             # (the e-stop's), not the braking ramp's last steps. Not the real loop's wait frame: it holds the steering
             # where it is and its axis watch latches the run while the steering still settles on the last command.
@@ -4028,6 +4221,7 @@ class MissionCore:
             ms.slam_stall_ticks = 0
             row_ = {"phase": ms.phase, "position_error_m": float(tracking.position_error_m),
                     "yaw_error_rad": float(tracking.yaw_error_rad), "failure": tracking.failure,
+                    "way_left_m": trackers[ms.phase].here_to_goal_m(),  # in the insert: the depth it falls short by
                     "rear": [float(v) for v in rear], "stand_since_s": float(stand_since_)}
             rows_ = state.setdefault("endpoint_off_tolerance", [])
             if not (rows_ and rows_[-1]["phase"] == ms.phase and rows_[-1]["stand_since_s"] == row_["stand_since_s"]):
@@ -5622,7 +5816,7 @@ class MissionCore:
             max_acceleration_mps2=settings[
                 "drive_acceleration_mps2"
             ],
-            lookahead_m=0.28,
+            lookahead_m=INSERT_LOOKAHEAD_M if name == "insert" and self.docking_follows_slam() else 0.28,
             # Same rule as the trackers built
             # without perception (observe is
             # excluded below and keeps its own
@@ -6836,6 +7030,7 @@ class MissionCore:
         slam, obstacle, hooks = self.slam, self.obstacle, self.hooks
         tracker = slam["tracker"]
         before = tracker.applied
+        self._jump_watch()
         # Scene-mode replan plan 2.4: the correction's contribution -- the same odometry under the correction before
         # and after -- per reply and over the tick (a scene run only; the others compute nothing new).
         # (the transforms composed with the same odometry pose -- not slam_rear, whose freshness check may refuse
@@ -6856,6 +7051,8 @@ class MissionCore:
                 "applied_after": list(tracker.applied[0]) if tracker.applied is not None else None,
                 "mode": tracker.mode, "hold": self.hold_count(), "sent_mono": sent_mono,
                 "received_mono": received_mono, "applied_tick_s": float(t), "slam_wall_s": reply.slam_wall_s})
+        if self._real_vehicle():
+            self._jump_note(t)
         if watch_:
             self.scene_correction_note(t, math.hypot(prev_[0] - rear0_[0], prev_[1] - rear0_[1]), reply_max_,
                                        math.remainder(prev_[2] - rear0_[2], math.tau))
@@ -8809,6 +9006,7 @@ class MissionCore:
         poses, d_ = tracker.leg_ahead()
         if not len(poses):
             return {}
+        rear = self.insert_follow_pose(rear)  # the end the follower drives to: the insert's depth is the wheels'
         ex, ey, eyaw = (float(v) for v in poses[-1])
         ahead = (1 if d_ >= 0 else -1) * ((ex - float(rear[0])) * math.cos(eyaw) + (ey - float(rear[1])) * math.sin(eyaw))
         return {"path_end_slack_m": self.POCKET_END_SLACK_M, "path_end_ahead_m": float(ahead)}
@@ -10471,7 +10669,7 @@ class MissionCore:
             event.update(failed_plan=failed_plan_record(replanned))
             if first_ is not replanned:
                 event["first_failed_plan"] = failed_plan_record(first_)
-        require(replanned.success, f"slam_release_replan_failed: {failed_plan_reason(replanned)}")
+        require(replanned.success, f"slam_release_replan_failed: {blocked_by(replanned)}{failed_plan_reason(replanned)}")
         paths[leg] = replanned
         state.setdefault("paths", {})[leg] = path_record(replanned)
         self.hooks.write_paths()
@@ -10629,15 +10827,21 @@ class MissionCore:
         """The plan wait's motion test (4d-1): the safety speed's bound, or the speed, over 0.05 m/s."""
         return (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
 
+    def _grid_limit(self, site: str) -> float:
+        """The wait's limit from its first need: a standing replan's own (``_second_try``), ``GRID_WAIT_S`` else."""
+        sn = self.stop_need if site == "stop_replan" else None
+        return self.GRID_WAIT_S if sn is None else float(sn.get("limit_s", self.GRID_WAIT_S))
+
     def _grid_try(self, t: float, rear) -> None:
         need = self.grid_need
         sn_ = self.stop_need
+        limit_ = self._grid_limit(need.site)
         if (need.site == "stop_replan" and sn_ is not None and sn_.get("kind") == "blocked"
-                and t - float(self.grid_since) > self.GRID_WAIT_S):
+                and t - float(self.grid_since) > limit_):
             self._blocked_close(t, "timeout")  # 8.1 follow-up D3: on every wait branch, not the run's end
             return
         # the limit first (Codex PR-b round 1 P2-3): a grid ready only past it, or a re-ask after a late drop, ends too
-        self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
+        self.hooks.require(t - float(self.grid_since) <= limit_, f"grid_wait_timeout:{need.site}")
         if self._grid_ok(getattr(need, "newer_than", None)):
             if need.site == "stop_replan" and not self._stop_standing():
                 return  # PR-b 4+0 (Codex PR-b round 16 P2-1): submitted only on a stand, the same need waits
@@ -10792,7 +10996,8 @@ class MissionCore:
                      planning_wall_s=hooks.wall() - p.wall, async_taken_s=float(t))
         if not replanned.success:  # ③b: as the batch path (the worker sends the final try only)
             event.update(failed_plan=failed_plan_record(replanned))
-        hooks.require(replanned.success, f"slam_release_replan_failed: {failed_plan_reason(replanned)}")
+        hooks.require(replanned.success,
+                      f"slam_release_replan_failed: {blocked_by(replanned)}{failed_plan_reason(replanned)}")
         paths[leg] = replanned
         state.setdefault("paths", {})[leg] = hooks.path_record(replanned)
         hooks.write_paths()
@@ -10818,7 +11023,7 @@ class MissionCore:
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
         if not live.success:
             tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {live.status}")
+            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
             obstacle["live_replanned"][ms.phase] = False
             obstacle["live_retry_after_s"] = t + 1.0  # from now: the wait is not a retry interval (Codex D8 P2-6)
             return
@@ -10888,15 +11093,48 @@ class MissionCore:
             self._grid_drop(t)
         return False
 
+    STOP_DETOUR_S, STOP_ANSWER_S = 4.0, 1.0  # docs/plans/2026-12-17-other-pallets-as-obstacles.md
+
+    STOP_LONG_S, STOP_LONG_DETOUR = other_pallets.DETOUR_S, 0.75  # docs/plans/2026-12-17-standing-detour-second-try.md
+
+    def _stop_world(self, scenario_, left_s: float = GRID_WAIT_S, long: bool = False):
+        """The stop replan's scenario; with other pallets in it, the ways round them have at most half of what is left
+        of the need's time (the retry may want the other half), the second try's most of it."""
+        world = self.hooks.grid_world(scenario_)
+        others = getattr(world, "others", None)
+        left_ = max(left_s, 0.0)
+        return world if others is None else replace(
+            world, others=replace(others, budget_s=left_ * self.STOP_LONG_DETOUR if long
+                                  else min(self.STOP_DETOUR_S, left_ / 2)))
+
+    def _second_try(self, sn: dict, short: bool, t: float) -> bool:
+        """A standing replan that failed for want of time with other pallets in its world is asked once more, now, its
+        limit ``STOP_LONG_S`` from the first need (docs/plans/2026-12-17-standing-detour-second-try.md). A blocked
+        need's only once a stand: five of them never stand that long each."""
+        row = sn["row"]
+        if not short or sn.get("limit_s") is not None:
+            return False
+        if sn.get("kind") == "blocked" and any(
+                r_ is not row and r_.get("second_try_s") is not None and r_["phase"] == row["phase"]
+                and math.hypot(r_["rear"][0] - row["rear"][0], r_["rear"][1] - row["rear"][1]) <= self.BLOCKED_RESET_M
+                for r_ in self.state.get("blocked_replans", ())):
+            return False
+        sn.update(limit_s=self.STOP_LONG_S, asked=False, retry_after_s=float(t), newer_than=None)
+        row["second_try_s"] = float(t)
+        return True
+
     def _stop_need_deadline(self, t: float) -> None:
         sn = self.stop_need
+        spent_ = t - sn["first_s"] > self._grid_limit("stop_replan")
         if sn.get("kind") == "blocked":
-            if t - sn["first_s"] > self.GRID_WAIT_S:
+            if spent_:
                 self._blocked_close(t, "timeout")  # 8.1 follow-up D3: the limit closes it, the mission goes on
             return
-        if t - sn["first_s"] > self.GRID_WAIT_S:
+        if spent_:
             sn["row"]["status"] = "timeout"
-        self.hooks.require(t - sn["first_s"] <= self.GRID_WAIT_S, "grid_wait_timeout:stop_replan")
+        names_ = sn["row"].get("blocking_pallets")
+        beside_ = f": blocked_by_pallet:{','.join(names_)}:" if names_ else ""
+        self.hooks.require(not spent_, f"grid_wait_timeout:stop_replan{beside_}")
 
     def _stop_need_tick(self, t: float, rear, truth_speed) -> SimpleNamespace:
         """job_hold with no plan out and no grid need: the stop need's own wait -- its 1 s motion watch, and the ask
@@ -10932,20 +11170,29 @@ class MissionCore:
         # 8.1 follow-up D2: a blocked need has no clearance-0 or newer-grid retry -- the clearance keeps the detour off
         # the cell that stopped the truck
         retry_ = () if blocked_ else ("invalid_start", "no_path")
+        # with other pallets a search may be long: the whole answer keeps the need's limit (Codex PR B round 2 P2-4)
+        # -- in the last moments half of what is left goes to the first way, none to ways round (round 3 P2-3)
+        limit_ = float(sn.get("limit_s") or self.GRID_WAIT_S)
+        long_ = limit_ > self.GRID_WAIT_S  # the second try: a longer limit, most of it for the ways round
+        rest_ = limit_ - (t - float(sn["first_s"]))
+        left_ = rest_ - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
-            payload = self._leg_payload("transport", hooks.grid_world(sc_), start, hooks.grid_kwargs(None),
+            payload = self._leg_payload("transport", self._stop_world(sc_, left_, long_), start, hooks.grid_kwargs(None),
                                         retry_on=retry_)
         else:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
             sc_ = self._placed_world(sc_)
-            backoff_kw_ = self._return_backoff_kwargs(hooks.grid_world(sc_))
+            backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_, left_, long_))
             if blocked_:
-                backoff_kw_ = self._blocked_backoff_kwargs(hooks.grid_world(sc_), backoff_kw_)
-            payload = self._leg_payload("return", hooks.grid_world(sc_), start,
+                backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_, left_, long_), backoff_kw_)
+            payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+        if getattr(payload["args"][0], "others", None) is not None:
+            for kw_ in (payload["kwargs"], payload["tight_kwargs"]):
+                kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)
@@ -10961,7 +11208,8 @@ class MissionCore:
         newest_ = getattr(hooks, "grid_newest_s", None)
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),
-                      ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_()})
+                      ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_(),
+                           "others": bool(getattr(getattr(payload["args"][0], "others", None), "pallets", ()))})
         if blocked_:
             self._note_blocked_submit(sn, payload, t)
 
@@ -10974,9 +11222,20 @@ class MissionCore:
         live = value["result"]
         row = sn["row"]
         row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status})
+        row.pop("blocking_pallets", None)  # the last answer's only
+        if not live.success:
+            names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
+            if names_:
+                row["blocking_pallets"] = list(names_)
+            if self.stop_need is sn and p.ctx.get("others") and self._second_try(
+                    sn, out_of_time(live) or bool(value.get("late")), t):
+                return
         if sn.get("kind") == "blocked" and self.stop_need is sn:
             # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission
             if not live.success:
+                backoff_ = getattr(live, "start_backoff", None)
+                if backoff_ is not None:
+                    row["start_backoff"] = dict(backoff_)  # how far back it looked, what was in the way
                 self._blocked_close(t, str(live.status))
                 return
             if value.get("same_path"):
@@ -10985,6 +11244,8 @@ class MissionCore:
         if not live.success:
             if self.stop_need is sn:
                 sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=p.ctx.get("grid_newest_s"))
+                if sn.get("limit_s") is not None:
+                    sn["limit_s"] = self.GRID_WAIT_S  # the one longer try is spent: the ten seconds again
             return
         phase = sn["phase"]
         paths[phase] = live
@@ -11141,7 +11402,9 @@ class MissionCore:
         rows = self.state.setdefault("blocked_replans", [])
         if self.blocked_replans_used >= limit:
             hooks.warn(t, "obstacle_replans_spent", {**values, "used": int(self.blocked_replans_used),
-                                                     "last_status": rows[-1]["status"] if rows else None},
+                                                     "last_status": rows[-1]["status"] if rows else None,
+                                                     **(self._blocked_why(rows[-1]) if self._same_stand(rows, values)
+                                                        else {})},
                        key=(ms.phase,))
             return
         row = {"time_s": float(t), "phase": ms.phase, "leg": values["leg"], "rear": values["pose"],
@@ -11181,6 +11444,38 @@ class MissionCore:
             entry["states"] = states
         row.setdefault("submits", []).append(entry)
 
+    def _same_stand(self, rows: list, values: dict) -> bool:
+        """The last blocked row is this very stand's: its phase and, within the accumulation's travel, its place."""
+        last = rows[-1] if rows else None
+        return (last is not None and last["status"] != "success" and last["phase"] == values["phase"]
+                and math.hypot(last["rear"][0] - values["pose"][0], last["rear"][1] - values["pose"][1])
+                <= self.BLOCKED_RESET_M)
+
+    @staticmethod
+    def _blocked_why(row: dict | None) -> dict:
+        """What a blocked row that installed nothing tells the operator: the backoff's result, the distance looked over,
+        the one the search home was tried from, and one cell in the way (world, m) -- the backoff's own, else one that
+        stopped the truck and was occupied in the plan's grid too."""
+        row = row or {}
+        back = row.get("start_backoff") or {}
+        by = back.get("blocked_by") or {}
+        out = {} if not row.get("blocking_pallets") else {"blocking_pallets": list(row["blocking_pallets"])}
+        if back:
+            out.update(backoff_status=back.get("status"), backoff_limit_m=back.get("limit_m"),
+                       backoff_need_m=back.get("advice_m"))
+            if str(back.get("status", "")).startswith("unmet:search_"):  # the planner's own length (its record holds 0)
+                out["backoff_tried_m"] = min(back["advice_m"] + back["pad_m"], back["last_m"], back["limit_m"])
+        if by:
+            out.update(backoff_blocked=by.get("kind"), backoff_blocked_at_m=by.get("at_m"))
+        cells = by.get("cells_xy")
+        if not by:
+            states = ((row.get("submits") or [{}])[-1]).get("states")
+            cells = [c for c, s in zip((row.get("cells") or {}).get("cells_xy") or (), states) if s == "occupied"] \
+                if isinstance(states, list) else None
+        if cells:
+            out["cell_xy"] = [float(v) for v in cells[0]]
+        return out
+
     def _blocked_close(self, t: float, status: str) -> None:
         """D3: the one closing step of a blocked need that installs nothing -- its job and grid need dropped, the plan
         wait ended (the work clock runs again), the next need after BLOCKED_RETRY_S and a fresh second of hold. Never
@@ -11203,7 +11498,7 @@ class MissionCore:
             self._moving_carry = None
         self._blocked_retry_s, self._blocked_acc = float(t), None
         self.hooks.warn(t, "obstacle_replan", {"phase": sn["phase"], "stage": "answered", "status": status,
-                                               "installed": False, "count": row["count"]},
+                                               "installed": False, "count": row["count"], **self._blocked_why(row)},
                         key=(sn["phase"], row["count"], "answered"))
 
     def _dock_finish(self, p, value, t: float, rear) -> None:
@@ -11319,7 +11614,8 @@ class MissionCore:
             if adopt:
                 self._grid_try(t, rear)
             else:  # the limit still runs (Codex impl round 1 P2-3); only the ask waits for the wait's end
-                hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{self.grid_need.site}")
+                hooks.require(t - float(self.grid_since) <= self._grid_limit(self.grid_need.site),
+                              f"grid_wait_timeout:{self.grid_need.site}")
             return SimpleNamespace(hold=True)
         if p is None and self.withdraw_guard is not None:
             if not adopt:
@@ -11640,6 +11936,15 @@ class MissionCore:
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]),
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
+        if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
+            from forklift_core.planning.other_pallets import OtherPallet
+
+            # under the correction of this request, as its grid: a later one asks again (Codex round 2 P1-1)
+            applied_ = tuple(self._applied_now() or (0.0, 0.0, 0.0))
+            kwargs_.update(others=tuple(OtherPallet(o["name"], *(float(v) for v in compose(applied_, o["odom"])),
+                                                    o["depth_m"], o["width_m"], o["error_m"], o["error_deg"])
+                                        for o in b["others"]),
+                           truck_parts=tuple(tuple(q) for q in b["truck_parts"]))
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_approach",
                              targets_revision=targets_revision)
@@ -11780,7 +12085,11 @@ class MissionCore:
         elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
             return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
         elif p.ctx.get("known") and not value["result"].success:
-            cmds.terminate("failed", t, f"prepare:known:{value['result'].status}")  # a planned failure is no plan
+            names = (value.get("b") or value.get("c") or {}).get("blocking_pallets") \
+                or getattr(value["result"], "blocking_pallets", None) or ()
+            # a planned failure is no plan; the pallets in the way named for the operator (plan 2026-12-17)
+            cmds.terminate("failed", t, "prepare:known:" + (f"blocked_by_pallet:{','.join(names)}:" if names else "")
+                           + value["result"].status)
         elif p.ctx.get("kind") == "B" and getattr(value["result"], "approach", None) is None:
             cmds.terminate("failed", t, "prepare:known:no_approach")
         elif p.ctx.get("kind") == "B" and (why_b := self._b_adoption_refusal(value["result"], p.ctx["inputs"])):

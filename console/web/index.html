@@ -32,6 +32,13 @@
   </nav>
 
   <div class="main">
+    <!-- the truck stands and waits for its operator (docs/plans/2026-12-17-operator-loss-pause.md) -->
+    <section class="op-wait" id="op-wait" aria-label="조종자 연결 대기" hidden>
+      <b class="op-wait-left" id="op-wait-left"></b>
+      <div class="op-wait-say" role="alert"><h2 id="op-wait-title"></h2><p id="op-wait-text"></p></div>
+      <button class="btn primary" id="op-wait-go" type="button">이어가기</button>
+      <button class="stop" id="op-wait-stop" type="button"><b>정지</b></button>
+    </section>
     <div class="banner warn" id="real-bypass" role="status" hidden></div>
     <div class="real-panel" id="real-panel" hidden>
       <div class="banner warn" id="rp-unsupported" role="status" hidden>지원하지 않는 브라우저입니다 · 실차 조작은 현행 Chrome 에서 하세요</div>
@@ -171,8 +178,14 @@
       <!-- the operating run: what to do now, the placed pallet and drop (plan 2026-12-17-map-placement) -->
       <aside class="op-side" id="op-side" aria-label="작업 준비" hidden>
         <section class="op-card" id="op-card" aria-live="polite"></section>
+        <p class="op-left" id="op-left"></p>
         <section class="op-tools">
-          <div class="op-item" id="op-item-pallet"><div class="op-row"><button class="btn" id="op-place-pallet" type="button" aria-pressed="false">팔레트 놓기</button><button class="btn ghost" id="op-clear-pallet" type="button">지우기</button></div>
+          <div class="op-item" id="op-item-pallet"><div class="op-row"><button class="btn" id="op-place-pallet" type="button" aria-pressed="false">팔레트 놓기</button><button class="btn ghost" id="op-clear-pallet" type="button">지우기</button></div></div>
+          <div class="op-item"><form class="op-row" id="op-forks"><button class="btn" type="submit">포크에 끼운 팔레트를 여기로 등록</button><label>들어간 깊이 <input type="number" min="1" max="60" step="0.1" aria-label="포크가 들어간 깊이 cm"> cm</label></form>
+          <p class="hint" id="op-forks-note">45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요</p></div>
+          <div class="op-item" id="op-item-gaps" hidden><form class="op-row" id="op-gaps"><label>왼쪽 틈 <input type="number" min="-300" max="300" step="0.5" aria-label="왼쪽 포크의 바깥 틈 mm"> mm</label><label>오른쪽 틈 <input type="number" min="-300" max="300" step="0.5" aria-label="오른쪽 포크의 바깥 틈 mm"> mm</label><label>앞면까지(선택) 왼 <input type="number" min="1" max="1000" step="0.5" aria-label="왼쪽 포크 끝에서 앞면까지 mm"></label><label>오 <input type="number" min="1" max="1000" step="0.5" aria-label="오른쪽 포크 끝에서 앞면까지 mm"> mm</label><button class="btn" type="submit">잰 틈만큼 팔레트 옮기기</button></form>
+          <p class="hint" id="op-gaps-note"></p></div>
+          <div class="op-item" id="op-item-pallet-kind">
           <div class="op-row"><label>종류 <select id="op-kind"></select></label><label>놓인 곳 <select id="op-support-pallet"></select></label></div></div>
           <div class="op-item" id="op-item-drop"><div class="op-row"><button class="btn" id="op-place-drop" type="button" aria-pressed="false">내려놓을 자리 놓기</button><button class="btn ghost" id="op-clear-drop" type="button">지우기</button></div>
           <div class="op-row"><label>놓을 곳 <select id="op-support-drop"></select></label></div></div>

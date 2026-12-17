@@ -1,0 +1,428 @@
+"""The pallets that are not the mission's target on the real truck's paths (docs/plans/2026-12-17-other-pallets-as-
+obstacles.md): the LiDAR passes over them, so the plan alone keeps clear of the ones that were seen.
+
+A search keeps the observation's own error away from each (``grown``), and the path it gives is then judged by what
+would really touch: the truck's parts (the body and the two fork blades, not the planner's one wide box) against the
+pallets at their observed size (``touched``)."""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from forklift_core.planning.geometry import Rectangle
+
+TOUCH_M = 0.001              # on a turn, a gap not shown to be more than this is a touch
+ROUNDING_M = 1e-9            # a distance this small is none
+DEEPER_M = 0.02              # a start overlap that grows longer or wider by more than this comes deeper in ...
+DEEPER_M2 = 1e-6             # ... unless its area does not grow: a corner's line along a side (Codex PR B round 3 P1-1)
+FIRST_STEP_M = 0.04          # beside a cut pallet: what the search's first step grows the outline by between its poses
+DETOUR_S = 60.0              # the time a standing truck's plan gives the ways round the other pallets, all together
+
+
+@dataclass(frozen=True)
+class OtherPallet:
+    """One pallet in the planner's frame: its centre, its size, and how far off the observation may be."""
+    name: str
+    x_m: float
+    y_m: float
+    yaw_rad: float
+    depth_m: float
+    width_m: float
+    error_m: float = 0.0
+    error_deg: float = 0.0
+
+    @property
+    def rectangle(self) -> Rectangle:
+        return Rectangle(self.x_m, self.y_m, self.depth_m, self.width_m, self.yaw_rad)
+
+    @property
+    def grown(self) -> Rectangle:
+        from forklift_core.planning.b_approach import range_rectangle
+
+        return range_rectangle((self.x_m, self.y_m, self.yaw_rad), self.error_m, self.error_deg, self.depth_m,
+                               self.width_m)
+
+
+def _between(a, b, f: float) -> np.ndarray:
+    """The pose a share ``f`` of the way from ``a`` to ``b`` on the arc through both (a straight without a turn)."""
+    dyaw = math.atan2(math.sin(b[2] - a[2]), math.cos(b[2] - a[2]))
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    if abs(dyaw) < 1e-9:
+        return np.array([a[0] + f * dx, a[1] + f * dy, a[2] + f * dyaw])
+    k, turn = math.sin(f * dyaw / 2) / math.sin(dyaw / 2), -(1.0 - f) * dyaw / 2
+    c, s = math.cos(turn), math.sin(turn)
+    return np.array([a[0] + k * (c * dx - s * dy), a[1] + k * (s * dx + c * dy), a[2] + f * dyaw])
+
+
+def _travel(a, b, reach: float) -> float:
+    """At least as far as any point within ``reach`` of the axle moves from ``a`` to ``b``."""
+    dyaw = abs(math.atan2(math.sin(b[2] - a[2]), math.cos(b[2] - a[2])))
+    chord = math.hypot(b[0] - a[0], b[1] - a[1])
+    return chord * (1.0 if dyaw < 1e-9 else (dyaw / 2) / math.sin(dyaw / 2)) + reach * dyaw
+
+
+def _box(pose, part) -> np.ndarray:
+    front, rear, half, lat = part
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return np.array([(pose[0] + c * u - s * v, pose[1] + s * u + c * v)
+                     for u, v in ((front, lat + half), (front, lat - half), (-rear, lat - half), (-rear, lat + half))])
+
+
+def _swept(a, b) -> np.ndarray:
+    """The outline of a box moved straight from corners ``a`` to ``b``: the convex hull of both."""
+    pts = sorted({(float(x), float(y)) for x, y in np.vstack([a, b])})
+
+    def half(seq):
+        out: list = []
+        for q in seq:
+            while len(out) > 1 and ((out[-1][0] - out[-2][0]) * (q[1] - out[-2][1])
+                                    - (out[-1][1] - out[-2][1]) * (q[0] - out[-2][0])) <= 0.0:
+                out.pop()
+            out.append(q)
+        return out[:-1]
+
+    return np.array(half(pts) + half(pts[::-1]))
+
+
+def polygon_distance(pa, pb) -> float:
+    """``b_approach.polygon_distance`` on plain numbers: the withdraw's recheck runs on the control thread (Codex PR B
+    round 2 P2-5)."""
+    pa, pb = [(float(x), float(y)) for x, y in pa], [(float(x), float(y)) for x, y in pb]
+    apart = False
+    for p in (pa, pb):
+        for i, (x0, y0) in enumerate(p):
+            x1, y1 = p[(i + 1) % len(p)]
+            nx, ny = y0 - y1, x1 - x0
+            a, b = [x * nx + y * ny for x, y in pa], [x * nx + y * ny for x, y in pb]
+            if max(a) < min(b) or max(b) < min(a):
+                apart = True
+                break
+        if apart:
+            break
+    if not apart:
+        return 0.0
+    best = math.inf
+    for p, q in ((pa, pb), (pb, pa)):
+        for i, (x0, y0) in enumerate(q):
+            x1, y1 = q[(i + 1) % len(q)]
+            dx, dy = x1 - x0, y1 - y0
+            n = dx * dx + dy * dy
+            for x, y in p:
+                f = 0.0 if n == 0.0 else min(1.0, max(0.0, ((x - x0) * dx + (y - y0) * dy) / n))
+                d = (x - x0 - f * dx) ** 2 + (y - y0 - f * dy) ** 2
+                if d < best:
+                    best = d
+    return math.sqrt(best)
+
+
+def _pieces(poses) -> np.ndarray:
+    """The path without the poses inside its straight runs (same heading, same way along one line)."""
+    path = np.asarray(poses, float)
+    if len(path) < 3:
+        return path
+    step = np.diff(path, axis=0)
+    n = np.hypot(step[:, 0], step[:, 1])
+    a, b = step[:-1], step[1:]
+    inside = (np.abs(step[:, 2]) < 1e-9)[:-1] & (np.abs(step[:, 2]) < 1e-9)[1:] \
+        & (np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) <= 1e-9) & (a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1] >= 0.0) \
+        & (n[:-1] > 1e-6) & (n[1:] > 1e-6)
+    return path[np.concatenate(([True], ~inside, [True]))]
+
+
+def part_gap(poses, part, rectangle: Rectangle) -> float:
+    """The smallest distance from ``part`` to ``rectangle`` anywhere on the path, between its poses too (0: they touch,
+    or a turn cannot be shown to stay ``TOUCH_M`` apart). A straight piece is its swept outline. On a turn no point comes
+    nearer between two poses than what their distances leave of its travel, and a piece this does not clear is
+    halved."""
+    from forklift_core.planning.b_approach import _rect_corners
+
+    path, rect = _pieces(poses), _rect_corners(rectangle)
+    front, rear, half, lat = part
+    reach = math.hypot(max(front, rear), abs(lat) + half)
+    c, s = np.cos(path[:, 2]), np.sin(path[:, 2])
+    mid = (front - rear) / 2
+    # a distance no larger than the true one, cheap: only the poses it cannot clear are measured
+    low = np.hypot(path[:, 0] + c * mid - s * lat - rectangle.x_m, path[:, 1] + s * mid + c * lat - rectangle.y_m) \
+        - math.hypot((front + rear) / 2, half) - math.hypot(rectangle.length_m, rectangle.width_m) / 2
+    known: dict = {}
+
+    def at(i):
+        if i not in known:
+            known[i] = polygon_distance(_box(path[i], part), rect)
+        return known[i]
+
+    best = at(int(np.argmin(low)))
+    for i in range(len(path)):
+        if low[i] < best:
+            best = min(best, at(i))
+    for i in range(len(path) - 1):
+        move = _travel(path[i], path[i + 1], reach)
+        if best <= 0.0 or (low[i] + low[i + 1] - move) / 2 >= best:
+            continue
+        if abs(math.remainder(path[i + 1, 2] - path[i, 2], math.tau)) < 1e-9:
+            best = min(best, polygon_distance(_swept(_box(path[i], part), _box(path[i + 1], part)), rect))
+            continue
+        todo = [(path[i], at(i), path[i + 1], at(i + 1), move)]
+        while todo and best > 0.0:
+            a, da, b, db, move = todo.pop()
+            best = min(best, da, db)
+            if da + db - move > 2 * TOUCH_M:  # nowhere between them nearer than that
+                continue
+            if move < TOUCH_M / 2:
+                best = 0.0
+                break
+            m = _between(a, b, 0.5)
+            dm, half_move = polygon_distance(_box(m, part), rect), _travel(a, m, reach)
+            todo += [(a, da, m, dm, half_move), (m, dm, b, db, half_move)]
+    return float(best) if best > ROUNDING_M else 0.0
+
+
+def gaps(poses, parts, others) -> dict:
+    """name -> the smallest distance between the truck and that pallet over the path (0: they touch). ``parts``:
+    (front, rear, half width, lateral offset) from the rear axle, one per part of the truck."""
+    return {o.name: min(part_gap(poses, q, o.rectangle) for q in parts) for o in others}
+
+
+def touched(clear: dict) -> tuple:
+    return tuple(n for n, g in clear.items() if g <= 0.0)
+
+
+def near(poses, parts, others) -> tuple:
+    """The pallets the path would touch if they stood off and turned by their observation's error: worth a word, not a
+    refusal."""
+    path = np.asarray(poses, float)
+    grown = {o.name: o.grown for o in others}
+    return tuple(n for n, r in grown.items()
+                 if any(not _far(path, q, r) and part_gap(path, q, r) <= 0.0 for q in parts))
+
+
+@dataclass(frozen=True)
+class OthersOnRoute:
+    """What a mission's plans carry beside the scenario: the pallets, and the empty truck's parts."""
+    pallets: tuple
+    parts: tuple
+    budget_s: float | None = None  # for the ways round them, each search of the plan (None: ``DETOUR_S``)
+
+
+def load_part(geometry) -> tuple:
+    """The carried pallet as one more part of the truck."""
+    at, half = float(geometry.inserted_offset_m), float(geometry.pallet_depth_m) / 2
+    return (at + half, half - at, float(geometry.pallet_width_m) / 2, 0.0)
+
+
+def _shared(poly, rectangle) -> tuple:
+    """(length, width, area) of what a convex polygon covers of the rectangle, along the rectangle's own sides."""
+    c, s = math.cos(rectangle.yaw_rad), math.sin(rectangle.yaw_rad)
+    out = [((x - rectangle.x_m) * c + (y - rectangle.y_m) * s, -(x - rectangle.x_m) * s + (y - rectangle.y_m) * c)
+           for x, y in poly]
+    for axis, half in ((0, rectangle.length_m / 2), (1, rectangle.width_m / 2)):
+        for sign in (1, -1):
+            kept = []
+            for m, v in enumerate(out):
+                w = out[m - 1]
+                d, e = half - sign * v[axis], half - sign * w[axis]
+                if (d >= 0.0) != (e >= 0.0):
+                    f = e / (e - d)
+                    kept.append((w[0] + f * (v[0] - w[0]), w[1] + f * (v[1] - w[1])))
+                if d >= 0.0:
+                    kept.append(v)
+            out = kept
+            if len(out) < 3:
+                return 0.0, 0.0, 0.0
+    xs, ys = [p[0] for p in out], [p[1] for p in out]
+    area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(out, out[1:] + out[:1]))) / 2
+    return max(xs) - min(xs), max(ys) - min(ys), area
+
+
+def _far(path, part, rectangle) -> bool:
+    """Cheaply: nowhere on the path, between its poses too, can the part reach the rectangle."""
+    front, rear, half, lat = part
+    c, s, mid = np.cos(path[:, 2]), np.sin(path[:, 2]), (front - rear) / 2
+    low = np.hypot(path[:, 0] + c * mid - s * lat - rectangle.x_m, path[:, 1] + s * mid + c * lat - rectangle.y_m) \
+        - math.hypot((front + rear) / 2, half) - math.hypot(rectangle.length_m, rectangle.width_m) / 2
+    reach = math.hypot(max(front, rear), abs(lat) + half)
+    move = max((_travel(a, b, reach) for a, b in zip(path, path[1:])), default=0.0)
+    return float(low.min()) - move / 2 > TOUCH_M
+
+
+def _meets(path, part, rectangle) -> str | None:
+    """None: the part stays clear of it. ``start``: it stands in it and only comes out. ``blocking``: it comes into it,
+    goes deeper, or comes back."""
+    from forklift_core.planning.b_approach import _rect_corners
+
+    if _far(path, part, rectangle) or part_gap(path, part, rectangle) > 0.0:
+        return None
+    if part_gap(path[:1], part, rectangle) > 0.0:
+        return "blocking"
+    rect, had = _rect_corners(rectangle), _shared(_box(path[0], part), rectangle)
+    for k in range(1, len(path)):
+        box = _box(path[k], part)
+        now = _shared(box, rectangle)
+        if now[2] <= 0.0 and polygon_distance(box, rect) > ROUNDING_M:
+            return "blocking" if part_gap(path[k:], part, rectangle) <= 0.0 else "start"
+        if max(now[0] - had[0], now[1] - had[1]) > DEEPER_M and now[2] - had[2] > DEEPER_M2:
+            return "blocking"
+    return "start"
+
+
+def judged(poses, parts, others) -> dict:
+    """``blocking``, ``close`` and ``at_start`` of a path (PlanResult.other_pallets). A part of the truck that already
+    meets a pallet at the first pose stands there, so its estimate is what is off: the way out of it is not refused; a
+    way deeper in or back into it is, and so is another part coming into it."""
+    path = np.asarray(poses, float)
+    blocking, start = [], []
+    for o in others:
+        met = {_meets(path, q, o.rectangle) for q in parts}
+        if "blocking" in met:
+            blocking.append(o.name)
+        elif "start" in met:
+            start.append(o.name)
+    close = [n for n in near(path, parts, others) if n not in blocking and n not in start]
+    return {k: v for k, v in (("blocking", blocking), ("close", close), ("at_start", start)) if v}
+
+
+def _refused(status: str, note: dict):
+    from forklift_core.planning.hybrid_astar import PlanResult
+
+    return PlanResult(False, status, np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0,
+                      other_pallets={k: note[k] for k in ("blocking", "out_of_time") if k in note})
+
+
+def merged(plan, *more):
+    """``plan`` with the notes of the pieces it was joined from."""
+    notes = [n for n in (plan.other_pallets, *(m.other_pallets for m in more)) if n]
+    if not notes:
+        return plan
+    return replace(plan, other_pallets={k: sorted({x for n in notes for x in n.get(k, ())})
+                                        for k in ("blocking", "close", "at_start") if any(n.get(k) for n in notes)})
+
+
+def straight(plan, others, parts):
+    """A fixed straight the other checks passed, judged by the truck's real outline."""
+    if not others or not plan.success:
+        return plan
+    note = judged(plan.poses, parts, others)
+    return _refused("straight_collision", note) if "blocking" in note else replace(plan, other_pallets=note or None)
+
+
+def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_s: float | None = None,
+         even_failed: bool = False) -> tuple:
+    """(the way taken or None, its note, the first try round them) of ``search(extra rectangles, time limit)``.
+
+    First the way there would be without them: one that ``judge`` has nothing against even with their error is taken, so
+    a pallet that is in nobody's way costs nothing and changes nothing. Otherwise the ways round them share
+    ``budget_s``, each a part of what is left, so one hopeless search never takes the next one's time (Codex PR B
+    round 1 P2-5). None found: the first way if only their error touches it, else no way, the note naming them.
+    ``even_failed``: the ways round are tried after a failed first one too -- a return that backs off first only where
+    its start is not free (Codex PR B round 2 P2-2). ``out_of_time`` in a note: a way round them was still being looked
+    for when its time ended (docs/plans/2026-12-17-standing-detour-second-try.md)"""
+    base = search([], None)
+    if not ok(base) and not even_failed:
+        return base, {}, None  # no way even without them: they are not the reason
+    note = judge(base) if ok(base) else {}
+    if ok(base) and not note:
+        return base, note, None
+    first, end = None, time.monotonic() + (DETOUR_S if budget_s is None else budget_s)
+    tries = search_rectangles(others, footprint, ends, clearance_m)
+    short = False
+    for k, rects in enumerate(tries):
+        now = time.monotonic()
+        if now >= end:
+            short = True
+            break
+        own = now + (end - now) / (len(tries) - k)
+        got = search(rects, own)
+        # its own part spent, or the caller's deadline before it
+        short = short or not ok(got) and (time.monotonic() >= own or str(
+            getattr(getattr(got, "plan", got), "status", "")).endswith("timeout"))
+        first = first or got
+        if ok(got):
+            around = judge(got)
+            if "blocking" not in around:
+                return got, around, None
+    if short:
+        note = {**note, "out_of_time": True}
+    return (None if "blocking" in note else base), note, first
+
+
+def route(search, others, parts, footprint, ends, clearance_m: float, budget_s: float | None = None,
+          even_failed: bool = False):
+    """The planner's ``search(extra rectangles, time limit)`` round the other pallets (``ways``), judged by the truck's
+    real outline; with no such way its failure names the pallets in it (``other_pallets``)."""
+    if not others:
+        return search([], None)
+    got, note, first = ways(search, lambda r: r.success, lambda r: judged(r.poses, parts, others), others, footprint,
+                            ends, clearance_m, budget_s, even_failed)
+    late = {"out_of_time": True} if note.pop("out_of_time", False) else {}
+    if got is not None:
+        if got.success:
+            return replace(got, other_pallets=note or None)
+        return replace(got, other_pallets={"blocking": [], **late}) if late else got
+    return _refused("path_collision", {**note, **late}) if first is None or first.success else replace(
+        first, other_pallets={"blocking": note["blocking"], **late})
+
+
+def sooner(deadline, limit):
+    """A search's deadline under a ``ways`` time limit: the caller's own (none, a time, or a budget from now) or it."""
+    if limit is None or deadline is None:
+        return deadline if limit is None else limit
+    return min(limit, time.monotonic() + deadline.seconds if hasattr(deadline, "seconds") else float(deadline))
+
+
+def cut(rect: Rectangle, free, step_m: float = 0.005) -> list:
+    """``rect`` less what keeps it from being ``free``: for each side the largest part left by the thinnest strip off
+    it that does. Together they leave out only the corner they all lose."""
+    out = []
+    c, s = math.cos(rect.yaw_rad), math.sin(rect.yaw_rad)
+    for along, sign in ((True, 1), (True, -1), (False, 1), (False, -1)):
+        size = rect.length_m if along else rect.width_m
+
+        def less(k):
+            d = sign * k * step_m / 2
+            u, v = (d, 0.0) if along else (0.0, d)
+            return Rectangle(rect.x_m + c * u - s * v, rect.y_m + s * u + c * v,
+                             rect.length_m - k * step_m * along, rect.width_m - k * step_m * (not along), rect.yaw_rad)
+
+        low, high = 0, int((size - 1e-9) / step_m)  # strips: ``low`` is not free
+        if high < 1 or not free(less(high)):
+            continue
+        while high - low > 1:
+            mid = (low + high) // 2
+            low, high = (low, mid) if free(less(mid)) else (mid, high)
+        out.append(less(high))
+    return out
+
+
+def search_rectangles(others, footprint, ends, clearance_m: float) -> tuple:
+    """What a search keeps clear of, one list per try: each pallet with its error; then, for a pallet that one of the
+    search's ``ends`` already stands too near to, as observed -- or the most of it the search can still start beside
+    (``cut``; the real outline is judged on the path); then without that pallet, for a start the planner's one wide box
+    cannot leave beside it; then every pallet as observed. The others keep theirs, so a
+    pallet beside the start never opens the way through another one (Codex round 2 P2-1), nor through itself: a
+    neighbour of the pallet just taken is within the planner's clearance of the loaded start."""
+    from forklift_core.planning.geometry import Bounds, FootprintCollisionChecker
+
+    far = Bounds(-1e6, 1e6, -1e6, 1e6)
+
+    def free(rect, more_m=0.0):  # the search's own check of its ends (Codex round 3 P2-1)
+        check = FootprintCollisionChecker([rect], footprint, far)
+        return all(check.free((e.x_m, e.y_m, e.yaw_rad), clearance_m + more_m) for e in ends)
+
+    seen = {o.name: [o.rectangle] if free(o.rectangle) else cut(o.rectangle, lambda q: free(q, FIRST_STEP_M))
+            for o in others}
+    grown = {o.name: [o.grown] if free(o.grown) else None for o in others}
+    tries = [[o.grown for o in others], [r for o in others for r in grown[o.name] or seen[o.name]],
+             [r for o in others for r in grown[o.name] or ()], [r for o in others for r in seen[o.name]]]
+    out: list = []
+    for t in tries:
+        if t and t not in out:
+            out.append(t)
+    return tuple(out)
+
+
+__all__ = ["OtherPallet", "OthersOnRoute", "gaps", "judged", "load_part", "merged", "near", "part_gap", "route",
+           "search_rectangles", "sooner", "straight", "touched", "ways"]

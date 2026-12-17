@@ -1,0 +1,15 @@
+# The pallet kinds the real truck carries, each with its size once (docs/plans/2026-12-17-map-placement.md D7): a survey
+# whose layout has no pallet yet is registered with ``default``'s size, and its pose is placed on the operating
+# console's map. depth_m: along the way the forks go in; width_m: the face they enter.
+# Only the bundled pallet for now: the camera's recognition and the raised lift use its model whatever the kind says, so
+# another kind comes with its own recognition and pocket height (PR-7 of that plan).
+default: bundled
+# the top of what the pallet stands on / is put on (m above the floor, 0 = the floor), when the layout has none; the
+# registration takes another with --pick-surface-m / --drop-surface-m
+pick_surface_m: 0.0
+drop_surface_m: 0.0
+kinds:
+  bundled: {depth_m: 0.295, width_m: 0.455}
+  # bundled: measured (user, tape/ruler, 2026-12-07), item 5 of docs/plans/2026-12-03-bundled-pallet-measurement-sheet.md:
+  # bundled_pallet_measurements.yaml deck_outline_cm, 45.5 the entry face. A kind added with a size nobody measured says
+  # "estimate" and which item of its sheet fills it.
