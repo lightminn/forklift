@@ -17,18 +17,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import person  # noqa: E402
 from person import Person, Stopped, console  # noqa: E402
 
 # (the pallet, its drop, a drop tried first that the map refuses), x m, y m, yaw deg: the world's first pallet is
 # MOCK_PALLET. The second is set down where the first one stood (2 m before the fork tips), its drop beside the first
-# one's by 1 m; on the other side the block leaves the truck 0.1 m too little
+# one's by 1.1 m; nearer the block of the other side the truck has 0.1 m too little
 TWO = json.loads(os.environ.get("MOCK_TWO_SPOTS",
-                                "[[[3.6,0,0],[4.0,-1.5,-90]],[[3.6,0,0],[5.0,-1.5,-90],[3.0,-1.5,-90]]]"))
+                                "[[[3.6,0,0],[3.5,-1.5,-90],[3.0,-1.5,-90]],[[3.6,0,0],[4.6,-1.5,-90]]]"))
 PALLET_MISPLACED = [float(v) for v in os.environ.get("MOCK_MISPLACED", "0,0,0").split(",")]  # map minus true place
 
 
 def _pose(spot) -> list:
     return [float(spot[0]), float(spot[1]), math.radians(float(spot[2]))]
+
+
+class Cards(Person):
+    """Every press with the status the page had then: the card it showed is the page's own rule on it (placement.js)."""
+
+    async def press(self, kind: str, /, **kw) -> dict:
+        with open(self.out / "cards.jsonl", "a") as f:
+            f.write(json.dumps({"press": kind, "at": time.monotonic(), "status": self.status}, default=str) + "\n")
+        return await super().press(kind, **kw)
 
 
 async def _set_down(p: Person, pose: list) -> None:
@@ -103,6 +113,8 @@ async def _carry(p: Person, n: int, pallet: list, drop: list, tried: list | None
             a = await p.press("operator_answer", must=False, kind=op["kind"], serial=op["serial"], verdict="confirm")
             if a["t"] == "ack" or a.get("reason") in ("stale_operator_request", "no_operator_request"):
                 answered.add(op["serial"])
+        if now[1] == "recovery_required":
+            raise Stopped(f"pallet {n} ended in {now[0]}: {m.get('end_reason')}")
         if ran and now[1] == "idle" and now[3] == "LATCHED" and (s.get("permit") or {}).get("start_rearms"):
             break
         if time.monotonic() - t0 > 1700.0:
@@ -121,9 +133,12 @@ async def two(port: int, out: Path, log: dict) -> None:
         await p.until(lambda: (st().get("permit") or {}).get("state") == "OFF" and st().get("standing"), 90,
                       "the console did not open")
         await p.press("lease_request")
-        if (rid := st().get("field_recovery")) is not None:  # [현장 복구 완료]: a truck with no record of its own yet
-            await p.press("recovery", recovery_id=rid, action="done")
-            await p.until(lambda: st().get("field_recovery") is None, 20, "the field recovery did not close")
+        # the first run of a truck with no record of its own (mock_ops.sbatch leaves none): [현장 복구 완료] first, then
+        # [재위치 확인], as the page's card has them
+        if not isinstance(rid := st().get("field_recovery"), int):
+            raise Stopped("the first run did not open with a field recovery: a record was there")
+        await p.press("recovery", recovery_id=rid, action="done")
+        await p.until(lambda: st().get("field_recovery") is None, 20, "the field recovery did not close")
         if (st().get("placement") or {}).get("put_down"):
             raise Stopped("the folder still has pallets put down by a run before: start from its own copy of the map")
         end = time.monotonic() + 60.0
@@ -145,6 +160,7 @@ def main() -> int:
     port, out = int(sys.argv[1]), Path(sys.argv[2])
     log: dict = {"phase": "two", "spots": TWO, "misplaced": PALLET_MISPLACED, "events": []}
     code = 0
+    person.Person = Cards  # console() opens this one
     try:
         asyncio.run(two(port, out, log))
     except Exception as exc:  # noqa: BLE001 -- where it stopped is the result
