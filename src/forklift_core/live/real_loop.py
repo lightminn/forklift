@@ -1558,8 +1558,7 @@ class RealLoop:
                   "poses": list(core.b_preview["poses"]), "area": list(core.b_preview["area"])},
             "targets_revision": core.targets.revision,
             # the survey map, the truck on it (its rear axle; None while its place is not known) and what is placed
-            "map": None if self.placement is None else self.placement.map_view(
-                self._rear_now if core.relocalize_generation() is None else None),
+            "map": None if self.placement is None else self.placement.map_view(self.rear_in_map()),
             "placement": None if self.placement is None else self.placement.view(start_bypass=self._start_bypass()),
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
@@ -4480,6 +4479,10 @@ class RealLoop:
             return False  # Codex 10b-1 round 3 P2-3: an invalid recognition registration's confirmation counts for nothing
         return b is not None and self.operator_start.ok_for(
             lease, (b.get("pallet_id"), int(self.core.targets.revision), self.reloc_gen))
+
+    def rear_in_map(self):
+        """The rear axle's pose in the map at this tick, or None while the truck's place there is not known."""
+        return self._rear_now if self.core.relocalize_generation() is None else None
 
     def mission_running(self) -> bool:
         return self.core.commands.status in self.MISSION_ACTIVE

@@ -565,6 +565,7 @@ class RunPrep:
     # transport plan PR-a 10: the reference plan's leg lengths (m) by stage, the full transport's run-time margin
     check_legs_m: dict = field(default_factory=dict)
     jobs: object = None
+    jobs_factory: object = None  # makes the placement judge's own worker (map placement PR-4)
     replay: object = None  # replay_assembly.ReplayPlan (7r), None for every other run
     site: object = None  # real_site.SiteBundle of the operating run (U2b), None for every other run
     lidar: object = None  # the operating run's LidarConfig, loaded once with the layer file (U2a; None on HIL/replay)
@@ -993,6 +994,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         def jobs_factory():
             return PlanWorker(ready_timeout_s=PLAN_READY_TIMEOUT_S)
 
+    prep.jobs_factory = jobs_factory
     hand = _Handover(jobs_factory)
     while not hand.done.wait(0.05):
         if stop.is_set():
@@ -1792,6 +1794,16 @@ def session_duration(*, requested_s: float | None) -> dict:
             "applied_s": SESSION_MAX_S if requested_s is None else float(requested_s)}
 
 
+def placement_judge(prep):
+    """What is placed on the map, judged with the mission's own geometry, planner and survey map (map placement PR-4)."""
+    from forklift_core.live.placement_judge import PlacementJudge
+    from forklift_core.planning.geometry import Bounds
+
+    return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
+                                 "occupancy": prep.occupancy, "planner": prep.planner},
+                          home=prep.cfg.wait_pose, make=prep.jobs_factory)
+
+
 def _case_a_started(prep, box=None):
     """The operating run's adoption check (plan 2.4, U3b-1; refusal bundle 2 plan 1.3 #7): every driven stage is read
     to its end (``rca.path_check``). A structural refusal -- a stage missing, an insert reverse, an approach reverse
@@ -2358,7 +2370,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             loop.precondition_warnings = [dict(w) for w in prep.precondition_warnings]  # refusal bundle 2 (2.2)
             loop.operator_load = prep.operator_load
         # map placement (docs/plans/2026-12-17-map-placement.md): the last step that can fail, its writer a thread
-        loop.placement = make_placement(cfg, bundle_root=prep.paths.bundle_root if operating else None, map_id=prep.map_id)
+        loop.placement = make_placement(cfg, bundle_root=prep.paths.bundle_root if operating else None,
+                                        map_id=prep.map_id, judge=placement_judge(prep) if operating else None)
         if operating:
             loop.placement.restore(loop)
         # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew

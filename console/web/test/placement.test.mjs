@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
+import { runWarningRows } from "../js/realpanel.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
 const [W, H] = [800, 600];
@@ -254,4 +255,11 @@ test("the run's time left is shown, and past it that the job under way is still 
   assert.match(leftText(base({ ...last, transport_mode: "full" })), /이 작업을 끝까지 한 뒤 꺼집니다/);
   assert.match(leftText(base({ ...last, transport_mode: "s10" })), /꺼지고 있습니다/); // ends at its time
   assert.match(leftText(base({ run_left_s: 0 })), /꺼지고 있습니다/);
+});
+
+test("a spot that could not be judged is told of that placing only", () => {
+  const s = base({ warnings: [{ kind: "placement_check_failed", rev: 4, detail: "died" }] });
+  assert.equal(runWarningRows(s).length, 1);
+  s.placement.rev = 5;
+  assert.equal(runWarningRows(s).length, 0);
 });

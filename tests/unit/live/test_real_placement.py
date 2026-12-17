@@ -3,6 +3,7 @@ registration, the drop moves the planning destination, what was seen at the old 
 brings it back on the next run."""
 
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -328,6 +329,24 @@ def test_a_file_that_cannot_be_written_is_a_warning_once(tmp_path):
 
 
 # --- the map --------------------------------------------------------------------------------------------------------
+def test_what_is_placed_is_judged_where_the_truck_stands_and_a_failure_is_a_warning():
+    r = placed(op_rig())
+    seen = []
+    judge = SimpleNamespace(check={"rev": 0, "state": "checking"}, failure=None, tick=lambda **kw: seen.append(kw),
+                            close=lambda: seen.append("closed"))
+    r.loop.placement.judge = judge
+    place(r, "drop", [3.8, -1.0, 0.0])
+    r.tick(1)
+    got = seen[-1]
+    assert got["first"] == "drop" and got["idle"] and got["rev"] == r.loop.placement.rev
+    assert got["spots"]["drop"] == [3.8, -1.0, 0.0] and got["truck"] == r.loop.rear_in_map() is not None
+    assert status(r)["placement"]["check"] == judge.check
+    judge.failure = (1, "died")
+    r.tick(2)
+    assert [w["kind"] for w in status(r)["warnings"]].count("placement_check_failed") == 1 and judge.failure is None
+    assert r.loop.placement.close() and seen[-1] == "closed"
+
+
 def test_the_run_time_margin_is_for_what_is_placed_now():
     r = placed(op_rig())
     asked = []
