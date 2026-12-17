@@ -193,10 +193,23 @@ With the entry exactly the play the tips stood 24 mm off (29629), without this c
 | no play, none | 0 mm (29586) | 6 mm (29628) |
 
 It is not the SLAM: in 29629's insert it was 3 mm and 0.04-0.24 deg off, and the truck itself had the tips 30 mm off. The wheels stood at
-+0.026 rad for five seconds while the motor went from +0.04 to -0.04: no half was added. The compensation leaves the pocket phases out (its
-plan's D4: from 1.2 m before the approach's end, and the insert). Held, hardly any steering is asked there; followed, the steering goes
-through the bare play. So it is not corrected twice either, and the 0.60 m lookahead is not what is late.
++0.026 rad for five seconds while the motor went from +0.04 to -0.04: no half was added (the lowest steering sent, -0.055 rad, never
+reached the -0.0585 that puts those wheels straight). The compensation leaves the pocket phases out (its plan's D4: from 1.0 m before the
+approach's end, and the insert). Held, hardly any steering is asked there; followed, the steering goes through the bare play. So it is not
+corrected twice either. Once each: the whole 16 mm between the two runs is not shown to be this change's.
 
-``play_comp.py``, 108 starts, the recorded SLAM error, tips median / 90 % / max mm: the compensation off there, as now, 11 / 25 / 32 (12 at 24
-or more), on 4 / 8 / 12; the entry 0.045 on this play 4 / 9 / 15; 0.045 on a truck with no play 7 / 12 / 17. With the SLAM leaning 10 mm for
-seconds 28 / 53 / 80 and 22 / 45 / 70. Leaving it on where the docking follows the SLAM is the next small change.
+``play_comp.py``, 108 starts, the recorded SLAM error, the mock days' insert run of 0.43 m, tips median / 90 % / max mm:
+
+| compensation in the docking straight and the insert | play 0.0585 | no play |
+|---|---|---|
+| off, as now | 15 / 27 / 36 (20 at 24 or more) | 3 / 7 / 11 |
+| on, the entry 0.0585 | 3 / 7 / 12 | |
+| on, the entry 0.045 | 4 / 10 / 15 | 7 / 13 / 16 |
+
+On the bundled pallet's 0.28 m 11 / 24 / 32 off and 4 / 8 / 12 on. With the SLAM leaning 10 mm for seconds 25 / 48 / 70 (18 over 45 mm) off and
+15 / 32 / 55 (2) on. The lookahead has a part in it while the compensation is off: 0.28 m gives 9 / 18 / 27 on the recorded error, and
+33 / 63 / 98 on the leaning one, which is what 0.60 m was taken for.
+
+Leaving it on there is the next small change (Codex agrees with the cause and the direction). Its bounds: the approach's docking straight and
+the insert alone, the present exclusions kept (near, escape, replan); a contact side not known in the pocket stands and hands over, no
+search turn there. Codex's other point: the mock pallet (600 x 800) has no known margin, so 3.5's 45 mm ended nothing in these runs.
