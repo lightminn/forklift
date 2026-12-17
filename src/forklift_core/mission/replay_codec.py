@@ -54,6 +54,10 @@ def _resolve(qualname: str) -> type:
 _PLAIN_TYPES = (type(None), bool, int, float, str, bytes)
 
 
+def _is_default(v: Any, default: Any) -> bool:
+    return v is default or (not isinstance(v, np.ndarray) and bool(v == default))
+
+
 def recorded_fields(value: Any) -> list:
     """The dataclass fields a record keeps: all of them, except a field added later with
     ``metadata={"record_omit_default": True}`` while it holds its default -- a record written before the field
@@ -61,7 +65,7 @@ def recorded_fields(value: Any) -> list:
     2026-10-22 trailer exit). A set value is always kept and compared."""
     return [f for f in dataclasses.fields(value)
             if not (f.metadata.get("record_omit_default") and f.default is not dataclasses.MISSING
-                    and getattr(value, f.name) == f.default)]
+                    and _is_default(getattr(value, f.name), f.default))]
 
 
 def plain_value(value: Any) -> bool:

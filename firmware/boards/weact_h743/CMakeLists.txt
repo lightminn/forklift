@@ -125,16 +125,6 @@ else()
     set(FW_BUILD_KIND "${FW_BUILD}")
     set(FW_IMAGE fw)
 endif()
-add_custom_target(build_info
-    COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${BOARD_DIR} -DIN=${BOARD_DIR}/build_info.h.in
-            -DOUT=${BUILD_INFO_H} -DFW_BUILD=${FW_BUILD_KIND} -DFW_LINK=${FW_LINK}
-            -DFW_OUTPUTS_WORD=${FW_OUTPUTS_WORD} -DFW_OUTPUTS_LOCKED=${FW_OUTPUTS_LOCKED}
-            -DFW_ESTOP_WAIVED=${FW_ESTOP_WAIVED} -DFW_SINGLE_AXIS=${FW_SINGLE_AXIS} -DFW_BENCH=${FW_BENCH}
-            "-DFW_TOOLCHAIN_VERSION=${FW_TOOLCHAIN_VERSION}"
-            -P ${BOARD_DIR}/gen_build_info.cmake
-    BYPRODUCTS ${BUILD_INFO_H}
-    COMMENT "build identity"
-    VERBATIM)
 
 # The core, compiled for the MCU from the same sources the host tests use.
 file(GLOB FW_CORE_ARM_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../../core/src/*.c)
@@ -174,6 +164,25 @@ endif()
 if(FW_LIFT_MT)
     target_compile_definitions(fw_core_arm PUBLIC FW_CORE_LIFT_MULTITURN=1)
 endif()
+# Lift by drive time (plan 2026-12-17 2): every image that takes DRIVE can raise and lower a lift without its sensor.
+# The bench and commissioning images never take DRIVE and keep the core they had.
+set(FW_LIFT_OPEN 0)
+if(NOT FW_BENCH AND NOT FW_BUILD STREQUAL "commission")
+    set(FW_LIFT_OPEN 1)
+    target_compile_definitions(fw_core_arm PUBLIC FW_CORE_LIFT_OPEN=1)
+endif()
+
+add_custom_target(build_info
+    COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${BOARD_DIR} -DIN=${BOARD_DIR}/build_info.h.in
+            -DOUT=${BUILD_INFO_H} -DFW_BUILD=${FW_BUILD_KIND} -DFW_LINK=${FW_LINK}
+            -DFW_OUTPUTS_WORD=${FW_OUTPUTS_WORD} -DFW_OUTPUTS_LOCKED=${FW_OUTPUTS_LOCKED}
+            -DFW_ESTOP_WAIVED=${FW_ESTOP_WAIVED} -DFW_SINGLE_AXIS=${FW_SINGLE_AXIS} -DFW_BENCH=${FW_BENCH}
+            -DFW_LIFT_MT=${FW_LIFT_MT} -DFW_LIFT_OPEN=${FW_LIFT_OPEN}
+            "-DFW_TOOLCHAIN_VERSION=${FW_TOOLCHAIN_VERSION}"
+            -P ${BOARD_DIR}/gen_build_info.cmake
+    BYPRODUCTS ${BUILD_INFO_H}
+    COMMENT "build identity"
+    VERBATIM)
 
 set(BOARD_SOURCES
     ${BOARD_DIR}/startup_stm32h743.S
@@ -272,6 +281,7 @@ target_include_directories(fw SYSTEM PRIVATE ${TP}/cmsis_core/CMSIS/Core/Include
                                                ${TP}/cmsis_device_h7/Include)
 target_compile_definitions(fw PRIVATE STM32H743xx FW_BUILD_${FW_BUILD}=1 FW_LINK_${FW_LINK_UPPER}=1)
 target_compile_definitions(fw PRIVATE FW_LIFT_MT_GATE=${FW_LIFT_MT}) # lift L2a-1: board_config.c checks the header
+target_compile_definitions(fw PRIVATE FW_LIFT_OPEN_GATE=${FW_LIFT_OPEN}) # the build tag ol=1
 if(FW_TEST_IWDG_STALL)
     target_compile_definitions(fw PRIVATE FW_TEST_IWDG_STALL_S=${FW_TEST_IWDG_STALL})
 endif()
