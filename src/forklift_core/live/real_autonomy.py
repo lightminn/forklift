@@ -597,10 +597,10 @@ class S10AConfig:
     pallet_depth_m: float | None
     pallet_width_m: float | None
     destination_id: str
-    destination: tuple  # the planning destination (S10 stops at the lift; the planner needs the whole mission)
+    destination: tuple | None  # the planning destination; None: placed on the console's map (map placement D7)
     wait_pose: tuple
     max_speed_mps: float
-    check_pallet_pose: tuple | None  # a reference pallet pose the dry assembly plans once to
+    check_pallet_pose: tuple | None  # a reference pallet pose the assembly plans once to; None as destination's
     # 17-a: the top of what the pallet stands on and of what it is put on (m above the floor, 0 = the floor), as the
     # file gives them (None: absent; anything not a finite number >= 0 is refused by s10a_refusal)
     pallet_surface_m: object = None
@@ -621,7 +621,8 @@ def s10a_from_mapping(d) -> S10AConfig:
     return S10AConfig(map_id=d.get("map_id"), start_rear=tuple(d["start_rear"]), bounds=tuple(d["bounds"]),
                       pallet_id=str(d["pallet"]["id"]), pallet_kind=str(d["pallet"]["kind"]),
                       pallet_depth_m=d["pallet"].get("depth_m"), pallet_width_m=d["pallet"].get("width_m"),
-                      destination_id=str(d["destination"]["id"]), destination=tuple(d["destination"]["pose"]),
+                      destination_id=str(d["destination"]["id"]),
+                      destination=None if d["destination"]["pose"] is None else tuple(d["destination"]["pose"]),
                       wait_pose=tuple(d["wait_pose"]), max_speed_mps=float(d["max_speed_mps"]),
                       check_pallet_pose=None if d.get("check_pallet_pose") is None else tuple(d["check_pallet_pose"]),
                       pallet_surface_m=d["pallet"].get("surface_m"),
@@ -655,7 +656,7 @@ def s10a_refusal(cfg: S10AConfig, loaded_map_id: str | None) -> list[str]:
     if not (x0 < x1 and y0 < y1):
         out.append("bounds_invalid")
     for name, pose in (("start_rear", cfg.start_rear), ("destination", cfg.destination), ("wait_pose", cfg.wait_pose)):
-        if not (x0 <= float(pose[0]) <= x1 and y0 <= float(pose[1]) <= y1):
+        if pose is not None and not (x0 <= float(pose[0]) <= x1 and y0 <= float(pose[1]) <= y1):
             out.append(f"{name}_outside_bounds")
     return out
 

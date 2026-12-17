@@ -56,7 +56,18 @@ def run(*argv, out):
 def test_the_template_is_refused_with_its_unset_values(tmp_path):
     code, rec = run(out=tmp_path / "a.json")
     assert code == 2 and rec["assembled"] is False
-    assert {"map_id_unset", "pallet_depth_m_unset", "check_pallet_pose_unset"} <= set(rec["refused"])
+    assert {"map_id_unset", "pallet_depth_m_unset"} <= set(rec["refused"])
+
+
+def test_settings_with_nothing_placed_assemble_without_a_reference_plan(tmp_path):
+    """Map placement D7: the pallet and the drop are placed on the operating console's map."""
+    folder, map_id = bundle(tmp_path)
+    path = filled(tmp_path, map_id)
+    d = yaml.safe_load(path.read_text())
+    d["check_pallet_pose"] = d["destination"]["pose"] = None
+    path.write_text(yaml.safe_dump(d))
+    code, rec = run("--s10a", str(path), "--map-bundle", str(folder), out=tmp_path / "a.json")
+    assert code == 0 and rec["assembled"] is True and rec["check_plan"] == "not_placed", rec
 
 
 def test_a_filled_configuration_assembles_and_plans_its_reference_on_the_map(tmp_path):
