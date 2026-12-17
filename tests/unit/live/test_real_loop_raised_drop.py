@@ -33,14 +33,19 @@ def run(r, each=None, limit=30000):
         r.tick()
         if each is not None:
             each(r)
-        seen.append((r.core.ms.phase, r.mcu.lift))
+        seen.append((r.core.ms.phase, r.mcu.lift, max(r.mcu.cmd) < 0.0))
         if r.core.commands.status in ("done", "failed", "cancelled", "recovery_required"):
             return seen
     raise AssertionError(f"not over: {r.core.ms.phase} {r.loop.records[-1]}")
 
 
 def heights(seen, *phases):
-    return [h for p, h in seen if p in phases]
+    return [h for p, h, _ in seen if p in phases]
+
+
+def starts(seen) -> list:
+    """The forks' height at each start of the wheels in the withdraw."""
+    return [h for (_, _, was), (p, h, now) in zip(seen, seen[1:]) if p == "withdraw" and now and not was]
 
 
 def test_the_forks_come_out_at_the_supports_height_and_go_down_before_the_return():
@@ -70,20 +75,41 @@ def test_the_tips_are_read_from_the_nearer_of_the_pallets_face_and_its_supports(
     assert math.isnan(RealLoop.raise_tips(lp))
 
 
-def test_forks_that_sank_before_the_withdraw_go_back_up_first():
+@pytest.mark.parametrize("wait", [0, 100], ids=["at its start", "in a wait"])
+def test_forks_that_sank_before_the_withdraw_go_back_up_first(wait):
     r = Rig(frames=True, operator="confirm_all", full_transport=True)
     r.start()
     onto(r)
-    moved = []
+    n, inner = [0], r.loop._ready  # noqa: SLF001
+    r.loop._ready = lambda now, stage, *a, **k: ("wait:test" if 0 < n[0] <= wait and stage == "drive"  # noqa: SLF001
+                                            else inner(now, stage, *a, **k))
 
     def sink(r):
-        if r.core.ms.phase == "withdraw" and not moved:
-            moved.append(r.mcu.lift)
+        n[0] += r.core.ms.phase == "withdraw"
+        if n[0] == wait // 2 + 1 and r.core.ms.phase == "withdraw":
             r.mcu.lift = r.mcu.lift_target = DROP_M - 0.02
 
     seen = run(r, sink)
-    assert r.core.commands.status == "done" and moved
-    assert heights(seen, "withdraw")[-1] == pytest.approx(DROP_M, abs=0.005)
+    assert r.core.commands.status == "done", r.core.commands.end_reason
+    assert min(heights(seen, "withdraw")) < DROP_M - 0.015
+    assert starts(seen) and min(starts(seen)) > DROP_M - 0.0055
+
+
+@pytest.mark.parametrize("top", [DROP_M - 0.004, DROP_M - 0.02])
+def test_forks_that_do_not_come_back_up_still_come_out_and_the_operator_is_asked(top):
+    """A raise that does not arrive is told and passed over; the question waits for the wheels alone."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True)
+    r.start()
+    onto(r)
+
+    def stuck(r):
+        if r.core.ms.phase in ("withdraw", "settle"):
+            r.mcu.lift = min(r.mcu.lift, top)
+
+    seen = run(r, stuck)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete"), r.core.commands.end_reason
+    assert [kind for kind, _ in r.asked] == ["lifted", "settled", "withdrawn"]
+    assert max(heights(seen, "return_home")) < 0.012
 
 
 def test_past_the_supports_edge_the_operator_is_asked_before_the_lowering():
@@ -125,3 +151,16 @@ def test_by_drive_time_the_operator_brings_the_forks_to_the_support(monkeypatch,
     out = heights(seen, "withdraw")
     assert max(out) - min(out) < 1e-9  # no press inside the pocket
     assert max(heights(seen, "return_home")) < 0.005 and not math.isnan(r.loop.lift_view()["height_m"])
+
+
+def test_a_lowering_the_board_ended_early_is_made_once_more_before_the_return(monkeypatch):
+    """Codex PR 2 round 1 P2: by drive time every press of it was over with the forks 4 cm up, and nobody is asked."""
+    r = timed_rig(monkeypatch)
+    onto(r)
+
+    def early(r):
+        r.mcu.cut_low_s = 0.3 if r.core.ms.phase == "settle" else None
+
+    seen = run(r, early)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete"), r.core.commands.end_reason
+    assert max(heights(seen, "return_home")) < 0.012

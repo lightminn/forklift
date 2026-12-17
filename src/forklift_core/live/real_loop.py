@@ -453,7 +453,7 @@ class RealLoop:
         self._clean_end_stops: int | None = None
         # the D5 bypass a raised pick's start turned on: None, "set", then "used" by its mission -- it goes with it
         self._raised_bypass: str | None = None
-        self._withdraw_lift_seen = None  # the withdraw off a support whose lift height was looked at
+        self._withdraw_lift_low = None  # the withdraw off a support whose forks did not come back up
         self._not_still: list = []  # what the last still judgement lacked (an operator check's dropped row names it)
         self._checks_told = 0  # the core's operator_checks rows already in the record
         self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
@@ -3898,9 +3898,7 @@ class RealLoop:
                 self.warn(t, "lift_drive_short", {"phase": phase, "goal_m": goal, "height_m": tl.height_m}, key=phase)
             return None
         # the wheels' stand: ``raise_stand`` without its restart on a skipped tick (only the stand-and-lift asks that one)
-        since = -1 if self._wheel_mcu_until is None else self._wheel_mcu_until
-        after = [x for x in self.samples if x.state.mcu_time_us > since]
-        if not self.speed.valid or not after or not counts_still(after, self.params):
+        if not self._wheels_stand():
             return "hold", None
         press = tl.step(goal, self.samples[-1].state, way)
         return ("hold", None) if press is None else press
@@ -5655,7 +5653,7 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
             return
-        self._raised_withdraw_lift(t)
+        self._raised_withdraw_lift(now_ns, t)
         if (self._operator_wait_tick(now_ns, t, layer_stop) or self._slow_hold_tick(now_ns, t, layer_stop)
                 or self._lift_back_tick(now_ns, t)):
             # plan 2026-12-17: nothing of the mission runs -- no arming, follow, timer, ramp, steer, leg or permission
@@ -7369,18 +7367,24 @@ class RealLoop:
             self.warn(t, "operator_wait_lift_sank", {"sank_m": back["sank_m"], "height_m": back["height_m"],
                                                      "phase": self.core.ms.phase}, key=back["key"])
 
-    def _raised_withdraw_lift(self, t: float) -> None:
-        """Raised drop 4: forks that sank while the withdraw was planned go back to the drop height before its first
-        moving frame, as after a hold (``_lift_back_tick``)."""
+    def _raised_withdraw_lift(self, now_ns: int, t: float) -> None:
+        """Raised drop 4: forks that sank below the drop height while the truck stands in the withdraw (its planning,
+        any wait) go back up before the next moving frame, as after a hold (``_lift_back_tick``) -- not while a wait
+        holds the lift too, and not again once they did not come up."""
         core, lift = self.core, self._measured_lift()
-        key = (core.commands.mission_id, core.ms.phase, float(core.ms.phase_started))
-        if core.ms.phase != "withdraw" or self._withdraw_lift_seen == key or not core._raised_drop_real():  # noqa: SLF001
+        if core.ms.phase != "withdraw" or self._lift_back is not None or lift is None or not core._raised_drop_real():  # noqa: SLF001
             return
-        self._withdraw_lift_seen = key
         goal = float(core._raised_plan().drop_command_m)  # noqa: SLF001
-        if self._lift_back is None and lift is not None and goal - float(lift) > core.LIFT_REACH_M:
+        if (goal - float(lift) > core.LIFT_REACH_M and self._withdraw_lift_low != float(core.ms.phase_started)
+                and core.commands.status == "running" and self._ready(now_ns, "drive") is None and self._wheels_stand()):
             self._lift_back = {"height_m": goal, "sank_m": goal - float(lift), "since": float(t), "key": float(t),
                                "raised_s": 0.0}
+
+    def _wheels_stand(self) -> bool:
+        """``raise_stand`` without its restart on a skipped tick."""
+        since = -1 if self._wheel_mcu_until is None else self._wheel_mcu_until
+        after = [x for x in self.samples if x.state.mcu_time_us > since]
+        return bool(self.speed.valid and after and counts_still(after, self.params))
 
     def _lift_back_tick(self, now_ns: int, t: float) -> bool:
         """After a resume, forks that sank go back to the height held before: True while the wheels still stand for it
@@ -7390,12 +7394,16 @@ class RealLoop:
             return False
         lift = self._measured_lift()
         reached = lift is not None and back["height_m"] - float(lift) <= self.core.LIFT_REACH_M
+        if self.core.withdraw_guard is not None:  # the guard's own limit does not count the raise
+            self.core.withdraw_guard["since"] += t - max(back.get("t", 0.0), back["since"])
+        back["t"] = float(t)
         if not reached and back["raised_s"] + t - back["since"] < self.core.LIFT_REACH_LIMIT_S:
             self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:
             self.warn(t, "operator_wait_lift_not_restored", {
                 "lift_m": lift, "height_m": back["height_m"], "phase": self.core.ms.phase}, key=back["since"])
+            self._withdraw_lift_low = float(self.core.ms.phase_started)
         self._clock_without(back["since"], t, now_ns)
         self._lift_back = None
         return False

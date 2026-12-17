@@ -72,6 +72,10 @@ class TimedLift:
                 self._heights[key] = None if h is None else h - off
         return off
 
+    def again(self) -> None:
+        """The drive that ended before its time is made once more, from the height counted now."""
+        self._drive, self.short = None, False
+
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
         """Every STATE, in order."""
         self._loaded, self._volts = bool(loaded), volts

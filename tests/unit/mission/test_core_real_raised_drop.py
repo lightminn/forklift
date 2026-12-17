@@ -18,6 +18,8 @@ def onto(drop=0.10, pick=0.0):
 class Drive:
     """The lift by drive time: at the goal as soon as ``run`` is called."""
 
+    short = False
+
     def __init__(self, base):
         self.base, self.calls = base, []
 
@@ -182,6 +184,13 @@ def test_by_drive_time_the_operator_steps_the_forks_and_the_support_sets_the_hei
     tick(core, ms, base, t + 0.08, follow=False)
     assert base.drive.calls == [pytest.approx(0.10)] and moved == ["withdraw"]
     assert core.nudge_lower(t, -1) == "no_lift_step"
+
+
+def test_a_step_down_near_the_counted_floor_is_still_one_step():
+    core, ms, base, moved, t = lowered(onto(0.02), drive=True)
+    base.lift = 0.008  # what the drive time says: a goal of 0 would be a drive to the floor
+    assert core.nudge_lower(t, -1) is None
+    assert base.lift - core.lift_goal_m == pytest.approx(0.01) and core.lift_goal_m > 0.0
 
 
 def test_a_job_raised_only_at_its_drop_picks_off_the_floor():

@@ -1842,6 +1842,11 @@ class MissionCore:
         if st_["down_s"] is None:
             if was_open_ and not st_["open"] and math.isfinite(measured_):
                 ms.lift_command = measured_  # it stops where it is, not at the last command
+            drive_ = self._lift_drive()
+            if drive_ is not None and drive_.short and not st_.get("again") and self._real_lift_down(measured_):
+                # the board ended the presses early, and nobody is asked after this lowering: once more to the floor
+                st_["again"], st_["lowering_s"] = True, float(t)
+                drive_.again()
             if not (abs(float(ms.lift_command)) <= 1e-9 and self._real_lift_down(measured_)):
                 limit_ = self.REAL_LIFT_RAMP_S + self.LIFT_REACH_LIMIT_S + self._lift_drive_extra_s()
                 if self.commands.work_elapsed(st_["lowering_s"], t) > limit_:
@@ -1901,6 +1906,10 @@ class MissionCore:
                 or self.ms.phase != "lower" or not self._raised_drop_real()):
             return "no_lift_step"
         at_ = float(self.hooks.lift_position())
+        if way < 0 and at_ < 2 * self.LOWER_NUDGE_M:
+            # a goal of 0 is a drive to the floor, far longer than a step: the operator sees them higher than counted
+            drive_.stands_at(2 * self.LOWER_NUDGE_M)
+            at_ = float(self.hooks.lift_position())
         self.lower_nudge = {"goal_m": max(0.0, at_ + way * self.LOWER_NUDGE_M), "way": way}
         self.lift_goal_m = self.lower_nudge["goal_m"]
         self.state.setdefault("lower_nudges", []).append({"time_s": float(t), "from_m": at_, **self.lower_nudge})
@@ -8734,11 +8743,15 @@ class MissionCore:
             if self._raised_drop_real():
                 return abs(lift_ - self._raised_plan().drop_command_m) <= self.LIFT_REACH_M
             return lift_ < 0.012
-        if kind in ("withdrawn", "overhang"):
+        if kind == "overhang":
+            return self.safety_speed().standing(self.STANDING_MPS)
+        if kind == "withdrawn" and self._raised_drop_real():
+            # the forks go down after this answer, whatever they read: the wheels' stand alone, for the stop detector
+            # waits for a lift that stays a few mm off its command
+            return bool((self.state.get("raised_settle") or {}).get("open"))
+        if kind == "withdrawn":
             slam_ = self.slam
-            # on a support the forks come out at its height: whatever they read, they go down after this answer
-            down_ = lift_ < 0.012 or kind == "overhang" or self._raised_drop_real()
-            return down_ and (bool(slam_["stop_now"]) if slam_ is not None
+            return lift_ < 0.012 and (bool(slam_["stop_now"]) if slam_ is not None
                                       else self.safety_speed().standing(self.STANDING_MPS))
         raise ValueError(f"operator check kind {kind!r}")
 

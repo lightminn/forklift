@@ -131,6 +131,8 @@ KNOWN = {
         # sim-to-real 4d-2b-1: the real truck's lift/lower motion stage and its operator's rejects
         "Lift did not reach its position", "Pallet was not lifted (operator)",
         "Pallet did not settle onto destination floor (operator)",
+        "The truck did not stand after the withdraw", "The truck did not stand at the drop",  # the real raised drop
+        "The pallet is not over its support (operator)",
         "Forks are not out (operator)",  # 4d-2b-2: the real truck's settle confirmation
         "grid_wait_timeout:",  # transport plan PR-b 3: the planning grid of the applied correction never came
         "grid_wait_timeout:withdraw",  # PR-b 1: the withdraw's plan wait on the real truck
