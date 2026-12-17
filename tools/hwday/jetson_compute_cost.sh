@@ -7,6 +7,9 @@
 # does not decide localization at 0.8 on the real truck (the plan's first section). Also the teleop scan permit's
 # bundle install time at 3 / 18 / 34 / 65 arcs (tools/hwday/permit_install_bench.py; plan
 # docs/plans/2026-12-11-teleop-permit-cycle.md 4): numbers for the lead's choice, no pass or fail.
+# Last, the autonomy loop's tick intervals with SLAM, the obstacle layer and the planner beside it: the mock day's
+# operating half on the model MCU (tools/hwday/mock_timing.sh; plan docs/plans/2026-12-17-jetson-loop-timing.md). The real
+# board's port is never opened by it and no wheel is armed. A mission that does not complete there is a result too.
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep   (laptop, ws1 reachable, any day before)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh run    (laptop, the Jetson on and the truck idle)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh collect <stamp>   (the results of a run whose wait ended)
@@ -30,7 +33,8 @@ set +e +o pipefail
 hw="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 UNIT=forklift-console
 WS1_RUN=/home/projects/forklift/test_runs/slam_window_pr2/clean_line2_s39_w0.5/run
-FILES=(slam_records.json slam_log.npz)
+WS1_DAY=/home/projects/forklift/test_runs/mock_timing_day  # day.tar (tools/hwday/mock_timing_pack.sh)
+FILES=(slam_records.json slam_log.npz day.tar)
 IN="$HW_OUT/cost_inputs/clean_line2_s39"
 CPUS="${COST_CPUS:-4,5}"
 [[ "$CPUS" =~ ^([0-9]+),([0-9]+)$ && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]] \
@@ -43,6 +47,8 @@ SOURCES=(tools/insert_depth_bench.py tools/slam_cost_table.py tools/slam_remap_d
          ros2/src/forklift_ros/forklift_ros/isaac_slam_bridge.py
          ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml
          tests/fixtures/insert_depth/b2a_s3_s40.npz tests/fixtures/insert_depth/b2a_s3_s40.reference.json
+         tools/hwday/mock_timing.sh tools/hwday/tick_intervals.py tests/integration/mock_day/copy_day.sh
+         tests/integration/mock_day/logins.py deploy/slurm/mock_ops.sbatch
          tools/hwday/permit_install_bench.py tools/hwday/plan_time_bench.py tools/bridge_scan.py tools/teleop_bridge.py
          src/forklift_core/safety/teleop_drive.py src/forklift_core/control/drive_permission.py
          config/real/obstacle_layer_real.yaml config/real/vehicle.yaml)
@@ -51,9 +57,10 @@ case "${1:-}" in
   prep)
     mkdir -p "$IN"
     for f in "${FILES[@]}"; do
-      ssh -o ClearAllForwardings=yes ws1 "cat $WS1_RUN/$f" > "$IN/$f.part" && mv "$IN/$f.part" "$IN/$f" \
+      from=$WS1_RUN; [[ "$f" == day.tar ]] && from=$WS1_DAY
+      ssh -o ClearAllForwardings=yes ws1 "cat $from/$f" > "$IN/$f.part" && mv "$IN/$f.part" "$IN/$f" \
         || { echo "copy of $f from ws1 failed"; exit 1; }
-      there="$(ssh -o ClearAllForwardings=yes ws1 "sha256sum $WS1_RUN/$f" | cut -d' ' -f1)"
+      there="$(ssh -o ClearAllForwardings=yes ws1 "sha256sum $from/$f" | cut -d' ' -f1)"
       here="$(sha256sum "$IN/$f" | cut -d' ' -f1)"
       [[ "$here" == "$there" ]] || { echo "copy of $f differs from ws1"; exit 1; }
     done
@@ -78,7 +85,7 @@ collect() {
   st="$(jssh "cat ~/ccost/$stamp/status" 2>/dev/null)" || { echo "no status for $stamp on the Jetson" | tee -a "$log"; return 1; }
   echo "$st" | tee -a "$log"
   set -o pipefail
-  if ! jssh "tar -C ~/ccost/$stamp -cf - ." | tar -xf - -C "$RUN"; then
+  if ! jssh "tar -C ~/ccost/$stamp --exclude=./mock -cf - ." | tar -xf - -C "$RUN"; then
     set +o pipefail; echo "COPY BACK of $stamp failed" | tee -a "$log"; return 1
   fi
   set +o pipefail
@@ -94,6 +101,9 @@ collect() {
   [[ -s "$RUN/plan_time.txt" ]] && tee -a "$log" < "$RUN/plan_time.txt"
   /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/plan_time.json" 2>/dev/null \
     || echo "plan_time.json missing or broken (no plan times)" | tee -a "$log"
+  [[ -s "$RUN/loop_ticks.txt" ]] && tee -a "$log" < "$RUN/loop_ticks.txt"
+  /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/loop_ticks.json" 2>/dev/null \
+    || echo "loop_ticks.json missing or broken (no loop timing; $RUN/mock_timing.log)" | tee -a "$log"
   if echo "$st" | grep -q '^hub_after ' && ! echo "$st" | grep -q '^hub_after ok'; then
     echo "THE HUB DID NOT COME BACK: $(echo "$st" | grep '^hub_after ')" | tee -a "$log"; return 1
   fi
@@ -263,6 +273,15 @@ done
 PYTHONPATH=src .venv/bin/python tools/slam_cost_table.py "$O"/r1_w0.5 "$O"/r2_w0.8 "$O"/r3_w0.8 "$O"/r4_w0.5 \
   --inputs ~/ccost/in --reference tools/hwday/compute_cost_ws1_reference.json --json "$O/table.json" \
   > "$O/table.txt" 2>&1 || { echo "STEP_FAIL table" >> "$ST"; rc=1; }
+envrec mock_ops_before
+echo "step mock_ops" >> "$ST"  # the last: whatever it does, the results above are there
+bash tools/hwday/mock_timing.sh "$PWD" ~/ccost/in/day.tar "$O" > "$O/mock_timing.txt" 2>&1
+case $? in
+  0) ;;
+  3) echo "mock_ops: the mission did not complete (its ticks are a result)" >> "$ST" ;;
+  *) echo "STEP_FAIL mock_ops" >> "$ST"; rc=1 ;;
+esac
+envrec mock_ops_after
 RC=$rc
 JOB
 read -r hub_m _ <<< "$mode_before"

@@ -7,7 +7,7 @@ Jetson 에서 잰 적이 없다. 원격조종 화면만 2026-11-24 에 쟀다(�
 
 `tools/hwday/jetson_compute_cost.sh` 의 잡(콘솔을 끄고 끝에 다시 켠다) 마지막에 한 단계 `mock_ops` 를 더한다. 이미 있는 모의 주행의 운영 절반
 (`deploy/slurm/mock_ops.sbatch`)을 Jetson 에서 그대로 한 번 돈다. 보드 자리에는 MCU 모형의 pty 가 있다. 실제 보드의 포트는 열지 않으므로
-바퀴는 무장되지 않는다. 사람이 할 일은 늘지 않는다. 시간은 6–8 분 는다.
+이 단계에서 바퀴는 무장되지 않는다. 사람이 할 일은 늘지 않는다. 시간은 6–8 분 는다.
 
 같이 도는 것: 콘솔 허브, 자율 프로그램, 실제 slam_toolbox 와 브리지, 장애물 지도, 길 찾기. 재위치부터 귀환까지다.
 
@@ -21,18 +21,20 @@ Jetson 에서 잰 적이 없다. 원격조종 화면만 2026-11-24 에 쟀다(�
 
 ## 2. 구현
 
-1. `prep`: ws1 의 모의 주행 폴더(`mdb/j`)에서 등록한 지도만 골라 `IN/mock_day.tar` 로 받는다(`l4_pycache`·`l4_pre_pycache`·조사 원기록 제외).
-   지도에는 SHA256SUMS 를 같이 둔다.
-2. 잡 단계: `~/ccost/<stamp>/repo` 에 `git` 없는 사본을 만들고(`~/forklift` 는 건드리지 않음. 모의값이 `config/real` 에 써지는 곳은 이
-   사본뿐이다), `copy_day.sh` 로 폴더를 만들고, `mock_ops.sbatch` 를 `bash` 로 돈다. `VENV_PY` 는 Jetson 의 `.venv`.
-3. `tools/hwday/tick_intervals.py <run.jsonl>`: 틱 수, 간격의 중앙·p99·최대, 0.03·0.06·0.1 s 를 넘은 횟수, 3 번 이어진 횟수, 가장 긴 다섯 개의 시각과
+1. `prep`: ws1 의 `mock_timing_day/day.tar` 를 받는다. 모의 주행 폴더에서 등록한 지도와 그때의 `config/real` 만 고른 것이다
+   (`mock_timing_pack.sh`; `l4_pycache`·`l4_pre_pycache`·조사 원기록 제외). 해시는 다른 입력과 같은 SHA256SUMS 로 확인한다.
+2. 잡 단계(`mock_timing.sh`): `~/ccost/<stamp>/mock/repo` 에 `git` 없는 사본을 만들고(`~/forklift` 는 건드리지 않음. 모의값이 `config/real` 에
+   써지는 곳은 이 사본뿐이며, 사본이 아니거나 원래 `config` 가 바뀌면 멈춘다), `copy_day.sh` 로 폴더를 만들고, `mock_ops.sbatch` 를 `bash` 로 돈다.
+   `mock_ops` 는 모형의 pty(`/dev/pts`)가 아니면 시작하지 않는다(설정이 빠지면 기본 포트가 실제 보드라서). `VENV_PY` 는 Jetson 의 `.venv`.
+3. `tools/hwday/tick_intervals.py <run.jsonl>`: 틱 수, 간격의 중앙·p99·최대, 0.03·0.06·0.1 s 를 넘은 횟수(0.1 을 넘은 것은 셋 모두에 센다), 3 번 이어진 횟수, 가장 긴 다섯 개의 시각과
    그때 단계(서 있음/달림), 보드 모형의 STATE 간격 최대. JSON 과 한 화면 표. 실차 운영 기록에도 그대로 쓴다.
 4. 기록(`run.jsonl`)은 노트북으로 가져오지 않고 요약과 로그만 가져온다.
 5. 단계가 실패해도 잰 데까지 요약을 내고 나머지 결과는 그대로다(`STEP_FAIL mock_ops`). 프로그램이 주기 때문에 끝났으면 그것도 결과다.
 6. 순서표 ⑨b 에 시간과 결과 파일을 더한다.
 
-안 되면(모형이 Jetson 에서 실시간을 못 따라감): 관측 실행(`real_observe.py --slam`)으로 잰다. 장애물 지도와 길 찾기가 없어 실제보다 가볍다고
-결과에 한 줄 적는다(총괄).
+안 되면(모형이 Jetson 에서 실시간을 못 따라감): 관측 실행(`real_observe.py --slam`)으로 SLAM 과 프로그램을 같이 돌린다. 장애물 지도와 길 찾기가 없어
+실제보다 가볍다고 결과에 한 줄 적는다(총괄). 같은 측정이 아니다: 실제 보드의 포트를 열고 시작할 때 DISARM 을 보내며, 틱 행이 없어 주기는 다른 기록에서
+읽어야 한다.
 
 ## 3. 시험
 
