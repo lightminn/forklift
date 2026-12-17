@@ -737,7 +737,7 @@ class Bridge:
             # holds, in the record once when a block starts or changes (its reason, check, nearest cell, direction).
             # A diagnostic: a later check in the same cycle (the final steering's, the escape's) asking the same
             # direction for the same reason names its own cells (Codex PR-4a r1 P3, accepted)
-            block, new_block = log_block(None if out.permit is None else out.permit[1])
+            block, new_block = log_block(*((None,) if out.permit is None else (out.permit[1], out.permit[0])))
             if new_block:
                 rec["permit_block"] = block
         now = now_ns / 1e9

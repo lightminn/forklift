@@ -101,6 +101,7 @@ class RealPlantPort:
         may still act. Off (the teleop bridge's): the wheels only, as before."""
         self.host, self.kinematics = host, kinematics
         self.lift_motion_counts, self.lift_still_m = bool(lift_motion_counts), float(lift_still_m)
+        self.lift_of = None  # (state) -> the loop's lift reading: the encoder's, or the one estimated by drive time
         self.control_gen = 0
         self._intent: tuple | None = None  # (auth_epoch, steering q, lift_m, lift_mode, expires_ns)
         self._settled_since: int | None = None  # the outstanding evidence's: first look with nothing left
@@ -124,7 +125,8 @@ class RealPlantPort:
         if lift_mode in ("keep", "lower", "raise"):
             return True
         s = self.host.state
-        measured = None if s is None or not math.isfinite(s.lift_m) else float(s.lift_m)
+        read = None if s is None else s.lift_m if self.lift_of is None else self.lift_of(s)
+        measured = None if read is None or not math.isfinite(read) else float(read)
         return measured is None or abs(float(lift_m) - measured) > self.lift_still_m
 
     def _submit(self, rear: RearDrive, lift_m: float, lift_mode: str, expires_ns: int, now_ns: int, *,
