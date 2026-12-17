@@ -59,6 +59,7 @@ import json
 import math
 import time
 import dataclasses
+from collections import deque
 from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
 
@@ -3145,8 +3146,6 @@ class MissionCore:
             # 8.1 follow-up D1: the real core's own accumulated hold (blocked_ticks stays the Isaac runner's)
             blocked_now_ = bool(acting and obstacle_hold and why == "occupied")
             self._blocked_tick(t, rear, blocked_now_)
-            if blocked_now_:
-                self._blocked_seen_s = float(t)
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
         # #23 C1: on the real core one baseline per installed tracker (a held reference, compared by identity, kept
@@ -3157,13 +3156,23 @@ class MissionCore:
             watch.update(phase=ms.phase, best_m=progress_left, since_s=t)
             if self.real_transport_core():
                 self._progress_tracker = trackers[ms.phase]
-                self._near_trail = []
+                self._near_trail, self._blocked_since_s = deque(), None
+        if self.real_transport_core() and not gate_only:
+            if not stopped_now or self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0:
+                self._blocked_since_s = None
+            if blocked_now_:
+                self._blocked_seen_s = float(t)
+                if stopped_now and self._blocked_since_s is None:
+                    self._blocked_since_s = float(t)
         stalled_ = options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
         goes_on_ = ms.phase in REAL_PROGRESS_WARN_PHASES
         if self.real_transport_core() and ms.phase in ("approach", "insert"):
             # lead 2026-12-17: near the pallet a slow truck is warned and goes on; less than ``TRACKING_GOES_ON_M``
-            # nearer over the last minute is the end
-            goes_on_ = self._near_goes_on(t, trackers[ms.phase].here_to_goal_m())
+            # nearer over the last minute is the end, and so is a minute at rest before a blocked way (an applied SLAM
+            # correction moves the pose, not the truck)
+            goes_on_ = self._near_goes_on(t, trackers[ms.phase].here_to_goal_m()) and not (
+                self._blocked_since_s is not None
+                and self.commands.work_elapsed(self._blocked_since_s, t) > PROGRESS_LIMIT_S)
             stalled_ = stalled_ or (options.grid_planning and acting and not goes_on_)
         if stalled_ and self.real_transport_core() and goes_on_:
             # #23 C2: on the real truck a missing progress in transport / return_home is shown and recorded, the watch
@@ -3714,18 +3723,19 @@ class MissionCore:
         self.hooks.require(elapsed < limit, f"Tracking timeout in {ms.phase}")
 
     _blocked_seen_s = None  # the last tick an occupied cell held the wheels (the real core)
+    _blocked_since_s = None  # at rest before an occupied way since then, without a second's gap
     _near_trail = ()  # near the pallet, (when, way left from where the truck was) over the last minute of work time
 
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last
         ``PROGRESS_LIMIT_S`` of work time (True while that much time is not noted yet)."""
         trail = self._near_trail
-        if here is not None and (not trail or t - trail[-1][0] >= 0.5):
+        if here is not None:
             trail.append((float(t), float(here)))
         if not trail:
             return True
         while len(trail) > 1 and self.commands.work_elapsed(trail[1][0], t) > PROGRESS_LIMIT_S:
-            trail.pop(0)
+            trail.popleft()
         now_ = trail[-1][1] if here is None else float(here)
         return self.commands.work_elapsed(trail[0][0], t) <= PROGRESS_LIMIT_S \
             or trail[0][1] - now_ >= TRACKING_GOES_ON_M - 1e-9
@@ -3744,6 +3754,8 @@ class MissionCore:
                 if left_ - trail[-1][1] >= TRACKING_GOES_ON_M - 1e-9:
                     break
                 since_ = when_
+        if self._blocked_since_s is not None:
+            since_ = min(since_, self._blocked_since_s)
         waited_ = float(self.commands.work_elapsed(since_, t))
         return None if waited_ < BLOCKED_SHOWN_S else {"phase": ms.phase, "since_s": waited_, "limit_s": PROGRESS_LIMIT_S}
 

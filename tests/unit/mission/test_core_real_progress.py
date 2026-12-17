@@ -110,6 +110,41 @@ def test_a_way_gone_and_given_back_is_no_progress():  # Codex P2-2
     assert not warns(calls, "progress_stalled")
 
 
+def test_a_correction_moves_no_truck_that_stands_before_a_blocked_way():  # Codex round 2 P2-1
+    core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    left = [5.0]
+    core.trackers["approach"].here_to_goal_m = lambda: left[0]
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach: blocked"):
+        for t in range(62):
+            left[0] = 5.0 if t < 30 else 4.94  # the applied SLAM correction, the wheels at rest
+            core.permission(float(t), REAR, 0.0, 0.3, False, None)
+            if t == 40:
+                assert core.blocked_wait(40.0)["since_s"] == 40.0
+    assert t == 61
+
+
+def test_a_truck_creeping_between_blocked_looks_is_not_standing():
+    core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.1, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    core.trackers["approach"].here_to_goal_m = lambda: 5.0 - 0.002 * now[0]
+    now = [0]
+    for now[0] in range(80):
+        core.permission(float(now[0]), REAR, 0.0, 0.3, False, None)
+    assert len(warns(calls, "progress_stalled")) == 1
+
+
+def test_a_short_correction_is_compared_with_the_very_pose_a_minute_ago():  # Codex round 2 P2-2
+    core, calls, left = near()
+    for k in range(int(71 / 0.02)):
+        t = round(k * 0.02, 2)
+        fix = 0.06 if 9.99 <= t < 10.1 or 69.99 <= t < 70.2 else 0.0
+        left[0] = 5.0 - fix - min(0.08, max(0.0, (t - 30.0) * 0.08))
+        core.permission(t, REAR, 0.0, 0.3, False, None)
+
+
 def test_the_wait_before_a_blocked_way_is_told_with_its_limit_while_it_lasts():
     core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
     real(core, calls)
