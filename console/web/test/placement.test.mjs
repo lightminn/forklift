@@ -296,3 +296,18 @@ test("a spot that could not be judged is told of that placing only", () => {
   s.placement.rev = 5;
   assert.equal(runWarningRows(s).length, 0);
 });
+
+test("a pallet too close to drive straight in is told where the camera has no part, not before", () => {
+  const s = base();
+  s.placement.check.too_close = true;
+  assert.equal(checkLine(s, { direct: false }).tone, "ok");
+  assert.equal(step(s).key, "camera"); // the camera's way goes up to the pallet's front first
+  assert.notEqual(step(s).tone, "bad");
+  const direct = step(s, { skipCamera: 4 });
+  assert.deepEqual([direct.key, direct.tone, direct.title], ["start", "bad", "차와 팔레트 사이를 벌리세요"]);
+  assert.match(direct.text, /차에서 너무 가까워 바로 들어갈 수 없습니다/);
+  assert.ok(direct.buttons.some((b) => b.do === "start" && !b.off)); // told, not blocked
+  delete s.recognition; // no camera on this run
+  assert.equal(step(s).tone, "bad");
+  assert.equal(checkLine(s).tone, "bad");
+});

@@ -934,7 +934,13 @@ def test_the_next_pallet_goes_in_the_same_operating_run(mcu_model, tmp_path):
             drop = c.status["placement"]["drop"]["pose"]
             # beside the first one: 0.8 m behind it (0.2 m between them) the planner has no way past it, in 300 s neither
             assert c.ask("place", item="drop", id="D-S10", pose=[drop[0] - 0.8, drop[1], drop[2]])["t"] == "ack"
-            carry(_register(c), 2)
+            # straight ahead of where the truck stands now: from 8 mm and 0.5 deg off its start the planner backs up
+            # right before a pallet kept at PALLET, which the start refuses; a farther one passes the 1.5 m hold
+            x, y, yaw = (c.status["map"]["pose"][k] for k in ("x_m", "y_m", "yaw_rad"))
+            r = c.ask("pallet_register", pallet_id="P-S10",
+                      pose=[x + PALLET[0] * math.cos(yaw), y + PALLET[0] * math.sin(yaw), yaw])
+            assert r["t"] == "ack", r
+            carry(r, 2)
             run.bridge.closing()
             code = run.finish(signal.SIGINT, timeout=60)
         finally:

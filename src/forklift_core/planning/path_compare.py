@@ -8,6 +8,18 @@ from types import SimpleNamespace
 
 import numpy as np
 
+def reverse_within_end(path, tail_m: float) -> bool:
+    """A reverse piece of ``path`` ends within ``tail_m`` of its end (equal included), by the sum of the planar lengths
+    from sample to sample -- the tracker's ``remaining_to_goal_m``. ``directions[i]`` is the piece ``i-1 -> i``'s."""
+    poses, dirs = path.poses, getattr(path, "directions", None)
+    if dirs is None:
+        return False
+    left = 0.0
+    for i in range(len(poses) - 1, 0, -1):
+        if int(dirs[i]) < 0:
+            return left <= float(tail_m) + 1e-9
+        left += float(np.hypot(float(poses[i][0]) - float(poses[i - 1][0]), float(poses[i][1]) - float(poses[i - 1][1])))
+    return False
 
 
 def same_path(new, current, remaining_m: float, tol_m: float = 0.01, yaw_tol_rad: float = 0.02) -> bool:

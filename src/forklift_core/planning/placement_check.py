@@ -21,6 +21,7 @@ from .pallet_mission import (
     plan_transport,
     site_poses,
 )
+from .path_compare import reverse_within_end
 
 ITEMS = ("pallet", "drop")
 OUTSIDE, ON_WALL, ON_TRUCK, NO_ROOM = "outside_zone", "on_wall", "on_truck", "no_room_front"
@@ -159,12 +160,17 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
 
 def judge(*, spots: dict, first: str, truck, home, scene: dict, put=()) -> dict:
     """The whole answer for the screen: both spots, then -- both placed and usable, the truck's place known -- the
-    mission's route from where it stands, past the pallets ``put`` down earlier (``others_of``)."""
+    mission's route from where it stands, past the pallets ``put`` down earlier (``others_of``). ``too_close``: a usable
+    route that backs up within the scene's ``lead_m`` of the pallet's front, which the start without the camera refuses
+    (``real_case_a.path_check``)."""
     planner = scene.get("planner")
-    parts = scene.get("parts", ())
-    got = {"path": [], **check_spots(spots, first, truck=truck, **{k: v for k, v in scene.items() if k != "parts"})}
+    parts, lead = scene.get("parts", ()), scene.get("lead_m")
+    got = {"path": [], **check_spots(spots, first, truck=truck,
+                                     **{k: v for k, v in scene.items() if k not in ("parts", "lead_m")})}
     if got["state"] == "ok" and truck is not None and all(spots.get(k) is not None for k in ITEMS):
-        got, _plan = check_route(spots["pallet"], spots["drop"], truck, home, geometry=scene["geometry"],
+        got, plan = check_route(spots["pallet"], spots["drop"], truck, home, geometry=scene["geometry"],
                                  bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner,
                                  others=others_of(put, scene["geometry"], parts))
+        if lead is not None and plan.success and reverse_within_end(plan.approach, lead):
+            got["too_close"] = True
     return got
