@@ -143,6 +143,11 @@ class TargetsBook:
             return False
         return self._set(pallet_id, state="available", at=None, put_down_pose=None)
 
+    def picked_anew(self) -> None:
+        """The same pallet at the same pose, picked from another height (map placement D9): what was confirmed or
+        submitted on the list as it was no longer holds."""
+        self.revision += 1
+
     def carried(self, pallet_id: str) -> bool:
         last_ = self.pallets[pallet_id].pose or self.pallets[pallet_id].last_pose
         return self._set(pallet_id, pose=None, state="carried", at=None,  # lifted: its verified place is gone
