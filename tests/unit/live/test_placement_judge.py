@@ -107,7 +107,7 @@ def test_an_answer_for_an_older_placing_is_not_shown_and_the_new_one_is_judged(w
 
 
 @pytest.mark.parametrize("truck, standing, again", [
-    ((0.05, 0.0, 0.0), True, False), ((0.5, 0.0, 0.0), False, False), ((0.5, 0.0, 0.0), True, True),
+    ((0.003, 0.0, 0.002), True, False), ((0.008, 0.0, 0.0), True, True), ((0.5, 0.0, 0.0), False, False), ((0.5, 0.0, 0.0), True, True),
     ((0.0, 0.0, 0.2), True, True)])
 def test_the_path_is_drawn_again_where_the_truck_stands_now(w, truck, standing, again):
     w.answer(1)

@@ -177,12 +177,23 @@ export function moveText(move) {
   return [part(move[0], "오른쪽", "왼쪽"), part(move[1], "위쪽", "아래쪽")].filter(Boolean).join(", ");
 }
 
-// {tone, text} of the newest judgement, or null when nothing is placed or it is of an older placement.
-export function checkLine(status) {
+// Whether the start goes by the camera: it looks from the pallet's front, so the way there may back up.
+export function byCamera({ status, targets, skipCamera = null }) {
+  const reg = registeredNow(status, targets);
+  return isCamera(reg) || Boolean(recognitionOf(status) && !observeOnlyNotice(status) && skipCamera !== placementOf(status)?.rev);
+}
+
+// {tone, text} of the newest judgement, or null when nothing is placed or it is of an older placement. ``direct``: the
+// start goes straight in, without the camera.
+export function checkLine(status, { direct = true } = {}) {
   const p = placementOf(status);
   const c = p?.check;
   if (!c || c.rev !== p.rev || missionActive(status)) return null;
   if (c.state === "checking") return { tone: "wait", text: "놓은 자리를 확인하고 있습니다" };
+  if (c.state === "ok" && c.too_close) { // the numbers typed in the details start without the camera too
+    return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
+      : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
+  }
   if (c.state === "ok") return { tone: "ok", text: c.path?.length ? "갈 수 있습니다 · 예상 경로를 그렸습니다" : "놓을 수 있는 자리입니다" };
   if (c.state !== "bad") return null;
   let why = REASON_TEXT[c.reason] ?? "쓸 수 없는 자리입니다";
@@ -251,17 +262,20 @@ export const STAGES = ["놓기", "카메라 확인", "시작"];
 // is advice on top of the step it would be anyway: its buttons stay, the suggested move comes first.
 export function nextStep(ctx) {
   const step = stepOf(ctx);
+  const notes = [];
   if (["camera", "start"].includes(step.key)) { // a spot kept from an earlier run: somebody may have moved the pallet
     const items = shownItems(ctx.status, ctx.targets);
     const old = ["pallet", "drop"].filter((i) => items[i]?.last).map((i) => ITEM_TEXT[i]);
-    if (dropReused(ctx.status)) step.text = ["내려놓을 자리에 지난번에 내려놓은 팔레트가 있습니다 · 치웠으면 그대로, 아니면 다시 찍으세요", step.text].filter(Boolean).join(" · ");
-    if (old.length) step.text = [`지도의 ${old.join(" · ")}는 지난번에 놓은 자리입니다 · 바뀌었으면 다시 찍으세요`, step.text].filter(Boolean).join(" · ");
+    if (old.length) notes.push(`지도의 ${old.join(" · ")}는 지난번에 놓은 자리입니다 · 바뀌었으면 다시 찍으세요`);
+    if (dropReused(ctx.status)) notes.push("내려놓을 자리에 지난번에 내려놓은 팔레트가 있습니다 · 치웠으면 그대로, 아니면 다시 찍으세요");
+    step.text = [...notes, step.text].filter(Boolean).join(" · ");
   }
   const c = placementOf(ctx.status)?.check;
-  if (checkLine(ctx.status)?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
-  const title = c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
+  const line = checkLine(ctx.status, { direct: !byCamera(ctx) });
+  if (line?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
+  const title = c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
   const move = Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : [];
-  return { ...step, title, stage: 0, tone: "bad", text: checkLine(ctx.status).text,
+  return { ...step, title, stage: 0, tone: "bad", text: [line.text, ...(c.state === "ok" ? notes : [])].join(" · "),
     buttons: [...move, ...step.buttons.map((b) => ({ ...b, primary: b.primary && !move.length }))] };
 }
 
