@@ -788,7 +788,26 @@ def withdraw_from_stop(start, length_m, obstacles, footprint, bounds, clearance_
     ``withdraw_plan_blocked`` records it as unattributed). ``pallet`` (before the lower, Codex PR-b round 4 P1):
     ``{"pose", "length_m", "width_m"}`` where the pallet will be put down -- its outline must be free of the props and
     the grid too (no clearance: it is the load's own outline), else ``pallet_outline_collision``. ``others``
-    (other_pallets.OthersOnRoute): the pallets that are not the target, by the truck's real outline."""
+    (other_pallets.OthersOnRoute): the pallets that are not the target, by the truck's real outline. Blocked on a grid
+    that carries its ``near`` one, it is checked on that (a far wall grown as from near, plan 2026-12-17-far-growth-replan)
+    with the clearance, then without: the truck stands where it was let drive to, and the hits keep their own growth;
+    ``near_growth`` in the evidence says so, with the first failure."""
+    def on(grid, clear_m):
+        return _withdraw_on(start, length_m, obstacles, footprint, bounds, clear_m, grid, pallet, others)
+
+    plan, evidence = on(occupancy, clearance_m)
+    if plan.success or getattr(occupancy, "near", None) is None:
+        return plan, evidence
+    near = occupancy.near_grid()
+    for clear_m in (clearance_m, 0.0):
+        again, evidence_near = on(near, clear_m)
+        if again.success:
+            return again, {**evidence_near, "near_growth": plan.status, "near_clearance_m": float(clear_m)}
+    return plan, evidence
+
+
+def _withdraw_on(start, length_m, obstacles, footprint, bounds, clearance_m, occupancy, pallet, others):
+    """``withdraw_from_stop`` on one grid at one clearance."""
     if pallet is not None:
         half_ = float(pallet["length_m"]) / 2
         outline_ = Footprint(half_, half_, float(pallet["width_m"]) / 2)
