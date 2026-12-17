@@ -189,13 +189,13 @@
           <div class="op-row"><label>종류 <select id="op-kind"></select></label><label>놓인 곳 <select id="op-support-pallet"></select></label></div></div>
           <div class="op-item" id="op-height" hidden><div class="op-row"><label>팔레트가 놓인 높이 <select id="op-height-mode"><option value="floor">바닥</option><option value="cm">높이 입력</option></select></label><label hidden><input id="op-height-cm" type="number" min="0" step="0.1" inputmode="decimal" aria-label="팔레트가 놓인 높이 cm"> cm</label></div>
           <p class="hint" id="op-height-note" role="status"></p>
-          <form class="op-row" id="op-size-pallet" hidden><label>받침 깊이 <input type="number" min="10" max="300" step="0.5" aria-label="팔레트 받침 깊이 cm"> cm</label><label>너비 <input type="number" min="10" max="300" step="0.5" aria-label="팔레트 받침 너비 cm"> cm</label></form>
+          <form class="op-row" id="op-size-pallet" hidden><label>받침 깊이 <input type="number" min="10" max="300" step="0.5" aria-label="팔레트 받침 깊이 cm"> cm</label><label>너비 <input type="number" min="10" max="300" step="0.5" aria-label="팔레트 받침 너비 cm"> cm</label></form><p class="hint" id="op-size-pallet-note" role="status" hidden></p>
           <p class="hint" id="op-drop-floor">내려놓는 높이는 아직 바닥만 됩니다</p></div>
           <div class="op-item" id="op-item-drop"><div class="op-row"><button class="btn" id="op-place-drop" type="button" aria-pressed="false">내려놓을 자리 놓기</button><button class="btn ghost" id="op-clear-drop" type="button">지우기</button></div>
           <div class="op-row"><label>놓을 곳 <select id="op-support-drop"></select></label></div></div>
           <div class="op-item" id="op-drop-height" hidden><div class="op-row"><label>내려놓을 높이 <select id="op-drop-height-mode"><option value="floor">바닥</option><option value="cm">높이 입력</option></select></label><label hidden><input id="op-drop-height-cm" type="number" min="0" step="0.1" inputmode="decimal" aria-label="내려놓을 높이 cm"> cm</label></div>
           <p class="hint" id="op-drop-height-note" role="status"></p>
-          <form class="op-row" id="op-size-drop" hidden><label>받침 깊이 <input type="number" min="10" max="300" step="0.5" aria-label="놓을 받침 깊이 cm"> cm</label><label>너비 <input type="number" min="10" max="300" step="0.5" aria-label="놓을 받침 너비 cm"> cm</label><span class="hint">지게차가 들어가는 쪽 끝을 팔레트 앞면에 맞추세요</span></form></div>
+          <form class="op-row" id="op-size-drop" hidden><label>받침 깊이 <input type="number" min="10" max="300" step="0.5" aria-label="놓을 받침 깊이 cm"> cm</label><label>너비 <input type="number" min="10" max="300" step="0.5" aria-label="놓을 받침 너비 cm"> cm</label></form><p class="hint" id="op-size-drop-note" role="status" hidden></p></div>
           <details class="op-num"><summary>숫자로 입력</summary>
             <p class="hint">지도 좌표(m)와 지게차가 들어가는 방향(0° 는 지도 오른쪽, 90° 는 위쪽)</p>
             <form class="op-row" id="op-num-pallet"><b>팔레트</b><input type="number" step="0.01" aria-label="팔레트 가로 m"><input type="number" step="0.01" aria-label="팔레트 세로 m"><input type="number" step="1" aria-label="팔레트 방향 도"><button class="btn" type="submit">적용</button></form>

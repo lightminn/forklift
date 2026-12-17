@@ -5,7 +5,7 @@ import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
 import { bindPickHeight, bindSupportSize, heightFields, heightRefusal, raisedDrops } from "./pickheight.js";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, standHit, startRearms, supportsFor } from "./placement.js";
+  placementOf, poseWaiting, pressKey, markHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
 const TARGETS_MS = 1000;
@@ -34,21 +34,22 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     return r;
   });
 
+  const spot = (item) => (s.local?.item === item && s.local.sentAt ? s.local.pose : null); // put there, not in the status yet
   const heights = ["pallet", "drop"].map((item) => bindPickHeight(m, { item, editable, send(surface_m) {
     s.arm = null;
     say("");
-    return m.session.request("place", heightFields(status(), surface_m, item)).then((r) => {
+    return m.session.request("place", heightFields(status(), surface_m, item, spot(item))).then((r) => {
       if (r?.t === "reject" && !heightRefusal(r.reason)) say(`받아들여지지 않았습니다 · ${rejectText(r.reason, r.detail)}`);
       return r;
     });
   } }));
-  const sizes = ["pallet", "drop"].map((item) => bindSupportSize(m, item, { editable, send(fields) {
+  const sizes = ["pallet", "drop"].map((item) => bindSupportSize(m, item, { editable, spot: () => spot(item), send(fields) {
     s.arm = null;
     say("");
     return ask("place", fields);
   } }));
-  const height = { render: () => [...heights, ...sizes].forEach((x) => x.render()), held: () => heights.some((x) => x.held()) || sizes.some((x) => x.waiting()),
-    waiting: () => [...heights, ...sizes].some((x) => x.waiting()), reset: () => heights.forEach((x) => x.reset()) };
+  const height = { render: () => [...heights, ...sizes].forEach((x) => x.render()), held: () => [...heights, ...sizes].some((x) => x.held()),
+    waiting: () => [...heights, ...sizes].some((x) => x.waiting()), reset: () => [...heights, ...sizes].forEach((x) => x.reset()) };
 
   function place(item, pose, change) {
     s.arm = null;
@@ -194,10 +195,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (s.arm) s.drag = { arm: s.arm, down: at };
       else {
         const items = shownItems(status(), m.session.targets, s.local);
-        const gone = putHit(m.view, w, h, status(), at.x, at.y);
-        if (gone) { s.drag = { gone: { item: "pallet", id: gone }, down: at }; return true; }
-        const stand = standHit(m.view, w, h, status(), at.x, at.y);
-        if (stand) { s.drag = { gone: { item: "support", id: stand }, down: at }; return true; }
+        const gone = markHit(m.view, w, h, status(), at.x, at.y);
+        if (gone) { s.drag = { gone, down: at }; return true; }
         const hit = hitItem(m.view, w, h, items, at.x, at.y);
         if (!hit) return false;
         s.drag = { hit, down: at, pose: items[hit.item].pose };

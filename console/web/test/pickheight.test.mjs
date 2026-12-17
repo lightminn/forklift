@@ -68,6 +68,8 @@ test("the drop's height has its own words, and shows only on a truck that puts p
   assert.equal(heightNote(raised({ chosen_m: 0 }), { refused: { cm: "25", reason: "lift_plan:surface_too_high" } }, "drop").text,
     "25 cm: 승강이 닿지 않는 높이입니다 · 0–16.2 cm 까지 됩니다 · 지금은 바닥에 놓습니다");
   assert.match(heightNote(raised(), { refused: { cm: "25", reason: "lift_plan:surface_too_high" } }, "drop").text, /지금은 10 cm에 놓습니다$/);
+  assert.deepEqual(heightFields(raised(), 0.1, "drop", [3, 1, 0]).pose, [3, 1, 0]); // moved, the status still from before
+  assert.deepEqual(supportFields(raised(), "drop", ["50", "60"], [3, 1, 0]).pose, [3, 1, 0]);
   assert.deepEqual(heightFields(raised(), 0.1, "drop"), { item: "drop", id: "D1", support: "drop_support", pose: [6, 1, 0], surface_m: 0.1 });
 });
 
@@ -83,8 +85,9 @@ test("a support's size goes with its item's spot; no size is no request", () => 
 test("the size row is there while its item is off the floor, and holds the start while on its way", async () => {
   const inputs = [{ value: "" }, { value: "" }];
   const on = {};
+  const note = { dataset: {} };
   const form = { querySelectorAll: () => inputs, contains: (x) => inputs.includes(x), addEventListener: (k, f) => { on[k] = f; } };
-  globalThis.document = { getElementById: () => form, activeElement: null };
+  globalThis.document = { getElementById: (id) => (id.endsWith("-note") ? note : form), activeElement: null, addEventListener: (k, f) => { on[`doc_${k}`] = f; } };
   try {
     const m = { session: { realStatus: raised() } };
     let answer; let asked = 0; let sent;
@@ -102,6 +105,13 @@ test("the size row is there while its item is off the floor, and holds the start
     answer({ t: "reject", reason: "mission_active" });
     await new Promise((ok) => { setTimeout(ok, 0); });
     assert.deepEqual([size.waiting(), inputs[0].value], [false, "50"]);
+    on.doc_pointerdown(); // on the start button: leaving the row refuses the size, and that press starts nothing
+    inputs[0].value = "55"; inputs[1].value = "9";
+    on.focusout({ relatedTarget: null });
+    assert.deepEqual([asked, size.waiting(), size.held(), note.dataset.tone], [1, false, true, "bad"]);
+    assert.match(note.textContent, /^55 × 9: .*10–300 cm 로 적으세요 · 지금은 50 × 60 cm$/);
+    on.doc_pointerdown();
+    assert.equal(size.held(), false);
     m.session.realStatus = raised({ chosen_m: 0 });
     size.render();
     assert.equal(form.hidden, true);

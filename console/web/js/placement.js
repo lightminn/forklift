@@ -131,10 +131,6 @@ export function putMark(view, w, h, pose, size) {
   const [c, s] = [Math.abs(Math.cos(pose[2])), Math.abs(Math.sin(pose[2]))];
   return [x + ((c * size.depth_m + s * size.width_m) / 2) * view.scale, y - ((s * size.depth_m + c * size.width_m) / 2) * view.scale];
 }
-export function putHit(view, w, h, status, px, py) {
-  const size = sizeOf(placementOf(status));
-  return putDown(status).find((p) => { const [x, y] = putMark(view, w, h, p.pose, size); return Math.hypot(px - x, py - y) <= PUT_HIT_PX; })?.id ?? null;
-}
 
 // The supports earlier jobs' pallets stood on, there until the operator takes one off the map, and the two the placed
 // pallet and the drop stand on (docs/plans/2026-12-17-raised-drop.md 2): the front edge in line with the entry face.
@@ -153,8 +149,16 @@ export function standMark(view, w, h, stand) {
   const [mx, my] = putMark(view, w, h, stand.pose, stand);
   return [2 * worldToScreen(view, w, h, stand.pose[0], stand.pose[1])[0] - mx, my];
 }
-export function standHit(view, w, h, status, px, py) {
-  return standsOf(status).find((p) => { const [x, y] = standMark(view, w, h, p); return Math.hypot(px - x, py - y) <= PUT_HIT_PX; })?.id ?? null;
+// What a press on a mark takes off: {item, id}, the nearest mark's -- on a small map a support's and its pallet's overlap.
+export function markHit(view, w, h, status, px, py) {
+  const size = sizeOf(placementOf(status));
+  let best = null;
+  for (const [item, p, [x, y]] of [...putDown(status).map((q) => ["pallet", q, putMark(view, w, h, q.pose, size)]),
+    ...standsOf(status).map((q) => ["support", q, standMark(view, w, h, q)])]) {
+    const d = Math.hypot(px - x, py - y);
+    if (d <= PUT_HIT_PX && (!best || d < best.d)) best = { d, item, id: p.id };
+  }
+  return best && { item: best.item, id: best.id };
 }
 
 export function dragItem(hit, pose, view, w, h, down, now) {

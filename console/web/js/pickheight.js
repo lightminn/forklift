@@ -49,28 +49,35 @@ export function heightNote(status, { refused = null, open = false } = {}, item =
   return { tone: "", text: missionActive(status) ? `작업이 끝나면 ${item === "drop" ? "놓을" : "다음 팔레트의"} 높이를 바꿀 수 있습니다` : rangeText(h) };
 }
 
-// The request a height becomes: the item's own spot again, or no spot yet.
-export function heightFields(status, surface_m, item = "pallet") {
-  return { ...placeFields(status, item, placementOf(status)?.[item]?.pose ?? null), surface_m };
+// The request a height becomes: the item's own spot again, or no spot yet. ``spot``: the one on its way to the vehicle,
+// which the status does not carry yet.
+const spotOf = (status, item, spot) => spot ?? placementOf(status)?.[item]?.pose ?? null;
+export function heightFields(status, surface_m, item = "pallet", spot = null) {
+  return { ...placeFields(status, item, spotOf(status, item, spot)), surface_m };
 }
 
 // The support's depth and width as typed (cm), or null; and the request they become.
-export function supportFields(status, item, texts) {
+export function supportFields(status, item, texts, spot = null) {
   const v = texts.map((t) => metres(t));
   if (!v.every((x) => x !== null && x >= 0.1 && x <= 3)) return null;
-  return { ...placeFields(status, item, placementOf(status)?.[item]?.pose ?? null), support_m: v };
+  return { ...placeFields(status, item, spotOf(status, item, spot)), support_m: v };
 }
 
 // The row of a support's size: there while its item is off the floor, on a vehicle that uses it.
-export function bindSupportSize(m, item, { editable, send }) {
+export function bindSupportSize(m, item, { editable, send, spot = () => null }) {
   const form = document.getElementById(`op-size-${item}`);
   const inputs = [...form.querySelectorAll("input")];
+  const note = document.getElementById(`op-size-${item}-note`);
+  const s = { sends: 0, press: null, bad: "" };
   const status = () => m.session.realStatus;
   let sent = null; // a size on its way holds the start, as a height does
   const waiting = () => {
     if (sent && (placementOf(status())?.rev >= sent.rev || performance.now() - sent.at > SENT_MS)) sent = null;
     return Boolean(sent);
   };
+  // the press that left the row with another size starts nothing, taken or not (as bindPickHeight's)
+  const held = () => waiting() || (s.press !== null && s.press !== s.sends);
+  for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, () => { s.press = s.sends; }, true);
   const shown = () => (placementOf(status())?.support_size?.[item] ?? []).map(cm);
   form.onsubmit = (ev) => ev.preventDefault();
   // both at once, when the row is left or at Enter: sent field by field, the second one was typed into a row on its way
@@ -78,8 +85,15 @@ export function bindSupportSize(m, item, { editable, send }) {
   form.addEventListener("keydown", (ev) => { if (ev.key === "Enter") push(); });
   function push() {
     const texts = inputs.map((i) => i.value);
-    const fields = supportFields(status(), item, texts);
-    if (fields === null || !editable() || waiting() || texts.join() === shown().join()) return render();
+    if (waiting()) return undefined;
+    s.bad = "";
+    if (!editable() || texts.join() === shown().join()) return render();
+    s.sends += 1;
+    const fields = supportFields(status(), item, texts, spot());
+    if (fields === null) {
+      s.bad = `${texts.map((t) => t || "빈 칸").join(" × ")}: 깊이와 너비를 10–300 cm 로 적으세요 · 지금은 ${shown().join(" × ")} cm`;
+      return render();
+    }
     const mine = { at: performance.now() };
     sent = mine;
     return send(fields).catch(() => null).then((r) => {
@@ -94,8 +108,12 @@ export function bindSupportSize(m, item, { editable, send }) {
       i.disabled = !editable() || waiting();
       if (!form.contains(document.activeElement) && !waiting()) i.value = shown()[k] ?? "";
     });
+    const text = s.bad || (item === "drop" ? "지게차가 들어가는 쪽 끝을 팔레트 앞면에 맞추세요" : "");
+    note.hidden = form.hidden || !text;
+    if (note.textContent !== text) note.textContent = text;
+    note.dataset.tone = s.bad ? "bad" : "";
   }
-  return { render, waiting };
+  return { render, waiting, held, reset() { s.bad = ""; } };
 }
 
 // The row on the card. ``send(surface_m)`` gives the vehicle's answer.

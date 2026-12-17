@@ -681,7 +681,7 @@ class MapPlacement:
                                 "off": self._lift_off},
                 # raised drop 3: the same of the drop (0 the highest: the floor only), the supports' sizes, what stands there
                 "drop_height": {"chosen_m": self.drop_m, "max_m": self._max_drop, "off": self._lift_off},
-                "support_size": {k: list(v) for k, v in self.support_size.items()}, "stands": [dict(p) for p in self.stands],
+                "support_size": {k: list(v) for k, v in self.support_size.items()}, "stands": [dict(p) for p in self.stands] if rlp.RAISED_DROP else [],
                 "pallet": None if self.pallet is None else dict(self.pallet),
                 "drop": None if self.drop is None else dict(self.drop),
                 # D8: what was put down before; ``under``: the placed item that lies over it
