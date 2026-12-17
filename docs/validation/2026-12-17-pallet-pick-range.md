@@ -1,6 +1,6 @@
 # 손으로 찍은 팔레트: 찾는 폭 비교
 
-2026-12-17 · 계획 [2026-12-17-pallet-pick-range](../plans/2026-12-17-pallet-pick-range.md) · 도구 `2026-12-17-pallet-pick-range/pick_range.py`·`stand_back.py`, 결과 `report.txt`·`report.json.xz`·`stand_back.txt` · ws1 Slurm 29281(판독)·29296(집계)
+2026-12-17 · 계획 [2026-12-17-pallet-pick-range](../plans/2026-12-17-pallet-pick-range.md) · 도구 `2026-12-17-pallet-pick-range/pick_range.py`·`stand_back.py`, 결과 `report.txt`·`report.json.xz`·`stand_back.txt` · ws1 Slurm 29281(판독)·29296(집계) · 원자료 보관 `gdrive:forklift-archive/ws1-cleanup-20261217-b/pick_range.tar.zst`
 
 ## 자료
 

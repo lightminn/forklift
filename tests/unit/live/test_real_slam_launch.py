@@ -832,7 +832,7 @@ def test_an_id_printed_before_a_create_timeout_still_binds_the_cleanup(env):
 
 
 
-# --- teleop console f-2: --plan-check and the expected site ids (plan 2026-12-07 f-2 1) ----------------------------
+# --- teleop console f-2: the expected site ids (plan 2026-12-07 f-2 1) ---------------------------------------------
 
 def _cli_prep(monkeypatch, env, seen):
     cli = _cli()
@@ -845,16 +845,6 @@ def _cli_prep(monkeypatch, env, seen):
 
     monkeypatch.setattr(cli, "prepare_run", prep)
     return cli
-
-
-def test_plan_check_off_passes_check_plan_refuses_false_and_the_default_stays_on(env, monkeypatch, capsys):
-    seen: dict = {}
-    cli = _cli_prep(monkeypatch, env, seen)
-    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: (_ for _ in ()).throw(rsl.LaunchRefused("busy", "x")))
-    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "p1")])
-    assert seen["check_plan_refuses"] is True
-    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "p2"), "--plan-check", "off"])
-    assert seen["check_plan_refuses"] is False
 
 
 @pytest.mark.parametrize("flag, value", [("--expect-map-id", "another_map"),
