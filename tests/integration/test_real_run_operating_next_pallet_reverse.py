@@ -1,0 +1,64 @@
+"""The next pallet where the first one stood, in one operating run (docs/plans/2026-12-17-gap-correction.md). The truck
+back from its first transport stands some 8 mm and 0.5 deg off its start: the plan's reverse then ends right before
+the pallet, which the start refused (ws1 29699) until it was planned once more with the straight past the D5 lead. A file
+of its own: the realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
+
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("websockets")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_real_run_hil import mcu_model  # noqa: E402,F401 -- the module's fixture
+from test_real_run_operating import (  # noqa: E402
+    FULL_S, LIFT_COUNTED, LIFT_STALL_PROOF, PALLET, OperatingConsole, Site, _approved_inside_free, _board_lift_identity,
+    _closed_record, _confirm_pallet, _events, _explain, _ready_to_submit, operating)
+from test_real_run_operating_bundle2 import _close, _moving  # noqa: E402
+from test_real_run_operating_next_pallet import carry  # noqa: E402
+
+
+def test_the_next_pallet_where_the_first_one_stood_is_started_with_a_reverse(mcu_model, tmp_path):
+    """The first transport whole, the second as far as its reverse and 0.2 m on from there: the SLAM stand-in holds the
+    truck 1.5 m on, before the lift."""
+    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)))
+    state = tmp_path / "state"
+    _closed_record(state)
+    with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
+                   recovery_state=state, model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        xs = []
+        try:
+            carry(run, c, _ready_to_submit(c), 1, [], set())
+            r = c.ask("rearm")
+            assert r["t"] == "ack", r
+            c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == r["control_gen"], 5)
+            drop = c.status["placement"]["drop"]["pose"]
+            assert c.ask("place", item="drop", id="D-S10", pose=[drop[0] - 0.8, drop[1], drop[2]])["t"] == "ack"
+            r = c.ask("pallet_register", pallet_id="P-S10", pose=list(PALLET))
+            assert r["t"] == "ack", r
+            begun = time.monotonic_ns()
+            assert _confirm_pallet(c, r)["t"] == "ack"
+            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=r["targets_revision"])
+            assert r["t"] == "ack", r
+            c.wait(lambda s: s["mission"]["status"] == "running", 60)
+            end = time.monotonic() + 150
+            while time.monotonic() < end and c.status["mission"]["status"] != "idle":
+                xs.append(c.status["map"]["pose"]["x_m"])
+                if min(xs) < xs[0] - 0.05 and xs[-1] > min(xs) + 0.2:
+                    break
+                time.sleep(0.05)
+        finally:
+            _close(run, c)
+        rows = run.rows()
+        path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path"][-1]
+        assert "case_a:approach_reverse" in path["reasons"] and path["reverse_m"] > 0.05, (path, _explain(run))
+        assert xs[0] - min(xs) == pytest.approx(path["reverse_m"], abs=0.1), (xs[0], min(xs), path)
+        assert xs[-1] > min(xs) + 0.2, (xs[-1], min(xs), _explain(run))
+        back, ahead = ([w["written_ns"] for w in _moving(rows, sign) if w["written_ns"] > begun] for sign in (-1, 1))
+        assert back and ahead and back[0] < ahead[0], _explain(run)
