@@ -131,7 +131,8 @@ def main() -> int:
                                 "returned": any(p["n"] == e["n"] and p["phase"] == "return_home"
                                                 for p in of("phase", person["events"], "what"))})
     spans, standing = [(-math.inf, cut), (cut, math.inf)], []
-    for (_pallet, drop, *_tried), (a, b) in zip(person["spots"], spans):
+    ends = {e["n"]: e for e in of("the mission ended", person["events"], "what")}
+    for n, ((_pallet, drop, *_tried), (a, b)) in enumerate(zip(person["spots"], spans), 1):
         up = [e for e in of("lifted") if a <= e["mono_ns"] < b]
         down = [e for e in of("lowered") if a <= e["mono_ns"] < b and e["carried"]]
         gaps = [e["least_gap_m"] for e in (*up, *of("forks_out")) if a <= e["mono_ns"] < b and e["least_gap_m"] is not None]
@@ -144,6 +145,10 @@ def main() -> int:
             x, y, yaw_down = down[-1]["pallet"]
             row["drop_error_m"] = round(math.hypot(x - drop[0], y - drop[1]), 4)
             row["drop_yaw_error_deg"] = round(math.degrees(math.remainder(yaw_down - math.radians(drop[2]), math.tau)), 2)
+            kept = (ends.get(n, {}).get("put_down") or [None])[-1]
+            if kept is not None:  # where the map keeps it, for the next job to plan around
+                row["kept_off_m"] = round(math.hypot(kept["pose"][0] - x, kept["pose"][1] - y), 4)
+                row["kept_off_deg"] = round(math.degrees(math.remainder(kept["pose"][2] - yaw_down, math.tau)), 2)
             carry = truth[(truth[:, 0] >= up[-1]["mono_ns"]) & (truth[:, 0] <= down[-1]["mono_ns"])]
             load = (dx, dy, yaw, *PALLET_HALF)
             row["clearance_loaded_m"] = gap(carry, [load], walls)

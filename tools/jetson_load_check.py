@@ -142,7 +142,8 @@ def _event_ns(r):
 def _layer(rows, head, end, window_start_ns) -> dict:
     """The recorded deadline events. A transient ``layer_overdue`` before the first normal DRIVE candidate's tick
     (the start-up, while the odometry history the layer's placement needs is still being built) is reported apart
-    and not judged; a latch (``layer_latency_exceeded``) or a dead worker counts wherever it is."""
+    and not judged; a latch (``layer_latency_exceeded``), a dead worker or a map late for over a second (waited for since
+    2026-12-18, the mission's end before) counts wherever it is."""
     events, start_events = [], []
     for r in rows:
         t = r.get("t")
@@ -157,7 +158,9 @@ def _layer(rows, head, end, window_start_ns) -> dict:
             txt = "layer_overdue"
         if txt and any(e in txt for e in LAYER_EVENTS):
             ns = _event_ns(r)
-            latch = any(e in txt for e in LAYER_EVENTS[1:])
+            latch = any(e in txt for e in LAYER_EVENTS[1:]) or (
+                t == "tick" and ns is not None and head.get("start_ns") is not None
+                and (ns - int(head["start_ns"])) / 1e9 - float(r["overdue_since"]) > 1.0)
             early = window_start_ns is None or (ns is not None and ns < window_start_ns)
             (start_events if early and not latch else events).append({"t": t, "what": txt, "ns": ns})
     counts = (end or {}).get("layer_counts") or {}

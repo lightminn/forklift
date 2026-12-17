@@ -285,6 +285,17 @@ def test_layer_events_before_the_first_candidate_are_the_start_up_and_reported_a
     assert r["layer"]["window_start_ns"] == 1_000 * MS
 
 
+def test_a_map_late_for_over_a_second_before_the_first_candidate_still_fails(tmp_path):
+    """Waited for since 2026-12-18; it ended the mission before, and the judgement stays what it was."""
+    lp, _raw = lidar_file(tmp_path)
+    for since, judged in ((0.0, 0), (-1.2, 1)):
+        rows = run_rows(lp)
+        start = next(r for r in rows if r.get("start_ns") is not None)["start_ns"]
+        rows.insert(1, {"t": "tick", "ns": start + 1 * MS, "overdue_since": since})
+        r = judge(tmp_path, rows, lp)
+        assert r["layer"]["recorded_deadline_events"] == judged, (since, r["layer"])
+
+
 def test_a_row_after_the_end_leaves_the_record_unread(tmp_path):
     lp, _raw = lidar_file(tmp_path)
     rows = run_rows(lp) + [{"t": "state", "rx_ns": 99_000 * MS}]

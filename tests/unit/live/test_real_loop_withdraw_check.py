@@ -8,6 +8,7 @@ newer grid inside the grid wait's limit, then ``grid_wait_timeout:withdraw``. Th
 import math
 
 import numpy as np
+import pytest
 from real_loop_rig import Rig
 from test_real_loop_withdrawn_close import run_until
 
@@ -172,6 +173,17 @@ def test_a_small_release_after_the_put_down_still_carries_the_placed_pallet(monk
     dest = leg_jobs(r, "return")[0]["args"][0].destination
     assert np.allclose((dest.x_m, dest.y_m, dest.yaw_rad), placed_now(r, corr), atol=1e-9)
     assert not np.allclose((dest.x_m, dest.y_m), r.core.state["placed_pallet"]["pose"][:2], atol=1e-3)
+
+
+@pytest.mark.parametrize("corr, said", [((0.03, 0.01, 0.0), False), ((0.08, 0.0, 0.0), True), ((0.0, 0.0, 0.05), True)])
+def test_a_large_correction_at_the_return_says_the_put_down_pallet_moved(monkeypatch, corr, said):
+    """The correction the return starts with is the one the pallet's place keeps: far from the put-down's it is told."""
+    r = put_down_then_correction(monkeypatch, corr)
+    run_until(r, lambda rec: leg_jobs(r, "return") or ended(r))  # past the release; the rig's jobs answer no such leg
+    r.core.transition("return_home", r.now * 1e-9)
+    assert r.core.placed_pallet["left_under"] == pytest.approx(list(corr))
+    told = [w for w in r.loop.warnings if w["kind"] == "put_down_moved"]
+    assert bool(told) == said
 
 
 def test_check_two_waits_for_a_grid_holding_a_scan_taken_after_the_confirmation():
