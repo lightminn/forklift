@@ -3,7 +3,7 @@
 #SBATCH --partition=compute
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=4G
-#SBATCH --time=00:40:00
+#SBATCH --time=00:10:00
 # The boundary replay gate: one array task per record of LIST, replayed on CPU (tools/boundary_replay.py) with the code
 # of the snapshot SNAP. Each task replays from its own copy of SNAP (OUT/work_ID, removed at the end), so SNAP itself
 # is never written.
@@ -19,6 +19,8 @@
 # and ends with that code: 2 a setup error (no copy, no such line, an output already there), 3 the overlay refused,
 # otherwise the replay's own. A pass under setup=recorded says the code replays the record on the inputs it was
 # recorded with; it says nothing of the changed setup files themselves (their physics, their initialisation).
+# The 10 min limit: the longest of 7166 tasks since 2026-10-20 took 176 s; a longer record takes sbatch --time=HH:MM:SS.
+# Kept short on purpose: ws1's backfill starts a job beside a waiting one only if its limit ends before that one's start.
 # One OUT per array: a task claims OUT/work_ID by an atomic mkdir and refuses a result that is already there.
 # Count the result with: grep -h REPLAY_EXIT OUT/r_*.log | cut -d' ' -f2,4 | sort | uniq -c
 set -u
