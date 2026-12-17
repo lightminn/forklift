@@ -27,7 +27,6 @@ def surface_label(surface_m: float) -> str:
 
 FORKS_STAND_S = 3.0   # the truck stands this long before the pallet on its forks is registered ...
 FORKS_WINDOW_S = 5.0  # ... at the median of its map poses over the newest of it (the SLAM answers every scan, standing too)
-FORKS_LAST_S = 1.0    # the newest of those against all of them: how far the place was still moving at the press
 
 
 def median_pose(poses) -> tuple:
@@ -123,7 +122,7 @@ class MapPlacement:
             return "stand_short", {}
         poses = [p for _, p in self._stood]
         (x, y, yaw), (spread_m, spread_rad) = median_pose(poses)
-        last, _ = median_pose([p for t, p in self._stood if t >= self._stood[-1][0] - FORKS_LAST_S])
+        last = poses[-1]  # the correction the truck takes as it starts to move: how far the place was still moving
         ahead = float(loop.core.geometry.axle_to_fork_tip_m) - depth_m + self.size[0] / 2
         return None, {"pose": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw],
                       "forks": {"depth_m": depth_m, "stood_s": round(self._stood[-1][0] - self._stood[0][0], 2),

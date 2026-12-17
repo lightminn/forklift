@@ -91,7 +91,7 @@ def test_a_place_still_moving_at_the_press_is_said():
     r = stood(placed(op_rig(reloc=True)), 5.2)
     assert forks(r)["forks"]["moving_m"] == 0.0
     r.slam.correction = (0.0, 0.025, 0.0)
-    r.tick(70)  # 1.4 s of it
+    r.tick(20)  # 0.4 s of it: too short for the median, and what the truck would take as it starts to move
     assert forks(r)["forks"]["moving_m"] == pytest.approx(0.025, abs=1e-3)
 
 

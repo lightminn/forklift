@@ -71,6 +71,8 @@ test("the registration on the forks warns when the insertion does not follow the
   assert.match(forksNote(ok).text, /^등록했습니다/);
   ok.placement.pallet.forks.moving_m = 0.025;
   assert.match(forksNote(ok).text, /25 mm .*다시 누르세요/);
+  ok.placement.pallet.forks.moving_m = 0.0104;
+  assert.match(forksNote(ok).text, /11 mm .*다시 누르세요/);
 });
 
 test("a bad spot says why and which way on the screen; an older judgement says nothing", () => {
