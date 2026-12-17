@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bindPickHeight, heightFields, heightNote, metres, rangeText } from "../js/pickheight.js";
-import { nextStep } from "../js/placement.js";
+import { faceText, nextStep } from "../js/placement.js";
 import { rejectText } from "../js/profile.js";
 
 const base = (h = {}, more = {}) => ({
@@ -95,4 +95,12 @@ test("a height on its way holds the start; the one refused leaves the field at t
     assert.equal(h.waiting(), false);
     assert.equal(els["op-height-cm"].value, "12");
   } finally { delete globalThis.document; }
+});
+
+test("while placing the pallet the card says which side the forks go into", () => {
+  const p = base().placement;
+  p.kinds[0] = { ...p.kinds[0], depth_m: 0.295, width_m: 0.455 };
+  assert.equal(faceText(p), "포크는 45.5 cm 쪽 면으로 들어갑니다");
+  p.kinds[0].depth_m = 0.455;
+  assert.equal(faceText(p), ""); // the sides are alike
 });

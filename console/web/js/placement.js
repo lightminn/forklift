@@ -41,6 +41,12 @@ export function sizeOf(placement, item = "pallet") {
   return (placement?.kinds ?? []).find((k) => k.id === kind) ?? { depth_m: 0.6, width_m: 0.8, label: "" };
 }
 
+// Which side the forks go into, of a pallet with two unlike sides: its width's, the only one the model has pockets in.
+export function faceText(placement) {
+  const { depth_m: d, width_m: w } = sizeOf(placement);
+  return Math.abs(w - d) < 0.005 ? "" : `포크는 ${Math.round(w * 1000) / 10} cm 쪽 면으로 들어갑니다`;
+}
+
 // The centre of a pallet the camera told by its entry face.
 export function candidateCentre(candidate, size) {
   const [x, y, yaw] = candidate.face_map;
@@ -291,7 +297,7 @@ function stepOf(ctx) {
     const on = arm === item;
     const last = item === "pallet" && status.mission?.status === "done" ? "지난 작업을 마쳤습니다 · " : item === "pallet" && status.mission?.end_reason ? "지난 작업이 중간에 끝났습니다 · " : "";
     return step(`place_${item}`, 0, item === "pallet" ? "팔레트를 지도에 놓으세요" : "내려놓을 자리를 지도에 놓으세요", {
-      text: on ? "지도에서 그 자리를 누르세요 · 누른 채 끌면 지게차가 들어가는 방향이 됩니다" : `${last}실제로 ${item === "pallet" ? "있는" : "내려놓을"} 자리를 지도에서 찍으면 됩니다`,
+      text: on ? ["지도에서 그 자리를 누르세요 · 누른 채 끌면 지게차가 들어가는 방향이 됩니다", item === "pallet" ? faceText(p) : ""].filter(Boolean).join(" · ") : `${last}실제로 ${item === "pallet" ? "있는" : "내려놓을"} 자리를 지도에서 찍으면 됩니다`,
       buttons: on ? [{ do: "disarm", label: "그만두기" }] : [{ do: `arm_${item}`, label: `${ITEM_TEXT[item]} 놓기`, primary: true }] });
   }
   const rec = recognitionOf(status);
