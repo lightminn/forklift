@@ -44,7 +44,7 @@
    `wait` 길로 같은 틱의 정지 프레임이 된다(승강 경사 되돌림 포함). 조종자의 연결 변경만 있었으면 아무 프레임도 안 나가고 다음 틱이
    대기를 연다. STOP·DISARM 은 지금처럼 끝. 반쯤 나간 프레임은 지금처럼 `link_stuck`. S10 정지 프레임은 예외가 없다.
 7. **기록·표시** `operator_wait` 행(시작, 다시 끊김, 끝: 이유·길이·단계). 횟수와 길이는 이 행에서 센다.
-   `real_status.operator_wait = {left_s, reason, phase, loaded, resume}`. 시간이 다 되면 끝난 이유는 `operator_lost`.
+   `real_status.operator_wait = {id(대기마다 하나, 그 안에서 다시 끊겨도 같음), left_s, reason, phase, loaded, resume}`. 시간이 다 되면 끝난 이유는 `operator_lost`.
    화면은 콘솔-실차자율이 만든다: 새로고침한 화면은 이미 조종권을 다시 요청하므로, [이어가기]는 조종권이 있으면 그대로 쓰고 없으면
    받은 뒤 새 세대로 보낸다.
 

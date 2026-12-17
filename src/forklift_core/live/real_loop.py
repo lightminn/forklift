@@ -6710,7 +6710,8 @@ class RealLoop:
         w = self.link.a.operator_wait
         if w is None:
             return None
-        return {"left_s": max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
+        # ``id``: one per wait, a second loss inside it included (a page's repeated press goes to its own wait only)
+        return {"id": round(w.since * 1e9), "left_s": max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
                 "resume": w.resume, "phase": self.core.ms.phase, "loaded": bool(self.loaded())}
 
     def _operator_row_end(self, t: float, why: str) -> None:
