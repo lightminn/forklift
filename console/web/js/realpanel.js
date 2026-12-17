@@ -244,7 +244,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
       text: w.file === "record" ? `경고 — ${w.precondition} ${warnedText(w)}`
-        : w.file === "board" && w.key === "vehicle_calibration" ? `경고 — ${w.precondition} ${warnedText(w)}`
+        : (w.file === "board" && w.key === "vehicle_calibration") || w.key === "steering_control.play_compensation" ? `경고 — ${w.precondition} ${warnedText(w)}`
         : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }
   for (const r of Array.isArray(pre.runtime) ? pre.runtime : []) {

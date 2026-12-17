@@ -134,7 +134,10 @@ Since 2026-12-17 (lead): a day the play could not be measured enters 0.045 rad f
 no play at all. The operating run warns it (C12, `NOMINAL_WARN`) and goes on. D1's outline margin does not refuse it: the permit's outline
 envelope is widened to what that error may move the outline over the stop distance instead (29.6 mm at the 0.15 m/s cap for 0.045, the
 file's is 10 mm), so the obstacle check covers where the truck may really go (Codex 2026-12-17 P1). With no entry at all nothing is
-widened, as before: the bare play's 0.0585 would be 37.6 mm by the same formula.
+widened, as before: the bare play's 0.0585 would be 37.6 mm by the same formula. The bound takes the play as no more than 0.0585 each way, as
+the parser's cap on a measured half does; 12-08 saw only the whole 0.117 (Codex: 0.100 / 0.017 would be past it). A wider envelope can also
+stop the truck beside an unknown or occupied cell 25 mm off its side, docking and withdrawing included: meant, and looked for in the
+confirmation run.
 
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
 core's own `pocket_phase` condition, core 2899: it starts up to 0.20 m before the docking straight on a known pallet,
