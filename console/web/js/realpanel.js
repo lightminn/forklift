@@ -211,6 +211,7 @@ function warnedText(w) {
   if (w.file === "record" && w.key === "lift" && w.tested_pallet !== undefined) {
     return `승강 시험은 다른 팔레트로 함(시험 ${w.tested_pallet} · 이번 ${w.pallet ?? "—"}) — 경고 후 진행`;
   }
+  if (w.file === "record" && w.key === "lift_by_time") return "승강 엔코더 없음 · 구동 시간으로 높이 추정(시작할 때 포크는 바닥) — 경고 후 진행";
   if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
   // plan 2026-12-11-fw-minimal-stops row 24: the board converts the lift heights with another calibration
   if (w.file === "board" && w.key === "vehicle_calibration") return "보정값 불일치: 승강 높이 신뢰 낮음 — 경고 후 진행";
@@ -515,6 +516,9 @@ const WARN_TEXT = {
   start_off_mission: (w) => `${w.case} 출발 자세에서 ${(Number(w.start_m) * 100).toFixed(1)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남 (허용 ${(Number(w.tol_m) * 100).toFixed(0)} cm·${Number(w.tol_deg).toFixed(1)}°) · 계속 진행`,
   not_at_plan_start: () => "계획 뒤 차가 움직임 — 다시 제출",
   precondition_unmeasured: (w) => warnedText(w),
+  lift_timed_unreadable: () => "승강 속도표(lift_timed.yaml)를 읽지 못했습니다 · 엔코더가 없으면 포크를 올리지 못합니다",
+  lift_drive_short: (w) => (Number(w.goal_m) > 0 ? "올리기가 일찍 멈췄습니다 · 팔레트가 떨어졌는지 눈으로 보세요"
+    : "하강이 일찍 멈췄습니다 · 포크가 빠질 만큼 내려갔는지 눈으로 보세요"),
   layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {
     const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
     return why && why !== "no_approval" ? `${s}: ${why}` : s;
@@ -572,6 +576,23 @@ const blockedEnd = (phase) => (phase === "return_home"
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
 const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it names a place: an earlier mission's is not this one's
+// docs/plans/2026-12-17-lift-by-drive-time.md 4: the fork height without the lift's encoder -- an estimate, never shown as
+// a measured height; a raised pick says when the pocket's room is smaller than the error.
+export function liftEstimateText(e) {
+  if (!e || !Number.isFinite(e.height_m)) return "";
+  const cm = (v) => (Number(v) * 100).toFixed(1);
+  const parts = [`높이 추정 약 ${cm(e.height_m)} cm(구동 시간) · 오차 ±${cm(e.error_m)} cm`];
+  if (e.lost) parts.push("엔코더가 끊겨 마지막으로 잰 높이에서 이어 셉니다");
+  if (e.uncertain) parts.push("보드 상태를 잠깐 못 받아 더 어긋났을 수 있습니다");
+  if (e.duty_differs) parts.push("속도를 잴 때와 다른 힘으로 돌렸습니다");
+  if (e.raised) {
+    parts.push(Number(e.raised.error_m) > Number(e.raised.room_m)
+      ? `높은 면: 오차 약 ${cm(e.raised.error_m)} cm 가 구멍 여유 ${cm(e.raised.room_m)} cm 보다 커서 포크가 부딪칠 수 있습니다`
+      : "높은 면: 추정 높이라 어긋날 수 있습니다");
+  }
+  return parts.join(" · ");
+}
+
 export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];
@@ -592,6 +613,8 @@ export function runWarningRows(status) {
   });
   const back = reverseNow(status);
   if (back && !rows.some((r) => r.text.includes(back))) rows.push({ key: "reverse", cls: "note", text: back });
+  const le = liftEstimateText(status.lift_estimate);
+  if (le) rows.push({ key: "lift_estimate", cls: "note", text: le });
   const p = status.prepare_wait;
   if (p) {
     const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산이 끝나 채택되기를 기다립니다";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
-import { runWarningRows } from "../js/realpanel.js";
+import { liftEstimateText, preconditionRows, runWarningRows } from "../js/realpanel.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
 const [W, H] = [800, 600];
@@ -431,4 +431,17 @@ test("an open field recovery is the one next thing, its button named and bound t
   assert.notEqual(step(base({ field_recovery: null })).key, "recovery");
   const gens = { lease_id: "l", control_gen: 1 };
   assert.notEqual(pressKey("recovery", s, gens, null), pressKey("recovery", { ...s, field_recovery: 2 }, gens, null));
+});
+
+test("a lift without its encoder shows an estimated height, and on a raised pick why it may miss", () => {
+  const e = { height_m: 0.081, error_m: 0.012, lost: false, uncertain: false, duty_differs: false, raised: null };
+  assert.equal(liftEstimateText(e), "높이 추정 약 8.1 cm(구동 시간) · 오차 ±1.2 cm");
+  assert.equal(liftEstimateText(null), "");
+  assert.match(liftEstimateText({ ...e, lost: true }), /마지막으로 잰 높이/);
+  assert.match(liftEstimateText({ ...e, raised: { error_m: 0.03, room_m: 0.01 } }), /3\.0 cm 가 구멍 여유 1\.0 cm 보다/);
+  assert.match(liftEstimateText({ ...e, raised: { error_m: 0.01, room_m: 0.02 } }), /어긋날 수 있습니다/);
+  assert.deepEqual(runWarningRows(base({ warnings: [], lift_estimate: e })).map((r) => r.key), ["lift_estimate"]);
+  assert.deepEqual(runWarningRows(base({ warnings: [] })), []);
+  const [row] = preconditionRows({ preconditions: { warned: [{ precondition: "C11", file: "record", key: "lift_by_time" }] } });
+  assert.match(row.text, /C11 승강 엔코더 없음/);
 });

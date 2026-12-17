@@ -1942,6 +1942,8 @@ def board_facts(host, transport) -> dict:
             "state_seen": state is not None, "drive_refusal": refusal,
             "boot_id": None if state is None else int(state.boot_id),
             "vehicle_calibration": None if state is None else int(state.vehicle_calibration),
+            "lift_reads": None if state is None
+            else not (FaultFlag(int(state.fault_flags)) & FaultFlag.LIFT_SENSOR_INVALID),
             "bad_build_seen": bool(getattr(transport, "bad_build_seen", False))}
 
 
@@ -1955,7 +1957,8 @@ def real_preconditions(prep, host, transport) -> list:
     try:
         facts = rp.gather(record_path=p.preconditions, lidar_path=p.lidar_config, imu_path=p.imu_config,
                           settings_path=p.settings, s10a_path=p.s10a, layer_path=p.layer, budget_path=p.budget,
-                          vehicle_path=p.vehicle, watch_path=p.watch, board=board_facts(host, transport))
+                          vehicle_path=p.vehicle, watch_path=p.watch, board=board_facts(host, transport),
+                          lift_timed_path=p.lift_timed)
     except rp.GATHER_ERRORS as err:
         return [f"precondition:facts_unreadable:{type(err).__name__}:{err}"]
     # the corridor end the run will drive is the one prep built from the chassis it loaded, not a second reading
@@ -1974,8 +1977,8 @@ def real_preconditions(prep, host, transport) -> list:
     out = rp.operating_preconditions(facts)
     c11_lift = ((facts.record or {}).get("items") or {}).get("lift")
     if prep.lift_inputs is not None:
-        prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=True)
-    if prep.lift is not None and prep.lift.plan is not None:
+        prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=not facts.lift_by_time)
+    if prep.lift is not None and prep.lift.plan is not None and not facts.lift_by_time:
         # 17-a (lead 2026-12-08): the raised carry height covered by a C11 row whose reading followed the tape
         from forklift_core.live import real_lift_plan as rlp
 
@@ -2159,6 +2162,8 @@ def wire_timed_lift(loop, prep, sources) -> None:
     from forklift_core.live.timed_lift import TimedLift
     from forklift_core.mcu_link.battery import battery_volts, load_battery_scale
 
+    if prep.lift_timed_error is not None:
+        loop.warn(0.0, "lift_timed_unreadable", {"why": prep.lift_timed_error})
     product = getattr(sources.transport, "usb_product", None)
     if prep.lift_timed is None or (product is not None and not open_press_board(product)):
         return

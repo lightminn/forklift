@@ -3813,9 +3813,22 @@ class RealLoop:
     def lift_view(self) -> dict | None:
         """``real_status.lift_estimate``: the estimated height and how far it may be off; None with an encoder."""
         tl = self.lift_drive()
-        return None if tl is None or tl.height_m is None else {
-            "height_m": round(tl.height_m, 4), "error_m": round(tl.error_m, 4), "lost": tl.lost,
-            "uncertain": tl.est.uncertain, "duty_differs": tl.est.duty_differs}
+        if tl is None or tl.height_m is None:
+            return None
+        return {"height_m": round(tl.height_m, 4), "error_m": round(tl.error_m, 4), "lost": tl.lost,
+                "uncertain": tl.est.uncertain, "duty_differs": tl.est.duty_differs, "raised": self._lift_raised_fit()}
+
+    def _lift_raised_fit(self) -> dict | None:
+        """A raised pick by drive time (shown, never blocking): how far the forks may be off at the pick height and
+        the room the pocket leaves them there; None for a floor job."""
+        from forklift_core.plant.lift_timed import SPEED_ERROR
+
+        rec = self.raised_lift.record if self.raised_lift is not None and self.core._raised_plan() is not None else None
+        if not rec or not rec["pick_m"] > 0.0:
+            return None
+        at, (bottom, top) = rec["pick_command_m"], rec["blades_m"]
+        room = min(at + bottom - rec["pick_m"], rec["pick_m"] + rec["pocket_ceiling_m"] - (at + top))
+        return {"error_m": round(SPEED_ERROR * at, 4), "room_m": round(room, 4)}
 
     def _timed_lift_frame(self, t: float):
         """This tick's press without a lift encoder: None while the lift is measured or stands where it should, else
