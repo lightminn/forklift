@@ -323,22 +323,6 @@ def planning_margin_ratio(steering, cap: float) -> float | None:
     return room / cap if room > 0.0 else None
 
 
-def loaded_planning(planner, kin) -> dict:
-    """The core's configs for the leg driven with the pallet on, when they are not the run's own: its steering room is
-    for a truck whose play is compensated with the pallet on (lead 2026-12-17: a carry without it is planned as before)."""
-    play = getattr(kin, "play", None)
-    measured = () if play is None else play.comp.conditions
-    if planner.margin_ratio is None or {"loaded_forward", "loaded_reverse"} <= set(measured):
-        return {}
-    loaded = replace(planner, margin_ratio=None)
-    return {"loaded_planner_config": loaded, "loaded_travel_config": loaded}
-
-
-def loaded_route(loaded: dict) -> dict:
-    """``loaded_planning``'s answer as the whole mission's planner takes it (the core's ``loaded_mission_kwargs``)."""
-    return {"transport_travel_config": loaded["loaded_travel_config"]} if loaded else {}
-
-
 def planning_settings(data: dict, kin) -> tuple:
     """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
     by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
@@ -509,9 +493,8 @@ def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> l
 NOT_PLACED = "not_placed"
 
 
-def check_plan(cfg, planner, geometry, occupancy, loaded=()):
+def check_plan(cfg, planner, geometry, occupancy):
     """The reference plan to ``check_pallet_pose``; the pallet itself is the pickup obstacle, never occupancy (10.6).
-    ``loaded``: ``loaded_planning``'s, the carry planned as the run will.
     Without a pallet or a destination in the settings there is nothing to plan: ``NOT_PLACED`` (map placement D7)."""
     from forklift_core.planning import Pose2D
     from forklift_core.planning import pallet_mission as pm
@@ -524,7 +507,7 @@ def check_plan(cfg, planner, geometry, occupancy, loaded=()):
                              target_pickup=check, start_rear=Pose2D(*cfg.start_rear),
                              return_to=Pose2D(*cfg.wait_pose), occupancy=occupancy,
                              pickup_obstacle=Rectangle(check.x_m, check.y_m, geometry.pallet_depth_m,
-                                                       geometry.pallet_width_m, check.yaw_rad), **loaded_route(loaded))
+                                                       geometry.pallet_width_m, check.yaw_rad))
 
 
 # --- the HIL scene (design 10.4-10.6) --------------------------------------------------------------------------------
@@ -1064,7 +1047,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
-    plan = check_plan(cfg, planner, geometry, occupancy, loaded_planning(planner, kin))
+    plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and not operating_:
         raise AssemblyRefused([f"check_plan:{plan.status}"])
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
@@ -1913,7 +1896,6 @@ def placement_judge(prep):
     lead = prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
                                  "occupancy": prep.occupancy, "planner": prep.planner,
-                                 "loaded": loaded_route(loaded_planning(prep.planner, prep.kin)).get("transport_travel_config"),
                                  "parts": truck_parts(prep.geometry),
                                  "lead_m": lead, "retry_straight_m": lead + MissionCore.LEAD_RETRY_MARGIN_M},
                           home=prep.cfg.wait_pose, make=prep.jobs_factory)
@@ -2367,11 +2349,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
-            extra_options={**core_options(prep.settings, prep.rear_offset_m,
-                                          None if prep.lift is None else prep.lift.plan,
-                                          lead_retry=sources.client is Client.REAL,
-                                          insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
-                           **loaded_planning(prep.planner, kin)},
+            extra_options=core_options(prep.settings, prep.rear_offset_m,
+                                       None if prep.lift is None else prep.lift.plan,
+                                       lead_retry=sources.client is Client.REAL,
+                                       insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
