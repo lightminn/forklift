@@ -16,7 +16,6 @@ from collections import deque
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live import site_placements as sp
 from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
-from forklift_core.localization.slam_pose import compose
 from forklift_core.mission.targets import Pose
 from forklift_core.safety.pallet_permit import obb_overlap
 
@@ -590,10 +589,9 @@ class MapPlacement:
         core = loop.core
         if core.mission_kind == "B" or not self._is_put_down(core):
             return
-        at = getattr(core, "placed_pallet", None)
-        if at is not None:  # kept in odometry: under the correction of now, as the return's own plans read it
-            pose = [float(v) for v in compose(tuple(core._applied_now() or (0.0, 0.0, 0.0)),  # noqa: SLF001
-                                              tuple(at["pose_odom"]))]
+        at = core.placed_pose_now()
+        if at is not None:
+            pose = [float(v) for v in at]
         else:
             pose = None if self.drop is None else list(self.drop["pose"])
         if self.pallet is not None:
