@@ -94,6 +94,7 @@ from forklift_core.perception.bottom_deck_evidence import BottomDeckTarget
 from forklift_core.perception.pocket_detector import DetectorParams, ExpectedSite
 from forklift_core.localization.scan_docking import laser_points
 from forklift_core.localization.slam_pose import compose, invert
+from forklift_core.planning import other_pallets
 from forklift_core.planning import PlanResult, Rectangle, collision_free_pose
 from forklift_core.planning.pallet_mission import SearchBudget, failed_plan_reason
 from forklift_core.planning import Pose2D as PlanningPose
@@ -152,6 +153,12 @@ def blocked_by(plan) -> str:
 
 def named_failure(plan) -> str:
     return f"{blocked_by(plan)}{plan.status}"
+
+
+def out_of_time(plan) -> bool:
+    """A failed leg whose search ended with its time, not with no way (docs/plans/
+    2026-12-17-standing-detour-second-try.md 2.1)."""
+    return plan.status == "timeout" or bool((getattr(plan, "other_pallets", None) or {}).get("out_of_time"))
 
 
 def boxed_backoff_kwargs(options) -> dict:
@@ -10643,15 +10650,21 @@ class MissionCore:
         """The plan wait's motion test (4d-1): the safety speed's bound, or the speed, over 0.05 m/s."""
         return (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
 
+    def _grid_limit(self, site: str) -> float:
+        """The wait's limit from its first need: a standing replan's own (``_second_try``), ``GRID_WAIT_S`` else."""
+        sn = self.stop_need if site == "stop_replan" else None
+        return self.GRID_WAIT_S if sn is None else float(sn.get("limit_s", self.GRID_WAIT_S))
+
     def _grid_try(self, t: float, rear) -> None:
         need = self.grid_need
         sn_ = self.stop_need
+        limit_ = self._grid_limit(need.site)
         if (need.site == "stop_replan" and sn_ is not None and sn_.get("kind") == "blocked"
-                and t - float(self.grid_since) > self.GRID_WAIT_S):
+                and t - float(self.grid_since) > limit_):
             self._blocked_close(t, "timeout")  # 8.1 follow-up D3: on every wait branch, not the run's end
             return
         # the limit first (Codex PR-b round 1 P2-3): a grid ready only past it, or a re-ask after a late drop, ends too
-        self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
+        self.hooks.require(t - float(self.grid_since) <= limit_, f"grid_wait_timeout:{need.site}")
         if self._grid_ok(getattr(need, "newer_than", None)):
             if need.site == "stop_replan" and not self._stop_standing():
                 return  # PR-b 4+0 (Codex PR-b round 16 P2-1): submitted only on a stand, the same need waits
@@ -10905,23 +10918,46 @@ class MissionCore:
 
     STOP_DETOUR_S, STOP_ANSWER_S = 4.0, 1.0  # docs/plans/2026-12-17-other-pallets-as-obstacles.md
 
-    def _stop_world(self, scenario_, left_s: float = GRID_WAIT_S):
+    STOP_LONG_S, STOP_LONG_DETOUR = other_pallets.DETOUR_S, 0.75  # docs/plans/2026-12-17-standing-detour-second-try.md
+
+    def _stop_world(self, scenario_, left_s: float = GRID_WAIT_S, long: bool = False):
         """The stop replan's scenario; with other pallets in it, the ways round them have at most half of what is left
-        of the need's time (the retry may want the other half)."""
+        of the need's time (the retry may want the other half), the second try's most of it."""
         world = self.hooks.grid_world(scenario_)
         others = getattr(world, "others", None)
+        left_ = max(left_s, 0.0)
         return world if others is None else replace(
-            world, others=replace(others, budget_s=min(self.STOP_DETOUR_S, max(left_s, 0.0) / 2)))
+            world, others=replace(others, budget_s=left_ * self.STOP_LONG_DETOUR if long
+                                  else min(self.STOP_DETOUR_S, left_ / 2)))
+
+    def _second_try(self, sn: dict, short: bool, t: float) -> bool:
+        """A standing replan that failed for want of time with other pallets in its world is asked once more, now, its
+        limit ``STOP_LONG_S`` from the first need (docs/plans/2026-12-17-standing-detour-second-try.md). A blocked
+        need's only once a stand: five of them never stand that long each."""
+        row = sn["row"]
+        if not short or sn.get("limit_s") is not None:
+            return False
+        if sn.get("kind") == "blocked" and any(
+                r_ is not row and r_.get("second_try_s") is not None and r_["phase"] == row["phase"]
+                and math.hypot(r_["rear"][0] - row["rear"][0], r_["rear"][1] - row["rear"][1]) <= self.BLOCKED_RESET_M
+                for r_ in self.state.get("blocked_replans", ())):
+            return False
+        sn.update(limit_s=self.STOP_LONG_S, asked=False, retry_after_s=float(t), newer_than=None)
+        row["second_try_s"] = float(t)
+        return True
 
     def _stop_need_deadline(self, t: float) -> None:
         sn = self.stop_need
+        spent_ = t - sn["first_s"] > self._grid_limit("stop_replan")
         if sn.get("kind") == "blocked":
-            if t - sn["first_s"] > self.GRID_WAIT_S:
+            if spent_:
                 self._blocked_close(t, "timeout")  # 8.1 follow-up D3: the limit closes it, the mission goes on
             return
-        if t - sn["first_s"] > self.GRID_WAIT_S:
+        if spent_:
             sn["row"]["status"] = "timeout"
-        self.hooks.require(t - sn["first_s"] <= self.GRID_WAIT_S, "grid_wait_timeout:stop_replan")
+        names_ = sn["row"].get("blocking_pallets")
+        beside_ = f": blocked_by_pallet:{','.join(names_)}:" if names_ else ""
+        self.hooks.require(not spent_, f"grid_wait_timeout:stop_replan{beside_}")
 
     def _stop_need_tick(self, t: float, rear, truth_speed) -> SimpleNamespace:
         """job_hold with no plan out and no grid need: the stop need's own wait -- its 1 s motion watch, and the ask
@@ -10959,20 +10995,22 @@ class MissionCore:
         retry_ = () if blocked_ else ("invalid_start", "no_path")
         # with other pallets a search may be long: the whole answer keeps the need's limit (Codex PR B round 2 P2-4)
         # -- in the last moments half of what is left goes to the first way, none to ways round (round 3 P2-3)
-        rest_ = self.GRID_WAIT_S - (t - float(sn["first_s"]))
+        limit_ = float(sn.get("limit_s") or self.GRID_WAIT_S)
+        long_ = limit_ > self.GRID_WAIT_S  # the second try: a longer limit, most of it for the ways round
+        rest_ = limit_ - (t - float(sn["first_s"]))
         left_ = rest_ - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
-            payload = self._leg_payload("transport", self._stop_world(sc_, left_), start, hooks.grid_kwargs(None),
+            payload = self._leg_payload("transport", self._stop_world(sc_, left_, long_), start, hooks.grid_kwargs(None),
                                         retry_on=retry_)
         else:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
             sc_ = self._placed_world(sc_)
-            backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_, left_))
+            backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_, left_, long_))
             if blocked_:
-                backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_, left_), backoff_kw_)
-            payload = self._leg_payload("return", self._stop_world(sc_, left_), start,
+                backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_, left_, long_), backoff_kw_)
+            payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
         if getattr(payload["args"][0], "others", None) is not None:
@@ -10993,7 +11031,8 @@ class MissionCore:
         newest_ = getattr(hooks, "grid_newest_s", None)
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),
-                      ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_()})
+                      ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_(),
+                           "others": bool(getattr(getattr(payload["args"][0], "others", None), "pallets", ()))})
         if blocked_:
             self._note_blocked_submit(sn, payload, t)
 
@@ -11006,15 +11045,20 @@ class MissionCore:
         live = value["result"]
         row = sn["row"]
         row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status})
+        row.pop("blocking_pallets", None)  # the last answer's only
+        if not live.success:
+            names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
+            if names_:
+                row["blocking_pallets"] = list(names_)
+            if self.stop_need is sn and p.ctx.get("others") and self._second_try(
+                    sn, out_of_time(live) or bool(value.get("late")), t):
+                return
         if sn.get("kind") == "blocked" and self.stop_need is sn:
             # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission
             if not live.success:
                 backoff_ = getattr(live, "start_backoff", None)
                 if backoff_ is not None:
                     row["start_backoff"] = dict(backoff_)  # how far back it looked, what was in the way
-                names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
-                if names_:
-                    row["blocking_pallets"] = list(names_)
                 self._blocked_close(t, str(live.status))
                 return
             if value.get("same_path"):
@@ -11023,6 +11067,8 @@ class MissionCore:
         if not live.success:
             if self.stop_need is sn:
                 sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=p.ctx.get("grid_newest_s"))
+                if sn.get("limit_s") is not None:
+                    sn["limit_s"] = self.GRID_WAIT_S  # the one longer try is spent: the ten seconds again
             return
         phase = sn["phase"]
         paths[phase] = live
@@ -11391,7 +11437,8 @@ class MissionCore:
             if adopt:
                 self._grid_try(t, rear)
             else:  # the limit still runs (Codex impl round 1 P2-3); only the ask waits for the wait's end
-                hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{self.grid_need.site}")
+                hooks.require(t - float(self.grid_since) <= self._grid_limit(self.grid_need.site),
+                              f"grid_wait_timeout:{self.grid_need.site}")
             return SimpleNamespace(hold=True)
         if p is None and self.withdraw_guard is not None:
             if not adopt:

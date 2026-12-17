@@ -932,7 +932,8 @@ def test_the_next_pallet_goes_in_the_same_operating_run(mcu_model, tmp_path):
             assert r["t"] == "ack", r
             c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == r["control_gen"], 5)
             drop = c.status["placement"]["drop"]["pose"]
-            assert c.ask("place", item="drop", id="D-S10", pose=[drop[0], drop[1] + 0.8, drop[2]])["t"] == "ack"
+            # beside the first one: 0.8 m behind it (0.2 m between them) the planner has no way past it, in 300 s neither
+            assert c.ask("place", item="drop", id="D-S10", pose=[drop[0] - 0.8, drop[1], drop[2]])["t"] == "ack"
             carry(_register(c), 2)
             run.bridge.closing()
             code = run.finish(signal.SIGINT, timeout=60)
