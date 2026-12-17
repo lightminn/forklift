@@ -116,3 +116,21 @@ def test_the_loops_own_slow_count_is_told_beside_the_recount():
     assert ti.summary(rows)["ticks"]["three_in_a_row"] == 1 and ti.summary(rows)["loop_slow"] == {"times": 0, "most_in_60_s": 0}
     rows += [{"t": "warning", "kind": "loop_slow", "count": n} for n in (1, 2, 1)] + [{"t": "warning", "kind": "start_off_tape", "count": 9}]
     assert ti.summary(rows)["loop_slow"] == {"times": 3, "most_in_60_s": 2}
+
+
+def test_the_obstacle_maps_times_are_told_with_and_without_a_planning_map(tmp_path, capsys):
+    rows = [{"t": "head", "kernels": {"mode": "numba", "warm_up_s": 1.0}}] + ticks([20, 20]) + [
+        {"t": "layer_compute", "ms": ms, "planning": p, "scan_id": k, "first_use_ms": f}
+        for k, (ms, p, f) in enumerate([(30.0, True, 60.0), (40.0, True, 70.0), (120.0, True, 150.0), (9.0, False, None)])
+    ] + [{"t": "slow_hold", "event": e, "why_held": "layer_overdue"} for e in ("start", "end")] + [
+        {"t": "slow_hold", "event": "start", "why_held": "loop_slow"}]
+    m = ti.summary(rows)["maps"]
+    assert m["planning"] == {"n": 3, "compute": {"p50_ms": 40.0, "max_ms": 120.0, "over_100ms": 1},
+                             "first_use": {"p50_ms": 70.0, "max_ms": 150.0, "over_100ms": 1}}
+    assert m["plain"]["n"] == 1 and m["plain"]["first_use"] is None and m["waits_over_1_s"] == 1
+    path = tmp_path / "run.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    assert ti.main([str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "during a mission: 3 computations, computing p50 40.0 max 120.0 ms (over 0.1 s 1)" in out
+    assert "late for over a second while driving: 1 times; kernels numba" in out

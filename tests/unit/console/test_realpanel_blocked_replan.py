@@ -60,6 +60,9 @@ out.wait = P.runWarningRows({...st([]), plan_wait: {phase: "return_home", since_
 out.waitPlan = P.runWarningRows({...st([]), plan_wait: {phase: "transport", since_s: 7.2, detour: false, limit_s: null}});
 out.blocked = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 22.4, limit_s: 60}});
 out.slam = P.runWarningRows({...st([]), slam_wait: {since_s: 2.4, limit_s: 5}});
+out.map = P.runWarningRows({...st([]), layer_wait: {since_s: 3.2, limit_s: 10, scans: true},
+  slow_hold: {since_s: 2.2, limit_s: 10, in_window: 1}});
+out.mapNoScan = P.runWarningRows({...st([]), layer_wait: {since_s: 3.2, limit_s: 10, scans: false}});
 out.slow = P.runWarningRows({...st([{kind: "loop_slow", mission_id: 2, count: 3, window_s: 60, phase: "transport"}]),
   slow_hold: {since_s: 0.6, limit_s: 10, in_window: 3}});
 out.otherMission = P.runWarningRows(st([
@@ -148,6 +151,12 @@ def test_a_wait_for_the_position_says_how_long_and_that_the_truck_stands(tmp_pat
     rows = run(tmp_path)["slam"]
     assert [r["key"] for r in rows] == ["slam_wait"]
     assert rows[0]["text"] == "위치 계산을 기다리는 중 2 s / 5 s · 그동안 차는 서 있습니다"
+
+
+def test_a_wait_for_the_obstacle_map_is_one_line_and_tells_a_silent_lidar_apart(tmp_path):
+    got = run(tmp_path)
+    assert [r["text"] for r in got["map"]] == ["장애물 지도 계산을 기다리는 중 3 s / 10 s · 그동안 차는 서 있습니다"]
+    assert [r["text"] for r in got["mapNoScan"]] == ["라이다 스캔을 기다리는 중 3 s / 10 s · 그동안 차는 서 있습니다"]
 
 
 def test_a_slow_program_says_the_truck_stands_and_how_often(tmp_path):
