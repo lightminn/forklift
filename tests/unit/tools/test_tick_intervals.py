@@ -57,3 +57,45 @@ def test_a_cut_record_is_still_summed_and_says_so(tmp_path, capsys):
 def test_no_tick_is_no_result(tmp_path):
     (tmp_path / "run.jsonl").write_text('{"t": "head"}\n')
     assert ti.main([str(tmp_path / "run.jsonl")]) == 2
+
+
+def test_a_limit_is_compared_in_the_loops_own_nanoseconds():
+    t = ti.summary(ticks([0.030000001] * 3 + [0.060000001]))["ticks"]
+    assert (t["over_30ms"], t["over_60ms"], t["three_in_a_row"]) == (4, 1, 1)
+
+
+def test_the_median_and_p99_are_numpys():
+    t = ti.summary(ticks([0.02] * 99 + [0.12]))["ticks"]
+    assert t["p50_ms"] == 20.0 and t["p99_ms"] == 21.0
+    assert ti.summary(ticks([0.02, 0.08]))["ticks"]["p50_ms"] == 50.0
+
+
+def test_a_dropped_row_breaks_a_row_of_three_and_is_counted():
+    rows = ticks([0.04, 0.04, 0.02, 0.04])
+    del rows[3]
+    t = ti.summary(rows)["ticks"]
+    assert t["three_in_a_row"] == 0 and t["rows_missing"] == 1
+
+
+def test_a_long_interval_tells_what_the_run_was_doing_before_it():
+    rows = ticks([0.02, 0.08])
+    rows[-1].update(permit="LATCHED", branch="emergency", reason="loop_slow")
+    top = ti.summary(rows)["longest"][0]
+    assert top["permit_before"] == "DRIVING" and top["permit"] == "LATCHED" and top["reason"] == "loop_slow"
+
+
+def test_one_tick_gives_no_interval_and_no_result(tmp_path):
+    (tmp_path / "run.jsonl").write_text(json.dumps(ticks([])[0]) + "\n")
+    assert ti.main([str(tmp_path / "run.jsonl")]) == 2
+
+
+def test_the_longest_collection_and_the_memory_are_told():
+    """Lead 2026-12-18: whether the 208 ms collection is gone, and how fast the process grows."""
+    rows = ticks([0.02]) + [{"t": "pause", "kind": "gc", "host_ns": 1, "ms": 6.5, "generation": 2},
+                            {"t": "pause", "kind": "gc", "host_ns": 2, "ms": 38.4, "generation": 2},
+                            {"t": "pause", "kind": "fsync", "host_ns": 2, "ms": 99.0}]
+    rows += [{"t": "memory", "host_ns": int(h * 3600e9), "rss_mb": m} for h, m in ((1.0, 200.0), (1.5, 230.0), (2.0, 210.0))]
+    r = ti.summary(rows)
+    assert r["gc"] == {"over_5ms": 2, "max_ms": 38.4}
+    assert r["memory"] == {"first_mb": 200.0, "last_mb": 210.0, "max_mb": 230.0, "hours": 1.0, "mb_per_hour": 10.0}
+    assert ti.summary(ticks([0.02]))["gc"] == {"over_5ms": 0, "max_ms": None} and ti.summary(ticks([0.02]))["memory"] is None

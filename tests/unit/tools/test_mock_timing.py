@@ -1,0 +1,134 @@
+"""tools/hwday/mock_timing.sh with mock_timing_pack.sh (docs/plans/2026-12-17-jetson-loop-timing.md): a packed day unpacks
+into the copy and runs there; the repository itself is never written; a day that hangs is ended and still summed."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+TOOLS = REPO / "tools" / "hwday"
+TICKS = [{"t": "tick", "ns": 10**9 + k * 20_000_000, "interval_s": 0.02 if k else None, "branch": "auto", "phase": "approach",
+          "permit": "DRIVING", "elapsed_s": 0.001} for k in range(4)]
+RECORD = "\n".join(json.dumps(r) for r in TICKS) + "\n"
+
+
+def tree(tmp_path, ops, modules=True):
+    repo = tmp_path / "repo"
+    for d in ("config/real/site", "tools/hwday", "tests/integration/mock_day", "deploy/slurm"):
+        (repo / d).mkdir(parents=True)
+    (repo / "config/real/vehicle.yaml").write_text("a: 1\n")
+    (repo / "config/real/site/blank.yaml").write_text("b: 1\n")
+    shutil.copy(TOOLS / "tick_intervals.py", repo / "tools/hwday/")
+    (repo / "tests/integration/mock_day/copy_day.sh").write_text('mkdir -p "$2"\n')
+    (repo / "deploy/slurm/mock_ops.sbatch").write_text(ops)
+    day = tmp_path / "day"
+    (day / "j/home/maps").mkdir(parents=True)
+    shutil.copytree(repo, tmp_path / "day_repo")
+    (tmp_path / "day_repo/config/real/vehicle.yaml").write_text("a: mock\n")
+    (tmp_path / "day_repo/config/real/site/blank.yaml").write_text("b: mock\n")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for c in ("docker", "cmake", "cc", "ss"):
+        (bin_ / c).write_text("#!/bin/sh\nexit 0\n")
+        (bin_ / c).chmod(0o755)
+    py = bin_ / "py"
+    py.write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
+    py.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "VENV_PY": str(py), "PACK_PYLIB": "0"}
+    with open(tmp_path / "day.tar", "wb") as f:
+        subprocess.run(["bash", str(TOOLS / "mock_timing_pack.sh"), str(day / "j"), str(tmp_path / "day_repo"), "bundled"],
+                       stdout=f, check=True, env=env)
+    (tmp_path / "out").mkdir()
+    return repo, env
+
+
+def timed(tmp_path, repo, env, **more):
+    return subprocess.run(["bash", str(TOOLS / "mock_timing.sh"), str(repo), str(tmp_path / "day.tar"), str(tmp_path / "out")],
+                          capture_output=True, text=True, env={**env, **more}, timeout=90, stdin=subprocess.DEVNULL)
+
+
+RAN = f"""cat config/real/vehicle.yaml config/real/site/blank.yaml > "$1/config"
+mkdir -p "$1/home/hwday/operating/run_1"
+cat > "$1/home/hwday/operating/run_1/run.jsonl" <<'R'
+{RECORD}R
+"""
+
+
+def test_a_packed_day_runs_on_the_copys_own_settings(tmp_path):
+    repo, env = tree(tmp_path, RAN + 'printf "operate\\t0\\t5\\n" > "$1/steps.tsv"\n')
+    p = timed(tmp_path, repo, env)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (tmp_path / "out/mock/day/config").read_text() == "a: mock\nb: mock\n"
+    assert (repo / "config/real/vehicle.yaml").read_text() == "a: 1\n"
+    assert json.loads((tmp_path / "out/loop_ticks.json").read_text())["ticks"]["n"] == 4
+
+
+def test_a_link_in_the_settings_is_refused_before_anything_is_written(tmp_path):
+    repo, env = tree(tmp_path, RAN)
+    outside = tmp_path / "real.yaml"
+    outside.write_text("real\n")
+    (repo / "config/real/vehicle.yaml").unlink()
+    (repo / "config/real/vehicle.yaml").symlink_to(outside)
+    p = timed(tmp_path, repo, env)
+    assert p.returncode == 2 and outside.read_text() == "real\n", p.stdout + p.stderr
+
+
+def test_a_day_that_does_not_end_is_ended_and_summed(tmp_path):
+    ops = RAN + f"""export HOME="$1/home"
+trap 'wait' TERM
+{sys.executable} -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)' &
+echo $! > "$1/child"
+wait
+"""
+    repo, env = tree(tmp_path, ops)
+    t0 = time.monotonic()
+    p = timed(tmp_path, repo, env, MOCK_TIMING_LIMIT_S="3", MOCK_TIMING_GRACE_S="2")
+    assert time.monotonic() - t0 < 40 and p.returncode == 3, p.stdout + p.stderr  # not completed, its ticks a result
+    assert (tmp_path / "out/loop_ticks.json").exists()
+    child = int((tmp_path / "out/mock/day/child").read_text())
+    state = Path(f"/proc/{child}/stat")
+    assert not state.exists() or state.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+
+
+def test_the_packed_modules_stand_in_where_the_python_has_no_pytest(tmp_path):
+    """The Jetson's .venv is installed without the test extra (jetson_setup.sh)."""
+    repo, env = tree(tmp_path, RAN + '"$VENV_PY" -c "import pytest; print(pytest.HERE)" > "$1/which" && printf "operate\\t0\\t5\\n" > "$1/steps.tsv"\n')
+    bare = tmp_path / "bin/py"
+    bare.write_text(f'''#!/bin/sh
+exec {sys.executable} -c 'import sys, runpy
+class No:
+    def find_spec(self, name, path=None, target=None):
+        if name == "pytest" and not any("pylib" in p for p in sys.path): raise ModuleNotFoundError(name)
+sys.meta_path.insert(0, No()); a = sys.argv[1:]
+if a[0] == "-c": sys.argv = ["-c", *a[2:]]; exec(a[1], {{"__name__": "__main__"}})
+elif a[0] == "-": sys.argv = a; exec(sys.stdin.read(), {{"__name__": "__main__"}})
+else: sys.argv = a; runpy.run_path(a[0], run_name="__main__")' "$@"
+''')
+    t = tmp_path / "t"
+    t.mkdir()
+    subprocess.run(["tar", "-xf", str(tmp_path / "day.tar"), "-C", str(t)], check=True)
+    assert timed(tmp_path, repo, env).returncode == 2  # nothing packed: said so, nothing run
+    shutil.rmtree(tmp_path / "out")
+    (tmp_path / "out").mkdir()
+    (t / "pylib").mkdir()
+    (t / "pylib/pytest.py").write_text("HERE = 'packed'\n")
+    subprocess.run(["tar", "-czf", str(tmp_path / "day.tar"), "-C", str(t), *[p.name for p in t.iterdir()]], check=True)
+    p = timed(tmp_path, repo, env)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (tmp_path / "out/mock/day/which").read_text() == "packed\n"
+
+
+@pytest.mark.parametrize("what", ["taken", "foreign"])
+def test_the_mock_hub_speaks_to_no_other_hub(what):
+    """A hub already on the ports would be asked to operate (Codex 2026-12-18)."""
+    text = (REPO / "deploy/slurm/mock_ops.sbatch").read_text()
+    before = text.index("the ports are taken") if what == "taken" else text.index("is not this day's hub")
+    assert before < text.index('step hub_operating')
+    if what == "taken":
+        assert before < text.index("world.py")

@@ -103,12 +103,13 @@ collect() {
     || echo "plan_time.json missing or broken (no plan times)" | tee -a "$log"
   [[ -s "$RUN/loop_ticks.txt" ]] && tee -a "$log" < "$RUN/loop_ticks.txt"
   /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/loop_ticks.json" 2>/dev/null \
-    || echo "loop_ticks.json missing or broken (no loop timing; $RUN/mock_timing.log)" | tee -a "$log"
+    || { echo "loop_ticks.json missing or broken (no loop timing; $RUN/mock_timing.txt, mock_timing.log)" | tee -a "$log"; no_ticks=1; }
   if echo "$st" | grep -q '^hub_after ' && ! echo "$st" | grep -q '^hub_after ok'; then
     echo "THE HUB DID NOT COME BACK: $(echo "$st" | grep '^hub_after ')" | tee -a "$log"; return 1
   fi
   rc="$(echo "$st" | sed -n 's/^JOB_EXIT \([0-9]*\)$/\1/p' | tail -1)"
   [[ "$rc" == 0 ]] || { echo "the job ended ${rc:-without JOB_EXIT} (its log: $RUN/job.log)" | tee -a "$log"; return 1; }
+  [[ -z "${no_ticks:-}" ]] || return 1  # the job wrote it and it did not come whole: collect again
 }
 
 if [[ "$1" == collect ]]; then
