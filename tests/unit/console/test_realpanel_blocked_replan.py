@@ -59,6 +59,7 @@ out.pastPallet = P.runWarningRows(st([{kind: "other_pallet_close", pallets: ["P2
 out.wait = P.runWarningRows({...st([]), plan_wait: {phase: "return_home", since_s: 23.4, detour: true, limit_s: 60}});
 out.waitPlan = P.runWarningRows({...st([]), plan_wait: {phase: "transport", since_s: 7.2, detour: false, limit_s: null}});
 out.blocked = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 22.4, limit_s: 60}});
+out.slam = P.runWarningRows({...st([]), slam_wait: {since_s: 2.4, limit_s: 5}});
 out.otherMission = P.runWarningRows(st([
   {kind: "obstacle_replan", mission_id: 1, phase: "return_home", stage: "asked", count: 1}], {}, 3));
 console.log(JSON.stringify(out));
@@ -139,3 +140,9 @@ def test_a_standing_search_shows_what_it_does_and_how_long(tmp_path):
 def test_the_wait_before_a_blocked_way_is_counted_to_its_end(tmp_path):
     (row,) = run(tmp_path)["blocked"]
     assert "앞이 막혀 기다리는 중 22 s / 60 s" in row["text"] and "팔레트 접근" in row["text"]
+
+
+def test_a_wait_for_the_position_says_how_long_and_that_the_truck_stands(tmp_path):
+    rows = run(tmp_path)["slam"]
+    assert [r["key"] for r in rows] == ["slam_wait"]
+    assert rows[0]["text"] == "위치 계산을 기다리는 중 2 s / 5 s · 그동안 차는 서 있습니다"

@@ -794,6 +794,10 @@ class RealLoop:
             # the tracker's received stamp aged past the limit before the readiness's first-beam evidence did: this
             # tick's pose was read as the wait's, so its output is the wait frame too
             why = "wait:slam_stale"
+        if why is None and stage == "drive" and self._stale_read and self._start_standing():
+            # the same before the ARM, and after a silence of the scans whose answer is not yet a new one (Codex
+            # 2026-12-17): no ARM is asked or written on it -- the start's retry waits
+            why = SLAM_OLD
         if why == "wait:slam_stale":
             # plan 2.4: the wait's timer from where it is first met (the write boundary's observed instant there)
             self._stale_wait_note(int(now_ns if observed_ns is None else observed_ns))
@@ -1687,6 +1691,8 @@ class RealLoop:
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "plan_wait": self._plan_wait_view(self._t(now_ns)),
+            "slam_wait": None if self._stale_wait is None else {
+                "since_s": max(0.0, (int(now_ns) - self._stale_wait["since_ns"]) / 1e9), "limit_s": self.STALE_WAIT_S},
             "blocked_wait": self.core.blocked_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
@@ -4415,6 +4421,10 @@ class RealLoop:
             submit_check=(lambda q: self._operating_submit_refusal(q, now_ns)) if self.operating else None,
             submit_first=None if self.recognition is None else self._recognition_submit_refusal)
         self._submit_warnings(t)  # refusal bundle 2 (plan 2.1): on the mission the apply accepted
+        if self._stop_kind != "none" and core.commands.status == "accepted":
+            # a stop (the operator lost included) ends a preparation in ``commands.apply``; one still waiting for its
+            # planning map ends here the same way, before its pose is read or its SLAM wait goes on (Codex 2026-12-17)
+            core.commands.terminate("failed", t, "prepare:stopped" if self._stop_kind == "preempt" else "prepare:paused")
         self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1): after the batch's requests and the end's collection
         if self.fatal_source is not None:
             # 6a-2b (design 10.5): a source call made by the console's requests (relocalize, request_processed); the
@@ -6620,14 +6630,22 @@ class RealLoop:
         that read -- ``outputs_closed`` and the extract allowance stay as they are)."""
         return bool(self.outputs_closed or self._stale_read)
 
+    def _stale_wait_stage(self) -> bool:
+        """Driving under a running mission, or standing with the permit off while one is prepared (lead 2026-12-17,
+        ws1 job 29826: a pause of the SLAM's answers before the start cancelled the mission). Between the adoption and
+        the ARM the start's own retry waits (row 10)."""
+        status, permit = self.core.commands.status, self.permit.state
+        return (status == "running" and permit in (ra.READY, ra.DRIVING)) or (
+            status in ("accepted", "preparing") and permit == ra.OFF)
+
     def _stale_wait_eligible(self) -> bool:
         """Plan 2.4: a stale answer may wait (rather than latch) -- the real source's epochs, driving under a running
         mission, SLAM not bypassed, the tracker past its warm-up with a correction, a processed reply seen in this
         epoch, and a timer (if any) of this mission and epoch."""
-        if not self._epoch_mode or self._bypassed("slam") or self.permit.state not in (ra.READY, ra.DRIVING):
+        if not self._epoch_mode or self._bypassed("slam"):
             return False
         cmds = self.core.commands
-        if cmds.status != "running" or cmds.mission_id is None or self._fresh_ns is None:
+        if not self._stale_wait_stage() or cmds.mission_id is None or self._fresh_ns is None:
             return False
         tr = self._tracker()
         if tr is None or getattr(tr, "applied", None) is None or getattr(tr, "mode", None) not in (
@@ -6658,11 +6676,12 @@ class RealLoop:
         w = self._stale_wait
         if w is None:
             return False
-        if self.core.commands.mission_id != w["mission_id"] or self.core.commands.status != "running":
+        if self.core.commands.mission_id != w["mission_id"] \
+                or self.core.commands.status not in ("accepted", "preparing", "running"):
             self._stale_wait_drop(now_ns, "mission")
         elif self.epoch != w["epoch"]:
             self._stale_wait_drop(now_ns, "epoch")
-        elif self.permit.state not in (ra.READY, ra.DRIVING):
+        elif not self._stale_wait_stage():
             self._stale_wait_drop(now_ns, f"permit_{self.permit.state.lower()}")
         w = self._stale_wait
         return w is not None and int(now_ns) >= w["deadline_ns"]
@@ -6743,13 +6762,16 @@ class RealLoop:
         self._stale_wait_drop(now_ns, "fresh")
         return False
 
+    def _start_standing(self) -> bool:
+        """An adopted mission whose ARM has not gone out, its pose from the real source."""
+        return (self._epoch_mode and self.core.commands.status == "running" and not self._bypassed("slam")
+                and (self.permit.state == ra.OFF or (self.permit.state == ra.ARMING and not self.permit.arm_written)))
+
     def _start_pose_old(self, now_ns: int, t: float) -> bool:
         """Row 10: the adopted mission stands before its ARM and the SLAM answer is old: the control pose is read closed
         (the wheels are off, the odometry carries it) so that the start's retry judges it, not the read's exception."""
-        cmds, tr = self.core.commands, self._tracker()
-        return (self._epoch_mode and cmds.status == "running" and not self._bypassed("slam") and tr is not None
-                and getattr(tr, "applied", None) is not None
-                and (self.permit.state == ra.OFF or (self.permit.state == ra.ARMING and not self.permit.arm_written))
+        tr = self._tracker()
+        return (self._start_standing() and tr is not None and getattr(tr, "applied", None) is not None
                 and self._stale_now(now_ns, t))
 
     def mark_fatal(self, why: str, exc=None) -> None:
