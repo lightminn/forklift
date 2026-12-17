@@ -8,6 +8,7 @@ an easy place and one near the zone's edge (a server's 2 s and 16 s). A measurem
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import sys
@@ -33,11 +34,11 @@ PLACES = {"easy": ((3.6, 0.0, 0.0), (4.0, -1.5, DOWN)),
           "edge": ((5.4, -1.7, 0.0), (4.0, -1.5, DOWN))}
 
 
-def plan(pallet, drop, geometry, occupancy, cap, margin):
+def plan(pallet, drop, geometry, occupancy, cap, margin, loaded):
     config = make_transport_planner_config(curvature_limit_inv_m=cap, **({} if margin is None else {"margin_ratio": margin}))
     begun = time.monotonic()
     _, got = pc.check_route(pallet, drop, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), geometry=geometry, bounds=BOUNDS,
-                            occupancy=occupancy, planner=config)
+                            occupancy=occupancy, planner=config, loaded=dataclasses.replace(config, margin_ratio=loaded))
     wall = time.monotonic() - begun
     legs = {n: margin_record(getattr(got, n)) for n in ("approach", "transport", "return_home")
             if getattr(got, n, None) is not None}
@@ -60,8 +61,10 @@ def main(argv=None) -> int:
     empty = OccupancyGrid(BOUNDS.x_min_m, BOUNDS.y_min_m, 0.05, np.zeros(shape, bool))
     share, rows = rr.planning_margin_ratio(vehicle.steering, cap), []
     for name in a.places.split(","):
-        for margin in (None, share):
-            rows.append({"place": name, "margin_ratio": margin, **plan(*PLACES[name], geometry, empty, cap, margin)})
+        # no room; the run's own without a loaded compensation (the carry without room); room on every leg
+        for margin, loaded in ((None, None), (share, None), (share, share)):
+            rows.append({"place": name, "margin_ratio": margin, "loaded_margin_ratio": loaded,
+                         **plan(*PLACES[name], geometry, empty, cap, margin, loaded)})
             print(json.dumps(rows[-1]), flush=True)
     if a.json:
         a.json.write_text(json.dumps({"cap_inv_m": cap, "rows": rows}, indent=1) + "\n")

@@ -108,7 +108,7 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
         record.update(assembled=False, refused=err.reasons)
         _write(record, out)
         return 2
-    plan = rr.check_plan(cfg, planner, geometry, occupancy)
+    plan = rr.check_plan(cfg, planner, geometry, occupancy, rr.loaded_planning(planner, kin))
     record.update(asm.assembly_record(core, cfg, {"planner": cap, "tracker": cap, "preview": cap}),
                   assembled=True, check_plan=plan.status, ready="not_ready:link:no_state (dry assembly)")
     written = _write(record, out)

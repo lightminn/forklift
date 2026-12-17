@@ -5,6 +5,7 @@ unknown contact side, and the outline margin check of D1."""
 import copy
 import math
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -267,3 +268,31 @@ def test_an_auto_range_without_the_room_is_planned_as_before():
     for k in (0.001, 0.01, 0.02):
         assert planning_margin_ratio(s, k) is None, k
     assert 0.0 < planning_margin_ratio(s, 0.1) < 1.0
+    # the table itself ending there, on both sides or one (round 2 P2-3): off the table there is no curvature to take
+    for low, high in ((0.014, 0.014), (0.014, 0.23), (0.23, 0.014)):
+        table = replace(s, kind="table", angles_rad=(-low, 0.0, high), curvatures_inv_m=(-low / 1.5, 0.0, high / 1.5))
+        assert planning_margin_ratio(table, min(low, high) / 1.5 * 0.9) is None
+
+
+def test_the_map_and_the_start_check_the_route_the_truck_will_drive(monkeypatch):
+    """Codex 2026-12-17 round 2 P2-2: the carry without a loaded compensation is planned without the room, so the map's
+    route and ``check_plan`` are too (7.998 m shown against 7.699 m driven)."""
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning import placement_check as pc
+
+    _, _, planner, _, loaded = _planned(EMPTY)
+    want = {"transport_travel_config": loaded["loaded_travel_config"]}
+    assert rr.loaded_route(loaded) == want and rr.loaded_route({}) == {}
+    seen = []
+    monkeypatch.setattr(pm, "plan_transport", lambda *a, **k: seen.append(k) or pm.MissionPlan(False, "x:y"))
+    monkeypatch.setattr(pc, "plan_transport", pm.plan_transport)
+    monkeypatch.setattr(rr.asm, "scenario_of", lambda cfg: pm.TransportScenario(
+        0, pm.Pose2D(0, 0, 0), pm.PalletSite(2, 0, 0), pm.PalletSite(3, 1, 0), (), pm.Bounds(-1, 4, -1, 4)))
+    cfg = SimpleNamespace(check_pallet_pose=(2, 0, 0), destination=(3, 1, 0), start_rear=(0, 0, 0), wait_pose=(0, 0, 0))
+    rr.check_plan(cfg, planner, pm.SyntheticMissionGeometry(), None, loaded)
+    pc.check_route((2, 0, 0), (3, 1, 0), (0, 0, 0), (0, 0, 0), geometry=None, bounds=None, occupancy=None,
+                   planner=planner, loaded=want["transport_travel_config"])
+    assert [k["transport_travel_config"] for k in seen] == [want["transport_travel_config"]] * 2
