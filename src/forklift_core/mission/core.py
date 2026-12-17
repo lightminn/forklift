@@ -59,6 +59,7 @@ import json
 import math
 import time
 import dataclasses
+from collections import deque
 from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
 
@@ -118,6 +119,8 @@ OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-g
 NEAR_LOOSE_DEADLINE_MARGIN_S = OBSERVE_END_STAND_S + 1.0 + 1.0
 STALL_REPLANS = 2  # the stall replans per mission (transport and return; #117's R2 band reads the same count)
 REAL_PROGRESS_WARN_PHASES = ("transport", "return_home")  # #23 C2 (lead 2026-12-07): progress judgements warn here on the real core
+PROGRESS_LIMIT_S = 60.0  # work time without a metre nearer (near the pallet on the real core: TRACKING_GOES_ON_M)
+BLOCKED_SHOWN_S = 5.0  # a shorter stand before a blocked way is not told
 TRACKING_GOES_ON_M = 0.05  # nearer by this in a stretch of the time limit: a slow approach or insert, not a standing one
 CLEAR_OUT_BUDGET_M = 1.0  # plan D4b: the most a cancelled truck backs out to where the next preparation can start
 CLEAR_OUT_MARGIN_M = 0.08  # its end: clear with the arrival and tracking tolerances (0.03 + 0.008 + 0.02 rad x 1.66 m)
@@ -3142,7 +3145,8 @@ class MissionCore:
         # (a restart-confirmation tick neither counts nor resets the blocked stop: the raw limit allowed a restart)
         if self.real_transport_core() and not gate_only:
             # 8.1 follow-up D1: the real core's own accumulated hold (blocked_ticks stays the Isaac runner's)
-            self._blocked_tick(t, rear, bool(acting and obstacle_hold and why == "occupied"))
+            blocked_now_ = bool(acting and obstacle_hold and why == "occupied")
+            self._blocked_tick(t, rear, blocked_now_)
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
         # #23 C1: on the real core one baseline per installed tracker (a held reference, compared by identity, kept
@@ -3153,8 +3157,25 @@ class MissionCore:
             watch.update(phase=ms.phase, best_m=progress_left, since_s=t)
             if self.real_transport_core():
                 self._progress_tracker = trackers[ms.phase]
-        stalled_ = options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > 60.0
-        if stalled_ and self.real_transport_core() and ms.phase in REAL_PROGRESS_WARN_PHASES:
+                self._near_trail, self._blocked_since_s = deque(), None
+        if self.real_transport_core() and not gate_only:
+            if not stopped_now or self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0:
+                self._blocked_since_s = None
+            if blocked_now_:
+                self._blocked_seen_s = float(t)
+                if stopped_now and self._blocked_since_s is None:
+                    self._blocked_since_s = float(t)
+        stalled_ = options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
+        goes_on_ = ms.phase in REAL_PROGRESS_WARN_PHASES
+        if self.real_transport_core() and ms.phase in ("approach", "insert"):
+            # lead 2026-12-17: near the pallet a slow truck is warned and goes on; less than ``TRACKING_GOES_ON_M``
+            # nearer over the last minute is the end, and so is a minute at rest before a blocked way (an applied SLAM
+            # correction moves the pose, not the truck)
+            goes_on_ = self._near_goes_on(t, trackers[ms.phase].here_to_goal_m()) and not (
+                self._blocked_since_s is not None
+                and self.commands.work_elapsed(self._blocked_since_s, t) > PROGRESS_LIMIT_S)
+            stalled_ = stalled_ or (options.grid_planning and acting and not goes_on_)
+        if stalled_ and self.real_transport_core() and goes_on_:
             # #23 C2: on the real truck a missing progress in transport / return_home is shown and recorded, the watch
             # restarts from now, and the run goes on under its stopping protections (no replan asked from here: its
             # grid wait would be a new end and it would spend the stop replans a measured cusp stop needs)
@@ -3168,6 +3189,8 @@ class MissionCore:
                 key=(ms.phase, float(watch["since_s"])))
             watch.update(phase=ms.phase, best_m=progress_left, since_s=t)
         else:
+            if stalled_ and self.blocked_wait(t) is not None:
+                hooks.require(False, f"obstacle_no_progress in {ms.phase}: blocked")  # the way ahead, for the operator
             hooks.require(not stalled_, f"obstacle_no_progress in {ms.phase}")
         self.permit_stop_tick(t, rear, allowed, why, acting, gate_only=gate_only)
         if getattr(self, "_exit_latch", None) is not None:
@@ -3699,6 +3722,43 @@ class MissionCore:
         if elapsed >= limit:
             self.hooks.dump_tracking("timeout", ms.last_tracking)
         self.hooks.require(elapsed < limit, f"Tracking timeout in {ms.phase}")
+
+    _blocked_seen_s = None  # the last tick an occupied cell held the wheels (the real core)
+    _blocked_since_s = None  # at rest before an occupied way since then, without a second's gap
+    _near_trail = ()  # near the pallet, (when, way left from where the truck was) over the last minute of work time
+
+    def _near_goes_on(self, t: float, here: float | None) -> bool:
+        """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last
+        ``PROGRESS_LIMIT_S`` of work time (True while that much time is not noted yet)."""
+        trail = self._near_trail
+        if here is not None:
+            trail.append((float(t), float(here)))
+        if not trail:
+            return True
+        while len(trail) > 1 and self.commands.work_elapsed(trail[1][0], t) >= PROGRESS_LIMIT_S - 1e-6:
+            trail.popleft()
+        now_ = trail[-1][1] if here is None else float(here)
+        return self.commands.work_elapsed(trail[0][0], t) < PROGRESS_LIMIT_S - 1e-6 \
+            or trail[0][1] - now_ >= TRACKING_GOES_ON_M - 1e-9
+
+    def blocked_wait(self, t: float) -> dict | None:
+        """The truck of the real core stands before an occupied way that ends the mission: the phase, the work time
+        counted towards that end, and its limit. None in the phases that go on, and for a stand just begun."""
+        ms, watch = self.ms, (self.obstacle or {}).get("progress") or {}
+        if (self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0 or watch.get("phase") != ms.phase
+                or ms.phase in REAL_PROGRESS_WARN_PHASES):
+            return None
+        since_, trail = watch["since_s"], self._near_trail
+        if ms.phase in ("approach", "insert") and trail:
+            since_ = trail[-1][0]  # back to where the truck was not yet within TRACKING_GOES_ON_M of here
+            for when_, left_ in reversed(trail):
+                if left_ - trail[-1][1] >= TRACKING_GOES_ON_M - 1e-9:
+                    break
+                since_ = when_
+        if self._blocked_since_s is not None:
+            since_ = min(since_, self._blocked_since_s)
+        waited_ = float(self.commands.work_elapsed(since_, t))
+        return None if waited_ < BLOCKED_SHOWN_S else {"phase": ms.phase, "since_s": waited_, "limit_s": PROGRESS_LIMIT_S}
 
     _slam_standing = False  # the real loop's word of this tick (``slam_stand``); the simulation never says it, so its
     # recorded ticks read the tracker as before
