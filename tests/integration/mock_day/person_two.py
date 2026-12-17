@@ -1,0 +1,176 @@
+"""TEST ONLY: two pallets placed on the console's map and carried one after the other in one operating run
+(docs/plans/2026-12-17-map-placement.md PR-8) -- the presses of the operating card, in the order it offers them. Nothing
+is read from the registration: each pallet's place and its drop are the person's placing on the map.
+
+    python person_two.py PORT OUT
+Writes OUT/person_two.json (person.py's form); exit 0: both were carried and the truck came back twice."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import person  # noqa: E402
+from person import Person, Stopped, console  # noqa: E402
+
+# (the pallet, its drop, a drop tried first that the map refuses), x m, y m, yaw deg: the world's first pallet is
+# MOCK_PALLET. The second is set down where the first one stood (2 m before the fork tips), its drop beside the first
+# one's by 1.1 m; nearer the block of the other side the truck has 0.1 m too little
+TWO = json.loads(os.environ.get("MOCK_TWO_SPOTS",
+                                "[[[3.6,0,0],[3.5,-1.5,-90],[3.0,-1.5,-90]],[[3.6,0,0],[4.6,-1.5,-90]]]"))
+PALLET_MISPLACED = [float(v) for v in os.environ.get("MOCK_MISPLACED", "0,0,0").split(",")]  # map minus true place
+
+
+def _pose(spot) -> list:
+    return [float(spot[0]), float(spot[1]), math.radians(float(spot[2]))]
+
+
+class Cards(Person):
+    """Every press with the status the page had then: the card it showed is the page's own rule on it (placement.js)."""
+
+    async def press(self, kind: str, /, **kw) -> dict:
+        with open(self.out / "cards.jsonl", "a") as f:
+            f.write(json.dumps({"press": kind, "at": time.monotonic(), "status": self.status}, default=str) + "\n")
+        return await super().press(kind, **kw)
+
+
+async def _set_down(p: Person, pose: list) -> None:
+    ask = p.out / "put.json"
+    (p.out / "put.tmp").write_text(json.dumps(pose))
+    os.replace(p.out / "put.tmp", ask)
+    await p.until(lambda: not ask.exists(), 10, "the world did not take the next pallet")
+    p.saw("the next pallet is set down", pose=pose)
+
+
+async def _again(p: Person, kind: str, fields, timeout: float = 60.0) -> dict:
+    """A press the page offers again while the truck has not stood long enough."""
+    end = time.monotonic() + timeout
+    while True:
+        r = await p.press(kind, must=False, **fields())
+        if r["t"] == "ack":
+            return r
+        if time.monotonic() > end:
+            raise Stopped(f"{kind}: {r.get('reason')} {r.get('detail')}")
+        await asyncio.sleep(0.5)
+
+
+async def _carry(p: Person, n: int, pallet: list, drop: list, tried: list | None) -> None:
+    st = lambda: p.status or {}  # noqa: E731
+    place = lambda: st().get("placement") or {}  # noqa: E731
+    pid, did = place()["pallet_id"], place()["drop_id"]
+    put = await p.press("place", item="pallet", id=pid, pose=[a + b for a, b in zip(pallet, _pose(PALLET_MISPLACED))])
+
+    async def put_drop(at: list) -> dict:
+        r = await p.press("place", item="drop", id=did, pose=at)
+        t0, seen = time.monotonic(), {}
+
+        def judged() -> bool:
+            c = place().get("check") or {}
+            if c.get("rev") != r["placement_rev"] or c.get("state") == "checking":
+                seen["for_s"] = c.get("for_s", seen.get("for_s"))
+                return False
+            return True
+
+        await p.until(judged, 400, "the map gave no answer")
+        c = {k: v for k, v in place()["check"].items() if k != "path"}
+        p.saw("the map says", n=n, drop=at, after_s=round(time.monotonic() - t0, 1), searched_s=seen.get("for_s"), check=c,
+              path_points=len(place()["check"].get("path") or []))
+        return c
+
+    if tried is not None and (c := await put_drop(tried))["state"] != "bad":
+        raise Stopped(f"the spot with too little room was not told: {c}")
+    c = await put_drop(drop)
+    if c["state"] != "ok" or c.get("too_close"):
+        raise Stopped(f"pallet {n} cannot be reached from here: {c}")
+    if (st().get("permit") or {}).get("start_rearms"):  # [시작] lets the truck go after the last one's end, as the page's
+        gen = (await p.press("rearm"))["control_gen"]
+        await p.until(lambda: st()["permit"]["state"] == "OFF" and st()["control_gen"] == gen, 20, "not released")
+    for check in ("d5_pocket", "imu"):
+        await p.press("check_bypass", check=check, on=True)
+    await _again(p, "operator_start", lambda: dict(pallet_id=pid, targets_revision=st()["targets_revision"],
+                                                   register_serial=put["register_serial"], still_serial=st()["still_serial"]))
+    await _again(p, "mission_submit", lambda: dict(pallet_id=pid, destination_id=did,
+                                                   targets_revision=st()["targets_revision"]))
+    t0, answered, last, ran = time.monotonic(), set(), None, False
+    while True:
+        s = st()
+        m = s.get("mission") or {}
+        now = (m.get("phase"), m.get("status"), s.get("mode"), (s.get("permit") or {}).get("state"))
+        if now != last:
+            last = now
+            p.saw("phase", n=n, phase=now[0], status=now[1], mode=now[2], permit=now[3], truth=p.truth()[1:6])
+        ran = ran or now[1] not in (None, "idle")
+        if p.final is not None or p.ws.state.name != "OPEN":
+            raise Stopped(f"the run ended during pallet {n}: {p.final}")
+        op = s.get("operator_request")
+        if op is not None and op["serial"] not in answered:
+            p.saw("the truck asks", n=n, kind=op["kind"], truth=p.truth()[1:6])
+            await asyncio.sleep(1.0)  # the person looks
+            a = await p.press("operator_answer", must=False, kind=op["kind"], serial=op["serial"], verdict="confirm")
+            if a["t"] == "ack" or a.get("reason") in ("stale_operator_request", "no_operator_request"):
+                answered.add(op["serial"])
+        if now[1] == "recovery_required":
+            raise Stopped(f"pallet {n} ended in {now[0]}: {m.get('end_reason')}")
+        if ran and now[1] == "idle" and now[3] == "LATCHED" and (s.get("permit") or {}).get("start_rearms"):
+            break
+        if time.monotonic() - t0 > 1700.0:
+            raise Stopped(f"pallet {n} did not end in 1700 s: {now}")
+        await asyncio.sleep(0.05)
+    end = (st().get("mission") or {}).get("end_reason")
+    p.saw("the mission ended", n=n, end_reason=end, took_s=round(time.monotonic() - t0, 1), put_down=place().get("put_down"),
+          truth=p.truth()[1:6], pose=(st().get("map") or {}).get("pose"))
+    if end != "complete" or len(place().get("put_down") or []) != n:
+        raise Stopped(f"pallet {n}: {end}, put down {place().get('put_down')}")
+
+
+async def two(port: int, out: Path, log: dict) -> None:
+    async with console(port, out, log) as p:
+        st = lambda: p.status or {}  # noqa: E731
+        await p.until(lambda: (st().get("permit") or {}).get("state") == "OFF" and st().get("standing"), 90,
+                      "the console did not open")
+        await p.press("lease_request")
+        # the first run of a truck with no record of its own (mock_ops.sbatch leaves none): [현장 복구 완료] first, then
+        # [재위치 확인], as the page's card has them
+        if not isinstance(rid := st().get("field_recovery"), int):
+            raise Stopped("the first run did not open with a field recovery: a record was there")
+        await p.press("recovery", recovery_id=rid, action="done")
+        await p.until(lambda: st().get("field_recovery") is None, 20, "the field recovery did not close")
+        if (st().get("placement") or {}).get("put_down"):
+            raise Stopped("the folder still has pallets put down by a run before: start from its own copy of the map")
+        end = time.monotonic() + 60.0
+        while (st().get("relocalize") or {}).get("state") != "confirmed":
+            if (gen := st().get("relocalize_generation")) is not None:
+                await p.press("relocalize_confirm", generation=gen, must=False)
+            await asyncio.sleep(1.5)
+            if time.monotonic() > end:
+                raise Stopped(f"the start position was not confirmed: {st().get('relocalize')}")
+        for n, (pallet, drop, *tried) in enumerate(TWO, 1):
+            if n > 1:
+                await _set_down(p, _pose(pallet))
+            await _carry(p, n, _pose(pallet), _pose(drop), _pose(tried[0]) if tried else None)
+
+
+def main() -> int:
+    port, out = int(sys.argv[1]), Path(sys.argv[2])
+    log: dict = {"phase": "two", "spots": TWO, "misplaced": PALLET_MISPLACED, "events": []}
+    code = 0
+    person.Person = Cards  # console() opens this one
+    try:
+        asyncio.run(two(port, out, log))
+    except Exception as exc:  # noqa: BLE001 -- where it stopped is the result
+        log["stopped"] = f"{type(exc).__name__}: {exc}"
+        print("STOPPED", log["stopped"][:1500], flush=True)
+        code = 1
+    (out / "person_two.json").write_text(json.dumps(log, ensure_ascii=False, indent=1, default=str))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
