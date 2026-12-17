@@ -378,7 +378,8 @@ class RealLayer:
         self._first_use_late = False
         self._first_used_id = 0  # the newest scan id a result was first used for (a re-install is not its first use)
         self._overdue_since = None
-        self.quiet_from_s = None  # the map's newest scan when its age first stood the truck (the loop clears it)
+        self._taken_s: dict = {}  # sensor -> the newest scan taken in (first beam), placed in the map or not
+        self.quiet_from_s = None  # the last scan before a silence past ``scan_max_age_s`` (the loop clears it)
         self._first_map = False  # a result holding a scan was installed: the overdue end counts from there (``watchdog``)
         self._first_scan_at = None  # when the first scan was received, until then
         self._exceeded = None  # a watchdog end is sticky: an install after it does not undo it (round 2 P1-2)
@@ -505,6 +506,10 @@ class RealLayer:
                                   finite_count(scan), fraction < self.valid_fraction_min)
         if fraction < self.valid_fraction_min:
             self.counts["scans_sparse"] += 1
+        before = self._taken_s.get(scan.sensor)
+        self._taken_s[scan.sensor] = float(scan.first_s)
+        if before is not None and now_s - before > self.scan_max_age_s:  # it stood the truck by its age
+            self.quiet_from_s = before  # the first scan after a silence: a pose of an earlier one is not new
         self._unplaced.append((sid, scan, float(now_s)))
         self.place_pending(now_s)
         return None
@@ -794,8 +799,6 @@ class RealLayer:
         newest = None if self._installed is None else self._installed["newest_scan_s"]
         old = newest is not None and now_s - newest > self.scan_max_age_s - (
             1e-6 if self._overdue_since is None else AGE_RELEASE_S)
-        if old and self.quiet_from_s is None:
-            self.quiet_from_s = float(newest)
         overdue = passed or old or self._missed_expected is not None or self._first_use_late
         reason = None
         if overdue and not self._first_map:

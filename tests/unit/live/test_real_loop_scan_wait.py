@@ -5,6 +5,8 @@ was still inside its own deadline (no ``layer_overdue``) when the map in use pas
 
 from dataclasses import replace
 
+import pytest
+
 from forklift_core.live import real_autonomy as ra
 
 from real_loop_rig import Rig
@@ -181,14 +183,25 @@ def epoch_driving():
     return r
 
 
-def test_after_the_silence_the_truck_waits_for_a_pose_of_a_scan_from_after_it():
-    """Codex P1: a new map with the pose answer from before the silence, still under its own 0.5 s, drove one tick."""
+@pytest.mark.parametrize("last_one_in_the_map", [True, False])
+def test_after_the_silence_the_truck_waits_for_a_pose_of_a_scan_from_after_it(last_one_in_the_map):
+    """Codex P1: a new map with the pose answer from before the silence, still under its own 0.5 s, drove one tick.
+    Round 2: so did the answer to a last scan the map never took (a late worker, a failed placement)."""
     r = epoch_driving()
-    r.scan_on = r.slam.auto = False
-    r.tick(3)
-    # the rig's replies are not tied to its scans: the last one is made the answer to the map's newest scan
-    r.loop._fresh_ns = r.loop.start_ns + round(r.layer.installed_newest_s() * 1e9)  # noqa: SLF001
-    run_until(r, lambda rec: r.loop._t(r.now) - r.layer.installed_newest_s() > ra.SCAN_MAX_AGE_S, 40)  # noqa: SLF001
+    r.slam.auto = False
+    taken = []
+    r.scan_edit = lambda scan: taken.append(scan.first_s) or scan
+    run_until(r, lambda rec: taken, 20)
+    r.scan_on, last = False, taken[0]
+    if last_one_in_the_map:
+        run_until(r, lambda rec: r.layer.installed_newest_s() == last, 10)
+    else:
+        r.layer.worker.__class__ = type("Slow", (type(r.layer.worker),), {"take": slow_take})
+        r.layer.worker.slow = True
+    # the rig's replies are not tied to its scans: the last one is made the answer to the last scan
+    r.loop._fresh_ns = r.loop.start_ns + round(last * 1e9)  # noqa: SLF001
+    run_until(r, lambda rec: r.loop._t(r.now) - last > ra.SCAN_MAX_AGE_S, 40)  # noqa: SLF001
+    r.layer.worker.slow = False
     assert r.permit.state in (ra.READY, ra.DRIVING) and confirmed(r) == 0.0, r.loop.records[-1]
     held, fresh = r.layer.counts["installs"], r.loop._fresh_ns  # noqa: SLF001
     r.scan_on, r._next_scan_ns = True, r.now  # noqa: SLF001
