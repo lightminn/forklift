@@ -489,6 +489,7 @@ const WARN_TEXT = {
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
   operator_wait_lift_sank: (w) => `기다리는 동안 포크가 ${Math.round(Number(w.sank_m) * 1000)} mm 내려갔습니다 · 이어가면 먼저 올립니다`,
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
+  play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
   arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
   withdraw_plan_blocked: (w) => `내려놓은 뒤 포크를 뺄 길이나 내려놓을 자리가 막혔습니다${byPallet(w)} · 다시 확인합니다`,
