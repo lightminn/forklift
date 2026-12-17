@@ -1523,12 +1523,16 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
                 and all(abs(g[k]) <= 0.3 for k in ("left_m", "right_m"))
                 and all(0.0 < g[k] <= 1.0 for k in ("face_left_m", "face_right_m") if k in g))
     if kind == "place":  # map placement plan 4: ``pose`` null takes the item off the map
-        pose = msg.get("pose", False)
-        return (msg.get("item") in ("pallet", "drop") and isinstance(msg.get("id"), str) and bool(msg["id"])
+        pose, size = msg.get("pose", False), msg.get("support_m", [1.0, 1.0])
+        if msg.get("item") == "support" and (pose is not None or "surface_m" in msg or "support_m" in msg):
+            return False  # a support an earlier job left there: taken off the map, nothing else
+        return (msg.get("item") in ("pallet", "drop", "support") and isinstance(msg.get("id"), str) and bool(msg["id"])
                 and all(isinstance(msg[k], str) and bool(msg[k]) for k in ("kind", "support") if k in msg)
                 and ("surface_m" not in msg or (  # D9: what the pallet stands on, m above the floor
                     isinstance(msg["surface_m"], (int, float)) and not isinstance(msg["surface_m"], bool)
                     and 0.0 <= msg["surface_m"] < 100.0))
+                and isinstance(size, list) and len(size) == 2 and all(  # raised drop 2: the support's depth and width (m)
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and 0.1 <= v <= 3.0 for v in size)
                 and (pose is None or (isinstance(pose, list) and len(pose) == 3 and all(
                     isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e6 for v in pose))))
     if kind == "operator_start":

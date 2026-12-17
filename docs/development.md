@@ -157,6 +157,11 @@ mount하므로 `/tmp` 등 다른 작업 디렉터리에서도 mount된 소스를
 코드 편집은 이미지 재빌드 없이 반영된다. mount 없이 실행하면 이미지에 복사된
 빌드 시점의 소스를 사용한다.
 
+이미지를 다음에 다시 만들 때는 `ros-jazzy-tf2-ros` 가 0.36.23 이상인지 확인한다(`dpkg-query -W ros-jazzy-tf2-ros`). 지금 쓰는 두 이미지(amd64 와
+Jetson 의 arm64, ID 는 `deploy/ros2/scan_image_base.txt`)는 모두 0.36.21 이고(2026-12-18 이미지의 패키지 기록으로 확인), 이 판은 드물게 스캔 하나를
+버린다. 브리지가 변환을 5 ms 먼저 내고 버려진 스캔을 다시 보내 막는다([근거](plans/2026-12-17-slam-standing-wait.md)). 실차 날 전에는 이미지를 바꾸지
+않는다.
+
 이 구성은 기본 editable 모드와 단순한 `src/` 구조에서 정적 `.pth`가
 `/workspace/src`를 가리키는 방식에 의존한다. strict editable 모드는 사용하지
 않는다. 설치 metadata(버전·의존성)는 이미지 빌드 시점에 고정되므로

@@ -60,7 +60,7 @@ class AutoBridge(Bridge):
                 self.state(f.seed_id, "void", f.reason)
 
 
-def real(r, end="ready"):
+def real(r, end="ready", **kw):
     a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     _OPEN.extend((a, b))
     bridge = AutoBridge(b, end)
@@ -69,7 +69,7 @@ def real(r, end="ready"):
         RealSlamLink(a), mode="operating", map_id="m" * 64, start_ns=loop.start_ns,
         start_pose=base_from_rear(tuple(loop.start_rear), REAR_OFFSET_M),
         odom_history=lambda: loop.odom_history, odom_base=r.odom_base, odom_gen=lambda: loop.odom_gen,
-        boot=lambda: loop.host.state.boot_id, rear_offset_m=REAR_OFFSET_M, clock=lambda: r.now)
+        boot=lambda: loop.host.state.boot_id, rear_offset_m=REAR_OFFSET_M, clock=lambda: r.now, **kw)
     marks = []
     loop.slam_source = _SlamGuard(src, marks.append, Counter())
     loop.odom_listeners.append(src.odom_step)
