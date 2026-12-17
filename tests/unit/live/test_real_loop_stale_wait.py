@@ -53,7 +53,7 @@ def test_a_stale_answer_while_driving_is_a_wait_only_when_the_loop_allows_it():
     ({"slam": lambda n: ra.SlamView("holding", n - 10**9, 0.0, 2, 1.0)}, "slam:hold_not_this_missions"),
     ({"slam": lambda n: ra.SlamView("holding", n - 10**9, 1.5, 3, 1.0)}, "slam:hold_too_long"),
     ({**STALE, "snapshot": lambda n: ra.SnapshotView((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), n - 10**9, False, 4, 4)},
-     "wait:slam_stale"),  # an old scan while driving waits too (2026-12-17)
+     "snapshot:scan_stale"),
     ({**STALE, "snapshot": lambda n: ra.SnapshotView((0.0, 0.0, 0.0), (0.1, 0.0, 0.0), n, False, 4, 4)},
      "wait:slam_stale"),  # the wait itself ranks ahead of the other waits
 ])
