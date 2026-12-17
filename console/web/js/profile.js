@@ -447,7 +447,7 @@ function blockersText(detail) {
 // the conditions of the real truck's rearm (real_autonomy.rearm_refusal): the run's record has the same word (a
 // "rearm_refused" permit row). A key that ends in "_" is followed by the state it was in.
 export const REARM_REFUSED = {
-  permit_: "아직 무장 절차나 주행 중입니다 · 정지한 뒤 다시 누르세요",
+  permit_: "차가 아직 다시 무장할 수 있는 상태가 아닙니다 · 잠시 뒤 다시 누르세요",
   disarm_unconfirmed: "무장 해제(DISARM)가 아직 확인되지 않았습니다 · 잠시 뒤 다시 누르세요",
   state_stale: "보드의 새 상태가 오지 않습니다 · 보드 연결을 확인하세요",
   mcu_: "보드가 무장 해제 상태가 아닙니다",

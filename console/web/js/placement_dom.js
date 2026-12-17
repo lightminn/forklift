@@ -138,7 +138,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (btn.dataset.key !== keyOf(name, st)) return say("그사이 상태가 바뀌었습니다 · 내용을 보고 다시 누르세요");
     if (name.startsWith("arm_")) { s.arm = name.slice(4); return say(""); }
     if (name === "disarm") { s.arm = null; return undefined; }
-    if (name === "rearm") return ask("rearm", {});
+    if (name === "rearm") return ask("rearm", {}).then((r) => { if (r?.t === "ack") say(""); }); // why the one before was refused
     if (name === "recovery") {
       return ask("recovery", { recovery_id: st.field_recovery, action: "done" }).then((r) => { if (r?.t === "ack") say(""); });
     }
