@@ -540,6 +540,7 @@ body.operating .detail, body.operating .pip, body.operating .map-legend, body.op
 .op-check { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); padding: 8px 16px; border-radius: 8px; font-weight: 600; font-size: 14px; background: var(--panel-3); box-shadow: 0 6px 18px rgb(0 0 0 / 0.4); pointer-events: none; }
 #op-gaps input { width: 4.5em; }
 #op-forks-note[data-tone="bad"], #op-gaps-note[data-tone="bad"] { color: var(--crit); font-weight: 600; }
+.stale-banner:not([hidden]) ~ .op-check { display: none; } /* a cut link is told over the last answer */
 .op-check[data-tone="ok"] { background: var(--ok); color: #04210f; } .op-check[data-tone="bad"] { background: var(--crit); color: #fff; }
 @media (max-width: 760px) {
   /* the map first and whole above the fixed STOP bar, the card right under it */

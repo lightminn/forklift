@@ -23,8 +23,8 @@
 | ②a (1일) | DFU 웜 리셋 무코드 시험(③b 소프트웨어 DFU 진입을 다시 정할 근거, 총괄 2026-12-10; 2026-12-13 개정) | **BOOT0 는 RESET 을 놓은 뒤에 뗀다.** 아래 「②a DFU 웜 리셋 시험」 절의 T1–T6 | T1–T6 의 dmesg 줄·값을 종이에 적어 총괄에 보낸다 — 판정은 뒤에(합격·불합격 없음) |
 | ②b (1일) | 허브 굽기 준비(한 번): ROM DFU udev 규칙 설치·확인(③a, `docs/plans/2026-12-10-console-hub.md` 7.5) | Jetson `~/forklift` 에서 설치(sudo, 원격 sudo 규칙대로 총괄이 하거나 사용자가 친다): `sudo bash deploy/udev/install_dfu_rule.sh` → ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안, 굽기 **전에** 서비스 계정으로 `bash deploy/udev/check_dfu_rule.sh --dfu` → 보드를 앱으로 되돌린 뒤(전원 껐다 켜기) 보드 등록: `systemctl --user stop forklift-console && .venv/bin/python tools/console_hub.py --state-dir ~/.local/state/forklift-hub --register-board && systemctl --user start forklift-console` | 종료 0(규칙 설치·`forklift-console` 이 dialout·노드 읽기쓰기·ROM DFU 1 대·`dfu-util` 이 장치를 봄). 출력의 sysfs 이름(`1-2.3` 꼴)과 `dfu-util` 의 `path=` 가 같은 꼴인지 적어 총괄에 알린다(허브가 `-p` 를 sysfs 에서 만든다). 다르면 허브 굽기를 쓰지 않고 ② 로 굽는다. 등록은 UID·자리 JSON 을 찍고 종료 0 |
 | ③ (1일) | 배터리 전압 멀티미터 대조 | 배터리 단자에 멀티미터, 콘솔의 배터리 V 와 같은 순간에 읽는다 | 차이 ≤ 3 %. 넘으면 `config/real/battery.yaml` 의 `divider_ratio` × (멀티미터 ÷ 콘솔), `measured: true` 를 PR 로(재굽기 없음, 동기 뒤 콘솔 재시작) |
-| ④ (1일) | 조향 유격 바닥 측정(약 20 분) | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번(바퀴에 자를 대고 스틱을 천천히 움직여 **오른쪽·왼쪽 각각** 바퀴가 움직이기 시작한 순간의 시각을 적는다, 약 +10 분), ±0.4 꺾고 STOP 뒤 2 s 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각, 유격 3 번의 좌·우 시작 시각을 종이에 적었다(판정은 뒤에 기록으로: 그 시각의 KTH q 에서 ⑥ 의 직진 q0 를 빼 방향별 반유격 `half_up`·`half_down` 과 오차 `e_up`·`e_down` 을 Claude 가 낸다, [유격 보상](2026-12-12-real-play-compensation.md) D1) |
-| ④a (1일) | 조향 유격 학습기 기록만(보상은 켜지 않음, [3.1b](2026-12-11-play-learner-record-only.md)) | Jetson `~/.config/forklift-teleop/env` 에 `TELEOP_EXTRA='--camera off'` 를 넣고 콘솔을 다시 켠 뒤(⑥ 과 같다, `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh`) 노트북: `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh check` → `... start` → 20 초 정지 → 전진만, 0.15 m/s 쯤, 번갈아 세 번씩(약 12 m): **위**=선 채로 오른쪽 약 17°(표시)까지 꺾고 스틱을 놓음 → R2 를 아주 살짝 눌러 조향이 0° 로 돌아가 표시가 멈춘 것을 본 뒤(⑥ 직진과 같음) 2 m 굴림, **아래**=왼쪽 약 17° 에서 같게 → 20 초 정지 → `... stop` → `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh fetch` → `python tools/steer_play_learn_replay.py --teleop data/jetson_check/<날짜>/steer_yaw-play/teleop.jsonl --imu data/jetson_check/<날짜>/steer_yaw-play/imu.jsonl --out data/jetson_check/<날짜>/steer_yaw-play/learn.json` (⑥ 뒤면 줄자 확인값을 `--distance-scale` 로; 유격을 다 넘겼는지는 ④ 기록에서 Claude 가 읽은 유격을 `--floor-play-rad` 로 붙여 나중에 확인) | 당일: 종료 0(`PROBLEM` 없음)이면 기록 확보, `full_play_rad`·`half_up`·`half_down` 을 ④ 의 실측 유격 옆에 종이에 적었다. 최종: ④ 값을 넣어 다시 돌린 결과가 종료 0 이고 `crossing.verdict` 가 `crossed` 일 때만 학습값으로 쓴다(Claude). 크게 다르거나 하중·방향마다 다르면 보상은 켜지 않는다(판정은 총괄). 다시 할 땐 다른 소문자 `HW_PART`(예: `playb`, 폴더도 `steer_yaw-playb`). 후진 조건도 켜려면 같은 순서를 후진으로 `HW_PART=playr`(약 10 분), 적재 두 조건은 이날 하지 않는다([유격 보상](2026-12-12-real-play-compensation.md) 4b). 보상 항목: Claude 가 `python tools/play_compensation_entry.py --half-up … --half-down … --e-up … --e-down … --full-play-upper … --learn unloaded_forward=data/jetson_check/<날짜>/steer_yaw-play/learn.json [--learn unloaded_reverse=…/steer_yaw-playr/learn.json] --record … --lead "lead <날짜>" --source hwday_<날짜>_row4_row4a` 로 만든다 — 기록이 깨끗하고 학습 반유격이 ④ 의 방향별 값과 오차 안인 조건만 들어가고(나머지는 꺼진 채 경고), `e` 가 약 0.010 rad 를 넘으면(정착 뒤 허용 폭 5 mrad 를 더해 0.015) 실행 조립이 외곽 여유로 거부한다. 총괄 동의 뒤 `vehicle.yaml` PR |
+| ④ (1일, 2 일차 운영의 선행) | 조향 유격 바닥 측정(약 20 분) | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번(바퀴에 자를 대고 스틱을 천천히 움직여 **오른쪽·왼쪽 각각** 바퀴가 움직이기 시작한 순간의 시각을 적는다, 약 +10 분), ±0.4 꺾고 STOP 뒤 2 s 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각, 유격 3 번의 좌·우 시작 시각을 종이에 적었다(판정은 뒤에 기록으로: 그 시각의 KTH q 에서 ⑥ 의 직진 q0 를 빼 방향별 반유격 `half_up`·`half_down` 과 오차 `e_up`·`e_down` 을 Claude 가 낸다, [유격 보상](2026-12-12-real-play-compensation.md) D1) |
+| ④a (1일, 2 일차 운영의 선행) | 조향 유격 학습기 기록만(보상은 켜지 않음, [3.1b](2026-12-11-play-learner-record-only.md)) | Jetson `~/.config/forklift-teleop/env` 에 `TELEOP_EXTRA='--camera off'` 를 넣고 콘솔을 다시 켠 뒤(⑥ 과 같다, `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh`) 노트북: `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh check` → `... start` → 20 초 정지 → 전진만, 0.15 m/s 쯤, 번갈아 세 번씩(약 12 m): **위**=선 채로 오른쪽 약 17°(표시)까지 꺾고 스틱을 놓음 → R2 를 아주 살짝 눌러 조향이 0° 로 돌아가 표시가 멈춘 것을 본 뒤(⑥ 직진과 같음) 2 m 굴림, **아래**=왼쪽 약 17° 에서 같게 → 20 초 정지 → `... stop` → `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh fetch` → `python tools/steer_play_learn_replay.py --teleop data/jetson_check/<날짜>/steer_yaw-play/teleop.jsonl --imu data/jetson_check/<날짜>/steer_yaw-play/imu.jsonl --out data/jetson_check/<날짜>/steer_yaw-play/learn.json` (⑥ 뒤면 줄자 확인값을 `--distance-scale` 로; 유격을 다 넘겼는지는 ④ 기록에서 Claude 가 읽은 유격을 `--floor-play-rad` 로 붙여 나중에 확인) | 당일: 종료 0(`PROBLEM` 없음)이면 기록 확보, `full_play_rad`·`half_up`·`half_down` 을 ④ 의 실측 유격 옆에 종이에 적었다. 최종: ④ 값을 넣어 다시 돌린 결과가 종료 0 이고 `crossing.verdict` 가 `crossed` 일 때만 학습값으로 쓴다(Claude). 크게 다르거나 하중·방향마다 다르면 보상은 켜지 않는다(판정은 총괄). 다시 할 땐 다른 소문자 `HW_PART`(예: `playb`, 폴더도 `steer_yaw-playb`). 후진 조건도 켜려면 같은 순서를 후진으로 `HW_PART=playr`(약 10 분), 적재 두 조건은 이날 하지 않는다([유격 보상](2026-12-12-real-play-compensation.md) 4b). 보상 항목: Claude 가 `python tools/play_compensation_entry.py --half-up … --half-down … --e-up … --e-down … --full-play-upper … --learn unloaded_forward=data/jetson_check/<날짜>/steer_yaw-play/learn.json [--learn unloaded_reverse=…/steer_yaw-playr/learn.json] --record … --lead "lead <날짜>" --source hwday_<날짜>_row4_row4a` 로 만든다 — 기록이 깨끗하고 학습 반유격이 ④ 의 방향별 값과 오차 안인 조건만 들어가고(나머지는 꺼진 채 경고), `e` 가 약 0.010 rad 를 넘으면(정착 뒤 허용 폭 5 mrad 를 더해 0.015) 실행 조립이 외곽 여유로 거부한다. 총괄 동의 뒤 `vehicle.yaml` PR |
 | ⑤ (1일) | 조향 끝 유지 0.3 확인 | 스틱 끝까지 3 s(좌·우 한 번씩) → `.venv/bin/python -c "$P; [print(r['mcu_time_us']//1000, r['duty_e4'][2]/1e4, r['current_ma'][2]) for r in S[-1500:] if abs(r['duty_e4'][2])>2000]" $R` | 끝마다 \|듀티\| ≥ 0.8 이 약 0.3 s 뒤 **0.30** 으로 내려가 유지, 전류도 준다 |
 | ⑥ (1일) | 조향 yaw 현장표 | 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_steer_yaw.sh check` → [현장표](2026-12-09-steering-yaw-field-sheet.md) 대로 직진 6·호 10·원 1, 헛돎 3 은 `HW_PART=spin` 따로 | `fetch` 가 종료 0(q₀·표 제안, `PROBLEM` 없음), 원의 `turns` 가 360° ± 3°(약 1 %, 이 장의 눈대중) 안 — 벗어나면 값을 총괄에 |
 | ⑦ (1일) | 조향 최대 속도 기록 추출 | Jetson: `.venv/bin/python tools/steer_rate_from_records.py ~/teleop_runs/teleop_<날짜 YYYYMMDD>_*` | `PREMISE S1 HOLDS`. `DOES NOT HOLD` 면 출력 값을 총괄에(`steering_rate_rad_s` 올리는 PR), `NO VERDICT` 면 끝까지 꺾는 주행을 더 한다 |
@@ -84,6 +84,9 @@ T2·T3 dmesg 판정 칸:
    `fork_spacing.m` 을 고친다. 켠 뒤에 고치면 그 실행에는 안 들어간다). 차를 **조사 때의 시작 자리**에 조향을 곧게 해서 세우고 운영 화면을 켠 뒤 차 위치를 확인한다. 운영은 이 자리에서만 켜진다(10 cm,
    3° 안). 무장하지 않는다. 팔레트는 시작 자리의 **포크 끝에서 앞면까지 2 m 쯤** 되게 곧장 앞에, 45.5 cm 면이 차를
    보게 둔다(2 m 면 옆 5 cm·2° 어긋나도 물러서지 않고 곧장 앞으로 간다. 좁으면 1.3 m 까지 되고, 그때는 앞뒤로 오갈 수 있다).
+   이 차의 첫 운영 실행이면 "포크가 비어 있는지 보세요"가 먼저 나온다(복구 기록이 아직 없어서이고 고장이 아니다). **차를 밀기 전에**, 포크가
+   빈 채로 [현장 복구 완료] → [재위치 확인]까지 누른다. 재위치를 확인하기 전에는 3 의 등록이 거부된다. 차를 이미 밀었어도
+   같은 순서로 누르되, [우회: 시작 자세로 선언]은 누르지 않는다(차를 시작 자리에 있는 것으로 친다).
 2. 바퀴가 곧게 놓였는지 보고, 차를 손으로 곧게 밀어 포크를 팔레트에 끼운다(모터가 꺼진 상태에서 손으로 밀린다 — 사용자 확인
    2026-12-17). 포크마다 좌우 틈을 같게 맞추고, 포크가 들어간 깊이를 줄자로 잰다(팔레트 앞면 → 포크 끝, cm).
 3. 5 초쯤 건드리지 않고 깊이를 넣은 뒤 「포크에 끼운 팔레트를 여기로 등록」을 누른다. "바뀌는 중이었습니다"가 나오면 몇 초 뒤 다시
@@ -101,7 +104,7 @@ T2·T3 dmesg 판정 칸:
    [정지 풀기] → [시작]해 삽입까지 간다. 넘으면 한 번 더 옮기고 7 을 되풀이한다. 두 번 넘게 안 맞으면 총괄에 알린다.
    뒤로 밀지 않고 [시작]하면 "팔레트가 너무 가까워 시작하지 못했습니다" 가 나온다. 「후진해서 맞추기」가 main 에 들어간 뒤에는 차가 스스로
    0.8–1.1 m 물러났다가 들어온다(차 뒤 1.3 m 를 비운다).
-   멈춘 뒤 **[자세한 상태]에 [현장 복구 완료] 버튼이 보이면**(잰 거리와 상관없이, 대개 10 cm 안에서 멈췄을 때) 프로그램은 포켓에 들어간
+   멈춘 뒤 **화면에 [현장 복구 완료]가 보이면**(잰 거리와 상관없이, 대개 10 cm 안에서 멈췄을 때) 프로그램은 포켓에 들어간
    것으로 본다: 포크를 뺀 뒤 [현장 복구 완료] → [정지 풀기] → [재위치 확인]을 하고, 등록이 지워졌으므로 2 부터 다시 한다.
 
 **예비(끼우지 못할 때).** 팔레트를 지도에서 눈대중으로 찍어 놓고(차 앞 곧장, 2 m) 6·7 로 맞춘다. 이때는 포크 끝 둘에서 앞면까지의 거리(선택
@@ -170,8 +173,8 @@ T2·T3 dmesg 판정 칸:
 | 차 안 쓰는 때 | ⑨·⑨a·⑨b·(선택) ⑨c(Jetson 만, 콘솔을 내린다; PR 대기 시간도 된다) | 약 55–90 |
 | 오프라인 | ⑪(2 일차 기록으로) | — |
 
-1 일차가 약 5.7 시간이라 반나절을 넘는다. 모자라면 ②a·②b·③·④a 를 다음 실차 날로 넘긴다(모두 기록·준비 줄이라 조사와
-운영 판정에 들어가지 않는다). 줄마다 숫자는 장에 적힌 값(⓪·④·⑥·⑧a·0 절·조사·1.1·1.3·1.4)이고 나머지는 추정이다.
+1 일차가 약 5.7 시간이라 반나절을 넘는다. 모자라면 ②a·②b·③ 을 다음 실차 날로 넘긴다(모두 기록·준비 줄이라 조사와
+운영 판정에 들어가지 않는다). ④·④a 는 넘기지 않는다(아래 '팔레트 삽입 전 준비'). 줄마다 숫자는 장에 적힌 값(⓪·④·⑥·⑧a·0 절·조사·1.1·1.3·1.4)이고 나머지는 추정이다.
 C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일차에 더한다.
 
 **C13 감시 값(watch `current`·`wheel`).** 재는 줄이 없다. 사용자 방침(2026-12-05: 정확도·품질 미달은 경고와 기록 뒤 진행)과
@@ -183,6 +186,35 @@ C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일
 와 바퀴 목표·실측 속도가 이미 있다. 더 할 손작업은 필요하면 바퀴를 띄우고 R2 끝까지 10 초 한 번(무부하 최대 전류·속도)뿐이다.
 값과 규칙(정상 주행 최대 대비 여유)은 Claude 가 그 기록으로 제안하고 총괄이 정한다. 정해지면 `safety_watch.yaml` 을 1.6 전에
 고친다(`stop_files` 라 결속 전에).
+
+### 팔레트 삽입 전 준비 (2 일차 운영 실행 앞, 총괄 2026-12-17)
+
+모의 주행에서 조향 유격(반폭 0.0585 rad)을 보상하지 않은 차는 자기가 똑바르다고 믿은 채 포크 끝이 17 cm 어긋나게 들어갔다. 유격 값을
+정확히 넣으면 0.8 cm, 실제보다 작게(0.045) 넣으면 3.5 cm 였다(번들 팔레트의 여유는 한쪽 4.5 cm).
+
+1. **④·④a 는 2 일차 운영의 선행 줄이다.** 값을 `vehicle.yaml` `steering_control.play_compensation` 에 넣고 시작한다. 재지 못했거나 값이
+   이상하면 넣지 않은 채 진행한다 — 막지 않는다. 그때는 '삽입 끝까지 보정'(아래 2)이 켜져 있는지 꼭 본다.
+2. **삽입 끝까지 SLAM 보정을 받는다**(`--insert-follow-slam`, 기본 켜짐, 포켓 확인 D5 를 우회할 때만,
+   [계획](2026-12-17-insert-follow-slam.md)). 포크가 여유를 벗어나거나 위치가 튀면 스스로 선다. 화면이 '물러난 뒤 [시작]'이라고 하면 포크가
+   아직 밖이고, '사람이 포크를 빼 주세요'라고 하면 안이다.
+3. **팔레트 놓기**: 포크 중심 간격을 19.0 cm 로 맞춘다. 포크는 **45.5 cm 쪽 면**으로 들어간다. 29.5 cm 쪽 면은 쓰지 않는다(다리 간격이
+   12.0 cm 라 포크가 들어가지 않는다). 등록 전에 포크 중심 간격을 자로 한 번 잰다. 19.0 cm 에서 0.5 cm 넘게 다르면 다시 맞춘다.
+4. **1 일차에 천천히 직진하는 기록**(약 8 분). ⑥ B 와 같은 카메라 설정(콘솔 카메라 끔)에서 `HW_PART=slow bash tools/hwday/jetson_steer_yaw.sh start 600` 으로
+   IMU 기록을 켜고, 원격조종 콘솔에서 조사 시작을 눌러 스캔도 남긴다. 20 초 가만히 → 0.06 m/s(팔레트 접근 속도)로 1.5 m 직진 → 20 초 가만히를
+   3 번 한다. 그동안 주변 사람과 물건은 움직이지 않는다. 끝나면 `... stop`, `HW_PART=slow ... fetch`. 판정(노트북):
+   `PYTHONPATH=src python docs/validation/2026-12-17-insert-drift/moving_slam.py <teleop.jsonl> <imu.jsonl>` 의 끝줄 `VERDICT` 를 총괄에 보낸다.
+   방향을 자이로로 잡을지는 2 일차 운영 전에 이 줄로 정한다(기준은 [계획](2026-12-17-insert-follow-slam.md) 2 절, 기본은 끔).
+5. **운영 실행의 시간 한도**: 지도에서 찍기(#959)가 들어간 main 은 생략해도 1 시간이다. 그보다 옛 트리로 돌리면 팔레트를 놓고 찍는 시간까지
+   합쳐 약 22 분에 끝나 귀환 도중에 끊길 수 있으니, Jetson `~/.config/forklift-operating/env` 의 `OPERATING_EXTRA` 에 `--duration-s 3600` 을 더한다.
+
+6. **시작 자리**: 출발점 뒤축에서 팔레트 중심까지 4.0 m. 자리가 안 나오면 3.6 m 이상. 손으로 놓은 오차는 옆 7 cm·방향 3° 안.
+7. **바퀴 엔코더 끊김 세기(1 일차 원격조종 기록, 차 없이).** 보드가 바퀴 값을 한도보다 오래 못 읽으면 위치를 잃고 작업이 끝난다(모의 주행에서는
+   모형 프로세스가 55 ms 멈춰 한 번 났다). 실차에서 얼마나 나는지 Jetson 에서 센다:
+   `.venv/bin/python -c "$P; g=['ENCODER_GAP' in r['fault_flags'] for r in S]; d=[b['mcu_time_us']-a['mcu_time_us'] for a,b in zip(S,S[1:]) if a['boot_id']==b['boot_id']]; print('ENCODER_GAP', sum(b and not a for a,b in zip([False]+g,g)), '번, STATE 사이 최대', max(d)/1000, 'ms,', round(sum(d)/6e7,1), '분')" $R`
+   0 번이 정상이다. 한 번이라도 나면 줄 전체를 총괄에 보낸다. 엔코더를 읽은 간격 자체는 기록에 없어, 최대값은 보드가 STATE 를 보낸 간격이다.
+8. **화면이 끊겼을 때**: 차는 선 채로 최대 10 초 동안 구동 허가가 켜져 있다. 그동안 차에 손대지 않는다. 물리 비상정지는 그대로 듣는다.
+9. **걸리는 시간**: 팔레트 하나에 13–15 분으로 잡는다(모의 주행 760·910 초, 그중 귀환이 약 6 분). 귀환이 느린 것은 고장이 아니다. 배터리는 시작 전에
+   충전하고, 팔레트 사이에 콘솔의 배터리 V 를 적는다.
 
 ### 운영 실행이 열리는 데 필요한 것 (main `fea65d600` 설정으로 `operating_preconditions` 를 돌린 거부 16 개; 그중 watch `current`·`wheel` 둘은 2026-12-12 부터 경고라 지금은 14 개)
 
