@@ -1,6 +1,7 @@
 """The camera mount fitted from the bundled pallet's captures (tools/mount_from_pallet.py): a mount half a degree off is
 found again, from rendered depth through the capture tool's own files."""
 
+import json
 import math
 from pathlib import Path
 
@@ -52,11 +53,6 @@ def test_half_a_degree_and_a_few_mm_are_found_exactly_without_noise():
     assert abs(before["mnt_0p80_centre"]) > 0.004  # it was worth finding
 
 
-def test_with_the_tapes_own_error_the_angle_comes_back_within_three_tenths_of_a_degree():
-    err = [math.degrees(mp.judge(rows((0.0, 0.0, math.radians(0.5)), 1.0, s))["move"][2]) - 0.5 for s in range(40)]
-    assert max(abs(e) for e in err) < 0.45 and np.std(err) < 0.2 and abs(np.mean(err)) < 0.1
-
-
 def test_a_capture_that_disagrees_with_the_others_is_over_the_limit():
     """The mount cannot explain one pose alone: judged by the fit of the others, its own error is not fitted away."""
     r = rows((0.0, 0.0, 0.0))
@@ -72,7 +68,7 @@ def test_too_few_read_is_not_a_verdict():
     assert mp.judge(r[1:])["missing"] == ["mnt_0p80_centre"]  # one near pose never taken (Codex B3)
     r[0]["face"] = r[1]["face"] = None
     got = mp.judge(r)
-    assert got["verdict"] == "not_judged" and got["unread"] == ["mnt_0p80_centre", "mnt_0p80_left5"]
+    assert got["verdict"] == "not_judged" and got["unread"] == ["mnt_0p80_centre", "mnt_0p80_turn5"]
 
 
 def test_the_error_at_the_pockets_mouth_counts_when_the_turn_takes_it_back_at_the_end():
@@ -102,28 +98,80 @@ def test_the_mouth_is_where_the_read_line_crosses_the_real_face():
     assert mp.across_m((1.45, 0.0195, -0.05), (1.42, 0.0, 0.0)) == pytest.approx(0.0210, abs=1e-4)  # Codex: not 19.5 mm
 
 
-@pytest.mark.parametrize("mark, share, most", [(0.0, 1.0, 0.010), (0.001, 0.95, 0.020)])
-def test_what_a_pass_really_leaves(mark, share, most):
-    """Tape 5 mm along, 3 mm across, 0.5 deg at every pose, reads off by 3 mm, 3 mm, 0.5 deg, and the middle line drawn
-    through marks at the fork's root and tip each off by ``mark``: the line's tilt is in every pose alike, so no verdict
-    sees it (docs/plans/2026-12-17-mount-from-pallet.md). A pass is the fit's and the stored mount's."""
+def numbers(pose, rng=None, ruler=0.0):
+    """The four numbers (mm) taped on a pallet whose face's middle stands at ``pose``, each off by ``ruler`` (sd, m) and
+    each straight edge laid along its fork's 33 cm off by as much."""
+    x, y, w = pose
+    n = np.zeros(6) if rng is None else rng.normal(size=6) * ruler
+    ahead = x - cap.TIP_X_M
+    half = (cap.WALLS_M - (0.19 + cap.BLADE_M) / math.cos(w)) / 2
+    v = (half + y + n[0] + n[4] / 0.33 * ahead, half - y + n[1] + n[5] / 0.33 * ahead,
+         ahead - (0.095 - y) * math.tan(w) + n[2], ahead + (0.095 + y) * math.tan(w) + n[3])
+    return " ".join(f"{1e3 * k:.0f}" for k in v)
+
+
+@pytest.mark.parametrize("ruler, most", [(0.001, 0.010), (0.002, 0.012)])
+def test_what_a_pass_really_leaves(ruler, most):
+    """The four numbers off by ``ruler`` and read to the mm, the camera's reads by 3 mm, 3 mm and 0.5 deg at every pose,
+    the pallet put down roughly: what a pass (the fit's and the stored mount's) leaves of a pallet straight ahead where
+    the operating C looks last (docs/plans/2026-12-17-mount-from-pallet.md)."""
     rng, really = np.random.default_rng(4), []
-    tape, read = np.array((0.005, 0.003, math.radians(0.5))), np.array((0.003, 0.003, math.radians(0.5)))
-    for _ in range(150):
+    read = np.array((0.003, 0.003, math.radians(0.5)))
+    for _ in range(300):
         move = (*rng.normal(0.0, 0.01, 2), math.radians(rng.normal(0.0, 1.0)))
-        root, tip = rng.normal(size=2) * mark
         take = []
         for c in CELLS:
-            t = np.array(truth_of(c))
-            stood = t + rng.normal(size=3) * tape + (0.0, tip + (tip - root) / 0.33 * (t[0] - 0.95), 0.0)
-            take.append({"label": c["label"], "distance_m": c["distance_m"], "truth": truth_of(c),
+            stood = np.array(truth_of(c)) + rng.normal(size=3) * (0.005, 0.005, math.radians(1.0))
+            t, _ = cap.gaps_truth(numbers(stood, rng, ruler), 0.19)
+            take.append({"label": c["label"], "distance_m": c["distance_m"], "truth": truth_of({"truth": t}),
                          "face": tuple(np.array(seen(move, stood)) + rng.normal(size=3) * read)})
         got = mp.judge(take)
         again = mp.judge([{**r, "face": mp.moved(got["move"], r["face"])} for r in take], fitted=False)
         if {got["verdict"], again["verdict"]} <= {"goal", "limit"}:
-            really.append(max(abs(mp.across_m(mp.moved(got["move"], seen(move, truth_of(c))), truth_of(c)))
-                              for c in CELLS if c["distance_m"] <= mp.NEAR_M))
-    assert len(really) > 120 and np.mean(np.array(really) <= 0.010) >= share and max(really) < most
+            at = (1.42, 0.0, 0.0)
+            really.append(abs(mp.across_m(mp.moved(got["move"], seen(move, at)), at)))
+    print(len(really), np.quantile(really, (0.5, 0.95, 1.0)))
+    assert len(really) > 240 and max(really) < most
+
+
+# --- the four numbers -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("cell", CELLS, ids=[c["label"] for c in CELLS])
+def test_the_four_numbers_make_the_pose_they_were_taped_on_and_nothing_is_doubted(cell):
+    t, gaps = cap.gaps_truth(numbers(truth_of(cell)), 0.19)
+    assert truth_of({"truth": t}) == pytest.approx(truth_of(cell), abs=0.004)
+    assert cap.gaps_doubts(t, gaps, cell["truth"], 0.19) == []
+
+
+@pytest.mark.parametrize("label, swap, said", [("mnt_0p80_turn5", (0, 1, 3, 2), "돌아"), ("mnt_0p80_left3", (1, 0, 2, 3), "왼쪽으로")])
+def test_two_numbers_swapped_are_said_at_once_and_kept_on_enter(label, swap, said):
+    cell = next(c for c in CELLS if c["label"] == label)
+    right = numbers(truth_of(cell)).split()
+    asked, answers = [], iter((" ".join(right[k] for k in swap), ""))
+    t, _ = cap._ask_gaps(lambda m: asked.append(m) or next(answers), "first", cell, 0.19)  # noqa: SLF001
+    assert len(asked) == 2 and "다시 재 보세요" in asked[1] and said in asked[1]
+    assert t == cap.gaps_truth(" ".join(right[k] for k in swap), 0.19)[0]  # never refused
+
+
+def test_a_gap_misread_or_another_fork_spacing_is_said_and_a_new_answer_taken():
+    cell, asked = CELLS[0], []
+    answers = iter(("", "46 46 470", "76 46 470 470", "46 46 470 470"))
+    t, gaps = cap._ask_gaps(lambda m: asked.append(m) or next(answers), "first", cell, 0.19)  # noqa: SLF001
+    assert len(asked) == 4 and "네 값을" in asked[1] and "네 값을" in asked[2] and "합이 122 mm" in asked[3]
+    assert gaps["left_m"] == pytest.approx(0.046) and t["yaw_deg"] == 0.0
+    assert any("17.0 cm" in d for d in cap.gaps_doubts(t, gaps, cell["truth"], 0.17))
+
+
+def test_the_capture_keeps_the_four_numbers_and_the_pose_they_make(tmp_path):
+    frames = [cap.Frame(np.full((480, 640), 900, np.uint16), k, 66.0 * k, "hardware") for k in range(2)]
+    device = {"stream": {"width": 640, "height": 480, "fps": 15}, "intrinsics": K640, "depth_scale_m": 0.001,
+              "post_processing": []}
+    out = cap.run_cells(CELLS[:1], lambda n: frames, tmp_path, device, frames=2, distance_method="tape", mount=NOMINAL,
+                        warmup_s=0.0, prompt=lambda m: "50 42 465 475")
+    setup = json.loads((out[0] / "capture.json").read_text())["setup"]
+    assert setup["taped_gaps"] == pytest.approx({"left_m": 0.05, "right_m": 0.042, "face_left_m": 0.465,
+                                                 "face_right_m": 0.475, "fork_spacing_m": 0.19})
+    assert setup["truth"]["y_m"] == pytest.approx(0.004) and setup["truth"]["yaw_deg"] == pytest.approx(3.01, abs=0.02)
+    assert mp.captures(tmp_path, 640)[0]["truth"][1] == pytest.approx(0.004)
 
 
 def test_the_camera_mount_command_is_taped_from_the_rear_axle():
@@ -134,22 +182,19 @@ def test_the_camera_mount_command_is_taped_from_the_rear_axle():
 
 
 # --- the lists ------------------------------------------------------------------------------------------------------
-def test_the_lists_are_the_capture_tools_own_and_the_notes_are_the_truths():
+def test_the_lists_are_the_capture_tools_own():
     from tools.real_calibrate import chassis_frame, default_paths
 
-    tip = None
-    for name, width in (("mount_fit_cells.yaml", 640), ("mount_fit_cells_848.yaml", 848)):
+    for name in ("mount_fit_cells.yaml", "mount_far_cells.yaml"):
         cells, head = cap.load_cell_list(yaml.safe_load((ROOT / "config/real" / name).read_text()))
-        cap.check_cells(cells, width=width, height=480, distance_method="tape", mount=NOMINAL, head=head)
-        for c in cells:
-            x, _, w = truth_of(c)
-            tip = x - {0.8: 0.47, 1.75: 1.42, 0.43: 0.10}[c["distance_m"]] if tip is None else tip
-            assert x - tip == pytest.approx({0.8: 0.47, 1.75: 1.42, 0.43: 0.10}[c["distance_m"]])
-            assert c["distance_m"] == pytest.approx(x - 0.619, abs=0.003)
-            if w:  # the left end nearer by half the face's width times the turn
-                half = 0.455 / 2 * math.sin(w)
-                assert (round(100 * (x - tip - half)), round(100 * (x - tip + half))) == (45, 49)
-    assert chassis_frame(default_paths())["rear_axle_offset_m"] != 0.0 and tip == pytest.approx(0.95)
+        for width in (640, 848):
+            cap.check_cells(cells, width=width, height=480, distance_method="tape", mount=NOMINAL, head=head)
+        assert all(c["distance_m"] == pytest.approx(truth_of(c)[0] - 0.619, abs=0.003) for c in cells)
+        assert all(("taped" in c) == (name == "mount_fit_cells.yaml") for c in cells)
+    assert mp.needed() == [c["label"] for c in CELLS] and cap._fork_spacing_m() == pytest.approx(0.19)  # noqa: SLF001
+    assert chassis_frame(default_paths())["rear_axle_offset_m"] != 0.0
+    with pytest.raises(ValueError, match="fork_gaps"):
+        cap.check_cells([{**CELLS[0], "taped": "floor"}], width=640, height=480, distance_method="tape", mount=NOMINAL)
 
 
 # --- from depth -----------------------------------------------------------------------------------------------------

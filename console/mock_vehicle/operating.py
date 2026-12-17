@@ -15,6 +15,7 @@ from dataclasses import asdict
 
 from console.mock_vehicle.core import MockVehicle
 from console.mock_vehicle.world import CHASSIS, Pose, World
+from forklift_core.live.real_placement import FORK_SPACING_M, GAP_NEAR_M, gap_pose
 from forklift_core.planning import placement_check as pc
 from forklift_core.planning.b_approach import b_geometry, plan_approach
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
@@ -133,6 +134,12 @@ class OperatingVehicle(MockVehicle):
             depth = msg["forks"].get("depth_m") if isinstance(msg["forks"], dict) else None
             return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str)
                     and isinstance(depth, (int, float)) and not isinstance(depth, bool) and 0 < depth <= 1)
+        if t == "place" and "gaps" in msg:
+            g = msg["gaps"]
+            return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str)
+                    and isinstance(g, dict) and set(g) in ({"left_m", "right_m"},
+                                                           {"left_m", "right_m", "face_left_m", "face_right_m"})
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1 for v in g.values()))
         if t == "place":
             return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
                     and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
@@ -230,7 +237,7 @@ class OperatingVehicle(MockVehicle):
             "standing": self.stopped_confirmed, "operating": True, "preconditions": None, "transport_mode": "full", "warnings": [],
             "map": {"pose": asdict(self.pose), "site_map": self.site_map()},
             "placement": {
-                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind,
+                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind, "fork_spacing_m": FORK_SPACING_M,
                 "kinds": [{"id": k, "label": v[0], "depth_m": v[1], "width_m": v[2], "support": v[3]} for k, v in KINDS.items()],
                 "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
@@ -250,6 +257,21 @@ class OperatingVehicle(MockVehicle):
             ahead = geometry_of(self.last_kind).axle_to_fork_tip_m - forks["depth_m"] + depth / 2
             pose = [self.pose.x_m + ahead * math.cos(self.pose.yaw_rad), self.pose.y_m + ahead * math.sin(self.pose.yaw_rad),
                     self.pose.yaw_rad]
+        gaps = msg.get("gaps")
+        if gaps is not None:  # taped before its pockets (plan 2026-12-17-gap-correction)
+            if self.placed["pallet"] is None:
+                return self._reply(msg, reason="pallet_not_registered")
+            if not self.stopped_confirmed:
+                return self._reply(msg, reason="not_still")
+            def put(g):
+                return gap_pose((self.pose.x_m, self.pose.y_m, self.pose.yaw_rad), self.placed["pallet"]["pose"], g,
+                                tip_m=geometry_of(self.last_kind).axle_to_fork_tip_m, depth_m=KINDS[self.last_kind][1],
+                                spacing_m=FORK_SPACING_M)
+
+            if put({k: gaps[k] for k in ("left_m", "right_m")})[1]["tip_to_face_m"] > GAP_NEAR_M:
+                return self._reply(msg, reason="gaps_not_here")
+            pose, got = put(gaps)
+            gaps = {**gaps, **got}
         if pose is None:
             self.placed[item] = None
         else:
@@ -258,7 +280,7 @@ class OperatingVehicle(MockVehicle):
                 self.last_kind = kind
             self.placed[item] = {"id": msg["id"], "support": msg.get("support", "floor"),
                                  "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {}),
-                                 **({"forks": dict(forks)} if forks else {})}
+                                 **({"forks": dict(forks)} if forks else {}), **({"gaps": gaps} if gaps else {})}
         self.placement_rev += 1
         self.targets_revision += 1
         self.start_bound = None

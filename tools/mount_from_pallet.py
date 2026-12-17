@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""The camera mount's angle and place on the floor plane, from captures of the bundled pallet at taped poses
+"""The camera mount's angle and place on the floor plane, from captures of the bundled pallet before the forks
 (docs/plans/2026-12-17-mount-from-pallet.md).
 
 ``real_calibrate.py camera-mount`` reads the mount's height, pitch and roll off the floor; its x, y and yaw are typed
 from a tape. Here those three are fitted: every capture's pallet front, read by the operating recognition through the
-mount the capture was taken with, is moved by one rigid motion of the floor plane onto where the tape says it is.
+mount the capture was taken with, is moved by one rigid motion of the floor plane onto where the gaps taped between the
+forks and the pallet say it is (``setup.truth``, made of the four numbers by the capture tool).
 
-  python tools/mount_from_pallet.py DATA [--width 640] [--frames 8] [--jobs 4] [--json OUT]
+  python tools/mount_from_pallet.py DATA [--width 640] [--frames 15] [--jobs 4] [--json OUT]
 
 ``DATA`` holds the capture folders of ``tools/capture_d435i_noise.py`` (``setup.mount`` and ``setup.truth`` in each).
 Printed: each capture before and after the fit, the fitted correction, the ``camera-mount`` command that writes it, and
 the verdict. The verdict is on what is left across the insertion, at the pocket's mouth and at the lift depth, whichever
-is more: each near capture read as the operating C reads it (its own choice of face and its own refusals) through the
+is more: each capture read as the operating C reads it (its own choice of face and its own refusals) through the
 fit of the others. At most 10 mm is the goal, at most 20 mm the limit. Exit 0 within the limit, 1 over it, 2 when there
-is not enough to judge -- one of the near poses missing or not decided. Nothing is written but ``--json``.
+is not enough to judge -- one of the poses missing or not decided. A pass means C may be tried: the gaps taped on the
+first approach are the check of it. Nothing is written but ``--json``.
 
   python tools/mount_from_pallet.py DATA --check config/real/depth.yaml
 
@@ -38,11 +40,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [p for p in (str(ROOT), str(ROOT / "src")) if p not in sys.path]
 
 GOAL_M, LIMIT_M = 0.010, 0.020   # what is left across the insertion (lead 2026-12-17)
-NEAR_M = 1.1                     # the last look's distances: judged; farther ones are fitted and shown
+NEAR_M = 1.1                     # the last look's distances: read as the operating C's near look
 INSERT_M = 0.177                 # the bundled pallet's lift depth behind its face (0.295 m x 0.6)
 WINDOW_M, WINDOW_DEG = 0.15, 15.0  # a read this near the taped face is the pallet
-SIGMA = (0.005, 0.003, math.radians(0.5))  # what the tape and a read are worth: along, across, turned
-MIN_CAPTURES, MIN_READS = 4, 3
+SIGMA = (0.003, 0.0035, math.radians(0.65))  # what the ruler and a read are worth: along, across, turned
+MIN_READS = 3
 CELLS = ROOT / "config/real/mount_fit_cells.yaml"
 
 
@@ -72,10 +74,10 @@ def across_m(face, truth) -> float:
 
 
 def needed() -> list[str]:
-    """The poses a verdict stands on: the list's own near ones."""
+    """The poses a verdict stands on: the list's own."""
     import yaml
 
-    return [c["label"] for c in yaml.safe_load(CELLS.read_text()) if c["distance_m"] <= NEAR_M]
+    return [c["label"] for c in yaml.safe_load(CELLS.read_text())]
 
 
 def fit(faces, truths) -> tuple:
@@ -176,8 +178,6 @@ def judge(rows: list[dict], *, fitted: bool = True) -> dict:
     ``fitted`` False: through the mount as it is."""
     use = [r for r in rows if r["face"] is not None]
     out = {"used": len(use), "unread": [r["label"] for r in rows if r["face"] is None]}
-    if len(use) < MIN_CAPTURES or sum(r["distance_m"] <= NEAR_M for r in use) < 2:
-        return {**out, "verdict": "not_judged"}
     missing = [w for w in needed() if w not in {r.get("cell", r["label"]) for r in use}]
     if missing:
         return {**out, "missing": missing, "verdict": "not_judged"}
@@ -187,7 +187,7 @@ def judge(rows: list[dict], *, fitted: bool = True) -> dict:
     table, undecided = [], {}
     for i, r in enumerate(use):
         rest = fit(faces[:i] + faces[i + 1:], truths[:i] + truths[i + 1:]) if fitted else still
-        alone, why = as_operating(r, rest) if r["distance_m"] <= NEAR_M else (moved(rest, r["face"]), None)
+        alone, why = as_operating(r, rest)
         if why is not None:
             undecided[r["label"]] = why
         table.append({"label": r["label"], "distance_m": r["distance_m"], "before_m": across_m(r["face"], r["truth"]),
@@ -196,7 +196,7 @@ def judge(rows: list[dict], *, fitted: bool = True) -> dict:
                       "turned_deg": math.degrees(left(moved(move, r["face"]), r["truth"])[2])})
     if undecided:  # the operating C would not register the pallet there
         return {**out, "move": move, "captures": table, "undecided": undecided, "verdict": "not_judged"}
-    worst = max(abs(t["alone_m"]) for t in table if t["distance_m"] <= NEAR_M)
+    worst = max(abs(t["alone_m"]) for t in table)
     return {**out, "move": move, "captures": table, "worst_m": worst,
             "verdict": "goal" if worst <= GOAL_M else "limit" if worst <= LIMIT_M else "over"}
 
@@ -257,8 +257,7 @@ def report(got: dict, rear_axle_offset_m: float) -> list[str]:
         return [f"판정 못 함: {why} (못 읽은 것: {', '.join(got['unread']) or '없음'})"]
     out = ["촬영                     맞추기 전  맞춘 뒤  그것만 빼고 맞췄을 때 (옆 mm, 앞면과 삽입 끝 중 큰 쪽)"]
     for t in got["captures"]:
-        out.append(f"{t['label']:24s} {t['before_m'] * 1e3:8.1f} {t['after_m'] * 1e3:8.1f} {t['alone_m'] * 1e3:8.1f}"
-                   + ("" if t["distance_m"] <= NEAR_M else "  (멀어서 판정에는 안 씀)"))
+        out.append(f"{t['label']:24s} {t['before_m'] * 1e3:8.1f} {t['after_m'] * 1e3:8.1f} {t['alone_m'] * 1e3:8.1f}")
     dx, dy, w = got["move"]
     x, y, yaw = mount_args(got["mount"], got["move"], rear_axle_offset_m)
     tilt = math.degrees(float(got["mount"]["rpy_rad"][1]))
@@ -267,7 +266,10 @@ def report(got: dict, rear_axle_offset_m: float) -> list[str]:
                 f"넣을 값: camera-mount --xy {x:.4f} {y:.4f} --yaw-deg {yaw:.2f} --nominal-pitch-deg {tilt:.1f}"]
     if got["unread"]:
         out.append("팔레트를 못 읽은 촬영: " + ", ".join(got["unread"]))
-    text = {"goal": "합격 (목표 10 mm 안)", "limit": "합격 (한계 20 mm 안, 목표 10 mm 는 넘음)",
+    if got["verdict"] != "goal":
+        far = max(got["captures"], key=lambda t: abs(t["alone_m"]))
+        out.append(f"{far['label']} 이(가) 나머지와 가장 안 맞습니다: 자로 잰 네 값을 다시 보고, 세 장을 새로 찍어 보세요")
+    text = {"goal": "합격 (목표 10 mm 안) — C 를 시도해도 됨, 첫 접근에서 틈으로 확인", "limit": "합격 (한계 20 mm 안, 목표 10 mm 는 넘음) — C 를 시도해도 됨, 첫 접근에서 틈으로 확인",
             "over": "불합격 (20 mm 를 넘음): 카메라로 찾는 등록은 쓰지 않는다"}[got["verdict"]]
     return [*out, f"남은 옆 오차 최대 {got['worst_m'] * 1e3:.1f} mm — {text}"]
 

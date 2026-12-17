@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, forksFields, forksNote, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, forksFields, forksNote, gapsFields, gapsNote, gapsOfOldStand, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { runWarningRows } from "../js/realpanel.js";
 
@@ -56,6 +56,47 @@ test("the pallet on the forks: the depth goes in metres, and the page says to ba
   assert.equal(checkLine(s).text, "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요");
   delete s.placement.pallet.forks;
   assert.equal(checkLine(s).text, "차와 너무 가깝습니다");
+});
+
+test("refused for a pallet too near, the page says to push the truck back", () => {
+  const near = (reason) => step(base({ mode: "STOPPED", permit: { state: "LATCHED", reason } }));
+  const got = near("exception:RealRequireFailed:case_a:approach_reverse_in_d5_lead");
+  assert.equal(got.key, "rearm");
+  assert.match(got.text, /2 m 쯤 뒤로 민 뒤/);
+  assert.doesNotMatch(near("stop").text, /2 m/);
+});
+
+test("numbers taped at one stand are dropped once the truck moved", () => {
+  const typed = ["46", "", "", ""];
+  assert.equal(gapsOfOldStand(5, { still_serial: 5 }, typed), false);
+  assert.equal(gapsOfOldStand(5, { still_serial: null }, typed), true);
+  assert.equal(gapsOfOldStand(5, { still_serial: 6 }, typed), true);
+  assert.equal(gapsOfOldStand(5, { still_serial: 6 }, ["", "", "", ""]), false);
+  assert.equal(gapsOfOldStand(null, {}, typed), false);
+});
+
+test("the taped gaps: half their difference is the side error, 20 mm of it goes in", () => {
+  const s = base({ insert_follow: { on: true, why: null } });
+  assert.deepEqual(gapsFields(s, ["12", "30", "", ""]).gaps, { left_m: 0.012, right_m: 0.03 });
+  assert.deepEqual(gapsFields(s, ["12", "30", "200", "204"]).gaps, { left_m: 0.012, right_m: 0.03, face_left_m: 0.2, face_right_m: 0.204 });
+  for (const bad of [["12", "", "", ""], ["12", "30", "200", ""], ["x", "30", "", ""], ["12", "400", "", ""]]) assert.equal(gapsFields(s, bad), null);
+  assert.match(gapsNote(s, ["26", "66", "", ""]).text, /20\.0 mm · 20 mm 안/);
+  assert.equal(gapsNote(s, ["26", "67", "", ""]).tone, "bad");
+  assert.doesNotMatch(gapsNote(s, ["26", "66", "", ""]).text, /간격/);
+  s.placement.fork_spacing_m = 0.19;
+  assert.match(gapsNote(s, ["26", "66", "", ""]).text, /포크 중심 간격 19\.0 cm 기준$/);
+  assert.match(gapsNote(s, ["13", "-11", "", ""]).text, /오른쪽 포크가 벽에/); // 12 mm aside, and it would not go in
+  assert.match(gapsNote(s, ["-5", "-5", "", ""]).text, /포크 간격부터/);
+  s.placement.pallet.kind = "bundled";
+  assert.match(gapsNote(s, ["113", "114", "", ""]).text, /좁게 모여/); // the forks set too near each other, in the middle
+  assert.match(gapsNote(s, ["70", "94", "", ""]).text, /오른쪽 포크가 안쪽 받침에/);
+  assert.equal(gapsNote(s, ["46", "46", "", ""]).tone, "ok");
+  s.placement.pallet.gaps = { moved_m: 0.009, tip_to_face_m: 0.22, moving_m: 0 };
+  assert.match(gapsNote(s, ["", "", "", ""]).text, /9 mm 옮겼습니다 · 시작하면/);
+  s.placement.pallet.gaps.tip_to_face_m = 1.2;
+  assert.match(gapsNote(s, ["", "", "", ""]).text, /120 cm/);
+  s.placement.pallet = null;
+  assert.equal(gapsFields(s, ["12", "30", "", ""]), null);
 });
 
 test("the registration on the forks warns when the insertion does not follow the SLAM", () => {

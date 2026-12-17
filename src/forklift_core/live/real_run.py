@@ -1931,6 +1931,8 @@ def applied_value(prep, file: str, key: str):
             return float(v.wheel_rate_limit_rad_s)
         if key == "wheel_feedforward":
             return float(v.wheel_kff_duty_per_rad_s)
+        if key == "fork_spacing":
+            return float(v.fork_spacing_m)
         if key == "steering_control":
             return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
                     for k, x in dict(v.steering_control).items()}
@@ -1979,6 +1981,11 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
     if gate is not None:
         gate.transition_margin_s = float(LATE_TICK_S)
     return gate
+
+
+def layer_max_age_s(lc) -> float:
+    """The layer's map age limit: the configured one, never past the readiness's own (it would latch first)."""
+    return min(float(lc["permission"]["sensor_timeout_s"]), ra.SCAN_MAX_AGE_S)
 
 
 def _layer_sensors(layer_cfg: dict) -> dict:
@@ -2182,7 +2189,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           loaded=prep.geometry.loaded_footprint, body=body,
                           placer=lambda a, b_: box["loop"].place_scan(a, b_), budget_s=prep.budget_s,
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
-                          scan_max_age_s=float(lc["permission"]["sensor_timeout_s"]), worker=worker,
+                          scan_max_age_s=layer_max_age_s(lc), worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
         if inside_gate is not None:
             layer.inside_free_gate = inside_gate.verdict
@@ -2232,7 +2239,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)
-        arbiter = Arbiter(prep.epoch, ArbiterConfig(tick_s=0.02, auto_lease_loss="stop", external_stop=True,
+        arbiter = Arbiter(prep.epoch, ArbiterConfig(tick_s=0.02, auto_lease_loss="wait", external_stop=True,
                                                     disarm_ignores_control_gen=True, real_requests=True),
                           lambda: f"{token_prefix}-{next(tokens)}", mission=core.commands)
         link = RealLink(arbiter, prep.channels, tick_period_s=0.05, state_period_s=0.1)
@@ -2372,7 +2379,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             loop.operator_load = prep.operator_load
         # map placement (docs/plans/2026-12-17-map-placement.md): the last step that can fail, its writer a thread
         loop.placement = make_placement(cfg, bundle_root=prep.paths.bundle_root if operating else None,
-                                        map_id=prep.map_id, judge=placement_judge(prep) if operating else None)
+                                        map_id=prep.map_id, judge=placement_judge(prep) if operating else None,
+                                        fork_spacing_m=getattr(vehicle, "fork_spacing_m", None))
         if operating:
             loop.placement.restore(loop)
         # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew

@@ -1,10 +1,8 @@
-# The camera mount fitted from the bundled pallet (docs/plans/2026-12-17-mount-from-pallet.md): five poses of the 45.5 cm
-# face before the standing truck, 640x480 as the operating recognition. `truth` is the face's centre in base_link (m, m,
-# deg), which is how the pallet is placed, taped from the fork tips -- the tips are 0.95 m ahead of base_link in the
-# measured chassis, so x = 0.95 + the gap from the tips' line to the face's centre; y is to the left of the line midway
-# between the forks; yaw is seen from above, counterclockwise. Enter at each prompt once the pallet is on its marks.
-- {label: mnt_0p80_centre, distance_m: 0.80, surface: pallet_front, truth: {x_m: 1.42, y_m: 0.0, yaw_deg: 0.0}, notes: "tips to face 47.0 cm at both ends, in the middle"}
-- {label: mnt_0p80_left5, distance_m: 0.80, surface: pallet_front, truth: {x_m: 1.42, y_m: 0.05, yaw_deg: 0.0}, notes: "47.0 cm at both ends, 5.0 cm to the truck's left"}
-- {label: mnt_0p80_turn5, distance_m: 0.80, surface: pallet_front, truth: {x_m: 1.42, y_m: 0.0, yaw_deg: 5.0}, notes: "in the middle, left end 45.0 cm, right end 49.0 cm"}
-- {label: mnt_1p75_centre, distance_m: 1.75, surface: pallet_front, truth: {x_m: 2.37, y_m: 0.0, yaw_deg: 0.0}, notes: "142.0 cm at both ends, in the middle"}
-- {label: mnt_0p43_centre, distance_m: 0.43, surface: pallet_front, truth: {x_m: 1.05, y_m: 0.0, yaw_deg: 0.0}, notes: "10.0 cm at both ends, in the middle"}
+# The camera mount fitted from the bundled pallet (docs/plans/2026-12-17-mount-from-pallet.md): three poses of the 45.5 cm
+# face 47 cm before the standing truck's fork tips -- 0.80 m from the lens, where the operating C looks last -- 640x480.
+# The pallet is put there roughly; `taped: fork_gaps` asks for the four numbers measured on it (mm: left gap, right gap,
+# left fork tip to the face, right fork tip to the face), and they are the capture's truth. `truth` here is the pose
+# asked for, in base_link (the tips are 0.95 m ahead of it; y to the left; yaw from above, counterclockwise).
+- {label: mnt_0p80_centre, distance_m: 0.80, surface: pallet_front, taped: fork_gaps, truth: {x_m: 1.42, y_m: 0.0, yaw_deg: 0.0}, notes: "47 cm before the tips, in the middle"}
+- {label: mnt_0p80_turn5, distance_m: 0.80, surface: pallet_front, taped: fork_gaps, truth: {x_m: 1.42, y_m: 0.0, yaw_deg: 5.0}, notes: "left end 45 cm, right end 49 cm from the tips' line"}
+- {label: mnt_0p80_left3, distance_m: 0.80, surface: pallet_front, taped: fork_gaps, truth: {x_m: 1.42, y_m: 0.03, yaw_deg: 0.0}, notes: "47 cm before the tips, 3 cm to the truck's left"}

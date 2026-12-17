@@ -1,3 +1,0 @@
-# The 0.8 m pose once at 848x480 (see mount_fit_cells.yaml): which width reads the face nearer its tape. Taken first; the
-# 640 list starts at the same pose, so the pallet is not moved between the two.
-- {label: mnt_0p80_centre, distance_m: 0.80, surface: pallet_front, truth: {x_m: 1.42, y_m: 0.0, yaw_deg: 0.0}, notes: "tips to face 47.0 cm at both ends, in the middle"}
