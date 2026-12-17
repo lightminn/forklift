@@ -414,12 +414,18 @@ def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> l
     return rlp.carry_refusal(lift.plan, c11_lift)
 
 
+NOT_PLACED = "not_placed"
+
+
 def check_plan(cfg, planner, geometry, occupancy):
-    """The reference plan to ``check_pallet_pose``; the pallet itself is the pickup obstacle, never occupancy (10.6)."""
+    """The reference plan to ``check_pallet_pose``; the pallet itself is the pickup obstacle, never occupancy (10.6).
+    Without a pallet or a destination in the settings there is nothing to plan: ``NOT_PLACED`` (map placement D7)."""
     from forklift_core.planning import Pose2D
     from forklift_core.planning import pallet_mission as pm
     from forklift_core.planning.geometry import Rectangle
 
+    if cfg.check_pallet_pose is None or cfg.destination is None:
+        return pm.MissionPlan(False, NOT_PLACED)
     check = pm.PalletSite(*cfg.check_pallet_pose)
     return pm.plan_transport(replace(asm.scenario_of(cfg), props=()), planner, geometry=geometry,
                              target_pickup=check, start_rear=Pose2D(*cfg.start_rear),
@@ -570,9 +576,9 @@ class RunPrep:
     precondition_warnings: list = field(default_factory=list)
     # 5b-2b: the owner's files as prep read them once (``read_owner_files``), None without ``paths.imu_owner``
     owner_files: dict | None = None
-    # whether the reference plan (``check_plan``) succeeded; False only when the caller let it through
-    # (``prepare_run(check_plan_refuses=False)``: the survey registration warns, lead 2026-12-08)
-    check_plan_ok: bool = True
+    # whether the reference plan (``check_plan``) succeeded; False only on an operating run, whose pallet is placed on
+    # the console's map (map placement D7): the registration warns of it. None: nothing placed in the settings
+    check_plan_ok: bool | None = True
     # map placement: the surveyed grid itself (slam_map.Grid, unknown cells kept) for the console's picture; None on a
     # run whose map is the HIL scene's or a bundle's occupancy alone
     map_grid: object = None
@@ -750,11 +756,11 @@ def owner_config_changed(paths, hashes: dict) -> list:
 
 
 def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Event | None = None,
-                jobs_factory=None, epoch: int | None = None, check_plan_refuses: bool = True) -> RunPrep:
+                jobs_factory=None, epoch: int | None = None) -> RunPrep:
     """Everything before the model starts (10.3 ②). ``AssemblyRefused`` with the structural reasons, ``RunCancelled``
-    once ``stop`` is set (the plan worker closed by whichever side knows last). ``check_plan_refuses=False`` (the
-    survey registration only, lead 2026-12-08) lets a failed reference plan through as ``RunPrep.check_plan_ok`` False;
-    every run keeps the default and is refused."""
+    once ``stop`` is set (the plan worker closed by whichever side knows last). A failed
+    reference plan refuses a HIL or a replay run; an operating one goes on with ``RunPrep.check_plan_ok`` False (or None:
+    nothing placed), its pallet and destination placed on the console's map (map placement D7)."""
     import yaml
 
     from forklift_core.plant.real_vehicle import chassis_model_path
@@ -876,8 +882,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     else:
         raise AssemblyRefused(["map_bundle_required"])
     refused = ra.s10a_refusal(cfg, map_id)
-    if cfg.check_pallet_pose is None:
-        refused.append("check_pallet_pose_unset")
+    if not operating_:  # an operating run's are placed on the console's map (map placement D7)
+        refused += [f"{name}_unset" for name in ("check_pallet_pose", "destination") if getattr(cfg, name) is None]
     if paths.hil and replay is None and any(abs(float(v)) > 1e-12 for v in cfg.start_rear):
         refused.append("hil_start_not_zero")  # the odometry origin is the synthetic SLAM's identity (10.5)
     if refused:
@@ -951,7 +957,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
     plan = check_plan(cfg, planner, geometry, occupancy)
-    if not plan.success and check_plan_refuses:
+    if not plan.success and not operating_:
         raise AssemblyRefused([f"check_plan:{plan.status}"])
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
     odo = layer_cfg.get("odometry_age") if isinstance(layer_cfg, dict) else None
@@ -979,7 +985,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
-                   lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=bool(plan.success),
+                   lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=None if plan.status == NOT_PLACED else bool(plan.success),
                    lift=lift, map_grid=map_grid)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
@@ -1698,11 +1704,36 @@ def _plan_stages(plan) -> list:
     return [name for name in ("approach", "insert", *rca.FULL_TRANSPORT_LEGS) if getattr(plan, name, None) is not None]
 
 
-def run_time_budget_s(prep) -> float:
+def leg_lengths_m(prep, pallet=None, drop=None) -> dict:
+    """The carry and return legs' lengths for the pallet and the drop as placed: the reference plan's when they are the
+    settings' own and it succeeded, else the straight lines between the places (map placement D7: only a warning is
+    made of them). Nothing placed yet: zeros."""
+    from forklift_core.live import real_case_a as rca
+
+    cfg, g = prep.cfg, prep.geometry
+    pallet = cfg.check_pallet_pose if pallet is None else pallet
+    drop = cfg.destination if drop is None else drop
+    if pallet is None or drop is None:
+        return dict.fromkeys(rca.FULL_TRANSPORT_LEGS, 0.0)
+
+    def line(a, b):
+        return math.hypot(float(a[0]) - float(b[0]), float(a[1]) - float(b[1]))
+
+    def same(a, b):  # a restored yaw is within +-pi, the settings' as they were written
+        return b is not None and line(a, b) < 1e-6 and abs(math.remainder(float(a[2]) - float(b[2]), math.tau)) < 1e-6
+
+    if prep.check_plan_ok and same(pallet, cfg.check_pallet_pose) and same(drop, cfg.destination):
+        return dict(prep.check_legs_m)
+
+    return {"extract": float(g.extraction_m), "transport": line(pallet, drop), "withdraw": float(g.withdrawal_m),
+            "return_home": line(drop, cfg.wait_pose)}
+
+
+def run_time_budget_s(prep, pallet=None, drop=None) -> float:
     """The operating submit's run-time margin (U3b-1; transport plan PR-a 10): autonomy.yaml's
-    ``mission_time_budget_s``, and with the full transport that plus the reference plan's carry and return legs
-    (``real_case_a.full_transport_budget_s``) at the slower of each stage speed and the declared (bypass) speed -- a
-    leg missing refuses the run."""
+    ``mission_time_budget_s``, and with the full transport that plus the carry and return legs (``leg_lengths_m`` of
+    the pallet and the drop as placed, the settings' own by default; ``real_case_a.full_transport_budget_s``) at the
+    slower of each stage speed and the declared (bypass) speed."""
     from forklift_core.live import real_case_a as rca
 
     base = run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S)
@@ -1716,7 +1747,7 @@ def run_time_budget_s(prep) -> float:
     # reckoned at the slower of the stage speed and that cap (Codex transport plan round 16 P2)
     speeds = {k: min(float(v), DECLARED_SPEED_MPS) for k, v in (d.get("speeds") or {}).items()}
     try:
-        return rca.full_transport_budget_s(base, prep.check_legs_m, speeds,
+        return rca.full_transport_budget_s(base, leg_lengths_m(prep, pallet, drop), speeds,
                                            lift_target_m=run_time_setting(d, "lift_target_m", 0.0),
                                            lift_rate_mps=run_time_setting(d, "lift_rate_mps", 0.0))
     except ValueError as err:
@@ -1750,26 +1781,15 @@ def run_time_setting(data: dict, key: str, default: float) -> float:
     return float(v)
 
 
-START_CONFIRM_S = 60.0  # PR-c2 D3: the operator's start confirmation (and, with B -> C, the B choice)
 SESSION_MAX_S = 3600.0
 
 
-def session_duration(prep, *, recognition_on: bool, requested_s: float | None) -> dict:
-    """PR-c2 D3 / C10: the session's duration. An explicit ``--duration-s`` is the operator's choice (its range is the
-    CLI's refusal). Omitted: the run budget (``run_time_budget_s``, one mission) + the start confirmation; with the
-    recognition feed on at start, one approach-only budget (``mission_time_budget_s``) and the operator's B choice
-    more (B -> C). The session clock starts after start-up, so ``real_startup_max_s`` is not added. Over an hour the
-    session starts with an hour and ``capped`` (the ``duration_capped`` warning)."""
-    if requested_s is not None:
-        return {"requested_s": float(requested_s), "computed_s": None, "applied_s": float(requested_s),
-                "capped": False}
-    from forklift_core.live import real_case_a as rca
-
-    computed = run_time_budget_s(prep) + START_CONFIRM_S
-    if recognition_on:
-        computed += run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S) + START_CONFIRM_S
-    return {"requested_s": None, "computed_s": computed, "applied_s": min(computed, SESSION_MAX_S),
-            "capped": computed > SESSION_MAX_S}
+def session_duration(*, requested_s: float | None) -> dict:
+    """PR-c2 C10, map placement D7: the session's duration. An explicit ``--duration-s`` is the operator's choice (its
+    range is the CLI's refusal); omitted, an hour -- what it will carry is placed while it runs, so nothing is reckoned
+    from the settings' plan, and each submit is compared with what is left (``run_time_short``)."""
+    return {"requested_s": None if requested_s is None else float(requested_s),
+            "applied_s": SESSION_MAX_S if requested_s is None else float(requested_s)}
 
 
 def _case_a_started(prep, box=None):
@@ -2329,6 +2349,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)
             loop.mission_time_budget_s = run_time_budget_s(prep)
+            loop.mission_budget_of = lambda pallet, drop: run_time_budget_s(prep, pallet, drop)
             loop.insert_time_min_s = run_time_setting(prep.data, "insert_time_min_s", loop.insert_time_min_s)
             # U3c (plan 2.9): an assembled operating run passed every assembly precondition; the confirmation's load
             from forklift_core.live.real_preconditions import ASSEMBLY_CHECKS
@@ -2628,11 +2649,17 @@ class RealRun:
 
             if mission_done(loop.session.results):
                 return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
-        if now_ns >= deadline_ns:
+        if now_ns >= deadline_ns and not self.finishing():
             if note is not None:
                 note("deadline", now_ns)
             return "deadline"
         return None
+
+    def finishing(self) -> bool:
+        """Whether the run's time waits for the mission under way (lead, 2026-12-17): an operating full transport ends
+        between missions, never with the pallet on the forks; a signal still ends it at once."""
+        loop = self.loop
+        return bool(getattr(loop, "operating", False) and self.prep.paths.full_transport and loop.mission_to_finish())
 
     def run(self, duration_s: float, *, stop=None, model_exit=None, record=None, sleep=None, before_tick=None) -> str:
         """Ticks at 50 Hz until a stop reason: each sleep to the next boundary of ``first + k * 20 ms`` (missed
@@ -2649,7 +2676,7 @@ class RealRun:
         first = int(self.clock())
         deadline = first + int(float(duration_s) * 1e9)
         # U3b-1 (plan 2.2): the one deadline the submit, the insert and every write read, and the stop flag
-        self.loop.run_deadline_ns = deadline
+        self.loop.run_deadline_ns = self.loop.run_ends_ns = deadline
         self.loop.run_stopping = (lambda: stop.is_set()) if stop is not None else None
         nxt = first
         self._permit_seen = getattr(self, "_permit_seen", 0)
@@ -2668,6 +2695,8 @@ class RealRun:
             now = int(self.clock())
             if probe is not None:
                 probe.loop_tick(now)
+            late = self.finishing()
+            self.loop.run_deadline_ns = None if late else deadline  # what the submit, the insert and every write read
             why = self.stop_reason(now, deadline, stop, model_exit, record)
             if why is not None:
                 self.end_reason = why
@@ -2699,7 +2728,8 @@ class RealRun:
             after = int(self.clock())
             if after >= nxt:
                 nxt += ((after - nxt) // TICK_NS + 1) * TICK_NS  # missed boundaries skipped
-            wait_s = (min(nxt, deadline) - int(self.clock())) / 1e9  # the last sleep ends at the deadline (round 1 P3)
+            until = nxt if late or self.finishing() else min(nxt, deadline)
+            wait_s = (until - int(self.clock())) / 1e9  # the last sleep ends at the deadline (round 1 P3)
             if wait_s > 0:
                 sleep(wait_s)
 

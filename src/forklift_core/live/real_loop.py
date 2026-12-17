@@ -422,8 +422,10 @@ class RealLoop:
         # and S10-A's approved placement (case A); whether this mission's insert moves now (a resume is the first
         # moving frame after a zero one)
         self.run_deadline_ns: int | None = None
+        self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
         self.run_stopping = None
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
+        self.mission_budget_of = None  # (pallet pose, drop pose) -> that budget for what is placed now (the assembly's)
         self.insert_time_min_s = rca.INSERT_TIME_MIN_S
         self.check_pallet_pose = None
         # map placement (docs/plans/2026-12-17-map-placement.md): the assembly's real_placement.MapPlacement, or None
@@ -1597,6 +1599,9 @@ class RealLoop:
             # full transport, what the preconditions covered (C5 start to insert, C11 test pallet, C13 unloaded)
             "transport_mode": self.transport_mode(),
             "warnings": [dict(w) for w in self.warnings],
+            # an operating run's time: at 0 it closes once the running mission has ended
+            "run_left_s": None if not self.operating or self.run_ends_ns is None
+            else max(0, -((int(now_ns) - int(self.run_ends_ns)) // 10 ** 9)),  # rounded up: 0 is over
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
@@ -4476,6 +4481,16 @@ class RealLoop:
         return b is not None and self.operator_start.ok_for(
             lease, (b.get("pallet_id"), int(self.core.targets.revision), self.reloc_gen))
 
+    def mission_running(self) -> bool:
+        return self.core.commands.status in self.MISSION_ACTIVE
+
+    def mission_to_finish(self) -> bool:
+        """A mission the run's end waits for (map placement D7): one under way -- not one a STOP paused with the forks
+        free before its ARM, which nothing collects and which never goes on."""
+        cargo = self.core.cargo
+        return self.mission_running() and not (self.core.commands.status == "paused" and cargo.relation == "free"
+                                               and not cargo.pocket_entered)
+
     def confirmed_region(self):
         """The region the D5 confirmation used by the running mission named (the bypass check's comparison)."""
         used = None if self.operator_start is None else self.operator_start.used
@@ -4498,6 +4513,8 @@ class RealLoop:
         the run goes on; the insert's minimum-time waits and the absolute deadline before each write still hold."""
         judged = int(self.clock())  # the instant it is judged at, not the tick's start (Codex U3b-1 round 1 P2-3)
         left = rca.remaining_s(self.run_deadline_ns, judged)
+        if left <= 0.0:
+            return "run_time_short"  # the run's time passed within this tick: no new job (map placement D7)
         short = left < self.mission_time_budget_s
         if short and getattr(self.core.options, "s10_stop_at_lift", True):
             return "run_time_short"

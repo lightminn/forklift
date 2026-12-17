@@ -476,7 +476,7 @@ export function requestText(status) {
 // beside the preconditions, never blocking.
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
-  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
+  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
   withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다",
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   // 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md): a raised pick is tried with what is not yet proven named
@@ -538,12 +538,12 @@ const blockedWhy = (w) => {
   }
   return cell ? ` · ${cell}` : "";
 };
-// D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged
-// by #23 C3 at the end (teleop finish or the field recovery, Codex impl r1 P2-5); a transport ends in the field recovery
-// (the operator is not told to stop)
+// D5: what is left while the truck stands on the hold. The run's time does not end a transport under way (map placement
+// D7), so the operator ends the run: a return is then judged by #23 C3 (teleop finish or the field recovery, Codex impl
+// r1 P2-5), a transport goes to the field recovery
 const blockedEnd = (phase) => (phase === "return_home"
-  ? "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 끝나고, 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
-  : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
+  ? "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내세요. 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
+  : "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내고 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
 const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it names a place: an earlier mission's is not this one's

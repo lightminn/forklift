@@ -1,6 +1,6 @@
 """console/web/js/realpanel.js, 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md D5-D6): the blocked
 replan's warnings -- its latest ask or answer, the spent budget and an occupied goal -- each state what the run does
-now and what its end offers, and none tells the operator to stop the run."""
+now and what is left to do when the obstacle cannot be cleared (map placement D7: the run no longer ends by its time)."""
 
 from __future__ import annotations
 

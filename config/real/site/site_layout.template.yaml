@@ -1,6 +1,7 @@
 # Template of a real site's layout (docs/plans/2026-12-03-real-survey-map.md 2.5; worked example:
 # example_site_layout.yaml). Free to edit at any time (not hashed by the registration). Same site frame as the site
-# record; ids unique across pallets and drop slots. Lists may stay empty.
+# record; ids unique across pallets and drop slots. Lists may stay empty: a pallet or a drop slot left out is placed on
+# the operating console's map, its size the bundled pallet's (config/real/pallet_kinds.yaml).
 kind: site_layout/1
 site: FILL                   # the site record's name
 # yaw_deg (both): the heading the truck DRIVES IN with to put its forks in the pockets (0 = the start heading +x, 90 =
