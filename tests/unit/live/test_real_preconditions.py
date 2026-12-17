@@ -642,6 +642,7 @@ def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     assert not any(":wheel_count_sign.left:" in r for r in after)
     warned = {(w["file"], w["key"]) for w in rp.operating_warnings(_repo_facts(rp.RECORD_YAML))}
     assert ("vehicle", "wheel_feedforward") in warned and not any(":wheel_feedforward:" in r for r in after)
+    assert ("vehicle", "fork_spacing") in warned and not any(":fork_spacing:" in r for r in after)
     assert {k for f, k in warned if f == "record"} == set(rp.WARN_ITEMS)
     assert (len(before), len(after)) == (18, 14), (len(before), len(after))
 

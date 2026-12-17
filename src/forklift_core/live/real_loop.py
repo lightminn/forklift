@@ -4713,6 +4713,20 @@ class RealLoop:
         """The rear axle's pose in the map at this tick, or None while the truck's place there is not known."""
         return self._rear_now if self.core.relocalize_generation() is None else None
 
+    def rear_received(self):
+        """``rear_in_map`` on the SLAM's newest correction: at a stand the tracker keeps a small change back (30 mm,
+        0.5 deg) and takes it as the truck moves, which a pose registered at the stand would be off by."""
+        tr = self._tracker()
+        if self.rear_in_map() is None or getattr(tr, "received", None) is None:
+            return self.rear_in_map()
+        odom = tuple(float(v) for v in self.core.hooks.slam_odom_base())
+        return rear_from_base(compose(tuple(tr.received[0]), odom), self.rear_offset_m)
+
+    def disarmed_now(self, now_s: float) -> bool:
+        """Whether the board itself says its drives are off: a truck that moves now is moved by hand."""
+        st = self.host.state
+        return st is not None and st.mode == Mode.DISARMED and bool(self.host.health(int(now_s * 1e9)).fresh)
+
     def mission_running(self) -> bool:
         return self.core.commands.status in self.MISSION_ACTIVE
 
