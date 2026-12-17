@@ -24,7 +24,7 @@ class BenchChannels(RealChannels):
     def message(self, conn_id: str, client_id: str, msg: dict) -> dict | None:
         if problem(msg) is None and msg.get("t") in EMERGENCY_REQUESTS:
             with self._lock:  # re-entrant: the ordered put below takes it again
-                self.emergency_serial += 1
+                self._other_event()
                 return Channels.message(self, conn_id, client_id, msg)
         return super().message(conn_id, client_id, msg)
 
