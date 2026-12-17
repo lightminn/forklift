@@ -152,7 +152,8 @@ def _run(name: str, payload: dict):
     if name == "withdraw":  # transport plan PR-b 1: the withdraw from where the truck stands, checked
         result, evidence = pm.withdraw_from_stop(payload["start"], payload["length_m"], payload["obstacles"],
                                                  payload["footprint"], payload["bounds"], payload["clearance_m"],
-                                                 payload.get("occupancy"), payload.get("pallet"))
+                                                 payload.get("occupancy"), payload.get("pallet"),
+                                                 others=payload.get("others"))
         return {"result": result, "evidence": evidence}
     if name == "echo":  # the tests' job
         if payload.get("sleep_s"):

@@ -137,14 +137,13 @@ def test_a_taped_run_keeps_the_pallet_outside_its_range():
     assert [c["votes"] for c in st["candidates"]] == [3]  # the rows are as before
     assert st["other_pallets"] == [{"id": o.name, "pose": pytest.approx([
         st["candidates"][0]["face_map"][0] + DEPTH / 2, st["candidates"][0]["face_map"][1] + 0.55, 0.0])}]
-    assert "other_pallets_not_avoided_after_b" in st["registration"]["warnings"]
 
 
 def test_without_one_everything_is_as_before():
     r = b_rig()
     b_registered(r)
     st = status(r)
-    assert st["other_pallets"] == [] and "other_pallets_not_avoided_after_b" not in st["registration"]["warnings"]
+    assert st["other_pallets"] == [] and r.loop.others_on_route() is None
     got = r.loop._b_inputs_for(PID)  # noqa: SLF001
     assert "others" not in got and "truck_parts" not in got
 
@@ -183,7 +182,7 @@ def test_the_pallet_before_the_chosen_one_refuses_b_by_its_name():
 
 @pytest.mark.parametrize("at", [(1.75, 0.50), (1.45, 0.0)])
 def test_one_beside_it_or_past_bs_stop_does_not(at):
-    """Past B's stop it is C's to meet: the registration's warning says C does not avoid it yet."""
+    """Past B's stop it is C's plan that meets it."""
     r = with_others(b_rig(), at)
     b_submitted(r)
     run_until(r, lambda: any(n == "plan_approach" for n, _ in r.jobs.submitted))
