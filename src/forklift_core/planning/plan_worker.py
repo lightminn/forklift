@@ -85,7 +85,10 @@ def _run(name: str, payload: dict):
         trace = kwargs.get("trace")
         got = ba.plan_approach(*payload["args"], **kwargs)
         return {"result": got.plan, "trace": trace,
-                "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m}}
+                "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
+                      # plan 2026-12-17: only with other pallets seen, so an answer without them is as before
+                      **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),
+                      **({} if not got.blocking_pallets else {"blocking_pallets": list(got.blocking_pallets)})}}
     if name == "leg":
         fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg}[payload["kind"]]
         result = fn(*payload["args"], **payload["kwargs"])

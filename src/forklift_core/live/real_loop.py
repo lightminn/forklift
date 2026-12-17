@@ -1543,6 +1543,9 @@ class RealLoop:
             # 10b-3b-2: the C mission's warnings (adoption, transition, insert end) -- shown, never blocking
             "c_mission_warnings": list((self.core.state.get("c_mission") or {}).get("warnings", []))
             if self.core.mission_kind == "C" else [],
+            # plan 2026-12-17: the running B's plan warnings (``other_pallet_close``) -- shown, never blocking
+            "b_mission_warnings": list((self.core.b_plan or {}).get("warnings", []))
+            if self.core.mission_kind == "B" else [],
             # 10b-2 (lead 2026-12-06): the B start's warnings, shown on the existing start confirmation
             "b_start_warnings": [] if self.recognition is None else self.recognition.b_start_warnings(),
             # 10b-2: the last B plan refused outside the confirmed area -- the operator's next confirmation may name it

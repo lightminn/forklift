@@ -87,6 +87,7 @@ class Cluster:
     range_votes: tuple = ()      # (gate, member count) for the record
     members: int = 0
     reasons: tuple = ()          # (reason, count) over the members, evidence-only and blocked counted too
+    reads: tuple = field(default=(), compare=False, repr=False)  # (frame, Entry) of each vote: which readings it is
 
 
 @dataclass(frozen=True)
@@ -326,7 +327,7 @@ def _cluster_of(votes, members, rng: Range, *, n, share, lo, hi, deck_depth_m, l
                 rv[why] = rv.get(why, 0) + 1
     return Cluster(*pose, len(votes), through, confidence="low" if low else "high", flags=tuple(sorted(flags)),
                    shape=any(_shape(e) for _, e in votes), blocked=blocked,
-                   registrable=not flags & set(GATES), range_votes=tuple(sorted(rv.items())), members=len(members),
+                   registrable=not flags & set(GATES), range_votes=tuple(sorted(rv.items())), members=len(members), reads=tuple(votes),
                    reasons=tuple(sorted(reasons.items())))
 
 
@@ -470,6 +471,71 @@ def _one_per_object(rows, deck_depth_m: float, dropped: dict) -> list:
             continue
         kept.append(i)
     return [rows[i][0] for i in sorted(kept)]
+
+
+SAME_PLACE_M = 0.05  # B's own cluster width (b_cluster_m): a reading this near an object's first is it again
+OTHER_MIN_FRAMES = 2  # one frame's reading alone is no obstacle
+
+
+@dataclass(frozen=True)
+class Seen:
+    """An object read as a pallet, wherever it stands: its face in the reads' frame and the readings it is."""
+    face: tuple
+    reads: tuple  # (frame, Entry) each
+
+
+def _pairs(cost: dict) -> dict:
+    """j -> i, one to one over the allowed pairs ``cost`` ((i, j) -> distance): as many as there can be, and of those
+    the least distance in all (shortest augmenting paths; a greedy nearest first can leave a pair out)."""
+    of_j: dict = {}
+    while True:
+        of_i = {i: j for j, i in of_j.items()}
+        best = {("i", i): (0.0, None) for i, _ in cost if i not in of_i}
+        for _ in range(2 * len(cost) + 1):
+            moved = False
+            for (i, j), d in cost.items():
+                a, b, w = (("j", j), ("i", i), -d) if of_j.get(j) == i else (("i", i), ("j", j), d)
+                if a in best and best[a][0] + w < best.get(b, (math.inf,))[0] - 1e-12:
+                    best[b], moved = (best[a][0] + w, a), True
+            if not moved:
+                break
+        ends = [(best["j", j][0], j) for j in {j for _, j in cost} if j not in of_j and ("j", j) in best]
+        if not ends:
+            return of_j
+        at = ("j", min(ends)[1])
+        while at is not None:  # back along the path: every "i" on it takes the "j" after it
+            before = best[at][1]
+            of_j[at[1]] = before[1]
+            at = best[before][1]
+
+
+def seen_pallets(reads, *, deck_depth_m: float) -> tuple:
+    """Every object read as a pallet in ``OTHER_MIN_FRAMES`` frames (plan 2026-12-17: what the paths keep clear of,
+    whatever the placement range says). Frame by frame, the readings with their pallet centre within ``SAME_OBJECT_M``
+    of an object's first are that object, one to one (``_pairs``): the ones read again in place (``SAME_PLACE_M``)
+    first, then as many of the others as there can be -- two in one frame are two, in whatever order they came (Codex
+    rounds 3-5 P1). An object's place is the median along its median yaw. A face judged not to be a pallet's is left out, a blocked opening is not."""
+    not_one = set(HARD_REASONS) - {"opening_blocked"}
+    groups: list[tuple] = []  # (the first's centre, [(frame, Entry)])
+    for k, r in enumerate(reads):
+        new = [(pallet_centre((e.x, e.y, e.yaw), deck_depth_m), e) for e in r.entries
+               if not e.evidence_only and not set(e.reasons) & not_one
+               and all(math.isfinite(v) for v in (e.x, e.y, e.yaw))]
+        cost = {(i, j): d for i, g in enumerate(groups) for j, (at, _) in enumerate(new)
+                if (d := math.hypot(at[0] - g[0][0], at[1] - g[0][1])) <= SAME_OBJECT_M}
+        used = _pairs({q: d for q, d in cost.items() if d <= SAME_PLACE_M})
+        used |= _pairs({(i, j): d for (i, j), d in cost.items() if j not in used and i not in used.values()})
+        for j, i in used.items():
+            groups[i][1].append((k, new[j][1]))
+        groups += [(at, [(k, e)]) for j, (at, e) in enumerate(new) if j not in used]
+    out = []
+    for _, g in groups:
+        if len(g) < OTHER_MIN_FRAMES:
+            continue
+        ref = g[0][1]
+        yaw = ref.yaw + float(np.median([_wrap(e.yaw - ref.yaw) for _, e in g]))
+        out.append(Seen(_median(g, Range(ref.x, ref.y, yaw, 0.0, 0.0)), tuple(g)))
+    return tuple(out)
 
 
 HARD_REASONS = ("material_fill", "seen_through", "exterior", "floor_mismatch", "opening_blocked")
