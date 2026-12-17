@@ -183,6 +183,8 @@
           <div class="op-item" id="op-item-pallet"><div class="op-row"><button class="btn" id="op-place-pallet" type="button" aria-pressed="false">팔레트 놓기</button><button class="btn ghost" id="op-clear-pallet" type="button">지우기</button></div></div>
           <div class="op-item"><form class="op-row" id="op-forks"><button class="btn" type="submit">포크에 끼운 팔레트를 여기로 등록</button><label>들어간 깊이 <input type="number" min="1" max="60" step="0.1" aria-label="포크가 들어간 깊이 cm"> cm</label></form>
           <p class="hint" id="op-forks-note">45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요</p></div>
+          <div class="op-item" id="op-item-gaps" hidden><form class="op-row" id="op-gaps"><label>왼쪽 틈 <input type="number" min="-300" max="300" step="0.5" aria-label="왼쪽 포크의 바깥 틈 mm"> mm</label><label>오른쪽 틈 <input type="number" min="-300" max="300" step="0.5" aria-label="오른쪽 포크의 바깥 틈 mm"> mm</label><label>앞면까지(선택) 왼 <input type="number" min="1" max="1000" step="0.5" aria-label="왼쪽 포크 끝에서 앞면까지 mm"></label><label>오 <input type="number" min="1" max="1000" step="0.5" aria-label="오른쪽 포크 끝에서 앞면까지 mm"> mm</label><button class="btn" type="submit">잰 틈만큼 팔레트 옮기기</button></form>
+          <p class="hint" id="op-gaps-note"></p></div>
           <div class="op-item" id="op-item-pallet-kind">
           <div class="op-row"><label>종류 <select id="op-kind"></select></label><label>놓인 곳 <select id="op-support-pallet"></select></label></div></div>
           <div class="op-item" id="op-item-drop"><div class="op-row"><button class="btn" id="op-place-drop" type="button" aria-pressed="false">내려놓을 자리 놓기</button><button class="btn ghost" id="op-clear-drop" type="button">지우기</button></div>

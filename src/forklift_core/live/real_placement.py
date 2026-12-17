@@ -14,6 +14,7 @@ import statistics
 from collections import deque
 
 from forklift_core.live import site_placements as sp
+from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.localization.slam_pose import compose
 from forklift_core.mission.targets import Pose
 from forklift_core.safety.pallet_permit import obb_overlap
@@ -32,6 +33,38 @@ FORKS_STAND_S = 3.0   # the truck stands this long before the pallet on its fork
 FORKS_WINDOW_S = 5.0  # ... at the median of its map poses over the newest of it (the SLAM answers every scan, standing too)
 
 
+# between the blades' middles, when vehicle.yaml does not say (fork_spacing)
+FORK_SPACING_M = NOMINAL_REAL_FORK["blades"][0][0] - NOMINAL_REAL_FORK["blades"][1][0]
+GAP_WARN_M = 0.03  # a correction by the taped gaps further than this is taken and said
+GAP_NEAR_M = 0.6  # the tips this far from the registered face or further: not where the gaps were taped (15-30 cm)
+
+
+def gap_pose(truck, old, gaps: dict, *, tip_m: float, depth_m: float, spacing_m: float) -> tuple:
+    """(the pallet's map pose, what was measured) from the side gaps of a truck standing before its pockets (plan
+    2026-12-17-gap-correction). ``left_m``: the left pocket's outer wall to the left fork's outer side, ``right_m`` the
+    right's, the forks' sides carried on to the face with a straightedge: the pallet is half their difference to the
+    left of the truck's line. That line is the truck's own map pose, not the line it was sent along -- how far it was
+    off that one is known and is not the registration's error. The distances of the two tips to the face, when given,
+    ``spacing_m`` apart, turn it and set it along its way too; without them only its side changes."""
+    x, y, yaw = (float(v) for v in truck)
+    side = (gaps["left_m"] - gaps["right_m"]) / 2
+    ox, oy, oyaw = (float(v) for v in old)
+    if "face_left_m" in gaps:
+        turned = -math.atan2(gaps["face_left_m"] - gaps["face_right_m"], spacing_m)
+        ahead = tip_m + (gaps["face_left_m"] + gaps["face_right_m"]) / 2 - side * math.tan(turned)  # at the face's middle
+        oyaw = yaw + turned
+    else:  # to the old face, along the truck's line
+        fx, fy = ox - depth_m / 2 * math.cos(oyaw), oy - depth_m / 2 * math.sin(oyaw)
+        c = math.cos(yaw - oyaw)
+        ahead = ((fx - x) * math.cos(oyaw) + (fy - y) * math.sin(oyaw) + side * math.sin(yaw - oyaw)) / max(c, 0.5)
+    px = x + ahead * math.cos(yaw) - side * math.sin(yaw)  # the face's middle
+    py = y + ahead * math.sin(yaw) + side * math.cos(yaw)
+    pose = [px + depth_m / 2 * math.cos(oyaw), py + depth_m / 2 * math.sin(oyaw), math.remainder(oyaw, math.tau)]
+    moved = math.hypot(pose[0] - ox, pose[1] - oy), math.remainder(pose[2] - float(old[2]), math.tau)
+    return pose, {"side_m": round(side, 4), "moved_m": round(moved[0], 4), "moved_rad": round(moved[1], 5),
+                  "tip_to_face_m": round(ahead - tip_m, 4)}
+
+
 def median_pose(poses) -> tuple:
     """The median of map poses (x, y, yaw), the yaw about the newest one, and how far they spread (m, rad)."""
     ref = float(poses[-1][2])
@@ -48,7 +81,8 @@ class MapPlacement:
 
     def __init__(self, *, pallet_id: str, drop_id: str, kind: str, size: tuple, pick_surface_m: float,
                  drop_surface_m: float, drop_pose, site_pose=None, writer=None, saved=None, warning: str | None = None,
-                 judge=None):
+                 judge=None, fork_spacing_m: float | None = None):
+        self.fork_spacing_m = FORK_SPACING_M if fork_spacing_m is None else float(fork_spacing_m)
         self.pallet_id, self.drop_id, self.kind = str(pallet_id), str(drop_id), str(kind)
         self.size = (float(size[0]), float(size[1]))
         self.supports = [{"id": f"{item}_support", "item": item, "label": surface_label(float(h)), "surface_m": float(h)}
@@ -87,7 +121,7 @@ class MapPlacement:
         if item is not None:
             it = self.pallet if item == "pallet" else self.drop
             self._kept[item] = None if it is None else {k: it[k] for k in ("id", "kind", "support", "pose") if k in it}
-            if it is not None and "forks" in it:
+            if it is not None and ("forks" in it or "gaps" in it):
                 self._kept[item]["by"] = "forks"  # the camera's search width comes back with it
         self._kept[sp.PUT] = [dict(p) for p in self.put]
         if self._writer is not None:
@@ -98,7 +132,7 @@ class MapPlacement:
         """``place``, after the loop's lease check: (refusal reason or None, the answer's fields)."""
         if loop.core.commands.status in loop.MISSION_ACTIVE:
             return "mission_active", {}
-        item, pose, forks = msg["item"], msg.get("pose"), None
+        item, pose, how, found = msg["item"], msg.get("pose"), None, {}
         if item == "pallet" and "pose" in msg and pose is None and any(p["id"] == msg["id"] for p in self.put):
             self.put = [p for p in self.put if p["id"] != msg["id"]]  # the operator took it away
             self.rev += 1
@@ -109,30 +143,35 @@ class MapPlacement:
             return "unknown_pallet" if item == "pallet" else "unknown_destination", {}
         if msg.get("support", self._support(item)) != self._support(item) or msg.get("kind", self.kind) != self.kind:
             return "unsupported", {}  # another kind or height needs another geometry (plan PR-7)
-        if "forks" in msg:
-            refused, found = self._on_forks(loop, float(msg["forks"]["depth_m"]))
+        if "forks" in msg or "gaps" in msg:
+            how = "forks" if "forks" in msg else "gaps"
+            refused, found = self._measured(loop, msg)
             if refused is not None:
                 return refused, {}
-            pose, forks = found["pose"], found["forks"]
+            pose = found["pose"]
         fields = {}
         self._first = item
         if item == "drop":
             self.place_drop(loop, pose)
         else:
             # on the forks the pose is the truck's own, nearer than a pick by hand: the taped search width
-            why, fields = self.place_pallet(loop, pose, source="map" if forks is None else "site")
+            why, fields = self.place_pallet(loop, pose, source="map" if how is None else "site")
             if why is not None:
                 return why, {}
-            if forks is not None:
-                self.pallet["forks"] = forks
-                fields = {**fields, "pose": list(self.pallet["pose"]), "forks": dict(forks)}
+            if how is not None:
+                self.pallet[how] = found[how]
+                fields = {**fields, "pose": list(self.pallet["pose"]), how: dict(found[how])}
         self._save(item)
         return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision), **fields}
 
-    def _on_forks(self, loop, depth_m: float) -> tuple:
-        """The pallet a person set squarely on the standing truck's forks, ``depth_m`` in (plan 2026-12-17-register-on-
-        forks): (refusal or None, its centre's map pose and what it came from). The truck is the ruler: a SLAM error that
-        is the same here when the forks come back cancels."""
+    def _measured(self, loop, msg: dict) -> tuple:
+        """The pallet's pose as the standing truck measures it: on its forks, or by the gaps before its pockets."""
+        if "forks" in msg:
+            return self._on_forks(loop, float(msg["forks"]["depth_m"]))
+        return self._by_gaps(loop, {k: float(v) for k, v in msg["gaps"].items()})
+
+    def _truck_stood(self, loop) -> tuple:
+        """(refusal or None, the standing truck's map pose over the last seconds, what it came from)."""
         if loop.rear_in_map() is None:
             return "relocalize_required", {}
         if loop.still_since_ns is None:
@@ -142,12 +181,41 @@ class MapPlacement:
         poses = [p for _, p in self._stood]
         (x, y, yaw), (spread_m, spread_rad) = median_pose(poses)
         last = poses[-1]  # the correction the truck takes as it starts to move: how far the place was still moving
+        ahead = float(loop.core.geometry.axle_to_fork_tip_m)
+        return None, {"truck": (x, y, yaw), "of": {
+            "stood_s": round(self._stood[-1][0] - self._stood[0][0], 2),
+            "spread_m": round(spread_m, 4), "spread_rad": round(spread_rad, 5),
+            "moving_m": round(math.hypot(last[0] - x, last[1] - y)
+                              + ahead * abs(math.remainder(last[2] - yaw, math.tau)), 4)}}
+
+    def _on_forks(self, loop, depth_m: float) -> tuple:
+        """The pallet a person set squarely on the standing truck's forks, ``depth_m`` in (plan 2026-12-17-register-on-
+        forks): (refusal or None, its centre's map pose and what it came from). The truck is the ruler: a SLAM error that
+        is the same here when the forks come back cancels."""
+        refused, at = self._truck_stood(loop)
+        if refused is not None:
+            return refused, {}
+        x, y, yaw = at["truck"]
         ahead = float(loop.core.geometry.axle_to_fork_tip_m) - depth_m + self.size[0] / 2
         return None, {"pose": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw],
-                      "forks": {"depth_m": depth_m, "stood_s": round(self._stood[-1][0] - self._stood[0][0], 2),
-                                "spread_m": round(spread_m, 4), "spread_rad": round(spread_rad, 5),
-                                "moving_m": round(math.hypot(last[0] - x, last[1] - y)
-                                                  + ahead * abs(math.remainder(last[2] - yaw, math.tau)), 4)}}
+                      "forks": {"depth_m": depth_m, **at["of"]}}
+
+    def _by_gaps(self, loop, gaps: dict) -> tuple:
+        """The placed pallet put where the gaps taped before its pockets say it stands (``gap_pose``)."""
+        if self.pallet is None:
+            return "pallet_not_registered", {}
+        refused, at = self._truck_stood(loop)
+        if refused is not None:
+            return refused, {}
+        tip = float(loop.core.geometry.axle_to_fork_tip_m)
+        sides = {k: gaps[k] for k in ("left_m", "right_m")}
+        of = {"depth_m": self.size[0], "tip_m": tip, "spacing_m": self.fork_spacing_m}
+        if gap_pose(at["truck"], self.pallet["pose"], sides, **of)[1]["tip_to_face_m"] > GAP_NEAR_M:
+            return "gaps_not_here", {}  # taped before the pockets, sent after the truck was pushed back
+        pose, got = gap_pose(at["truck"], self.pallet["pose"], gaps, **of)
+        if got["moved_m"] > GAP_WARN_M:
+            loop.warn(self._stood[-1][0], "gap_correction_far", {**got, "of_m": GAP_WARN_M}, key=("gaps", self.rev))
+        return None, {"pose": pose, "gaps": {**gaps, **got, **at["of"]}}
 
     def _stand(self, loop, t: float) -> None:
         """The map poses of the stand going on, the newest ``FORKS_WINDOW_S``, on the newest correction (what the
@@ -418,6 +486,7 @@ class MapPlacement:
     def view(self, *, start_bypass=()) -> dict:
         depth, width = self.size
         return {"rev": self.rev, "pallet_id": self.pallet_id, "drop_id": self.drop_id, "default_kind": self.kind,
+                "fork_spacing_m": self.fork_spacing_m,
                 "kinds": [{"id": self.kind, "label": KIND_TEXT.get(self.kind, self.kind), "depth_m": depth,
                            "width_m": width, "support": self._support("pallet")}],
                 "supports": [dict(s) for s in self.supports],
@@ -434,7 +503,7 @@ class MapPlacement:
                 "site_map": None if self.site_map is None else dict(self.site_map)}
 
 
-def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=None) -> MapPlacement:
+def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=None, fork_spacing_m=None) -> MapPlacement:
     """The run's placement from its S10-A settings and, with a bundle root, the file the last run on this map left."""
     from forklift_core.live import real_autonomy as ra
 
@@ -447,4 +516,4 @@ def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=No
                         pick_surface_m=ra.surface_value(cfg.pallet_surface_m) or 0.0,
                         drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
                         drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
-                        warning=warning, judge=judge)
+                        warning=warning, judge=judge, fork_spacing_m=fork_spacing_m)
