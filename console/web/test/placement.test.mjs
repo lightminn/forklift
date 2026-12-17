@@ -445,3 +445,13 @@ test("a lift without its encoder shows an estimated height, and on a raised pick
   const [row] = preconditionRows({ preconditions: { warned: [{ precondition: "C11", file: "record", key: "lift_by_time" }] } });
   assert.match(row.text, /C11 승강 엔코더 없음/);
 });
+
+test("the next place after a finished run says it finished, also once the truck is idle again (mock day 29797)", () => {
+  const ask = (mission) => step(base({ mission, placement: { ...base().placement, pallet: null } }));
+  assert.equal(ask({ phase: "complete", status: "idle", end_reason: "complete" }).key, "place_pallet");
+  for (const status of ["done", "idle"]) assert.match(ask({ phase: "complete", status, end_reason: "complete" }).text, /^지난 작업을 마쳤습니다/);
+  assert.match(ask({ phase: "transport", status: "idle", end_reason: "cancelled" }).text, /^지난 작업이 중간에 끝났습니다/);
+  // a run stopped on its way keeps the end of the one before it
+  assert.match(ask({ phase: "return_home", status: "idle", end_reason: "complete" }).text, /^지난 작업이 중간에 끝났습니다/);
+  assert.doesNotMatch(ask({ phase: "idle", status: "idle", end_reason: null }).text, /지난 작업/);
+});

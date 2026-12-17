@@ -448,6 +448,7 @@ def docking_occupancy(occupancy, target, geometry, margin_m: float = DOCKING_CLE
 
     from forklift_core.planning.grid_collision import OccupancyGrid
 
+    near = getattr(occupancy, "near", None)
     occ = np.array(occupancy.occupied, dtype=bool, copy=True)
     nx, ny = occ.shape
     gi, gj = np.meshgrid(np.arange(nx), np.arange(ny), indexing="ij")
@@ -457,8 +458,11 @@ def docking_occupancy(occupancy, target, geometry, margin_m: float = DOCKING_CLE
     own = (np.abs(dx * c + dy * s) <= geometry.pallet_depth_m / 2 + margin_m) & (
         np.abs(-dx * s + dy * c) <= geometry.pallet_width_m / 2 + margin_m)
     occ[own] = False
+    if near is not None:
+        near = np.where(own, False, near)
     return OccupancyGrid(occupancy.origin_x_m, occupancy.origin_y_m, occupancy.resolution_m, occ,
-                         getattr(occupancy, "version", 0))
+                         getattr(occupancy, "version", 0),
+                         near)
 
 
 class AssemblyRefused(RuntimeError):

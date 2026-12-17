@@ -12,6 +12,8 @@
 # runs without one come first.
 # MOCK_KIND as the day that left DIR had it (the pallet's size is in its registration).
 # After a failed step only the hub's end runs.
+# MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
+# judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
 set -u
 ROOT=$(pwd)
 J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
@@ -94,6 +96,7 @@ C
 }
 # one transport ends the day's run: past #964 an operating run waits for the next mission unless told so
 ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
+[ "${MOCK_TWO:-0}" != 0 ] && ONE=
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
 OPERATING_EXTRA=$ONE
@@ -108,8 +111,10 @@ bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }
 step hub_operating run "$HERE/person.py" mode "$PORT" "$W" operating
-step operate run "$HERE/person.py" operate "$PORT" "$W"
+if [ "${MOCK_TWO:-0}" != 0 ]; then step operate run "$HERE/person_two.py" "$PORT" "$W"
+else step operate run "$HERE/person.py" operate "$PORT" "$W"; fi
 sleep 5
 step hub_off2 run "$HERE/person.py" mode "$PORT" "$W" off
 echo "=== steps"; cat "$J/steps.tsv"
 finish; pids=()  # the hub and the world end first: the truth is whole
+[ "${MOCK_TWO:-0}" = 0 ] || run "$HERE/judge_two.py" "$W"

@@ -594,8 +594,28 @@ class ObstacleGrid:
         limit = np.asarray(scan.limit_m, dtype=float) if scan.limit_m is not None else np.full(len(ranges), np.inf)
         return rear_map, laser, ranges, np.cos(angles), np.sin(angles), usable, limit
 
-    def _marks(self, scan, age, geo, suppress=None):
-        """(x, y, radius) of every OCCUPIED disk this scan places, or None. ``suppress``: see ``snapshot``."""
+    def near_occupied(self, now_s: float, map_from_odom, occupied, *, suppress=None, growth_range_m: float = 1.5):
+        """The cells of ``occupied`` (a snapshot's final OCCUPIED of this grid, same instant and correction) that stay
+        occupied with every hit grown as if seen from at most ``growth_range_m``: what the planner may expect a far wall
+        to look like once the truck is there, its load's front 1.4 m before the rear axle (plan
+        2026-12-17-far-growth-replan). Never more than ``occupied``."""
+        cfg = self.config
+        state = np.zeros(cfg.shape, dtype=np.uint8)
+        for scan in self.scans:
+            age = now_s - scan.stamp_s
+            if age < -1e-9 or age > cfg.occupied_max_age_s:
+                continue
+            marks = self._marks(scan, age, self._geometry(scan, map_from_odom), suppress, growth_range_m)
+            if marks is not None:
+                self._mark_disks(state, *marks)
+        occ = state == OCCUPIED
+        if cfg.close_gap_m > 0:
+            occ = occ | _line_close(occ, int(round(2 * cfg.close_gap_m / cfg.resolution_m)))
+        return occ & np.asarray(occupied, dtype=bool)
+
+    def _marks(self, scan, age, geo, suppress=None, growth_range_m=None):
+        """(x, y, radius) of every OCCUPIED disk this scan places, or None. ``suppress``: see ``snapshot``.
+        ``growth_range_m``: the radii of the hits beyond it as at it (``near_occupied``); None: each at its own range."""
         cfg = self.config
         rear_map, laser, ranges, cos_a, sin_a, usable, limit = geo
         r_occ = self.radius_m(age, 0.0)
@@ -622,7 +642,10 @@ class ObstacleGrid:
             py = laser[1] + ranges[hit] * sin_a[hit]
             rho = np.hypot(px - rear_map[0], py - rear_map[1])
             _, psi = cfg.error.at(age)
-            bound = cfg.sensor_bound_at(ranges[hit])  # const: sensor_bound_m, so r_odo + bound == r_occ as before
+            grown_at = ranges[hit]
+            if growth_range_m is not None:
+                rho, grown_at = np.minimum(rho, growth_range_m), np.minimum(grown_at, growth_range_m)
+            bound = cfg.sensor_bound_at(grown_at)  # const: sensor_bound_m, so r_odo + bound == r_occ as before
             xs.append(px), ys.append(py), rs.append(r_odo + bound + 2 * rho * np.sin(psi / 2))
         near = usable & ((ranges == -np.inf) | (np.isfinite(ranges) & (ranges < cfg.range_min_m)))
         if near.any():
