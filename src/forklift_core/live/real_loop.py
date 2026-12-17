@@ -1536,7 +1536,7 @@ class RealLoop:
             "permit": {"state": permit.state, "reason": permit.reason},
             "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id,
                         # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
-                        "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
+                         "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
             "operator_wait": self._operator_wait_view(now_ns),
             "operator_request": core.operator_open(),
             "field_recovery": None if recovery is None else recovery.get("id"),
@@ -5205,6 +5205,8 @@ class RealLoop:
                 lw_ = self.real_layer.watchdog(t)
                 if lw_ in LAYER_ENDS:
                     why_ = f"layer:{lw_}"  # the layer's own end names the cause, not "missing" (round 5 P3)
+                elif why_ == "layer:missing" and self._odom_broken:
+                    why_ = "odometry_break"  # the break emptied the layer this tick (``_reset_layer``): told as it is
                 if why_ == SLAM_OLD and cmds.status == "running":
                     self._start_failed(now_ns, t, why_)  # row 10: passing, the ARM is not asked on it
                 elif why_ is not None and ra.latches(why_):
