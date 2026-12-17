@@ -101,25 +101,20 @@
   포크 높이이므로 **포크를 바닥까지 내린 뒤 MCU 전원을 넣는다**. 리셋(IWDG·소프트웨어) 뒤나 카운트 상실 뒤에는 그 부팅 동안
   승강이 무효다. DEGRADE 원격조종에서 L1 로 눈으로 보며 내린 뒤 MCU 전원을 껐다 켠다(L2a 계획 2.2).
 
-### 1.1 C2 `iwdg_evidence` (최종 굽기 전, 약 15 분)
+### 1.1 C2 `iwdg_evidence` ① 워치독 (최종 굽기 전, 약 10 분)
 
-- ① 제어 주기 정지 → IWDG 리셋: `fw-stall` 이미지(`build_fw stall -DFW_TEST_IWDG_STALL=5`, `2026-11-12-arrival-day-procedure.md`
-  56)를 굽고 친다.
+총괄 결정(2026-12-17): C2 의 리셋 근거는 **워치독이 리셋하는 것(여기)과 리셋 때 바퀴가 서는 것을 눈으로 본 것(1.3 ②)** 둘로 한다. 오실로스코프와
+45.2 ms 측정은 하지 않는다. 이 보드에서 워치독 리셋을 본 기록이 아직 없고, 리셋 버튼으로는 워치독이 도는지 알 수 없어 이 줄은 남긴다.
+
+- `fw-stall` 이미지(`build_fw stall -DFW_TEST_IWDG_STALL=5`, `2026-11-12-arrival-day-procedure.md` 56, 출력 잠금)를 굽고 친다.
   ```bash
   .venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/run.jsonl --seconds 30 --markers
   # 전원을 넣고 STATE 가 들어오기 시작하면 Enter 한 번(사건 0)
   .venv/bin/python tools/bringup.py analyze --record $D/run.jsonl --marker 0 --kind iwdg | tee $D/result.json
   ```
   표시 뒤 약 5 s 에 STATE 가 끊기고 다음 부팅이 `new_boot_reset_cause == "IWDG"` 이면 된다.
-- ② 외부 리셋 → 출력 차단: `fw-open` 받침대에서 외부 NRST 버튼(U2 9 번–GND 로 뺀 선)으로 한다. 오실로스코프가 필요하다.
-  ```bash
-  .venv/bin/python tools/bringup.py commission --device /dev/forklift-mcu --out $D/run.jsonl --axis L --duty 0.05 \
-    --seconds 1.5 --power-switch-in-hand --markers   # 바퀴가 도는 동안 NRST 를 누르는 순간 Enter
-  .venv/bin/python tools/bringup.py analyze --record $D/run.jsonl --kind iwdg --marker 0 | tee $D/result.json
-  ```
-  도구 결과는 `aborted == "authorization_revoked"` 가 정상이다. 합격은 MTR_SLEEP low·모터 전류 0 을 스코프로 보고 판정한다.
-- 합격은 53.8 ms + 1 ms + ② 실측 ≤ 100 ms 이다(② 실측 ≤ 45.2 ms). 기록의 `binds.commit` 은 **최종 이미지의 커밋**이어야 한다
-  (`real_preconditions.py` 423–427). 그래서 ①② 를 굽기 전에 최종 커밋을 정해 둔다.
+- 기록의 `binds.commit` 은 **최종 이미지의 커밋**이어야 한다(`real_preconditions.py` `_bind_bad`). 그래서 굽기 전에 최종 커밋을 정해 둔다.
+- 멈춘 순간부터 리셋까지(계산 47.6–53.8 ms) 출력은 마지막 값을 유지한다.
 
 ### 1.2 최종 이미지 굽기 → C12 `firmware_build`
 
@@ -158,6 +153,14 @@
     date: 2026-12-..
     binds: {board_serial: "<USB 일련번호>", product: "<USB 제품 문자열>"}  # STATE 에는 product 가 없다 (판정은 열린 장치의 USB 값과 대조)
   ```
+
+**② 리셋하면 바퀴가 서는지(약 5 분, C2 `iwdg_evidence` 의 둘째 근거).** 최종 이미지 그대로, 바퀴를 띄우고 **포크를 바닥까지 내린 채** 한다(리셋 동안 승강 힘도 빠진다).
+- 폰으로 바퀴를 찍으면서 위 `step` 줄을 다시 치고, 바퀴가 도는 동안 NRST 선(WeAct 헤더 U2 9 번)을 GND 에 잠깐 댄다. 구동 중에 보드 위 버튼을 손으로 누르지 않는다. 주 전원
+  스위치는 손에 둔다. USB 가 끊겨 도구가 중단되는 것이 정상이다.
+- 합격: 바퀴가 앞뒤로 튀지 않고 힘이 빠져 1 초 안에 서고, 다시 켜진 뒤 ARM 없이 돌지 않는다. `record --seconds 10` 에서 `boot_id` 가 새것이고 `reset_cause` 가 `PIN` 이다.
+- 끝나면 USB 까지 뽑아 MCU 전원을 껐다 켜고 `reset_cause` 가 `POWER` 인 것을 본다(승강 다회전 이미지는 전원을 새로 넣은 부팅에서만 높이를 안다). 통신을 끊었을 때 서는 것은 1.5 의 받침대 시험이 본다.
+- 이 시험이 말하는 것은 바퀴의 움직임과 다시 무장되지 않는 것까지다. 눈으로 못 보는 것: 드라이버가 꺼지기까지의 짧은 틈(반대 방향 펄스, 꺼지는 데 걸린 시간, 전류가 사라지는 시간;
+  모터 출력 설계 4.1). 바퀴가 움직일 만큼 길면 ② 에서 튀거나 늦게 서는 것으로 보인다. 파형은 시간이 남을 때 이 시험에 오실로스코프를 대어 본다(MTR_SLEEP low·모터 전류 0, 45.2 ms 안).
 
 ### 1.4 C11 `lift` (약 10 분, 낙하 방지 블록과 함께)
 
@@ -260,10 +263,12 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
     --output-response-ms <X|unavailable> --stop-time-ms <X> --stop-distance-mm <X> | tee $D/result.json
   ```
   합격은 `external.<항목>.pass == true` 다. `tx_cut` 은 출력 반응 문턱이 없어(`pass: null`) 바닥 정지 시간 500 ms·거리 100 mm
-  와 `analyze` 출력의 `run_result.worst_case_met == true` 로 본다. `disarm` 은 `--kind disarm` 으로 판정하고 출력 반응 100 ms 도
-  본다(`bringup.py` 129–134·2276·2396).
+  와 `analyze` 출력의 `run_result.worst_case_met == true` 로 본다. `disarm` 은 `--kind disarm` 으로 판정한다. 출력 반응은
+  오실로스코프가 없으면 `--output-response-ms unavailable` 로 두고 `software.duty_zero_ms` ≤ 100(보드가 STATE 로 알린 출력)으로 본다(총괄 2026-12-17 의 '눈으로' 를 따름).
+- **두 번째도 넘으면 속도를 낮춰 다시 잰다(총괄 2026-12-17).** `--rate 0.55`(0.06 m/s 이상)로 재고, `autonomy.yaml` 의 `speeds` 를 0.06 으로 낮춰 진행한다. 절차와 설정은
+  순서표 「정지가 길면 속도를 낮춘다」. 0.06 m/s 에서도 10 cm 를 넘으면(계속 가는 차) 그날 멈춘다.
 - **시험 속도는 `--rate` 가 아니라 사건 직전 STATE 의 바퀴 속도 × S8 실측 반경으로 확인한다.** `scenario` 는 양쪽 바퀴가
-  `--rate` 의 50 % 를 넘으면 시험을 시작하므로(`bringup.py` 728) `--rate 1.06` 이어도 0.075 m/s 에서 시작할 수 있다. 그 확인한
+  `--rate` 로 1 초 달린 뒤 시험을 시작하고(2026-12-17; 그 전에는 50 % 를 넘는 순간 시작했다) 그때 속도를 결과의 `rate_at_event_rad_s` 로 낸다. 그 확인한
   속도로 C9 `s10_speed` 의 시험 속도와 C13 `decel_mps2` 를 정한다(`2026-11-18-v1-estop-waiver.md` 59).
 - 초기 S5 의 정지 반응 시간과 바닥 정지 거리에서 C13 layer `latency_s`·`decel_mps2` 를 정한다. C9 의 시험 속도는 최종 S5 를
   통과한 속도다.
@@ -307,7 +312,7 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
      config/obstacle_odometry_age_team_spec.json "$(readlink -f config/real/vehicle.yaml)" config/real/safety_watch.yaml \
      config/real/lidar.yaml
    ```
-3. 최종 S5 를 이 확정본 위에서 돌린다: **바닥 0.132 m/s 에서 통신 끊김·`DISARM` 한 번씩, 약 10 분**([S10 채우기 표](2026-11-27-s10-precondition-fill-order.md) 10 행의
+3. 최종 S5 를 이 확정본 위에서 돌린다: **바닥 0.132 m/s(1.5 에서 낮췄으면 0.06 m/s)에서 통신 끊김·`DISARM` 한 번씩, 약 10 분**([S10 채우기 표](2026-11-27-s10-precondition-fill-order.md) 10 행의
    축약 재확인). 받침대 다섯 가지와 주 전원 차단·Jetson 사라짐은 같은 이미지로 한 1.5 의 기록을 쓴다(1.6 은 보드를 바꾸지 않는다). C14(3 절)는 운영 판정의 경고 항목이고, 재생 IMU 상한 PR 전에는 재생이 거부되므로
    그 PR 이 들어간 날에만 같은 확정본 위에서 돌린다.
 4. 마지막으로 `s10_preconditions.yaml` 에 `s5_safety`(binds `board_serial`·`product`·`stop_files`)·`stop_model`(binds

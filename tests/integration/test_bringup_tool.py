@@ -114,16 +114,43 @@ def test_a_target_over_the_cap_is_refused_before_anything_moves(bench):
     assert session.cleanup()
 
 
+def _smp(host_ns, *, boot=1, mode=Mode.ARMED, seq=3, duty=(500, 500, 0, 0), rate=0.5):
+    from types import SimpleNamespace as NS
+    return NS(host_ns=host_ns, state=NS(boot_id=boot, mode=mode, last_rx_seq=seq, duty_e4=duty,
+                                        wheel_rate_left_rad_s=rate, wheel_rate_right_rad_s=rate))
+
+
+def test_the_speed_at_the_event_is_the_last_state_before_it():
+    """Slower by the time the last DRIVE goes out than when the roll was confirmed: the event's own speed counts."""
+    s = [_smp(10, rate=0.50), _smp(20, rate=0.45), _smp(40, rate=0.2)]
+    assert bringup.rate_at_event(s, 1, 30) == [0.45, 0.45]
+    assert bringup.rate_at_event(s, 1, None) is None and bringup.rate_at_event(s, 2, 30) is None
+
+
+def test_the_output_off_time_waits_for_the_board_to_take_this_disarm():
+    off = (0, 0, 0, 0)
+    s = [_smp(40, duty=off), _smp(50, mode=Mode.DISARMED, seq=3, duty=off), _smp(55, boot=2, mode=Mode.DISARMED, seq=7, duty=off),
+         _smp(60, mode=Mode.DISARMED, seq=7, duty=off)]
+    assert bringup.duty_zero_sample(s, "disarm", 1, 7).host_ns == 60
+    assert bringup.duty_zero_sample(s, "disarm", 1, None) is None  # no known DISARM: nothing to judge
+    assert bringup.duty_zero_sample(s, "tx_cut", 1, None).host_ns == 40  # an expiry has no frame to wait for
+
+
 @pytest.mark.parametrize("kind", ["tx_cut", "expiry", "disarm"])
 def test_a_scenario_records_its_software_timeline_without_aborting_on_the_expected_stop(bench, kind):
     session = bringup.Session(bench, 1.0)
     res = bringup.run_scenario(bench, session, kind, 0.8)
     assert res["result"] == "ok" and res["rolling_confirmed"], res
+    # the event comes at the asked speed, not as the wheels pass half of it on the way up (a 0.06 m/s floor stop would
+    # else be judged from 0.03 m/s), and the result says the speed it came at
+    assert len(res["rate_at_event_rad_s"]) == 2 and min(res["rate_at_event_rad_s"]) > 0.9 * 0.8, res
     sw = res["software"]
     assert sw["mode_change_ms"] is not None and sw["mode_change_ms"] >= 0
     if kind == "tx_cut":
         assert res["worst_case"]["met"] and res["worst_case"]["accepted"]
         assert sw["mode_change_ms"] >= 100  # the last DRIVE's validity (cap 150 ms) runs out first
+    if kind == "disarm":
+        assert sw["duty_zero_ms"] is not None and sw["duty_zero_ms"] >= 0 and res["disarm_seq"] is not None
     assert bench.state.mode == Mode.DISARMED
     assert session.aborted is None
 
