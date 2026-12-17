@@ -4,7 +4,7 @@
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
 import { bindPickHeight, heightFields, heightRefusal } from "./pickheight.js";
-import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
+import { byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
@@ -266,7 +266,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         ...(step.lines.length ? [lines] : []), buttons, ...(s.note ? [el("p", "op-note", s.note)] : []));
       if (step.more) $("op-more").open = true;
     }
-    const line = checkLine(st);
+    const line = checkLine(st, { direct: !byCamera({ status: st, targets: m.session.targets, skipCamera: s.skipCamera }) });
     $("op-check").hidden = !line || Boolean(s.local && s.drag);
     if (line) { $("op-check").textContent = line.text; $("op-check").dataset.tone = line.tone; }
     const on = editable();

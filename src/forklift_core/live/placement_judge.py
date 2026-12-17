@@ -11,7 +11,9 @@ import tempfile
 import threading
 from dataclasses import dataclass
 
-MOVED_M, MOVED_RAD = 0.10, math.radians(5.0)  # the truck stood elsewhere since: the path is drawn again
+# the truck stood elsewhere since: judged again. Small: 8 mm and 0.5 deg decide whether a near pallet is driven straight
+# into (``too_close``); the answer shown stays until the new one is there
+MOVED_M, MOVED_RAD = 0.005, math.radians(0.25)
 POLL_S = 0.02
 CLOSE_WAIT_S = 5.0
 
