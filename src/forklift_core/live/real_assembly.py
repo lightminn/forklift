@@ -40,7 +40,7 @@ ADOPTION_HOOKS = frozenset({
 # The first-frame stand and the S10 end at the lift read these (design 4); the follow / command / permission tick's
 # table is 4c's, with its loop.
 STAND_AND_END_HOOKS = frozenset({"known_pocket_frame", "build_pocket_check", "require", "operator_check",
-                                 "lift_position", "build_bypass_pocket_check", "build_c_pocket_check",
+                                 "lift_position", "lift_drive", "build_bypass_pocket_check", "build_c_pocket_check",
                                  "lift_sample", "warn",  # bundle 4 item 3: the raise's stand and its warning
                                  "c_insert_end_check"})  # bundle 4: C's insert end at its stand
 
@@ -130,13 +130,14 @@ class RealHooks:
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
                  confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
                  c_insert_end=None,
-                 warn=None, grid_newest=None, lift_sample=None, raise_stand=None, raise_insert_wait=None,
+                 warn=None, grid_newest=None, lift_sample=None, lift_drive=None, raise_stand=None, raise_insert_wait=None,
                  raise_tips=None, others=None) -> None:
         # () -> the pallets that are not the target, for every plan (docs/plans/2026-12-17-other-pallets-as-obstacles.md)
         self._others = others
         # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the loop's wheel stand, its insert run-time check
         # and the tips' distance outside the registered pallet's face
         self._raise_stand, self._raise_insert_wait, self._raise_tips = raise_stand, raise_insert_wait, raise_tips
+        self._lift_drive = lift_drive  # the loop's TimedLift view (lift by drive time), None: the encoder's lift
         self._lift_sample = lift_sample  # () -> the loop's lift_sample() 6-tuple: refusal bundle 4 item 3
         self._warn = warn  # (t, kind, values, key) -> the real loop's warning row (PR-b 1)
         self._grid_ready = grid_ready  # ([newer_than_s]) -> the applied correction's planning grid is installed (PR-b 3)
@@ -264,6 +265,11 @@ class RealHooks:
             return v, None, None, v == v, v, v
         v, rx, delay, fresh, lo, hi = self._lift_sample()
         return float(v), rx, delay, bool(fresh), float(lo), float(hi)
+
+    def lift_drive(self):
+        """The lift's drive without an encoder (docs/plans/2026-12-17-lift-by-drive-time.md 4): ``done(goal_m)``,
+        ``limit_s()``, ``floor()``; None while the lift is measured."""
+        return None if self._lift_drive is None else self._lift_drive()
 
     def raise_stand(self, t):
         if self._raise_stand is None:

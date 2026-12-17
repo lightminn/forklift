@@ -758,10 +758,14 @@ class ScanPermit:
         _, _, rec = min((self.answers[d] for d in sorted(self.answers)), key=lambda v: v[1])
         return rec if rec is not None and rec.get("blocked") == reason else None
 
-    def log_permit_block(self, reason) -> tuple:
+    def log_permit_block(self, reason, limit_mps=None) -> tuple:
         """``(block, new)``: this cycle's block record (``permit_block``) and whether it starts or changes a block --
-        its reason, check, nearest cell or direction --, so the record carries it once per block."""
+        its reason, check, nearest cell or direction --, so the record carries it once per block. A cycle whose
+        permit (``limit_mps``, the arbiter's, after the DEGRADE cap) is 0 for another reason (a late scan, a late STATE)
+        lets nothing go: the block goes on through it."""
         block = self.permit_block(reason)
+        if block is None and reason is not None and limit_mps is not None and limit_mps <= 0.0:
+            return None, False
         key = None if block is None else tuple(str(block.get(k)) for k in ("blocked", "check", "first_cell_xy_m",
                                                                            "direction"))
         new = key != self._block_key
