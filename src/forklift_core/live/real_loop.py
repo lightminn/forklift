@@ -2131,6 +2131,12 @@ class RealLoop:
         if last is not None and tr is not None and getattr(tr, "mode", None) != "holding":
             self.provenance = (self.epoch, getattr(last, "attempt", None), int(last.scan_id), _evidence(last)[0])
 
+    def _docking_end_row(self, now_ns: int, end) -> None:
+        """What the docking ended on, before the mission's end takes its records away."""
+        st = self.core.state
+        self._emit({"t": "docking_end", "ns": int(now_ns), "phase": self.core.ms.phase, "outcome": end[0], "reason": end[1],
+                    **{k: st.get(k) for k in ("insert_side", "insert_side_max_m", "insert_along_max_m", "slam_jumps")}})
+
     GYRO_BATCH_S = 0.2
 
     def _docking_rows(self, now_ns: int, t: float, passed) -> None:
@@ -3681,7 +3687,8 @@ class RealLoop:
         """The insert's run-time margin, judged where the stand-and-lift would enter it (Codex plan r2 P2-3)."""
         if self.operating and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s:
             return "run_time_short:insert"
-        return None
+        # the SLAM's next answers say first whether the forks may go in (docs/plans/2026-12-17-insert-follow-slam.md 3)
+        return self.core.slam_jump_why() or self.core.insert_side_why()
 
     def _raised_insert_lift_off(self) -> bool:
         """A raised pick's fresh, finite lift reading outside the core's reach of the pick height (Codex 17-a impl r1
@@ -5515,6 +5522,7 @@ class RealLoop:
                 if dock_end_ is not None:
                     # docs/plans/2026-12-17-insert-follow-slam.md 3: the forks outside the pocket's margin or the SLAM's
                     # answers never agreeing -- before this tick's arrival, wheels 0 in this tick
+                    self._docking_end_row(now_ns, dock_end_)
                     cmds.terminate(dock_end_[0], t, dock_end_[1])
                     self._mark_stop()
                     rec.branch, rec.reason = dock_end_[1], dock_end_[1]
@@ -5572,6 +5580,15 @@ class RealLoop:
         if ms.phase != "raise_pick" or not stepped_:
             self._raise_reset = True  # 17-a: a skipped tick (or another phase) starts the wheel stand again
         elif permit.state in (ra.READY, ra.DRIVING) and not self._stale_read:
+            dock_end_ = core.docking_end(t, rear, None)
+            if dock_end_ is not None:
+                # as at the approach's end: nothing entered, the cargo free
+                self._docking_end_row(now_ns, dock_end_)
+                cmds.terminate(dock_end_[0], t, dock_end_[1])
+                self._mark_stop()
+                rec.branch, rec.reason = dock_end_[1], dock_end_[1]
+                self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                return
             core.raise_pick_wait(t)  # 17-a (plan 1.5): stands (no tracker: wheels 0) and lifts on the wheel stand
         else:
             self._raise_reset = True

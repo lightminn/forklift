@@ -141,13 +141,14 @@ def test_forks_beside_the_pocket_before_the_insert_end_the_mission_with_the_carg
 
 def test_forks_outside_the_margin_in_the_pocket_stop_for_the_field_recovery():
     r = rig()
+    rows = emitted(r)
     run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < 0.2)
     for k in range(4):
         r.slam.correction = (0.0, 0.016 * (k + 1), 0.0)
         r.tick(6)
     run_until(r, lambda rec: ended(r), limit=100)
     assert r.core.commands.end_reason == "insert_side_margin:inside"
-    row = r.core.state["insert_side"]
+    row = [q for q in rows if q["t"] == "docking_end"][0]["insert_side"]  # told before the mission's end clears it
     assert row["side_m"] > 0.045 == row["margin_m"]
 
 
@@ -279,3 +280,74 @@ def test_the_status_says_whether_the_next_registered_pallets_insert_follows():
     r = rig(known_insert_follow=False)
     r.tick(1)
     assert r.loop.real_status(r.now)["insert_follow"] == {"on": False, "why": "switched_off"}
+
+
+def insert_begun(r):
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < 0.3)
+
+
+@pytest.mark.parametrize("along", [-0.015, 0.015])
+def test_along_the_way_in_the_insert_drives_by_the_wheels(along):
+    """Codex implementation review P1-1: corrections leaning along the pallet pass the jump and the side checks, and drove
+    the forks 22 mm deeper than a hold does. The depth is the wheels' from the insert's first correction."""
+    ends = []
+    for lean in (0.0, along):
+        r = rig()
+        insert_begun(r)
+        r.slam.correction = (lean, 0.0, 0.0)
+        r.tick(12)
+        r.slam.correction = (2 * lean, 0.0, 0.0)
+        to_lift(r)
+        ends.append(r.loop.odom_pose[0])
+    assert ends[0] == pytest.approx(INSERT_X, abs=0.01) and ends[1] == pytest.approx(ends[0], abs=0.003)
+
+
+def test_a_correction_gone_and_back_along_the_way_in_does_not_end_the_insert_short():
+    """Codex implementation review P1-2: 60 mm forward and back used the path up 40 mm before its end."""
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < 0.05)
+    r.slam.correction = (0.06, 0.013, 0.0)
+    r.tick(12)
+    r.slam.correction = (0.0, 0.0, 0.0)
+    to_lift(r)
+    assert r.loop.odom_pose[0] == pytest.approx(INSERT_X, abs=0.01)
+
+
+def test_the_jumps_three_seconds_do_not_run_while_the_slam_is_silent():
+    """Codex implementation review P2-3: the wait is for answers that agree; a silence has the stale wait's own end."""
+    r = rig()
+    insert_begun(r)
+    r.slam.correction = (0.0, 0.033, 0.0)
+    run_until(r, lambda rec: r.tracker.jump is not None, limit=20)
+    r.slam.auto = False
+    r.tick(175)
+    assert not ended(r) and r.core.slam_jump_why() == "slam_jump"
+    r.slam.correction = (0.0, -0.033, 0.0)  # neither: the candidate is this one now, its answer still waited for
+    r.slam.auto = True
+    run_until(r, lambda rec: r.tracker.jump is not None and r.tracker.jump[1] < 0.0, limit=20)
+    r.tick()
+    assert not ended(r)
+
+
+def test_the_next_mission_judges_its_own_answers_only():
+    """Codex implementation review P2-4: three answers of the mission before ended the next one at its first."""
+    r = rig()
+    insert_begun(r)
+    r.core._side_seen, r.core._slam_jump = (3, 2), {"time_s": 0.0}  # noqa: SLF001 -- as a mission ended there leaves them
+    r.core._docking_of = "an-earlier-mission"  # noqa: SLF001
+    r.tick()
+    assert r.core.insert_side_why() is None and r.core.slam_jump_why() is None
+    to_lift(r)
+
+
+def test_a_raised_picks_lift_watches_the_jumps_and_the_side_before_the_insert():
+    """Codex implementation review P2-5: the stand-and-lift between the approach and the insert had no check."""
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    r.core.ms.phase = "raise_pick"
+    for k in range(8):
+        r.slam.correction = (0.0, min(0.015 * (k + 1), 0.06), 0.0)
+        r.tick(6)
+        if ended(r):
+            break
+    assert r.core.commands.end_reason == "insert_side_margin:before"

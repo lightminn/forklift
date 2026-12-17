@@ -48,15 +48,19 @@ and only where ``late_approach_hold()`` holds (an A mission on the operator's ma
 1. **No hold** at the approach's end window (``_goal_hold_due``), nor at the transition to ``insert``. The hold begins at the transition to
    ``lift``, the truck standing: the lift, the extract, its release and the replan after it are as before.
 2. **Lookahead 0.60 m** for the insert's follower alone.
-3. **Jump check** in the approach's last straight (the D5 straight + 0.20 m) and the insert: a correction that moves the truck's pose more than
+   Along the way in the insert drives by the wheels, from the correction it began with (as a hold's): ``insert_follow_pose`` gives the
+   follower the SLAM's side and heading and the odometry's depth. The play does not touch the way driven, and a correction leaning along
+   the pallet is seen by neither check below. The map pose itself (the margin, the records, the lift's hold) stays the SLAM's.
+3. **Jump check** in the approach's last straight (the D5 straight + 0.20 m), a raised pick's stand-and-lift
+   and the insert: a correction that moves the truck's pose more than
    20 mm or 1.0 deg at once is not applied, at a stand either; the wheels are held at 0 and the next processed answer decides -- near it:
-   applied; near the applied one: dropped; neither: it is the new candidate. A skipped answer decides nothing. 3.0 s without a decision end
-   the mission (``insert_slam_jump``). Recorded steps between scans: at most 13 mm, 0.33 deg.
+   applied; near the applied one: dropped; neither: it is the new candidate. A skipped answer decides nothing. 3.0 s of standing
+   without a decision end the mission (``insert_slam_jump``); a silent SLAM's seconds are not counted, the stale wait has its own end. Recorded steps between scans: at most 13 mm, 0.33 deg.
 4. **SLAM late or gone**: the rule of the approach (#969, ``slam:stale`` stands and waits) holds in the insert too, since it is tracking.
 5. **Forks outside the margin**: the forks' side off the registered pallet's axis at the tips and where their line crosses the entry face, by
    the *received* correction, against the pallet's own margin (``fork_trial.nominal_result``'s ``m_eff``: 45 mm for the bundled pallet;
    unknown: no limit, one warning). The wheels stand from the first answer over it; the third in a row ends the mission
-   (``insert_side_margin``). Judged once at the approach's end, **before** the transition to ``insert`` -- from that transition on the cargo is
+   (``insert_side_margin``). Judged at the approach's end and through a raised pick's stand, **before** the transition to ``insert`` -- from that transition on the cargo is
    constrained and any end is a field recovery -- and on every answer in the insert. ``:before``: the cargo is free, the pallet and the drop
    stay placed, the screen says back off and start again; ``:inside``: the field recovery, a person takes the forks out. Backing out and
    trying again by itself (twice at most) is the next PR.
@@ -82,3 +86,17 @@ Codex on the plan (2026-12-17): P1 the end beside the path never ends (3.6), P1 
 skipped answer (3.3), P1 the margin judged after the transition leaves a field recovery although nothing entered (3.5); P2 each correction
 re-installs the layer's grid and the permit may wait for it (seen on the mock runs), P2 the margin is 45 mm on the widest leg and not 46. All
 taken. No defect found in the hold beginning at ``lift``, the stale wait in the insert or the 0.60 m lookahead.
+
+Codex on the implementation (2026-12-17, six found on the rig): P1 corrections leaning along the pallet drove the forks 22 mm deeper, P1 one
+gone and back used the path up 40 mm before its end (both: 3.2's depth by the wheels); P2 the jump's 3 s ran through a silent SLAM -- they
+are counted only while answers come now, and an answer that agrees is taken whenever it comes; P2 the answers counted against one mission
+ended the next one at its first -- bound to the mission; P2 a raised pick's stand had no jump or side check -- it has, up to the insert;
+P2 the table counted over 46 mm -- over 45 now. At the approach's end a correction gone and back along the way still ends the approach
+short: the insert's path then drives the rest, nothing is in the pocket yet.
+
+## 6. The mock day without this change
+
+Run 29601 (play +-0.0585, the compensation entry 0.045, the hold as before), once on the model: ``mission_done`` in 910 s. Fork tips' side
+at the insert's end 35 mm, yaw 0.75 deg; SLAM error in the insert at most 21 mm / 1.34 deg, in the transport 21 mm / 0.77 deg; put down at
+(3.993, -0.231, -90.65 deg), 7 mm / 0.49 deg off; return at most 20 mm / 0.59 deg; end (0.002, -0.003, 1.63 deg), inside the return's
+2.7 deg warning. With the entry 0.0585 (29600): tips 8 mm, 0.01 deg. Without an entry (29597): 172 mm, -5.33 deg.

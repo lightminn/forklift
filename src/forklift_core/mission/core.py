@@ -3674,12 +3674,34 @@ class MissionCore:
         return (bool(getattr(self.options, "known_insert_follow", False)) and self._real_vehicle()
                 and bool(getattr(self, "d5_bypassed", False)) and self.late_approach_hold())
 
+    _insert_base = (None, None)  # (the insert: its mission and start, the correction it began with)
+
+    def insert_follow_pose(self, rear):
+        """The pose the insert's follower drives by: the SLAM's sideways and in heading, the wheels' along the way in --
+        from the correction the insert began with, as a hold's. A correction leaning along the pallet is seen by neither
+        the jump nor the side check and drove the forks deeper, and one gone and back used the path up before its end
+        (Codex implementation review P1-1, P1-2); the play does not touch the way driven."""
+        ms = self.ms
+        if ms.phase != "insert" or not self.docking_follows_slam():
+            return rear
+        key = (self.commands.mission_id, float(ms.phase_started))
+        if self._insert_base[0] != key:
+            self._insert_base = (key, tuple(float(v) for v in self.slam["tracker"].applied[0]))
+        held = compose(self._insert_base[1], compose(invert(tuple(self.slam["tracker"].applied[0])),
+                                                     tuple(float(v) for v in rear)))
+        yaw = float(self.trackers["insert"].path_arrays()[0][-1][2])
+        c, s = math.cos(yaw), math.sin(yaw)
+        along = (held[0] - float(rear[0])) * c + (held[1] - float(rear[1])) * s
+        self.state["insert_along_max_m"] = max(abs(along), float(self.state.get("insert_along_max_m", 0.0)))
+        return np.array([float(rear[0]) + along * c, float(rear[1]) + along * s, float(rear[2])])
+
     def _docking_window(self) -> bool:
-        """The insert, or the approach's last straight before it, of a docking that follows the SLAM."""
+        """The insert, a raised pick's stand-and-lift or the approach's last straight before it, of a docking that follows
+        the SLAM."""
         ms = self.ms
         if not self.docking_follows_slam():
             return False
-        return ms.phase == "insert" or (
+        return ms.phase in ("insert", "raise_pick") or (
             ms.phase == "approach" and "approach" in self.trackers
             and self.trackers["approach"].remaining_to_goal_m() <= self.geometry.alignment_straight_m
             + self.KNOWN_FRAME_LEAD_M)
@@ -3689,13 +3711,19 @@ class MissionCore:
         watch = getattr(self.slam["tracker"], "watch_jumps", None)  # the tests' own trackers have none
         if watch is None or not self._real_vehicle():
             return
+        if self._docking_of != self.commands.mission_id:
+            # what a mission before counted and waited for is not this one's (Codex implementation review P2-4)
+            self._docking_of, self._side_seen, self._slam_jump = self.commands.mission_id, (None, 0), None
+            watch(None)
         if self._docking_window():
             watch(self.hooks.slam_odom_base(), JUMP_LIMIT)
         elif getattr(self.slam["tracker"], "jump_watch", None) is not None:
             watch(None)
             self._slam_jump = None
 
+    _docking_of = None  # the mission the two below are of
     _slam_jump = None  # the jump waiting for its second answer: its row in ``slam_jumps``
+    _jump_clock = (None, 0.0)  # (the last tick ``docking_end`` judged it, the standing counted so far, s)
 
     def _jump_note(self, t: float) -> None:
         """After this tick's replies: the jump's row opened, or closed with how it ended."""
@@ -3705,6 +3733,7 @@ class MissionCore:
             self._slam_jump = {"phase": self.ms.phase, "time_s": float(t), "correction": [float(v) for v in waiting],
                                "applied": [float(v) for v in tracker.applied[0]], "how": None, "waited_s": None}
             self.state.setdefault("slam_jumps", []).append(self._slam_jump)
+            self._jump_clock = (None, 0.0)
         elif waiting is None and open_ is not None:
             open_.update(how=tracker.jump_end, waited_s=float(t) - open_["time_s"])
             self._slam_jump = None
@@ -3722,8 +3751,9 @@ class MissionCore:
     def docking_end(self, t: float, rear, tracking) -> tuple[str, str] | None:
         """(outcome, reason) when a docking that follows the SLAM must end here: no two answers agree on a jump, or the
         forks are outside the pocket's margin -- judged on each processed answer (the received correction: a stand
-        keeps small ones from the applied one) in the insert, and at the approach's end before anything of the pocket
-        begins. ``before``: the cargo is free; ``inside``: the field recovery."""
+        keeps small ones from the applied one) in the insert, and at the approach's end and a raised pick's stand
+        (``tracking`` None) before anything of the pocket begins. ``before``: the cargo is free; ``inside``: the field
+        recovery. A jump's seconds count the ticks asked here only: a silent SLAM is the stale wait's, with its own end."""
         ms, slam = self.ms, self.slam
         if slam is None or not self._docking_window():
             self._side_seen = (None, 0)
@@ -3731,11 +3761,13 @@ class MissionCore:
         where, outcome = ("inside", "recovery_required") if ms.phase == "insert" else ("before", "failed")
         jump = self._slam_jump
         if jump is not None:
-            if float(t) - jump["time_s"] >= JUMP_WAIT_S:
-                return outcome, f"insert_slam_jump:{where}"
-            return None
+            last, stood = self._jump_clock
+            stood += 0.0 if last is None else min(float(t) - last, 0.1)
+            self._jump_clock = (float(t), stood)
+            return (outcome, f"insert_slam_jump:{where}") if stood >= JUMP_WAIT_S else None
         pickup = self.pocket.get("planning_pickup")
-        if pickup is None or not (ms.phase == "insert" or tracking.status == "arrived" or self._side_seen[1] > 0):
+        if pickup is None or not (ms.phase in ("insert", "raise_pick") or tracking.status == "arrived"
+                                  or self._side_seen[1] > 0):
             return None
         margin = self.insert_side_margin_m
         if margin is None:
@@ -3794,7 +3826,7 @@ class MissionCore:
             # follower reads the pose -- an arrival is judged and held on the latest one (Codex on #948)
             if self.slam_stand(t, False):
                 rear = hooks.slam_rear(t)
-        tracking = trackers[ms.phase].update(rear, signed_speed, dt)
+        tracking = trackers[ms.phase].update(self.insert_follow_pose(rear), signed_speed, dt)
         if real_diag_:
             tr_ = trackers[ms.phase]
             self._raw_tracking = {"t": float(t), "tracker": id(tr_), **(getattr(tr_, "last_endpoint", None) or {}),

@@ -73,10 +73,14 @@ def test_the_first_moving_insert_frame_waits_for_a_fresh_reading_at_the_pick_hei
 def test_the_insert_margin_is_judged_where_the_stand_and_lift_enters_it():
     def lp(remaining_s, operating=True):
         return SimpleNamespace(operating=operating, run_deadline_ns=int(remaining_s * 1e9), clock=lambda: 0,
-                               insert_time_min_s=30.0)
+                               insert_time_min_s=30.0,
+                               core=SimpleNamespace(slam_jump_why=lambda: None, insert_side_why=lambda: side))
+    side = None
     assert RealLoop.raise_insert_wait(lp(20.0), 1.0) == "run_time_short:insert"
     assert RealLoop.raise_insert_wait(lp(40.0), 1.0) is None
     assert RealLoop.raise_insert_wait(lp(20.0, operating=False), 1.0) is None
+    side = "insert_side"  # the forks read beside the pocket: the next answers say first
+    assert RealLoop.raise_insert_wait(lp(40.0), 1.0) == "insert_side"
 
 
 def test_the_tips_are_read_from_the_real_cores_pose2d_pickup():
