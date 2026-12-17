@@ -289,7 +289,7 @@ def _refused(status: str, note: dict):
     from forklift_core.planning.hybrid_astar import PlanResult
 
     return PlanResult(False, status, np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0,
-                      other_pallets={"blocking": note["blocking"]})
+                      other_pallets={k: note[k] for k in ("blocking", "out_of_time") if k in note})
 
 
 def merged(plan, *more):
@@ -318,7 +318,8 @@ def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_
     ``budget_s``, each a part of what is left, so one hopeless search never takes the next one's time (Codex PR B
     round 1 P2-5). None found: the first way if only their error touches it, else no way, the note naming them.
     ``even_failed``: the ways round are tried after a failed first one too -- a return that backs off first only where
-    its start is not free (Codex PR B round 2 P2-2)"""
+    its start is not free (Codex PR B round 2 P2-2). ``out_of_time`` in a note: a way round them was still being looked
+    for when its time ended (docs/plans/2026-12-17-standing-detour-second-try.md)"""
     base = search([], None)
     if not ok(base) and not even_failed:
         return base, {}, None  # no way even without them: they are not the reason
@@ -327,16 +328,24 @@ def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_
         return base, note, None
     first, end = None, time.monotonic() + (DETOUR_S if budget_s is None else budget_s)
     tries = search_rectangles(others, footprint, ends, clearance_m)
+    short = False
     for k, rects in enumerate(tries):
         now = time.monotonic()
         if now >= end:
+            short = True
             break
-        got = search(rects, now + (end - now) / (len(tries) - k))
+        own = now + (end - now) / (len(tries) - k)
+        got = search(rects, own)
+        # its own part spent, or the caller's deadline before it
+        short = short or not ok(got) and (time.monotonic() >= own or str(
+            getattr(getattr(got, "plan", got), "status", "")).endswith("timeout"))
         first = first or got
         if ok(got):
             around = judge(got)
             if "blocking" not in around:
                 return got, around, None
+    if short:
+        note = {**note, "out_of_time": True}
     return (None if "blocking" in note else base), note, first
 
 
@@ -348,10 +357,13 @@ def route(search, others, parts, footprint, ends, clearance_m: float, budget_s: 
         return search([], None)
     got, note, first = ways(search, lambda r: r.success, lambda r: judged(r.poses, parts, others), others, footprint,
                             ends, clearance_m, budget_s, even_failed)
+    late = {"out_of_time": True} if note.pop("out_of_time", False) else {}
     if got is not None:
-        return replace(got, other_pallets=note or None) if got.success else got
-    return _refused("path_collision", note) if first is None or first.success else replace(
-        first, other_pallets={"blocking": note["blocking"]})
+        if got.success:
+            return replace(got, other_pallets=note or None)
+        return replace(got, other_pallets={"blocking": [], **late}) if late else got
+    return _refused("path_collision", {**note, **late}) if first is None or first.success else replace(
+        first, other_pallets={"blocking": note["blocking"], **late})
 
 
 def sooner(deadline, limit):

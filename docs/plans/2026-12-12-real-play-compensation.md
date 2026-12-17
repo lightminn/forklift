@@ -232,3 +232,7 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   entry's halves are the plant's exactly and the mirror is the same clamp: this checks the wiring and the closed loop,
   not a wrong entry (the e bound and the outline check carry that). S10-A alone does not show it: its approach is the
   pocket phase, where the compensation stays off.
+  2026-12-17: the two runs are two tests in two files (`test_real_run_hil_play.py` fixed, `..._play_absent.py`), each
+  on its own side of a fixed bound (0.02 rad / 0.01 m absent, 0.01 rad / 0.01 m fixed, which together imply the
+  comparison), and their own deadline is 600 s: one test held both, 790-831 s when both completed and 1346 s when one
+  waited out its 900 s in return_home.

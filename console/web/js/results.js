@@ -254,7 +254,7 @@ export function reasonText(code) {
   const by = "prepare:known:blocked_by_pallet:";
   if (code.startsWith(by)) return { text: `${REASONS[by]} — ${code.slice(by.length).split(":")[0].split(",").join(", ")}`, code };
   // a leg's failure mid-mission names them too (core.named_failure)
-  const leg = /(?:obstacle_live_plan_failed in (\w+)|slam_release_replan_failed): blocked_by_pallet:([^:]+):/.exec(code);
+  const leg = /(?:obstacle_live_plan_failed in (\w+)|slam_release_replan_failed|grid_wait_timeout:stop_replan): blocked_by_pallet:([^:]+):/.exec(code);
   if (leg) return { text: `다른 팔레트가 ${{ transport: "운반 ", return_home: "귀환 " }[leg[1]] ?? ""}길을 막았습니다 — ${leg[2].split(",").join(", ")}`, code };
   const head = HEADS.find((h) => code.startsWith(h));
   return { text: head ? REASONS[head] : code, code };

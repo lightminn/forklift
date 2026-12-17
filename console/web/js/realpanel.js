@@ -576,6 +576,12 @@ export function runWarningRows(status) {
     const dropped = p.dropped > 0 ? ` · 위치 보정이 바뀌어 버린 계획 ${p.dropped}건` : "";
     rows.push({ key: "prepare_wait", cls: "note", text: `출발 준비 중 ${Math.round(Number(p.since_s))} s · ${what}${dropped}` });
   }
+  const d = status.plan_wait;  // the truck stands for a plan (docs/plans/2026-12-17-standing-detour-second-try.md)
+  if (d) {
+    const limit = d.limit_s != null ? ` / 최대 ${Math.round(Number(d.limit_s))} s` : "";
+    rows.push({ key: "plan_wait", cls: "note",
+      text: `${PHASE_TEXT[d.phase] ?? "다음"} ${d.detour ? "우회 경로를 찾는 중" : "경로를 계산하는 중"} ${Math.round(Number(d.since_s))} s${limit} · 그동안 차는 서 있습니다` });
+  }
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];

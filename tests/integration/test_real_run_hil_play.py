@@ -1,7 +1,8 @@
 """Real play PR-2b (docs/plans/2026-12-12-real-play-compensation.md section 6): the closed loop once with a fixed
 steering dead band in the model's plant and the LiDAR cast from the wheel-side truth -- the full transport (its
-transport leg turns to the destination at (4.0, -1.5, -90 deg)) with the compensation absent against the same run with
-a matching ``play_compensation`` entry. The wheel starts in the middle of its play, so the straight approach is the
+transport leg turns to the destination at (4.0, -1.5, -90 deg)) with a matching ``play_compensation`` entry here, and
+with the compensation absent in test_real_run_hil_play_absent.py (two files, so that the realtime shards, dealt by
+file, can run them side by side). The wheel starts in the middle of its play, so the straight approach is the
 same in both; on the turns the wheel lags the motor by the half play, which the loop's odometry (on the motor) does not
 see without the compensation, and does see (and the inverse closes) with it. The end row's ``hil_wheel_truth`` is the
 gap between the loop's pose and the truth. Either run may end at its own deadline in return_home: the HIL transport's
@@ -26,10 +27,18 @@ pytest.importorskip("websockets")
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tests" / "unit" / "plant"))
+import rt_evidence  # noqa: E402
 import test_real_run_hil as base  # noqa: E402
 import test_real_run_hil_transport as tp  # noqa: E402
 from test_real_play import entry  # noqa: E402
 
+# each run's own deadline: every turning leg is driven within about 220 s and a run completes in about 360-400 s (kept
+# records of 2026-12-17); a run standing in return_home waits for this deadline and nothing else
+PLAY_DURATION_S = 600
+# The two runs are judged apart, each on its own side of one bound: absent above GAP_M and 2 * GAP_YAW_RAD, fixed below
+# GAP_M and GAP_YAW_RAD. Both holding implies the direct comparison the one test made (the fixed run's yaw gap under half
+# of the absent run's, its position gap under the absent run's). Seen: absent 0.26-0.47 m / 0.25-0.27 rad, fixed < 1e-6.
+GAP_M, GAP_YAW_RAD = 0.01, 0.01
 PLAY = "0.04:0.03:0.0"  # the plant: half up 0.04, half down 0.03, the wheel starting on the motor
 CONDITIONS = ["unloaded_forward", "unloaded_reverse", "loaded_forward", "loaded_reverse"]
 
@@ -63,20 +72,22 @@ def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
     out, state = tmp / name, tmp / f"{name}_state"
     out.mkdir()
     tp.closed_record(state)
-    run = base.Runner(mcu_model, out, duration_s=tp.FULL_DURATION_S, mode="default",
+    run = base.Runner(mcu_model, out, duration_s=PLAY_DURATION_S, mode="default",
                       extra_args=[*tp.args_for(state), "--hil-steer-play", PLAY, *extra])
     code, forced = None, False
     with tp.session(run) as c, base.explained(run):
         base.start_s10(c, answer=False)
-        outer = time.monotonic() + tp.FULL_DURATION_S + 180
+        outer = time.monotonic() + PLAY_DURATION_S + 180
         tp.answer_until_ended(c, run, outer - time.monotonic())
         try:
             code = run.finish(timeout=max(1.0, outer - time.monotonic()))
         except subprocess.TimeoutExpired:
             forced = True  # ended by the test: not a valid run of either kind (Codex PR-2b r2 P2)
             code = run.finish(signal.SIGTERM, timeout=30)
-    assert not forced, "the run did not end by itself"
     rows = run.rows()
+    ends = base.events(rows, "end")
+    rt_evidence.run_end(f"play_{name}", ends[-1] if ends else {"reason": "no end row"}, rows, out)
+    assert not forced, "the run did not end by itself"
     axis = [line.split() for line in (out / "axis.log").read_text().splitlines()]
     trace = [line.split() for line in (out / "hil_truth.log").read_text().splitlines()]
     return base.end_of(rows), rows, axis, code, trace
@@ -94,35 +105,36 @@ def mirror_error(axis, trace) -> float:
     return worst
 
 
+def judged_gap(mcu_model, tmp: Path, name: str, extra=()):
+    """One transport with the play, judged complete and its mirror true; its ``hil_wheel_truth`` and rows."""
+    end, rows, axis, rc, trace = transport_with_play(mcu_model, tmp, name, extra)
+    tr = end["hil_wheel_truth"]
+    worst = mirror_error(axis, trace)
+    print(f"\nHIL play {name} ({end['reason']}): {tr}, mirror error {worst:.5f}")
+    # the record complete (the uncompensated run's too: its gap is read from it -- Codex PR-2b r1 P2)
+    assert end["record_incomplete"] is None and "hil_truth_log" not in end, end
+    base.model_complete(end)
+    # ended by itself: done, or its own deadline (the uncompensated run may not finish) -- with its closing
+    assert end["reason"] in ("mission_done", "deadline_before_done", "deadline"), end["reason"]
+    assert end["closing"] == "confirmed", end
+    # the claim released and the exit code the end reason gives: 0 done, 1 its deadline (Codex PR-2b r3 P2)
+    assert end.get("claim_released") is True, end
+    assert rc == (0 if end["reason"] == "mission_done" else 1), (rc, end["reason"])
+    assert tr["steer_play"] == [0.04, 0.03, 0.0] and tr["states"] > 100 and len(trace) == tr["states"]
+    assert tr["steer_missing"] == 0, tr  # every STATE's truth checkable
+    # the mirror is the plant's wheel on every STATE, driving included (the KTH's counts and the STATE rate apart)
+    assert all(len(r) == 10 for r in axis)
+    assert worst < 0.004
+    return tr, rows
+
+
 def test_the_compensation_keeps_the_loop_on_the_wheel_side_truth(mcu_model, tmp_path):
-    none_end, _, none_axis, none_code, none_trace = transport_with_play(mcu_model, tmp_path, "none")
-    fixed_end, fixed_rows, fixed_axis, code, fixed_trace = transport_with_play(
-        mcu_model, tmp_path, "fixed", extra=["--vehicle", str(vehicle_with_entry(tmp_path))])
-    n, f = none_end["hil_wheel_truth"], fixed_end["hil_wheel_truth"]
-    print(f"\nmirror error none {mirror_error(none_axis, none_trace):.5f} fixed {mirror_error(fixed_axis, fixed_trace):.5f}")
-    print(f"\nHIL play none ({none_end['reason']}): {n}\nHIL play fixed ({fixed_end['reason']}): {f}")
-    for end, tr, axis, trace, rc in ((none_end, n, none_axis, none_trace, none_code),
-                                     (fixed_end, f, fixed_axis, fixed_trace, code)):
-        # both records complete (the uncompensated run's too: its gap is read from them -- Codex PR-2b r1 P2)
-        assert end["record_incomplete"] is None and "hil_truth_log" not in end, end
-        base.model_complete(end)
-        # ended by itself: done, or its own deadline (the uncompensated run may not finish) -- with its closing
-        assert end["reason"] in ("mission_done", "deadline_before_done", "deadline"), end["reason"]
-        assert end["closing"] == "confirmed", end
-        # the claim released and the exit code the end reason gives: 0 done, 1 its deadline (Codex PR-2b r3 P2)
-        assert end.get("claim_released") is True, end
-        assert rc == (0 if end["reason"] == "mission_done" else 1), (rc, end["reason"])
-        assert tr["steer_play"] == [0.04, 0.03, 0.0] and tr["states"] > 100 and len(trace) == tr["states"]
-        assert tr["steer_missing"] == 0, tr  # every STATE's truth checkable
-        # the mirror is the plant's wheel on every STATE, driving included (the KTH's counts and the STATE rate apart)
-        assert all(len(r) == 10 for r in axis)
-        assert mirror_error(axis, trace) < 0.004
+    f, rows = judged_gap(mcu_model, tmp_path, "fixed", ["--vehicle", str(vehicle_with_entry(tmp_path))])
     # the compensated run drives every turning leg on the truth: transport and withdraw with moving DRIVEs, then done
     # or the HIL's own return_home stall by the obstacle at (2.6, 1.4) (docs/plans/2026-12-11-real-blocked-escape.md
     # section 1: 5 of 6 transport runs on 2026-12-10, with no play) -- that stall is no verdict on the compensation
-    moved = {ph for ph, q in tp.stage_of_frames(fixed_rows).values() if q["speed_mps"] != 0.0}
+    moved = {ph for ph, q in tp.stage_of_frames(rows).values() if q["speed_mps"] != 0.0}
     assert {"extract", "transport", "withdraw"} <= moved, sorted(moved)
-    assert any(r.get("t") == "play_compensation" for r in fixed_rows)
-    # without it the turns part the loop from the truth; with it the gap stays well under half of that
-    assert n["max_gap_yaw_rad"] > 0.02, n
-    assert f["max_gap_yaw_rad"] < 0.5 * n["max_gap_yaw_rad"] and f["max_gap_m"] < n["max_gap_m"], (n, f)
+    assert any(r.get("t") == "play_compensation" for r in rows)
+    # with it the loop stays on the truth (without it the turns part them: test_real_run_hil_play_absent.py)
+    assert f["max_gap_yaw_rad"] < GAP_YAW_RAD and f["max_gap_m"] < GAP_M, f

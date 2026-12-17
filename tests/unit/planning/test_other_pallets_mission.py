@@ -3,6 +3,7 @@ transport, the put-down, the withdraw and the return -- keeps clear of the palle
 would really touch, and a refused one names them."""
 
 import math
+import time
 from dataclasses import replace
 
 import numpy as np
@@ -261,3 +262,60 @@ def test_the_loads_close_place_is_told():
     others = op.OthersOnRoute((pallet(GEO.inserted_offset_m + 0.42 + 0.05, 0.0),), EMPTY)
     plan, _ = pm.withdraw_from_stop(HOME, 0.5, [], GEO.unloaded_footprint, WORLD.bounds, 0.1, None, at, others)
     assert plan.success and plan.other_pallets == {"close": ["other_1"]}
+
+
+# --- docs/plans/2026-12-17-standing-detour-second-try.md ---------------------------------------------------------------
+def _spent(status, sleep_to_limit):
+    def search(rects, limit):
+        if not rects:
+            return pm.PlanResult(True, "success", np.array([(0.0, 0.0, 0.0), (4.0, 0.0, 0.0)]),
+                                 np.ones(2, dtype=np.int8), np.zeros(2), 4.0, 1)
+        while sleep_to_limit and time.monotonic() <= limit:
+            pass
+        return pm.PlanResult(False, status, np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 1)
+    return op.route(search, [pallet(2.0, 0.0)], EMPTY, GEO.unloaded_footprint,
+                    (Pose2D(0.0, 0.0, 0.0), Pose2D(4.0, 0.0, 0.0)), 0.1, 0.2)
+
+
+def test_a_failure_for_want_of_time_is_told_from_no_way():
+    assert _spent("no_path", False).other_pallets == {"blocking": ["other_1"]}
+    for got in (_spent("timeout", True), _spent("no_path", True)):  # a ladder cut short may still say "no_path"
+        assert got.other_pallets == {"blocking": ["other_1"], "out_of_time": True}
+    def search(rects, limit):  # the last way round ends with the caller's deadline, before its own part does
+        ok = not rects
+        asked.append(rects)
+        return pm.PlanResult(ok, "success" if ok else ("no_path", "timeout")[len(asked) > 2],
+                             np.array([(0.0, 0.0, 0.0), (4.0, 0.0, 0.0)]), np.ones(2, dtype=np.int8), np.zeros(2), 4.0, 1)
+    asked = []
+    got = op.route(search, [pallet(2.0, 0.0)], EMPTY, GEO.unloaded_footprint,
+                   (Pose2D(0.3, 0.0, 0.0), Pose2D(4.0, 0.0, 0.0)), 0.1, 50.0)
+    assert len(asked) > 2 and got.status == "no_path" and got.other_pallets["out_of_time"] is True
+    plan = pm._failed("return", _spent("timeout", True))  # noqa: SLF001
+    assert plan.blocking_pallets == ("other_1",)
+
+
+@pytest.mark.parametrize("slower", [1.0, 4.0])
+def test_a_return_over_a_pallet_needs_the_longer_time(slower, monkeypatch):
+    """The way home lies over the pallet. The short time fails for want of time and says so, the long one finds the way
+    round; with every search ``slower`` (a Jetson against this machine) too."""
+    plain = pm.plan_hybrid_astar
+
+    def slowed(*a, **kw):  # the search gets the part of its time a slower machine would do in it, and takes it all
+        t0, until = time.monotonic(), kw.get("deadline")
+        got = plain(*a, **({**kw, "deadline": t0 + (until - t0) / slower} if until is not None else kw))
+        time.sleep((slower - 1.0) * (time.monotonic() - t0))
+        return got
+    monkeypatch.setattr(pm, "plan_hybrid_astar", slowed)
+    start = Pose2D(1.4, 2.6, 0.0)
+    free = pm.plan_return_leg(WORLD, start, HOME, CFG, geometry=GEO)
+    mid = free.poses[len(free.poses) // 2]
+    on_way = pallet(float(mid[0]), float(mid[1]))
+
+    def ask(budget_s, limit_s):
+        sc = world(on_way)
+        return pm.plan_return_leg(replace(sc, others=replace(sc.others, budget_s=budget_s)), start, HOME, CFG,
+                                  geometry=GEO, deadline=time.monotonic() + limit_s)
+    short = ask(0.01, 30.0)
+    assert not short.success and short.other_pallets == {"blocking": ["other_1"], "out_of_time": True}
+    got = ask(45.0, 50.0)
+    assert got.success and op.gaps(got.poses, EMPTY, [on_way])["other_1"] > 0.0
