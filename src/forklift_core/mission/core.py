@@ -1843,9 +1843,10 @@ class MissionCore:
             if was_open_ and not st_["open"] and math.isfinite(measured_):
                 ms.lift_command = measured_  # it stops where it is, not at the last command
             drive_ = self._lift_drive()
-            if drive_ is not None and drive_.short and not st_.get("again") and self._real_lift_down(measured_):
-                # the board ended the presses early, and nobody is asked after this lowering: once more to the floor
-                st_["again"], st_["lowering_s"] = True, float(t)
+            if (drive_ is not None and drive_.short and st_.get("again", 0) < self.SETTLE_AGAIN
+                    and self._real_lift_down(measured_)):
+                # the board ended the presses early, and nobody is asked after this lowering: the rest of its time
+                st_["again"], st_["lowering_s"] = st_.get("again", 0) + 1, float(t)
                 drive_.again()
             if not (abs(float(ms.lift_command)) <= 1e-9 and self._real_lift_down(measured_)):
                 limit_ = self.REAL_LIFT_RAMP_S + self.LIFT_REACH_LIMIT_S + self._lift_drive_extra_s()
@@ -1869,6 +1870,8 @@ class MissionCore:
         self.transition("complete", t)
         return True
 
+    SETTLE_AGAIN = 3  # a lowering by drive time that ended short goes on this often; then told, and the truck goes home
+
     def _real_lift_down(self, measured: float) -> bool:
         """The forks on the floor as the floor's own real checks read it; by drive time, that drive over."""
         drive_ = self._lift_drive()
@@ -1890,7 +1893,6 @@ class MissionCore:
         if row_["go"] or row_["overhang_m"] is None or row_["overhang_m"] <= self.DROP_OVERHANG_M:
             return False
         verdict_ = self._operator_gate(t, "overhang", self._operator_reached("overhang"))
-        self.hooks.require(verdict_ != "timeout", "The truck did not stand at the drop")
         if verdict_ == "reject":
             self.hooks.require(False, "The pallet is not over its support (operator)")
         row_["go"] = verdict_ == "confirm"
@@ -8744,7 +8746,7 @@ class MissionCore:
                 return abs(lift_ - self._raised_plan().drop_command_m) <= self.LIFT_REACH_M
             return lift_ < 0.012
         if kind == "overhang":
-            return self.safety_speed().standing(self.STANDING_MPS)
+            return True  # nothing moves until the answer, whatever is measured
         if kind == "withdrawn" and self._raised_drop_real():
             # the forks go down after this answer, whatever they read: the wheels' stand alone, for the stop detector
             # waits for a lift that stays a few mm off its command

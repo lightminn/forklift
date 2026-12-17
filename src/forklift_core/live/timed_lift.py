@@ -73,8 +73,12 @@ class TimedLift:
         return off
 
     def again(self) -> None:
-        """The drive that ended before its time is made once more, from the height counted now."""
-        self._drive, self.short = None, False
+        """The drive that ended before its time goes on with what is left of it."""
+        d, self.short = self._drive, False
+        if d is not None and d["ended"]:
+            moved = self.est.moved_m
+            d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
+                     ended=False)
 
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
         """Every STATE, in order."""

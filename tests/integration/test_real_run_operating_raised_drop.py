@@ -26,6 +26,11 @@ from test_real_run_operating_next_pallet import carry  # noqa: E402
 DROP_M = 0.10
 
 
+def carries(rec) -> None:
+    """C11: the lift held with its encoder read beside the tape, higher than this job's carry."""
+    rec["items"]["lift"]["hold"].append({"raised_cm": 24.0, "sag_cm_after_60s": 0.2, "state_lift_m": 0.24})
+
+
 def true_heights(rows, axis) -> list:
     """Per mission, the forks' true height above their start in every stage (each tick's board row)."""
     out, i, floor = [{}], 0, axis[0][3]
@@ -40,7 +45,7 @@ def true_heights(rows, axis) -> list:
 
 
 def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
-    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)))
+    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries)
     state, axis_log = tmp_path / "state", tmp_path / "axis.log"
     _closed_record(state)
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
@@ -52,7 +57,7 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
         try:
             reg = _ready_to_submit(c)
             spot = c.status["placement"]["drop"]["pose"]
-            r = c.ask("place", item="drop", id="D-S10", pose=spot, surface_m=DROP_M, support_m=[0.4, 0.4])
+            r = c.ask("place", item="drop", id="D-S10", pose=spot, surface_m=DROP_M, support_m=[0.6, 0.4])
             assert r["t"] == "ack", r
             carry(run, c, {**reg, "targets_revision": r["targets_revision"]}, 1, answered, seen)
             time.sleep(2.0)

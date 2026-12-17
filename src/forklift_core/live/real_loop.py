@@ -5653,9 +5653,9 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
             return
-        self._raised_withdraw_lift(now_ns, t)
         if (self._operator_wait_tick(now_ns, t, layer_stop) or self._slow_hold_tick(now_ns, t, layer_stop)
-                or self._lift_back_tick(now_ns, t)):
+                or self._lift_back_tick(now_ns, t)
+                or (self._raised_withdraw_lift(now_ns, t) and self._lift_back_tick(now_ns, t))):
             # plan 2026-12-17: nothing of the mission runs -- no arming, follow, timer, ramp, steer, leg or permission
             mon_ = core.hooks.cusp_monitor() if hasattr(core.hooks, "cusp_monitor") else None
             if mon_ is not None and hasattr(mon_, "note_request"):
@@ -7367,18 +7367,20 @@ class RealLoop:
             self.warn(t, "operator_wait_lift_sank", {"sank_m": back["sank_m"], "height_m": back["height_m"],
                                                      "phase": self.core.ms.phase}, key=back["key"])
 
-    def _raised_withdraw_lift(self, now_ns: int, t: float) -> None:
+    def _raised_withdraw_lift(self, now_ns: int, t: float) -> bool:
         """Raised drop 4: forks that sank below the drop height while the truck stands in the withdraw (its planning,
         any wait) go back up before the next moving frame, as after a hold (``_lift_back_tick``) -- not while a wait
-        holds the lift too, and not again once they did not come up."""
+        holds the lift too, and not again once they did not come up. True: it begins."""
         core, lift = self.core, self._measured_lift()
         if core.ms.phase != "withdraw" or self._lift_back is not None or lift is None or not core._raised_drop_real():  # noqa: SLF001
-            return
+            return False
         goal = float(core._raised_plan().drop_command_m)  # noqa: SLF001
         if (goal - float(lift) > core.LIFT_REACH_M and self._withdraw_lift_low != float(core.ms.phase_started)
                 and core.commands.status == "running" and self._ready(now_ns, "drive") is None and self._wheels_stand()):
             self._lift_back = {"height_m": goal, "sank_m": goal - float(lift), "since": float(t), "key": float(t),
                                "raised_s": 0.0}
+            return True
+        return False
 
     def _wheels_stand(self) -> bool:
         """``raise_stand`` without its restart on a skipped tick."""

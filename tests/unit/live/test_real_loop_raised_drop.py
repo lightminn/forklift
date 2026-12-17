@@ -2,6 +2,7 @@
 the fake truck: where its forks truly are at every stage, with the lift's encoder and by drive time."""
 
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live.real_loop import RealLoop
 from forklift_core.mission.lift_plan import LiftGeometry, PocketBand, plan_lift
 from real_loop_rig import Rig
+from test_real_loop_operator_wait import Plan, back, cut, drives, resume, run_until, seconds, sink, still
 from test_real_loop_timed_lift import rig as timed_rig
 
 DROP_M = 0.10
@@ -95,6 +97,30 @@ def test_forks_that_sank_before_the_withdraw_go_back_up_first(wait):
     assert starts(seen) and min(starts(seen)) > DROP_M - 0.0055
 
 
+def test_after_the_operators_wait_the_forks_are_measured_against_the_drop_height():
+    """Codex PR 2 round 2 P1: a few mm low as the wait began and a few more in it -- neither alone is over the limit."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, real_layer=True, plan=Plan(1.0, 1.4))
+    r.arbiter.config = replace(r.arbiter.config, auto_lease_loss="wait")
+    r.start()
+    onto(r)
+    r.submit()
+    moving = lambda: bool(drives(r, -3)) and not still(drives(r, -3)[-1])  # noqa: E731
+    run_until(r, lambda rec: r.core.ms.phase == "withdraw" and moving())
+    r.mcu.lift = r.mcu.lift_target = DROP_M - 0.004
+    cut(r)
+    seconds(r, 1.0)
+    low = r.mcu.lift
+    sink(r, 0.0045)
+    seconds(r, 0.5)
+    assert DROP_M - low < 0.005 < DROP_M - r.mcu.lift
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    sent = len(r.transport.sent)
+    run_until(r, lambda rec: any(not still(m) for m in drives(r, sent)), 600)
+    assert r.mcu.lift > DROP_M - 0.0055 and r.core.commands.status == "running"
+
+
 @pytest.mark.parametrize("top", [DROP_M - 0.004, DROP_M - 0.02])
 def test_forks_that_do_not_come_back_up_still_come_out_and_the_operator_is_asked(top):
     """A raise that does not arrive is told and passed over; the question waits for the wheels alone."""
@@ -153,13 +179,15 @@ def test_by_drive_time_the_operator_brings_the_forks_to_the_support(monkeypatch,
     assert max(heights(seen, "return_home")) < 0.005 and not math.isnan(r.loop.lift_view()["height_m"])
 
 
-def test_a_lowering_the_board_ended_early_is_made_once_more_before_the_return(monkeypatch):
-    """Codex PR 2 round 1 P2: by drive time every press of it was over with the forks 4 cm up, and nobody is asked."""
+@pytest.mark.parametrize("cut_s", [0.3, 0.2])
+def test_a_lowering_the_board_ended_early_goes_on_before_the_return(monkeypatch, cut_s):
+    """Codex PR 2 rounds 1-2 P2: by drive time every press of it was over with the forks 4 cm up (8 cm: twice), and
+    nobody is asked."""
     r = timed_rig(monkeypatch)
     onto(r)
 
     def early(r):
-        r.mcu.cut_low_s = 0.3 if r.core.ms.phase == "settle" else None
+        r.mcu.cut_low_s = cut_s if r.core.ms.phase == "settle" else None
 
     seen = run(r, early)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete"), r.core.commands.end_reason
