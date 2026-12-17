@@ -11733,7 +11733,7 @@ class MissionCore:
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
-        if ok and isinstance(value, dict) and value.get("near_growth"):
+        if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
         if p.site == "prepare":
             self._prepare_answer(p, why, ok, value, t)

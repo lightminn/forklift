@@ -594,10 +594,11 @@ class ObstacleGrid:
         limit = np.asarray(scan.limit_m, dtype=float) if scan.limit_m is not None else np.full(len(ranges), np.inf)
         return rear_map, laser, ranges, np.cos(angles), np.sin(angles), usable, limit
 
-    def near_occupied(self, now_s: float, map_from_odom, occupied, *, suppress=None, growth_range_m: float = 1.0):
+    def near_occupied(self, now_s: float, map_from_odom, occupied, *, suppress=None, growth_range_m: float = 1.5):
         """The cells of ``occupied`` (a snapshot's final OCCUPIED of this grid, same instant and correction) that stay
         occupied with every hit grown as if seen from at most ``growth_range_m``: what the planner may expect a far wall
-        to look like once the truck is there (plan 2026-12-17-far-growth-replan). Never more than ``occupied``."""
+        to look like once the truck is there, its load's front 1.4 m before the rear axle (plan
+        2026-12-17-far-growth-replan). Never more than ``occupied``."""
         cfg = self.config
         state = np.zeros(cfg.shape, dtype=np.uint8)
         for scan in self.scans:

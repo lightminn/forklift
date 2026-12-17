@@ -37,7 +37,7 @@ class OccupancyGrid:
     version: int = 0
     # the cells still occupied with far hits grown as from near (``ObstacleGrid.near_occupied``), for the plan worker's
     # second try (plan 2026-12-17-far-growth-replan); None: none (the simulation's grids)
-    near: np.ndarray | None = field(default=None, repr=False, compare=False)
+    near: np.ndarray | None = field(default=None, repr=False, compare=False, metadata={"record_omit_default": True})
     _clear_cells: np.ndarray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

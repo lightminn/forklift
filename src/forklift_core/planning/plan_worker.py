@@ -11,8 +11,9 @@ Jobs (each a module-level planner and a copy of its arguments):
   arguments comes back filled.
 - ``leg``: ``plan_transport_leg`` or ``plan_return_leg``, then once more with the tight arguments when the first
   status is one of ``retry_on`` -- the caller's own fallback, run here so both share one deadline.
-  Both, when they plan nothing on the obstacle grid, are asked once more on the grid's ``near`` one when it carries it
-  (the real layer's: a far wall grown as from near); the answer then says so (``near_growth``: the first status).
+  These, ``plan_approach`` and ``withdraw``, when they plan nothing on the obstacle grid, are asked once more on the
+  grid's ``near`` one when it carries it (the real layer's: a far wall grown as from near); a path from it is named
+  (``near_growth``: the first status).
 - ``dock``: ``scan_docking.dock(*args, **kwargs)`` and its wall time (real-time plan D9b).
 - ``next_pick``: ``next_pick.recommend(payload["snapshot"])`` and its wall time (CT-2 D2).
 - ``placement_check``: ``placement_check.judge(**payload)``, what is placed on the operating console's map judged and the
@@ -44,6 +45,8 @@ import threading
 import time
 import traceback
 from multiprocessing.connection import Connection, wait
+
+import numpy as np
 
 from forklift_core import determinism
 
@@ -86,15 +89,21 @@ NEAR_ON = ("invalid_goal", "straight_collision")
 
 
 def near_kwargs(kwargs: dict) -> dict | None:
-    """``kwargs`` with every grid that carries its ``near`` one replaced by it; None when none does."""
-    def has(grid):
-        return getattr(grid, "near", None) is not None
+    """``kwargs`` with every grid that carries its ``near`` one replaced by it; None when that changes no cell (none
+    carries one, or no far hit is grown past it): the same search again would answer the same."""
+    def differs(grid):
+        near = getattr(grid, "near", None)
+        return near is not None and bool((np.asarray(grid.occupied) != near).any())
 
-    out = {key: kwargs[key].near_grid() for key in ("occupancy", "docking_occupancy") if has(kwargs.get(key))}
+    out = {key: kwargs[key].near_grid() for key in ("occupancy", "docking_occupancy") if differs(kwargs.get(key))}
     stages = kwargs.get("stage_occupancy")
-    if stages and any(has(g) for g in stages.values()):
-        out["stage_occupancy"] = {k: g.near_grid() if has(g) else g for k, g in stages.items()}
+    if stages and any(differs(g) for g in stages.values()):
+        out["stage_occupancy"] = {k: g.near_grid() if differs(g) else g for k, g in stages.items()}
     return {**kwargs, **out} if out else None
+
+
+def _out_of_time(result) -> bool:
+    return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
 
 def _run(name: str, payload: dict):
@@ -136,26 +145,32 @@ def _run(name: str, payload: dict):
     if name == "leg":
         fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg}[payload["kind"]]
         result = fn(*payload["args"], **payload["kwargs"])
-        tight = False
+        tight, first = False, result.status
         first_backoff = None
         if result.status in payload.get("retry_on", ()):
             first_backoff = getattr(result, "start_backoff", None)
             result = fn(*payload["tight_args"], **payload["tight_kwargs"])
             tight = True
+        near_from, near_late = None, False
         near = (near_kwargs(payload["kwargs"]) if not getattr(result, "success", True)
-                and result.status in payload.get("near_on", NEAR_ON) else None)
-        near_from = None
-        if near is not None:  # a far wall grown for its range is in the way: once as it looks from near
-            again = fn(*payload["args"], **near)
+                and {first, result.status} & set(payload.get("near_on", NEAR_ON)) else None)
+        if near is not None:  # a far wall grown for its range is in the way: once more as it looks from near
+            again, near_tight = fn(*payload["args"], **near), False
+            if again.status in payload.get("retry_on", ()):
+                again = fn(*payload["tight_args"], **(near_kwargs(payload["tight_kwargs"]) or payload["tight_kwargs"]))
+                near_tight = True
             if again.success:
-                result, tight, near_from = again, False, result.status
+                result, tight, near_from = again, near_tight, first
+            else:
+                near_late = _out_of_time(again)  # the first answer stands, and that more time may help is kept
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
         from forklift_core.planning.path_compare import same_as_answer
 
         # plan 2026-12-17-standing-detour-second-try: no way by the job's own deadline -- whatever the status says
         until = payload["kwargs"].get("deadline")
-        late = isinstance(until, float) and time.monotonic() >= until and not getattr(result, "success", True)
+        late = (near_late or isinstance(until, float) and time.monotonic() >= until) \
+            and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
         return {"result": result, "tight": tight, **({} if near_from is None else {"near_growth": near_from}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
@@ -194,10 +209,17 @@ def _run(name: str, payload: dict):
         result = recommend(payload["snapshot"])
         return {"result": result, "wall_s": time.monotonic() - started}
     if name == "withdraw":  # transport plan PR-b 1: the withdraw from where the truck stands, checked
-        result, evidence = pm.withdraw_from_stop(payload["start"], payload["length_m"], payload["obstacles"],
-                                                 payload["footprint"], payload["bounds"], payload["clearance_m"],
-                                                 payload.get("occupancy"), payload.get("pallet"),
-                                                 others=payload.get("others"))
+        def withdraw(occupancy):
+            return pm.withdraw_from_stop(payload["start"], payload["length_m"], payload["obstacles"],
+                                         payload["footprint"], payload["bounds"], payload["clearance_m"],
+                                         occupancy, payload.get("pallet"), others=payload.get("others"))
+
+        result, evidence = withdraw(payload.get("occupancy"))
+        near = None if getattr(result, "success", True) else near_kwargs({"occupancy": payload.get("occupancy")})
+        if near is not None:
+            again, evidence_near = withdraw(near["occupancy"])
+            if again.success:
+                return {"result": again, "evidence": evidence_near, "near_growth": result.status}
         return {"result": result, "evidence": evidence}
     if name == "echo":  # the tests' job
         if payload.get("sleep_s"):

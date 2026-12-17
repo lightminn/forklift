@@ -94,6 +94,72 @@ def test_a_leg_a_far_walls_growth_blocks_is_asked_once_on_the_near_grid(monkeypa
     assert out.get("near_growth") == (status if asked and helps else None)
 
 
+def test_the_near_grid_has_the_callers_tight_retry_too(monkeypatch):
+    """A wall beside the start and a far one by the goal (Codex review): only the near grid at the tight clearance fits."""
+    calls = []
+
+    def fake(*args, **kwargs):
+        near = not kwargs["occupancy"].occupied.any()
+        calls.append((near, args[0]))
+        status = {(False, "cfg"): "invalid_start", (False, "tight"): "straight_collision",
+                  (True, "cfg"): "invalid_start", (True, "tight"): "success"}[near, args[0]]
+        return SimpleNamespace(status=status, success=status == "success")
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", fake)
+    kwargs = {"occupancy": _far_and_near()}
+    out = pw._run("leg", {"kind": "transport", "args": ("cfg",), "kwargs": kwargs, "tight_args": ("tight",),
+                          "tight_kwargs": kwargs, "retry_on": ("invalid_start", "no_path")})
+    assert calls == [(False, "cfg"), (False, "tight"), (True, "cfg"), (True, "tight")]
+    assert out["result"].success and out["tight"] is True and out["near_growth"] == "invalid_start"
+
+
+@pytest.mark.parametrize("near_end", [{"status": "timeout"},
+                                      {"status": "no_path", "other_pallets": {"out_of_time": True}}])
+def test_a_near_try_out_of_time_keeps_the_first_answer_and_says_late(monkeypatch, near_end):
+    def fake(*args, **kwargs):
+        if kwargs["occupancy"].occupied.any():
+            return SimpleNamespace(status="invalid_goal", success=False)
+        return SimpleNamespace(success=False, **near_end)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", fake)
+    out = pw._run("leg", {"kind": "transport", "args": (), "kwargs": {"occupancy": _far_and_near()}})
+    assert out["result"].status == "invalid_goal" and out["late"] is True and "near_growth" not in out
+
+
+def test_a_near_grid_with_the_same_cells_is_not_searched_again(monkeypatch):
+    calls, cells = [], np.ones((4, 4), bool)
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg",
+                        lambda *a, **k: calls.append(k) or SimpleNamespace(status="invalid_goal", success=False))
+    pw._run("leg", {"kind": "transport", "args": (),
+                    "kwargs": {"occupancy": OccupancyGrid(0.0, 0.0, 0.05, cells, near=cells.copy())}})
+    assert len(calls) == 1
+
+
+def test_a_withdraw_a_grown_wall_blocks_is_checked_once_on_the_near_grid(monkeypatch):
+    """The put-down the near grid let the truck drive to must let it out again (Codex review P1)."""
+    def fake(start, length, obstacles, footprint, bounds, clearance, occupancy, pallet, others=None):
+        ok = not occupancy.occupied.any()
+        return SimpleNamespace(status="success" if ok else "straight_collision", success=ok), {"near": ok}
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.withdraw_from_stop", fake)
+    payload = dict.fromkeys(("start", "length_m", "obstacles", "footprint", "bounds", "clearance_m"))
+    grid = _far_and_near()
+    out = pw._run("withdraw", {**payload, "occupancy": grid})
+    assert out["result"].success and out["evidence"] == {"near": True} and out["near_growth"] == "straight_collision"
+    out = pw._run("withdraw", {**payload, "occupancy": OccupancyGrid(0.0, 0.0, 0.05, np.ones((4, 4), bool))})
+    assert not out["result"].success and set(out) == {"result", "evidence"}
+
+
+def test_a_grid_without_its_near_one_is_recorded_as_before():
+    """A record of before the field compares equal (the replay gate)."""
+    from forklift_core.mission.replay_codec import recorded_fields
+
+    names = lambda g: [f.name for f in recorded_fields(g)]  # noqa: E731
+    cells = np.ones((2, 2), bool)
+    assert "near" not in names(OccupancyGrid(0.0, 0.0, 0.05, cells))
+    assert "near" in names(OccupancyGrid(0.0, 0.0, 0.05, cells, near=cells))
+
+
 def test_a_leg_on_a_grid_without_its_near_one_is_as_before(monkeypatch):
     calls = []
     monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg",
