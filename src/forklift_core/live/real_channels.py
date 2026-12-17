@@ -5,7 +5,9 @@ lease holder reconnecting takes the lease back), a disconnection -- under the ch
 (``emergency_serial``), and hands out the emergency batch with the serial it was taken at. ``RealLink`` processes
 that batch (the DISARM through the arbiter's checks) and returns the serial. ``send_boundary`` tries one first
 non-blocking write under the same short lock only when no emergency came in since the batch: a STOP accepted after
-the gate and before the first byte is never overtaken by that byte.
+the gate and before the first byte is never overtaken by that byte. A connection that is not the lease holder's is no
+emergency for the write (``moved_since``; lead 2026-12-17): a watching page opened, closed or refreshed there ended
+the mission.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ class RealChannels(Channels):
         self._lock = threading.RLock()
         self.emergency_serial = 0
         self._disarms: deque = deque()
+        self._conn_marks: deque = deque(maxlen=64)  # (serial, client id) of each connection change, kept past its batch
+        self.lease_client = None  # () -> the lease holder's client id or None; None: every connection counts
 
     @property
     def lock(self):
@@ -33,10 +37,24 @@ class RealChannels(Channels):
         with self._lock:
             return self.emergency_serial
 
+    def moved_since(self, serial: int) -> bool:
+        """An emergency event since ``serial`` (the last batch's): any STOP or DISARM, a connection change of the lease
+        holder, or any change while nobody holds it or the holder is not known."""
+        with self._lock:
+            n = self.emergency_serial - int(serial)
+            if n == 0:
+                return False
+            since = [client_id for at, client_id in self._conn_marks if at > int(serial)]
+            if n != len(since):
+                return True  # something other than a connection
+            holder = None if self.lease_client is None else self.lease_client()
+            return holder is None or holder in since
+
     def connect(self, conn_id: str, client_id: str, control: bool = True, token: int | None = None) -> None:
         with self._lock:
             self._conns.append(("connect", conn_id, client_id, {"control": control, "token": token}))
             self.emergency_serial += 1
+            self._conn_marks.append((self.emergency_serial, client_id))
 
     def disconnect(self, conn_id: str, client_id: str) -> None:
         with self._lock:
@@ -44,6 +62,7 @@ class RealChannels(Channels):
             for key in [k for k in self._latest if k[0] == conn_id]:
                 del self._latest[key]
             self.emergency_serial += 1
+            self._conn_marks.append((self.emergency_serial, client_id))
 
     def message(self, conn_id: str, client_id: str, msg: dict) -> dict | None:
         if problem(msg) is None and msg.get("t") in ("stop", "disarm"):
@@ -87,9 +106,9 @@ def send_boundary(channels: RealChannels, serial: int, write, check=None) -> boo
     (read under the same lock, just before the write) passes; False: not tried (judge again before the next
     attempt)."""
     with channels.lock:
-        if channels.emergency_serial != serial:
+        if channels.moved_since(serial):
             return False
-        if check is not None and (not check() or channels.emergency_serial != serial):
+        if check is not None and (not check() or channels.moved_since(serial)):
             return False  # the check may itself take an event in (a re-entrant callback): compared again after it
         write()
         return True

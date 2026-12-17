@@ -51,6 +51,28 @@ def test_a_write_is_tried_only_when_nothing_came_in_since_the_batch():
     assert send_boundary(ch, serial, lambda: wrote.append(2)) is False and wrote == [1]
 
 
+def test_only_a_connection_of_the_lease_holder_holds_a_write_back():
+    a, ch, link, disarms = rig()
+    ch.lease_client = lambda: "op"
+    serial, wrote = link.emergency(2.0), []
+    ch.connect("c9", "watcher", control=False)
+    ch.disconnect("c9", "watcher")
+    assert not ch.moved_since(serial)
+    assert send_boundary(ch, serial, lambda: wrote.append(1)) is True and wrote == [1]
+    ch.take_cycle()  # handled in the cycle after the batch: still no emergency for the write
+    assert not ch.moved_since(serial)
+    ch.connect("c2", "op", control=True)
+    assert ch.moved_since(serial) and send_boundary(ch, serial, lambda: wrote.append(2)) is False
+    serial = link.emergency(3.0)
+    ch.connect("c9", "watcher", control=False)
+    ch.message("c9", "watcher", msg(a, "stop"))  # anyone's STOP
+    assert ch.moved_since(serial)
+    ch.lease_client = lambda: None  # nobody holds it: as before, any event
+    serial = link.emergency(4.0)
+    ch.connect("c7", "watcher", control=False)
+    assert ch.moved_since(serial)
+
+
 def test_a_disarm_is_not_left_for_the_ordered_queue():
     a, ch, link, disarms = rig()
     ch.message("c1", "op", msg(a, "disarm"))
