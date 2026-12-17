@@ -26,6 +26,7 @@ PUT = "put_down"  # where earlier missions put pallets that are still there: [{"
 _MAP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _TEXTS = {"pallet": ("id", "kind", "support"), "drop": ("id", "support"), PUT: ("id",)}
 PUT_MAX = 50
+PICK_M = "pick_surface_m"  # the chosen pick surface (m above the floor), absent until one was chosen (D9)
 
 
 def placements_path(root, map_id: str) -> Path:
@@ -56,13 +57,17 @@ def _checked(item: str, value) -> dict | None:
 
 
 def _checked_items(items: dict) -> dict:
-    unknown = set(items) - {*ITEMS, PUT}
+    unknown = set(items) - {*ITEMS, PUT, PICK_M}
     if unknown:
         raise ValueError(f"unknown items {sorted(unknown)}")
     put = items.get(PUT, [])
     if not isinstance(put, list) or len(put) > PUT_MAX or any(p is None for p in put):
         raise ValueError(f"{PUT} is not a list of pallets")
+    pick = items.get(PICK_M, 0.0)
+    if isinstance(pick, bool) or not isinstance(pick, (int, float)) or not math.isfinite(pick) or pick < 0.0:
+        raise ValueError(f"{PICK_M} is not a height")
     return {**{k: _checked(k, items[k]) for k in ITEMS if k in items},
+            **({PICK_M: float(pick)} if PICK_M in items else {}),
             **({PUT: [_checked(PUT, p) for p in put]} if put else {})}
 
 
@@ -81,7 +86,7 @@ def read_placements(root, map_id: str) -> tuple[dict, str | None]:
             raise ValueError(f"not a {KIND} file")
         if body.get("map_id") != map_id:
             raise ValueError(f"made on the map {body.get('map_id')!r}")
-        return _checked_items({k: body[k] for k in (*ITEMS, PUT) if k in body}), None
+        return _checked_items({k: body[k] for k in (*ITEMS, PUT, PICK_M) if k in body}), None
     except (ValueError, OverflowError, RecursionError) as err:  # JSON and UTF-8 errors are ValueErrors too
         return {}, f"placements_unreadable:{err}"
 

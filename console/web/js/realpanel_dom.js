@@ -167,6 +167,7 @@ export function bindRealPanel(m, rejectText, clientId) {
       }
       for (const b of boxes) b.checked = false; // consumed by this one send (Codex round 1 P2-2)
     }
+    if (m.placement?.heightHeld()) return say("바꾼 높이를 차에 보낸 뒤 다시 누르세요");
     send("operator_start", fields, "시작 확인을 보냈습니다");
   }, "rp-start");
   // U3c (Codex round 1 P1-1): an edit of the pallet or the pose unticks the six lines, even if edited back
@@ -176,6 +177,7 @@ export function bindRealPanel(m, rejectText, clientId) {
     });
   }
   $("rp-submit").onclick = guard(() => {
+    if (m.placement?.heightHeld()) return say("바꾼 높이를 차에 보낸 뒤 다시 누르세요");
     if (panel.toggle) return say("우회 변경이 적용되기를 기다립니다"); // from the toggle's send on (r2 P2-3)
     const rev = submitRevision(panel.registered, m.session.realStatus, m.session.targets);
     if (rev === null) return say("팔레트를 (다시) 등록하세요");
