@@ -697,6 +697,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
                         imu_owner=args.imu_device is not None, depth=args.depth_config,
                         camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
+                        one_mission=args.one_mission,
                         insert_depth_check=args.insert_depth_check,
                         insert_follow_slam=args.insert_follow_slam,
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
@@ -1876,6 +1877,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--insert-follow-slam", choices=("on", "off"), default="on",
                     help="--run: with the pocket check bypassed, the registered pallet's insert follows the SLAM's "
                          "corrections to its end (default), or holds one from before the pocket (off)")
+    ap.add_argument("--one-mission", action="store_true",
+                    help="--run --client real: end after the first completed transport (an unattended run); without it "
+                         "the console takes the next pallet until --duration-s or a signal")
     ap.add_argument("--insert-depth-check", choices=("off", "observe"), default="off",
                     help="--run: the insert-depth check observed on each insertion (B3, records and warnings only; "
                          "its files under --out-dir/insert_depth); a run argument so that no hashed file changes")

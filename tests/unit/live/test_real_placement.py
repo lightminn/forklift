@@ -260,7 +260,7 @@ def test_a_pallet_put_down_by_the_mission_is_off_the_map_from_its_settled_answer
     monkeypatch.setattr(type(r.core), "_place_pallet", spy)
     run_until(r, lambda rec: bool(at))
     assert r.loop.placement.pallet is None and (r.core.commands.status in r.loop.MISSION_ACTIVE) == (end != "same_tick")
-    assert writer.flush() and read_placements(tmp_path, "map-1")[0] == {"pallet": None}
+    assert writer.flush() and read_placements(tmp_path, "map-1")[0]["pallet"] is None
     if end == "next_tick":
         r.core.commands.terminate("cancelled", r.core.hooks.now_s(), "test")
     run_until(r, lambda rec: r.core.commands.status not in r.loop.MISSION_ACTIVE)
@@ -271,6 +271,289 @@ def test_a_pallet_put_down_by_the_mission_is_off_the_map_from_its_settled_answer
     assert [got.pose.x_m, got.pose.y_m, got.pose.yaw_rad] == pytest.approx(at)
     assert r.loop.placement.pallet is None and r.loop.registration_stage(PID) is None
     assert r.loop.placement.close()
+    (put,) = read_placements(tmp_path, "map-1")[0]["put_down"]  # still there for the next run (D8)
+    assert put["pose"] == pytest.approx(at)
+
+
+# --- one pallet after another (D8) ----------------------------------------------------------------------------------
+def carry(r, n, at=PALLET):
+    """The pallet placed at ``at`` and carried to the drop, to the mission's collected end."""
+    assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(at)})[0] is None
+    r.tick(30)
+    r.say("mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+    run_until(r, lambda rec: len(r.loop.session.results) == n)
+    assert r.loop.session.results[-1]["reason"] == "complete", r.loop.session.results[-1]
+    r.tick(5)
+
+
+ELSEWHERE = [PALLET[0] + 0.5, PALLET[1] + 1.0, 0.0]  # the rig's truck puts a pallet down next to where it took it
+
+
+def full_rig(**kw):
+    r = placed(Rig(frames=True, operator="confirm_all", full_transport=True, core_options={"real_transport_core": True}), **kw)
+    r.start()
+    return r
+
+
+def test_the_next_pallet_goes_in_the_same_run_and_the_one_put_down_stays_on_the_list():
+    r = full_rig()
+    carry(r, 1)
+    book, pl = r.core.targets, r.loop.placement
+    (first,) = pl.put
+    permit = status(r)["permit"]
+    assert (permit["state"], permit["start_rearms"]) == ("LATCHED", True)
+    assert status(r)["placement"]["put_down"][0]["under"] is None
+    assert first["id"] not in book.pallets  # the run's own name says it there until the next pick takes that name
+    r.say("rearm")
+    r.tick(3)
+    assert r.permit.state == "OFF" and not status(r)["permit"]["start_rearms"]
+    far = [first["pose"][0], first["pose"][1] - 1.5, 0.0]
+    assert pl.request(r.loop, {"item": "drop", "id": DROP, "pose": far})[0] is None
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": ELSEWHERE})[0] is None
+    other = book.pallets[first["id"]]
+    assert other.state == "delivered" and other.pose == Pose(*first["pose"]) and (other.depth_m, other.width_m) == pl.size
+    st = status(r)
+    assert r.loop._register_region["targets_revision"] == book.revision and st["placement"]["put_down"][0]["under"] is None
+    assert book.check_submit(PID, DROP, book.revision) is None
+    # beside it, closer than the list's usual margin: no refusal; over it: the operator has taken it away
+    beside = [first["pose"][0], first["pose"][1] + pl.size[1] + 0.02, 0.0]
+    assert pl.request(r.loop, {"item": "drop", "id": DROP, "pose": beside})[0] is None
+    assert book.pallets[first["id"]].pose is not None and book.check_submit(PID, DROP, book.revision) is None
+    over = [first["pose"][0] + 0.1, first["pose"][1] + 0.1, 0.0]
+    assert pl.request(r.loop, {"item": "drop", "id": DROP, "pose": over})[0] is None
+    assert book.pallets[first["id"]].pose is None and status(r)["placement"]["put_down"][0]["under"] == "drop"
+    assert book.check_submit(PID, DROP, book.revision) is None
+    carry(r, 2)
+    assert [p["id"] for p in pl.put] == ["P-S10-3"]  # what lay where this one was put is gone
+    assert [e["reason"] for e in r.loop.session.results] == ["complete", "complete"]
+
+
+def test_the_next_missions_plans_know_the_pallet_put_down_before_it():
+    """PR-6 names it in the list, #965 plans round it, in one run. The rig's truck does not
+    move, so the second one would go down where the first lies: that is stopped, by its name."""
+    r = full_rig()
+    seen, ask = [], r.loop.others_on_route
+
+    def others():
+        got = ask()
+        seen.append((r.core.commands.mission_id, () if got is None else tuple(o.name for o in got.pallets)))
+        return got
+
+    r.loop.others_on_route = others
+    carry(r, 1)
+    first, pl = r.loop.placement.put[0], r.loop.placement
+    one = len(seen)
+    assert one and {n for _, n in seen} == {()}  # the mission's own pallet is never one of them
+    r.say("rearm")
+    r.tick(3)
+    far = [first["pose"][0], first["pose"][1] - 1.5, 0.0]
+    assert pl.request(r.loop, {"item": "drop", "id": DROP, "pose": far})[0] is None
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": ELSEWHERE})[0] is None
+    r.tick(30)
+    r.say("mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+    run_until(r, lambda rec: any(w["kind"] == "withdraw_plan_blocked" for w in r.loop.warnings))
+    (told,) = [w for w in r.loop.warnings if w["kind"] == "withdraw_plan_blocked"]
+    assert told["blocking_pallets"] == ["P-S10-2"] and r.core.ms.phase == "transport"
+    later = seen[one:]
+    assert later and {n for _, n in later} == {("P-S10-2",)}
+
+
+def test_an_answer_counts_for_the_question_it_was_given_to_and_never_for_the_next_missions():
+    """A question asked again (the stand broke off for a tick, seen on a HIL run) takes a second answer; neither is
+    left for the next mission's questions."""
+    r = full_rig()
+    r.core.hooks.operator_check = r.loop.operator_check  # the console's answers, not the rig's own
+    answered, r.events = [], []
+    r.loop.events = r.events.append
+
+    def submit(at):
+        assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(at)})[0] is None
+        r.tick(30)
+        r.say("mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+
+    def question(kind):
+        run_until(r, lambda rec: (r.core.operator_open() or {}).get("kind") == kind)
+        return r.core.operator_open()["serial"]
+
+    def answer(kind, serial):
+        return r.loop._real_request("operator_answer", {"kind": kind, "serial": serial, "verdict": "confirm"}, r.now)[0]
+
+    submit(PALLET)
+    for kind in ("lifted", "settled"):
+        answered.append(question(kind))
+        assert answer(kind, answered[-1]) is None
+    first = question("withdrawn")
+    stood, r.core.slam["stop_now"] = r.core.slam["stop_now"], False
+    assert r.core.operator_watch(r.now / 1e9) and stood  # the stand broke: the question goes with its answer
+    assert answer("withdrawn", first) in ("no_operator_request", "stale_operator_request")
+    again = question("withdrawn")
+    told = [e for e in r.events if e.get("t") == "operator_check" and e["kind"] == "withdrawn"]
+    assert [(e["serial"], e["event"]) for e in told[:3]] == [(first, "requested"), (first, "dropped:precondition"),
+                                                             (again, "requested")]
+    assert {"not_still", "lift_m"} <= set(told[1])  # what it was taken back for is in the record
+    assert again == first + 1 and answer("withdrawn", again) is None
+    run_until(r, lambda rec: len(r.loop.session.results) == 1)
+    assert r.loop.session.results[0]["reason"] == "complete" and len(r.loop.placement.put) == 1
+    r.tick(5)
+    r.say("rearm")
+    r.tick(3)
+    submit(ELSEWHERE)
+    new = question("lifted")
+    assert new == again + 1
+    for kind, old in (("lifted", answered[0]), ("withdrawn", first), ("withdrawn", again)):
+        assert answer(kind, old) == "stale_operator_request"
+    r.tick(50)
+    assert r.core.ms.phase == "lift" and r.core.operator_open()["serial"] == new  # still waiting for its own answer
+    assert answer("lifted", new) is None
+    run_until(r, lambda rec: r.core.ms.phase == "extract")
+
+
+def test_a_pallet_put_down_and_placed_again_is_that_one_and_can_be_taken_off_the_map(tmp_path):
+    writer = PlacementWriter(tmp_path, "map-1")
+    r = full_rig(writer=writer)
+    carry(r, 1)
+    pl, book = r.loop.placement, r.core.targets
+    (first,) = pl.put
+    r.core.lift_plan_spent = {"time_s": 1.0, "mission_id": "m1"}  # as after a raised pick: that pallet is on the floor now
+    place_ = lambda pose: pl.request(r.loop, {"item": "pallet", "id": PID, "pose": pose})  # noqa: E731
+    assert place_(ELSEWHERE)[0] is None
+    assert r.core.lift_plan_spent is None and book.pallets[first["id"]].pose is not None  # another one, on the support
+    assert place_([first["pose"][0] + 0.05, first["pose"][1], 0.0])[0] is None
+    assert r.core.lift_plan_spent is not None and book.pallets[first["id"]].pose is None
+    assert status(r)["placement"]["put_down"][0]["under"] == "pallet"
+    assert place_(ELSEWHERE)[0] is None
+    rev = pl.rev
+    serial = r.loop._register_region["register_serial"]
+    why, fields = pl.request(r.loop, {"item": "pallet", "id": first["id"], "pose": None})
+    assert why is None and fields["placement_rev"] == rev + 1 and pl.put == [] and book.pallets[first["id"]].pose is None
+    assert r.loop._register_region["register_serial"] == serial  # the placed pallet's registration goes on
+    assert r.loop._register_region["targets_revision"] == book.revision
+    assert pl.close() and "put_down" not in read_placements(tmp_path, "map-1")[0]
+
+
+def test_only_the_missions_own_end_lets_the_next_start_rearm(monkeypatch):
+    """Codex PR-6 round 1 P1-1: a send that latched late in the mission's last tick is no clean end."""
+    r = full_rig()
+    ended = type(r.permit).mission_ended
+
+    def late(permit, now_ns, reason):
+        permit.latch(now_ns, "tick_late")
+        ended(permit, now_ns, reason)
+    monkeypatch.setattr(type(r.permit), "mission_ended", late)
+    carry(r, 1)
+    assert r.permit.reason == "tick_late" and not status(r)["permit"]["start_rearms"]
+
+
+def test_what_the_mission_put_down_is_in_the_file_while_the_truck_goes_home(tmp_path):
+    """Codex PR-6 round 1 P2-6 and P2-7: a signal on the way home ends the run without another tick; a correction that
+    came meanwhile moves it as it moves the truck."""
+    writer = PlacementWriter(tmp_path, "map-1")
+    r = full_rig(writer=writer)
+    assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(PALLET)})[0] is None
+    r.tick(30)
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "return_home")
+    at = r.core.placed_pallet["pose"]
+    assert writer.flush()
+    kept = read_placements(tmp_path, "map-1")[0]
+    assert kept["pallet"] is None and [p["pose"] for p in kept["put_down"]] == [pytest.approx(at)]
+    moved = tuple(r.core._applied_now() or (0.0, 0.0, 0.0))  # noqa: SLF001
+    r.core._applied_now = lambda: (moved[0] + 0.2, moved[1], moved[2])  # noqa: SLF001
+    r.loop.placement.note(r.loop)
+    assert r.loop.placement.put[0]["pose"][:2] == pytest.approx([at[0] + 0.2, at[1]])
+    assert r.loop.placement.close()  # the signal's end: the file has it where it is known to be now (round 2 P1-2)
+    assert read_placements(tmp_path, "map-1")[0]["put_down"][0]["pose"][:2] == pytest.approx([at[0] + 0.2, at[1]])
+
+
+def test_a_pallet_put_down_in_an_earlier_run_is_picked_off_the_floor(tmp_path):
+    """Codex PR-6 round 1 P1-3: the raised plan is for what stands on the support; this one does not."""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]})
+    r.core.options.lift_plan = SimpleNamespace(floor=False)
+    pl = r.loop.placement
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.05, 1.0, 0.0]})[0] is None
+    assert r.core._raised_plan() is None and status(r)["placement"]["put_down"][0]["under"] == "pallet"  # noqa: SLF001
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": ELSEWHERE})[0] is None
+    assert r.core._raised_plan() is not None  # noqa: SLF001
+
+
+def test_the_one_put_down_is_known_again_by_where_the_camera_saw_it(monkeypatch):
+    """Codex PR-6 round 1 P2-7: tapped 35 cm off, registered by the camera where it stands -- one pallet, not two."""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]})
+    pl, book = r.loop.placement, r.core.targets
+    r.tick(2)
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.0, 1.35, 0.0]})[0] is None
+    assert book.pallets["P-S10-2"].pose is not None
+    from forklift_core.live.real_assembly import register_pallet
+
+    monkeypatch.setattr(r.loop, "registration_stage", lambda pid: "B")
+    register_pallet(r.core, PID, (2.0, 1.02, 0.0))
+    r.tick(1)
+    assert book.pallets["P-S10-2"].pose is None and pl.under["P-S10-2"] == "pallet"
+
+
+@pytest.mark.parametrize("how, left", [("mission", False), ("never_began", False), ("placed_in_the_same_tick", False),
+                                       ("operators_own", True), ("operators_before_the_start", True)])
+def test_the_bypass_a_raised_pick_needed_goes_with_it(monkeypatch, how, left):
+    """Codex PR-6 rounds 1 to 3: the next pick stands on the floor, with the camera's own check again -- after the
+    mission, or when the submit was refused and another pallet is placed. One the operator turned on stays."""
+    r = full_rig()
+    loop, core, raised = r.loop, r.core, how != "placed_in_the_same_tick"
+    loop.depth_source = object()
+    monkeypatch.setattr(core, "_raised_plan", lambda: object() if raised else None)
+    monkeypatch.setattr(loop, "_bypass_refusal", lambda lease, now: None)
+
+    def head(*pending):
+        loop._bypass_pending[:] = pending  # noqa: SLF001
+        loop._apply_bypass(r.now)  # noqa: SLF001
+        return "d5_pocket" in loop.bypass
+    if left:
+        assert head(("d5_pocket", True, "lease", False))
+    if how != "operators_own":
+        assert head(("d5_pocket", True, "lease", True)) == raised
+    assert head() == raised
+    if how in ("mission", "operators_before_the_start"):
+        was, core.commands.status = core.commands.status, "running"
+        assert head()
+        core.commands.status = was
+    else:
+        raised = False
+    assert head() == left
+
+
+def test_of_two_put_down_side_by_side_only_the_one_the_camera_took_is_the_pick(monkeypatch):
+    """Codex PR-6 round 2 P1-1: tapped on one, the other registered: the tapped one stays an obstacle."""
+    from forklift_core.live.real_assembly import register_pallet
+
+    side = min(full_rig().loop.placement.size) / 2 + 0.1
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]},
+                                     {"id": "P-S10-3", "pose": [2.0, 1.0 + side, 0.0]}]})
+    pl, book = r.loop.placement, r.core.targets
+    r.tick(2)
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.0, 1.0, 0.0]})[0] is None
+    assert pl.under["P-S10-2"] == "pallet" and pl.under["P-S10-3"] != "pallet"
+    monkeypatch.setattr(r.loop, "registration_stage", lambda pid: "B")
+    register_pallet(r.core, PID, (2.0, 1.0 + side, 0.0))
+    r.tick(1)
+    assert pl.under["P-S10-3"] == "pallet" and pl.under["P-S10-2"] != "pallet"
+    assert book.pallets["P-S10-3"].pose is None and book.pallets["P-S10-2"].pose is not None
+
+
+def test_what_was_put_down_is_there_on_the_next_run():
+    put = [{"id": "P-S10-4", "pose": [1.5, 2.0, 0.1]}]
+    r = placed(op_rig(), saved={"put_down": put}, site_pose=PALLET)
+    r.loop.placement.restore(r.loop)
+    assert r.core.targets.pallets["P-S10-4"].pose == Pose(1.5, 2.0, 0.1)
+    assert status(r)["placement"]["put_down"] == [{**put[0], "under": None}]
+    assert status(r)["register_region"]["targets_revision"] == status(r)["targets_revision"]
+
+
+def test_a_stop_after_the_mission_ended_is_the_operators_own_to_release():
+    r = full_rig()
+    carry(r, 1)
+    assert status(r)["permit"]["start_rearms"]
+    r.say("stop")
+    r.tick(3)
+    assert status(r)["permit"] == {"state": "LATCHED", "reason": "mission_end:complete", "start_rearms": False}
 
 
 # --- the file -------------------------------------------------------------------------------------------------------
@@ -340,7 +623,12 @@ def test_what_is_placed_is_judged_where_the_truck_stands_and_a_failure_is_a_warn
     got = seen[-1]
     assert got["first"] == "drop" and got["idle"] and got["rev"] == r.loop.placement.rev
     assert got["spots"]["drop"] == [3.8, -1.0, 0.0] and got["truck"] == r.loop.rear_in_map() is not None
-    assert status(r)["placement"]["check"] == judge.check
+    assert status(r)["placement"]["check"] == judge.check and got["put"] == []
+    r.loop.placement.put = [{"id": "P-S10-2", "pose": [1.0, 1.0, 0.0]}, {"id": "P-S10-3", "pose": [3.8, -1.0, 0.0]}]
+    place(r, "pallet", [2.6, 0.0, 0.0])
+    place(r, "drop", [3.8, -1.0, 0.0])  # over the second one: the page asks about that one itself
+    r.tick(1)
+    assert seen[-1]["put"] == [("P-S10-2", [1.0, 1.0, 0.0])]
     judge.failure = (1, "died")
     r.tick(2)
     assert [w["kind"] for w in status(r)["warnings"]].count("placement_check_failed") == 1 and judge.failure is None
