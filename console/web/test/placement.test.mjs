@@ -87,6 +87,10 @@ test("the taped gaps: half their difference is the side error, 20 mm of it goes 
   assert.match(gapsNote(s, ["26", "66", "", ""]).text, /포크 중심 간격 19\.0 cm 기준$/);
   assert.match(gapsNote(s, ["13", "-11", "", ""]).text, /오른쪽 포크가 벽에/); // 12 mm aside, and it would not go in
   assert.match(gapsNote(s, ["-5", "-5", "", ""]).text, /포크 간격부터/);
+  s.placement.pallet.kind = "bundled";
+  assert.match(gapsNote(s, ["113", "114", "", ""]).text, /좁게 모여/); // the forks set too near each other, in the middle
+  assert.match(gapsNote(s, ["70", "94", "", ""]).text, /오른쪽 포크가 안쪽 받침에/);
+  assert.equal(gapsNote(s, ["46", "46", "", ""]).tone, "ok");
   s.placement.pallet.gaps = { moved_m: 0.009, tip_to_face_m: 0.22, moving_m: 0 };
   assert.match(gapsNote(s, ["", "", "", ""]).text, /9 mm 옮겼습니다 · 시작하면/);
   s.placement.pallet.gaps.tip_to_face_m = 1.2;

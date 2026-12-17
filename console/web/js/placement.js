@@ -169,6 +169,7 @@ export function forksNote(status) {
 // The gaps taped before the pockets (plan 2026-12-17-gap-correction), mm as typed: [left, right, the left tip to the
 // face, the right one]; the last two both or neither.
 const GAP_OK_MM = 20;
+const PLAY_M = { bundled: 0.092 }; // a pocket's width less the 55 mm blade: past it the fork's inner side meets the middle leg
 export function gapsFields(status, texts) {
   const p = placementOf(status);
   const [left, right, faceLeft, faceRight] = texts.map((t) => (String(t).trim() === "" ? null : Number(t)));
@@ -193,6 +194,9 @@ function gapsWords(status, texts) {
     // the outer walls only: half the difference says nothing of the forks' own spacing
     if (left + right <= 0) return { tone: "bad", text: "두 포크가 포켓보다 넓게 벌어져 있습니다 · 포크 간격부터 맞추세요" };
     if (Math.min(left, right) <= 0) return { tone: "bad", text: `옆 어긋남 ${off.toFixed(1)} mm · ${left < right ? "왼쪽" : "오른쪽"} 포크가 벽에 걸립니다 · 옮긴 뒤 다시 접근해 재세요` };
+    const play = PLAY_M[placementOf(status).pallet.kind];
+    if (play && left + right >= 2 * play) return { tone: "bad", text: "두 포크가 포켓보다 좁게 모여 있습니다 · 포크 간격부터 맞추세요" };
+    if (play && Math.max(left, right) >= play) return { tone: "bad", text: `옆 어긋남 ${off.toFixed(1)} mm · ${left > right ? "왼쪽" : "오른쪽"} 포크가 안쪽 받침에 걸립니다 · 옮긴 뒤 다시 접근해 재세요` };
     return off <= GAP_OK_MM + 1e-6 ? { tone: "ok", text: `옆 어긋남 ${off.toFixed(1)} mm · ${GAP_OK_MM} mm 안입니다` }
       : { tone: "bad", text: `옆 어긋남 ${off.toFixed(1)} mm · ${GAP_OK_MM} mm 를 넘습니다 · 옮긴 뒤 다시 접근해 재세요` };
   }
