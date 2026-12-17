@@ -264,3 +264,25 @@ def test_a_pallet_taken_off_the_way_is_judged_anew(w):
     w.answer(1, put=put)
     w.until(lambda: len(w.asked) == 2, put=[])
     assert w.asked[1]["put"] == ()
+
+
+def test_the_seconds_are_of_this_questions_own_route_search(w, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("forklift_core.live.placement_judge.time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+    w.until(lambda: "for_s" in (w.j.check or {}))
+    now[0] += 30.5
+    w.tick()
+    assert w.j.check["for_s"] == 30
+    w.settle(rev=2)  # placed again: the first is still finished, so the second has not begun
+    assert w.j.check["state"] == "checking" and "for_s" not in w.j.check
+    w.answers[1] = (True, {"result": OK})
+    w.until(lambda: w.j.check.get("for_s") == 0, rev=2)
+    w.answer(2, rev=2)
+    assert "for_s" not in w.j.check
+    w.until(lambda: len(w.asked) == 3, rev=3, truck=None)  # no route is looked for without the truck's place
+    w.settle(rev=3, truck=None)
+    assert w.j.check["state"] == "checking" and "for_s" not in w.j.check
+    w.answers[3] = (True, {"result": OK})
+    w.until(lambda: "for_s" in w.j.check, rev=4)
+    w.settle(rev=4, idle=False)  # a mission: withdrawn, and not counted on afterwards
+    assert "for_s" not in w.j.check
