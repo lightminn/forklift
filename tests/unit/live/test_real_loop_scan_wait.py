@@ -169,3 +169,48 @@ def test_a_lost_scan_in_the_insertion_holds_and_the_insertion_is_finished():
     r.layer.worker.slow = False
     run_until(r, lambda rec: r.permit.state == ra.LATCHED and r.loop.session.results)
     assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
+
+
+def epoch_driving():
+    """Driving on the real SLAM source's contract (epochs, a reply's own first beam)."""
+    r = Rig(frames=True, reloc=True, real_layer=True)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and r.loop.book.confirmed is not None
+              and r.loop.book.confirmed.speed_mps != 0.0)
+    return r
+
+
+def test_after_the_silence_the_truck_waits_for_a_pose_of_a_scan_from_after_it():
+    """Codex P1: a new map with the pose answer from before the silence, still under its own 0.5 s, drove one tick."""
+    r = epoch_driving()
+    r.scan_on = r.slam.auto = False
+    r.tick(3)
+    # the rig's replies are not tied to its scans: the last one is made the answer to the map's newest scan
+    r.loop._fresh_ns = r.loop.start_ns + round(r.layer.installed_newest_s() * 1e9)  # noqa: SLF001
+    run_until(r, lambda rec: r.loop._t(r.now) - r.layer.installed_newest_s() > ra.SCAN_MAX_AGE_S, 40)  # noqa: SLF001
+    assert r.permit.state in (ra.READY, ra.DRIVING) and confirmed(r) == 0.0, r.loop.records[-1]
+    held, fresh = r.layer.counts["installs"], r.loop._fresh_ns  # noqa: SLF001
+    r.scan_on, r._next_scan_ns = True, r.now  # noqa: SLF001
+    run_until(r, lambda rec: r.layer.counts["installs"] > held, 10)
+    r.tick()
+    assert r.now - fresh < ra.SLAM_MAX_AGE_S * 1e9 and r.loop._fresh_ns == fresh  # noqa: SLF001
+    for _ in range(40):
+        assert r.loop.records[-1].branch != "emergency", r.loop.records[-1]
+        assert confirmed(r) == 0.0 and r.loop._ready(r.now, "drive").startswith("wait:")  # noqa: SLF001
+        r.tick()
+    r.slam.auto = True
+    run_until(r, lambda rec: confirmed(r) != 0.0, 60)
+    assert r.loop._fresh_ns > fresh and r.core.commands.status == "running"  # noqa: SLF001
+
+
+def test_a_lidar_lost_for_good_ends_on_its_own_boundary_not_on_the_pose_it_aged():
+    """Codex P2: at 1.0 s the boundary voids the pose's evidence; the pose read raised ahead of the layer's end."""
+    r = epoch_driving()
+    r.scan_on = r.slam.auto = False
+    r.tick(50)  # 1.0 s
+    assert r.permit.state in (ra.READY, ra.DRIVING), r.loop.records[-1]
+    r.layer.source_lost("lidar")
+    r.loop.scan_boundary(r.now, "lidar")
+    rec = r.tick()
+    assert (rec.branch, rec.reason) == ("emergency", "scan_generation_changed"), rec
