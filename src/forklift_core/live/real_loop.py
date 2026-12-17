@@ -127,8 +127,8 @@ def _ranked(judged: tuple, reason: str, **frame) -> tuple:
         return judged
     if reason == "not_owner":
         return OWNER_LOST, "alarm"
-    if judged[0] is not None:
-        return judged
+    if judged[0] is not None and not (judged[1] == "retry" and reason not in ("ok", "busy")):
+        return judged  # (row 10: the record's own refusal of an ARM is no passing failure)
     return recovery_verdict(reason, **frame) or (None, None)  # the book's position-holding frames (a wait's control stop and holds, S10's stop)
 # 5c-2 (docs/design/2026-11-19-real-safety-wiring.md 6): relocalization
 RELOCALIZE_WAIT_S = 3.0  # an attempt's limit from its acceptance (provisional)
@@ -192,7 +192,8 @@ PARENT_READ_HOLD_S = 30.0
 # row 10 (plan 2026-12-17-start-retry): before any ARM byte went out, a passing failure of the start is tried again
 # standing, this long from the first one (the limit of the other hold at the same place)
 START_RETRY_S = PARENT_READ_HOLD_S
-START_PASSING = ("not_still", "outstanding")  # the pre-ARM refusals a standing truck passes by itself
+SLAM_OLD = "slam:stale"  # the readiness's name for a pose reply past SLAM_MAX_AGE_S
+START_PASSING = ("not_still", "outstanding", SLAM_OLD)  # the pre-ARM refusals a standing truck passes by itself
 IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation")
 # plan 2026-12-10-rate-guard-autonomy-observe D3 (lead 2026-12-10): a mission submitted before the MCU clock rate is
 # verified waits at its ARM for the verdict; past this the mission ends with the reason (about b / rho of baseline:
@@ -5252,6 +5253,8 @@ class RealLoop:
                     why = gate_imu[1]
             if gate_imu[0] != "wait" and why in (START_PASSING if gate_imu[0] == "ok" else IMU_PASSING):
                 self._start_failed(now_ns, t, why)  # asked again next tick, 30 s at most (row 10)
+            elif gate_imu[0] == "wait" and self._start_retry is not None:
+                self._start_failed(now_ns, t, gate_imu[1])  # the reason that lasts is the one told
             elif gate_imu[0] != "wait":  # a wait leaves adopted_for unset: the ARM is asked again next tick
                 self.adopted_for = cmds.mission_id
                 if self.imu_watch is not None and why is None and gate_imu[1] is not None:
@@ -7069,7 +7072,12 @@ class RealLoop:
                 if frame.kind == "ARM" and self._d5_confirm_required() and self._d5_disturbed():
                     return "operator_start_moved", "alarm"  # U3b-2: at every ARM written, until the first one
             again_ = None  # an ARM's passing failure, told only after every alarm below (row 10)
-            if frame.kind == "ARM" and why is not None and not ra.latches(why):
+            r_ = self._start_retry
+            if frame.kind == "ARM" and r_ is not None and ns - r_["since_ns"] > START_RETRY_S * 1e9:
+                again_ = r_["why"]  # asked in time, its first byte past the limit: the next tick ends the mission
+            elif frame.kind == "ARM" and why == SLAM_OLD:
+                again_, why = "arm_slam_stale", None
+            elif frame.kind == "ARM" and why is not None and not ra.latches(why):
                 again_ = f"arm_wait:{why}"  # no new ARM while a wait holds
             elif frame.kind == "ARM" and why is None:
                 # lead #623 decision 1 (7c-2b, Codex design check P1): a start needs this round's real processed

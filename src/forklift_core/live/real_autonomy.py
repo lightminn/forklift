@@ -152,11 +152,11 @@ class AutoPermit:
 
     def withdraw_arm(self, now_ns: int, reason: str) -> bool:
         """The asked ARM is taken back before any of its bytes went out (plan 2026-12-17-start-retry): the caller
-        dropped the host's exchange, the MCU never heard of it, so nothing is to be disarmed and the permit is off as
-        before ``adopted``. False, and nothing changes, when the ARM was written or is not being asked."""
+        dropped the host's exchange, the MCU never heard of it, so nothing is to be disarmed and the permit is off. The
+        mission stays this permit's to collect at any latch. False, and nothing changes, when the ARM was written or is not being asked."""
         if self.state != ARMING or self._arm_written:
             return False
-        self.state, self._collected = OFF, True  # what ``adopted`` sets again
+        self.state = OFF
         self._note(now_ns, "arm_withdrawn", reason)
         return True
 

@@ -140,9 +140,75 @@ def test_an_end_during_the_retries_is_at_once(how):
         r.lease = None
     else:
         r.loop._ready = lambda ns, kind, **kw: "slam:lost"  # noqa: SLF001
-    r.tick(4)
+    r.tick(6)
     assert r.permit.state == ra.LATCHED and not arms(r)
-    assert r.core.commands.status not in ("running", "accepted", "preparing")
+    assert r.core.commands.status not in ("running", "accepted", "preparing", "paused")
+    assert len(r.loop.session.results) == 1 and r.loop._start_retry is None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("head_s", [0.497, 0.6])
+def test_a_pose_that_ages_on_the_plain_slam_path_is_tried_again(head_s):
+    """The readiness itself calls it stale: at the write (0.497 s at the tick's head) or before the ARM is asked."""
+    r = rig()
+    plain, cycle, head, on = r.loop.evidence, r.loop.cycle, {"ns": None}, [True]
+
+    def cycle_(now_ns):
+        head["ns"] = int(now_ns)
+        return cycle(now_ns)
+
+    def slam(ns):
+        sl = plain.slam(ns)
+        running = on[0] and r.core.commands.status == "running"
+        return dataclasses.replace(sl, pose_reply_ns=head["ns"] - int(head_s * 1e9)) if running else sl
+
+    r.loop.cycle, r.loop.evidence = cycle_, dataclasses.replace(plain, slam=slam)
+    r.submit()
+    run_until(r, lambda rec: r.loop._start_retry is not None and r.loop._start_retry["tries"] >= 5)  # noqa: SLF001
+    assert not arms(r) and r.core.commands.status == "running" and r.permit.state == ra.OFF
+    on[0] = False
+    run_until(r, lambda rec: r.loop.session.results)
+    assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
+
+
+def test_the_limit_is_judged_again_at_the_first_byte():
+    r = rig()
+    left = old_at_first_byte(r, 10**6)
+    r.submit()
+    run_until(r, lambda rec: r.loop._start_retry is not None)  # noqa: SLF001
+    left[0] = 0
+    judged = []
+    transmit = r.loop._transmit  # noqa: SLF001
+
+    def late(now_ns, **kw):
+        if r.permit.state == ra.ARMING and not arms(r):  # asked in time, its first byte after the limit
+            r.loop._start_retry["since_ns"] = now_ns - int(LIMIT_S * 1e9) - 1  # noqa: SLF001
+            judged.append(now_ns)
+        return transmit(now_ns, **kw)
+
+    r.loop._transmit = late  # noqa: SLF001
+    run_until(r, lambda rec: r.permit.state == ra.LATCHED, 20)
+    assert judged and not arms(r) and "arm_slam_stale" in r.permit.reason
+
+
+def test_it_ends_for_the_reason_that_lasted():
+    """The first reason passed, then the IMU's own wait lasted: that one is told."""
+    r = rig(imu=True)
+    plain, bad = r.loop._pre_arm_refusal, [True]  # noqa: SLF001
+    r.loop._pre_arm_refusal = lambda ns: "outstanding" if bad[0] else plain(ns)  # noqa: SLF001
+    r.submit()
+    run_until(r, lambda rec: r.loop._start_retry is not None)  # noqa: SLF001
+    r.imu.paused, bad[0] = True, False
+    r.loop.imu_watch.baseline = lambda since: (None, "imu_no_baseline")
+    rec = run_until(r, lambda rec: rec.branch == "emergency", 2000)
+    assert "imu_no_baseline" in rec.reason
+
+
+def test_the_records_refusal_beside_a_passing_failure_ends():
+    assert rl._ranked(("arm_slam_stale", "retry"), "recovery_open", kind="ARM", booked_kind=None, booked_speed=None,
+                      continuing=False) == ("arm_wait:wait:recovery_record", "alarm")  # noqa: SLF001
+    for reason in ("ok", "busy"):
+        assert rl._ranked(("arm_slam_stale", "retry"), reason, kind="ARM", booked_kind=None,  # noqa: SLF001
+                          booked_speed=None, continuing=False) == ("arm_slam_stale", "retry")
 
 
 def test_an_arm_whose_byte_went_out_is_not_withdrawn():
