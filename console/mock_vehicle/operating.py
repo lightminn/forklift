@@ -137,7 +137,7 @@ class OperatingVehicle(MockVehicle):
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)
         if t == "place":
             return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
-                    and (isinstance(msg.get("surface_m", 0.0), (int, float)) and 0.0 <= msg.get("surface_m", 0.0) < 100.0)
+                    and (type(msg.get("surface_m", 0.0)) in (int, float) and 0.0 <= msg.get("surface_m", 0.0) < 100.0)
                     and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
         if t == "pallet_register":
             return isinstance(msg.get("candidate_id"), str) or good
@@ -254,8 +254,13 @@ class OperatingVehicle(MockVehicle):
     def _req_place(self, msg) -> dict:
         item, pose = msg["item"], msg.get("pose")
         if item == "pallet" and pose is None and any(q["id"] == msg["id"] for q in self.put_down):
+            if "surface_m" in msg:
+                return self._reply(msg, reason="unsupported")
+            was = self._pick_m()
             self.put_down = [q for q in self.put_down if q["id"] != msg["id"]]
             self.placement_rev += 1
+            if self._pick_m() != was:  # the placed one was that one: at another height now, placed and confirmed again
+                return self._req_place({**msg, "id": "P1", "pose": self.placed["pallet"]["pose"]})
             return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and msg["id"] != "P1":
             return self._reply(msg, reason="unknown_pallet")
@@ -359,6 +364,10 @@ class OperatingVehicle(MockVehicle):
         if self._active():
             return self._reply(msg, reason="mission_active")
         if "candidate_id" not in msg:
+            for q in self.put_down:
+                if q["id"] == msg.get("pallet_id"):  # where that one stands now: the next pick there
+                    q["pose"] = [float(v) for v in msg["pose"]]
+                    msg = {**msg, "pallet_id": "P1"}
             return self._req_place({**msg, "item": "pallet", "id": msg.get("pallet_id")})
         cand = next((c for c in self.candidates if c["candidate_id"] == msg["candidate_id"]), None)
         if cand is None:
@@ -374,7 +383,7 @@ class OperatingVehicle(MockVehicle):
                            scope="approach" if cand["stage"] == "B" else "insert", candidate_id=cand["candidate_id"], warnings=[])
 
     def _req_check_bypass(self, msg) -> dict:
-        if (self.camera and not self._pick_m()) or msg.get("check") != "d5_pocket":
+        if (self.camera and not self._pick_m() and msg.get("on")) or msg.get("check") != "d5_pocket":
             return self._reply(msg, reason="unknown_check")
         (self.bypassed.add if msg.get("on") else self.bypassed.discard)("d5_pocket")
         return self._reply(msg, applies="next_tick")

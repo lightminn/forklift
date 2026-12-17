@@ -140,6 +140,44 @@ def test_the_numbers_of_one_put_down_place_it_as_the_next_pick():
     assert r.loop.registration_stage(PID) == "A" and r.loop.registration_stage(PUT["id"]) is None
 
 
+def test_the_numbers_of_one_put_down_say_where_it_stands_now():
+    """Codex PR-7 round 2 P1-2 and P2-1: moved by hand past half its width it is that one still, and its name is known
+    before the list has it."""
+    r = full_rig(saved={"put_down": [dict(PUT)]}, lift_inputs=inputs())
+    assert request(r, None, surface_m=0.12)[0] is None
+    r.core.targets.pallets.pop(PUT["id"], None)  # as right after the delivery: the list says it under the run's own name
+    moved = [2.0, 1.45, 0.0]
+    why, _ = r.loop._real_request("pallet_register", {"pallet_id": PUT["id"], "pose": moved}, r.now)  # noqa: SLF001
+    assert why is None and now_m(r) == 0.0
+    assert r.loop.placement.put[0]["pose"] == moved and r.loop.placement.under == {PUT["id"]: "pallet"}
+
+
+def test_taking_one_put_down_away_with_a_height_changes_nothing():
+    r = full_rig(saved={"put_down": [dict(PUT)]}, lift_inputs=inputs())
+    assert request(r, ON_PUT, surface_m=0.12)[0] is None
+    why = r.loop.placement.request(r.loop, {"item": "pallet", "id": PUT["id"], "pose": None, "surface_m": 0.2})[0]
+    assert why == "unsupported" and len(r.loop.placement.put) == 1 and now_m(r) == 0.0
+
+
+def test_another_height_at_the_same_spot_is_another_revision_of_the_list():
+    """Round 2 P2-3: a HIL start and submit name the list's revision only."""
+    r = placed(op_rig(), lift_inputs=inputs())
+    assert place(r, "pallet", SPOT)["t"] == "ack"
+    was = int(r.core.targets.revision)
+    ack = place(r, "pallet", SPOT, surface_m=0.12)
+    assert ack["targets_revision"] > was and r.loop.registration_revision() == int(r.core.targets.revision)
+
+
+def test_the_camera_does_not_make_the_placed_one_a_raised_one(monkeypatch):
+    """Round 2 P2-4: placed on one put down earlier and seen a little off it, it is picked off the floor as placed."""
+    r = full_rig(saved={"put_down": [dict(PUT)]}, lift_inputs=inputs())
+    assert request(r, ON_PUT, surface_m=0.12)[0] is None and now_m(r) == 0.0
+    monkeypatch.setattr(r.loop.placement, "_camera_pose", lambda loop: [2.0, 1.6, 0.0])
+    r.loop.placement._synced = None  # noqa: SLF001
+    r.loop.placement._sync_put(r.loop)  # noqa: SLF001
+    assert r.loop.placement.under[PUT["id"]] is None and now_m(r) == 0.0
+
+
 def test_taking_the_one_put_down_off_the_map_asks_for_the_start_again():
     """P2-3: the placed pallet was that one, on the floor; without it, it stands at the chosen height."""
     r = placed(op_rig(), lift_inputs=inputs(), saved={"put_down": [dict(PUT)]})
@@ -149,6 +187,18 @@ def test_taking_the_one_put_down_off_the_map_asks_for_the_start_again():
     assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PUT["id"], "pose": None})[0] is None
     assert now_m(r) == 0.12 and r.loop._register_region["register_serial"] > serial  # noqa: SLF001
     assert status(r)["placement"]["pallet"]["register_serial"] > serial and r.loop.operator_start.voided
+
+
+def test_the_record_says_this_picks_height_not_the_chosen_one():
+    r = placed(op_rig(), lift_inputs=inputs(), saved={"put_down": [dict(PUT)]})
+    rows = []
+    r.loop.events = rows.append
+    assert place(r, "pallet", ON_PUT, surface_m=0.12)["t"] == "ack"
+    r.tick(2)
+    assert not [e for e in rows if e.get("t") == "lift_plan" or e.get("kind") == "raised_surface_real"]
+    assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PUT["id"], "pose": None})[0] is None
+    r.tick(2)
+    assert [e["pick_m"] for e in rows if e.get("t") == "lift_plan" or e.get("kind") == "raised_surface_real"] == [0.12, 0.12]
 
 
 def test_each_height_has_its_warning_and_its_record_row():
@@ -192,6 +242,12 @@ def test_a_height_this_run_cannot_pick_from_takes_the_spot_with_it(tmp_path):
     assert kept["pallet"] is None and "pick_surface_m" not in kept and len(kept["put_down"]) == 1
 
 
+def test_a_height_it_cannot_pick_from_leaves_no_spot_though_none_was_written():
+    r = placed(op_rig(), lift_inputs=inputs(), saved={"pick_surface_m": 0.2}, site_pose=tuple(PALLET))
+    r.loop.placement.restore(r.loop)
+    assert r.loop.placement.pallet is None and r.loop.placement._kept["pallet"] is None  # noqa: SLF001
+
+
 @pytest.mark.parametrize("height", [-0.1, True, float("nan"), "0.1", 1000.0])
 def test_no_height_is_no_request(height):
     r = placed(op_rig(), lift_inputs=inputs())
@@ -205,6 +261,11 @@ def test_the_runs_inputs_make_the_same_plan_as_a_raised_job():
     at_start = rr.raised_lift(cfg(0.13), URDF, VEHICLE, SETTINGS)
     chosen = rr.lift_inputs(URDF, VEHICLE, SETTINGS).lift_for(0.13)
     assert chosen == at_start and chosen.record["measurements_sha256"]
+    import yaml
+
+    raw = yaml.safe_load(VEHICLE.read_bytes())
+    raw["lift"]["travel_m"]["value"][1] = 0.2  # the bytes the run is bound to, not the path as it is now
+    assert rr.lift_inputs(URDF, VEHICLE, SETTINGS, vehicle_raw=yaml.safe_dump(raw).encode()).travel_max_m == 0.2
     prep = SimpleNamespace(lift=rlp.RealLift(), data={"lift_target_m": 0.20, "lift_rate_mps": 0.06})
     assert rr.raised_extra_s(prep) == 0.0
     assert rr.raised_extra_s(prep, chosen.plan) == pytest.approx((0.13 + 2 * 0.04) / rlp.BOARD_LIFT_RATE_MPS)

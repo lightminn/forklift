@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { heightFields, heightNote, metres, rangeText } from "../js/pickheight.js";
+import { bindPickHeight, heightFields, heightNote, metres, rangeText } from "../js/pickheight.js";
 import { nextStep } from "../js/placement.js";
 import { rejectText } from "../js/profile.js";
 
@@ -20,9 +20,11 @@ test("centimetres become metres to the millimetre; what is no height is none", (
 test("a height not taken says why and up to where, at the field", () => {
   const s = base();
   assert.deepEqual(heightNote(s), { tone: "", text: "0–16.2 cm 까지 됩니다" });
-  assert.deepEqual(heightNote(s, { refused: "lift_plan:surface_too_high" }), { tone: "bad", text: "승강이 닿지 않는 높이입니다 · 0–16.2 cm 까지 됩니다" });
-  assert.match(heightNote(s, { refused: "precondition:C11:lift:carry_unproven" }).text, /확인 기록\(C11\)이 없습니다 · 0–16\.2 cm/);
-  assert.equal(heightNote(s, { refused: "mission_active" }).tone, ""); // not the height's: the card says it
+  assert.deepEqual(heightNote(s, { refused: { cm: "25", reason: "lift_plan:surface_too_high" } }),
+    { tone: "bad", text: "25 cm: 승강이 닿지 않는 높이입니다 · 0–16.2 cm 까지 됩니다 · 지금은 바닥에서 집습니다" });
+  assert.match(heightNote(s, { open: true }).text, /적기 전에는 바닥에서/);
+  assert.match(heightNote(s, { refused: { cm: "15", reason: "precondition:C11:lift:carry_unproven" } }).text, /확인 기록\(C11\)이 없습니다 · 0–16\.2 cm/);
+  assert.equal(heightNote(s, { refused: { cm: "15", reason: "mission_active" } }).tone, ""); // not the height's: the card says it
   assert.match(rangeText({ max_m: 0, off: "x" }), /읽지 못해 지금은 바닥만/);
   assert.match(rangeText({ max_m: 0, off: null }), /C11/);
   assert.equal(heightNote({ placement: { pallet: null } }).text, ""); // a vehicle from before: no row at all
@@ -56,4 +58,33 @@ test("a raised pallet goes to the start without the camera's step", () => {
 test("the reasons read as words elsewhere too", () => {
   assert.match(rejectText("lift_plan:surface_too_high"), /승강이 닿지 않는 높이/);
   assert.match(rejectText("lift_height_off"), /높이를 고를 수 없습니다/);
+});
+
+test("a height on its way holds the start; the one refused leaves the field at the one in force", async () => {
+  const box = () => ({ dataset: {}, parentElement: {}, value: "", focus() {}, blur() {} });
+  const els = { "op-height": box(), "op-height-mode": box(), "op-height-cm": box(), "op-height-note": box() };
+  globalThis.document = { getElementById: (id) => els[id], activeElement: null };
+  try {
+    const m = { session: { realStatus: base() } };
+    let answer;
+    const h = bindPickHeight(m, { editable: () => true, send: () => new Promise((ok) => { answer = ok; }) });
+    const type = (v) => { els["op-height-mode"].value = "cm"; els["op-height-mode"].onchange(); els["op-height-cm"].value = v; els["op-height-cm"].onchange(); };
+    const settle = () => new Promise((ok) => { setTimeout(ok, 0); });
+    type("25");
+    assert.equal(h.waiting(), true);
+    answer({ t: "reject", reason: "lift_plan:surface_too_high" });
+    await settle();
+    assert.equal(h.waiting(), false);
+    assert.equal(els["op-height-cm"].value, "");
+    assert.match(els["op-height-note"].textContent, /^25 cm: .*지금은 바닥에서 집습니다$/);
+    type("12");
+    answer({ t: "ack", placement_rev: 3 });
+    await settle();
+    assert.equal(h.waiting(), true); // taken, but the page's status is from before
+    m.session.realStatus = base({ chosen_m: 0.12, now_m: 0.12 });
+    m.session.realStatus.placement.rev = 3;
+    h.render();
+    assert.equal(h.waiting(), false);
+    assert.equal(els["op-height-cm"].value, "12");
+  } finally { delete globalThis.document; }
 });

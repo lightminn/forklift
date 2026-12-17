@@ -1364,7 +1364,8 @@ class RealLoop:
             if core.commands.status in ("accepted", "preparing", "running", "paused", "resuming", "held",
                                         "cancelling", "recovering"):
                 return "mission_active", {}
-            if msg["pallet_id"] not in core.targets.pallets:
+            placing = self.placement is not None and "candidate_id" not in msg and self.placement.names(msg["pallet_id"])
+            if msg["pallet_id"] not in core.targets.pallets and not placing:
                 return "unknown_pallet", {}
             if "candidate_id" in msg:
                 if self.recognition is None:
@@ -1372,10 +1373,8 @@ class RealLoop:
                 self._rec_boundary()  # round 2 P2-3
                 self._handoff_guard(now_ns)  # 10b-3a: a moved handoff is dropped before a C registers on it
                 return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
-            if self.placement is not None and self.placement.names(msg["pallet_id"]):
-                # the numbers are a placing too -- one put down earlier is the next pick there (D9: at its own height)
-                msg = {"item": "pallet", "id": self.placement.pallet_id, "pose": msg["pose"]}
-                return self.placement.request(self, msg)
+            if placing:
+                return self.placement.register(self, msg["pallet_id"], msg["pose"])
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required() and self.recognition is None:
                 return None, {"targets_revision": rev_}
@@ -1656,15 +1655,19 @@ class RealLoop:
             if lift.plan is not None:
                 load.update(carry_m=float(lift.plan.carry_command_m), pick_surface_m=float(lift.plan.pick_m))
             self.operator_load = load
-        self._emit({"t": "lift_plan", "ns": int(self.clock()), "lift_plan": lift.record,
-                    "pick_m": 0.0 if lift.plan is None else float(lift.plan.pick_m)})
+
+    def record_pick_lift(self) -> None:
+        """The plan this pick goes by from here on, in the record: none for one off the floor."""
+        plan = self.core._raised_plan()  # noqa: SLF001
+        self._emit({"t": "lift_plan", "ns": int(self.clock()), "pick_m": 0.0 if plan is None else float(plan.pick_m),
+                    "lift_plan": None if plan is None or self.raised_lift is None else self.raised_lift.record})
 
     def start_warnings(self, t: float) -> None:
         """PR-c2 (plan row 4b): a full transport whose row-4b approval cannot free a cargo state's scans on the board of
         now -- none written, or one bound to another boot, origin, epoch, calibration or LiDAR file, or its terms
         unmeasured (``InsideFreeGate.start_issues``, Codex PR-c2 impl round 2 P2) -- goes on with the existing obstacle
         handling over the body: one ``layer_inside_free_unconfirmed`` warning naming those states and why."""
-        lift_ = self.raised_lift
+        lift_ = self.raised_lift if self.core._raised_plan() is not None else None  # noqa: SLF001 -- this pick's (D9)
         for w in ([] if lift_ is None else lift_.warnings):
             # 17-a (plan 1.3): a raised pick goes on with what is not proven named
             self.warn(t, w["kind"], {k: v for k, v in w.items() if k != "kind"}, key=("lift", "plan"))

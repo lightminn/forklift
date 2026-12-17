@@ -363,14 +363,15 @@ def fork_blade_heights_m(urdf) -> tuple:
     return next(iter(blades))
 
 
-def lift_inputs(urdf, vehicle_path, settings, load_kg=None, measurements=BUNDLED_MEASUREMENTS):
+def lift_inputs(urdf, vehicle_path, settings, load_kg=None, measurements=BUNDLED_MEASUREMENTS, vehicle_raw=None):
     """``real_lift_plan.LiftInputs`` from the judged URDF, the board's lift limit (vehicle.yaml ``lift.travel_m``) and
-    the bundled pallet's entry height; the reader's own error when one is missing or malformed."""
+    the bundled pallet's entry height; the reader's own error when one is missing or malformed. ``vehicle_raw``: the
+    vehicle file's bytes the run is bound to, instead of the path opened again (Codex PR-7 round 2 P2-6)."""
     import yaml
 
     from forklift_core.live import real_lift_plan as rlp
 
-    veh = yaml.safe_load(Path(vehicle_path).read_bytes().decode("utf-8"))
+    veh = yaml.safe_load((Path(vehicle_path).read_bytes() if vehicle_raw is None else vehicle_raw).decode("utf-8"))
     meas_bytes = Path(measurements).read_bytes()
     return rlp.LiftInputs(
         blades=fork_blade_heights_m(urdf), travel_max_m=float(veh["lift"]["travel_m"]["value"][1]),
@@ -381,10 +382,11 @@ def lift_inputs(urdf, vehicle_path, settings, load_kg=None, measurements=BUNDLED
         measurements_sha256=hashlib.sha256(meas_bytes).hexdigest())
 
 
-def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BUNDLED_MEASUREMENTS):
+def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BUNDLED_MEASUREMENTS, vehicle_raw=None,
+                inputs=None):
     """17-a (plan 1.2): the job's frozen lift plan from the S10-A surfaces. A floor job reads nothing new and has no
     plan; a raised one reads the blades, the board's lift limit (vehicle.yaml ``lift.travel_m``) and the bundled
-    pallet's entry height. ``AssemblyRefused`` on a target the lift cannot reach or a raised drop."""
+    pallet's entry height (``inputs``: read already). ``AssemblyRefused`` on a target the lift cannot reach or a raised drop."""
     from forklift_core.live import real_lift_plan as rlp
 
     pick, drop = ra.surface_value(cfg.pallet_surface_m), ra.surface_value(cfg.destination_surface_m)
@@ -393,7 +395,7 @@ def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BU
     if pick == 0.0 and drop == 0.0:
         return rlp.RealLift()
     try:
-        inputs = lift_inputs(urdf, vehicle_path, settings, load_kg, measurements)
+        inputs = inputs or lift_inputs(urdf, vehicle_path, settings, load_kg, measurements, vehicle_raw)
     except Exception as err:  # noqa: BLE001 -- a missing or malformed input is structural
         raise AssemblyRefused([f"lift_plan:inputs_unreadable:{type(err).__name__}:{err}"]) from err
     try:
@@ -802,6 +804,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     if paths.layer_file_inside_free and not paths.hil:
         raise AssemblyRefused(["layer_file_inside_free_hil_only"])  # PR-c1 C5: a HIL test flag
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
+    vehicle_raw = None  # the operating run: the vehicle file's bytes it is bound to
     chassis_raw = None  # the operating run: those chassis bytes (the no-return policy's nominal body, bundle 5b)
     if not operating_:
         try:
@@ -968,12 +971,12 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     # a wall-clock run (real-time plan D2-D3): the fastest obstacle and permission kernels, compiled before the loop
     from forklift_core import kernels
 
-    lift = raised_lift(cfg, urdf_src, paths.vehicle, settings)  # 17-a: nothing new is needed by a floor job
     lift_in, lift_why = None, None
     try:
-        lift_in = lift_inputs(urdf_src, paths.vehicle, settings)
-    except Exception as err:  # noqa: BLE001 -- another pick height cannot be chosen (D9); this job goes on as it is
+        lift_in = lift_inputs(urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw)
+    except Exception as err:  # noqa: BLE001 -- another pick height cannot be chosen (D9); a floor job goes on as it is
         lift_why = f"{type(err).__name__}:{err}"
+    lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
     plan = check_plan(cfg, planner, geometry, occupancy)

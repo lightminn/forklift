@@ -56,7 +56,8 @@ class MapPlacement:
         self._warn_due, self._warned = warning, None
         self.chosen, self._lift_in, self._lift_off = float(pick_surface_m), lift_inputs, lift_off
         self._max_pick = 0.0 if lift_inputs is None else lift_inputs.max_pick_m()
-        self._raised_now = 0.0  # this pick's height, as last told
+        self._raised_now = 0.0  # this pick's height
+        self._told_m = float(pick_surface_m)  # the one the record, the warnings and the registration were last made for
         self._lift_told: list | None = None  # a newly chosen plan's warnings, for the next tick
         self.judge, self._first = judge, "pallet"  # PlacementJudge on an operating run; the item placed last
 
@@ -93,18 +94,23 @@ class MapPlacement:
         self.chosen = float(surface_m)
         self.supports[0].update(label=surface_label(self.chosen), surface_m=self.chosen)
         loop.set_pick_lift(lift)
-        self._lift_told = list(lift.warnings)
+
+    def _tell_height(self, loop, revision: int) -> None:
+        """This pick's height is another than the last placing's: its record row and warnings, and a new revision of
+        the list though the spot is the same (Codex PR-7 round 2 P2-3: a HIL start names only that)."""
+        if self._raised_now == self._told_m:
+            return
+        self._told_m = self._raised_now
+        self._lift_told = list(loop.raised_lift.warnings) if self._raised_now and loop.raised_lift is not None else []
+        loop.record_pick_lift()
+        if int(loop.core.targets.revision) == revision:
+            loop.core.targets.picked_anew()
 
     def _told_anew(self, loop, moved: bool) -> None:
         """Without a new placing this pick's height became another (the placed pallet was the one put down earlier, on
-        the floor, and that one is gone): a registration and a start of its own."""
-        if not moved or self.pallet is None:
-            return
-        if loop.registration_stage(self.pallet_id) == "A":
-            self._register(loop)
-        if loop.operator_start is not None:
-            loop.operator_start.void("placed")
-        self._reckon(loop)
+        the floor, and that one is gone): as placed again where it is, a camera's registration dropped."""
+        if moved and self.pallet is not None:
+            self.place_pallet(loop, self.pallet["pose"])
 
     # --- the requests ------------------------------------------------------------------------------------------
     def request(self, loop, msg: dict) -> tuple:
@@ -113,6 +119,8 @@ class MapPlacement:
             return "mission_active", {}
         item, pose = msg["item"], msg["pose"]
         if item == "pallet" and pose is None and any(p["id"] == msg["id"] for p in self.put):
+            if "surface_m" in msg:
+                return "unsupported", {}  # the height is the next pick's, not this one's
             self.put = [p for p in self.put if p["id"] != msg["id"]]  # the operator took it away
             self.rev += 1
             self._told_anew(loop, self._sync_put(loop))
@@ -145,6 +153,15 @@ class MapPlacement:
         self._save(item)
         return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision), **fields}
 
+    def register(self, loop, pallet_id: str, pose) -> tuple:
+        """The numbers' own way (``pallet_register``): a placing too. Of one put down earlier they say where that one
+        stands now, and it is the next pick there, off the floor (Codex PR-7 round 2 P1-2)."""
+        put = next((p for p in self.put if p["id"] == pallet_id), None)
+        if put is not None and loop.core.commands.status not in loop.MISSION_ACTIVE \
+                and loop.core.targets.pallets[self.pallet_id].state != "carried":
+            put["pose"] = self._item("pallet", pose)["pose"]
+        return self.request(loop, {"item": "pallet", "id": self.pallet_id, "pose": pose})
+
     def place_pallet(self, loop, pose, *, source: str = "map") -> tuple:
         """The pallet put at ``pose`` (None: taken off the map) and registered there: the range, what was seen under
         the old one, the B way round and the start confirmation go in the same tick (plan 4)."""
@@ -153,7 +170,7 @@ class MapPlacement:
         core, pid, rec = loop.core, self.pallet_id, loop.recognition
         if core.targets.pallets[pid].state == "carried":
             return "pallet_not_registered", {}  # on the forks: the field recovery first
-        ranges = None if rec is None else rec.s.ranges
+        ranges, revision = None if rec is None else rec.s.ranges, int(core.targets.revision)
         if pose is None:
             core.targets.take_off(pid)
             self.pallet = None
@@ -168,6 +185,7 @@ class MapPlacement:
         self._putting = None
         self.rev += 1
         self._sync_put(loop)
+        self._tell_height(loop, revision)
         loop.check_pallet_pose = None if self.pallet is None else tuple(self.pallet["pose"])  # D6: the reference now
         self._reckon(loop)
         if rec is not None:
@@ -243,7 +261,10 @@ class MapPlacement:
         plan = getattr(core.options, "lift_plan", None)
         if self._spent is None and (plan is None or plan.floor):
             return
-        again = self.pallet is not None and any(self._is_pick(p) for p in self.put)
+        # decided where the operator placed it: the camera, which reads pallets on the floor, does not make it a raised
+        # one afterwards (Codex PR-7 round 2 P2-4)
+        again = self.pallet is not None and any(
+            math.dist(p["pose"][:2], self.pallet["pose"][:2]) < min(self.size) / 2 for p in self.put)
         # one an earlier run put down too (Codex PR-6 round 1 P1-3)
         core.lift_plan_spent = (self._spent or {"time_s": 0.0, "mission_id": None}) if again else None
 
@@ -286,13 +307,11 @@ class MapPlacement:
             why = self._height_why(saved[sp.PICK_M])
             if why is None:
                 self._choose(loop, saved[sp.PICK_M])
-                self._lift_told = None  # the session's start tells it
             else:
                 # what stands there is at a height this run cannot pick from: its spot is not picked from another one
                 self._warn_due = f"placements_height_unusable:{saved[sp.PICK_M]:.3f} m: {why}"
                 self._kept.pop(sp.PICK_M)
-                if saved.get("pallet") is not None:
-                    saved["pallet"] = self._kept["pallet"] = None
+                saved["pallet"] = self._kept["pallet"] = None
         pallet = saved["pallet"] and saved["pallet"]["pose"] if "pallet" in saved else self._site_pose
         if "drop" in saved:
             self.place_drop(loop, saved["drop"] and saved["drop"]["pose"])
@@ -300,6 +319,7 @@ class MapPlacement:
             self.place_pallet(loop, None)
         else:
             self.place_pallet(loop, pallet, source="map" if "pallet" in saved else "site")
+        self._lift_told = None  # the session's start tells it
         for item, it in (("pallet", self.pallet), ("drop", self.drop)):
             if it is not None and item in saved:
                 it["restored"] = True  # put there in an earlier run: the page says so until it is placed again

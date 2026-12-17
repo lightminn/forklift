@@ -108,8 +108,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (name === "disarm") { s.arm = null; return undefined; }
     if (name === "rearm") return ask("rearm", {});
     // a finger still holds the pallet, or its new place is on the way: what is on the map is not the vehicle's yet
-    if (s.local && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
-      return say("옮긴 자리를 차에 보낸 뒤 다시 누르세요");
+    if ((s.local || height.waiting()) && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
+      return say("바꾼 내용을 차에 보낸 뒤 다시 누르세요");
     }
     if (name === "skip_camera") {
       if (!s.picking && !recognitionOf(st)?.registration && !st.recognition_handoff) { s.skipCamera = p.rev; return undefined; }
@@ -237,7 +237,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (s.local?.sentAt && performance.now() - s.local.sentAt > SENT_MS) s.local = null; // no answer: the vehicle's own
     const left = leftText(st);
     if ($("op-left").textContent !== left) $("op-left").textContent = left;
-    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) });
+    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) || height.waiting() });
     s.step = step;
     const sig = JSON.stringify([step, step.buttons.map((x) => keyOf(x.do, st)), s.note]);
     if ($("op-card").dataset.sig !== sig) {

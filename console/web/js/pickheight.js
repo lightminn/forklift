@@ -3,6 +3,7 @@
 // it can take; whatever it does not take it refuses, and the reason and the range stand under the field.
 import { missionActive, placeFields, placementOf } from "./placement.js";
 
+const SENT_MS = 5000; // as placement_dom's: no answer, the vehicle's own again
 export const pickHeight = (status) => placementOf(status)?.pick_height ?? null;
 const cm = (m) => (m * 100).toFixed(1).replace(/\.0$/, "");
 
@@ -25,15 +26,16 @@ export function heightRefusal(reason) {
   return String(reason).startsWith("precondition:C11:lift") ? "이 높이는 승강 확인 기록(C11)이 없습니다" : null;
 }
 
-// {tone, text} under the field. ``refused``: the reason of the last height sent, until another is.
-export function heightNote(status, { refused = null } = {}) {
+// {tone, text} under the field. ``refused``: {cm, reason} of the last height sent, until another is.
+export function heightNote(status, { refused = null, open = false } = {}) {
   const h = pickHeight(status);
   if (!h) return { tone: "", text: "" };
-  const why = refused === null ? null : heightRefusal(refused);
-  if (why) return { tone: "bad", text: `${why} · ${rangeText(h)}` };
+  const why = refused === null ? null : heightRefusal(refused.reason);
+  if (why) return { tone: "bad", text: `${refused.cm} cm: ${why} · ${rangeText(h)} · 지금은 ${h.now_m > 0 ? `${cm(h.now_m)} cm` : "바닥"}에서 집습니다` };
   if (placementOf(status).pallet && h.now_m !== h.chosen_m) {
     return { tone: "", text: `앞서 내려놓은 팔레트라 바닥에서 집습니다 · 다음 팔레트는 ${cm(h.chosen_m)} cm` };
   }
+  if (open && !(h.chosen_m > 0)) return { tone: "", text: `높이를 적으세요 · ${rangeText(h)} · 적기 전에는 바닥에서 집습니다` };
   return { tone: "", text: missionActive(status) ? "작업이 끝나면 다음 팔레트의 높이를 바꿀 수 있습니다" : rangeText(h) };
 }
 
@@ -46,20 +48,26 @@ export function heightFields(status, surface_m) {
 export function bindPickHeight(m, { editable, send }) {
   const $ = (id) => document.getElementById(id);
   const [box, sel, input, note] = ["op-height", "op-height-mode", "op-height-cm", "op-height-note"].map($);
-  const s = { open: false, refused: null, busy: false };
+  const s = { open: false, refused: null, sent: null };
   const status = () => m.session.realStatus;
+  // A height on its way: until the status carries it nothing starts (Codex PR-7 round 2 P1-1: the truck went at the
+  // height before, the new one refused).
+  function waiting() {
+    const { sent } = s;
+    if (sent && (placementOf(status())?.rev >= sent.rev || performance.now() - sent.at > SENT_MS)) s.sent = null;
+    return Boolean(s.sent);
+  }
   async function put(surface_m) {
-    s.busy = true;
-    s.refused = null;
+    const sent = { at: performance.now() };
+    Object.assign(s, { sent, refused: null });
     render();
-    try {
-      const r = await send(surface_m);
-      if (r?.t === "reject") s.refused = heightRefusal(r.reason) ? r.reason : null;
-      else if (surface_m === 0) s.open = false;
-    } finally {
-      s.busy = false;
-      render();
+    const r = await send(surface_m).catch(() => null);
+    if (r?.t === "ack") sent.rev = r.placement_rev;
+    else {
+      if (s.sent === sent) s.sent = null;
+      if (r?.t === "reject" && heightRefusal(r.reason)) s.refused = { cm: cm(surface_m), reason: r.reason };
     }
+    render();
   }
   sel.onchange = () => {
     s.open = sel.value === "cm";
@@ -69,25 +77,24 @@ export function bindPickHeight(m, { editable, send }) {
   };
   const typed = () => {
     const v = metres(input.value);
-    if (v === null || s.busy || !editable()) return;
-    if (v !== pickHeight(status())?.chosen_m) put(v);
-    else { s.refused = null; render(); } // back to the one in force
+    if (v !== null && !waiting() && editable() && v !== pickHeight(status())?.chosen_m) put(v);
+    else { s.refused = null; input.blur(); render(); } // the field says the one in force again
   };
   input.onchange = typed;
   function render() {
     const h = pickHeight(status());
     box.hidden = !h;
     if (!h) return;
-    const on = editable() && !s.busy;
+    const on = editable() && !waiting();
     const raised = s.open || h.chosen_m > 0;
     if (document.activeElement !== sel) sel.value = raised ? "cm" : "floor";
     sel.disabled = !on || Boolean(h.off) || !(h.max_m > 0 || h.chosen_m > 0);
     input.parentElement.hidden = !raised;
     input.disabled = !on;
-    if (document.activeElement !== input && s.refused === null && !s.busy) input.value = h.chosen_m > 0 ? cm(h.chosen_m) : "";
+    if (document.activeElement !== input && !waiting()) input.value = h.chosen_m > 0 ? cm(h.chosen_m) : "";
     const n = heightNote(status(), s);
     if (note.textContent !== n.text) note.textContent = n.text;
     note.dataset.tone = n.tone;
   }
-  return { render, reset() { Object.assign(s, { open: false, refused: null, busy: false }); } };
+  return { render, waiting, reset() { Object.assign(s, { open: false, refused: null, sent: null }); } };
 }

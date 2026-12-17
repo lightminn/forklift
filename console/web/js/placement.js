@@ -298,7 +298,7 @@ function stepOf(ctx) {
   const reg = registeredNow(status, targets);
   // without the camera: only while the placed pallet's own registration is the one in force
   // D9: a pallet standing above the floor is picked from its own spot only, never from the camera's
-  const raised = p.pick_height?.now_m > 0 && !isCamera(reg);
+  const raised = p.pick_height?.now_m > 0;
   const camera = rec && !raised && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
   const near = Boolean(status.recognition_handoff); // in front of the pallet: the near look comes next
   if (camera && (!isCamera(reg) || reg.invalid || (near && reg.stage !== "C"))) {
@@ -322,7 +322,7 @@ function stepOf(ctx) {
   // the pallet confirmation and the bypass a start without the camera needs are what the button itself gives
   const own = ["pallet_confirm", ...(p.start_bypass ?? [])];
   const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !own.some((x) => r.key.endsWith(`:${x}`))).map((r) => r.text);
-  const unseen = moving ? "옮긴 자리를 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
+  const unseen = moving ? "바꾼 내용을 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
   const wait = unseen || confirmWaitText(reg, status, targets);
   const lines = startLines(status, reg);
   const first = reg?.stage === "B"; // a far look: up to the pallet's front, where the near look follows
