@@ -19,6 +19,13 @@ ROWS = [{"t": "tick", "phase": "approach"}, {"t": "tick", "phase": "return_home"
         {"t": "warning", "kind": "obstacle_stop"}, {"t": "tick", "phase": None}]
 
 
+S = 1_000_000_000
+
+
+def tick(t_s, phase, odom, reason=None):
+    return {"t": "tick", "ns": int(t_s * S), "phase": phase, "odom": odom, "reason": reason}
+
+
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     log, keep, folder = tmp_path / "evidence.jsonl", tmp_path / "keep", tmp_path / "run"
@@ -84,3 +91,23 @@ def test_a_line_that_cannot_be_written_is_no_failure(run, monkeypatch, capsys):
     monkeypatch.setenv(rt_evidence.ENV, str(folder))  # a directory: it cannot be opened for writing
     assert rt_evidence.run_end("play_fixed", {"reason": "mission_done"}, ROWS, folder) is None
     assert "no evidence line" in capsys.readouterr().out
+
+
+def test_a_run_that_never_left_its_start_is_told_from_one_that_stood_on_its_way(run):
+    log, _, folder = run
+    never = [tick(0, "idle", [0.0, 0.0, 0.0]), tick(2.4, "idle", [0.0, 0.0, 0.0], "prepare:layer:missing"),
+             {"t": "permit", "event": "latched", "reason": "prepare:layer:missing"},
+             {"t": "cause", "where": "ready", "why": "core:relocalize_required"},
+             {"t": "cause", "where": "emergency", "why": "x"}, tick(600, "idle", [0.0, 0.0, 0.0]),
+             {"t": "permit", "event": "latched", "reason": "deadline"}, tick(600.1, None, None)]
+    stood = [tick(0, "approach", [0.0, 0.0, 0.0]), tick(1, "approach", [0.5, 0.0, 0.0]),
+             tick(300, "return_home", [1.9, 0.3, 0.2]), tick(301, "return_home", [1.9, 0.3, 0.2], "hold:obstacle"),
+             tick(600, "return_home", [1.9, 0.3, 0.2])]
+    for rows in (never, stood):
+        rt_evidence.run_end("play_none", {"reason": "deadline_before_done"}, rows, folder)
+    a, b = (json.loads(x) for x in log.read_text().splitlines())
+    assert (a["moved"], a["stood_s"], a["last_phase"]) == (False, 600.0, "idle")
+    assert (a["latched"], a["last_wait"], a["not_ready"]) == ("prepare:layer:missing", "prepare:layer:missing",
+                                                              "core:relocalize_required")
+    assert (b["moved"], b["stood_s"], b["last_phase"], b["last_wait"]) == (True, 300.0, "return_home", "hold:obstacle")
+    assert b["last_pose"] == [1.9, 0.3, 0.2]

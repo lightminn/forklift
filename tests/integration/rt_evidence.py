@@ -37,18 +37,19 @@ def _line(head: dict, fields: dict) -> None:
 
 def run_end(name: str, end: dict, rows: list[dict], folder: Path) -> str | None:
     """How a run ended, on one line whatever the test's verdict: ``mission_done``, or the last phase it reached and why
-    it stopped there. A run that stopped short can still pass its test (the play comparison), and then nothing else
+    it stopped there: the first latch, whether it ever moved, how long it stood and what it last waited for. A run that stopped short can still pass its test (the play comparison), and then nothing else
     would show it (lead 2026-12-17: a return_home stand had doubled a test's time unseen). Its record is kept under
     ``KEEP_ENV`` (the path is in the line and returned), the newest ``KEEP_N`` of them."""
     done = end.get("reason") == "mission_done"
-    phases = [r["phase"] for r in rows if r.get("t") == "tick" and r.get("phase")]
+    ticks = [r for r in rows if r.get("t") == "tick"]
+    phases = [r["phase"] for r in ticks if r.get("phase")]
     warned: dict[str, int] = {}
     for r in rows:
         if r.get("t") == "warning":
             warned[str(r.get("kind"))] = warned.get(str(r.get("kind")), 0) + 1
     latch = next((r for r in rows if r.get("t") == "permit" and r.get("event") == "latched"), {})
     short = {} if done else {"last_phase": phases[-1] if phases else None, "latched": latch.get("reason"),
-                             "results": end.get("results"), "warnings": warned}
+                             "results": end.get("results"), "warnings": warned, **_standing(rows, ticks)}
     kept = None
     if not done:
         try:
@@ -60,6 +61,19 @@ def run_end(name: str, end: dict, rows: list[dict], folder: Path) -> str | None:
     except OSError as err:
         print(f"run_end {name} {end.get('reason')}: no evidence line ({err})")
     return kept
+
+
+def _standing(rows: list[dict], ticks: list[dict]) -> dict:
+    """Whether the run ever moved, how long it stood at its end and what it last waited for. A run that never left its
+    start (a host stall while it prepared, ws1 job 29594) and one that stood on its way both wait out the deadline."""
+    poses = [(r["ns"], r["odom"]) for r in ticks if r.get("odom") and r.get("ns") is not None]
+    moves = [b[0] for a, b in zip(poses, poses[1:], strict=False) if a[1] != b[1]]
+    since = moves[-1] if moves else (poses[0][0] if poses else None)
+    reasons = [r["reason"] for r in ticks if r.get("reason")]
+    ready = [r.get("why") for r in rows if r.get("t") == "cause" and r.get("where") == "ready"]
+    return {"moved": bool(moves), "last_pose": poses[-1][1] if poses else None,
+            "stood_s": None if since is None else round((poses[-1][0] - since) / 1e9, 1),
+            "last_wait": reasons[-1] if reasons else None, "not_ready": ready[-1] if ready else None}
 
 
 def _keep(name: str, folder: Path) -> str:
