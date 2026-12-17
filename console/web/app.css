@@ -463,6 +463,16 @@ select { border: 1px solid var(--line-2); background: var(--panel-2); border-rad
 .banner.warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 6px 12px; margin: 6px 12px; font-weight: 600; }
 .banner[hidden] { display: none; }
 
+/* the truck stands and waits for its operator: first on the page, and it stays there while the page scrolls */
+.op-wait { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 12px 16px; padding: 14px 16px; background: var(--warn-soft); border-bottom: 3px solid var(--warn); }
+.op-wait[hidden] { display: none; }
+.op-wait[data-kind="ended"] { background: var(--panel); border-bottom-color: var(--crit); }
+.op-wait-left { min-width: 2.6em; font-size: 34px; line-height: 1; font-variant-numeric: tabular-nums; }
+.op-wait-left:empty { display: none; }
+.op-wait-say { flex: 1; min-width: 0; word-break: keep-all; } .op-wait-say h2 { font-size: 20px; line-height: 1.3; margin: 0 0 2px; text-wrap: balance; } .op-wait-say p { margin: 0; font-size: 14px; }
+.op-wait .stop { justify-content: center; } .op-wait .btn, .op-wait .stop { min-height: 52px; padding: 0 22px; font-size: 17px; }
+@media (max-width: 720px) { .op-wait { flex-wrap: wrap; } .op-wait-say { flex-basis: 60%; } .op-wait .btn, .op-wait .stop { flex: 1; } }
+
 /* the real truck's operator panel (5c-1b) */
 .real-panel { position: fixed; right: 12px; bottom: 12px; z-index: 20; background: var(--panel, #111a); border: 1px solid var(--line, #3336); border-radius: 10px; padding: 8px 10px; max-width: 560px; display: flex; flex-direction: column; gap: 6px; }
 .real-panel[hidden] { display: none; }
