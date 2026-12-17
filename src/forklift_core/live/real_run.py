@@ -1779,11 +1779,10 @@ SESSION_MAX_S = 3600.0
 
 def session_duration(prep, *, recognition_on: bool, requested_s: float | None) -> dict:
     """PR-c2 D3 / C10: the session's duration. An explicit ``--duration-s`` is the operator's choice (its range is the
-    CLI's refusal). Omitted: an hour (lead 2026-12-17: the clock runs while the operator places the pallet and the
-    mock days' slow returns took 10 min, so a run ended at its budget could stop on the way home). ``computed_s`` is
-    what the missions are reckoned to take -- the run budget (``run_time_budget_s``, one mission) + the start
-    confirmation; with the recognition feed on at start, one approach-only budget (``mission_time_budget_s``) and the
-    operator's B choice more (B -> C) -- and over an hour it is ``capped`` (the ``duration_capped`` warning)."""
+    CLI's refusal). Omitted: the run budget (``run_time_budget_s``, one mission) + the start confirmation; with the
+    recognition feed on at start, one approach-only budget (``mission_time_budget_s``) and the operator's B choice
+    more (B -> C). The session clock starts after start-up, so ``real_startup_max_s`` is not added. Over an hour the
+    session starts with an hour and ``capped`` (the ``duration_capped`` warning)."""
     if requested_s is not None:
         return {"requested_s": float(requested_s), "computed_s": None, "applied_s": float(requested_s),
                 "capped": False}
@@ -1792,7 +1791,7 @@ def session_duration(prep, *, recognition_on: bool, requested_s: float | None) -
     computed = run_time_budget_s(prep) + START_CONFIRM_S
     if recognition_on:
         computed += run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S) + START_CONFIRM_S
-    return {"requested_s": None, "computed_s": computed, "applied_s": SESSION_MAX_S,
+    return {"requested_s": None, "computed_s": computed, "applied_s": min(computed, SESSION_MAX_S),
             "capped": computed > SESSION_MAX_S}
 
 
