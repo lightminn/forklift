@@ -22,6 +22,19 @@ IN_A_ROW = 3  # real_loop.SLOW_STARTS
 WINDOW_S = 60.0
 
 
+def _times(maps: list, planning: bool) -> dict | None:
+    """One kind's computation times, and its newest scan's last beam to its first use (the 0.10 s budget's delay)."""
+    rows = [r for r in maps if bool(r["planning"]) == planning]
+    if not rows:
+        return None
+    out = {"n": len(rows)}
+    for key, name in (("ms", "compute"), ("first_use_ms", "first_use")):
+        v = [float(r[key]) for r in rows if r.get(key) is not None]
+        out[name] = None if not v else {"p50_ms": round(float(np.percentile(v, 50)), 1), "max_ms": round(max(v), 1),
+                                        "over_100ms": sum(x > 100.0 for x in v)}
+    return out
+
+
 def summary(rows: list) -> dict:
     ticks = [r for r in rows if r.get("t") == "tick" and r.get("branch") != "closing"]
     timed, missing, last = [], [], None  # (ns, interval ns, the row, the row before it)
@@ -53,6 +66,8 @@ def summary(rows: list) -> dict:
     mem = [(int(r["ns"]), float(r["rss_mb"])) for r in rows if r.get("rss_mb") is not None]
     hours = (mem[-1][0] - mem[0][0]) / 3600e9 if mem else 0.0
     slow = [int(r.get("count") or 0) for r in rows if r.get("t") == "warning" and r.get("kind") == "loop_slow"]
+    maps = [r for r in rows if r.get("t") == "layer_compute"]
+    late = [r for r in rows if r.get("t") == "slow_hold" and r.get("why_held") == "layer_overdue" and r["event"] == "start"]
     end = next((r for r in reversed(rows) if r.get("t") in ("real_final", "end")), None)
     return {
         "ticks": {"n": len(ticks), "intervals": len(ms), "rows_missing": len(missing),
@@ -68,6 +83,8 @@ def summary(rows: list) -> dict:
         "longest": [{"interval_ms": round(v / 1e6, 2), "ns": ns, "permit_before": None if b is None else b.get("permit"),
                      **{k: r.get(k) for k in ("phase", "permit", "branch", "reason")}}
                     for ns, v, r, b in sorted(timed, key=lambda x: -x[1])[:5]],
+        # the obstacle map's computations (lead 2026-12-18), the planning ones apart: theirs is about twice as long
+        "maps": {"planning": _times(maps, True), "plain": _times(maps, False), "waits_over_1_s": len(late)},
         "gc": {"over_5ms": len(gcs), "max_ms": round(max(gcs), 2) if gcs else None},  # record_sync.SLOW_GC_MS
         "memory": None if not mem else {
             "first_mb": mem[0][1], "last_mb": mem[-1][1], "max_mb": max(m for _, m in mem), "hours": round(hours, 3),
@@ -91,7 +108,7 @@ def main(argv=None) -> int:
             except ValueError:
                 cut += 1
                 continue
-            if isinstance(r, dict) and r.get("t") in ("tick", "state", "pause", "warning", "real_final", "end"):
+            if isinstance(r, dict) and r.get("t") in ("tick", "state", "pause", "warning", "layer_compute", "slow_hold", "real_final", "end"):
                 rows.append(r)
     d = {"run": str(args.run), **summary(rows), "cut_lines": cut}
     if not d["ticks"]["intervals"]:
@@ -112,6 +129,12 @@ def main(argv=None) -> int:
     g, m = d["gc"], d["memory"]
     print(f"garbage collections of 5 ms or more: {g['over_5ms']}, the longest {g['max_ms']} ms; memory "
           + ("not in the record" if m is None else f"{m['first_mb']} -> {m['last_mb']} MB in {m['hours']} h ({m['mb_per_hour']} MB/h)"))
+    for name, label in (("planning", "during a mission"), ("plain", "without a planning map")):
+        v = d["maps"][name]
+        print(f"obstacle map {label}: " + ("none in the record" if v is None else f"{v['n']} computations, " + ", ".join(
+            f"{what} p50 {c['p50_ms']} max {c['max_ms']} ms (over 0.1 s {c['over_100ms']})"
+            for what, c in (("computing", v["compute"]), ("scan's end to first use", v["first_use"])) if c)))
+    print(f"obstacle map late for over a second while driving: {d['maps']['waits_over_1_s']} times")
     for r in d["longest"]:
         print(f"  {r['interval_ms']} ms  {r['phase']} {r['permit_before']}->{r['permit']} {r['branch']} {r['reason']}")
     return 0

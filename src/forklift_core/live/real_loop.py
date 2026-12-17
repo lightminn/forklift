@@ -1606,6 +1606,7 @@ class RealLoop:
                          "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
             "operator_wait": self._operator_wait_view(now_ns),
             "slow_hold": self._slow_hold_view(now_ns),
+            "layer_wait": self._layer_wait_view(now_ns),
             "operator_request": core.operator_open(),
             "field_recovery": None if recovery is None else recovery.get("id"),
             # P4b-2b-3: a close still under way after 1.0 s (not a failure: it may still close)
@@ -5638,6 +5639,11 @@ class RealLoop:
             # follow before readiness is read (Codex 5a impl P2-1); then the computation the placements asked for
             self._layer_tick(t, rear)
             self.real_layer.flush(t)
+        slow_ = self._layer_late(now_ns, t, layer_stop)
+        if slow_ is not None:
+            rec.branch, rec.reason = "emergency", slow_
+            self._emergency(now_ns, slow_)
+            return
         if self._slow_hold is not None and now_ns - self._slow_hold["ns"] >= self.SLOW_HOLD_S * 1e9:
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
@@ -6721,6 +6727,8 @@ class RealLoop:
             self.warn(t, kind, {"sensor": sensor, "episode": episode, **values}, key=(sensor, episode))
         for row in getattr(lay, "take_inside_free_events", lambda: [])():
             self._emit(row)  # PR-c1 C5: each placed scan's inside-body verdict, kept with the scan in the record
+        for row in getattr(lay, "take_compute_rows", lambda: [])():
+            self._emit(row)
 
     STALE_WAIT_S = 5.0  # refusal bundle 1 (lead decision 4): the longest wheels-zero wait for a fresh SLAM answer
 
@@ -7274,15 +7282,52 @@ class RealLoop:
             return "computer_too_slow"
         if self.link.a.operator_wait is not None:
             return None  # it stands already, and goes on after the operator's own loss only
+        self._slow_hold_open(now_ns, t, n, "loop_slow")
+        return None
+
+    LAYER_HOLD_AFTER_S = 1.0  # a map late this long is no passing wait any more
+
+    def _layer_late(self, now_ns: int, t: float, layer_stop) -> str | None:
+        """The obstacle map is late for longer than a passing wait (docs/plans/2026-12-18-layer-compute-late.md): the
+        wheels stand already; the driving mission goes onto the slow hold, so it goes on as after one. The layer's own
+        end (``overdue_end_s``) is asked before this; before the ARM nothing moves and nothing is opened."""
+        if layer_stop != "layer_overdue" or self._slow_hold is not None or self.link.a.operator_wait is not None \
+                or self.permit.state != ra.DRIVING or self.core.commands.status != "running" or self._s10_stopping \
+                or self.closing or self.core.end_release_due is not None:
+            return None
+        late = getattr(self.real_layer, "overdue_for", lambda t_: None)(t)
+        if late is None or late <= self.LAYER_HOLD_AFTER_S:
+            return None
+        times = self._slow_times
+        times.append(int(now_ns))
+        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
+            times.popleft()
+        if len(times) >= self.SLOW_HOLDS_MAX:
+            return "computer_too_slow"
+        self._slow_hold_open(now_ns, t, len(times), "layer_overdue")
+        return None
+
+    LAYER_WAIT_SHOWN_S = 1.0
+
+    def _layer_wait_view(self, now_ns: int) -> dict | None:
+        """Waiting for the obstacle map: since when, how long at most, and whether its scans still come."""
+        lay = self.real_layer
+        since = None if lay is None else getattr(lay, "overdue_for", lambda t_: None)(self._t(now_ns))
+        if since is None or since < self.LAYER_WAIT_SHOWN_S:
+            return None
+        newest = max(lay.last_beam_s.values(), default=None)
+        return {"since_s": since, "limit_s": lay.overdue_end_s,
+                "scans": newest is not None and self._t(now_ns) - newest < 1.0}
+
+    def _slow_hold_open(self, now_ns: int, t: float, n: int, why: str) -> None:
         again = self._slow_hold is not None
         self._slow_hold = {"t": "slow_hold", "event": "again" if again else "start",
                            "time": self._slow_hold["time"] if again else float(t),
                            "ns": self._slow_hold["ns"] if again else int(now_ns), "slow_ns": int(now_ns), "in_window": n,
-                           "phase": self.core.ms.phase, "mission_id": self.core.commands.mission_id}
+                           "phase": self.core.ms.phase, "mission_id": self.core.commands.mission_id, "why_held": why}
         self._emit(dict(self._slow_hold))
         if not again:
             self._lift_back_open(t, now_ns)
-        return None
 
     def _slow_hold_end(self, now_ns: int, t: float, why: str) -> None:
         row, self._slow_hold = self._slow_hold, None

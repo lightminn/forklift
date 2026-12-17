@@ -2849,7 +2849,10 @@ def load_loop_modules() -> None:
     import importlib
 
     for name in LOOP_MODULES:
-        importlib.import_module(name)
+        try:
+            importlib.import_module(name)
+        except ImportError:  # an optional package that is not installed: its user says so where it is asked for
+            pass
 
 
 class RealRun:

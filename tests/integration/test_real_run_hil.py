@@ -707,7 +707,7 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
         since = [t["overdue_since"] for t in events(rows, "tick") if t.get("overdue_since") is not None
                  and t["ns"] >= inj["ns"]]
         assert since, "no overdue evaluation stored"
-        end_ns = head["start_ns"] + int((since[0] + 1.0) * 1e9)  # overdue_end from config/real/obstacle_layer.yaml
+        end_ns = head["start_ns"] + int((since[0] + 10.0) * 1e9)  # overdue_end from config/real/obstacle_layer.yaml
         # the watchdog's end, judged as its own latch or -- at the same evidence instant -- as the readiness's
         # layer:missing; either way the instant that decision judged at must have reached the end (rounds 3-5)
         decision = first_stop(rows, r"layer_latency_exceeded|layer:missing", inj["ns"])

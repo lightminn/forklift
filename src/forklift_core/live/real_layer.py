@@ -28,6 +28,7 @@ from __future__ import annotations
 import copy
 import math
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, replace
 
@@ -287,7 +288,10 @@ class ThreadWorker:
                     return
                 job, fn = self.pending
                 self.pending = None
+            started = time.perf_counter()
             result = fn(job)  # an exception ends the thread: alive goes False, the watchdog stops the truck
+            if isinstance(job, dict):
+                job["compute_s"] = time.perf_counter() - started
             with self._lock:
                 self.done.append((job, result))
 
@@ -329,6 +333,7 @@ class RealLayer:
         self.valid_fraction_min = float(valid_fraction_min)
         self.worker = worker if worker is not None else ThreadWorker()
         self.snapshot = None
+        self._compute_rows: list = []
         self.depth_support = None  # stored only (no shadow memory on the real truck: the strict rule)
         self._exempt = None
         self.exempt_serial = 0
@@ -662,6 +667,13 @@ class RealLayer:
         self.watchdog(now_s)
         installed = 0
         for job, result in self.worker.take():
+            if job.get("compute_s") is not None:
+                last_ = job.get("newest_scan_last_s")
+                self._compute_rows.append({
+                    "t": "layer_compute", "ms": round(1e3 * job["compute_s"], 2),
+                    "planning": job.get("planning_pallet") is not None, "scan_id": job["scan_id"],
+                    "first_use_ms": None if last_ is None else round(1e3 * (now_s - last_), 2)})
+                del self._compute_rows[:-256]
             if job["key"] != self.current_key():
                 self.counts["stale_results"] += 1
                 continue
@@ -816,6 +828,15 @@ class RealLayer:
             self._overdue_since = None
         self._watch_cache = (now_s, reason)
         return reason
+
+    def take_compute_rows(self) -> list:
+        """Each finished computation's time and its newest scan's delay to this tick (the budget judges that one)."""
+        out, self._compute_rows = self._compute_rows, []
+        return out
+
+    def overdue_for(self, now_s: float) -> float | None:
+        """How long the map has been late in a row, or None."""
+        return None if self._overdue_since is None else float(now_s) - self._overdue_since
 
     @property
     def source_ended(self) -> bool:
