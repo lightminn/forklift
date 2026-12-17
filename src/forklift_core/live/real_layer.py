@@ -375,7 +375,7 @@ class RealLayer:
         self._first_use_late = False
         self._first_used_id = 0  # the newest scan id a result was first used for (a re-install is not its first use)
         self._overdue_since = None
-        self._first_map = False  # a result was installed: the overdue end counts from there (``watchdog``)
+        self._first_map = False  # a result holding a scan was installed: the overdue end counts from there (``watchdog``)
         self._first_scan_at = None  # when the first scan was received, until then
         self._exceeded = None  # a watchdog end is sticky: an install after it does not undo it (round 2 P1-2)
         self._watch_cache = None
@@ -681,7 +681,7 @@ class RealLayer:
                 self._missed_expected = None  # a result holding a scan received after the missed expectation
             self.counts["installs"] += 1
             installed += 1
-            if not self._first_map:
+            if not self._first_map and self.snapshot.scans_used > 0:  # a grid without a scan is none
                 self._first_map = True
                 if self._first_scan_at is not None:  # for the record: how long this computer's start took
                     self.counts["first_map_s"] = round(float(now_s) - self._first_scan_at, 3)
@@ -807,6 +807,7 @@ class RealLayer:
         watchdog's wait for a late scan -- Codex 5a impl round 3 P2-3); the end is sticky until the loop latches on
         it, and the layer is not ok until the source says it is back (round 4 P2-3)."""
         self._exceeded = "scan_source_lost"
+        self._first_scan_at = None
         self._watch_cache = None
         self.counts["sources_lost"] = self.counts.get("sources_lost", 0) + 1
         self.disconnected.add(str(sensor))
@@ -820,21 +821,24 @@ class RealLayer:
         """The operating run's scan evidence boundary (unlock U3a, plan 2.5: a producer change or a lost
         qualification): a sticky end the loop latches on (``scan_generation_changed``); the loop resets the grid."""
         self._exceeded = "scan_generation_changed"
+        self._first_scan_at = None
         self.valid_stats.boundary()
         self._watch_cache = None
         self.counts["evidence_boundaries"] = self.counts.get("evidence_boundaries", 0) + 1
 
     def end_taken(self) -> None:
         """The loop latched on the watchdog's end: the deadlines start again from the next result (a rearm follows)."""
+        if self._exceeded == "layer_first_map_missing":
+            self._first_scan_at = None  # the next scan's clock (a new generation's or source's scan keeps its own)
         self._exceeded = None
-        self._overdue_since = self._first_scan_at = None
+        self._overdue_since = None
         self._watch_cache = None
 
     def ok(self, now_s: float) -> bool:
-        """Alive, at least one result installed (an invalidated one is a wait, not a fault) and scans arriving -- a
+        """Alive, the first map in, a result installed (an invalidated one is a wait, not a fault) and scans arriving -- a
         scan late within the watchdog's end is its wait, not this fault (Codex 5a impl round 2 P2-1): a source gone
         for good is the watchdog's ``layer_latency_exceeded`` at its end."""
-        if not self.worker.alive or self._installed is None or self.disconnected:
+        if not self.worker.alive or self._installed is None or not self._first_map or self.disconnected:
             return False
         if self.timing_bypassed:
             return True  # the scan age is bypassed (5c-1); the worker and the source were judged above

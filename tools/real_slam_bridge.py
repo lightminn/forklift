@@ -45,6 +45,7 @@ from forklift_core.live import real_slam_launch as rsl  # noqa: E402
 from forklift_core.live import site_pointer as sp  # noqa: E402
 from forklift_core.live.real_assembly import AssemblyRefused  # noqa: E402
 from forklift_core.live.real_run import RunPaths, prepare_run  # noqa: E402
+from forklift_core.live.signal_stop import SignalStop  # noqa: E402
 
 INPUT = ("no_site", "site_changed", "timeout_invalid", "params_unbound", "params_missing", "params_changed", "laser_invalid", "out_exists",
          "out_unwritable", "socket_path_too_long", "internal")
@@ -153,7 +154,7 @@ def main(argv=None) -> int:
         say({"ok": False, "reason": f"{rsl.PREFIX}:out_exists", "detail": str(err)})
         return 2
 
-    stop = threading.Event()
+    stop = SignalStop()
     if threading.current_thread() is threading.main_thread():  # (a test drives main() from a thread)
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())

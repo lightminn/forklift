@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.live.pick_guide import OBLIQUE_DEG, observe_guide, observe_stand
+from forklift_core.live.pick_guide import OBLIQUE_DEG, PICK_OBSERVE_M, observe_guide, observe_stand
 from forklift_core.perception import bundled_decision as bd
 
 
@@ -441,8 +441,9 @@ class PlacementRanges:
         if not all(math.isfinite(v) for v in (cx, cy, yaw)):
             raise ValueError("a placement is a finite x, y, yaw")
         half_m, half_deg = self._half[source]
-        depth, observe, cam, rear, map_id, c_stop = self._in
+        depth, _, cam, rear, map_id, c_stop = self._in
         self.source = source
+        observe = self._observe_m()
         self.range = bd.Range(cx, cy, yaw, half_m, half_deg, picked=source == "map")
         self.b_observe_rear = observe_stand((cx, cy, yaw), deck_depth_m=depth, observe_m=observe, camera_xy=cam,
                                             rear_offset_m=rear)
@@ -452,6 +453,10 @@ class PlacementRanges:
             doc["placed"] = [self._count, source]
         self.revision = int(hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:12], 16)
         return self.revision
+
+    def _observe_m(self) -> float:
+        """The lens to face distance the stand is drawn at: the configured one, nearer for a pallet picked by hand."""
+        return PICK_OBSERVE_M if self.source == "map" else self._in[1]
 
     def place(self, pallet_id, centre, *, source: str) -> int:
         """The pallet placed again: a new range, observe pose and revision. Raises ValueError (nothing changed) on
@@ -479,9 +484,9 @@ class PlacementRanges:
         ``centre``; None without a placement or the view's values."""
         if self._view is None or self.recognition_range(pallet_id) is None:
             return None
-        depth, observe, cam, rear_off, _, _ = self._in
+        depth, _, cam, rear_off, _, _ = self._in
         at = (self.range.x, self.range.y, self.range.yaw) if centre is None else centre
-        return observe_guide(rear, at, deck_depth_m=depth, observe_m=observe, camera_xy=cam, rear_offset_m=rear_off,
+        return observe_guide(rear, at, deck_depth_m=depth, observe_m=self._observe_m(), camera_xy=cam, rear_offset_m=rear_off,
                              **self._view)
 
 
