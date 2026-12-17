@@ -55,7 +55,8 @@ class TimedLift:
         return self.waived and not self.active
 
     def floor(self) -> None:
-        """The operator confirmed the forks on the floor."""
+        """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission."""
+        self._drive, self.short = None, False
         if self.est is not None:
             self.est.set_height(0.0)
             if self._heights:
@@ -77,7 +78,7 @@ class TimedLift:
         was = self.active
         self.active = not reads or self._cut_arm == arm
         if self.active and not was:
-            if self._read is not None:
+            if self._read is not None and not self.waived:  # waived: a reading nothing has held against the tape
                 self.est.set_height(max(0.0, self._read))  # the encoder's zero may sit a little off the floor
                 self.lost = True
             elif self.est.height_m is None:

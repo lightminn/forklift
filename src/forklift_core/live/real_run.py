@@ -1818,7 +1818,8 @@ def run_time_budget_s(prep, pallet=None, drop=None, *, lift_plan=...) -> float:
     if prep.lift_by_time:  # over the ramped lift's own time: the presses' (Codex PR 3 r1 P2)
         plan_ = (None if prep.lift is None else prep.lift.plan) if lift_plan is ... else lift_plan
         base += prep.lift_timed.drive_s(run_time_setting(prep.data, "lift_target_m", 0.2) if plan_ is None
-                                        else float(plan_.carry_command_m), loaded=True)
+                                        else float(plan_.carry_command_m), loaded=True,
+                                        lower=prep.paths.full_transport)
     base += raised_extra_s(prep, lift_plan)  # 17-a (Codex plan r2 P2-3): S10 and the full transport alike
     if not prep.paths.full_transport:
         return base

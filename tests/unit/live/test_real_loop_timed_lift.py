@@ -187,3 +187,13 @@ def test_the_truck_rearms_and_carries_again_without_the_encoder(monkeypatch):
     assert r.permit.state == "LATCHED" and r.permit.rearm_refusal(r.now) != "mcu_faults"
     r.permit.lift_estimated = lambda: False
     assert r.permit.rearm_refusal(r.now) == "mcu_faults"
+
+
+def test_a_start_counts_from_the_floor_whatever_the_last_mission_left(monkeypatch):
+    """Codex PR 3 round 2 P1: a stop with the forks up, lowered by hand, then the next mission."""
+    r = rig(monkeypatch)
+    r.loop.timed_lift.est.set_height(0.08)
+    r.loop.timed_lift._drive = {"goal": 0.08, "way": 1, "ended": True}  # noqa: SLF001
+    run(r)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert any(m.lift_raise for m in r.loop_drives())

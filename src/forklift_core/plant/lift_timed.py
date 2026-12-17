@@ -70,10 +70,10 @@ class LiftTimedTable:
         """The highest target that stays below the top when the lift runs :data:`SPEED_ERROR` fast."""
         return self.top_m / (1.0 + SPEED_ERROR)
 
-    def drive_s(self, height_m: float, *, loaded: bool) -> float:
-        """About how long raising to ``height_m`` and lowering from it take, the presses' gaps included."""
+    def drive_s(self, height_m: float, *, loaded: bool, lower: bool = True) -> float:
+        """About how long raising to ``height_m`` takes, and (``lower``) lowering from it, the presses' gaps included."""
         out = 0.0
-        for way, factor, extra in ((1, 1.0, 0.0), (-1, LOWER_FACTOR, LOWER_EXTRA_S)):
+        for way, factor, extra in ((1, 1.0, 0.0), (-1, LOWER_FACTOR, LOWER_EXTRA_S))[:2 if lower else 1]:
             run = height_m / self.speed(way, loaded=loaded, volts=None) * factor + extra
             out += run + math.ceil(run / 2.5) * (self.start_delay_s + 0.5)
         return out

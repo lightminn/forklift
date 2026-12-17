@@ -1370,7 +1370,7 @@ def test_a_lift_by_drive_time_needs_no_reading_against_the_tape_and_says_so(site
 
 
 def test_the_speed_table_a_run_moves_by_is_the_one_judged(site, tmp_path):
-    """Codex PR 3 round 1 P2: its hash is compared as the other files' are, when the lift goes by it."""
+    """Codex PR 3 round 1 P2: its hash is compared as the other files' are, whether the lift goes by it from the start or only once its encoder is lost (round 2)."""
     import hashlib
 
     timed = tmp_path / "lift_timed.yaml"
@@ -1382,7 +1382,7 @@ def test_the_speed_table_a_run_moves_by_is_the_one_judged(site, tmp_path):
     f = rp.gather(board=board, lift_timed_path=timed, **site.paths())
     assert f.lift_by_time and f.file_hashes["lift_timed"] == hashlib.sha256(timed.read_bytes()).hexdigest()
     g = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
-    assert not g.lift_by_time and "lift_timed" not in g.file_hashes  # with the encoder the file is not used
+    assert not g.lift_by_time and g.file_hashes["lift_timed"] == f.file_hashes["lift_timed"]  # for an encoder lost later
 
 
 def test_the_run_time_margin_holds_the_presses_of_a_slow_lift():
@@ -1390,3 +1390,4 @@ def test_the_run_time_margin_holds_the_presses_of_a_slow_lift():
 
     slow = LiftTimedTable(up_mps=0.02, down_mps=0.006, top_m=0.28, start_delay_s=0.1)
     assert slow.drive_s(0.2, loaded=True) > 0.2 / 0.02 + 1.4 * 0.2 / 0.006
+    assert 10.0 < slow.drive_s(0.2, loaded=True, lower=False) < 15.0  # S10 ends with the pallet up (round 2)

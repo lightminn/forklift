@@ -214,3 +214,29 @@ def test_an_encoder_back_in_a_run_that_started_without_it_is_unproven_and_a_rebo
     b.state = lambda: SimpleNamespace(**{**vars(plain()), "boot_id": 8, "mcu_time_us": 5})
     t.observe(b.state(), loaded=False)
     assert t._drive is None  # noqa: SLF001
+
+
+def test_a_waived_encoder_back_for_a_moment_leaves_no_height():
+    """Codex PR 3 round 2 P1: 210 mm read for a moment became the estimate, and the origin check opened again."""
+    b = Board()
+    t = lift(b)
+    t.waived = True
+    b.valid, b.gen, b.h = True, 2, 0.21
+    t.observe(b.tick(None), loaded=False)
+    assert t.unproven
+    b.valid = False
+    t.observe(b.tick(None), loaded=False)
+    assert t.active and t.height_m == 0.0 and not t.done(0.2, 1)
+
+
+def test_the_floor_confirmed_drops_the_last_drive():
+    """Codex PR 3 round 2 P1: the next mission's raise to the same height was taken as already made."""
+    b = Board()
+    t = lift(b)
+    move(t, b, 0.1)
+    assert t.done(0.1, 1)
+    b.h = 0.0
+    t.floor()
+    assert not t.done(0.1, 1)
+    move(t, b, 0.1)
+    assert b.h == pytest.approx(0.1, abs=0.003)

@@ -5481,11 +5481,15 @@ class RealLoop:
                 if not self.operator_start.take(None if lease is None else lease.lease_id, key, cmds.mission_id):
                     cmds.terminate("cancelled", t, "operator_start_unconfirmed")  # its check was used or voided
                     return
+                if self.timed_lift is not None:
+                    self.timed_lift.floor()  # a start is with the forks down: whatever the last mission left counted
                 if self.operator_start.used is not None:
                     self._emit({"t": "operator_start_used", "ns": int(now_ns), **self.operator_start.used})
                     lift_ = float(lift_of(self, self.samples[-1].state)) if self.samples else None
                     self._d5_base = (cmds.mission_id, tuple(float(v) for v in self.odom_pose), lift_)
                     self._d5_used_span = self._span_base  # the same notes go on, until the first ARM is written
+            elif self.timed_lift is not None:
+                self.timed_lift.floor()  # the start's check bypassed: the same footing
             if kind_ == "B":
                 used_ = None if self.operator_start is None else self.operator_start.used
                 if used_ is None or used_.get("b_key") != b_in_["key"]:
