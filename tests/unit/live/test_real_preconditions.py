@@ -1367,3 +1367,26 @@ def test_a_lift_by_drive_time_needs_no_reading_against_the_tape_and_says_so(site
     for other in ({**board, "lift_reads": True}, {**board, "lift_reads": None}, {**board, "usb_product": PRODUCT}):
         assert not lift_by_time(other, table)
     assert not lift_by_time(board, None)
+
+
+def test_the_speed_table_a_run_moves_by_is_the_one_judged(site, tmp_path):
+    """Codex PR 3 round 1 P2: its hash is compared as the other files' are, when the lift goes by it."""
+    import hashlib
+
+    timed = tmp_path / "lift_timed.yaml"
+    timed.write_text("schema: lift_timed/1\nmeasured: true\nup_duty: 0.15\ndown_duty: 0.06\nreverse: false\n"
+                     "empty: {up_mps: 0.04, down_mps: 0.05}\nloaded: null\nstart_delay_s: 0.1\ntop_m: 0.28\n"
+                     "battery_v: null\nsink_m_per_min: null\n")
+    site.write_record(site.full_record())
+    board = {**BOARD, "usb_product": PRODUCT + " ol=1", "lift_reads": False}
+    f = rp.gather(board=board, lift_timed_path=timed, **site.paths())
+    assert f.lift_by_time and f.file_hashes["lift_timed"] == hashlib.sha256(timed.read_bytes()).hexdigest()
+    g = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
+    assert not g.lift_by_time and "lift_timed" not in g.file_hashes  # with the encoder the file is not used
+
+
+def test_the_run_time_margin_holds_the_presses_of_a_slow_lift():
+    from forklift_core.plant.lift_timed import LiftTimedTable
+
+    slow = LiftTimedTable(up_mps=0.02, down_mps=0.006, top_m=0.28, start_delay_s=0.1)
+    assert slow.drive_s(0.2, loaded=True) > 0.2 / 0.02 + 1.4 * 0.2 / 0.006

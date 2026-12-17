@@ -366,12 +366,17 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         policy_sha = None
     from forklift_core.live.teleop_lift import lift_by_time
-    from forklift_core.plant.lift_timed import LIFT_TIMED_YAML, load_lift_timed
+    from forklift_core.plant.lift_timed import LIFT_TIMED_YAML, parse_lift_timed
 
+    timed = timed_sha = None
     try:
-        timed = load_lift_timed(LIFT_TIMED_YAML if lift_timed_path is None else lift_timed_path)
+        timed_raw = Path(LIFT_TIMED_YAML if lift_timed_path is None else lift_timed_path).read_bytes()
+        timed, timed_sha = parse_lift_timed(timed_raw.decode("utf-8")), hashlib.sha256(timed_raw).hexdigest()
     except (OSError, ValueError):
-        timed = None
+        pass
+    by_time = lift_by_time(dict(board or {}), timed)
+    if by_time:
+        hashes["lift_timed"] = timed_sha  # the run moves by the table it read at its preparation
     odo = layer.get("odometry_age")
     odo_path = (Path(repo) / odo) if odo else None
     stop = {name: hashes[name] for name in ("layer", "budget", "vehicle", "watch")}
@@ -383,7 +388,7 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
                  imu=parsed["imu"] if isinstance(parsed["imu"], dict) else {},
                  settings=parsed["settings"] if isinstance(parsed["settings"], dict) else {}, s10a=s10a,
                  stop_files=stop, provenance=prov, vehicle_calibration_id=calib, inserted_offset_m=inserted,
-                 lift_multiturn=lift_mt, lift_by_time=lift_by_time(dict(board or {}), timed),
+                 lift_multiturn=lift_mt, lift_by_time=by_time,
                  file_hashes=hashes, changed=changed, board=dict(board or {}),
                  layer_permission=dict((layer.get("permission") or {}) if isinstance(layer.get("permission"), dict)
                                        else {}),

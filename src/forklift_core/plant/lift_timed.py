@@ -70,6 +70,14 @@ class LiftTimedTable:
         """The highest target that stays below the top when the lift runs :data:`SPEED_ERROR` fast."""
         return self.top_m / (1.0 + SPEED_ERROR)
 
+    def drive_s(self, height_m: float, *, loaded: bool) -> float:
+        """About how long raising to ``height_m`` and lowering from it take, the presses' gaps included."""
+        out = 0.0
+        for way, factor, extra in ((1, 1.0, 0.0), (-1, LOWER_FACTOR, LOWER_EXTRA_S)):
+            run = height_m / self.speed(way, loaded=loaded, volts=None) * factor + extra
+            out += run + math.ceil(run / 2.5) * (self.start_delay_s + 0.5)
+        return out
+
     def raise_s(self, rise_m: float, *, loaded: bool, volts: float | None) -> float:
         """The drive time of one press that raises the forks ``rise_m``."""
         return self.start_delay_s + max(0.0, rise_m) / self.speed(1, loaded=loaded, volts=volts)
@@ -89,7 +97,7 @@ class LiftTimedEstimator:
         self.table, self.duty_sign = table, -int(duty_sign) if table.reverse else int(duty_sign)
         self.height_m: float | None = None
         self.travel_m = 0.0  # driven since the height was last set
-        self.moved_s = 0.0  # all the time the forks were driven, every press's start delay off, whatever the height
+        self.moved_m = 0.0  # all the way the forks were driven, at each moment's speed and battery, past either end too
         self.uncertain = False  # driven while no report was seen, or the board restarted, since then
         self.duty_differs = False  # driven at another duty than the table's since then: the speeds do not hold
         self._last: tuple | None = None  # (boot_id, mcu_time_us, direction, arm_gen)
@@ -130,9 +138,9 @@ class LiftTimedEstimator:
         delay = round(self.table.start_delay_s * 1e6)
         moved_us = max(0, self._press_us + dt - delay) - max(0, self._press_us - delay)
         self._press_us += dt
-        self.moved_s += moved_us * 1e-6
+        step = moved_us * 1e-6 * self.table.speed(way, loaded=loaded, volts=volts)
+        self.moved_m += step
         if self.height_m is not None and moved_us:
-            step = moved_us * 1e-6 * self.table.speed(way, loaded=loaded, volts=volts)
             self.height_m = min(max(self.height_m + way * step, 0.0), self.table.top_m)
             self.travel_m += step
         return self.height_m

@@ -71,6 +71,7 @@ def rig(monkeypatch, **mcu):
     hooks = object.__getattribute__(r.core.hooks, "_base")
     hooks._lift_m = lambda: math.nan if r.host.state is None else lift_of(r.loop, r.host.state)  # noqa: SLF001
     hooks._lift_drive = r.loop.lift_drive  # noqa: SLF001
+    r.permit.lift_estimated = lambda: r.loop.timed_lift.active
     r.start()
     return r
 
@@ -126,3 +127,63 @@ def test_a_lowering_the_board_ends_early_is_left_to_the_operator(monkeypatch):
     assert "settled" in [kind for kind, _ in r.asked]
     assert any(w.get("kind") == "lift_drive_short" for w in r.loop.warnings) or \
         any(w.get("kind") == "lift_drive_short" for w in warned)
+
+
+def lose(r, phase, height):
+    """The mission to ``phase``, then the encoder gone with ``height`` as its last reading."""
+    r.submit()
+    for _ in range(20000):
+        r.tick()
+        if r.core.ms.phase == phase and (phase != "insert" or r.core.cargo.relation == "constrained"):
+            break
+    r.mcu.lift = r.mcu.lift_target = height
+    r.tick(3)
+    r.mcu.reads_until_us = r.mcu.t_us
+    return len(r.transport.sent)
+
+
+def test_no_press_goes_out_inside_the_pocket(monkeypatch):
+    """Codex PR 3 round 1 P1: 4.9 mm read when the encoder went in the insert lowered the forks in the pocket."""
+    r = rig(monkeypatch, reads_until_us=10**12)
+    k = lose(r, "insert", 0.0049)
+    for _ in range(3000):
+        r.tick()
+        if r.core.ms.phase != "insert":
+            break
+    assert r.core.ms.phase == "lift" and r.loop.timed_lift.active
+    assert not any(m.lift_raise or m.lift_lower for m in r.loop_drives(k)[:-3])
+
+
+def test_the_forks_are_never_raised_while_setting_down(monkeypatch):
+    """Codex PR 3 round 1 P1: a last reading a little under 0 in the lowering raised the forks."""
+    r = rig(monkeypatch, reads_until_us=10**12)
+    k = lose(r, "lower", -0.0049)
+    for _ in range(20000):
+        r.tick()
+        if r.core.commands.status != "running":
+            break
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert not any(m.lift_raise for m in r.loop_drives(k))
+
+
+def test_a_raise_that_goes_nowhere_still_asks_the_operator(monkeypatch):
+    """Codex PR 3 round 1 P2: the drive's end opens the question (plan 4), with the estimate as it is."""
+    r = rig(monkeypatch)
+    monkeypatch.setattr(OpenLoopMcu, "state", (lambda inner: lambda self: replace(inner(self), duty_e4=(0, 0, 0, 0)))(
+        OpenLoopMcu.state))
+    r.submit()
+    for _ in range(20000):
+        r.tick()
+        if r.asked or r.core.commands.status != "running" and r.core.ms.phase == "lift":
+            break
+    assert r.asked and r.asked[0][0] == "lifted" and r.loop.timed_lift.short
+
+
+def test_the_truck_rearms_and_carries_again_without_the_encoder(monkeypatch):
+    """Codex PR 3 round 1 P2: the missing sensor's fault stands while DISARMED; the rearm refused it."""
+    r = rig(monkeypatch)
+    run(r)
+    r.tick(100)
+    assert r.permit.state == "LATCHED" and r.permit.rearm_refusal(r.now) != "mcu_faults"
+    r.permit.lift_estimated = lambda: False
+    assert r.permit.rearm_refusal(r.now) == "mcu_faults"

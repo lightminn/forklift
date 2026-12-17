@@ -447,9 +447,10 @@ def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BU
         raise AssemblyRefused(err.reasons) from err
 
 
-def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> list:
+def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift, *, by_time=False) -> list:
     """17-a (Codex impl r1 P2-4): the real ``--precheck``'s view of a raised pick -- the plan from the S10-A surfaces
-    and its C11 carry proof, as the operating judgement makes them; [] for a floor job."""
+    and its C11 carry proof (``by_time``: none asked of a lift without its encoder), as the operating judgement makes
+    them; [] for a floor job."""
     import yaml
 
     from forklift_core.live import real_lift_plan as rlp
@@ -465,7 +466,7 @@ def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> l
         return list(err.reasons)
     except Exception as err:  # noqa: BLE001 -- what the operating run would refuse at its preparation
         return [f"lift_plan:inputs_unreadable:{type(err).__name__}:{err}"]
-    return rlp.carry_refusal(lift.plan, c11_lift)
+    return [] if by_time else rlp.carry_refusal(lift.plan, c11_lift)
 
 
 NOT_PLACED = "not_placed"
@@ -651,6 +652,7 @@ class RunPrep:
     lift_inputs_error: str | None = None
     lift_timed: object = None  # plant.lift_timed.LiftTimedTable, None while not measured (or unreadable: the error)
     lift_timed_error: str | None = None
+    lift_by_time: bool = False  # the operating judgement: the lift goes by drive time from the start (C11 waived)
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -1035,8 +1037,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
     odo = layer_cfg.get("odometry_age") if isinstance(layer_cfg, dict) else None
     hashes["odometry_age"] = _sha_or_none(REPO / odo) if odo else None
-    hashes["lift_timed"] = _sha_or_none(paths.lift_timed)
-    lift_timed_, lift_timed_why = lift_timed_table(paths.lift_timed)
+    lift_timed_, lift_timed_why, hashes["lift_timed"] = lift_timed_table(paths.lift_timed)
     hashes["chassis_params"] = _sha_or_none(chassis_p if chassis_p is not None else chassis_model_path(paths.vehicle))
     hashes["chassis_urdf"] = _sha_or_none(urdf)
     moved = [name for name, sha in hashes.items() if name in hashes_at_start and hashes_at_start.get(name) != sha]
@@ -1814,6 +1815,10 @@ def run_time_budget_s(prep, pallet=None, drop=None, *, lift_plan=...) -> float:
     from forklift_core.live import real_case_a as rca
 
     base = run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S)
+    if prep.lift_by_time:  # over the ramped lift's own time: the presses' (Codex PR 3 r1 P2)
+        plan_ = (None if prep.lift is None else prep.lift.plan) if lift_plan is ... else lift_plan
+        base += prep.lift_timed.drive_s(run_time_setting(prep.data, "lift_target_m", 0.2) if plan_ is None
+                                        else float(plan_.carry_command_m), loaded=True)
     base += raised_extra_s(prep, lift_plan)  # 17-a (Codex plan r2 P2-3): S10 and the full transport alike
     if not prep.paths.full_transport:
         return base
@@ -1974,6 +1979,7 @@ def real_preconditions(prep, host, transport) -> list:
     else:
         changed_calib = False
     facts.vehicle_calibration_id = prep.vehicle.calibration_id
+    prep.lift_by_time = facts.lift_by_time
     out = rp.operating_preconditions(facts)
     c11_lift = ((facts.record or {}).get("items") or {}).get("lift")
     if prep.lift_inputs is not None:
@@ -2145,13 +2151,17 @@ def lidar_mount(prep: RunPrep, sensor: str = "lidar") -> tuple:
 
 
 def lift_timed_table(path) -> tuple:
-    """``(table, None)``, ``(None, None)`` while the file says it is not measured, ``(None, why)`` when unreadable."""
-    from forklift_core.plant.lift_timed import load_lift_timed
+    """``(table, why, sha256)`` from one reading of the file: no table while it says it is not measured, or with
+    ``why`` when it is unreadable."""
+    from forklift_core.plant.lift_timed import parse_lift_timed
 
+    sha = None
     try:
-        return load_lift_timed(path), None
+        data = Path(path).read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        return parse_lift_timed(data.decode("utf-8")), None, sha
     except (OSError, ValueError) as err:
-        return None, f"{type(err).__name__}:{err}"
+        return None, f"{type(err).__name__}:{err}", sha
 
 
 def wire_timed_lift(loop, prep, sources) -> None:
@@ -2169,6 +2179,8 @@ def wire_timed_lift(loop, prep, sources) -> None:
         return
     lift_ = getattr(prep.vehicle, "lift", None)
     loop.timed_lift = TimedLift(prep.lift_timed, duty_sign=1 if lift_ is None else int(lift_.value("duty_sign")))
+    loop.timed_lift.waived = bool(prep.lift_by_time)
+    loop.permit.lift_estimated = lambda: loop.timed_lift.active and loop.timed_lift.height_m is not None
     loop.port.lift_of = lambda state: lift_of(loop, state)  # the port's movable frames read the same height
     try:
         scale = load_battery_scale()
@@ -2190,6 +2202,8 @@ def measurement_view(host, timed_lift=None):
     origin = lift and not (f & FaultFlag.LIFT_OUT_OF_RANGE)
     if timed_lift is not None and timed_lift.active and timed_lift.height_m is not None:
         lift = origin = True
+    elif timed_lift is not None and timed_lift.unproven:
+        origin = False  # the encoder came back in a run whose C11 went without it (Codex PR 3 r1 P1)
     return ra.MeasurementView(bool(steer), bool(lift), bool(origin), not (f & ENCODER_CUT))
 
 

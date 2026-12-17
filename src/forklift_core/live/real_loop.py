@@ -404,6 +404,10 @@ STEER_RESPONSE_NOMINAL_RAD = 0.02
 # insert; past it the operator goes back to B
 C_HOLD_RETRIES = 2
 
+# the stages the lift moves in without its encoder, and the only way it goes there (+1 up, -1 down)
+TIMED_LIFT_WAY = {"raise_pick": 1, "lift": 1, "lower": -1, "settle": -1, "recover_lower": -1}
+
+
 def lift_of(loop, state):
     """The fork height at ``state``: the encoder's, or without it the one estimated from the drive time
     (``loop.timed_lift``, docs/plans/2026-12-17-lift-by-drive-time.md 4)."""
@@ -3833,8 +3837,7 @@ class RealLoop:
     def _timed_lift_frame(self, t: float):
         """This tick's press without a lift encoder: None while the lift is measured or stands where it should, else
         ``(lift_mode, duty or None)`` -- None: between two presses, or the wheels not standing yet; the wheels hold at 0
-        for all of it. Upward only in the stages that raise; down in those that lower, and whenever the forks should be
-        on the floor and are not."""
+        for all of it. Upward only in the stages that raise and down only in those that lower: never inside a pocket."""
         tl, core = self.timed_lift, self.core
         if tl is None or not tl.active or tl.height_m is None or not self.samples:
             return None
@@ -3843,9 +3846,10 @@ class RealLoop:
             (core.state.get("raised_settle") or {}) if phase == "settle" and core._raised_plan() is not None else None
         if stage is not None and not stage.get("open"):
             return None
-        if phase not in ("raise_pick", "lift", "lower", "settle", "recover_lower") and (goal > 0.0 or tl.height_m <= 0.0):
+        way = TIMED_LIFT_WAY.get(phase)
+        if way is None:
             return None
-        if tl.done(goal):
+        if tl.done(goal, way):
             if tl.short:
                 self.warn(t, "lift_drive_short", {"phase": phase, "goal_m": goal, "height_m": tl.height_m}, key=phase)
             return None
@@ -3854,7 +3858,7 @@ class RealLoop:
         after = [x for x in self.samples if x.state.mcu_time_us > since]
         if not self.speed.valid or not after or not counts_still(after, self.params):
             return "hold", None
-        press = tl.step(goal, self.samples[-1].state)
+        press = tl.step(goal, self.samples[-1].state, way)
         return ("hold", None) if press is None else press
 
     def _measured_lift(self):

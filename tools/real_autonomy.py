@@ -212,9 +212,9 @@ def run_real_precheck(args) -> int:
                               watch_path=args.watch, board=board, lift_timed_path=args.lift_timed)
             record["refused"] = rp.operating_preconditions(facts)
             # 17-a (Codex impl r1 P2-4): a raised pick's plan and C11 carry proof, as the operating run judges them
-            record["refused"] += [] if facts.lift_by_time else rr.precheck_lift_refusal(
+            record["refused"] += rr.precheck_lift_refusal(
                 args.s10a or REPO / "config/real/s10a.yaml", args.settings, args.vehicle,
-                ((facts.record or {}).get("items") or {}).get("lift"))
+                ((facts.record or {}).get("items") or {}).get("lift"), by_time=facts.lift_by_time)
             # refusal bundle 2 (plan 1.5 #11): what an operating run would go on with on nominal values; the exit
             # code is the refusals' alone
             record["warnings"] = rp.operating_warnings(facts)

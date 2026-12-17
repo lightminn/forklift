@@ -33,6 +33,8 @@ class TimedLift:
         self._read: float | None = None
         self._heights: OrderedDict = OrderedDict()
         self._drive: dict | None = None
+        self._boot: int | None = None
+        self.waived = False  # C11's reading against the tape was waived for this run (``lift_by_time``)
         self._loaded, self._volts = False, None
 
     @property
@@ -46,6 +48,11 @@ class TimedLift:
     @property
     def error_m(self) -> float:
         return self.est.error_m if self.active else 0.0
+
+    @property
+    def unproven(self) -> bool:
+        """The encoder reads now, in a run that started without it: nothing has held its reading against the tape."""
+        return self.waived and not self.active
 
     def floor(self) -> None:
         """The operator confirmed the forks on the floor."""
@@ -64,11 +71,14 @@ class TimedLift:
             return
         if not reads and state.mode == Mode.ARMED:
             self._cut_arm = arm  # the board keeps the axis cut for this arming
+        if self._boot is not None and self._boot != arm[0]:
+            self._drive = None  # its times are the last boot's
+        self._boot = arm[0]
         was = self.active
         self.active = not reads or self._cut_arm == arm
         if self.active and not was:
             if self._read is not None:
-                self.est.set_height(self._read)
+                self.est.set_height(max(0.0, self._read))  # the encoder's zero may sit a little off the floor
                 self.lost = True
             elif self.est.height_m is None:
                 self.est.set_height(0.0)  # never read: the forks start on the floor, as the operator is told
@@ -103,13 +113,13 @@ class TimedLift:
     def _start(self, goal: float, now_us: int) -> dict:
         h = self.est.height_m
         way = 1 if goal > h else -1
-        need = abs(goal - h) / self.table.speed(way, loaded=self._loaded, volts=self._volts)
+        need, speed = abs(goal - h), self.table.speed(way, loaded=self._loaded, volts=self._volts)
         if goal == 0.0:
-            need = need * LOWER_FACTOR + LOWER_EXTRA_S  # to the floor whatever the errors of the way up and down
+            need = need * LOWER_FACTOR + LOWER_EXTRA_S * speed  # to the floor whatever the errors of both ways
         each = max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
         self.short = False
-        return {"goal": goal, "way": way, "need_s": need, "from_s": self.est.moved_s, "phase": "release",
-                "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / each) + EXTRA_PRESSES,
+        return {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
+                "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
                 "ended": False}
 
     def _track(self, d: dict, state) -> None:
@@ -118,7 +128,7 @@ class TimedLift:
             return
         now, on = int(state.mcu_time_us), int(state.duty_e4[H_CHANNEL]) != 0
         if d["phase"] == "press":
-            if self.est.moved_s - d["from_s"] >= d["need_s"]:
+            if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)
             elif (d["ran"] and not on) or now - d["since_us"] >= PRESS_US:
                 d.update(phase="release", since_us=now)  # the board ended it, or a hold went between
@@ -131,16 +141,14 @@ class TimedLift:
             elif d["presses"] >= d["max"]:
                 d["ended"], self.short = True, True
 
-    def step(self, goal_m: float, state):
-        """The frame that takes the forks to ``goal_m`` now, ``(lift_mode, duty)``; None: no press (there, or between
-        two). Asked only with the wheels standing."""
-        if not self.active or self.est.height_m is None:
+    def step(self, goal_m: float, state, way: int):
+        """The frame that takes the forks to ``goal_m`` now, ``(lift_mode, duty)``; None: no press (there, between two,
+        or the goal lies against ``way``, +1 up or -1 down: what the stage does). Asked only with the wheels standing."""
+        if not self.active or self.est.height_m is None or self.done(goal_m, way):
             return None
         goal, now = self._goal(goal_m), int(state.mcu_time_us)
         d = self._drive
         if d is None or d["goal"] != goal:
-            if abs(goal - self.est.height_m) <= AT_GOAL_M:
-                return None
             d = self._drive = self._start(goal, now)
             if int(state.duty_e4[H_CHANNEL]) == 0:
                 d["since_us"] = now - RELEASE_US  # nothing was running: the first press needs no gap
@@ -152,14 +160,15 @@ class TimedLift:
             d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1)
         return self.press.frame(d["way"])
 
-    def done(self, goal_m: float) -> bool:
-        """The drive to ``goal_m`` is over and H is off (``short``: it ended before its time), or none was needed."""
+    def done(self, goal_m: float, way: int) -> bool:
+        """The drive to ``goal_m`` is over and H is off (``short``: it ended before its time), or none was needed
+        (``way`` as ``step``: forks already past the goal are not brought back)."""
         if not self.active or self.est.height_m is None:
             return False
         goal, d = self._goal(goal_m), self._drive
-        if d is not None and d["goal"] == goal:
+        if d is not None and d["goal"] == goal and d["way"] == way:
             return d["ended"]
-        return abs(goal - self.est.height_m) <= AT_GOAL_M
+        return (goal - self.est.height_m) * way <= AT_GOAL_M
 
     def limit_s(self) -> float:
         """The longest the drive under way may take: every press it may make, with the gaps."""

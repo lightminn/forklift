@@ -55,12 +55,12 @@ def lift(board, **kw):
 
 def move(t, b, goal, *, loaded=False, ticks=4000, pause=range(0), every=2):
     """The loop asks every other STATE; the ticks in ``pause`` send a hold instead."""
-    frame = None
+    frame, way = None, 1 if goal > t.height_m else -1
     for i in range(ticks):
         if i % every == 0:
-            frame = None if i in pause else t.step(goal, b.state())
+            frame = None if i in pause else t.step(goal, b.state(), way)
         t.observe(b.tick(frame), loaded=loaded)
-        if t.done(goal) and i not in pause:
+        if t.done(goal, way) and i not in pause:
             return i * 0.01
     raise AssertionError(f"never ended: {t.height_m} true {b.h}")
 
@@ -106,12 +106,12 @@ def test_a_lift_that_does_not_move_at_all_ends_too():
     b = Board()
     t = lift(b)
     for i in range(6000):
-        t.step(0.05, b.state())
+        t.step(0.05, b.state(), 1)
         b.us += 10_000  # armed, the press asked for, the H duty never there
         t.observe(b.state(), loaded=False)
-        if t.done(0.05):
+        if t.done(0.05, 1):
             break
-    assert t.done(0.05) and t.short and t.height_m == 0.0 and i < 3000
+    assert t.done(0.05, 1) and t.short and t.height_m == 0.0 and i < 3000
 
 
 def test_the_height_of_an_old_state_is_the_one_it_had():
@@ -128,7 +128,7 @@ def test_the_encoder_is_used_while_it_reads_and_its_last_height_starts_the_estim
     b = Board(valid=True, height=0.07)
     t = TimedLift(TABLE)
     t.observe(b.state(), loaded=True)
-    assert t.source == "encoder" and not t.active and t.of(b.state()) == 0.07 and t.step(0.1, b.state()) is None
+    assert t.source == "encoder" and not t.active and t.of(b.state()) == 0.07 and t.step(0.1, b.state(), 1) is None
     b.valid = False
     t.observe(b.tick(None), loaded=True)
     assert t.active and t.height_m == 0.07 and t.lost and t.of(b.state()) == 0.07
@@ -162,3 +162,55 @@ def test_a_motor_whose_duty_is_negative_upward_is_counted_up():
     t = lift(b, duty_sign=-1)
     move(t, b, 0.1)
     assert b.h == pytest.approx(0.1, abs=0.003) and t.height_m == pytest.approx(b.h, abs=0.003)
+
+
+def test_a_stage_never_turns_the_forks_the_other_way():
+    """Codex PR 3 round 1 P1: the encoder lost at -4.9 mm while lowering raised the forks by 28 mm."""
+    b = Board(valid=True)
+    b.h = -0.0049
+    t = TimedLift(TABLE)
+    t.observe(b.state(), loaded=True)
+    b.valid = False
+    t.observe(b.tick(None), loaded=True)
+    assert t.active and t.height_m == 0.0 and t.done(0.0, -1) and t.step(0.0, b.state(), -1) is None
+    b = Board(height=0.06)
+    t = TimedLift(TABLE)
+    t.observe(b.state(), loaded=True)
+    t.est.set_height(0.06)
+    assert t.step(0.05, b.state(), 1) is None and t.done(0.05, 1)  # past the goal: not brought back down
+
+
+@pytest.mark.parametrize("before,after", [(10.0, 9.0), (9.0, 10.0)])
+def test_a_battery_that_changes_under_the_drive_does_not_end_it_off_the_goal(before, after):
+    """Codex PR 3 round 1 P2: the way driven ends it, at each moment's battery, not the time reckoned at its start."""
+    table = LiftTimedTable(up_mps=0.02, down_mps=0.03, top_m=0.28, start_delay_s=0.1, battery_v=10.0)
+    b = Board(up=before / 10.0)
+    t, frame = TimedLift(table), None
+    t.observe(b.state(), loaded=False, volts=before)
+    for i in range(4000):
+        frame = t.step(0.2, b.state(), 1)
+        volts = before if i < 50 else after
+        b.up = 0.02 * volts / 10.0
+        t.observe(b.tick(frame), loaded=False, volts=volts)
+        if t.done(0.2, 1):
+            break
+    assert t.height_m == pytest.approx(0.2, abs=0.003) and b.h == pytest.approx(0.2, abs=0.004) and not t.short
+
+
+def test_an_encoder_back_in_a_run_that_started_without_it_is_unproven_and_a_reboot_drops_the_drive():
+    b = Board()
+    t = lift(b)
+    t.waived = True
+    assert not t.unproven
+    t.step(0.1, b.state(), 1)
+    assert t._drive is not None  # noqa: SLF001
+    b.valid, b.gen = True, 2
+    t.observe(b.tick(None), loaded=False)
+    assert not t.active and t.unproven
+    b = Board()
+    t = lift(b)
+    t.step(0.1, b.state(), 1)
+    plain = b.state
+    b.state = lambda: SimpleNamespace(**{**vars(plain()), "boot_id": 8, "mcu_time_us": 5})
+    t.observe(b.state(), loaded=False)
+    assert t._drive is None  # noqa: SLF001

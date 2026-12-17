@@ -8421,8 +8421,13 @@ class MissionCore:
         st = op.get("lift_stand")
         if st is None or st["key"] != key:
             st = op["lift_stand"] = {"key": key, "samples": [], "accepted": None, "noted": set()}
-        mode = None
-        if not usable:
+        mode, drive_ = None, self._lift_drive()
+        if drive_ is not None:
+            # lift by drive time: the drive's end is the stand, short or not -- the estimate is no evidence against it
+            if v == v and drive_.done(self.lift_goal_m, 1):
+                st["accepted"] = v
+                mode = ("target",) if abs(v - target) <= self.LIFT_REACH_M else ("residual", int(round(v * 1000.0)))
+        elif not usable:
             st["samples"] = []
         else:
             if abs(v - target) <= self.LIFT_REACH_M:
@@ -8496,7 +8501,7 @@ class MissionCore:
         if drive_ is not None and kind in ("lifted", "settled"):
             # lift by drive time: the question opens when the drive is over and its output off, whatever the estimate
             # says -- a lowering the board ended early is the operator's to see
-            if not drive_.done(self.lift_goal_m):
+            if not drive_.done(self.lift_goal_m, 1 if kind == "lifted" else -1):
                 return False
             if kind == "settled":
                 return True
