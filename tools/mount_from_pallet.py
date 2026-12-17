@@ -66,8 +66,9 @@ def left(face, truth) -> tuple:
 
 def across_m(face, truth) -> float:
     """How far aside forks driven along the read face's line are, at the face or at the lift depth, whichever is more."""
-    _, lat, turned = left(face, truth)
-    return max(lat, lat + INSERT_M * math.sin(turned), key=abs)
+    ahead, lat, turned = left(face, truth)
+    mouth = lat - ahead * math.tan(turned)  # where that line crosses the pallet's real face, not the read one (Codex)
+    return max(mouth, mouth + INSERT_M * math.tan(turned), key=abs)
 
 
 def needed() -> list[str]:

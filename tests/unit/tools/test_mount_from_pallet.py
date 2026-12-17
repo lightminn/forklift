@@ -98,26 +98,32 @@ def test_the_operating_cs_own_choice_is_judged_not_the_read_nearest_the_tape():
     assert got["verdict"] == "not_judged" and "mnt_0p80_centre (c_unresolved)" in mp.report({**got, "mount": NOMINAL}, 0.34)[0]
 
 
-@pytest.mark.parametrize("aside", [0.0, 0.003])
-def test_a_pass_leaves_the_fitted_mount_within_10_mm(aside):
-    """The lead's condition: with a tape off by 5 mm along, 3 mm across and 0.5 deg at every pose, a read off by 3 mm,
-    3 mm and 0.5 deg, and the taped middle line itself ``aside``, a passed fit really leaves under 10 mm (998 of 999
-    passes, 997 with the line 3 mm off; docs/plans/2026-12-17-mount-from-pallet.md)."""
-    rng, passed, worst = np.random.default_rng(4), 0, []
-    sigma = np.array((0.005, 0.003, math.radians(0.5))), np.array((0.003, 0.003, math.radians(0.5)))
+def test_the_mouth_is_where_the_read_line_crosses_the_real_face():
+    assert mp.across_m((1.45, 0.0195, -0.05), (1.42, 0.0, 0.0)) == pytest.approx(0.0210, abs=1e-4)  # Codex: not 19.5 mm
+
+
+@pytest.mark.parametrize("mark, share, most", [(0.0, 1.0, 0.010), (0.001, 0.95, 0.020)])
+def test_what_a_pass_really_leaves(mark, share, most):
+    """Tape 5 mm along, 3 mm across, 0.5 deg at every pose, reads off by 3 mm, 3 mm, 0.5 deg, and the middle line drawn
+    through marks at the fork's root and tip each off by ``mark``: the line's tilt is in every pose alike, so no verdict
+    sees it (docs/plans/2026-12-17-mount-from-pallet.md). A pass is the fit's and the stored mount's."""
+    rng, really = np.random.default_rng(4), []
+    tape, read = np.array((0.005, 0.003, math.radians(0.5))), np.array((0.003, 0.003, math.radians(0.5)))
     for _ in range(150):
         move = (*rng.normal(0.0, 0.01, 2), math.radians(rng.normal(0.0, 1.0)))
+        root, tip = rng.normal(size=2) * mark
         take = []
         for c in CELLS:
-            stood = np.array(truth_of(c)) + rng.normal(size=3) * sigma[0] + (0.0, aside, 0.0)
+            t = np.array(truth_of(c))
+            stood = t + rng.normal(size=3) * tape + (0.0, tip + (tip - root) / 0.33 * (t[0] - 0.95), 0.0)
             take.append({"label": c["label"], "distance_m": c["distance_m"], "truth": truth_of(c),
-                         "face": tuple(np.array(seen(move, stood)) + rng.normal(size=3) * sigma[1])})
+                         "face": tuple(np.array(seen(move, stood)) + rng.normal(size=3) * read)})
         got = mp.judge(take)
-        if got["verdict"] in ("goal", "limit"):
-            passed += 1
-            worst.append(max(abs(mp.across_m(mp.moved(got["move"], seen(move, truth_of(c))), truth_of(c)))
-                             for c in CELLS if c["distance_m"] <= mp.NEAR_M))
-    assert passed > 120 and np.mean(np.array(worst) <= 0.010) >= 0.99 and max(worst) < 0.011
+        again = mp.judge([{**r, "face": mp.moved(got["move"], r["face"])} for r in take], fitted=False)
+        if {got["verdict"], again["verdict"]} <= {"goal", "limit"}:
+            really.append(max(abs(mp.across_m(mp.moved(got["move"], seen(move, truth_of(c))), truth_of(c)))
+                              for c in CELLS if c["distance_m"] <= mp.NEAR_M))
+    assert len(really) > 120 and np.mean(np.array(really) <= 0.010) >= share and max(really) < most
 
 
 def test_the_camera_mount_command_is_taped_from_the_rear_axle():
