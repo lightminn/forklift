@@ -362,7 +362,7 @@ def test_an_operating_run_whose_time_is_up_finishes_the_transport_under_way(oper
     loop.cycle = lambda now: seen.append((now, loop.run_deadline_ns)) or cycle(now)
     run = rr.RealRun.__new__(rr.RealRun)
     run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), None, 0
-    run.prep = SimpleNamespace(paths=SimpleNamespace(full_transport=full))
+    run.prep = SimpleNamespace(paths=SimpleNamespace(full_transport=full, one_mission=False))
     loop.session = SimpleNamespace(results=[])
     run.clock = lambda: loop.now
 

@@ -328,6 +328,36 @@ def test_the_next_pallet_goes_in_the_same_run_and_the_one_put_down_stays_on_the_
     assert [e["reason"] for e in r.loop.session.results] == ["complete", "complete"]
 
 
+def test_the_next_missions_plans_know_the_pallet_put_down_before_it():
+    """PR-6 names it in the list, #965 plans round it, in one run. The rig's truck does not
+    move, so the second one would go down where the first lies: that is stopped, by its name."""
+    r = full_rig()
+    seen, ask = [], r.loop.others_on_route
+
+    def others():
+        got = ask()
+        seen.append((r.core.commands.mission_id, () if got is None else tuple(o.name for o in got.pallets)))
+        return got
+
+    r.loop.others_on_route = others
+    carry(r, 1)
+    first, pl = r.loop.placement.put[0], r.loop.placement
+    one = len(seen)
+    assert one and {n for _, n in seen} == {()}  # the mission's own pallet is never one of them
+    r.say("rearm")
+    r.tick(3)
+    far = [first["pose"][0], first["pose"][1] - 1.5, 0.0]
+    assert pl.request(r.loop, {"item": "drop", "id": DROP, "pose": far})[0] is None
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": ELSEWHERE})[0] is None
+    r.tick(30)
+    r.say("mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+    run_until(r, lambda rec: r.core.ms.phase == "lower")
+    later = seen[one:]
+    assert later and {n for _, n in later} == {("P-S10-2",)}
+    run_until(r, lambda rec: any(w["kind"] == "withdraw_plan_blocked" for w in r.loop.warnings))
+    assert r.loop.warnings[-1]["blocking_pallets"] == ["P-S10-2"]
+
+
 def test_an_answer_counts_for_the_question_it_was_given_to_and_never_for_the_next_missions():
     """A question asked again (the stand broke off for a tick, seen on a HIL run) takes a second answer; neither is
     left for the next mission's questions."""
@@ -593,7 +623,12 @@ def test_what_is_placed_is_judged_where_the_truck_stands_and_a_failure_is_a_warn
     got = seen[-1]
     assert got["first"] == "drop" and got["idle"] and got["rev"] == r.loop.placement.rev
     assert got["spots"]["drop"] == [3.8, -1.0, 0.0] and got["truck"] == r.loop.rear_in_map() is not None
-    assert status(r)["placement"]["check"] == judge.check
+    assert status(r)["placement"]["check"] == judge.check and got["put"] == []
+    r.loop.placement.put = [{"id": "P-S10-2", "pose": [1.0, 1.0, 0.0]}, {"id": "P-S10-3", "pose": [3.8, -1.0, 0.0]}]
+    place(r, "pallet", [2.6, 0.0, 0.0])
+    place(r, "drop", [3.8, -1.0, 0.0])  # over the second one: the page asks about that one itself
+    r.tick(1)
+    assert seen[-1]["put"] == [("P-S10-2", [1.0, 1.0, 0.0])]
     judge.failure = (1, "died")
     r.tick(2)
     assert [w["kind"] for w in status(r)["warnings"]].count("placement_check_failed") == 1 and judge.failure is None

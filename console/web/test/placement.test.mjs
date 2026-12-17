@@ -55,6 +55,13 @@ test("a bad spot says why and which way on the screen; an older judgement says n
   assert.equal(checkLine(s), null);
 });
 
+test("a pallet put down earlier in the way: the page says it can be taken off the map", () => {
+  const s = base();
+  s.placement.check = { rev: 4, item: null, state: "bad", reason: "pallet_in_way", move: null, pallets: ["P-S10-2"] };
+  assert.match(checkLine(s).text, /앞서 내려놓은 팔레트가 길을 막고 있습니다 · 치웠으면 지도에서/);
+  assert.match(step(s).title, /치우거나 자리를 바꾸세요/);
+});
+
 test("a bad spot is advice: it can be moved at one press, and the step's own buttons stay", () => {
   const s = base();
   s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_wall", move: [-0.2, 0] };

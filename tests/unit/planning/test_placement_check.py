@@ -102,3 +102,21 @@ def test_the_whole_answer_goes_from_the_spots_to_the_route():
     assert full["state"] == "ok" and len(full["path"]) > 5
     bad = pc.judge(**{**ask, "spots": {"pallet": (5.95, 0.0, 0.0), "drop": drop}})
     assert (bad["state"], bad["item"], bad["reason"]) == ("bad", "pallet", pc.OUTSIDE) and bad["move"][0] < 0
+
+
+def test_a_pallet_put_down_earlier_is_gone_round_or_named():
+    """#965 plans round it, so the preview does too; in the way of a straight, that pallet is the reason."""
+    given = {**{k: v for k, v in scene().items() if k != "truck"},
+             "parts": [[0.0, 0.17, 0.36, 0.0], [0.55, 0.0, 0.05, 0.1], [0.55, 0.0, 0.05, -0.1]]}
+    ask = {"spots": {"pallet": (4.6, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, "first": "pallet", "truck": TRUCK,
+           "home": TRUCK, "scene": given}
+
+    def off(got):
+        return max(abs(p[1]) for p in got["path"] if p[0] < 2.3)
+
+    beside = pc.judge(**ask, put=[("P-2", (1.2, -0.3, 0.0))])
+    assert beside["state"] == "ok" and off(beside) > off(pc.judge(**ask)) + 0.2
+    ask["spots"]["pallet"] = (3.5, 0.0, 0.0)
+    assert pc.judge(**ask)["state"] == "ok"
+    got = pc.judge(**ask, put=[("P-2", (1.4, 0.5, 0.0))])
+    assert (got["state"], got["reason"], got["pallets"], got["item"]) == ("bad", pc.PALLET_IN_WAY, ["P-2"], None)

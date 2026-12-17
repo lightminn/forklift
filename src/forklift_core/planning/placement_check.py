@@ -12,6 +12,7 @@ import math
 
 from .geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
 from .grid_collision import OccupancyGrid, make_checker
+from .other_pallets import OtherPallet, OthersOnRoute
 from .pallet_mission import (
     PalletSite,
     TransportScenario,
@@ -23,6 +24,8 @@ from .pallet_mission import (
 
 ITEMS = ("pallet", "drop")
 OUTSIDE, ON_WALL, ON_TRUCK, NO_ROOM = "outside_zone", "on_wall", "on_truck", "no_room_front"
+PALLET_IN_WAY = "pallet_in_way"  # one put down earlier: gone is said on the map, else the spots change
+PUT_ERROR_M, PUT_ERROR_DEG = 0.12, 15.0  # how far off one may stand: the loop's own (``RealLoop.others_on_route``)
 NO_ROUTE = {"approach": "no_route_to_pallet", "insert": "no_route_to_pallet", "extract": "no_route_out",
             "transport": "no_route_to_drop", "delivery": "no_route_to_drop", "withdraw": "no_route_to_drop",
             "return": "no_route_home", "return_home": "no_route_home"}
@@ -123,15 +126,28 @@ def route_poses(plan) -> list:
     return out
 
 
-def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None) -> tuple:
+def others_of(put, geometry, parts):
+    """``put``: (name, (x, y, yaw)) of each pallet put down earlier; ``parts``: the empty truck's outline."""
+    if not put:
+        return None
+    return OthersOnRoute(tuple(OtherPallet(str(name), *(float(v) for v in pose), geometry.pallet_depth_m,
+                                           geometry.pallet_width_m, PUT_ERROR_M, PUT_ERROR_DEG) for name, pose in put),
+                         tuple(tuple(q) for q in parts))
+
+
+def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None,
+                others=None) -> tuple:
     """(answer, plan): the whole mission planned from where the truck stands. The answer is ``check_static``'s shape
     with the path when it succeeds; a failed plan names the stage it stopped at."""
     start = Pose2D(*(float(v) for v in truck))
-    scenario = TransportScenario(0, start, PalletSite(*pallet), PalletSite(*drop), (), bounds)
+    scenario = TransportScenario(0, start, PalletSite(*pallet), PalletSite(*drop), (), bounds, others=others)
     plan = plan_transport(scenario, planner or make_transport_planner_config(), geometry=geometry,
                           return_to=Pose2D(*(float(v) for v in home)), occupancy=occupancy, deadline=deadline)
     if plan.success:
         return {"item": None, "state": "ok", "reason": None, "move": None, "path": route_poses(plan)}, plan
+    if plan.blocking_pallets:
+        return {"item": None, "state": "bad", "reason": PALLET_IN_WAY, "move": None, "path": [], "status": plan.status,
+                "pallets": list(plan.blocking_pallets)}, plan
     stage, _, why = plan.status.partition(":")
     if stage == "approach" and why == "invalid_start":
         item, reason = "pallet", "truck_boxed"
@@ -141,12 +157,14 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
     return {"item": item, "state": "bad", "reason": reason, "move": None, "path": [], "status": plan.status}, plan
 
 
-def judge(*, spots: dict, first: str, truck, home, scene: dict) -> dict:
+def judge(*, spots: dict, first: str, truck, home, scene: dict, put=()) -> dict:
     """The whole answer for the screen: both spots, then -- both placed and usable, the truck's place known -- the
-    mission's route from where it stands."""
+    mission's route from where it stands, past the pallets ``put`` down earlier (``others_of``)."""
     planner = scene.get("planner")
-    got = {"path": [], **check_spots(spots, first, truck=truck, **scene)}
+    parts = scene.get("parts", ())
+    got = {"path": [], **check_spots(spots, first, truck=truck, **{k: v for k, v in scene.items() if k != "parts"})}
     if got["state"] == "ok" and truck is not None and all(spots.get(k) is not None for k in ITEMS):
         got, _plan = check_route(spots["pallet"], spots["drop"], truck, home, geometry=scene["geometry"],
-                                 bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner)
+                                 bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner,
+                                 others=others_of(put, scene["geometry"], parts))
     return got
