@@ -44,6 +44,10 @@ def _checked(item: str, value) -> dict | None:
         if not isinstance(value.get(key), str) or not value[key]:
             raise ValueError(f"{item}.{key} is not a name")
         out[key] = value[key]
+    if value.get("by") is not None:  # "forks": registered on the truck's forks (an older file has none)
+        if value["by"] != "forks" or item != "pallet":
+            raise ValueError(f"{item}.by {value['by']!r}")
+        out["by"] = "forks"
     pose = value.get("pose")
     if not (isinstance(pose, (list, tuple)) and len(pose) == 3 and all(
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)):

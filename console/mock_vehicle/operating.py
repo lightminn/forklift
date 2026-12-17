@@ -15,6 +15,7 @@ from dataclasses import asdict
 
 from console.mock_vehicle.core import MockVehicle
 from console.mock_vehicle.world import CHASSIS, Pose, World
+from forklift_core.live.real_placement import FORK_SPACING_M, GAP_NEAR_M, gap_pose
 from forklift_core.live.real_recognition import truck_parts
 from forklift_core.planning import placement_check as pc
 from forklift_core.planning.b_approach import b_geometry, plan_approach
@@ -22,7 +23,8 @@ from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.grid_collision import OccupancyGrid, rasterize
 from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario, site_poses
 
-REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer", "check_bypass"})
+REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer", "check_bypass",
+                      "recovery"})
 HALL = (8.0, 6.0)
 ZONE = Bounds(0.15, HALL[0] - 0.15, 0.15, HALL[1] - 0.15)
 MAP_ID = "mock-hall-1"
@@ -85,7 +87,7 @@ class InlineExecutor:
 
 
 class OperatingVehicle(MockVehicle):
-    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None, camera=True):
+    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None, camera=True, first_start=False):
         super().__init__(clock, token, config, world or hall(), session_epoch)
         self.executor = executor or InlineExecutor()
         self.occupancy = occupancy_of(self.world)
@@ -94,6 +96,7 @@ class OperatingVehicle(MockVehicle):
         self.placement_rev = 0
         self.put_down: list = []  # what earlier missions put down, there still (plan D8)
         self._puts = 0
+        self.field_recovery = 1 if first_start else None  # a truck with no recovery record of its own yet
         self.wait = None  # the lost operator waited for (docs/plans/2026-12-17-operator-loss-pause.md)
         self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
         self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
@@ -135,6 +138,16 @@ class OperatingVehicle(MockVehicle):
         t, pose = msg["t"], msg.get("pose")
         good = isinstance(pose, list) and len(pose) == 3 and all(
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)
+        if t == "place" and "forks" in msg:
+            depth = msg["forks"].get("depth_m") if isinstance(msg["forks"], dict) else None
+            return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str)
+                    and isinstance(depth, (int, float)) and not isinstance(depth, bool) and 0 < depth <= 1)
+        if t == "place" and "gaps" in msg:
+            g = msg["gaps"]
+            return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str)
+                    and isinstance(g, dict) and set(g) in ({"left_m", "right_m"},
+                                                           {"left_m", "right_m", "face_left_m", "face_right_m"})
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1 for v in g.values()))
         if t == "place":
             return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
                     and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
@@ -230,7 +243,7 @@ class OperatingVehicle(MockVehicle):
             "operator_wait": self.wait and {"left_s": max(0.0, self.wait["until"] - now), "phase": m["phase"],
                                             **{k: self.wait[k] for k in ("id", "reason", "losses", "resume")},
                                             "loaded": m["phase"] in ("lift", "extract", "transport", "lower")},
-            "operator_request": dict(self.ask) if self.ask else None, "field_recovery": None,
+            "operator_request": dict(self.ask) if self.ask else None, "field_recovery": self.field_recovery,
             "operator_start": {"shown": True} if self.start_bound else None,
             "operator_start_binding": self.start_bound, "register_serial": self.register_serial, "still_serial": still,
             "register_region": region, "relocalize_generation": None, "relocalize": {"state": "idle"},
@@ -243,7 +256,7 @@ class OperatingVehicle(MockVehicle):
             "standing": self.stopped_confirmed, "operating": True, "preconditions": None, "transport_mode": "full", "warnings": [],
             "map": {"pose": asdict(self.pose), "site_map": self.site_map()},
             "placement": {
-                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind,
+                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind, "fork_spacing_m": FORK_SPACING_M,
                 "kinds": [{"id": k, "label": v[0], "depth_m": v[1], "width_m": v[2], "support": v[3]} for k, v in KINDS.items()],
                 "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
@@ -260,6 +273,29 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and msg["id"] != "P1":
             return self._reply(msg, reason="unknown_pallet")
+        forks = msg.get("forks")
+        if forks is not None:  # on the forks of the standing truck (plan 2026-12-17-register-on-forks)
+            if not self.stopped_confirmed:
+                return self._reply(msg, reason="not_still")
+            depth = KINDS[self.last_kind][1]
+            ahead = geometry_of(self.last_kind).axle_to_fork_tip_m - forks["depth_m"] + depth / 2
+            pose = [self.pose.x_m + ahead * math.cos(self.pose.yaw_rad), self.pose.y_m + ahead * math.sin(self.pose.yaw_rad),
+                    self.pose.yaw_rad]
+        gaps = msg.get("gaps")
+        if gaps is not None:  # taped before its pockets (plan 2026-12-17-gap-correction)
+            if self.placed["pallet"] is None:
+                return self._reply(msg, reason="pallet_not_registered")
+            if not self.stopped_confirmed:
+                return self._reply(msg, reason="not_still")
+            def put(g):
+                return gap_pose((self.pose.x_m, self.pose.y_m, self.pose.yaw_rad), self.placed["pallet"]["pose"], g,
+                                tip_m=geometry_of(self.last_kind).axle_to_fork_tip_m, depth_m=KINDS[self.last_kind][1],
+                                spacing_m=FORK_SPACING_M)
+
+            if put({k: gaps[k] for k in ("left_m", "right_m")})[1]["tip_to_face_m"] > GAP_NEAR_M:
+                return self._reply(msg, reason="gaps_not_here")
+            pose, got = put(gaps)
+            gaps = {**gaps, **got}
         if pose is None:
             self.placed[item] = None
         else:
@@ -267,7 +303,8 @@ class OperatingVehicle(MockVehicle):
             if item == "pallet":
                 self.last_kind = kind
             self.placed[item] = {"id": msg["id"], "support": msg.get("support", "floor"),
-                                 "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {})}
+                                 "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {}),
+                                 **({"forks": dict(forks)} if forks else {}), **({"gaps": gaps} if gaps else {})}
         self.placement_rev += 1
         self.targets_revision += 1
         self.start_bound = None
@@ -385,9 +422,17 @@ class OperatingVehicle(MockVehicle):
         self.start_bound = {**now, "region": self.real_status()["register_region"]["region"]}
         return self._reply(msg)
 
+    def _req_recovery(self, msg) -> dict:
+        if self.field_recovery is None or msg.get("recovery_id") != self.field_recovery:
+            return self._reply(msg, reason="no_open_recovery" if self.field_recovery is None else "stale_recovery")
+        self.field_recovery = None
+        return self._reply(msg)
+
     def _req_mission_submit(self, msg) -> dict:
         if self._active():
             return self._reply(msg, reason="busy")
+        if self.field_recovery is not None:
+            return self._reply(msg, reason="recovery_required")
         if msg.get("targets_revision") != self.targets_revision:
             return self._reply(msg, reason="stale_targets")
         pal, drop = self.placed["pallet"], self.placed["drop"]

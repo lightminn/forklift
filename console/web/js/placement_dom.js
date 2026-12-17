@@ -3,7 +3,7 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
+import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
@@ -19,7 +19,7 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null };
+  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
   const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
   // only a status that came under this lease counts, as on the operating panel
@@ -97,6 +97,9 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (name.startsWith("arm_")) { s.arm = name.slice(4); return say(""); }
     if (name === "disarm") { s.arm = null; return undefined; }
     if (name === "rearm") return ask("rearm", {});
+    if (name === "recovery") {
+      return ask("recovery", { recovery_id: st.field_recovery, action: "done" }).then((r) => { if (r?.t === "ack") say(""); });
+    }
     // a finger still holds the pallet, or its new place is on the way: what is on the map is not the vehicle's yet
     if (s.local && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
       return say("옮긴 자리를 차에 보낸 뒤 다시 누르세요");
@@ -131,6 +134,23 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (!btn || btn.disabled) return;
     if (btn.dataset.candidate) pick(btn.dataset.candidate);
     else act(btn.dataset.do, btn);
+  });
+  $("op-forks").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fields = forksFields(status(), ev.target.querySelector("input").value);
+    if (fields === null) return say("포크가 들어간 깊이를 cm 로 넣으세요");
+    [s.arm, s.local] = [null, null];
+    say("");
+    return ask("place", fields);
+  });
+  const gapTexts = () => [...$("op-gaps").querySelectorAll("input")].map((i) => i.value);
+  $("op-gaps").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fields = gapsFields(status(), gapTexts());
+    if (fields === null) return say("왼쪽 틈과 오른쪽 틈을 mm 로 넣으세요 (앞면까지 거리는 둘 다 넣거나 둘 다 비우세요)");
+    [s.arm, s.local] = [null, null];
+    say("");
+    return ask("place", fields).then((r) => { if (r?.t === "ack") ev.target.reset(); });
   });
   for (const item of ["pallet", "drop"]) {
     $(`op-place-${item}`).onclick = () => { s.arm = s.arm === item ? null : item; say(""); };
@@ -260,6 +280,21 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     $("op-check").hidden = !line || Boolean(s.local && s.drag);
     if (line) { $("op-check").textContent = line.text; $("op-check").dataset.tone = line.tone; }
     const on = editable();
+    $("op-forks").querySelector("button").disabled = !on;
+    const note = forksNote(st);
+    $("op-forks-note").textContent = note.text;
+    $("op-forks-note").dataset.tone = note.tone;
+    $("op-item-gaps").hidden = !p.pallet;
+    $("op-gaps").querySelector("button").disabled = !on;
+    if (gapTexts().every((t) => t === "")) s.gapStand = st?.still_serial ?? null; // the stand the next numbers are of
+    if (gapsOfOldStand(s.gapStand, st, gapTexts())) {
+      $("op-gaps").reset();
+      say("차가 움직여 잰 틈을 지웠습니다 · 선 자리에서 다시 재세요");
+    }
+    const gap = gapsNote(st, gapTexts());
+    $("op-gaps-note").textContent = gap.text;
+    $("op-gaps-note").dataset.tone = gap.tone;
+    $("op-item-pallet-kind").hidden = !p.pallet;
     for (const item of ["pallet", "drop"]) {
       const now = p[item];
       const b = $(`op-place-${item}`);

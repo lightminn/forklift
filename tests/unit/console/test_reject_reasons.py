@@ -88,6 +88,9 @@ FLOWS = {
         "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"request"}))]),
     ("src/forklift_core/live/real_placement.py", "why"): (
         "call", "place_pallet", [("src/forklift_core/live/real_placement.py", frozenset({"place_pallet"}))]),
+    ("src/forklift_core/live/real_placement.py", "refused"): [  # on the forks, by the gaps (plans 2026-12-17)
+        ("call", name, [("src/forklift_core/live/real_placement.py", frozenset({"_on_forks", "_by_gaps", "_truck_stood"}))])
+        for name in ("_measured", "_truck_stood")],
     (REC, "out['why']"): ("direct", None, [(REC, frozenset({"_register_locked"}))]),
     (REC, "stale"): [("call", "currency", [(REC, frozenset({"currency"}))]),
                      ("call", "candidate_why", [(REC, frozenset({"candidate_why"}))])],

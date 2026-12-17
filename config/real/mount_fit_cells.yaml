@@ -1,0 +1,8 @@
+# The camera mount fitted from the bundled pallet (docs/plans/2026-12-17-mount-from-pallet.md): three poses of the 45.5 cm
+# face 47 cm before the standing truck's fork tips -- 0.80 m from the lens, where the operating C looks last -- 640x480.
+# The pallet is put there roughly; `taped: fork_gaps` asks for the four numbers measured on it (mm: left gap, right gap,
+# left fork tip to the face, right fork tip to the face), and they are the capture's truth. `truth` here is the pose
+# asked for, in base_link (the tips are 0.95 m ahead of it; y to the left; yaw from above, counterclockwise).
+- {label: mnt_0p80_centre, distance_m: 0.80, surface: pallet_front, taped: fork_gaps, truth: {x_m: 1.42, y_m: 0.0, yaw_deg: 0.0}, notes: "47 cm before the tips, in the middle"}
+- {label: mnt_0p80_turn5, distance_m: 0.80, surface: pallet_front, taped: fork_gaps, truth: {x_m: 1.42, y_m: 0.0, yaw_deg: 5.0}, notes: "left end 45 cm, right end 49 cm from the tips' line"}
+- {label: mnt_0p80_left3, distance_m: 0.80, surface: pallet_front, taped: fork_gaps, truth: {x_m: 1.42, y_m: 0.03, yaw_deg: 0.0}, notes: "47 cm before the tips, 3 cm to the truck's left"}
