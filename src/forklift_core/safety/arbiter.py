@@ -38,7 +38,8 @@ RELIABLE = LEASED + ("stop", "lease_request", "lease_release", "targets_request"
 # with ArbiterConfig.real_requests (off: not reliable -- no answer, as before), answered by ``real_request``
 REAL_LEASED = ("pallet_register", "operator_start", "operator_answer", "check_bypass",
                "relocalize_confirm", "relocalize_declare",  # the last two: 5c-2 (real safety wiring design 6)
-               "recognize")  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
+               "recognize",  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
+               "place")  # docs/plans/2026-12-17-map-placement.md 4: the pallet or its drop put on the survey map
 # docs/plans/2026-11-27-bench-console.md 3.1 (B1): the bench session's requests, leased and reliable only with
 # ArbiterConfig.bench_requests (off: not reliable -- no answer, nothing sent), answered by ``bench_request``
 BENCH_LEASED = ("bench_run", "bench_stop", "bench_disarm", "clear_faults")
@@ -533,6 +534,9 @@ class Arbiter:
 
     def _on_pallet_register(self, client_id, request_id, msg, now_mono):
         return self._real("pallet_register", request_id, msg, now_mono)
+
+    def _on_place(self, client_id, request_id, msg, now_mono):
+        return self._real("place", request_id, msg, now_mono)
 
     def _on_recognize(self, client_id, request_id, msg, now_mono):
         return self._real("recognize", request_id, msg, now_mono)
@@ -1457,6 +1461,12 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
                                                and math.isfinite(v) for v in pose))
         except OverflowError:
             return False  # an integer too large for a float is not a pose (5c-1 r2 P3-2)
+    if kind == "place":  # map placement plan 4: ``pose`` null takes the item off the map
+        pose = msg.get("pose", False)
+        return (msg.get("item") in ("pallet", "drop") and isinstance(msg.get("id"), str) and bool(msg["id"])
+                and all(isinstance(msg[k], str) and bool(msg[k]) for k in ("kind", "support") if k in msg)
+                and (pose is None or (isinstance(pose, list) and len(pose) == 3 and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e6 for v in pose))))
     if kind == "operator_start":
         return True  # the session epoch is checked with the generations
     if kind == "operator_answer":

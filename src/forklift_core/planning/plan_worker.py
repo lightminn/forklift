@@ -13,6 +13,8 @@ Jobs (each a module-level planner and a copy of its arguments):
   status is one of ``retry_on`` -- the caller's own fallback, run here so both share one deadline.
 - ``dock``: ``scan_docking.dock(*args, **kwargs)`` and its wall time (real-time plan D9b).
 - ``next_pick``: ``next_pick.recommend(payload["snapshot"])`` and its wall time (CT-2 D2).
+- ``placement_check``: ``placement_check.judge(**payload)``, what is placed on the operating console's map judged and the
+  route previewed (map placement PR-4); its worker has no other job, and gives way to everything else.
 - ``withdraw``: ``pallet_mission.withdraw_from_stop`` -- the withdraw straight from the stop and its blocking evidence
   (transport plan PR-b 1).
 - ``observe_ladder``: a live mission's first leg (persistent console plan D2, agreed with the main session
@@ -30,6 +32,7 @@ died (the jobs it had and nobody discarded are written to the new one).
 
 from __future__ import annotations
 
+import functools
 import os
 import pickle
 import queue
@@ -66,6 +69,13 @@ def _test_death(name: str) -> None:
         with open(marker, "w") as f:
             f.write(str(os.getpid()))
         os._exit(9)
+
+
+@functools.lru_cache(maxsize=1)
+def _scene(path: str) -> dict:
+    """The placement check's survey map, read once a process (its own run wrote it)."""
+    with open(path, "rb") as handle:
+        return pickle.load(handle)
 
 
 def _run(name: str, payload: dict):
@@ -109,6 +119,11 @@ def _run(name: str, payload: dict):
         return {"result": result, "tight": tight,
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
                 **same_as_answer(result, payload.get("same_as"))}
+    if name == "placement_check":
+        from forklift_core.planning.placement_check import judge
+
+        os.setpriority(os.PRIO_PROCESS, 0, 10)
+        return {"result": judge(**{**payload, "scene": _scene(payload["scene"])})}
     if name == "dock":  # real-time plan D9b: the delivery docking match
         from forklift_core.localization.scan_docking import dock
 
