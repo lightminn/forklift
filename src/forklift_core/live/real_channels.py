@@ -5,7 +5,9 @@ lease holder reconnecting takes the lease back), a disconnection -- under the ch
 (``emergency_serial``), and hands out the emergency batch with the serial it was taken at. ``RealLink`` processes
 that batch (the DISARM through the arbiter's checks) and returns the serial. ``send_boundary`` tries one first
 non-blocking write under the same short lock only when no emergency came in since the batch: a STOP accepted after
-the gate and before the first byte is never overtaken by that byte.
+the gate and before the first byte is never overtaken by that byte. A connection that is not the lease holder's is no
+emergency for the write (``moved_since``; lead 2026-12-17): a watching page opened, closed or refreshed there ended
+the mission.
 """
 
 from __future__ import annotations
@@ -24,6 +26,10 @@ class RealChannels(Channels):
         self._lock = threading.RLock()
         self.emergency_serial = 0
         self._disarms: deque = deque()
+        self._other_at = 0  # the serial of the newest emergency event that is not a connection change
+        self._client_at: dict = {}  # client id -> the serial of its current connection's newest change
+        self._current: dict = {}  # client id -> its current connection (as the arbiter's: an older one closing is none)
+        self.lease_client = None  # () -> the lease holder's client id or None; None: every connection counts
 
     @property
     def lock(self):
@@ -33,10 +39,27 @@ class RealChannels(Channels):
         with self._lock:
             return self.emergency_serial
 
+    def moved_since(self, serial: int) -> bool:
+        """An emergency event since ``serial`` (the last batch's): any STOP or DISARM, a change of the lease holder's
+        current connection, or any change while nobody holds it or the holder is not known."""
+        with self._lock:
+            if self.emergency_serial == serial:
+                return False
+            if self._other_at > serial:
+                return True
+            holder = None if self.lease_client is None else self.lease_client()
+            return holder is None or self._client_at.get(holder, 0) > serial
+
+    def _other_event(self) -> None:
+        """An emergency event that is not a connection change (under the lock)."""
+        self.emergency_serial += 1
+        self._other_at = self.emergency_serial
+
     def connect(self, conn_id: str, client_id: str, control: bool = True, token: int | None = None) -> None:
         with self._lock:
             self._conns.append(("connect", conn_id, client_id, {"control": control, "token": token}))
             self.emergency_serial += 1
+            self._client_at[client_id], self._current[client_id] = self.emergency_serial, conn_id
 
     def disconnect(self, conn_id: str, client_id: str) -> None:
         with self._lock:
@@ -44,6 +67,9 @@ class RealChannels(Channels):
             for key in [k for k in self._latest if k[0] == conn_id]:
                 del self._latest[key]
             self.emergency_serial += 1
+            if self._current.get(client_id) == conn_id:
+                self._client_at[client_id] = self.emergency_serial
+                del self._current[client_id]
 
     def message(self, conn_id: str, client_id: str, msg: dict) -> dict | None:
         if problem(msg) is None and msg.get("t") in ("stop", "disarm"):
@@ -52,7 +78,7 @@ class RealChannels(Channels):
                     self._stops.setdefault((conn_id, msg.get("request_id")), (client_id, msg))
                 else:
                     self._disarms.append((conn_id, client_id, msg))
-                self.emergency_serial += 1
+                self._other_event()
             return None
         return super().message(conn_id, client_id, msg)
 
@@ -87,9 +113,9 @@ def send_boundary(channels: RealChannels, serial: int, write, check=None) -> boo
     (read under the same lock, just before the write) passes; False: not tried (judge again before the next
     attempt)."""
     with channels.lock:
-        if channels.emergency_serial != serial:
+        if channels.moved_since(serial):
             return False
-        if check is not None and (not check() or channels.emergency_serial != serial):
+        if check is not None and (not check() or channels.moved_since(serial)):
             return False  # the check may itself take an event in (a re-entrant callback): compared again after it
         write()
         return True

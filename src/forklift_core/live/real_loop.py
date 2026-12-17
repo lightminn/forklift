@@ -462,6 +462,8 @@ class RealLoop:
         self.closing_disarms: list = []  # (boot, seq, written_ns) of each DISARM written whole while closing
         self.closing_confirmed_ns: int | None = None
         self.link, self.channels, self.transport, self.params = link, channels, transport, params
+        # a connection change that is not the lease holder's holds no write back (lead 2026-12-17)
+        channels.lease_client = lambda: None if link.a.lease is None else link.a.lease.client_id
         self.odometry, self.kin, self.max_speed_mps = odometry, kinematics, float(max_speed_mps)
         self.start_ns, self.slam_source, self.evidence = int(start_ns), slam_source, evidence
         self.base_scenario, self.wait_pose = base_scenario, wait_pose
@@ -5251,11 +5253,11 @@ class RealLoop:
             decided_ = False
             with self.channels.lock:
                 ns_ = int(self.clock())
-                if self.channels.emergency_serial == self.serial and self._lease_valid(ns_):
+                if not self.channels.moved_since(self.serial) and self._lease_valid(ns_):
                     why_ = self._stale_end_latch(now_ns)
                     # compared again after the checks, as send_boundary does (round 6 P2): an event, a lease run out,
                     # the run's stop flag or its deadline reached while they ran is taken first (round 8 P2)
-                    if (self.channels.emergency_serial == self.serial and self._lease_valid(int(self.clock()))
+                    if (not self.channels.moved_since(self.serial) and self._lease_valid(int(self.clock()))
                             and not self._run_ending(int(self.clock()))):
                         decided_ = True
                         self._stale_wait_drop(now_ns, "deadline")
@@ -7226,7 +7228,7 @@ class RealLoop:
                         else:
                             ok = send_boundary(self.channels, self.serial, lambda: write(judged_ns=self._judged_ns),
                                                check=check)
-                if not ok and (verdict is None or verdict[0] is None or self.channels.serial() != self.serial):
+                if not ok and (verdict is None or verdict[0] is None or self.channels.moved_since(self.serial)):
                     # a STOP, DISARM or (re)connect since the batch (round 4 P2-3), also one taken during the check --
                     # whatever else the check found (round 7 P2-1)
                     verdict = ("emergency_event", "alarm")

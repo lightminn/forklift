@@ -8,7 +8,7 @@ from dataclasses import replace
 from forklift_core.live import real_autonomy as ra
 from forklift_core.mcu_link.messages import Disarm, Drive
 
-from real_loop_rig import MS, Rig
+from real_loop_rig import EPOCH, MS, Rig
 
 
 def run_until(r, cond, limit=4000):
@@ -129,6 +129,51 @@ def test_an_emergency_event_at_the_first_byte_disarms_in_the_same_tick():
     sent = kinds_after(r, k)
     assert not [m for kind, m in sent if kind == "DRIVE" and m.left_wheel_rad_s]
     assert any(kind == "DISARM" for kind, _ in sent) and r.permit.state in (ra.DISARMING, ra.LATCHED)
+
+
+def between_batch_and_write(r, event):
+    """One tick with ``event()`` after its emergency batch and before its first byte; the frames sent in it."""
+    real = r.transport.transmit
+
+    def then_send(host, now, gate):
+        event()
+        return real(host, now, gate)
+
+    r.transport.transmit = then_send
+    k = len(r.transport.sent)
+    r.tick()
+    r.transport.transmit = real
+    return kinds_after(r, k)
+
+
+def test_a_watching_page_opened_or_closed_at_the_first_byte_changes_nothing():
+    """Lead 2026-12-17: a page without the lease (a refresh, a second screen) ended the mission when its connection
+    fell between a tick's batch and its write."""
+    r = driving()
+    mission = r.core.commands.mission_id
+    for event in (lambda: r.channels.connect("c9", "watcher", control=False),
+                  lambda: r.channels.disconnect("c9", "watcher"),
+                  lambda: [r.channels.connect(f"w{i}", f"w{i}", control=False) for i in range(70)],
+                  lambda: r.channels.connect("c8", "another", control=True)):
+        sent = between_batch_and_write(r, event)
+        assert [m for kind, m in sent if kind == "DRIVE" and m.left_wheel_rad_s], sent
+        assert r.permit.state == ra.DRIVING
+    r.tick(5)
+    assert r.permit.state == ra.DRIVING and r.core.commands.mission_id == mission
+    assert r.core.commands.status == "running"
+
+
+def test_the_lease_holders_connection_or_a_watchers_stop_at_the_first_byte_still_stops():
+    def watcher(kind):
+        return lambda r: r.channels.message("c9", "watcher", {"t": kind, "request_id": "w1", "session_epoch": EPOCH,
+                                                              "control_gen": r.arbiter.control_gen})
+
+    for event in (lambda r: r.channels.disconnect("c1", "op"),
+                  lambda r: r.channels.connect("c2", "op", control=True), watcher("stop")):
+        r = driving()
+        sent = between_batch_and_write(r, lambda r=r, event=event: event(r))
+        assert not [m for kind, m in sent if kind == "DRIVE" and m.left_wheel_rad_s]
+        assert r.permit.state in (ra.DISARMING, ra.LATCHED)
 
 
 def test_a_stuck_disarm_is_asked_again_on_the_reopened_link_in_the_same_tick():
