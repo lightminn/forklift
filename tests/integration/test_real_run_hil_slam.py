@@ -55,7 +55,7 @@ def _rig_budget(tmp_path):
     from test_real_run_hil import REPO
 
     text = (REPO / "config/real/obstacle_layer.yaml").read_text()
-    old = "overdue_end:\n  seconds: 1.0\n"
+    old = "overdue_end:\n  seconds: 10.0\n"
     assert text.count(old) == 1, "the shipped overdue_end moved: re-read the rig's widening"
     path = _rig_budget_path(tmp_path)
     path.write_text(text.replace(old, f"overdue_end:\n  seconds: {RIG_OVERDUE_END_S}\n"))

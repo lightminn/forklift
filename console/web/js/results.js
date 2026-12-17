@@ -31,7 +31,7 @@ export const REASONS = {
   "b_geometry_changed": "확인한 B 영역이 지금 값과 달라 시작하지 않았습니다 · 새로 그려진 영역을 보고 다시 확인하세요",
   // the real loop's other mission ends (10b-2, Codex impl round 2 P3: scanned from real_loop.py too)
   "real:loop_slow": "컴퓨터가 느려 차를 세우고 끝냈습니다",
-  "real:computer_too_slow": "컴퓨터가 1분에 10번 느려져 끝냈습니다 · 다른 프로그램이 도는지 확인하세요",
+  "real:computer_too_slow": "컴퓨터가 너무 느립니다 · 1분에 10번 멈춰 끝냈습니다 · 다른 프로그램이 도는지 확인하세요",
   "real:operator_lost": "화면 연결이 끊긴 뒤 10초 안에 다시 이어지지 않아 끝냈습니다",
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
   "real:prepare:odometry_break": "출발 준비 중에 바퀴 읽기가 끊겨 지금 위치를 믿을 수 없습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다",
@@ -80,7 +80,7 @@ export const REASONS = {
   "extract_connection": "다시 넣은 뒤 빼는 경로를 잇지 못했습니다",
   "--insert-depth-check redrive does not go with a raised job": "깊이 확인 재진입은 들어 올린 작업과 함께 쓸 수 없는 설정입니다",
   "--steer-half-play-rad": "조향 반유격 설정이 잘못됐습니다",
-  "layer_latency_exceeded": "장애물 지도 갱신이 지연 예산보다 늦어 1초 넘게 멈춰 임무를 끝냈습니다",
+  "layer_latency_exceeded": "장애물 지도가 정한 시간을 넘겨도 갱신되지 않아 끝냈습니다 · 컴퓨터가 너무 느리거나 라이다 스캔이 오지 않았습니다",
   "layer_first_map_missing": "라이다 값은 오는데 첫 장애물 지도가 10초 안에 나오지 않아 멈췄습니다",
   "--latency-layer declared is not combined with a layer latency budget": "지연 예산과 함께 쓸 수 없는 시험 지연 설정입니다",
   "--layer-worker-k ": "장애물 층 작업자의 지연이 지연 예산을 넘는 설정입니다",

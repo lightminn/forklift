@@ -634,7 +634,10 @@ export function runWarningRows(status) {
   const w = status.slam_wait;  // the SLAM's answers stopped: up to 5 s at rest (lead 2026-12-17)
   if (w) rows.push({ key: "slam_wait", cls: "note",
     text: `위치 계산을 기다리는 중 ${Math.round(Number(w.since_s))} s / ${Math.round(Number(w.limit_s))} s · 그동안 차는 서 있습니다` });
-  const h = status.slow_hold;  // the program itself was slow: at rest until it sees anew (lead 2026-12-17)
+  const lw = status.layer_wait;  // the obstacle map is late: at rest up to 10 s (lead 2026-12-18)
+  if (lw) rows.push({ key: "layer_wait", cls: "note",
+    text: `${lw.scans ? "장애물 지도 계산을 기다리는 중" : "라이다 스캔을 기다리는 중"} ${Math.round(Number(lw.since_s))} s / ${Math.round(Number(lw.limit_s))} s · 그동안 차는 서 있습니다` });
+  const h = lw ? null : status.slow_hold;  // the program itself was slow: at rest until it sees anew (lead 2026-12-17)
   if (h) rows.push({ key: "slow_hold", cls: "note",
     text: `컴퓨터가 느려 잠깐 섰습니다 ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · 위치를 다시 확인하면 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
