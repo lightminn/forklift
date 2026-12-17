@@ -71,6 +71,7 @@ export const REASONS = {
   "--insert-depth-check redrive does not go with a raised job": "깊이 확인 재진입은 들어 올린 작업과 함께 쓸 수 없는 설정입니다",
   "--steer-half-play-rad": "조향 반유격 설정이 잘못됐습니다",
   "layer_latency_exceeded": "장애물 지도 갱신이 지연 예산보다 늦어 1초 넘게 멈춰 임무를 끝냈습니다",
+  "layer_first_map_missing": "라이다 값은 오는데 첫 장애물 지도가 10초 안에 나오지 않아 멈췄습니다",
   "--latency-layer declared is not combined with a layer latency budget": "지연 예산과 함께 쓸 수 없는 시험 지연 설정입니다",
   "--layer-worker-k ": "장애물 층 작업자의 지연이 지연 예산을 넘는 설정입니다",
   "sensor_timeout_s ": "센서 시간 한도가 스캔 주기와 지연 예산의 합보다 짧은 설정입니다",
