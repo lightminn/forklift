@@ -5,7 +5,7 @@ import { createSession } from "../js/protocol.js";
 import { bindOperatorWait, goOn, waitView } from "../js/operatorwait.js";
 import { nextStep } from "../js/placement.js";
 
-const WAIT = { left_s: 7.2, reason: "disconnected", losses: 1, resume: false, phase: "transport", loaded: true };
+const WAIT = { id: 41, left_s: 7.2, reason: "disconnected", losses: 1, resume: false, phase: "transport", loaded: true };
 const status = (more = {}) => ({ t: "real_status", session_epoch: 3, control_gen: 8, lease: { holder: null }, mode: "AUTO",
   mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null }, permit: { state: "ARMED" }, operator_wait: WAIT, ...more });
 
@@ -173,17 +173,17 @@ test("the truck went on and waits again: the first press is not the second wait'
     r.s.onDisconnect();
     r.s.onMessage({ t: "welcome", api: "console/1", session_epoch: 3, capabilities: {} });
     r.s.onMessage({ t: "ack", request_id: r.sent.at(-1).request_id, lease_id: "L2" });
-    r.s.onMessage(held({ control_gen: 11, operator_wait: { ...WAIT, left_s: 9.9, losses: 1 } })); // 4.7 s more than it had
+    r.s.onMessage(held({ control_gen: 11, operator_wait: { ...WAIT, id: 42, left_s: 5.6, losses: 1 } })); // began 0.4 s after the first one (Codex round 3)
     r.s.onMessage({ t: "reject", request_id: r.sent[0].request_id, reason: "stale" });
   });
   assert.equal(await r.go(), "");
   assert.equal(r.sent.filter((m) => m.t === "mission_resume").length, 1);
 });
 
-test("lost again in the same wait: its end stays, and the press still holds", async () => {
+test("lost again in the same wait: the press still holds, however late the status came", async () => {
   const r = rig({ mission_resume: [null, { t: "ack" }] }, { lease: "L1" });
   r.at(2000, () => {
-    r.s.onMessage(held({ control_gen: 11, operator_wait: { ...WAIT, left_s: 5.2, losses: 2 } }));
+    r.s.onMessage(held({ control_gen: 11, operator_wait: { ...WAIT, left_s: 6.9, losses: 2 } }));
     r.s.onMessage({ t: "reject", request_id: r.sent[0].request_id, reason: "stale" });
   });
   assert.equal(await r.go(), "");

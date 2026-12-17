@@ -6,7 +6,6 @@ import { missionActive, onForks } from "./placement.js";
 export const LOST = "real:operator_lost";
 const IN_PALLET = ["insert", "withdraw"];
 const ASK_MS = 500;
-const ANOTHER_MS = 700; // an end this much later is another wait's: going on takes the truck longer than that
 // the connection, the control or its generation moved on under the request: asked again on the new one
 const MOVED = new Set(["stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
 
@@ -37,11 +36,11 @@ export function waitView(status, { clientId = null, ageS = 0 } = {}) {
 // status. Only for that wait: another one of the same mission, after the truck went on, needs its own press. Resolves with what to tell the operator ("" when it was taken, or the wait is over).
 export async function goOn(session, { askLease, rejectText, wanted = () => true, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), now = () => performance.now() }) {
   const id = session.realStatus?.mission?.mission_id;
-  const endsAt = () => session.realStatusAt + 1000 * (session.realStatus?.operator_wait?.left_s ?? 0);
-  const until = endsAt();
+  const wait = session.realStatus?.operator_wait?.id; // the same through every loss, until the truck goes on
+  const until = session.realStatusAt + 1000 * (session.realStatus?.operator_wait?.left_s ?? 0);
   const left = () => until - now();
   const waiting = () => wanted() && left() > 0 && Boolean(session.realStatus?.operator_wait) && session.realStatus.mission?.mission_id === id
-    && endsAt() < until + ANOTHER_MS;
+    && session.realStatus.operator_wait.id === wait;
   while (waiting()) {
     if (!session.hasLease) {
       // a reloaded or reconnected page is already asking: its answer is the one to use, a second ask is refused

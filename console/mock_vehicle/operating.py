@@ -227,7 +227,7 @@ class OperatingVehicle(MockVehicle):
             "mission": {"status": m["status"] if m else "idle", "mission_id": m["mission_id"] if m else None,
                         "phase": m["phase"] if m else None, "end_reason": self.end_reason},
             "operator_wait": self.wait and {"left_s": max(0.0, self.wait["until"] - now), "phase": m["phase"],
-                                            **{k: self.wait[k] for k in ("reason", "losses", "resume")},
+                                            **{k: self.wait[k] for k in ("id", "reason", "losses", "resume")},
                                             "loaded": m["phase"] in ("lift", "extract", "transport", "lower")},
             "operator_request": dict(self.ask) if self.ask else None, "field_recovery": None,
             "operator_start": {"shown": True} if self.start_bound else None,
@@ -479,7 +479,7 @@ class OperatingVehicle(MockVehicle):
             return
         if self.ask is not None:  # a stop being confirmed is not waited for: as before, the mission ends
             return self._end("failed", "real:disconnected")
-        w = self.wait or {"until": self._now() + OPERATOR_WAIT_S, "losses": 0}  # the first loss sets the time
+        w = self.wait or {"id": round(self._now() * 1e9), "until": self._now() + OPERATOR_WAIT_S, "losses": 0}  # the first loss sets the time
         self.wait = {**w, "reason": "disconnected", "losses": w["losses"] + 1, "resume": False, "since": None}
         self.reserved["until"] = self.wait["until"]  # nobody else gets the control meanwhile
 

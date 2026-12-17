@@ -293,13 +293,14 @@ def test_a_lost_operator_is_waited_for_and_one_press_goes_on(rig):
 def test_the_wait_ends_the_mission_ten_seconds_after_the_first_loss(rig):
     mid = _transporting(rig)
     rig.v.inject("lose_operator")
+    first = rig.status()["operator_wait"]["id"]
     rig.run(4.0)
     rig.lease = rig.ask("lease_request")["lease_id"]
     assert rig.ask("mission_resume", mission_id=mid)["t"] == "ack"
     rig.v.inject("lose_operator")
     rig.run(1.0)
     w = rig.status()["operator_wait"]
-    assert w["losses"] == 2 and w["resume"] is False and w["left_s"] < 5.1
+    assert w["id"] == first and w["losses"] == 2 and w["resume"] is False and w["left_s"] < 5.1
     rig.run(5.5)
     s = rig.status()
     assert s["operator_wait"] is None and s["mission"]["end_reason"] == "real:operator_lost" and s["mission"]["phase"] == "transport"
