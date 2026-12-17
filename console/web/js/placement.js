@@ -152,15 +152,47 @@ export function forksFields(status, text) {
 }
 // What the registration counts on: the SLAM's corrections taken to the insertion's end (the vehicle's `insert_follow`; a
 // vehicle that does not say has none). The bypass [시작] turns on by itself is not worth a warning before it.
+function followWarning(status) {
+  const f = status?.insert_follow;
+  if (f?.on || (f?.why === "d5_pocket_on" && placementOf(status)?.start_bypass?.includes("d5_pocket"))) return "";
+  return f?.why === "d5_pocket_on" ? "포켓 확인 우회를 켜야 들어가는 동안 위치를 보정합니다" : "들어가는 동안 위치 보정이 꺼져 있습니다";
+}
 export function forksNote(status) {
   const p = placementOf(status);
   const moving = p?.pallet?.forks?.moving_m ?? 0;
   const text = moving > 0.01 ? `등록했지만 차 위치가 ${Math.ceil(moving * 1000)} mm 바뀌는 중이었습니다 · 몇 초 뒤 다시 누르세요`
     : p?.pallet?.forks ? "등록했습니다 · 다시 누르면 새로 등록합니다" : "45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요";
-  const f = status?.insert_follow;
-  if (f?.on || (f?.why === "d5_pocket_on" && p?.start_bypass?.includes("d5_pocket"))) return { tone: "", text };
-  const why = f?.why === "d5_pocket_on" ? "포켓 확인 우회를 켜야 들어가는 동안 위치를 보정합니다" : "들어가는 동안 위치 보정이 꺼져 있습니다";
-  return { tone: "bad", text: `${text} · 경고: ${why} · 포크가 크게 어긋날 수 있습니다` };
+  const why = followWarning(status);
+  return why ? { tone: "bad", text: `${text} · 경고: ${why} · 포크가 크게 어긋날 수 있습니다` } : { tone: "", text };
+}
+
+// The gaps taped before the pockets (plan 2026-12-17-gap-correction), mm as typed: [left, right, the left tip to the
+// face, the right one]; the last two both or neither.
+const GAP_OK_MM = 20;
+export function gapsFields(status, texts) {
+  const p = placementOf(status);
+  const [left, right, faceLeft, faceRight] = texts.map((t) => (String(t).trim() === "" ? null : Number(t)));
+  if (!p?.pallet || ![left, right].every((v) => v !== null && Math.abs(v) <= 300)) return null;
+  const faces = [faceLeft, faceRight].filter((v) => v !== null);
+  if (faces.length === 1 || !faces.every((v) => v > 0 && v <= 1000)) return null;
+  return { item: "pallet", id: p.pallet.id, gaps: { left_m: left / 1000, right_m: right / 1000,
+    ...(faces.length ? { face_left_m: faceLeft / 1000, face_right_m: faceRight / 1000 } : {}) } };
+}
+export function gapsNote(status, texts) {
+  const typed = gapsFields(status, texts);
+  if (typed) {
+    const off = Math.abs(typed.gaps.left_m - typed.gaps.right_m) * 500;
+    return off <= GAP_OK_MM + 1e-6 ? { tone: "ok", text: `옆 어긋남 ${off.toFixed(1)} mm · ${GAP_OK_MM} mm 안입니다` }
+      : { tone: "bad", text: `옆 어긋남 ${off.toFixed(1)} mm · ${GAP_OK_MM} mm 를 넘습니다 · 옮긴 뒤 다시 접근해 재세요` };
+  }
+  const g = placementOf(status)?.pallet?.gaps;
+  const why = followWarning(status);
+  if (!g) return { tone: "", text: "포크 끝이 팔레트 앞 15–30 cm 일 때 멈추고, 왼쪽 포크의 바깥 틈과 오른쪽 포크의 바깥 틈을 재세요" };
+  const text = `팔레트를 ${Math.round(g.moved_m * 1000)} mm 옮겼습니다`;
+  if (!(g.tip_to_face_m > 0 && g.tip_to_face_m < 0.5)) return { tone: "bad", text: `${text} · 포크 끝이 팔레트 앞 ${Math.round(g.tip_to_face_m * 100)} cm 였습니다 · 앞에서 잰 값이 아니면 다시 재세요` };
+  if (g.moving_m > 0.01) return { tone: "bad", text: `${text} · 차 위치가 ${Math.ceil(g.moving_m * 1000)} mm 바뀌는 중이었습니다 · 다시 재고 누르세요` };
+  if (why) return { tone: "bad", text: `${text} · 경고: ${why}` };
+  return { tone: "", text: `${text} · 시작하면 물러났다가 다시 들어갑니다` };
 }
 
 // ---------------------------------------------------------------- the judgement in words

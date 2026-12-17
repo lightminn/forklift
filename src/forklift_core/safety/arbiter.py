@@ -1471,9 +1471,18 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
             return False  # an integer too large for a float is not a pose (5c-1 r2 P3-2)
     if kind == "place" and "forks" in msg:  # plan 2026-12-17-register-on-forks: the pallet on the forks, its pose the truck's
         depth = msg["forks"].get("depth_m") if isinstance(msg["forks"], dict) else None
-        return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str) and bool(msg["id"])
+        return (msg.get("item") == "pallet" and "pose" not in msg and "gaps" not in msg
+                and isinstance(msg.get("id"), str) and bool(msg["id"])
                 and all(isinstance(msg[k], str) and bool(msg[k]) for k in ("kind", "support") if k in msg)
                 and isinstance(depth, (int, float)) and not isinstance(depth, bool) and 0.0 < depth <= 1.0)
+    if kind == "place" and "gaps" in msg:  # plan 2026-12-17-gap-correction: the side gaps taped before the pockets
+        g = msg["gaps"] if isinstance(msg["gaps"], dict) else {}
+        num = {k: v for k, v in g.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str) and bool(msg["id"])
+                and all(isinstance(msg[k], str) and bool(msg[k]) for k in ("kind", "support") if k in msg)
+                and set(num) == set(g) and set(g) in ({"left_m", "right_m"}, {"left_m", "right_m", "face_left_m", "face_right_m"})
+                and all(abs(g[k]) <= 0.3 for k in ("left_m", "right_m"))
+                and all(0.0 < g[k] <= 1.0 for k in ("face_left_m", "face_right_m") if k in g))
     if kind == "place":  # map placement plan 4: ``pose`` null takes the item off the map
         pose = msg.get("pose", False)
         return (msg.get("item") in ("pallet", "drop") and isinstance(msg.get("id"), str) and bool(msg["id"])

@@ -3,7 +3,7 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { candidatePick, checkLine, dragItem, forksFields, forksNote, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
+import { candidatePick, checkLine, dragItem, forksFields, forksNote, gapsFields, gapsNote, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
@@ -128,6 +128,15 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     [s.arm, s.local] = [null, null];
     say("");
     return ask("place", fields);
+  });
+  const gapTexts = () => [...$("op-gaps").querySelectorAll("input")].map((i) => i.value);
+  $("op-gaps").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fields = gapsFields(status(), gapTexts());
+    if (fields === null) return say("왼쪽 틈과 오른쪽 틈을 mm 로 넣으세요 (앞면까지 거리는 둘 다 넣거나 둘 다 비우세요)");
+    [s.arm, s.local] = [null, null];
+    say("");
+    return ask("place", fields).then((r) => { if (r?.t === "ack") ev.target.reset(); });
   });
   for (const item of ["pallet", "drop"]) {
     $(`op-place-${item}`).onclick = () => { s.arm = s.arm === item ? null : item; say(""); };
@@ -257,6 +266,11 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     const note = forksNote(st);
     $("op-forks-note").textContent = note.text;
     $("op-forks-note").dataset.tone = note.tone;
+    $("op-item-gaps").hidden = !p.pallet;
+    $("op-gaps").querySelector("button").disabled = !on;
+    const gap = gapsNote(st, gapTexts());
+    $("op-gaps-note").textContent = gap.text;
+    $("op-gaps-note").dataset.tone = gap.tone;
     $("op-item-pallet-kind").hidden = !p.pallet;
     for (const item of ["pallet", "drop"]) {
       const now = p[item];

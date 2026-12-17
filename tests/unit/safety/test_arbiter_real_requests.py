@@ -233,6 +233,19 @@ def test_a_place_on_the_forks_names_the_pallet_and_a_depth_alone(change, ok):
     assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
 
 
+@pytest.mark.parametrize("gaps, ok", [
+    ({}, True), ({"face_left_m": 0.2, "face_right_m": 0.21}, True), ({"left_m": -0.004}, True),
+    ({"face_left_m": 0.2}, False), ({"left_m": 0.31}, False), ({"right_m": True}, False), ({"left_m": float("nan")}, False),
+    ({"left_m": "3"}, False), ({"face_left_m": 0.0, "face_right_m": 0.2}, False), ({"other": 0.1}, False),
+])
+def test_a_place_by_the_gaps_names_both_sides_and_both_distances_or_none(gaps, ok):
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    reply = leased(a, "laptop", lease_id, "place", "r1", 0.1, item="pallet", id="P1",
+                   gaps={"left_m": 0.02, "right_m": 0.03, **gaps})
+    assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
+
+
 def test_a_place_without_its_pose_is_not_a_clear():
     a, calls = real()
     lease_id = tokened_lease(a)

@@ -1824,7 +1824,9 @@ def _case_a_started(prep, box=None):
         if pose_ is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
         seg = rca.corridor(cfg.start_rear, pose_, prep.geometry.inserted_offset_m)
-        check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
+        # the bypass stands for the whole mission: a toggle is refused while one is active
+        bypassed = loop_ is not None and bool(getattr(loop_.core, "d5_bypassed", False))
+        check = rca.path_check(plan, seg, d5_lead_m=None if bypassed else float(prep.geometry.alignment_straight_m)
                                + float(MissionCore.KNOWN_FRAME_LEAD_M))
         if check.refusals:
             raise asm.RealRequireFailed(check.refusals[0])

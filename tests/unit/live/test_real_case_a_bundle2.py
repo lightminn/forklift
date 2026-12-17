@@ -117,6 +117,14 @@ def test_a_reverse_ending_inside_the_d5_lead_is_refused_on_a_curve(tail, refused
     assert "case_a:approach_reverse" in got.warnings and got.figures["reverse_m"] == pytest.approx(0.3)
 
 
+def test_with_the_pocket_check_bypassed_the_reverse_may_end_at_the_last_straight():
+    xy, dirs = _arc_approach(LEAD - 0.2)
+    got = rca.path_check(_plan(xy, INSERT, adirs=dirs), ((0.0, 0.0), (2.0, 0.0)), d5_lead_m=None)
+    assert got.refusals == [] and "case_a:approach_reverse" in got.warnings
+    back = rca.path_check(_plan(xy, INSERT, adirs=dirs, idirs=[1, -1]), ((0.0, 0.0), (2.0, 0.0)), d5_lead_m=None)
+    assert back.refusals == ["case_a:insert_reverse"]
+
+
 def test_the_old_path_refusal_keeps_its_first_reason():
     plan = _plan([(0.0, 0.0), (0.5, 0.0), (0.4, 0.0)], INSERT, adirs=[1, 1, -1])
     assert rca.path_refusal(plan, SEG) == "case_a:approach_reverse"

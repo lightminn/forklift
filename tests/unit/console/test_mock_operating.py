@@ -104,6 +104,18 @@ def test_the_pallet_on_the_forks_goes_where_the_truck_stands(rig):
     assert rig.ask("place", item="drop", id="D1", forks={"depth_m": 0.177})["reason"] == "invalid"
 
 
+def test_the_taped_gaps_move_the_pallet_sideways(rig):
+    rig.run(1.5)
+    assert rig.ask("place", item="pallet", id="P1", gaps={"left_m": 0.03, "right_m": 0.01})["reason"] == "pallet_not_registered"
+    at = rig.v.pose
+    ahead = geometry_of("bundled").axle_to_fork_tip_m + 0.2 + 0.15
+    rig.ask("place", item="pallet", id="P1", pose=[at.x_m + ahead * math.cos(at.yaw_rad), at.y_m + ahead * math.sin(at.yaw_rad), at.yaw_rad])
+    assert rig.ask("place", item="pallet", id="P1", gaps={"left_m": 0.03, "right_m": 0.01})["t"] == "ack"
+    rig.run(0.1)
+    got = rig.status()["placement"]["pallet"]["gaps"]
+    assert got["side_m"] == got["moved_m"] == pytest.approx(0.01, abs=2e-4)
+
+
 def test_both_placed_shows_the_route_and_clearing_removes_it(rig):
     rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
     rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2])

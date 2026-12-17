@@ -362,6 +362,7 @@ def _stage(xy, dirs=None):
 
 
 class _Loop:
+    core = SimpleNamespace(d5_bypassed=False)
     check_pallet_pose = (3.0, 0.0, 0.0)  # the assembly gives it S10-A's, a placing on the map its own
 
     def __init__(self):

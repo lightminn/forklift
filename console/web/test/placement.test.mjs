@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, forksFields, forksNote, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, forksFields, forksNote, gapsFields, gapsNote, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { runWarningRows } from "../js/realpanel.js";
 
@@ -56,6 +56,21 @@ test("the pallet on the forks: the depth goes in metres, and the page says to ba
   assert.equal(checkLine(s).text, "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요");
   delete s.placement.pallet.forks;
   assert.equal(checkLine(s).text, "차와 너무 가깝습니다");
+});
+
+test("the taped gaps: half their difference is the side error, 20 mm of it goes in", () => {
+  const s = base({ insert_follow: { on: true, why: null } });
+  assert.deepEqual(gapsFields(s, ["12", "30", "", ""]).gaps, { left_m: 0.012, right_m: 0.03 });
+  assert.deepEqual(gapsFields(s, ["12", "30", "200", "204"]).gaps, { left_m: 0.012, right_m: 0.03, face_left_m: 0.2, face_right_m: 0.204 });
+  for (const bad of [["12", "", "", ""], ["12", "30", "200", ""], ["x", "30", "", ""], ["12", "400", "", ""]]) assert.equal(gapsFields(s, bad), null);
+  assert.match(gapsNote(s, ["0", "40", "", ""]).text, /20\.0 mm · 20 mm 안/);
+  assert.equal(gapsNote(s, ["0", "41", "", ""]).tone, "bad");
+  s.placement.pallet.gaps = { moved_m: 0.009, tip_to_face_m: 0.22, moving_m: 0 };
+  assert.match(gapsNote(s, ["", "", "", ""]).text, /9 mm 옮겼습니다 · 시작하면/);
+  s.placement.pallet.gaps.tip_to_face_m = 1.2;
+  assert.match(gapsNote(s, ["", "", "", ""]).text, /120 cm/);
+  s.placement.pallet = null;
+  assert.equal(gapsFields(s, ["12", "30", "", ""]), null);
 });
 
 test("the registration on the forks warns when the insertion does not follow the SLAM", () => {
