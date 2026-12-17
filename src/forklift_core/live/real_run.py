@@ -1054,6 +1054,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
+    load_loop_modules()
     plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and not operating_:
         raise AssemblyRefused([f"check_plan:{plan.status}"])
@@ -2829,6 +2830,32 @@ def _transport_ends_run(run, now_ns: int) -> bool:
         run._settling = None
         return False
     return settled is False or now_ns - since >= RECORD_CLOSE_END_WAIT_S * 1e9
+
+
+# imported inside functions the loop can reach: read before its first tick, so a busy disk never holds a drive command
+# (one was seen read while driving, 2026-12-18); tests/unit/live/test_real_loop_modules.py walks the imports
+LOOP_MODULES = (
+    "concurrent.futures.process", "multiprocessing", "scipy.spatial",
+    "forklift_core.control.escape", "forklift_core.control.exit_prefix_exempt", "forklift_core.control.low_clearance",
+    "forklift_core.control.restart_confirm", "forklift_core.control.start_release", "forklift_core.control.stop_sweep",
+    "forklift_core.live.c_region", "forklift_core.live.insert_depth_real", "forklift_core.live.inside_free_gate",
+    "forklift_core.live.real_layer", "forklift_core.live.real_recognition", "forklift_core.live.recognition_worker",
+    "forklift_core.localization.insert_depth", "forklift_core.mission.occupied_dumps",
+    "forklift_core.perception.bundled_decision", "forklift_core.perception.bundled_pallet",
+    "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",
+    "forklift_core.perception.known_obstacles", "forklift_core.perception.near_field_tracking",
+    "forklift_core.perception.ransac_gpu", "forklift_core.planning.b_approach", "forklift_core.plant.port",
+)
+
+
+def load_loop_modules() -> None:
+    import importlib
+
+    for name in LOOP_MODULES:
+        try:
+            importlib.import_module(name)
+        except ImportError:  # an optional package that is not installed: its user says so where it is asked for
+            pass
 
 
 class RealRun:

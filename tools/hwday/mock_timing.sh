@@ -30,6 +30,9 @@ if ! "$PY" -c 'import pytest' 2> /dev/null && [ -d "$m/in/pylib" ]; then
   chmod +x "$m/python" && PY=$m/python
 fi
 "$PY" -c 'import pytest, yaml, numpy, websockets' || { echo "the Python lacks a module the mock day needs"; exit 2; }
+# the limits on the obstacle map's delay are the measured tree's, not the ones of when the day was packed (copy_day.sh
+# marks them measured as it did then); the rest is the day's registered truck and site
+rm -f "$m/in/config_real/obstacle_layer.yaml"
 cp -rT "$m/in/config_real" "$m/repo/config/real" || exit 2
 cd "$m/repo" || exit 2
 # the two scripts below write config/real under their folder and remove containers that mount it: this copy, no other

@@ -17,11 +17,13 @@ permission's job (plan D4), not the planner's.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from math import ceil, cos, floor, hypot, isfinite, sin, sqrt
 
 import numpy as np
+from forklift_core import kernels
 from forklift_core.planning.geometry import Bounds, Footprint, FootprintCollisionChecker, Rectangle
 
 
@@ -51,7 +53,9 @@ class OccupancyGrid:
         if not (isfinite(self.resolution_m) and self.resolution_m > 0):
             raise ValueError("resolution_m must be positive")
         object.__setattr__(self, "occupied", occupied)
-        object.__setattr__(self, "_clear_cells", _clear_radius_cells(occupied))
+        # the fast modes' table is the reference's, cell for cell (a judged batch run stays on ``reference``)
+        table = _clear_radius_cells if kernels.mode() == "reference" else _clear_radius_cells_fast
+        object.__setattr__(self, "_clear_cells", table(occupied))
 
     @property
     def half_diagonal_m(self) -> float:
@@ -60,6 +64,13 @@ class OccupancyGrid:
     def near_grid(self) -> OccupancyGrid | None:
         """The grid of ``near``; None without one."""
         return None if self.near is None else replace(self, occupied=self.near, near=None)
+
+    def with_near(self, near: np.ndarray | None) -> OccupancyGrid:
+        """This grid with its ``near`` view. The cells and their distance table are the same read-only arrays:
+        ``dataclasses.replace`` would make the table again (a quarter of the real layer's planning job)."""
+        out = copy.copy(self)
+        object.__setattr__(out, "near", near)
+        return out
 
     def cell_of(self, x_m: float, y_m: float) -> tuple[int, int]:
         return (
@@ -104,6 +115,24 @@ def _clear_radius_cells(occupied: np.ndarray) -> np.ndarray:
         j0, j1 = np.clip(j - k, 0, ny), np.clip(j + k + 1, 0, ny)
         count = table[i1, j1] - table[i0, j1] - table[i1, j0] + table[i0, j0]
         empty = count == 0
+        if not empty.any():
+            break
+        clear[empty] = k
+    return clear
+
+
+def _clear_radius_cells_fast(occupied: np.ndarray) -> np.ndarray:
+    """``_clear_radius_cells`` with the clipped indices replaced by slices of a sum padded with its edge values."""
+    nx, ny = occupied.shape
+    pad = CLEAR_LEVELS_CELLS[-1]
+    table = np.zeros((nx + 1, ny + 1), dtype=np.int64)
+    np.cumsum(np.cumsum(occupied, axis=0), axis=1, out=table[1:, 1:])
+    table = np.pad(table, ((pad, pad), (pad, pad)), mode="edge")
+    clear = np.full(occupied.shape, -1, dtype=np.int64)
+    for k in CLEAR_LEVELS_CELLS:
+        lo, hi = pad - k, pad + k + 1
+        i0, i1, j0, j1 = slice(lo, lo + nx), slice(hi, hi + nx), slice(lo, lo + ny), slice(hi, hi + ny)
+        empty = table[i1, j1] - table[i0, j1] == table[i1, j0] - table[i0, j0]
         if not empty.any():
             break
         clear[empty] = k
