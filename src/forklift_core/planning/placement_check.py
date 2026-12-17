@@ -139,3 +139,14 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
         reason = NO_ROUTE.get(stage, "no_route")
         item = "drop" if reason == "no_route_to_drop" else "pallet"
     return {"item": item, "state": "bad", "reason": reason, "move": None, "path": [], "status": plan.status}, plan
+
+
+def judge(*, spots: dict, first: str, truck, home, scene: dict) -> dict:
+    """The whole answer for the screen: both spots, then -- both placed and usable, the truck's place known -- the
+    mission's route from where it stands."""
+    planner = scene.get("planner")
+    got = {"path": [], **check_spots(spots, first, truck=truck, **scene)}
+    if got["state"] == "ok" and truck is not None and all(spots.get(k) is not None for k in ITEMS):
+        got, _plan = check_route(spots["pallet"], spots["drop"], truck, home, geometry=scene["geometry"],
+                                 bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner)
+    return got

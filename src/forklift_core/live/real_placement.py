@@ -1,0 +1,284 @@
+"""The operator's placement on a real run (docs/plans/2026-12-17-map-placement.md D1-D3, D6): where the pallet stands
+and where it goes, put on the survey map while the run goes on.
+
+S10-A is not touched: its bytes stay bound to the registration. A placed pallet is a registration like any other (the
+targets book, a new serial, the recognition range placed again), a placed drop moves the planning destination. Every
+call runs in the loop's own tick; only the file is written elsewhere (``site_placements.PlacementWriter``).
+"""
+
+from __future__ import annotations
+
+import math
+
+from forklift_core.live import site_placements as sp
+from forklift_core.mission.targets import Pose
+
+ITEMS = ("pallet", "drop")
+# the phases of a mission whose pallet stands at the drop (``MissionCore.refresh_targets``)
+PUT_DOWN = ("withdraw", "settle", "return_home", "home_settle", "complete")
+KIND_TEXT = {"bundled": "기본 제공 팔레트", "epal6": "유로 팔레트 EPAL 6", "t11_06": "T11 0.6배"}
+
+
+def surface_label(surface_m: float) -> str:
+    return "바닥" if surface_m == 0.0 else f"받침 {surface_m * 100:.0f} cm"
+
+
+class MapPlacement:
+    """What is placed now, the ``place`` request and what ``real_status`` says of it. ``kind`` / ``size`` / the two
+    support heights are the run's own until a run can change them (plan PR-7)."""
+
+    def __init__(self, *, pallet_id: str, drop_id: str, kind: str, size: tuple, pick_surface_m: float,
+                 drop_surface_m: float, drop_pose, site_pose=None, writer=None, saved=None, warning: str | None = None,
+                 judge=None):
+        self.pallet_id, self.drop_id, self.kind = str(pallet_id), str(drop_id), str(kind)
+        self.size = (float(size[0]), float(size[1]))
+        self.supports = [{"id": f"{item}_support", "item": item, "label": surface_label(float(h)), "surface_m": float(h)}
+                         for item, h in (("pallet", pick_surface_m), ("drop", drop_surface_m))]
+        self.rev = 0
+        self.pallet: dict | None = None
+        self.drop: dict | None = None if drop_pose is None else self._item("drop", drop_pose)
+        self.site_map: dict | None = None  # the picture's declaration, set by the CLI once the server has it
+        self._site_pose, self._saved, self._writer = site_pose, dict(saved or {}), writer
+        self._kept = dict(saved or {})  # what the file says: only what was placed or taken off on this map
+        self._put_down: list | None = None  # where the mission put the pallet, until the list has it
+        self._warn_due, self._warned = warning, None
+        self.judge, self._first = judge, "pallet"  # PlacementJudge on an operating run; the item placed last
+
+    # --- the items ---------------------------------------------------------------------------------------------
+    def _support(self, item: str) -> str:
+        return f"{item}_support"
+
+    def _item(self, item: str, pose) -> dict:
+        pose = [float(v) for v in pose]
+        pose[2] = math.remainder(pose[2], math.tau)
+        out = {"id": self.pallet_id if item == "pallet" else self.drop_id, "support": self._support(item), "pose": pose}
+        return {**out, "kind": self.kind} if item == "pallet" else out
+
+    def _save(self, item: str) -> None:
+        """``item`` as it is now; the other one stays as the file has it (S10-A's own pose is never written there)."""
+        it = self.pallet if item == "pallet" else self.drop
+        self._kept[item] = None if it is None else {k: it[k] for k in ("id", "kind", "support", "pose") if k in it}
+        if self._writer is not None:
+            self._writer.put(self._kept)
+
+    # --- the requests ------------------------------------------------------------------------------------------
+    def request(self, loop, msg: dict) -> tuple:
+        """``place``, after the loop's lease check: (refusal reason or None, the answer's fields)."""
+        if loop.core.commands.status in loop.MISSION_ACTIVE:
+            return "mission_active", {}
+        item, pose = msg["item"], msg["pose"]
+        if msg["id"] != (self.pallet_id if item == "pallet" else self.drop_id):
+            return "unknown_pallet" if item == "pallet" else "unknown_destination", {}
+        if msg.get("support", self._support(item)) != self._support(item) or msg.get("kind", self.kind) != self.kind:
+            return "unsupported", {}  # another kind or height needs another geometry (plan PR-7)
+        fields = {}
+        self._first = item
+        if item == "drop":
+            self.place_drop(loop, pose)
+        else:
+            why, fields = self.place_pallet(loop, pose)
+            if why is not None:
+                return why, {}
+        self._save(item)
+        return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision), **fields}
+
+    def place_pallet(self, loop, pose, *, source: str = "map") -> tuple:
+        """The pallet put at ``pose`` (None: taken off the map) and registered there: the range, what was seen under
+        the old one, the B way round and the start confirmation go in the same tick (plan 4)."""
+        from forklift_core.live.real_assembly import register_pallet
+
+        core, pid, rec = loop.core, self.pallet_id, loop.recognition
+        if core.targets.pallets[pid].state == "carried":
+            return "pallet_not_registered", {}  # on the forks: the field recovery first
+        ranges = None if rec is None else rec.s.ranges
+        if pose is None:
+            core.targets.take_off(pid)
+            self.pallet = None
+            if ranges is not None:
+                ranges.clear(pid)
+        else:
+            self.pallet = self._item("pallet", pose)
+            core.targets.place_again(pid)
+            register_pallet(core, pid, self.pallet["pose"])
+            if ranges is not None:
+                ranges.place(pid, self.pallet["pose"], source=source)
+        self._put_down = None
+        self.rev += 1
+        loop.check_pallet_pose = None if self.pallet is None else tuple(self.pallet["pose"])  # D6: the reference now
+        self._reckon(loop)
+        if rec is not None:
+            rec.placement_changed(pid)
+        core.b_preview = None
+        if loop.operator_start is not None:
+            loop.operator_start.void("placed")
+        if self.pallet is None:
+            loop.drop_registration(pid)
+            return None, {}
+        return None, {**self._register(loop)}
+
+    def _reckon(self, loop) -> None:
+        """The submit's run-time margin for what is placed now (D7)."""
+        if loop.mission_budget_of is not None and self.pallet is not None and self.drop is not None:
+            loop.mission_time_budget_s = float(loop.mission_budget_of(self.pallet["pose"], self.drop["pose"]))
+
+    def _register(self, loop) -> dict:
+        """The placed pallet's own (A) registration on the targets' revision of now."""
+        core, pid = loop.core, self.pallet_id
+        fields = loop._issue_registration(pid, int(core.targets.revision), tuple(self.pallet["pose"]))  # noqa: SLF001
+        self.pallet["register_serial"] = fields["register_serial"]
+        if loop.recognition is not None:
+            loop.recognition.note_origin(pid, "A", fields["register_serial"], fields["targets_revision"])
+        return fields
+
+    def place_drop(self, loop, pose) -> None:
+        """The drop put at ``pose`` (None: taken off). The pallet's registration, B / C included, stays: it carries the
+        list's new revision, and the start is confirmed again (plan D3)."""
+        self.drop = None if pose is None else self._item("drop", pose)
+        self.rev += 1
+        self._reckon(loop)
+        self._set_drop(loop)
+        if loop.operator_start is not None:
+            loop.operator_start.void("placed")
+
+    def _set_drop(self, loop) -> None:
+        tb, was = loop.core.targets, int(loop.core.targets.revision)
+        if tb.set_destination(self.drop_id, None if self.drop is None else Pose(*self.drop["pose"])):
+            loop.carry_registration(self.pallet_id, was)
+
+    # --- the run ----------------------------------------------------------------------------------------------
+    def restore(self, loop) -> None:
+        """Before the first tick: the placement the last run on this map left, else S10-A's own (a ``null`` in the file
+        is a spot taken off, not one never placed)."""
+        saved = self._saved
+        pallet = saved["pallet"] and saved["pallet"]["pose"] if "pallet" in saved else self._site_pose
+        if "drop" in saved:
+            self.place_drop(loop, saved["drop"] and saved["drop"]["pose"])
+        if pallet is None:
+            self.place_pallet(loop, None)
+        else:
+            self.place_pallet(loop, pallet, source="map" if "pallet" in saved else "site")
+        for item, it in (("pallet", self.pallet), ("drop", self.drop)):
+            if it is not None and item in saved:
+                it["restored"] = True  # put there in an earlier run: the page says so until it is placed again
+
+    def note(self, loop) -> None:
+        """Each tick before the ended mission is collected (the collection resets the mission's own facts, and an end on
+        the answering tick would lose them): the pallet the mission put down leaves its spot, its place kept."""
+        core = loop.core
+        if self.pallet is None or core.mission_kind == "B" or not self._is_put_down(core):
+            return
+        at = getattr(core, "placed_pallet", None)
+        if at is not None:
+            self._put_down = [float(v) for v in at["pose"]]
+        else:
+            self._put_down = None if self.drop is None else list(self.drop["pose"])
+        self._leave()
+
+    def _leave(self) -> None:
+        """Where the pallet stood is empty now, whatever the mission's end."""
+        self.pallet = None
+        self.rev += 1
+        self._save("pallet")
+
+    def tick(self, loop, t: float) -> None:
+        """Once a tick, before ``real_status``: a pallet taken off the forks by hand leaves the map, and after a mission
+        the placed spots are what the list says again."""
+        if self.pallet is not None and loop.core.targets.pallets[self.pallet_id].state in ("delivered", "unlocated"):
+            self._leave()
+        if loop.core.commands.status not in loop.MISSION_ACTIVE:
+            if self._put_down is not None:
+                self._deliver(loop)
+            self._follow(loop)
+        warning = self._warn_due or (None if self._writer is None else self._writer.warning)
+        self._warn_due = None
+        if warning is not None and warning != self._warned:
+            self._warned = warning
+            loop.warn(t, warning.split(":", 1)[0], {"detail": warning}, key="placements")
+        if self.judge is not None:
+            self._judge(loop, t)
+
+    def _judge(self, loop, t: float) -> None:
+        pallet = self.pallet and self.pallet["pose"]
+        seen = loop.core.targets.pallets[self.pallet_id]
+        if pallet is not None and seen.pose is not None and loop.registration_stage(self.pallet_id) in ("B", "C"):
+            pallet = [seen.pose.x_m, seen.pose.y_m, seen.pose.yaw_rad]  # where the camera found it
+        self.judge.tick(rev=self.rev, first=self._first, truck=loop.rear_in_map(),
+                        spots={"pallet": pallet, "drop": self.drop and self.drop["pose"]},
+                        idle=loop.core.commands.status not in loop.MISSION_ACTIVE,
+                        standing=loop.stand_since_ns is not None)
+        why, self.judge.failure = self.judge.failure, None
+        if why is not None:
+            loop.warn(t, "placement_check_failed", {"detail": why[1], "rev": why[0]}, key=("placement_check", why[0]))
+
+    @staticmethod
+    def _is_put_down(core) -> bool:
+        """Whether the adopted mission's pallet stands at the drop: the operator's ``settled``, or a phase past it."""
+        ms, settled, cmds = core.ms, getattr(core, "settled_at", None), core.commands
+        if cmds.adopted_id is None or cmds.adopted_id != cmds.mission_id:
+            return False  # before the adoption, or after the collection, the phase is the last mission's
+        return ms.phase in PUT_DOWN or (ms.phase == "lower" and settled is not None
+                                        and float(settled) >= float(ms.phase_started))
+
+    def _deliver(self, loop) -> None:
+        """The ended mission's pallet where it was put down. The list follows the lift only at a mission's end here, so
+        it has the pallet at its old spot still, or on the forks (an end while the withdraw is being planned)."""
+        tb, pid, pose = loop.core.targets, self.pallet_id, self._put_down
+        self._put_down = None
+        if tb.pallets[pid].state in ("available", "carried"):
+            tb.carried(pid)
+            tb.put_down(pid, Pose(*pose))
+        loop.drop_registration(pid)
+
+    def _follow(self, loop) -> None:
+        """A mission's end (a release, a docked destination) moved the list on: the operator's spots are the map's, so
+        they are written back, and the placed pallet is registered again on the revision of now."""
+        tb = loop.core.targets
+        self._set_drop(loop)
+        if (self.pallet is None or tb.pallets[self.pallet_id].state != "available"
+                or loop.registration_stage(self.pallet_id) != "A"):
+            return  # on the forks it has no spot; the camera's registration is judged by its own rules
+        at, want = tb.pallets[self.pallet_id].pose, Pose(*self.pallet["pose"])
+        if at != want or loop.registration_revision() != int(tb.revision):
+            from forklift_core.live.real_assembly import register_pallet
+
+            register_pallet(loop.core, self.pallet_id, self.pallet["pose"])
+            self._register(loop)
+
+    def close(self) -> bool:
+        """Whether the file's writer ended, the last state written."""
+        if self.judge is not None:
+            self.judge.close()
+        return self._writer is None or self._writer.close()
+
+    # --- real_status -------------------------------------------------------------------------------------------
+    def view(self, *, start_bypass=()) -> dict:
+        depth, width = self.size
+        return {"rev": self.rev, "pallet_id": self.pallet_id, "drop_id": self.drop_id, "default_kind": self.kind,
+                "kinds": [{"id": self.kind, "label": KIND_TEXT.get(self.kind, self.kind), "depth_m": depth,
+                           "width_m": width, "support": self._support("pallet")}],
+                "supports": [dict(s) for s in self.supports],
+                "pallet": None if self.pallet is None else dict(self.pallet),
+                "drop": None if self.drop is None else dict(self.drop),
+                # what a start without the camera needs on first (plan D5): the page turns it on, then confirms
+                "start_bypass": list(start_bypass), "check": None if self.judge is None else self.judge.check}
+
+    def map_view(self, rear) -> dict:
+        """``rear``: the rear-axle pose in the map, or None while the truck's place is not known."""
+        return {"pose": None if rear is None else dict(zip(("x_m", "y_m", "yaw_rad"), (float(v) for v in rear), strict=True)),
+                "site_map": None if self.site_map is None else dict(self.site_map)}
+
+
+def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=None) -> MapPlacement:
+    """The run's placement from its S10-A settings and, with a bundle root, the file the last run on this map left."""
+    from forklift_core.live import real_autonomy as ra
+
+    saved, warning, writer = {}, None, None
+    if bundle_root is not None and map_id:
+        saved, warning = sp.read_placements(bundle_root, map_id)
+        writer = sp.PlacementWriter(bundle_root, map_id)
+    return MapPlacement(pallet_id=cfg.pallet_id, drop_id=cfg.destination_id, kind=cfg.pallet_kind,
+                        size=(cfg.pallet_depth_m, cfg.pallet_width_m),
+                        pick_surface_m=ra.surface_value(cfg.pallet_surface_m) or 0.0,
+                        drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
+                        drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
+                        warning=warning, judge=judge)

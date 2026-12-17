@@ -31,6 +31,7 @@ export const REASONS = {
   "b_geometry_changed": "확인한 B 영역이 지금 값과 달라 시작하지 않았습니다 · 새로 그려진 영역을 보고 다시 확인하세요",
   // the real loop's other mission ends (10b-2, Codex impl round 2 P3: scanned from real_loop.py too)
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
+  "real:prepare:odometry_break": "출발 준비 중에 바퀴 읽기가 끊겨 지금 위치를 믿을 수 없습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다",
   "real:arm_failed": "보드가 출발 허가에 답하지 않아 시작하지 않았습니다 · 정지를 푼 뒤 다시 [시작]을 누르면 됩니다(팔레트와 내려놓을 자리는 그대로입니다)",
   "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 오래 서 있어 끝냈습니다",
   // PR-b 4+0: a stop the real truck could not replan from (the replans of the mission spent)
@@ -208,6 +209,12 @@ export const REASONS = {
   "prepare:known:blocked_by_pallet:": "다른 팔레트가 길을 막아 시작하지 못했습니다",
   "prepare:known:": "입력한 팔레트 위치로 시작하지 못했습니다",
   "s10_lifted": "운반 높이 도달 · 현장 복구 필요",
+  // docs/plans/2026-12-17-insert-follow-slam.md: the forks beside the pocket, or SLAM answers that never agree -- before
+  // the forks go in the truck only has to back off (the pallet and the drop stay placed), inside a person takes them out
+  "insert_side_margin:before": "포크가 포켓과 어긋나 넣기 전에 멈췄습니다 · 물러난 뒤 [시작]을 다시 누르면 됩니다",
+  "insert_side_margin:inside": "포크가 포켓 여유를 벗어나 멈췄습니다 · 사람이 포크를 빼 주세요",
+  "insert_slam_jump:before": "위치가 크게 튀어 포크를 넣기 전에 멈췄습니다 · 물러난 뒤 [시작]을 다시 누르면 됩니다",
+  "insert_slam_jump:inside": "포켓 안에서 위치가 크게 튀어 멈췄습니다 · 사람이 포크를 빼 주세요",
   "insert_end:": "삽입 끝 확인(정지·자세·포켓 깊이)에 실패해 들지 않았습니다 · 현장 복구 필요",
   "prepare:": "첫 구간을 준비하지 못했습니다",
   // lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md): refused before the start, or held raised
@@ -253,6 +260,9 @@ export function reasonText(code) {
   }
   const by = "prepare:known:blocked_by_pallet:";
   if (code.startsWith(by)) return { text: `${REASONS[by]} — ${code.slice(by.length).split(":")[0].split(",").join(", ")}`, code };
+  // a leg's failure mid-mission names them too (core.named_failure)
+  const leg = /(?:obstacle_live_plan_failed in (\w+)|slam_release_replan_failed): blocked_by_pallet:([^:]+):/.exec(code);
+  if (leg) return { text: `다른 팔레트가 ${{ transport: "운반 ", return_home: "귀환 " }[leg[1]] ?? ""}길을 막았습니다 — ${leg[2].split(",").join(", ")}`, code };
   const head = HEADS.find((h) => code.startsWith(h));
   return { text: head ? REASONS[head] : code, code };
 }

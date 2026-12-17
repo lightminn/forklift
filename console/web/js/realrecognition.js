@@ -55,7 +55,6 @@ export const WARN_TEXT = {
   b_reverse: "B 후진 포함",
   // plan 2026-12-17: the pallets seen beside the target
   other_pallet_close: "옆 팔레트 가까이 지남",
-  other_pallets_not_avoided_after_b: "삽입·운반 때는 옆 팔레트를 피하지 않음",
   fork_trial_nominal: "포크 공칭 기하",
   // 10b-3a: C's shortfalls (Codex impl round 1)
   c_unconfirmed: "C 형상 미확정",

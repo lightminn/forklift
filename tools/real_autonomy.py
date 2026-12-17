@@ -89,8 +89,7 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
     settings, planner, cap = rr.planning_settings(data, kin)
     try:
         if cfg.pallet_depth_m is None or cfg.pallet_width_m is None:
-            raise asm.AssemblyRefused(ra.s10a_refusal(cfg, map_id) + (["check_pallet_pose_unset"]
-                                                                       if cfg.check_pallet_pose is None else []))
+            raise asm.AssemblyRefused(ra.s10a_refusal(cfg, map_id))
         urdf = chassis_model_path(vehicle_path).parent / "forklift.urdf"
         geometry = rr.mission_geometry(urdf, cfg.pallet_depth_m, cfg.pallet_width_m)
         _, rear_offset, _ = rr.chassis_reference(urdf)
@@ -112,7 +111,8 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
     record.update(asm.assembly_record(core, cfg, {"planner": cap, "tracker": cap, "preview": cap}),
                   assembled=True, check_plan=plan.status, ready="not_ready:link:no_state (dry assembly)")
     written = _write(record, out)
-    return 0 if plan.success and written else 2
+    # nothing placed in the settings is no failure: it is placed on the operating console's map (map placement D7)
+    return 0 if (plan.success or plan.status == rr.NOT_PLACED) and written else 2
 
 
 def run_refused(device: str | None, out: Path | None) -> int:
@@ -298,7 +298,7 @@ def real_run_refused(args) -> list:
         if getattr(args, name) is None:
             out.append(f"real_needs_{name}")
     if args.duration_s is not None and not 0 < float(args.duration_s) <= 3600:
-        out.append("duration_s")  # PR-c2 C10: omitted is the computed session duration (real_run.session_duration)
+        out.append("duration_s")  # PR-c2 C10: omitted is an hour (real_run.session_duration)
     if args.out_dir is not None and os.path.lexists(args.out_dir):
         out.append("out_dir_exists")  # a run's record is never written over an earlier one
     out += _inputs_refused(real_inputs(args))
@@ -698,6 +698,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         imu_owner=args.imu_device is not None, depth=args.depth_config,
                         camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
                         insert_depth_check=args.insert_depth_check,
+                        insert_follow_slam=args.insert_follow_slam,
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
@@ -834,9 +835,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
             run.loop.camera_notice = {"missing": list(reset["missing"]), "still_missing": list(reset["still_missing"]),
                                       "why": reset["why"], "camera_off": bool(camera_off),
                                       "imu_off": bool(imu_off), "recognition_off": bool(recognition_off)}
-        # PR-c2 D3 / C10: the session's duration, fixed once the sources (the recognition feed) are known
-        held.duration = rr.session_duration(prep, recognition_on=sources.recognition is not None,
-                                            requested_s=None if args.duration_s is None else float(args.duration_s))
+        held.duration = rr.session_duration(requested_s=args.duration_s)  # PR-c2 C10
     except AssemblyRefused as err:
         from forklift_core.live import real_lift_plan as rlp
 
@@ -864,7 +863,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         return 2
     # step 9 (console): within what is left of the start, its late bind closed by the cancel flag
     cancel = threading.Event()
-    held.server = server = LiveServer(prep.channels, MediaStore(), prep.welcome, host=args.host, port=args.port,
+    store = MediaStore()
+    _console_map(prep, run, store)
+    held.server = server = LiveServer(prep.channels, store, prep.welcome, host=args.host, port=args.port,
                                       web_root=Path(args.web_root) if args.web_root else None, cancel=cancel,
                                       origin_hosts=real_origin_hosts(args))
     try:
@@ -912,6 +913,37 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         return EXIT_FAILED
 
 
+def _console_map(prep, run, store) -> None:
+    """The survey map for the console's map (docs/plans/2026-12-17-map-placement.md 4), made once before the session: the
+    teleop site map's own picture, put where the server serves it, its declaration in ``real_status.map``. A map that
+    cannot be drawn is a note: the run needs no picture. The truck's outline goes into the welcome with it."""
+    import numpy as np
+
+    from console.vehicle_outline import DLS08_MEASURED_CHASSIS
+
+    prep.welcome["capabilities"]["chassis"] = dict(DLS08_MEASURED_CHASSIS)
+    placement = getattr(run.loop, "placement", None)
+    if placement is None:
+        return
+    try:
+        import teleop_site_map as tsm
+
+        grid, occ = prep.map_grid, prep.occupancy
+        if grid is not None:
+            data, origin, res = np.asarray(grid.data), grid.origin, float(grid.resolution_m)
+        else:
+            data = np.where(np.asarray(occ.occupied).T, 100, 0).astype(np.int8)
+            origin, res = (occ.origin_x_m, occ.origin_y_m), float(occ.resolution_m)
+        h, w = data.shape
+        site = tsm.SiteMap(map_id=prep.map_id, registration_id=None, start_pose=tuple(prep.cfg.start_rear),
+                           origin_m=(float(origin[0]), float(origin[1])), resolution_m=res, width=int(w), height=int(h),
+                           png=tsm.encode_png(data), label=tsm.LABEL_SITE, source="site")
+        store.put_static(site.url, "image/png", site.png)
+        placement.site_map = site.declaration()
+    except Exception as err:  # noqa: BLE001 -- the page shows the truck and the spots without it
+        print(json.dumps({"map_picture": f"off: {type(err).__name__}: {err}"}), file=sys.stderr, flush=True)
+
+
 def _hub_gate(args, run) -> None:
     """A hub-started run (plan 2026-12-10-console-hub 3): the hand-over gate before the session's first act."""
     if getattr(args, "handover_gate", False):
@@ -937,12 +969,6 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
         now = time.monotonic_ns()
         run.start_session(now)
         record.put({"t": "session", "ns": now, **({} if duration is None else {"duration": duration})})
-        if duration is not None and duration.get("capped"):
-            try:  # PR-c2 D3: a computed duration over an hour starts with an hour -- shown and recorded
-                run.loop.warn(run.loop._t(now), "duration_capped",  # noqa: SLF001
-                              {"computed_s": duration["computed_s"], "applied_s": duration["applied_s"]})
-            except Exception as err:  # noqa: BLE001 -- the session row above holds the figures
-                end.setdefault("end_fields_error", f"duration_capped:{type(err).__name__}:{err}")
         try:  # PR-c2 4b: the full transport without row 4b's approval starts with that warning
             run.loop.start_warnings(run.loop._t(now))  # noqa: SLF001
             issues = getattr(run.loop, "inside_free_start_issues", None)
@@ -1489,6 +1515,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         full_transport=resolved_mode(args) == "full",
                         layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)),
                         insert_depth_check=getattr(args, "insert_depth_check", "off"),
+                        insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         prep = rr.prepare_run(paths, stop=stop)
@@ -1603,7 +1630,9 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     from console.live.server import LiveServer, MediaStore
 
     cancel = threading.Event()
-    held.server = server = LiveServer(prep.channels, MediaStore(), prep.welcome, host=args.host, port=args.port,
+    store = MediaStore()
+    _console_map(prep, run, store)
+    held.server = server = LiveServer(prep.channels, store, prep.welcome, host=args.host, port=args.port,
                                       web_root=Path(args.web_root) if args.web_root else None, cancel=cancel)
     left = rlt.HIL_STARTUP_MAX_S - (time.monotonic() - model_start)
     try:
@@ -1844,6 +1873,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "--replay")
     ap.add_argument("--stop-at-lift", action="store_true",
                     help="S10: the mission stops at the carry height (the replay's mode; PR-c2 C6)")
+    ap.add_argument("--insert-follow-slam", choices=("on", "off"), default="on",
+                    help="--run: with the pocket check bypassed, the registered pallet's insert follows the SLAM's "
+                         "corrections to its end (default), or holds one from before the pocket (off)")
     ap.add_argument("--insert-depth-check", choices=("off", "observe"), default="off",
                     help="--run: the insert-depth check observed on each insertion (B3, records and warnings only; "
                          "its files under --out-dir/insert_depth); a run argument so that no hashed file changes")

@@ -352,3 +352,21 @@ def test_a_reader_already_waiting_for_the_lock_answers_a_loss_raised_while_it_wa
         assert not t.is_alive() and out["gen"] > before, out
         if read == "samples":
             assert out["lost"] == "device_removed"
+
+
+def test_the_raw_gyro_is_kept_only_while_asked_and_judged_by_nothing():
+    src = ImuSource(load_imu_source_config(), operating=False, now_ns=lambda: 7 * MS)
+    src.push(1 * MS, "g", 10, "hardware_clock", (0.1, 0.2, 0.3))
+    assert src.drain_gyro() == []
+    src.keep_gyro(True)
+    src.push(2 * MS, "g", 20, "hardware_clock", (0.1, 0.2, 0.3))
+    src.push(None, "g", None, "hardware_clock", (0.0, 0.0, 0.4))
+    assert src.drain_gyro() == [(2 * MS, 20, 0.1, 0.2, 0.3), (7 * MS, None, 0.0, 0.0, 0.4)] and src.drain_gyro() == []
+    src.keep_gyro(True)  # asked again: nothing lost
+    for k in range(src.GYRO_KEPT + 5):
+        src.push(k, "g", k, "hardware_clock", (0.0, 0.0, 0.0))
+    got = src.drain_gyro()
+    assert len(got) == src.GYRO_KEPT and got[0][0] == 5
+    src.keep_gyro(False)
+    src.push(3 * MS, "g", 30, "hardware_clock", (0.1, 0.2, 0.3))
+    assert src.drain_gyro() == [] and src.counts["gyro"] == 1 + 2 + src.GYRO_KEPT + 5 + 1
