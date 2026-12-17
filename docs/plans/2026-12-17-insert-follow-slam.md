@@ -159,3 +159,44 @@ standing, the encoders' speed bound is 0.017 m/s either way, over the 0.0169 the
    (``way_left_m``): in the insert it is depth the forks fall short by, out of the 16 mm reserve.
 
 Codex on 3 (taken): P2 the way left was the nearest there had been, so a truck a correction moved 40 mm back still ended there.
+
+### The judging run (29706: play +-0.0585, no entry, operating only, once on the model)
+
+The insert passed: at the lift the fork tips stood 32.2 mm beside the pallet's axis and 25.6 mm at its face, true pose (margin 45 mm). Runs to
+the lift: no play 6 mm (29628), the entry 0.0585 24 mm (29629); without this change 172 mm, 6's table.
+
+The mission then ended in the transport, ``cusp_off_tolerance``, at the third miss of its first cusp, as 29597 (the same play and no entry,
+without this change) had:
+
+| run | first miss | second | third |
+|---|---|---|---|
+| 29706, with this change | 25.2 cm, -11.2 deg | 3.6 cm, -4.8 deg | 5.6 cm, -6.0 deg |
+| 29597, without | 8.4 cm, -7.1 deg | 16.6 cm, -9.5 deg | 1.7 cm, -3.4 deg |
+| 29601, without, entry 0.045 | 5.3 cm, -2.8 deg | none, put down | |
+
+The play left uncompensated is judged the main cause: it keeps the curvature the truck can reach under the planner's limit. On 29706's first
+arc the truck turned 0.264 /m (true pose) where the steering read 0.358 and the plan may ask 0.362; the limit less the play is 0.269. In the
+last replan the turn it fell short by (0.105 rad) is the heading it missed the cusp by. The map pose was within 0.14 deg at each stop. What
+the follower, the steering's reversal in the play and the end rule add was not separated, nor was this change's resumed speed, which runs in
+the transport too; the same end without it says it is not needed for it. The planned curvature is not lowered for this (lead): the play is
+measured on day 1 and compensated.
+
+### The compensation stops before the pallet
+
+With the entry exactly the play the tips stood 24 mm off (29629), without this change 8 mm (29600). Once each:
+
+| entry | without this change | with it |
+|---|---|---|
+| none | 172 mm (29597) | 32 mm (29706) |
+| 0.045 | 35 mm (29601) | 5 mm (29709) |
+| 0.0585, exact | 8 mm (29600) | 24 mm (29629) |
+| no play, none | 0 mm (29586) | 6 mm (29628) |
+
+It is not the SLAM: in 29629's insert it was 3 mm and 0.04-0.24 deg off, and the truck itself had the tips 30 mm off. The wheels stood at
++0.026 rad for five seconds while the motor went from +0.04 to -0.04: no half was added. The compensation leaves the pocket phases out (its
+plan's D4: from 1.2 m before the approach's end, and the insert). Held, hardly any steering is asked there; followed, the steering goes
+through the bare play. So it is not corrected twice either, and the 0.60 m lookahead is not what is late.
+
+``play_comp.py``, 108 starts, the recorded SLAM error, tips median / 90 % / max mm: the compensation off there, as now, 11 / 25 / 32 (12 at 24
+or more), on 4 / 8 / 12; the entry 0.045 on this play 4 / 9 / 15; 0.045 on a truck with no play 7 / 12 / 17. With the SLAM leaning 10 mm for
+seconds 28 / 53 / 80 and 22 / 45 / 70. Leaving it on where the docking follows the SLAM is the next small change.
