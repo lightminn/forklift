@@ -201,6 +201,11 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_RESET_OTHER 4u
 
 /* Every hardware value is required; there are no defaults (CONTRIBUTING 6). */
+/* An image with the multi-turn lift also has the open-loop press; the operating images have it without (board CMake). */
+#if defined(FW_CORE_LIFT_MULTITURN) && !defined(FW_CORE_LIFT_OPEN)
+#define FW_CORE_LIFT_OPEN 1
+#endif
+
 #if defined(FW_CORE_LIFT_MULTITURN)
 /* Lift L2a-1 (docs/plans/2026-12-08-lift-l2a-multiturn-control.md 2.2-2.3), compiled only into an image whose
    vehicle.yaml lift has turns_per_m, count_sign, duty_sign and travel_m measured, the HIL image and the host model:
@@ -210,11 +215,15 @@ typedef struct {
     int8_t count_sign;  /* +1: the count rises as the forks rise */
     float min_m, max_m; /* travel_m: DRIVE targets are clipped to it; the range fault is 5 mm outside */
 } lift_axis_config;
+#endif
 
+#if defined(FW_CORE_LIFT_OPEN)
 /* Lift L2a-2 (plan 3): a DEGRADE arming whose lift the sensor cut lowers the forks open loop while the operator holds
    L1 (DRIVE flags LINK_DRIVE_FLAG_LIFT_LOWER), one press at most press_max_ms, stopped at the bottom by the H current
    (>= bottom_a for bottom_ms) or, while the count is valid, by a count that stands (|change| <= stall_counts over
-   stall_window_ms, judged from stall_after_ms into the press). Read only with the multi-turn lift on. */
+   stall_window_ms, judged from stall_after_ms into the press). Since the lift-by-drive-time plan (2026-12-17) also on
+   a single-turn image (FW_CORE_LIFT_OPEN, duty 0: off), and raising (LINK_DRIVE_FLAG_LIFT_RAISE) by the same press:
+   the same cap and deadline, but no bottom current -- a loaded raise passes that level. */
 typedef struct {
     float duty;               /* the logical down duty's size (before duty_sign); <= lift_pi.out_max */
     uint32_t press_max_ms;    /* one press's cap, <= 10 s */
@@ -223,6 +232,8 @@ typedef struct {
     uint32_t stall_after_ms;  /* the count's judgement starts this far into a press (the motor's start) */
     uint32_t stall_window_ms; /* the count must move more than stall_counts over each such window */
     uint32_t stall_counts;
+    float raise_duty;         /* the logical up duty's size; 0: no raising; <= lift_pi.out_max */
+    int8_t sign;              /* on top of duty_sign[H], which a single-turn image leaves at +1 */
 } lift_lower_config;
 #endif
 
@@ -242,7 +253,9 @@ typedef struct {
     kth_turns_config lift_turns;  /* v4: the lift's multi-turn counter (lift multi-turn plan 2.1, FW_LIFT_*) */
 #if defined(FW_CORE_LIFT_MULTITURN)
     lift_axis_config lift_axis; /* lift L2a-1: the lift's position from the multi-turn count (FW_LIFT_*) */
-    lift_lower_config lift_lower; /* lift L2a-2: DEGRADE L1 open-loop lowering */
+#endif
+#if defined(FW_CORE_LIFT_OPEN)
+    lift_lower_config lift_lower; /* lift L2a-2: a cut lift's open-loop lowering and raising */
 #endif
     uint32_t vehicle_calibration; /* v4: the short calibration id STATE carries (FW_VEHICLE_CALIBRATION_ID_U32) */
     float steer_rate_max;        /* rad/s */
@@ -372,9 +385,11 @@ typedef struct drive {
                           FW_CORE_LIFT_MULTITURN, the lift's position, validity and range (L2a-1) */
 #if defined(FW_CORE_LIFT_MULTITURN)
     float lift_mt_m; /* the last valid multi-turn position, held in lift.position while invalid */
-    /* L2a-2: the DEGRADE L1 lowering (plan 3) */
+#endif
+#if defined(FW_CORE_LIFT_OPEN)
+    /* L2a-2: a cut lift's open-loop press (plan 3), down or up */
     bool lift_off_asked;      /* this DEGRADE ARM switched the lift off (LINK_ARM_LIFT_OFF): no lowering */
-    bool lower_on;            /* the last accepted DRIVE asked to lower */
+    int8_t lower_on;          /* the last accepted DRIVE's press: -1 lower, +1 raise, 0 none */
     bool lower_stopped;       /* this press ended (cap, bottom): H off until a DRIVE without the bit */
     uint64_t lower_since_us;  /* this press's first DRIVE */
     bool lower_i_on;          /* the H current is at the bottom level, since lower_i_since_us */

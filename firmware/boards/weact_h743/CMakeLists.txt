@@ -174,6 +174,13 @@ endif()
 if(FW_LIFT_MT)
     target_compile_definitions(fw_core_arm PUBLIC FW_CORE_LIFT_MULTITURN=1)
 endif()
+# Lift by drive time (plan 2026-12-17 2): every image that takes DRIVE can raise and lower a lift without its sensor.
+# The bench and commissioning images never take DRIVE and keep the core they had.
+set(FW_LIFT_OPEN 0)
+if(NOT FW_BENCH AND NOT FW_BUILD STREQUAL "commission")
+    set(FW_LIFT_OPEN 1)
+    target_compile_definitions(fw_core_arm PUBLIC FW_CORE_LIFT_OPEN=1)
+endif()
 
 set(BOARD_SOURCES
     ${BOARD_DIR}/startup_stm32h743.S
@@ -272,6 +279,7 @@ target_include_directories(fw SYSTEM PRIVATE ${TP}/cmsis_core/CMSIS/Core/Include
                                                ${TP}/cmsis_device_h7/Include)
 target_compile_definitions(fw PRIVATE STM32H743xx FW_BUILD_${FW_BUILD}=1 FW_LINK_${FW_LINK_UPPER}=1)
 target_compile_definitions(fw PRIVATE FW_LIFT_MT_GATE=${FW_LIFT_MT}) # lift L2a-1: board_config.c checks the header
+target_compile_definitions(fw PRIVATE FW_LIFT_OPEN_GATE=${FW_LIFT_OPEN}) # the build tag lift=ol
 if(FW_TEST_IWDG_STALL)
     target_compile_definitions(fw PRIVATE FW_TEST_IWDG_STALL_S=${FW_TEST_IWDG_STALL})
 endif()

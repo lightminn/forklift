@@ -26,6 +26,9 @@
    Before the limits tag, whose tokens the tools read as the string's suffix (lim=lr1, sa1, bench16) */
 #if defined(FW_LIFT_MT_GATE) && FW_LIFT_MT_GATE
 #define FW_LIFT_TAG " lift=mt"
+#elif defined(FW_LIFT_OPEN_GATE) && FW_LIFT_OPEN_GATE
+/* lift by drive time (plan 2026-12-17): the single-turn image that raises and lowers a lift without its sensor */
+#define FW_LIFT_TAG " lift=ol"
 #else
 #define FW_LIFT_TAG ""
 #endif

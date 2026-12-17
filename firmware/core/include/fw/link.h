@@ -29,6 +29,9 @@
 /* lift L2a-2 (plan 3): lower the forks open loop while held, only in a DEGRADE arming whose lift the sensor cut, on
    a multi-turn lift image; every other image and state refuses it as bad_value */
 #define LINK_DRIVE_FLAG_LIFT_LOWER 0x02u
+/* lift by drive time (docs/plans/2026-12-17-lift-by-drive-time.md 2): raise them the same way and under the same
+   conditions; never with LIFT_LOWER or LIFT_HOLD */
+#define LINK_DRIVE_FLAG_LIFT_RAISE 0x04u
 
 typedef struct {
     float left_wheel_rad_s, right_wheel_rad_s, steering_rad, lift_m;

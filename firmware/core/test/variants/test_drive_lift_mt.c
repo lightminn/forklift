@@ -435,7 +435,7 @@ static void lift_lower_is_refused_outside_a_cut_degrade_lift(void)
     send(lower_msg(dg_seq++, LOWER | LINK_DRIVE_FLAG_LIFT_HOLD));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
     /* an undefined bit */
-    send(lower_msg(dg_seq++, 0x04u));
+    send(lower_msg(dg_seq++, 0x08u));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
     send(lower_msg(dg_seq++, LOWER));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
@@ -657,6 +657,32 @@ static void lift_lower_config_validity(void)
     cfg.lift_lower = (lift_lower_config){0};
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
+    cfg.lift_lower.raise_duty = cfg.lift_pi.out_max * 1.01f;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.sign = 0;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+}
+
+/* lift by drive time (plan 2026-12-17 2): the raising press, on the multi-turn image */
+static void lift_raises_like_it_lowers_but_for_the_current(void)
+{
+    for (int dsign = 1; dsign >= -1; dsign -= 2) {
+        lower_world(dsign);
+        uint16_t seq = dg_seq;
+        int64_t from = mt_cnt;
+        in.adc_raw[DRIVE_CH_H] = adc_for(0.8); /* a loaded raise: over the bottom current, no stop */
+        lower_run(1000, LINK_DRIVE_FLAG_LIFT_RAISE, &seq, true);
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        CHECK(!out.drvoff[DRIVE_CH_H]);
+        CHECK_NEAR(out.duty[DRIVE_CH_H], cfg.lift_lower.raise_duty * (float)cfg.duty_sign[DRIVE_CH_H], 1e-6);
+        CHECK(mt_cnt > from + 500);
+        in.adc_raw[DRIVE_CH_H] = 0;
+        send(lower_msg(seq++, 0));
+        CHECK(h_off());
+        dg_seq = seq;
+    }
 }
 
 int main(void)
@@ -680,5 +706,6 @@ int main(void)
     lift_lower_never_below_the_bottom();
     lift_lower_starts_with_the_wheels_at_zero();
     lift_lower_config_validity();
+    lift_raises_like_it_lowers_but_for_the_current();
     return FW_TEST_RESULT();
 }

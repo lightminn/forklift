@@ -24,7 +24,7 @@ from forklift_core.plant.kinematics import RealDrive, RealKinematics
 from forklift_core.plant.mcu_host import Blocked, McuLinkHost
 from forklift_core.plant.real_vehicle import DriveRefusal, RearDrive
 
-LIFT_MODES = ("target", "keep", "lower")  # lower: DEGRADE L1 open-loop lowering (lift L2a-2)
+LIFT_MODES = ("target", "keep", "lower", "raise")  # lower, raise: open loop, the lift cut by its sensor (L2a-2)
 
 
 @dataclass(frozen=True)
@@ -121,7 +121,7 @@ class RealPlantPort:
     def _movable(self, lift_m: float, lift_mode: str) -> bool | None:
         if not self.lift_motion_counts:
             return None
-        if lift_mode in ("keep", "lower"):
+        if lift_mode in ("keep", "lower", "raise"):
             return True
         s = self.host.state
         measured = None if s is None or not math.isfinite(s.lift_m) else float(s.lift_m)
@@ -131,7 +131,7 @@ class RealPlantPort:
                 movable: bool | None = ...) -> PortResult:
         movable = self._movable(lift_m, lift_mode) if movable is ... else movable
         out = self.host.drive(rear, lift_m, lift_mode == "keep", expires_ns, now_ns, movable=movable,
-                              lift_lower=lift_mode == "lower")
+                              lift_lower=lift_mode == "lower", lift_raise=lift_mode == "raise")
         if isinstance(out, Blocked):
             return PortResult("blocked", out.reason)
         return PortResult("queued", seq=self.host.last_queued_seq)
@@ -175,8 +175,8 @@ class RealPlantPort:
         epoch, q, lift_m, lift_mode, old_expires = self._intent
         if lift is not None:
             lift_m, lift_mode = lift
-        elif lift_mode == "lower":
-            lift_mode = "keep"  # a composed frame never lowers: lowering is only ever the pressed command's own frame
+        elif lift_mode in ("lower", "raise"):
+            lift_mode = "keep"  # a composed frame never moves the lift open loop: only the pressed command's own does
         # The intent's own lifetime bounds the composed frame: a zero or a lift target never extends the decision
         # it is composed from (Codex 4a' impl P1-3); a longer life is a new decision through command().
         expires = min(int(expires_ns), int(old_expires))
