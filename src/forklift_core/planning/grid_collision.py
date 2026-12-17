@@ -18,7 +18,7 @@ permission's job (plan D4), not the planner's.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import ceil, cos, floor, hypot, isfinite, sin, sqrt
 
 import numpy as np
@@ -35,6 +35,9 @@ class OccupancyGrid:
     resolution_m: float
     occupied: np.ndarray  # bool (nx, ny)
     version: int = 0
+    # the cells still occupied with far hits grown as from near (``ObstacleGrid.near_occupied``), for the plan worker's
+    # second try (plan 2026-12-17-far-growth-replan); None: none (the simulation's grids)
+    near: np.ndarray | None = field(default=None, repr=False, compare=False)
     _clear_cells: np.ndarray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -53,6 +56,10 @@ class OccupancyGrid:
     @property
     def half_diagonal_m(self) -> float:
         return self.resolution_m * sqrt(2) / 2
+
+    def near_grid(self) -> OccupancyGrid | None:
+        """The grid of ``near``; None without one."""
+        return None if self.near is None else replace(self, occupied=self.near, near=None)
 
     def cell_of(self, x_m: float, y_m: float) -> tuple[int, int]:
         return (

@@ -65,6 +65,61 @@ def test_a_leg_is_asked_again_tight_only_on_a_retry_status(monkeypatch, kind, pl
         assert out["result"].status == "tight_ok"
 
 
+def _far_and_near():
+    far, near = np.ones((4, 4), bool), np.zeros((4, 4), bool)
+    return OccupancyGrid(0.0, 0.0, 0.05, far, near=near)
+
+
+@pytest.mark.parametrize("status,near_on,asked", [("invalid_goal", None, True), ("straight_collision", None, True),
+                                                  ("no_path", None, False), ("invalid_start", None, False),
+                                                  ("no_path", ("invalid_goal", "no_path"), True)])
+@pytest.mark.parametrize("helps", [True, False])
+def test_a_leg_a_far_walls_growth_blocks_is_asked_once_on_the_near_grid(monkeypatch, status, near_on, asked, helps):
+    """docs/plans/2026-12-17-far-growth-replan.md: the second try's grid has far hits grown as from near; its path is
+    taken and named, and without one the first answer stands."""
+    grid, calls = _far_and_near(), []
+
+    def fake(*args, **kwargs):
+        calls.append(kwargs)
+        ok = helps and not kwargs["occupancy"].occupied.any()
+        return SimpleNamespace(status="success" if ok else status, success=ok)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", fake)
+    out = pw._run("leg", {"kind": "transport", "args": ("sc", "start"), "kwargs": {"occupancy": grid, "deadline": 5.0},
+                          **({} if near_on is None else {"near_on": near_on})})
+    assert len(calls) == (2 if asked else 1)
+    if asked:
+        assert not calls[1]["occupancy"].occupied.any() and calls[1]["occupancy"].near is None and calls[1]["deadline"] == 5.0
+    assert out["result"].success is (asked and helps)
+    assert out.get("near_growth") == (status if asked and helps else None)
+
+
+def test_a_leg_on_a_grid_without_its_near_one_is_as_before(monkeypatch):
+    calls = []
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg",
+                        lambda *a, **k: calls.append(k) or SimpleNamespace(status="invalid_goal", success=False))
+    out = pw._run("leg", {"kind": "transport", "args": (), "kwargs": {"occupancy": OccupancyGrid(
+        0.0, 0.0, 0.05, np.ones((4, 4), bool))}})
+    assert len(calls) == 1 and set(out) == {"result", "tight"}
+
+
+def test_a_mission_plan_a_far_walls_growth_blocks_is_asked_once_on_the_near_grids(monkeypatch):
+    grid, calls = _far_and_near(), []
+
+    def fake(*args, **kwargs):
+        calls.append(kwargs)
+        kwargs["trace"].append(len(calls))
+        ok = not kwargs["occupancy"].occupied.any()
+        return SimpleNamespace(status="success" if ok else "transport:invalid_goal", success=ok)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport", fake)
+    out = pw._run("plan_transport", {"args": (), "kwargs": {
+        "trace": [], "occupancy": grid, "docking_occupancy": grid, "stage_occupancy": {"later": grid, "insert": None}}})
+    assert out["result"].success and out["near_growth"] == "transport:invalid_goal" and out["trace"] == [2]
+    assert not calls[1]["docking_occupancy"].occupied.any()
+    assert not calls[1]["stage_occupancy"]["later"].occupied.any() and calls[1]["stage_occupancy"]["insert"] is None
+
+
 def test_an_unknown_job_is_refused():
     with pytest.raises(ValueError):
         pw._run("plan_everything", {})

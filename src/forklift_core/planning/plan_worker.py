@@ -11,6 +11,8 @@ Jobs (each a module-level planner and a copy of its arguments):
   arguments comes back filled.
 - ``leg``: ``plan_transport_leg`` or ``plan_return_leg``, then once more with the tight arguments when the first
   status is one of ``retry_on`` -- the caller's own fallback, run here so both share one deadline.
+  Both, when they plan nothing on the obstacle grid, are asked once more on the grid's ``near`` one when it carries it
+  (the real layer's: a far wall grown as from near); the answer then says so (``near_growth``: the first status).
 - ``dock``: ``scan_docking.dock(*args, **kwargs)`` and its wall time (real-time plan D9b).
 - ``next_pick``: ``next_pick.recommend(payload["snapshot"])`` and its wall time (CT-2 D2).
 - ``placement_check``: ``placement_check.judge(**payload)``, what is placed on the operating console's map judged and the
@@ -78,6 +80,23 @@ def _scene(path: str) -> dict:
         return pickle.load(handle)
 
 
+# the failures a far wall's growth makes (plan 2026-12-17-far-growth-replan); ``no_path`` only where the caller says so
+# (``near_on``): its search costs its time twice
+NEAR_ON = ("invalid_goal", "straight_collision")
+
+
+def near_kwargs(kwargs: dict) -> dict | None:
+    """``kwargs`` with every grid that carries its ``near`` one replaced by it; None when none does."""
+    def has(grid):
+        return getattr(grid, "near", None) is not None
+
+    out = {key: kwargs[key].near_grid() for key in ("occupancy", "docking_occupancy") if has(kwargs.get(key))}
+    stages = kwargs.get("stage_occupancy")
+    if stages and any(has(g) for g in stages.values()):
+        out["stage_occupancy"] = {k: g.near_grid() if has(g) else g for k, g in stages.items()}
+    return {**kwargs, **out} if out else None
+
+
 def _run(name: str, payload: dict):
     from forklift_core.planning import pallet_mission as pm
 
@@ -87,6 +106,13 @@ def _run(name: str, payload: dict):
         kwargs = dict(payload["kwargs"])
         trace = kwargs.get("trace")
         result = pm.plan_transport(*payload["args"], **kwargs)
+        near = None if getattr(result, "success", True) else near_kwargs(kwargs)
+        if near is not None:
+            if trace is not None:
+                near["trace"] = []
+            again = pm.plan_transport(*payload["args"], **near)
+            if again.success:
+                return {"result": again, "trace": near.get("trace"), "near_growth": result.status}
         return {"result": result, "trace": trace}
     if name == "plan_approach":  # 10b-2: B's approach alone
         from forklift_core.planning import b_approach as ba
@@ -94,7 +120,15 @@ def _run(name: str, payload: dict):
         kwargs = dict(payload["kwargs"])
         trace = kwargs.get("trace")
         got = ba.plan_approach(*payload["args"], **kwargs)
-        return {"result": got.plan, "trace": trace,
+        near = None if getattr(got.plan, "success", True) else near_kwargs(kwargs)
+        near_from = None
+        if near is not None:
+            if trace is not None:
+                near["trace"] = []
+            again = ba.plan_approach(*payload["args"], **near)
+            if again.plan.success:
+                got, trace, near_from = again, near.get("trace"), got.plan.status
+        return {"result": got.plan, "trace": trace, **({} if near_from is None else {"near_growth": near_from}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
                       # plan 2026-12-17: only with other pallets seen, so an answer without them is as before
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),
@@ -108,6 +142,13 @@ def _run(name: str, payload: dict):
             first_backoff = getattr(result, "start_backoff", None)
             result = fn(*payload["tight_args"], **payload["tight_kwargs"])
             tight = True
+        near = (near_kwargs(payload["kwargs"]) if not getattr(result, "success", True)
+                and result.status in payload.get("near_on", NEAR_ON) else None)
+        near_from = None
+        if near is not None:  # a far wall grown for its range is in the way: once as it looks from near
+            again = fn(*payload["args"], **near)
+            if again.success:
+                result, tight, near_from = again, False, result.status
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
         from forklift_core.planning.path_compare import same_as_answer
@@ -116,7 +157,7 @@ def _run(name: str, payload: dict):
         until = payload["kwargs"].get("deadline")
         late = isinstance(until, float) and time.monotonic() >= until and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
-        return {"result": result, "tight": tight,
+        return {"result": result, "tight": tight, **({} if near_from is None else {"near_growth": near_from}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
                 **same_as_answer(result, payload.get("same_as"))}
     if name == "placement_check":

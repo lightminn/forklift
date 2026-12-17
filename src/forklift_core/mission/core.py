@@ -2046,6 +2046,7 @@ class MissionCore:
                                                     retry_on=("invalid_start", "no_path"),
                                                     extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
                     obstacle["deadline"] = None
+                    payload["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # plan 2026-12-17 far growth
                     self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
                                   ctx={"turnaround": bool(options.return_turnaround and ms.phase == "return_home")})
                 phase_ = ms.phase
@@ -11732,6 +11733,8 @@ class MissionCore:
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
+        if ok and isinstance(value, dict) and value.get("near_growth"):
+            record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
         if p.site == "prepare":
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
