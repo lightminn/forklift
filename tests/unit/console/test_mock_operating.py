@@ -319,3 +319,13 @@ def test_a_stop_or_the_control_given_up_ends_the_wait(rig, end):
     rig.run(3.0)
     s = rig.status()
     assert s["operator_wait"] is None and s["mission"]["status"] == "failed" and rig.v.pose == at
+
+
+def test_a_truck_with_no_recovery_record_takes_no_mission_before_the_forks_are_seen_free():
+    rig = Rig(camera=False, first_start=True)
+    cid = rig.status()["field_recovery"]
+    assert rig.ask("mission_submit", pallet_id="P1", destination_id="D1")["reason"] == "recovery_required"
+    assert rig.ask("recovery", recovery_id=cid + 1, action="done")["reason"] == "stale_recovery"
+    assert rig.ask("recovery", recovery_id=cid, action="done")["t"] == "ack"
+    assert rig.status()["field_recovery"] is None
+    assert Rig().status()["field_recovery"] is None

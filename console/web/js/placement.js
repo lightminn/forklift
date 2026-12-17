@@ -302,6 +302,12 @@ function stepOf(ctx) {
   }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
+  // open on a truck that has no record yet (its first run) and after a run that ended with the forks in: before the
+  // rearm and the place, which it asks for anew
+  if (Number.isInteger(status.field_recovery)) {
+    return step("recovery", 2, "포크가 비어 있는지 보세요", { tone: "bad", buttons: [{ do: "recovery", label: "현장 복구 완료", primary: true }],
+      text: "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요 · 처음 켰을 때와 지난 작업이 중간에 끝났을 때 나옵니다" });
+  }
   if ((status.mode === "STOPPED" || status.permit?.state === "LATCHED") && !startRearms(status)) {
     return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
   }
@@ -364,6 +370,7 @@ export function pressKey(name, status, gens, targets) {
     return JSON.stringify([checksKey(status, gens, reg, palletConfirmTexts(status, reg) ?? []), reg?.pose, placementOf(status)?.drop]);
   }
   if (name === "rearm") return JSON.stringify([...base, status.control_gen, gens.control_gen]);
+  if (name === "recovery") return JSON.stringify([...base, status.field_recovery]);
   if (name === "confirm" || name === "reject") return JSON.stringify([...base, answerKey(status)]);
   const p = placementOf(status);
   return JSON.stringify([...base, p?.rev, ...(name === "move" ? [p?.check?.item, p?.check?.pose, p?.check?.move] : [])]);

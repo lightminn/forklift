@@ -369,7 +369,7 @@ export const REJECT = {
   unsupported: "이 차량이 지원하지 않는 요청입니다",
   stopping: "차가 멈추는 중입니다",
   scene_damaged: "장면이 손상되어 자동 작업을 받지 않습니다 · 장면 초기화가 필요합니다",
-  recovery_required: "포크가 팔레트 안에 있거나 위치 고정 중이라 받을 수 없습니다 · 수동 복구를 먼저 하세요",
+  recovery_required: "앞 작업이 정리되지 않아 받을 수 없습니다 · 포크가 팔레트에서 빠져 있는지 보고, 화면에 [현장 복구 완료]가 있으면 누르세요",
   cargo_held: "포크에 팔레트가 실려 있습니다",
   relocalize_required: "현장 복구 뒤 위치를 다시 확인해야 받을 수 있습니다",
   localization_lost: "위치 추정 준비 중입니다",
