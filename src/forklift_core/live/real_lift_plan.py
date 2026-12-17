@@ -12,7 +12,7 @@ Everything else is a warning and the job is tried.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from forklift_core.mission import lift_plan as LP
 
@@ -100,6 +100,47 @@ def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float
     return RealLift(plan=plan, record=record, warnings=[warning])
 
 
+@dataclass(frozen=True)
+class LiftInputs:
+    """What a pick height's plan is made of, read once at the run's start (map placement D9): the tick only reckons."""
+
+    blades: tuple
+    blades_xy: tuple
+    travel_max_m: float
+    entry_height_m: float
+    base_carry_m: float
+    lift_rate_mps: float | None = None
+    load_kg: float | None = None
+    measurements_sha256: str | None = None
+    c11_lift: dict | None = None
+    check_c11: bool = False  # the operating run's (a HIL run's lift is the model's sensor)
+
+    def lift_for(self, pick_m: float, drop_m: float = 0.0) -> RealLift:
+        """``RealLiftRefused`` on a height the lift cannot reach or, on an operating run, C11 has not proved."""
+        out = plan_for(pick_m=float(pick_m), drop_m=float(drop_m), blades=self.blades, travel_max_m=self.travel_max_m,
+                       entry_height_m=self.entry_height_m, base_carry_m=self.base_carry_m, load_kg=self.load_kg,
+                       lift_rate_mps=self.lift_rate_mps)
+        if out.plan is None:
+            return out
+        why = carry_refusal(out.plan, self.c11_lift) if self.check_c11 else []
+        if why:
+            raise RealLiftRefused(why, {"carry_m": out.plan.carry_command_m})
+        out.record["measurements_sha256"] = self.measurements_sha256  # not C6-bound (plan 1.2, a limit)
+        return replace(out, blades_xy=self.blades_xy)
+
+    def refusal(self, pick_m: float) -> str | None:
+        try:
+            self.lift_for(pick_m)
+        except RealLiftRefused as err:
+            return err.reasons[0]
+        return None
+
+    def max_pick_m(self) -> float:
+        """The highest pick surface ``lift_for`` takes, to the millimetre below; 0 when none above the floor is."""
+        top = int(self.travel_max_m * 1000.0 + 1e-6)
+        return next((mm / 1000.0 for mm in range(top, 0, -1) if self.refusal(mm / 1000.0) is None), 0.0)
+
+
 def carry_refusal(plan, c11_lift) -> list:
     """The operating judgement's check (lead 2026-12-08): a raised plan's carry height covered by a C11 hold row whose
     STATE reading followed the tape; [] for a floor job."""
@@ -125,5 +166,5 @@ def refusal_hints(reasons) -> list:
     return [{"reason": r, "text": HINTS[r]} for r in reasons if r in HINTS]
 
 
-__all__ = ["BOARD_LIFT_RATE_MPS", "HINTS", "RealLift", "RealLiftRefused", "carry_refusal", "plan_for",
+__all__ = ["BOARD_LIFT_RATE_MPS", "HINTS", "LiftInputs", "RealLift", "RealLiftRefused", "carry_refusal", "plan_for",
            "proven_height_m", "refusal_hints", "tips_outside_face_m"]

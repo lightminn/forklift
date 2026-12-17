@@ -3,7 +3,7 @@
 // thing to do next. Drawing is placement_draw.js, wiring placement_dom.js. A pose is [x, y, yaw] in the map: the
 // pallet's centre and the direction the truck drives in.
 import { screenToWorld, worldToScreen } from "./mapview.js";
-import { answerKey, checksKey, confirmWaitText, palletConfirmTexts, preconditionRows, requestText } from "./realpanel.js";
+import { answerKey, checksKey, confirmWaitText, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
 import { OBSERVE_TEXT, observeOnlyNotice, recognitionOf, registeredPose } from "./realrecognition.js";
 
 export const ITEM_TEXT = { pallet: "팔레트", drop: "내려놓을 자리" };
@@ -39,6 +39,12 @@ export function displayState(status) {
 export function sizeOf(placement, item = "pallet") {
   const kind = placement?.[item]?.kind ?? placement?.pallet?.kind ?? placement?.default_kind;
   return (placement?.kinds ?? []).find((k) => k.id === kind) ?? { depth_m: 0.6, width_m: 0.8, label: "" };
+}
+
+// Which side the forks go into, of a pallet with two unlike sides: its width's, the only one the model has pockets in.
+export function faceText(placement) {
+  const { depth_m: d, width_m: w } = sizeOf(placement);
+  return Math.abs(w - d) < 0.005 ? "" : `포크는 ${Math.round(w * 1000) / 10} cm 쪽 면으로 들어갑니다`;
 }
 
 // The centre of a pallet the camera told by its entry face.
@@ -250,6 +256,8 @@ export function byCamera({ status, targets, skipCamera = null }) {
   return isCamera(reg) || Boolean(recognitionOf(status) && !observeOnlyNotice(status) && skipCamera !== placementOf(status)?.rev);
 }
 
+// the way back is taken by a pallet put down earlier: the truck is not to be pushed back there
+const BEHIND_TEXT = "앞서 내려놓은 팔레트가 물러날 길을 막고 있습니다 · 치웠으면 지도에서 그 팔레트의 × 를 누르고, 아니면 집을 팔레트를 더 멀리 놓으세요";
 const SEARCH_TELL_S = 3; // an easy spot is answered before: no count flashes by
 const SEARCH_LONG_S = 20; // an easy one takes some 10 s beside another pallet, a tight one minutes (laptop, 2026-12-17)
 
@@ -266,6 +274,7 @@ export function checkLine(status, { direct = true } = {}) {
       ? "좁은 자리라 오래 걸리거나 안 될 수 있습니다 · 구역 끝이나 다른 팔레트에서 더 띄워 보세요" : ""].filter(Boolean).join(" · ") };
   }
   if (c.state === "ok" && c.too_close) { // the numbers typed in the details start without the camera too
+    if (direct && c.pallets?.length) return { tone: "bad", text: `차에서 너무 가까워 먼저 물러나야 합니다 · ${BEHIND_TEXT}` };
     return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
       : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
   }
@@ -349,7 +358,7 @@ export function nextStep(ctx) {
   const c = placementOf(ctx.status)?.check;
   const line = checkLine(ctx.status, { direct: !byCamera(ctx) });
   if (line?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
-  const title = c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
+  const title = c.state === "ok" && c.pallets?.length ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
   const move = Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : [];
   return { ...step, title, stage: 0, tone: "bad", text: [line.text, ...(c.state === "ok" ? notes : [])].join(" · "),
     buttons: [...move, ...step.buttons.map((b) => ({ ...b, primary: b.primary && !move.length }))] };
@@ -366,7 +375,9 @@ function stepOf(ctx) {
       return step("answer", 2, "현장을 보고 답해 주세요", { text: requestText(status), tone: "ask",
         buttons: mine ? [{ do: "confirm", label: "확인했습니다", primary: true }, { do: "reject", label: "아닙니다" }] : [{ do: "lease", label: "조종 권한 받기", primary: true }] });
     }
-    return step("run", 2, PHASE_TEXT[status.mission.phase] ?? "작업을 하고 있습니다");
+    // an approach that backs up: the panel with its warning is folded, so the card says it (the truck goes by itself)
+    const back = reverseNow(status);
+    return step("run", 2, PHASE_TEXT[status.mission.phase] ?? "작업을 하고 있습니다", back ? { text: back, tone: "ask" } : {});
   }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
@@ -378,7 +389,11 @@ function stepOf(ctx) {
   }
   if (status.mode === "STOPPED" || status.permit?.state === "LATCHED") {
     if (String(status.permit?.reason ?? "").endsWith("case_a:approach_reverse_in_d5_lead")) {
-      return step("rearm", 2, "팔레트가 너무 가까워 시작하지 못했습니다", { text: "차를 2 m 쯤 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
+      const up = (v) => (Math.ceil(Number(v) * 10 - 1e-6) / 10).toFixed(1);
+      const room = status.case_a_no_room;
+      return step("rearm", 2, "물러날 자리가 모자랍니다", { tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }],
+        text: room?.pallets?.length ? `팔레트가 가까워 먼저 물러나야 합니다 · ${BEHIND_TEXT} · 그 뒤 정지를 풀고 [시작]을 누르세요`
+          : `팔레트가 가까워 먼저 물러나야 합니다 · ${room ? `차 뒤로 약 ${up(room.need_m)} m 를 비우거나, 차를 ${up(room.push_m)} m 쯤` : "차를 2 m 쯤"} 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요` });
     }
     if (!startRearms(status)) {
       return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
@@ -393,13 +408,19 @@ function stepOf(ctx) {
     const on = arm === item;
     const last = item === "pallet" && status.mission?.status === "done" ? "지난 작업을 마쳤습니다 · " : item === "pallet" && status.mission?.end_reason ? "지난 작업이 중간에 끝났습니다 · " : "";
     return step(`place_${item}`, 0, item === "pallet" ? "팔레트를 지도에 놓으세요" : "내려놓을 자리를 지도에 놓으세요", {
-      text: on ? "지도에서 그 자리를 누르세요 · 누른 채 끌면 지게차가 들어가는 방향이 됩니다" : `${last}실제로 ${item === "pallet" ? "있는" : "내려놓을"} 자리를 지도에서 찍으면 됩니다`,
+      text: on ? ["지도에서 그 자리를 누르세요 · 누른 채 끌면 지게차가 들어가는 방향이 됩니다", item === "pallet" ? faceText(p) : ""].filter(Boolean).join(" · ") : `${last}실제로 ${item === "pallet" ? "있는" : "내려놓을"} 자리를 지도에서 찍으면 됩니다`,
       buttons: on ? [{ do: "disarm", label: "그만두기" }] : [{ do: `arm_${item}`, label: `${ITEM_TEXT[item]} 놓기`, primary: true }] });
   }
   const rec = recognitionOf(status);
   const reg = registeredNow(status, targets);
   // without the camera: only while the placed pallet's own registration is the one in force
-  const camera = rec && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
+  // D9: a pallet standing above the floor is picked from its own spot only, never from the camera's
+  const raised = p.pick_height?.now_m > 0;
+  if (raised && isCamera(reg)) {
+    return step("raised_again", 1, "찍은 자리로 다시 정하세요", { text: "높은 곳의 팔레트는 카메라로 찾은 자리로는 집지 못합니다",
+      buttons: [{ do: "skip_camera", label: "찍은 자리로 정하기", primary: true }] });
+  }
+  const camera = rec && !raised && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
   const near = Boolean(status.recognition_handoff); // in front of the pallet: the near look comes next
   if (camera && (!isCamera(reg) || reg.invalid || (near && reg.stage !== "C"))) {
     const skip = { do: "skip_camera", label: "카메라 없이 시작" };
@@ -422,7 +443,7 @@ function stepOf(ctx) {
   // the pallet confirmation and the bypass a start without the camera needs are what the button itself gives
   const own = ["pallet_confirm", ...(p.start_bypass ?? [])];
   const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !own.some((x) => r.key.endsWith(`:${x}`))).map((r) => r.text);
-  const unseen = moving ? "옮긴 자리를 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
+  const unseen = moving ? "바꾼 내용을 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
   const wait = unseen || confirmWaitText(reg, status, targets);
   const lines = startLines(status, reg);
   const first = reg?.stage === "B"; // a far look: up to the pallet's front, where the near look follows

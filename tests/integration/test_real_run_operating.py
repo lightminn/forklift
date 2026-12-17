@@ -118,7 +118,7 @@ class Site:
     """A valid temporary operating site (plan 6.1): configs measured, lidar.yaml first, the survey and registry bound
     to it, the S10 precondition record bound to the board this test gives."""
 
-    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True):
+    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True, bounds=None):
         self.root = root
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
@@ -151,6 +151,8 @@ class Site:
         s10a.update(map_id=self.map_id, check_pallet_pose=PALLET, start_rear=[0.0, 0.0, 0.0])
         s10a["pallet"].update(depth_m=0.6, width_m=0.4, surface_m=0.0)
         s10a["destination"].update(surface_m=0.0)
+        if bounds is not None:
+            s10a["bounds"] = list(bounds)
         if not placed:  # registered before the pallet and the drop had a place (map placement D7)
             s10a["check_pallet_pose"] = s10a["destination"]["pose"] = None
         (cfg / "s10a.yaml").write_text(yaml.safe_dump(s10a, sort_keys=False))

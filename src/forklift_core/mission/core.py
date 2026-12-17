@@ -11733,6 +11733,8 @@ class MissionCore:
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
         if p.site == "prepare":
+            if ok and isinstance(value, dict) and value.get("lead_retry") is not None:
+                record["lead_retry"] = value["lead_retry"]
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
         if why is not None:
@@ -11871,10 +11873,16 @@ class MissionCore:
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
                        travel_config=options.travel_config, trace=[], **hooks.grid_kwargs("mission", target),
                        **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
-        self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
-                                               "kwargs": kwargs_}, job="plan_transport",
-                             targets_revision=targets_revision)
+        payload_ = {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config), "kwargs": kwargs_}
+        if getattr(options, "known_approach_lead_retry", False):
+            # the real truck (mock day 2026-12-17): a plan that reverses inside the D5 lead, which the adoption refuses,
+            # is planned once more with a straight just longer than the lead
+            lead_ = float(self.geometry.alignment_straight_m) + self.KNOWN_FRAME_LEAD_M
+            payload_["lead_retry"] = {"lead_m": lead_, "straight_m": lead_ + self.LEAD_RETRY_MARGIN_M}
+        self.prepare_request(t, rear, inputs, payload_, job="plan_transport", targets_revision=targets_revision)
         return None
+
+    LEAD_RETRY_MARGIN_M = 0.01
 
     B_FORK_MARGIN_M = 0.05  # plan 10b-2: tip-to-hull below stop_error + this refuses the adoption
 

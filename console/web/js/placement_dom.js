@@ -3,6 +3,7 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
+import { bindPickHeight, heightFields, heightRefusal } from "./pickheight.js";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
@@ -32,6 +33,15 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (r?.t === "reject") say(`받아들여지지 않았습니다 · ${rejectText(r.reason, r.detail)}`);
     return r;
   });
+
+  const height = bindPickHeight(m, { editable, send(surface_m) {
+    s.arm = null;
+    say("");
+    return m.session.request("place", heightFields(status(), surface_m)).then((r) => {
+      if (r?.t === "reject" && !heightRefusal(r.reason)) say(`받아들여지지 않았습니다 · ${rejectText(r.reason, r.detail)}`);
+      return r;
+    });
+  } });
 
   function place(item, pose, change) {
     s.arm = null;
@@ -101,8 +111,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       return ask("recovery", { recovery_id: st.field_recovery, action: "done" }).then((r) => { if (r?.t === "ack") say(""); });
     }
     // a finger still holds the pallet, or its new place is on the way: what is on the map is not the vehicle's yet
-    if (s.local && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
-      return say("옮긴 자리를 차에 보낸 뒤 다시 누르세요");
+    if ((s.local || height.held()) && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
+      return say("바꾼 내용을 차에 보낸 뒤 다시 누르세요");
     }
     if (name === "skip_camera") {
       if (!s.picking && !recognitionOf(st)?.registration && !st.recognition_handoff) { s.skipCamera = p.rev; return undefined; }
@@ -247,7 +257,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (s.local?.sentAt && performance.now() - s.local.sentAt > SENT_MS) s.local = null; // no answer: the vehicle's own
     const left = leftText(st);
     if ($("op-left").textContent !== left) $("op-left").textContent = left;
-    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) });
+    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) || height.waiting() });
     s.step = step;
     const sig = JSON.stringify([step, step.buttons.map((x) => keyOf(x.do, st)), s.note]);
     if ($("op-card").dataset.sig !== sig) {
@@ -313,6 +323,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       fill($(`op-support-${item}`), supportsFor(p, item), now?.support);
       $(`op-support-${item}`).disabled = !on || !now;
     }
+    for (const i of ["pallet", "drop"]) $(`op-support-${i}`).parentElement.hidden = Boolean(p.pick_height); // the height row says both
+    height.render();
     fill($("op-kind"), p.kinds ?? [], p.pallet?.kind ?? p.default_kind);
     $("op-kind").disabled = !on || !p.pallet;
     $("map").style.cursor = s.arm ? "crosshair" : s.hover ? (s.hover.part === "turn" ? "alias" : "move") : "";
@@ -333,5 +345,5 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   }
 
   return { pointer, render, sync, drawing: () => ({ status: status(), targets: m.session.targets, local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
-    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); } };
+    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); height.reset(); }, heightHeld: height.held };
 }

@@ -8,6 +8,7 @@ the truck stands and takes seconds, so the caller runs it off its control loop.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 from .geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
@@ -162,15 +163,27 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=()) -> dict:
     """The whole answer for the screen: both spots, then -- both placed and usable, the truck's place known -- the
     mission's route from where it stands, past the pallets ``put`` down earlier (``others_of``). ``too_close``: a usable
     route that backs up within the scene's ``lead_m`` of the pallet's front, which the start without the camera refuses
-    (``real_case_a.path_check``)."""
+    (``real_case_a.path_check``) -- unless the one it plans instead, with the straight ``retry_straight_m`` long
+    (``plan_worker.lead_retry``), backs up before that: then that one is the answer's path. ``pallets`` beside
+    ``too_close``: those put down earlier that take its way back."""
     planner = scene.get("planner")
-    parts, lead = scene.get("parts", ()), scene.get("lead_m")
+    parts, lead, longer = scene.get("parts", ()), scene.get("lead_m"), scene.get("retry_straight_m")
     got = {"path": [], **check_spots(spots, first, truck=truck,
-                                     **{k: v for k, v in scene.items() if k not in ("parts", "lead_m")})}
+                                     **{k: v for k, v in scene.items() if k not in ("parts", "lead_m", "retry_straight_m")})}
     if got["state"] == "ok" and truck is not None and all(spots.get(k) is not None for k in ITEMS):
-        got, plan = check_route(spots["pallet"], spots["drop"], truck, home, geometry=scene["geometry"],
-                                 bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner,
-                                 others=others_of(put, scene["geometry"], parts))
+        def route(geometry):
+            return check_route(spots["pallet"], spots["drop"], truck, home, geometry=geometry, bounds=scene["bounds"],
+                               occupancy=scene["occupancy"], planner=planner,
+                               others=others_of(put, scene["geometry"], parts))
+
+        got, plan = route(scene["geometry"])
         if lead is not None and plan.success and reverse_within_end(plan.approach, lead):
-            got["too_close"] = True
+            again, second = None, None
+            if longer is not None:
+                again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)))
+            if second is not None and second.success and not reverse_within_end(second.approach, lead):
+                got = again
+            else:
+                on_ = [] if second is None else list(second.blocking_pallets)
+                got = {**got, "too_close": True, **({"pallets": on_} if on_ else {})}
     return got

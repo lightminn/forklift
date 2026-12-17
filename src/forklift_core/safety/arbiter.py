@@ -1526,6 +1526,9 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
         pose = msg.get("pose", False)
         return (msg.get("item") in ("pallet", "drop") and isinstance(msg.get("id"), str) and bool(msg["id"])
                 and all(isinstance(msg[k], str) and bool(msg[k]) for k in ("kind", "support") if k in msg)
+                and ("surface_m" not in msg or (  # D9: what the pallet stands on, m above the floor
+                    isinstance(msg["surface_m"], (int, float)) and not isinstance(msg["surface_m"], bool)
+                    and 0.0 <= msg["surface_m"] < 100.0))
                 and (pose is None or (isinstance(pose, list) and len(pose) == 3 and all(
                     isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e6 for v in pose))))
     if kind == "operator_start":
