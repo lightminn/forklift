@@ -47,6 +47,9 @@ REPO = Path(__file__).resolve().parents[3]
 
 # the executor's host link (the rig's, bring-up's and the MCU link tool's values): STATE fresh for 50 ms by receipt
 # (the HIL rule, design 10.5), DRIVE cap 150 ms
+# a scan's SLAM reply: past the loop's own wheels-zero wait for a fresh answer (real_loop.STALE_WAIT_S, 5 s from the pose's
+# 0.5 s age), so that wait ends a mission, not the link's 1.0 s (lead 2026-12-17, ws1 job 29826)
+RUN_REPLY_WAIT_S = 6.0
 RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16)
 TICK_NS = 20_000_000
 # the STATE delay a measurement interval may have and still place scans (design 10.10): its own value, not the host's
@@ -1596,7 +1599,7 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
             odom_history=lambda: box["loop"].odom_history,
             odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
             odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
-            session_epoch=lambda: prep.epoch, hil_gate=None,
+            session_epoch=lambda: prep.epoch, hil_gate=None, reply_wait_s=RUN_REPLY_WAIT_S,
             base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m))
     except BaseException:
         sock.close()
@@ -1645,7 +1648,7 @@ def _real_slam_on(sock, prep, host, transport, scan, imu, box, boot) -> RunSourc
         odom_history=lambda: box["loop"].odom_history,
         odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
         odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
-        session_epoch=lambda: prep.epoch,
+        session_epoch=lambda: prep.epoch, reply_wait_s=RUN_REPLY_WAIT_S,
         # 7r plan 3: the HIL transport's own check, judged at every entry point (a HIL run's source only)
         hil_gate=lambda: (getattr(transport, "hil_plant", False) is True, getattr(transport, "hil_boot", None),
                           getattr(transport, "hil_losses", 0)),

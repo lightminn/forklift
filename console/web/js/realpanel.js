@@ -329,6 +329,8 @@ export function palletConfirmTexts(status, registered = null) {
     // 17-a: a raised pick names its carry height (above lift_target_m) and the surface the pallet stands on
     Number.isFinite(load.carry_m) && Number(load.pick_surface_m) > 0
       ? `받침 ${num(load.pick_surface_m)} m 위 팔레트 · 운반 높이 ${num(load.carry_m)} m + 팔레트 높이까지 위 공간 비어 있음`
+      : Number.isFinite(load.carry_m) && Number(load.drop_surface_m) > 0
+      ? `${num(load.drop_surface_m)} m 받침에 놓음 · 운반 높이 ${num(load.carry_m)} m + 팔레트 높이까지 위 공간 비어 있음`
       : `승강 목표 ${num(load.lift_target_m)} m + 팔레트 높이까지 위 공간 비어 있음`,
     "빈 포크·승강 내림",
     `C11 에서 승인한 시험 팔레트 ${load.test_pallet ? String(load.test_pallet) : "—"}, 질량 ${num(load.pallet_mass_kg)} kg 이하`,
@@ -501,7 +503,7 @@ const WARN_TEXT = {
   withdraw_blocked: (w) => `포크 빼기 경로가 막혔습니다${byPallet(w)} · 포크가 물린 채라 현장 복구 절차로 마칩니다`,
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   // 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md): a raised pick is tried with what is not yet proven named
-  raised_surface_real: (w) => `받침 ${Number(w.pick_m).toFixed(2)} m 위 팔레트 · 운반 높이 ${Number(w.carry_command_m).toFixed(2)} m · 미검증: ${(w.unproven ?? []).map((u) => RAISED_UNPROVEN[u] ?? u).join(", ")}`,
+  raised_surface_real: (w) => `${[Number(w.pick_m) > 0 ? `받침 ${Number(w.pick_m).toFixed(2)} m 위 팔레트` : "", Number(w.drop_m) > 0 ? `${Number(w.drop_m).toFixed(2)} m 받침에 놓음` : ""].filter(Boolean).join(" · ")} · 운반 높이 ${Number(w.carry_command_m).toFixed(2)} m · 미검증: ${(w.unproven ?? []).map((u) => RAISED_UNPROVEN[u] ?? u).join(", ")}`,
   insert_clearance_unmeasured: () => "받침 위 포켓 여유는 측정하지 않고 넣습니다 (기록됨)",
   // refusal bundle 2 (plan 4): the start and placement allowance
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
@@ -627,6 +629,9 @@ export function runWarningRows(status) {
     rows.push({ key: "plan_wait", cls: "note",
       text: `${PHASE_TEXT[d.phase] ?? "다음"} ${d.detour ? "우회 경로를 찾는 중" : "경로를 계산하는 중"} ${Math.round(Number(d.since_s))} s${limit} · 그동안 차는 서 있습니다` });
   }
+  const w = status.slam_wait;  // the SLAM's answers stopped: up to 5 s at rest (lead 2026-12-17)
+  if (w) rows.push({ key: "slam_wait", cls: "note",
+    text: `위치 계산을 기다리는 중 ${Math.round(Number(w.since_s))} s / ${Math.round(Number(w.limit_s))} s · 그동안 차는 서 있습니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
     text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s / ${Math.round(Number(b.limit_s))} s · 치우면 이어서 갑니다` });

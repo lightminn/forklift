@@ -3,9 +3,9 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { bindPickHeight, heightFields, heightRefusal } from "./pickheight.js";
+import { bindPickHeight, bindSupportSize, heightFields, heightRefusal, raisedDrops, spotOf } from "./pickheight.js";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
+  placementOf, poseWaiting, pressKey, markHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
 const TARGETS_MS = 1000;
@@ -20,7 +20,7 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
+  const s = { arm: null, drag: null, local: null, spots: {}, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
   const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
   // only a status that came under this lease counts, as on the operating panel
@@ -34,21 +34,53 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     return r;
   });
 
-  const height = bindPickHeight(m, { editable, send(surface_m) {
+  // where each was last put, or null where it was taken off, while the status does not carry that yet; else undefined
+  const spot = (item) => {
+    const c = s.spots[item];
+    return c && performance.now() - c.sentAt <= SENT_MS && !(placementOf(status())?.rev >= c.rev) ? c.pose : undefined;
+  };
+  // The truck measures the pallet's spot itself (its forks, the gaps): where that is comes with the answer, and a height
+  // or a size typed meanwhile goes after it, with that spot (Codex #1012 round 4).
+  const measure = (fields) => {
+    [s.arm, s.local] = [null, null];
+    say("");
+    const { spots } = s; // of this lease: a reset meanwhile leaves the new ones alone
+    const last = spots.pallet; // put or taken off after this one went: that stands, not where this one found it
+    const answer = ask("place", fields).then((r) => {
+      if (r?.t === "ack" && (spots.pallet ?? last) === last) spots.pallet = { pose: r.pose, sentAt: performance.now(), rev: r.placement_rev };
+      return r;
+    });
+    s.measuring = answer.catch(() => null);
+    return answer;
+  };
+  const heights = ["pallet", "drop"].map((item) => bindPickHeight(m, { item, editable, async send(surface_m) {
     s.arm = null;
     say("");
-    return m.session.request("place", heightFields(status(), surface_m)).then((r) => {
+    await s.measuring;
+    return m.session.request("place", heightFields(status(), surface_m, item, spot(item))).then((r) => {
       if (r?.t === "reject" && !heightRefusal(r.reason)) say(`받아들여지지 않았습니다 · ${rejectText(r.reason, r.detail)}`);
       return r;
     });
-  } });
+  } }));
+  const sizes = ["pallet", "drop"].map((item) => bindSupportSize(m, item, { editable, async send(fields) {
+    s.arm = null;
+    say("");
+    await s.measuring;
+    return ask("place", { ...fields, pose: spotOf(status(), item, spot(item)) });
+  } }));
+  const height = { render: () => [...heights, ...sizes].forEach((x) => x.render()), held: () => [...heights, ...sizes].some((x) => x.held()),
+    waiting: () => [...heights, ...sizes].some((x) => x.waiting()), reset: () => [...heights, ...sizes].forEach((x) => x.reset()) };
 
   function place(item, pose, change) {
     s.arm = null;
     const local = pose && { item, pose, sentAt: performance.now() };
+    const sent = { pose, sentAt: performance.now() };
+    s.spots[item] = sent;
     s.local = local; // shown where it was put until the status carries it
     say("");
     return ask("place", placeFields(status(), item, pose, change)).then((r) => {
+      if (r?.t === "ack") sent.rev = r.placement_rev;
+      else if (s.spots[item] === sent) delete s.spots[item];
       if (s.local === local && local) {
         if (r?.t === "ack") local.rev = r.placement_rev;
         else s.local = null;
@@ -149,18 +181,14 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     ev.preventDefault();
     const fields = forksFields(status(), ev.target.querySelector("input").value);
     if (fields === null) return say("포크가 들어간 깊이를 cm 로 넣으세요");
-    [s.arm, s.local] = [null, null];
-    say("");
-    return ask("place", fields);
+    return measure(fields);
   });
   const gapTexts = () => [...$("op-gaps").querySelectorAll("input")].map((i) => i.value);
   $("op-gaps").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const fields = gapsFields(status(), gapTexts());
     if (fields === null) return say("왼쪽 틈과 오른쪽 틈을 mm 로 넣으세요 (앞면까지 거리는 둘 다 넣거나 둘 다 비우세요)");
-    [s.arm, s.local] = [null, null];
-    say("");
-    return ask("place", fields).then((r) => { if (r?.t === "ack") ev.target.reset(); });
+    return measure(fields).then((r) => { if (r?.t === "ack") ev.target.reset(); });
   });
   for (const item of ["pallet", "drop"]) {
     $(`op-place-${item}`).onclick = () => { s.arm = s.arm === item ? null : item; say(""); };
@@ -187,7 +215,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (s.arm) s.drag = { arm: s.arm, down: at };
       else {
         const items = shownItems(status(), m.session.targets, s.local);
-        const gone = putHit(m.view, w, h, status(), at.x, at.y);
+        const gone = markHit(m.view, w, h, status(), at.x, at.y);
         if (gone) { s.drag = { gone, down: at }; return true; }
         const hit = hitItem(m.view, w, h, items, at.x, at.y);
         if (!hit) return false;
@@ -214,7 +242,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       s.drag = null;
       if (d) {
         if (cancelled) s.local = null;
-        else if (d.gone) { if (click && editable()) ask("place", { item: "pallet", id: d.gone, pose: null }); }
+        else if (d.gone) { if (click && editable()) ask("place", { ...d.gone, pose: null }); }
         else if (d.moved && s.local) place(s.local.item, s.local.pose);
         else if (click) { const id = candidatePick(m.view, w, h, status(), at.x, at.y); if (id && s.step?.key === "pick") pick(id); }
         return true;
@@ -325,6 +353,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     }
     for (const i of ["pallet", "drop"]) $(`op-support-${i}`).parentElement.hidden = Boolean(p.pick_height); // the height row says both
     height.render();
+    $("op-drop-floor").hidden = raisedDrops(st);
     fill($("op-kind"), p.kinds ?? [], p.pallet?.kind ?? p.default_kind);
     $("op-kind").disabled = !on || !p.pallet;
     $("map").style.cursor = s.arm ? "crosshair" : s.hover ? (s.hover.part === "turn" ? "alias" : "move") : "";
@@ -345,5 +374,5 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   }
 
   return { pointer, render, sync, drawing: () => ({ status: status(), targets: m.session.targets, local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
-    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); height.reset(); }, heightHeld: height.held };
+    reset() { Object.assign(s, { arm: null, drag: null, local: null, spots: {}, skipCamera: null, asked: null, note: "" }); height.reset(); }, heightHeld: height.held };
 }

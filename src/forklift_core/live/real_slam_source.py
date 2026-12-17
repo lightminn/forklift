@@ -28,7 +28,7 @@ The link (6.1, 2):
 - the deadlines are the executor's, judged before the frames are taken: a start or seed with no end state delivered
   ``SEED_WAIT_S`` after its acceptance (on the clock before the read; only a cancel decided within it lifts it), a
   cancel not written whole within ``CANCEL_SEND_S`` of its decision, no ``void`` within ``VOID_WAIT_S`` of the
-  cancel's send or no reply within ``REPLY_WAIT_S`` of a scan to a localized instance (on the clock after the read), or
+  cancel's send or no reply within ``reply_wait_s`` of a scan to a localized instance (on the clock after the read), or
   a frame not written whole within ``WRITE_WAIT_S`` of its first write (before every retry and at its last byte) ends
   the run (``SlamSourceFatal``; the run's guard marks ``fatal_source``); so does a socket error,
   EOF, a malformed or oversized frame, a ``fault``, a state for another id, a void with no cancel, an end state before
@@ -88,7 +88,7 @@ from forklift_core.localization.start_reloc import base_from_rear
 SEED_WAIT_S = 20.0  # a start or seed's end state from its acceptance (provisional; bench item 4 on the Jetson)
 CANCEL_SEND_S = 1.0  # a cancel decided -> its frame out whole
 VOID_WAIT_S = 5.0  # a cancel sent -> the bridge's void (stop, reap, graph)
-REPLY_WAIT_S = 1.0  # a scan to a localized instance -> its reply
+REPLY_WAIT_S = 1.0  # a scan to a localized instance -> its reply; the autonomy run gives its own (real_run.RUN_REPLY_WAIT_S)
 WRITE_WAIT_S = 1.0  # any frame, from its first write to its last byte
 LATE_S = 0.25  # a reply's receipt at most this after its first beam's earliest instant (design 6.1, 4)
 REQUEST_S = 3.0  # a forced request's life from its acceptance (the confirmation's limit)
@@ -227,10 +227,10 @@ class RealSlamSource:
 
     def __init__(self, link: RealSlamLink, *, mode: str, map_id: str, start_ns: int, start_pose, odom_history,
                  odom_base, odom_gen, boot, rear_offset_m: float, session_epoch=0, clock=time.monotonic_ns,
-                 events=None, hil_gate=None, base_from_laser=None) -> None:
+                 events=None, hil_gate=None, base_from_laser=None, reply_wait_s: float = REPLY_WAIT_S) -> None:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
-        self.mode = mode
+        self.mode, self.reply_wait_s = mode, float(reply_wait_s)
         self.base_from_laser = None if base_from_laser is None else tuple(float(v) for v in base_from_laser)
         self._laser_digest = None if base_from_laser is None else rl.laser_digest(self.base_from_laser)
         self.link, self.map_id, self.start_ns = link, str(map_id), int(start_ns)
@@ -702,13 +702,13 @@ class RealSlamSource:
             self._fatal(f"no void for {t['id']} within {VOID_WAIT_S} s of its cancel")
         f = self._inflight
         if (f is not None and f["sent_ns"] is not None and f["phase"] == "ready"
-                and received - f["sent_ns"] > REPLY_WAIT_S * 1e9):
+                and received - f["sent_ns"] > self.reply_wait_s * 1e9):
             for r in frames:  # its reply read past the bound: recorded before the fault (7c-1c round 3 P2)
                 if isinstance(r, slam_link.Reply) and self._reply_key_ok(r) \
                         and (int(r.scan_id), float(r.stamp_s)) == (f["scan"].scan_id, float(f["scan"].stamp_s)):
                     self._event(**self._reply_record(r, f, received), passed=False, why="past_reply_bound")
                     break
-            self._fatal(f"scan {f['scan'].scan_id}: no reply within {REPLY_WAIT_S} s")
+            self._fatal(f"scan {f['scan'].scan_id}: no reply within {self.reply_wait_s} s")
 
     def _reply_record(self, r, f, received: int) -> dict:
         """The reply's record: its scan in flight's identity, epoch and attempt, and the reply hook's diagnostic."""
