@@ -225,39 +225,26 @@ def test_an_unmeasured_entry_widens_the_permits_outline_by_its_error_a_measured_
 
 
 DATA = {"lift_target_m": 0.1, "lift_rate_mps": 0.05, "drive_acceleration_mps2": 0.1, "withdraw_speed_mps": 0.05}
-EMPTY, LOADED = ["unloaded_forward", "unloaded_reverse"], ["loaded_forward", "loaded_reverse"]
 
 
 def _planned(conditions=None, **over):
-    from forklift_core.live.real_run import loaded_planning, planning_settings
+    from forklift_core.live.real_run import planning_settings
     from forklift_core.plant.kinematics import RealKinematics
 
     v = _load(None if conditions is None else entry(conditions=conditions, **over))
     kin = RealKinematics(v)
     settings, planner, cap = planning_settings(DATA, kin)
-    return v, settings, planner, cap, loaded_planning(planner, kin)
+    return v, settings, planner, cap
 
 
 def test_the_planner_first_tries_0_02_rad_inside_the_auto_cap():
     """docs/validation/2026-12-17-curvature-room: planned at the cap itself, a cusp missed by 3 deg left a return 20 cm and
     9 deg off (ws1 29782, no play), and an entry 0.0135 short another 26 cm (29709). The follower keeps the whole range."""
-    v, settings, planner, cap, _ = _planned()
+    v, settings, planner, cap = _planned()
     assert planner.curvature_limit_inv_m == cap == settings["tracker_curvature_inv_m"]
     s = v.steering
     assert planner.margin_ratio * cap == pytest.approx(min(s.curvature(s.angle(cap) - 0.02), -s.curvature(s.angle(-cap) + 0.02)))
     assert 0.9 < planner.margin_ratio < 0.92
-
-
-def test_the_carry_has_the_room_only_where_the_compensation_was_measured_with_the_pallet_on():
-    """Lead 2026-12-17, Codex P2: a carry driven with the compensation off is planned as before."""
-    for conditions in (None, EMPTY, ["loaded_forward"]):
-        _, _, planner, cap, loaded = _planned(conditions)
-        assert planner.margin_ratio is not None
-        assert set(loaded) == {"loaded_planner_config", "loaded_travel_config"}, conditions
-        for c in loaded.values():
-            assert c.margin_ratio is None and c.curvature_limit_inv_m == cap
-    _, _, planner, _, loaded = _planned(EMPTY + LOADED)
-    assert planner.margin_ratio is not None and loaded == {}
 
 
 def test_an_auto_range_without_the_room_is_planned_as_before():
@@ -279,25 +266,12 @@ def test_an_auto_range_without_the_room_is_planned_as_before():
         assert planning_margin_ratio(table, cap + k * math.ulp(cap)) != 0.0, k
 
 
-def test_the_map_and_the_start_check_the_route_the_truck_will_drive(monkeypatch):
-    """Codex 2026-12-17 round 2 P2-2: the carry without a loaded compensation is planned without the room, so the map's
-    route and ``check_plan`` are too (7.998 m shown against 7.699 m driven)."""
-    from types import SimpleNamespace
+def test_the_carry_is_planned_with_the_room_whatever_the_play_entry():
+    """Lead 2026-12-17 (docs/validation/2026-12-17-curvature-room): with no play at all 58 of 151 carries had a cusp off by more
+    than 2.9 deg without the room, 19 with it, and none lost its way: the core has no setting of its own for that leg."""
+    from forklift_core.live.real_run import core_options
 
-    from forklift_core.live import real_run as rr
-    from forklift_core.planning import pallet_mission as pm
-    from forklift_core.planning import placement_check as pc
-
-    _, _, planner, _, loaded = _planned(EMPTY)
-    want = {"transport_travel_config": loaded["loaded_travel_config"]}
-    assert rr.loaded_route(loaded) == want and rr.loaded_route({}) == {}
-    seen = []
-    monkeypatch.setattr(pm, "plan_transport", lambda *a, **k: seen.append(k) or pm.MissionPlan(False, "x:y"))
-    monkeypatch.setattr(pc, "plan_transport", pm.plan_transport)
-    monkeypatch.setattr(rr.asm, "scenario_of", lambda cfg: pm.TransportScenario(
-        0, pm.Pose2D(0, 0, 0), pm.PalletSite(2, 0, 0), pm.PalletSite(3, 1, 0), (), pm.Bounds(-1, 4, -1, 4)))
-    cfg = SimpleNamespace(check_pallet_pose=(2, 0, 0), destination=(3, 1, 0), start_rear=(0, 0, 0), wait_pose=(0, 0, 0))
-    rr.check_plan(cfg, planner, pm.SyntheticMissionGeometry(), None, loaded)
-    pc.check_route((2, 0, 0), (3, 1, 0), (0, 0, 0), (0, 0, 0), geometry=None, bounds=None, occupancy=None,
-                   planner=planner, loaded=want["transport_travel_config"])
-    assert [k["transport_travel_config"] for k in seen] == [want["transport_travel_config"]] * 2
+    for conditions in (None, ["unloaded_forward", "unloaded_reverse"]):
+        assert _planned(conditions)[2].margin_ratio is not None
+    options = core_options(_planned()[1], 0.3)
+    assert not {"loaded_planner_config", "loaded_travel_config"} & set(options)

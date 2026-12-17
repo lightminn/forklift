@@ -46,6 +46,9 @@ REPO = Path(__file__).resolve().parents[3]
 
 # the executor's host link (the rig's, bring-up's and the MCU link tool's values): STATE fresh for 50 ms by receipt
 # (the HIL rule, design 10.5), DRIVE cap 150 ms
+# a scan's SLAM reply: past the loop's own wheels-zero wait for a fresh answer (real_loop.STALE_WAIT_S, 5 s from the pose's
+# 0.5 s age), so that wait ends a mission, not the link's 1.0 s (lead 2026-12-17, ws1 job 29826)
+RUN_REPLY_WAIT_S = 6.0
 RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16)
 TICK_NS = 20_000_000
 # the STATE delay a measurement interval may have and still place scans (design 10.10): its own value, not the host's
@@ -320,22 +323,6 @@ def planning_margin_ratio(steering, cap: float) -> float | None:
     return room / cap if room > 0.0 else None
 
 
-def loaded_planning(planner, kin) -> dict:
-    """The core's configs for the leg driven with the pallet on, when they are not the run's own: its steering room is
-    for a truck whose play is compensated with the pallet on (lead 2026-12-17: a carry without it is planned as before)."""
-    play = getattr(kin, "play", None)
-    measured = () if play is None else play.comp.conditions
-    if planner.margin_ratio is None or {"loaded_forward", "loaded_reverse"} <= set(measured):
-        return {}
-    loaded = replace(planner, margin_ratio=None)
-    return {"loaded_planner_config": loaded, "loaded_travel_config": loaded}
-
-
-def loaded_route(loaded: dict) -> dict:
-    """``loaded_planning``'s answer as the whole mission's planner takes it (the core's ``loaded_mission_kwargs``)."""
-    return {"transport_travel_config": loaded["loaded_travel_config"]} if loaded else {}
-
-
 def planning_settings(data: dict, kin) -> tuple:
     """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
     by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
@@ -369,7 +356,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
     # Transport plan PR-b (real_transport_core): the real truck's transport core -- the final goal's miss warned and
     # taken where it stands, the withdraw checked by the worker, plans asked on the applied correction's grid, and a
     # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
-    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
+    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) at one place,
+    # MissionCore.STOP_REPLANS_STAGE in one stage
     # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0). PR-c2: the
     # operating default is the full transport (--stop-at-lift for S10). 8.1 follow-up: a transport / return_home held
     # 1 s on an occupied cell is replanned from the measured pose, real_blocked_replans (5) per mission
@@ -505,9 +493,8 @@ def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> l
 NOT_PLACED = "not_placed"
 
 
-def check_plan(cfg, planner, geometry, occupancy, loaded=()):
+def check_plan(cfg, planner, geometry, occupancy):
     """The reference plan to ``check_pallet_pose``; the pallet itself is the pickup obstacle, never occupancy (10.6).
-    ``loaded``: ``loaded_planning``'s, the carry planned as the run will.
     Without a pallet or a destination in the settings there is nothing to plan: ``NOT_PLACED`` (map placement D7)."""
     from forklift_core.planning import Pose2D
     from forklift_core.planning import pallet_mission as pm
@@ -520,7 +507,7 @@ def check_plan(cfg, planner, geometry, occupancy, loaded=()):
                              target_pickup=check, start_rear=Pose2D(*cfg.start_rear),
                              return_to=Pose2D(*cfg.wait_pose), occupancy=occupancy,
                              pickup_obstacle=Rectangle(check.x_m, check.y_m, geometry.pallet_depth_m,
-                                                       geometry.pallet_width_m, check.yaw_rad), **loaded_route(loaded))
+                                                       geometry.pallet_width_m, check.yaw_rad))
 
 
 # --- the HIL scene (design 10.4-10.6) --------------------------------------------------------------------------------
@@ -1060,7 +1047,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
-    plan = check_plan(cfg, planner, geometry, occupancy, loaded_planning(planner, kin))
+    plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and not operating_:
         raise AssemblyRefused([f"check_plan:{plan.status}"])
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
@@ -1587,7 +1574,7 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
             odom_history=lambda: box["loop"].odom_history,
             odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
             odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
-            session_epoch=lambda: prep.epoch, hil_gate=None,
+            session_epoch=lambda: prep.epoch, hil_gate=None, reply_wait_s=RUN_REPLY_WAIT_S,
             base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m))
     except BaseException:
         sock.close()
@@ -1636,7 +1623,7 @@ def _real_slam_on(sock, prep, host, transport, scan, imu, box, boot) -> RunSourc
         odom_history=lambda: box["loop"].odom_history,
         odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
         odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
-        session_epoch=lambda: prep.epoch,
+        session_epoch=lambda: prep.epoch, reply_wait_s=RUN_REPLY_WAIT_S,
         # 7r plan 3: the HIL transport's own check, judged at every entry point (a HIL run's source only)
         hil_gate=lambda: (getattr(transport, "hil_plant", False) is True, getattr(transport, "hil_boot", None),
                           getattr(transport, "hil_losses", 0)),
@@ -1909,7 +1896,6 @@ def placement_judge(prep):
     lead = prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
                                  "occupancy": prep.occupancy, "planner": prep.planner,
-                                 "loaded": loaded_route(loaded_planning(prep.planner, prep.kin)).get("transport_travel_config"),
                                  "parts": truck_parts(prep.geometry),
                                  "lead_m": lead, "retry_straight_m": lead + MissionCore.LEAD_RETRY_MARGIN_M},
                           home=prep.cfg.wait_pose, make=prep.jobs_factory)
@@ -2363,11 +2349,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
-            extra_options={**core_options(prep.settings, prep.rear_offset_m,
-                                          None if prep.lift is None else prep.lift.plan,
-                                          lead_retry=sources.client is Client.REAL,
-                                          insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
-                           **loaded_planning(prep.planner, kin)},
+            extra_options=core_options(prep.settings, prep.rear_offset_m,
+                                       None if prep.lift is None else prep.lift.plan,
+                                       lead_retry=sources.client is Client.REAL,
+                                       insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)

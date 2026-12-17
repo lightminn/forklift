@@ -888,7 +888,8 @@ def test_a_submit_before_the_clock_rate_is_verified_waits_and_arms_by_itself_on_
         r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
                   targets_revision=rev if rev is not None else c.status["targets_revision"])
         assert r["t"] == "ack", r
-        s = c.wait(lambda s: (s["rate"] or {}).get("holding_arm_s") is not None, 10)
+        # the plan first: 8 to 13 s here with the steering room searched on the carry too (ws1 29943: over 10 s)
+        s = c.wait(lambda s: (s["rate"] or {}).get("holding_arm_s") is not None, 30)
         assert s["rate"]["verdict"] == "unverified" and s["permit"]["state"] == "OFF"
         t0 = time.monotonic()
         c.wait(lambda s: s["rate"]["verdict"] == "verified", 60)

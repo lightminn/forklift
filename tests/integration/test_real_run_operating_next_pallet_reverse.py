@@ -37,6 +37,7 @@ def test_the_next_pallet_beside_the_first_ones_place_is_started_with_a_reverse(m
         xs = []
         try:
             carry(run, c, _ready_to_submit(c), 1, [], set())
+            time.sleep(2.0)  # a person's pause, as the sibling test: 70 ms after the end the rearm was refused (ws1 29943)
             r = c.ask("rearm")
             assert r["t"] == "ack", r
             c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == r["control_gen"], 5)

@@ -13,6 +13,7 @@ from forklift_core.localization import real_bridge_core, slam_link, slam_map
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization.real_bridge_core import (
     EDGE_MIN_NORMAL_EIG,
+    RESEND_S,
     WARMUP_S,
     BridgeCore,
     karto_edge_band,
@@ -507,6 +508,73 @@ def test_a_stray_pose_of_the_current_instance_is_a_protocol_fault():
     core.on_frame(rl.RealScan(scan_at(50, A, io.ns), io.ns))
     core.on_pose(1, io.ns - 1, A)
     assert core.closed and io.states()[-1][1] == "fault"
+
+
+def unanswered(core, io, sid=8):
+    io.ns += 50 * MS
+    stamp = io.ns
+    core.on_frame(rl.RealScan(scan_at(sid, A, stamp), stamp))
+    io.ns += int(RESEND_S * 1e9)
+    core.tick()
+    return stamp
+
+
+def test_a_scan_slam_toolbox_dropped_is_sent_once_more_and_answered():
+    """Mock day ws1 29871 (2026-12-17): slam_toolbox's message filter dropped one scan of 5243 and never answered it."""
+    io, core = ready_core()
+    n = len(io.published)
+    io.ns += 50 * MS
+    stamp = io.ns
+    core.on_frame(rl.RealScan(scan_at(8, A, stamp), stamp))
+    io.ns += int(RESEND_S * 1e9) - MS
+    core.tick()
+    assert len(io.published) == n + 1  # not before its time
+    io.ns += MS
+    core.tick()
+    io.ns += 5_000 * MS
+    core.tick()
+    assert io.published[n:] == [(1, 8, stamp)] * 2 and core.counts["resent"] == 1  # once, the same stamp
+    core.on_pose(1, stamp, A)
+    assert io.replies()[-1] == (8, "processed") and not core.closed
+
+
+def test_both_answers_of_a_scan_sent_twice_are_one_reply():
+    """The first answer was only late: the second one comes with no scan, or the next one, in flight."""
+    io, core = ready_core()
+    stamp = unanswered(core, io)
+    core.on_pose(1, stamp, A)
+    n, correction = len(io.replies()), core.correction
+    core.on_pose(1, stamp, B)
+    io.ns += 50 * MS
+    later = io.ns
+    core.on_frame(rl.RealScan(scan_at(9, A, later), later))
+    core.on_pose(1, stamp, B)
+    assert len(io.replies()) == n and core.correction == correction and not core.closed
+    assert core.counts["repeated_poses"] == 2
+    core.on_pose(1, later, A)
+    assert io.replies()[-1] == (9, "processed")
+
+
+def test_a_second_answer_after_the_next_scan_was_sent_twice_too_is_no_fault():
+    """A slow slam_toolbox answers late, and the next scan waits behind the second sending of this one."""
+    io, core = ready_core()
+    first = unanswered(core, io)
+    core.on_pose(1, first, A)
+    second = unanswered(core, io, sid=9)
+    core.on_pose(1, first, A)
+    core.on_pose(1, second, A)
+    core.on_pose(1, second, A)
+    assert not core.closed and io.replies()[-1] == (9, "processed") and core.counts["repeated_poses"] == 2
+
+
+def test_a_start_scan_is_never_sent_twice():
+    """slam_toolbox's own count of a new process's scans decides what it drops (2-4)."""
+    io = IO()
+    core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
+    core.on_frame(hello())
+    core.on_instance_ready(1)
+    stamp = unanswered(core, io, sid=1)
+    assert io.published == [(1, 1, stamp)]
 
 
 def test_scan_order_rules():

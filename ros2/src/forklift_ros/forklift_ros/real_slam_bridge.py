@@ -81,6 +81,12 @@ def instance_params(mapping: dict, prefix: str, start_pose, k: int) -> dict:
     return {"/**": {"ros__parameters": p}}
 
 
+# The transform goes out this long before its scan. tf2_ros before 0.36.23 (the image has 0.36.21) drops a scan whose
+# transform comes in just while it is being asked for (docs/plans/2026-12-17-slam-standing-wait.md): the transform there
+# already is never asked for.
+TF_LEAD_S = 0.005
+
+
 class RealSlamBridge(Node):
     def __init__(self) -> None:
         super().__init__("real_slam_bridge")
@@ -186,6 +192,7 @@ class RealSlamBridge(Node):
         msg.ranges = np.asarray(scan.ranges_m, dtype=float).tolist()  # NaN stays NaN: invalid (design 6.1, 1)
         pub = self.scan_pubs.get(k)
         if pub is not None:
+            time.sleep(TF_LEAD_S)
             pub.publish(msg)
 
     # --- ROS side ----------------------------------------------------------------------------------------------------
