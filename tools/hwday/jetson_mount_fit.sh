@@ -3,6 +3,8 @@
 # laptop in one line:
 #   HW_DAY=<day> bash tools/hwday/jetson_mount_fit.sh            capture on the truck's Jetson, copy back, judge
 #   HW_DAY=<day> bash tools/hwday/jetson_mount_fit.sh fit <DIR>  judge a copied capture folder again (no Jetson)
+#   HW_DAY=<day> bash tools/hwday/jetson_mount_fit.sh check <DIR>  after `camera-mount` was run again: the same captures
+#                                      through the mount the Jetson's depth.yaml holds now, with no fit
 # After `real_calibrate.py camera-mount` (the captures state the mount of the Jetson's depth.yaml) and with the Jetson
 # synced (the capture tool and the two cell lists). No sync here: the Jetson's depth.yaml holds that measurement.
 # The console is stopped for the captures and started again when it was running, on every exit. The 848 pose comes first,
@@ -18,6 +20,13 @@ judge() {
 if [[ "${1:-}" == fit ]]; then
   [[ -d "${2:-}" ]] || { echo "usage: jetson_mount_fit.sh fit <capture folder>"; exit 2; }
   judge "$(cd -- "$2" && pwd -P)"; exit $?
+fi
+if [[ "${1:-}" == check ]]; then
+  [[ -d "${2:-}" ]] || { echo "usage: jetson_mount_fit.sh check <capture folder>"; exit 2; }
+  dir="$(cd -- "$2" && pwd -P)"
+  jssh "cat ~/forklift/config/real/depth.yaml" > "$dir/depth_stored.yaml"
+  (cd "$HW_REPO" && PYTHONPATH=src:. "$PY" tools/mount_from_pallet.py "$dir" --check "$dir/depth_stored.yaml" --json "$dir/mount_check.json")
+  exit $?
 fi
 name="mount_$(date +%Y%m%d_%H%M%S)"
 state="$(jssh "systemctl --user is-active $UNIT" 2>/dev/null | tail -1 || true)"

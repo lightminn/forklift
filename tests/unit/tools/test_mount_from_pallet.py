@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from forklift_core.geometry import RigidTransform
+from forklift_core.perception import bundled_decision as bd
 from tools import bundled_scenes as S
 from tools import capture_d435i_noise as cap
 from tools import mount_from_pallet as mp
@@ -68,9 +69,55 @@ def test_a_capture_that_disagrees_with_the_others_is_over_the_limit():
 
 def test_too_few_read_is_not_a_verdict():
     r = rows((0.0, 0.0, 0.0))
+    assert mp.judge(r[1:])["missing"] == ["mnt_0p80_centre"]  # one near pose never taken (Codex B3)
     r[0]["face"] = r[1]["face"] = None
     got = mp.judge(r)
     assert got["verdict"] == "not_judged" and got["unread"] == ["mnt_0p80_centre", "mnt_0p80_left5"]
+
+
+def test_the_error_at_the_pockets_mouth_counts_when_the_turn_takes_it_back_at_the_end():
+    face = (1.42, 0.022, -math.asin(0.022 / mp.INSERT_M))
+    assert mp.across_m(face, (1.42, 0.0, 0.0)) == pytest.approx(0.022)
+
+
+def entry(x, y, yaw=0.0, **more):
+    return bd.Entry(x, y, yaw, "confirmed_shape", (), True, 0.0, **more)
+
+
+def test_the_operating_cs_own_choice_is_judged_not_the_read_nearest_the_tape():
+    """Codex B1: most frames hold the face 25 mm aside, a few the one on the tape."""
+    r = rows((0.0, 0.0, 0.0))
+    x, y, w = r[0]["truth"]
+    r[0]["reads"] = [bd.FrameRead((entry(x, y + (0.025 if k < 12 else 0.0)),), (), {}) for k in range(15)]
+    got = mp.judge(r)
+    assert got["verdict"] == "over" and got["worst_m"] == pytest.approx(0.025, abs=0.004)
+    r[0]["reads"] = [bd.FrameRead((entry(x, y, blocked=True),), (), {})] * 15
+    assert mp.judge(r)["undecided"] == {"mnt_0p80_centre": "opening_blocked"}
+    r[0]["reads"] = [bd.FrameRead((), (), {})] * 15
+    got = mp.judge(r)
+    assert got["verdict"] == "not_judged" and "mnt_0p80_centre (c_unresolved)" in mp.report({**got, "mount": NOMINAL}, 0.34)[0]
+
+
+@pytest.mark.parametrize("aside", [0.0, 0.003])
+def test_a_pass_leaves_the_fitted_mount_within_10_mm(aside):
+    """The lead's condition: with a tape off by 5 mm along, 3 mm across and 0.5 deg at every pose, a read off by 3 mm,
+    3 mm and 0.5 deg, and the taped middle line itself ``aside``, a passed fit really leaves under 10 mm (998 of 999
+    passes, 997 with the line 3 mm off; docs/plans/2026-12-17-mount-from-pallet.md)."""
+    rng, passed, worst = np.random.default_rng(4), 0, []
+    sigma = np.array((0.005, 0.003, math.radians(0.5))), np.array((0.003, 0.003, math.radians(0.5)))
+    for _ in range(150):
+        move = (*rng.normal(0.0, 0.01, 2), math.radians(rng.normal(0.0, 1.0)))
+        take = []
+        for c in CELLS:
+            stood = np.array(truth_of(c)) + rng.normal(size=3) * sigma[0] + (0.0, aside, 0.0)
+            take.append({"label": c["label"], "distance_m": c["distance_m"], "truth": truth_of(c),
+                         "face": tuple(np.array(seen(move, stood)) + rng.normal(size=3) * sigma[1])})
+        got = mp.judge(take)
+        if got["verdict"] in ("goal", "limit"):
+            passed += 1
+            worst.append(max(abs(mp.across_m(mp.moved(got["move"], seen(move, truth_of(c))), truth_of(c)))
+                             for c in CELLS if c["distance_m"] <= mp.NEAR_M))
+    assert passed > 120 and np.mean(np.array(worst) <= 0.010) >= 0.99 and max(worst) < 0.011
 
 
 def test_the_camera_mount_command_is_taped_from_the_rear_axle():
@@ -134,4 +181,13 @@ def test_a_mount_half_a_degree_off_is_found_from_rendered_captures(tmp_path):
     print("\n".join(mp.report(got, 0.34)))
     assert math.degrees(got["move"][2]) == pytest.approx(0.5, abs=0.15) and got["move"][1] == pytest.approx(-0.004, abs=0.003)
     assert got["verdict"] == "goal" and got["unread"] == []
+    # the mount stored afterwards, judged as it is (Codex B4): the fitted one passes, one 1.5 deg off does not
+    dx, dy, w = got["move"]
+    x, y, yaw = mp.moved(got["move"], (*NOMINAL["xyz_m"][:2], 0.0))
+    stored = {"xyz_m": [x, y, NOMINAL["xyz_m"][2]], "rpy_rad": [0.0, NOMINAL["rpy_rad"][1], yaw]}
+    again = mp.run(tmp_path, frames=3, jobs=4, mount=stored)
+    assert again["verdict"] == "goal" and again["move"] == (0.0, 0.0, 0.0)
+    assert not any("camera-mount" in line for line in mp.report(again, 0.34))
+    stored["rpy_rad"][2] += math.radians(1.5)
+    assert mp.run(tmp_path, frames=3, jobs=4, mount=stored)["verdict"] == "over"
     assert mp.widths(tmp_path) == []  # nothing was taken at a second width
