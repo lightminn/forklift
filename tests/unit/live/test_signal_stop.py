@@ -27,29 +27,22 @@ def test_it_waits_and_tells_like_an_event():
 
 
 LOOP = """
-import signal, sys, time
-from threading import Event
+import signal
 from forklift_core.live.signal_stop import SignalStop
-kind = {"flag": SignalStop, "event": Event}[sys.argv[1]]
 now = [None]
 signal.signal(signal.SIGALRM, lambda *_: now[0].set())
 for k in range(3000):
-    now[0] = s = kind()
+    now[0] = s = SignalStop()
     signal.setitimer(signal.ITIMER_REAL, 1e-4 + k % 50 * 1e-6)
     while not s.is_set():
         s.wait(1e-5)
 """
 
 
-@pytest.mark.parametrize("kind, ends", [("flag", True), ("event", False)])
-def test_a_handler_never_waits_for_the_thread_it_interrupted(kind, ends):
-    """3000 timer signals, each into a run of short waits: ``threading.Event`` hangs within a few dozen."""
-    argv = [sys.executable, "-c", LOOP, kind]
-    if ends:
-        assert subprocess.run(argv, timeout=60).returncode == 0
-    else:
-        with pytest.raises(subprocess.TimeoutExpired):
-            subprocess.run(argv, timeout=5)
+def test_a_handler_never_waits_for_the_thread_it_interrupted():
+    """3000 timer signals, each into a run of short waits. ``threading.Event`` in its place hung 33 times in 938 -- by
+    chance, so that is not asserted here: on a busy machine it did not (ws1 29553)."""
+    assert subprocess.run([sys.executable, "-c", LOOP], timeout=60).returncode == 0
 
 
 def test_a_signal_ends_the_wait_at_once():
