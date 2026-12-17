@@ -15,6 +15,7 @@ from dataclasses import asdict
 
 from console.mock_vehicle.core import MockVehicle
 from console.mock_vehicle.world import CHASSIS, Pose, World
+from forklift_core.live.real_recognition import truck_parts
 from forklift_core.planning import placement_check as pc
 from forklift_core.planning.b_approach import b_geometry, plan_approach
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
@@ -434,8 +435,10 @@ class OperatingVehicle(MockVehicle):
         return (self.pose.x_m, self.pose.y_m, self.pose.yaw_rad)
 
     def _route_args(self) -> dict:
-        home = self.world.home
-        return {**self._scene(), "pallet": tuple(self._pose_of("pallet")), "drop": tuple(self._pose_of("drop")),
+        home, scene = self.world.home, self._scene()
+        others = pc.others_of([(q["id"], q["pose"]) for q in self.put_down if self._under(q) is None], scene["geometry"],
+                              truck_parts(scene["geometry"]))
+        return {**scene, "others": others, "pallet": tuple(self._pose_of("pallet")), "drop": tuple(self._pose_of("drop")),
                 "truck": self._truck(), "home": (home.x_m, home.y_m, home.yaw_rad)}
 
     def _start_check(self, item: str) -> None:

@@ -1803,10 +1803,12 @@ def session_duration(*, requested_s: float | None) -> dict:
 def placement_judge(prep):
     """What is placed on the map, judged with the mission's own geometry, planner and survey map (map placement PR-4)."""
     from forklift_core.live.placement_judge import PlacementJudge
+    from forklift_core.live.real_recognition import truck_parts
     from forklift_core.planning.geometry import Bounds
 
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
-                                 "occupancy": prep.occupancy, "planner": prep.planner},
+                                 "occupancy": prep.occupancy, "planner": prep.planner,
+                                 "parts": truck_parts(prep.geometry)},
                           home=prep.cfg.wait_pose, make=prep.jobs_factory)
 
 

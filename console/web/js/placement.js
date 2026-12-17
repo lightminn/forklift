@@ -168,6 +168,7 @@ const REASON_TEXT = {
   outside_zone: "작업 구역 밖입니다", on_wall: "벽이나 물건과 겹칩니다", on_truck: "차와 너무 가깝습니다",
   no_route_to_pallet: "팔레트까지 가는 길이 없습니다", no_route_out: "팔레트를 들고 빠져나올 길이 없습니다",
   no_route_to_drop: "내려놓을 자리까지 가는 길이 없습니다", no_route_home: "일을 마치고 돌아올 길이 없습니다",
+  pallet_in_way: "앞서 내려놓은 팔레트가 길을 막고 있습니다",
   no_route: "길을 찾지 못했습니다", truck_boxed: "차가 벽이나 팔레트에 너무 붙어 출발할 수 없습니다",
 };
 export function moveText(move) {
@@ -189,7 +190,7 @@ export function checkLine(status) {
     why = c.item === "drop" ? "지게차가 팔레트를 내려놓고 빠질 자리가 부족합니다" : "지게차가 들어갈 앞자리가 부족합니다";
   }
   const to = moveText(c.move);
-  const turn = c.reason === "no_room_front" ? "또는 방향을 돌려 보세요" : "";
+  const turn = c.reason === "no_room_front" ? "또는 방향을 돌려 보세요" : c.reason === "pallet_in_way" ? "치웠으면 지도에서 그 팔레트의 × 를 누르세요" : "";
   return { tone: "bad", text: [why, to && `${to} 옮기세요`, turn].filter(Boolean).join(" · ") };
 }
 
@@ -258,7 +259,7 @@ export function nextStep(ctx) {
   }
   const c = placementOf(ctx.status)?.check;
   if (checkLine(ctx.status)?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
-  const title = c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
+  const title = c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
   const move = Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : [];
   return { ...step, title, stage: 0, tone: "bad", text: checkLine(ctx.status).text,
     buttons: [...move, ...step.buttons.map((b) => ({ ...b, primary: b.primary && !move.length }))] };
@@ -325,6 +326,7 @@ function stepOf(ctx) {
   const lines = startLines(status, reg);
   const first = reg?.stage === "B"; // a far look: up to the pallet's front, where the near look follows
   const broke = status.mission?.end_reason === "b_plan_changed" ? "길이 바뀌어 멈췄습니다 · 지도의 새 길을 보세요 · "
+    : /blocked_by_pallet:/.test(status.mission?.end_reason ?? "") ? "다른 팔레트가 길을 막아 끝났습니다 · 지도에서 확인하세요 · "
     : ["failed", "cancelled"].includes(status.mission?.status) ? "지난 작업이 중간에 끝났습니다 · " : "";
   return step("start", 2, first ? "현장을 보고 팔레트 앞까지 보내세요" : "현장을 보고 시작하세요", { lines,
     text: broke + (blocked.length ? `아직 시작할 수 없습니다 · ${blocked[0]}${blocked.length > 1 ? ` 외 ${blocked.length - 1}가지` : ""}` : unseen ? unseen : wait ? (Number.isInteger(status.still_serial) ? "차의 새 상태를 기다리고 있습니다" : "차가 멈추기를 기다리고 있습니다") : lines.length ? "아래가 모두 맞으면 누르세요" : ""),

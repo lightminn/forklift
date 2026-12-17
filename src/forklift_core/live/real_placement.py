@@ -299,7 +299,8 @@ class MapPlacement:
         self.judge.tick(rev=self.rev, first=self._first, truck=loop.rear_in_map(),
                         spots={"pallet": pallet, "drop": self.drop and self.drop["pose"]},
                         idle=loop.core.commands.status not in loop.MISSION_ACTIVE,
-                        standing=loop.stand_since_ns is not None)
+                        standing=loop.stand_since_ns is not None,
+                        put=[(p["id"], p["pose"]) for p in self.put if self.under.get(p["id"]) is None])
         why, self.judge.failure = self.judge.failure, None
         if why is not None:
             loop.warn(t, "placement_check_failed", {"detail": why[1], "rev": why[0]}, key=("placement_check", why[0]))
