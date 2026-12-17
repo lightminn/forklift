@@ -25,7 +25,9 @@ from test_real_run_operating import (  # noqa: E402
 
 def carry(run, c, reg, put: int, answered: list, seen: set) -> None:
     """The registered pallet confirmed, carried and put down, the operator's questions answered; ``put``: how many are
-    down then."""
+    down then. A question taken back as its answer comes in (the truck not quite still) is asked and answered again: it
+    counts once in ``answered`` (ws1 29874: both transports done, one answer too many)."""
+    kinds = set()
     r = _confirm_pallet(c, reg)
     assert r["t"] == "ack", r
     r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=reg["targets_revision"])
@@ -40,7 +42,8 @@ def carry(run, c, reg, put: int, answered: list, seen: set) -> None:
         if op is not None and op["serial"] not in seen:
             seen.add(op["serial"])
             a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
-            if a["t"] == "ack":
+            if a["t"] == "ack" and op["kind"] not in kinds:
+                kinds.add(op["kind"])
                 answered.append(op["kind"])
         if s["permit"]["state"] == "LATCHED" and s["mission"]["status"] == "idle":
             break

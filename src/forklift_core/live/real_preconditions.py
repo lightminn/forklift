@@ -161,6 +161,9 @@ class Facts:
     # lift L2a-1: the config's lift is the measured multi-turn one (real_lift.lift_multiturn; None: unreadable). Its
     # lift_m is metres from the power-on count on those values, so C11 is bound to the calibration they hash into
     lift_multiturn: bool | None = False
+    # the lift without its encoder, by drive time (``teleop_lift.lift_by_time``): C11's reading against the tape is
+    # replaced by the measured speeds, and said as a warning
+    lift_by_time: bool = False
 
 
 def _run_kernels() -> str | None:
@@ -292,7 +295,7 @@ def load_record(path=RECORD_YAML) -> tuple:
 
 
 def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a_path, layer_path, budget_path,
-           vehicle_path, watch_path, repo=REPO, board=None) -> Facts:
+           vehicle_path, watch_path, repo=REPO, board=None, lift_timed_path=None) -> Facts:
     """The facts for ``operating_preconditions`` (the paths are the run's; ``board`` the first STATE's facts). Raises
     on an unreadable settings file (``GATHER_ERRORS``): the caller turns it into a reason."""
 
@@ -362,6 +365,18 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
             lidar_raw, chassis, layer)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         policy_sha = None
+    from forklift_core.live.teleop_lift import lift_by_time
+    from forklift_core.plant.lift_timed import LIFT_TIMED_YAML, parse_lift_timed
+
+    timed = timed_sha = None
+    try:
+        timed_raw = Path(LIFT_TIMED_YAML if lift_timed_path is None else lift_timed_path).read_bytes()
+        timed_sha = hashlib.sha256(timed_raw).hexdigest()
+        timed = parse_lift_timed(timed_raw.decode("utf-8"))
+    except (OSError, ValueError):
+        pass
+    by_time = lift_by_time(dict(board or {}), timed)
+    hashes["lift_timed"] = timed_sha  # None: gone. The run goes by the table it read at its preparation, now or later
     odo = layer.get("odometry_age")
     odo_path = (Path(repo) / odo) if odo else None
     stop = {name: hashes[name] for name in ("layer", "budget", "vehicle", "watch")}
@@ -373,7 +388,7 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
                  imu=parsed["imu"] if isinstance(parsed["imu"], dict) else {},
                  settings=parsed["settings"] if isinstance(parsed["settings"], dict) else {}, s10a=s10a,
                  stop_files=stop, provenance=prov, vehicle_calibration_id=calib, inserted_offset_m=inserted,
-                 lift_multiturn=lift_mt,
+                 lift_multiturn=lift_mt, lift_by_time=by_time,
                  file_hashes=hashes, changed=changed, board=dict(board or {}),
                  layer_permission=dict((layer.get("permission") or {}) if isinstance(layer.get("permission"), dict)
                                        else {}),
@@ -648,7 +663,7 @@ def operating_warnings(f: Facts) -> list:
             if _nominal_warned(name, key, prov, exc):
                 out.append({"precondition": c, "file": name, "key": key,
                             "line": f"precondition:{c}:{name}:{key}:unmeasured"})
-    return out + record_warnings(f) + lift_pallet_warning(f)
+    return out + record_warnings(f) + lift_pallet_warning(f) + lift_timed_warning(f)
 
 
 def _record_reasons(f: Facts) -> dict:
@@ -689,6 +704,14 @@ def lift_pallet_warning(f: Facts) -> list:
     line = "precondition:C11:lift:test_pallet"
     return [{"precondition": "C11", "file": "record", "key": "lift", "line": line, "reasons": [line],
              "tested_pallet": tested, "pallet": f.s10a.pallet_id}]
+
+
+def lift_timed_warning(f: Facts) -> list:
+    """The lift's encoder does not read and the forks go by drive time: the run goes on, its heights estimated."""
+    if not f.lift_by_time:
+        return []
+    line = "precondition:C11:lift:by_drive_time"
+    return [{"precondition": "C11", "file": "record", "key": "lift_by_time", "line": line, "reasons": [line]}]
 
 
 def record_warnings(f: Facts) -> list:
@@ -788,6 +811,8 @@ def _lift_checks(f: Facts, lift: dict) -> list:
             out.append("precondition:C11:lift:sag_over_limit")
     if not _named(lift.get("sag_limit_decision_id")):
         out.append("precondition:C11:lift:sag_limit_decision_id")
+    if f.lift_by_time:
+        return out  # no reading to hold against the tape: the speeds were measured with it (``lift_timed_warning``)
     org = lift.get("origin") or {}
     floor, tape, at_target = (org.get("state_lift_m_at_floor"), org.get("tape_cm_at_target"),
                               org.get("state_lift_m_at_target"))

@@ -406,6 +406,17 @@ STEER_RESPONSE_NOMINAL_RAD = 0.02
 # insert; past it the operator goes back to B
 C_HOLD_RETRIES = 2
 
+# the stages the lift moves in without its encoder, and the only way it goes there (+1 up, -1 down)
+TIMED_LIFT_WAY = {"raise_pick": 1, "lift": 1, "lower": -1, "settle": -1, "recover_lower": -1}
+
+
+def lift_of(loop, state):
+    """The fork height at ``state``: the encoder's, or without it the one estimated from the drive time
+    (``loop.timed_lift``, docs/plans/2026-12-17-lift-by-drive-time.md 4)."""
+    tl = getattr(loop, "timed_lift", None)
+    return state.lift_m if tl is None else tl.of(state)
+
+
 class RealLoop:
     def __init__(self, *, core, session: RealSession, permit, port, host, link, channels, transport, params,
                  odometry, kinematics, max_speed_mps: float, start_ns: int, slam_source, evidence: ra.Evidence,
@@ -698,6 +709,8 @@ class RealLoop:
         self.warn_counts: dict = {}
         self.end_snapshot: dict | None = None  # #23 C3: the run's end as the core stood when a clean end was found
         self._loaded_stop = LoadedStopWatch()  # C2b: the loaded stop record (record only)
+        self.timed_lift = None  # TimedLift: the lift without its encoder; None or not active: STATE's own lift_m
+        self.battery_volts_of = None  # (state) -> volts for its speed, None without a battery scale
         self.inside_free = None  # PR-c1 C5: the inside-body gate (InsideFreeGate) the loop feeds, None without one
         self._ls_trigger = self._ls_leg_end = False
         self._moved_for = None  # the mission whose first moving DRIVE has been written whole (design 6, 6)
@@ -1693,6 +1706,7 @@ class RealLoop:
             else max(0, -((int(now_ns) - int(self.run_ends_ns)) // 10 ** 9)),  # rounded up: 0 is over
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
             "case_a_no_room": self.case_a_no_room,
+            "lift_estimate": self.lift_view(),  # lift by drive time: never shown as a measured height
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "plan_wait": self._plan_wait_view(self._t(now_ns)),
@@ -2411,7 +2425,7 @@ class RealLoop:
         return None
 
     def _fd_snapshot(self) -> dict:
-        lift_ = self.samples[-1].state.lift_m if self.samples else None
+        lift_ = lift_of(self, self.samples[-1].state) if self.samples else None
         return {"odom": tuple(float(v) for v in self.odom_pose), "lift": None if lift_ is None else float(lift_),
                 "odom_gen": self.odom_gen}
 
@@ -2432,7 +2446,7 @@ class RealLoop:
             return True
         o, b = self.odom_pose, base["odom"]
         dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
-        lift_ = self.samples[-1].state.lift_m if self.samples else None
+        lift_ = lift_of(self, self.samples[-1].state) if self.samples else None
         lift_off = base["lift"] is not None and lift_ is not None and abs(float(lift_) - base["lift"]) > self._fd_lift_tol()
         return math.hypot(o[0] - b[0], o[1] - b[1]) > D5_STILL_M or dyaw > D5_STILL_RAD or lift_off
 
@@ -2500,7 +2514,7 @@ class RealLoop:
             # tolerances of the pre-write baseline -- latched, kept across a sequence replacement
             o, b = self.odom_pose, pend["odom"]
             dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
-            if pend["lift"] is not None and abs(float(state.lift_m) - pend["lift"]) > self._fd_lift_tol():
+            if pend["lift"] is not None and abs(float(lift_of(self, state)) - pend["lift"]) > self._fd_lift_tol():
                 pend["violated"] = "lift_moved"
             elif broken or self.odom_gen != pend["odom_gen"]:
                 pend["violated"] = "odometry_broken"
@@ -2509,7 +2523,7 @@ class RealLoop:
             return
         if fd is None or fd["proven"] or fd["violated"] is not None:
             return
-        if fd["lift"] is not None and abs(float(state.lift_m) - fd["lift"]) > self._fd_lift_tol():
+        if fd["lift"] is not None and abs(float(lift_of(self, state)) - fd["lift"]) > self._fd_lift_tol():
             fd["violated"] = "lift_moved"
             return
         if broken or self.odom_gen != fd["odom_gen"]:
@@ -2712,7 +2726,7 @@ class RealLoop:
             if active or self.stand_since_ns is None or not self._disarm_confirmed(now_ns):
                 return
             rt["state"], rt["stand_odom_rear"] = "standing", tuple(float(v) for v in self.odom_pose)
-            lift = float(self.samples[-1].state.lift_m) if self.samples else None
+            lift = float(lift_of(self, self.samples[-1].state)) if self.samples else None
             self._c_retry_span = {"pose": rt["stand_odom_rear"], "lo": lift, "hi": lift,
                                   "bad": lift is None or not math.isfinite(lift)}
             if rec_._emit is not None:  # noqa: SLF001
@@ -2845,7 +2859,7 @@ class RealLoop:
                         # the loop's MCU stand, no SLAM term (Codex 10b-3a impl round 1 P2-3)
                         "stand_since_ns": self.stand_since_ns,
                         "reloc_key": list(view.reloc_key), "warnings": ["handoff_not_durable"]}
-        lift = float(self.samples[-1].state.lift_m) if self.samples else None
+        lift = float(lift_of(self, self.samples[-1].state)) if self.samples else None
         self._handoff_span = {"pose": end, "lo": lift, "hi": lift, "bad": lift is None or not math.isfinite(lift)}
         self._b_done = None
         self._emit({"t": "b_handoff", **rec_.handoff})
@@ -3053,6 +3067,8 @@ class RealLoop:
         self._last_seen = (state.boot_id, state.mcu_time_us)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
+        if self.timed_lift is not None:
+            self._timed_lift_on_state(state)
         if self.delay_bound is not None:
             # every STATE's delay bound, kept by (boot, MCU time) -- a read's STATEs share one receipt time (6a design 2)
             self.delay_bound.add(sample_)
@@ -3097,8 +3113,8 @@ class RealLoop:
             listener(state)
         # U3b-2 (Codex round 3 P2): every STATE is judged against the eyes' baseline, latched until the first ARM --
         # a later sample of the same read never hides an earlier one past the tolerance (a broken odometry too)
-        self._span_note(float(state.lift_m), bool(step.continuity_broken))
-        self._d5_watch(float(state.lift_m), bool(step.continuity_broken))
+        self._span_note(float(lift_of(self, state)), bool(step.continuity_broken))
+        self._d5_watch(float(lift_of(self, state)), bool(step.continuity_broken))
         # 10b-2: the first DRIVE's watch reads every STATE before its proof, after its odometry step (round 2 P1-2)
         self._fd_on_state(state, rx_ns, bool(step.continuity_broken))
         if step.integrated:
@@ -3482,13 +3498,13 @@ class RealLoop:
         if smp is None:
             return nan, None, None, False, nan, nan
         st = smp.state
-        lift = nan if st.lift_m is None else float(st.lift_m)
+        lift = nan if lift_of(self, st) is None else float(lift_of(self, st))
         rx_s = self._t(int(smp.host_ns))
         b = None if self.delay_bound is None else \
             (self._sample_delay.get((int(st.boot_id), int(st.mcu_time_us))) or (None, None))[1]
         bound = None if b is None or not math.isfinite(float(b)) else float(b)
         since_ns = int(smp.host_ns) - int(round(float(self.core.LIFT_SAMPLE_GAP_S) * 1e9))
-        lifts = [nan if s.state.lift_m is None else float(s.state.lift_m)
+        lifts = [nan if lift_of(self, s.state) is None else float(lift_of(self, s.state))
                  for s in self.samples if int(s.host_ns) >= since_ns]
         age = (int(self.clock()) - int(smp.host_ns)) / 1e9 + (0.0 if bound is None else bound)
         fresh = all(math.isfinite(x) for x in lifts) and age <= float(self.host.cfg.state_max_age_s) + 1e-9
@@ -3629,7 +3645,7 @@ class RealLoop:
                 (self._sample_delay.get((int(st.boot_id), int(st.mcu_time_us))) or (None, None))[1]
             # the acquisition age as ``_hold_sample`` (Codex 3b-2 r2 P2): receipt age plus the STATE's delay bound
             age = None if b is None else (now_ns - int(smp.host_ns) + int(round(float(b) * 1e9))) / 1e9
-        lift = None if smp is None or smp.state.lift_m is None else float(smp.state.lift_m)
+        lift = None if smp is None or lift_of(self, smp.state) is None else float(lift_of(self, smp.state))
         usable = lift is not None and math.isfinite(lift) and age is not None \
             and age <= float(self.host.cfg.state_max_age_s) + 1e-9
         cm["height"] = {"lift_m": lift, "age_s": age, "usable": bool(usable)}
@@ -3807,9 +3823,78 @@ class RealLoop:
             load.pop("drop_surface_m", None)
         return load
 
+    def _timed_lift_on_state(self, state) -> None:
+        tl = self.timed_lift
+        was = tl.active
+        tl.observe(state, loaded=getattr(self.core.cargo, "load", "none") != "none",
+                   volts=None if self.battery_volts_of is None else self.battery_volts_of(state))
+        if tl.active != was:
+            self._emit({"t": "lift_source", "source": tl.source, "lost": tl.lost, "height_m": tl.height_m,
+                        "boot": int(state.boot_id), "arm_gen": int(state.arm_gen), "mcu_us": int(state.mcu_time_us)})
+
+    def lift_drive(self):
+        """The core's view of a lift without its encoder; None while the lift is measured."""
+        return self.timed_lift if self.timed_lift is not None and self.timed_lift.active else None
+
+    def lift_view(self) -> dict | None:
+        """``real_status.lift_estimate``: the estimated height and how far it may be off; None with an encoder."""
+        tl = self.lift_drive()
+        if tl is None or tl.height_m is None:
+            return None
+        return {"height_m": round(tl.height_m, 4), "error_m": round(tl.error_m, 4), "lost": tl.lost,
+                "uncertain": tl.est.uncertain, "duty_differs": tl.est.duty_differs, "raised": self._lift_raised_fit()}
+
+    def _timed_lift_floor(self) -> None:
+        """The lift's count starts again from the floor; the open still spans' lift goes with it (it did not move)."""
+        tl = self.timed_lift
+        off = 0.0 if tl is None else tl.floor()
+        if off:
+            for b in {id(b): b for b in (self._span_base, self._d5_used_span, self._handoff_span, self._c_retry_span)
+                      if b is not None and b["lo"] is not None}.values():
+                b["lo"], b["hi"] = b["lo"] - off, b["hi"] - off
+
+    def _lift_raised_fit(self) -> dict | None:
+        """A raised pick by drive time (shown, never blocking): how far the forks may be off at the pick height and
+        the room the pocket leaves them there; None for a floor job."""
+        from forklift_core.plant.lift_timed import SPEED_ERROR
+
+        rec = self.raised_lift.record if self.raised_lift is not None and self.core._raised_plan() is not None else None
+        if not rec or not rec["pick_m"] > 0.0:
+            return None
+        at, (bottom, top) = rec["pick_command_m"], rec["blades_m"]
+        room = min(at + bottom - rec["pick_m"], rec["pick_m"] + rec["pocket_ceiling_m"] - (at + top))
+        return {"error_m": round(SPEED_ERROR * at, 4), "room_m": round(room, 4)}
+
+    def _timed_lift_frame(self, t: float):
+        """This tick's press without a lift encoder: None while the lift is measured or stands where it should, else
+        ``(lift_mode, duty or None)`` -- None: between two presses, or the wheels not standing yet; the wheels hold at 0
+        for all of it. Upward only in the stages that raise and down only in those that lower: never inside a pocket."""
+        tl, core = self.timed_lift, self.core
+        if tl is None or not tl.active or tl.height_m is None or not self.samples:
+            return None
+        goal, phase = float(core.lift_goal_m), core.ms.phase
+        stage = (core.state.get("raise_pick") or {}) if phase == "raise_pick" else \
+            (core.state.get("raised_settle") or {}) if phase == "settle" and core._raised_plan() is not None else None
+        if stage is not None and not stage.get("open"):
+            return None
+        way = TIMED_LIFT_WAY.get(phase)
+        if way is None:
+            return None
+        if tl.done(goal, way):
+            if tl.short:
+                self.warn(t, "lift_drive_short", {"phase": phase, "goal_m": goal, "height_m": tl.height_m}, key=phase)
+            return None
+        # the wheels' stand: ``raise_stand`` without its restart on a skipped tick (only the stand-and-lift asks that one)
+        since = -1 if self._wheel_mcu_until is None else self._wheel_mcu_until
+        after = [x for x in self.samples if x.state.mcu_time_us > since]
+        if not self.speed.valid or not after or not counts_still(after, self.params):
+            return "hold", None
+        press = tl.step(goal, self.samples[-1].state, way)
+        return ("hold", None) if press is None else press
+
     def _measured_lift(self):
         s = self.host.state
-        return None if s is None or not math.isfinite(s.lift_m) else float(s.lift_m)
+        return None if s is None or not math.isfinite(lift_of(self, s)) else float(lift_of(self, s))
 
     def _measured_steering(self):
         s = self.host.state
@@ -3835,9 +3920,9 @@ class RealLoop:
         acq = int(smp.host_ns) - int(round(float(b) * 1e9))
         if int(self.clock()) - acq > int(HOLD_SAMPLE_MAX_AGE_S * 1e9):
             return None, "state_old"
-        if not math.isfinite(st.lift_m) or not math.isfinite(st.steering_rad):
+        if not math.isfinite(lift_of(self, st)) or not math.isfinite(st.steering_rad):
             return None, "no_measurement"
-        return (float(st.steering_rad), float(st.lift_m), acq), None
+        return (float(st.steering_rad), float(lift_of(self, st)), acq), None
 
     def _skip_hold(self, now_ns: int, rec, why: str) -> None:
         """No position-holding frame this tick (design 2): the unsent DRIVEs go too (an older hold sent back to the
@@ -3877,11 +3962,11 @@ class RealLoop:
             b = None if rx_b is None else rx_b[1]
         valid = smp is not None and b is not None and \
             now_c - (int(smp.host_ns) - int(round(float(b) * 1e9))) <= int(HOLD_SAMPLE_MAX_AGE_S * 1e9) \
-            and math.isfinite(state.lift_m) and math.isfinite(state.steering_rad)  # impl round 4 P2-2
+            and math.isfinite(lift_of(self, state)) and math.isfinite(state.steering_rad)  # impl round 4 P2-2
         self.axis_watch_times.append((now_c, bool(valid)))
-        self._emit({"t": "axis_judge", "ns": now_c, "valid": bool(valid), "lift": float(state.lift_m),
+        self._emit({"t": "axis_judge", "ns": now_c, "valid": bool(valid), "lift": float(lift_of(self, state)),
                     "steer": float(state.steering_rad), "mcu_us": int(state.mcu_time_us), "span": a.get("seq")})
-        if math.isfinite(state.lift_m) and float(state.lift_m) - a["h0"] > WAIT_LIFT_RISE_M:
+        if math.isfinite(lift_of(self, state)) and float(lift_of(self, state)) - a["h0"] > WAIT_LIFT_RISE_M:
             self._axis_trip = "lift"
         elif math.isfinite(state.steering_rad) and abs(float(state.steering_rad) - a["q0"]) > WAIT_STEER_MOVE_RAD:
             self._axis_trip = "steer"
@@ -3924,7 +4009,7 @@ class RealLoop:
         if not lacks:
             until = self._motion_mcu_until
             after = [x for x in self.samples if until is None or x.state.mcu_time_us > until]
-            lifts = [float(x.state.lift_m) for x in after]
+            lifts = [float(lift_of(self, x.state)) for x in after]
             steady = bool(lifts) and all(math.isfinite(v) for v in lifts) \
                 and max(lifts) - min(lifts) <= self.port.lift_still_m
             standing = steady and counts_still(after, self.params)
@@ -4738,7 +4823,7 @@ class RealLoop:
             return False
         if self._d5_moved_for == mid:
             return True
-        lift = float(self.samples[-1].state.lift_m) if self.samples else None
+        lift = float(lift_of(self, self.samples[-1].state)) if self.samples else None
         return self._d5_moved(lift)
 
     def _start_shown(self, a, *, reg_why: str | None | bool = False) -> bool:
@@ -5433,11 +5518,14 @@ class RealLoop:
                 if not self.operator_start.take(None if lease is None else lease.lease_id, key, cmds.mission_id):
                     cmds.terminate("cancelled", t, "operator_start_unconfirmed")  # its check was used or voided
                     return
+                self._timed_lift_floor()  # a start is with the forks down: whatever the last mission left counted
                 if self.operator_start.used is not None:
                     self._emit({"t": "operator_start_used", "ns": int(now_ns), **self.operator_start.used})
-                    lift_ = float(self.samples[-1].state.lift_m) if self.samples else None
+                    lift_ = float(lift_of(self, self.samples[-1].state)) if self.samples else None
                     self._d5_base = (cmds.mission_id, tuple(float(v) for v in self.odom_pose), lift_)
                     self._d5_used_span = self._span_base  # the same notes go on, until the first ARM is written
+            else:
+                self._timed_lift_floor()  # the start's check bypassed: the same footing
             if kind_ == "B":
                 used_ = None if self.operator_start is None else self.operator_start.used
                 if used_ is None or used_.get("b_key") != b_in_["key"]:
@@ -6036,7 +6124,7 @@ class RealLoop:
             for entry, state, gens, _ in ready:
                 until = look[2]
                 settled = look[1] == "settled" and (until is None or int(state.mcu_time_us) > until)
-                lift = float("nan") if state.lift_m is None else float(state.lift_m)
+                lift = float("nan") if lift_of(self, state) is None else float(lift_of(self, state))
                 lo, hi, pose, cont, incl = entry[:5]
                 self._id_last_state = StateEntry(float(lo), float(hi), tuple(float(v) for v in pose), bool(cont),
                                                  bool(incl), lift, bool(settled), gens)
@@ -6177,7 +6265,7 @@ class RealLoop:
                 if c.get("event") != "confirm" or c.get("kind") not in self.STANDSTILL_KINDS:
                     continue
                 since = None if self.still_since_ns is None else self._t(self.still_since_ns)
-                lift = [(self._t(x.host_ns), float(x.state.lift_m)) for x in self.samples]
+                lift = [(self._t(x.host_ns), float(lift_of(self, x.state))) for x in self.samples]
                 self._emit(self.standstill.confirm(c["kind"], c["serial"], t_s=float(c["time_s"]),
                                                    still_since_s=since, lift_samples=lift))
         except Exception as exc:  # noqa: BLE001 -- the record never holds the tick (design 10.3)
@@ -7409,17 +7497,30 @@ class RealLoop:
         if speed == 0.0:
             self._mark_stop()  # 5d (7.1 6): a zero DRIVE is this tick's stop
         lift = float(self.core.ms.lift_command)
+        press = self._timed_lift_frame(self._t(now_ns))
+        if press is not None and speed != 0.0:
+            drive = self._redrive(0.0, drive, steer)
+            speed = 0.0
+            self._mark_stop()
         if getattr(self, "_steer_frame_ns", None) == int(now_ns) and self._measured_lift() is not None:
             # section 8 (Codex r4 P1): a standing steer's frame holds the lift where it stands (no ramp step goes out)
             if self._lift_before is not None:
                 self.core.ms.lift_command = self._lift_before
             lift = float(self._measured_lift())
-        cmd = port.make_command(now_ns, now_ns + int(DRIVE_LIFE_S * 1e9), drive, steer, lift, "target")
+        sent, mode = lift, "target"
+        if self.timed_lift is not None and self.timed_lift.active and self._measured_lift() is not None:
+            # a cut lift follows no target: the frame carries the height it has, or the press and its duty; the book
+            # gets the height it goes to (the withdraw guard's evidence), never the duty
+            lift = sent = float(self._measured_lift())
+            if press is not None and press[0] != "hold":
+                mode, sent = press
+                lift = float(self.core.lift_goal_m)
+        cmd = port.make_command(now_ns, now_ns + int(DRIVE_LIFE_S * 1e9), drive, steer, sent, mode)
         r = port.command(cmd, now_ns)
         if r.kind != "queued":
             self._emergency(now_ns, f"port:{r.kind}:{r.reason}")
             return
-        movable = speed != 0.0 or (self._measured_lift() is None
+        movable = speed != 0.0 or mode != "target" or (self._measured_lift() is None
                                    or abs(lift - self._measured_lift()) > port.lift_still_m)
         self._book(now_ns, r.seq, speed, float(drive.curvature_inv_m),
                    tuple(float(v) for v in np.asarray(drive.steering_rad)), lift, movable, "drive", steer=steer)

@@ -37,6 +37,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "require": (_C, False), "rear": (_C, False), "set_rear": (_C, False), "slam_rear": (_C, False),
     "slam_odom_base": (_C, False), "lift_position": (_C, False), "steering_position": (_C, False),
     "lift_sample": (_C, True),  # refusal bundle 4 item 3: the lift with its STATE's receipt and freshness (real only)
+    "lift_drive": (_C, True),  # the lift without its encoder, by drive time (2026-12-17 lift plan 4; real only)
     "steering_command": (_C, False), "steering_actual": (_C, False), "safety_speed": (_C, True),
     "signed_speed": (_C, False), "held_kappa": (_C, False), "loaded": (_C, False), "loaded_cargo_ok": (_C, False),
     # control: planning
