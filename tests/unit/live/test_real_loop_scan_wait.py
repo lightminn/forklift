@@ -73,6 +73,21 @@ def test_a_lost_scan_stands_the_truck_and_it_drives_on_from_the_next_map():
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running"
 
 
+def test_scans_silent_for_most_of_a_second_stand_the_truck_and_it_drives_on():
+    """Row 2 of the lead's order (2026-12-17): the receive gap of the same lidar is the late scan's wait."""
+    r = driving()
+    mission = r.core.commands.mission_id
+    r.scan_on = False
+    r.tick(45)  # 0.9 s
+    assert confirmed(r) == 0.0 and r.permit.state in (ra.READY, ra.DRIVING), r.loop.records[-1]
+    held, k = r.layer.counts["installs"], len(r.loop.records)
+    r.scan_on, r._next_scan_ns = True, r.now  # noqa: SLF001
+    run_until(r, lambda rec: confirmed(r) != 0.0, 60)
+    assert r.layer.counts["installs"] > held
+    assert all(x.branch != "emergency" for x in r.loop.records[k:])
+    assert r.core.commands.mission_id == mission and r.core.commands.status == "running"
+
+
 def test_the_restart_asks_the_permission_again_on_the_new_map():
     r = driving()
     asked, limit = [], r.layer.limit

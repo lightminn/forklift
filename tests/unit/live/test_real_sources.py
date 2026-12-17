@@ -120,6 +120,24 @@ def test_a_quiet_gap_is_lost_then_connected(frames):
     assert src.scan_source_events(quiet + MS) == [("connected", "lidar")]
 
 
+def test_the_same_lidar_silent_for_less_than_the_end_is_no_gap(frames):
+    """Lead 2026-12-17 (row 2): the layer stands the truck from 0.35 s on; the source calls the lidar lost at 1.0 s."""
+    tx, rx = pair()
+    clock = Clock()
+    src = source(rx, clock, Slam())
+    tx.send(frames[0][1])
+    clock.ns = frames[0][0]
+    src.scans(clock.ns)
+    gen0 = src.feed.generation
+    clock.ns = frames[0][0] + 950 * MS
+    assert src.scan_source_events(clock.ns) == [] and src.feed.generation == gen0
+    tx.send(frames[1][1])
+    clock.ns += MS
+    assert src.scan_source_events(clock.ns) == [] and src.counts["receive_gaps"] == 0
+    clock.ns += 1001 * MS
+    assert src.scan_source_events(clock.ns)[0] == ("lost", "lidar")
+
+
 def test_a_gap_ended_on_the_read_that_ends_it_is_still_opened(frames):
     tx, rx = pair()
     clock = Clock()
