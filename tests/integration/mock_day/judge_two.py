@@ -39,6 +39,9 @@ def clear_of(truth, rects, load=None) -> float | None:
 
 def main() -> int:
     w = Path(sys.argv[1])
+    if not (w / "person_two.json").exists():
+        print("no judgement: the person never had the console")
+        return 1
     ev = [json.loads(x) for x in (w / "events.jsonl").read_text().splitlines()]
     truth = np.genfromtxt(w / "truth.csv", delimiter=",", skip_header=1, invalid_raise=False)
     person = json.loads((w / "person_two.json").read_text())

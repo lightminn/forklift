@@ -10,7 +10,7 @@ PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
 mkdir -p "$2"; to=$(realpath -e "$2")
 mkdir -p "$to"/{home,log,world,new}
 cp -a "$from/home/maps" "$to/home/maps"
-rm -rf "$to/home/maps/placements" "$to/home/maps/site_registry.yaml.lock"  # nothing is placed on the map yet
+rm -rf "$to/home/maps/placements"  # nothing is placed on the map yet
 "$PY" - "$from" "$to" <<'P'
 import json, sys
 from pathlib import Path
