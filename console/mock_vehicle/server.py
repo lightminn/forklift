@@ -350,14 +350,14 @@ class Handle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
 
 
 async def start(
-    host: str, port: int, web_root: Path, *, test_frame_pad_bytes: int = 0, operating: bool = False
+    host: str, port: int, web_root: Path, *, test_frame_pad_bytes: int = 0, operating: bool = False, camera: bool = True
 ) -> Handle:
     # as the live runner: the request ledger and its tokens (persistent console plan D7/D13)
     cfg, token = Config(request_tokens=True), lambda: secrets.token_hex(8)
     worker = None
     if operating:  # the planner takes seconds: its own process, or the loops stall
         worker = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
-        vehicle = OperatingVehicle(time.monotonic, token, cfg, executor=worker)
+        vehicle = OperatingVehicle(time.monotonic, token, cfg, executor=worker, camera=camera)
     else:
         vehicle = MockVehicle(time.monotonic, token, cfg)
     h = Handle(vehicle, Path(web_root), test_frame_pad_bytes)
@@ -383,8 +383,8 @@ async def start(
     return h
 
 
-async def main(host: str, port: int, web_root: Path, operating: bool = False) -> None:
-    h = await start(host, port, web_root, operating=operating)
+async def main(host: str, port: int, web_root: Path, operating: bool = False, camera: bool = True) -> None:
+    h = await start(host, port, web_root, operating=operating, camera=camera)
     print(
         f"fake vehicle: http://{host}:{port}/  (session_epoch {h.vehicle.session_epoch})",
         flush=True,

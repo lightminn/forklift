@@ -2,7 +2,7 @@
 """The operating SLAM bridge on its own, for a check (docs/plans/2026-12-05-real-slam-bridge-launcher.md 4).
 
     python tools/real_slam_bridge.py --bundle-root $SLAM_BUNDLE_ROOT --out <new folder> [--timeout-s 30]
-        [--vehicle ...] [--lidar ...] [--image TAG] [--plan-check off] [--expect-map-id M --expect-registration-id R]
+        [--vehicle ...] [--lidar ...] [--image TAG] [--expect-map-id M --expect-registration-id R]
 
 The current site (``$SLAM_BUNDLE_ROOT/current_site.json``) names the S10-A, site record and registry; ``prepare_run``
 (REAL, no board) prepares them as an autonomy run would, and ``real_slam_launch.start`` launches the bridge on that
@@ -10,8 +10,7 @@ run's bundle, parameters and laser. Once it listens one JSON line goes to stdout
 registration_id, bundle, params_sha256, image_id, container, warnings}`` -- and the tool waits until the bridge ends
 (its one client closed) or SIGTERM / SIGINT, then closes it and prints the close result as a last line.
 
-The teleop console's live SLAM pose (f-2) runs it as a child with ``--plan-check off`` (a site registered with
-``check_plan_failed`` still localizes for the display) and the site ids its map was loaded with: a current site that
+The teleop console's live SLAM pose (f-2) runs it as a child with the site ids its map was loaded with: a current site that
 differs is refused ``site_changed`` (exit 2) before any docker start.
 
 Not the operating path (``real_autonomy`` starts its own bridge): a way to see the bridge come up on the Jetson's image
@@ -93,9 +92,6 @@ def main(argv=None) -> int:
     ap.add_argument("--settings", type=Path, default=REPO / "config/real/autonomy.yaml")
     ap.add_argument("--image", default=None)
     # teleop console f-2 (plan 2026-12-07-teleop-console-site-map): the map display's launch
-    ap.add_argument("--plan-check", choices=("on", "off"), default="on",
-                    help="off: a site registered with check_plan_failed still launches (prepare_run "
-                         "check_plan_refuses=False); never for an autonomy run")
     ap.add_argument("--expect-map-id", default=None,
                     help="refuse (site_changed) before the docker start unless the current site has this map")
     ap.add_argument("--expect-registration-id", default=None,
@@ -120,7 +116,7 @@ def main(argv=None) -> int:
         prep = prepare_run(RunPaths(s10a=Path(ptr["s10a"]), hil=False, site_record=Path(ptr["site_record"]),
                                     registry=Path(ptr["registry"]), bundle_root=Path(ptr["bundle_root"]),
                                     vehicle=a.vehicle, lidar_config=a.lidar, settings=a.settings),
-                           jobs_factory=_NoJobs, check_plan_refuses=a.plan_check == "on")
+                           jobs_factory=_NoJobs)
     except AssemblyRefused as err:
         say({"ok": False, "reason": f"prepare_run:{';'.join(err.reasons)}"})
         return 2
