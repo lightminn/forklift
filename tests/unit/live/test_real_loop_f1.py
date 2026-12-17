@@ -279,5 +279,5 @@ def test_the_arm_is_never_written_without_a_fresh_processed_reply_whatever_is_by
     start_and_submit(r)
     r.tick(300)
     assert not any(isinstance(m, Arm) for _, k, _, m in r.transport.sent[since:])
-    assert any("arm_slam_stale" in str(e) for e in r.loop.disarm_decisions) or r.permit.reason == "arm_slam_stale" \
-        or any("arm_slam_stale" in str(getattr(rec, "reason", "")) for rec in r.loop.records)
+    assert r.loop._start_retry["why"] == "arm_slam_stale"  # noqa: SLF001 -- tried again (row 10), never written
+    assert r.permit.state == ra.OFF

@@ -31,6 +31,8 @@ export const REASONS = {
   "b_geometry_changed": "확인한 B 영역이 지금 값과 달라 시작하지 않았습니다 · 새로 그려진 영역을 보고 다시 확인하세요",
   // the real loop's other mission ends (10b-2, Codex impl round 2 P3: scanned from real_loop.py too)
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
+  "real:prepare:odometry_break": "출발 준비 중에 바퀴 읽기가 끊겨 지금 위치를 믿을 수 없습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다",
+  "real:arm_failed": "보드가 출발 허가에 답하지 않아 시작하지 않았습니다 · 정지를 푼 뒤 다시 [시작]을 누르면 됩니다(팔레트와 내려놓을 자리는 그대로입니다)",
   "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 오래 서 있어 끝냈습니다",
   // PR-b 4+0: a stop the real truck could not replan from (the replans of the mission spent)
   "cross_track_off": "경로에서 옆으로 벗어나 멈췄고 남은 재계획이 없어 끝냈습니다",
