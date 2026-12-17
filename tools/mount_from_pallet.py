@@ -33,6 +33,7 @@ import json
 import math
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -125,9 +126,17 @@ def _spec():
     return got[0] if isinstance(got, tuple) else got
 
 
-def as_operating(row: dict, move) -> tuple:
+def _unverified(read):
+    """``read`` as C has it when B did not see through the openings: no face is confirmed (``judge_evidence``)."""
+    return replace(read, entries=tuple(
+        replace(e, identity="unconfirmed", reasons=(*e.reasons, "b_openings_unverified")) if e.identity == "confirmed_shape" else e
+        for e in read.entries))
+
+
+def as_operating(row: dict, move, *, seen_through: bool = True) -> tuple:
     """(the face the operating C takes of this capture with its reads moved by ``move``, None) or (None, why): its vote
-    over the frames about where the pallet stands, not the read nearest the tape (Codex B1)."""
+    over the frames about where the pallet stands, not the read nearest the tape (Codex B1). ``seen_through``: B had seen through the openings (C then votes on the
+    confirmed faces alone)."""
     if "reads" not in row:
         return moved(move, row["face"]), None
     from forklift_core.perception import bundled_decision as bd
@@ -137,7 +146,8 @@ def as_operating(row: dict, move) -> tuple:
     x, y, w = row["truth"]
     rng = bd.Range(x + DEPTH_M / 2 * math.cos(w), y + DEPTH_M / 2 * math.sin(w), w, float(d["range_half_m"]),
                    float(d["range_half_deg"]))  # the registration range: another pallet-like face in it refuses
-    got = bd.c_decide([bd.moved(r, move) for r in row["reads"]], row["truth"],
+    reads = [bd.moved(r if seen_through else _unverified(r), move) for r in row["reads"]]
+    got = bd.c_decide(reads, row["truth"],
                       (float(d["c_search_half_m"]), float(d["c_search_half_deg"])), d, rng=rng, deck_depth_m=DEPTH_M,
                       frames_wanted=len(row["reads"]))
     if got.status != "c_result":
@@ -163,7 +173,8 @@ def _read(task):
     if scene is None:
         raise ValueError(f"{folder.name}: {why}")
     cfg = br.load_recognition_config(ROOT / "config/real/recognition_bundled.yaml")
-    return bd.read_frame(scene, _spec(), stage="C" if near else "B", params=cfg["params"])
+    return bd.read_frame(scene, _spec(), stage="C" if near else "B", params=cfg["params"],
+                         b_openings_through=True if near else None)
 
 
 def captures(data: Path, width: int | None) -> list[dict]:
@@ -196,15 +207,19 @@ def judge(rows: list[dict], *, fitted: bool = True) -> dict:
     undecided = {r["label"]: why for r, (_, why) in zip(use, chosen, strict=True) if why is not None}
     if undecided:
         return {**out, "undecided": undecided, "verdict": "not_judged"}
-    use = [{**r, "face": face} for r, (face, _) in zip(use, chosen, strict=True)]
+    read, use = use, [{**r, "face": face} for r, (face, _) in zip(use, chosen, strict=True)]
     faces, truths = [r["face"] for r in use], [r["truth"] for r in use]
     move = fit(faces, truths) if fitted else still
     table = []
-    for i, r in enumerate(use):
+    for i, (r, raw) in enumerate(zip(use, read, strict=True)):
         rest = fit(faces[:i] + faces[i + 1:], truths[:i] + truths[i + 1:]) if fitted else still
-        alone, why = as_operating(r, rest)
-        if why is not None:
-            undecided[r["label"]] = why
+        alone = None
+        for through in (True, False):  # whichever B saw at this stand: the worse of the two is the pose's (Codex)
+            face, why = as_operating(raw, rest, seen_through=through)
+            if why is not None:
+                undecided[r["label"]] = why
+            elif alone is None or abs(across_m(face, r["truth"])) > abs(across_m(alone, r["truth"])):
+                alone = face
         table.append({"label": r["label"], "distance_m": r["distance_m"], "before_m": across_m(r["face"], r["truth"]),
                       "after_m": across_m(moved(move, r["face"]), r["truth"]),
                       "alone_m": None if alone is None else across_m(alone, r["truth"]),

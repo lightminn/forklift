@@ -111,6 +111,18 @@ def test_the_fit_is_of_the_operating_choice_and_a_rival_in_the_registration_rang
     assert mp._spec().deck_depth_m == pytest.approx(mp.DEPTH_M)  # noqa: SLF001
 
 
+def test_a_pose_is_judged_as_c_reads_it_whether_or_not_b_saw_through_the_openings():
+    """Codex: with B unverified the unconfirmed faces vote too, and here they are the more, 25 mm aside."""
+    r = rows((0.0, 0.0, 0.0))
+    for row in r:
+        x, y, w = row["truth"]
+        aside = bd.Entry(x, y + 0.025, w, "unconfirmed", ("opening_unobserved",), True, 0.0)
+        row["reads"] = [bd.FrameRead((aside if k < 8 else entry(x, y, w),), (), {}) for k in range(15)]
+    got = mp.judge(r)
+    assert got["verdict"] == "over" and got["move"][1] == pytest.approx(0.0, abs=1e-6)
+    assert got["worst_m"] == pytest.approx(0.025, abs=0.001)
+
+
 def test_the_mouth_is_where_the_read_line_crosses_the_real_face():
     assert mp.across_m((1.45, 0.0195, -0.05), (1.42, 0.0, 0.0)) == pytest.approx(0.0210, abs=1e-4)  # Codex: not 19.5 mm
 
