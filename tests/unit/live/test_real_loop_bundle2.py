@@ -363,6 +363,7 @@ def _stage(xy, dirs=None):
 
 class _Loop:
     check_pallet_pose = (3.0, 0.0, 0.0)  # the assembly gives it S10-A's, a placing on the map its own
+    case_a_no_room = None
 
     def __init__(self):
         self.calls = []
@@ -412,6 +413,9 @@ def test_a_structural_path_refusal_still_raises(approach, insert, why, ):
     with pytest.raises(RealRequireFailed, match=why):
         started(0.0, {}, SimpleNamespace(approach=_stage(approach, dirs), insert=_stage(insert, idirs)), None)
     assert loop.calls == []
+    # what the console says of it (lead 2026-12-17): the way back the truck lacks, and how far a push does it. The second
+    # plan's longer straight (0.8 m -> 1.01 m) backs off that much further than the first's 0.1 m
+    assert loop.case_a_no_room == (None if "insert" in why else {"need_m": pytest.approx(0.31), "push_m": pytest.approx(0.1)})
 
 
 # --- the record's obj (plan 1.5) ------------------------------------------------------------------------------------

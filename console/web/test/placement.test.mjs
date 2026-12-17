@@ -279,3 +279,14 @@ test("an approach that backs up says so on the card itself, for its own mission 
   const listed = { ...at("approach", {}), warnings: [{ kind: "case_a_path", mission_id: "m2", reasons: ["case_a:approach_reverse"], ...reverse }] };
   assert.equal(runWarningRows(listed).filter((r) => r.text.includes("후진")).length, 1);
 });
+
+test("refused for no room to back off, the page says how much room is missing and how far to push the truck", () => {
+  const near = (reason, more) => step(base({ mode: "STOPPED", permit: { state: "LATCHED", reason }, ...more }));
+  const why = "exception:RealRequireFailed:case_a:approach_reverse_in_d5_lead";
+  const got = near(why, { case_a_no_room: { need_m: 0.86, push_m: 0.65 } });
+  assert.equal(got.key, "rearm");
+  assert.match(got.title, /물러날 자리가 모자랍니다/);
+  assert.match(got.text, /차 뒤로 약 0\.9 m.*0\.7 m 쯤 뒤로 민 뒤 정지를 풀고 \[시작\]/);
+  assert.match(near(why).text, /2 m 쯤 뒤로 민 뒤/); // a vehicle that does not tell the numbers
+  assert.doesNotMatch(near("stop", { case_a_no_room: { need_m: 0.86, push_m: 0.65 } }).text, /뒤로 민/);
+});

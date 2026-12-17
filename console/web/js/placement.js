@@ -260,6 +260,12 @@ function stepOf(ctx) {
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
   if (status.mode === "STOPPED" || status.permit?.state === "LATCHED") {
+    if (String(status.permit?.reason ?? "").endsWith("case_a:approach_reverse_in_d5_lead")) {
+      const up = (v) => (Math.ceil(Number(v) * 10 - 1e-6) / 10).toFixed(1);
+      const room = status.case_a_no_room;
+      return step("rearm", 2, "팔레트가 가까운데 물러날 자리가 모자랍니다", { tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }],
+        text: `${room ? `차 뒤로 약 ${up(room.need_m)} m 가 비어 있어야 합니다 · 뒤를 비우거나 차를 ${up(room.push_m)} m 쯤` : "차를 2 m 쯤"} 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요` });
+    }
     return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
   }
   if (Number.isInteger(status.relocalize_generation)) {

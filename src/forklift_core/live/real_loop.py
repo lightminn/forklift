@@ -730,6 +730,7 @@ class RealLoop:
         self._gate_figs: dict | None = None
         self._plan_start_rear = None
         self.case_a_view: dict | None = None
+        self.case_a_no_room: dict | None = None  # the last start refused for no way back: {need_m, push_m}
         self._prepare: dict | None = None  # the preparation under way: its mission, start, dropped plans, last row
         self._case_a_paths: tuple = ()
         self._reverse_notice: list | None = None  # [mission id, since ns: its reversing approach on the channel]
@@ -1633,6 +1634,7 @@ class RealLoop:
             "run_left_s": None if not self.operating or self.run_ends_ns is None
             else max(0, -((int(now_ns) - int(self.run_ends_ns)) // 10 ** 9)),  # rounded up: 0 is over
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
+            "case_a_no_room": self.case_a_no_room,
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "cap_zero": None if self._cap_zero_now is None

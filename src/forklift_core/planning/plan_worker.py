@@ -72,7 +72,7 @@ def _test_death(name: str) -> None:
         os._exit(9)
 
 
-def _lead_retry(pm, payload: dict, first, trace) -> dict:
+def lead_retry(pm, payload: dict, first, trace) -> dict:
     """The mission plan's answer. With ``lead_retry`` ({lead_m, straight_m}, the real truck's registered approach) a
     plan whose last reverse ends within ``lead_m`` of the approach's end is planned once more with the final straight
     ``straight_m`` long, so that the reverse is done before the stand for the pocket (mock day 2026-12-17). Taken only
@@ -111,7 +111,7 @@ def _run(name: str, payload: dict):
         kwargs = dict(payload["kwargs"])
         trace = kwargs.get("trace")
         result = pm.plan_transport(*payload["args"], **kwargs)
-        return _lead_retry(pm, payload, result, trace)
+        return lead_retry(pm, payload, result, trace)
     if name == "plan_approach":  # 10b-2: B's approach alone
         from forklift_core.planning import b_approach as ba
 
