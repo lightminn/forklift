@@ -8,7 +8,7 @@ import pytest
 from forklift_core.live.real_placement import FORKS_STAND_S, median_pose
 from forklift_core.live.site_placements import PlacementWriter, read_placements
 
-from real_loop_rig import VEH
+from real_loop_rig import VEH, Path_, Plan
 from test_real_loop_console import ask
 from test_real_loop_recognition import PID
 from test_real_loop_u3b2 import bypass_d5, rig as op_rig
@@ -196,6 +196,10 @@ def test_a_truck_that_rolls_with_its_drives_on_still_locks():
 
 # --- stopped before the pockets to measure (the order sheet's row 9d) -----------------------------------------------
 def started(r):
+    """Confirm and submit, the rig's planner answering from where the truck stands to 10 cm before the face."""
+    rear, face = r.loop.rear_in_map()[0], r.loop.placement.pallet["pose"][0] - 0.6 / 2
+    r.plan = Plan(face - 0.1 - r.core.geometry.axle_to_fork_tip_m, face + 0.2 - r.core.geometry.axle_to_fork_tip_m)
+    r.plan.approach = Path_(rear, r.plan.approach.poses[-1][0])
     bypass_d5(r)
     r.tick(30)
     assert confirm_placed(r)["t"] == "ack"
@@ -203,17 +207,21 @@ def started(r):
     assert reply["t"] == "ack", reply
 
 
-def test_stopped_on_the_approach_the_registration_stays_and_the_next_start_is_taken():
+@pytest.mark.parametrize("back_m", [0.0, 1.0])
+def test_stopped_on_the_approach_the_registration_stays_and_the_next_start_is_taken(back_m):
+    """The tips 30-15 cm before the face, where the sheet stops to measure; driven again pushed back or from there."""
     r = stood(placed(op_rig()))
     pose = forks(r)["pose"]
     push(r, -0.3, 2.0 / 0.3)
     r.tick(30)
     started(r)
-    for _ in range(2000):
+    face = pose[0] - 0.6 / 2
+    for _ in range(4000):
         r.tick()
-        if r.core.ms.phase == "approach" and r.mcu.rate[0] > 0.0:
+        gap = face - (r.loop.rear_in_map()[0] + r.core.geometry.axle_to_fork_tip_m)
+        if gap < 0.25:
             break
-    assert r.core.ms.phase == "approach" and not r.core.cargo.pocket_entered
+    assert r.core.ms.phase == "approach" and 0.2 < gap < 0.25 and not r.core.cargo.pocket_entered, r.core.commands.end_reason
     r.say("stop")
     r.tick(200)
     st = status(r)
@@ -221,6 +229,12 @@ def test_stopped_on_the_approach_the_registration_stays_and_the_next_start_is_ta
     assert st["mode"] == "STOPPED" and st["placement"]["pallet"]["pose"] == pytest.approx(pose)
     assert r.core.relocalize_generation() is None
     assert ask(r, "rearm")[0]["t"] == "ack"
-    push(r, -0.3, 1.0)
-    r.tick(30)
+    if back_m:
+        push(r, -0.3, back_m / 0.3)
+        r.tick(30)
     started(r)
+    for _ in range(4000):
+        r.tick()
+        if r.core.cargo.pocket_entered or r.core.commands.status not in r.loop.MISSION_ACTIVE:
+            break
+    assert r.core.cargo.pocket_entered, (r.core.commands.status, r.core.commands.end_reason, r.core.ms.phase)
