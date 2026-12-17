@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, startLines, supportsFor } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkingSince, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { runWarningRows } from "../js/realpanel.js";
 
@@ -313,4 +313,19 @@ test("a pallet too close to drive straight in is told where the camera has no pa
   assert.equal(checkLine(s).tone, "bad");
   s.placement.put_down = [{ id: "P1-2", pose: [6, 1, 0], under: "drop" }]; // still where this one goes: said as well
   assert.match(step(s).text, /너무 가까워.*지난번에 내려놓은 팔레트가 있습니다/);
+});
+
+test("a long search says how long and what helps; another placing or an answer starts the count again", () => {
+  const s = base();
+  s.placement.check = { rev: 4, state: "checking" };
+  const since = checkingSince(null, s, 1000);
+  assert.deepEqual(since, { rev: 4, at: 1000 });
+  assert.equal(checkingSince(since, s, 9000), since);
+  assert.equal(checkLine(s, { checkingS: 1 }).text, "놓은 자리를 확인하고 있습니다");
+  assert.equal(checkLine(s, { checkingS: 8.9 }).text, "길을 찾고 있습니다 · 8초째");
+  assert.match(checkLine(s, { checkingS: 25 }).text, /25초째.*좁은 자리라 오래 걸리거나 안 될 수 있습니다.*더 띄워 보세요/);
+  s.placement.rev = s.placement.check.rev = 5;
+  assert.deepEqual(checkingSince(since, s, 9000), { rev: 5, at: 9000 });
+  s.placement.check.state = "ok";
+  assert.equal(checkingSince(since, s, 9000), null);
 });

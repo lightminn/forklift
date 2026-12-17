@@ -183,13 +183,26 @@ export function byCamera({ status, targets, skipCamera = null }) {
   return isCamera(reg) || Boolean(recognitionOf(status) && !observeOnlyNotice(status) && skipCamera !== placementOf(status)?.rev);
 }
 
+// Since when this page sees the spot being judged: {rev, at} while it is, else null; ``was`` is the last answer.
+export function checkingSince(was, status, now) {
+  const p = placementOf(status);
+  if (p?.check?.state !== "checking" || p.check.rev !== p.rev) return null;
+  return was?.rev === p.rev ? was : { rev: p.rev, at: now };
+}
+const SEARCH_TELL_S = 3; // an easy spot is answered before: no count flashes by
+const SEARCH_LONG_S = 20; // an easy one takes some 10 s beside another pallet, a tight one minutes (laptop, 2026-12-17)
+
 // {tone, text} of the newest judgement, or null when nothing is placed or it is of an older placement. ``direct``: the
-// start goes straight in, without the camera.
-export function checkLine(status, { direct = true } = {}) {
+// start goes straight in, without the camera. ``checkingS``: how long the spot has been judged.
+export function checkLine(status, { direct = true, checkingS = 0 } = {}) {
   const p = placementOf(status);
   const c = p?.check;
   if (!c || c.rev !== p.rev || missionActive(status)) return null;
-  if (c.state === "checking") return { tone: "wait", text: "놓은 자리를 확인하고 있습니다" };
+  if (c.state === "checking") {
+    if (checkingS < SEARCH_TELL_S) return { tone: "wait", text: "놓은 자리를 확인하고 있습니다" };
+    return { tone: "wait", text: [`길을 찾고 있습니다 · ${Math.floor(checkingS)}초째`, checkingS >= SEARCH_LONG_S
+      ? "좁은 자리라 오래 걸리거나 안 될 수 있습니다 · 구역 끝이나 다른 팔레트에서 더 띄워 보세요" : ""].filter(Boolean).join(" · ") };
+  }
   if (c.state === "ok" && c.too_close) { // the numbers typed in the details start without the camera too
     return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
       : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
