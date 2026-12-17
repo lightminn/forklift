@@ -1,0 +1,115 @@
+#!/bin/bash
+#SBATCH --job-name=mock_ops
+#SBATCH --partition=compute
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=6G
+#SBATCH --time=00:25:00
+# TEST ONLY: the 운용 half of the mock day alone (deploy/slurm/mock_day.sbatch, docs/plans/2026-12-17-mock-day-chain.md),
+# on the map and the registration a mock day left in DIR: a new world, the hub, 운용 -> relocalize, load, drive, unload,
+# return. Run from the same throw-away copy. Wall-clock: no measurement job beside it.
+#   WN=<world's folder name> [MOCK_ARGS=...] [MOCK_PLAY_ENTRY=0.0585] [MOCK_UNTIL=<phase>] [MOCK_KIND=bundled] sbatch -o <log> mock_ops.sbatch DIR
+# MOCK_PLAY_ENTRY writes the copy's vehicle.yaml entry over the one before; it stays there for the runs after it, so the
+# runs without one come first.
+# MOCK_KIND as the day that left DIR had it (the pallet's size is in its registration).
+# After a failed step only the hub's end runs.
+set -u
+ROOT=$(pwd)
+J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
+HERE=$ROOT/tests/integration/mock_day
+export MOCK_DAY_PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
+export MOCK_DAY_BENCH=$J/${WN:?}/bench.json
+export HOME=$J/home XDG_RUNTIME_DIR=$J/x
+export GRAPH_DUMP_CACHE=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+unset XDG_CONFIG_HOME
+PORT=${PORT:-$((20000 + 2 * (${SLURM_JOB_ID:-1} % 10000)))}  # two ports a job
+export FORKLIFT_STATE_DIR=$J/home/.local/state/forklift  # this truck's own recovery record: none yet, as on day 2
+PP=$ROOT/src
+run() { PYTHONPATH=$PP "$MOCK_DAY_PY" "$@"; }
+unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read these: the day's own files alone give them
+[ -e "$ROOT/.git" ] && { echo "run it from a copy without .git"; exit 2; }
+W=$J/$WN
+mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR/forklift"
+mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
+pids=()
+finish() {
+  for p in "${pids[@]}"; do kill -TERM "$p" 2>/dev/null; done
+  for p in "${pids[@]}"; do wait "$p" 2>/dev/null; done
+  # containers live outside this job's cgroup. Only one with a mount that IS this job's folder or its copy of the
+  # repository, or a path inside them (compared whole, never as a prefix): DIR and the copy are this job's alone
+  local c m
+  for c in $(docker ps -q --no-trunc 2>/dev/null); do
+    while IFS= read -r m; do
+      case "$m" in "$J"|"$J"/*|"$ROOT"|"$ROOT"/*) echo "left container $c ($m)"; docker rm -f "$c"; break ;; esac
+    done < <(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$c" 2>/dev/null)
+  done
+}
+trap finish EXIT
+trap 'exit 143' TERM INT
+FAILED=
+step() {  # step NAME COMMAND...: its exit and time kept; after a failed one the rest are left out, but for the hub's end
+  local name=$1 t0=$SECONDS code; shift
+  [ -n "$FAILED" ] && [ "$name" != hub_off2 ] && { echo "=== $name left out: $FAILED failed"; return 1; }
+  echo "=== $name $(date +%T)"
+  "$@" > "$J/log/$name.log" 2>&1; code=$?
+  printf '%s\t%s\t%s\n' "$name" "$code" "$((SECONDS - t0))" >> "$J/steps.tsv"
+  echo "    exit $code, $((SECONDS - t0)) s"; tail -n 3 "$J/log/$name.log" | cut -c1-600
+  [ "$code" -ne 0 ] && FAILED=${FAILED:-$name}
+  return "$code"
+}
+
+# --- the truck after day 1: its repository, its ~, its settings files
+ln -sfn "$ROOT" "$HOME/forklift"
+others() {  # the real bundles of this host: their files, sizes and times, before and after
+  find "${OTHER_BUNDLES:-/home/projects/forklift/artifacts/slam_bundles}" -printf '%p %s %T@\n' 2>/dev/null | sort
+}
+export SLAM_BUNDLE_ROOT=$HOME/maps
+mkdir -p "$SLAM_BUNDLE_ROOT" "$HOME/.config"/forklift-{console,teleop,operating,station}
+echo 'lidar_device: /dev/serial/by-id/none' > "$HOME/.config/forklift-station/station.yaml"
+for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.config/forklift-$m/"; done
+# --- the world (the model MCU, the LiDAR), alive to the end
+read -r -a margs <<< "${MOCK_ARGS:-}"
+PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
+  > "$J/log/world.log" 2>&1 & pids+=($!)
+for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
+[ -s "$W/truth_now" ] || { echo "the world did not come up"; cat "$J/log/world.log"; exit 1; }
+DEV=$(run -c 'import json,sys; print(json.load(open(sys.argv[1]))["pts"])' "$W/bench.json")
+S=$XDG_RUNTIME_DIR/forklift
+common="SLAM_BUNDLE_ROOT=$SLAM_BUNDLE_ROOT"
+cat > "$HOME/.config/forklift-console/env" <<C
+CONSOLE_PY=$HERE/truck_python.sh
+CONSOLE_DEVICE=$DEV
+CONSOLE_PORT=$PORT
+CONSOLE_CHILD_PORT=$((PORT + 1))
+CONSOLE_STATE_DIR=
+C
+teleop_env() {
+  cat > "$HOME/.config/forklift-teleop/env" <<C
+$common
+TELEOP_PY=$HERE/truck_python.sh
+TELEOP_DEVICE=$DEV
+TELEOP_MIN_FREE_GB=2
+TELEOP_EXTRA='--bench $W/bench.json $1'
+C
+}
+# one transport ends the day's run: past #964 an operating run waits for the next mission unless told so
+ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
+cat > "$HOME/.config/forklift-operating/env" <<C
+$common
+OPERATING_EXTRA=$ONE
+OPERATING_PY=$HERE/truck_python.sh
+OPERATING_IMU=none
+OPERATING_RECORD_RECOGNITION=off
+C
+
+[ -n "${MOCK_PLAY_ENTRY:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+teleop_env ""
+bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
+for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
+kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }
+step hub_operating run "$HERE/person.py" mode "$PORT" "$W" operating
+step operate run "$HERE/person.py" operate "$PORT" "$W"
+sleep 5
+step hub_off2 run "$HERE/person.py" mode "$PORT" "$W" off
+echo "=== steps"; cat "$J/steps.tsv"
+finish; pids=()  # the hub and the world end first: the truth is whole
