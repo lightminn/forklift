@@ -36,6 +36,7 @@ for p in ("src", "tools", "tests/integration", "tests/fixtures/replay", "ros2/sr
     sys.path.insert(0, str(REPO / p))
 
 import real_scan_adapter as ra  # noqa: E402
+import logins  # noqa: E402
 import rehearsal_bench  # noqa: E402
 
 from forklift_core.plant.real_vehicle import (  # noqa: E402
@@ -294,6 +295,7 @@ def main() -> int:
     ap.add_argument("--model-arg", action="append", default=[])
     ap.add_argument("--build", type=Path, required=True)
     args = ap.parse_args()
+    logins.install()  # the bench's own check of its new pty
     args.out.mkdir(parents=True, exist_ok=True)
     args.scan_dir.mkdir(parents=True, exist_ok=True)
     fifo = args.out / "axis.fifo"
