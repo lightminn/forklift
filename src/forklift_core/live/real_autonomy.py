@@ -150,10 +150,22 @@ class AutoPermit:
         self._note(now_ns, "arm_requested")
         return True
 
+    @property
+    def arm_written(self) -> bool:
+        """This adoption's ARM went out whole (row 10)."""
+        return self._arm_written
+
+    def hold_mission(self) -> None:
+        """A mission whose start is tried again before its ARM: this permit's to collect at any latch, as from
+        ``adopted`` on."""
+        if self.state == OFF:
+            self._collected = False
+
     def withdraw_arm(self, now_ns: int, reason: str) -> bool:
         """The asked ARM is taken back before any of its bytes went out (plan 2026-12-17-start-retry): the caller
         dropped the host's exchange, the MCU never heard of it, so nothing is to be disarmed and the permit is off. The
-        mission stays this permit's to collect at any latch. False, and nothing changes, when the ARM was written or is not being asked."""
+        mission stays this permit's to collect at any latch. False, and nothing changes, when the ARM was written or is
+        not being asked."""
         if self.state != ARMING or self._arm_written:
             return False
         self.state = OFF

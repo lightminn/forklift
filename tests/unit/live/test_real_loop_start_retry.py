@@ -127,10 +127,15 @@ def test_it_ends_after_its_time_also_while_another_wait_keeps_the_arm_back():
     assert r.loop._start_retry is None  # noqa: SLF001
 
 
+@pytest.mark.parametrize("before", ["first_byte", "pre_arm"])
 @pytest.mark.parametrize("how", ["stop", "lease", "latch"])
-def test_an_end_during_the_retries_is_at_once(how):
+def test_an_end_during_the_retries_is_at_once(how, before):
     r = rig()
-    old_at_first_byte(r, 10**6)
+    if before == "first_byte":
+        old_at_first_byte(r, 10**6)
+    else:
+        plain = r.loop._pre_arm_refusal  # noqa: SLF001
+        r.loop._pre_arm_refusal = lambda ns: plain(ns) or "outstanding"  # noqa: SLF001
     r.submit()
     run_until(r, lambda rec: r.loop._start_retry is not None and r.loop._start_retry["tries"] >= 3)  # noqa: SLF001
     if how == "stop":
@@ -144,12 +149,14 @@ def test_an_end_during_the_retries_is_at_once(how):
     assert r.permit.state == ra.LATCHED and not arms(r)
     assert r.core.commands.status not in ("running", "accepted", "preparing", "paused")
     assert len(r.loop.session.results) == 1 and r.loop._start_retry is None  # noqa: SLF001
+    assert not [w for w in r.core.commands.waits if w[1] is None]
 
 
+@pytest.mark.parametrize("layer", [False, True])
 @pytest.mark.parametrize("head_s", [0.497, 0.6])
-def test_a_pose_that_ages_on_the_plain_slam_path_is_tried_again(head_s):
+def test_a_pose_that_ages_on_the_plain_slam_path_is_tried_again(head_s, layer):
     """The readiness itself calls it stale: at the write (0.497 s at the tick's head) or before the ARM is asked."""
-    r = rig()
+    r = rig(real_layer=True) if layer else rig()
     plain, cycle, head, on = r.loop.evidence, r.loop.cycle, {"ns": None}, [True]
 
     def cycle_(now_ns):
@@ -188,6 +195,21 @@ def test_the_limit_is_judged_again_at_the_first_byte():
     r.loop._transmit = late  # noqa: SLF001
     run_until(r, lambda rec: r.permit.state == ra.LATCHED, 20)
     assert judged and not arms(r) and "arm_slam_stale" in r.permit.reason
+
+
+def test_an_arm_begun_in_time_is_written_to_its_end():
+    """The limit holds for the first byte only: a half-written ARM past it goes on, no ``link_stuck``."""
+    r = rig()
+    left = old_at_first_byte(r, 10**6)
+    r.submit()
+    run_until(r, lambda rec: r.loop._start_retry is not None)  # noqa: SLF001
+    left[0], r.transport.stall = 0, True
+    run_until(r, lambda rec: r.transport.partial_frame is not None)
+    assert r.transport.partial_frame.kind == "ARM"
+    r.loop._start_retry["since_ns"] = r.now - int(LIMIT_S * 1e9)  # noqa: SLF001 -- passed before the rest goes out
+    r.transport.stall = False
+    r.tick(3)
+    assert r.permit.state != ra.LATCHED and len(arms(r)) == 1 and r.transport.resyncs == 0
 
 
 def test_it_ends_for_the_reason_that_lasted():

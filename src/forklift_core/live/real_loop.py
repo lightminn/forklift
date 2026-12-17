@@ -3925,6 +3925,7 @@ class RealLoop:
         if r is None or r["mission_id"] != cmds.mission_id:
             self._start_retry = r = {"mission_id": cmds.mission_id, "since_ns": int(now_ns), "why": None, "tries": 0}
             self.warn(t, "arm_retry", {"why": why, "limit_s": START_RETRY_S})
+        self.permit.hold_mission()  # any latch from here ends it, a STOP's own included
         if not (cmds.waits and cmds.waits[-1][1] is None):
             cmds.begin_wait(t)
             self._arm_wait = cmds.waits[-1]
@@ -5031,7 +5032,11 @@ class RealLoop:
                 lw_ = self.real_layer.watchdog(t)
                 if lw_ in LAYER_ENDS:
                     why_ = f"layer:{lw_}"  # the layer's own end names the cause, not "missing" (round 5 P3)
-                if why_ is not None and ra.latches(why_):
+                if why_ == SLAM_OLD:
+                    # row 10: passing, the ARM is not asked on it; its limit runs once the mission runs
+                    if cmds.status == "running":
+                        self._start_failed(now_ns, t, why_)
+                elif why_ is not None and ra.latches(why_):
                     rec.branch, rec.reason = "emergency", f"prepare:{why_}"
                     self._emergency(now_ns, rec.reason)
                     self._end_now(now_ns, rec.reason)
@@ -5281,7 +5286,8 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", f"unsupported:{bad}"
             self._emergency(now_ns, f"unsupported:{bad}")
             return
-        if permit.state == ra.ARMING and self.real_layer is not None and ra.latches(ready_wait):
+        if permit.state == ra.ARMING and self.real_layer is not None and ra.latches(ready_wait) \
+                and (ready_wait != SLAM_OLD or permit.arm_written):  # (row 10: before its first byte the gate retries)
             # a fault while the ARM is answered: no frame of this tick may carry it to the first byte (round 4 P1)
             rec.branch, rec.reason = "emergency", f"arming:{ready_wait}"
             self._emergency(now_ns, rec.reason)
@@ -7073,7 +7079,8 @@ class RealLoop:
                     return "operator_start_moved", "alarm"  # U3b-2: at every ARM written, until the first one
             again_ = None  # an ARM's passing failure, told only after every alarm below (row 10)
             r_ = self._start_retry
-            if frame.kind == "ARM" and r_ is not None and ns - r_["since_ns"] > START_RETRY_S * 1e9:
+            if frame.kind == "ARM" and r_ is not None and ns - r_["since_ns"] > START_RETRY_S * 1e9 \
+                    and frame is not getattr(self.transport, "partial_frame", None):
                 again_ = r_["why"]  # asked in time, its first byte past the limit: the next tick ends the mission
             elif frame.kind == "ARM" and why == SLAM_OLD:
                 again_, why = "arm_slam_stale", None
