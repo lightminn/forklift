@@ -11,11 +11,13 @@ import gzip
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 ENV = "FORKLIFT_LOOP_EVIDENCE"  # the same file as the teleop harness's to_ready evidence
 KEEP_ENV = "FORKLIFT_KEEP_RECORDS"  # a folder for the records of runs that stopped short of done (the ws1 wrapper sets it)
 KEEP_N = 5  # the newest ones stay (about 5-6 MB each)
+KEPT = "kept_by_rt_evidence.json"  # marks a folder this module made: only those are ever removed
 
 
 def retry(kind: str, *, final: bool, **fields) -> None:
@@ -53,7 +55,10 @@ def run_end(name: str, end: dict, rows: list[dict], folder: Path) -> str | None:
             kept = _keep(name, folder)
         except OSError as err:
             kept = f"not kept: {err}"  # the record is a help for the diagnosis, never the test's verdict
-    _line({"run_end": name, "reason": end.get("reason")}, {**short, **({} if done else {"record": kept})})
+    try:
+        _line({"run_end": name, "reason": end.get("reason")}, {**short, **({} if done else {"record": kept})})
+    except OSError as err:
+        print(f"run_end {name} {end.get('reason')}: no evidence line ({err})")
     return kept
 
 
@@ -61,9 +66,10 @@ def _keep(name: str, folder: Path) -> str:
     root = os.environ.get(KEEP_ENV)
     if not root:
         return str(folder)  # no keeping place (a local run): where pytest left it
-    out = Path(root) / f"{os.environ.get('SLURM_JOB_ID', os.getpid())}_{name}"
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True)
+    Path(root).mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix=f"{os.environ.get('SLURM_JOB_ID', os.getpid())}_{name}_", dir=root))
+    out.chmod(0o755)
+    (out / KEPT).write_text(json.dumps({"name": name, "from": str(folder)}) + "\n")
     for f in sorted(folder.iterdir()):
         if not f.is_file() or f.name == "axis.log":  # the plant's row per MCU millisecond: large, and only the mirror's
             continue
@@ -72,6 +78,7 @@ def _keep(name: str, folder: Path) -> str:
                 shutil.copyfileobj(a, b)
         else:
             shutil.copy2(f, out / f.name)
-    for old in sorted((d for d in Path(root).iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)[:-KEEP_N]:
-        shutil.rmtree(old, ignore_errors=True)
+    ours = sorted(Path(root).glob(f"*/{KEPT}"), key=lambda m: m.stat().st_mtime)
+    for mark in ours[:-KEEP_N]:
+        shutil.rmtree(mark.parent, ignore_errors=True)
     return str(out)

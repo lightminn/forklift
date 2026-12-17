@@ -46,20 +46,23 @@ def test_a_run_that_stopped_short_says_where_and_is_kept(run):
     line = json.loads(log.read_text())
     assert line["reason"] == "deadline_before_done" and line["last_phase"] == "return_home"
     assert line["latched"] == "deadline" and line["warnings"] == {"obstacle_stop": 2} and line["record"] == kept
-    assert kept == str(keep / "77_play_none")
-    assert sorted(os.listdir(kept)) == ["hil_truth.log", "run.jsonl.gz"]  # without the axis rows
+    assert Path(kept).parent == keep and Path(kept).name.startswith("77_play_none_")
+    assert sorted(os.listdir(kept)) == ["hil_truth.log", rt_evidence.KEPT, "run.jsonl.gz"]  # without the axis rows
     assert gzip.open(Path(kept) / "run.jsonl.gz", "rt").read() == '{"t": "end"}\n'
 
 
-def test_the_newest_records_stay(run):
+def test_the_newest_records_stay_and_nothing_else_is_touched(run):
     _, keep, folder = run
-    keep.mkdir()
+    (keep / "someone_elses").mkdir(parents=True)
+    os.utime(keep / "someone_elses", (1, 1))
     for i in range(rt_evidence.KEEP_N + 2):
         (keep / f"{i}_old").mkdir()
-        os.utime(keep / f"{i}_old", (1000 + i, 1000 + i))
-    rt_evidence.run_end("play_none", {"reason": "deadline"}, ROWS, folder)
-    left = sorted(os.listdir(keep))
-    assert len(left) == rt_evidence.KEEP_N and "77_play_none" in left and "0_old" not in left and "2_old" not in left
+        (keep / f"{i}_old" / rt_evidence.KEPT).write_text("{}")
+        os.utime(keep / f"{i}_old" / rt_evidence.KEPT, (1000 + i, 1000 + i))
+    kept = [rt_evidence.run_end("play_none", {"reason": "deadline"}, ROWS, folder) for _ in range(2)]
+    assert kept[0] != kept[1]  # a second run of the same name in the same job has its own folder
+    left = set(os.listdir(keep))
+    assert left == {"someone_elses", "4_old", "5_old", "6_old", *(Path(k).name for k in kept)}
 
 
 def test_without_a_keeping_place_the_line_names_the_run_s_own_folder(run, monkeypatch):
@@ -74,3 +77,10 @@ def test_a_record_that_cannot_be_kept_is_no_failure(run, monkeypatch):
     monkeypatch.setenv(rt_evidence.KEEP_ENV, str(folder / "run.jsonl"))  # a file: no folder can be made in it
     rt_evidence.run_end("play_none", {"reason": "deadline"}, ROWS, folder)
     assert json.loads(log.read_text())["record"].startswith("not kept")
+
+
+def test_a_line_that_cannot_be_written_is_no_failure(run, monkeypatch, capsys):
+    _, _, folder = run
+    monkeypatch.setenv(rt_evidence.ENV, str(folder))  # a directory: it cannot be opened for writing
+    assert rt_evidence.run_end("play_fixed", {"reason": "mission_done"}, ROWS, folder) is None
+    assert "no evidence line" in capsys.readouterr().out
