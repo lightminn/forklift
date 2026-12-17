@@ -28,6 +28,7 @@ and roll off the floor anew, so what it stored is judged and not what was asked 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -41,7 +42,8 @@ sys.path[:0] = [p for p in (str(ROOT), str(ROOT / "src")) if p not in sys.path]
 
 GOAL_M, LIMIT_M = 0.010, 0.020   # what is left across the insertion (lead 2026-12-17)
 NEAR_M = 1.1                     # the last look's distances: read as the operating C's near look
-INSERT_M = 0.177                 # the bundled pallet's lift depth behind its face (0.295 m x 0.6)
+INSERT_M = 0.177                 # the bundled pallet's lift depth behind its face (DEPTH_M x 0.6)
+DEPTH_M = 0.295
 WINDOW_M, WINDOW_DEG = 0.15, 15.0  # a read this near the taped face is the pallet
 SIGMA = (0.003, 0.0035, math.radians(0.65))  # what the ruler and a read are worth: along, across, turned
 MIN_READS = 3
@@ -132,10 +134,17 @@ def as_operating(row: dict, move) -> tuple:
     from forklift_core.perception import bundled_recognition as br
 
     d = br.load_recognition_config(ROOT / "config/real/recognition_bundled.yaml")["decision"]
+    x, y, w = row["truth"]
+    rng = bd.Range(x + DEPTH_M / 2 * math.cos(w), y + DEPTH_M / 2 * math.sin(w), w, float(d["range_half_m"]),
+                   float(d["range_half_deg"]))  # the registration range: another pallet-like face in it refuses
     got = bd.c_decide([bd.moved(r, move) for r in row["reads"]], row["truth"],
-                      (float(d["c_search_half_m"]), float(d["c_search_half_deg"])), d, frames_wanted=len(row["reads"]))
+                      (float(d["c_search_half_m"]), float(d["c_search_half_deg"])), d, rng=rng, deck_depth_m=DEPTH_M,
+                      frames_wanted=len(row["reads"]))
     if got.status != "c_result":
         return None, got.status
+    why = bd.range_check_c(got.face, rng, deck_depth_m=DEPTH_M)
+    if why is not None:
+        return None, why
     return (None, "opening_blocked") if got.blocked else (tuple(got.face), None)
 
 
@@ -169,7 +178,8 @@ def captures(data: Path, width: int | None) -> list[dict]:
         frames = len(meta.get("frames") or list(path.parent.glob("z16_*.png")))
         out.append({"cell": setup["label"], "width": w, "folder": path.parent, "label": path.parent.name, "distance_m": float(setup["distance_m"]),
                     "truth": (float(t["x_m"]), float(t["y_m"]), math.radians(float(t["yaw_deg"]))),
-                    "mount": setup["mount"], "n": frames})
+                    "mount": setup["mount"], "n": frames,
+                    "serial_sha256": meta["device"].get("serial_sha256")})
     return out
 
 
@@ -181,10 +191,15 @@ def judge(rows: list[dict], *, fitted: bool = True) -> dict:
     missing = [w for w in needed() if w not in {r.get("cell", r["label"]) for r in use}]
     if missing:
         return {**out, "missing": missing, "verdict": "not_judged"}
-    faces, truths = [r["face"] for r in use], [r["truth"] for r in use]
     still = (0.0, 0.0, 0.0)
+    chosen = [as_operating(r, still) for r in use]  # the faces fitted are the operating C's own too (Codex P2-1)
+    undecided = {r["label"]: why for r, (_, why) in zip(use, chosen, strict=True) if why is not None}
+    if undecided:
+        return {**out, "undecided": undecided, "verdict": "not_judged"}
+    use = [{**r, "face": face} for r, (face, _) in zip(use, chosen, strict=True)]
+    faces, truths = [r["face"] for r in use], [r["truth"] for r in use]
     move = fit(faces, truths) if fitted else still
-    table, undecided = [], {}
+    table = []
     for i, r in enumerate(use):
         rest = fit(faces[:i] + faces[i + 1:], truths[:i] + truths[i + 1:]) if fitted else still
         alone, why = as_operating(r, rest)
@@ -235,12 +250,15 @@ def widths(data: Path, *, frames: int = 8, jobs: int = 4) -> list[str]:
         1e3 * across_m(r["face"], r["truth"]), 1e3 * left(r["face"], r["truth"])[0])) + f" ({r['read']} 장)" for r in rows]
 
 
-def run(data: Path, *, width: int = 640, frames: int = 15, jobs: int = 4, mount: dict | None = None) -> dict:
+def run(data: Path, *, width: int = 640, frames: int = 15, jobs: int = 4, mount: dict | None = None,
+        serial: str | None = None) -> dict:
     rows = captures(data, width)
     if not rows:
         return {"used": 0, "unread": [], "verdict": "not_judged"}
     if any(r["mount"] != rows[0]["mount"] for r in rows):
         raise ValueError("the captures were taken with different mounts")
+    if serial is not None and any(r["serial_sha256"] != hashlib.sha256(serial.encode()).hexdigest() for r in rows):
+        raise ValueError("이 장착은 다른 카메라의 것입니다: 촬영한 카메라와 depth.yaml 의 카메라가 다릅니다")
     if mount is not None:
         for r in rows:
             r["mount"] = mount
@@ -289,13 +307,13 @@ def main(argv=None) -> int:
         return 0
     from tools.real_calibrate import chassis_frame, default_paths
 
-    mount = None
+    mount = serial = None
     if a.check is not None:
         from tools.capture_d435i_noise import mount_from_depth
 
-        xyz, rpy, _, _ = mount_from_depth(a.check)
+        xyz, rpy, _, serial = mount_from_depth(a.check)
         mount = {"xyz_m": list(xyz), "rpy_rad": list(rpy)}
-    got = run(a.data, width=a.width, frames=a.frames, jobs=a.jobs, mount=mount)
+    got = run(a.data, width=a.width, frames=a.frames, jobs=a.jobs, mount=mount, serial=serial)
     print("\n".join(report(got, abs(float(chassis_frame(default_paths())["rear_axle_offset_m"])))))
     if a.json is not None:
         a.json.write_text(json.dumps(got, indent=1, ensure_ascii=False) + "\n")

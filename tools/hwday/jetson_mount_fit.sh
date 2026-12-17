@@ -11,8 +11,7 @@
 # The console is stopped for the captures and started again when it was running, on every exit. At each prompt: place the
 # pallet roughly, tape the four numbers off the forks, take the ruler away, type them. Exit: the judgement's (0 within 20 mm,
 # 1 over it, 2 not judged). Passwords only from the environment (jetson_lib.sh).
-source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_lib.sh"
-UNIT=forklift-console
+HW_REPO="${HW_REPO:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
 PY=python3
 [[ -x /home/light/anaconda3/bin/python ]] && PY=/home/light/anaconda3/bin/python
 judge() {
@@ -22,6 +21,8 @@ if [[ "${1:-}" == fit ]]; then
   [[ -d "${2:-}" ]] || { echo "usage: jetson_mount_fit.sh fit <capture folder>"; exit 2; }
   judge "$(cd -- "$2" && pwd -P)"; exit $?
 fi
+source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_lib.sh"
+UNIT=forklift-console
 if [[ "${1:-}" == check ]]; then
   [[ -d "${2:-}" ]] || { echo "usage: jetson_mount_fit.sh check <capture folder>"; exit 2; }
   dir="$(cd -- "$2" && pwd -P)"

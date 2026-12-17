@@ -3,6 +3,8 @@ found again, from rendered depth through the capture tool's own files."""
 
 import json
 import math
+import os
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +94,21 @@ def test_the_operating_cs_own_choice_is_judged_not_the_read_nearest_the_tape():
     r[0]["reads"] = [bd.FrameRead((), (), {})] * 15
     got = mp.judge(r)
     assert got["verdict"] == "not_judged" and "mnt_0p80_centre (c_unresolved)" in mp.report({**got, "mount": NOMINAL}, 0.34)[0]
+
+
+def test_the_fit_is_of_the_operating_choice_and_a_rival_in_the_registration_range_is_no_verdict():
+    """Codex P2-1, P2-2: reads the operating C leaves out do not set the mount, and what it refuses is not passed."""
+    r = rows((0.0, 0.0, 0.0))
+    for row in r:
+        x, y, w = row["truth"]
+        left_out = bd.Entry(x, y, w, "refused", ("exterior",), True, 0.0)
+        row["reads"] = [bd.FrameRead((left_out if k < 8 else entry(x + 0.025, y, w),), (), {}) for k in range(15)]
+    got = mp.judge(r)
+    assert got["verdict"] == "goal" and got["move"][0] == pytest.approx(-0.025, abs=0.001)
+    x, y, w = r[0]["truth"]
+    r[0]["reads"] = [bd.FrameRead((entry(x, y, w), *((entry(x, y + 0.12, w),) if k < 2 else ())), (), {}) for k in range(15)]
+    assert mp.judge(r)["undecided"] == {"mnt_0p80_centre": "c_ambiguous"}
+    assert mp._spec().deck_depth_m == pytest.approx(mp.DEPTH_M)  # noqa: SLF001
 
 
 def test_the_mouth_is_where_the_read_line_crosses_the_real_face():
@@ -197,6 +214,13 @@ def test_the_lists_are_the_capture_tools_own():
         cap.check_cells([{**CELLS[0], "taped": "floor"}], width=640, height=480, distance_method="tape", mount=NOMINAL)
 
 
+def test_a_copied_folder_is_judged_without_the_jetsons_password(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JETSON_")}
+    got = subprocess.run(["bash", str(ROOT / "tools/hwday/jetson_mount_fit.sh"), "fit", str(tmp_path)], env=env,
+                         capture_output=True, text=True)
+    assert got.returncode == 2 and "판정 못 함" in got.stdout, got.stderr
+
+
 # --- from depth -----------------------------------------------------------------------------------------------------
 class Off(R.Camera):
     """The rig's camera turned about the vertical and shifted: the real mount, not the one the captures state."""
@@ -241,4 +265,6 @@ def test_a_mount_half_a_degree_off_is_found_from_rendered_captures(tmp_path):
     assert not any("camera-mount" in line for line in mp.report(again, 0.34))
     stored["rpy_rad"][2] += math.radians(1.5)
     assert mp.run(tmp_path, frames=3, jobs=4, mount=stored)["verdict"] == "over"
+    with pytest.raises(ValueError, match="다른 카메라"):  # Codex P2-4
+        mp.run(tmp_path, frames=3, jobs=4, mount=stored, serial="another")
     assert mp.widths(tmp_path) == []  # nothing was taken at a second width
