@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -71,8 +72,9 @@ STOP_WARNINGS = ("cusp_off_tolerance", "cross_track_off", "mid_leg_stall")
 
 def cusps(job: Path) -> dict:
     """The stops on the way the run recorded, by mission: how far off each stood and what came of it (``replanned``,
-    ``went_on``, ``ended``), with the replans that counts. A cusp taken without a stop leaves no row."""
-    stops, replans = [], {}
+    ``went_on``, ``ended``), the replans by stage, and the scans the SLAM bridge sent again (None: it does not say). A
+    cusp taken without a stop leaves no row."""
+    stops, replans, resent = [], {}, None
     for path in sorted(job.glob("home/hwday/operating/run_*/run.jsonl")):
         with path.open() as f:
             for line in f:
@@ -93,8 +95,11 @@ def cusps(job: Path) -> dict:
                         row.update(mission=r["mission_id"], then="replanned" if r.get("replan_asked") else
                                    "went_on" if r.get("continued") else "ended")
                 elif r.get("t") == "mission_result":
-                    replans[r["mission_id"]] = len(r.get("stop_replans") or [])
-    return {"stops": stops, "replans": replans}
+                    replans[r["mission_id"]] = dict(Counter(x["phase"] for x in r.get("stop_replans") or []))
+    for path in job.glob("home/hwday/operating/run_*/slam/bridge/events.json"):
+        n = (json.loads(path.read_text()).get("counts") or {}).get("resent")
+        resent = resent if n is None else (resent or 0) + n
+    return {"stops": stops, "replans": replans, "resent": resent}
 
 
 def _times(v, k: float) -> float | None:
@@ -176,7 +181,7 @@ def main() -> int:
     print("mission  phase         leg  off cm  off deg  why            then")
     for r in out["cusps"]["stops"]:
         print(f"{r['mission'] or '-':7}  {r['phase']:12}  {r['leg']:3}  {r['off_cm']!s:>6}  {r['off_deg']!s:>7}  {r['why']:13}  {r['then'] or '-'}")
-    print("replans:", out["cusps"]["replans"])
+    print("replans:", out["cusps"]["replans"], " scans sent again:", out["cusps"]["resent"])
     return 0 if out["complete"] and not out["collision"] else 1
 
 
