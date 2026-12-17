@@ -1981,6 +1981,11 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
     return gate
 
 
+def layer_max_age_s(lc) -> float:
+    """The layer's map age limit: the configured one, never past the readiness's own (it would latch first)."""
+    return min(float(lc["permission"]["sensor_timeout_s"]), ra.SCAN_MAX_AGE_S)
+
+
 def _layer_sensors(layer_cfg: dict) -> dict:
     out = {}
     for s in layer_cfg.get("sensors") or ():
@@ -2182,7 +2187,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           loaded=prep.geometry.loaded_footprint, body=body,
                           placer=lambda a, b_: box["loop"].place_scan(a, b_), budget_s=prep.budget_s,
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
-                          scan_max_age_s=float(lc["permission"]["sensor_timeout_s"]), worker=worker,
+                          scan_max_age_s=layer_max_age_s(lc), worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
         if inside_gate is not None:
             layer.inside_free_gate = inside_gate.verdict

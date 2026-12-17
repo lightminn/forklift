@@ -20,6 +20,7 @@ from itertools import pairwise
 from pathlib import Path
 
 SUMMARY = "survey_scan_summary/1"
+LOSSES = "survey_scan_losses/1"
 
 
 def iter_rows(path):
@@ -154,4 +155,51 @@ def scan_summary(records, lidar_cfg) -> dict:
             "sources": [sources[k] for k in sorted(sources)], "source_changes": source_changes}
 
 
-__all__ = ["SUMMARY", "iter_rows", "scan_summary", "walk", "window_gaps"]
+def scan_losses(records, lidar_cfg) -> dict:
+    """How often the lidar's scans went missing inside the survey (``survey_start`` to ``survey_end``), where the truck
+    was driven (lead 2026-12-17): ``lost`` the scan ids missing between received frames, ``too_long`` the frames over
+    ``scan_period_s`` (the obstacle layer drops each), and ``age_max_s`` the oldest the newest usable scan's first beam
+    got before the next one came, ``old`` the times it passed ``SCAN_MAX_AGE_S`` -- there an autonomous drive stands and
+    waits (the map's own computing time, not in a survey, comes on top)."""
+    from forklift_core.live.real_autonomy import SCAN_MAX_AGE_S
+    from forklift_core.sensors.lidar_cfg import frame_bound
+    from forklift_core.sensors.scan_feed import ScanFeed
+
+    feed = ScanFeed()
+    frames = lost = row_max = too_long = untimed = old = 0
+    age_max, seconds = None, 0.0
+    for rec in records:
+        last_id = first = t0 = t1 = None
+        rows = list(walk([rec], feed))
+        starts = [_ns(r.get("host_ns")) for _, r, _, _ in rows if r.get("t") == "survey_start"]
+        ends = [_ns(r.get("host_ns")) for _, r, _, _ in rows if r.get("t") == "survey_end"]
+        lo, hi = (starts[0] if starts else None), (ends[0] if ends else None)
+        for _, _, recv, scan in rows:
+            if scan is None or recv is None or lo is None or recv < lo or (hi is not None and recv > hi):
+                continue
+            frames += 1
+            t0, t1 = (recv if t0 is None else t0), recv
+            gap = 0 if last_id is None else max(0, int(scan.scan_id) - last_id - 1)
+            last_id = int(scan.scan_id)
+            lost, row_max = lost + gap, max(row_max, gap)
+            a, b = scan.meta.get("first_beam_mono_ns"), scan.meta.get("last_beam_mono_ns")
+            if not isinstance(a, int) or not isinstance(b, int) or b <= a:
+                untimed += 1
+                continue
+            bound, why = frame_bound(scan, lidar_cfg)
+            err = 0.0 if why is not None else float(bound)  # no bound yet (before the lidar's own measurement): as 0
+            if first is not None:
+                age = (int(scan.recv_mono_ns) - first) / 1e9 + err
+                age_max = age if age_max is None else max(age_max, age)
+                old += age > SCAN_MAX_AGE_S
+            if (b - a) / 1e9 + 2.0 * err > lidar_cfg.scan_period_s:
+                too_long += 1
+            else:
+                first = a
+        seconds += 0.0 if t0 is None else (t1 - t0) / 1e9
+    return {"kind": LOSSES, "frames": frames, "seconds": round(seconds, 1), "lost": lost, "lost_in_a_row_max": row_max,
+            "too_long": too_long, "untimed": untimed, "age_max_s": None if age_max is None else round(age_max, 3),
+            "old": old, "age_limit_s": SCAN_MAX_AGE_S}
+
+
+__all__ = ["LOSSES", "SUMMARY", "iter_rows", "scan_losses", "scan_summary", "walk", "window_gaps"]

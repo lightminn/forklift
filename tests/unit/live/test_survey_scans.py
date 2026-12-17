@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,29 @@ def test_the_window_gaps_are_judged_on_the_times_not_the_rows_order(tmp_path, fr
 def test_an_empty_record_keeps_its_place_in_the_window_counts():
     """Codex C2a review P3: one entry per record given, an empty one too (the walk yields nothing for it)."""
     assert ss.scan_summary([[], [{"t": "header"}]], CFG)["slam_input_in_window"] == [0, 0]
+
+
+def test_the_lost_and_long_frames_of_the_survey_are_counted(tmp_path, frames):
+    """Lead 2026-12-17: one scan lost while driving stands the truck -- how often the real lidar loses one is read from
+    the survey's own record: the ids missing, the frames over the period, the oldest the newest scan got."""
+    whole = ss.scan_losses([_survey(tmp_path / "a.jsonl", frames)], CFG)
+    n = whole["frames"]
+    assert n > 10 and (whole["lost"], whole["lost_in_a_row_max"], whole["too_long"], whole["old"]) == (0, 0, 0, 0)
+    cut = frames[:20] + frames[21:]  # one frame never received
+    one = ss.scan_losses([_survey(tmp_path / "b.jsonl", cut)], CFG)
+    assert (one["frames"], one["lost"], one["lost_in_a_row_max"]) == (n - 1, 1, 1)
+    assert one["age_max_s"] > whole["age_max_s"] + 0.05
+    two = ss.scan_losses([_survey(tmp_path / "c.jsonl", frames[:20] + frames[23:])], CFG)
+    assert (two["lost"], two["lost_in_a_row_max"], two["old"]) == (3, 3, 1)  # 0.4 s between scans: past 0.35 s
+    short = ss.scan_losses([_survey(tmp_path / "d.jsonl", frames)], replace(CFG, scan_period_s=0.01))
+    assert short["too_long"] == n  # over the period: the layer drops each of them
+
+
+def test_the_frames_before_the_survey_started_are_not_its_losses(tmp_path, frames):
+    path = _survey(tmp_path / "survey.jsonl", frames[:10] + frames[12:])
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    start = next(r for r in rows if r["t"] == "survey_start")
+    start["host_ns"] = frames[14][0] - 1
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    got = ss.scan_losses([path], CFG)
+    assert got["frames"] == len(frames) - 14 and got["lost"] == 0

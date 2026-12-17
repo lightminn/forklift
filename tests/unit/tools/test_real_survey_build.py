@@ -3249,3 +3249,20 @@ def test_the_l4_policy_head_follows_the_chassis_outline(settings):
     a, b = rsb.l4_no_return_head(on, layer), rsb.l4_no_return_head(wider, layer)
     assert a is not None and b is not None and "body" in a and a != b
     assert rsb.l4_no_return_head(settings, layer) == {"rule": a["rule"], "disabled": True}
+
+
+def test_the_scan_losses_of_a_survey_are_one_command(tmp_path, capsys):
+    """Lead 2026-12-17: the field sheet's line after the survey; a survey folder, no build needed, one line."""
+    import make_record as mr
+
+    rec = tmp_path / "obs.jsonl"
+    mr.write_record(rec, seconds=2.0, imu=False, synthetic=False)
+    got = [r for r in map(json.loads, rec.read_text().splitlines()) if r.get("t") == "scan"]
+    folder = tmp_path / "hall_s1"
+    folder.mkdir()
+    rows = [{"t": "header"}, {"t": "survey_start", "host_ns": int(got[0]["host_recv_ns"]) - 1}]
+    rows += [{"t": "survey_scan", "host_recv_ns": int(r["host_recv_ns"]), "frame": r["frame"]} for r in got]
+    (folder / "survey.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert rsb.main(["scan-losses", str(folder), "--lidar", str(mr.LIDAR_YAML)]) == 0
+    line = json.loads(capsys.readouterr().out)
+    assert line["frames"] > 0 and line["lost"] == 0 and line["too_long"] == 0
