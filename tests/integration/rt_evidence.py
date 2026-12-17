@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 ENV = "FORKLIFT_LOOP_EVIDENCE"  # the same file as the teleop harness's to_ready evidence
@@ -19,6 +20,31 @@ ENV = "FORKLIFT_LOOP_EVIDENCE"  # the same file as the teleop harness's to_ready
 KEEP_ENV = "FORKLIFT_KEEP_RECORDS"
 KEEP_N = 5  # the newest ones stay (about 5-6 MB each)
 KEPT = "kept_by_rt_evidence.json"  # marks a folder this module made: only those are ever removed
+
+
+MEMORY = Path("/dev/shm")
+_IN_MEMORY = "forklift_hil_"
+
+
+def memory_folder(folder: Path) -> Path:
+    """Where a run's per-frame test logs are written while it drives: in memory, so a busy disk never holds the loop's
+    own process or the model (ws1 job 29978: one such line took 221 ms); ``folder`` itself on a host without it."""
+    try:
+        for old in MEMORY.glob(f"{_IN_MEMORY}*"):  # a killed job brings nothing back: its logs go after a day
+            if time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        return Path(tempfile.mkdtemp(prefix=_IN_MEMORY, dir=MEMORY))
+    except OSError:
+        return Path(folder)
+
+
+def bring_back(logs: Path, folder: Path) -> None:
+    """The logs of ``memory_folder`` moved into the run's own folder, once nothing writes them any more."""
+    if logs == folder or not logs.exists():
+        return
+    for f in sorted(logs.iterdir()):
+        shutil.move(f, folder / f.name)
+    logs.rmdir()
 
 
 def retry(kind: str, *, final: bool, **fields) -> None:
