@@ -910,11 +910,13 @@ def _full(prep):
     return dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))
 
 
-def test_an_omitted_duration_is_the_run_budget_plus_the_start_confirmation(base_prep):
+def test_an_omitted_duration_is_an_hour_whatever_the_run_budget(base_prep):
+    # the mock days returned for 10 min: the budget's end (22 min, the waits before the start included) stops a truck on
+    # its way home (lead 2026-12-17)
     full = _full(base_prep)
     d = rr.session_duration(full, recognition_on=False, requested_s=None)
     assert d == {"requested_s": None, "computed_s": rr.run_time_budget_s(full) + 60.0,
-                 "applied_s": rr.run_time_budget_s(full) + 60.0, "capped": False}
+                 "applied_s": 3600.0, "capped": False}
 
 
 def test_the_recognition_feed_adds_one_approach_only_budget_and_the_b_choice(base_prep):
