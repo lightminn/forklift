@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import yaml
 
-from forklift_core.live.real_layer import LayerKey, ManualWorker, RealLayer, RealScan, real_layer_configs
+from forklift_core.live.real_layer import FIRST_MAP_MAX_S, LayerKey, ManualWorker, RealLayer, RealScan, real_layer_configs
 from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable
 from forklift_core.planning.geometry import Footprint
 
@@ -201,6 +201,91 @@ def test_an_overdue_held_too_long_is_the_end():
     lay.install_ready(1.12)
     assert lay.watchdog(1.31) == "layer_overdue"
     assert lay.watchdog(2.4) == "layer_latency_exceeded"
+
+
+@pytest.mark.parametrize("first_map_s", [1.54, 2.54])
+def test_the_one_second_end_counts_from_the_first_map(first_map_s):
+    """The scans queued while the run starts are past their deadlines as they come in, and the first computation is a
+    cold one (mock day 2026-12-17: 0.92 s and 1.02 s overdue from the first tick; a slower computer takes longer)."""
+    lay = layer()
+    t0 = 1.3
+    for k in range(13):
+        lay.add_scan(wall(0.1 * k), t0)  # waiting since before the first tick
+    t = t0
+    while t < t0 + first_map_s - 1e-9:
+        lay.install_ready(t)
+        assert lay.watchdog(t) in (None, "layer_overdue") and not lay.ok(t) and lay.installing(), t
+        t = round(t + 0.02, 6)
+        if round(t * 100) % 10 == 0:
+            lay.add_scan(wall(t - PERIOD), t)
+    lay.worker.step()
+    assert lay.install_ready(t + 0.1) == 1
+    t += 0.1
+    assert lay.counts["first_map_s"] == pytest.approx(t - t0, abs=1e-3)
+    assert lay.watchdog(t) == "layer_overdue"  # the first map is late itself: a wait, its clock from here
+    assert lay.watchdog(t + 0.98) == "layer_overdue"
+    assert lay.watchdog(t + 1.02) == "layer_latency_exceeded"  # the driving end as before
+
+
+def test_an_empty_grid_is_no_first_map():
+    """Codex: the loop asks before any scan is placed; that result holds no scan and comes at once."""
+    lay = layer(placer=lambda a, b: None if b < 1.3 else (0.0, 0.0, 0.0))
+    lay.add_scan(wall(1.0), 1.3)  # waits for the odometry: not placed
+    ask(lay, 1.3)
+    lay.worker.step()
+    assert lay.install_ready(1.32) == 1 and not lay.ok(1.32) and "first_map_s" not in lay.counts
+    for k in range(5):
+        lay.add_scan(wall(1.3 + 0.3 * k), 1.4 + 0.3 * k)
+    lay.install_ready(2.7)
+    assert lay.watchdog(2.7) == "layer_overdue"  # 1.4 s: no latch, the first computation still runs
+    lay.worker.step()
+    assert lay.install_ready(2.71) == 1 and lay.ok(2.71) and lay.counts["first_map_s"] == pytest.approx(1.41)
+
+
+@pytest.mark.parametrize("bypass", [False, True])
+def test_a_result_whose_scans_were_all_too_old_is_no_first_map(bypass):
+    """Codex: the scans went in the computation itself (past the OCCUPIED age), so its grid holds none."""
+    lay = layer()
+    lay.timing_bypassed = bypass
+    t = 1.0
+    while t < 4.0:
+        lay.add_scan(wall(t - 0.4), t)
+        lay.worker.step()
+        assert lay.install_ready(t) == 1 and lay.snapshot.scans_used == 0
+        assert lay.watchdog(t) in (None, "layer_overdue") and not lay.ok(t), t
+        t = round(t + 0.1, 6)
+    lay.add_scan(wall(t - 0.1), t)
+    lay.worker.step()
+    lay.install_ready(t)
+    assert lay.ok(t) and lay.snapshot.scans_used > 0
+
+
+def test_a_new_generations_first_scan_keeps_its_own_clock():
+    """Codex: the boundary and the new generation's first scan come in one tick, the loop's latch after both."""
+    lay = layer(placer=lambda a, b: None)
+    lay.add_scan(wall(1.0), 1.1)
+    lay.evidence_boundary()
+    lay.add_scan(wall(5.0), 5.1)
+    assert lay.watchdog(5.1) == "scan_generation_changed"
+    lay.end_taken()
+    assert lay.watchdog(5.1 + FIRST_MAP_MAX_S - 0.02) == "layer_overdue"
+    assert lay.watchdog(5.1 + FIRST_MAP_MAX_S + 0.02) == "layer_first_map_missing"
+
+
+def test_a_first_map_that_never_comes_ends_with_its_own_reason():
+    lay = layer()
+    assert lay.watchdog(1.0) is None and lay.watchdog(60.0) is None and not lay.ok(60.0)  # no scan yet: not ok alone
+    lay.add_scan(wall(60.0), 60.1)
+    assert lay.watchdog(60.1 + FIRST_MAP_MAX_S - 0.02) == "layer_overdue"
+    assert lay.watchdog(60.1 + FIRST_MAP_MAX_S + 0.02) == "layer_first_map_missing"
+    lay.worker.step()
+    lay.install_ready(80.0)
+    assert lay.watchdog(80.0) == "layer_first_map_missing"  # sticky until the loop latched on it
+    lay.end_taken()
+    lay.add_scan(wall(80.0), 80.1)
+    lay.worker.step()
+    lay.install_ready(80.12)
+    assert lay.watchdog(80.12) is None and lay.ok(80.12)
 
 
 def test_a_dead_worker_is_the_end_at_once():

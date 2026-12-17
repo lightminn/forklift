@@ -1,0 +1,7 @@
+# The truck day's optional oblique pair (docs/plans/2026-12-09-truck-day-order-sheet.md row 9c): the bundled pallet
+# turned about 20 and 40 deg, taken once each. No real capture shows a turned face yet; the synthetic sweep loses it past
+# 30 deg off the view (docs/validation/2026-12-17-pallet-pick-range.md). Not a pass criterion.
+# distance_m is the lens to the middle of the 42 face by tape; at the prompt type the turn read off the floor tape as
+# the truth's yaw if x and y are known, otherwise just Enter. Label prefix toy = 42 face toward the camera.
+- {label: toy_1p60m_yaw20, distance_m: 1.60, surface: pallet_front, notes: "42 face, turned about 20 deg"}
+- {label: toy_1p60m_yaw40, distance_m: 1.60, surface: pallet_front, notes: "42 face, turned about 40 deg"}

@@ -747,3 +747,16 @@ def test_the_permit_region_is_kept_relative_to_the_truck_and_placed_at_the_pose_
     for pm in ({"limit_mps": 0.1}, {"blocked": "unknown", "limit_mps": 0.0}, {"region_xy_m": []}):
         assert lcp.permit_region_rel({"permit": {**state["permit"], **pm}}, (0, 0, 0)) == []
     assert lcp.permit_region_rel(state, None) == [] and lcp.permit_region_rel(None, (0, 0, 0)) == []
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_a_backoffs_end_is_judged_where_the_truck_stands(sign):
+    """2026-12-17 (Codex): a 1.23 m escape driven 1.24 m is an arrival though the stall watch read 1.20; one a
+    correction put back to 1.18 m is not, though 1.22 m was read on the way."""
+    yaw = 0.3
+    along = lambda d: (4.0 + sign * d * math.cos(yaw), 1.0 + sign * d * math.sin(yaw), yaw)  # noqa: E731
+    poses = np.array([along(d) for d in np.linspace(0.0, 1.35, 35)])
+    at = lambda d: {"pose": dict(zip(("x_m", "y_m", "yaw_rad"), along(d)))}  # noqa: E731
+    assert lcp.prefix_driven_m(poses, at(1.24), 1.20) == pytest.approx(1.24)
+    assert lcp.prefix_driven_m(poses, at(1.18), 1.22) == pytest.approx(1.18)
+    assert lcp.prefix_driven_m(poses, None, 1.20) == 1.20 and lcp.prefix_driven_m(poses, {"pose": {}}, 1.20) == 1.20

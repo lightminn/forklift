@@ -320,11 +320,11 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
     # operating default is the full transport (--stop-at-lift for S10). 8.1 follow-up: a transport / return_home held
     # 1 s on an occupied cell is replanned from the measured pose, real_blocked_replans (5) per mission
     # (docs/plans/2026-12-07-real-blocked-replan.md); its return replan from an invalid start backs straight off up to
-    # real_blocked_backoff_m (0.60), the straight checked for contact only (docs/plans/2026-12-11-real-blocked-escape.md).
+    # real_blocked_backoff_m (1.20), the straight checked for contact only (docs/plans/2026-12-11-real-blocked-escape.md).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
             "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
-            "real_blocked_backoff_m": 0.60,
+            "real_blocked_backoff_m": 1.20,
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's
             # 1.5 m ended a pallet past about 2.7 m; mock day 2026-12-17)
             "known_approach_late_hold": True,
@@ -2081,7 +2081,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
     port = RealPlantPort(host, kin, lift_motion_counts=True)
     odo = RealOdometry(vehicle, max_gap_s=0.2)
-    tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0)
+    tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0,
+                              same_correction=ra.SLAM_SAME_CORRECTION, stand_correction=ra.SLAM_STAND_CORRECTION)
     # the real SLAM source starts by relocalizing (PR 7 design 6.1, 6, 7c-2c): no identity
     # correction -- the session opens a generation the operator confirms (or declares) on the bridge's first instance
     from forklift_core.live.real_slam_source import RealSlamSource

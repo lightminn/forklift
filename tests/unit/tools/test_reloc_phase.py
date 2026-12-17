@@ -57,15 +57,36 @@ def _inputs(tmp_path, grid, truck, target, **kw):
     return P.RelocInputs(**defaults)
 
 
-def _go_later(tmp_path, delay=0.2, wait_s=10.0):
+_WRITERS = []  # (thread, stop) of the running test's _go_later
+
+
+@pytest.fixture(autouse=True)
+def _writers_end_with_their_test():
+    yield
+    while _WRITERS:
+        thread, stop = _WRITERS.pop()
+        stop.set()
+        thread.join(10.0)
+        assert not thread.is_alive()
+
+
+def _go_later(tmp_path, delay=0.2, wait_s=120.0):
+    """The bridge's side: its go, delay after the phase wrote the pose. wait_s only bounds a phase that never writes one
+    (the wait holds the whole search: 10 s was too short on a slow or loaded host); past it the thread fails the test."""
+    stop = threading.Event()
+
     def write():
         end = time.monotonic() + wait_s
-        while R.read_reloc_pose(tmp_path) is None and time.monotonic() < end:
-            time.sleep(0.02)
+        while R.read_reloc_pose(tmp_path) is None:
+            if stop.wait(0.02):
+                return  # the test is over: it expected no pose, or has already failed
+            assert time.monotonic() < end, f"the phase wrote no reloc pose within {wait_s} s"
         time.sleep(delay)
         R.write_bridge_go(tmp_path, {"map_start_pose": R.read_reloc_pose(tmp_path)["base"]})
 
-    threading.Thread(target=write, daemon=True).start()
+    thread = threading.Thread(target=write, daemon=True)
+    _WRITERS.append((thread, stop))
+    thread.start()
 
 
 def test_a_confirmable_start_writes_its_estimate_and_waits_for_the_bridge(tmp_path):
@@ -424,7 +445,7 @@ def test_a_retry_never_reuses_a_noise_key(tmp_path):
         elif r.state == "awaiting_pick" and retried["n"] == 1:
             r.pick(r.generation, 0)
 
-    _go_later(tmp_path, wait_s=120.0)  # six attempts in the symmetric room
+    _go_later(tmp_path)
     out = P.run(_symmetric(tmp_path, FakeConsole(script), noise_for=lambda k, s: keys.append((k, s))))
     assert out["status"] == "chosen" and len(out["attempts"]) == 6
     assert len(keys) == len(set(keys)) == 6 * C.SCANS

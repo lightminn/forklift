@@ -160,6 +160,7 @@ def test_the_layer_deadline_counts_from_deadline_last_s():
         layer.counts = {"scans": 0}
         layer._expected_s = None  # noqa: SLF001
         layer._missed_expected = None  # noqa: SLF001
+        layer._first_map, layer._first_scan_at = True, None  # noqa: SLF001
         layer._scan_id = 0  # noqa: SLF001
         layer._deadlines = {}  # noqa: SLF001
         layer.budget_s, layer.scan_period_s = 0.1, 0.1
