@@ -2,6 +2,7 @@
 60 s of work time without a metre of progress and a tracking time past its limit are warnings, not the mission's end;
 other phases and the Isaac path keep the end."""
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -172,3 +173,24 @@ def test_going_on_is_the_net_way_along_the_path(path, goes_on):
     else:
         with pytest.raises(RuntimeError, match="Tracking timeout in insert"):
             core.tracking_time(30.0)
+
+
+def test_the_way_gone_on_a_curve_does_not_depend_on_how_far_it_had_been():
+    """Codex r3 P2: back from 120 mm to the same place read 50.5 mm, straight there 45.9 mm."""
+    R, n = 0.7, 41
+    a = np.linspace(0.0, 0.40 / R, n)
+    poses = np.column_stack([R * np.sin(a), R * (1.0 - np.cos(a)), a])
+
+    def here(*along):
+        tracker = RearAxlePathTracker(poses, np.ones(n, dtype=int), np.full(n, 1.0 / R),
+                                      TrackerConfig(cruise_speed_mps=0.06, max_curvature_inv_m=2.0))
+        for s_ in along:
+            th = s_ / R
+            pose = np.array([R * math.sin(th), R * (1.0 - math.cos(th)), th])
+            if s_ == along[-1]:
+                pose[:2] += 0.045 * np.array([-math.sin(th), math.cos(th)])
+            for _ in range(60):
+                tracker.update(pose, 0.05, 0.02)
+        return tracker.here_to_goal_m()
+
+    assert here(0.0, 0.12, 0.046) == pytest.approx(here(0.0, 0.046), abs=5e-4)

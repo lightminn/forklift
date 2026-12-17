@@ -162,3 +162,23 @@ def test_a_late_first_byte_behind_the_snapshot_wait_starts_from_zero():
     assert rec.branch == "wait" and rec.reason == rl.SNAPSHOT_WAIT, rec
     wait(r)  # its zero confirmed
     assert next_drive(r)[0] <= STEP
+
+
+def test_another_cause_at_the_holds_own_first_byte_starts_from_zero():
+    """The tick waited for the snapshot alone and its hold was made; at that frame's write the layer is overdue too
+    (Codex r3 P2)."""
+    r, _ = rolling()
+    plain = installing(r)
+    transmit, ready = r.loop._transmit, r.loop._ready  # noqa: SLF001
+
+    def overdue(now_ns):
+        r.loop._ready = lambda *a, **k: "wait:layer_overdue"  # noqa: SLF001
+        try:
+            return transmit(now_ns)
+        finally:
+            r.loop._ready = ready  # noqa: SLF001
+
+    r.loop._transmit = overdue  # noqa: SLF001
+    assert r.tick().reason == rl.SNAPSHOT_WAIT
+    r.loop._transmit, r.loop.evidence = transmit, plain  # noqa: SLF001
+    assert next_drive(r)[0] <= STEP

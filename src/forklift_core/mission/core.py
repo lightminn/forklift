@@ -4107,7 +4107,7 @@ class MissionCore:
         # physical gates (the transition's measured fit, the insert end's settle and stand); A's the same with no fit
         # judgement (docs/plans/2026-12-07-a-endpoint-warn.md 1-2: the insert, the insert end's warning)
         # only after the final heading miss itself (Codex r4 P1): a plain stall at the path end stays the tracker's
-        c_end_ = self._real_latched_endpoint()
+        c_end_, beside_ = self._real_latched_endpoint(), False
         if c_end_:
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
@@ -4119,9 +4119,18 @@ class MissionCore:
                 # the path is run out and the truck beside its end: no hold freezes the last centimetres here, and the
                 # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1)
                 self._end_miss = key_
+            elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
+                    and not tracking.at_cusp and not tracking.off_path
+                    and trackers[ms.phase].remaining_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m):
+                # the last 8 mm of the way with the side outside them: nothing drives the side in there, and the
+                # permission may not let the last millimetre be crept (mock day 29704 stood 1.1 mm before its end) --
+                # the end is here, as it is for a truck on the path
+                self._end_miss, beside_ = key_, True
             c_end_ = self._end_miss == key_
         if c_end_:
             endpoint_phases_ = endpoint_phases_ + (ms.phase,)
+        if beside_:
+            tracking = replace(tracking, speed_mps=0.0)
         goal_heading_miss = (
             slam is not None
             and not dock_stop
@@ -4165,6 +4174,7 @@ class MissionCore:
                 goal_heading_miss
                 or creep_band
                 or end_stall_
+                or beside_
                 or (
                     tracking.status == "tracking"
                     and trackers[ms.phase].remaining_to_goal_m() <= 1e-6
@@ -4180,7 +4190,7 @@ class MissionCore:
         )
         real_end_ = (not d7_owned and ms.phase in endpoint_phases_
                      and (c_end_ or (self.real_transport_core() and ms.phase not in ("approach", "insert"))))
-        if real_end_ and (stalled or goal_heading_miss or end_stall_):
+        if real_end_ and (stalled or goal_heading_miss or end_stall_ or beside_):
             # transport plan PR-b 1 (Codex PR-b round 3 P1-2): the miss's wheels 0 from the tick it is seen, as a step
             # (the e-stop's), not the braking ramp's last steps. Not the real loop's wait frame: it holds the steering
             # where it is and its axis watch latches the run while the steering still settles on the last command.

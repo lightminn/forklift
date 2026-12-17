@@ -7396,6 +7396,8 @@ class RealLoop:
             if booked is not None and booked.kind in HOLDING_KINDS:
                 # 6a (design 2, rounds 11-14 and premise review): a position-holding frame goes out only in the tick
                 # that made it, its sample still within the age bound at the write
+                if why not in (None, SNAPSHOT_WAIT) or (ns - now_ns) / 1e9 > SLOW_TICK_S:
+                    self._snapshot_wait = None  # ``_roll_on``: another cause came up since the hold was made
                 if int(booked.queued_ns) != int(now_ns):
                     return "hold_carried", "drop"
                 acq = self._hold_acq.get(seq)

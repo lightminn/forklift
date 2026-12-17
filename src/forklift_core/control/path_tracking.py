@@ -300,7 +300,12 @@ class RearAxlePathTracker:
         correction is withdrawn, where ``remaining_to_goal_m`` keeps the nearest there was (None before an update)."""
         if self._last_eval is None:
             return None
-        i, fraction, _ = self._project(np.asarray(self._last_eval[0], dtype=float), 0.0, 0.0)
+        pose = np.asarray(self._last_eval[0], dtype=float)
+        i, fraction, _ = self._project(pose, 0.0, 0.0)
+        start = 0 if self._leg == 0 else self._leg_ends[self._leg - 1]
+        while fraction < 0.0 and i > start:  # gone back past the segment's start: the ones before it, on a curve too
+            i -= 1
+            fraction = float(np.dot(pose[:2] - self._poses[i, :2], self._vectors[i]) / self._lengths[i] ** 2)
         return float(self._distance[-1] - self._distance[i] - min(fraction, 1.0) * self._lengths[i])
 
     def progress_m(self) -> float:

@@ -144,3 +144,15 @@ moving frame nobody had permitted; P2 a second cause told behind the first did n
 Second round (all taken): P2 the first byte's own lateness was not seen behind the snapshot's wait; P2 the way gone was read from the
 follower's progress, which never falls: a truck gone back, or one that began part of the way along, got one more stretch -- now the net way
 along the path from its poses (``here_to_goal_m``); P2 exactly 5 cm counted as less.
+
+Third round (both taken): P2 another cause told at the hold's own first byte did not void the resume; P2 on a curve the net way read longer
+when the truck had been further on before.
+
+Run 29704 (the same play, no entry, operating only on 29627's map) drove at 0.060 m/s to the insert's end and stood there: 1.1 mm of the way
+left, 9.7 mm off it by the map pose. The follower arrives within 8 mm of the end point only, and its last creep of 0.010 m/s was not let out:
+standing, the encoders' speed bound is 0.017 m/s either way, over the 0.0169 the permission gives so near the end. Five seconds later
+``pocket_stop in insert`` left a field recovery. True pose there (2.324, 0.005, 0.96 deg), so the tips about 27 mm off the axis.
+
+3. **The end beside the path (3.6) begins 8 mm before it**, not at its very end: from there nothing drives the side in, and a truck on the
+   path is called arrived at the same distance. The wheels go to zero, the second's stand follows, ``endpoint_off_tolerance`` is told and the
+   margin of 45 mm decides, as before.
