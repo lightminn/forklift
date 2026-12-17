@@ -45,8 +45,9 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     [s.arm, s.local] = [null, null];
     say("");
     const { spots } = s; // of this lease: a reset meanwhile leaves the new ones alone
+    const last = spots.pallet; // put or taken off after this one went: that stands, not where this one found it
     const answer = ask("place", fields).then((r) => {
-      if (r?.t === "ack") spots.pallet = { pose: r.pose, sentAt: performance.now(), rev: r.placement_rev };
+      if (r?.t === "ack" && (spots.pallet ?? last) === last) spots.pallet = { pose: r.pose, sentAt: performance.now(), rev: r.placement_rev };
       return r;
     });
     s.measuring = answer.catch(() => null);
