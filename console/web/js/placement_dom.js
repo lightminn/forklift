@@ -20,7 +20,7 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
+  const s = { arm: null, drag: null, local: null, cleared: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
   const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
   // only a status that came under this lease counts, as on the operating panel
@@ -34,7 +34,12 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     return r;
   });
 
-  const spot = (item) => (s.local?.item === item && s.local.sentAt ? s.local.pose : null); // put there, not in the status yet
+  // where it was put, or null where it was taken off, while the status does not carry that yet; else undefined
+  const spot = (item) => {
+    if (s.local?.item === item && s.local.sentAt) return s.local.pose;
+    const c = s.cleared;
+    return c?.item === item && performance.now() - c.sentAt <= SENT_MS && !(placementOf(status())?.rev >= c.rev) ? null : undefined;
+  };
   const heights = ["pallet", "drop"].map((item) => bindPickHeight(m, { item, editable, send(surface_m) {
     s.arm = null;
     say("");
@@ -54,9 +59,13 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   function place(item, pose, change) {
     s.arm = null;
     const local = pose && { item, pose, sentAt: performance.now() };
+    const cleared = pose === null ? { item, sentAt: performance.now() } : null;
+    if (cleared || s.cleared?.item === item) s.cleared = cleared;
     s.local = local; // shown where it was put until the status carries it
     say("");
     return ask("place", placeFields(status(), item, pose, change)).then((r) => {
+      if (cleared && r?.t === "ack") cleared.rev = r.placement_rev;
+      else if (cleared && s.cleared === cleared) s.cleared = null;
       if (s.local === local && local) {
         if (r?.t === "ack") local.rev = r.placement_rev;
         else s.local = null;
@@ -354,5 +363,5 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   }
 
   return { pointer, render, sync, drawing: () => ({ status: status(), targets: m.session.targets, local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
-    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); height.reset(); }, heightHeld: height.held };
+    reset() { Object.assign(s, { arm: null, drag: null, local: null, cleared: null, skipCamera: null, asked: null, note: "" }); height.reset(); }, heightHeld: height.held };
 }

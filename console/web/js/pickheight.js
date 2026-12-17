@@ -50,21 +50,21 @@ export function heightNote(status, { refused = null, open = false } = {}, item =
 }
 
 // The request a height becomes: the item's own spot again, or no spot yet. ``spot``: the one on its way to the vehicle,
-// which the status does not carry yet.
-const spotOf = (status, item, spot) => spot ?? placementOf(status)?.[item]?.pose ?? null;
-export function heightFields(status, surface_m, item = "pallet", spot = null) {
+// which the status does not carry yet (null: taken off the map).
+const spotOf = (status, item, spot) => (spot === undefined ? placementOf(status)?.[item]?.pose ?? null : spot);
+export function heightFields(status, surface_m, item = "pallet", spot = undefined) {
   return { ...placeFields(status, item, spotOf(status, item, spot)), surface_m };
 }
 
 // The support's depth and width as typed (cm), or null; and the request they become.
-export function supportFields(status, item, texts, spot = null) {
+export function supportFields(status, item, texts, spot = undefined) {
   const v = texts.map((t) => metres(t));
   if (!v.every((x) => x !== null && x >= 0.1 && x <= 3)) return null;
   return { ...placeFields(status, item, spotOf(status, item, spot)), support_m: v };
 }
 
 // The row of a support's size: there while its item is off the floor, on a vehicle that uses it.
-export function bindSupportSize(m, item, { editable, send, spot = () => null }) {
+export function bindSupportSize(m, item, { editable, send, spot = () => undefined }) {
   const form = document.getElementById(`op-size-${item}`);
   const inputs = [...form.querySelectorAll("input")];
   const note = document.getElementById(`op-size-${item}-note`);

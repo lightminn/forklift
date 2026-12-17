@@ -69,6 +69,7 @@ test("the drop's height has its own words, and shows only on a truck that puts p
     "25 cm: 승강이 닿지 않는 높이입니다 · 0–16.2 cm 까지 됩니다 · 지금은 바닥에 놓습니다");
   assert.match(heightNote(raised(), { refused: { cm: "25", reason: "lift_plan:surface_too_high" } }, "drop").text, /지금은 10 cm에 놓습니다$/);
   assert.deepEqual(heightFields(raised(), 0.1, "drop", [3, 1, 0]).pose, [3, 1, 0]); // moved, the status still from before
+  assert.equal(heightFields(raised(), 0.1, "drop", null).pose, null); // taken off, as well
   assert.deepEqual(supportFields(raised(), "drop", ["50", "60"], [3, 1, 0]).pose, [3, 1, 0]);
   assert.deepEqual(heightFields(raised(), 0.1, "drop"), { item: "drop", id: "D1", support: "drop_support", pose: [6, 1, 0], surface_m: 0.1 });
 });
