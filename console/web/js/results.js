@@ -36,7 +36,7 @@ export const REASONS = {
   "cross_track_off": "경로에서 옆으로 벗어나 멈췄고 남은 재계획이 없어 끝냈습니다",
   "mid_leg_stall": "주행 중 명령만큼 움직이지 못해 멈췄고 남은 재계획이 없어 끝냈습니다",
   // transport plan PR-b 1/3/4: the planning grid the plan waited for never came in time
-  "grid_wait_timeout": "계획에 쓸 새 장애물 지도가 제한 시간 안에 오지 않아 끝냈습니다",
+  "grid_wait_timeout": "계획에 쓸 새 장애물 지도가 제한 시간 안에 오지 않아 끝냈습니다 (위치 보정이 계속 바뀌면 지도를 그때마다 다시 만듭니다)",
   "registration_changed": "팔레트 등록이 바뀌어 시작하지 않았습니다 · 새 등록으로 다시 제출하세요",
   "c_mission_not_open": "C 작업은 아직 열리지 않았습니다 · B 접근까지만 됩니다",
   "not_at_start": "출발 위치에서 벗어나 시작하지 않았습니다",
