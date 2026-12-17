@@ -1,0 +1,3 @@
+# Optional, apart from the mount fit: is the bundled pallet's 45.5 cm face read 1.75 m from the lens, and at which width
+# (640x480, then 848x480 with the pallet not moved). The truth is rough: nothing is fitted or judged on it.
+- {label: mnt_1p75_centre, distance_m: 1.75, surface: pallet_front, truth: {x_m: 2.37, y_m: 0.0, yaw_deg: 0.0}, notes: "142 cm before the fork tips, in the middle"}

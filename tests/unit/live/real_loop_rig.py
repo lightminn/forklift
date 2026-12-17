@@ -584,6 +584,7 @@ class Rig:
         self.loop.odom_listeners.append(self._pallet_note)  # PR-c1 C5: the settled tick's pose (round 4 P2)
         # 5c-2 (design 6, 2b): the arbiter's stop evidence is the physical stand (no SLAM term)
         self.arbiter.stop_evidence = lambda now: self.loop.physical_stop(now)
+        self.arbiter.unpowered = self.loop.disarmed_now
         self.core = core
         # 5c-1: the real console's connection carries a request token (its real requests go through the ledger)
         self.token = 900_001 if real_requests else None
