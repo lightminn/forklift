@@ -8,8 +8,9 @@ from forklift_core.live import real_autonomy as ra
 
 from real_loop_rig import Rig
 from test_real_loop_layer import run_until as run_until_
-from test_real_loop_operator_wait import at, drives, run_until, seconds, sink, still
+from test_real_loop_operator_wait import at, back, cut, drives, resume, run_until, seconds, sink, still
 from test_real_loop_scan_wait import slow_take
+from test_real_loop_slow_hold import slow
 
 
 def held(r, on=True):
@@ -89,6 +90,26 @@ def test_forks_that_sank_in_the_wait_are_raised_before_the_wheels_turn(sank_at_s
     run_until(r, lambda rec: holds(r)[-1]["event"] == "end", 400)
     run_until(r, lambda rec: not all(still(m) for m in drives(r, sent)), 800)
     assert r.loop._measured_lift() >= was - r.core.LIFT_REACH_M - 1e-6  # noqa: SLF001 -- back up before the first turn
+
+
+@pytest.mark.parametrize("other", ["operator", "slow"])
+def test_another_wait_begun_while_the_map_is_late_raises_the_forks_to_the_same_height(other):
+    """Codex round 3: the other wait took the sunk height as its own."""
+    r = late_at("transport")
+    was = r.loop._measured_lift()  # noqa: SLF001
+    seconds(r, 0.48)
+    sink(r, 0.012)
+    seconds(r, 0.12)
+    cut(r) if other == "operator" else slow(r)
+    seconds(r, 1.0)
+    sent = len(r.transport.sent)
+    held(r, False)
+    if other == "operator":
+        back(r)
+        seconds(r, 0.5)
+        resume(r)
+    run_until(r, lambda rec: not all(still(m) for m in drives(r, sent)), 1500)
+    assert r.loop._measured_lift() >= was - r.core.LIFT_REACH_M - 1e-6  # noqa: SLF001
 
 
 def test_before_the_arm_a_late_map_is_waited_for_and_the_mission_starts():

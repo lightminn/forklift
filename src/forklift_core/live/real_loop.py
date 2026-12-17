@@ -7309,10 +7309,7 @@ class RealLoop:
             times.popleft()
         if len(times) >= self.SLOW_HOLDS_MAX:
             return "computer_too_slow"
-        opened = self._lift_back is None
         self._slow_hold_open(now_ns, t, len(times), "layer_overdue")
-        if opened:
-            self._lift_back["height_m"] = self._late_lift[1]  # forks that sank in the first second go back up too
         return None
 
     LAYER_WAIT_SHOWN_S = 1.0
@@ -7370,7 +7367,10 @@ class RealLoop:
     def _lift_back_open(self, t: float, now_ns: int) -> None:
         """The height held from here on, kept for the raise after the hold."""
         if self._lift_back is None:
-            self._lift_back = {"height_m": self._measured_lift(), "sank_m": 0.0, "since": None, "key": float(t),
+            late, since = self._late_lift, getattr(self.real_layer, "overdue_since", None)
+            # the truck may stand for a late map already: the height of that wait's first tick, whichever wait opens
+            height = late[1] if late is not None and since is not None and late[0] == since else self._measured_lift()
+            self._lift_back = {"height_m": height, "sank_m": 0.0, "since": None, "key": float(t),
                                "raised_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
             self._clock_without(self._lift_back["since"], t, now_ns)
