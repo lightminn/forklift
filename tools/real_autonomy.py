@@ -699,6 +699,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
                         one_mission=args.one_mission,
                         insert_depth_check=args.insert_depth_check,
+                        insert_follow_slam=args.insert_follow_slam,
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
@@ -1515,6 +1516,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         full_transport=resolved_mode(args) == "full",
                         layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)),
                         insert_depth_check=getattr(args, "insert_depth_check", "off"),
+                        insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         prep = rr.prepare_run(paths, stop=stop)
@@ -1872,6 +1874,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "--replay")
     ap.add_argument("--stop-at-lift", action="store_true",
                     help="S10: the mission stops at the carry height (the replay's mode; PR-c2 C6)")
+    ap.add_argument("--insert-follow-slam", choices=("on", "off"), default="on",
+                    help="--run: with the pocket check bypassed, the registered pallet's insert follows the SLAM's "
+                         "corrections to its end (default), or holds one from before the pocket (off)")
     ap.add_argument("--one-mission", action="store_true",
                     help="--run --client real: end after the first completed transport (an unattended run); without it "
                          "the console takes the next pallet until --duration-s or a signal")
