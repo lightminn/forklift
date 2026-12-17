@@ -21,6 +21,11 @@ static const uint8_t DRIVE_LIFT_LOWER_000B[] = {
     0x04, 0x04, 0x01, 0x0b, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
     0x01, 0x01, 0x01, 0x01, 0x02, 0x96, 0x0b, 0x02, 0x03, 0x02, 0xef, 0xbe, 0xad, 0xde, 0xef, 0xcd,
     0xab, 0x02, 0x01, 0x01, 0x01, 0x03, 0xc5, 0xc1, 0x00};
+/* lift by drive time (plan 2026-12-17 2): DRIVE with flags bit2 lift_raise */
+static const uint8_t DRIVE_LIFT_RAISE_000C[] = {
+    0x04, 0x04, 0x01, 0x0c, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x02, 0x96, 0x0b, 0x04, 0x03, 0x02, 0xef, 0xbe, 0xad, 0xde, 0xef, 0xcd,
+    0xab, 0x02, 0x01, 0x01, 0x01, 0x03, 0x04, 0x32, 0x00};
 static const uint8_t CLEAR_0008[] = {
     0x04, 0x04, 0x04, 0x08, 0x07, 0xef, 0xbe, 0xad, 0xde, 0xbc, 0x06, 0x00};
 static const uint8_t DISARM_0009[] = {
@@ -258,6 +263,10 @@ static void golden_vectors_encode(void)
     CHECK(encodes_to(&drive, DRIVE_0007, sizeof DRIVE_0007));
     link_msg lower = drive_lift_lower_000b();
     CHECK(encodes_to(&lower, DRIVE_LIFT_LOWER_000B, sizeof DRIVE_LIFT_LOWER_000B));
+    link_msg up = lower;
+    up.seq = 0x000C;
+    up.u.drive.flags = LINK_DRIVE_FLAG_LIFT_RAISE;
+    CHECK(encodes_to(&up, DRIVE_LIFT_RAISE_000C, sizeof DRIVE_LIFT_RAISE_000C));
     CHECK(encodes_to(&clear, CLEAR_0008, sizeof CLEAR_0008));
     CHECK(encodes_to(&disarm, DISARM_0009, sizeof DISARM_0009));
     CHECK(encodes_to(&state, STATE_0102, sizeof STATE_0102));
@@ -271,6 +280,8 @@ static void golden_vectors_decode(void)
     CHECK_EQ_I(feed_all(&rx, DRIVE_LIFT_LOWER_000B, sizeof DRIVE_LIFT_LOWER_000B, &m), 1);
     CHECK_EQ_U(m.type, LINK_DRIVE);
     CHECK_EQ_U(m.u.drive.flags, LINK_DRIVE_FLAG_LIFT_LOWER);
+    CHECK_EQ_I(feed_all(&rx, DRIVE_LIFT_RAISE_000C, sizeof DRIVE_LIFT_RAISE_000C, &m), 1);
+    CHECK_EQ_U(m.u.drive.flags, LINK_DRIVE_FLAG_LIFT_RAISE);
     CHECK_EQ_I(feed_all(&rx, DRIVE_0007, sizeof DRIVE_0007, &m), 1);
     link_msg want = drive_0007();
     CHECK_EQ_U(m.type, LINK_DRIVE);

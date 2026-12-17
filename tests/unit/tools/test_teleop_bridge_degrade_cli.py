@@ -464,3 +464,18 @@ def test_one_wheel_odometry_is_a_console_line_and_a_record_row():
     assert any(n.startswith("한쪽 바퀴 오도메트리(정확도 낮음) — L 바퀴") for n in b.degrade_notes())
     assert [r for r in rows if r.get("t") == "odometry_mode"] == [
         {"t": "odometry_mode", "odometry": "single_wheel_L", "was": "both", "host_ns": 1_020_000_000}]
+
+
+def test_lift_settings_that_cannot_be_read_never_turn_the_motor_round(tmp_path, monkeypatch, capsys):
+    """Lift by drive time, Codex PR 2 r1 P1-2: what was read last stays; with nothing read, no press at all."""
+    from types import SimpleNamespace
+
+    path = tmp_path / "lift_timed.yaml"
+    monkeypatch.setattr(tb, "LIFT_TIMED_YAML", path)
+    bridge = SimpleNamespace()
+    assert tb.Bridge._lift_press(bridge) is None and "off without" in capsys.readouterr().err
+    good = (tb.REPO / "config" / "real" / "lift_timed.yaml").read_text(encoding="utf-8")
+    path.write_text(good.replace("reverse: false", "reverse: true"), encoding="utf-8")
+    assert tb.Bridge._lift_press(bridge).reverse
+    path.write_text("schema: lift_ti", encoding="utf-8")
+    assert tb.Bridge._lift_press(bridge).reverse and "as read before" in capsys.readouterr().err
