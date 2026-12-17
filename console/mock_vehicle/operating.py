@@ -473,6 +473,8 @@ class OperatingVehicle(MockVehicle):
 
     def _release_lease(self, reserve: bool) -> None:
         super()._release_lease(reserve)
+        if not reserve and self.wait:
+            return self._end("failed", "real:lease_released")
         if not reserve or not self._active():
             return
         if self.ask is not None:  # a stop being confirmed is not waited for: as before, the mission ends
@@ -480,6 +482,16 @@ class OperatingVehicle(MockVehicle):
         w = self.wait or {"until": self._now() + OPERATOR_WAIT_S, "losses": 0}  # the first loss sets the time
         self.wait = {**w, "reason": "disconnected", "losses": w["losses"] + 1, "resume": False, "since": None}
         self.reserved["until"] = self.wait["until"]  # nobody else gets the control meanwhile
+
+    def _stop(self, source: str) -> None:
+        super()._stop(source)
+        if self.wait:
+            self._end("failed", "stop")
+
+    def _req_disarm(self, msg) -> dict:
+        if self.wait:
+            self._end("failed", "real:disarm")
+        return super()._req_disarm(msg)
 
     def _req_mission_resume(self, msg) -> dict:
         if self.wait is None:

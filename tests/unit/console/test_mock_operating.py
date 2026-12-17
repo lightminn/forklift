@@ -304,3 +304,17 @@ def test_the_wait_ends_the_mission_ten_seconds_after_the_first_loss(rig):
     s = rig.status()
     assert s["operator_wait"] is None and s["mission"]["end_reason"] == "real:operator_lost" and s["mission"]["phase"] == "transport"
     assert s["permit"] == {"state": "LATCHED", "reason": "operator_lost", "start_rearms": False}
+
+
+@pytest.mark.parametrize("end", ["stop", "disarm", "lease_release"])
+def test_a_stop_or_the_control_given_up_ends_the_wait(rig, end):
+    mid = _transporting(rig)
+    rig.v.inject("lose_operator")
+    rig.lease = rig.ask("lease_request")["lease_id"]
+    assert rig.ask("mission_resume", mission_id=mid)["t"] == "ack"
+    assert rig.ask(end, source="console")["t"] == "ack"
+    at = rig.v.pose
+    rig.lease = rig.ask("lease_request").get("lease_id", rig.lease)
+    rig.run(3.0)
+    s = rig.status()
+    assert s["operator_wait"] is None and s["mission"]["status"] == "failed" and rig.v.pose == at

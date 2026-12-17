@@ -5,10 +5,9 @@ import { missionActive, onForks } from "./placement.js";
 
 export const LOST = "real:operator_lost";
 const IN_PALLET = ["insert", "withdraw"];
-const STATUS_MS = 3000;
-const ROUNDS = 2;
-// the control or its generation moved on between the last status and the request: asked once more on the new one
-const MOVED = new Set(["no_lease", "stale_lease", "stale_control"]);
+const ASK_MS = 500;
+// the connection, the control or its generation moved on under the request: asked again on the new one
+const MOVED = new Set(["stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
 
 // null: nothing to show. ``ageS``: how old the status is (the seconds run on between two of them).
 export function waitView(status, { clientId = null, ageS = 0 } = {}) {
@@ -29,47 +28,56 @@ export function waitView(status, { clientId = null, ageS = 0 } = {}) {
   const loaded = onForks(status, true);
   const load = loaded ? "팔레트를 들고 있습니다 · " : IN_PALLET.includes(m.phase) ? "포크가 팔레트에 들어가 있을 수 있습니다 · " : "";
   return { kind: "ended", title: "기다리는 시간이 지나 작업을 끝냈습니다", left: null, goOn: false,
-    text: `화면 연결이 끊긴 뒤 이어가기를 누르지 않았습니다 · ${load}${Number.isInteger(status.field_recovery)
+    text: `화면 연결이 끊긴 뒤 10초 안에 다시 이어지지 않았습니다 · ${load}${Number.isInteger(status.field_recovery)
       ? "현장에서 팔레트를 정리한 뒤 현장 복구 완료를 누르세요" : "주변을 확인하고 정지를 풀어 주세요"}` };
 }
 
-// One press. Resolves with what to tell the operator ("" when it was taken, or the wait is over).
-export async function goOn(session, { askLease, rejectText, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), now = () => performance.now() }) {
+// One press, good for as long as the truck waits: through a connection that breaks again, a late answer or a late
+// status. Resolves with what to tell the operator ("" when it was taken, or the wait is over).
+export async function goOn(session, { askLease, rejectText, wanted = () => true, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), now = () => performance.now() }) {
   const id = session.realStatus?.mission?.mission_id;
-  const waiting = () => Boolean(session.realStatus?.operator_wait) && session.realStatus.mission?.mission_id === id;
-  const current = () => session.hasLease && session.realStatusLease === session.generations.lease_id;
-  let why = "";
-  for (let round = 0; round < ROUNDS && waiting(); round += 1) {
-    // a reloaded or reconnected page is already asking: its answer is the one to use, a second ask is refused
-    for (let i = 0; i < 2 && !session.hasLease; i += 1) await (session.leaseAsk ? Promise.race([session.leaseAsk, sleep(STATUS_MS)]) : askLease());
-    if (!session.hasLease) return waiting() ? "조종 권한을 받지 못했습니다 · 처음 조종하던 화면에서 다시 누르세요" : "";
-    for (const t0 = now(); !current() && now() - t0 < STATUS_MS;) await sleep(50);
-    if (!current()) return session.hasLease ? "차의 새 상태가 오지 않습니다 · 다시 누르세요" : "그사이 연결이 다시 끊겼습니다 · 다시 누르세요";
-    if (!waiting() || session.realStatus.operator_wait.resume) return "";
-    const seen = session.realStatus;
-    const r = await session.request("mission_resume", { mission_id: id });
-    if (r?.t === "ack") return "";
-    why = r?.reason;
-    if (!MOVED.has(why)) break;
-    for (const t0 = now(); session.realStatus === seen && now() - t0 < STATUS_MS;) await sleep(50);
+  const until = now() + 1000 * (session.realStatus?.operator_wait?.left_s ?? 0);
+  const left = () => until - now();
+  const waiting = () => wanted() && left() > 0 && Boolean(session.realStatus?.operator_wait) && session.realStatus.mission?.mission_id === id;
+  while (waiting()) {
+    if (!session.hasLease) {
+      // a reloaded or reconnected page is already asking: its answer is the one to use, a second ask is refused
+      if (!session.leaseAsk) askLease();
+      const r = await Promise.race([session.leaseAsk, sleep(ASK_MS)]);
+      if (r?.reason === "lease_reserved") return "조종 권한을 받지 못했습니다 · 처음 조종하던 화면에서 누르세요";
+    } else if (session.realStatusLease === session.generations.lease_id) { // a status of this very control: its generation
+      const seen = session.realStatus;
+      if (seen.operator_wait.resume) return "";
+      const r = await Promise.race([session.request("mission_resume", { mission_id: id }), sleep(left())]);
+      if (r?.t === "ack") return "";
+      if (r && !MOVED.has(r.reason)) return waiting() ? `받아들여지지 않았습니다 · ${rejectText(r.reason)} · 다시 누르세요` : "";
+      while (waiting() && session.hasLease && session.realStatus === seen) await sleep(50);
+      continue;
+    }
+    await sleep(50);
   }
-  return waiting() ? `받아들여지지 않았습니다 · ${rejectText(why)} · 다시 누르세요` : "";
+  return "";
 }
 
 export function bindOperatorWait(m, { clientId, askLease, rejectText, pressStop, $ = (id) => document.getElementById(id) }) {
   let pending = false;
   let note = "";
+  let stopped = false; // a [정지] takes the press before it back
   $("op-wait-go").onclick = async () => {
     if (pending) return;
     pending = true;
     note = "";
+    stopped = false;
     try {
-      note = await goOn(m.session, { askLease, rejectText });
+      note = await goOn(m.session, { askLease, rejectText, wanted: () => !stopped });
     } finally {
       pending = false;
     }
   };
-  $("op-wait-stop").onclick = () => pressStop("console");
+  // at the finger's touch: the strip can go away before it lifts, and then no click comes
+  const stop = () => { stopped = true; pressStop("console"); };
+  $("op-wait-stop").onpointerdown = stop;
+  $("op-wait-stop").onclick = (ev) => { if (ev.detail === 0) stop(); }; // the keyboard's
   return {
     render() {
       const v = waitView(m.session.realStatus, { clientId, ageS: m.realAt === null || m.realAt === undefined ? 0 : (performance.now() - m.realAt) / 1000 });

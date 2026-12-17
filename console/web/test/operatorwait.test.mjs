@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSession } from "../js/protocol.js";
-import { goOn, waitView } from "../js/operatorwait.js";
+import { bindOperatorWait, goOn, waitView } from "../js/operatorwait.js";
 import { nextStep } from "../js/placement.js";
 
 const WAIT = { left_s: 7.2, reason: "disconnected", losses: 1, resume: false, phase: "transport", loaded: true };
@@ -49,12 +49,32 @@ test("the work card does not say it drives while it waits", () => {
   assert.equal(nextStep({ status: s, targets: null, mine: true }).key, "operator_wait");
 });
 
+// a clock that moves to the next timer only once nothing else is left to run
+function clock() {
+  const timers = [];
+  let t = 0;
+  const run = async (done) => {
+    let over = false;
+    const out = done.finally(() => { over = true; });
+    while (!over) {
+      await new Promise((f) => { setImmediate(f); });
+      if (over || !timers.length) continue;
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers.shift();
+      t = Math.max(t, next.at);
+      next.f();
+    }
+    return out;
+  };
+  return { now: () => t, sleep: (ms) => new Promise((f) => { timers.push({ at: t + ms, f }); }), run };
+}
+
 // a page and a vehicle that answers as told: ``answers`` maps a request kind to its replies in order
 function rig(answers, { lease = null } = {}) {
   const sent = [];
   let n = 0;
-  let t = 0;
-  const s = createSession({ clientId: "a", now: () => t, newId: () => `r${++n}`, send: (m) => {
+  const c = clock();
+  const s = createSession({ clientId: "a", now: c.now, newId: () => `r${++n}`, send: (m) => {
     sent.push(m);
     const a = answers[m.t]?.shift();
     if (a) queueMicrotask(() => { s.onMessage({ request_id: m.request_id, ...a }); a.after?.(); });
@@ -62,8 +82,8 @@ function rig(answers, { lease = null } = {}) {
   s.onMessage({ t: "welcome", api: "console/1", session_epoch: 3, capabilities: {} });
   if (lease) s.onMessage({ t: "ack", lease_id: lease });
   s.onMessage(status({ lease: { holder: lease ? "a" : null } }));
-  const sleep = async (ms) => { t += ms; };
-  return { s, sent, go: () => goOn(s, { askLease: () => s.request("lease_request"), rejectText: (r) => r, sleep, now: () => t }) };
+  const go = (askLease = () => s.request("lease_request")) => c.run(goOn(s, { askLease, rejectText: (r) => r, sleep: c.sleep, now: c.now }));
+  return { s, sent, go, at: (ms, f) => c.sleep(ms).then(f) };
 }
 const held = (more = {}) => status({ control_gen: 9, lease: { holder: "a" }, ...more });
 
@@ -101,4 +121,48 @@ test("refused: it says so, and the wait's own end says nothing", async () => {
   assert.match(await r.go(), /조종 권한을 받지 못했습니다/);
   const q = rig({ mission_resume: [{ t: "reject", reason: "invalid", after: () => q.s.onMessage(held({ operator_wait: null })) }] }, { lease: "L1" });
   assert.equal(await q.go(), "");
+});
+
+test("pressed while the connection is down: on as soon as it is back, however often the ask was dropped", async () => {
+  const r = rig({ mission_resume: [{ t: "ack" }] }, { lease: "L1" });
+  r.s.onDisconnect();
+  let n = 0;
+  const askLease = () => { const id = `x${++n}`; r.s.request("lease_request", {}, { requestId: id }); r.at(1500, () => r.s.forget(id)); };
+  r.at(4000, () => {
+    r.s.onMessage({ t: "welcome", api: "console/1", session_epoch: 3, capabilities: {} }); // the page asks again by itself
+    r.at(300, () => { r.s.onMessage({ t: "ack", request_id: r.sent.at(-1).request_id, lease_id: "L4" }); r.s.onMessage(held()); });
+  });
+  const done = r.go(askLease);
+  assert.equal(await done, "");
+  const on = r.sent.filter((m) => m.t === "mission_resume");
+  assert.deepEqual(on.map((m) => [m.lease_id, m.control_gen]), [["L4", 9]]);
+});
+
+test("the request was lost with its connection: the old one is refused, a new one goes on", async () => {
+  const r = rig({ mission_resume: [{ t: "reject", reason: "stale", after: () => r.s.onMessage(held({ control_gen: 12 })) }, { t: "ack" }] }, { lease: "L1" });
+  assert.equal(await r.go(), "");
+  assert.deepEqual(r.sent.map((m) => m.control_gen), [8, 12]);
+});
+
+test("the wait's time is the press's: nothing is sent after it", async () => {
+  const r = rig({}, { lease: "L1" });
+  r.s.onDisconnect();
+  assert.equal(await r.go(), "");
+  assert.equal(r.sent.filter((m) => m.t === "mission_resume").length, 0);
+});
+
+test("[정지] goes out at the touch, and takes the press before it back", async () => {
+  const els = {};
+  const $ = (id) => (els[id] ??= { dataset: {}, textContent: "" });
+  const stops = [];
+  const r = rig({ lease_request: [] });
+  bindOperatorWait({ session: r.s, realAt: null }, { clientId: "a", askLease: () => r.s.request("lease_request"), rejectText: (x) => x, pressStop: (x) => stops.push(x), $ });
+  const done = els["op-wait-go"].onclick();
+  els["op-wait-stop"].onpointerdown();
+  els["op-wait-stop"].onclick({ detail: 1 });
+  assert.deepEqual(stops, ["console"]);
+  r.s.onMessage({ t: "ack", request_id: r.sent[0].request_id, lease_id: "L2" });
+  r.s.onMessage(held());
+  await done;
+  assert.equal(r.sent.filter((m) => m.t === "mission_resume").length, 0);
 });
