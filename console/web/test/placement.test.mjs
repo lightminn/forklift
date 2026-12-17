@@ -343,3 +343,12 @@ test("a pallet too close to drive straight in is told where the camera has no pa
   s.placement.put_down = [{ id: "P1-2", pose: [6, 1, 0], under: "drop" }]; // still where this one goes: said as well
   assert.match(step(s).text, /너무 가까워.*지난번에 내려놓은 팔레트가 있습니다/);
 });
+
+test("a long search says how long, as the vehicle counts it, and what helps", () => {
+  const s = base();
+  const said = (for_s) => { s.placement.check = { rev: 4, state: "checking", for_s }; return checkLine(s).text; };
+  assert.equal(said(undefined), "놓은 자리를 확인하고 있습니다");
+  assert.equal(said(1), "놓은 자리를 확인하고 있습니다");
+  assert.equal(said(8), "길을 찾고 있습니다 · 8초째");
+  assert.match(said(25), /25초째.*좁은 자리라 오래 걸리거나 안 될 수 있습니다.*더 띄워 보세요/);
+});
