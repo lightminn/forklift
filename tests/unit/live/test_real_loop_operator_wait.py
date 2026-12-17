@@ -93,6 +93,66 @@ def test_a_five_second_cut_stands_and_the_stage_goes_on(phase):
     assert rows[1]["why"] == "resumed" and rows[1]["length_s"] == pytest.approx(5.5, abs=0.5)
 
 
+def carrying():
+    """In the transport with the wheels turning: past the stand for SLAM's release at its start."""
+    r = at("transport")
+    run_until(r, lambda rec: not still(drives(r, -5)[-1]) if drives(r, -5) else False, 1500)
+    return r
+
+
+def sink(r, drop_m):
+    """The forks creep down while nothing but holds at the measured height goes out."""
+    r.mcu.lift -= drop_m
+    r.mcu.lift_target = r.mcu.lift
+
+
+def test_forks_that_sank_in_the_wait_are_told_and_raised_again_before_the_wheels_turn():
+    r = carrying()
+    want = r.core.ms.lift_command
+    cut(r)
+    seconds(r, 1.0)
+    sink(r, 0.012)
+    seconds(r, 0.5)
+    back(r)
+    warned = [w for w in r.loop.warnings if w["kind"] == "operator_wait_lift_sank"]
+    assert len(warned) == 1 and warned[0]["sank_m"] == pytest.approx(0.012, abs=0.001)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    sent = len(r.transport.sent)
+    run_until(r, lambda rec: not still(drives(r, sent)[-1]) if drives(r, sent) else False, 200)
+    assert r.mcu.lift == pytest.approx(want, abs=0.0055)
+    up = [m for m in drives(r, sent) if still(m)]
+    assert up and all(m.lift_m == pytest.approx(want, abs=1e-4) for m in up[-3:])
+    end = [e for e in r.rows if e.get("t") == "operator_wait" and e["event"] == "end"]
+    assert end[0]["lift_sank_m"] == pytest.approx(0.012, abs=0.001)
+    assert r.core.commands.status == "running" and r.core.ms.lift_command == want
+
+
+def test_forks_that_stay_down_are_told_and_the_mission_goes_on():
+    """A quality shortfall, not a protection: told, then on with the mission."""
+    r = carrying()
+    cut(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    seconds(r, 0.5)
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    sent = len(r.transport.sent)
+    seconds(r, 9.0)
+    assert all(still(m) for m in drives(r, sent))
+    run_until(r, lambda rec: not still(drives(r, sent)[-1]), 100)
+    assert "operator_wait_lift_not_restored" in [w["kind"] for w in r.loop.warnings]
+
+
+def test_forks_going_down_in_the_lowering_are_no_warning():
+    r = at("lower")
+    cut(r)
+    sink(r, 0.012)
+    seconds(r, 0.5)
+    assert not [w for w in r.loop.warnings if w["kind"] == "operator_wait_lift_sank"]
+
+
 def test_twelve_seconds_without_the_operator_disarm_and_end():
     r = at("approach")
     cut(r)
@@ -266,7 +326,7 @@ def test_an_alarm_found_with_the_closed_page_is_still_an_alarm():
     r.loop._lease_refusal = refuse  # noqa: SLF001
     rec = r.tick()
     r.loop._lease_refusal = plain  # noqa: SLF001
-    assert rec.branch == "emergency" and r.permit.state == ra.LATCHED
+    assert rec.branch == "emergency" and r.permit.state == ra.LATCHED and r.permit.reason == "first_byte:send:one_time_fault"
 
 
 def test_a_resume_read_past_the_deadline_is_late():
@@ -288,6 +348,30 @@ def test_a_resume_read_past_the_deadline_is_late():
     r.loop._operator_wait_tick = late  # noqa: SLF001
     assert r.tick().branch == "wait"
     assert r.tick().branch == "emergency" and r.permit.reason == "operator_lost"
+
+
+@pytest.mark.parametrize("gone", ["lease", "page"])
+def test_a_lease_or_a_page_gone_during_the_resumes_own_tick_is_no_resume(gone):
+    r = at("approach")
+    cut(r)
+    back(r)
+    seconds(r, 1.0)
+    until = r.arbiter.operator_wait.until
+    r.arbiter.operator_wait = replace(r.arbiter.operator_wait, resume=True)
+    plain = r.loop._operator_evidence_new  # noqa: SLF001
+
+    def late():
+        if gone == "page":
+            r.channels.disconnect("c1", "op")
+        else:
+            r.arbiter.lease = replace(r.arbiter.lease, renewed_mono=0.0)
+        return plain()
+
+    r.loop._operator_evidence_new = late  # noqa: SLF001
+    assert r.tick().branch == "wait"
+    r.loop._operator_evidence_new = plain  # noqa: SLF001
+    r.tick()
+    assert r.arbiter.operator_wait.until == until and not r.arbiter.operator_wait.resume
 
 
 def test_a_stop_at_the_same_first_byte_still_ends():

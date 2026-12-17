@@ -70,6 +70,7 @@ WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
 OPERATOR_LOST = "wait:operator_lost"  # the lost operator is waited for, armed and standing (plan 2026-12-17)
+LIFT_STAGES = ("raise_pick", "lift", "lower")  # the stage's own ramp takes the forks to their height
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
@@ -463,6 +464,7 @@ class RealLoop:
         channels.lease_client = lambda: None if link.a.lease is None else link.a.lease.client_id
         link.a.operator_may_wait = self._operator_may_wait
         self._operator_row: dict | None = None  # the open ``operator_wait`` row
+        self._lift_back: dict | None = None  # the height held before that wait, and since when it is taken up again
         self.odometry, self.kin, self.max_speed_mps = odometry, kinematics, float(max_speed_mps)
         self.start_ns, self.slam_source, self.evidence = int(start_ns), slam_source, evidence
         self.base_scenario, self.wait_pose = base_scenario, wait_pose
@@ -4683,6 +4685,7 @@ class RealLoop:
     def _emergency(self, now_ns: int, reason: str) -> None:
         self._emit({"t": "cause", "ns": int(now_ns), "why": str(reason), "where": "emergency"})
         self._operator_row_end(self._t(now_ns), str(reason))
+        self._lift_back = None
         self._stale_wait_drop(now_ns, f"emergency:{reason}")  # refusal bundle 1: the wait's end row (Codex r2 P3)
         if self._cause is None:
             self._cause = (int(now_ns), str(reason))
@@ -5157,7 +5160,7 @@ class RealLoop:
             # follow before readiness is read (Codex 5a impl P2-1); then the computation the placements asked for
             self._layer_tick(t, rear)
             self.real_layer.flush(t)
-        if self._operator_wait_tick(now_ns, t, layer_stop):
+        if self._operator_wait_tick(now_ns, t, layer_stop) or self._lift_back_tick(now_ns, t):
             # plan 2026-12-17: nothing of the mission runs -- no arming, follow, timer, ramp, steer, leg or permission
             mon_ = core.hooks.cusp_monitor() if hasattr(core.hooks, "cusp_monitor") else None
             if mon_ is not None and hasattr(mon_, "note_request"):
@@ -6642,7 +6645,8 @@ class RealLoop:
         row, self._operator_row = self._operator_row, None
         if row is not None:
             length = max(0.0, float(t) - row["time"])
-            self._emit({**row, "event": "end", "time": float(t), "length_s": length, "why": why})
+            self._emit({**row, "event": "end", "time": float(t), "length_s": length, "why": why,
+                        "lift_sank_m": None if self._lift_back is None else self._lift_back["sank_m"]})
 
     def _operator_wait_tick(self, now_ns: int, t: float, layer_stop) -> bool:
         """True while the lost operator is waited for: this tick sends a hold frame and runs nothing of the mission.
@@ -6659,20 +6663,62 @@ class RealLoop:
                                   "mission_id": cmds.mission_id}
             self._emit({**self._operator_row, "time": float(t)})
             self.port.new_control_generation()  # no frame of the lost authority stays queued
+            if not again and self._lift_back is None:
+                self._lift_back = {"height_m": self._measured_lift(), "sank_m": 0.0, "since": None}
         self._cusp_withhold(now_ns)
-        if not (w.resume and int(self.clock()) < round(w.until * 1e9)
-                and self._lease_valid(now_ns) and a.stop_confirmed and layer_stop is None and not self._stale_read
+        self._lift_sank(t)
+        if not (w.resume and a.stop_confirmed and layer_stop is None and not self._stale_read
                 and (self.real_layer is None or not self.real_layer.installing())
                 and self._ready(now_ns, "drive") is None and self._operator_evidence_new()):
             return True
-        # the work clock without the wait: before a plan's open wait, which stays the last one (work_elapsed counts
-        # the union)
-        open_ = bool(cmds.waits) and cmds.waits[-1][1] is None
-        cmds.waits.insert(len(cmds.waits) - int(open_), [self._operator_row["time"], float(t)])
+        ns_ = int(self.clock())  # the decision's own instant: a deadline, a lease or a page gone since the tick began
+        if ns_ >= round(w.until * 1e9) or not self._lease_valid(ns_) or self.channels.moved_since(self.serial):
+            return True
+        # before a plan's open wait, which stays the last one (work_elapsed counts the union)
+        self._clock_without(self._operator_row["time"], t, now_ns)
         a.end_operator_wait(now_ns / 1e9)
-        if self._cusp_wait is not None:
-            self._cusp_wait["sent_ns"], self._cusp_wait["since_ns"] = int(now_ns), None  # its stand counts from here
         self._operator_row_end(t, "resumed")
+        back = self._lift_back
+        if back is not None and back["sank_m"] > WAIT_LIFT_RISE_M and self.core.ms.phase not in LIFT_STAGES:
+            back["since"] = float(t)
+        else:
+            self._lift_back = None
+        return False
+
+    def _clock_without(self, since: float, t: float, now_ns: int) -> None:
+        """The work clock without [since, t]; a cusp stand counts from here."""
+        cmds = self.core.commands
+        open_ = bool(cmds.waits) and cmds.waits[-1][1] is None
+        cmds.waits.insert(len(cmds.waits) - int(open_), [float(since), float(t)])
+        if self._cusp_wait is not None:
+            self._cusp_wait["sent_ns"], self._cusp_wait["since_ns"] = int(now_ns), None
+
+    def _lift_sank(self, t: float) -> None:
+        """The holds keep the height measured now, so forks that creep down stay down: told once over 5 mm, and raised
+        again at the resume (lead 2026-12-17). Not in the lowering, whose own stop settles a little further."""
+        back, lift = self._lift_back, self._measured_lift()
+        if back is None or lift is None or back["height_m"] is None or self.core.ms.phase == "lower":
+            return
+        back["sank_m"] = max(back["sank_m"], back["height_m"] - float(lift))
+        if back["sank_m"] > WAIT_LIFT_RISE_M:
+            self.warn(t, "operator_wait_lift_sank", {"sank_m": back["sank_m"], "height_m": back["height_m"],
+                                                     "phase": self.core.ms.phase}, key=self._operator_row["time"])
+
+    def _lift_back_tick(self, now_ns: int, t: float) -> bool:
+        """After a resume, forks that sank go back to the height held before: True while the wheels still stand for it
+        (a zero-wheel DRIVE at the core's own lift target). Not reached in the core's reach limit: told, and on."""
+        back = self._lift_back
+        if back is None or back["since"] is None:
+            return False
+        lift = self._measured_lift()
+        reached = lift is not None and back["height_m"] - float(lift) <= self.core.LIFT_REACH_M
+        if not reached and t - back["since"] < self.core.LIFT_REACH_LIMIT_S:
+            return True
+        if not reached:
+            self.warn(t, "operator_wait_lift_not_restored", {
+                "lift_m": lift, "height_m": back["height_m"], "phase": self.core.ms.phase}, key=back["since"])
+        self._clock_without(back["since"], t, now_ns)
+        self._lift_back = None
         return False
 
     def _send_refusal(self, now_ns: int, send_ns: int, elapsed: float) -> str | None:
@@ -7222,12 +7268,15 @@ class RealLoop:
                 if not ok and (verdict is None or verdict[0] is None or self.channels.moved_since(self.serial)):
                     # a STOP, DISARM or (re)connect since the batch (round 4 P2-3), also one taken during the check --
                     # whatever else the check found (round 7 P2-1)
-                    alarmed_ = verdict is not None and verdict[0] is not None and verdict[1] == "alarm"
+                    found = verdict
                     verdict = ("emergency_event", "alarm")
-                    if (not alarmed_ and self.channels.moved_since(self.serial) and not self.channels.ended_since(self.serial)
+                    if (self.channels.moved_since(self.serial) and not self.channels.ended_since(self.serial)
                             and self._booked_kind(frame) != "stop" and self._operator_waits()):
-                        # only a connection changed: nothing goes out, the next tick's head opens the wait (or goes on)
-                        verdict = (OPERATOR_LOST, "drop")
+                        # only a connection changed: nothing goes out, the next tick's head opens the wait (or goes
+                        # on) -- an alarm the check found by itself stays that alarm, under its own name
+                        alarmed_ = found is not None and found[0] is not None and found[1] == "alarm"
+                        verdict = found if alarmed_ else (OPERATOR_LOST, "drop")
+                    if verdict[1] == "drop":
                         self._mark_stop()
                         self._withdraw_stall_this_tick()
                         self._raise_reset = True
