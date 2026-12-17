@@ -29,8 +29,15 @@
 #else
 #define FW_LIFT_TAG ""
 #endif
+/* Lift by drive time (plan 2026-12-17): the image raises and lowers a lift without its sensor (DRIVE flags bit2 and
+   a press's duty). A token of its own: lift=mt images from before it refuse bit2 (Codex lift-by-time r2 P2-1) */
+#if defined(FW_LIFT_OPEN_GATE) && FW_LIFT_OPEN_GATE
+#define FW_LIFT_OPEN_TAG " ol=1"
+#else
+#define FW_LIFT_OPEN_TAG ""
+#endif
 #define FW_TOOLCHAIN "@FW_TOOLCHAIN_VERSION@"
 /* Board design 3.7: the USB product string and the head of the ELF identity. */
-#define FW_IDENTITY "forklift-mcu " FW_BUILD_KIND " @FW_OUTPUTS_WORD@ " FW_GIT_DESCRIBE FW_RECORD_TAG FW_WAIVER_TAG FW_LIFT_TAG FW_LIMITS_TAG
+#define FW_IDENTITY "forklift-mcu " FW_BUILD_KIND " @FW_OUTPUTS_WORD@ " FW_GIT_DESCRIBE FW_RECORD_TAG FW_WAIVER_TAG FW_LIFT_TAG FW_LIFT_OPEN_TAG FW_LIMITS_TAG
 
 #endif

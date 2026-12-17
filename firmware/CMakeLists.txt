@@ -65,6 +65,17 @@ target_include_directories(test_plant_lift_mt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(test_plant_lift_mt PRIVATE fw_plant_mt)
 add_test(NAME test_plant_lift_mt COMMAND test_plant_lift_mt)
 
+# Lift by drive time (plan 2026-12-17): the core as an operating image without a measured lift compiles it -- the
+# open-loop press alone (FW_CORE_LIFT_OPEN), the single-turn lift otherwise.
+add_library(fw_core_open STATIC ${FW_CORE_SOURCES})
+target_include_directories(fw_core_open PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core/include)
+target_link_libraries(fw_core_open PUBLIC m)
+target_compile_definitions(fw_core_open PUBLIC FW_CORE_SINGLE_AXIS=1 FW_CORE_BENCH=1 FW_CORE_LIFT_OPEN=1)
+add_executable(test_drive_lift_open ${CMAKE_CURRENT_SOURCE_DIR}/core/test/variants/test_drive_lift_open.c)
+target_include_directories(test_drive_lift_open PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/test)
+target_link_libraries(test_drive_lift_open PRIVATE fw_core_open)
+add_test(NAME test_drive_lift_open COMMAND test_drive_lift_open)
+
 add_executable(test_link_nobench ${CMAKE_CURRENT_SOURCE_DIR}/core/test/variants/test_link_nobench.c)
 target_include_directories(test_link_nobench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/test)
 target_link_libraries(test_link_nobench PRIVATE fw_core_nobench)

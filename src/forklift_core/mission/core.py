@@ -1130,7 +1130,7 @@ class MissionCore:
         if not plan_.success:
             return {"result": plan_, "start": list(rear_), "evidence": {**evidence_, **seen_}}
         return {**value, "result": plan_, "start": list(rear_),
-                "evidence": {**dict(value.get("evidence") or {}), **seen_}}
+                "evidence": {**dict(value.get("evidence") or {}), **evidence_, **seen_}}
 
     def _withdraw_finish(self, p, value, t: float, rear):
         """Transport plan PR-b 1: a checked withdraw is installed and the stage goes on (the lower after (1), the
@@ -2070,6 +2070,7 @@ class MissionCore:
                                                     retry_on=("invalid_start", "no_path"),
                                                     extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
                     obstacle["deadline"] = None
+                    payload["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # plan 2026-12-17 far growth
                     self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
                                   ctx={"turnaround": bool(options.return_turnaround and ms.phase == "return_home")})
                 phase_ = ms.phase
@@ -11850,6 +11851,8 @@ class MissionCore:
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
+        if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
+            record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
         if p.site == "prepare":
             if ok and isinstance(value, dict) and value.get("lead_retry") is not None:
                 record["lead_retry"] = value["lead_retry"]
