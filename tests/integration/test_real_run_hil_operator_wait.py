@@ -23,7 +23,7 @@ sys.path.insert(0, str(REPO / "tests" / "integration"))
 from test_real_run_hil import (  # noqa: E402,F401 -- mcu_model is the module's fixture
     Runner, events, explained, mcu_model, start_s10)
 from test_real_run_hil_transport import (  # noqa: E402
-    FULL_DURATION_S, answer_until_ended, args_for, closed_record, judge_full, session, stage_of_frames, transport_story)
+    FULL_DURATION_S, answer_until_ended, args_for, closed_record, judge_full, session, transport_story)
 
 
 def phase_now(run) -> str | None:
@@ -105,11 +105,17 @@ def test_a_page_lost_for_seconds_in_the_insertion_and_the_transport_still_comple
                          ("start", "transport", None), ("end", "transport", "resumed")], waits
         marks = events(rows, "operator_wait")
         spans = [(a["time"], b["time"]) for a, b in zip(marks[::2], marks[1::2])]
-        ticks = {r["ns"]: r["core_t"] for r in events(rows, "tick")}
-        for _seq, (_ph, q) in stage_of_frames(rows).items():
-            t = ticks[q["decided_ns"]]
-            if any(a <= t < b for a, b in spans):
-                assert q["speed_mps"] == 0.0, (t, q)
+        tick = next(iter(events(rows, "tick")))
+        zero_ns = tick["ns"] - round(tick["core_t"] * 1e9)
+        spans = [(zero_ns + round(a * 1e9), zero_ns + round(b * 1e9)) for a, b in spans]
+        queued, held = events(rows, "frame_queued")[::-1], [0, 0]
+        for w in events(rows, "frame_written"):
+            for k, (a, b) in enumerate(spans):
+                if w["kind"] == "DRIVE" and a <= w["written_ns"] < b:
+                    q = next(q for q in queued if q["seq"] == w["seq"] and q["decided_ns"] <= w["written_ns"])
+                    assert q["purpose"] == "hold" and q["speed_mps"] == 0.0, (w, q)
+                    held[k] += 1
+        assert held[0] > 100 and held[1] > 200, held
     except AssertionError as exc:
         raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc
 
@@ -129,4 +135,8 @@ def test_a_page_lost_for_over_ten_seconds_disarms_and_ends(mcu_model, tmp_path):
     rows = run.rows()
     start, end = events(rows, "operator_wait")
     assert end["why"] == "operator_lost" and 9.9 <= end["length_s"] <= 10.2, end
-    assert any(w["kind"] == "DISARM" for w in events(rows, "frame_written"))
+    tick = next(iter(events(rows, "tick")))
+    ended_ns = tick["ns"] + round((end["time"] - tick["core_t"]) * 1e9)
+    disarms = [w["written_ns"] for w in events(rows, "frame_written") if w["kind"] == "DISARM"
+               and w["written_ns"] >= ended_ns]
+    assert disarms and disarms[0] - ended_ns < 60_000_000, (ended_ns, disarms[:3])

@@ -76,7 +76,9 @@ def test_a_five_second_cut_stands_and_the_stage_goes_on(phase):
     assert r.arbiter.operator_wait is not None and r.permit.state == ra.DRIVING
     seconds(r, 5.0)
     out = drives(r, sent)
-    assert out and all(still(m) for m in out[1:])  # the first may be the tick before the cut was read
+    assert out and all(still(m) for m in out)
+    begun = next(i for i, e in enumerate(r.rows) if e.get("t") == "operator_wait")
+    assert {e["purpose"] for e in r.rows[begun:] if e.get("t") == "frame_queued"} == {"hold"}
     assert r.core.ms.phase == phase and r.core.ms.lift_command == lift
     assert r.core.commands.status == "running"
     back(r)
@@ -128,6 +130,15 @@ def test_an_end_asked_for_just_before_the_page_closed_is_kept(what):
     r.channels.disconnect("c1", "op")
     rec = r.tick()
     assert rec.branch == "emergency" and r.arbiter.operator_wait is None
+
+
+def test_an_old_pages_late_release_does_not_end_the_wait():
+    r = at("approach")
+    r.channels.message("old", "op", {"t": "lease_release", "request_id": "old1", "session_epoch": r.arbiter.session_epoch,
+                                     "control_gen": r.arbiter.control_gen, "lease_id": "an earlier lease"})
+    r.channels.disconnect("c1", "op")
+    r.tick()
+    assert r.arbiter.operator_wait is not None and r.permit.state == ra.DRIVING
 
 
 def test_an_end_asked_for_just_before_a_second_loss_is_kept():
@@ -213,7 +224,9 @@ def test_the_evidence_is_new_only_when_both_the_pose_and_the_map_are():
     for pose, map_, want in ((ns, ns + 1000, False), (ns + 1000, ns - 1000, False), (None, ns + 1000, False),
                              (ns + 1000, ns + 1000, True)):
         r.loop._fresh_ns, newest[:] = pose, [map_]  # noqa: SLF001
-        assert r.loop._operator_evidence_new() is want, (pose, map_)  # noqa: SLF001
+        for bypassed in (False, True):
+            r.loop._bypassed = lambda name, b=bypassed: b  # noqa: SLF001
+            assert r.loop._operator_evidence_new() is want, (pose, map_, bypassed)  # noqa: SLF001
 
 
 def test_a_lease_that_runs_out_at_the_first_byte_moves_nothing_and_opens_the_wait():
@@ -240,6 +253,41 @@ def test_a_page_closed_at_the_first_byte_writes_nothing_and_opens_the_wait():
     assert rec.branch != "emergency" and not drives(r, sent)
     r.tick()
     assert r.arbiter.operator_wait is not None and r.permit.state == ra.DRIVING
+
+
+def test_an_alarm_found_with_the_closed_page_is_still_an_alarm():
+    r = at("approach")
+    plain = r.loop._lease_refusal  # noqa: SLF001
+
+    def refuse(booked, ns):
+        r.channels.disconnect("c1", "op")
+        return "send:one_time_fault", "alarm"
+
+    r.loop._lease_refusal = refuse  # noqa: SLF001
+    rec = r.tick()
+    r.loop._lease_refusal = plain  # noqa: SLF001
+    assert rec.branch == "emergency" and r.permit.state == ra.LATCHED
+
+
+def test_a_resume_read_past_the_deadline_is_late():
+    r = at("approach")
+    cut(r)
+    back(r)
+    seconds(r, 1.0)
+    r.arbiter.operator_wait = replace(r.arbiter.operator_wait, resume=True, until=(r.now + r.step_ns) / 1e9 + 0.002)
+    clock = r.loop.clock
+    tick = r.loop._operator_wait_tick  # noqa: SLF001
+
+    def late(*a):
+        r.loop.clock = lambda: clock() + 5_000_000
+        try:
+            return tick(*a)
+        finally:
+            r.loop.clock = clock
+
+    r.loop._operator_wait_tick = late  # noqa: SLF001
+    assert r.tick().branch == "wait"
+    assert r.tick().branch == "emergency" and r.permit.reason == "operator_lost"
 
 
 def test_a_stop_at_the_same_first_byte_still_ends():

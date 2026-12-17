@@ -6591,7 +6591,7 @@ class RealLoop:
         return lease is not None and ns / 1e9 <= lease.renewed_mono + a.config.lease_timeout_s
 
     # --- the lost operator waited for (docs/plans/2026-12-17-operator-loss-pause.md) --------------------------------
-    def _operator_may_wait(self, client_id: str) -> bool:
+    def _operator_may_wait(self, lease) -> bool:
         """Whether a lease lost now is waited for, not the end: the mission drives (armed, running, its first moving
         DRIVE proven, no S10 stop or release under way) and the operator did not ask for the end just before."""
         cmds, fd = self.core.commands, self._first_drive
@@ -6599,7 +6599,7 @@ class RealLoop:
                 and not self.closing and self.core.end_release_due is None
                 and (fd is None or fd["proven"] or fd["mission_id"] != cmds.mission_id
                      or self.link.a.operator_wait is not None)
-                and not self.channels.end_asked(client_id))
+                and not self.channels.end_asked(lease.client_id, lease.lease_id))
 
     def _operator_waits(self) -> bool:
         """The operator is waited for now, or would be at the next tick head (the lease ran out or its holder's
@@ -6607,7 +6607,7 @@ class RealLoop:
         a = self.link.a
         if a.mode != "AUTO" or a.config.auto_lease_loss != "wait":
             return False
-        return a.operator_wait is not None or (a.lease is not None and self._operator_may_wait(a.lease.client_id))
+        return a.operator_wait is not None or (a.lease is not None and self._operator_may_wait(a.lease))
 
     def _authority_stands(self, ns: int) -> bool:
         return self._lease_valid(ns) or self.link.a.operator_wait is not None
@@ -6626,8 +6626,8 @@ class RealLoop:
     def _operator_evidence_new(self) -> bool:
         """The pose answered and the map installed are of scans whose first beam is later than the newest loss."""
         lost_ns = round(self.link.a.operator_wait.lost_at * 1e9)
-        if not self._bypassed("slam") and (self._fresh_ns is None or self._fresh_ns <= lost_ns):
-            return False
+        if self._fresh_ns is None or self._fresh_ns <= lost_ns:
+            return False  # whatever is bypassed: the truck may have been moved while nobody watched
         newest = None if self.real_layer is None else self.real_layer.installed_newest_s()
         return self.real_layer is None or (newest is not None and newest > self._t(lost_ns))
 
@@ -6660,7 +6660,8 @@ class RealLoop:
             self._emit({**self._operator_row, "time": float(t)})
             self.port.new_control_generation()  # no frame of the lost authority stays queued
         self._cusp_withhold(now_ns)
-        if not (w.resume and self._lease_valid(now_ns) and a.stop_confirmed and layer_stop is None and not self._stale_read
+        if not (w.resume and int(self.clock()) < round(w.until * 1e9)
+                and self._lease_valid(now_ns) and a.stop_confirmed and layer_stop is None and not self._stale_read
                 and (self.real_layer is None or not self.real_layer.installing())
                 and self._ready(now_ns, "drive") is None and self._operator_evidence_new()):
             return True
@@ -7221,8 +7222,9 @@ class RealLoop:
                 if not ok and (verdict is None or verdict[0] is None or self.channels.moved_since(self.serial)):
                     # a STOP, DISARM or (re)connect since the batch (round 4 P2-3), also one taken during the check --
                     # whatever else the check found (round 7 P2-1)
+                    alarmed_ = verdict is not None and verdict[0] is not None and verdict[1] == "alarm"
                     verdict = ("emergency_event", "alarm")
-                    if (self.channels.moved_since(self.serial) and not self.channels.ended_since(self.serial)
+                    if (not alarmed_ and self.channels.moved_since(self.serial) and not self.channels.ended_since(self.serial)
                             and self._booked_kind(frame) != "stop" and self._operator_waits()):
                         # only a connection changed: nothing goes out, the next tick's head opens the wait (or goes on)
                         verdict = (OPERATOR_LOST, "drop")

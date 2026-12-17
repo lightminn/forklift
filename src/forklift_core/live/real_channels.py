@@ -29,7 +29,7 @@ class RealChannels(Channels):
         self._other_at = 0  # the serial of the newest emergency event that is not a connection change
         self._client_at: dict = {}  # client id -> the serial of its current connection's newest change
         self._current: dict = {}  # client id -> its current connection (as the arbiter's: an older one closing is none)
-        self._taken: list = []  # (client id, request kind) of the batch being handled
+        self._taken: list = []  # (client id, request) of the batch being handled
         self.lease_client = None  # () -> the lease holder's client id or None; None: every connection counts
 
     @property
@@ -56,17 +56,18 @@ class RealChannels(Channels):
         with self._lock:
             return self._other_at > serial
 
-    def end_asked(self, client_id: str) -> bool:
-        """``client_id`` asked for the end (a DISARM, the lease given up) and the arbiter has not judged it yet: the
+    def end_asked(self, client_id: str, lease_id: str) -> bool:
+        """``client_id`` asked under this lease for the end (a DISARM, the lease given up) and the arbiter has not judged it yet: the
         connection it closed right after goes first, and must not turn that into a wait for it to come back."""
         with self._lock:
-            waiting = [(cl, m.get("t")) for _, cl, m in self._disarms] + [(x[2], x[3].get("t")) for x in self._ordered]
-            return any(cl == client_id and kind in ("disarm", "lease_release") for cl, kind in self._taken + waiting)
+            waiting = [(cl, m) for _, cl, m in self._disarms] + [(x[2], x[3]) for x in self._ordered]
+            return any(cl == client_id and m.get("t") in ("disarm", "lease_release") and m.get("lease_id") == lease_id
+                       for cl, m in self._taken + waiting)
 
     def take_cycle(self, split=None) -> tuple:
         got = super().take_cycle(split)
         with self._lock:
-            self._taken = [(x[2], x[3].get("t")) for x in got[2]]
+            self._taken = [(x[2], x[3]) for x in got[2]]
         return got
 
     def _other_event(self) -> None:
@@ -108,7 +109,7 @@ class RealChannels(Channels):
             stops, self._stops = list(self._stops.items()), type(self._stops)()
             disarms, self._disarms = list(self._disarms), deque()
             serial = self.emergency_serial
-            self._taken = [(cl, m.get("t")) for _, cl, m in disarms]
+            self._taken = [(cl, m) for _, cl, m in disarms]
         return (conns, [(c, cl, m) for (c, _), (cl, m) in stops], disarms, serial)
 
 

@@ -268,7 +268,7 @@ class Arbiter:
         self.teleop_seq = -1  # the last accepted seq within this arm generation
         self.last_teleop_reject: str | None = None
         self.operator_wait: OperatorWait | None = None  # auto_lease_loss "wait": the lost operator is waited for
-        self.operator_may_wait = lambda client_id: False  # the real loop's: may this moment be waited in
+        self.operator_may_wait = lambda lease: False  # the real loop's: may the loss of this lease be waited for
         self.stopped_for: str | None = None  # the last stop's reason
         self.drive = TeleopDrive(config.teleop_limits, config.decel_mps2, config.tick_s)
         self.lift = TeleopLift(config.teleop_limits, limit_m=config.lift_limit_m, dt=config.tick_s)  # plan D14
@@ -334,7 +334,7 @@ class Arbiter:
     def _lose_lease(self, now_mono: float, reason: str, *, reserve: bool) -> None:
         """Expiry, a lost connection or a release: the lease goes and the control generation moves. The mode
         decides the rest -- AUTO keeps working (user decision, design 2), TELEOP stops on a safety preempt."""
-        holder = self.lease.client_id
+        lost, holder = self.lease, self.lease.client_id
         self.lease = None
         self.reserved = (holder, now_mono + self.config.grace_s) if reserve else None
         self.handoff = None
@@ -342,7 +342,7 @@ class Arbiter:
             self.preempt_latch = reason
             self._set_mode("PAUSED", now_mono, reason)
         elif (self.mode == "AUTO" and self.config.auto_lease_loss == "wait" and reserve
-              and self.operator_may_wait(holder)):
+              and self.operator_may_wait(lost)):
             w = self.operator_wait
             self.operator_wait = (
                 OperatorWait(holder, now_mono, now_mono + self.config.grace_s, now_mono, reason) if w is None
