@@ -23,7 +23,8 @@ start (P3 design 2.1); with more than one RealSense connected, ``--serial`` name
 
 Batch mode for the hardware day's capture list (plan 3.12, row 0): ``--cells cells.yaml`` lists the cells (label,
 distance_m, surface, optional truth / roi / notes) and ``--profile WxH`` (repeatable) the resolutions. The camera
-opens and warms up once per profile; each cell is taken after Enter and saved as ``<label>_<width>``:
+opens and warms up once per profile; each cell is taken after Enter and saved as ``<label>_<width>``. A cell with
+``taped: fork_gaps`` asks for four numbers measured off the truck's own forks instead of a pose (``gaps_truth``):
 
   python tools/capture_d435i_noise.py --out <dir> --cells cells.yaml --distance-method tape --color \
       --mount-xyz X Y Z --mount-rpy R P Y --profile 848x480 --profile 1280x720 --warmup-s 60
@@ -163,7 +164,7 @@ def write_capture(out, frames, device: dict, setup: dict, *, warmup_s: float) ->
     out.rename(final)
 
 
-CELL_KEYS = {"label", "distance_m", "surface", "truth", "roi", "notes", "pair_id", "role"}
+CELL_KEYS = {"label", "distance_m", "surface", "truth", "roi", "notes", "pair_id", "role", "taped"}
 RANGE_KEYS = {"centre", "half_width_m", "half_yaw_deg", "b_distances_m"}
 RANGE_CENTRES = ("lens_forward",)  # the floor point distance_m ahead of the lens, through the measured mount
 
@@ -244,6 +245,8 @@ def check_cells(cells, *, width: int, height: int, distance_method: str, mount, 
         extra = set(cell) - CELL_KEYS
         if extra:
             raise ValueError(f"unknown cell keys {sorted(extra)} in {cell.get('label')!r}")
+        if "taped" in cell and (cell["taped"] != "fork_gaps" or cell.get("truth") is None or "role" in cell):
+            raise ValueError(f"taped: fork_gaps, on a cell with a truth and no pair, in {cell.get('label')!r}")
         if ("pair_id" in cell) != ("role" in cell) or cell.get("role", "B") not in ("B", "C"):
             raise ValueError(f"pair: {cell.get('label')!r} needs both pair_id and role B|C")
         if cell.get("label") in seen:
@@ -347,6 +350,70 @@ def _ask_pose(prompt, msg: str) -> dict | None:
             msg = f"  {e}; again: 'x y yaw' or Enter"
 
 
+TIP_X_M = 0.95        # base_link to the fork tips in the measured chassis
+WALLS_M = 0.337       # the bundled pallet's 45.5 cm face: between its two pockets' outer walls (2 x 147.5 + 42 mm)
+BLADE_M = 0.055
+GAPS_FAR = (0.05, 0.02, 4.0)  # off the pose asked for by more (along m, across m, deg): said, never refused
+
+
+def gaps_truth(text: str, spacing_m: float) -> tuple[dict, dict]:
+    """(the face's pose in base_link, the numbers in m) of 'left gap, right gap, left tip to face, right tip to face' in
+    mm: the gap correction's own geometry (plan 2026-12-17-gap-correction), the truck standing at base_link."""
+    from forklift_core.live.real_placement import gap_pose
+
+    parts = (text or "").replace(",", " ").split()
+    if len(parts) != 4:
+        raise ValueError("네 값을 mm 로: 왼쪽틈 오른쪽틈 왼쪽앞 오른쪽앞")
+    values = [float(v) / 1000 for v in parts]
+    _finite_list("gaps", dict(enumerate(values)), keys=range(4))
+    gaps = dict(zip(("left_m", "right_m", "face_left_m", "face_right_m"), values, strict=True))
+    x, y, yaw = gap_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), gaps, tip_m=TIP_X_M, depth_m=0.0, spacing_m=spacing_m)[0]
+    return {"x_m": round(x, 5), "y_m": round(y, 5), "yaw_deg": round(math.degrees(yaw), 3)}, gaps
+
+
+def gaps_doubts(truth: dict, gaps: dict, asked: dict, spacing_m: float) -> list[str]:
+    """What in the four numbers does not fit: the two gaps' sum is the pocket walls less the forks whatever the pallet's
+    place, and the pose they make should be near the one asked for (two numbers swapped turn or shift it the other way)."""
+    out = []
+    want = WALLS_M - (spacing_m + BLADE_M) / math.cos(math.radians(truth["yaw_deg"]))
+    total = gaps["left_m"] + gaps["right_m"]
+    if abs(total - want) > 0.008:
+        out.append(f"좌우 틈의 합이 {1e3 * total:.0f} mm 입니다. 포크 중심 간격이 {100 * spacing_m:.1f} cm 면 {1e3 * want:.0f} mm 쯤이어야 합니다")
+    dx, dy, dw = (truth[k] - asked[k] for k in ("x_m", "y_m", "yaw_deg"))
+    if abs(dw) > GAPS_FAR[2]:
+        out.append(f"앞 거리 둘로는 팔레트가 {truth['yaw_deg']:+.1f}° 돌아 있습니다(놓을 자세는 {asked['yaw_deg']:+.0f}°, +는 왼쪽 끝이 가까움)")
+    if abs(dy) > GAPS_FAR[1]:
+        out.append(f"틈 둘로는 팔레트가 왼쪽으로 {1e3 * truth['y_m']:+.0f} mm 있습니다(놓을 자세는 {1e3 * asked['y_m']:+.0f} mm)")
+    if abs(dx) > GAPS_FAR[0]:
+        out.append(f"앞 거리가 {100 * (truth['x_m'] - TIP_X_M):.0f} cm 입니다(놓을 자세는 {100 * (asked['x_m'] - TIP_X_M):.0f} cm)")
+    return out
+
+
+def _fork_spacing_m() -> float:
+    import yaml
+
+    path = Path(__file__).resolve().parents[1] / "config/real/vehicle.yaml"
+    return float(yaml.safe_load(path.read_text())["fork_spacing"]["m"])
+
+
+def _ask_gaps(prompt, msg: str, cell: dict, spacing_m: float) -> tuple[dict, dict]:
+    """The four numbers of a ``taped: fork_gaps`` cell. Doubtful ones are said at once and kept on Enter."""
+    got = None
+    while True:
+        text = prompt(msg)
+        if got is not None and not (text or "").strip():
+            return got
+        try:
+            got = gaps_truth(text, spacing_m)
+        except ValueError as e:
+            msg = f"  {e}" + ("" if got is None else " (Enter 면 앞의 값 그대로)")
+            continue
+        doubts = gaps_doubts(*got, cell["truth"], spacing_m)
+        if not doubts:
+            return got
+        msg = "  다시 재 보세요: " + "; ".join(doubts) + ". 새 네 값, 또는 Enter 면 이대로 찍습니다"
+
+
 def run_cells(cells, grab, out_root, device: dict, *, frames: int, distance_method: str, mount, warmup_s: float,
               prompt, head=None) -> list[Path]:
     """Take each cell not yet saved on one open, warmed-up camera: ``prompt`` waits and returns what was typed --
@@ -375,8 +442,17 @@ def run_cells(cells, grab, out_root, device: dict, *, frames: int, distance_meth
         notes = f" ({cell['notes']})" if cell.get("notes") else ""
         msg = (f"[{i}/{len(todo)}] {cell['label']}{notes}{where}: {cell['surface']} at {cell['distance_m']} m -- "
                f"type the measured pose 'x y yaw' (m m deg) or {keep}, then capture")
-        truth = _ask_pose(prompt, msg)
+        taped = None
+        if cell.get("taped") == "fork_gaps":
+            spacing = _fork_spacing_m()
+            truth, taped = _ask_gaps(prompt, f"[{i}/{len(todo)}] {cell['label']}{notes}: 네 값을 재고 자를 치운 뒤 mm 로 "
+                                     "'왼쪽틈 오른쪽틈 왼쪽앞 오른쪽앞'", cell, spacing)
+            taped = {**taped, "fork_spacing_m": spacing}
+        else:
+            truth = _ask_pose(prompt, msg)
         setup = _cell_setup(cell, distance_method, mount, head, b_labels.get(cell.get("pair_id")))
+        if taped is not None:
+            setup["taped_gaps"] = taped
         if truth is not None:
             setup["truth"] = truth
         if cell.get("role") == "C":

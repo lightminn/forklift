@@ -8,7 +8,7 @@ import math
 import pytest
 
 from console.mock_vehicle.core import Config
-from console.mock_vehicle.operating import OperatingVehicle
+from console.mock_vehicle.operating import OperatingVehicle, geometry_of
 
 
 class Rig:
@@ -91,6 +91,34 @@ def test_a_bad_spot_is_kept_and_says_why_and_where_to(rig):
     p = rig.status()["placement"]
     assert p["pallet"]["pose"] == [5.2, 5.2, 0.0]
     assert (p["check"]["state"], p["check"]["reason"]) == ("bad", "on_wall") and p["check"]["move"]
+
+
+def test_the_pallet_on_the_forks_goes_where_the_truck_stands(rig):
+    rig.run(1.5)
+    got = rig.ask("place", item="pallet", id="P1", forks={"depth_m": 0.177})
+    assert got["t"] == "ack", got
+    rig.run(0.1)
+    p, at = rig.status()["placement"], rig.v.pose
+    x, y, yaw = p["pallet"]["pose"]
+    assert math.hypot(x - at.x_m, y - at.y_m) == pytest.approx(geometry_of("bundled").axle_to_fork_tip_m - 0.177 + p["kinds"][0]["depth_m"] / 2, abs=0.01)
+    assert yaw == pytest.approx(at.yaw_rad, abs=1e-3) and p["pallet"]["forks"] == {"depth_m": 0.177}
+    assert p["check"]["reason"] == "on_truck"  # the page says to back out instead
+    assert rig.ask("place", item="drop", id="D1", forks={"depth_m": 0.177})["reason"] == "invalid"
+
+
+def test_the_taped_gaps_move_the_pallet_sideways(rig):
+    rig.run(1.5)
+    assert rig.ask("place", item="pallet", id="P1", gaps={"left_m": 0.03, "right_m": 0.01})["reason"] == "pallet_not_registered"
+    at = rig.v.pose
+    ahead = geometry_of("bundled").axle_to_fork_tip_m + 0.2 + 0.15
+    rig.ask("place", item="pallet", id="P1", pose=[at.x_m + ahead * math.cos(at.yaw_rad), at.y_m + ahead * math.sin(at.yaw_rad), at.yaw_rad])
+    assert rig.ask("place", item="pallet", id="P1", gaps={"left_m": 0.03, "right_m": 0.01})["t"] == "ack"
+    rig.run(0.1)
+    got = rig.status()["placement"]["pallet"]["gaps"]
+    assert got["side_m"] == got["moved_m"] == pytest.approx(0.01, abs=2e-4)
+    far = ahead + 1.8
+    rig.ask("place", item="pallet", id="P1", pose=[at.x_m + far * math.cos(at.yaw_rad), at.y_m + far * math.sin(at.yaw_rad), at.yaw_rad])
+    assert rig.ask("place", item="pallet", id="P1", gaps={"left_m": 0.03, "right_m": 0.01})["reason"] == "gaps_not_here"
 
 
 def test_both_placed_shows_the_route_and_clearing_removes_it(rig):
@@ -319,3 +347,13 @@ def test_a_stop_or_the_control_given_up_ends_the_wait(rig, end):
     rig.run(3.0)
     s = rig.status()
     assert s["operator_wait"] is None and s["mission"]["status"] == "failed" and rig.v.pose == at
+
+
+def test_a_truck_with_no_recovery_record_takes_no_mission_before_the_forks_are_seen_free():
+    rig = Rig(camera=False, first_start=True)
+    cid = rig.status()["field_recovery"]
+    assert rig.ask("mission_submit", pallet_id="P1", destination_id="D1")["reason"] == "recovery_required"
+    assert rig.ask("recovery", recovery_id=cid + 1, action="done")["reason"] == "stale_recovery"
+    assert rig.ask("recovery", recovery_id=cid, action="done")["t"] == "ack"
+    assert rig.status()["field_recovery"] is None
+    assert Rig().status()["field_recovery"] is None
