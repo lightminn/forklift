@@ -79,6 +79,13 @@ def multiturn_board(usb_product) -> bool:
     return LIFT_MT_TAG in str(usb_product or "").split()
 
 
+def lift_by_time(board: dict, table) -> bool:
+    """The run's lift goes by drive time from its start (docs/plans/2026-12-17-lift-by-drive-time.md 4): the board's
+    facts (``real_run.board_facts``) say its lift sensor does not read and it has the open-loop press, and the speeds
+    are measured."""
+    return table is not None and board.get("lift_reads") is False and open_press_board(board.get("usb_product"))
+
+
 def open_press_board(usb_product) -> bool:
     """Whether a USB product string names an image that raises and lowers a lift without its sensor (``ol=1``, lift by
     drive time; the lift=mt images from before it lower only)."""

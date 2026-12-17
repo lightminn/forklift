@@ -804,6 +804,7 @@ def test_the_run_keeps_the_load_of_the_record_it_judged(site, monkeypatch):
     monkeypatch.setattr(rp, "gather", lambda **kw: f)
     prep = SimpleNamespace(paths=SimpleNamespace(preconditions=None, lidar_config=None, imu_config=None,
                                                  settings=None, s10a=None, layer=None, budget=None, vehicle=None,
+                                                 lift_timed=None,
                                                  watch=None),
                            geometry=SimpleNamespace(inserted_offset_m=f.inserted_offset_m),
                            vehicle=SimpleNamespace(calibration_id=f.vehicle_calibration_id), hashes={},
@@ -1343,3 +1344,56 @@ def test_the_truck_days_unmeasured_play_compensation_runs_warned(site):
     key = "steering_control.play_compensation"
     assert not [r for r in judged(f) if key in r]
     assert [w["precondition"] for w in rp.operating_warnings(f) if w["key"] == key] == ["C12"]
+
+
+def test_a_lift_by_drive_time_needs_no_reading_against_the_tape_and_says_so(site):
+    """docs/plans/2026-12-17-lift-by-drive-time.md 4: the sag and the load stay, the origin and the scale go."""
+    rec = site.full_record()
+    rec["items"]["lift"]["origin"] = {}
+    site.write_record(rec)
+    board = {**BOARD, "usb_product": PRODUCT + " ol=1", "lift_reads": False}
+    f = site.facts(board)
+    assert f.lift_by_time is False and "precondition:C11:lift:origin_values" in rp.operating_preconditions(f)
+    import dataclasses
+
+    from forklift_core.live.teleop_lift import lift_by_time
+
+    g = dataclasses.replace(f, lift_by_time=True)
+    assert not [r for r in rp.operating_preconditions(g) if r.startswith("precondition:C11")]
+    assert [w["line"] for w in rp.lift_timed_warning(g)] == ["precondition:C11:lift:by_drive_time"]
+    assert rp.lift_timed_warning(f) == []
+    table = object()
+    assert lift_by_time(board, table)
+    for other in ({**board, "lift_reads": True}, {**board, "lift_reads": None}, {**board, "usb_product": PRODUCT}):
+        assert not lift_by_time(other, table)
+    assert not lift_by_time(board, None)
+
+
+def test_the_speed_table_a_run_moves_by_is_the_one_judged(site, tmp_path):
+    """Codex PR 3 round 1 P2: its hash is compared as the other files' are, whether the lift goes by it from the start or only once its encoder is lost (round 2)."""
+    import hashlib
+
+    timed = tmp_path / "lift_timed.yaml"
+    timed.write_text("schema: lift_timed/1\nmeasured: true\nup_duty: 0.15\ndown_duty: 0.06\nreverse: false\n"
+                     "empty: {up_mps: 0.04, down_mps: 0.05}\nloaded: null\nstart_delay_s: 0.1\ntop_m: 0.28\n"
+                     "battery_v: null\nsink_m_per_min: null\n")
+    site.write_record(site.full_record())
+    board = {**BOARD, "usb_product": PRODUCT + " ol=1", "lift_reads": False}
+    f = rp.gather(board=board, lift_timed_path=timed, **site.paths())
+    assert f.lift_by_time and f.file_hashes["lift_timed"] == hashlib.sha256(timed.read_bytes()).hexdigest()
+    g = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
+    assert not g.lift_by_time and g.file_hashes["lift_timed"] == f.file_hashes["lift_timed"]  # for an encoder lost later
+    timed.write_text("schema: [")
+    broken = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
+    timed.unlink()
+    gone = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
+    assert broken.file_hashes["lift_timed"] not in (None, f.file_hashes["lift_timed"])  # round 3: told as a change too
+    assert gone.file_hashes["lift_timed"] is None and "lift_timed" in gone.file_hashes
+
+
+def test_the_run_time_margin_holds_the_presses_of_a_slow_lift():
+    from forklift_core.plant.lift_timed import LiftTimedTable
+
+    slow = LiftTimedTable(up_mps=0.02, down_mps=0.006, top_m=0.28, start_delay_s=0.1)
+    assert slow.drive_s(0.2, loaded=True) > 0.2 / 0.02 + 1.4 * 0.2 / 0.006
+    assert 10.0 < slow.drive_s(0.2, loaded=True, lower=False) < 15.0  # S10 ends with the pallet up (round 2)
