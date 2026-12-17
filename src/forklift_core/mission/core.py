@@ -601,8 +601,14 @@ class MissionCore:
         if next_phase == "extract" and getattr(self, "_insert_redrive_done", None) is not None:
             self._insert_redrive_extract(t)  # stage B2b: the extract from where the re-driven truck stands
         if next_phase == "return_home" and self.placed_pallet is not None:
-            self.placed_pallet["left_under"] = list(self._applied_now() or (0.0, 0.0, 0.0))
-            state["placed_pallet"] = dict(self.placed_pallet)
+            at_ = self.placed_pallet
+            at_["left_under"] = list(self._applied_now() or (0.0, 0.0, 0.0))
+            state["placed_pallet"] = dict(at_)
+            now_, warn_ = self.placed_pose_now(), getattr(hooks, "warn", None)
+            off_, turn_ = math.hypot(now_[0] - at_["pose"][0], now_[1] - at_["pose"][1]), math.degrees(
+                abs(math.remainder(now_[2] - at_["pose"][2], math.tau)))
+            if warn_ is not None and (off_ > 0.05 or turn_ > 2.0):  # the correction that is kept may be a passing one
+                warn_(t, "put_down_moved", {"moved_m": off_, "moved_deg": turn_})
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
