@@ -195,7 +195,7 @@ export function relocalizeResult(ack, status) {
 const RUNTIME_LABELS = { imu: "IMU", d5_pocket: "D5 포켓", pallet_confirm: "팔레트 확인", scan: "스캔" };
 // refusal bundle 2: the warned precondition keys in the operator's words
 const PRE_ITEM = { "lidar:mount": "LiDAR 장착 위치", "vehicle:wheel_counts.left": "왼쪽 바퀴 카운트",
-  "vehicle:wheel_feedforward": "바퀴 피드포워드",
+  "vehicle:wheel_feedforward": "바퀴 피드포워드", "vehicle:fork_spacing": "포크 중심 간격",
   "vehicle:wheel_counts.right": "오른쪽 바퀴 카운트", "vehicle:wheel_radius": "바퀴 반지름",
   "vehicle:steering_map": "조향 맵", "vehicle:wheel_rate_limit": "바퀴 속도 상한",
   "vehicle:steering_control": "조향 제어 값" };
@@ -494,6 +494,7 @@ const WARN_TEXT = {
   placements_unreadable: () => "저장해 둔 배치를 읽지 못했습니다 · 지도에 다시 놓으면 됩니다",
   placements_not_saved: () => "놓은 자리를 저장하지 못했습니다 · 이번 실행에는 그대로 쓰고, 다음 실행에는 다시 놓아야 합니다",
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
+  gap_correction_far: (w) => `잰 틈으로 팔레트를 ${Math.round(Number(w.moved_m) * 1000)} mm 옮겼습니다 (보통 ${Math.round(Number(w.of_m) * 1000)} mm 안) · 잰 값을 확인하세요`,
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
   start_off_mission: (w) => `${w.case} 출발 자세에서 ${(Number(w.start_m) * 100).toFixed(1)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남 (허용 ${(Number(w.tol_m) * 100).toFixed(0)} cm·${Number(w.tol_deg).toFixed(1)}°) · 계속 진행`,
@@ -512,6 +513,7 @@ const WARN_TEXT = {
     : w.installed
       ? `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로로 바꿨습니다 (${Number(w.length_m).toFixed(1)} m)`
       : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status})${blockedWhy(w)} · 장애물이 치워지기를 기다립니다`),
+  insert_margin_unknown: () => "포켓 여유를 알 수 없어 포크가 옆으로 어긋나도 멈추지 않습니다 · 들어갈 때 지켜봐 주세요",
   obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다${blockedWhy(w)} · ${blockedEnd(w.phase)}`,
   other_pallet_close: (w) => `다른 팔레트 ${(w.pallets ?? []).join(", ")} 가까이 지나는 경로입니다 · 계속 진행`,
   obstacle_at_goal: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 목표 바로 앞이 막혔습니다 (남은 ${Number(w.remaining_m).toFixed(2)} m) · ${blockedEnd(w.phase)}`,

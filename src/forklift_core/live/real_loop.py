@@ -199,6 +199,8 @@ IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_stil
 # verified waits at its ARM for the verdict; past this the mission ends with the reason (about b / rho of baseline:
 # 10-40 s on the real link)
 RATE_HOLD_S = 90.0
+SNAPSHOT_WAIT = "wait:snapshot_installing"
+ROLL_ON_S = 0.07  # a snapshot wait this short (about three ticks) never stands the truck: ``_roll_on``
 
 
 @dataclass
@@ -506,6 +508,11 @@ class RealLoop:
         self.frozen = None
         self.adopted_for = None  # the mission id the ARM was asked for
         self.waiting = None  # the output wait's own target (steering, lift) while one lasts
+        # ``_roll_on``: (the speed commanded before it, since ns) of a wait whose every tick waited for the snapshot
+        # alone -- this tick's, and the one the last tick left
+        self._snapshot_wait: tuple | None = None
+        self._rolling: tuple | None = None
+        self._snapshot_only = True  # nothing else holds the truck this tick
         self._s10_stopping = False
         self.last_start_ns: int | None = None
         self.slow_starts = 0
@@ -575,6 +582,9 @@ class RealLoop:
             raise ValueError("imu_watch and imu_source go together")
         self.watch = safety  # the real safety watch (currents and wheels, design 3)
         self.imu_watch, self.imu_source, self.imu_policy = imu_watch, imu_source, imu_policy
+        # the raw gyro for the record (``ImuSource.keep_gyro``), judged by nothing: the run sets it, qualified or not
+        self.gyro_source = None
+        self._gyro_on, self._gyro_ns = False, 0
         self.imu_backlog = False  # the last IMU read reached its per-call cap (6a-2b design 10.7)
         self.imu_gen_unknown = False  # the last read could not ask the source's generation (PR 7 design 5)
         self._imu_wait_until: dict = {}  # mission id -> the baseline's wait deadline (host ns), set once
@@ -1081,6 +1091,12 @@ class RealLoop:
                 or self._frame_mission.get(int(frame.seq) & 0xFFFF) != ir["mission_id"]:
             return {}
         return {"recovery_id": ir["recovery_id"], "mission_id": ir["mission_id"]}
+
+    def _insert_follow_view(self) -> dict:
+        """docs/plans/2026-12-17-insert-follow-slam.md: ``MissionCore.docking_follows_slam`` before there is a mission."""
+        why = "switched_off" if not getattr(self.core.options, "known_insert_follow", False) else \
+            "d5_pocket_on" if "d5_pocket" not in self.bypass else None
+        return {"on": why is None, "why": why}
 
     def _shown_bypass(self, bypass=None) -> set:
         """The bypass set as told and recorded: the session's (this tick's by default) with the declaration's mark."""
@@ -1619,6 +1635,8 @@ class RealLoop:
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
             "bypassed": sorted(self._shown_bypass(self.bypass)),
+            # whether a registered pallet's insert, submitted now, follows the SLAM to its end; else why not
+            "insert_follow": self._insert_follow_view(),
             "mode": a.mode,
             "relocalize": dict(self.relocalize_status),  # 5c-2 (6, 8): the last attempt's, kept after the close
             # PR 7 design 6.1, 2: the latch itself and whether it blocks now (the slam bypass off) -- the console's
@@ -2146,6 +2164,7 @@ class RealLoop:
         passed = self._filter_replies(t, raw)
         tr = self._tracker()
         self.core.slam_replies(t, passed, loaded)
+        self._docking_rows(now_ns, t, passed)
         if any(it[0].status == "processed" for it in passed):
             # refusal bundle 1 (plan 2.4; Codex impl rounds 1-2 P1): the clock once the tracker has taken this read's
             # processed reply into ``received`` -- no earlier than its receipt; the stale wait ends only on one taken in
@@ -2156,6 +2175,43 @@ class RealLoop:
         last = next((it[0] for it in reversed(passed) if it[0].status == "processed"), None)
         if last is not None and tr is not None and getattr(tr, "mode", None) != "holding":
             self.provenance = (self.epoch, getattr(last, "attempt", None), int(last.scan_id), _evidence(last)[0])
+
+    def _docking_end_row(self, now_ns: int, end) -> None:
+        """What the docking ended on, before the mission's end takes its records away."""
+        st = self.core.state
+        self._emit({"t": "docking_end", "ns": int(now_ns), "phase": self.core.ms.phase, "outcome": end[0], "reason": end[1],
+                    **{k: st.get(k) for k in ("insert_side", "insert_side_max_m", "insert_along_max_m", "slam_jumps")}})
+
+    GYRO_BATCH_S = 0.2
+
+    def _docking_rows(self, now_ns: int, t: float, passed) -> None:
+        """docs/plans/2026-12-17-insert-follow-slam.md 3.6: what the SLAM said and the gyro measured on the approach and
+        the insert, held or followed -- ``docking_slam`` per processed answer, ``imu_gyro`` in batches of raw samples.
+        Records only."""
+        tr, phase = self._tracker(), self.core.ms.phase
+        on = phase in ("approach", "insert")
+        gyro, keep = self.gyro_source, getattr(self.gyro_source, "keep_gyro", None)
+        if keep is not None:
+            if on and not self._gyro_on:
+                self._gyro_on, self._gyro_ns = True, int(now_ns)
+                keep(True)
+            elif self._gyro_on and (not on or now_ns - self._gyro_ns >= int(self.GYRO_BATCH_S * 1e9)):
+                samples = gyro.drain_gyro()
+                if samples:
+                    self._emit({"t": "imu_gyro", "ns": int(now_ns), "phase": phase, "samples": [list(v) for v in samples]})
+                self._gyro_ns = int(now_ns)
+                if not on:
+                    self._gyro_on = False
+                    keep(False)
+        last = next((it[0] for it in reversed(passed) if it[0].status == "processed"), None)
+        if not on or last is None or tr is None or getattr(tr, "applied", None) is None:
+            return
+        odom = [float(v) for v in self.core.hooks.slam_odom_base()]
+        rear = None if self._rear_now is None else [float(v) for v in self._rear_now]
+        self._emit({"t": "docking_slam", "ns": int(now_ns), "time_s": float(t), "phase": phase,
+                    "scan_id": int(last.scan_id), "stamp_s": float(last.stamp_s),
+                    "received": [float(v) for v in tr.received[0]], "applied": [float(v) for v in tr.applied[0]],
+                    "jump": getattr(tr, "jump", None) is not None, "mode": tr.mode, "odom": odom, "rear": rear})
 
     def _start_gap(self, rear):
         """(distance m, |yaw| rad) of a rear-axle pose from the registered start."""
@@ -3676,7 +3732,8 @@ class RealLoop:
         """The insert's run-time margin, judged where the stand-and-lift would enter it (Codex plan r2 P2-3)."""
         if self.operating and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s:
             return "run_time_short:insert"
-        return None
+        # the SLAM's next answers say first whether the forks may go in (docs/plans/2026-12-17-insert-follow-slam.md 3)
+        return self.core.slam_jump_why() or self.core.insert_side_why()
 
     def _raised_insert_lift_off(self) -> bool:
         """A raised pick's fresh, finite lift reading outside the core's reach of the pick height (Codex 17-a impl r1
@@ -3926,6 +3983,7 @@ class RealLoop:
         interval = None if self.last_start_ns is None else (now_ns - self.last_start_ns) / 1e9
         self.last_start_ns = int(now_ns)
         rec = TickRecord(t, interval)
+        self._rolling, self._snapshot_wait = self._snapshot_wait, None  # (``_roll_on``) kept by a snapshot wait's frame
         self._rec = rec
         self._lift_before = None
         self._written_now = []  # the seqs written whole in this tick, in order
@@ -4638,6 +4696,20 @@ class RealLoop:
     def rear_in_map(self):
         """The rear axle's pose in the map at this tick, or None while the truck's place there is not known."""
         return self._rear_now if self.core.relocalize_generation() is None else None
+
+    def rear_received(self):
+        """``rear_in_map`` on the SLAM's newest correction: at a stand the tracker keeps a small change back (30 mm,
+        0.5 deg) and takes it as the truck moves, which a pose registered at the stand would be off by."""
+        tr = self._tracker()
+        if self.rear_in_map() is None or getattr(tr, "received", None) is None:
+            return self.rear_in_map()
+        odom = tuple(float(v) for v in self.core.hooks.slam_odom_base())
+        return rear_from_base(compose(tuple(tr.received[0]), odom), self.rear_offset_m)
+
+    def disarmed_now(self, now_s: float) -> bool:
+        """Whether the board itself says its drives are off: a truck that moves now is moved by hand."""
+        st = self.host.state
+        return st is not None and st.mode == Mode.DISARMED and bool(self.host.health(int(now_s * 1e9)).fresh)
 
     def mission_running(self) -> bool:
         return self.core.commands.status in self.MISSION_ACTIVE
@@ -5525,6 +5597,16 @@ class RealLoop:
                     rec.branch, rec.reason = fd_end_, fd_end_
                     self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
                     return
+                dock_end_ = core.docking_end(t, rear, tracking)
+                if dock_end_ is not None:
+                    # docs/plans/2026-12-17-insert-follow-slam.md 3: the forks outside the pocket's margin or the SLAM's
+                    # answers never agreeing -- before this tick's arrival, wheels 0 in this tick
+                    self._docking_end_row(now_ns, dock_end_)
+                    cmds.terminate(dock_end_[0], t, dock_end_[1])
+                    self._mark_stop()
+                    rec.branch, rec.reason = dock_end_[1], dock_end_[1]
+                    self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                    return
                 if (core.mission_kind == "B" and ms.phase == "approach" and self.frozen is not None
                         and self.frozen.kind == "B" and self._b_off_path(rear)):
                     # 10b-2: B's own path bounds (cross-track, heading to the local segment) -- the mission ends,
@@ -5542,6 +5624,8 @@ class RealLoop:
                         and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s):
                     # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame
                     arrival_wait = "run_time_short:insert"
+                elif tracking.status == "arrived" and (core.slam_jump_why() or core.insert_side_why()) is not None:
+                    arrival_wait = core.slam_jump_why() or core.insert_side_why()  # the next answers say first
                 elif tracking.status == "arrived":
                     self._stop_clock_close(t)  # PR-b 4+0: an end stall's wait ends with the arrival
                     self._ls_leg_end = self.loaded()  # C2b: a planned loaded leg end's deceleration
@@ -5575,6 +5659,15 @@ class RealLoop:
         if ms.phase != "raise_pick" or not stepped_:
             self._raise_reset = True  # 17-a: a skipped tick (or another phase) starts the wheel stand again
         elif permit.state in (ra.READY, ra.DRIVING) and not self._stale_read:
+            dock_end_ = core.docking_end(t, rear, None)
+            if dock_end_ is not None:
+                # as at the approach's end: nothing entered, the cargo free
+                self._docking_end_row(now_ns, dock_end_)
+                cmds.terminate(dock_end_[0], t, dock_end_[1])
+                self._mark_stop()
+                rec.branch, rec.reason = dock_end_[1], dock_end_[1]
+                self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                return
             core.raise_pick_wait(t)  # 17-a (plan 1.5): stands (no tracker: wheels 0) and lifts on the wheel stand
         else:
             self._raise_reset = True
@@ -6337,6 +6430,8 @@ class RealLoop:
             self.steering_command = np.array([q], dtype=float)
         steer = self.steering_command.copy()  # the candidate's own copy (design 2.5 1)
         kappa = float(self.kin.held_wheel_curvature((q,)) or 0.0)
+        if not (obstacle_hold or dwell_hold or cusp_hold or safety_hold):
+            self._roll_on(now_ns, requested_speed)
         try:
             command_ = core.assemble_command(t, TICK_S, requested_speed, curvature, kappa, steer, False,
                                              obstacle_hold, dwell_hold, cusp_hold, safety_hold)
@@ -6825,6 +6920,7 @@ class RealLoop:
                 self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 20 P2): the late send's own wait
             if wait is not None or elapsed > SLOW_TICK_S:
                 rec.branch, rec.reason = "wait", wait or "tick_slow"
+                self._snapshot_only = self._snapshot_only and elapsed <= SLOW_TICK_S
                 self._wait_frame(now_ns, rec)
             elif out.source == "auto" and permit.drive_allowed():
                 rec.branch = "auto"
@@ -7020,6 +7116,7 @@ class RealLoop:
 
     def _wait_reason_now(self, now_ns, out) -> str | None:
         hold = self.core.state.pop("motion_hold", None)  # this tick's, consumed whichever reason is returned
+        self._snapshot_only = hold in (None, "snapshot_installing") and getattr(self, "_wait_reason", None) is None
         why = self._ready(now_ns, "drive")
         if why is not None and ra.latches(why):
             self._emergency(now_ns, why)
@@ -7037,6 +7134,18 @@ class RealLoop:
                 self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
             return f"hold:{hold}"  # an unconfirmed output beyond what is allowed: wheels 0 now, its queue dropped
         return getattr(self, "_wait_reason", None)
+
+    def _roll_on(self, now_ns: int, requested_speed: float) -> None:
+        """After a wait of a tick or two for the snapshot of a new SLAM correction alone, this tick's speed slew starts
+        from the speed the truck still has (at most the one commanded before), not from the wait's zero frame: the wait
+        never stood it (mock day 2026-12-17: a correction every 0.1-0.3 s halved the speed). Only for a motion this
+        tick's permission left standing, the same way, on a STATE of this tick; the permission was asked at no less
+        than the measured speed's own bound, and what is applied stays the written zero."""
+        if self._rolling is None or now_ns - self._rolling[1] > ROLL_ON_S * 1e9:
+            return
+        before, v = self._rolling[0], float(self.speed.signed_mps)
+        if requested_speed * before > 0.0 and v * before > 0.0 and self.speed.valid and self._hold_sample()[0] is not None:
+            self.core.state["command_speed"] = math.copysign(min(abs(v), abs(before)), before)
 
     def _wait_frame(self, now_ns: int, rec: TickRecord | None) -> None:
         self._mark_stop()  # 5d (7.1 6)
@@ -7075,6 +7184,10 @@ class RealLoop:
         if r.kind != "queued":
             self._emergency(now_ns, f"wait:{r.reason}")
             return
+        if self._snapshot_only and rec is not None and rec.reason == SNAPSHOT_WAIT:
+            # the wait's only cause so far (``_roll_on``); a tick of any other end leaves None
+            self._snapshot_wait = (float(self.core.state.get("command_speed", 0.0)), int(now_ns)) if first \
+                else self._rolling
         self._hold_why = None if rec is None else rec.reason  # bundle 5a: the hold's cause in its frame_queued row
         self._book(now_ns, r.seq, 0.0, 0.0, (q,), lift, False, "hold", steer=(q,))
         self._hold_why = None
@@ -7358,6 +7471,8 @@ class RealLoop:
             if booked is not None and booked.kind in HOLDING_KINDS:
                 # 6a (design 2, rounds 11-14 and premise review): a position-holding frame goes out only in the tick
                 # that made it, its sample still within the age bound at the write
+                if why not in (None, SNAPSHOT_WAIT) or (ns - now_ns) / 1e9 > SLOW_TICK_S:
+                    self._snapshot_wait = None  # ``_roll_on``: another cause came up since the hold was made
                 if int(booked.queued_ns) != int(now_ns):
                     return "hold_carried", "drop"
                 acq = self._hold_acq.get(seq)
@@ -7413,9 +7528,11 @@ class RealLoop:
             if booked is not None and booked.kind == "drive":
                 # a normal DRIVE (moving or a small lift step alike, round 6 P1-3): a wait reason that came up since the
                 # decision, or 30 ms spent (round 4 P1-4)
+                late_ = (ns - now_ns) / 1e9 > SLOW_TICK_S
+                self._snapshot_only = self._snapshot_only and not late_  # told or not behind the snapshot's wait
                 if why is not None:
                     return why, "wait"
-                if (ns - now_ns) / 1e9 > SLOW_TICK_S:
+                if late_:
                     return "tick_slow", "wait"
             # 5d (7.1 6), 6a (design 2, rounds 9-16): the write bound read last, on every frame but DISARM -- the
             # instant the evidence was judged at (ns) for every frame, and the decision's own evidence instant
@@ -7730,6 +7847,7 @@ class RealLoop:
             rec = getattr(self, "_rec", None)
             if rec is not None:
                 rec.branch, rec.reason = "wait", waits[0]
+                self._snapshot_only = self._snapshot_only and set(waits) == {SNAPSHOT_WAIT}
                 gone = {int(q) & 0xFFFF for k_, q in refused}
                 rec.seqs = [q for q in rec.seqs if (int(q) & 0xFFFF) not in gone]
             self._in_transmit = True

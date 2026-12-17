@@ -2,10 +2,14 @@
 60 s of work time without a metre of progress and a tracking time past its limit are warnings, not the mission's end;
 other phases and the Isaac path keep the end."""
 
+import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from test_core_permission import REAR, make
+
+from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
 
 
 def real(core, calls):
@@ -66,6 +70,7 @@ def timing(phase, *, real_core=True, limit=30.0):
     core.hooks.dump_tracking = lambda *a: calls.append(("dump", a, {}))
     core.tracking_limit = lambda t: limit
     core.ms.last_tracking = SimpleNamespace(position_error_m=0.02, yaw_error_rad=0.01)
+    core.trackers[phase].here_to_goal_m = core.trackers[phase].remaining_to_goal_m
     return core, calls
 
 
@@ -115,3 +120,77 @@ def test_elsewhere_the_tracking_time_still_ends_the_mission(real_core, phase):
     with pytest.raises(RuntimeError, match=f"Tracking timeout in {phase}"):
         core.tracking_time(30.0)
     assert [c[0] for c in calls if c[0] == "dump"] == ["dump"]
+
+
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_near_the_pallet_going_on_is_a_warning_and_standing_is_the_end(phase):
+    """Lead 2026-12-17 (mock day 29627 ended "Tracking timeout in approach" while the truck drove on at half speed)."""
+    core, calls = timing("approach")
+    left = [2.0]
+    core.ms.phase = phase
+    core.trackers = {phase: SimpleNamespace(remaining_to_goal_m=lambda: left[0], here_to_goal_m=lambda: left[0])}
+    core.ms.phase_started = 0.0
+    core.tracking_time(1.0)
+    left[0] = 1.0
+    core.tracking_time(30.0)
+    w = warns(calls, "tracking_slow")
+    assert len(w) == 1 and w[0][1][2] == (phase, 0.0, 1) and w[0][2]["remaining_m"] == 1.0
+    assert not [c for c in calls if c[0] == "dump"]
+    left[0] = 0.96  # 4 cm in the whole next stretch
+    core.tracking_time(59.9)
+    with pytest.raises(RuntimeError, match=f"Tracking timeout in {phase}"):
+        core.tracking_time(60.0)
+    assert len(warns(calls, "tracking_slow")) == 1
+
+
+def follower(poses_x):
+    """A real follower on a straight insert of 0.30 m, after reading each of ``poses_x``."""
+    xs = np.linspace(0.0, 0.30, 7)
+    tracker = RearAxlePathTracker(np.column_stack([xs, 0 * xs, 0 * xs]), np.ones(7, dtype=int), np.zeros(7),
+                                  TrackerConfig(cruise_speed_mps=0.06))
+    return tracker, lambda x: tracker.update(np.array([x, 0.0, 0.0]), 0.05, 0.02)
+
+
+@pytest.mark.parametrize("path, goes_on", [
+    ([0.0, 0.05], True),  # exactly the bound
+    ([0.0, 0.06, 0.0], False),  # there and back
+    ([0.0, 0.06, -0.01], False),
+    ([0.06, 0.06], False),  # it began there and stood
+])
+def test_going_on_is_the_net_way_along_the_path(path, goes_on):
+    core, calls = timing("approach")
+    core.ms.phase, core.ms.phase_started = "insert", 0.0
+    tracker, read = follower(path)
+    core.trackers = {"insert": tracker}
+    core.tracking_time(0.02)
+    for i, x in enumerate(path):
+        for _ in range(60):  # the projection walks on by the motion of a tick
+            read(x)
+        core.tracking_time(1.0 + i)
+    if goes_on:
+        core.tracking_time(30.0)
+        assert len(warns(calls, "tracking_slow")) == 1
+    else:
+        with pytest.raises(RuntimeError, match="Tracking timeout in insert"):
+            core.tracking_time(30.0)
+
+
+def test_the_way_gone_on_a_curve_does_not_depend_on_how_far_it_had_been():
+    """Codex r3 P2: back from 120 mm to the same place read 50.5 mm, straight there 45.9 mm."""
+    R, n = 0.7, 41
+    a = np.linspace(0.0, 0.40 / R, n)
+    poses = np.column_stack([R * np.sin(a), R * (1.0 - np.cos(a)), a])
+
+    def here(*along):
+        tracker = RearAxlePathTracker(poses, np.ones(n, dtype=int), np.full(n, 1.0 / R),
+                                      TrackerConfig(cruise_speed_mps=0.06, max_curvature_inv_m=2.0))
+        for s_ in along:
+            th = s_ / R
+            pose = np.array([R * math.sin(th), R * (1.0 - math.cos(th)), th])
+            if s_ == along[-1]:
+                pose[:2] += 0.045 * np.array([-math.sin(th), math.cos(th)])
+            for _ in range(60):
+                tracker.update(pose, 0.05, 0.02)
+        return tracker.here_to_goal_m()
+
+    assert here(0.0, 0.12, 0.046) == pytest.approx(here(0.0, 0.046), abs=5e-4)

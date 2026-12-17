@@ -74,6 +74,8 @@ MISSION_KEYS = {
         # are rebuilt from these: a missing entry starts a new window)
         "raise_pick", "lift_surface", "raised_end", "raised_settle", "raised_pause", "withdraw_permit",
         "insert_clearance",
+        # docs/plans/2026-12-17-insert-follow-slam.md: the insert's jumps, its side and what was taken off along the way
+        "slam_jumps", "insert_side", "insert_side_max_m", "insert_along_max_m",
         "surface_evidence", "lift_plan_spent",  # 17-a: the real raised pick's record-only evidence, the plan spent
     ),
     "obstacle": (

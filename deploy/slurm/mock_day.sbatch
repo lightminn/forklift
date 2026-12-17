@@ -3,7 +3,7 @@
 #SBATCH --partition=compute
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=6G
-#SBATCH --time=01:30:00
+#SBATCH --time=00:50:00
 # TEST ONLY: the truck's whole day in one run on the model MCU (docs/plans/2026-12-17-mock-day-chain.md): the console hub
 # -> the survey by hand and [자동 탐사] -> the map build and registration -> the hub's 운용 mode -> relocalize, load,
 # drive, unload, return -> complete. Run from a throw-away copy of the repository (no .git: its config/real is
@@ -75,11 +75,13 @@ sed "s/^site: FILL/site: mock/; s/^date: \"FILL\"/date: \"2026-12-17\"/" \
   config/real/site/line_site_record_explore.template.yaml > "$HOME/site_record.yaml"
 export MOCK_PALLET=${MOCK_PALLET:-3.6,0.0,0.0}  # x, y (m), yaw (deg): where the pallet really is and is registered
 IFS=, read -r PX PY PYAW <<< "$MOCK_PALLET"
+export MOCK_KIND=${MOCK_KIND:-}  # bundled: the truck's own pallet by its 45.5 cm face (world.py), registered with its size
+SIZE="depth_m: 0.6, width_m: 0.8"; [ "$MOCK_KIND" = bundled ] && SIZE="depth_m: 0.295, width_m: 0.455"
 cat > "$HOME/site_layout.yaml" <<Y
 kind: site_layout/1
 site: mock
 pallets:
-  - {id: P1, type: s10_pallet, xy: [$PX, $PY], yaw_deg: $PYAW, depth_m: 0.6, width_m: 0.8, surface_m: 0.0}
+  - {id: P1, type: s10_pallet, xy: [$PX, $PY], yaw_deg: $PYAW, $SIZE, surface_m: 0.0}
 drop_slots:
   - {id: D1, xy: [4.0, -1.5], yaw_deg: -90.0, surface_m: 0.0}
 fixed_objects: []

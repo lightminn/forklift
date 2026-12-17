@@ -62,6 +62,17 @@ PLACED_LIFT_M = 0.100 - (0.04 + 0.025 / 2)
 FORK_TIP_M, FORK_Y = 1.29, (0.3725 / 2, 0.055 / 2)  # from the rear axle; each fork's centre and half width
 HALF_DEPTH = 0.3
 BLOCKS_Y = ((-0.40, -0.30), (-0.0725, 0.0725), (0.30, 0.40))  # across the entry face, as if along the whole depth
+if os.environ.get("MOCK_KIND") == "bundled":  # the truck's own pallet by its 45.5 cm face, and the forks set to it
+    import yaml
+
+    from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
+
+    _m = yaml.safe_load((REPO / "config/real/bundled_pallet_measurements.yaml").read_text())
+    _w, _d = (v / 100 for v in _m["deck_outline_cm"]["value"])
+    _y = [v / 100 - _w / 2 for v in _m["front_row_walls_cm"]["value"]]
+    HALF_DEPTH, BLOCKS_Y = _d / 2, ((-_w / 2, _y[0]), (_y[1], _y[2]), (_y[3], _w / 2))
+    PLACED_LIFT_M = _m["entry_height_cm"]["value"] / 100 - (0.04 + 0.025 / 2)
+    FORK_Y = (NOMINAL_REAL_FORK["blades"][0][0], NOMINAL_REAL_FORK["blades"][0][1] / 2)
 LAG_MAX_S = 0.15  # the FIFO's own block is about 55 ms; what carrying a pose on cost is kept (guess_error_m)
 TRUTH = struct.Struct("<7d")
 

@@ -24,9 +24,11 @@ def main() -> None:
         help="the operating run's screen: place the pallet and the drop on a survey map",
     )
     parser.add_argument("--no-camera", action="store_true", help="with --operating: a run without the depth camera")
+    parser.add_argument("--first-start", action="store_true", help="with --operating: the truck's first run ever")
     args = parser.parse_args()
     try:
-        asyncio.run(server.main(args.host, args.port, args.web_root, args.operating, not args.no_camera))
+        asyncio.run(server.main(args.host, args.port, args.web_root, args.operating, not args.no_camera,
+                                args.first_start))
     except KeyboardInterrupt:
         pass
 

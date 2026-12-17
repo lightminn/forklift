@@ -271,6 +271,7 @@ class ImuSource:
                        "lost": 0, "generations": 0}
         self._record = record
         self._rows: list = []
+        self._gyro: deque | None = None  # ``keep_gyro``: the raw gyro samples since the last ``drain_gyro``
         # 5b-2b withdrawal input (design 2.3): each judged sample's delay spread against the earlier samples of its
         # device clock -- the quantity the mismatch judgement holds to the bound -- as a max and a bounded histogram
         self._diag_n, self._diag_max, self._diag_hist, self._diag_mismatch = 0, None, {}, None
@@ -289,6 +290,8 @@ class ImuSource:
         with self._lock:
             if stream != "a":
                 self.counts["gyro"] += 1
+                if self._gyro is not None:
+                    self._gyro.append((int(self._now()) if host_ns is None else int(host_ns), dev_us, *xyz))
                 return
             host = int(self._now()) if host_ns is None else int(host_ns)
             self._mark_gap(host)
@@ -603,6 +606,24 @@ class ImuSource:
         exceeded = None if not self._diag_n else bool(self._diag_max > half or self._diag_mismatch is not None)
         return {"n": self._diag_n, "bound_ns": self.bound_ns, "half_bound_ns": half, "max_ns": self._diag_max,
                 "p99_ns": p99, "exceeded": exceeded, "mismatch_ns": self._diag_mismatch, "stopped": self.stopped}
+
+    GYRO_KEPT = 2000  # the most gyro samples held between two drains (10 s at 200 Hz; the oldest go first)
+
+    def keep_gyro(self, on: bool) -> None:
+        """Hold the raw gyro samples for ``drain_gyro`` from now on, or drop them as ever (the default)."""
+        with self._lock:
+            if bool(on) != (self._gyro is not None):
+                self._gyro = deque(maxlen=self.GYRO_KEPT) if on else None
+
+    def drain_gyro(self) -> list:
+        """The raw gyro samples since the last call, in receipt order: (host_ns, dev_us, x, y, z) in rad/s, the camera's
+        own axes. For the record only -- no judgement reads them."""
+        with self._lock:
+            if not self._gyro:
+                return []
+            out = list(self._gyro)
+            self._gyro.clear()
+        return out
 
     def drain_rows(self) -> list:
         rows, self._rows = self._rows, []
