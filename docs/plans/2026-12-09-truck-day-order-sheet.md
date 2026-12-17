@@ -263,6 +263,9 @@ T2·T3 dmesg 판정 칸:
      다른 누름이 둘은 남아야 한다. `가장 큰 어긋남`이 1 cm 를 넘으면 줄자 값을 다시 본다.
   4. **맨 위 높이** 하나(cm), 짐을 싣고 세워 둔 채 **1 분·2 분 뒤 높이**를 적는다: `--top-cm 27.5 --sink-cm-per-min 0.2 --write`.
   5. `config/real/lift_timed.yaml` 을 총괄에 보낸다(Claude 가 PR). 이 파일은 보정 ID 에 들지 않으므로 조사 지도와 결속이 깨지지 않는다.
+  6. **자율 운반**은 이 값으로 평소처럼 한다. 실행기를 켜기 전에 포크를 바닥까지 내린다(높이를 0 에서 세기 시작한다).
+     화면에 `승강 엔코더 없음` 경고와 `높이 추정 약 N cm(구동 시간)` 이 보인다. 들림·내려앉음 확인은 포크를 눈으로 보고 누른다.
+     C11 기록은 처짐·짐 값만 채우고 원점(`origin`)은 비워 둔다.
 - **4b(차체 안 칸 FREE 승인)는 이날 하지 않는다**(총괄 2026-12-12). 승인 게이트는 `counts_per_m`·`reading_error_m`·`lift_speed_bound_mps` 가 모두 있어야 켜지는데(`inside_free_gate.py` 199·214), 뒤의 둘은 행 3b 의 값이고 3b 를 잴 벤치 이미지 `kth_burst`(승강 다회전 L1b)가 main 에 없다. null 로 승인하면 층 파일만 바뀌고 게이트는 꺼진 채다. 그래서 이날 귀환이 차체 경계의 미지 칸으로 서면 이미 정한 원격조종 보조 귀환으로 마친다. 4b 를 할 날의 선행 조건과 위치: 3b 와 ⑧a 가 측정됐고, **최종 굽기·S5 뒤, 운영 현장 줄 1.6 결속 기록 직전**에 하며, 그 뒤 운영 실행까지 보드를 재부팅하지 않는다 — 승인이 `obstacle_layer_real.yaml`(stop_files 해시)을 고쳐 `s5_safety`·`stop_model`·`jetson_load` 결속을 깨고, 승인은 `boot_id` 에 묶여 재부팅(전원·재굽기·배터리 교체) 뒤에는 꺼지기 때문이다. 다시 승인하면 층 해시가 또 바뀌어 세 결속을 다시 쓴다.
 - **⑥ 의 영점·표도 보정 ID 를 바꾼다.** 보정 ID 는 `vehicle.yaml` 의 `steering_map`(각도·곡률 표), `lift`, `wheel_count_sign`,
   `wheel_radius`, `wheel_counts`, 기본값과 다른 kff 를 해시한다(`real_vehicle.py` `resolved_values`). 그래서 ⑥ 의 값·⑧a 도
