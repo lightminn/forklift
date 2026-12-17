@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -304,7 +305,7 @@ def planning_settings(data: dict, kin) -> tuple:
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
 
 
-def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
+def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, insert_follow: bool = True) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -332,6 +333,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's
             # 1.5 m ended a pallet past about 2.7 m; mock day 2026-12-17)
             "known_approach_late_hold": True,
+            # and with D5 bypassed follows it to the insert's end (docs/plans/2026-12-17-insert-follow-slam.md)
+            "known_insert_follow": bool(insert_follow),
             "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
@@ -342,6 +345,28 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
 
 
 BUNDLED_MEASUREMENTS = REPO / "config/real/bundled_pallet_measurements.yaml"
+
+
+def pallet_side_margin(cfg, measurements=BUNDLED_MEASUREMENTS) -> float | None:
+    """The forks' room to the pocket's walls on each side (m) of the S10-A pallet, with the recognition on or off: the
+    nominal blades (19.0 cm apart) in the measured bundled pallet's 42 face. None -- no side limit in the insert, and a
+    warning there -- for a pallet of another outline (within 3 cm, so never the 30 face) or a file that says nothing."""
+    import yaml
+
+    from forklift_core.live.real_recognition_feed import nominal_fork_fit
+
+    try:
+        m = yaml.safe_load(Path(measurements).read_text())
+        (width, depth), face = (float(v) / 100 for v in m["deck_outline_cm"]["value"]), m["face_42"]
+        if abs(float(cfg.pallet_depth_m) - depth) > 0.03 or abs(float(cfg.pallet_width_m) - width) > 0.03:
+            return None
+        fit, _ = nominal_fork_fit(types.SimpleNamespace(
+            deck_width_m=width, deck_depth_m=depth, column_spacing_m=float(face["leg_spacing_cm"]["value"]) / 100,
+            column_width_top_m=float(face["leg_width_top_cm"]["value"]) / 100,
+            column_width_bottom_m=float(face["leg_width_bottom_cm"]["value"]) / 100))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
+        return None
+    return float(fit.m_eff_m) if fit is not None and fit.ready and fit.m_eff_m is not None else None
 
 
 def fork_blade_heights_m(urdf) -> tuple:
@@ -539,6 +564,9 @@ class RunPaths:
     # argument so that switching it never changes a hashed file; its npz files go under ``insert_depth_dir``
     insert_depth_check: str = "off"
     insert_depth_dir: Path | None = None
+    # docs/plans/2026-12-17-insert-follow-slam.md: with D5 bypassed the registered pallet's insert follows the SLAM to
+    # its end (on), or holds one correction from before the pocket as earlier runs did (off)
+    insert_follow_slam: str = "on"
 
 
 @dataclass
@@ -2242,7 +2270,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
             extra_options=core_options(prep.settings, prep.rear_offset_m,
-                                       None if prep.lift is None else prep.lift.plan),
+                                       None if prep.lift is None else prep.lift.plan,
+                                       insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
@@ -2371,6 +2400,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
+        core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
+        loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
         if prep.paths.insert_depth_check == "observe":
             loop.insert_depth = insert_depth_observer(prep, layer, prep.paths.insert_depth_dir)
         if operating:
@@ -3023,6 +3054,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "no_return_warnings": no_return_warnings(prep),
             "state_rule": "host_receipt",
             "insert_depth_check": getattr(getattr(prep, "paths", None), "insert_depth_check", "off"),
+            "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
                      "load, real sensor delay or USB timing)", **(extra or {})}
