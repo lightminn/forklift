@@ -77,13 +77,6 @@ LOWERING = ("lower", "settle")
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
-def insert_side_margin(setup) -> float | None:
-    """The forks' room to the pocket's walls on each side (m) from the recognition setup's fork fit -- the pallet's spec
-    and the fork setting in use; None: no setup, no fit or one that does not fit."""
-    fit = getattr(setup, "fork_fit", None)
-    return float(fit.m_eff_m) if fit is not None and fit.ready and fit.m_eff_m is not None else None
-
-
 def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_speed: float | None,
                      continuing: bool) -> tuple | None:
     """The durable recovery record's send guard result for one piece as the gate's (reason, class), or None to pass
@@ -710,7 +703,6 @@ class RealLoop:
 
             self.recognition = Recognition(recognition, session=f"run-{int(start_ns)}", approved=True,
                                            emit=self._emit, evidence_pending=bool(operating))
-            core.insert_side_margin_m = insert_side_margin(recognition)
             self.recognition.c_preflight = self._c_region_why  # 10b-3a-ii: a C row shows the region check too
             # Codex 10b-1 round 1 P1-1: a submit is classified by the origin it was sent under, before it is queued
             link.a.submit_admit = self._submit_admit

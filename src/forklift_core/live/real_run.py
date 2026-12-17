@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -339,6 +340,28 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, insert
 
 
 BUNDLED_MEASUREMENTS = REPO / "config/real/bundled_pallet_measurements.yaml"
+
+
+def pallet_side_margin(cfg, measurements=BUNDLED_MEASUREMENTS) -> float | None:
+    """The forks' room to the pocket's walls on each side (m) of the S10-A pallet, with the recognition on or off: the
+    nominal blades (19.0 cm apart) in the measured bundled pallet's 42 face. None -- no side limit in the insert, and a
+    warning there -- for a pallet of another outline (within 3 cm, so never the 30 face) or a file that says nothing."""
+    import yaml
+
+    from forklift_core.live.real_recognition_feed import nominal_fork_fit
+
+    try:
+        m = yaml.safe_load(Path(measurements).read_text())
+        (width, depth), face = (float(v) / 100 for v in m["deck_outline_cm"]["value"]), m["face_42"]
+        if abs(float(cfg.pallet_depth_m) - depth) > 0.03 or abs(float(cfg.pallet_width_m) - width) > 0.03:
+            return None
+        fit, _ = nominal_fork_fit(types.SimpleNamespace(
+            deck_width_m=width, deck_depth_m=depth, column_spacing_m=float(face["leg_spacing_cm"]["value"]) / 100,
+            column_width_top_m=float(face["leg_width_top_cm"]["value"]) / 100,
+            column_width_bottom_m=float(face["leg_width_bottom_cm"]["value"]) / 100))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
+        return None
+    return float(fit.m_eff_m) if fit is not None and fit.ready and fit.m_eff_m is not None else None
 
 
 def fork_blade_heights_m(urdf) -> tuple:
@@ -2328,6 +2351,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
+        core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
         loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
         if prep.paths.insert_depth_check == "observe":
             loop.insert_depth = insert_depth_observer(prep, layer, prep.paths.insert_depth_dir)

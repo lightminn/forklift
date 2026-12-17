@@ -237,15 +237,30 @@ def test_the_gyro_is_recorded_raw_from_the_approach_to_the_lift():
     assert n == sorted(n) and len(got) < len(n)  # batched
 
 
-def test_the_margin_is_the_recognitions_fork_fit():
+@pytest.mark.parametrize("depth, width, margin", [
+    (0.295, 0.455, 0.045),  # the bundled pallet entered at its 45.5 cm face, 19.0 cm between the forks' centres
+    (0.455, 0.295, None),  # the forks do not go in on that side
+    (0.6, 0.8, None),  # another pallet: its walls are not known here
+    (None, None, None),
+])
+def test_the_margin_is_the_measured_bundled_pallets_recognition_or_not(depth, width, margin):
     from types import SimpleNamespace
 
-    from forklift_core.live.real_loop import insert_side_margin
+    from forklift_core.live.real_run import pallet_side_margin
 
-    fit = SimpleNamespace(ready=True, m_eff_m=0.045)
-    assert insert_side_margin(SimpleNamespace(fork_fit=fit)) == 0.045
-    assert insert_side_margin(None) is None and insert_side_margin(SimpleNamespace(fork_fit=None)) is None
-    assert insert_side_margin(SimpleNamespace(fork_fit=SimpleNamespace(ready=False, m_eff_m=-0.01))) is None
+    got = pallet_side_margin(SimpleNamespace(pallet_depth_m=depth, pallet_width_m=width))
+    assert got == (None if margin is None else pytest.approx(margin))
+
+
+def test_an_unreadable_measurement_file_leaves_the_margin_unknown(tmp_path):
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_run import pallet_side_margin
+
+    cfg = SimpleNamespace(pallet_depth_m=0.295, pallet_width_m=0.455)
+    assert pallet_side_margin(cfg, tmp_path / "none.yaml") is None
+    (tmp_path / "bad.yaml").write_text("face_42: {leg_spacing_cm: {value: null}}\n")
+    assert pallet_side_margin(cfg, tmp_path / "bad.yaml") is None
 
 
 def test_the_run_argument_turns_it_off():
