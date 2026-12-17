@@ -9,6 +9,7 @@ import os
 import pickle
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 
 # the truck stood elsewhere since: judged again. Small: 8 mm and 0.5 deg decide whether a near pallet is driven straight
@@ -45,6 +46,7 @@ class PlacementJudge:
         self._judged: _Ask | None = None
         self._failed: int | None = None  # the placement not tried again
         self._want: _Ask | None = None  # the tick's side writes it, the thread reads it
+        self._began: tuple | None = None  # (the question, when the process took it): the thread writes it
         self._answer: tuple | None = None  # (the question, ok, the result or why): the other way round
         self._read: tuple | None = None  # the newest answer the tick has seen
         self._wake, self._closing = threading.Event(), threading.Event()
@@ -70,6 +72,8 @@ class PlacementJudge:
         if self.check is None or (was != self._key and self._failed != rev):
             self.check = _empty(rev, "checking")  # placed again, or the truck's place lost or found: judged anew
         self._take()
+        if self.check["state"] == "checking":
+            self.check = {**_empty(rev, "checking"), **self._searching()}
         if not idle:
             if self._judged is not self._asked:
                 self._want = self._asked = None  # one not begun yet is withdrawn; asked again after the mission
@@ -81,6 +85,15 @@ class PlacementJudge:
                 self._key, first, {k: None if v is None else tuple(float(x) for x in v) for k, v in spots.items()},
                 None if truck is None else tuple(float(v) for v in truck), self._key[4])
             self._wake.set()
+
+    def _searching(self) -> dict:
+        """``for_s``: how long this very question's route has been looked for, for the screen -- nothing while another
+        question is finished first, or where no route is looked for (one spot, or the truck's place not known)."""
+        ask, since = self._began or (None, 0.0)
+        if ask is None or ask is not self._asked or ask.key != self._key or ask.truck is None or (
+                None in ask.spots.values()):
+            return {}
+        return {"for_s": int(time.monotonic() - since)}
 
     def _take(self) -> None:
         got = self._answer
@@ -147,6 +160,7 @@ class PlacementJudge:
                     pass
 
     def _judge(self, worker, ask: _Ask, path: str) -> dict | None:
+        self._began = (ask, time.monotonic())
         job = worker.submit("placement_check", {"spots": ask.spots, "first": ask.first, "truck": ask.truck,
                                                 "home": self.home, "scene": path, "put": ask.put})
         while (got := worker.poll(job)) is None:
