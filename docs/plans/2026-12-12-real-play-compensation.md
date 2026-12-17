@@ -144,9 +144,12 @@ The confirmation on the MCU model, once each, the bundled pallet by its 45.5 cm 
 | Run | The model's play / the entry | Fork side error at the lift | Put down off by | Return's end |
 |---|---|---|---|---|
 | 29774, a whole day | +-0.0585 rad / 0.045 unmeasured | 0.7 mm, 0.21 deg (least fork-block gap 41 mm) | 30 mm, 0.57 deg | 1.3 cm, 1.7 deg |
+| 29775, the operating half | none / 0.045 unmeasured | 0.7 mm, 0.06 deg (40 mm) | 58 mm, 1.8 deg | 1.0 cm, 1.5 deg |
 
-The wider envelope did not make it stand longer: 78 s of `hold:unknown` on the return and 27 s on the carry, against 149 and 79 s, and 27 and
-7 s, in 29709 and 29710 with 10 mm. In the HIL run 29777 the model board's process stood still for about 60 ms (20:51:07), took three
+The wider envelope did not make it stand longer: 78 s and 61 s of `hold:unknown` on the return and 27 s and 23 s on the carry, against
+149 s and 79 s, and 27 s and 7 s, in 29709 and 29710 with 10 mm. In 29775 the truck's own heading was 1.85 deg off at the end of the
+carry (position 18 mm), which is most of its put-down error; its odometry takes off a play that truck does not have.
+In the HIL run 29777 the model board's process stood still for about 60 ms (20:51:07), took three
 commands written in time at once and revoked the permit; that test was run again.
 
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
