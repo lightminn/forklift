@@ -23,9 +23,9 @@ SPOT = [PALLET[0] + 0.5, PALLET[1] + 0.4, 0.3]
 
 def placed(r, **kw):
     site = kw.pop("site_pose", None)
-    r.loop.placement = MapPlacement(pallet_id=PID, drop_id=DROP, kind="epal6", size=(0.6, 0.8), pick_surface_m=0.0,
-                                    drop_surface_m=0.0, drop_pose=tuple(vars(r.core.targets.destinations[DROP]).values()),
-                                    site_pose=site, **kw)
+    r.loop.placement = MapPlacement(pallet_id=PID, drop_id=DROP, kind="epal6", size=(0.6, 0.8), drop_surface_m=0.0,
+                                    drop_pose=tuple(vars(r.core.targets.destinations[DROP]).values()), site_pose=site,
+                                    **{"pick_surface_m": 0.0, **kw})
     return r
 
 
@@ -417,9 +417,9 @@ def test_a_pallet_put_down_and_placed_again_is_that_one_and_can_be_taken_off_the
     r.core.lift_plan_spent = {"time_s": 1.0, "mission_id": "m1"}  # as after a raised pick: that pallet is on the floor now
     place_ = lambda pose: pl.request(r.loop, {"item": "pallet", "id": PID, "pose": pose})  # noqa: E731
     assert place_(ELSEWHERE)[0] is None
-    assert r.core.lift_plan_spent is None and book.pallets[first["id"]].pose is not None  # another one, on the support
+    assert r.core.lift_plan_spent is None and book.pallets[first["id"]].pose is not None  # another one: the next job's own plan
     assert place_([first["pose"][0] + 0.05, first["pose"][1], 0.0])[0] is None
-    assert r.core.lift_plan_spent is not None and book.pallets[first["id"]].pose is None
+    assert book.pallets[first["id"]].pose is None
     assert status(r)["placement"]["put_down"][0]["under"] == "pallet"
     assert place_(ELSEWHERE)[0] is None
     rev = pl.rev
@@ -467,13 +467,15 @@ def test_what_the_mission_put_down_is_in_the_file_while_the_truck_goes_home(tmp_
 
 def test_a_pallet_put_down_in_an_earlier_run_is_picked_off_the_floor(tmp_path):
     """Codex PR-6 round 1 P1-3: the raised plan is for what stands on the support; this one does not."""
-    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]})
-    r.core.options.lift_plan = SimpleNamespace(floor=False)
+    raised = SimpleNamespace(plan=SimpleNamespace(floor=False, pick_m=0.13, drop_m=0.0, carry_command_m=0.2), record={},
+                             warnings=[], blades_xy=())
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]}, pick_surface_m=0.13)
+    r.core.options.lift_plan, r.loop.raised_lift = raised.plan, raised  # the run's own, as it was started with
     pl = r.loop.placement
     assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.05, 1.0, 0.0]})[0] is None
     assert r.core._raised_plan() is None and status(r)["placement"]["put_down"][0]["under"] == "pallet"  # noqa: SLF001
     assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": ELSEWHERE})[0] is None
-    assert r.core._raised_plan() is not None  # noqa: SLF001
+    assert r.core._raised_plan() is raised.plan and r.loop.raised_lift is raised  # noqa: SLF001
 
 
 def test_the_one_put_down_is_known_again_by_where_the_camera_saw_it(monkeypatch):
