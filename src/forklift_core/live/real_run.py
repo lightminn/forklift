@@ -2894,6 +2894,8 @@ class RealRun:
     def run(self, duration_s: float, *, stop=None, model_exit=None, record=None, sleep=None, before_tick=None) -> str:
         """Ticks at 50 Hz until a stop reason: each sleep to the next boundary of ``first + k * 20 ms`` (missed
         boundaries skipped), ``cycle`` given the clock read just after waking (design 1)."""
+        from forklift_core.plant import record_sync as rs_
+
         sleep = sleep or (lambda s: (stop.wait(s) if stop is not None else time.sleep(s)))
         if getattr(self, "freeze_gc", False):
             # the start-up's objects out of every later collection's traversal, once before the first tick (Codex
@@ -2904,6 +2906,7 @@ class RealRun:
             gc.collect()
             gc.freeze()
         first = int(self.clock())
+        kept, rss_mb = rs_.KeptFrozen(first) if getattr(self, "freeze_gc", False) else None, None
         deadline = first + int(float(duration_s) * 1e9)
         # U3b-1 (plan 2.2): the one deadline the submit, the insert and every write read, and the stop flag
         self.loop.run_deadline_ns = self.loop.run_ends_ns = deadline
@@ -2912,8 +2915,6 @@ class RealRun:
         self._permit_seen = getattr(self, "_permit_seen", 0)
         if getattr(self, "imu_delay", None) is None:
             self.imu_delay = ImuDelayPace()
-        from forklift_core.plant import record_sync as rs_
-
         probe = rs_.PROBE if record is not None else None
         if probe is not None:
             # what stopped the process, in the record (HIL ws1 job 24841: a 44.7 ms transport tick among p99 1.7 ms,
@@ -2948,12 +2949,16 @@ class RealRun:
                            # the layer watchdog's stored first overdue evaluation (core s; the scan judge's 1 s start)
                            overdue_since=getattr(self.layer, "_overdue_since", None),
                            due_ns=int(nxt))  # C14: the 50 Hz boundary this tick ran for (skips are told by it)
+                if rss_mb is not None:
+                    row["rss_mb"] = rss_mb
                 record.put(row)
                 self.permit_events(record)
                 self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
                 if probe is not None and probe.pending():
                     for p_ in probe.drain():
                         record.put(p_)
+            if kept is not None:
+                rss_mb = kept.tick(now)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:
