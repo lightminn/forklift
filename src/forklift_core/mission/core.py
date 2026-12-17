@@ -11162,6 +11162,7 @@ class MissionCore:
                 and (open_ is None or open_.get("kind") == "blocked")
                 and self.stop_replans_left(ms.phase, self.hooks.rear())):
             return False
+        at_ = self.hooks.rear()
         if open_ is not None:
             self._blocked_close(t, "superseded")  # 8.1 follow-up D4: the held stop takes over
         row = {"time_s": float(t), "phase": ms.phase, "reason": reason, "leg": stop.get("leg"),
@@ -11170,7 +11171,8 @@ class MissionCore:
         self.state.setdefault("stop_replans", []).append(row)
         self.stop_need = {"kind": "stop", "phase": ms.phase, "reason": reason, "mission_id": self.commands.mission_id,
                           "tracker_id": id(self.trackers[ms.phase]), "first_s": float(t), "charged": False,
-                          "asked": False, "retry_after_s": float(t), "newer_than": None, "released": None, "row": row}
+                          "asked": False, "retry_after_s": float(t), "newer_than": None, "released": None, "row": row,
+                          "at": (float(at_[0]), float(at_[1]))}  # the place counted: as judged here, before any release
         return True
 
     def _stop_standing(self) -> bool:
@@ -11317,7 +11319,7 @@ class MissionCore:
                 self.blocked_replans_used += 1
             else:
                 self.stop_replans_used += 1
-                self.stop_replans_at.append((sn["phase"], float(rear[0]), float(rear[1])))
+                self.stop_replans_at.append((sn["phase"], *sn["at"]))
         newest_ = getattr(hooks, "grid_newest_s", None)
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),

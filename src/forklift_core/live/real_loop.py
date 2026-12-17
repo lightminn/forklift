@@ -6943,8 +6943,11 @@ class RealLoop:
             if self.core.mission_kind == "C":
                 # Codex 3b-2 r1 P3 (R1): C is always the D5 bypass form over its region, whatever the session toggle
                 self._mission_bypass.add("d5_pocket")
-            # whatever ended it: a hold of this mission is no wait of the next one's (the permit's own latch comes here
-            # without ``_emergency``), and its standing is off this one's work clock
+            # whatever ended it: a hold or an operator's wait of this mission is no wait of the next one's (the permit's
+            # own latch comes here without ``_emergency``), and its standing is off this one's work clock
+            if self._operator_row is not None:
+                self._clock_without(self._operator_row["time"], t, now_ns)
+                self._operator_row_end(t, str(self.core.commands.end_reason or "end"))
             self._slow_hold_end(now_ns, t, str(self.core.commands.end_reason or "end"))
             self._lift_back = None
             used, self._mission_bypass = sorted(self._mission_bypass | self._shown_bypass()), set()

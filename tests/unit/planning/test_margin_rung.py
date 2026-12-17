@@ -200,3 +200,31 @@ def test_the_plan_worker_takes_the_deterministic_switch():
     finally:
         determinism.configure(False)
     assert plan_worker.worker_env("reference")[determinism.ENV] == "0"
+
+
+def test_the_try_with_room_takes_no_time_from_the_ways_round_other_pallets(monkeypatch):
+    """Codex review 2026-12-18: two ways round share 60 s; the first is hopeless, the second needs 27 s at the limit.
+    Five seconds of room tried first in each left 25."""
+    from forklift_core.planning import other_pallets as op
+
+    now, seen = [100.0], []
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def plan(*args, **kwargs):
+        rects, c, deadline = args[2], args[-1], kwargs.get("deadline")
+        room = c.curvature_limit_inv_m < 0.2283 - 1e-9
+        need = {"none": 1.0, "hopeless": 1e9, "way": 27.0}[rects[0] if rects else "none"] if not room else 1e9
+        if room and not rects:
+            return result(False)
+        took = need if deadline is None else min(need, deadline - now[0])
+        now[0] += took
+        seen.append((rects[0] if rects else "none", room, round(took, 3)))
+        return result(took == need, "timeout")
+    monkeypatch.setattr(pallet_mission, "plan_hybrid_astar", plan)
+    monkeypatch.setattr(op, "search_rectangles", lambda *a: [["hopeless"], ["way"]])
+    judged = iter([{"blocking": ["B"]}, {}])
+    got, note, _ = op.ways(lambda rects, limit: pallet_mission._search(None, None, rects, None, None, config(0.84),
+                                                                       deadline=op.sooner(None, limit)),
+                           lambda r: r.success, lambda r: next(judged), ["B"], None, (), 0.1)
+    assert got is not None and got.success and note == {}, seen
+    assert seen[1:] == [("hopeless", True, 5.0), ("hopeless", False, 30.0), ("way", True, 5.0), ("way", False, 27.0)]

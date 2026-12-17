@@ -192,3 +192,19 @@ def test_the_window_is_a_minute_to_the_nanosecond_and_the_arming_end_comes_first
         m.setattr(loop.permit, "state", ra.ARMING)
         assert loop._slow_start(first + 60_001 * MS, loop._t(first + 60_001 * MS)) == "loop_slow"  # noqa: SLF001
     assert loop._slow_start(first + 60_002 * MS, loop._t(first + 60_002 * MS)) == "computer_too_slow"  # noqa: SLF001
+
+
+def test_a_permit_lost_in_the_operators_wait_leaves_nothing_of_it_to_the_next_mission(monkeypatch):
+    """Codex review 2026-12-18: the wait's row stayed, so the next mission's first loss was taken for it -- its sunk
+    forks were not raised before the wheels."""
+    r = at("transport")
+    cut(r)
+    start = r.loop._operator_row["time"]  # noqa: SLF001
+    with monkeypatch.context() as m:
+        m.setattr(type(r.loop.permit.host), "authorized", property(lambda self: False))
+        r.tick()
+    assert r.core.commands.status != "running" and r.permit.reason == "authorization_revoked"
+    assert r.loop._operator_row is None and r.loop._lift_back is None  # noqa: SLF001
+    assert [x for x in r.rows if x.get("t") == "operator_wait"][-1]["event"] == "end"
+    waits = r.loop.session.results[-1]["clock"]["waits"]
+    assert any(w[0] == start and w[1] is not None for w in waits), waits

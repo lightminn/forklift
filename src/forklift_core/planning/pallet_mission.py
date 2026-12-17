@@ -226,6 +226,8 @@ def _search(
                 budget.spent_s.append(time.monotonic() - started)
             return replace(rung_result, analytic_expansion_interval=config.analytic_expansion_interval,
                            search_attempts=(), margin_attempt=margin)
+        if isinstance(deadline, op.WayLimit):
+            deadline = op.WayLimit(deadline + margin["wall_s"])  # this try's time is not the way's
         if deadline is not None and time.monotonic() > deadline:
             # no time left for the ladder at the limit (Codex plan review 3 P2: a shared deadline is checked too)
             if budget is not None:

@@ -587,3 +587,16 @@ def test_a_stops_replan_searches_at_the_limit_alone_the_legs_before_it_kept_thei
                payload["kwargs"]["travel_config"], payload["tight_kwargs"]["travel_config"]]
     assert len(configs) == 4 and all(c.margin_ratio is None for c in configs)
     assert o.planner_config.margin_ratio == 0.9
+
+
+def test_a_place_is_where_the_truck_said_it_stopped_whatever_the_hold_released_after_it(monkeypatch):
+    """Codex review 2026-12-18: counted before the release and kept after it, a 3 cm correction let a third replan of
+    one place through."""
+    r = transport_cusp()
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    stopped = tuple(float(v) for v in r.core.hooks.rear())
+    submit = r.core._stop_replan_submit  # noqa: SLF001
+    monkeypatch.setattr(r.core, "_stop_replan_submit",  # the release moved the pose by 3 cm before the asking
+                        lambda t, rear, sn: submit(t, (float(rear[0]) + 0.03, float(rear[1]), float(rear[2])), sn))
+    run_until(r, lambda rec: r.core.stop_replans_used == 1)
+    assert r.core.stop_replans_at == [("transport", *stopped[:2])]

@@ -309,6 +309,17 @@ def straight(plan, others, parts):
     return _refused("straight_collision", note) if "blocking" in note else replace(plan, other_pallets=note or None)
 
 
+class WayLimit(float):
+    """One way's part of the time of ``ways``: what the try with steering room takes of it is given back
+    (``pallet_mission._search``), so the search at the limit has the time it had without that try."""
+
+
+def _room_s(got) -> float:
+    """The seconds a try with steering room took that found nothing (``PlannerConfig.margin_ratio``), 0 without one."""
+    tried = getattr(getattr(got, "plan", got), "margin_attempt", None)
+    return 0.0 if tried is None or tried.get("adopted") else float(tried["wall_s"])
+
+
 def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_s: float | None = None,
          even_failed: bool = False) -> tuple:
     """(the way taken or None, its note, the first try round them) of ``search(extra rectangles, time limit)``.
@@ -334,8 +345,9 @@ def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_
         if now >= end:
             short = True
             break
-        own = now + (end - now) / (len(tries) - k)
+        own = WayLimit(now + (end - now) / (len(tries) - k))
         got = search(rects, own)
+        own, end = own + _room_s(got), end + _room_s(got)
         # its own part spent, or the caller's deadline before it
         short = short or not ok(got) and (time.monotonic() >= own or str(
             getattr(getattr(got, "plan", got), "status", "")).endswith("timeout"))
