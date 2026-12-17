@@ -2857,7 +2857,7 @@ class RealRun:
             gc.collect()
             gc.freeze()
         first = int(self.clock())
-        kept = rs_.KeptFrozen(first) if getattr(self, "freeze_gc", False) else None
+        kept, rss_mb = rs_.KeptFrozen(first) if getattr(self, "freeze_gc", False) else None, None
         deadline = first + int(float(duration_s) * 1e9)
         # U3b-1 (plan 2.2): the one deadline the submit, the insert and every write read, and the stop flag
         self.loop.run_deadline_ns = self.loop.run_ends_ns = deadline
@@ -2900,14 +2900,16 @@ class RealRun:
                            # the layer watchdog's stored first overdue evaluation (core s; the scan judge's 1 s start)
                            overdue_since=getattr(self.layer, "_overdue_since", None),
                            due_ns=int(nxt))  # C14: the 50 Hz boundary this tick ran for (skips are told by it)
+                if rss_mb is not None:
+                    row["rss_mb"] = rss_mb
                 record.put(row)
                 self.permit_events(record)
                 self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
                 if probe is not None and probe.pending():
                     for p_ in probe.drain():
                         record.put(p_)
-            if kept is not None and (told := kept.tick(now)) is not None and record is not None:
-                record.put(told)
+            if kept is not None:
+                rss_mb = kept.tick(now)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:

@@ -938,7 +938,7 @@ def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkey
 
 def test_what_a_run_keeps_leaves_the_collections_too(monkeypatch):
     """Mock day 2026-12-17: every one of the 41 tick intervals over 30 ms was a whole collection, each longer than the last as
-    the run kept more (5 ms at 5 minutes, 38 ms at 40, which ended the mission). What outlives a few seconds is frozen too."""
+    the run kept more (5 ms at 5 minutes, 38 ms at 40). What outlives a few seconds is frozen too."""
     import gc
 
     kept, whole = [], []
@@ -965,20 +965,30 @@ def test_what_a_run_keeps_leaves_the_collections_too(monkeypatch):
         gc.unfreeze()
 
 
-def test_the_record_tells_the_process_memory_once_a_minute():
-    """What was frozen in a dead cycle is never freed (lead 2026-12-18): the record shows how fast the process grows."""
+def test_the_record_tells_the_process_memory_once_a_minute_on_a_ticks_own_row(monkeypatch):
+    """What was frozen in a dead cycle is never freed (lead 2026-12-18): the record shows how fast the process grows, with no
+    row of its own (a full queue drops one, and a record short of any row is no whole record)."""
     import gc
 
-    from forklift_core.plant.record_sync import KeptFrozen
+    loop = FakeClockLoop([1] * 7000)
+    monkeypatch.setattr(rr, "tick_row", lambda rec, now: {"t": "tick", "ns": now})
+    loop.odom_pose, loop.permit = (0.0, 0.0, 0.0), SimpleNamespace(events=[])
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.end_reason, run.ticks, run.layer = loop, None, 0, None
+    run.sources = SimpleNamespace(transport=SimpleNamespace(lost=None))
+    run.clock = lambda: loop.now
+    rows = []
+    run.freeze_gc = True
 
-    kept = KeptFrozen(0)
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
     try:
-        rows = [(t, kept.tick(t * 1_000_000_000)) for t in range(1, 181)]
+        run.run(125.0, sleep=sleep, record=SimpleNamespace(put=rows.append, failed=None))
     finally:
         gc.unfreeze()
-    told = [(t, r) for t, r in rows if r is not None]
-    assert [t for t, _ in told] == [60, 120, 180]
-    assert all(r["t"] == "memory" and r["host_ns"] == t * 1_000_000_000 and 10 < r["rss_mb"] < 100_000 for t, r in told)
+    told = [r for r in rows if "rss_mb" in r]
+    assert [round(r["ns"] / 1e9) for r in told] == [60, 120] and all(10 < r["rss_mb"] < 100_000 for r in told)
+    assert {r["t"] for r in rows} <= {"tick", "pause"}
 
 
 # --- PR-c2 D3 / C10: the session's deadline when --duration-s is omitted --------------------------------------------

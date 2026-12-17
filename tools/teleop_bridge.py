@@ -921,6 +921,8 @@ class Bridge:
             rec["stage_ms"] = {"rx": round((t_rx - t0) / 1e6, 3), "dec": round((t_dec - now_ns) / 1e6, 3),
                                "tx": round((t_tx - t_dec) / 1e6, 3)}
             rec["gc_ms"], self._gc_ms = round(self._gc_ms, 3), 0.0
+            if getattr(self, "rss_mb", None) is not None:
+                rec["rss_mb"] = self.rss_mb  # once a minute (``run``, KeptFrozen)
         if self.displays:
             self._media_step(now_ns)
         rows = self._video_rows(now_ns, rec)  # after the MCU transmit: recording never delays the frames
@@ -1588,8 +1590,8 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
         bridge.cycle(now)
-        if kept is not None and (told := kept.tick(now)) is not None and bridge.record is not None:
-            bridge.record.put_row(told)
+        if kept is not None:
+            bridge.rss_mb = kept.tick(now)
         slot = now + period  # from this cycle's actual start
         delay = (slot - clock()) / 1e9
         if delay > 0:
