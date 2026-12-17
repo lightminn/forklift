@@ -65,9 +65,9 @@ def ready_tree(tmp_path, answers: str):
     sp.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], **g)
     inp = tmp_path / "data/jetson_check/2026-12-31/cost_inputs/clean_line2_s39"
     inp.mkdir(parents=True)
-    for f in ("slam_records.json", "slam_log.npz"):
+    for f in ("slam_records.json", "slam_log.npz", "day.tar"):
         (inp / f).write_text(f)
-    sp.run("sha256sum slam_records.json slam_log.npz > SHA256SUMS", shell=True, **{**g, "cwd": inp})
+    sp.run("sha256sum slam_records.json slam_log.npz day.tar > SHA256SUMS", shell=True, **{**g, "cwd": inp})
     stub = tmp_path / "bin"
     stub.mkdir()
     (stub / "sshpass").write_text("#!/bin/bash\nfor cmd; do :; done\ncase \"$cmd\" in\n  hostname) echo forklift-jetson ;;\n"
@@ -211,3 +211,20 @@ def test_a_failed_jsync_stops_the_run(tmp_path):
     p = ready_tree(tmp_path, '  *pgrep*) echo inactive ;;')
     assert p.returncode == 2 and "jsync failed" in p.stdout, p.stdout + p.stderr
     assert "PREFLIGHT" not in p.stdout
+
+
+def test_the_loop_timing_is_the_last_step_and_an_unfinished_mission_is_a_result(tmp_path):
+    # docs/plans/2026-12-17-jetson-loop-timing.md: nothing it does takes another step's result or the hub away
+    for code, line, end in ((3, "mock_ops: the mission did not complete", None), (2, "STEP_FAIL mock_ops", None)):
+        d = tmp_path / str(code)
+        d.mkdir()
+        job, env, calls, state = job_env(d)
+        tool_ = d / "forklift/tools/hwday/mock_timing.sh"
+        tool_.parent.mkdir(parents=True)
+        tool_.write_text(f'echo "$@" > {d}/args\nexit {code}\n')
+        subprocess.run(["bash", str(job)], env=env, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+        st = (d / "ccost/S/status").read_text()
+        steps = [x for x in st.splitlines() if x.startswith("step ")]
+        assert steps[-1] == "step mock_ops" and line in st and state.read_text().strip() == "active", st
+        assert (d / "args").read_text().split() == [str(d / "forklift"), str(d / "ccost/in/day.tar"), str(d / "ccost/S")]
+    assert "--exclude=./mock" in SCRIPT.read_text()  # the copied tree and the run's record stay on the Jetson

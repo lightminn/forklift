@@ -9,6 +9,7 @@ changed. Run as ``logins.py SCRIPT ARGS``: SCRIPT as __main__ with this in place
 from __future__ import annotations
 
 import os
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -46,9 +47,21 @@ def install() -> None:
     model_peer.SystemProc.mock_day_logins = True
 
 
+def model_port_refusal(argv) -> str | None:
+    """A bridge started without the model's own port and its bench record would open the real board's."""
+    at = argv.index("--device") + 1 if "--device" in argv else len(argv)
+    device = argv[at] if at < len(argv) else ""
+    if not re.fullmatch(r"/dev/pts/[0-9]+", device):
+        return f"mock_day_not_a_pty:{device or 'none'}"
+    return None if "--bench" in argv else "mock_day_no_bench_record"
+
+
 if __name__ == "__main__":
     import fence
 
+    refused = model_port_refusal(sys.argv[1:])
+    if refused is not None:
+        sys.exit(refused)
     install()
     fence.waive(sys.argv[1], "the model-peer scan of ssh logins", "a login's sshd and (sd-pam) cannot be read on the shared host; "
                 "every other process of this user is still scanned")
