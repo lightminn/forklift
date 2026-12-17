@@ -42,7 +42,7 @@ import time
 
 SCANS_PER_CALL = 4  # real_run.SCANS_PER_CALL
 RAW_PER_CALL = 8  # datagrams read per call at most: 10 Hz scans, 50 Hz calls (plan 2.2)
-SCAN_GAP_NS = 350_000_000  # the observe run's receive gap (past the layer's 0.35 s sensor timeout)
+SCAN_GAP_NS = 1_000_000_000  # the lidar is lost: the layer stands the truck from its 0.35 s on, up to its own 1.0 s end
 RECV_BYTES = 1 << 20
 
 

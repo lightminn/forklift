@@ -10956,8 +10956,8 @@ class MissionCore:
         if spent_:
             sn["row"]["status"] = "timeout"
         names_ = sn["row"].get("blocking_pallets")
-        self.hooks.require(not spent_, "grid_wait_timeout:stop_replan"
-                           + (f": blocked_by_pallet:{','.join(names_)}:" if names_ else ""))
+        beside_ = f": blocked_by_pallet:{','.join(names_)}:" if names_ else ""
+        self.hooks.require(not spent_, f"grid_wait_timeout:stop_replan{beside_}")
 
     def _stop_need_tick(self, t: float, rear, truth_speed) -> SimpleNamespace:
         """job_hold with no plan out and no grid need: the stop need's own wait -- its 1 s motion watch, and the ask
