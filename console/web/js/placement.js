@@ -309,7 +309,8 @@ export function checkLine(status, { direct = true } = {}) {
   if (c.state === "ok") return { tone: "ok", text: c.path?.length ? "갈 수 있습니다 · 예상 경로를 그렸습니다" : "놓을 수 있는 자리입니다" };
   if (c.state !== "bad") return null;
   if (c.reason === "on_truck" && p.pallet?.forks) return { tone: "wait", text: "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요" };
-  let why = REASON_TEXT[reasonOf(c)] ?? "쓸 수 없는 자리입니다";
+  let why = (c.reason === "pallet_in_way" && reasonOf(c) === c.reason && c.pallets?.some(isSupport)
+    ? "앞서 내려놓은 팔레트와 받침이 길을 막고 있습니다" : REASON_TEXT[reasonOf(c)]) ?? "쓸 수 없는 자리입니다";
   if (c.reason === "no_room_front") {
     why = c.item === "drop" ? "지게차가 팔레트를 내려놓고 빠질 자리가 부족합니다" : "지게차가 들어갈 앞자리가 부족합니다";
   }
@@ -387,7 +388,7 @@ export function nextStep(ctx) {
   const c = placementOf(ctx.status)?.check;
   const line = checkLine(ctx.status, { direct: !byCamera(ctx) });
   if (line?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
-  const title = c.state === "ok" && c.pallets?.length ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : reasonOf(c) === "support_in_way" ? "받침을 피해 자리를 바꾸세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
+  const title = c.state === "ok" && c.pallets?.length ? c.pallets.every(isSupport) ? "팔레트를 더 멀리 놓으세요" : "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : reasonOf(c) === "support_in_way" ? "받침을 피해 자리를 바꾸세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
   const move = Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : [];
   return { ...step, title, stage: 0, tone: "bad", text: [line.text, ...(c.state === "ok" ? notes : [])].join(" · "),
     buttons: [...move, ...step.buttons.map((b) => ({ ...b, primary: b.primary && !move.length }))] };

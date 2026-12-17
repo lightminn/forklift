@@ -7,6 +7,7 @@ import pytest
 
 from forklift_core.live.real_placement import stands_on, support_pose
 from forklift_core.live.site_placements import PlacementWriter, read_placements, write_placements
+from forklift_core.planning.other_pallets import OthersOnRoute
 from forklift_core.safety.arbiter import _real_payload_ok
 
 from real_loop_rig import PALLET
@@ -86,7 +87,42 @@ def test_the_plans_know_the_supports_of_the_job_and_the_ones_left():
     assert [(s.name, s.role) for s in left.supports] == [(pl.stands[0]["id"], "left")]
     assert left.drop_m == 0.0 and left.rides_m == pytest.approx(inputs().rides_m())
     assert ask(r, "pallet", pl.put[0]["pose"])[0] is None
-    assert [(s.name, s.role, s.height_m) for s in pl.route_supports(r.loop).supports] == [("pallet_support", "pick", 0.1)]
+    (s,) = pl.route_supports(r.loop).supports  # picked off that very one, whatever the next pick's support is said to be
+    assert (s.name, s.role, s.height_m, s.width_m) == ("pallet_support", "pick", 0.1, 0.6)
+    face = AT[1] - pl.size[0] / 2  # it lies 2 cm to the side: the front edge is where it was
+    assert s.y_m - s.depth_m / 2 == pytest.approx(face) and s.depth_m == pytest.approx(0.5)
+
+
+def test_a_pallet_further_in_than_its_supports_edge_is_still_gone_for():
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    stand = {"id": "support-1", "pose": [2.0, 1.0, 0.0], "surface_m": 0.1, "depth_m": 0.5, "width_m": 0.6}
+    edge = 2.0 - 0.25
+    for further, cut in ((-0.02, 0.0), (0.03, 0.03), (0.09, 0.05)):
+        pose, depth, width = pl._front_cut(stand, [edge + further + pl.size[0] / 2, 1.0, 0.0])  # noqa: SLF001
+        assert (depth, width) == pytest.approx((0.5 - cut, 0.6)) and pose[0] + depth / 2 == pytest.approx(2.25)
+
+
+def test_a_support_shorter_than_half_the_pallet_is_one_support():
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    assert ask(r, "pallet", list(PALLET))[0] is None
+    assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.1, 0.4])[0] is None
+    pl = carried_over(r)
+    assert pl.put[0]["surface_m"] == 0.1 and ask(r, "drop", SPOT, surface_m=0)[0] is None
+    assert ask(r, "pallet", pl.put[0]["pose"])[0] is None
+    assert [(s.role, s.depth_m) for s in pl.route_supports(r.loop).supports] == [("pick", pytest.approx(0.1))]
+
+
+def test_put_back_where_it_is_picked_off_is_one_support_for_both():
+    r = full_rig(lift_inputs=inputs())
+    assert ask(r, "pallet", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+    assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+    got = r.loop.placement.route_supports(r.loop)
+    assert [s.role for s in got.supports] == ["pick+drop"]
+    assert {leg: got.on(leg)[0].body_only for leg in ("approach", "insert", "extract", "delivery", "withdraw", "return")} == {
+        "approach": False, "insert": True, "extract": True, "delivery": True, "withdraw": True, "return": False}
+    assert OthersOnRoute((), (), supports=got).under_load() == ()
 
 
 def test_the_pallet_put_up_there_is_picked_from_there_and_the_support_stays():
@@ -129,7 +165,7 @@ def test_a_raised_pick_leaves_its_own_support_and_a_floor_job_over_one_takes_it_
     assert ask(r, "pallet", list(PALLET), surface_m=0.12)[0] is None and ask(r, "drop", AT)[0] is None
     pl = carried_over(r)
     (stand,) = pl.stands
-    assert stand["surface_m"] == 0.12 and stands_on(stand, PALLET[:2])
+    assert stand["surface_m"] == 0.12 and stands_on(stand, PALLET, pl.size)
     assert ask(r, "pallet", list(PALLET), surface_m=0)[0] is None  # the support is gone: the operator says the floor
     pl.drop["pose"] = list(SPOT)
     assert carried_over(r).stands == []
@@ -160,7 +196,7 @@ def test_a_pallet_taken_off_the_forks_by_hand_leaves_its_support_too():
     r.core.targets.unlocate(PID)
     r.tick(2)
     pl = r.loop.placement
-    assert pl.pallet is None and [p["surface_m"] for p in pl.stands] == [0.12] and stands_on(pl.stands[0], PALLET[:2])
+    assert pl.pallet is None and [p["surface_m"] for p in pl.stands] == [0.12] and stands_on(pl.stands[0], PALLET, pl.size)
 
 
 def test_no_support_goes_without_the_operator_however_many(tmp_path):

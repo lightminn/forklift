@@ -207,7 +207,8 @@ def near(poses, parts, others) -> tuple:
 @dataclass(frozen=True)
 class Support:
     """What a pallet stands on, as the operator put it on the map (docs/plans/2026-12-17-raised-drop.md 2): a rectangle
-    of ``height_m``. ``role``: ``pick`` / ``drop`` under this job's pallet and drop, ``left`` what an earlier job used."""
+    of ``height_m``. ``role``: ``pick`` / ``drop`` under this job's pallet and drop (``pick+drop``: one under both),
+    ``left`` what an earlier job used."""
     name: str
     x_m: float
     y_m: float
@@ -236,11 +237,11 @@ class SupportsOnRoute:
             if leg in ("approach", "return"):
                 over = False
             elif leg == "insert":
-                over = s.role == "pick"
+                over = "pick" in s.role
             elif leg == "withdraw":
-                over = s.role == "drop" or self.drop_m > s.height_m
+                over = "drop" in s.role or self.drop_m > s.height_m
             else:  # extract, transport, delivery: a straight out of or in over the job's own support is not gone round
-                over = (leg, s.role) in (("extract", "pick"), ("delivery", "drop")) \
+                over = {"extract": "pick", "delivery": "drop"}.get(leg, "-") in s.role \
                     or self.rides_m - s.height_m >= OVER_SUPPORT_M - 1e-9
             out.append(OtherPallet(s.name, s.x_m, s.y_m, s.yaw_rad, s.depth_m, s.width_m, body_only=over))
         return tuple(out)
@@ -261,7 +262,7 @@ class OthersOnRoute:
     def under_load(self) -> tuple:
         """What the pallet must not be put down on: all but the support it is put on."""
         return (*self.pallets, *(() if self.supports is None else (
-            o for s, o in zip(self.supports.supports, self.supports.on("return"), strict=True) if s.role != "drop")))
+            o for s, o in zip(self.supports.supports, self.supports.on("return"), strict=True) if "drop" not in s.role)))
 
 
 def load_part(geometry) -> tuple:

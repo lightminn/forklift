@@ -130,7 +130,7 @@ test("a support in the way is called one", () => {
   assert.match(checkLine(s).text, /^받침이 길을 막고 있습니다 · .*받침의 × 를/);
   assert.equal(step(s).title, "받침을 피해 자리를 바꾸세요");
   s.placement.check.pallets.push("P1-2");
-  assert.match(checkLine(s).text, /^앞서 내려놓은 팔레트가/);
+  assert.match(checkLine(s).text, /^앞서 내려놓은 팔레트와 받침이/);
 });
 
 test("a bad spot is advice: it can be moved at one press, and the step's own buttons stay", () => {
