@@ -240,3 +240,17 @@ def test_the_floor_confirmed_drops_the_last_drive():
     assert not t.done(0.1, 1)
     move(t, b, 0.1)
     assert b.h == pytest.approx(0.1, abs=0.003)
+
+
+def test_a_start_with_the_waived_encoder_back_still_drops_the_old_count():
+    """Codex PR 3 round 4 P1: the count was left at 80 mm, and taken up when the encoder went again in the insert."""
+    b = Board()
+    t = lift(b)
+    t.waived = True
+    move(t, b, 0.08)
+    b.h, b.valid, b.gen = 0.0, True, 2
+    t.observe(b.tick(None), loaded=False)
+    assert not t.active and t.floor() == 0.0  # what is given out is the encoder's: nothing to move
+    b.valid = False
+    t.observe(b.tick(None), loaded=False)
+    assert t.active and t.height_m == 0.0 and not t.done(0.08, 1)

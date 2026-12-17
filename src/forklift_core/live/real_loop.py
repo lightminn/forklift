@@ -3825,7 +3825,7 @@ class RealLoop:
     def _timed_lift_floor(self) -> None:
         """The lift's count starts again from the floor; the open still spans' lift goes with it (it did not move)."""
         tl = self.timed_lift
-        off = 0.0 if tl is None or not tl.active else tl.floor()
+        off = 0.0 if tl is None else tl.floor()
         if off:
             for b in {id(b): b for b in (self._span_base, self._d5_used_span, self._handoff_span, self._c_retry_span)
                       if b is not None and b["lo"] is not None}.values():

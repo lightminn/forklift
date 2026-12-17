@@ -56,10 +56,11 @@ class TimedLift:
 
     def floor(self) -> float:
         """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission.
-        Returns how far the count was off. The forks did not move: the heights kept for the earlier STATEs move with
-        the zero, or a stand would read as a lift that moved."""
+        Returns how far the height given out was off. The forks did not move: the heights kept for the earlier STATEs
+        move with the zero, or a stand would read as a lift that moved. While the encoder reads only the count behind
+        it starts again."""
         self._drive, self.short = None, False
-        off = 0.0 if self.est is None else float(self.est.height_m or 0.0)
+        off = float(self.est.height_m or 0.0) if self.active else 0.0
         if self.est is not None:
             self.est.set_height(0.0)
         if off:
