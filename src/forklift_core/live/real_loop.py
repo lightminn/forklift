@@ -349,7 +349,7 @@ OPERATING_NOT_BYPASSABLE = ("layer_timing",)
 
 # the layer watchdog's ends: the latch at once (a wait is "layer_overdue"); scan_generation_changed: the operating
 # run's scan evidence boundary (U3a)
-LAYER_ENDS = ("layer_latency_exceeded", "layer_worker_dead", "scan_source_lost", "scan_generation_changed")
+LAYER_ENDS = ("layer_latency_exceeded", "layer_first_map_missing", "layer_worker_dead", "scan_source_lost", "scan_generation_changed")
 
 
 def _evidence(reply) -> tuple:
@@ -707,6 +707,7 @@ class RealLoop:
         self._gate_figs: dict | None = None
         self._plan_start_rear = None
         self.case_a_view: dict | None = None
+        self._prepare: dict | None = None  # the preparation under way: its mission, start, dropped plans, last row
         self._case_a_paths: tuple = ()
         self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
@@ -1595,6 +1596,7 @@ class RealLoop:
             "warnings": [dict(w) for w in self.warnings],
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
             "warning_counts": self.mission_warning_counts(),
+            "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
@@ -4986,6 +4988,9 @@ class RealLoop:
         self._slam_step(now_ns, t, self.loaded())
         self._hold_extract_grant(t)
         self._stale_read = self._stale_wait_read(now_ns, t, stale_out_)
+        if core.slam is not None:
+            # this tick's wheel stand (no SLAM term), before the control pose and after the stale wait's word on its read
+            core.slam_stand(t, self.stand_since_ns is not None)
         rear = np.asarray(core.hooks.slam_rear(t), dtype=float)
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
@@ -5138,7 +5143,8 @@ class RealLoop:
             self._emergency(now_ns, layer_stop)
             if before_arm:
                 self._end_now(now_ns, layer_stop)  # a mission the latch does not collect yet (design 3, round 3 P2-1)
-            if layer_stop in ("layer_latency_exceeded", "scan_source_lost", "scan_generation_changed") \
+            if layer_stop in ("layer_latency_exceeded", "layer_first_map_missing", "scan_source_lost",
+                              "scan_generation_changed") \
                     and hasattr(layer_, "end_taken") \
                     and self.permit.state in (ra.LATCHED, ra.DISARMING):
                 layer_.end_taken()  # latched on it: the next result's deadlines start afresh (a rearm follows)
@@ -5156,12 +5162,15 @@ class RealLoop:
             # generation is dropped and asked again; a fault latches and ends the preparation; a wait defers it
             if self._planning_gen is not None and int(core.obstacle["version"]) != self._planning_gen:
                 core.abandon_jobs(t)
+                if self._prepare is not None:
+                    self._prepare["dropped"] += 1
         # as the Isaac loop: paused, resuming or cancelling, or no mission yet (or over) -- a preparation is not
         paused_ = cmds.stopped or cmds.status in ("idle", *FINAL)
         defer_ = self.real_layer is not None and cmds.status in ("accepted", "preparing") and (
             layer_stop is not None or (self._ready(now_ns, "drive") or "").startswith("wait:"))
         plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
                                                                          adopt=not self._stale_read).hold)
+        self._prepare_note(t)  # after a drop and an adoption: the row and the status say the same
         if cmds.status in ("accepted", "preparing"):
             plan_wait_ = True
         if cmds.status in FINAL:
@@ -6384,6 +6393,35 @@ class RealLoop:
             "insert_record": None if ir is None else {"state": ir.get("state")},
             "restored_open": bool(self._restored_open and core.field_recovery is not None),
             "fork_in_pocket": fork, "loaded": loaded}}
+
+    PREPARE_WAIT_SHOWN_S = 5.0  # a plan's ordinary time (3-4 s on the laptop): no wait is named before it
+    PREPARE_WAIT_ROW_S = 10.0  # one record row this often while it goes on
+
+    def _prepare_note(self, t: float) -> None:
+        """The preparation's start and its record rows (mock day 2026-12-17: a mission stood in ``preparing`` for 900 s
+        and neither the console nor the record said on what). Shown and recorded only: nothing waits or ends on it."""
+        cmds = self.core.commands
+        if cmds.status not in ("accepted", "preparing"):
+            self._prepare = None
+            return
+        p = self._prepare
+        if p is None or p["mission_id"] != cmds.mission_id:
+            p = self._prepare = {"mission_id": cmds.mission_id, "t0": float(t), "dropped": 0, "row_s": None}
+        view = self._prepare_wait_view(t)
+        if view is not None and (p["row_s"] is None or t - p["row_s"] >= self.PREPARE_WAIT_ROW_S):
+            p["row_s"] = float(t)
+            self._emit({"t": "prepare_wait", "time_s": float(t), "mission_id": p["mission_id"], **view})
+
+    def _prepare_wait_view(self, t: float) -> dict | None:
+        """What the preparation waits on now: ``plan`` (asked: being computed, or its answer not taken yet) or
+        ``planning_grid`` (the obstacle grid of the applied SLAM correction), since when, and the plans dropped by a
+        newer correction. None once the mission left the preparation, in that very tick too."""
+        p, cmds = self._prepare, self.core.commands
+        if p is None or cmds.status not in ("accepted", "preparing") or p["mission_id"] != cmds.mission_id \
+                or t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
+            return None
+        return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
+                "dropped": int(p["dropped"])}
 
     def warn(self, t: float, kind: str, values: dict, key=None) -> None:
         """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes
