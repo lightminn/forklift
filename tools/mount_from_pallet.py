@@ -129,8 +129,7 @@ def _spec():
 def _unverified(read):
     """``read`` as C has it when B did not see through the openings: no face is confirmed (``judge_evidence``)."""
     return replace(read, entries=tuple(
-        replace(e, identity="unconfirmed", reasons=(*e.reasons, "b_openings_unverified")) if e.identity == "confirmed_shape" else e
-        for e in read.entries))
+        replace(e, identity="unconfirmed", reasons=(*e.reasons, "b_openings_unverified")) for e in read.entries))
 
 
 def as_operating(row: dict, move, *, seen_through: bool = True) -> tuple:

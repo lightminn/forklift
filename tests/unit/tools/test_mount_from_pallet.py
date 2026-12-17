@@ -121,6 +121,13 @@ def test_a_pose_is_judged_as_c_reads_it_whether_or_not_b_saw_through_the_opening
     got = mp.judge(r)
     assert got["verdict"] == "over" and got["move"][1] == pytest.approx(0.0, abs=1e-6)
     assert got["worst_m"] == pytest.approx(0.025, abs=0.001)
+    # every read takes the reason: the fewest reasons decide between two faces of one frame
+    for row in r:
+        x, y, w = row["truth"]
+        aside = bd.Entry(x, y + 0.025, w, "unconfirmed", ("opening_unobserved",), True, 0.0)
+        both = (entry(x, y + 0.025, w), bd.Entry(x, y, w, "unconfirmed", ("opening_unobserved",), True, 0.0))
+        row["reads"] = [bd.FrameRead((entry(x, y, w),) if k < 7 else both if k == 7 else (aside,), (), {}) for k in range(15)]
+    assert mp.judge(r)["verdict"] == "over"
 
 
 def test_the_mouth_is_where_the_read_line_crosses_the_real_face():
