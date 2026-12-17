@@ -60,6 +60,11 @@ class PlayCompensation:
     command_margin_rad: float = 0.0  # steering_control's: a presteer target stays this far inside the ends
     auto_angle_range: tuple[float, float] = (-math.inf, math.inf)  # the AUTO cap's angles: D1's e holds only inside
 
+    @property
+    def measured(self) -> bool:
+        """False for the day's fallback value (nothing measured: the run warns at its start and goes on)."""
+        return self.provenance.get("measured", True) is True
+
 
 def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_margin_rad: float):
     """The entry, or None when absent. ``auto_angle_range``: the steering map's angles of the AUTO command range."""
@@ -80,9 +85,9 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     if not isinstance(conds, list) or not conds or not set(conds) <= set(CONDITIONS):
         raise ValueError(f"play_compensation.conditions must be a non-empty subset of {list(CONDITIONS)}")
     prov = entry["provenance"]
-    if not isinstance(prov, dict) or set(prov) != {"source", "measured", "until"} or prov["measured"] is not True \
+    if not isinstance(prov, dict) or set(prov) != {"source", "measured", "until"} or not isinstance(prov["measured"], bool) \
             or not isinstance(prov["source"], str) or not prov["source"]:
-        raise ValueError("play_compensation.provenance must be measured: true with a source")
+        raise ValueError("play_compensation.provenance must be measured: true or false, with a source")
     ev = entry["evidence"]
     if not isinstance(ev, dict) or set(ev) != _EVIDENCE:
         raise ValueError(f"play_compensation.evidence must hold exactly {sorted(_EVIDENCE)}")
@@ -94,7 +99,11 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     cc = ev["cross_check"]
     # row 4a's own verdicts (tools/steer_play_learn_replay.problems): both sides complete, not at the cap, no metres
     # uncrossed or learned with the motor the other way, and the replay with row 4's play crossed (Codex PR-1a r1 P2)
-    if not isinstance(cc, dict) or set(cc) != {"complete", "crossed", "at_cap", "uncrossed_m", "mismatch_m"} \
+    # a value not measured (the order sheet's fallback, lead 2026-12-17) has no such verdict and must not claim one
+    if prov["measured"] is False:
+        if cc is not None:
+            raise ValueError("play_compensation.evidence.cross_check must be null for a value not measured")
+    elif not isinstance(cc, dict) or set(cc) != {"complete", "crossed", "at_cap", "uncrossed_m", "mismatch_m"} \
             or cc["complete"] is not True or cc["crossed"] is not True or cc["at_cap"] is not False \
             or any(isinstance(cc[k], bool) or not isinstance(cc[k], (int, float)) or cc[k] != 0
                    for k in ("uncrossed_m", "mismatch_m")):

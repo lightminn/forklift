@@ -56,7 +56,8 @@ def test_parses_a_complete_entry():
     {"half_up_rad": 0.002, "half_down_rad": 0.002, "full_play_upper_rad": 0.004},  # under two side bands
     {"conditions": []},
     {"conditions": ["loaded_sideways"]},
-    {"provenance": {"source": "x", "measured": False, "until": "y"}},
+    {"provenance": {"source": "x", "measured": False, "until": "y"}},  # not measured, yet with a cross check
+    {"provenance": {"source": "x", "measured": None, "until": "y"}},
     {"mechanism_end_rad": 0.27},  # q_auto + h_up above the mechanism end minus the margin
 ])
 def test_refuses_a_bad_entry(bad):
@@ -320,3 +321,14 @@ def test_inside_the_band_between_the_contacts_the_motor_holds():
     m.measured(q - 0.0015)  # one count back: off the up contact, the wheel unchanged
     assert m.side == 0
     assert m.motor_target(w - 0.003, q - 0.0015) == pytest.approx(q - 0.0015)
+
+
+def test_a_value_not_measured_says_so_and_claims_no_cross_check():
+    """The day the play could not be measured (order sheet, "before the pallet" item 1): 0.045 rad from 12-08's look."""
+    ev = {**entry()["evidence"], "cross_check": None}
+    prov = {"source": "seen_2026_12_08", "measured": False, "until": "remeasured"}
+    c = parse(entry(half_up_rad=0.045, half_down_rad=0.045, full_play_upper_rad=0.117, evidence=ev, provenance=prov))
+    assert c.half_up_rad == 0.045 and not c.measured
+    assert parse(entry()).measured
+    with pytest.raises(ValueError):  # a measured entry still needs row 4a's verdict
+        parse(entry(evidence=ev))

@@ -201,3 +201,21 @@ def test_the_outline_check_counts_the_settle_band():
     banded = (s * s / 2 + r * s) * v.steering.max_curvature_change(e + SETTLE_BAND_RAD)
     env = (alone + banded) / 2
     assert play_outline_refusal(comp, v.steering, STOP, envelope_m=env, footprints=fp, max_speed_mps=0.15) is not None
+
+
+def test_an_unmeasured_entry_past_the_outline_margin_is_warned_a_measured_one_refused():
+    """0.045 rad wrong altogether moves the outline less than the bare play does with no entry, which no check stops."""
+    from forklift_core.live.real_run import play_entry_verdict
+
+    kw = dict(envelope_m=0.01, footprints=FP, max_speed_mps=0.15)
+    big = {**entry()["evidence"], "e_up_rad": 0.045, "e_down_rad": 0.045}
+    v = _load(entry(half_up_rad=0.045, half_down_rad=0.045, full_play_upper_rad=0.117))
+    guess = play_for_vehicle(entry(half_up_rad=0.045, half_down_rad=0.045, full_play_upper_rad=0.117,
+                                   evidence={**big, "cross_check": None},
+                                   provenance={"source": "x", "measured": False, "until": "y"}), v)
+    why, warning = play_entry_verdict(guess, v.steering, STOP, **kw)
+    assert why is None and warning["half_up_rad"] == 0.045 and warning["outline"].startswith("play_compensation_outline:")
+    why, warning = play_entry_verdict(play_for_vehicle(entry(evidence=big), v), v.steering, STOP, **kw)
+    assert why.startswith("play_compensation_outline:") and warning is None
+    small = {**entry()["evidence"], "e_up_rad": 0.005, "e_down_rad": 0.004}
+    assert play_entry_verdict(play_for_vehicle(entry(evidence=small), v), v.steering, STOP, **kw) == (None, None)

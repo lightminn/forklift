@@ -37,6 +37,8 @@ out.warn = P.runWarningRows(st({warnings: [
    line: "precondition:C5:scan_coverage:map_id"}]}));
 out.later = P.runWarningRows(st({warnings: [{kind: "case_a_path", reasons: ["case_a:approach_reverse"], max_off_m: 0.05,
   reverse_m: 1.2, reverse_after_m: 0.72, starts_after_s: 5.0}]}));
+out.play = P.runWarningRows(st({warnings: [{kind: "play_compensation_unmeasured", half_up_rad: 0.045, half_down_rad: 0.045},
+  {kind: "play_side_unknown", phase: "insert"}]}));
 out.rec = P.preconditionRows(st({preconditions: {passed: [], runtime: [],
   warned: [{precondition: "C14", file: "record", key: "jetson_load", line: "precondition:C14:jetson_load:unset"}]}}));
 out.lift = [P.preconditionRows(st({preconditions: {passed: [], runtime: [],
@@ -58,6 +60,9 @@ def test_the_bundle2_texts(tmp_path):
     script = tmp_path / "d.mjs"
     script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
     out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    play = [r["text"] for r in out["play"]]  # the steering play's compensation: said, the run goes on
+    assert "바퀴 유격 보상이 잰 값이 아닙니다 (임시 0.045 rad) · 그대로 진행합니다" in play[0]
+    assert "유격 보상 없이 계속 들어갑니다" in play[1]
     w = out["warn"]
     assert [r["key"] for r in w] == ["case_a_path", "case_a_path", "case_a_placement:P-1", "case_a_placement:P-2",
                                      "start_off_tape", "start_off_mission", "not_at_plan_start",

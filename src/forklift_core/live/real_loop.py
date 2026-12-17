@@ -456,6 +456,7 @@ class RealLoop:
         # refusal bundle 2 (plan 2.2): the assembly's warnings ({precondition, file, key, line, applied}), shown on the
         # preconditions panel as ``warned`` and warned once at the run's start
         self.precondition_warnings: list = []
+        self.play_warning: dict | None = None  # real_run.play_entry_verdict: a compensation entry not measured
         # #27: the start's D435i reset, what stayed silent and what that turned off (camera, IMU face, recognition)
         # -- set by the operating CLI before the session; shown first among the preconditions, never a block
         self.camera_notice: dict | None = None
@@ -1696,6 +1697,8 @@ class RealLoop:
         for w in ([] if lift_ is None else lift_.warnings):
             # 17-a (plan 1.3): a raised pick goes on with what is not proven named
             self.warn(t, w["kind"], {k: v for k, v in w.items() if k != "kind"}, key=("lift", "plan"))
+        if self.play_warning is not None:
+            self.warn(t, "play_compensation_unmeasured", self.play_warning)
         for w in self.precondition_warnings:
             # refusal bundle 2 (plan 2.2): the assembly's nominal-value warnings, ahead of the transport-mode check
             self.warn(t, "precondition_unmeasured", {"precondition": w["precondition"], "file": w["file"],
