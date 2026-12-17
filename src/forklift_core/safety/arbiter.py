@@ -1461,6 +1461,11 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
                                                and math.isfinite(v) for v in pose))
         except OverflowError:
             return False  # an integer too large for a float is not a pose (5c-1 r2 P3-2)
+    if kind == "place" and "forks" in msg:  # plan 2026-12-17-register-on-forks: the pallet on the forks, its pose the truck's
+        depth = msg["forks"].get("depth_m") if isinstance(msg["forks"], dict) else None
+        return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str) and bool(msg["id"])
+                and all(isinstance(msg[k], str) and bool(msg[k]) for k in ("kind", "support") if k in msg)
+                and isinstance(depth, (int, float)) and not isinstance(depth, bool) and 0.0 < depth <= 1.0)
     if kind == "place":  # map placement plan 4: ``pose`` null takes the item off the map
         pose = msg.get("pose", False)
         return (msg.get("item") in ("pallet", "drop") and isinstance(msg.get("id"), str) and bool(msg["id"])

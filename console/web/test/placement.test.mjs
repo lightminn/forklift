@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, forksFields, forksNote, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { runWarningRows } from "../js/realpanel.js";
 
@@ -44,6 +44,28 @@ test("a place request keeps kind and support, wraps the heading, and a new kind 
   s.placement.pallet = null;
   s.placement.default_kind = "e";
   assert.deepEqual(placeFields(s, "pallet", [0, 0, 0]), { item: "pallet", id: "P1", kind: "e", support: "rack", pose: [0, 0, 0] });
+});
+
+test("the pallet on the forks: the depth goes in metres, and the page says to back out while the truck is under it", () => {
+  const s = base();
+  assert.deepEqual(forksFields(s, "17.5"), { item: "pallet", id: "P1", forks: { depth_m: 0.175 } });
+  assert.equal(forksFields(s, ""), null);
+  assert.equal(forksFields(s, "0"), null);
+  s.placement.pallet.forks = { depth_m: 0.175 };
+  s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_truck", move: null };
+  assert.equal(checkLine(s).text, "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요");
+  delete s.placement.pallet.forks;
+  assert.equal(checkLine(s).text, "차와 너무 가깝습니다");
+});
+
+test("the registration on the forks warns when the insertion does not follow the SLAM", () => {
+  assert.match(forksNote(base()).text, /경고/); // a vehicle that does not say
+  assert.match(forksNote(base({ insert_follow: { on: false, why: "switched_off" } })).text, /보정이 꺼져/);
+  assert.match(forksNote(base({ insert_follow: { on: false, why: "d5_pocket_on" } })).text, /우회를 켜야/);
+  const s = base({ insert_follow: { on: false, why: "d5_pocket_on" } });
+  s.placement.start_bypass = ["d5_pocket"]; // [시작] turns it on itself
+  assert.equal(forksNote(s).tone, "");
+  assert.equal(forksNote(base({ insert_follow: { on: true, why: null } })).tone, "");
 });
 
 test("a bad spot says why and which way on the screen; an older judgement says nothing", () => {

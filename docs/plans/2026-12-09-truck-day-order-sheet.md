@@ -34,6 +34,7 @@
 | ⑨a (차 안 쓰는 때) | A2 거리별 빔 잡음(차에 단 채, 홀 벽까지 먼 거리 포함, 헛돎 감시의 잡음 가정 확인, 총괄 2026-12-10) | 차를 홀 가운데 세워 두고 Jetson: `systemctl --user stop forklift-console forklift-scan`(이 스크립트는 7a-3 캡처와 달리 스캔 서비스를 멈추지 않는다 — 켜 둔 채면 서비스와 같은 A2 를 연다) → 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_a2m12.sh 1` → Jetson: `systemctl --user start forklift-scan` → 노트북: `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` → 결과(`data/a2m12_check/2026-11-17_jetson/run_<시각>/`)를 총괄에 | 1 분 기록이 끝났다(분석은 뒤에, 합격·불합격 없음). 책상 기록(11-17·12-07)은 5 m 넘는 빔이 거의 없어 먼 거리 몫을 채운다 |
 | ⑨b (차 안 쓰는 때) | Jetson 계산 시간(삽입 깊이 검사, SLAM 창 0.5/0.8 매핑 비용; 차는 서 있으면 되고 하루 끝도 됨, [계획](2026-12-11-jetson-compute-cost.md)) | 노트북, 전날: `HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh prep` (ws1 접속) → 당일: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh run` (콘솔 허브를 잠시 끄고 끝에 스스로 다시 켠다). 운영 현장 줄 1.7 의 1 단계와 같은 명령이다 — 한 번만 친다 | 종료 0, `DONE` 과 결과 폴더(`bench.json`·`table.json`)를 총괄에 보냈다(성능 합격·불합격 없음). `DIFFERENT SCANS` 가 나오면 그 줄도 같이 |
 | ⑨c (선택, 차 안 쓰는 때) | 비스듬한 팔레트 관측 두 장(약 5 분, 총괄 2026-12-17). 실촬영에 비스듬한 앞면이 하나도 없다([찾는 폭 비교](../validation/2026-12-17-pallet-pick-range.md)) | 동봉 팔레트를 42 cm 면 가운데가 렌즈에서 1.60 m 되게 놓고 약 20° 돌린다(바닥 테이프와 각도기, 눈대중이면 된다) → Jetson: `systemctl --user stop forklift-console; cd ~/forklift && OUT=~/recog_runs/oblique_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_oblique_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT CAPTURE_EXIT=$?"; systemctl --user start forklift-console` — 첫 물음에 Enter, 팔레트를 약 40° 로 돌리고 둘째 물음에 Enter | `CAPTURE_EXIT=0`, 두 칸(`toy_1p60m_yaw20_640`·`toy_1p60m_yaw40_640`)이 저장됐다. 실제 돌린 각과 `OUT=` 경로를 적는다(판정은 뒤에, 합격·불합격 없음). `camera-mount`(조사 0-C)를 마친 뒤에 한다 |
+| ⑨d (2일, ⑩ 바로 앞) | 포크에 끼운 자리로 팔레트 등록(첫 운영의 기본, 카메라 없이, [설명](2026-12-17-register-on-forks.md)) | 아래 「⑨d 팔레트 등록」 절의 1–6 | 포크를 팔레트 앞까지만 보내 잰 옆 어긋남이 두 번 모두 **20 mm 안** → ⑩. 넘으면 다시 끼워 등록하고 한 번 더 잰다 |
 | ⑩ (2일) | 삽입 깊이 관측(B3, 기록만 — 차의 움직임은 바뀌지 않음, [계획](2026-12-11-real-insert-depth-observe.md)). 운영 실행이 열려야 한다(아래 "운영 실행이 열리는 데 필요한 것") | [운영 현장 줄](2026-12-08-real-hwday-operating-lines.md)의 운영 실행 줄에 `--insert-depth-check observe` 를 더한다. 허브의 "운용" 버튼으로 띄우면 Jetson `~/.config/forklift-operating/env` 에 `OPERATING_EXTRA='--insert-depth-check observe'` 를 넣는다(그 줄이 없으면 관측이 꺼진 채 돈다). 자율 삽입마다 그 전에: 뒤 차축 아래 바닥 표시, 팔레트 옆면 테이프 표시, 포크 하나에 자, 바닥에 자. 폰을 받침대에 세워 옆에서 삽입 시작부터 들어 올림까지 찍는다(멈추지 않고 바로 들어 올리므로 **포크가 오르기 직전 마지막 프레임**이 참값) | 그 프레임과 삽입 첫 프레임에서 읽은 차축 이동·포크 깊이(mm)를 실행 폴더 이름·그 실행의 몇 번째 삽입인지(1 부터)와 함께 종이에 적었다. 내린 뒤에 잰 값은 따로(`depth_after_lower`). 판정은 뒤에 `run.jsonl` 의 `insert_depth_real` 행·`insert_depth/*.npz` 로(Claude). 실행 중 `insert_depth_would_redrive`·`insert_depth_unmeasured` 경고가 떠도 진행한다 |
 | ⑪ (오프라인) | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 |
 | ⑫ (오프라인) | 계획 시간(기록만, 첫 자율 운반 뒤, Claude). 옆 팔레트를 돌아가는 길을 찾는 동안 차가 선다 | 같은 `run.jsonl` 에서 `plan_wait` 로 이어진 구간의 길이·단계를 뽑고, 임무 결과의 `stop_replans`·`blocked_replans` 줄에서 `second_try_s`(10 s 안에 시간이 모자라 60 s 까지 늘려 다시 찾음)와 답까지 걸린 시간을 본다 | 단계별 가장 긴 계획 대기, `second_try_s` 가 있는 줄의 수와 그 결과를 총괄에 보냈다. 비교: 모의 주행의 귀환 우회 22.5 s(ws1), 노트북 17 s, 세 배 느리게 흉내 내면 31 s([계획](2026-12-17-standing-detour-second-try.md)) |
@@ -71,6 +72,24 @@ T2·T3 dmesg 판정 칸:
   없다) → CRS-SOF(REV_ID 0x1003 일 때만) → ROM 이 다른 인터페이스에 붙음(보드에 0x7F·I2C 주소·SPI 동기를 보낼 구동원이 없어 낮다).
   근거는 AN2606 Rev 71 표 145–146(pp.342–349), RM0433 Rev 9 pp.138·308, ES0392 Rev 16 §2.2.3(p.12), DRV8244-Q1 SLVSG24C pp.14·42·48,
   메인보드 회로도 V1.0 1·2 쪽이다.
+
+## ⑨d 팔레트 등록 (첫 운영의 기본, 총괄 2026-12-17)
+
+**전제:** 삽입 끝까지 위치를 보정하는 변경이 들어간 main 이어야 한다. 버튼 아래에 "들어가는 동안 위치 보정이 꺼져 있습니다" 경고가
+보이면 삽입하지 말고 총괄에 알린다.
+
+1. 원격조종으로 차를 집을 자리 근처에 **조향을 곧게** 세운 뒤 운영 화면을 켜고 차 위치를 잡는다. 무장하지 않는다.
+2. 팔레트의 45.5 cm 면을 포크에 끼운다. 차를 손으로 조금 밀어 맞춰도 되고 팔레트를 밀어 넣어도 된다. 포크마다 좌우 틈을 같게 맞추고,
+   포크가 들어간 깊이를 줄자로 잰다(팔레트 앞면 → 포크 끝, cm).
+3. 3 초 넘게 건드리지 않고 깊이를 넣은 뒤 「포크에 끼운 팔레트를 여기로 등록」을 누른다. 바닥에 **팔레트 앞면 모서리 두 곳을 테이프로
+   표시**한다.
+4. 차를 손으로 곧게 2 m 쯤 뒤로 민다. **바퀴가 손으로 굴러가지 않으면 억지로 밀지 말고** 운영 화면을 끄고 원격조종으로 뺀 뒤, 운영
+   화면을 다시 켜서 차 위치를 잡는다(등록은 남는다. 밀리는지는 1 일차 ⑧ 에서 먼저 안다). 미는 것으로 고장이 걸리지는 않는다(모형 시험).
+5. 팔레트가 테이프에 그대로 있는지 본다. 끌려 움직였으면 **테이프에 다시 맞춰 놓는다**(다시 등록하지 않는다).
+6. 판정: 내려놓을 자리를 지도에서 찍고 [시작]을 누른다. 포크 끝이 팔레트 앞 5 cm 쯤에 오면 [정지]를 누르고, 포크마다 포켓의 왼쪽 틈과
+   오른쪽 틈을 잰다. (왼쪽 − 오른쪽) ÷ 2 가 옆 어긋남이다. 4 처럼 뒤로 빼고 한 번 더 한다.
+
+카메라로 찾는 등록(C)은 1 일차 촬영의 남은 오차가 20 mm 안일 때만 쓴다.
 
 ## 줄마다 짧은 주의
 

@@ -143,6 +143,24 @@ export function placeFields(status, item, pose, change = {}) {
   return { item, id, ...(item === "pallet" ? { kind } : {}), support, pose: [pose[0], pose[1], wrap(pose[2])] };
 }
 
+// The pallet on the forks, registered where the truck stands (plan 2026-12-17-register-on-forks): the depth as typed, cm.
+export function forksFields(status, text) {
+  const cm = typeof text === "number" ? text : Number.parseFloat(text);
+  if (!(cm > 0 && cm <= 100)) return null;
+  const p = placementOf(status);
+  return { item: "pallet", id: p?.pallet?.id ?? p?.pallet_id ?? "P1", forks: { depth_m: cm / 100 } };
+}
+// What the registration counts on: the SLAM's corrections taken to the insertion's end (the vehicle's `insert_follow`; a
+// vehicle that does not say has none). The bypass [시작] turns on by itself is not worth a warning before it.
+export function forksNote(status) {
+  const p = placementOf(status);
+  const text = p?.pallet?.forks ? "등록했습니다 · 다시 누르면 새로 등록합니다" : "45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요";
+  const f = status?.insert_follow;
+  if (f?.on || (f?.why === "d5_pocket_on" && p?.start_bypass?.includes("d5_pocket"))) return { tone: "", text };
+  const why = f?.why === "d5_pocket_on" ? "포켓 확인 우회를 켜야 들어가는 동안 위치를 보정합니다" : "들어가는 동안 위치 보정이 꺼져 있습니다";
+  return { tone: "bad", text: `${text} · 경고: ${why} · 포크가 크게 어긋날 수 있습니다` };
+}
+
 // ---------------------------------------------------------------- the judgement in words
 const REASON_TEXT = {
   outside_zone: "작업 구역 밖입니다", on_wall: "벽이나 물건과 겹칩니다", on_truck: "차와 너무 가깝습니다",
@@ -164,6 +182,7 @@ export function checkLine(status) {
   if (c.state === "checking") return { tone: "wait", text: "놓은 자리를 확인하고 있습니다" };
   if (c.state === "ok") return { tone: "ok", text: c.path?.length ? "갈 수 있습니다 · 예상 경로를 그렸습니다" : "놓을 수 있는 자리입니다" };
   if (c.state !== "bad") return null;
+  if (c.reason === "on_truck" && p.pallet?.forks) return { tone: "wait", text: "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요" };
   let why = REASON_TEXT[c.reason] ?? "쓸 수 없는 자리입니다";
   if (c.reason === "no_room_front") {
     why = c.item === "drop" ? "지게차가 팔레트를 내려놓고 빠질 자리가 부족합니다" : "지게차가 들어갈 앞자리가 부족합니다";
