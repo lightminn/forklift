@@ -4411,6 +4411,10 @@ class RealLoop:
             submit_check=(lambda q: self._operating_submit_refusal(q, now_ns)) if self.operating else None,
             submit_first=None if self.recognition is None else self._recognition_submit_refusal)
         self._submit_warnings(t)  # refusal bundle 2 (plan 2.1): on the mission the apply accepted
+        if self._stop_kind != "none" and core.commands.status == "accepted":
+            # a stop (the operator lost included) ends a preparation in ``commands.apply``; one still waiting for its
+            # planning map ends here the same way, before its pose is read or its SLAM wait goes on (Codex 2026-12-17)
+            core.commands.terminate("failed", t, "prepare:stopped" if self._stop_kind == "preempt" else "prepare:paused")
         self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1): after the batch's requests and the end's collection
         if self.fatal_source is not None:
             # 6a-2b (design 10.5): a source call made by the console's requests (relocalize, request_processed); the
@@ -6619,12 +6623,10 @@ class RealLoop:
     def _stale_wait_stage(self) -> bool:
         """Driving under a running mission, or standing with the permit off while one is prepared (lead 2026-12-17,
         ws1 job 29826: a pause of the SLAM's answers before the start cancelled the mission). Between the adoption and
-        the ARM the start's own retry waits (row 10). A STOP or the operator lost while standing ends the mission as
-        before, not this wait (Codex impl review)."""
+        the ARM the start's own retry waits (row 10)."""
         status, permit = self.core.commands.status, self.permit.state
         return (status == "running" and permit in (ra.READY, ra.DRIVING)) or (
-            status in ("accepted", "preparing") and permit == ra.OFF
-            and self.link.a.mode != "STOPPED" and self._lease_valid(int(self.clock())))
+            status in ("accepted", "preparing") and permit == ra.OFF)
 
     def _stale_wait_eligible(self) -> bool:
         """Plan 2.4: a stale answer may wait (rather than latch) -- the real source's epochs, driving under a running

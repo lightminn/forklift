@@ -156,8 +156,11 @@ def test_a_stop_or_a_lost_operator_before_the_planning_map_ends_the_wait_and_sta
     else:
         r.channels.disconnect("c1", "op")
         r.lease = None
-    r.tick(10)
-    assert r.loop._stale_wait is None and r.core.commands.status in ("idle", "cancelled", "failed")  # noqa: SLF001
+    r.tick(2)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("idle", "prepare:stopped")
+    assert r.permit.state == ra.OFF and r.loop._stale_wait is None  # noqa: SLF001
+    r.tick(100)
+    assert r.permit.state == ra.OFF and r.loop._stale_read is False, r.loop.records[-1]  # noqa: SLF001
     r.slam.auto = True
     r.tick(300)
     assert r.loop.fatal_source is None and r.loop._stale_read is False  # noqa: SLF001
