@@ -2383,6 +2383,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         # PR-c2 4b: the operating client's start warns what row 4b cannot free now (the synthetic HIL frees anyway)
         loop.inside_free_start_check = sources.client is Client.REAL
         arbiter.stop_evidence = lambda now: loop.physical_stop(now)
+        arbiter.unpowered = loop.disarmed_now
         if real_slam:
             # 6.1, 6: the session's start generation, before the first tick -- nothing is submitted before the
             # operator's confirmation (or a declaration) closes it

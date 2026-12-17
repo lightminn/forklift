@@ -75,6 +75,8 @@ class MapPlacement:
         """``item`` as it is now; the other one stays as the file has it (S10-A's own pose is never written there)."""
         it = self.pallet if item == "pallet" else self.drop
         self._kept[item] = None if it is None else {k: it[k] for k in ("id", "kind", "support", "pose") if k in it}
+        if it is not None and "forks" in it:
+            self._kept[item]["by"] = "forks"  # the camera's search width comes back with it
         if self._writer is not None:
             self._writer.put(self._kept)
 
@@ -120,14 +122,18 @@ class MapPlacement:
             return "stand_short", {}
         poses = [p for _, p in self._stood]
         (x, y, yaw), (spread_m, spread_rad) = median_pose(poses)
+        last = poses[-1]  # the correction the truck takes as it starts to move: how far the place was still moving
         ahead = float(loop.core.geometry.axle_to_fork_tip_m) - depth_m + self.size[0] / 2
         return None, {"pose": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw],
                       "forks": {"depth_m": depth_m, "stood_s": round(self._stood[-1][0] - self._stood[0][0], 2),
-                                "spread_m": round(spread_m, 4), "spread_rad": round(spread_rad, 5)}}
+                                "spread_m": round(spread_m, 4), "spread_rad": round(spread_rad, 5),
+                                "moving_m": round(math.hypot(last[0] - x, last[1] - y)
+                                                  + ahead * abs(math.remainder(last[2] - yaw, math.tau)), 4)}}
 
     def _stand(self, loop, t: float) -> None:
-        """The map poses of the stand going on, the newest ``FORKS_WINDOW_S``."""
-        rear = loop.rear_in_map()
+        """The map poses of the stand going on, the newest ``FORKS_WINDOW_S``, on the newest correction (what the
+        tracker keeps back at a stand is taken once the truck moves)."""
+        rear = loop.rear_received()
         if rear is None or loop.still_since_ns is None or loop.still_since_ns != self._stood_of:
             self._stood.clear()
         self._stood_of = loop.still_since_ns
@@ -210,7 +216,8 @@ class MapPlacement:
         if pallet is None:
             self.place_pallet(loop, None)
         else:
-            self.place_pallet(loop, pallet, source="map" if "pallet" in saved else "site")
+            by_hand = "pallet" in saved and saved["pallet"].get("by") != "forks"
+            self.place_pallet(loop, pallet, source="map" if by_hand else "site")
         for item, it in (("pallet", self.pallet), ("drop", self.drop)):
             if it is not None and item in saved:
                 it["restored"] = True  # put there in an earlier run: the page says so until it is placed again

@@ -233,6 +233,9 @@ class Arbiter:
         # standing) read inside observe() when config.external_stop; on_disarm(now) told of every DISARM taken
         self.stop_evidence = None
         self.on_disarm = None
+        # (now) -> whether the board says its drives are off (the real executor; None: not known): a truck pushed by
+        # hand then is no stop that failed (plan 2026-12-17-register-on-forks)
+        self.unpowered, self._pushed = None, False
         self.next_pick_allowed = False  # CT-2: the runner answers pick_request (welcome capabilities.next_pick)
         # the wall escape's approval handler ``(msg, now_mono) -> reason | None``, injected by the S6 bridge only;
         # None: escape_approve is unsupported (Isaac, every other back end -- standing-direction-rule design 4.2)
@@ -1033,9 +1036,14 @@ class Arbiter:
                 self.stopping_since = now_mono
             elif (now_mono - self.stopping_since >= self.config.not_stopped_s and self.mode != "STOPPED"
                   and waived is None):  # the time counts on while waived; the fault waits for the waiver to end
-                self.stop(now_mono, "not_stopped")  # a fault: the stop did not happen (B5)
+                if self.unpowered is not None and self.unpowered(now_mono):
+                    if not self._pushed:
+                        self._pushed = True
+                        self.events.append({"t": now_mono, "event": "moved_unpowered", "since": self.stopping_since})
+                else:
+                    self.stop(now_mono, "not_stopped")  # a fault: the stop did not happen (B5)
         else:
-            self.stopping_since = None
+            self.stopping_since, self._pushed = None, False
 
     def mission_stop_kind(self) -> str:
         """The stop the mission is given (B5 table, third column): it runs only in AUTO."""

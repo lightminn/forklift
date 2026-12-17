@@ -8,11 +8,11 @@ import pytest
 from forklift_core.live.real_placement import FORKS_STAND_S, median_pose
 from forklift_core.live.site_placements import PlacementWriter, read_placements
 
-from real_loop_rig import VEH
+from real_loop_rig import VEH, Path_, Plan
 from test_real_loop_console import ask
 from test_real_loop_recognition import PID
-from test_real_loop_u3b2 import rig as op_rig
-from test_real_placement import DROP, camera_rig, placed, status
+from test_real_loop_u3b2 import bypass_d5, rig as op_rig
+from test_real_placement import DROP, camera_rig, confirm_placed, placed, status
 
 DEPTH = 0.177
 
@@ -72,6 +72,27 @@ def test_the_median_of_the_stand_is_used_not_the_moment_of_the_press():
     for k in range(len(stand) - 20, len(stand)):  # the last second 5 cm and 1 deg off
         stand[k] = (stand[k][0], (rear[0] + 0.05, rear[1], rear[2] + math.radians(1.0)))
     assert forks(r)["pose"] == pytest.approx(centre(r, rear), abs=1e-6)
+
+
+def test_a_correction_the_stand_keeps_back_is_in_the_registered_pose():
+    """Codex round 1 P2-1: 25 mm is under what the tracker takes while standing, and is taken as the truck moves."""
+    r = stood(placed(op_rig(reloc=True)))
+    rear = r.loop.rear_in_map()
+    r.slam.correction = (0.0, 0.025, 0.0)
+    r.tick(150)  # 3 s: the newer half of the window and more
+    tr = r.loop._tracker()  # noqa: SLF001
+    if tuple(tr.applied[0]) == tuple(tr.received[0]):
+        tr.applied = ((0.0, 0.0, 0.0), *tr.applied[1:])
+    got = forks(r)
+    assert got["pose"] == pytest.approx(centre(r, (rear[0], rear[1] + 0.025, rear[2])), abs=1e-3)
+
+
+def test_a_place_still_moving_at_the_press_is_said():
+    r = stood(placed(op_rig(reloc=True)), 5.2)
+    assert forks(r)["forks"]["moving_m"] == 0.0
+    r.slam.correction = (0.0, 0.025, 0.0)
+    r.tick(20)  # 0.4 s of it: too short for the median, and what the truck would take as it starts to move
+    assert forks(r)["forks"]["moving_m"] == pytest.approx(0.025, abs=1e-3)
 
 
 def test_pressed_again_it_is_registered_anew_at_the_new_depth():
@@ -135,10 +156,11 @@ def test_it_comes_back_after_a_restart_and_not_on_another_map(tmp_path):
     assert r.loop.placement.close()
     saved, warning = read_placements(tmp_path, "map-1")
     assert warning is None
-    r2 = placed(op_rig(), saved=saved)
+    r2 = placed(camera_rig(), saved=saved)
     r2.loop.placement.restore(r2.loop)
     st = status(r2)
     assert st["placement"]["pallet"]["pose"] == pytest.approx(pose) and st["placement"]["pallet"]["restored"]
+    assert r2.loop.recognition.s.ranges.calls[-1][0] == "site"  # the camera looks as far as it did before the restart
     assert read_placements(tmp_path, "map-2")[0] == {}  # a map made again has another id: nothing is placed on it
 
 
@@ -156,4 +178,63 @@ def test_the_truck_pushed_back_by_hand_locks_nothing_and_keeps_the_registration(
     assert r.core.relocalize_generation() is None and r.loop.odom_continuous
     assert [w["kind"] for w in r.loop.warnings[warned:]] == []
     assert st["placement"]["pallet"]["pose"] == pytest.approx(pose)
-    assert r.loop.still_since_ns is not None and forks(r)["t"] == "ack"
+    # 0.1 m/s is 20 s of it: past the arbiter's 10 s of not standing, which locks a truck whose drives are on
+    assert st["mode"] == "PAUSED" and (speed > 0.2 or r.arbiter.events[-1]["event"] == "moved_unpowered")
+    bypass_d5(r)
+    r.tick(5)
+    assert confirm_placed(r)["t"] == "ack"
+    reply, _ = ask(r, "mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+    assert reply["t"] == "ack", reply
+
+
+def test_a_truck_that_rolls_with_its_drives_on_still_locks():
+    r = stood(placed(op_rig()))
+    r.arbiter.unpowered = lambda now: False
+    push(r, -0.1, 11.0)
+    assert status(r)["mode"] == "STOPPED"
+
+
+# --- stopped before the pockets to measure (the order sheet's row 9d) -----------------------------------------------
+def started(r):
+    """Confirm and submit, the rig's planner answering from where the truck stands to 10 cm before the face."""
+    rear, face = r.loop.rear_in_map()[0], r.loop.placement.pallet["pose"][0] - 0.6 / 2
+    r.plan = Plan(face - 0.1 - r.core.geometry.axle_to_fork_tip_m, face + 0.2 - r.core.geometry.axle_to_fork_tip_m)
+    r.plan.approach = Path_(rear, r.plan.approach.poses[-1][0])
+    bypass_d5(r)
+    r.tick(30)
+    assert confirm_placed(r)["t"] == "ack"
+    reply, _ = ask(r, "mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+    assert reply["t"] == "ack", reply
+
+
+@pytest.mark.parametrize("back_m", [0.0, 1.0])
+def test_stopped_on_the_approach_the_registration_stays_and_the_next_start_is_taken(back_m):
+    """The tips 30-15 cm before the face, where the sheet stops to measure; driven again pushed back or from there."""
+    r = stood(placed(op_rig()))
+    pose = forks(r)["pose"]
+    push(r, -0.3, 2.0 / 0.3)
+    r.tick(30)
+    started(r)
+    face = pose[0] - 0.6 / 2
+    for _ in range(4000):
+        r.tick()
+        gap = face - (r.loop.rear_in_map()[0] + r.core.geometry.axle_to_fork_tip_m)
+        if gap < 0.25:
+            break
+    assert r.core.ms.phase == "approach" and 0.2 < gap < 0.25 and not r.core.cargo.pocket_entered, r.core.commands.end_reason
+    r.say("stop")
+    r.tick(200)
+    st = status(r)
+    assert r.core.commands.status not in r.loop.MISSION_ACTIVE, r.core.commands.status
+    assert st["mode"] == "STOPPED" and st["placement"]["pallet"]["pose"] == pytest.approx(pose)
+    assert r.core.relocalize_generation() is None
+    assert ask(r, "rearm")[0]["t"] == "ack"
+    if back_m:
+        push(r, -0.3, back_m / 0.3)
+        r.tick(30)
+    started(r)
+    for _ in range(4000):
+        r.tick()
+        if r.core.cargo.pocket_entered or r.core.commands.status not in r.loop.MISSION_ACTIVE:
+            break
+    assert r.core.cargo.pocket_entered, (r.core.commands.status, r.core.commands.end_reason, r.core.ms.phase)
