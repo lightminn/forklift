@@ -208,8 +208,15 @@ def test_a_view_that_never_goes_out_ends_the_mission_with_its_reason(monkeypatch
 
     monkeypatch.setattr(rl, "RATE_HOLD_S", 2.0)
     r = rig()
-    monkeypatch.setattr(type(r.loop), "_view_unsent", lambda self: True)
     assert submit(r)["t"] == "ack"
+    put = r.loop.channels.put
+
+    def refuse(_to, msg, *a, **k):
+        if isinstance(msg, dict) and msg.get("t") == "real_status":
+            raise RuntimeError("channel")
+        return put(_to, msg, *a, **k)
+
+    r.loop.channels.put = refuse
     assert _ticks_until(r, lambda: r.core.commands.end_reason is not None, 600)
     assert r.core.commands.end_reason == "reverse_notice_unpublished" and not _armed(r)
 
@@ -310,3 +317,21 @@ def test_a_view_that_goes_out_on_the_last_tick_of_the_limit_gets_its_notice(monk
         assert r.core.commands.end_reason == "clock_rate_unverified" or r.core.commands.status != "running"
         return
     assert _ticks_until(r, lambda: _armed(r), 300), (r.core.commands.status, r.core.commands.end_reason)
+
+
+def test_the_notice_counts_from_the_recorded_time_the_view_went_out():
+    """Codex 2026-12-17: the record, the five seconds and the limit read one time, the one after the status went out."""
+    r = rig()
+    assert submit(r)["t"] == "ack"
+    put, late = r.loop.channels.put, {"ns": 0}
+    clock = r.loop.clock
+    r.loop.clock = lambda: clock() + late["ns"]
+
+    def slow(_to, msg, *a, **k):
+        put(_to, msg, *a, **k)
+        late["ns"] = int(5e6) if isinstance(msg, dict) and msg.get("case_a_view") else 0
+
+    r.loop.channels.put = slow
+    assert _ticks_until(r, lambda: any(x.get("t") == "case_a_view_published" for x in r.rows), 400)
+    out = next(x for x in r.rows if x.get("t") == "case_a_view_published")["mono_ns"]
+    assert r.loop._reverse_notice[1] == out  # noqa: SLF001

@@ -4027,12 +4027,14 @@ class RealLoop:
             self._status_results = n_results
             try:
                 self.channels.put(None, self.real_status(now_ns))  # 5c-1: the console's real fields (design 5)
+                out_ns, n_ = int(self.clock()), self._reverse_notice  # one time for the record, the notice and its limit
                 if view_key != self._view_sent and view_ is not None:
-                    self._emit({"t": "case_a_view_published", "mission_id": view_["mission_id"],
-                                "mono_ns": int(self.clock())})
+                    self._emit({"t": "case_a_view_published", "mission_id": view_["mission_id"], "mono_ns": out_ns})
+                    if n_ is not None and n_[0] == view_["mission_id"] and n_[1] is None:
+                        n_[1] = out_ns
                 self._view_sent = view_key
                 h_ = self._rate_hold
-                if h_ is not None and not h_[2] and now_ns - h_[1] <= RATE_HOLD_S * 1e9 \
+                if h_ is not None and not h_[2] and out_ns - h_[1] <= RATE_HOLD_S * 1e9 \
                         and self._arm_hold_reason(now_ns) == "reverse_notice_unpublished":
                     self._rate_hold = (h_[0], h_[1], True)  # out in time, the rest met: only its own seconds are left
             except Exception:  # noqa: BLE001 -- a status the console misses is not a reason to stop
