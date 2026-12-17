@@ -220,6 +220,7 @@ def test_a_start_25_cm_before_the_pallet_backs_off_and_comes_in(mcu_model, tmp_p
         rows = run.rows()
         path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path"]
         assert path and "case_a:approach_reverse" in path[0]["reasons"], _explain(run)
+        assert path[0]["planned_again"] is True, path[0]
         assert path[0]["reverse_m"] == pytest.approx(0.86, abs=0.1), path[0]
         assert done and min(xs) == pytest.approx(-path[0]["reverse_m"], abs=0.1), (min(xs), xs[-1], path[0], _explain(run))
         shown = _events(rows, "case_a_view_published")

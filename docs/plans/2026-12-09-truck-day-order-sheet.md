@@ -173,6 +173,9 @@ C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일
    합쳐 약 22 분에 끝나 귀환 도중에 끊길 수 있으니, Jetson `~/.config/forklift-operating/env` 의 `OPERATING_EXTRA` 에 `--duration-s 3600` 을 더한다.
 
 6. **시작 자리**: 출발점 뒤축에서 팔레트 중심까지 4.0 m. 자리가 안 나오면 3.6 m 이상. 손으로 놓은 오차는 옆 7 cm·방향 3° 안.
+   그보다 가까이 서 있어도 스스로 0.8–1.1 m 물러났다가 다시 들어간다. 출발 5 초 전에 화면에 '먼저 N m 후진'이 나오니 뒤에 사람이 없는지
+   본다. 뒤축 뒤로 **조사 때 지도에 담긴 빈 바닥이 1.1 m** 있어야 하고(차 뒤끝 여유까지 1.3 m 를 비운다), 모자라면 얼마나 모자란지와
+   차를 얼마나 밀지가 화면에 나온다.
 7. **바퀴 엔코더 끊김 세기(1 일차 원격조종 기록, 차 없이).** 보드가 바퀴 값을 한도보다 오래 못 읽으면 위치를 잃고 작업이 끝난다(모의 주행에서는
    모형 프로세스가 55 ms 멈춰 한 번 났다). 실차에서 얼마나 나는지 Jetson 에서 센다:
    `.venv/bin/python -c "$P; g=['ENCODER_GAP' in r['fault_flags'] for r in S]; d=[b['mcu_time_us']-a['mcu_time_us'] for a,b in zip(S,S[1:]) if a['boot_id']==b['boot_id']]; print('ENCODER_GAP', sum(b and not a for a,b in zip([False]+g,g)), '번, STATE 사이 최대', max(d)/1000, 'ms,', round(sum(d)/6e7,1), '분')" $R`
