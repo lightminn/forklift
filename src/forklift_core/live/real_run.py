@@ -372,7 +372,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
     # Transport plan PR-b (real_transport_core): the real truck's transport core -- the final goal's miss warned and
     # taken where it stands, the withdraw checked by the worker, plans asked on the applied correction's grid, and a
     # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
-    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
+    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) at one place,
+    # MissionCore.STOP_REPLANS_STAGE in one stage
     # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0). PR-c2: the
     # operating default is the full transport (--stop-at-lift for S10). 8.1 follow-up: a transport / return_home held
     # 1 s on an occupied cell is replanned from the measured pose, real_blocked_replans (5) per mission

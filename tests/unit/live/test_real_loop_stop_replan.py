@@ -86,6 +86,42 @@ def test_without_budget_the_stop_ends_the_mission_as_before():
     assert len(w) == 1 and not w[0].get("replan_asked")
 
 
+def cusp_to(xc, x1=1.5):
+    """A replan's answer: from where the truck stands to another missed cusp at ``xc``, then to ``x1``."""
+    return lambda pend: CuspPath(float(pend.rear[0]), xc, x1, 1 if xc > pend.rear[0] else -1, yaw_c=0.12 if xc > pend.rear[0] else -0.12)
+
+
+def test_stops_at_other_places_are_replanned_past_two_and_the_return_counts_its_own():
+    """ws1 29839 (2026-12-17): two cusps missed in the carry left the return none, and its first miss ended a mission
+    that was getting on. Two replans are one place's; a stage has six."""
+    r = transport_cusp()
+    r.stop_answers = [cusp_to(1.8), cusp_to(1.3), cusp_to(1.9)]  # every one 0.5 m or more from the last
+    run_until(r, lambda rec: r.core.ms.phase == "lower" or r.core.commands.status in ENDED)
+    assert r.core.ms.phase == "lower", r.core.commands.end_reason
+    rows = r.core.state["stop_replans"]
+    assert [x["status"] for x in rows] == ["success"] * 4 and r.core.stop_replans_used == 4
+    r.live_legs["return_home"] = lambda rear: CuspPath(float(rear[0]), 0.6, 0.0, -1, yaw_c=0.0)
+    assert r.core.stop_replans_left("return_home", (1.9, 0.0, 0.0)) and r.core.stop_replans_left("return_home", (9.0, 0.0, 0.0))
+
+
+def test_a_third_stop_at_the_same_place_ends_the_mission(monkeypatch):
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    for n, left in enumerate((0.45, 0.36, 0.27)):  # 9 cm on each time
+        inject(r, monkeypatch, "stalled",
+               when=lambda r_, left=left: r_.core.trackers["transport"].remaining_to_goal_m() < left)
+        run_until(r, lambda rec, n=n: len(r.stop_asked) == n + 1 or r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "mid_leg_stall")
+    assert len(r.stop_asked) == 2
+
+
+def test_a_stage_has_six_replans_whatever_the_places():
+    r = transport_cusp(options={"real_stop_replans_stage": 3})
+    r.stop_answers = [cusp_to(1.8), cusp_to(1.3), cusp_to(1.9)]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.end_reason == "cusp_off_tolerance" and len(r.stop_asked) == 3
+    assert MissionCore.STOP_REPLANS_STAGE == 6
+
+
 def test_the_replan_waits_at_most_the_grid_wait_from_its_first_need():
     """Codex PR-b round 14 P2-1 / round 15 P2-1: a worker that never answers -- the need's limit runs from its first
     need whatever the state, then grid_wait_timeout:stop_replan."""
@@ -268,7 +304,7 @@ def test_an_end_stall_is_the_endpoint_branchs_warning_and_arrival_never_a_replan
     assert [w["phase"] for w in warnings(r, "endpoint_off_tolerance")] == ["return_home"]
 
 
-def test_the_third_stop_of_a_mission_ends_it_when_two_replans_are_spent(monkeypatch):
+def test_a_third_stop_of_a_mission_at_a_third_place_is_replanned_too(monkeypatch):
     r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
     inject(r, monkeypatch, "stalled", when=lambda r_: r_.core.trackers["transport"].remaining_to_goal_m() < 0.45)
     run_until(r, lambda rec: len(r.stop_asked) == 1 or r.core.commands.status in ENDED)
@@ -278,8 +314,8 @@ def test_the_third_stop_of_a_mission_ends_it_when_two_replans_are_spent(monkeypa
     inject(r, monkeypatch, "stalled", phase="return_home",
            when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.6)
     run_until(r, lambda rec: r.core.commands.status in ENDED)
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "mid_leg_stall")
-    assert len(r.stop_asked) == 2
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert len(r.stop_asked) == 3
 
 
 def test_the_replan_is_submitted_only_on_a_stand(monkeypatch):

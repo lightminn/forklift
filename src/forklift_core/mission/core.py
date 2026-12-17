@@ -398,6 +398,7 @@ class MissionCore:
         # transport plan PR-b 4+0: the stop replan asked from the measured pose (``stop_replan``) and the mission's count
         self.stop_need: dict | None = None
         self.stop_replans_used = 0
+        self.stop_replans_at: list = []  # (phase, x, y) of each charged one
         # 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md): the blocked replans' count, the accumulated
         # occupied hold, the last blocked need's close (the next waits BLOCKED_RETRY_S) and the final goal hold's key
         self.blocked_replans_used = 0
@@ -11135,11 +11136,22 @@ class MissionCore:
 
     # --- transport plan PR-b 4+0: the stop replan from the measured pose -------------------------------------------
     STOP_REPLAN_PHASES = ("transport", "return_home")
+    STOP_REPLANS_STAGE = 6  # a stage's most (``real_stop_replans_stage``): no mission goes round for ever
+    STOP_PLACE_M = 0.30  # stops this near each other are the same place: the truck is not getting on
+
+    def stop_replans_left(self, phase: str, rear) -> bool:
+        """Whether a stop of ``phase`` at ``rear`` may still be replanned: ``real_stop_replans`` at one place and
+        ``STOP_REPLANS_STAGE`` in one stage (lead 2026-12-17: ws1 29839's carry left its return none)."""
+        most = int(getattr(self.options, "real_stop_replans", 0) or 0)
+        stage = int(getattr(self.options, "real_stop_replans_stage", self.STOP_REPLANS_STAGE))
+        own = [(x, y) for p, x, y in self.stop_replans_at if p == phase]
+        here = sum(math.hypot(x - float(rear[0]), y - float(rear[1])) <= self.STOP_PLACE_M for x, y in own)
+        return here < most and len(own) < stage
 
     def stop_replan(self, t: float, reason: str, stop: dict) -> bool:
         """The loop's held stop (a cusp miss or stall, off the path, a stall elsewhere) after its 5 s measured stand:
         True when a replan from the measured pose to the stage's final goal is taken on (the real transport core, a
-        planning worker, transport or return_home, ``real_stop_replans`` per mission not spent, none open). The plan is
+        planning worker, transport or return_home, ``stop_replans_left``, none open). The plan is
         asked by job_hold on the next ticks (the hold near the goal released first, standing) on the applied
         correction's grid, in one plan wait at most ``GRID_WAIT_S`` from now; False: the caller ends as before."""
         ms, options = self.ms, self.options
@@ -11147,7 +11159,7 @@ class MissionCore:
         if not (self.real_transport_core() and getattr(options, "grid_planning", False) and self.jobs is not None
                 and ms.phase in self.STOP_REPLAN_PHASES and ms.phase in self.trackers
                 and (open_ is None or open_.get("kind") == "blocked")
-                and self.stop_replans_used < int(getattr(options, "real_stop_replans", 0) or 0)):
+                and self.stop_replans_left(ms.phase, self.hooks.rear())):
             return False
         if open_ is not None:
             self._blocked_close(t, "superseded")  # 8.1 follow-up D4: the held stop takes over
@@ -11304,6 +11316,7 @@ class MissionCore:
                 self.blocked_replans_used += 1
             else:
                 self.stop_replans_used += 1
+                self.stop_replans_at.append((sn["phase"], float(rear[0]), float(rear[1])))
         newest_ = getattr(hooks, "grid_newest_s", None)
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),
@@ -13406,7 +13419,7 @@ class MissionCore:
                 self.commands.end_wait(t)
         self.grid_since = None
         self.release_replan_needed = None
-        self.stop_need, self.stop_replans_used = None, 0  # PR-b 4+0: per mission
+        self.stop_need, self.stop_replans_used, self.stop_replans_at = None, 0, []  # PR-b 4+0: per mission
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self.backoff_steer = None
         self.observe_failed_needed = None
