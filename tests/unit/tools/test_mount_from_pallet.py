@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -235,6 +236,7 @@ def test_the_lists_are_the_capture_tools_own():
 
 def test_a_copied_folder_is_judged_without_the_jetsons_password(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("JETSON_")}
+    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"  # the script's python3: this one
     got = subprocess.run(["bash", str(ROOT / "tools/hwday/jetson_mount_fit.sh"), "fit", str(tmp_path)], env=env,
                          capture_output=True, text=True)
     assert got.returncode == 2 and "판정 못 함" in got.stdout, got.stderr
