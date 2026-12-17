@@ -172,15 +172,62 @@ export function forksFields(status, text) {
 }
 // What the registration counts on: the SLAM's corrections taken to the insertion's end (the vehicle's `insert_follow`; a
 // vehicle that does not say has none). The bypass [시작] turns on by itself is not worth a warning before it.
+function followWarning(status) {
+  const f = status?.insert_follow;
+  if (f?.on || (f?.why === "d5_pocket_on" && placementOf(status)?.start_bypass?.includes("d5_pocket"))) return "";
+  return f?.why === "d5_pocket_on" ? "포켓 확인 우회를 켜야 들어가는 동안 위치를 보정합니다" : "들어가는 동안 위치 보정이 꺼져 있습니다";
+}
 export function forksNote(status) {
   const p = placementOf(status);
   const moving = p?.pallet?.forks?.moving_m ?? 0;
   const text = moving > 0.01 ? `등록했지만 차 위치가 ${Math.ceil(moving * 1000)} mm 바뀌는 중이었습니다 · 몇 초 뒤 다시 누르세요`
     : p?.pallet?.forks ? "등록했습니다 · 다시 누르면 새로 등록합니다" : "45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요";
-  const f = status?.insert_follow;
-  if (f?.on || (f?.why === "d5_pocket_on" && p?.start_bypass?.includes("d5_pocket"))) return { tone: "", text };
-  const why = f?.why === "d5_pocket_on" ? "포켓 확인 우회를 켜야 들어가는 동안 위치를 보정합니다" : "들어가는 동안 위치 보정이 꺼져 있습니다";
-  return { tone: "bad", text: `${text} · 경고: ${why} · 포크가 크게 어긋날 수 있습니다` };
+  const why = followWarning(status);
+  return why ? { tone: "bad", text: `${text} · 경고: ${why} · 포크가 크게 어긋날 수 있습니다` } : { tone: "", text };
+}
+
+// The gaps taped before the pockets (plan 2026-12-17-gap-correction), mm as typed: [left, right, the left tip to the
+// face, the right one]; the last two both or neither.
+const GAP_OK_MM = 20;
+const PLAY_M = { bundled: 0.092 }; // a pocket's width less the 55 mm blade: past it the fork's inner side meets the middle leg
+export function gapsFields(status, texts) {
+  const p = placementOf(status);
+  const [left, right, faceLeft, faceRight] = texts.map((t) => (String(t).trim() === "" ? null : Number(t)));
+  if (!p?.pallet || ![left, right].every((v) => v !== null && Math.abs(v) <= 300)) return null;
+  const faces = [faceLeft, faceRight].filter((v) => v !== null);
+  if (faces.length === 1 || !faces.every((v) => v > 0 && v <= 1000)) return null;
+  return { item: "pallet", id: p.pallet.id, gaps: { left_m: left / 1000, right_m: right / 1000,
+    ...(faces.length ? { face_left_m: faceLeft / 1000, face_right_m: faceRight / 1000 } : {}) } };
+}
+// Numbers typed at one stand (the vehicle's `still_serial`) say nothing once the truck has moved: the form drops them.
+export const gapsOfOldStand = (stand, status, texts) => texts.some((t) => String(t).trim() !== "") && (status?.still_serial ?? null) !== stand;
+export function gapsNote(status, texts) {
+  const note = gapsWords(status, texts);
+  const apart = placementOf(status)?.fork_spacing_m; // the turn is taken over it: a person sees when the truck's differs
+  return Number.isFinite(apart) ? { ...note, text: `${note.text} · 포크 중심 간격 ${(apart * 100).toFixed(1)} cm 기준` } : note;
+}
+function gapsWords(status, texts) {
+  const typed = gapsFields(status, texts);
+  if (typed) {
+    const { left_m: left, right_m: right } = typed.gaps;
+    const off = Math.abs(left - right) * 500;
+    // the outer walls only: half the difference says nothing of the forks' own spacing
+    if (left + right <= 0) return { tone: "bad", text: "두 포크가 포켓보다 넓게 벌어져 있습니다 · 포크 간격부터 맞추세요" };
+    if (Math.min(left, right) <= 0) return { tone: "bad", text: `옆 어긋남 ${off.toFixed(1)} mm · ${left < right ? "왼쪽" : "오른쪽"} 포크가 벽에 걸립니다 · 옮긴 뒤 다시 접근해 재세요` };
+    const play = PLAY_M[placementOf(status).pallet.kind];
+    if (play && left + right >= 2 * play) return { tone: "bad", text: "두 포크가 포켓보다 좁게 모여 있습니다 · 포크 간격부터 맞추세요" };
+    if (play && Math.max(left, right) >= play) return { tone: "bad", text: `옆 어긋남 ${off.toFixed(1)} mm · ${left > right ? "왼쪽" : "오른쪽"} 포크가 안쪽 받침에 걸립니다 · 옮긴 뒤 다시 접근해 재세요` };
+    return off <= GAP_OK_MM + 1e-6 ? { tone: "ok", text: `옆 어긋남 ${off.toFixed(1)} mm · ${GAP_OK_MM} mm 안입니다` }
+      : { tone: "bad", text: `옆 어긋남 ${off.toFixed(1)} mm · ${GAP_OK_MM} mm 를 넘습니다 · 옮긴 뒤 다시 접근해 재세요` };
+  }
+  const g = placementOf(status)?.pallet?.gaps;
+  const why = followWarning(status);
+  if (!g) return { tone: "", text: "포크 끝이 팔레트 앞 15–30 cm 일 때 멈추고, 왼쪽 포크의 바깥 틈과 오른쪽 포크의 바깥 틈을 재세요" };
+  const text = `팔레트를 ${Math.round(g.moved_m * 1000)} mm 옮겼습니다`;
+  if (!(g.tip_to_face_m > 0 && g.tip_to_face_m < 0.5)) return { tone: "bad", text: `${text} · 포크 끝이 팔레트 앞 ${Math.round(g.tip_to_face_m * 100)} cm 였습니다 · 앞에서 잰 값이 아니면 다시 재세요` };
+  if (g.moving_m > 0.01) return { tone: "bad", text: `${text} · 차 위치가 ${Math.ceil(g.moving_m * 1000)} mm 바뀌는 중이었습니다 · 다시 재고 누르세요` };
+  if (why) return { tone: "bad", text: `${text} · 경고: ${why}` };
+  return { tone: "", text: `${text} · 시작하면 물러났다가 다시 들어갑니다` };
 }
 
 // ---------------------------------------------------------------- the judgement in words
@@ -323,8 +370,13 @@ function stepOf(ctx) {
   }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
-  if ((status.mode === "STOPPED" || status.permit?.state === "LATCHED") && !startRearms(status)) {
-    return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
+  if (status.mode === "STOPPED" || status.permit?.state === "LATCHED") {
+    if (String(status.permit?.reason ?? "").endsWith("case_a:approach_reverse_in_d5_lead")) {
+      return step("rearm", 2, "팔레트가 너무 가까워 시작하지 못했습니다", { text: "차를 2 m 쯤 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
+    }
+    if (!startRearms(status)) {
+      return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
+    }
   }
   if (Number.isInteger(status.relocalize_generation)) {
     return step("relocalize", 2, "차의 위치를 다시 확인해 주세요", { text: "아래 '자세한 상태'의 재위치 확인을 누르세요", tone: "bad", more: true });

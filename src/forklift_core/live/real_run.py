@@ -1969,6 +1969,8 @@ def applied_value(prep, file: str, key: str):
             return float(v.wheel_rate_limit_rad_s)
         if key == "wheel_feedforward":
             return float(v.wheel_kff_duty_per_rad_s)
+        if key == "fork_spacing":
+            return float(v.fork_spacing_m)
         if key == "steering_control":
             return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
                     for k, x in dict(v.steering_control).items()}
@@ -2418,7 +2420,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             loop.operator_load = prep.operator_load
         # map placement (docs/plans/2026-12-17-map-placement.md): the last step that can fail, its writer a thread
         loop.placement = make_placement(cfg, bundle_root=prep.paths.bundle_root if operating else None,
-                                        map_id=prep.map_id, judge=placement_judge(prep) if operating else None)
+                                        map_id=prep.map_id, judge=placement_judge(prep) if operating else None,
+                                        fork_spacing_m=getattr(vehicle, "fork_spacing_m", None))
         if operating:
             loop.placement.restore(loop)
         # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew
