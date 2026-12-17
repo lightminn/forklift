@@ -70,7 +70,10 @@ WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
 OPERATOR_LOST = "wait:operator_lost"  # the lost operator is waited for, armed and standing (plan 2026-12-17)
-LIFT_STAGES = ("raise_pick", "lift", "lower")  # the stage's own ramp takes the forks to their height
+# after the operator's wait, no raise back here: the stage's own ramp takes the forks to their height, or (insert) the
+# forks are in the pocket and a raised pick's lost height is that stage's own failure
+NO_LIFT_BACK = ("raise_pick", "insert", "lift", "lower", "settle")
+LOWERING = ("lower", "settle")
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
@@ -6666,8 +6669,11 @@ class RealLoop:
                                   "mission_id": cmds.mission_id}
             self._emit({**self._operator_row, "time": float(t)})
             self.port.new_control_generation()  # no frame of the lost authority stays queued
-            if not again and self._lift_back is None:
+            if self._lift_back is None:
                 self._lift_back = {"height_m": self._measured_lift(), "sank_m": 0.0, "since": None}
+            elif self._lift_back["since"] is not None:  # lost again during the raise: its time is closed here
+                self._clock_without(self._lift_back["since"], t, now_ns)
+                self._lift_back.update(sank_m=0.0, since=None)
         self._cusp_withhold(now_ns)
         self._lift_sank(t)
         if not (w.resume and a.stop_confirmed and layer_stop is None and not self._stale_read
@@ -6681,12 +6687,18 @@ class RealLoop:
         self._clock_without(self._operator_row["time"], t, now_ns)
         a.end_operator_wait(now_ns / 1e9)
         self._operator_row_end(t, "resumed")
-        back = self._lift_back
-        if back is not None and back["sank_m"] > WAIT_LIFT_RISE_M and self.core.ms.phase not in LIFT_STAGES:
+        self._lift_back_begin(t)
+        return False
+
+    def _lift_back_begin(self, t: float) -> None:
+        """At the resume: the raise of forks that sank begins, or is not needed (or not this stage's)."""
+        back, lift, ms = self._lift_back, self._measured_lift(), self.core.ms
+        if ms.phase in LOWERING and lift is not None:
+            ms.lift_command = min(float(ms.lift_command), float(lift))  # on down from where they are, never up first
+        if back is not None and back["sank_m"] > WAIT_LIFT_RISE_M and ms.phase not in NO_LIFT_BACK:
             back["since"] = float(t)
         else:
             self._lift_back = None
-        return False
 
     def _clock_without(self, since: float, t: float, now_ns: int) -> None:
         """The work clock without [since, t]; a cusp stand counts from here."""
@@ -6700,7 +6712,7 @@ class RealLoop:
         """The holds keep the height measured now, so forks that creep down stay down: told once over 5 mm, and raised
         again at the resume (lead 2026-12-17). Not in the lowering, whose own stop settles a little further."""
         back, lift = self._lift_back, self._measured_lift()
-        if back is None or lift is None or back["height_m"] is None or self.core.ms.phase == "lower":
+        if back is None or lift is None or back["height_m"] is None or self.core.ms.phase in LOWERING:
             return
         back["sank_m"] = max(back["sank_m"], back["height_m"] - float(lift))
         if back["sank_m"] > WAIT_LIFT_RISE_M:
@@ -6716,6 +6728,7 @@ class RealLoop:
         lift = self._measured_lift()
         reached = lift is not None and back["height_m"] - float(lift) <= self.core.LIFT_REACH_M
         if not reached and t - back["since"] < self.core.LIFT_REACH_LIMIT_S:
+            self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:
             self.warn(t, "operator_wait_lift_not_restored", {

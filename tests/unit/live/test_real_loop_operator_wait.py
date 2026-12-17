@@ -151,6 +151,45 @@ def test_forks_going_down_in_the_lowering_are_no_warning():
     sink(r, 0.012)
     seconds(r, 0.5)
     assert not [w for w in r.loop.warnings if w["kind"] == "operator_wait_lift_sank"]
+    down = r.mcu.lift
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    sent = len(r.transport.sent)
+    r.tick(20)
+    assert drives(r, sent) and all(m.lift_m <= down + 1e-4 for m in drives(r, sent))  # on down, never up first
+
+
+def test_forks_that_sank_in_the_pocket_are_not_raised_there():
+    """A raised pick's insert has its own rule for a lost height (insert_lift_lost): no raise inside the pocket."""
+    r = at("insert")
+    r.arbiter.operator_wait = None
+    r.loop._lift_back = {"height_m": 0.1, "sank_m": 0.012, "since": None}  # noqa: SLF001
+    r.loop._lift_back_begin(1.0)  # noqa: SLF001
+    assert r.loop._lift_back is None  # noqa: SLF001
+
+
+def test_a_second_loss_during_the_raise_counts_its_time_once_and_sinking_afresh():
+    r = carrying()
+    cut(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    seconds(r, 0.5)
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    r.loop._wait_reason = "plan_wait"  # noqa: SLF001 -- what held before the loss does not hold the raise
+    sent = len(r.transport.sent)
+    seconds(r, 1.0)
+    assert all(m.lift_m == pytest.approx(r.core.ms.lift_command, abs=1e-4) for m in drives(r, sent)[5:])
+    began = r.loop._lift_back["since"]  # noqa: SLF001
+    r.mcu.lift = r.mcu.lift_target = r.loop._lift_back["height_m"]  # noqa: SLF001
+    cut(r)
+    again = r.loop._operator_row["time"]  # noqa: SLF001
+    assert [began, again] in r.core.commands.waits
+    seconds(r, 0.3)
+    assert r.loop._lift_back["sank_m"] < 0.005 and r.loop._lift_back["since"] is None  # noqa: SLF001
+    assert len([w for w in r.loop.warnings if w["kind"] == "operator_wait_lift_sank"]) == 1
 
 
 def test_twelve_seconds_without_the_operator_disarm_and_end():
