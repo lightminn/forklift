@@ -122,6 +122,15 @@ class RealCuspMonitor:
         self._obstacle_waiting = bool(owned) and bool(waiting)  # only the layer's snapshot / scan wait (swing run)
         self._end_hold = bool(end_hold)
 
+    def note_stand(self) -> None:
+        """docs/plans/2026-12-19-cusp-presteer.md 6: the loop's cusp presteer stage stands this leg (a tick that starts
+        with the stage installed) -- the stand is not a stall: the progress and mid windows, the end watch and the last
+        tick's end-hold mark (a leg switch's ``reset`` keeps it) start again after it."""
+        self._progress.clear()
+        self._clear_mid()
+        self._end = None
+        self._end_hold = False
+
     @property
     def obstacle_owned(self) -> bool:
         """The last tick's obstacle-side stand (``note_obstacle``): a release is not asked or taken on it."""
