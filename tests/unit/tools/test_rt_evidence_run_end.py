@@ -135,3 +135,28 @@ def test_a_run_that_never_left_its_start_is_told_from_one_that_stood_on_its_way(
                                                               "core:relocalize_required")
     assert (b["moved"], b["stood_s"], b["last_phase"], b["last_wait"]) == (True, 300.0, "return_home", "hold:obstacle")
     assert b["last_pose"] == [1.9, 0.3, 0.2]
+
+
+def test_a_run_s_frame_logs_are_written_in_memory_and_brought_back_to_its_folder(tmp_path, monkeypatch):
+    """A line the control loop's process writes must not wait for a disk (ws1 29978: 221 ms in one such write)."""
+    shm = tmp_path / "shm"
+    shm.mkdir()
+    monkeypatch.setattr(rt_evidence, "MEMORY", shm)
+    run = tmp_path / "run"
+    run.mkdir()
+    logs = rt_evidence.memory_folder(run)
+    assert logs.parent == shm
+    (logs / "writes.jsonl").write_text("1\n")
+    (logs / "accept.log").write_text("2\n")
+    rt_evidence.bring_back(logs, run)
+    assert (run / "writes.jsonl").read_text() == "1\n" and (run / "accept.log").read_text() == "2\n"
+    assert list(shm.iterdir()) == []
+    rt_evidence.bring_back(logs, run)  # a second close: nothing left to bring, no failure
+
+
+def test_a_host_without_the_memory_folder_writes_the_logs_where_it_did(tmp_path, monkeypatch):
+    monkeypatch.setattr(rt_evidence, "MEMORY", tmp_path / "none")
+    assert rt_evidence.memory_folder(tmp_path) == tmp_path
+    (tmp_path / "writes.jsonl").write_text("1\n")
+    rt_evidence.bring_back(tmp_path, tmp_path)
+    assert (tmp_path / "writes.jsonl").read_text() == "1\n"
