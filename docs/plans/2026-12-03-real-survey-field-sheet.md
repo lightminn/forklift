@@ -134,8 +134,11 @@ Jetson 이 켜지면 콘솔 서비스가 바로 뜨고, 그 뒤 systemd-timesync
 1. Jetson 에서 콘솔 서비스를 멈추고 조사 다리를 띄운다(보드와 포트를 서비스와 함께 쓸 수 없다). 묶음 뿌리는 운영 뿌리(`$SLAM_BUNDLE_ROOT`)이고, 현장 기록은 3 의 파일이다:
 
    ```bash
-   cd ~/forklift && S=$(.venv/bin/python tools/scan_service.py --print-scan-dir) && test -d "$SLAM_BUNDLE_ROOT" && systemctl --user stop forklift-console && PYTHONPATH=src .venv/bin/python tools/teleop_bridge.py --device /dev/forklift-mcu --bundle-root "$SLAM_BUNDLE_ROOT" --survey <이름> --site-record <현장 기록> --survey-socket $S/scan_sdk.sock --scan-socket $S/scan.sock
+   cd ~/forklift && S=$(.venv/bin/python tools/scan_service.py --print-scan-dir) && test -d "$SLAM_BUNDLE_ROOT" && systemctl --user stop forklift-console && PYTHONPATH=src .venv/bin/python tools/teleop_bridge.py --device /dev/forklift-mcu --bundle-root "$SLAM_BUNDLE_ROOT" --survey <이름> --site-record <현장 기록> --survey-socket $S/scan_sdk.sock --scan-socket $S/scan.sock --record ~/hwday/survey_teleop_<이름>.jsonl
    ```
+
+   `--record` 는 명령한 속도와 바퀴를 함께 남긴다(조사 기록에는 명령 속도가 없다). Claude 가 여기서 폐루프 저속 출발을 참고로 본다(큰 조향
+   절반 속도는 기본으로 켜져 있고, 안 움직이는 구간은 스스로 원래 속도로 돌린다, [계획](2026-12-18-swing-creep.md)). 손은 더 가지 않는다. 같은 이름의 파일이 있으면 다리가 거부하니 이름을 바꾼다.
 
    첫 줄에 `{"survey": ".../<이름>_s<n>/survey.jsonl"}` 이 나온다. 이 폴더가 빌드·등록의 `<조사 폴더>` 다. `mount is not measured` 줄이 없어야 한다(있으면 0-A 를 빠뜨린 것). 콘솔(수동 조종 탭)을 **강제 새로고침**(Ctrl+Shift+R; 브라우저가 옛 스크립트를 쥐고 있으면 조사 카드가 안 보인다)한 뒤 조사 카드에서 스캔 수가 늘어나는지 보고, 조종권을 잡고 차를 시작 T 에 맞춰 세운다.
 2. **[조사 시작]** 을 누른 뒤 카드가 `출발` 을 보일 때까지(5 초) 그대로 둔다.

@@ -445,6 +445,127 @@ def test_a_cusp_pending_on_the_watchs_last_tick_is_judged_as_one():
     assert r.hold and m.stop["reason"] == "cusp_pending", m.stop
 
 
+def test_a_stall_on_a_halved_swing_leg_gives_the_leg_back_its_creep_once_then_stops():
+    """docs/plans/2026-12-18-swing-creep.md (lead 2026-12-18): the first stall the watch would stop on a leg whose creep
+    was halved asks the core to give that leg its creep back (``swing_release`` True) -- no stop, the window starts
+    again; the same stall after it is the stop it always was."""
+    asked = []
+
+    def release(now_s, phase, tracker, by="stall_watch", since_s=None):
+        asked.append((round(now_s, 2), phase, int(tracker.leg_index), by))
+        return by == "stall_watch" and [a[3] for a in asked].count("stall_watch") == 1
+
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=release)
+    held = drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=400)
+    asked = [a for a in asked if a[3] == "stall_watch"]  # (the no-motion run asks too: refused here)
+    assert asked[0] == (3.0, "transport", 0, "stall_watch")
+    assert [r["t"] >= asked[0][0] + 2.0 - 1e-9 for r in m.records] == [True]  # no stop recorded at the release
+    assert held is not None and held - asked[0][0] >= 2.0 - 1e-9  # a whole window again before the stop
+    assert m.stop["reason"] == "stalled" and len(asked) == 2
+
+
+def test_an_end_stall_on_a_halved_leg_is_given_back_too_and_a_refusal_stops_as_before():
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: True)
+    assert drive(m, 1.0, Trk(remaining=0.03, cusp=False), lambda k: 0.97, speed=0.045, n=110) is None
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: False)
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3) is not None and m.stop["reason"] == "stalled"
+
+
+def test_no_release_is_asked_for_an_off_path_a_failure_or_a_cusp_no_progress():
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    assert tick(m, 1.0, Trk(remaining=0.2), off()).hold and m.stop["reason"] == "off_path"
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    assert drive(m, 1.0, Trk(remaining=0.04), lambda k: 0.58) is not None and m.stop["reason"] == "no_progress"
+    assert asked == []
+
+
+def test_a_release_taken_on_a_tick_whose_stall_is_withdrawn_is_cancelled_too():
+    """Codex impl round 1 P2-3: the loop turning this tick's output into a wait withdraws the stall decided on it --
+    a release the watch took on that same tick is withdrawn with it (``swing_cancel``), an older one is not."""
+    cancelled = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: True, swing_cancel=lambda: cancelled.append(1))
+    trk = Trk(remaining=0.3)
+    k = 0
+    while not cancelled and k < 200:
+        m.note_request(0.03, 0.3)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+        if m.released_this_tick():
+            m.withdraw_new_stall()
+        k += 1
+    assert cancelled == [1] and m.stop is None
+    m.withdraw_new_stall()  # a later withdrawal: nothing released on its tick
+    assert cancelled == [1]
+
+
+def test_a_leg_whose_wheels_do_not_move_across_the_loops_waits_is_asked_about_by_the_no_motion_run():
+    """Codex impl rounds 1-2 (P2-1, P2-2): a held tick every fifth (a snapshot wait) restarts the stall window, so it
+    never judges; the run sums the confirmed drive across them against the raw odometry -- 3 cm sent (2.5 s at
+    0.015 m/s with the waits) and no travel asks ``no_motion``, and a release restarts the stall window once."""
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    trk = Trk(remaining=0.3)
+    k = 0
+    while not asked and k < 300:
+        m.note_request(0.0 if k % 5 == 4 else 0.015, 0.3, held=k % 5 == 4)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+        k += 1
+    assert asked and asked[0][3] == "no_motion" and 2.4 <= asked[0][0] - 1.0 <= 2.6
+    assert m.released_this_tick() and m.stop is None
+
+
+def test_a_leg_that_moves_or_stands_for_an_obstacle_is_not_asked_about():
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    trk = Trk(remaining=0.3)
+    for k in range(300):  # it travels what it is sent
+        m.note_request(0.015, 0.3 + 0.015 * 0.02 * k)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3 + 0.015 * 0.02 * k))
+    m2 = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    m2.note_obstacle(True)
+    for k in range(300):
+        m2.note_request(0.015, 0.3)
+        tick(m2, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+    assert asked == []
+
+
+def test_the_wiring_passes_both_asks_whole_to_the_core_and_nothing_when_off():
+    """Codex impl round 3 P1-1: the run's calls take what the monitor gives (the reason and where its window began);
+    with the option off there are none -- the monitor asks nothing."""
+    from forklift_core.live.real_cusp import swing_hooks
+
+    got = []
+    core = SimpleNamespace(swing_creep_release=lambda *a: got.append(a) or False, swing_creep_cancel=lambda: None)
+    assert swing_hooks(lambda: core, False) == {}
+    m = RealCuspMonitor(replan_phases=REPLAN, **swing_hooks(lambda: core, True))
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3) is not None and m.stop["reason"] == "stalled"
+    assert [(a[3], round(a[4], 2)) for a in got] == [("no_motion", 1.0), ("stall_watch", 1.0)]
+    m.withdraw_new_stall()
+
+
+def test_the_layers_snapshot_wait_does_not_start_the_no_motion_run_over():
+    """Codex impl round 3 P2-1: the snapshot wait is a zero limit (an owned stand to the stall window) -- told apart
+    (``waiting``), the run goes on across it; a real obstacle's stand starts it over."""
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    trk = Trk(remaining=0.3)
+    for k in range(300):
+        wait = k % 5 == 4
+        m.note_request(0.0 if wait else 0.015, 0.3, held=wait)
+        m.note_obstacle(wait, waiting=wait)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+        if asked:
+            break
+    assert asked and asked[0][3] == "no_motion"
+    asked.clear()
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    for k in range(300):
+        wait = k % 5 == 4
+        m.note_request(0.0 if wait else 0.015, 0.3, held=wait)
+        m.note_obstacle(wait)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+    assert asked == []
+
 def test_a_window_phase_restarts_its_cusp_window_on_a_wait_and_withdraws_a_same_tick_no_progress():
     """2026-12-18 (approach stop replan, Codex plan r1 P2-3): the real A approach's cusp window restarts on a known
     wait and a ``no_progress`` decided on a tick the loop turned into a wait is withdrawn, as a replan phase's; without
