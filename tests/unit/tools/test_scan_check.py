@@ -284,8 +284,13 @@ def test_exactly_two_periods_with_a_half_ns_median_stays_in_the_stretch():
 
 
 def test_the_judge_prints_the_valid_share_as_info_without_changing_the_verdict(tmp_path, capsys):
-    sys.path.insert(0, str(REPO / "tools" / "hwday"))
-    import judge
+    # loaded from its path under its own name: tests/integration/mock_day/judge.py is also ``judge``, and whichever a
+    # worker imported first would otherwise stay in sys.modules
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hwday_judge", REPO / "tools" / "hwday" / "judge.py")
+    judge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(judge)
 
     feed, scans = accepted([frame(k) for k in range(40)])
     s = sc.summarize(scans, feed)

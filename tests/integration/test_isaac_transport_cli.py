@@ -1,6 +1,7 @@
 """The optional simulator launcher must expose usage without starting Isaac Sim."""
 
 import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -661,7 +662,9 @@ def test_s4_safety_stops_take_the_dwell_path_without_the_wheel_lock_and_record_t
     # The zero comes after the slew and the permission cap, last before the drive command.
     assembly = CORE.read_text()  # the command assembly moved to the mission core (M-a1 slice 5)
     slew = assembly.index("wheel_speed = slew_cap_stop(")  # its arithmetic: control/speed_chain.py (M-b4)
-    zero = assembly.index("if estop_holding or safety_hold or field_open_:\n                wheel_speed = 0.0")
+    # the zeroing line found by its text, not by its indentation (#1019 nested it one level deeper)
+    zero = assembly.index("if estop_holding or safety_hold or field_open_:")
+    assert re.match(r"\n[ ]+wheel_speed = 0\.0\n", assembly[assembly.index("\n", zero):])
     assert slew < assembly.index("cap = obstacle.get(\"permission_cap\")") < zero
     assert zero < assembly.index("drive = kin.command(wheel_speed, wheel_curvature)")  # 4a': the kinematics
     tree = ast.parse(source)
