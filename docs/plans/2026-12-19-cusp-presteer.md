@@ -183,3 +183,10 @@ truth heading error at the leg ends.
   wait every other tick the truck never moved) -- the hand-over only where this tick's motor steering (through the
   play compensation when on) is more than half the watch's tolerance (0.01 rad) from the watch's start: the trip it
   prevents; a snapshot wait mid-drive keeps its steering and rolls on as before.
+- Codex round 10 (the last round, lead 2026-12-19: P1 only, P2 with the decision to turn it on after the mock days):
+  P1 (outside the AUTO angles the frame's steering settles in first, so the trip check read the wrong target) -- the
+  check follows the core's `_real_play_target`: the contact side unknown counts as a trip, a wheel outside the AUTO
+  angles (with the settled band, read without touching `_settled`) goes through `settle_target`, then `motor_target`.
+  P2 left open: a residual steering error above 0.01 rad with a snapshot wait every other tick hands over on every
+  allowed tick, so the steering is held and the truck does not move (off moved 19.5 mm in 4 s). To be settled before
+  the option is turned on.

@@ -6681,7 +6681,19 @@ class RealLoop:
         if target_q is None or q is None or not math.isfinite(q):
             return True
         play = getattr(self.kin, "play", None)
-        motor_ = play.motor_target(target_q, q) if play is not None and play.active else float(target_q)
+        motor_ = float(target_q)
+        if play is not None and play.active:
+            if not play.contact_known:
+                return True  # the core's standing presteer target: not this loop's to predict
+            # Codex r10 P1: as the core's ``_real_play_target`` turns it -- a wheel outside the AUTO angles settles in
+            # (``outside_auto``'s test read without its ``_settled`` update), then the motor target past the play
+            from forklift_core.plant.real_play import SETTLE_BAND_RAD
+            lo, hi = play.comp.auto_angle_range
+            band = SETTLE_BAND_RAD if getattr(play, "_settled", False) else 0.0
+            w = play.wheel(q)
+            if not lo - band <= w <= hi + band:
+                motor_ = play.settle_target(motor_)
+            motor_ = play.motor_target(motor_, q)
         return abs(float(motor_) - float(self._axis["q0"])) > 0.5 * WAIT_STEER_MOVE_RAD
 
     def _stage_stale(self, st: dict) -> str | None:

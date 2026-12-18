@@ -324,3 +324,20 @@ def test_a_short_wait_on_the_steered_leg_with_the_steering_kept_rolls_on_as_befo
     k = len(r.transport.sent)
     r.tick()
     assert moving(drives_since(r, k))
+
+
+def test_the_trip_check_follows_the_play_settle_in_outside_the_auto_angles():
+    """Codex r10 P1: a wheel outside the AUTO angles -- the frame's steering settles in first (``settle_target``), so the
+    check reads that, not the bare motor target; without changing the play model's state."""
+    r = cusp_rig(PRESTEER)
+    calls = []
+    play = SimpleNamespace(active=True, contact_known=True, _settled=False,
+                           comp=SimpleNamespace(auto_angle_range=(-0.19, 0.19)),
+                           wheel=lambda m: float(m), settle_target=lambda t: calls.append(t) or 0.17,
+                           motor_target=lambda t, m: float(t))
+    # the frame's bare target 0.19 is within 0.01 of the watch's 0.1966; settled in to 0.17 it is not
+    r.loop.kin = SimpleNamespace(cfg=SimpleNamespace(steering=SimpleNamespace(angle=lambda k: 0.19)), play=play)
+    r.loop._measured_steering = lambda: 0.1966  # noqa: SLF001 -- past the AUTO angles
+    r.loop._axis = {"h0": 0.0, "q0": 0.1966, "end_pending": False}  # noqa: SLF001
+    assert r.loop._presteer_would_trip(0.3) and calls == [0.19]  # noqa: SLF001
+    assert play._settled is False
