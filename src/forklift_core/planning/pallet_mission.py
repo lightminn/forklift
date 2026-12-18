@@ -557,11 +557,11 @@ class MissionPlan:
 
 
 def _others_of(scenario, geometry) -> tuple:
-    """(the other pallets, the empty truck's parts, the loaded truck's)."""
+    """(the other pallets and the supports of a leg, by its name; the empty truck's parts; the loaded truck's)."""
     got = getattr(scenario, "others", None)
-    if got is None or not got.pallets:
-        return (), (), ()
-    return tuple(got.pallets), tuple(got.parts), (*got.parts, op.load_part(geometry))
+    if got is None:
+        return (lambda leg: ()), (), ()
+    return got.on, tuple(got.parts), (*got.parts, op.load_part(geometry))
 
 
 def _round(scenario, search, *a, even_failed: bool = False) -> PlanResult:
@@ -825,7 +825,7 @@ def _withdraw_on(start, length_m, obstacles, footprint, bounds, clearance_m, occ
                                np.empty(0), 0.0, 0),
                     {"pallet_outline_blocked": True, "pallet_pose": [float(v) for v in at_]})
         put_ = {} if others is None else op.judged([at_], ((half_, half_, float(pallet["width_m"]) / 2, 0.0),),
-                                                   others.pallets)
+                                                   others.under_load())
         on_ = put_.get("at_start", [])
         if on_:  # the load would be put down on another pallet
             return (PlanResult(False, "pallet_outline_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
@@ -834,7 +834,7 @@ def _withdraw_on(start, length_m, obstacles, footprint, bounds, clearance_m, occ
     goal = Pose2D(start.x_m - length_m * cos(start.yaw_rad), start.y_m - length_m * sin(start.yaw_rad), start.yaw_rad)
     plan = _straight_plan(start, goal, -1, obstacles, footprint, bounds, clearance_m, occupancy)
     if plan.success:
-        plan = op.straight(plan, *((others.pallets, others.parts) if others is not None else ((), ())))
+        plan = op.straight(plan, *((others.on("withdraw"), others.parts) if others is not None else ((), ())))
         if plan.success and pallet is not None and put_.get("close"):
             plan = op.merged(plan, replace(plan, other_pallets=put_))
         return plan, ({} if plan.success else {"blocking_pallets": list(plan.other_pallets["blocking"])})
@@ -1500,7 +1500,7 @@ def plan_transport_leg(
         deadline=op.sooner(deadline, limit),
         exit_prefix=keepout_exit_prefix(scenario, geometry, travel_config.clearance_m, exit_prefix),
         straight_props=scenario_props(scenario),
-    ), others, loaded, footprint, (start_rear, destination["predelivery"]), travel_config.clearance_m)
+    ), others("transport"), loaded, footprint, (start_rear, destination["predelivery"]), travel_config.clearance_m)
     if not search.success:
         return search
     tail = op.straight(_straight_plan(
@@ -1512,7 +1512,7 @@ def plan_transport_leg(
         scenario.bounds,
         config.clearance_m,
         occupancy,
-    ), others, loaded)
+    ), others("delivery"), loaded)
     if not tail.success:
         return tail
     return _append_straight(search, tail)
@@ -1670,7 +1670,7 @@ def redraw_docking(
     if not approach_clear(straight.poses):
         record["refused"] = "approach_collision"
         return None, record
-    straight = op.straight(straight, others, empty)
+    straight = op.straight(straight, others("approach"), empty)
     if not straight.success:
         return refused("approach", straight)
     end = pickup["approach"]
@@ -1715,7 +1715,7 @@ def redraw_docking(
         near_bounds,
         docking_clearance,
         grid,
-    ), others, empty)
+    ), others("insert"), empty)
     if not insert.success:
         return refused("insert", insert)
     extract = op.straight(_straight_plan(
@@ -1727,7 +1727,7 @@ def redraw_docking(
         near_bounds,
         0.0 if occupancy is not None else config.clearance_m,
         grid,
-    ), others, loaded)
+    ), others("extract"), loaded)
     if not extract.success:
         return refused("extract", extract)
     return {"approach": straight, "insert": insert, "extract": extract}, record
@@ -1811,7 +1811,7 @@ def plan_return_leg(
                            return_start_backoff_m, occupancy,
                            boxed_config=travel_config if return_start_backoff_boxed else None)
 
-    return _round(scenario, home, others, empty, footprint, (start_rear, return_to), travel_config.clearance_m,
+    return _round(scenario, home, others("return"), empty, footprint, (start_rear, return_to), travel_config.clearance_m,
                   even_failed=return_start_backoff_m > 0.0)
 
 
@@ -2085,7 +2085,7 @@ def plan_loaded_delivery(
         return _round(scenario, lambda also, limit: _transport_search(
             start_rear, destination["predelivery"], search_props + also, geometry.loaded_footprint, scenario.bounds, cfg,
             occupancy=grid, deadline=op.sooner(deadline, limit), exit_prefix=exit_, straight_props=props),
-            others, loaded, geometry.loaded_footprint, (start_rear, destination["predelivery"]), cfg.clearance_m)
+            others("transport"), loaded, geometry.loaded_footprint, (start_rear, destination["predelivery"]), cfg.clearance_m)
 
     transport = note("transport_search", transport_from(loaded_travel))
     if transport.status == "invalid_start" and occupancy is not None:
@@ -2094,13 +2094,13 @@ def plan_loaded_delivery(
         return _failed("transport", transport)
     tail = note("transport_straight", op.straight(
         _straight_plan(destination["predelivery"], destination["delivery"], 1, slot_props, geometry.loaded_footprint,
-                       scenario.bounds, config.clearance_m, grid), others, loaded))
+                       scenario.bounds, config.clearance_m, grid), others("delivery"), loaded))
     if not tail.success:
         return _failed("transport", tail)
     transport = _append_straight(transport, tail)
     withdraw = note("withdraw", op.straight(
         _straight_plan(destination["delivery"], destination["withdrawn"], -1, slot_props, geometry.unloaded_footprint,
-                       scenario.bounds, config.clearance_m, grid), others, empty))
+                       scenario.bounds, config.clearance_m, grid), others("withdraw"), empty))
     if not withdraw.success:
         return _failed("withdraw", withdraw)
     if return_to is None:
@@ -2112,7 +2112,7 @@ def plan_loaded_delivery(
         scenario.bounds, travel_config, occupancy=grid, deadline=op.sooner(deadline, limit), slot_props=slot_props,
         straight_clearance_m=config.clearance_m, backoff_m=return_start_backoff_m,
         backoff_boxed=return_start_backoff_boxed),
-        others, empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m,
+        others("return"), empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m,
         even_failed=return_start_backoff_m > 0.0))
     if not return_home.success:
         return _failed("return_home", return_home)
@@ -2252,7 +2252,7 @@ def plan_transport(
             approach_config,
             occupancy=grid_of("approach", occupancy),
             deadline=op.sooner(deadline, limit),
-        ), others, empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), approach_config.clearance_m),
+        ), others("approach"), empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), approach_config.clearance_m),
     )
     if not approach.success:
         return _failed("approach", approach)
@@ -2267,7 +2267,7 @@ def plan_transport(
             near_bounds,
             approach_config.clearance_m,
             grid_of("approach_straight", docking_grid),
-        ), others, empty),
+        ), others("approach"), empty),
     )
     if not approach_tail.success:
         return _failed("approach", approach_tail)
@@ -2288,7 +2288,7 @@ def plan_transport(
             near_bounds,
             docking_clearance,
             grid_of("insert", docking_grid),
-        ), others, empty),
+        ), others("insert"), empty),
     )
     if not insert.success:
         return _failed("insert", insert)
@@ -2306,7 +2306,7 @@ def plan_transport(
             # is added to the swelling (L3c seed 4: a prop beside the pallet).
             0.0 if occupancy is not None else config.clearance_m,
             grid_of("extract", docking_grid),
-        ), others, loaded),
+        ), others("extract"), loaded),
     )
     if not extract.success:
         return _failed("extract", extract)
@@ -2325,7 +2325,7 @@ def plan_transport(
             deadline=op.sooner(deadline, limit),
             exit_prefix=exit_,
             straight_props=props,
-        ), others, loaded, geometry.loaded_footprint, (pickup["extracted"], destination["predelivery"]), cfg.clearance_m)
+        ), others("transport"), loaded, geometry.loaded_footprint, (pickup["extracted"], destination["predelivery"]), cfg.clearance_m)
 
     transport = note("transport_search", transport_from(loaded_travel))
     if transport.status == "invalid_start" and occupancy is not None:
@@ -2347,7 +2347,7 @@ def plan_transport(
             scenario.bounds,
             config.clearance_m,
             grid_of("later", docking_grid),
-        ), others, loaded),
+        ), others("delivery"), loaded),
     )
     if not transport_tail.success:
         return _failed("transport", transport_tail)
@@ -2363,7 +2363,7 @@ def plan_transport(
             scenario.bounds,
             config.clearance_m,
             grid_of("later", docking_grid),
-        ), others, empty),
+        ), others("withdraw"), empty),
     )
     if not withdraw.success:
         return _failed("withdraw", withdraw)
@@ -2393,7 +2393,7 @@ def plan_transport(
             straight_clearance_m=config.clearance_m,
             backoff_m=return_start_backoff_m,
             backoff_boxed=return_start_backoff_boxed,
-        ), others, empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m,
+        ), others("return"), empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m,
             even_failed=return_start_backoff_m > 0.0),
     )
     if not return_home.success:

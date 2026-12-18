@@ -22,9 +22,11 @@ from person import Person, Stopped, console  # noqa: E402
 
 # (the pallet, its drop, a drop tried first that the map refuses), x m, y m, yaw deg: the world's first pallet is
 # MOCK_PALLET. The second is set down where the first one stood (2 m before the fork tips), its drop beside the first
-# one's by 1.1 m; nearer the block of the other side the truck has 0.1 m too little
+# one's by 1.1 m; nearer the block of the other side the truck has 0.1 m too little. A drop on something raised has three
+# more numbers: its height, and the size of what is there along and across the pallet, m (world.STANDS)
 TWO = json.loads(os.environ.get("MOCK_TWO_SPOTS",
                                 "[[[3.6,0,0],[3.5,-1.5,-90],[3.0,-1.5,-90]],[[3.6,0,0],[4.6,-1.5,-90]]]"))
+RAISED = any(len(job[1]) > 3 for job in TWO)
 PALLET_MISPLACED = [float(v) for v in os.environ.get("MOCK_MISPLACED", "0,0,0").split(",")]  # map minus true place
 
 
@@ -61,14 +63,17 @@ async def _again(p: Person, kind: str, fields, timeout: float = 60.0) -> dict:
         await asyncio.sleep(0.5)
 
 
-async def _carry(p: Person, n: int, pallet: list, drop: list, tried: list | None) -> None:
+async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None) -> None:
+    drop = _pose(spot)
     st = lambda: p.status or {}  # noqa: E731
     place = lambda: st().get("placement") or {}  # noqa: E731
     pid, did = place()["pallet_id"], place()["drop_id"]
     await p.press("place", item="pallet", id=pid, pose=[a + b for a, b in zip(pallet, _pose(PALLET_MISPLACED))])
 
+    on = {"surface_m": spot[3], "support_m": spot[4:6]} if len(spot) > 3 else {"surface_m": 0} if RAISED else {}
+
     async def put_drop(at: list) -> dict:
-        r = await p.press("place", item="drop", id=did, pose=at)
+        r = await p.press("place", item="drop", id=did, pose=at, **on)
         t0, seen = time.monotonic(), {}
 
         def judged() -> bool:
@@ -156,7 +161,7 @@ async def two(port: int, out: Path, log: dict) -> None:
         for n, (pallet, drop, *tried) in enumerate(TWO, 1):
             if n > 1:
                 await _set_down(p, _pose(pallet))
-            await _carry(p, n, _pose(pallet), _pose(drop), _pose(tried[0]) if tried else None)
+            await _carry(p, n, _pose(pallet), drop, _pose(tried[0]) if tried else None)
 
 
 def main() -> int:

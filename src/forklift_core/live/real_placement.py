@@ -12,11 +12,13 @@ import itertools
 import math
 import statistics
 from collections import deque
+from dataclasses import replace
 
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live import site_placements as sp
 from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.mission.targets import Pose
+from forklift_core.planning.other_pallets import Support, SupportsOnRoute
 from forklift_core.safety.pallet_permit import obb_overlap
 
 ITEMS = ("pallet", "drop")
@@ -37,12 +39,21 @@ def support_pose(pallet_pose, pallet_depth_m: float, depth_m: float) -> list:
     return [x + back * math.cos(yaw), y + back * math.sin(yaw), yaw]
 
 
-def stands_on(support: dict, xy) -> bool:
-    """Whether that point is over the support."""
-    x, y, yaw = support["pose"]
+def _over(xy, pose, depth_m: float, width_m: float) -> bool:
+    x, y, yaw = pose
     dx, dy = float(xy[0]) - x, float(xy[1]) - y
-    return (abs(math.cos(yaw) * dx + math.sin(yaw) * dy) <= support["depth_m"] / 2
-            and abs(-math.sin(yaw) * dx + math.cos(yaw) * dy) <= support["width_m"] / 2)
+    return (abs(math.cos(yaw) * dx + math.sin(yaw) * dy) <= depth_m / 2
+            and abs(-math.sin(yaw) * dx + math.cos(yaw) * dy) <= width_m / 2)
+
+
+def stands_on(support: dict, pose, size) -> bool:
+    """Whether a pallet of ``size`` (along, across its entry) there stands on that support: the middle of one is over the
+    other -- one shorter than half the pallet, in line with its entry face, is not under the pallet's middle."""
+    return (_over(pose, support["pose"], support["depth_m"], support["width_m"])
+            or _over(support["pose"], pose, *size))
+
+
+ENTRY_CUT_M = 0.05  # a pallet let down this much further in than its support's front edge is gone for all the same
 
 
 FORKS_STAND_S = 3.0   # the truck stands this long before the pallet on its forks is registered ...
@@ -229,7 +240,7 @@ class MapPlacement:
         for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
             if it is None or (item == "drop" and not put_down):
                 continue
-            here = [p for p in self.stands if stands_on(p, it["pose"])]
+            here = [p for p in self.stands if stands_on(p, it["pose"], self.size)]
             if item == "pallet" and any(p["surface_m"] == height for p in here):
                 continue  # the very one an earlier job put it on
             self.stands = [p for p in self.stands if p not in here]
@@ -240,6 +251,49 @@ class MapPlacement:
                     "id": next(n for n in (f"support-{k}" for k in itertools.count(1)) if n not in used),
                     "pose": support_pose(it["pose"], self.size[0], depth), "surface_m": height,
                     "depth_m": depth, "width_m": width}]
+
+    def _ahead_m(self, stand: dict, pallet) -> float:
+        """How much of a recorded support's front sticks out before the face of the pallet on it, ``ENTRY_CUT_M`` at most."""
+        x, y, yaw = (float(v) for v in stand["pose"])
+        face = [float(pallet[k]) - self.size[0] / 2 * f(float(pallet[2])) for k, f in ((0, math.cos), (1, math.sin))]
+        out = (face[0] - x) * math.cos(yaw) + (face[1] - y) * math.sin(yaw) + stand["depth_m"] / 2
+        return min(max(out, 0.0), ENTRY_CUT_M, stand["depth_m"] / 2)
+
+    def route_supports(self, loop):
+        """The supports for the plans of the job placed now (raised drop 5): the two it uses and what earlier jobs left,
+        one standing where the job's own is being that one. A pallet put up there earlier is picked off the very one it
+        was put on. None: none."""
+        own, out = [], []
+        for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
+            if it is None or not height > 0.0:
+                continue
+            role, same = "pick" if item == "pallet" else "drop", None
+            if item == "pallet":
+                same = next((p for p in self.stands if p["surface_m"] == height and stands_on(p, it["pose"], self.size)), None)
+            if out and height == out[0].height_m:  # put down on the very one it is picked off
+                s = out[0]
+                if stands_on({"pose": (s.x_m, s.y_m, s.yaw_rad), "depth_m": s.depth_m, "width_m": s.width_m}, it["pose"],
+                             self.size):
+                    out[0] = replace(s, role="pick+drop")
+                    own.append(it["pose"])
+                    continue
+            depth, width = self.support_size[item]
+            pose, ahead = support_pose(it["pose"], self.size[0], depth), 0.0
+            if same is not None:
+                pose, depth, width = (float(v) for v in same["pose"]), float(same["depth_m"]), float(same["width_m"])
+                ahead = self._ahead_m(same, it["pose"])
+            own.append(it["pose"])
+            out.append(Support(f"{item}_support", *pose, depth, width, height, role, ahead))
+        out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
+                        float(p["surface_m"])) for p in self.stands if not any(stands_on(p, at, self.size) for at in own)]
+        if not out:
+            return None
+        plan = None if loop.raised_lift is None else loop.raised_lift.plan
+        if self._lift_in is not None:
+            rides = self._lift_in.rides_m(plan)
+        else:
+            rides = 0.0 if plan is None else float(plan.carry_command_m - plan.sag_loaded_m - plan.contact_offset_m)
+        return SupportsOnRoute(tuple(out), rides, self.drop_m)
 
     def drop_overhang_m(self, pose) -> float | None:
         """How far the pallet put down at ``pose`` sticks out over the edge of the drop's support; None without one."""
@@ -260,7 +314,7 @@ class MapPlacement:
         """One put down earlier stands on the support that is there, else on the floor (Codex #1004 P1)."""
         put.pop("surface_m", None)
         for p in self.stands:
-            if stands_on(p, put["pose"]):
+            if stands_on(p, put["pose"], self.size):
                 put["surface_m"] = p["surface_m"]
 
     def _told_anew(self, loop, moved: bool) -> None:
@@ -284,7 +338,7 @@ class MapPlacement:
             gone = next(p for p in self.stands if p["id"] == msg["id"])
             self.stands = [p for p in self.stands if p is not gone]  # the operator took it away
             for p in self.put:
-                if stands_on(gone, p["pose"]):  # still on the map without it: on the floor there
+                if stands_on(gone, p["pose"], self.size):  # still on the map without it: on the floor there
                     self._stand_height(p)
             no_height = self._height_why((self._pick_at(self.pallet and self.pallet["pose"], self.chosen), self.drop_m))
             if no_height is not None:
@@ -643,7 +697,8 @@ class MapPlacement:
                         spots={"pallet": pallet, "drop": self.drop and self.drop["pose"]},
                         idle=loop.core.commands.status not in loop.MISSION_ACTIVE,
                         standing=loop.stand_since_ns is not None,
-                        put=[(p["id"], p["pose"]) for p in self.put if self.under.get(p["id"]) is None])
+                        put=[(p["id"], p["pose"]) for p in self.put if self.under.get(p["id"]) is None],
+                        supports=self.route_supports(loop))
         why, self.judge.failure = self.judge.failure, None
         if why is not None:
             loop.warn(t, "placement_check_failed", {"detail": why[1], "rev": why[0]}, key=("placement_check", why[0]))
@@ -708,7 +763,8 @@ class MapPlacement:
                                 "off": self._lift_off},
                 # raised drop 3: the same of the drop (0 the highest: the floor only), the supports' sizes, what stands there
                 "drop_height": {"chosen_m": self.drop_m, "max_m": self._max_drop, "off": self._lift_off},
-                "support_size": {k: list(v) for k, v in self.support_size.items()}, "stands": [dict(p) for p in self.stands] if rlp.RAISED_DROP else [],
+                "support_size": {k: list(v) for k, v in self.support_size.items()},
+                "stands": [dict(p) for p in self.stands] if rlp.RAISED_DROP else [],
                 "pallet": None if self.pallet is None else dict(self.pallet),
                 "drop": None if self.drop is None else dict(self.drop),
                 # D8: what was put down before; ``under``: the placed item that lies over it

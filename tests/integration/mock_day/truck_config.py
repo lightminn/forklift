@@ -117,7 +117,11 @@ def main() -> int:
     elif len(sys.argv) == 3 and sys.argv[1] == "s10":
         play_from_environment()
         truck = Truck(sys.argv[2])
-        truck.write_record(truck.full_record())
+        record = truck.full_record()
+        if any(len(job[1]) > 3 for job in json.loads(os.environ.get("MOCK_TWO_SPOTS", "[]"))):
+            # a raised drop's carry height held with the encoder read beside the tape, as the raised-drop HIL writes it
+            record["items"]["lift"]["hold"].append({"raised_cm": 24.0, "sag_cm_after_60s": 0.2, "state_lift_m": 0.24})
+        truck.write_record(record)
         (Path(os.environ["MOCK_DAY_BENCH"]).parent / "truck_s10.yaml").write_bytes(truck.record.read_bytes())
     else:
         print(__doc__, file=sys.stderr)
