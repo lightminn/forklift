@@ -3,7 +3,7 @@
 // thing to do next. Drawing is placement_draw.js, wiring placement_dom.js. A pose is [x, y, yaw] in the map: the
 // pallet's centre and the direction the truck drives in.
 import { screenToWorld, worldToScreen } from "./mapview.js";
-import { answerKey, checksKey, confirmWaitText, isSupport, liftSteps, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
+import { answerKey, checksKey, confirmWaitText, isSupport, liftSteps, liveSearchText, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
 import { OBSERVE_TEXT, observeOnlyNotice, recognitionOf, registeredPose } from "./realrecognition.js";
 
 export const ITEM_TEXT = { pallet: "팔레트", drop: "내려놓을 자리" };
@@ -301,11 +301,23 @@ export function checkLine(status, { direct = true } = {}) {
     return { tone: "wait", text: [`길을 찾고 있습니다 · ${s}초째`, s >= SEARCH_LONG_S
       ? "좁은 자리라 오래 걸리거나 안 될 수 있습니다 · 구역 끝이나 다른 팔레트에서 더 띄워 보세요" : ""].filter(Boolean).join(" · ") };
   }
-  if (c.state === "ok" && c.too_close) { // the numbers typed in the details start without the camera too
-    if (direct && c.pallets?.length) return { tone: "bad", text: `차에서 너무 가까워 먼저 물러나야 합니다 · ${behindText(c.pallets)}` };
-    return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
-      : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
+  if (c.state === "ok" && c.too_close && direct) { // the numbers typed in the details start without the camera too
+    if (c.pallets?.length) return { tone: "bad", text: `차에서 너무 가까워 먼저 물러나야 합니다 · ${behindText(c.pallets)}` };
+    return { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" };
   }
+  // mock day 30125: a way past the search's second step -- told, not refused; before the camera's green line, which says
+  // nothing of the way to the drop (Codex PR-1027 round 3 P2)
+  if (c.state === "ok" && c.hard_route) {
+    const to = moveText(c.easier);
+    const near = c.too_close ? "카메라 없이 바로 들어가기에는 너무 가깝습니다" : "";
+    if (c.unconfirmed) { // the check stopped there (lead 2026-12-18: within 30 s); the operator may still go
+      return { tone: "warn", text: ["길이 좁아 끝까지 찾지 않았습니다 · 갈 수 있는지 확인하지 못했고 출발해도 몇 분 늦거나 못 갈 수 있습니다",
+        to ? `내려놓을 자리를 ${to} 옮기기를 권합니다` : "벽·선반에서 1 m 넘게 띄우기를 권합니다", near].filter(Boolean).join(" · ") };
+    }
+    return { tone: "warn", text: ["갈 수 있습니다 · 길이 좁아 출발 뒤 길 찾기가 몇 분 늦거나 못 갈 수 있습니다",
+      to ? `내려놓을 자리를 ${to} 옮기면 빨리 찾습니다` : "벽·선반에서 1 m 넘게 띄우면 빨리 찾습니다", near].filter(Boolean).join(" · ") };
+  }
+  if (c.state === "ok" && c.too_close) return { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
   if (c.state === "ok") return { tone: "ok", text: c.path?.length ? "갈 수 있습니다 · 예상 경로를 그렸습니다" : "놓을 수 있는 자리입니다" };
   if (c.state !== "bad") return null;
   if (c.reason === "on_truck" && p.pallet?.forks) return { tone: "wait", text: "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요" };
@@ -410,7 +422,9 @@ function stepOf(ctx) {
     }
     // an approach that backs up: the panel with its warning is folded, so the card says it (the truck goes by itself)
     const back = reverseNow(status);
-    return step("run", 2, PHASE_TEXT[status.mission.phase] ?? "작업을 하고 있습니다", back ? { text: back, tone: "ask" } : {});
+    const look = liveSearchText(status); // the panel is folded: the card says the live search too (Codex PR-1027 P3)
+    const told = [back, look].filter(Boolean).join(" · ");
+    return step("run", 2, PHASE_TEXT[status.mission.phase] ?? "작업을 하고 있습니다", told ? { text: told, tone: "ask" } : {});
   }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
