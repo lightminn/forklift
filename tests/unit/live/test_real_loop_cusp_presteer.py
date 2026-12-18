@@ -290,3 +290,60 @@ def test_a_new_leg_is_judged_on_the_tick_after_a_switch_inside_follow():
     r.loop._pre_follow = ("transport", tr, tr.leg_index)  # noqa: SLF001
     r.loop._cusp_presteer_judge(t, req, 0.05 * tr.leg_ahead()[1], 0.0, False)  # noqa: SLF001
     assert r.core.backoff_steer is not None and r.core.backoff_steer["kind"] == "cusp"
+
+
+def steered_stage(r):
+    st = installed(r)
+    r.loop._axis = None  # noqa: SLF001
+    r.loop.play_standing = lambda: True
+    st["kappa_inv_m"] = 0.0
+    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001
+    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is None and st["outcome"] == "steered"  # noqa: SLF001
+    return st
+
+
+def test_a_wait_after_steered_hands_its_axis_watch_over_before_the_move():
+    """Codex r4 P1: the first move turned into a wait, whose axis watch is on -- a hand-over frame before any normal
+    DRIVE, even with the steering still within the tolerance."""
+    r = cusp_rig(PRESTEER)
+    st = steered_stage(r)
+    r.loop._axis = {"h0": 0.0, "q0": 0.004, "end_pending": False}  # noqa: SLF001
+    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) == ("hand", 0.0)  # noqa: SLF001
+    r.loop._axis = None  # noqa: SLF001
+    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is None and r.core.backoff_steer is st  # noqa: SLF001
+
+
+def test_a_dropped_first_move_waits_for_the_standstill_again():
+    """Codex r4 P2-2: not standing after ``steered`` with no moving DRIVE of the leg left to write (it was dropped
+    before its first byte) -- a wait frame, not a normal DRIVE that would skip the re-check."""
+    r = cusp_rig(PRESTEER)
+    st = steered_stage(r)
+    r.loop.play_standing = lambda: False
+    st["move_seq"] = 0x1234  # not in the book any more
+    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) == ("stop", 0.0)  # noqa: SLF001
+
+
+def test_a_first_success_past_the_limit_is_a_timeout():
+    """Codex r4 P2-4: the steering reaches the target only after 10 s -- ``timeout``, not ``steered``."""
+    r = cusp_rig(PRESTEER)
+    st = installed(r)
+    r.loop._axis = None  # noqa: SLF001
+    st["kappa_inv_m"] = 0.0
+    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001
+    assert r.loop._backoff_steer(st["since_s"] + 10.02, -0.05, False) is None  # noqa: SLF001
+    assert statuses(r) == ["install", "timeout"] and r.core.backoff_steer is None
+
+
+def test_a_stale_blocked_stage_gives_way_to_the_new_legs_judgement():
+    """Codex r4 P2-3: a blocked stage of an earlier path still in the slot -- cleared before the new path's first
+    request is judged, so that request installs the cusp stage on its own tick."""
+    r = cusp_rig(PRESTEER)
+    to_leg_switch(r)
+    tr = r.core.trackers["transport"]
+    t = r.loop._t(r.now)  # noqa: SLF001
+    r.core.backoff_steer = {"phase": "transport", "tracker": id(object()), "mission_id": r.core.commands.mission_id,
+                            "since_s": t, "count": 1, "kappa_inv_m": 0.0, "noted": []}
+    r.loop._measured_steering = lambda: Q_OFF  # noqa: SLF001
+    r.loop._pre_follow = ("transport", tr, tr.leg_index)  # noqa: SLF001
+    r.loop._cusp_presteer_judge(t, SimpleNamespace(status="tracking"), 0.05 * tr.leg_ahead()[1], 0.0, False)  # noqa: SLF001
+    assert r.core.backoff_steer is not None and r.core.backoff_steer["kind"] == "cusp"

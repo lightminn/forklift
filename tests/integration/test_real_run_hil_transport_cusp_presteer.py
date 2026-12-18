@@ -39,9 +39,10 @@ def judge_presteer(rows) -> None:
     frames = sorted(stage_of_frames(rows).values(), key=lambda pq: pq[1]["decided_ns"])
     # Codex plan r3 P2-7: a ``steer`` frame written as a DRIVE (a hold that replaced it carries the mark too), on a leg
     # after a cusp whose stage ended ``steered``, then a moving DRIVE of that phase
-    done = {(w["phase"], w["leg"]) for w in ws if w.get("status") == "steered" and int(w.get("leg", 0)) >= 1}
+    # (Codex r4 P2-5: by the stage's own install time -- a replanned path reuses its leg numbers)
+    done = {w["stage_s"] for w in ws if w.get("status") == "steered" and int(w.get("leg", 0)) >= 1}
     steering = [(ph, q) for ph, q in frames if q.get("purpose") == "drive" and (q.get("presteer") or {}).get("step")
-                == "steer" and (ph, q["presteer"]["leg"]) in done]
+                == "steer" and q["presteer"]["stage_s"] in done]
     assert steering, f"no steering DRIVE written for a leg after a cusp that ended steered: {sorted(done)}"
     stage = [q for ph, q in frames if q.get("presteer")]
     assert all(float(q["speed_mps"]) == 0.0 for q in stage), stage[:3]

@@ -11922,7 +11922,8 @@ class MissionCore:
         elif status in ("steered", "timeout", "ended"):
             sm_[{"steered": "steered", "timeout": "timeouts", "ended": "ended"}[status]] += 1
             sm_["stand_s"] += float(self.commands.work_elapsed(st["since_s"], t))
-        self.hooks.warn(t, "cusp_presteer", {"phase": st["phase"], "leg": int(st["leg"]), "status": status, **values},
+        self.hooks.warn(t, "cusp_presteer", {"phase": st["phase"], "leg": int(st["leg"]), "stage_s": float(st["since_s"]),
+                                             "status": status, **values},
                         key=(st["phase"], st["tracker"], int(st["leg"]), float(st["since_s"]), status))
 
     def _cusp_presteer_state(self) -> dict:
