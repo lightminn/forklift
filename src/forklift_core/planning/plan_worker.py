@@ -145,6 +145,11 @@ def near_kwargs(kwargs: dict) -> dict | None:
     return {**kwargs, **out} if out else None
 
 
+def _ladder(result) -> list:
+    """[status, expanded, max_expansions] of each plain ladder step a search took (``near_try``)."""
+    return [[str(a[1]), int(a[2]), int(a[7])] for a in (getattr(result, "search_attempts", None) or ())]
+
+
 def _out_of_time(result) -> bool:
     return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
@@ -189,7 +194,7 @@ def _run(name: str, payload: dict):
                 and {first, result.status} & set(payload.get("near_on", NEAR_ON)) else None)
         if near is not None:  # a far wall grown for its range is in the way: once more as it looks from near
             again, near_tight = fn(*payload["args"], **near), False
-            near_first = again.status
+            near_first, near_ladder = again.status, _ladder(again)
             near_late = _out_of_time(again)  # kept when the first answer stands: more time may help
             if again.status in payload.get("retry_on", ()):
                 again = fn(*payload["tight_args"], **(near_kwargs(payload["tight_kwargs"]) or payload["tight_kwargs"]))
@@ -197,10 +202,10 @@ def _run(name: str, payload: dict):
             if again.success:
                 result, tight, near_from = again, near_tight, first
             else:  # mock day 30125: what each try ended with, the answer's own status kept (only where a near grid is)
+                # ``late``: the near searches' own time ran out (the request's whole deadline is the answer's)
                 near_try = {"far": first, "far_tight": result.status if tight else None, "near": near_first,
                             "near_tight": again.status if near_tight else None, "late": bool(near_late),
-                            "ladder": [[str(a[1]), int(a[2]), int(a[7])]
-                                       for a in (getattr(again, "search_attempts", None) or ())]}
+                            "ladder": near_ladder, **({"tight_ladder": _ladder(again)} if near_tight else {})}
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
         from forklift_core.planning.path_compare import same_as_answer
