@@ -117,7 +117,7 @@ ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
 [ "${MOCK_TWO:-0}" != 0 ] && ONE=
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
-OPERATING_EXTRA=$ONE ${MOCK_OPERATING_EXTRA:-}
+OPERATING_EXTRA="$ONE ${MOCK_OPERATING_EXTRA:-}"
 OPERATING_PY=$HERE/truck_python.sh
 OPERATING_IMU=none
 OPERATING_RECORD_RECOGNITION=off
