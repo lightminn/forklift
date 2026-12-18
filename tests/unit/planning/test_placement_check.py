@@ -170,3 +170,34 @@ def test_a_pallet_put_down_behind_the_truck_that_takes_the_way_back_is_named():
     assert "too_close" not in pc.judge(**ask)
     got = pc.judge(**ask, put=[("P-2", (-0.65, 0.0, math.pi))])
     assert (got["state"], got["too_close"], got["pallets"]) == ("ok", True, ["P-2"])
+
+
+
+def test_a_support_with_no_way_round_is_told_in_seconds():
+    """The lead, 2026-12-18 (ws1 job 30117: a mission took 296 s to refuse such a placement): the screen's judgement
+    gives the ways round the pallets and supports its own short time, so a spot with none is told while the operator
+    is still at the map. The real truck's outline in the HIL scene: the conveyor under the pallet stands where the
+    floor job's transport drives on to the drop; a drop behind it is reached."""
+    import time
+
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    truck = SyntheticMissionGeometry(unloaded_footprint=Footprint(1.29, 0.17, 0.36), pallet_depth_m=0.6,
+                                     pallet_width_m=0.4, axle_to_fork_tip_m=1.29, carriage_limit_m=0.346,
+                                     insertion_reserve_m=0.016)
+    given = {**{k: v for k, v in scene((2.6, 1.4, 0.6, 0.4)).items() if k != "truck"}, "geometry": truck,
+             "planner": make_transport_planner_config(curvature_limit_inv_m=0.36),
+             "parts": [[0.944, 0.17, 0.36, 0.0], [1.29, 0.0, 0.0275, 0.095], [1.29, 0.0, 0.0275, -0.095]]}
+    conveyor = op.SupportsOnRoute((op.Support("pallet_support", 2.6, 0.0, 0.0, 0.6, 0.4, 0.13, "pick"),), 0.2275)
+    ask = {"spots": {"pallet": (2.6, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, "first": "pallet", "truck": TRUCK,
+           "home": TRUCK, "scene": given, "supports": conveyor}
+    assert pc.judge(**{**ask, "supports": None})["state"] == "ok"
+    began = time.monotonic()
+    got = pc.judge(**ask)
+    took = time.monotonic() - began
+    assert (got["state"], got["reason"], got["pallets"]) == ("bad", pc.PALLET_IN_WAY, ["pallet_support"]), got
+    assert took < 4 * pc.JUDGE_DETOUR_S, took  # other_pallets.DETOUR_S alone is 60 s
+    behind = pc.judge(**{**ask, "spots": {"pallet": (2.6, 0.0, 0.0), "drop": (1.0, -1.5, -math.pi / 2)}})
+    assert behind["state"] == "ok", behind

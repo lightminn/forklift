@@ -33,6 +33,11 @@ NO_ROUTE = {"approach": "no_route_to_pallet", "insert": "no_route_to_pallet", "e
             "return": "no_route_home", "return_home": "no_route_home"}
 STEP_M, REACH_M, HEADINGS = 0.05, 1.5, 16
 PATH_STEP_M = 0.10  # the preview path's sample spacing
+# the ways round the pallets put down and the supports, for the screen's judgement: all of one plan's together. A mission
+# gives them other_pallets.DETOUR_S; a spot with no way round them then took minutes to be told (ws1 job 30117: 296 s),
+# so this advice answers in seconds (a failed plan searches round them twice: 13 s on the laptop) and the mission, which
+# refuses nothing on it, still has its own time
+JUDGE_DETOUR_S = 5.0
 
 
 def _outline(geometry) -> Footprint:
@@ -130,12 +135,12 @@ def route_poses(plan) -> list:
 
 def others_of(put, geometry, parts, supports=None):
     """``put``: (name, (x, y, yaw)) of each pallet put down earlier; ``parts``: the empty truck's outline;
-    ``supports``: ``SupportsOnRoute``."""
+    ``supports``: ``SupportsOnRoute``. The ways round them get ``JUDGE_DETOUR_S``."""
     if not put and supports is None:
         return None
     return OthersOnRoute(tuple(OtherPallet(str(name), *(float(v) for v in pose), geometry.pallet_depth_m,
                                            geometry.pallet_width_m, PUT_ERROR_M, PUT_ERROR_DEG) for name, pose in put),
-                         tuple(tuple(q) for q in parts), supports=supports)
+                         tuple(tuple(q) for q in parts), budget_s=JUDGE_DETOUR_S, supports=supports)
 
 
 def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None,
