@@ -9494,13 +9494,16 @@ class MissionCore:
             return None
         return {"legs": len(sw_["applied"]), "ticks": int(sw_["ticks"]), "given_back": len(sw_["off"])}
 
-    def swing_creep_release(self, now_s: float, phase: str, tracker, by: str = "stall_watch") -> bool:
+    def swing_creep_release(self, now_s: float, phase: str, tracker, by: str = "stall_watch",
+                            since_s: float | None = None) -> bool:
         """The real cusp monitor's ask (lead 2026-12-18) -- before it stops a leg on a stall (``stall_watch``), or when
         3 cm of confirmed applied drive went by without a quarter of it in odometry across the loop's waits
         (``no_motion``, Codex impl round 1 P2-1): True -- and the leg keeps its quarter creep from here, with one
         ``swing_creep_stalled`` warning on the next tick -- when the option is on, the leg not given back yet, and at
         least half of the leg's moving ticks in the stall window sent less for the half (Codex impl rounds 1-2: a half
-        the slew or a cap made no difference to changed nothing); False otherwise (the stall stops as it would)."""
+        the slew or a cap made no difference to changed nothing) -- counted from ``since_s``, where the monitor's own
+        window or run began (Codex impl round 3 P2-2: a half before an obstacle's stand does not excuse the creep
+        after it); False otherwise (the stall stops as it would)."""
         from forklift_core.live.real_cusp import STALL_WINDOW_S
 
         if not getattr(self.options, "real_swing_creep", False) or phase not in self.STOP_REPLAN_PHASES:
@@ -9512,7 +9515,8 @@ class MissionCore:
         now_ = float(now_s)
         if leg_ in sw_["off"]:
             return False
-        moving_ = [less for tt, less in sw_["window"].get(leg_, ()) if now_ - tt <= STALL_WINDOW_S + 1e-9]
+        from_ = now_ - STALL_WINDOW_S - 1e-9 if since_s is None else max(float(since_s), now_ - STALL_WINDOW_S - 0.1)
+        moving_ = [less for tt, less in sw_["window"].get(leg_, ()) if tt >= from_ - 1e-9]
         less_n = sum(moving_)
         if less_n == 0 or 2 * less_n < len(moving_):
             return False
@@ -9617,6 +9621,8 @@ class MissionCore:
         steering_error = kin.steering_error(target_steering, actual_steering)
         wheel_speed = creep(requested_speed, steering_error, kin.creep_threshold_rad)
         swing_ = None
+        if getattr(options, "real_swing_creep", False):
+            self.swing_less_now = False  # this tick's drive sent less for the half (its DRIVE record, the HIL's proof)
         if getattr(options, "real_swing_creep", False) and self.ms.phase in self.STOP_REPLAN_PHASES:
             # docs/plans/2026-12-18-swing-creep.md: the swing loses less heading -- never faster than the creep, never
             # below the floor unless the creep was; a leg given its creep back keeps it, and the leg's last 5 cm (the
@@ -9689,8 +9695,9 @@ class MissionCore:
                 state["command_speed"] = 0.0
         if swing_ is not None and wheel_speed != 0.0 and wheel_curvature is not None:
             # whether the half sent less than the creep would have, through the same slew and caps
-            self._swing_creep_note(t, swing_[0], swing_[1], swing_[2] is not None
-                                   and abs(wheel_speed) < abs(float(swing_[3])) - 1e-9)
+            less_ = swing_[2] is not None and abs(wheel_speed) < abs(float(swing_[3])) - 1e-9
+            self._swing_creep_note(t, swing_[0], swing_[1], less_)
+            self.swing_less_now = less_
         if wheel_curvature is None:  # a latched refusal on an unknown steering: zero wheels, no curvature
             drive = kin.stopped(steering_command)
         else:

@@ -5992,8 +5992,14 @@ class RealLoop:
             # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2;
             # after the permission's branches, round 3 P2-1)
             owned_ = bool(obstacle_hold or obstacle_zero_ or layer_stop is not None) and not end_hold_
+            # docs/plans/2026-12-18-swing-creep.md (Codex impl round 3 P2-1): a zero limit that is only the layer
+            # waiting for its snapshot or a scan is told apart -- the swing creep's no-motion run goes on across it
+            waiting_ = (owned_ and not obstacle_hold and layer_stop is None
+                        and getattr(perm_, "why", None) in ("snapshot_installing", "scan_stale"))
             if end_hold_:
                 note_(owned_, end_hold=True)
+            elif waiting_:
+                note_(owned_, waiting=True)
             else:
                 note_(owned_)
         # 8.1 (Codex impl round 1 P2-1): the end watch's stop decided this tick makes its own zero request, which the
@@ -7658,6 +7664,8 @@ class RealLoop:
                   "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
                   "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
                   "echo_mcu_time_us": None if s is None else int(s.mcu_time_us)}
+        if kind == "drive" and getattr(self.core, "swing_less_now", False) and float(speed) != 0.0:
+            queued["swing_less"] = True  # docs/plans/2026-12-18-swing-creep.md: it sends less for the swing's half
         if kind == "hold":
             # bundle 5a (Codex impl r3 P2): which wait held it (e.g. layer:layer_overdue), so a record tells the
             # layer's own stop from a later one

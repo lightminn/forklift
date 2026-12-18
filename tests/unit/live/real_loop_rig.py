@@ -405,7 +405,7 @@ class Rig:
 
         tick = SimpleNamespace(
             slam_rear=slam_rear, speed=speed, steering=steering,
-            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(core_options),
+            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(core_options, loop_box),
             standing=lambda: bool(loop_box["loop"].core.slam.get("stop_now")),
             now_s=lambda: (self.now - 10_000 * MS) / 1e9)
         built = {}
@@ -893,12 +893,15 @@ class _NullHolds:
         pass
 
 
-def _cusp_monitor(core_options=None):
-    from forklift_core.live.real_cusp import RealCuspMonitor
+def _cusp_monitor(core_options=None, loop_box=None):
+    from forklift_core.live.real_cusp import RealCuspMonitor, swing_hooks
 
-    # the real assembly's (transport plan PR-a 3); PR-b 4+0: its replan phases with the transport core, as real_run
+    # the real assembly's (transport plan PR-a 3); PR-b 4+0: its replan phases with the transport core, as real_run;
+    # the swing creep's calls wired as real_run wires them (docs/plans/2026-12-18-swing-creep.md)
     on = bool((core_options or {}).get("real_transport_core"))
-    return RealCuspMonitor(replan_phases=("transport", "return_home") if on else ())
+    swing = bool((core_options or {}).get("real_swing_creep")) and loop_box is not None
+    return RealCuspMonitor(replan_phases=("transport", "return_home") if on else (),
+                           **swing_hooks(lambda: loop_box["loop"].core, swing))
 
 
 class _OkCheck:

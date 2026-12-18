@@ -43,6 +43,16 @@ SWING_RUN_M = 0.03  # docs/plans/2026-12-18-swing-creep.md: 3 cm confirmed (2 s 
 END_HOLD_S = 5.0
 
 
+def swing_hooks(core_of, on: bool) -> dict:
+    """docs/plans/2026-12-18-swing-creep.md: the monitor's two calls into the mission core (``core_of()``), as the run
+    and the loop rig both wire them -- none with the option off, so the monitor asks nothing (Codex impl round 3 P1-1)."""
+    if not on:
+        return {}
+    return {"swing_release": lambda now_s, phase, tracker, by="stall_watch", since_s=None:
+            core_of().swing_creep_release(now_s, phase, tracker, by, since_s),
+            "swing_cancel": lambda: core_of().swing_creep_cancel()}
+
+
 class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
@@ -68,7 +78,8 @@ class RealCuspMonitor:
         self.swing_release = swing_release
         self.swing_cancel = swing_cancel
         self._swing_released_tick = None
-        self._swing_run = None  # the no-motion run across the loop's waits: {"sent", "odom0", "last"}
+        self._swing_run = None  # the no-motion run across the loop's waits: {"sent", "odom0", "last", "since"}
+        self._obstacle_waiting = False
 
     def note_request(self, speed_mps: float, odom_travel_m: float, held: bool = False) -> None:
         """PR-b 4+0: once per loop tick before ``follow`` -- the confirmed applied drive speed (OutputBook's
@@ -89,12 +100,13 @@ class RealCuspMonitor:
         self._mid.clear()
         self._mid_last = None
 
-    def note_obstacle(self, owned: bool, end_hold: bool = False) -> None:
+    def note_obstacle(self, owned: bool, end_hold: bool = False, waiting: bool = False) -> None:
         """The loop's last tick: the obstacle side held the truck at zero (the permission's zero limit, its hold, or a
         layer stop). That stop is the layer's, not a cusp stall (the Isaac monitor's ownership branch): the progress
         window restarts after it (Codex PR-a independent round 1 P2-2). A tracker failure is still a stall.
         ``end_hold`` (8.1): the hold was decided by the leg end's slack -- not owned, watched by END_HOLD_S."""
         self._obstacle_owned = bool(owned)
+        self._obstacle_waiting = bool(owned) and bool(waiting)  # only the layer's snapshot / scan wait (swing run)
         self._end_hold = bool(end_hold)
 
     @property
@@ -131,12 +143,13 @@ class RealCuspMonitor:
         an obstacle's stand, a pause, a new leg start it over) against the raw odometry travel: 3 cm sent with under a
         quarter of it travelled asks the core (``no_motion``); a release restarts the stall window once -- the creep
         gets a whole window of its own -- and the run starts over either way, as it does when the wheels moved."""
-        if self._obstacle_owned or float(tracker.leg_remaining_m()) <= CUSP_NEAR_M + 1e-9:
+        if ((self._obstacle_owned and not self._obstacle_waiting)
+                or float(tracker.leg_remaining_m()) <= CUSP_NEAR_M + 1e-9):
             self._swing_run = None  # an obstacle's stand; the leg's last 5 cm, never halved (the core's own bound)
             return
         run = self._swing_run
         if run is None:
-            run = self._swing_run = {"sent": 0.0, "odom0": self._odom, "last": now_s}
+            run = self._swing_run = {"sent": 0.0, "odom0": self._odom, "last": now_s, "since": now_s}
         if self._written > 0.0:
             run["sent"] += self._written * min(max(now_s - run["last"], 0.0), MID_GAP_S)
         run["last"] = now_s
@@ -144,7 +157,7 @@ class RealCuspMonitor:
             return
         moved = abs(self._odom - run["odom0"])
         self._swing_run = None
-        if moved < STALL_RATIO * run["sent"] and self.swing_release(now_s, phase, tracker, "no_motion"):
+        if moved < STALL_RATIO * run["sent"] and self.swing_release(now_s, phase, tracker, "no_motion", run["since"]):
             self._swing_released_tick = self._ticks
             self._clear_mid()
 
@@ -278,7 +291,8 @@ class RealCuspMonitor:
         moved = abs(self._mid[-1][2] - self._mid[0][2])
         if (now_s - self._mid[0][0] >= STALL_WINDOW_S - 1e-9 and commanded >= STALL_COMMANDED_M - 1e-12
                 and moved < STALL_RATIO * commanded):
-            if self.swing_release is not None and self.swing_release(now_s, phase, tracker):
+            if self.swing_release is not None and self.swing_release(now_s, phase, tracker, "stall_watch",
+                                                                     self._mid[0][0]):
                 # the halved creep's leg goes back to its creep first: no stop, a whole window again (the same stall
                 # after it stops as before)
                 self._swing_released_tick = self._ticks

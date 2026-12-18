@@ -451,7 +451,7 @@ def test_a_stall_on_a_halved_swing_leg_gives_the_leg_back_its_creep_once_then_st
     again; the same stall after it is the stop it always was."""
     asked = []
 
-    def release(now_s, phase, tracker, by="stall_watch"):
+    def release(now_s, phase, tracker, by="stall_watch", since_s=None):
         asked.append((round(now_s, 2), phase, int(tracker.leg_index), by))
         return by == "stall_watch" and [a[3] for a in asked].count("stall_watch") == 1
 
@@ -526,4 +526,42 @@ def test_a_leg_that_moves_or_stands_for_an_obstacle_is_not_asked_about():
     for k in range(300):
         m2.note_request(0.015, 0.3)
         tick(m2, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+    assert asked == []
+
+
+def test_the_wiring_passes_both_asks_whole_to_the_core_and_nothing_when_off():
+    """Codex impl round 3 P1-1: the run's calls take what the monitor gives (the reason and where its window began);
+    with the option off there are none -- the monitor asks nothing."""
+    from forklift_core.live.real_cusp import swing_hooks
+
+    got = []
+    core = SimpleNamespace(swing_creep_release=lambda *a: got.append(a) or False, swing_creep_cancel=lambda: None)
+    assert swing_hooks(lambda: core, False) == {}
+    m = RealCuspMonitor(replan_phases=REPLAN, **swing_hooks(lambda: core, True))
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3) is not None and m.stop["reason"] == "stalled"
+    assert [(a[3], round(a[4], 2)) for a in got] == [("no_motion", 1.0), ("stall_watch", 1.0)]
+    m.withdraw_new_stall()
+
+
+def test_the_layers_snapshot_wait_does_not_start_the_no_motion_run_over():
+    """Codex impl round 3 P2-1: the snapshot wait is a zero limit (an owned stand to the stall window) -- told apart
+    (``waiting``), the run goes on across it; a real obstacle's stand starts it over."""
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    trk = Trk(remaining=0.3)
+    for k in range(300):
+        wait = k % 5 == 4
+        m.note_request(0.0 if wait else 0.015, 0.3, held=wait)
+        m.note_obstacle(wait, waiting=wait)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+        if asked:
+            break
+    assert asked and asked[0][3] == "no_motion"
+    asked.clear()
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    for k in range(300):
+        wait = k % 5 == 4
+        m.note_request(0.0 if wait else 0.015, 0.3, held=wait)
+        m.note_obstacle(wait)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
     assert asked == []

@@ -2252,7 +2252,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     from forklift_core.planning.geometry import Footprint
     from forklift_core.plant.port import RealPlantPort
     from forklift_core.plant.real_vehicle import RealOdometry
-    from forklift_core.live.real_cusp import RealCuspMonitor
+    from forklift_core.live.real_cusp import RealCuspMonitor, swing_hooks
     from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
     refused = assembly_refusal(prep, sources, events)
@@ -2303,9 +2303,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                replan_phases=REAL_REPLAN_PHASES,
                                # docs/plans/2026-12-18-swing-creep.md: a stall on a halved leg gives the leg its creep
                                # back first (the core answers False with the option off)
-                               swing_release=lambda now_s, phase, tracker: box["loop"].core.swing_creep_release(
-                                   now_s, phase, tracker),
-                               swing_cancel=lambda: box["loop"].core.swing_creep_cancel()),
+                               # (none with it off: the monitor asks nothing, Codex impl round 3 P1-1)
+                               **swing_hooks(lambda: box["loop"].core,
+                                             getattr(prep.paths, "swing_creep", "on") == "on")),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            play_standing=lambda: box["loop"].play_standing(),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)

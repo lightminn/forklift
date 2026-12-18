@@ -225,3 +225,16 @@ def test_the_watchs_release_warns_on_the_next_tick_and_a_cancel_withdraws_it():
     assert core.hooks.warned == []
     assert speed(core, 0.12, t=10.04) == pytest.approx(0.12 * CREEP_FACTOR)
     assert [(w[0], w[1]) for w in core.hooks.warned] == [(10.02, "swing_creep_stalled")]
+
+
+def test_a_half_before_where_the_monitor_began_counting_does_not_count():
+    """Codex impl round 3 P2-2: halved ticks before an obstacle's stand, then the plain speed after it -- the ask from
+    the run that began after the stand is refused."""
+    core, _ = make()
+    trk = core.trackers["transport"]
+    for k in range(50):
+        speed(core, 0.12, t=10.0 + 0.02 * k)  # halved, up to 10.98
+    for k in range(20):
+        speed(core, 0.12, curvature=0.0, t=11.1 + 0.02 * k)  # aligned after the stand: not halved
+    assert core.swing_creep_release(11.5, "transport", trk, "no_motion", 11.1) is False
+    assert core.swing_creep_release(11.5, "transport", trk, "no_motion", None) is True
