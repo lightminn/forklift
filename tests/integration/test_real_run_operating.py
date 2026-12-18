@@ -41,6 +41,7 @@ pytest.importorskip("websockets")
 
 from websockets.asyncio.client import connect  # noqa: E402
 
+import rt_evidence  # noqa: E402
 from fake_slam_bridge import FakeBridge  # noqa: E402
 from test_real_run_hil import Console, accept_rows, accepted, mcu_model  # noqa: E402,F401
 
@@ -362,8 +363,7 @@ class Operating:
                  recovery_state=None, raised_drop=False):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
-        self.writes_log = tmp_path / "writes.jsonl"
-        self.accept_log = tmp_path / "accept.log"
+        self.logs = rt_evidence.memory_folder(tmp_path)  # in memory while it runs; close() brings them to tmp_path
         master, slave = os.openpty()
         self.slave_name = os.ttyname(slave)
         self.model = subprocess.Popen([str(model), "--link-fd", str(master), "--hil-plant", "0",
@@ -451,6 +451,14 @@ class Operating:
         whole = text if text.endswith("\n") else text[:text.rfind("\n") + 1]
         return [json.loads(x) for x in whole.splitlines() if x.strip()]
 
+    @property
+    def writes_log(self):
+        return self.logs / "writes.jsonl"
+
+    @property
+    def accept_log(self):
+        return self.logs / "accept.log"
+
     def writes(self):
         if not self.writes_log.exists():
             return []
@@ -471,6 +479,8 @@ class Operating:
         if self._slave is not None:
             with contextlib.suppress(OSError):
                 os.close(self._slave)
+        rt_evidence.bring_back(self.logs, self.tmp)  # before a failed test's records are kept (tests/conftest.py)
+        self.logs = self.tmp
 
 
 def _motion_bytes(writes, since_ns=None):
