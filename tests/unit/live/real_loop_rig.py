@@ -788,7 +788,7 @@ class Rig:
                     from forklift_core.planning.path_compare import same_as_answer
 
                     same_ = same_as_answer(answer, self.jobs.submitted[pend.job - 1][1].get("same_as"))
-                    self.jobs.answers[pend.job] = (True, {"result": answer, "trace": [], **same_})
+                    self.jobs.answers[pend.job] = (True, {"result": answer, "trace": [], **same_, **self._extra()})
             elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
                 # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end,
                 # answered after ``live_leg_hold_ticks`` ticks (a worker that takes its time)
@@ -797,7 +797,7 @@ class Rig:
                     self._leg_held[pend.job] = held + 1
                 else:
                     self.jobs.answers[pend.job] = (True, {"result": self.live_leg(pend.phase, pend.rear),
-                                                          "trace": []})
+                                                          "trace": [], **self._extra()})
         return rec
 
     withdraw_blocked = None  # tests: stage -> True to answer that withdraw check as blocked
@@ -813,6 +813,11 @@ class Rig:
                                          np.empty(0), 0.0, 0),
                     "evidence": {"blocked_samples": 1, "samples": 2, "first_blocked": None, "first_blocked_m": 0.0}}
         return plan_worker._run("withdraw", payload)
+
+    answer_extras: list = []  # tests: what the worker adds to the next live leg / stop replan answers, in turn
+
+    def _extra(self) -> dict:
+        return self.answer_extras.pop(0) if self.answer_extras else {}
 
     live_legs: dict = {}  # tests: phase -> rear -> path, instead of the plan's straight stage path
     live_leg_hold_ticks = 0  # tests: the ticks a live leg's answer is held back
