@@ -11332,6 +11332,10 @@ class MissionCore:
         obstacle.setdefault("live_plans", []).append(
             {"phase": ms.phase, "time_s": p.t, "status": live.status, "turnaround": getattr(live, "turnaround", None),
              "async": True, "taken_s": float(t)})
+        if "near_try" in value:  # mock day 30125: a failed near try's own end, for the mission's result
+            state.setdefault("live_leg_tries", []).append(
+                {"phase": ms.phase, "asked_s": float(p.t), "taken_s": float(t), "status": live.status,
+                 "near_try": value["near_try"]})
         if ms.phase == "return_home":  # plan 2026-10-27 R6
             note_return_backoff(state, "live_leg", value.get("first_backoff"), False)
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
@@ -11552,7 +11556,8 @@ class MissionCore:
         sn = p.ctx["need"]
         live = value["result"]
         row = sn["row"]
-        row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status})
+        row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status,
+                                              **({"near_try": value["near_try"]} if "near_try" in value else {})})
         row.pop("blocking_pallets", None)  # the last answer's only
         if not live.success:
             names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")

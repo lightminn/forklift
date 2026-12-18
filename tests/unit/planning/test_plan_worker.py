@@ -8,6 +8,7 @@ job, a discard that restarts the worker), a dead worker fails the job it had, an
 import os
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -535,3 +536,35 @@ def test_a_withdraw_job_before_the_lower_also_checks_the_expected_pallet_outline
     assert out["evidence"]["pallet_outline_blocked"] is True
     assert pw._run("withdraw", {**payload, "pallet": pallet})["result"].success
     assert math.isfinite(pallet["pose"][0])
+
+
+def test_a_near_try_that_fails_says_what_each_try_ended_with(monkeypatch):
+    """Mock day 30125: the far grid said invalid_goal, the near search ran out of expansions, and only invalid_goal was
+    told. The answer keeps the first status; ``near_try`` tells the rest, each ladder step's status and expansions."""
+    def fake(*args, **kwargs):
+        if kwargs["occupancy"].occupied.any():
+            return SimpleNamespace(status="invalid_goal", success=False)
+        return SimpleNamespace(status="expansion_limit", success=False,
+                               search_attempts=((4, "expansion_limit", 12000, 0.1, 0.1, 0.1, 0.5, 12000, 0, 0),
+                                                (1, "expansion_limit", 48000, 0.1, 0.1, 0.1, 0.5, 48000, 0, 0)))
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", fake)
+    out = pw._run("leg", {"kind": "transport", "args": (), "kwargs": {"occupancy": _far_and_near()}})
+    assert out["result"].status == "invalid_goal" and "near_growth" not in out and "late" not in out
+    assert out["near_try"] == {"far": "invalid_goal", "far_tight": None, "near": "expansion_limit", "near_tight": None,
+                               "late": False, "ladder": [["expansion_limit", 12000, 12000],
+                                                         ["expansion_limit", 48000, 48000]]}
+
+
+def test_an_answer_without_a_near_try_or_with_a_taken_one_has_no_near_record(monkeypatch):
+    def fake(*args, **kwargs):
+        if kwargs["occupancy"].occupied.any():
+            return SimpleNamespace(status="invalid_goal", success=False)
+        return SimpleNamespace(status="success", success=True)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", fake)
+    taken = pw._run("leg", {"kind": "transport", "args": (), "kwargs": {"occupancy": _far_and_near()}})
+    assert taken["result"].success and "near_try" not in taken
+    plain = pw._run("leg", {"kind": "transport", "args": (),
+                            "kwargs": {"occupancy": replace(_far_and_near(), near=None)}})
+    assert not plain["result"].success and "near_try" not in plain

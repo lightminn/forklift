@@ -310,6 +310,9 @@ class RealSession:
         stops_ = (records.get("state") or {}).get("stop_replans") if isinstance(records, dict) else None
         if stops_:
             entry["stop_replans"] = list(stops_)  # PR-b 4+0: the mission's stop replans (asked, taken, timed out)
+        tries_ = (records.get("state") or {}).get("live_leg_tries") if isinstance(records, dict) else None
+        if tries_:
+            entry["live_leg_tries"] = list(tries_)  # mock day 30125: the live legs whose near try failed too
         blocked_ = (records.get("state") or {}).get("blocked_replans") if isinstance(records, dict) else None
         if blocked_:
             entry["blocked_replans"] = list(blocked_)  # 8.1 follow-up D6: the mission's blocked replans
