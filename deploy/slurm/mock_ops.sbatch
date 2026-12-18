@@ -12,6 +12,7 @@
 # runs without one come first.
 # MOCK_KIND as the day that left DIR had it (the pallet's size is in its registration).
 # After a failed step only the hub's end runs.
+# MOCK_OPERATING_EXTRA: more real_autonomy.py arguments for the operating run (e.g. --cusp-presteer on).
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
 # judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
 set -u
@@ -116,7 +117,7 @@ ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
 [ "${MOCK_TWO:-0}" != 0 ] && ONE=
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
-OPERATING_EXTRA=$ONE
+OPERATING_EXTRA=$ONE ${MOCK_OPERATING_EXTRA:-}
 OPERATING_PY=$HERE/truck_python.sh
 OPERATING_IMU=none
 OPERATING_RECORD_RECOGNITION=off
