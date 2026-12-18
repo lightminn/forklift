@@ -9,7 +9,7 @@ Jobs (each a module-level planner and a copy of its arguments):
 
 - ``plan_transport``: ``pallet_mission.plan_transport(*args, **kwargs)``; a ``trace`` list in the keyword
   arguments comes back filled.
-- ``leg``: ``plan_transport_leg`` or ``plan_return_leg``, then once more with the tight arguments when the first
+- ``leg``: ``plan_transport_leg``, ``plan_return_leg`` or ``plan_approach_leg``, then once more with the tight arguments when the first
   status is one of ``retry_on`` -- the caller's own fallback, run here so both share one deadline.
   These and ``plan_approach``, when they plan nothing on the obstacle grid, are asked once more on the
   grid's ``near`` one when it carries it (the real layer's: a far wall grown as from near); a path from it is named
@@ -181,7 +181,8 @@ def _run(name: str, payload: dict):
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),
                       **({} if not got.blocking_pallets else {"blocking_pallets": list(got.blocking_pallets)})}}
     if name == "leg":
-        fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg}[payload["kind"]]
+        fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
+              "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
         result = fn(*payload["args"], **payload["kwargs"])
         tight, first = False, result.status
         first_backoff = None

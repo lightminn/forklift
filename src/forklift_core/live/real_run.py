@@ -368,6 +368,9 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
             "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
             "real_blocked_backoff_m": 1.20,
+            # an A approach's held stop before the D5 lead is replanned as a transport's, to the same approach end
+            # (docs/plans/2026-12-18-approach-stop-replan.md; ws1 30116 ended on a 2.5 m reverse's cusp)
+            "real_approach_stop_replan": True,
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's
             # 1.5 m ended a pallet past about 2.7 m; mock day 2026-12-17)
             "known_approach_late_hold": True,
@@ -2294,7 +2297,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     tick = SimpleNamespace(slam_rear=slam_rear, speed=lambda: box["loop"].speed, steering=steering, kinematics=kin,
                            loaded=lambda: box["loop"].loaded(), cusp_holds=_NullHolds(),
                            # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
-                           cusp_monitor=RealCuspMonitor(replan_phases=REAL_REPLAN_PHASES),
+                           cusp_monitor=RealCuspMonitor(
+                               replan_phases=REAL_REPLAN_PHASES, window_phases=("approach",),
+                               window_open=lambda: box["loop"].core.approach_replan_open()),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            play_standing=lambda: box["loop"].play_standing(),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
@@ -2844,7 +2849,8 @@ LOOP_MODULES = (
     "forklift_core.perception.bundled_decision", "forklift_core.perception.bundled_pallet",
     "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",
     "forklift_core.perception.known_obstacles", "forklift_core.perception.near_field_tracking",
-    "forklift_core.perception.ransac_gpu", "forklift_core.planning.b_approach", "forklift_core.plant.port",
+    "forklift_core.perception.ransac_gpu", "forklift_core.planning.b_approach", "forklift_core.planning.path_compare",
+    "forklift_core.plant.port",
 )
 
 

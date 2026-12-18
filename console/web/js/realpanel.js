@@ -561,6 +561,8 @@ const WARN_TEXT = {
     : w.installed
       ? `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로로 바꿨습니다 (${Number(w.length_m).toFixed(1)} m)`
       : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status})${blockedWhy(w)} · 장애물이 치워지기를 기다립니다`),
+  // lead 2026-12-18: a stop replan's way that starts in reverse -- shown only, no wait or confirmation
+  stop_replan_reverse: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 다시 계획한 길로 후진으로 다시 출발합니다 (${Number(w.reverse_m).toFixed(2)} m)`,
   insert_margin_unknown: () => "포켓 여유를 알 수 없어 포크가 옆으로 어긋나도 멈추지 않습니다 · 들어갈 때 지켜봐 주세요",
   obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다${blockedWhy(w)} · ${blockedEnd(w.phase)}`,
   other_pallet_close: (w) => `다른 팔레트 ${(w.pallets ?? []).join(", ")} 가까이 지나는 경로입니다 · 계속 진행`,
@@ -609,7 +611,7 @@ const blockedEnd = (phase) => (phase === "return_home"
   ? "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내세요. 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
   : "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내고 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
-const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
+const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan", "stop_replan_reverse"]);
 const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it names a place: an earlier mission's is not this one's
 // docs/plans/2026-12-17-lift-by-drive-time.md 4: the fork height without the lift's encoder -- an estimate, never shown as
 // a measured height; a raised pick says when the pocket's room is smaller than the error.
@@ -640,6 +642,7 @@ export function runWarningRows(status) {
   list.forEach((w, i) => {
     if (w.kind === "placement_check_failed" && w.rev !== status.placement?.rev) return; // of a placing before this one
     if (!mine(w) || (LATEST_ONLY.has(w.kind) && last.get(w.kind) !== i)) return;
+    if (w.kind === "stop_replan_reverse" && w.phase !== status.mission?.phase) return; // its stage is over (Codex r2)
     const f = WARN_TEXT[w.kind];
     // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart
     const k = w.kind === "precondition_unmeasured" ? `${w.kind}:${w.file}:${w.key}`

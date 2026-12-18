@@ -45,7 +45,7 @@ END_HOLD_S = 5.0
 class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
-    def __init__(self, replan_phases=()) -> None:
+    def __init__(self, replan_phases=(), window_phases=(), window_open=None) -> None:
         self.stop: dict | None = None  # the stall being held (reason, errors), None when none
         self.records: list = []
         self._key = None
@@ -60,6 +60,13 @@ class RealCuspMonitor:
         self._ticks = 0  # monitor ticks so far (a stop's own tick: ``_stop_tick``)
         self._stop_tick = None
         self.replan_phases = tuple(replan_phases)
+        # 2026-12-18 (approach stop replan, Codex plan r1 P2-3): phases whose cusp window restarts on a known wait and
+        # whose same-tick ``no_progress`` is withdrawn, as a replan phase's, with PR-a's stop order kept (no off-path
+        # or end-stall ordering): the real A approach, whose cusp stop is replanned before the D5 lead
+        self.window_phases = tuple(p for p in window_phases if p not in self.replan_phases)
+        # ... and only while ``window_open()`` says so (Codex impl r2 P2: the core's approach_replan_open -- B, C, the
+        # option off and the D5 lead keep PR-a's window); None: always
+        self.window_open = window_open
 
     def note_request(self, speed_mps: float, odom_travel_m: float, held: bool = False) -> None:
         """PR-b 4+0: once per loop tick before ``follow`` -- the confirmed applied drive speed (OutputBook's
@@ -74,7 +81,12 @@ class RealCuspMonitor:
             self._progress.clear()
 
     def _replan_key(self) -> bool:
-        return self._key is not None and self._key[0] in self.replan_phases
+        return self._key is not None and self._windowed(self._key[0])
+
+    def _windowed(self, phase) -> bool:
+        if phase in self.replan_phases:
+            return True
+        return phase in self.window_phases and (self.window_open is None or bool(self.window_open()))
 
     def _clear_mid(self) -> None:
         self._mid.clear()
@@ -102,7 +114,7 @@ class RealCuspMonitor:
         (Codex PR-b round 24 P2)."""
         stop = self.stop
         reasons = ("stalled", "end_stall") + (("no_progress",) if stop is not None
-                                              and stop["phase"] in self.replan_phases else ())
+                                              and self._windowed(stop["phase"]) else ())
         if stop is not None and stop["reason"] in reasons and self._stop_tick == self._ticks:
             self.stop = None
             if self.records and self.records[-1].get("t") == stop["t"]:

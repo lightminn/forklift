@@ -1527,6 +1527,61 @@ def plan_transport_leg(
     return _append_straight(search, tail)
 
 
+def plan_approach_leg(
+    scenario: TransportScenario,
+    start_rear: Pose2D,
+    line_start: Pose2D,
+    line_end: Pose2D,
+    config: PlannerConfig | None = None,
+    *,
+    geometry: SyntheticMissionGeometry | None = None,
+    pickup_obstacle: Rectangle,
+    pickup_bounds: Bounds | None = None,
+    occupancy=None,
+    docking_occupancy=None,
+    deadline=None,
+    travel_config: PlannerConfig | None = None,
+) -> PlanResult:
+    """The approach alone from ``start_rear``: plan_transport's own approach -- the search to ``line_start`` (the
+    installed approach's final-straight start) on the unloaded footprint at its approach clearance, the target pallet
+    ``pickup_obstacle`` an obstacle, then the straight to ``line_end`` checked as plan_transport checks it -- for the real
+    truck's stop replan in the approach (docs/plans/2026-12-18-approach-stop-replan.md). ``travel_config`` is taken for
+    the leg job's common arguments and not used: plan_transport's approach searches on ``config``."""
+    del travel_config
+    geometry = geometry if geometry is not None else SyntheticMissionGeometry()
+    config = config if config is not None else make_transport_planner_config()
+    props = scenario_props(scenario)
+    search_props = scenario_props(scenario, **_keepout_of(geometry))
+    near_bounds = pickup_bounds if pickup_bounds is not None else scenario.bounds
+    approach_config = replace(config, clearance_m=min(config.clearance_m, geometry.approach_gap_m / 2))
+    others, empty, _ = _others_of(scenario, geometry)
+    search = _round(scenario, lambda also, limit: _search(
+        start_rear,
+        line_start,
+        search_props + [pickup_obstacle, *also],
+        geometry.unloaded_footprint,
+        near_bounds,
+        approach_config,
+        occupancy=occupancy,
+        deadline=op.sooner(deadline, limit),
+    ), others("approach"), empty, geometry.unloaded_footprint, (start_rear, line_start), approach_config.clearance_m)
+    if not search.success:
+        return search
+    tail = op.straight(_straight_plan(
+        line_start,
+        line_end,
+        1,
+        props + [pickup_obstacle],
+        geometry.unloaded_footprint,
+        near_bounds,
+        approach_config.clearance_m,
+        docking_occupancy if docking_occupancy is not None else occupancy,
+    ), others("approach"), empty)
+    if not tail.success:
+        return tail
+    return _append_straight(search, tail)
+
+
 def plan_docking_reapproach(
     scenario: TransportScenario,
     start_rear: Pose2D,
