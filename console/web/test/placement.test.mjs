@@ -429,6 +429,22 @@ test("refused for no room to back off, the page says how much room is missing an
   assert.doesNotMatch(near("stop", { case_a_no_room: { need_m: 0.86, push_m: 0.65 } }).text, /뒤로 민/);
 });
 
+test("a drop whose way in was hard to find is a warning with one easier move, never a refusal", () => {
+  // mock day 30125: the screen took (5.4, -1.5) after minutes of search, the live plan never found it
+  const s = base();
+  const plain = step(s);
+  s.placement.check.hard_route = true;
+  const line = checkLine(s);
+  assert.equal(line.tone, "warn");
+  assert.match(line.text, /갈 수 있습니다 · 길이 좁아 출발 뒤 길 찾기가 몇 분 늦거나 못 갈 수 있습니다 · 벽·선반에서 1 m 넘게 띄우면/);
+  assert.deepEqual([step(s).key, step(s).tone, step(s).buttons], [plain.key, plain.tone, plain.buttons]); // told, not blocked
+  s.placement.check.easier = [-0.8, 0];
+  assert.match(checkLine(s).text, /내려놓을 자리를 왼쪽으로 80 cm 옮기면 빨리 찾습니다/);
+  assert.doesNotMatch(checkLine(s).text, /1 m 넘게 띄우면/); // the move says it
+  s.placement.check.too_close = true; // a refusal of its own goes first
+  assert.equal(checkLine(s).tone, "bad");
+});
+
 test("a pallet too close to drive straight in is told where the camera has no part, not before", () => {
   const s = base();
   s.placement.check.too_close = true;

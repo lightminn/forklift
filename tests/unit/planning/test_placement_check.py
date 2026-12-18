@@ -202,3 +202,75 @@ def test_a_support_with_no_way_round_is_told_in_seconds():
     behind = pc.judge(**{**ask, "spots": {"pallet": (2.6, 0.0, 0.0), "drop": (1.0, -1.5, -math.pi / 2)}})
     assert behind["state"] == "ok", behind
     assert pc.others_of([], truck, given["parts"], conveyor).budget_s is None  # a mission planned with it has its own
+
+
+# docs/plans/2026-12-17-far-growth-replan.md, mock day 30125: a drop the screen took whose way in needed the search past
+# its second ladder step is told as hard, with one move away from what stands beside its last straight.
+def _judge_scene(*boxes):
+    return {k: v for k, v in scene(*boxes).items() if k != "truck"}  # the judge's scene: the truck is its own argument
+
+
+def _plan(*attempt_counts):
+    from types import SimpleNamespace
+    legs = [SimpleNamespace(search_attempts=tuple(("success" if i == n - 1 else "expansion_limit",) for i in range(n)))
+            for n in attempt_counts]
+    return SimpleNamespace(success=True, transport=legs[0] if legs else None, blocking_pallets=())
+
+
+@pytest.mark.parametrize("attempts, hard", [(0, False), (1, False), (2, True), (8, True)])
+def test_a_route_is_hard_past_the_first_plain_ladder_step(attempts, hard):
+    """The margin rung is not in ``search_attempts``; the first plain one is one entry (5.0 m of the calibration, 12 s)."""
+    assert pc.hard_route(_plan(attempts)) is hard
+
+
+def test_the_easier_move_goes_sideways_away_from_a_shelf_beside_the_last_straight():
+    """A shelf at x 4.7-5.0 beside the way in to a drop at (4.5, -1.5) facing -y, behind its predelivery pose: the move
+    is along the drop's lateral axis (x), away from the shelf, until 1.0 m of the drop's centre is clear."""
+    s = scene((4.85, 1.8, 0.3, 1.2))  # y 1.2 .. 2.4, behind the predelivery pose
+    move = pc.easier_move((4.5, -1.5, -math.pi / 2), geometry=GEOMETRY, bounds=BOUNDS, occupancy=s["occupancy"])
+    assert move is not None and move[1] == 0.0 and -0.85 <= move[0] <= -0.7  # 4.7 - 1.0 = 3.7: about 0.8 m left
+
+
+def test_no_easier_move_when_both_sides_are_close_or_none_is_needed():
+    narrow = scene((2.95, 0.0, 0.3, 5.0), (4.85, 0.0, 0.3, 5.0))  # 1.6 m between the two walls: no 1 m each side
+    assert pc.easier_move((3.9, -1.5, -math.pi / 2), geometry=GEOMETRY, bounds=BOUNDS,
+                          occupancy=narrow["occupancy"]) is None
+    assert pc.easier_move((3.0, -1.5, -math.pi / 2), geometry=GEOMETRY, bounds=BOUNDS,
+                          occupancy=scene()["occupancy"]) is None  # 2 m clear already: nothing to move
+
+
+def test_the_judgement_keeps_ok_and_adds_the_hard_route_and_the_checked_easier_move(monkeypatch):
+    s = _judge_scene((4.85, 1.8, 0.3, 1.2))
+    calls = []
+
+    def route(pallet, drop, truck, home, **kw):
+        calls.append((tuple(drop), kw.get("deadline")))
+        plan = _plan(8 if len(calls) == 1 else 1)
+        return {"item": None, "state": "ok", "reason": None, "move": None, "path": [[0.0, 0.0, 1]]}, plan
+
+    monkeypatch.setattr(pc, "check_route", route)
+    got = pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.5, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK,
+                   home=TRUCK, scene=s)
+    assert got["state"] == "ok" and got["hard_route"] is True
+    assert got["easier"] == pc.easier_move((4.5, -1.5, -math.pi / 2), geometry=GEOMETRY, bounds=BOUNDS,
+                                           occupancy=s["occupancy"])
+    assert calls[0][1] is None and calls[1][1] is not None  # the move's own check is bounded
+    assert calls[1][0][1] == -1.5 and calls[1][0][0] == pytest.approx(4.5 + got["easier"][0])
+
+
+def test_an_easier_move_whose_own_route_is_hard_or_fails_is_not_offered(monkeypatch):
+    s = _judge_scene((4.85, 1.8, 0.3, 1.2))
+    answers = iter([_plan(8), _plan(3)])
+    monkeypatch.setattr(pc, "check_route", lambda *a, **k: (
+        {"item": None, "state": "ok", "reason": None, "move": None, "path": []}, next(answers)))
+    got = pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.5, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK,
+                   home=TRUCK, scene=s)
+    assert got["hard_route"] is True and "easier" not in got
+
+
+def test_an_easy_route_has_neither_field(monkeypatch):
+    monkeypatch.setattr(pc, "check_route", lambda *a, **k: (
+        {"item": None, "state": "ok", "reason": None, "move": None, "path": []}, _plan(1)))
+    got = pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK,
+                   home=TRUCK, scene=_judge_scene())
+    assert "hard_route" not in got and "easier" not in got

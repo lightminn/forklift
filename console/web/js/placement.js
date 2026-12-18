@@ -306,6 +306,11 @@ export function checkLine(status, { direct = true } = {}) {
     return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
       : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
   }
+  if (c.state === "ok" && c.hard_route) { // mock day 30125: found only past the search's second step -- told, not refused
+    const to = moveText(c.easier);
+    return { tone: "warn", text: ["갈 수 있습니다 · 길이 좁아 출발 뒤 길 찾기가 몇 분 늦거나 못 갈 수 있습니다",
+      to ? `내려놓을 자리를 ${to} 옮기면 빨리 찾습니다` : "벽·선반에서 1 m 넘게 띄우면 빨리 찾습니다"].join(" · ") };
+  }
   if (c.state === "ok") return { tone: "ok", text: c.path?.length ? "갈 수 있습니다 · 예상 경로를 그렸습니다" : "놓을 수 있는 자리입니다" };
   if (c.state !== "bad") return null;
   if (c.reason === "on_truck" && p.pallet?.forks) return { tone: "wait", text: "팔레트를 등록했습니다 · 포크를 곧게 뒤로 빼세요" };

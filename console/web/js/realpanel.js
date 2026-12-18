@@ -651,6 +651,10 @@ export function runWarningRows(status) {
     rows.push({ key: "plan_wait", cls: "note",
       text: `${PHASE_TEXT[d.phase] ?? "다음"} ${d.detour ? "우회 경로를 찾는 중" : "경로를 계산하는 중"} ${Math.round(Number(d.since_s))} s${limit} · 그동안 차는 서 있습니다` });
   }
+  const ls = status.live_search;  // mock day 30125: the stage's live plan failed and is asked again (display only)
+  if (ls) rows.push({ key: "live_search", cls: "note", text: (ls.phase === "transport"
+    ? ["내려놓을 자리로 가는 길을 찾는 중", "오래 걸리면 자리를 옮기세요"] : [`${ls.phase === "return_home" ? "출발 자리로 돌아가는" : `${PHASE_TEXT[ls.phase] ?? "다음"}`} 길을 찾는 중`])
+    .concat(`${Math.round(Number(ls.since_s))}초째`).join(" · ") });
   const w = status.slam_wait;  // the SLAM's answers stopped: up to 5 s at rest (lead 2026-12-17)
   if (w) rows.push({ key: "slam_wait", cls: "note",
     text: `위치 계산을 기다리는 중 ${Math.round(Number(w.since_s))} s / ${Math.round(Number(w.limit_s))} s · 그동안 차는 서 있습니다` });

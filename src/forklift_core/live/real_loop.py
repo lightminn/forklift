@@ -1720,6 +1720,7 @@ class RealLoop:
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "plan_wait": self._plan_wait_view(self._t(now_ns)),
+            "live_search": self._live_search_view(self._t(now_ns)),
             "slam_wait": None if self._stale_wait is None else {
                 "since_s": max(0.0, (int(now_ns) - self._stale_wait["since_ns"]) / 1e9), "limit_s": self.STALE_WAIT_S},
             "blocked_wait": self.core.blocked_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
@@ -6966,6 +6967,19 @@ class RealLoop:
             return None
         return {"phase": core.ms.phase, "since_s": float(t - since), "detour": sn is not None,
                 "limit_s": None if sn is None else float(sn.get("limit_s") or core.GRID_WAIT_S)}
+
+    def _live_search_view(self, t: float) -> dict | None:
+        """Mock day 30125: the stage's live plan failed and the core asks again (``live_plans``, its last answer of the
+        stage not a path) -- the phase, the failed answers and the time since the first was asked; for the screen only."""
+        core = self.core
+        if core.commands.status != "running" or core.obstacle is None:
+            return None
+        phase = core.ms.phase
+        own = [lp for lp in core.obstacle.get("live_plans", ()) if lp.get("phase") == phase]
+        if not own or own[-1].get("status") == "success":
+            return None
+        failed = [lp for lp in own if lp.get("status") != "success"]
+        return {"phase": phase, "failed": len(failed), "since_s": float(t - float(failed[0]["time_s"]))}
 
     def warn(self, t: float, kind: str, values: dict, key=None) -> None:
         """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes
