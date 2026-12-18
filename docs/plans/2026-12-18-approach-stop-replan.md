@@ -58,8 +58,9 @@ begins with a reverse.
   same end, forward and on the line over the lead; an obstacle on the line is refused.
 - unit (`tests/unit/live/test_real_cusp.py`): the window phase's wait restart and same-tick withdraw.
 - unit (`tests/unit/console/test_results_reasons.py`): the two texts say what to do.
-- HIL: the console's raised-drop operating test with the stand at (4.0, -1.5, -90 deg) (ws1 30116's scene, after 17-a2
-  PRs 2-3 merge): both carries complete. Evidence of an approach replan only from `mission_result.stop_replans` rows
+- HIL: `test_real_run_operating_floor_drop_cusp.py` -- the pallet carried to (4.0, -1.5, -90 deg) on the floor and back
+  (ws1 30116's second pick, without its stand: since #1022 the body may not pass over a stand and no way to a -90 deg
+  stand there is found; lead 2026-12-18 -- the approach turning back is checked, not the stand): both carries complete. Evidence of an approach replan only from `mission_result.stop_replans` rows
   with `phase == "approach"` and `status == "success"`; a run with none shows only that the scene finishes.
 - off: byte-identical Isaac -- runs29 gate (one gate with #1019); affected tests by import grep.
 
