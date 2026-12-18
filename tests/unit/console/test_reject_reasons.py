@@ -55,6 +55,9 @@ FLOWS = {
         "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"_request"}))]),
     ("tools/bench_console.py", "self._start_clear(msg, now)"): (
         "direct", None, [("tools/bench_console.py", frozenset({"_start_clear"}))]),
+    # raised drop 2: the operator's 1 cm lift step while ``settled`` is asked, refused by the core
+    ("src/forklift_core/live/real_loop.py", "core.nudge_lower(self._t(now_ns), -1 if msg['verdict'] == 'lift_down' else 1)"): (
+        "direct", None, [("src/forklift_core/mission/core.py", frozenset({"nudge_lower"}))]),
     ("src/forklift_core/live/real_loop.py", "refusal"): (
         "call", "_bypass_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_bypass_refusal"}))]),
     # 10b-2 (Codex impl round 1 P1-2): a B confirmation naming geometry or a preview that changed since

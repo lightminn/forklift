@@ -2021,7 +2021,8 @@ def real_preconditions(prep, host, transport) -> list:
     if prep.operator_load is not None and prep.lift is not None and prep.lift.plan is not None:
         # 17-a (Codex plan r2 P1-3): the pallet confirmation's head-room line names this job's carry height
         prep.operator_load = {**prep.operator_load, "carry_m": float(prep.lift.plan.carry_command_m),
-                              "pick_surface_m": float(prep.lift.plan.pick_m)}
+                              "pick_surface_m": float(prep.lift.plan.pick_m),
+                              **({"drop_surface_m": float(prep.lift.plan.drop_m)} if prep.lift.plan.drop_m > 0.0 else {})}
     prep.precondition_warnings = [{**w, "applied": applied_value(prep, w["file"], w["key"])}
                                   for w in rp.operating_warnings(facts)]
     if changed_calib:

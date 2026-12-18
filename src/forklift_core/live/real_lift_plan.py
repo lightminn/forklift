@@ -66,8 +66,8 @@ def proven_height_m(c11_lift) -> float | None:
     return best
 
 
-# docs/plans/2026-12-17-raised-drop.md 0: off until its last PR, when the core lowers onto a support and the planning
-# keeps the truck off the supports; the S10-A file would open such a job past the page
+# docs/plans/2026-12-17-raised-drop.md 0: off until a mock day with a stand runs to its end (ws1 job 30124 did not: the
+# second, floor job's way home ended at a cusp); the S10-A file would open such a job past the page
 RAISED_DROP = False
 
 
@@ -132,6 +132,12 @@ class LiftInputs:
             raise RealLiftRefused(why, {"carry_m": out.plan.carry_command_m})
         out.record["measurements_sha256"] = self.measurements_sha256  # not C6-bound (plan 1.2, a limit)
         return replace(out, blades_xy=self.blades_xy)
+
+    def rides_m(self, plan=None) -> float:
+        """How high the carried pallet's underside rides, the floor job's without a ``plan``."""
+        if plan is not None:
+            return float(plan.carry_command_m - plan.sag_loaded_m - plan.contact_offset_m)
+        return float(self.base_carry_m) - (float(self.entry_height_m) - float(self.blades[1]))
 
     def refusal(self, pick_m: float, drop_m: float = 0.0) -> str | None:
         try:

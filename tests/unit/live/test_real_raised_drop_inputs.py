@@ -1,5 +1,5 @@
 """The height a pallet is put on and the supports it leaves on the site (docs/plans/2026-12-17-raised-drop.md 2, 3): what
-is chosen, kept and planned for. The refusal stays on in a run until the plan's last PR; here it is off."""
+is chosen, kept and planned for. A run refuses it while ``RAISED_DROP`` is off; here it is on."""
 
 import math
 
@@ -8,6 +8,7 @@ import pytest
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live.real_placement import stands_on, support_pose
 from forklift_core.live.site_placements import PlacementWriter, read_placements, write_placements
+from forklift_core.planning.other_pallets import OthersOnRoute
 from forklift_core.safety.arbiter import _real_payload_ok
 
 from real_loop_rig import PALLET
@@ -85,6 +86,65 @@ def test_a_height_the_lift_does_not_do_leaves_all_as_it_was():
     assert (r.loop.placement.rev, r.loop.placement.drop_m, r.loop.placement.drop["pose"]) == (rev, 0.0, AT)
 
 
+def test_the_plans_know_the_supports_of_the_job_and_the_ones_left():
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    assert ask(r, "pallet", list(PALLET))[0] is None and pl.route_supports(r.loop) is None
+    assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+    got = pl.route_supports(r.loop)
+    (s,) = got.supports
+    assert (s.name, s.role, s.height_m, s.depth_m, s.width_m) == ("drop_support", "drop", 0.1, 0.5, 0.6)
+    assert [s.x_m, s.y_m, s.yaw_rad] == pytest.approx(support_pose(AT, pl.size[0], 0.5))
+    assert got.drop_m == 0.1 and got.rides_m - s.height_m >= 0.065 - 1e-9
+    pl = carried_over(r)  # put down: the support is on the site's list too, and still one, this job's
+    assert [s.role for s in pl.route_supports(r.loop).supports] == ["drop"]
+    assert ask(r, "drop", SPOT, surface_m=0)[0] is None
+    left = pl.route_supports(r.loop)  # a floor job: what it left is in the way, and the load rides low
+    assert [(s.name, s.role) for s in left.supports] == [(pl.stands[0]["id"], "left")]
+    assert left.drop_m == 0.0 and left.rides_m == pytest.approx(inputs().rides_m())
+    assert ask(r, "pallet", pl.put[0]["pose"])[0] is None
+    (s,) = pl.route_supports(r.loop).supports  # picked off that very one, whatever the next pick's support is said to be
+    assert (s.name, s.role, s.height_m, s.width_m) == ("pallet_support", "pick", 0.1, 0.6)
+    face = AT[1] - pl.size[0] / 2  # it lies 2 cm to the side: the front edge is where it was
+    assert s.y_m - s.depth_m / 2 == pytest.approx(face) and s.depth_m == pytest.approx(0.5)
+
+
+def test_a_pallet_further_in_than_its_supports_edge_is_still_gone_for():
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    stand = {"id": "support-1", "pose": [2.0, 1.0, 0.0], "surface_m": 0.1, "depth_m": 0.5, "width_m": 0.6}
+    for further, cut in ((-0.02, 0.0), (0.03, 0.03), (0.09, 0.05)):
+        at = [1.75 + further + pl.size[0] / 2, 1.0, 0.0]
+        pl.stands, pl.put = [stand], [{"id": "P-S10-2", "pose": at, "surface_m": 0.1}]
+        assert ask(r, "pallet", at)[0] is None
+        got = pl.route_supports(r.loop)
+        for leg, d in (("insert", 0.5 - cut), ("extract", 0.5 - cut), ("transport", 0.5), ("return", 0.5)):  # gone round whole
+            (o,) = got.on(leg)
+            assert (o.depth_m, o.x_m + o.depth_m / 2, o.width_m) == pytest.approx((d, 2.25, 0.6)), leg
+
+
+def test_a_support_shorter_than_half_the_pallet_is_one_support():
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    assert ask(r, "pallet", list(PALLET))[0] is None
+    assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.1, 0.4])[0] is None
+    pl = carried_over(r)
+    assert pl.put[0]["surface_m"] == 0.1 and ask(r, "drop", SPOT, surface_m=0)[0] is None
+    assert ask(r, "pallet", pl.put[0]["pose"])[0] is None
+    assert [(s.role, s.depth_m) for s in pl.route_supports(r.loop).supports] == [("pick", pytest.approx(0.1))]
+
+
+def test_put_back_where_it_is_picked_off_is_one_support_for_both():
+    r = full_rig(lift_inputs=inputs())
+    assert ask(r, "pallet", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+    assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+    got = r.loop.placement.route_supports(r.loop)
+    assert [s.role for s in got.supports] == ["pick+drop"]
+    assert {leg: got.on(leg)[0].body_only for leg in ("approach", "insert", "extract", "delivery", "withdraw", "return")} == {
+        "approach": False, "insert": True, "extract": True, "delivery": True, "withdraw": True, "return": False}
+    assert OthersOnRoute((), (), supports=got).under_load() == ()
+
+
 def test_the_pallet_put_up_there_is_picked_from_there_and_the_support_stays():
     r = full_rig(lift_inputs=inputs())
     assert ask(r, "pallet", list(PALLET))[0] is None
@@ -125,7 +185,7 @@ def test_a_raised_pick_leaves_its_own_support_and_a_floor_job_over_one_takes_it_
     assert ask(r, "pallet", list(PALLET), surface_m=0.12)[0] is None and ask(r, "drop", AT)[0] is None
     pl = carried_over(r)
     (stand,) = pl.stands
-    assert stand["surface_m"] == 0.12 and stands_on(stand, PALLET[:2])
+    assert stand["surface_m"] == 0.12 and stands_on(stand, PALLET, pl.size)
     assert ask(r, "pallet", list(PALLET), surface_m=0)[0] is None  # the support is gone: the operator says the floor
     pl.drop["pose"] = list(SPOT)
     assert carried_over(r).stands == []
@@ -156,7 +216,7 @@ def test_a_pallet_taken_off_the_forks_by_hand_leaves_its_support_too():
     r.core.targets.unlocate(PID)
     r.tick(2)
     pl = r.loop.placement
-    assert pl.pallet is None and [p["surface_m"] for p in pl.stands] == [0.12] and stands_on(pl.stands[0], PALLET[:2])
+    assert pl.pallet is None and [p["surface_m"] for p in pl.stands] == [0.12] and stands_on(pl.stands[0], PALLET, pl.size)
 
 
 def test_no_support_goes_without_the_operator_however_many(tmp_path):
