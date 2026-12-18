@@ -1519,7 +1519,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)),
                         insert_depth_check=getattr(args, "insert_depth_check", "off"),
                         insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
-                        swing_creep=getattr(args, "swing_creep", "off"),
+                        swing_creep=getattr(args, "swing_creep", "on"),
                         lift_timed=getattr(args, "lift_timed", rr.RunPaths.lift_timed),
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
@@ -1881,9 +1881,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--insert-follow-slam", choices=("on", "off"), default="on",
                     help="--run: with the pocket check bypassed, the registered pallet's insert follows the SLAM's "
                          "corrections to its end (default), or holds one from before the pocket (off)")
-    ap.add_argument("--swing-creep", choices=("off", "on"), default="off",
+    ap.add_argument("--swing-creep", choices=("on", "off"), default="on",
                     help="--run: in transport and return_home, halve the creep while the steering swings, down to "
-                         "0.015 m/s (docs/plans/2026-12-18-swing-creep.md; off by default)")
+                         "0.015 m/s; a leg that stalls on it gets its creep back with a warning "
+                         "(docs/plans/2026-12-18-swing-creep.md; on by default, off turns it off)")
     ap.add_argument("--one-mission", action="store_true",
                     help="--run --client real: end after the first completed transport (an unattended run); without it "
                          "the console takes the next pallet until --duration-s or a signal")

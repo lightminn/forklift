@@ -9463,6 +9463,51 @@ class MissionCore:
                 or resumed:
             self._refusal = None
 
+    def _swing_creep_state(self) -> dict:
+        """docs/plans/2026-12-18-swing-creep.md: the halved creep's legs -- the last time each was halved and the ones
+        given their creep back (made at the first halving: a core without the option never makes it)."""
+        sw_ = getattr(self, "_swing_creep", None)
+        mission_ = getattr(getattr(self, "commands", None), "mission_id", None)
+        if sw_ is None or sw_["mission"] != mission_:
+            sw_ = self._swing_creep = {"mission": mission_, "applied": {}, "off": set(), "trackers": {}, "ticks": 0}
+        return sw_
+
+    def _swing_leg_key(self, phase=None, tracker=None):
+        """(phase, tracker, leg): the tracker held by the state so its id names it alone within the mission."""
+        phase = self.ms.phase if phase is None else phase
+        tracker = self.trackers.get(phase) if tracker is None else tracker
+        self._swing_creep_state()["trackers"][id(tracker)] = tracker
+        return (phase, id(tracker), int(getattr(tracker, "leg_index", 0)))
+
+    def swing_creep_summary(self, mission_id) -> dict | None:
+        """The mission's halved creep for its result (the real truck only): the legs halved, the decision ticks that
+        halved, the legs given their creep back; None when nothing was halved in that mission."""
+        sw_ = getattr(self, "_swing_creep", None)
+        if sw_ is None or sw_["mission"] != mission_id or not sw_["applied"]:
+            return None
+        return {"legs": len(sw_["applied"]), "ticks": int(sw_["ticks"]), "given_back": len(sw_["off"])}
+
+    def swing_creep_release(self, now_s: float, phase: str, tracker) -> bool:
+        """The real stall watch's ask before it stops a leg on a stall (lead 2026-12-18): True -- and the leg keeps its
+        quarter creep from here, with one ``swing_creep_stalled`` warning -- when the option is on and this leg's creep
+        was halved within the stall window and not given back before; False otherwise (the stall stops as it would)."""
+        from forklift_core.live.real_cusp import STALL_WINDOW_S
+
+        if not getattr(self.options, "real_swing_creep", False) or phase not in self.STOP_REPLAN_PHASES:
+            return False
+        if getattr(self, "_swing_creep", None) is None:
+            return False  # never halved: nothing to give back (and no state made)
+        leg_ = self._swing_leg_key(phase, tracker)
+        sw_ = self._swing_creep_state()
+        last_ = sw_["applied"].get(leg_)
+        if last_ is None or leg_ in sw_["off"] or float(now_s) - last_ > STALL_WINDOW_S + 0.1:
+            return False
+        sw_["off"].add(leg_)
+        self.hooks.warn(float(now_s), "swing_creep_stalled",
+                        {"phase": phase, "leg": int(leg_[2]), "remaining_m": float(tracker.remaining_to_goal_m())},
+                        key=(phase, int(leg_[2]), float(now_s)))
+        return True
+
     def assemble_command(self, t: float, dt: float, requested_speed: float, curvature: float, kappa: float,
                          steering_command, estop_holding: bool, obstacle_hold: bool, dwell_hold: bool,
                          cusp_hold: bool, safety_hold: bool) -> SimpleNamespace:
@@ -9532,9 +9577,16 @@ class MissionCore:
         if (getattr(options, "real_swing_creep", False) and self.ms.phase in self.STOP_REPLAN_PHASES
                 and steering_error > kin.creep_threshold_rad):
             # docs/plans/2026-12-18-swing-creep.md: the swing loses less heading -- never faster than the creep, never
-            # below the floor unless the creep was
-            wheel_speed = math.copysign(min(abs(wheel_speed), max(abs(wheel_speed) / 2.0, SWING_CREEP_FLOOR_MPS)),
+            # below the floor unless the creep was; a leg the stall watch gave back its creep keeps it
+            sw_ = self._swing_creep_state()
+            leg_ = self._swing_leg_key()
+            if leg_ not in sw_["off"]:
+                halved_ = math.copysign(min(abs(wheel_speed), max(abs(wheel_speed) / 2.0, SWING_CREEP_FLOOR_MPS)),
                                         wheel_speed)
+                if abs(halved_) < abs(wheel_speed):
+                    sw_["applied"][leg_] = float(t)
+                    sw_["ticks"] += 1
+                wheel_speed = halved_
         if obstacle is not None and options.obstacle_act:
             # A step wheel target locked an odometry wheel (L3c v35/v36 seed 4:
             # the held pose lost 1.85 and 2.80 cm). The final wheel speed is

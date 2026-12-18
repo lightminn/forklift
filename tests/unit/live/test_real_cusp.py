@@ -443,3 +443,37 @@ def test_a_cusp_pending_on_the_watchs_last_tick_is_judged_as_one():
     m.note_obstacle(False, end_hold=True)
     r = tick(m, 1.0 + 0.02 * n, trk, pending(progress=0.581))  # under 1 cm since the watch began
     assert r.hold and m.stop["reason"] == "cusp_pending", m.stop
+
+
+def test_a_stall_on_a_halved_swing_leg_gives_the_leg_back_its_creep_once_then_stops():
+    """docs/plans/2026-12-18-swing-creep.md (lead 2026-12-18): the first stall the watch would stop on a leg whose creep
+    was halved asks the core to give that leg its creep back (``swing_release`` True) -- no stop, the window starts
+    again; the same stall after it is the stop it always was."""
+    asked = []
+
+    def release(now_s, phase, tracker):
+        asked.append((round(now_s, 2), phase, int(tracker.leg_index)))
+        return len(asked) == 1
+
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=release)
+    held = drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=400)
+    assert asked[0] == (3.0, "transport", 0)
+    assert [r["t"] >= asked[0][0] + 2.0 - 1e-9 for r in m.records] == [True]  # no stop recorded at the release
+    assert held is not None and held - asked[0][0] >= 2.0 - 1e-9  # a whole window again before the stop
+    assert m.stop["reason"] == "stalled" and len(asked) == 2
+
+
+def test_an_end_stall_on_a_halved_leg_is_given_back_too_and_a_refusal_stops_as_before():
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: True)
+    assert drive(m, 1.0, Trk(remaining=0.03, cusp=False), lambda k: 0.97, speed=0.045, n=110) is None
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: False)
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3) is not None and m.stop["reason"] == "stalled"
+
+
+def test_no_release_is_asked_for_an_off_path_a_failure_or_a_cusp_no_progress():
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    assert tick(m, 1.0, Trk(remaining=0.2), off()).hold and m.stop["reason"] == "off_path"
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    assert drive(m, 1.0, Trk(remaining=0.04), lambda k: 0.58) is not None and m.stop["reason"] == "no_progress"
+    assert asked == []

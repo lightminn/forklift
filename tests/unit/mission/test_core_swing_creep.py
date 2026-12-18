@@ -19,9 +19,11 @@ VEHICLE = Path(__file__).resolve().parents[3] / "config/real/vehicle.yaml"
 
 def make(*, phase="transport", steering=0.0, on=True):
     kin = RealKinematics(load_real_vehicle(VEHICLE))
+    warned = []
     hooks = SimpleNamespace(steering_position=lambda: np.array([steering]), loaded=lambda: False,
-                            warn=lambda *a: None)
-    tracker = SimpleNamespace(_book={"serial": 1}, remaining_to_goal_m=lambda: 1.0, progress_m=lambda: 1.0)
+                            warn=lambda t, kind, payload=None, key=None: warned.append((t, kind, payload, key)),
+                            warned=warned)
+    tracker = SimpleNamespace(_book={"serial": 1}, remaining_to_goal_m=lambda: 1.0, progress_m=lambda: 1.0, leg_index=0)
     options = SimpleNamespace(command_accel_mps2=0.8, obstacle_act=False, kinematics=kin,
                               **({"real_swing_creep": True} if on else {}))
     core = MissionCore(MissionState(phase=phase, phase_started=0.0), state={"transitions": []}, obstacle={},
@@ -34,9 +36,9 @@ def make(*, phase="transport", steering=0.0, on=True):
     return core, kin
 
 
-def speed(core, requested, curvature=-0.3):
+def speed(core, requested, curvature=-0.3, t=10.0):
     """The assembled wheel speed for a request steering far from where the steering stands (0 rad)."""
-    out = core.assemble_command(10.0, 0.02, requested, curvature, 0.0, np.array([0.0]), *(False,) * 5)
+    out = core.assemble_command(t, 0.02, requested, curvature, 0.0, np.array([0.0]), *(False,) * 5)
     return out.drive.speed_mps
 
 
@@ -75,3 +77,71 @@ def test_the_run_option_adds_the_key_only_when_on():
     settings = {"drive_acceleration_mps2": 0.3}
     assert "real_swing_creep" not in core_options(settings, 0.2)
     assert core_options(settings, 0.2, swing_creep=True)["real_swing_creep"] is True
+
+
+def test_a_stall_on_a_halved_leg_gives_that_leg_its_creep_back_once_with_a_warning():
+    """Lead 2026-12-18: the stall watch asks first (``swing_creep_release``); a leg whose creep was halved within the
+    stall window goes back to the quarter creep for the rest of that leg, with one warning -- no stop, no end."""
+    core, _ = make()
+    trk = core.trackers["transport"]
+    assert speed(core, 0.12, t=10.0) == pytest.approx(0.015)
+    assert core.swing_creep_release(12.0, "transport", trk) is True
+    assert [w[1] for w in core.hooks.warned] == ["swing_creep_stalled"]
+    assert core.hooks.warned[0][2]["leg"] == 0 and core.hooks.warned[0][3] is not None
+    assert speed(core, 0.12, t=12.02) == pytest.approx(0.12 * CREEP_FACTOR)  # the leg's creep back
+    assert core.swing_creep_release(14.1, "transport", trk) is False  # once a leg: the next stall stops
+    trk.leg_index = 1  # a new leg halves again
+    assert speed(core, 0.12, t=15.0) == pytest.approx(0.015)
+    assert core.swing_creep_release(16.0, "transport", trk) is True
+    assert len(core.hooks.warned) == 2 and core.hooks.warned[1][3] != core.hooks.warned[0][3]
+
+
+def test_no_release_without_a_recent_halving_with_the_option_off_or_in_another_phase():
+    core, _ = make()
+    trk = core.trackers["transport"]
+    assert core.swing_creep_release(12.0, "transport", trk) is False  # never halved on this leg
+    assert speed(core, 0.12, t=10.0) == pytest.approx(0.015)
+    assert core.swing_creep_release(13.0, "transport", trk) is False  # halved, but not within the 2 s window
+    assert core.swing_creep_release(10.5, "return_home", trk) is False  # another phase's leg
+    off, _ = make(on=False)
+    speed(off, 0.12)
+    assert off.swing_creep_release(10.5, "transport", off.trackers["transport"]) is False
+    assert core.hooks.warned == [] and off.hooks.warned == []
+
+
+def test_a_new_mission_starts_with_every_leg_halving_again():
+    core, _ = make()
+    trk = core.trackers["transport"]
+    speed(core, 0.12, t=10.0)
+    assert core.swing_creep_release(11.0, "transport", trk) is True
+    core.commands.mission_id = "m2"
+    assert speed(core, 0.12, t=20.0) == pytest.approx(0.015)
+
+
+def test_the_real_run_halves_by_default_and_off_turns_it_off():
+    """Lead 2026-12-18: on by default on the real truck (the run argument, the run paths and the header); ``off`` is the
+    way to turn it off."""
+    import sys
+
+    from forklift_core.live.real_run import RunPaths
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import real_autonomy as tool
+
+    assert RunPaths.__dataclass_fields__["swing_creep"].default == "on"
+    base = ["--run", "--client", "real", "--device", "/dev/null"]
+    assert tool.build_parser().parse_args(base).swing_creep == "on"
+    assert tool.build_parser().parse_args(base + ["--swing-creep", "off"]).swing_creep == "off"
+
+
+def test_the_mission_summary_counts_the_halved_legs_and_the_ones_given_back():
+    core, _ = make()
+    trk = core.trackers["transport"]
+    assert core.swing_creep_summary("m1") is None  # nothing halved: nothing in the result
+    speed(core, 0.12, t=10.0)
+    speed(core, 0.12, t=10.02)
+    core.swing_creep_release(11.0, "transport", trk)
+    trk.leg_index = 1
+    speed(core, 0.12, t=12.0)
+    assert core.swing_creep_summary("m1") == {"legs": 2, "ticks": 3, "given_back": 1}
+    assert core.swing_creep_summary("m2") is None  # another mission's

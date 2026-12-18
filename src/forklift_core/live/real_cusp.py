@@ -45,7 +45,7 @@ END_HOLD_S = 5.0
 class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
-    def __init__(self, replan_phases=()) -> None:
+    def __init__(self, replan_phases=(), swing_release=None) -> None:
         self.stop: dict | None = None  # the stall being held (reason, errors), None when none
         self.records: list = []
         self._key = None
@@ -60,6 +60,9 @@ class RealCuspMonitor:
         self._ticks = 0  # monitor ticks so far (a stop's own tick: ``_stop_tick``)
         self._stop_tick = None
         self.replan_phases = tuple(replan_phases)
+        # docs/plans/2026-12-18-swing-creep.md (lead 2026-12-18): ``swing_release(now_s, phase, tracker)`` -- True when the
+        # core gave a leg whose creep it halved its creep back instead of the stall about to stop (once a leg)
+        self.swing_release = swing_release
 
     def note_request(self, speed_mps: float, odom_travel_m: float, held: bool = False) -> None:
         """PR-b 4+0: once per loop tick before ``follow`` -- the confirmed applied drive speed (OutputBook's
@@ -234,6 +237,11 @@ class RealCuspMonitor:
         moved = abs(self._mid[-1][2] - self._mid[0][2])
         if (now_s - self._mid[0][0] >= STALL_WINDOW_S - 1e-9 and commanded >= STALL_COMMANDED_M - 1e-12
                 and moved < STALL_RATIO * commanded):
+            if self.swing_release is not None and self.swing_release(now_s, phase, tracker):
+                # the halved creep's leg goes back to its creep first: no stop, a whole window again (the same stall
+                # after it stops as before)
+                self._clear_mid()
+                return TickResult(tracking)
             return self._stop(reason, now_s, phase, tracker, remaining, raw, tracking)
         return TickResult(tracking)
 

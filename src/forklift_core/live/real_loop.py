@@ -300,6 +300,9 @@ class RealSession:
                  "pallet_id": None if mission is None else mission.pallet_id,
                  "destination_id": None if mission is None else mission.destination_id, "clock": clock,
                  **({} if bypassed is None else {"bypassed": list(bypassed)}), **_excluded(bypassed)}
+        swing_ = core.swing_creep_summary(mission_id) if hasattr(core, "swing_creep_summary") else None
+        if swing_ is not None:
+            entry["swing_creep"] = swing_  # docs/plans/2026-12-18-swing-creep.md: the legs halved, given back
         releases_ = (records.get("state") or {}).get("cusp_releases") if isinstance(records, dict) else None
         if releases_:
             entry["cusp_releases"] = list(releases_)  # real cusp continue: the mission's release decisions
