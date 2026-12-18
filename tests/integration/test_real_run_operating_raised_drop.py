@@ -24,6 +24,10 @@ from test_real_run_operating import (  # noqa: E402
 from test_real_run_operating_next_pallet import carry  # noqa: E402
 
 DROP_M = 0.10
+# the stand straight ahead of the pallet: no cusp on the way to either pick (ws1 job 30116: the second pick's approach to
+# the S10-A's drop at (4.0, -1.5, -90 deg) stopped on a cusp off tolerance), and no turn over the stand, which the body
+# cannot pass (raised drop 5)
+STAND = [4.6, 0.0, 0.0]
 
 
 def carries(rec) -> None:
@@ -56,8 +60,7 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
         answered, seen = [], set()
         try:
             reg = _ready_to_submit(c)
-            spot = c.status["placement"]["drop"]["pose"]
-            r = c.ask("place", item="drop", id="D-S10", pose=spot, surface_m=DROP_M, support_m=[0.6, 0.4])
+            r = c.ask("place", item="drop", id="D-S10", pose=STAND, surface_m=DROP_M, support_m=[0.6, 0.4])
             assert r["t"] == "ack", r
             carry(run, c, {**reg, "targets_revision": r["targets_revision"]}, 1, answered, seen)
             time.sleep(2.0)
