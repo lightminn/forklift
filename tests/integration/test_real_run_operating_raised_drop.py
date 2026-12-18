@@ -76,7 +76,7 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
             run.bridge.closing()
             code = run.finish(signal.SIGINT, timeout=60)
             run.model.terminate()  # its axis log flushed and closed: the close's kill would cut the last line (ws1 30118)
-            run.model.wait(10)
+            assert run.model.wait(10) == 0, "the model's axis log was not written whole"
         finally:
             with contextlib.suppress(Exception):
                 c.close()
