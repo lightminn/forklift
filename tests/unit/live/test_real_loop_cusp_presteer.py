@@ -285,6 +285,7 @@ def test_a_wait_after_steered_hands_its_watch_over_before_the_legs_first_move():
     tr = r.core.trackers["transport"]
     r.loop._presteer_after = {"tracker": tr, "leg": tr.leg_index, "mission": r.core.commands.mission_id,  # noqa: SLF001
                               "stage_s": 1.0}
+    r.mcu.q = 0.05  # the wait held the steering 0.05 from this leg's straight: its next DRIVE would move the watch
     # a wait's watch still on at this tick's permission (the rig's last frames were moves, which would end it at the
     # tick's STATE: kept on for the one tick)
     r.loop._axis = {"h0": float(r.mcu.lift), "q0": float(r.mcu.q), "end_pending": False}  # noqa: SLF001
@@ -298,6 +299,8 @@ def test_a_wait_after_steered_hands_its_watch_over_before_the_legs_first_move():
     k = len(r.transport.sent)
     run_until(r, lambda rec: moving(drives_since(r, k)))
     assert r.loop._presteer_after["moved"]  # noqa: SLF001 -- kept for the leg (Codex r8 P1): a later wait hands over too
+    run_until(r, lambda rec: abs(r.loop._measured_steering() or 0.0) < 1e-3)  # noqa: SLF001
+    r.mcu.q = 0.05
     r.loop._axis = {"h0": float(r.mcu.lift), "q0": float(r.mcu.q), "end_pending": False}  # noqa: SLF001
     r.loop._axis_end = lambda *a, **k: None  # noqa: SLF001
     k = len(r.transport.sent)
@@ -306,3 +309,18 @@ def test_a_wait_after_steered_hands_its_watch_over_before_the_legs_first_move():
     r.loop._axis_end, r.loop._axis = end_, None  # noqa: SLF001
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_short_wait_on_the_steered_leg_with_the_steering_kept_rolls_on_as_before():
+    """Codex r9 P2: a short snapshot wait mid-drive on the steered leg whose next steering stays within half the watch's
+    tolerance -- no hand-over, the drive goes on."""
+    r = cusp_rig(PRESTEER)
+    to_leg_switch(r, q=0.0)
+    tr = r.core.trackers["transport"]
+    r.loop._presteer_after = {"tracker": tr, "leg": tr.leg_index, "mission": r.core.commands.mission_id,  # noqa: SLF001
+                              "stage_s": 1.0, "moved": True}
+    r.loop._axis = {"h0": float(r.mcu.lift), "q0": float(r.mcu.q), "end_pending": False}  # noqa: SLF001
+    r.loop._axis_end = lambda *a, **k: None  # noqa: SLF001
+    k = len(r.transport.sent)
+    r.tick()
+    assert moving(drives_since(r, k))

@@ -5966,7 +5966,7 @@ class RealLoop:
                     or int(tr_now_.leg_index) != after_["leg"]):
                 self._presteer_after = after_ = None
         if (after_ is not None and self._axis is not None and requested_speed != 0.0 and not obstacle_hold
-                and not dwell_hold and not plan_wait_ and not paused_):
+                and not dwell_hold and not plan_wait_ and not paused_ and self._presteer_would_trip(curvature)):
             # docs/plans/2026-12-19-cusp-presteer.md 4 (Codex r7-r8 P1): a leg the stage steered, back from a wait whose
             # axis watch is on (before or after its first move: the steering may still be on its way) -- the permission
             # allowed the move, so this tick's frame is the hand-over (wheels 0 at the held steering) that ends the
@@ -6672,6 +6672,17 @@ class RealLoop:
         core.backoff_steer_note(t, "steer", wheel_rad=float(wheel_q), target_rad=float(target_q),
                                 elapsed_s=float(elapsed))
         return "steer", float(st["kappa_inv_m"])
+
+    def _presteer_would_trip(self, curvature: float) -> bool:
+        """Codex r9 P2: the steered leg's hand-over only where this tick's steering would move the wait's watch past
+        half its tolerance (a short snapshot wait mid-drive keeps its steering and its roll-on as before)."""
+        target_q = self.kin.cfg.steering.angle(float(curvature))
+        q = self._measured_steering()
+        if target_q is None or q is None or not math.isfinite(q):
+            return True
+        play = getattr(self.kin, "play", None)
+        motor_ = play.motor_target(target_q, q) if play is not None and play.active else float(target_q)
+        return abs(float(motor_) - float(self._axis["q0"])) > 0.5 * WAIT_STEER_MOVE_RAD
 
     def _stage_stale(self, st: dict) -> str | None:
         """Why the standing steer stage is not this tick's (its phase, path, mission, or a cusp stage's leg), else

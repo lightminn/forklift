@@ -179,3 +179,7 @@ truth heading error at the leg ends.
 - Codex round 8: P1 (a wait after the first move, the steering still on its way) -- the hand-over is kept for the
   whole steered leg, not only before its first move; P2 -- a stage frame keeps its own mark, `move` only on the
   leg's moves until one is written.
+- Codex round 9: P2 (the leg-wide hand-over spent every resume from a short snapshot wait, losing its roll-on; with a
+  wait every other tick the truck never moved) -- the hand-over only where this tick's motor steering (through the
+  play compensation when on) is more than half the watch's tolerance (0.01 rad) from the watch's start: the trip it
+  prevents; a snapshot wait mid-drive keeps its steering and rolls on as before.
