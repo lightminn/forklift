@@ -274,3 +274,29 @@ def test_a_stale_blocked_stage_gives_way_to_the_new_legs_judgement():
     r.loop._pre_follow = ("transport", tr, tr.leg_index)  # noqa: SLF001
     r.loop._cusp_presteer_judge(t, SimpleNamespace(status="tracking"), 0.05 * tr.leg_ahead()[1], 0.0, False)  # noqa: SLF001
     assert r.core.backoff_steer is not None and r.core.backoff_steer["kind"] == "cusp"
+
+
+def test_a_wait_after_steered_hands_its_watch_over_before_the_legs_first_move():
+    """Codex r7 P1: the stage ended ``steered`` and the leg has not moved; a later wait's axis watch is on when the
+    permission allows the move -- that tick's frame is the hand-over (wheels 0), the move comes after it, marked as the
+    stage's ``move``."""
+    r = cusp_rig(PRESTEER)
+    to_leg_switch(r, q=0.0)  # nothing to steer: the leg as the stage would have left it, not moved yet
+    tr = r.core.trackers["transport"]
+    r.loop._presteer_after = {"tracker": tr, "leg": tr.leg_index, "mission": r.core.commands.mission_id,  # noqa: SLF001
+                              "stage_s": 1.0}
+    # a wait's watch still on at this tick's permission (the rig's last frames were moves, which would end it at the
+    # tick's STATE: kept on for the one tick)
+    r.loop._axis = {"h0": float(r.mcu.lift), "q0": float(r.mcu.q), "end_pending": False}  # noqa: SLF001
+    end_ = r.loop._axis_end  # noqa: SLF001
+    r.loop._axis_end = lambda *a, **k: None  # noqa: SLF001
+    k = len(r.transport.sent)
+    r.tick()
+    first = drives_since(r, k)
+    assert first and not moving(first), first
+    r.loop._axis_end, r.loop._axis = end_, None  # noqa: SLF001
+    k = len(r.transport.sent)
+    run_until(r, lambda rec: moving(drives_since(r, k)))
+    assert r.loop._presteer_after is None  # noqa: SLF001
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

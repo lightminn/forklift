@@ -44,11 +44,12 @@ def judge_presteer(rows) -> None:
     steering = [(ph, q) for ph, q in frames if q.get("purpose") == "drive" and (q.get("presteer") or {}).get("step")
                 == "steer" and q["presteer"]["stage_s"] in done]
     assert steering, f"no steering DRIVE written for a leg after a cusp that ended steered: {sorted(done)}"
-    stage = [q for ph, q in frames if q.get("presteer")]
+    stage = [q for ph, q in frames if q.get("presteer") and q["presteer"]["step"] != "move"]
     assert all(float(q["speed_mps"]) == 0.0 for q in stage), stage[:3]
-    ph_, last_ = steering[-1][0], steering[-1][1]["decided_ns"]
-    assert [q for ph, q in frames if ph == ph_ and q["decided_ns"] > last_ and q.get("purpose") == "drive"
-            and float(q["speed_mps"]) != 0.0], "no moving DRIVE after the leg's standing steer"
+    # Codex r7 P2: the move of that same stage's leg (marked ``move`` with its install time), not a later path's
+    moved = {q["presteer"]["stage_s"] for ph, q in frames if (q.get("presteer") or {}).get("step") == "move"
+             and q.get("purpose") == "drive" and float(q["speed_mps"]) != 0.0}
+    assert {q["presteer"]["stage_s"] for _, q in steering} & moved, "no moving DRIVE on a leg after its standing steer"
     results = events(rows, "mission_result")
     stood = [w for w in events(rows, "warning") if w.get("kind") == "endpoint_off_tolerance" and w.get("end_stall")]
     stood += [s for r in results for s in r.get("stop_replans", []) if s.get("reason") in STALLS]

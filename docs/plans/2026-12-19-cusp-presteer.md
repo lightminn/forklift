@@ -170,3 +170,9 @@ truth heading error at the leg ends.
   blocked stage before the judgement, the limit before a late success, the HIL tied by the stage's install time
   `stage_s`); r5 P2 x1 (the mock_ops env line unquoted); r6 P2 x4, all from keeping the stage to the first move --
   that part is dropped (section 4), the others taken in.
+- Codex round 7: P1 (a wait after `steered`, before the leg's first move, whose axis watch is on when the permission
+  allows the move: the move would trip it) -- the loop keeps the steered leg (`_presteer_after`, tracker, leg,
+  mission, the stage's install time) until its first moving DRIVE is written; on such a tick, after the permission,
+  the frame is the hand-over (wheels 0 at the held steering) and the next tick drives. The permission is asked first,
+  so an occupied cell holds as before (no hold / hand alternation). P2 (the HIL's move from a replaced path) -- a moving
+  DRIVE of that leg is marked `presteer.step: move` with the stage's install time, and the HIL ties by it.
