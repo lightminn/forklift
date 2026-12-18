@@ -102,9 +102,10 @@ def path_check(plan, segment, *, d5_lead_m: float) -> PathCheck:
     Warnings: ``case_a:<stage>_outside_corridor`` and ``case_a:approach_reverse``. ``directions[i]`` is the
     direction of the piece ``i-1 -> i`` (``directions[0]`` a copy, never counted). Figures: ``max_off_m`` and its
     ``stage``, ``half_m``, ``reverse_m`` (the approach's reverse pieces summed), ``reverse_after_m`` (the way before
-    the first of them; None without one)."""
+    the first of them; None without one), ``reverse_runs_m`` (each run of consecutive reverse pieces on its own, in
+    the order driven: the sum does not say whether the approach backs up once or twice, ws1 30229)."""
     out = PathCheck(figures={"max_off_m": 0.0, "stage": None, "half_m": float(CORRIDOR_HALF_M), "reverse_m": 0.0,
-                             "reverse_after_m": None})
+                             "reverse_after_m": None, "reverse_runs_m": []})
     for name in DRIVEN_STAGES:
         stage = getattr(plan, name, None)
         poses = getattr(stage, "poses", None)
@@ -124,6 +125,12 @@ def path_check(plan, segment, *, d5_lead_m: float) -> PathCheck:
         elif rev:
             out.figures["reverse_m"] = float(sum(pieces[i] for i in rev))
             out.figures["reverse_after_m"] = float(sum(pieces[1:rev[0]]))
+            runs = []
+            for k, i in enumerate(rev):
+                if k == 0 or i != rev[k - 1] + 1:
+                    runs.append(0.0)
+                runs[-1] += pieces[i]
+            out.figures["reverse_runs_m"] = [float(r) for r in runs]
             out.warnings.append("case_a:approach_reverse")
             tail = [0.0] * len(poses)  # the sample-to-sample length from sample i to the stage's end
             for i in range(len(poses) - 2, -1, -1):
