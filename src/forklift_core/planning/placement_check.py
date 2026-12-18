@@ -33,10 +33,10 @@ NO_ROUTE = {"approach": "no_route_to_pallet", "insert": "no_route_to_pallet", "e
             "return": "no_route_home", "return_home": "no_route_home"}
 STEP_M, REACH_M, HEADINGS = 0.05, 1.5, 16
 PATH_STEP_M = 0.10  # the preview path's sample spacing
-# the ways round the pallets put down and the supports, for the screen's judgement: all of one plan's together. A mission
-# gives them other_pallets.DETOUR_S; a spot with no way round them then took minutes to be told (ws1 job 30117: 296 s),
-# so this advice answers in seconds (a failed plan searches round them twice: 13 s on the laptop) and the mission, which
-# refuses nothing on it, still has its own time
+# the ways round the pallets put down and the supports, for the screen's judgement (``judge``): each search of its plan
+# (a failed plan searches round them twice or more). A mission gives them other_pallets.DETOUR_S; a spot with no way round them then took minutes to be told (ws1 job 30117: 296 s),
+# so this advice answers in seconds (15-30 s on the laptop for the HIL scene) and the mission, which refuses nothing on
+# it, still has its own time
 JUDGE_DETOUR_S = 5.0
 
 
@@ -133,14 +133,14 @@ def route_poses(plan) -> list:
     return out
 
 
-def others_of(put, geometry, parts, supports=None):
+def others_of(put, geometry, parts, supports=None, budget_s=None):
     """``put``: (name, (x, y, yaw)) of each pallet put down earlier; ``parts``: the empty truck's outline;
-    ``supports``: ``SupportsOnRoute``. The ways round them get ``JUDGE_DETOUR_S``."""
+    ``supports``: ``SupportsOnRoute``; ``budget_s``: the ways round them (None: a mission's own, ``DETOUR_S``)."""
     if not put and supports is None:
         return None
     return OthersOnRoute(tuple(OtherPallet(str(name), *(float(v) for v in pose), geometry.pallet_depth_m,
                                            geometry.pallet_width_m, PUT_ERROR_M, PUT_ERROR_DEG) for name, pose in put),
-                         tuple(tuple(q) for q in parts), budget_s=JUDGE_DETOUR_S, supports=supports)
+                         tuple(tuple(q) for q in parts), budget_s=budget_s, supports=supports)
 
 
 def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None,
@@ -180,7 +180,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
         def route(geometry):
             return check_route(spots["pallet"], spots["drop"], truck, home, geometry=geometry, bounds=scene["bounds"],
                                occupancy=scene["occupancy"], planner=planner,
-                               others=others_of(put, scene["geometry"], parts, supports))
+                               others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
 
         got, plan = route(scene["geometry"])
         if lead is not None and plan.success and reverse_within_end(plan.approach, lead):

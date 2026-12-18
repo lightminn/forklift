@@ -201,3 +201,4 @@ def test_a_support_with_no_way_round_is_told_in_seconds():
     assert took < 4 * pc.JUDGE_DETOUR_S, took  # other_pallets.DETOUR_S alone is 60 s
     behind = pc.judge(**{**ask, "spots": {"pallet": (2.6, 0.0, 0.0), "drop": (1.0, -1.5, -math.pi / 2)}})
     assert behind["state"] == "ok", behind
+    assert pc.others_of([], truck, given["parts"], conveyor).budget_s is None  # a mission planned with it has its own
