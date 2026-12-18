@@ -286,8 +286,8 @@ class OperatingVehicle(MockVehicle):
             was, gone = self._pick_m(), next(q for q in self.stands if q["id"] == msg["id"])
             self.stands = [q for q in self.stands if q is not gone]
             for q in self.put_down:
-                if stands_on(gone, q["pose"]):  # still on the map without it: on the floor there
-                    q["surface_m"] = next((p["surface_m"] for p in self.stands if stands_on(p, q["pose"])), 0.0)
+                if stands_on(gone, q["pose"], KINDS[self.last_kind][1:3]):  # still on the map without it: on the floor there
+                    q["surface_m"] = next((p["surface_m"] for p in self.stands if stands_on(p, q["pose"], KINDS[self.last_kind][1:3])), 0.0)
             self.placement_rev += 1
             if self._pick_m() != was:  # at another height now, placed and confirmed again
                 return self._req_place({**msg, "item": "pallet", "id": "P1", "pose": self.placed["pallet"]["pose"]})
@@ -370,7 +370,7 @@ class OperatingVehicle(MockVehicle):
         """What the pallet stood on and what it stands on now stay there (real_placement.MapPlacement._keep_stands)."""
         for item, height in (("pallet", self._pick_m()), ("drop", self.drop_m)):
             pose = self.placed[item]["pose"]
-            here = [q for q in self.stands if stands_on(q, pose)]
+            here = [q for q in self.stands if stands_on(q, pose, KINDS[self.last_kind][1:3])]
             if item == "pallet" and any(q["surface_m"] == height for q in here):
                 continue
             self.stands = [q for q in self.stands if q not in here]
@@ -454,7 +454,7 @@ class OperatingVehicle(MockVehicle):
             for q in self.put_down:
                 if q["id"] == msg.get("pallet_id"):  # where that one stands now: the next pick there
                     q["pose"] = [float(v) for v in msg["pose"]]
-                    q["surface_m"] = next((p["surface_m"] for p in self.stands if stands_on(p, q["pose"])), 0.0)
+                    q["surface_m"] = next((p["surface_m"] for p in self.stands if stands_on(p, q["pose"], KINDS[self.last_kind][1:3])), 0.0)
                     msg = {**msg, "pallet_id": "P1"}
             return self._req_place({k: msg[k] for k in ("t", "request_id", "pose") if k in msg}
                                    | {"item": "pallet", "id": msg.get("pallet_id")})

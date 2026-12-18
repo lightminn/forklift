@@ -30,6 +30,7 @@ class _Ask:
     spots: dict
     truck: tuple | None
     put: tuple = ()  # (name, pose) of each pallet put down earlier that is neither the pick nor in the drop
+    supports: object = None  # other_pallets.SupportsOnRoute
 
 
 class PlacementJudge:
@@ -58,14 +59,15 @@ class PlacementJudge:
 
     # --- the tick's side: nothing here waits ----------------------------------------------------------------------
     def tick(self, *, rev: int, first: str, spots: dict, truck, idle: bool, standing: bool,
-             put=()) -> None:
+             put=(), supports=None) -> None:
         """Once a tick. ``first``: the item placed last; ``truck``: the rear-axle pose in the map, None while it is not
-        known; ``idle``: no mission runs (none is asked in one, an answer is still taken)."""
+        known; ``idle``: no mission runs (none is asked in one, an answer is still taken); ``supports``: what the
+        pallets stand on (``other_pallets.SupportsOnRoute``)."""
         was = self._key
         turn = 0 if was is None else was[2] + (was[1] != (truck is not None))
         pallet = spots.get("pallet")  # the camera's registration moves it under the same rev
         self._key = (rev, truck is not None, turn, None if pallet is None else tuple(float(v) for v in pallet),
-                     tuple((str(n), tuple(float(v) for v in p)) for n, p in put))
+                     tuple((str(n), tuple(float(v) for v in p)) for n, p in put), supports)
         if not any(spots.values()):
             self.check = None
             return
@@ -83,7 +85,7 @@ class PlacementJudge:
         if self._failed != rev and self._due(truck, standing):
             self._asked = self._want = _Ask(
                 self._key, first, {k: None if v is None else tuple(float(x) for x in v) for k, v in spots.items()},
-                None if truck is None else tuple(float(v) for v in truck), self._key[4])
+                None if truck is None else tuple(float(v) for v in truck), self._key[4], supports)
             self._wake.set()
 
     def _searching(self) -> dict:
@@ -162,7 +164,8 @@ class PlacementJudge:
     def _judge(self, worker, ask: _Ask, path: str) -> dict | None:
         self._began = (ask, time.monotonic())
         job = worker.submit("placement_check", {"spots": ask.spots, "first": ask.first, "truck": ask.truck,
-                                                "home": self.home, "scene": path, "put": ask.put})
+                                                "home": self.home, "scene": path, "put": ask.put,
+                                                "supports": ask.supports})
         while (got := worker.poll(job)) is None:
             if self._closing.wait(POLL_S):
                 return None

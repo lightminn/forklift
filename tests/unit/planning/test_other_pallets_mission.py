@@ -115,6 +115,72 @@ def test_the_withdraw_from_the_stop_names_one_behind_the_truck():
     assert not bad.success and said == {"blocking_pallets": ["other_1"]}
 
 
+def stand(x, y, height, role="left", depth=0.6, width=0.5, yaw=0.0, name=None):
+    return op.Support(name or f"{role}_support", x, y, yaw, depth, width, height, role)
+
+
+def standing(*supports, rides=0.15, drop=0.1, pallets=()):
+    return replace(WORLD, others=op.OthersOnRoute(tuple(pallets), EMPTY, supports=op.SupportsOnRoute(supports, rides, drop)))
+
+
+def planned(scenario):
+    return pm.plan_transport(scenario, CFG, geometry=GEO, return_to=HOME)
+
+
+# the front edge in line with the face the forks go in by (pallet 0.42 m deep, support 0.6 m)
+UNDER_PICK, UNDER_DROP = stand(3.29, 0.0, 0.08, "pick"), stand(3.29, 2.6, 0.08, "drop")
+
+
+def test_the_forks_and_the_load_go_in_over_the_jobs_own_supports_and_the_body_does_not():
+    plan = planned(standing(UNDER_PICK, UNDER_DROP))
+    assert plan.success, plan.status
+    legs = ((plan.approach, "approach"), (plan.insert, "insert"), (plan.extract, "extract"), (plan.transport, "transport"),
+            (plan.withdraw, "withdraw"), (plan.return_home, "return"))
+    for p, leg in legs:
+        parts = EMPTY if leg in ("approach", "return") else EMPTY[:1]  # the forks are down there
+        assert min(op.gaps(p.poses, parts, standing(UNDER_PICK, UNDER_DROP).others.on("return")).values()) > 0.0, leg
+    nearer = planned(standing(UNDER_PICK, stand(3.29, 2.6, 0.08, "drop", depth=0.94)))  # 17 cm out before the face
+    assert not nearer.success and nearer.status.startswith("transport") and nearer.blocking_pallets == ("drop_support",)
+
+
+@pytest.mark.parametrize("rides, goes_over", [(0.146, True), (0.144, False)])
+def test_the_load_passes_over_a_support_it_rides_high_enough_for(rides, goes_over):
+    """A low support left on the straight to the drop: the truck's body is beside nothing there only when it stands
+    past the drop, so what is judged is the load alone."""
+    left = stand(3.29, 2.6, 0.08, depth=0.6)
+    tail = pm.plan_transport_leg(standing(left, rides=rides), Pose2D(1.5, 2.6, 0.0), CFG, geometry=GEO)
+    assert tail.success is goes_over, tail.status
+    assert goes_over or tail.other_pallets["blocking"] == ["left_support"]
+
+
+@pytest.mark.parametrize("role, height, ok", [("drop", 0.10, True), ("left", 0.08, True), ("left", 0.10, False)])
+def test_the_withdraw_is_over_its_own_support_and_lower_ones(role, height, ok):
+    start, tip = Pose2D(2.0, 0.0, 0.0), 2.0 + TIP
+    others = standing(stand(tip + 0.2, 0.0, height, role)).others
+    plan, said = pm.withdraw_from_stop(start, 0.55, [], GEO.unloaded_footprint, WORLD.bounds, 0.0, others=others)
+    assert plan.success  # it only comes out of what it stands in
+    ahead = standing(stand(1.75, 0.18, height, role, depth=0.1, width=0.1)).others  # where only a blade could come
+    assert [o.body_only for o in ahead.on("withdraw")] == [ok]
+
+
+def test_the_pallet_is_put_on_its_own_support_and_on_no_other():
+    start = Pose2D(0.0, 0.0, 0.0)
+    at = {"pose": (GEO.inserted_offset_m, 0.0, 0.0), "length_m": 0.42, "width_m": 0.35}
+    for role, ok in (("drop", True), ("left", False)):
+        others = standing(stand(GEO.inserted_offset_m + 0.09, 0.0, 0.1, role)).others
+        plan, said = pm.withdraw_from_stop(start, 0.5, [], GEO.unloaded_footprint, WORLD.bounds, 0.1, None, at, others)
+        assert plan.success is ok, plan.status
+        assert ok or said["blocking_pallets"] == ["left_support"]
+
+
+def test_a_support_on_the_way_is_gone_round_by_every_leg():
+    on_the_way = standing(stand(1.6, 1.3, 0.1, depth=0.4, width=0.4), rides=0.05)
+    plan = planned(on_the_way)
+    assert plan.success, plan.status
+    for p, parts in stages(plan):
+        assert op.gaps(p.poses, parts, on_the_way.others.on("return"))["left_support"] > 0.0
+
+
 def test_a_redrawn_docking_checks_them_too():
     pick = pm.site_poses(PICK, GEO)["prealign"]
     here = Pose2D(pick.x_m + 0.1, pick.y_m, 0.0)

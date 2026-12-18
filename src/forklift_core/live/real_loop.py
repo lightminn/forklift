@@ -3277,10 +3277,11 @@ class RealLoop:
             out = [o for o in out if o.name not in self._same_pallet[1]]
         if rec is not None:
             out += rec.others_for(pid, tuple(core._applied_now() or (0.0, 0.0, 0.0)), g)  # noqa: SLF001
-        if not out:
+        supports = None if self.placement is None else self.placement.route_supports(self)
+        if not out and supports is None:
             return None
         blades = None if rec is None else rec.s.fork_blades
-        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)))
+        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)), supports=supports)
 
     def planning_ready(self, newer_than_s=None) -> bool:
         """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is

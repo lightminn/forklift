@@ -349,7 +349,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
     if more is not None:
         names = {o.name for o in others}
-        others = (*others, *(o for o in more.pallets if o.name not in names))
+        others = (*others, *(o for o in more.on("approach") if o.name not in names))
         truck_parts = truck_parts or more.parts
     if not others:
         return way()

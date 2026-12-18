@@ -33,11 +33,15 @@ from test_real_run_hil_transport import (  # noqa: E402
 from forklift_core.live import recovery_record as rec  # noqa: E402
 
 PICK_M = 0.13
+# behind and beside the conveyor: the S10-A's own destination (4.0, -1.5, -90 deg) is reached only by driving on over the
+# spot the pallet was taken from, where the conveyor stands and the body cannot pass (raised drop 5; ws1 job 30117)
+DESTINATION = [1.0, -1.5, -1.5708]
 
 
-def raised_s10a(tmp: Path) -> Path:
+def raised_s10a(tmp: Path, surface_m: float = PICK_M) -> Path:
     data = yaml.safe_load((REPO / "config/real/s10a_hil.yaml").read_text())
-    data["pallet"]["surface_m"] = PICK_M
+    data["pallet"]["surface_m"] = surface_m
+    data["destination"]["pose"] = list(DESTINATION)
     out = tmp / "s10a_raised_hil.yaml"
     out.write_text(yaml.safe_dump(data, sort_keys=False))
     return out
@@ -79,7 +83,7 @@ def answer_all(c, run, state, timeout_s):
 def test_a_conveyor_pick_is_put_on_the_floor(mcu_model, tmp_path, chosen):
     """``during the run`` (map placement D9): the job file says the floor, the operator gives the height on the page."""
     live = chosen == "during the run"
-    job = REPO / "config/real/s10a_hil.yaml" if live else raised_s10a(tmp_path)
+    job = raised_s10a(tmp_path, 0.0 if live else PICK_M)
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
     closed_record(state)

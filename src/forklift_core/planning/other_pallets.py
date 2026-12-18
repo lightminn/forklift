@@ -34,6 +34,10 @@ class OtherPallet:
     width_m: float
     error_m: float = 0.0
     error_deg: float = 0.0
+    body_only: bool = False  # a support the blades (and the load) are above: only the first part is judged against it
+
+    def meets(self, parts) -> tuple:
+        return tuple(parts)[:1] if self.body_only else tuple(parts)
 
     @property
     def rectangle(self) -> Rectangle:
@@ -184,7 +188,7 @@ def part_gap(poses, part, rectangle: Rectangle) -> float:
 def gaps(poses, parts, others) -> dict:
     """name -> the smallest distance between the truck and that pallet over the path (0: they touch). ``parts``:
     (front, rear, half width, lateral offset) from the rear axle, one per part of the truck."""
-    return {o.name: min(part_gap(poses, q, o.rectangle) for q in parts) for o in others}
+    return {o.name: min(part_gap(poses, q, o.rectangle) for q in o.meets(parts)) for o in others}
 
 
 def touched(clear: dict) -> tuple:
@@ -195,9 +199,58 @@ def near(poses, parts, others) -> tuple:
     """The pallets the path would touch if they stood off and turned by their observation's error: worth a word, not a
     refusal."""
     path = np.asarray(poses, float)
-    grown = {o.name: o.grown for o in others}
-    return tuple(n for n, r in grown.items()
-                 if any(not _far(path, q, r) and part_gap(path, q, r) <= 0.0 for q in parts))
+    grown = {o.name: (o.grown, o.meets(parts)) for o in others}
+    return tuple(n for n, (r, qs) in grown.items()
+                 if any(not _far(path, q, r) and part_gap(path, q, r) <= 0.0 for q in qs))
+
+
+@dataclass(frozen=True)
+class Support:
+    """What a pallet stands on, as the operator put it on the map (docs/plans/2026-12-17-raised-drop.md 2): a rectangle
+    of ``height_m``. ``role``: ``pick`` / ``drop`` under this job's pallet and drop (``pick+drop``: one under both),
+    ``left`` what an earlier job used."""
+    name: str
+    x_m: float
+    y_m: float
+    yaw_rad: float
+    depth_m: float
+    width_m: float
+    height_m: float
+    role: str = "left"
+    ahead_m: float = 0.0  # what of its front edge is before the pallet's face: the straights of the pick leave it out
+
+    def seen(self, leg: str, body_only: bool) -> OtherPallet:
+        cut = self.ahead_m if leg in ("insert", "extract") else 0.0
+        return OtherPallet(self.name, self.x_m + cut / 2 * math.cos(self.yaw_rad), self.y_m + cut / 2 * math.sin(self.yaw_rad),
+                           self.yaw_rad, self.depth_m - cut, self.width_m, body_only=body_only)
+
+
+OVER_SUPPORT_M = 0.065  # the carried pallet's underside this far above a support passes over it (``LiftPlan``'s rise)
+
+
+@dataclass(frozen=True)
+class SupportsOnRoute:
+    """The supports, how high the carried pallet's underside rides, and the height it is put down at."""
+    supports: tuple
+    rides_m: float = 0.0
+    drop_m: float = 0.0
+
+    def on(self, leg: str) -> tuple:
+        """The supports as ``leg``'s plan sees them (raised drop 5). The body is never above one; the blades and the
+        load are where they go in over it or ride high enough."""
+        out = []
+        for s in self.supports:
+            if leg in ("approach", "return"):
+                over = False
+            elif leg == "insert":
+                over = "pick" in s.role
+            elif leg == "withdraw":
+                over = "drop" in s.role or self.drop_m > s.height_m
+            else:  # extract, transport, delivery: a straight out of or in over the job's own support is not gone round
+                over = {"extract": "pick", "delivery": "drop"}.get(leg, "-") in s.role \
+                    or self.rides_m - s.height_m >= OVER_SUPPORT_M - 1e-9
+            out.append(s.seen(leg, over))
+        return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -206,6 +259,16 @@ class OthersOnRoute:
     pallets: tuple
     parts: tuple
     budget_s: float | None = None  # for the ways round them, each search of the plan (None: ``DETOUR_S``)
+    supports: SupportsOnRoute | None = None
+
+    def on(self, leg: str) -> tuple:
+        """The pallets and the supports as ``leg``'s plan judges them."""
+        return self.pallets if self.supports is None else (*self.pallets, *self.supports.on(leg))
+
+    def under_load(self) -> tuple:
+        """What the pallet must not be put down on: all but the support it is put on."""
+        return (*self.pallets, *(() if self.supports is None else (
+            o for s, o in zip(self.supports.supports, self.supports.on("return"), strict=True) if "drop" not in s.role)))
 
 
 def load_part(geometry) -> tuple:
@@ -276,7 +339,7 @@ def judged(poses, parts, others) -> dict:
     path = np.asarray(poses, float)
     blocking, start = [], []
     for o in others:
-        met = {_meets(path, q, o.rectangle) for q in parts}
+        met = {_meets(path, q, o.rectangle) for q in o.meets(parts)}
         if "blocking" in met:
             blocking.append(o.name)
         elif "start" in met:
@@ -441,5 +504,5 @@ def search_rectangles(others, footprint, ends, clearance_m: float) -> tuple:
     return tuple(out)
 
 
-__all__ = ["OtherPallet", "OthersOnRoute", "gaps", "judged", "load_part", "merged", "near", "part_gap", "route",
+__all__ = ["OVER_SUPPORT_M", "OtherPallet", "OthersOnRoute", "Support", "SupportsOnRoute", "gaps", "judged", "load_part", "merged", "near", "part_gap", "route",
            "search_rectangles", "sooner", "straight", "touched", "ways"]
