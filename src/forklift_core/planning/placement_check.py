@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import time
+
+import numpy as np
 
 from .geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
 from .grid_collision import OccupancyGrid, make_checker
 from .other_pallets import OtherPallet, OthersOnRoute
 from .pallet_mission import (
+    LADDER_STOPPED,
     PalletSite,
     TransportScenario,
     _straight_plan,
@@ -38,6 +42,12 @@ PATH_STEP_M = 0.10  # the preview path's sample spacing
 # so this advice answers in seconds (15-30 s on the laptop for the HIL scene) and the mission, which refuses nothing on
 # it, still has its own time
 JUDGE_DETOUR_S = 5.0
+# A hard route (docs/plans/2026-12-17-far-growth-replan.md, mock day 30125): the screen's search found the drop only past
+# its second ladder step, the live one -- far walls grown for their range -- failed five times there. EASIER_CLEAR_M:
+# the order sheet's advice (10a), 1.0 m from the drop's centre to a wall beside it found the way in 4-7 s (1.6 / 1.0 m),
+# 0.6 m in 12 s, 0.4 / 0.2 m only past three minutes; EASIER_BEHIND_M: behind the predelivery pose, the turn into the last
+# straight; EASIER_S: the move's own check, bounded (the hard one has already taken minutes).
+EASIER_CLEAR_M, EASIER_BEHIND_M, EASIER_S = 1.0, 1.5, 20.0
 
 
 def _outline(geometry) -> Footprint:
@@ -143,16 +153,74 @@ def others_of(put, geometry, parts, supports=None, budget_s=None):
                          tuple(tuple(q) for q in parts), budget_s=budget_s, supports=supports)
 
 
+def hard_route(plan) -> bool:
+    """Whether the way to the drop needed the search past its first plain ladder step (the margin rung is not in
+    ``search_attempts``; a turnaround's search adds its own after the direct one failed)."""
+    leg = getattr(plan, "transport", None)
+    return leg is not None and len(getattr(leg, "search_attempts", None) or ()) > 1
+
+
+def _walls(occupancy: OccupancyGrid, bounds: Bounds, yaw: float):
+    """(x, y) of each occupied cell's centre and of the zone's edges that run within 45 degrees of ``yaw`` (one beside
+    the last straight; one across it behind the truck is no side)."""
+    i, j = np.nonzero(occupancy.occupied)
+    r = occupancy.resolution_m
+    xs, ys = [occupancy.origin_x_m + (i + 0.5) * r], [occupancy.origin_y_m + (j + 0.5) * r]
+    along_x = abs(math.cos(yaw)) >= abs(math.sin(yaw))
+    if along_x:
+        e = np.arange(bounds.x_min_m, bounds.x_max_m + r / 2, r)
+        xs += [e, e]
+        ys += [np.full(e.shape, bounds.y_min_m), np.full(e.shape, bounds.y_max_m)]
+    else:
+        e = np.arange(bounds.y_min_m, bounds.y_max_m + r / 2, r)
+        xs += [np.full(e.shape, bounds.x_min_m), np.full(e.shape, bounds.x_max_m)]
+        ys += [e, e]
+    return np.concatenate(xs), np.concatenate(ys)
+
+
+def easier_move(drop, *, geometry, bounds: Bounds, occupancy: OccupancyGrid) -> list | None:
+    """(dx, dy) along the drop's lateral axis, away from the nearest thing beside its last straight (the drop's centre
+    to ``EASIER_BEHIND_M`` behind the predelivery pose), that leaves ``EASIER_CLEAR_M`` of the centre line clear on
+    that side; None when that side is clear already, or the other side would come nearer than that, or past
+    ``REACH_M``."""
+    x, y, yaw = (float(v) for v in drop)
+    pre = site_poses(PalletSite(x, y, yaw), geometry)["predelivery"]
+    back = math.hypot(pre.x_m - x, pre.y_m - y) + EASIER_BEHIND_M
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    px, py = _walls(occupancy, bounds, yaw)
+    along = (px - x) * c + (py - y) * s_
+    across = -(px - x) * s_ + (py - y) * c
+    beside = (along >= -back) & (along <= geometry.pallet_depth_m / 2)
+    left = across[beside & (across >= 0)]
+    right = -across[beside & (across < 0)]
+    near_l = float(left.min()) if left.size else math.inf
+    near_r = float(right.min()) if right.size else math.inf
+    if min(near_l, near_r) >= EASIER_CLEAR_M or near_l + near_r < 2 * EASIER_CLEAR_M:
+        return None
+    shift = math.ceil((EASIER_CLEAR_M - min(near_l, near_r)) / STEP_M - 1e-9) * STEP_M
+    if shift > REACH_M or max(near_l, near_r) - shift < EASIER_CLEAR_M:  # the rounded move, checked on the far side too
+        return None
+    sign = -1.0 if near_l < near_r else 1.0  # away from the nearer side, along the left normal (-sin, cos)
+    return [round(sign * shift * -s_, 3), round(sign * shift * c, 3)]
+
+
 def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None,
-                others=None) -> tuple:
+                others=None, stop_hard: bool = False) -> tuple:
     """(answer, plan): the whole mission planned from where the truck stands. The answer is ``check_static``'s shape
-    with the path when it succeeds; a failed plan names the stage it stopped at."""
+    with the path when it succeeds; a failed plan names the stage it stopped at. ``stop_hard``: the transport search
+    stops where it would go past its second ladder step (``ladder_steps`` 1, the margin rung first) -- answered ok,
+    ``hard_route`` and ``unconfirmed``, without a path (lead 2026-12-18: the warning within 30 s, not after minutes)."""
     start = Pose2D(*(float(v) for v in truck))
     scenario = TransportScenario(0, start, PalletSite(*pallet), PalletSite(*drop), (), bounds, others=others)
-    plan = plan_transport(scenario, planner or make_transport_planner_config(), geometry=geometry,
-                          return_to=Pose2D(*(float(v) for v in home)), occupancy=occupancy, deadline=deadline)
+    config = planner or make_transport_planner_config()
+    plan = plan_transport(scenario, config, geometry=geometry, return_to=Pose2D(*(float(v) for v in home)),
+                          occupancy=occupancy, deadline=deadline,
+                          **({"transport_travel_config": dataclasses.replace(config, ladder_steps=1)} if stop_hard else {}))
     if plan.success:
         return {"item": None, "state": "ok", "reason": None, "move": None, "path": route_poses(plan)}, plan
+    if plan.status == f"transport:{LADDER_STOPPED}" and not plan.blocking_pallets:  # a pallet's refusal stands
+        return {"item": None, "state": "ok", "reason": None, "move": None, "path": [], "hard_route": True,
+                "unconfirmed": True}, plan
     if plan.blocking_pallets:
         return {"item": None, "state": "bad", "reason": PALLET_IN_WAY, "move": None, "path": [], "status": plan.status,
                 "pallets": list(plan.blocking_pallets)}, plan
@@ -163,6 +231,12 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
         reason = NO_ROUTE.get(stage, "no_route")
         item = "drop" if reason == "no_route_to_drop" else "pallet"
     return {"item": item, "state": "bad", "reason": reason, "move": None, "path": [], "status": plan.status}, plan
+
+
+def usable(answer: dict, plan) -> bool:
+    """A route the screen judges further (``too_close``): planned whole, or its transport search stopped by
+    ``stop_hard`` with the approach planned (Codex PR-1027 round 2 P2-1)."""
+    return plan.success or (bool(answer.get("unconfirmed")) and getattr(plan, "approach", None) is not None)
 
 
 def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports=None) -> dict:
@@ -179,17 +253,32 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
     if got["state"] == "ok" and truck is not None and all(spots.get(k) is not None for k in ITEMS):
         def route(geometry):
             return check_route(spots["pallet"], spots["drop"], truck, home, geometry=geometry, bounds=scene["bounds"],
-                               occupancy=scene["occupancy"], planner=planner,
+                               occupancy=scene["occupancy"], planner=planner, stop_hard=True,
                                others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
 
         got, plan = route(scene["geometry"])
-        if lead is not None and plan.success and reverse_within_end(plan.approach, lead):
+        if lead is not None and usable(got, plan) and reverse_within_end(plan.approach, lead):
             again, second = None, None
             if longer is not None:
                 again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)))
-            if second is not None and second.success and not reverse_within_end(second.approach, lead):
-                got = again
+            if second is not None and usable(again, second) and not reverse_within_end(second.approach, lead):
+                got, plan = again, second  # the taken plan judges the route's ease (Codex PR-1027 round 1 P3)
             else:
                 on_ = [] if second is None else list(second.blocking_pallets)
                 got = {**got, "too_close": True, **({"pallets": on_} if on_ else {})}
+        if got["state"] == "ok" and (got.get("unconfirmed") or (plan.success and hard_route(plan))):
+            got = {**got, "hard_route": True}
+            move = easier_move(spots["drop"], geometry=scene["geometry"], bounds=scene["bounds"],
+                               occupancy=scene["occupancy"])
+            statics = {k: v for k, v in scene.items() if k not in ("parts", "lead_m", "retry_straight_m")}
+            if move is not None:
+                moved = (spots["drop"][0] + move[0], spots["drop"][1] + move[1], spots["drop"][2])
+                if static_reason("drop", moved, truck=truck, **statics) is None:
+                    _, third = check_route(spots["pallet"], moved, truck, home, geometry=scene["geometry"],
+                                           bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner,
+                                           deadline=time.monotonic() + EASIER_S, stop_hard=True,
+                                           others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
+                    if (third.success and not hard_route(third)
+                            and not (lead is not None and reverse_within_end(third.approach, lead))):
+                        got["easier"] = move  # reached at once, and straight in as the start without the camera goes
     return got
