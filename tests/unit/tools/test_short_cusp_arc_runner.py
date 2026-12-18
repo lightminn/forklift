@@ -53,7 +53,8 @@ def test_the_mission_config_records_as_before_when_off():
     rec = planner_config_record(off)
     assert "short_cusp_arc_m" not in rec and set(asdict(off)) - set(rec) == {"short_cusp_arc_m",
                                                                                "short_cusp_arc_penalty_m",
-                                                                               "margin_ratio"}  # plan 2026-12-11
+                                                                               "margin_ratio", "ladder_steps"}
+    # plan 2026-12-11; ladder_steps: the map screen's check (docs/plans/2026-12-17-map-placement.md 6a)
     on = make_transport_planner_config(curvature_limit_inv_m=0.29, clearance_m=0.10, short_cusp_arc_m=0.6,
                                        short_cusp_arc_penalty_m=1.0)
     assert planner_config_record(on)["short_cusp_arc_penalty_m"] == 1.0
