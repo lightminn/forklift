@@ -2849,7 +2849,8 @@ LOOP_MODULES = (
     "forklift_core.perception.bundled_decision", "forklift_core.perception.bundled_pallet",
     "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",
     "forklift_core.perception.known_obstacles", "forklift_core.perception.near_field_tracking",
-    "forklift_core.perception.ransac_gpu", "forklift_core.planning.b_approach", "forklift_core.plant.port",
+    "forklift_core.perception.ransac_gpu", "forklift_core.planning.b_approach", "forklift_core.planning.path_compare",
+    "forklift_core.plant.port",
 )
 
 

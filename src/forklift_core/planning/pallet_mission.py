@@ -1555,7 +1555,7 @@ def plan_approach_leg(
         approach_config,
         occupancy=occupancy,
         deadline=op.sooner(deadline, limit),
-    ), others, empty, geometry.unloaded_footprint, (start_rear, line_start), approach_config.clearance_m)
+    ), others("approach"), empty, geometry.unloaded_footprint, (start_rear, line_start), approach_config.clearance_m)
     if not search.success:
         return search
     tail = op.straight(_straight_plan(
@@ -1567,7 +1567,7 @@ def plan_approach_leg(
         near_bounds,
         approach_config.clearance_m,
         docking_occupancy if docking_occupancy is not None else occupancy,
-    ), others, empty)
+    ), others("approach"), empty)
     if not tail.success:
         return tail
     return _append_straight(search, tail)
