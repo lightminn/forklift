@@ -10,7 +10,7 @@
 #   WN=<world's folder name> [MOCK_ARGS=...] [MOCK_PLAY_ENTRY=0.0585] [MOCK_UNTIL=<phase>] [MOCK_KIND=bundled] sbatch -o <log> mock_ops.sbatch DIR
 # MOCK_PLAY_ENTRY writes the copy's vehicle.yaml entry over the one before; it stays there for the runs after it, so the
 # runs without one come first.
-# MOCK_KIND as the day that left DIR had it (the pallet's size is in its registration).
+# MOCK_KIND is read from DIR's registration (the pallet's size, day_kind.py); one given that differs is refused.
 # After a failed step only the hub's end runs.
 # MOCK_OPERATING_EXTRA: more real_autonomy.py arguments for the operating run (e.g. --cusp-presteer on).
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
@@ -44,6 +44,11 @@ hub_ours() {  # the page's port is this day's hub, and whoever listens at either
 }
 asked() { hub_ours && run "$@"; }
 [ -z "$(at_ports)" ] || { echo "the ports are taken: $(at_ports)"; exit 1; }
+# the world and the judgement simulate the pallet the planner was registered with (2026-12-19, day_kind.py)
+DAY_KIND=$(run "$HERE/day_kind.py" "$J/home/maps") || { echo "DIR has no registration to read the pallet from"; exit 2; }
+[ -n "${MOCK_KIND+x}" ] && [ "$MOCK_KIND" != "$DAY_KIND" ] && {
+  echo "MOCK_KIND=$MOCK_KIND, but DIR's pallet is registered as '${DAY_KIND:-default}'"; exit 2; }
+export MOCK_KIND=$DAY_KIND
 W=$J/$WN
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR/forklift"
 mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
