@@ -342,7 +342,7 @@ REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp mon
 
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
-                 insert_follow: bool = True) -> dict:
+                 insert_follow: bool = True, swing_creep: bool = False) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -385,7 +385,10 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
             "initial_time": 0.0, "dwell_d_end_m": 0.0, "observe_arrival_m": 0.10, "observe_arrival_yaw_rad": 0.10,
             # 17-a: a raised job's frozen plan only (a floor job's options carry no lift_plan key, as before)
-            **({} if lift_plan is None else {"lift_plan": lift_plan})}
+            **({} if lift_plan is None else {"lift_plan": lift_plan}),
+            # docs/plans/2026-12-18-swing-creep.md: the slower creep while the steering swings, on only when asked (off
+            # carries no key, so the options are as before)
+            **({"real_swing_creep": True} if swing_creep else {})}
 
 
 BUNDLED_MEASUREMENTS = REPO / "config/real/bundled_pallet_measurements.yaml"
@@ -619,6 +622,9 @@ class RunPaths:
     # docs/plans/2026-12-17-insert-follow-slam.md: with D5 bypassed the registered pallet's insert follows the SLAM to
     # its end (on), or holds one correction from before the pocket as earlier runs did (off)
     insert_follow_slam: str = "on"
+    # docs/plans/2026-12-18-swing-creep.md: the slower creep while the steering swings in transport / return_home (on |
+    # off; on by default since 2026-12-18, lead), a run argument like insert_follow_slam
+    swing_creep: str = "on"
     # docs/plans/2026-12-17-lift-by-drive-time.md: the lift's speed by drive time, for a truck without its encoder
     lift_timed: Path = REPO / "config/real/lift_timed.yaml"
 
@@ -2250,7 +2256,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     from forklift_core.planning.geometry import Footprint
     from forklift_core.plant.port import RealPlantPort
     from forklift_core.plant.real_vehicle import RealOdometry
-    from forklift_core.live.real_cusp import RealCuspMonitor
+    from forklift_core.live.real_cusp import RealCuspMonitor, swing_hooks
     from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
     refused = assembly_refusal(prep, sources, events)
@@ -2299,7 +2305,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                            # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
                            cusp_monitor=RealCuspMonitor(
                                replan_phases=REAL_REPLAN_PHASES, window_phases=("approach",),
-                               window_open=lambda: box["loop"].core.approach_replan_open()),
+                               window_open=lambda: box["loop"].core.approach_replan_open(),
+                               # docs/plans/2026-12-18-swing-creep.md: a stall on a halved leg gives the leg its creep
+                               # back first (none with it off: the monitor asks nothing, Codex impl round 3 P1-1)
+                               **swing_hooks(lambda: box["loop"].core,
+                                             getattr(prep.paths, "swing_creep", "on") == "on")),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            play_standing=lambda: box["loop"].play_standing(),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
@@ -2424,7 +2434,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             extra_options=core_options(prep.settings, prep.rear_offset_m,
                                        None if prep.lift is None else prep.lift.plan,
                                        lead_retry=sources.client is Client.REAL,
-                                       insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
+                                       insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off",
+                                       swing_creep=getattr(prep.paths, "swing_creep", "on") == "on"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
@@ -2844,7 +2855,7 @@ LOOP_MODULES = (
     "forklift_core.control.escape", "forklift_core.control.exit_prefix_exempt", "forklift_core.control.low_clearance",
     "forklift_core.control.restart_confirm", "forklift_core.control.start_release", "forklift_core.control.stop_sweep",
     "forklift_core.live.c_region", "forklift_core.live.insert_depth_real", "forklift_core.live.inside_free_gate",
-    "forklift_core.live.real_layer", "forklift_core.live.real_recognition", "forklift_core.live.recognition_worker",
+    "forklift_core.live.real_cusp", "forklift_core.live.real_layer", "forklift_core.live.real_recognition", "forklift_core.live.recognition_worker",
     "forklift_core.localization.insert_depth", "forklift_core.mission.occupied_dumps",
     "forklift_core.perception.bundled_decision", "forklift_core.perception.bundled_pallet",
     "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",
@@ -3245,6 +3256,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "state_rule": "host_receipt",
             "insert_depth_check": getattr(getattr(prep, "paths", None), "insert_depth_check", "off"),
             "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
+            "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
                      "load, real sensor delay or USB timing)", **(extra or {})}
