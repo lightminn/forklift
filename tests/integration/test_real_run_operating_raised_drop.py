@@ -75,6 +75,8 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
             carry(run, c, r, 1, answered, seen)  # the same pallet: one is down
             run.bridge.closing()
             code = run.finish(signal.SIGINT, timeout=60)
+            run.model.terminate()  # its axis log flushed and closed: the close's kill would cut the last line (ws1 30118)
+            run.model.wait(10)
         finally:
             with contextlib.suppress(Exception):
                 c.close()
