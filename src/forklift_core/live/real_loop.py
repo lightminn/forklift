@@ -5089,6 +5089,7 @@ class RealLoop:
                                          "max_off_m": float(f["max_off_m"]), "half_m": float(f["half_m"]),
                                          "reverse_m": float(f["reverse_m"]),
                                          "reverse_after_m": f.get("reverse_after_m"),
+                                         "reverse_runs_m": [float(x) for x in f.get("reverse_runs_m") or []],
                                          "planned_again": bool(f.get("planned_again")),
                                          "starts_after_s": self.REVERSE_NOTICE_S if f["reverse_m"] > 0.0 else 0.0})
         self._reverse_notice = [mid, None] if f["reverse_m"] > 0.0 else None

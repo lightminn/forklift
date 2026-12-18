@@ -72,6 +72,7 @@ def _held_then_released(r, clear):
     assert _ticks_until(r, lambda: bool(warned(r, "case_a_path")), 400), r.core.commands.status
     w = warned(r, "case_a_path")
     assert w[0]["mission_id"] == mid and w[0]["reverse_m"] > 0.3, w
+    assert w[0]["reverse_runs_m"] and sum(w[0]["reverse_runs_m"]) == pytest.approx(w[0]["reverse_m"]), w  # ws1 30229
     assert _ticks_until(r, lambda: any(k == "ARM" for _, k, _, _ in r.transport.sent), 600), r.core.commands.status
     since = len(r.transport.sent)
     r.tick(200)  # 4 s on the 20 ms rig clock

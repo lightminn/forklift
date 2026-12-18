@@ -62,7 +62,10 @@ def test_the_next_pallet_beside_the_first_ones_place_is_started_with_a_reverse(m
         path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path" and w["mission_id"] == mid][-1]
         assert "case_a:approach_reverse" in path["reasons"] and path["reverse_m"] > 0.05, (path, _explain(run))
         ahead_m = xs[:xs.index(min(xs)) + 1]  # the plan may drive ahead a piece before it backs up
-        assert max(ahead_m) - min(xs) == pytest.approx(path["reverse_m"], abs=0.1), (xs[0], max(ahead_m), min(xs), path)
+        # the first reverse run, not the sum: a plan may back up twice and the loop above stops 0.2 m after the first
+        # (ws1 30229: 0.73 m backed against a 1.0 m sum)
+        first_m = path["reverse_runs_m"][0]
+        assert max(ahead_m) - min(xs) == pytest.approx(first_m, abs=0.1), (xs[0], max(ahead_m), min(xs), path)
         assert xs[-1] > min(xs) + 0.2, (xs[-1], min(xs), _explain(run))
         back, ahead = ([w["written_ns"] for w in _moving(rows, sign) if w["written_ns"] > begun] for sign in (-1, 1))
         assert back and ahead and back[0] < ahead[-1], _explain(run)

@@ -130,3 +130,17 @@ def test_the_figures_say_how_far_the_truck_goes_before_its_first_reverse():
     assert rca.path_check(back, SEG, d5_lead_m=LEAD).figures["reverse_after_m"] == 0.0
     ahead = _plan([(0.0, 0.0), (1.5, 0.0)], INSERT)
     assert rca.path_check(ahead, SEG, d5_lead_m=LEAD).figures["reverse_after_m"] is None
+
+
+def test_the_figures_give_each_reverse_run_of_the_approach_on_its_own():
+    """ws1 30229: a plan's reverse_m of 1.0 m and a truck that backed 0.73 m before driving ahead -- the sum does not
+    say whether the approach backs up once or twice. ``reverse_runs_m``: each run of consecutive reverse pieces, in
+    the order driven ([] without one)."""
+    approach = [(0.0, 0.0), (0.25, 0.0), (-0.48, 0.0), (-0.3, 0.0), (-0.57, 0.0), (1.5, 0.0)]
+    got = rca.path_check(_plan(approach, INSERT, adirs=[1, 1, -1, 1, -1, 1]), SEG, d5_lead_m=LEAD)
+    assert got.figures["reverse_m"] == pytest.approx(1.0)
+    assert got.figures["reverse_runs_m"] == pytest.approx([0.73, 0.27])
+    once = _plan([(0.0, 0.0), (0.6, 0.0), (0.2, 0.0), (0.1, 0.0), (1.5, 0.0)], INSERT, adirs=[1, 1, -1, -1, 1])
+    assert rca.path_check(once, SEG, d5_lead_m=LEAD).figures["reverse_runs_m"] == pytest.approx([0.5])
+    ahead = _plan([(0.0, 0.0), (1.5, 0.0)], INSERT)
+    assert rca.path_check(ahead, SEG, d5_lead_m=LEAD).figures["reverse_runs_m"] == []
