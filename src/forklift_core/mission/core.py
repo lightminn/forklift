@@ -11796,10 +11796,10 @@ class MissionCore:
                 # docs/plans/2026-12-11-real-blocked-escape.md section 8: the backoff straight starts after the real loop's
                 # standing steer -- the truck stands blocked on the old path's steering, whose stop arc the permission
                 # asks (HIL 28135: the prefix installed five times and never started)
-                self.backoff_steer = {"phase": phase, "tracker": id(trackers[phase]), "mission_id": self.commands.mission_id,
-                                      "since_s": float(t), "count": int(row["count"]),
-                                      "kappa_inv_m": float(np.asarray(live.curvatures_inv_m, dtype=float)[0]),
-                                      "noted": []}
+                self.install_backoff_steer(t, {
+                    "phase": phase, "tracker": id(trackers[phase]), "mission_id": self.commands.mission_id,
+                    "since_s": float(t), "count": int(row["count"]),
+                    "kappa_inv_m": float(np.asarray(live.curvatures_inv_m, dtype=float)[0]), "noted": []})
         self.stop_need = None
         dirs_ = np.asarray(getattr(live, "directions", ()), dtype=int)
         if sn.get("kind") != "blocked" and dirs_.size > 1 and dirs_[1] < 0:
@@ -11888,10 +11888,65 @@ class MissionCore:
     standing_steer_t = None  # the tick (t) whose frame the real loop made a standing steer: its wheels are cut to zero
     BACKOFF_STEER_MAX_S = 5.0  # work time from the install; past it the stage ends and the loop goes on as before
 
+    # docs/plans/2026-12-19-cusp-presteer.md (``real_cusp_presteer``): a new transport / return leg's standing steer runs
+    # in the same slot (``kind: "cusp"``); its limit is longer (a 0.5 rad swing at the snapshot-slowed 0.06 rad/s is 7.5 s)
+    CUSP_PRESTEER_MAX_S = 10.0
+
+    def install_backoff_steer(self, t: float, stage: dict) -> None:
+        """The blocked escape's stage goes into the slot; a cusp presteer stage there gives way (noted ``ended``)."""
+        self.cusp_presteer_end(t, "blocked")
+        self.backoff_steer = stage
+
+    def cusp_presteer_end(self, t: float, why: str) -> None:
+        """A cusp presteer stage in the slot ends before its own end (another leg, path, phase or mission, a blocked
+        stage): one ``ended`` warning, the slot cleared. Nothing when the slot holds no cusp stage."""
+        st = self.backoff_steer
+        if st is None or st.get("kind") != "cusp":
+            return
+        if st.get("outcome") is None:
+            self.cusp_presteer_note(t, "ended", why=why)
+        self.backoff_steer = None
+
+    def cusp_presteer_note(self, t: float, status: str, **values) -> None:
+        """The cusp presteer stage's warnings: ``install``, ``steered``, ``timeout``, ``ended`` -- once per stage and
+        status; the mission's counts for its result."""
+        st = self.backoff_steer
+        if st is None or st.get("kind") != "cusp" or status in st["noted"]:
+            return
+        st["noted"].append(status)
+        sm_ = self._cusp_presteer_state()
+        if status == "install":
+            sm_["legs"] += 1
+        elif status in ("steered", "timeout", "ended"):
+            sm_[{"steered": "steered", "timeout": "timeouts", "ended": "ended"}[status]] += 1
+            sm_["stand_s"] += float(self.commands.work_elapsed(st["since_s"], t))
+        self.hooks.warn(t, "cusp_presteer", {"phase": st["phase"], "leg": int(st["leg"]), "status": status, **values},
+                        key=(st["phase"], st["tracker"], int(st["leg"]), float(st["since_s"]), status))
+
+    def _cusp_presteer_state(self) -> dict:
+        mission_ = self.commands.mission_id
+        sm_ = getattr(self, "_cusp_presteer", None)
+        if sm_ is None or sm_["mission"] != mission_:
+            sm_ = self._cusp_presteer = {"mission": mission_, "legs": 0, "steered": 0, "timeouts": 0, "ended": 0,
+                                         "stand_s": 0.0}
+        return sm_
+
+    def cusp_presteer_summary(self, mission_id) -> dict | None:
+        """The mission's cusp presteer stages for its result; None when none was installed in that mission."""
+        sm_ = getattr(self, "_cusp_presteer", None)
+        if sm_ is None or sm_["mission"] != mission_id or not sm_["legs"]:
+            return None
+        return {k: (round(float(v), 3) if k == "stand_s" else int(v)) for k, v in sm_.items() if k != "mission"}
+
     def backoff_steer_note(self, t: float, status: str, **values) -> None:
         """One warning per stage and status (``stop_wait``, ``steer``, ``steered``, ``timeout``)."""
         st = self.backoff_steer
         if st is None or status in st["noted"]:
+            return
+        if st.get("kind") == "cusp":
+            # plan r1 P1: a cusp stage has no ``count``; its steps are not warned, its ends are its own warnings
+            if status in ("steered", "timeout"):
+                self.cusp_presteer_note(t, status, **values)
             return
         st["noted"].append(status)
         self.hooks.warn(t, "backoff_steer", {"phase": st["phase"], "count": st["count"], "status": status,
@@ -13855,6 +13910,7 @@ class MissionCore:
         self.release_replan_needed = None
         self.stop_need, self.stop_replans_used, self.stop_replans_at = None, 0, []  # PR-b 4+0: per mission
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
+        self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer = None
         self.observe_failed_needed = None
         self.fresh_depth_wait = None

@@ -555,6 +555,13 @@ const WARN_TEXT = {
   // #23 C2: on the real core a missing progress or an overrun tracking time in transport / return_home goes on
   progress_stalled: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 진척 없음 ${Math.round(Number(w.stalled_s))} s · 남은 거리 ${Number(w.remaining_m).toFixed(1)} m · 계속 진행 (이번 임무 ${n}회)`,
   // docs/plans/2026-12-18-swing-creep.md: a halved creep the wheels did not follow for 2 s -- that leg goes at its creep
+  // docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg stood to steer first (option, off by default)
+  cusp_presteer: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} ${Number(w.leg) + 1}번째 구간 ` + ({
+    install: "출발 전에 서서 조향을 맞춥니다",
+    steered: `조향을 맞추고 출발합니다 (${Number(w.elapsed_s).toFixed(1)} s)`,
+    timeout: "10 s 안에 조향이 맞지 않아 지금 조향으로 출발합니다 · 계속 진행",
+    ended: "조향 맞추기를 그만둡니다 (경로가 바뀜)",
+  }[w.status] ?? w.status),
   swing_creep_stalled: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 조향하는 동안 줄인 속도로 바퀴가 2 s 움직이지 않아 이 구간은 원래 속도로 갑니다 · 계속 진행`,
   tracking_slow: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 예상 시간 초과 ${Math.round(Number(w.elapsed_s))} s / ${Math.round(Number(w.limit_s))} s · 계속 진행 (이번 임무 ${n}회)`,
   // 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md D5-D6): an occupied cell held the transport / return 1 s

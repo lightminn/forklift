@@ -701,7 +701,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         one_mission=args.one_mission,
                         insert_depth_check=args.insert_depth_check,
                         insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
-                        swing_creep=args.swing_creep,
+                        swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer,
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
@@ -1520,6 +1520,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         insert_depth_check=getattr(args, "insert_depth_check", "off"),
                         insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
                         swing_creep=getattr(args, "swing_creep", "on"),
+                        cusp_presteer=getattr(args, "cusp_presteer", "off"),
                         lift_timed=getattr(args, "lift_timed", rr.RunPaths.lift_timed),
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
@@ -1885,6 +1886,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run: in transport and return_home, halve the creep while the steering swings, down to "
                          "0.015 m/s; a leg that stalls on it gets its creep back with a warning "
                          "(docs/plans/2026-12-18-swing-creep.md; on by default, off turns it off)")
+    ap.add_argument("--cusp-presteer", choices=("on", "off"), default="off",
+                    help="--run: in transport and return_home, a new leg whose steering is more than the creep "
+                         "threshold away stands and steers first, at most 10 s, then goes on with a warning "
+                         "(docs/plans/2026-12-19-cusp-presteer.md; off by default)")
     ap.add_argument("--one-mission", action="store_true",
                     help="--run --client real: end after the first completed transport (an unattended run); without it "
                          "the console takes the next pallet until --duration-s or a signal")
