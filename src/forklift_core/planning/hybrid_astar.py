@@ -87,6 +87,11 @@ class PlannerConfig:
     # of curvature_limit_inv_m and takes it when it plans, else runs its ladder at the full limit. plan_hybrid_astar
     # itself ignores it. None (default): off -- the records and the search are as before.
     margin_ratio: float | None = field(default=None, metadata={"record_omit_default": True})
+    # The plain ladder steps a leg search (pallet_mission._search) may take before it stops as ``ladder_stopped``
+    # (docs/plans/2026-12-17-map-placement.md 6a: the map screen's check says a hard way within seconds instead of
+    # searching for minutes). plan_hybrid_astar itself ignores it. None (default): off -- the records and the search are
+    # as before.
+    ladder_steps: int | None = field(default=None, metadata={"record_omit_default": True})
 
     def __post_init__(self) -> None:
         positive = (
@@ -135,6 +140,9 @@ class PlannerConfig:
                 raise ValueError(f"{name} must be nonnegative")
         if self.margin_ratio is not None and not 0.0 < _finite_scalar(self.margin_ratio, "margin_ratio") <= 1.0:
             raise ValueError("margin_ratio must be in (0, 1]")
+        if self.ladder_steps is not None and (isinstance(self.ladder_steps, bool) or not isinstance(self.ladder_steps, int)
+                                              or self.ladder_steps < 1):
+            raise ValueError("ladder_steps must be a positive integer")
 
 
 def short_leg(config: PlannerConfig, leg: tuple) -> bool:
@@ -178,6 +186,8 @@ def planner_config_record(config: PlannerConfig) -> dict:
             del out[name]
     if out["margin_ratio"] is None:
         del out["margin_ratio"]
+    if out["ladder_steps"] is None:
+        del out["ladder_steps"]
     return out
 
 

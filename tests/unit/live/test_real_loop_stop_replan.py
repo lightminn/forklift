@@ -617,3 +617,39 @@ def test_an_end_stall_arrival_says_so_with_the_swing_creep_on(monkeypatch):
            when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert ["end_stall" in w for w in warnings(r, "endpoint_off_tolerance")] == [False]
+
+
+NEAR_TRY = {"far": "invalid_goal", "far_tight": None, "near": "expansion_limit", "near_tight": None, "late": False,
+            "ladder": [["expansion_limit", 12000, 12000]]}
+
+
+def test_a_live_leg_whose_near_try_failed_too_says_so_in_the_missions_result():
+    """Mock day 30125: five live transport plans said invalid_goal while the near search ran out; the result keeps what
+    each try ended with (``live_leg_tries``), the end reason as before."""
+    r = transport_cusp()
+    asked = []
+
+    def leg(rear):
+        asked.append(rear)
+        if len(asked) == 1:
+            return no_path(None)
+        return CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=0.0)
+
+    r.live_legs = {"transport": leg}
+    r.answer_extras = [{"near_try": NEAR_TRY}]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    rows = r.loop.session.results[-1]["live_leg_tries"]  # moved out of the core's state at the mission's end
+    assert len(rows) == 1 and rows[0]["phase"] == "transport" and rows[0]["status"] == "no_path"
+    assert rows[0]["near_try"] == NEAR_TRY and "live_leg_tries" not in r.core.state
+
+
+def test_a_stop_replans_answer_keeps_its_near_try():
+    r = transport_cusp()
+    r.stop_answers = [no_path]
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    r.answer_extras = [{"near_try": NEAR_TRY}]
+    run_until(r, lambda rec: len(r.stop_asked) == 2 or r.core.commands.status in ENDED)
+    answers = r.core.state["stop_replans"][0]["answers"]
+    assert answers[0]["status"] == "no_path" and answers[0]["near_try"] == NEAR_TRY
+    assert all("near_try" not in a for a in answers[1:])

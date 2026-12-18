@@ -9,7 +9,7 @@ Jobs (each a module-level planner and a copy of its arguments):
 
 - ``plan_transport``: ``pallet_mission.plan_transport(*args, **kwargs)``; a ``trace`` list in the keyword
   arguments comes back filled.
-- ``leg``: ``plan_transport_leg`` or ``plan_return_leg``, then once more with the tight arguments when the first
+- ``leg``: ``plan_transport_leg``, ``plan_return_leg`` or ``plan_approach_leg``, then once more with the tight arguments when the first
   status is one of ``retry_on`` -- the caller's own fallback, run here so both share one deadline.
   These and ``plan_approach``, when they plan nothing on the obstacle grid, are asked once more on the
   grid's ``near`` one when it carries it (the real layer's: a far wall grown as from near); a path from it is named
@@ -145,6 +145,11 @@ def near_kwargs(kwargs: dict) -> dict | None:
     return {**kwargs, **out} if out else None
 
 
+def _ladder(result) -> list:
+    """[status, expanded, max_expansions] of each plain ladder step a search took (``near_try``)."""
+    return [[str(a[1]), int(a[2]), int(a[7])] for a in (getattr(result, "search_attempts", None) or ())]
+
+
 def _out_of_time(result) -> bool:
     return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
@@ -176,7 +181,8 @@ def _run(name: str, payload: dict):
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),
                       **({} if not got.blocking_pallets else {"blocking_pallets": list(got.blocking_pallets)})}}
     if name == "leg":
-        fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg}[payload["kind"]]
+        fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
+              "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
         result = fn(*payload["args"], **payload["kwargs"])
         tight, first = False, result.status
         first_backoff = None
@@ -184,17 +190,23 @@ def _run(name: str, payload: dict):
             first_backoff = getattr(result, "start_backoff", None)
             result = fn(*payload["tight_args"], **payload["tight_kwargs"])
             tight = True
-        near_from, near_late = None, False
+        near_from, near_late, near_try = None, False, None
         near = (near_kwargs(payload["kwargs"]) if not getattr(result, "success", True)
                 and {first, result.status} & set(payload.get("near_on", NEAR_ON)) else None)
         if near is not None:  # a far wall grown for its range is in the way: once more as it looks from near
             again, near_tight = fn(*payload["args"], **near), False
+            near_first, near_ladder = again.status, _ladder(again)
             near_late = _out_of_time(again)  # kept when the first answer stands: more time may help
             if again.status in payload.get("retry_on", ()):
                 again = fn(*payload["tight_args"], **(near_kwargs(payload["tight_kwargs"]) or payload["tight_kwargs"]))
                 near_tight, near_late = True, near_late or _out_of_time(again)
             if again.success:
                 result, tight, near_from = again, near_tight, first
+            else:  # mock day 30125: what each try ended with, the answer's own status kept (only where a near grid is)
+                # ``late``: the near searches' own time ran out (the request's whole deadline is the answer's)
+                near_try = {"far": first, "far_tight": result.status if tight else None, "near": near_first,
+                            "near_tight": again.status if near_tight else None, "late": bool(near_late),
+                            "ladder": near_ladder, **({"tight_ladder": _ladder(again)} if near_tight else {})}
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
         from forklift_core.planning.path_compare import same_as_answer
@@ -205,6 +217,7 @@ def _run(name: str, payload: dict):
             and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
         return {"result": result, "tight": tight, **({} if near_from is None else {"near_growth": near_from}),
+                **({} if near_try is None else {"near_try": near_try}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
                 **same_as_answer(result, payload.get("same_as"))}
     if name == "placement_check":

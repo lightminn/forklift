@@ -544,6 +544,7 @@ body.operating .detail, body.operating .pip, body.operating .map-legend, body.op
 #op-forks-note[data-tone="bad"], #op-gaps-note[data-tone="bad"] { color: var(--crit); font-weight: 600; }
 .stale-banner:not([hidden]) ~ .op-check { display: none; } /* a cut link is told over the last answer */
 .op-check[data-tone="ok"] { background: var(--ok); color: #04210f; } .op-check[data-tone="bad"] { background: var(--crit); color: #fff; }
+.op-check[data-tone="warn"] { background: var(--warn); color: #241600; }
 @media (max-width: 760px) {
   /* the map first and whole above the fixed STOP bar, the card right under it */
   .op-side { display: contents; } .op-side[hidden] { display: none; }

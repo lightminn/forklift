@@ -56,7 +56,8 @@ def swing_hooks(core_of, on: bool) -> dict:
 class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
-    def __init__(self, replan_phases=(), swing_release=None, swing_cancel=None) -> None:
+    def __init__(self, replan_phases=(), window_phases=(), window_open=None, swing_release=None,
+                 swing_cancel=None) -> None:
         self.stop: dict | None = None  # the stall being held (reason, errors), None when none
         self.records: list = []
         self._key = None
@@ -71,6 +72,13 @@ class RealCuspMonitor:
         self._ticks = 0  # monitor ticks so far (a stop's own tick: ``_stop_tick``)
         self._stop_tick = None
         self.replan_phases = tuple(replan_phases)
+        # 2026-12-18 (approach stop replan, Codex plan r1 P2-3): phases whose cusp window restarts on a known wait and
+        # whose same-tick ``no_progress`` is withdrawn, as a replan phase's, with PR-a's stop order kept (no off-path
+        # or end-stall ordering): the real A approach, whose cusp stop is replanned before the D5 lead
+        self.window_phases = tuple(p for p in window_phases if p not in self.replan_phases)
+        # ... and only while ``window_open()`` says so (Codex impl r2 P2: the core's approach_replan_open -- B, C, the
+        # option off and the D5 lead keep PR-a's window); None: always
+        self.window_open = window_open
         # docs/plans/2026-12-18-swing-creep.md (lead 2026-12-18): ``swing_release(now_s, phase, tracker)`` -- True when the
         # core gave a leg whose creep it halved its creep back instead of the stall about to stop (once a leg);
         # ``swing_cancel()`` withdraws a release taken on a tick whose output the loop turned into a wait (Codex impl
@@ -94,7 +102,12 @@ class RealCuspMonitor:
             self._progress.clear()
 
     def _replan_key(self) -> bool:
-        return self._key is not None and self._key[0] in self.replan_phases
+        return self._key is not None and self._windowed(self._key[0])
+
+    def _windowed(self, phase) -> bool:
+        if phase in self.replan_phases:
+            return True
+        return phase in self.window_phases and (self.window_open is None or bool(self.window_open()))
 
     def _clear_mid(self) -> None:
         self._mid.clear()
@@ -123,7 +136,7 @@ class RealCuspMonitor:
         (Codex PR-b round 24 P2)."""
         stop = self.stop
         reasons = ("stalled", "end_stall") + (("no_progress",) if stop is not None
-                                              and stop["phase"] in self.replan_phases else ())
+                                              and self._windowed(stop["phase"]) else ())
         if self._swing_released_tick == self._ticks and self.swing_cancel is not None:
             self.swing_cancel()  # a halved leg's release on this very tick goes with it (Codex impl round 1 P2-3)
             self._swing_released_tick = None

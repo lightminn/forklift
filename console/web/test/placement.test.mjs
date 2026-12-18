@@ -399,6 +399,15 @@ test("a spot that could not be judged is told of that placing only", () => {
   assert.equal(runWarningRows(s).length, 0);
 });
 
+test("a live search after a failed plan is said on the card, the panel being folded", () => {
+  // Codex PR-1027 round 1 P3: mock day 30125 stood minutes with the card saying only that it was on its way
+  const running = (more) => base({ mission: { status: "running", mission_id: "m2", phase: "transport" }, warnings: [], ...more });
+  assert.equal(step(running()).text, "");
+  const s = step(running({ live_search: { phase: "transport", failed: 2, since_s: 61.2 } }));
+  assert.equal(s.tone, "ask");
+  assert.match(s.text, /내려놓을 자리로 가는 길을 찾는 중 · 61초째 · 차는 서 있습니다 · 오래 걸리면 작업을 멈추고/);
+});
+
 test("an approach that backs up says so on the card itself, for its own mission and only on the approach", () => {
   const reverse = { reverse_m: 0.86, reverse_after_m: 0, starts_after_s: 5 };
   const at = (phase, view) => base({ mission: { status: "running", mission_id: "m2", phase }, warnings: [], // the list keeps eight
@@ -427,6 +436,34 @@ test("refused for no room to back off, the page says how much room is missing an
   assert.match(behind.text, /내려놓은 팔레트가 물러날 길을 막고 있습니다.*× 를 누르/);
   assert.doesNotMatch(behind.text, /뒤로 민/); // not into that pallet
   assert.doesNotMatch(near("stop", { case_a_no_room: { need_m: 0.86, push_m: 0.65 } }).text, /뒤로 민/);
+});
+
+test("a drop whose way in was hard to find is a warning with one easier move, never a refusal", () => {
+  // mock day 30125: the screen took (5.4, -1.5) after minutes of search, the live plan never found it
+  const s = base();
+  const plain = step(s);
+  s.placement.check.hard_route = true;
+  const line = checkLine(s);
+  assert.equal(line.tone, "warn");
+  assert.match(line.text, /갈 수 있습니다 · 길이 좁아 출발 뒤 길 찾기가 몇 분 늦거나 못 갈 수 있습니다 · 벽·선반에서 1 m 넘게 띄우면/);
+  assert.deepEqual([step(s).key, step(s).tone, step(s).buttons], [plain.key, plain.tone, plain.buttons]); // told, not blocked
+  s.placement.check.easier = [-0.8, 0];
+  assert.match(checkLine(s).text, /내려놓을 자리를 왼쪽으로 80 cm 옮기면 빨리 찾습니다/);
+  assert.doesNotMatch(checkLine(s).text, /1 m 넘게 띄우면/); // the move says it
+  s.placement.check.unconfirmed = true; // the check stopped at the second step: not said to be reachable
+  assert.equal(checkLine(s).tone, "warn");
+  assert.match(checkLine(s).text, /끝까지 찾지 않았습니다 · 갈 수 있는지 확인하지 못했고.*왼쪽으로 80 cm 옮기기를 권합니다/);
+  assert.doesNotMatch(checkLine(s).text, /^갈 수 있습니다/);
+  delete s.placement.check.easier;
+  assert.match(checkLine(s).text, /벽·선반에서 1 m 넘게 띄우기를 권합니다/);
+  assert.deepEqual([step(s).key, step(s).tone, step(s).buttons], [plain.key, plain.tone, plain.buttons]); // still the operator's
+  s.placement.check.too_close = true; // by the camera: the way to the drop is still not known (Codex PR-1027 round 3 P2)
+  assert.equal(checkLine(s, { direct: false }).tone, "warn");
+  assert.match(checkLine(s, { direct: false }).text, /확인하지 못했고.*카메라 없이 바로 들어가기에는 너무 가깝습니다/);
+  assert.equal(checkLine(s).tone, "bad"); // straight in: the refusal of its own goes first
+  delete s.placement.check.unconfirmed;
+  assert.equal(checkLine(s, { direct: false }).tone, "warn");
+  assert.equal(checkLine(s).tone, "bad");
 });
 
 test("a pallet too close to drive straight in is told where the camera has no part, not before", () => {

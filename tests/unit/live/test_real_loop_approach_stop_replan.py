@@ -1,0 +1,169 @@
+"""The real truck's approach replanned after a held stop (docs/plans/2026-12-18-approach-stop-replan.md): an A
+mission's approach that stops on a cusp before the D5 lead (the alignment straight and KNOWN_FRAME_LEAD_M) stands 5 s,
+is warned and replanned from the measured pose to the same approach end, under the transport's counts; on the straight
+or its lead, with the option off, or with an answer that moves the end or reverses inside the lead, it ends as before."""
+
+import numpy as np
+from real_loop_rig import CuspPath, Path_, Plan, Rig
+from test_real_loop_stop_replan import ENDED, ON, run_until, warnings
+
+APPROACH_ON = {**ON, "real_approach_stop_replan": True}
+
+
+def approach_cusp(path, options=APPROACH_ON):
+    """An S10 mission whose approach is ``path`` (the cusp sample yawed: a heading miss at the reversal)."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=options)
+    plan = Plan()
+    plan.approach = path
+    r.plan = plan
+    r.events = []
+    r.loop.events = r.events.append
+    r.start()
+    r.submit()
+    return r
+
+
+def backs_up_first():
+    return CuspPath(0.0, -0.6, 2.0, -1, yaw_c=0.12)  # 0.6 m back, then 2.6 m forward: the cusp 2.6 m from the end
+
+
+def test_an_approach_cusp_miss_before_the_lead_is_replanned_and_the_mission_completes():
+    r = approach_cusp(backs_up_first())
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert [p for p, _, _ in r.stop_asked] == ["approach"]
+    rows = r.loop.session.results[-1]["stop_replans"]
+    assert [(x["phase"], x["status"]) for x in rows] == [("approach", "success")]
+    w = warnings(r, "cusp_off_tolerance")
+    assert len(w) == 1 and w[0]["replan_asked"] is True and w[0]["phase"] == "approach"
+
+
+def test_without_the_option_the_approach_miss_ends_the_mission_as_before():
+    r = approach_cusp(backs_up_first(), options=ON)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
+    assert r.stop_asked == [] and not r.loop.session.results[-1].get("stop_replans")
+
+
+def test_a_miss_inside_the_lead_ends_the_mission_as_before():
+    # forward to 2.4, back to 2.0: the cusp 0.4 m from the end, inside alignment_straight_m + KNOWN_FRAME_LEAD_M
+    r = approach_cusp(CuspPath(0.0, 2.4, 2.0, 1, yaw_c=0.12))
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
+    assert r.stop_asked == []
+
+
+def moved_end(pend):
+    return Path_(float(pend.rear[0]), 2.05, 1)  # the approach end 5 cm further on
+
+
+def reverses_in_lead(pend):
+    return CuspPath(float(pend.rear[0]), 2.3, 2.0, 1)  # forward past the end, then back into it: a reverse at the end
+
+
+def test_an_answer_that_moves_the_approach_end_is_not_taken():
+    r = approach_cusp(backs_up_first())
+    r.stop_answers = [moved_end] * 40
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    # the need's limit, as a transport's (the same end: grid_wait_timeout:stop_replan)
+    assert (r.core.commands.status, r.core.commands.end_reason) == (
+        "cancelled", "real:exception:RealRequireFailed:grid_wait_timeout:stop_replan")
+    rows = r.loop.session.results[-1]["stop_replans"]
+    assert rows[0]["phase"] == "approach" and rows[0]["status"] == "timeout"
+    assert {a["status"] for a in rows[0]["answers"]} == {"approach_end_moved"}
+    assert float(r.core.paths["approach"].poses[-1][0]) == 2.0
+
+
+def test_an_answer_that_reverses_inside_the_lead_is_not_taken():
+    r = approach_cusp(backs_up_first())
+    r.stop_answers = [reverses_in_lead] * 40
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.status == "cancelled"
+    assert {a["status"] for a in r.loop.session.results[-1]["stop_replans"][0]["answers"]} == {
+        "approach_reverse_in_lead"}
+
+
+def test_the_real_core_options_open_the_approach_replan():
+    from forklift_core.live import real_run
+
+    opts = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)
+    assert opts["real_approach_stop_replan"] is True
+    assert real_run.REAL_REPLAN_PHASES == ("transport", "return_home")  # the monitor's own phases stay
+
+
+def test_the_approach_counts_its_own_replans():
+    # #1009's counts, kept per stage: the approach's charge neither uses nor is limited by the transport's
+    r = approach_cusp(backs_up_first())
+    run_until(r, lambda rec: any(p == "approach" for p, _, _ in r.stop_asked) and r.core.ms.phase == "insert")
+    at = [(p, x, y) for p, x, y in r.core.stop_replans_at]
+    assert [p for p, _, _ in at] == ["approach"]
+    here = np.array([at[0][1], at[0][2], 0.0])
+    assert r.core.stop_replans_left("approach", here)  # one of two at this place
+    r.core.stop_replans_at.append(at[0])
+    assert not r.core.stop_replans_left("approach", here)  # a third at the same place: no
+    assert not r.core.stop_replans_left("approach", here + [0.30, 0.0, 0.0])  # 0.30 m: still the same place
+    assert r.core.stop_replans_left("approach", here + [0.31, 0.0, 0.0])  # 0.31 m away: another place
+    assert r.core.stop_replans_left("transport", here)  # the transport's two are its own
+    r.core.stop_replans_at.extend([("approach", 10.0 * k, 0.0) for k in range(1, 5)])
+    assert not r.core.stop_replans_left("approach", np.array([100.0, 0.0, 0.0]))  # six in the stage: no seventh
+
+
+def test_a_cusp_no_progress_in_the_approach_as_ws1_30116_is_replanned(monkeypatch):
+    # ws1 30116: the monitor stood leg 2's end out (no_progress, 4.3 cm / 0.058 rad), 5 s, then the mission ended
+    from test_real_loop_stop_replan import inject
+
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=APPROACH_ON)
+    plan = Plan()
+    plan.approach = CuspPath(0.0, -0.6, 2.0, -1)
+    r.plan = plan
+    r.events = []
+    r.loop.events = r.events.append
+    r.start()
+    r.submit()
+    inject(r, monkeypatch, "no_progress", phase="approach",
+           when=lambda r_: r_.core.trackers["approach"].remaining_to_goal_m() > 2.0
+           and int(r_.core.trackers["approach"].leg_index) == 1)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert [p for p, _, _ in r.stop_asked] == ["approach"]
+    w = warnings(r, "cusp_off_tolerance")
+    assert len(w) == 1 and w[0]["reason"] == "no_progress" and w[0]["replan_asked"] is True
+
+
+def gate_at_the_cusp(mutate):
+    """The A approach stopped on its cusp (2.6 m before its end), ``mutate`` applied to the core: whether the stop
+    replan is open."""
+    r = approach_cusp(CuspPath(0.0, -0.6, 2.0, -1))  # no miss: past the cusp, 2.6 m of forward leg ahead
+    run_until(r, lambda rec: r.core.ms.phase == "approach" and int(r.core.trackers["approach"].leg_index) == 1)
+    assert r.core.approach_replan_open()  # on the forward leg, before the lead
+    mutate(r.core)
+    return r.core.approach_replan_open()
+
+
+def test_the_replan_is_closed_for_b_and_c_and_once_d5_has_begun():
+    assert not gate_at_the_cusp(lambda c: setattr(c, "mission_kind", "B"))
+    assert not gate_at_the_cusp(lambda c: setattr(c, "mission_kind", "C"))
+    assert not gate_at_the_cusp(lambda c: c.pocket.__setitem__("first_frame_since", 1.0))
+    assert not gate_at_the_cusp(lambda c: c.pocket.__setitem__("check", object()))
+    assert not gate_at_the_cusp(lambda c: c.state.__setitem__("near_capture", {"status": "done"}))
+    assert not gate_at_the_cusp(lambda c: c.state.__setitem__("near_capture", {"second": {"status": "pending"}}))
+    assert not gate_at_the_cusp(lambda c: setattr(c.options, "real_approach_stop_replan", False))
+
+
+def test_a_replanned_way_that_starts_backwards_is_shown_without_a_wait():
+    # lead 2026-12-18: no new notice wait or confirmation (as transport / return); one line saying it starts in reverse
+    r = approach_cusp(backs_up_first())
+    r.stop_answers = [lambda pend: CuspPath(float(pend.rear[0]), float(pend.rear[0]) - 0.3, 2.0, -1)]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    w = warnings(r, "stop_replan_reverse")
+    assert len(w) == 1 and w[0]["phase"] == "approach" and abs(w[0]["reverse_m"] - 0.3) < 0.02
+    # no hold of its own: no wait opens in the 5 s after the install (the later ones are D5's and the lift's)
+    at = w[0]["time_s"]
+    assert not [x for x in r.loop.session.results[-1]["clock"]["waits"] if at + 1e-6 < x[0] < at + 5.0]
+
+
+def test_a_replanned_way_that_starts_forward_shows_no_reverse_line():
+    r = approach_cusp(backs_up_first())
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert warnings(r, "stop_replan_reverse") == []
