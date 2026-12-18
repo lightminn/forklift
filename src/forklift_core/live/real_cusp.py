@@ -45,7 +45,7 @@ END_HOLD_S = 5.0
 class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
-    def __init__(self, replan_phases=(), swing_release=None) -> None:
+    def __init__(self, replan_phases=(), swing_release=None, swing_cancel=None) -> None:
         self.stop: dict | None = None  # the stall being held (reason, errors), None when none
         self.records: list = []
         self._key = None
@@ -61,8 +61,12 @@ class RealCuspMonitor:
         self._stop_tick = None
         self.replan_phases = tuple(replan_phases)
         # docs/plans/2026-12-18-swing-creep.md (lead 2026-12-18): ``swing_release(now_s, phase, tracker)`` -- True when the
-        # core gave a leg whose creep it halved its creep back instead of the stall about to stop (once a leg)
+        # core gave a leg whose creep it halved its creep back instead of the stall about to stop (once a leg);
+        # ``swing_cancel()`` withdraws a release taken on a tick whose output the loop turned into a wait (Codex impl
+        # round 1 P2-3, as the stall it stood for)
         self.swing_release = swing_release
+        self.swing_cancel = swing_cancel
+        self._swing_released_tick = None
 
     def note_request(self, speed_mps: float, odom_travel_m: float, held: bool = False) -> None:
         """PR-b 4+0: once per loop tick before ``follow`` -- the confirmed applied drive speed (OutputBook's
@@ -106,6 +110,9 @@ class RealCuspMonitor:
         stop = self.stop
         reasons = ("stalled", "end_stall") + (("no_progress",) if stop is not None
                                               and stop["phase"] in self.replan_phases else ())
+        if self._swing_released_tick == self._ticks and self.swing_cancel is not None:
+            self.swing_cancel()  # a halved leg's release on this very tick goes with it (Codex impl round 1 P2-3)
+            self._swing_released_tick = None
         if stop is not None and stop["reason"] in reasons and self._stop_tick == self._ticks:
             self.stop = None
             if self.records and self.records[-1].get("t") == stop["t"]:
@@ -114,6 +121,10 @@ class RealCuspMonitor:
         self._clear_mid()
         if self._replan_key():
             self._progress.clear()
+
+    def released_this_tick(self) -> bool:
+        """A halved leg's release taken on this very monitor tick (``withdraw_new_stall`` would cancel it)."""
+        return self._swing_released_tick is not None and self._swing_released_tick == self._ticks
 
     def new_end_stall(self) -> bool:
         """8.1 (Codex impl round 1 P2-1): a stop of the end-hold watch decided on this very tick -- its own zero
@@ -240,6 +251,7 @@ class RealCuspMonitor:
             if self.swing_release is not None and self.swing_release(now_s, phase, tracker):
                 # the halved creep's leg goes back to its creep first: no stop, a whole window again (the same stall
                 # after it stops as before)
+                self._swing_released_tick = self._ticks
                 self._clear_mid()
                 return TickResult(tracking)
             return self._stop(reason, now_s, phase, tracker, remaining, raw, tracking)

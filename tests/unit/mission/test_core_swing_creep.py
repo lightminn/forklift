@@ -17,16 +17,20 @@ from forklift_core.plant.real_vehicle import load_real_vehicle
 VEHICLE = Path(__file__).resolve().parents[3] / "config/real/vehicle.yaml"
 
 
-def make(*, phase="transport", steering=0.0, on=True):
+def make(*, phase="transport", steering=0.0, on=True, slew=False, leg_left=1.0):
     kin = RealKinematics(load_real_vehicle(VEHICLE))
     warned = []
+    rear = np.zeros(3)
     hooks = SimpleNamespace(steering_position=lambda: np.array([steering]), loaded=lambda: False,
                             warn=lambda t, kind, payload=None, key=None: warned.append((t, kind, payload, key)),
-                            warned=warned)
-    tracker = SimpleNamespace(_book={"serial": 1}, remaining_to_goal_m=lambda: 1.0, progress_m=lambda: 1.0, leg_index=0)
-    options = SimpleNamespace(command_accel_mps2=0.8, obstacle_act=False, kinematics=kin,
+                            warned=warned, rear=lambda: rear, rear_now=rear)
+    tracker = SimpleNamespace(_book={"serial": 1}, remaining_to_goal_m=lambda: 1.0, progress_m=lambda: 1.0, leg_index=0,
+                              leg_remaining_m=lambda: leg_left)
+    options = SimpleNamespace(command_accel_mps2=0.3, obstacle_act=slew, kinematics=kin,
                               **({"real_swing_creep": True} if on else {}))
-    core = MissionCore(MissionState(phase=phase, phase_started=0.0), state={"transitions": []}, obstacle={},
+    stopping = SimpleNamespace(permission=SimpleNamespace(config=SimpleNamespace(stopping=SimpleNamespace(decel_mps2=0.5))))
+    core = MissionCore(MissionState(phase=phase, phase_started=0.0), state={"transitions": []},
+                       obstacle={"layer": stopping} if slew else {},
                        slam=None, pocket={"check": None}, paths={}, trackers={phase: tracker},
                        geometry=SimpleNamespace(alignment_straight_m=0.5, delivery_straight_m=0.5),
                        settings={}, pallet_geometry=None, hooks=hooks, near=None, options=options)
@@ -81,18 +85,22 @@ def test_the_run_option_adds_the_key_only_when_on():
 
 def test_a_stall_on_a_halved_leg_gives_that_leg_its_creep_back_once_with_a_warning():
     """Lead 2026-12-18: the stall watch asks first (``swing_creep_release``); a leg whose creep was halved within the
-    stall window goes back to the quarter creep for the rest of that leg, with one warning -- no stop, no end."""
+    stall window goes back to the quarter creep for the rest of that leg, with one warning on the next tick -- no stop,
+    no end."""
     core, _ = make()
     trk = core.trackers["transport"]
     assert speed(core, 0.12, t=10.0) == pytest.approx(0.015)
     assert core.swing_creep_release(12.0, "transport", trk) is True
-    assert [w[1] for w in core.hooks.warned] == ["swing_creep_stalled"]
-    assert core.hooks.warned[0][2]["leg"] == 0 and core.hooks.warned[0][3] is not None
+    assert core.hooks.warned == []  # the tick's pending decision
     assert speed(core, 0.12, t=12.02) == pytest.approx(0.12 * CREEP_FACTOR)  # the leg's creep back
+    assert [w[1] for w in core.hooks.warned] == ["swing_creep_stalled"]
+    assert core.hooks.warned[0][2]["leg"] == 0 and core.hooks.warned[0][2]["by"] == "stall_watch"
+    assert core.hooks.warned[0][0] == 12.0 and core.hooks.warned[0][3] is not None
     assert core.swing_creep_release(14.1, "transport", trk) is False  # once a leg: the next stall stops
     trk.leg_index = 1  # a new leg halves again
     assert speed(core, 0.12, t=15.0) == pytest.approx(0.015)
     assert core.swing_creep_release(16.0, "transport", trk) is True
+    speed(core, 0.12, t=16.02)
     assert len(core.hooks.warned) == 2 and core.hooks.warned[1][3] != core.hooks.warned[0][3]
 
 
@@ -145,3 +153,81 @@ def test_the_mission_summary_counts_the_halved_legs_and_the_ones_given_back():
     speed(core, 0.12, t=12.0)
     assert core.swing_creep_summary("m1") == {"legs": 2, "ticks": 3, "given_back": 1}
     assert core.swing_creep_summary("m2") is None  # another mission's
+
+
+def test_a_halving_the_slew_swallowed_is_not_counted_and_not_given_back():
+    """Codex impl round 1 P1-1: from a standstill the slew's 0.006 m/s steps are below the half -- the halving changed
+    nothing, so it is not counted, and the stall watch's ask is refused (the stall stops as it would with it off)."""
+    core, _ = make(slew=True)
+    trk = core.trackers["transport"]
+    assert [round(speed(core, 0.12, t=10.0 + 0.02 * k), 4) for k in range(4)] == [0.006, 0.012, 0.015, 0.015]
+    assert core.swing_creep_summary("m1") == {"legs": 1, "ticks": 2, "given_back": 0}
+    core2, _ = make(slew=True)
+    speed(core2, 0.12, t=10.0)  # one halved tick the slew swallowed, then aligned
+    for k in range(1, 100):
+        speed(core2, 0.12, curvature=0.0, t=10.0 + 0.02 * k)
+    assert core2.swing_creep_summary("m1") is None
+    assert core2.swing_creep_release(12.02, "transport", core2.trackers["transport"]) is False
+    assert core.swing_creep_release(10.1, "transport", trk) is True  # 2 of 4 moving ticks halved: given back
+
+
+def test_the_ask_needs_half_the_window_halved():
+    core, _ = make()
+    trk = core.trackers["transport"]
+    speed(core, 0.12, t=10.0)
+    for k in range(1, 100):
+        speed(core, 0.12, curvature=0.0, t=10.0 + 0.02 * k)  # aligned: the plain speed, not halved
+    assert core.swing_creep_release(12.0, "transport", trk) is False
+
+
+def test_a_halved_leg_that_does_not_move_is_given_back_by_the_core_across_the_loops_waits():
+    """Codex impl round 1 P2-1: the stall watch restarts on every wait (a snapshot wait every fifth tick), so the core
+    gives the leg back itself after 3 cm commanded at the half with under a quarter of it travelled -- one warning
+    (``by: no_motion``); the watch's next ask on that leg within its window is taken once, silently."""
+    core, _ = make()
+    trk = core.trackers["transport"]
+    t = 10.0
+    for k in range(99):
+        assert speed(core, 0.12, t=t) == pytest.approx(0.015)
+        t += 0.02
+    assert core.hooks.warned == []
+    assert speed(core, 0.12, t=t) == pytest.approx(0.015)  # the hundredth: 3 cm commanded, 0 travelled
+    assert [w[1] for w in core.hooks.warned] == ["swing_creep_stalled"] and core.hooks.warned[0][2]["by"] == "no_motion"
+    assert speed(core, 0.12, t=t + 0.02) == pytest.approx(0.12 * CREEP_FACTOR)  # its creep back
+    assert core.swing_creep_release(t + 1.0, "transport", trk) is True  # the watch's window: excused once
+    assert core.swing_creep_release(t + 1.5, "transport", trk) is False
+    assert len(core.hooks.warned) == 1
+
+
+def test_a_halved_leg_that_moves_is_kept_halved():
+    core, _ = make()
+    t = 10.0
+    for k in range(300):
+        speed(core, 0.12, t=t)
+        core.hooks.rear_now[0] += 0.015 * 0.02  # it travels what it is commanded
+        t += 0.02
+    assert core.hooks.warned == [] and speed(core, 0.12, t=t) == pytest.approx(0.015)
+
+
+def test_the_last_five_centimetres_of_a_leg_are_not_halved():
+    """Codex impl round 1 P2-2: inside the cusp watch's 5 cm (and the final end window) no stall asks the core, so the
+    creep is left as it was there."""
+    core, _ = make(leg_left=0.05)
+    assert speed(core, 0.12) == pytest.approx(0.12 * CREEP_FACTOR)
+    core, _ = make(leg_left=0.051)
+    assert speed(core, 0.12) == pytest.approx(0.015)
+
+
+def test_the_watchs_release_warns_on_the_next_tick_and_a_cancel_withdraws_it():
+    """Codex impl round 1 P2-3: the release is the tick's pending decision -- withdrawn with its stall it leaves the
+    leg halved and no warning; kept, its warning is written on the next tick."""
+    core, _ = make()
+    trk = core.trackers["transport"]
+    speed(core, 0.12, t=10.0)
+    assert core.swing_creep_release(10.0, "transport", trk) is True
+    core.swing_creep_cancel()
+    assert speed(core, 0.12, t=10.02) == pytest.approx(0.015) and core.hooks.warned == []
+    assert core.swing_creep_release(10.02, "transport", trk) is True
+    assert core.hooks.warned == []
+    assert speed(core, 0.12, t=10.04) == pytest.approx(0.12 * CREEP_FACTOR)
+    assert [(w[0], w[1]) for w in core.hooks.warned] == [(10.02, "swing_creep_stalled")]

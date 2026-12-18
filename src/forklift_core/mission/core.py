@@ -215,6 +215,8 @@ RECOVERY_LOWER_MIN_S = 1.0  # the lowered verdict is read after this much of rec
 # the steering swings is halved down to this floor (a creep already below it is kept; a picked smaller floor left a
 # cusp stall the 2 s / 1 cm watch would end, Codex plan round 2)
 SWING_CREEP_FLOOR_MPS = 0.015
+SWING_CREEP_END_M = 0.05  # a leg's last 5 cm are not halved: the cusp watch's reach and the end window (real_cusp)
+SWING_CREEP_RUN_M = 0.03  # 3 cm sent at the half (2 s at the floor) with under a quarter travelled: the leg given back
 
 
 def steering_room(payload: dict, drop: bool = False) -> bool:
@@ -4470,6 +4472,8 @@ class MissionCore:
                     "yaw_error_rad": float(tracking.yaw_error_rad), "failure": tracking.failure,
                     "way_left_m": trackers[ms.phase].here_to_goal_m(),  # in the insert: the depth it falls short by
                     "rear": [float(v) for v in rear], "stand_since_s": float(stand_since_)}
+            if getattr(options, "real_swing_creep", False):
+                row_["end_stall"] = bool(end_stall_)  # the swing creep's HIL tells a stalled arrival (Codex impl r1 P2-4)
             rows_ = state.setdefault("endpoint_off_tolerance", [])
             if not (rows_ and rows_[-1]["phase"] == ms.phase and rows_[-1]["stand_since_s"] == row_["stand_since_s"]):
                 rows_.append({"time_s": float(t), **row_})  # one per stand: a waiting transition re-arrives (A r1 P3)
@@ -9464,12 +9468,16 @@ class MissionCore:
             self._refusal = None
 
     def _swing_creep_state(self) -> dict:
-        """docs/plans/2026-12-18-swing-creep.md: the halved creep's legs -- the last time each was halved and the ones
-        given their creep back (made at the first halving: a core without the option never makes it)."""
+        """docs/plans/2026-12-18-swing-creep.md: the halved creep's legs -- the last time each was halved (the half
+        what the tick sent, Codex impl round 1 P1-1), each leg's moving ticks of the stall window (halved or not), its
+        run of halved travel without motion, the ones given their creep back, by the core (``given``: when) or by the
+        watch's ask (its warning ``pending`` until the next tick), and the watch's asks excused after a core give-back
+        (made on the first moving tick with the option on: a core without it never makes it)."""
         sw_ = getattr(self, "_swing_creep", None)
         mission_ = getattr(getattr(self, "commands", None), "mission_id", None)
         if sw_ is None or sw_["mission"] != mission_:
-            sw_ = self._swing_creep = {"mission": mission_, "applied": {}, "off": set(), "trackers": {}, "ticks": 0}
+            sw_ = self._swing_creep = {"mission": mission_, "applied": {}, "off": set(), "trackers": {}, "ticks": 0,
+                                       "window": {}, "runs": {}, "given": {}, "pending": {}, "excused": set()}
         return sw_
 
     def _swing_leg_key(self, phase=None, tracker=None):
@@ -9489,8 +9497,11 @@ class MissionCore:
 
     def swing_creep_release(self, now_s: float, phase: str, tracker) -> bool:
         """The real stall watch's ask before it stops a leg on a stall (lead 2026-12-18): True -- and the leg keeps its
-        quarter creep from here, with one ``swing_creep_stalled`` warning -- when the option is on and this leg's creep
-        was halved within the stall window and not given back before; False otherwise (the stall stops as it would)."""
+        quarter creep from here, with one ``swing_creep_stalled`` warning on the next tick -- when the option is on,
+        the leg not given back yet, and the half was what at least half of the leg's moving ticks in the stall window
+        sent (Codex impl round 1 P1-1: a half the slew or a cap swallowed changed nothing); True once, silently, for a
+        leg the core gave back itself within the window (its creep gets a whole window); False otherwise (the stall
+        stops as it would)."""
         from forklift_core.live.real_cusp import STALL_WINDOW_S
 
         if not getattr(self.options, "real_swing_creep", False) or phase not in self.STOP_REPLAN_PHASES:
@@ -9499,14 +9510,79 @@ class MissionCore:
             return False  # never halved: nothing to give back (and no state made)
         leg_ = self._swing_leg_key(phase, tracker)
         sw_ = self._swing_creep_state()
-        last_ = sw_["applied"].get(leg_)
-        if last_ is None or leg_ in sw_["off"] or float(now_s) - last_ > STALL_WINDOW_S + 0.1:
+        now_ = float(now_s)
+        if leg_ in sw_["off"]:
+            given_ = sw_["given"].get(leg_)
+            if given_ is None or leg_ in sw_["excused"] or now_ - given_ > STALL_WINDOW_S + 0.1:
+                return False
+            sw_["excused"].add(leg_)
+            return True
+        moving_ = [halved for tt, halved in sw_["window"].get(leg_, ()) if now_ - tt <= STALL_WINDOW_S + 1e-9]
+        halved_n = sum(moving_)
+        if halved_n == 0 or 2 * halved_n < len(moving_):
             return False
         sw_["off"].add(leg_)
-        self.hooks.warn(float(now_s), "swing_creep_stalled",
-                        {"phase": phase, "leg": int(leg_[2]), "remaining_m": float(tracker.remaining_to_goal_m())},
-                        key=(phase, int(leg_[2]), float(now_s)))
+        sw_["pending"][leg_] = (now_, {"phase": phase, "leg": int(leg_[2]), "by": "stall_watch",
+                                       "remaining_m": float(tracker.remaining_to_goal_m())})
         return True
+
+    def swing_creep_cancel(self) -> None:
+        """The watch's release of this tick withdrawn with its stall (Codex impl round 1 P2-3): the leg stays halved,
+        no warning."""
+        sw_ = getattr(self, "_swing_creep", None)
+        if sw_ is None:
+            return
+        for leg_ in sw_["pending"]:
+            sw_["off"].discard(leg_)
+        sw_["pending"].clear()
+
+    def _swing_creep_flush(self, t: float, sw_: dict) -> None:
+        """The watch's releases of earlier ticks, kept: their warnings (one per leg)."""
+        for leg_, (t0, payload) in list(sw_["pending"].items()):
+            if t0 < float(t):
+                del sw_["pending"][leg_]
+                self.hooks.warn(t0, "swing_creep_stalled", payload, key=(payload["phase"], payload["leg"], t0))
+
+    def _swing_creep_note(self, t: float, dt: float, sw_: dict, leg_, halved, wheel_speed: float) -> None:
+        """A moving tick of a transport or return leg with the option on (after the slew and the caps): whether the half
+        was what it sent; a run of 3 cm sent at the half with under a quarter of it travelled gives the leg back here
+        (Codex impl round 1 P2-1: the watch's window restarts on every wait the loop makes, a snapshot wait every
+        fifth tick, so it may never judge it)."""
+        from forklift_core.live.real_cusp import STALL_RATIO, STALL_WINDOW_S
+
+        sent_ = halved is not None and abs(abs(float(wheel_speed)) - abs(halved)) <= 1e-9
+        win_ = sw_["window"].setdefault(leg_, deque())
+        win_.append((float(t), sent_))
+        while win_ and float(t) - win_[0][0] > STALL_WINDOW_S + 0.1:
+            win_.popleft()
+        if not sent_:
+            return
+        sw_["applied"][leg_] = float(t)
+        sw_["ticks"] += 1
+        rear_fn = getattr(self.hooks, "rear", None)
+        rear_ = None if rear_fn is None else rear_fn()
+        if rear_ is None:
+            return
+        rear_ = np.asarray(rear_, dtype=float)
+        run_ = sw_["runs"].get(leg_)
+        if run_ is None:
+            run_ = sw_["runs"][leg_] = {"anchor": rear_[:2].copy(), "sent_m": 0.0}
+        run_["sent_m"] += abs(float(wheel_speed)) * float(dt)
+        if run_["sent_m"] < SWING_CREEP_RUN_M - 1e-9:
+            return
+        moved_ = float(np.hypot(*(rear_[:2] - run_["anchor"])))
+        if moved_ >= STALL_RATIO * run_["sent_m"]:
+            sw_["runs"].pop(leg_)  # it moves: a new run from here
+            return
+        sw_["off"].add(leg_)
+        sw_["given"][leg_] = float(t)
+        sw_["runs"].pop(leg_)
+        phase_, tracker_ = leg_[0], self.trackers.get(leg_[0])
+        self.hooks.warn(float(t), "swing_creep_stalled",
+                        {"phase": phase_, "leg": int(leg_[2]), "by": "no_motion", "sent_m": float(run_["sent_m"]),
+                         "moved_m": moved_,
+                         "remaining_m": None if tracker_ is None else float(tracker_.remaining_to_goal_m())},
+                        key=(phase_, int(leg_[2]), float(t)))
 
     def assemble_command(self, t: float, dt: float, requested_speed: float, curvature: float, kappa: float,
                          steering_command, estop_holding: bool, obstacle_hold: bool, dwell_hold: bool,
@@ -9574,18 +9650,24 @@ class MissionCore:
         # Creep while steering catches up; log the measured physical response.
         steering_error = kin.steering_error(target_steering, actual_steering)
         wheel_speed = creep(requested_speed, steering_error, kin.creep_threshold_rad)
-        if (getattr(options, "real_swing_creep", False) and self.ms.phase in self.STOP_REPLAN_PHASES
-                and steering_error > kin.creep_threshold_rad):
+        swing_ = None
+        if getattr(options, "real_swing_creep", False) and self.ms.phase in self.STOP_REPLAN_PHASES:
             # docs/plans/2026-12-18-swing-creep.md: the swing loses less heading -- never faster than the creep, never
-            # below the floor unless the creep was; a leg the stall watch gave back its creep keeps it
+            # below the floor unless the creep was; a leg given its creep back keeps it, and the leg's last 5 cm (the
+            # cusp watch's reach, the final end window: no stall there asks to give it back) is not halved (Codex
+            # impl round 1 P2-2)
             sw_ = self._swing_creep_state()
+            self._swing_creep_flush(t, sw_)
             leg_ = self._swing_leg_key()
-            if leg_ not in sw_["off"]:
+            swing_ = [sw_, leg_, None]
+            tracker_ = self.trackers.get(self.ms.phase)
+            left_ = getattr(tracker_, "leg_remaining_m", None)
+            if (steering_error > kin.creep_threshold_rad and leg_ not in sw_["off"]
+                    and (left_ is None or float(left_()) > SWING_CREEP_END_M + 1e-9)):
                 halved_ = math.copysign(min(abs(wheel_speed), max(abs(wheel_speed) / 2.0, SWING_CREEP_FLOOR_MPS)),
                                         wheel_speed)
                 if abs(halved_) < abs(wheel_speed):
-                    sw_["applied"][leg_] = float(t)
-                    sw_["ticks"] += 1
+                    swing_[2] = halved_
                 wheel_speed = halved_
         if obstacle is not None and options.obstacle_act:
             # A step wheel target locked an odometry wheel (L3c v35/v36 seed 4:
@@ -9629,6 +9711,8 @@ class MissionCore:
             wheel_speed = 0.0
             if obstacle is not None:
                 state["command_speed"] = 0.0
+        if swing_ is not None and wheel_speed != 0.0 and wheel_curvature is not None:
+            self._swing_creep_note(t, dt, *swing_, wheel_speed)  # what the half sent (after the slew and the caps)
         if wheel_curvature is None:  # a latched refusal on an unknown steering: zero wheels, no curvature
             drive = kin.stopped(steering_command)
         else:

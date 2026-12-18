@@ -477,3 +477,21 @@ def test_no_release_is_asked_for_an_off_path_a_failure_or_a_cusp_no_progress():
     m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
     assert drive(m, 1.0, Trk(remaining=0.04), lambda k: 0.58) is not None and m.stop["reason"] == "no_progress"
     assert asked == []
+
+
+def test_a_release_taken_on_a_tick_whose_stall_is_withdrawn_is_cancelled_too():
+    """Codex impl round 1 P2-3: the loop turning this tick's output into a wait withdraws the stall decided on it --
+    a release the watch took on that same tick is withdrawn with it (``swing_cancel``), an older one is not."""
+    cancelled = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: True, swing_cancel=lambda: cancelled.append(1))
+    trk = Trk(remaining=0.3)
+    k = 0
+    while not cancelled and k < 200:
+        m.note_request(0.03, 0.3)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+        if m.released_this_tick():
+            m.withdraw_new_stall()
+        k += 1
+    assert cancelled == [1] and m.stop is None
+    m.withdraw_new_stall()  # a later withdrawal: nothing released on its tick
+    assert cancelled == [1]

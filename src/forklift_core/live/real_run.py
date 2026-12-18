@@ -2304,7 +2304,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                # docs/plans/2026-12-18-swing-creep.md: a stall on a halved leg gives the leg its creep
                                # back first (the core answers False with the option off)
                                swing_release=lambda now_s, phase, tracker: box["loop"].core.swing_creep_release(
-                                   now_s, phase, tracker)),
+                                   now_s, phase, tracker),
+                               swing_cancel=lambda: box["loop"].core.swing_creep_cancel()),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            play_standing=lambda: box["loop"].play_standing(),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)

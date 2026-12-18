@@ -600,3 +600,20 @@ def test_a_place_is_where_the_truck_said_it_stopped_whatever_the_hold_released_a
                         lambda t, rear, sn: submit(t, (float(rear[0]) + 0.03, float(rear[1]), float(rear[2])), sn))
     run_until(r, lambda rec: r.core.stop_replans_used == 1)
     assert r.core.stop_replans_at == [("transport", *stopped[:2])]
+
+
+def test_an_end_stall_arrival_says_so_with_the_swing_creep_on(monkeypatch):
+    """docs/plans/2026-12-18-swing-creep.md (Codex impl round 1 P2-4): the endpoint warning of an end stall names it
+    (``end_stall``) when the option is on -- its arrival is otherwise a plain off-tolerance stop; off, the row is as
+    it was."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True,
+                     core_options={**ON, "real_swing_creep": True}))
+    inject(r, monkeypatch, "end_stall", phase="return_home",
+           when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert [(w["phase"], w.get("end_stall")) for w in warnings(r, "endpoint_off_tolerance")] == [("return_home", True)]
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    inject(r, monkeypatch, "end_stall", phase="return_home",
+           when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert ["end_stall" in w for w in warnings(r, "endpoint_off_tolerance")] == [False]

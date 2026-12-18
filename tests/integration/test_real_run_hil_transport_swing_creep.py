@@ -2,7 +2,8 @@
 creep.md, lead 2026-12-18): the same run and judgement as test_real_run_hil_transport.py's first test, and the option's
 own -- ``on`` in the head row without the argument, a leg halved in a mission's result (``swing_creep.legs``; a 0.015 m/s
 DRIVE alone may be the plain creep or the end's slowing, Codex P2-5), and no leg stood still for it: no ``mid_leg_stall``
-warning, no stop replan of a stall reason, no leg given its creep back (``swing_creep_stalled``). Its own file: the
+warning, no stop replan of a stall reason, no leg given its creep back (``swing_creep_stalled``), no arrival on an end
+stall (the endpoint warning's ``end_stall``; Codex impl round 1 P2-4). ``legs`` counts only a half the tick sent. Its own file: the
 realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ def judge_swing(rows) -> None:
             if ph in ("transport", "return_home") and abs(abs(q["speed_mps"]) - SWING_CREEP_FLOOR_MPS) < 1e-4]
     assert slow, "no DRIVE at the swing creep's speed was written in transport or return_home"
     stood = [w for w in events(rows, "warning") if w.get("kind") in ("mid_leg_stall", "swing_creep_stalled")]
+    stood += [w for w in events(rows, "warning") if w.get("kind") == "endpoint_off_tolerance" and w.get("end_stall")]
     stood += [s for r in results for s in r.get("stop_replans", []) if s.get("reason") in STALLS]
     assert not stood, stood[:3]
     print("SWING_CREEP", [{**h, "mission": r.get("mission_id")} for r in results for h in [r.get("swing_creep")] if h])
