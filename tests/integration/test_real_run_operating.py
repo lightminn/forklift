@@ -360,7 +360,7 @@ class Operating:
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
                  product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
-                 recovery_state=None):
+                 recovery_state=None, raised_drop=False):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.logs = rt_evidence.memory_folder(tmp_path)  # in memory while it runs; close() brings them to tmp_path
@@ -381,7 +381,7 @@ class Operating:
                                                      slam_path or self.bridge.path, *extra_argv),
                                    "product": product, "serial": SERIAL,
                                    "writes_log": str(self.writes_log), "fake_owner": fake_owner,
-                                   "record_close_fails": record_close_fails,
+                                   "record_close_fails": record_close_fails, "raised_drop": raised_drop,
                                    "recovery_state": None if recovery_state is None else str(recovery_state),
                                    "fd": slave}))
         self.proc = subprocess.Popen([sys.executable, str(REPO / "tests/integration/real_operating_child.py"),

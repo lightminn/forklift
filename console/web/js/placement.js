@@ -3,7 +3,7 @@
 // thing to do next. Drawing is placement_draw.js, wiring placement_dom.js. A pose is [x, y, yaw] in the map: the
 // pallet's centre and the direction the truck drives in.
 import { screenToWorld, worldToScreen } from "./mapview.js";
-import { answerKey, checksKey, confirmWaitText, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
+import { answerKey, checksKey, confirmWaitText, liftSteps, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
 import { OBSERVE_TEXT, observeOnlyNotice, recognitionOf, registeredPose } from "./realrecognition.js";
 
 export const ITEM_TEXT = { pallet: "팔레트", drop: "내려놓을 자리" };
@@ -398,7 +398,7 @@ function stepOf(ctx) {
     if (status.operator_wait) return step("operator_wait", 2, "차가 서서 기다리고 있습니다", { text: "맨 위의 안내를 보세요", tone: "ask" });
     if (status.operator_request) {
       return step("answer", 2, "현장을 보고 답해 주세요", { text: requestText(status), tone: "ask",
-        buttons: mine ? [{ do: "confirm", label: "확인했습니다", primary: true }, { do: "reject", label: "아닙니다" }] : [{ do: "lease", label: "조종 권한 받기", primary: true }] });
+        buttons: mine ? [{ do: "confirm", label: "확인했습니다", primary: true }, ...liftSteps(status).map(([what, label]) => ({ do: what, label })), { do: "reject", label: "아닙니다" }] : [{ do: "lease", label: "조종 권한 받기", primary: true }] });
     }
     // an approach that backs up: the panel with its warning is folded, so the card says it (the truck goes by itself)
     const back = reverseNow(status);
@@ -493,7 +493,7 @@ export function pressKey(name, status, gens, targets) {
   }
   if (name === "rearm") return JSON.stringify([...base, status.control_gen, gens.control_gen]);
   if (name === "recovery") return JSON.stringify([...base, status.field_recovery]);
-  if (name === "confirm" || name === "reject") return JSON.stringify([...base, answerKey(status)]);
+  if (["confirm", "reject", "lift_down", "lift_up"].includes(name)) return JSON.stringify([...base, answerKey(status)]);
   const p = placementOf(status);
   return JSON.stringify([...base, p?.rev, ...(name === "move" ? [p?.check?.item, p?.check?.pose, p?.check?.move] : [])]);
 }

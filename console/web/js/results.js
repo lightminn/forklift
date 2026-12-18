@@ -176,6 +176,9 @@ export const REASONS = {
   "Fork did not lower": "포크가 내려가지 않았습니다",
   "Lift did not reach its position": "포크가 목표 높이에 닿지 않았습니다",
   "Forks are not out (operator)": "운용자가 포크가 빠지지 않았다고 확인했습니다",
+  // raised drop (docs/plans/2026-12-17-raised-drop.md 4): the overhang question answered no, the withdrawn question never asked
+  "The pallet is not over its support (operator)": "운용자가 팔레트가 받침 위에 제대로 놓이지 않았다고 확인했습니다",
+  "The truck did not stand after the withdraw": "포크를 뺀 뒤 차가 멈춰 서지 않아 확인을 받지 못했습니다",
   "withdraw_not_certified": "포크를 빼도 되는지 확인하지 못했습니다",
   "withdraw_tracking_exceeded": "포크를 빼는 동안 추적 한계를 넘었습니다",
   "pocket_stop": "포켓 안에서 멈췄습니다",

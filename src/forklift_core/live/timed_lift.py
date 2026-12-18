@@ -55,18 +55,30 @@ class TimedLift:
         return self.waived and not self.active
 
     def floor(self) -> float:
-        """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission.
+        """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission."""
+        return self.stands_at(0.0)
+
+    def stands_at(self, height_m: float) -> float:
+        """The operator confirmed the forks at that height (the floor, or the support a pallet was put down on).
         Returns how far the height given out was off. The forks did not move: the heights kept for the earlier STATEs
-        move with the zero, or a stand would read as a lift that moved. While the encoder reads only the count behind
-        it starts again."""
+        move with it, or a stand would read as a lift that moved. While the encoder reads only the count behind it
+        starts again."""
         self._drive, self.short = None, False
-        off = float(self.est.height_m or 0.0) if self.active else 0.0
+        off = float(self.est.height_m or 0.0) - float(height_m) if self.active else 0.0
         if self.est is not None:
-            self.est.set_height(0.0)
+            self.est.set_height(height_m)
         if off:
             for key, h in self._heights.items():
                 self._heights[key] = None if h is None else h - off
         return off
+
+    def again(self) -> None:
+        """The drive that ended before its time goes on with what is left of it."""
+        d, self.short = self._drive, False
+        if d is not None and d["ended"]:
+            moved = self.est.moved_m
+            d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
+                     ended=False)
 
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
         """Every STATE, in order."""

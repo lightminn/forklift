@@ -131,12 +131,13 @@ class RealHooks:
                  confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
                  c_insert_end=None,
                  warn=None, grid_newest=None, lift_sample=None, lift_drive=None, raise_stand=None, raise_insert_wait=None,
-                 raise_tips=None, others=None) -> None:
+                 raise_tips=None, others=None, drop_overhang=None) -> None:
         # () -> the pallets that are not the target, for every plan (docs/plans/2026-12-17-other-pallets-as-obstacles.md)
         self._others = others
         # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the loop's wheel stand, its insert run-time check
         # and the tips' distance outside the registered pallet's face
         self._raise_stand, self._raise_insert_wait, self._raise_tips = raise_stand, raise_insert_wait, raise_tips
+        self._drop_overhang = drop_overhang  # (pallet pose) -> m over the edge of the drop's support (raised drop 4)
         self._lift_drive = lift_drive  # the loop's TimedLift view (lift by drive time), None: the encoder's lift
         self._lift_sample = lift_sample  # () -> the loop's lift_sample() 6-tuple: refusal bundle 4 item 3
         self._warn = warn  # (t, kind, values, key) -> the real loop's warning row (PR-b 1)
@@ -281,6 +282,10 @@ class RealHooks:
 
     def tips_outside_face_m(self):
         return float("nan") if self._raise_tips is None else float(self._raise_tips())
+
+    def drop_overhang_m(self, pose):
+        """How far a pallet put down at ``pose`` sticks out over its support's edge; None: no support known."""
+        return None if self._drop_overhang is None else self._drop_overhang(pose)
 
     def surface_evidence(self):
         """17-a: the real support evidence is recorded by the core and never judged (17-b); nothing to add here."""

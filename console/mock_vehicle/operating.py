@@ -531,6 +531,8 @@ class OperatingVehicle(MockVehicle):
         if msg.get("verdict") == "confirm":
             if msg["kind"] == "settled":
                 self._clear_delivered()
+            if msg["kind"] == "withdrawn":
+                self.lift_m = 0.0  # off a support the forks go down once they are out
             self._next_phase()
         else:
             self._end("failed", "operator_rejected")
@@ -709,7 +711,7 @@ class OperatingVehicle(MockVehicle):
             return
         phase = m["phase"]
         if phase in ("lift", "lower"):
-            goal = ANSWER_LIFT_M if phase == "lift" else 0.0
+            goal = ANSWER_LIFT_M if phase == "lift" else self.drop_m  # raised drop 4: down to the support
             self.lift_m += max(-0.03 * dt_s, min(0.03 * dt_s, goal - self.lift_m))
             if abs(self.lift_m - goal) > 1e-6:
                 return
@@ -718,7 +720,8 @@ class OperatingVehicle(MockVehicle):
         if phase in ASKS:
             self.ask_serial += 1
             self.ask = {"kind": ASKS[phase], "serial": self.ask_serial,
-                        **({"pick_surface_m": self._pick_m()} if phase == "lift" and self._pick_m() else {})}
+                        **({"pick_surface_m": self._pick_m()} if phase == "lift" and self._pick_m() else {}),
+                        **({"drop_surface_m": self.drop_m} if phase != "lift" and self.drop_m else {})}
             return
         self._next_phase()
 

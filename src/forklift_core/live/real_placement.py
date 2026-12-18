@@ -241,6 +241,21 @@ class MapPlacement:
                     "pose": support_pose(it["pose"], self.size[0], depth), "surface_m": height,
                     "depth_m": depth, "width_m": width}]
 
+    def drop_overhang_m(self, pose) -> float | None:
+        """How far the pallet put down at ``pose`` sticks out over the edge of the drop's support; None without one."""
+        if self.drop is None or not self.drop_m > 0.0:
+            return None
+        depth, width = self.support_size["drop"]
+        sx, sy, syaw = support_pose(self.drop["pose"], self.size[0], depth)
+        x, y, yaw = (float(v) for v in pose)
+        out = []
+        for a in (-self.size[0] / 2, self.size[0] / 2):
+            for b in (-self.size[1] / 2, self.size[1] / 2):
+                dx, dy = x + a * math.cos(yaw) - b * math.sin(yaw) - sx, y + a * math.sin(yaw) + b * math.cos(yaw) - sy
+                out += [abs(math.cos(syaw) * dx + math.sin(syaw) * dy) - depth / 2,
+                        abs(-math.sin(syaw) * dx + math.cos(syaw) * dy) - width / 2]
+        return max(0.0, *out)
+
     def _stand_height(self, put: dict) -> None:
         """One put down earlier stands on the support that is there, else on the floor (Codex #1004 P1)."""
         put.pop("surface_m", None)

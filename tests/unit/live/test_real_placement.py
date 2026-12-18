@@ -517,7 +517,7 @@ def test_the_bypass_a_raised_pick_needed_goes_with_it(monkeypatch, how, left):
     r = full_rig()
     loop, core, raised = r.loop, r.core, how != "placed_in_the_same_tick"
     loop.depth_source = object()
-    monkeypatch.setattr(core, "_raised_plan", lambda: object() if raised else None)
+    monkeypatch.setattr(core, "_raised_plan", lambda: SimpleNamespace(pick_m=0.13) if raised else None)
     monkeypatch.setattr(loop, "_bypass_refusal", lambda lease, now: None)
 
     def head(*pending):

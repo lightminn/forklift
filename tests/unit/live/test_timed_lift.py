@@ -254,3 +254,15 @@ def test_a_start_with_the_waived_encoder_back_still_drops_the_old_count():
     b.valid = False
     t.observe(b.tick(None), loaded=False)
     assert t.active and t.height_m == 0.0 and not t.done(0.08, 1)
+
+
+def test_the_height_confirmed_on_a_support_moves_the_ones_kept_too():
+    b = Board()
+    t = lift(b)
+    move(t, b, 0.12)
+    st = b.state()
+    t.observe(st, loaded=False)
+    was = t.of(st)
+    off = t.stands_at(0.10)
+    assert off == pytest.approx(was - 0.10) and t.height_m == 0.10 and t.of(st) == pytest.approx(0.10)
+    assert t.done(0.10, -1) and not t.done(0.0, -1)
