@@ -38,7 +38,7 @@ def test_a_conveyor_pick_freezes_its_plan_with_the_blades_and_the_input_hash():
 
 
 @pytest.mark.parametrize(("pick", "drop", "reason"), [(0.20, 0.0, "lift_plan:surface_too_high"),
-                                                      (0.13, 0.20, "lift_plan:surface_too_high")])
+                                                      (0.13, 0.13, "lift_plan:raised_drop_real_later")])
 def test_what_the_real_lift_cannot_do_is_refused(pick, drop, reason):
     with pytest.raises(AssemblyRefused) as e:
         rr.raised_lift(cfg(pick, drop), URDF, VEHICLE, SETTINGS)
@@ -77,4 +77,4 @@ def test_the_precheck_judges_a_raised_pick_as_the_operating_run_does(tmp_path):
     assert rr.precheck_lift_refusal(s10a(0.0), settings, VEHICLE, None) == []
     assert rr.precheck_lift_refusal(s10a(0.13), settings, VEHICLE, None) == ["precondition:C11:lift:carry_unproven"]
     assert rr.precheck_lift_refusal(s10a(0.13), settings, VEHICLE, good) == []
-    assert rr.precheck_lift_refusal(s10a(0.13, 0.13), settings, VEHICLE, good) == []
+    assert rr.precheck_lift_refusal(s10a(0.13, 0.13), settings, VEHICLE, good) == ["lift_plan:raised_drop_real_later"]

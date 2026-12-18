@@ -37,9 +37,10 @@ def test_a_surface_above_what_the_lift_reaches_is_refused():
     assert e.value.reasons == ["lift_plan:surface_too_high"]
 
 
-def test_putting_on_a_raised_surface_is_planned_as_the_pick_is():
-    got = plan(0.13, 0.13).plan
-    assert got.drop_command_m == pytest.approx(0.13) and got.rise_drop_m >= 0.065 - 1e-9
+def test_putting_on_a_raised_surface_is_left_for_later():
+    with pytest.raises(rlp.RealLiftRefused) as e:
+        plan(0.13, 0.13)
+    assert e.value.reasons == ["lift_plan:raised_drop_real_later"]
 
 
 def test_the_carry_height_needs_a_c11_row_whose_reading_followed_the_tape_that_high():

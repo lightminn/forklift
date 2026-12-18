@@ -1,10 +1,11 @@
 """The height a pallet is put on and the supports it leaves on the site (docs/plans/2026-12-17-raised-drop.md 2, 3): what
-is chosen, kept and planned for. The refusal stays on in a run until the plan's last PR; here it is off."""
+is chosen, kept and planned for. A run refuses it while ``RAISED_DROP`` is off; here it is on."""
 
 import math
 
 import pytest
 
+from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live.real_placement import stands_on, support_pose
 from forklift_core.live.site_placements import PlacementWriter, read_placements, write_placements
 from forklift_core.planning.other_pallets import OthersOnRoute
@@ -17,6 +18,11 @@ from test_real_pick_height import inputs, now_m
 from test_real_placement import DROP, ELSEWHERE, SPOT, confirm_placed, full_rig, place, placed, status
 
 AT = [3.8, -1.0, math.pi / 2]
+
+
+@pytest.fixture(autouse=True)
+def opened(monkeypatch):
+    monkeypatch.setattr(rlp, "RAISED_DROP", True)
 
 
 def ask(r, item, pose, **kw):
@@ -33,6 +39,16 @@ def carried_over(r):
     pl._synced = None  # noqa: SLF001
     pl._sync_put(r.loop)  # noqa: SLF001
     return pl
+
+
+def test_until_the_last_pr_nothing_of_it_is_taken(monkeypatch):
+    monkeypatch.setattr(rlp, "RAISED_DROP", False)
+    r = placed(op_rig(), lift_inputs=inputs())
+    assert status(r)["placement"]["drop_height"]["max_m"] == 0.0
+    for item, kw in (("drop", {"surface_m": 0.1}), ("drop", {"support_m": [0.5, 0.5]}), ("support", {})):
+        assert ask(r, item, None if item == "support" else AT, **kw) == ("unsupported", {})
+    with pytest.raises(rlp.RealLiftRefused, match="raised_drop_real_later"):
+        inputs().lift_for(0.0, 0.1)
 
 
 def test_the_drops_height_changes_all_that_hangs_on_it():
@@ -227,8 +243,9 @@ def test_heights_supports_and_sizes_come_back_on_the_next_run(tmp_path):
     assert ask(again, "pallet", pl.put[0]["pose"])[0] is None and now_m(again) == 0.1
 
 
-def test_a_drop_height_this_run_cannot_do_takes_its_spot_with_it():
-    saved = {"drop": {"id": DROP, "support": "drop_support", "pose": AT}, "drop_surface_m": 0.2,
+def test_a_drop_height_this_run_cannot_do_takes_its_spot_with_it(monkeypatch):
+    monkeypatch.setattr(rlp, "RAISED_DROP", False)
+    saved = {"drop": {"id": DROP, "support": "drop_support", "pose": AT}, "drop_surface_m": 0.1,
              "pallet": {"id": PID, "kind": "epal6", "support": "pallet_support", "pose": SPOT}}
     r = placed(op_rig(), lift_inputs=inputs(), saved=saved)
     r.loop.placement.restore(r.loop)

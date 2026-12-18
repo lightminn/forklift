@@ -235,6 +235,8 @@ class MapPlacement:
         """The job's pallet left its spot, for the drop or by hand: what it stood on and, put down, what it stands on now
         stay on the site where the operator placed them (raised drop 2), until the operator takes one off the map. One
         recorded where either went says nothing any more."""
+        if not rlp.RAISED_DROP:
+            return
         for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
             if it is None or (item == "drop" and not put_down):
                 continue
@@ -327,6 +329,8 @@ class MapPlacement:
         if loop.core.commands.status in loop.MISSION_ACTIVE:
             return "mission_active", {}
         item, pose, how, found = msg["item"], msg.get("pose"), None, {}
+        if not rlp.RAISED_DROP and (item == "support" or "support_m" in msg or (item == "drop" and msg.get("surface_m"))):
+            return "unsupported", {}
         if item == "support":
             if all(p["id"] != msg["id"] for p in self.stands):
                 return "unknown_support", {}
@@ -760,7 +764,7 @@ class MapPlacement:
                 # raised drop 3: the same of the drop (0 the highest: the floor only), the supports' sizes, what stands there
                 "drop_height": {"chosen_m": self.drop_m, "max_m": self._max_drop, "off": self._lift_off},
                 "support_size": {k: list(v) for k, v in self.support_size.items()},
-                "stands": [dict(p) for p in self.stands],
+                "stands": [dict(p) for p in self.stands] if rlp.RAISED_DROP else [],
                 "pallet": None if self.pallet is None else dict(self.pallet),
                 "drop": None if self.drop is None else dict(self.drop),
                 # D8: what was put down before; ``under``: the placed item that lies over it
