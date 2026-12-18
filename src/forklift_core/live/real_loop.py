@@ -5776,7 +5776,8 @@ class RealLoop:
                                        or getattr(monitor_, "obstacle_owned", False))
             self._cusp_ask_still_valid(now_ns)
             cusp_st_ = core.backoff_steer
-            if monitor_ is not None and cusp_st_ is not None and cusp_st_.get("kind") == "cusp":
+            if (monitor_ is not None and cusp_st_ is not None and cusp_st_.get("kind") == "cusp"
+                    and (cusp_st_.get("outcome") is None or cusp_st_.get("resteer"))):
                 monitor_.note_stand()  # docs/plans/2026-12-19-cusp-presteer.md 6: the stand is not a stall
             if monitor_ is not None and hasattr(monitor_, "note_request"):
                 # PR-b 4+0 (Codex PR-b rounds 16-17): the stall window's input -- the confirmed applied speed (zero
@@ -5784,6 +5785,8 @@ class RealLoop:
                 applied_ = float((core.slam or {}).get("applied_speed", 0.0) or 0.0) if core.slam is not None else 0.0
                 monitor_.note_request(applied_, self.odom_travel, held=self._cusp_obstacle)
             self._followed_ns = int(now_ns)
+            tr_pre_ = core.trackers.get(ms.phase)
+            self._pre_follow = (ms.phase, tr_pre_, None if tr_pre_ is None else int(tr_pre_.leg_index))
             follow_ = core.follow(t, rear, self.speed.signed_mps, TICK_S)
             if getattr(follow_, "scene_raised", False):
                 rec.branch, rec.reason = "emergency", "unsupported:scene_raised"
@@ -6583,16 +6586,24 @@ class RealLoop:
             core.backoff_steer = None  # another path, phase or mission: the stage is not its
             return None
         if cusp_ and st.get("outcome") == "steered":
-            # plan r2 P2-4: kept to the first move -- the truck still standing (the DRIVE after ``steered`` turned into
-            # a wait) checks the current target again; the first tick not standing ends the stage
-            if not self.play_standing() or core.commands.work_elapsed(st["since_s"], t) > st["max_s"]:
+            # plan r2 P2-4, r3 P2-4/P2-6: kept to the first moving DRIVE written for the leg -- until then a standing
+            # truck checks the current target again and steers once more; the result is noted once, at the end
+            if st.get("moved"):
+                core.cusp_presteer_note(t, "steered", **st["steered_values"])
                 core.backoff_steer = None
                 return None
-            if requested_speed == 0.0 or held or self._stage_within(st) is not False:
+            within_ = self._stage_within(st)
+            st["resteer"] = within_ is False
+            if within_ is not False:
                 return None
-            if self._axis is not None:
-                return "hand", float(st["kappa_inv_m"])
-            return "steer", float(st["kappa_inv_m"])
+            if core.commands.work_elapsed(st["since_s"], t) > st["max_s"]:
+                st["outcome"] = "timeout"  # the re-steer ran out: noted below, as a stage that never steered
+            else:
+                if requested_speed == 0.0 or held or not self.play_standing():
+                    return None
+                if self._axis is not None:
+                    return "hand", float(st["kappa_inv_m"])
+                return "steer", float(st["kappa_inv_m"])
         q = self._measured_steering()
         target_q = self.kin.cfg.steering.angle(float(st["kappa_inv_m"]))
         play = getattr(self.kin, "play", None)
@@ -6610,15 +6621,18 @@ class RealLoop:
         # the hand-over below ends it first (the time limit waits one second more for it, then ends anyway)
         watched = self._axis is not None
         timed_out_ = cusp_ and st.get("outcome") == "timeout"  # plan r1 P2-7: the outcome is decided once
-        if (not watched and not timed_out_ and wheel_lo is not None and target_q is not None
+        unknown_ = cusp_ and play is not None and play.active and not play.contact_known  # r3 P2-2
+        if (not watched and not timed_out_ and not unknown_ and wheel_lo is not None and target_q is not None
                 and max(abs(wheel_lo - target_q), abs(wheel_hi - target_q))
                 <= st.get("done_rad", self.kin.presteer_threshold_rad)):
+            if cusp_:
+                # kept to the first move (plan r2 P2-4); noted then (r3 P2-6: a re-steer that runs out is a timeout)
+                st["outcome"], st["steered_values"] = "steered", {
+                    "wheel_rad": float(wheel_q), "target_rad": float(target_q), "elapsed_s": float(elapsed)}
+                return None
             core.backoff_steer_note(t, "steered", wheel_rad=float(wheel_q), target_rad=float(target_q),
                                     elapsed_s=float(elapsed))
-            if cusp_:
-                st["outcome"] = "steered"  # kept to the first move (plan r2 P2-4)
-            else:
-                core.backoff_steer = None
+            core.backoff_steer = None
             return None
         standing = (requested_speed != 0.0 and not held and wheel_q is not None and self._measured_lift() is not None
                     and self.play_standing())
@@ -6628,6 +6642,12 @@ class RealLoop:
                 st["outcome"] = "timeout"
             core.backoff_steer_note(t, "timeout", wheel_rad=None if wheel_q is None else float(wheel_q),
                                     target_rad=None if target_q is None else float(target_q), elapsed_s=float(elapsed))
+            if cusp_ and watched:
+                # Codex plan r3 P1: the stage's own wait started this watch -- no normal DRIVE while it is on; the
+                # hand-over frame (wheels 0 at the held steering) ends it whatever the stand, without a time bound
+                if requested_speed == 0.0 or held:
+                    return None
+                return "hand", float(st["kappa_inv_m"])
             if watched and target_q is not None and elapsed <= max_s_ + self.BACKOFF_HAND_GRACE_S:
                 # Codex r6 P2: no steering any more, but the normal DRIVE after the limit waits for the watch's end too
                 # (standing: the hand-over; not yet: the wait goes on; another hold's tick: as theirs)
@@ -6676,6 +6696,8 @@ class RealLoop:
         if q is None or not math.isfinite(q) or target_q is None:
             return None
         play = getattr(self.kin, "play", None)
+        if play is not None and play.active and not play.contact_known:
+            return False  # Codex plan r3 P2-2: the core's presteer has not shown the side yet
         lo, hi = play.wheel_range(q) if play is not None and play.active else (float(q), float(q))
         return max(abs(lo - target_q), abs(hi - target_q)) <= st.get("done_rad", self.kin.presteer_threshold_rad)
 
@@ -6693,10 +6715,10 @@ class RealLoop:
         if phase not in self.CUSP_PRESTEER_PHASES or tracker is None:
             return
         leg = int(tracker.leg_index)
-        prev_, self._cusp_leg_seen = getattr(self, "_cusp_leg_seen", None), (tracker, leg)
+        pre_ = getattr(self, "_pre_follow", None)  # Codex plan r3 P2-3: no leg switch inside this tick's follow
         valid = (not held and tracking is not None and getattr(tracking, "status", None) == "tracking"
                  and abs(float(requested_speed)) >= self.CUSP_PRESTEER_MIN_MPS
-                 and prev_ is not None and prev_[0] is tracker and prev_[1] == leg
+                 and pre_ is not None and pre_[0] == phase and pre_[1] is tracker and pre_[2] == leg
                  and math.copysign(1.0, float(requested_speed)) == float(tracker.leg_ahead()[1]))
         mission_ = core.commands.mission_id
         if getattr(self, "_cusp_judged_mission", None) != mission_:
@@ -6727,7 +6749,8 @@ class RealLoop:
         play = getattr(self.kin, "play", None)
         lo, hi = play.wheel_range(q) if play is not None and play.active else (float(q), float(q))
         err = max(abs(lo - target_q), abs(hi - target_q))
-        if err <= self.kin.creep_threshold_rad:
+        unknown_ = play is not None and play.active and not play.contact_known  # r3 P2-2: the stage takes it
+        if err <= self.kin.creep_threshold_rad and not unknown_:
             return
         core.backoff_steer = {"kind": "cusp", "phase": phase, "tracker": id(tracker), "tracker_ref": tracker,
                               "leg": leg, "mission_id": mission_, "since_s": float(t), "kappa_inv_m": float(curvature),
@@ -8312,6 +8335,9 @@ class RealLoop:
                 fb_ = next((f for f in self.book.frames if f.seq == (int(seq) & 0xFFFF)), None)
                 if fb_ is not None and fb_.kind == "drive" and float(fb_.speed_mps) != 0.0:
                     self._moved_for = self.core.commands.mission_id  # 5c-2 (6, 6): the start check ends
+                    st_ = self.core.backoff_steer
+                    if st_ is not None and st_.get("kind") == "cusp" and st_.get("outcome") == "steered":
+                        st_["moved"] = True  # cusp presteer (Codex plan r3 P2-4): the leg's first move went out
                 if fb_ is not None and fb_.kind == "drive":
                     # U3b-1: the insert moves from its first moving frame written whole until a zero one is
                     self._insert_moving = self.core.ms.phase == "insert" and float(fb_.speed_mps) != 0.0

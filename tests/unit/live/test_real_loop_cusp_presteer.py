@@ -5,6 +5,8 @@ until the wheel is within the threshold of the tracker's current target or 10 s 
 leg then goes on as today). The rig's fake MCU sets its steering to each DRIVE's at once, so a cusp's steering error is
 put in by the measured angle at the leg switch."""
 
+from types import SimpleNamespace
+
 import pytest
 from real_loop_rig import CuspPath, Rig
 from test_real_loop_stop_replan import ENDED, ON, drives_since, run_until, warnings
@@ -52,7 +54,9 @@ def until_stage_ends(r, limit=4000):
     for _ in range(limit):
         k = len(r.transport.sent)
         r.tick()
-        if any(s in ("steered", "timeout", "ended") for s in statuses(r)) or r.core.commands.status in ENDED:
+        st = r.core.backoff_steer
+        if (any(s in ("steered", "timeout", "ended") for s in statuses(r)) or r.core.commands.status in ENDED
+                or (st is not None and st.get("outcome") is not None)):
             return frames
         frames += drives_since(r, k)
     raise AssertionError(f"the stage did not end: {statuses(r)}")
@@ -62,6 +66,10 @@ def test_the_leg_after_a_cusp_stands_and_steers_before_it_drives():
     r = cusp_rig(PRESTEER)
     t_switch = to_leg_switch(r)
     frames = until_stage_ends(r)
+    assert r.core.backoff_steer["outcome"] == "steered" and statuses(r) == ["install"]  # noted at the first move
+    k0 = len(r.transport.sent)
+    run_until(r, lambda rec: r.core.backoff_steer is None)
+    assert moving(drives_since(r, k0))
     ws = warnings(r, "cusp_presteer")
     assert [w["status"] for w in ws] == ["install", "steered"], ws
     assert ws[0]["phase"] == "transport" and ws[0]["leg"] == 1 and ws[0]["error_rad"] == pytest.approx(Q_OFF, abs=0.02)
@@ -135,6 +143,7 @@ def test_a_short_leg_standing_long_reaches_no_stall(x1, monkeypatch):
             self.q = q
     monkeypatch.setattr(type(r.mcu), "receive", slow)
     until_stage_ends(r, limit=8000)
+    run_until(r, lambda rec: r.core.backoff_steer is None)
     assert statuses(r) == ["install", "steered"], statuses(r)
     assert r.core.hooks.cusp_monitor().stop is None
     assert not warnings(r, "cusp_off_tolerance") and not warnings(r, "endpoint_off_tolerance")
@@ -200,20 +209,38 @@ def test_after_steered_a_flipped_target_while_still_standing_steers_again():
     assert st["outcome"] == "steered" and r.core.backoff_steer is st
     st["kappa_inv_m"] = 0.3  # the tracker's request flipped while the truck stood
     assert r.loop._backoff_steer(t + 0.02, -0.05, False)[0] == "steer"  # noqa: SLF001
+    assert "steered" not in statuses(r)  # the result waits for the first move
+    st["kappa_inv_m"] = 0.0
+    assert r.loop._backoff_steer(t + 0.04, -0.05, False) is None  # noqa: SLF001
+    st["moved"] = True  # a moving DRIVE written for the leg
+    assert r.loop._backoff_steer(t + 0.06, -0.05, False) is None and r.core.backoff_steer is None  # noqa: SLF001
     assert statuses(r).count("steered") == 1
-    r.loop.play_standing = lambda: False  # it moved
-    assert r.loop._backoff_steer(t + 0.04, -0.05, False) is None and r.core.backoff_steer is None  # noqa: SLF001
+
+
+def test_a_re_steer_that_runs_out_is_a_timeout_not_steered():
+    """Codex plan r3 P2-6: the first ``steered`` is provisional; a flipped target the steering cannot reach before the
+    limit ends the stage ``timeout``."""
+    r = cusp_rig(PRESTEER)
+    st = installed(r)
+    r.loop._axis = None  # noqa: SLF001
+    r.loop.play_standing = lambda: True
+    st["kappa_inv_m"] = 0.0
+    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001
+    t = r.loop._t(r.now)  # noqa: SLF001
+    assert r.loop._backoff_steer(t, -0.05, False) is None and st["outcome"] == "steered"  # noqa: SLF001
+    st["kappa_inv_m"] = 0.3
+    assert r.loop._backoff_steer(st["since_s"] + 10.5, -0.05, False) is None  # noqa: SLF001
+    assert statuses(r) == ["install", "timeout"] and r.core.backoff_steer is None
 
 
 def test_with_the_play_contact_unknown_the_stage_does_not_end_on_the_motor_angle():
     r = cusp_rig(PRESTEER)
     st = installed(r)
-    from types import SimpleNamespace
     play = SimpleNamespace(active=True, contact_known=False, wheel_range=lambda m: (float(m) - 0.045, float(m) + 0.045))
     r.loop.kin = SimpleNamespace(**{n: getattr(r.loop.kin, n) for n in ("cfg", "presteer_threshold_rad",
                                                                       "creep_threshold_rad")}, play=play)
     r.loop._axis = None  # noqa: SLF001
-    r.loop._measured_steering = lambda: 0.02  # noqa: SLF001 -- the motor 0.02 from the straight target
+    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001 -- the motor at the straight target (Codex plan r3 P2-2)
     st["kappa_inv_m"] = 0.0
     assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is not None  # noqa: SLF001
     assert st["outcome"] is None
@@ -233,3 +260,33 @@ def test_a_leg_a_blocked_stage_owned_gets_no_cusp_stage_after_it():
     k = len(r.transport.sent)
     run_until(r, lambda rec: moving(drives_since(r, k)) or r.core.commands.status in ENDED)
     assert not warnings(r, "cusp_presteer")
+
+
+def test_past_the_limit_the_stage_hands_its_own_axis_watch_over_before_any_normal_drive():
+    """Codex plan r3 P1: the stage's own wait started an axis watch and the standstill never confirmed -- past the
+    limit (and past the blocked stage's grace) a hand-over frame, never a normal DRIVE while the watch is on."""
+    r = cusp_rig(PRESTEER)
+    st = installed(r)
+    r.loop.play_standing = lambda: False
+    r.loop._axis = {"h0": 0.0, "q0": Q_OFF, "end_pending": False}  # noqa: SLF001
+    got = r.loop._backoff_steer(st["since_s"] + 16.0, -0.05, False)  # noqa: SLF001
+    assert got is not None and got[0] == "hand" and statuses(r)[-1] == "timeout"
+    r.loop._axis = None  # noqa: SLF001
+    assert r.loop._backoff_steer(st["since_s"] + 16.1, -0.05, False) is None and r.core.backoff_steer is None  # noqa: SLF001
+
+
+def test_a_new_leg_is_judged_on_the_tick_after_a_switch_inside_follow():
+    """Codex plan r3 P2-3: the judgement looks at the leg before this tick's follow -- a switch inside it is not the new
+    leg's first request; the next tick is."""
+    r = cusp_rig(PRESTEER)
+    to_leg_switch(r)
+    tr = r.core.trackers["transport"]
+    t = r.loop._t(r.now)  # noqa: SLF001
+    req = SimpleNamespace(status="tracking")
+    r.loop._measured_steering = lambda: Q_OFF  # noqa: SLF001
+    r.loop._pre_follow = ("transport", tr, tr.leg_index - 1)  # noqa: SLF001 -- switched inside follow
+    r.loop._cusp_presteer_judge(t, req, 0.05 * tr.leg_ahead()[1], 0.0, False)  # noqa: SLF001
+    assert r.core.backoff_steer is None
+    r.loop._pre_follow = ("transport", tr, tr.leg_index)  # noqa: SLF001
+    r.loop._cusp_presteer_judge(t, req, 0.05 * tr.leg_ahead()[1], 0.0, False)  # noqa: SLF001
+    assert r.core.backoff_steer is not None and r.core.backoff_steer["kind"] == "cusp"

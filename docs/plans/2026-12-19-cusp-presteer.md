@@ -156,3 +156,12 @@ truth heading error at the leg ends.
   it), the slot kept to the first move with a re-check while standing, the `presteer` frame field for the HIL, the
   unit helper's ending tick. Left as today (not changed by the option): a play segment wait before the first valid
   request of a short leg.
+- Codex plan round 3 (against the plan and the first implementation a4a5ee261): P1 x1, P2 x6, taken in:
+  past the limit a stage whose own wait started an axis watch sends the hand-over frame (wheels 0 at the held
+  steering) until the watch ends, never a normal DRIVE while it is on (P1); with the play compensation on and the
+  contact side unknown the stage is installed whatever the error and never ends `steered` before the side is known
+  (P2-2); the leg switch is read from the tracker and leg before this tick's `follow` (P2-3); a `steered` stage ends at
+  the first moving DRIVE written for the leg, not at the first tick not standing (P2-4); `note_stand` only while the
+  stage steers (outcome open or a re-steer), so a steered stage waiting for its permission keeps the leg's end hold
+  (P2-5); the first `steered` is provisional and noted at the first move, a re-steer that runs out is `timeout` (P2-6);
+  the HIL takes `purpose: drive` steer frames of a leg whose stage ended `steered` (P2-7).

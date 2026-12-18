@@ -11903,7 +11903,9 @@ class MissionCore:
         st = self.backoff_steer
         if st is None or st.get("kind") != "cusp":
             return
-        if st.get("outcome") is None:
+        if st.get("outcome") == "steered" and st.get("moved"):
+            self.cusp_presteer_note(t, "steered", **st["steered_values"])  # it moved off before this tick saw it
+        elif not {"steered", "timeout"} & set(st["noted"]):
             self.cusp_presteer_note(t, "ended", why=why)
         self.backoff_steer = None
 
