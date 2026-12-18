@@ -159,7 +159,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     }
     if (name.startsWith("observe_")) return ask("recognize", { stage: name.slice(8), pallet_id: p.pallet.id });
     if (name === "start") return start();
-    if (name === "confirm" || name === "reject") {
+    if (["confirm", "reject", "lift_down", "lift_up"].includes(name)) {
       const key = answerKey(st);
       if (!key) return undefined;
       return ask("operator_answer", { kind: key.kind, serial: key.serial, verdict: name });

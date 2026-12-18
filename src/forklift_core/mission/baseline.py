@@ -76,6 +76,7 @@ MISSION_KEYS = {
         "insert_clearance",
         # docs/plans/2026-12-17-insert-follow-slam.md: the insert's jumps, its side and what was taken off along the way
         "slam_jumps", "insert_side", "insert_side_max_m", "insert_along_max_m",
+        "drop_overhang", "lower_nudges",  # docs/plans/2026-12-17-raised-drop.md 4
         "surface_evidence", "lift_plan_spent",  # 17-a: the real raised pick's record-only evidence, the plan spent
     ),
     "obstacle": (
@@ -132,7 +133,7 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                "observe_backoff", "observe_backoff_used",
                # transport plan PR-b 1: the endpoint stop tick, the planned withdraw length, the settled
                # confirmation's time and the pallet's put-down pose
-               "endpoint_stop_t", "withdraw_length_m", "settled_at", "placed_pallet", "withdraw_guard",
+               "endpoint_stop_t", "withdraw_length_m", "settled_at", "placed_pallet", "lower_nudge", "withdraw_guard",
                "_moving_carry",
                "mission_kind", "b_plan",  # 10b-2: the adopted mission's kind and B's plan values
                "c_plan",  # 10b-3b: C's frozen region and plan inputs

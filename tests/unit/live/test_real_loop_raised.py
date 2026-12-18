@@ -89,7 +89,8 @@ def test_the_tips_are_read_from_the_real_cores_pose2d_pickup():
     from forklift_core.planning.geometry import Pose2D
 
     lift = rlp.RealLift(plan=object(), blades_xy=((0.0, 0.5, 0.05, 0.1), (0.0, 0.5, -0.1, -0.05)))
-    core = SimpleNamespace(pocket={"planning_pickup": Pose2D(3.0, 0.0, 0.0)}, options=SimpleNamespace(rear_axle_offset_m=-0.3),
+    core = SimpleNamespace(ms=SimpleNamespace(phase="raise_pick"), pocket={"planning_pickup": Pose2D(3.0, 0.0, 0.0)},
+                           options=SimpleNamespace(rear_axle_offset_m=-0.3),
                            geometry=SimpleNamespace(pallet_depth_m=0.6))
     lp = SimpleNamespace(raised_lift=lift, _rear_now=(1.0, 0.0, 0.0), core=core)
     # base 1.3, tips at 1.8; the face at 3.0 - 0.3 = 2.7 (the pallet's yaw 0: the truck's side is behind it)

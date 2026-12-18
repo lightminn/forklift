@@ -2403,6 +2403,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                               raise_stand=lambda t: box["loop"].raise_stand(t),  # 17-a
                               raise_insert_wait=lambda t: box["loop"].raise_insert_wait(t),
                               raise_tips=lambda: box["loop"].raise_tips(),
+                              drop_overhang=lambda pose: None if box["loop"].placement is None
+                              else box["loop"].placement.drop_overhang_m(pose),  # raised drop 4
                               others=lambda: box["loop"].others_on_route(),
                               # 10b-3b (R9): a C mission's confirmed region on the operating client, any depth source
                               c_confirmed_region=(lambda: box["loop"].c_confirmed_region())

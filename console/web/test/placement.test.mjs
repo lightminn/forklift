@@ -480,3 +480,16 @@ test("the next place after a finished run says it finished, also once the truck 
   assert.match(ask({ phase: "return_home", status: "idle", end_reason: "complete" }).text, /^지난 작업이 중간에 끝났습니다/);
   assert.doesNotMatch(ask({ phase: "idle", status: "idle", end_reason: null }).text, /지난 작업/);
 });
+
+test("a pallet put down on a support: what to look at, and the forks stepped when their height is estimated", () => {
+  const asked = (operator_request) => step({ ...base(), mission: { status: "running", phase: "lower" }, operator_request });
+  const settled = asked({ kind: "settled", serial: 3, drop_surface_m: 0.1, lift_steps: false });
+  assert.match(settled.text, /받침에 닿고, 포크와 팔레트 사이가 벌어졌는지/);
+  assert.deepEqual(settled.buttons.map((b) => b.do), ["confirm", "reject"]);
+  assert.deepEqual(asked({ kind: "settled", serial: 3, drop_surface_m: 0.1, lift_steps: true }).buttons.map((b) => b.do), ["confirm", "lift_down", "lift_up", "reject"]);
+  assert.match(asked({ kind: "settled", serial: 3 }).text, /바닥에 완전히 닿았는지/);
+  assert.match(asked({ kind: "withdrawn", serial: 4, drop_surface_m: 0.1, tips_over: true }).text, /아직 받침 위에/);
+  assert.doesNotMatch(asked({ kind: "withdrawn", serial: 4, drop_surface_m: 0.1, tips_over: false }).text, /아직 받침 위에/);
+  assert.match(asked({ kind: "overhang", serial: 5, overhang_m: 0.084 }).text, /받침 밖으로 8 cm/);
+  assert.match(asked({ kind: "lifted", serial: 2, pick_surface_m: 0, drop_room_m: 0.035 }).text, /3\.5 cm 만 남습니다/);
+});

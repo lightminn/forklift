@@ -215,3 +215,29 @@ def test_a_broken_record_is_not_written(tmp_path, bad):
     ({"item": "support", "pose": None, "surface_m": 0.1}, False)])
 def test_what_a_request_may_say(msg, ok):
     assert _real_payload_ok("place", {"id": "x", "pose": AT, **msg}) is ok
+
+
+def test_how_far_a_pallet_put_down_there_sticks_out_over_its_support():
+    r = placed(op_rig(), lift_inputs=inputs())
+    assert place(r, "drop", AT)["t"] == "ack"
+    pl = r.loop.placement
+    assert pl.drop_overhang_m(AT) is None  # the floor
+    depth, width = pl.size
+    assert place(r, "drop", AT, surface_m=0.1, support_m=[depth, width + 0.1])["t"] == "ack"
+    assert pl.drop_overhang_m(AT) == pytest.approx(0.0, abs=1e-9)
+    assert pl.drop_overhang_m([AT[0] + 0.03, AT[1], AT[2]]) == pytest.approx(0.0, abs=1e-9)  # sideways, inside its width
+    assert pl.drop_overhang_m([AT[0], AT[1] + 0.08, AT[2]]) == pytest.approx(0.08)
+
+
+def test_a_job_raised_only_at_its_drop_starts_as_a_floor_one():
+    r = placed(op_rig(), lift_inputs=inputs())
+    assert place(r, "pallet", SPOT)["t"] == "ack" and place(r, "drop", AT, surface_m=0.1)["t"] == "ack"
+    r.tick(2)
+    assert r.core._raised_plan() is not None and r.loop._raised_pick() is False  # noqa: SLF001
+    r.loop.depth_source = object()
+    assert r.loop._raised_start() is False and r.loop._start_bypass() == []  # noqa: SLF001
+
+
+def test_a_step_of_the_forks_goes_with_the_question_it_was_drawn_on():
+    for verdict, ok in (("lift_down", True), ("lift_up", True), ("lift", False)):
+        assert _real_payload_ok("operator_answer", {"kind": "settled", "serial": 3, "verdict": verdict}) is ok
