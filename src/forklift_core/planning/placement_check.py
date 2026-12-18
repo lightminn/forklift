@@ -18,6 +18,7 @@ from .geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rect
 from .grid_collision import OccupancyGrid, make_checker
 from .other_pallets import OtherPallet, OthersOnRoute
 from .pallet_mission import (
+    LADDER_STOPPED,
     PalletSite,
     TransportScenario,
     _straight_plan,
@@ -204,15 +205,22 @@ def easier_move(drop, *, geometry, bounds: Bounds, occupancy: OccupancyGrid) -> 
 
 
 def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None,
-                others=None) -> tuple:
+                others=None, stop_hard: bool = False) -> tuple:
     """(answer, plan): the whole mission planned from where the truck stands. The answer is ``check_static``'s shape
-    with the path when it succeeds; a failed plan names the stage it stopped at."""
+    with the path when it succeeds; a failed plan names the stage it stopped at. ``stop_hard``: the transport search
+    stops where it would go past its second ladder step (``ladder_steps`` 1, the margin rung first) -- answered ok,
+    ``hard_route`` and ``unconfirmed``, without a path (lead 2026-12-18: the warning within 30 s, not after minutes)."""
     start = Pose2D(*(float(v) for v in truck))
     scenario = TransportScenario(0, start, PalletSite(*pallet), PalletSite(*drop), (), bounds, others=others)
-    plan = plan_transport(scenario, planner or make_transport_planner_config(), geometry=geometry,
-                          return_to=Pose2D(*(float(v) for v in home)), occupancy=occupancy, deadline=deadline)
+    config = planner or make_transport_planner_config()
+    plan = plan_transport(scenario, config, geometry=geometry, return_to=Pose2D(*(float(v) for v in home)),
+                          occupancy=occupancy, deadline=deadline,
+                          **({"transport_travel_config": dataclasses.replace(config, ladder_steps=1)} if stop_hard else {}))
     if plan.success:
         return {"item": None, "state": "ok", "reason": None, "move": None, "path": route_poses(plan)}, plan
+    if plan.status == f"transport:{LADDER_STOPPED}":
+        return {"item": None, "state": "ok", "reason": None, "move": None, "path": [], "hard_route": True,
+                "unconfirmed": True}, plan
     if plan.blocking_pallets:
         return {"item": None, "state": "bad", "reason": PALLET_IN_WAY, "move": None, "path": [], "status": plan.status,
                 "pallets": list(plan.blocking_pallets)}, plan
@@ -239,7 +247,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
     if got["state"] == "ok" and truck is not None and all(spots.get(k) is not None for k in ITEMS):
         def route(geometry):
             return check_route(spots["pallet"], spots["drop"], truck, home, geometry=geometry, bounds=scene["bounds"],
-                               occupancy=scene["occupancy"], planner=planner,
+                               occupancy=scene["occupancy"], planner=planner, stop_hard=True,
                                others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
 
         got, plan = route(scene["geometry"])
@@ -252,7 +260,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
             else:
                 on_ = [] if second is None else list(second.blocking_pallets)
                 got = {**got, "too_close": True, **({"pallets": on_} if on_ else {})}
-        if got["state"] == "ok" and plan.success and hard_route(plan):
+        if got["state"] == "ok" and (got.get("unconfirmed") or (plan.success and hard_route(plan))):
             got = {**got, "hard_route": True}
             move = easier_move(spots["drop"], geometry=scene["geometry"], bounds=scene["bounds"],
                                occupancy=scene["occupancy"])
@@ -262,7 +270,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
                 if static_reason("drop", moved, truck=truck, **statics) is None:
                     _, third = check_route(spots["pallet"], moved, truck, home, geometry=scene["geometry"],
                                            bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner,
-                                           deadline=time.monotonic() + EASIER_S,
+                                           deadline=time.monotonic() + EASIER_S, stop_hard=True,
                                            others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
                     if third.success and not hard_route(third):
                         got["easier"] = move

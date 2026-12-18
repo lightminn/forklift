@@ -306,8 +306,12 @@ export function checkLine(status, { direct = true } = {}) {
     return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
       : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
   }
-  if (c.state === "ok" && c.hard_route) { // mock day 30125: found only past the search's second step -- told, not refused
+  if (c.state === "ok" && c.hard_route) { // mock day 30125: a way past the search's second step -- told, not refused
     const to = moveText(c.easier);
+    if (c.unconfirmed) { // the check stopped there (lead 2026-12-18: within 30 s); the operator may still go
+      return { tone: "warn", text: ["길이 좁아 끝까지 찾지 않았습니다 · 갈 수 있는지 확인하지 못했고 출발해도 몇 분 늦거나 못 갈 수 있습니다",
+        to ? `내려놓을 자리를 ${to} 옮기기를 권합니다` : "벽·선반에서 1 m 넘게 띄우기를 권합니다"].join(" · ") };
+    }
     return { tone: "warn", text: ["갈 수 있습니다 · 길이 좁아 출발 뒤 길 찾기가 몇 분 늦거나 못 갈 수 있습니다",
       to ? `내려놓을 자리를 ${to} 옮기면 빨리 찾습니다` : "벽·선반에서 1 m 넘게 띄우면 빨리 찾습니다"].join(" · ") };
   }

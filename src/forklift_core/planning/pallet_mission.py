@@ -93,6 +93,8 @@ def boxed_start(result: PlanResult) -> bool:
     return (result.status == "no_path" and bool(attempts)
             and all(a[1] == "no_path" and int(a[2]) == 1 for a in attempts))
 _RETRIED_STATUSES = ("expansion_limit", "no_path")
+# A search stopped by ``PlannerConfig.ladder_steps`` before it found or ruled out a way (the map screen's check)
+LADDER_STOPPED = "ladder_stopped"
 # The ladder's tail (docs/validation/2026-10-31-invalid-start-diagnosis.md 2(b), lead 2026-10-31): after every attempt
 # above ran out, once more on the caller's position lattice with a 5 deg heading lattice and this multiple of the
 # budget -- the same footprint, clearance, collision step and primitive. rxi_box15_aisle_rack_s1's prefix end closed
@@ -280,8 +282,12 @@ def _search(
     ):
         config = boxed_fallback_config(config)
         result = attempt(config)
+    steps = getattr(config, "ladder_steps", None)
     for retry in _retries(config, extended):
         if result.status == "timeout":
+            break
+        if steps is not None and len(attempts) >= steps and not result.success and result.status in _RETRIED_STATUSES:
+            result = replace(result, status=LADDER_STOPPED)  # the rest of the ladder (and the tail) not searched
             break
         if result.status == "no_path":
             closed.append(replace(attempts_config[-1], max_expansions=1))

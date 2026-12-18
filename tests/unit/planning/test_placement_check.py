@@ -274,3 +274,49 @@ def test_an_easy_route_has_neither_field(monkeypatch):
     got = pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK,
                    home=TRUCK, scene=_judge_scene())
     assert "hard_route" not in got and "easier" not in got
+
+
+# Lead 2026-12-18: the warning within 30 s of the press -- the screen's transport search stops where it would go past
+# its second ladder step (``PlannerConfig.ladder_steps``) and says the way is unconfirmed, the state still ok.
+def test_a_ladder_limit_stops_the_search_after_its_first_plain_step(monkeypatch):
+    import dataclasses
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning.geometry import Footprint, Pose2D
+    from forklift_core.planning.hybrid_astar import PlanResult, PlannerConfig, planner_config_record
+
+    calls = []
+
+    def search(start, goal, obstacles, footprint, bounds, config, **kw):
+        calls.append(config)
+        return PlanResult(False, "expansion_limit", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0,
+                          config.max_expansions)
+
+    monkeypatch.setattr(pm, "plan_hybrid_astar", search)
+    args = (Pose2D(0, 0, 0), Pose2D(3, 0, 0), (), Footprint(1.0, 0.2, 0.3), BOUNDS)
+    full = pm._search(*args, PlannerConfig())
+    assert len(calls) > 2 and full.status == "expansion_limit"
+    calls.clear()
+    cut = pm._search(*args, dataclasses.replace(PlannerConfig(), ladder_steps=1))
+    assert len(calls) == 1 and cut.status == pm.LADDER_STOPPED and len(cut.search_attempts) == 1
+    assert "ladder_steps" not in planner_config_record(PlannerConfig())  # off: recorded as every earlier run
+    assert planner_config_record(dataclasses.replace(PlannerConfig(), ladder_steps=1))["ladder_steps"] == 1
+
+
+def test_a_stopped_transport_search_is_ok_unconfirmed_with_the_checked_move(monkeypatch):
+    from forklift_core.planning.pallet_mission import LADDER_STOPPED, MissionPlan
+
+    s, asked = _judge_scene((4.85, 1.8, 0.3, 1.2)), []
+
+    def plan(scenario, config, **kw):
+        asked.append((scenario.destination.x_m, kw["transport_travel_config"].ladder_steps, kw.get("deadline")))
+        if len(asked) == 1:
+            return MissionPlan(False, f"transport:{LADDER_STOPPED}")
+        return _plan(1)
+
+    monkeypatch.setattr(pc, "plan_transport", plan)
+    monkeypatch.setattr(pc, "route_poses", lambda plan: [[0.0, 0.0, 1]])
+    got = pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.5, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK,
+                   home=TRUCK, scene=s)
+    assert got["state"] == "ok" and got["hard_route"] is True and got["unconfirmed"] is True and got["path"] == []
+    assert got["easier"] == [-0.85, 0.0]
+    assert [a[1] for a in asked] == [1, 1] and asked[0][2] is None and asked[1][2] is not None

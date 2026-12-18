@@ -441,6 +441,14 @@ test("a drop whose way in was hard to find is a warning with one easier move, ne
   s.placement.check.easier = [-0.8, 0];
   assert.match(checkLine(s).text, /내려놓을 자리를 왼쪽으로 80 cm 옮기면 빨리 찾습니다/);
   assert.doesNotMatch(checkLine(s).text, /1 m 넘게 띄우면/); // the move says it
+  s.placement.check.unconfirmed = true; // the check stopped at the second step: not said to be reachable
+  assert.equal(checkLine(s).tone, "warn");
+  assert.match(checkLine(s).text, /끝까지 찾지 않았습니다 · 갈 수 있는지 확인하지 못했고.*왼쪽으로 80 cm 옮기기를 권합니다/);
+  assert.doesNotMatch(checkLine(s).text, /^갈 수 있습니다/);
+  delete s.placement.check.easier;
+  assert.match(checkLine(s).text, /벽·선반에서 1 m 넘게 띄우기를 권합니다/);
+  assert.deepEqual([step(s).key, step(s).tone, step(s).buttons], [plain.key, plain.tone, plain.buttons]); // still the operator's
+  delete s.placement.check.unconfirmed;
   s.placement.check.too_close = true; // a refusal of its own goes first
   assert.equal(checkLine(s).tone, "bad");
 });
