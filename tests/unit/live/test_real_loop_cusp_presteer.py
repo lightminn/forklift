@@ -66,10 +66,6 @@ def test_the_leg_after_a_cusp_stands_and_steers_before_it_drives():
     r = cusp_rig(PRESTEER)
     t_switch = to_leg_switch(r)
     frames = until_stage_ends(r)
-    assert r.core.backoff_steer["outcome"] == "steered" and statuses(r) == ["install"]  # noted at the first move
-    k0 = len(r.transport.sent)
-    run_until(r, lambda rec: r.core.backoff_steer is None)
-    assert moving(drives_since(r, k0))
     ws = warnings(r, "cusp_presteer")
     assert [w["status"] for w in ws] == ["install", "steered"], ws
     assert ws[0]["phase"] == "transport" and ws[0]["leg"] == 1 and ws[0]["error_rad"] == pytest.approx(Q_OFF, abs=0.02)
@@ -143,7 +139,6 @@ def test_a_short_leg_standing_long_reaches_no_stall(x1, monkeypatch):
             self.q = q
     monkeypatch.setattr(type(r.mcu), "receive", slow)
     until_stage_ends(r, limit=8000)
-    run_until(r, lambda rec: r.core.backoff_steer is None)
     assert statuses(r) == ["install", "steered"], statuses(r)
     assert r.core.hooks.cusp_monitor().stop is None
     assert not warnings(r, "cusp_off_tolerance") and not warnings(r, "endpoint_off_tolerance")
@@ -195,44 +190,6 @@ def test_the_wait_axis_watch_is_handed_over_before_the_steering_turns():
     assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False)[0] == "steer"  # noqa: SLF001
 
 
-def test_after_steered_a_flipped_target_while_still_standing_steers_again():
-    """Codex plan r2 P2-4: the DRIVE after ``steered`` turned into a wait and the request's curvature flipped -- the
-    stage, kept to the first move, steers once more; the first tick the truck is not standing ends it."""
-    r = cusp_rig(PRESTEER)
-    st = installed(r)
-    r.loop._axis = None  # noqa: SLF001
-    r.loop.play_standing = lambda: True
-    st["kappa_inv_m"] = 0.0
-    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001
-    t = r.loop._t(r.now)  # noqa: SLF001
-    assert r.loop._backoff_steer(t, -0.05, False) is None  # noqa: SLF001
-    assert st["outcome"] == "steered" and r.core.backoff_steer is st
-    st["kappa_inv_m"] = 0.3  # the tracker's request flipped while the truck stood
-    assert r.loop._backoff_steer(t + 0.02, -0.05, False)[0] == "steer"  # noqa: SLF001
-    assert "steered" not in statuses(r)  # the result waits for the first move
-    st["kappa_inv_m"] = 0.0
-    assert r.loop._backoff_steer(t + 0.04, -0.05, False) is None  # noqa: SLF001
-    st["moved"] = True  # a moving DRIVE written for the leg
-    assert r.loop._backoff_steer(t + 0.06, -0.05, False) is None and r.core.backoff_steer is None  # noqa: SLF001
-    assert statuses(r).count("steered") == 1
-
-
-def test_a_re_steer_that_runs_out_is_a_timeout_not_steered():
-    """Codex plan r3 P2-6: the first ``steered`` is provisional; a flipped target the steering cannot reach before the
-    limit ends the stage ``timeout``."""
-    r = cusp_rig(PRESTEER)
-    st = installed(r)
-    r.loop._axis = None  # noqa: SLF001
-    r.loop.play_standing = lambda: True
-    st["kappa_inv_m"] = 0.0
-    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001
-    t = r.loop._t(r.now)  # noqa: SLF001
-    assert r.loop._backoff_steer(t, -0.05, False) is None and st["outcome"] == "steered"  # noqa: SLF001
-    st["kappa_inv_m"] = 0.3
-    assert r.loop._backoff_steer(st["since_s"] + 10.5, -0.05, False) is None  # noqa: SLF001
-    assert statuses(r) == ["install", "timeout"] and r.core.backoff_steer is None
-
-
 def test_with_the_play_contact_unknown_the_stage_does_not_end_on_the_motor_angle():
     r = cusp_rig(PRESTEER)
     st = installed(r)
@@ -245,7 +202,8 @@ def test_with_the_play_contact_unknown_the_stage_does_not_end_on_the_motor_angle
     assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is not None  # noqa: SLF001
     assert st["outcome"] is None
     play.contact_known, play.wheel_range = True, (lambda m: (float(m), float(m)))
-    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is None and st["outcome"] == "steered"  # noqa: SLF001
+    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is None and r.core.backoff_steer is None  # noqa: SLF001
+    assert statuses(r)[-1] == "steered"
 
 
 def test_a_leg_a_blocked_stage_owned_gets_no_cusp_stage_after_it():
@@ -290,37 +248,6 @@ def test_a_new_leg_is_judged_on_the_tick_after_a_switch_inside_follow():
     r.loop._pre_follow = ("transport", tr, tr.leg_index)  # noqa: SLF001
     r.loop._cusp_presteer_judge(t, req, 0.05 * tr.leg_ahead()[1], 0.0, False)  # noqa: SLF001
     assert r.core.backoff_steer is not None and r.core.backoff_steer["kind"] == "cusp"
-
-
-def steered_stage(r):
-    st = installed(r)
-    r.loop._axis = None  # noqa: SLF001
-    r.loop.play_standing = lambda: True
-    st["kappa_inv_m"] = 0.0
-    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001
-    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is None and st["outcome"] == "steered"  # noqa: SLF001
-    return st
-
-
-def test_a_wait_after_steered_hands_its_axis_watch_over_before_the_move():
-    """Codex r4 P1: the first move turned into a wait, whose axis watch is on -- a hand-over frame before any normal
-    DRIVE, even with the steering still within the tolerance."""
-    r = cusp_rig(PRESTEER)
-    st = steered_stage(r)
-    r.loop._axis = {"h0": 0.0, "q0": 0.004, "end_pending": False}  # noqa: SLF001
-    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) == ("hand", 0.0)  # noqa: SLF001
-    r.loop._axis = None  # noqa: SLF001
-    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is None and r.core.backoff_steer is st  # noqa: SLF001
-
-
-def test_a_dropped_first_move_waits_for_the_standstill_again():
-    """Codex r4 P2-2: not standing after ``steered`` with no moving DRIVE of the leg left to write (it was dropped
-    before its first byte) -- a wait frame, not a normal DRIVE that would skip the re-check."""
-    r = cusp_rig(PRESTEER)
-    st = steered_stage(r)
-    r.loop.play_standing = lambda: False
-    st["move_seq"] = 0x1234  # not in the book any more
-    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) == ("stop", 0.0)  # noqa: SLF001
 
 
 def test_a_first_success_past_the_limit_is_a_timeout():

@@ -43,16 +43,17 @@ head row records it). On, in `transport` and `return_home`:
    DRIVEs toward the target, the lift held at its measurement, no permission asked) → the end.
    **The target follows the tracker** (plan r1 P2-5): on every tick with a valid request (as in 1, without the
    once-per-leg part) `kappa_inv_m` becomes that request's curvature -- a SLAM correction while standing can flip it
-   (16 mm lateral: -0.3616 to +0.3616); `since_s` stays the install's. A tick without a valid request keeps the last.
+   (16 mm lateral: -0.3616 to +0.3616); `since_s` stays the install's. The limit is checked before success (r4 P2-4). A tick without a valid request keeps the last.
    While the core's play presteer turns the motor to its temporary target the wheel range stays wide, so the stage
    does not end `steered` on it.
 4. **The end**: every angle the wheel may hold within `done_rad` = `creep_threshold_rad` (0.05) of the current target.
    Below 0.05 the core does not creep (`speed_chain`); #1019 halves only when the compensated error is above it.
-   **Kept to the first move** (plan r2 P2-4): `steered` does not clear the slot; it marks `outcome = "steered"` and the
-   tick goes on to a normal DRIVE. While the truck still stands (`play_standing()`: the permission or the snapshot
-   check turned that DRIVE into a wait) each tick with a valid request checks the error against the current target
-   again and steers once more (`hand` / `steer`, the same `since_s` and limit, no second `steered` warning) if it is
-   above `done_rad`; the first tick not standing clears the slot.
+   The stage ends on the tick it is within (as the blocked stage): the first DRIVE after it is the leg's normal one.
+   **Not kept to the first move** (plan r2 P2-4 tried it, dropped after Codex rounds 4-6): holding the stage until the
+   first moving DRIVE is written raised six P2s in three rounds (the axis watch of a later wait, a dropped or held
+   first move, a timeout after a finished re-steer, the blocked replan's hand-over loop). What it guarded -- the
+   request's curvature flipping by a SLAM correction between `steered` and the first move -- leaves that leg where the
+   option off leaves every leg (it drives off with the error, the creep and #1019's half), never worse than off.
 5. **Time limit** (Codex point 3, plan r1 P2-7): `CUSP_PRESTEER_MAX_S = 10.0` s of work time from the install
    (`work_elapsed` leaves out only registered waits and pauses: the snapshot output waits that slow the slew count, so
    this is not 10 s of steering). The outcome is decided once: at the limit `outcome = "timeout"` and the warning;
@@ -165,3 +166,7 @@ truth heading error at the leg ends.
   stage steers (outcome open or a re-steer), so a steered stage waiting for its permission keeps the leg's end hold
   (P2-5); the first `steered` is provisional and noted at the first move, a re-steer that runs out is `timeout` (P2-6);
   the HIL takes `purpose: drive` steer frames of a leg whose stage ended `steered` (P2-7).
+- Codex rounds 4-6 on the implementation: r4 P1 x1 / P2 x4 (the hand-over after steered, a dropped first move, a stale
+  blocked stage before the judgement, the limit before a late success, the HIL tied by the stage's install time
+  `stage_s`); r5 P2 x1 (the mock_ops env line unquoted); r6 P2 x4, all from keeping the stage to the first move --
+  that part is dropped (section 4), the others taken in.
