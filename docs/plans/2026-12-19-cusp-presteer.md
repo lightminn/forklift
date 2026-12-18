@@ -26,10 +26,12 @@ head row records it). On, in `transport` and `return_home`:
    sign of the new leg's direction (`tracker.leg_ahead()[1]`) -- the leg-switch tick returns a residual speed like
    1.7e-18 with the old leg's straight target, and is never it; the leg index is the same as on the previous tick;
    no `dwell_hold`, `safety_hold` or `cusp_hold`; the same gate as the blocked stage (no arrival wait, plan wait, pause,
-   stale read or play gate wait; permit READY or DRIVING); and the play compensation is not about to steer to a
-   temporary target -- `play.active and (not play.contact_known or play.outside_auto(q))` defers the judgement (both are
-   read-only; `presteer_target()` changes state and is not called here). Every leg counts: the first leg of the stage,
-   a leg after a cusp, the first leg of a replanned path.
+   stale read or play gate wait; permit READY or DRIVING). No deferral for the play compensation and no call of
+   `presteer_target()` / `outside_auto()` here (plan r2 P2-2: `outside_auto` sets `_settled`): with the contact side
+   unknown `wheel_range` spans the whole play, so the error is above 0.05 and the stage is installed -- inside it the
+   core's own standing presteer learns the side first (`_real_play_target` runs it on a `standing_steer_t` tick, as
+   for the blocked stage, Codex blocked r5), and the stage cannot end on the motor angle meanwhile (the play's range).
+   Every leg counts: the first leg of the stage, a leg after a cusp, the first leg of a replanned path.
 2. **Whether it stands**: the steering error at that tick -- every angle the wheel may hold (`play.wheel_range` with the
    play compensation on) against `steering.angle(curvature)` of the tracker's request -- above `creep_threshold_rad`
    (0.05). Otherwise nothing is installed and the leg goes on as today.
@@ -42,19 +44,28 @@ head row records it). On, in `transport` and `return_home`:
    **The target follows the tracker** (plan r1 P2-5): on every tick with a valid request (as in 1, without the
    once-per-leg part) `kappa_inv_m` becomes that request's curvature -- a SLAM correction while standing can flip it
    (16 mm lateral: -0.3616 to +0.3616); `since_s` stays the install's. A tick without a valid request keeps the last.
-   While the play compensation steers to a temporary target (the deferral condition of 1), the stage neither steers
-   nor ends `steered`.
+   While the core's play presteer turns the motor to its temporary target the wheel range stays wide, so the stage
+   does not end `steered` on it.
 4. **The end**: every angle the wheel may hold within `done_rad` = `creep_threshold_rad` (0.05) of the current target.
    Below 0.05 the core does not creep (`speed_chain`); #1019 halves only when the compensated error is above it.
+   **Kept to the first move** (plan r2 P2-4): `steered` does not clear the slot; it marks `outcome = "steered"` and the
+   tick goes on to a normal DRIVE. While the truck still stands (`play_standing()`: the permission or the snapshot
+   check turned that DRIVE into a wait) each tick with a valid request checks the error against the current target
+   again and steers once more (`hand` / `steer`, the same `since_s` and limit, no second `steered` warning) if it is
+   above `done_rad`; the first tick not standing clears the slot.
 5. **Time limit** (Codex point 3, plan r1 P2-7): `CUSP_PRESTEER_MAX_S = 10.0` s of work time from the install
    (`work_elapsed` leaves out only registered waits and pauses: the snapshot output waits that slow the slew count, so
    this is not 10 s of steering). The outcome is decided once: at the limit `outcome = "timeout"` and the warning;
    from then on no steering and no `steered`, only the hand-over grace (`BACKOFF_HAND_GRACE_S`, 5 s) while the axis
    watch is on, then the stage is cleared and the leg goes on as today. Never a stop.
-6. **The cusp monitor** (Codex point 2, plan r1 P2-4): after a tick whose frame was this stage's (`stop` / `hand` /
-   `steer`) or a deferral tick, the next tick calls `monitor.note_stand()`: it clears the cusp progress window, the mid
-   window, the end watch (`_end`) and the end-hold mark (`_end_hold`, which a leg switch's `reset()` does not clear),
-   so neither a short middle leg's `no_progress` nor a short last leg's `end_stall` / arrival starts from the stand.
+6. **The cusp monitor** (Codex point 2, plan r1 P2-4, r2 P2-3): on every tick that starts with a cusp stage in the
+   slot (installed on an earlier tick, whatever this tick's frame: a stage frame, a play segment wait, another hold)
+   the loop calls `monitor.note_stand()` before `note_request`: it clears the cusp progress window, the mid window,
+   the end watch (`_end`) and the end-hold mark (`_end_hold`, which a leg switch's `reset()` does not clear), so neither
+   a short middle leg's `no_progress` nor a short last leg's `end_stall` / arrival starts from the stand. The stage is
+   bounded by its 10 s limit (plus the 5 s hand-over grace), so the watch is back after at most 15 s of work time. No
+   permission is asked during a stage frame, so no end hold of the new leg is wiped. Before the install (the first
+   valid request not come yet, e.g. a play segment wait) the monitor works as today -- not changed by the option.
    The swing creep's no-motion run sees no command and is untouched. The monitor's release (`_cusp_obstacle`) is not
    changed.
 
@@ -72,6 +83,13 @@ installed over a blocked one.
   warned, only counted into `stand_s`. The blocked stage keeps its own `backoff_steer` warnings unchanged.
 - Mission result `cusp_presteer`: `{legs, steered, timeouts, ended, stand_s}` (only with the option on).
 - Console text for the warning (realpanel WARN_TEXT).
+
+Frame record (plan r2 P2-5): with the option on, a frame the stage made carries `presteer: {"leg", "step"}`
+(`stop` / `hand` / `steer`) in its `frame_queued` row, so the HIL ties steering DRIVEs to the leg after a cusp.
+
+Not changed (plan r2 P1-1, answered): the wait's axis watch at a new leg's first DRIVE when no stage is installed
+(error under 0.05) is the loop's as today -- the option adds no wait there. Inside a stage the existing `hand` step
+ends the watch before any steering and before `steered` (the stage's own `stop` frames start one).
 
 Off: no stage is ever installed, `_backoff_steer` runs on `.get` defaults equal to today's constants, no result key
 and no head-row change beyond `cusp_presteer: "off"` -- the frames are byte-identical. The Isaac runner does not run
@@ -91,10 +109,11 @@ the real loop, so no replay gate is needed; the affected tests by import grep an
   4. the measured angle held fixed: `timeout` at 10 s work time, no `steered` after it, the leg drives; no stop.
   5. the leg-switch tick's residual speed (1.7e-18 with the old straight target) does not judge the leg; the first
      valid request does.
-  6. the play compensation on with the contact side unknown: the judgement waits for the play presteer and the stage
-     does not end `steered` on its temporary target.
+  6. the play compensation on with the contact side unknown: the stage is installed, the core's standing presteer runs
+     inside it, and the stage does not end `steered` before the side is known.
   7. the request's curvature flips while standing (a lateral pose step): the stage steers to the new target and ends
-     `steered` against it.
+     `steered` against it; and after `steered` the first moving DRIVE replaced by a wait with the target flipped: the
+     stage steers again before the truck moves.
   8. error under 0.05: nothing installed.
   9. off: frames byte-identical to bebcd919c's for the same deterministic rig runs (a cusp transport and the blocked
      backoff case), compared with the base tree's frames, not with an option-less run of this tree.
@@ -103,7 +122,9 @@ the real loop, so no replay gate is needed; the affected tests by import grep an
 - HIL `tests/integration/test_real_run_hil_transport_cusp_presteer.py`: full transport with the option on, judged on a
   leg **after an actual cusp** (`stage_of_frames`): zero-wheel steering DRIVEs written on it, then moving DRIVEs; at
   least one `steered`, no `timeout`; no cusp `no_progress`, no `end_stall` arrival, no `stalled` replan, no emergency;
-  mission done.
+  mission done. The steering DRIVEs are found by `frame_queued`'s `presteer.leg >= 1` and their `frame_written`.
+- The stage helper of the unit tests keeps the ending tick's frames apart (plan r2 P2-6): the stage's own frames have
+  zero wheels, the ending tick may drive.
 
 ## Mock days (lead's check)
 
@@ -129,3 +150,9 @@ truth heading error at the leg ends.
   the judge point; the previous leg's end watch survives a leg switch; a fixed target can flip while standing; the
   order against a blocked stage and its timeout; timeout and steered both possible; tests that could pass without the
   rule). All taken in above.
+- Codex plan round 2: P1 x1 (the axis watch when no stage is installed: answered as unchanged by the option, the
+  stage's own steps hand over), P2 x5 taken in: no deferral and no `outside_auto` call at the judgement (the stage
+  takes the play presteer inside it), `note_stand` on every tick with a stage in the slot (play segment waits inside
+  it), the slot kept to the first move with a re-check while standing, the `presteer` frame field for the HIL, the
+  unit helper's ending tick. Left as today (not changed by the option): a play segment wait before the first valid
+  request of a short leg.
