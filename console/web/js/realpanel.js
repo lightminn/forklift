@@ -466,18 +466,32 @@ const REQUEST_TEXT = {
   lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌는지 확인",
   settled: "팔레트가 내려놓을 자리 바닥에 완전히 닿았는지 확인",
   withdrawn: "포크가 팔레트에서 완전히 빠졌는지 확인",
+  overhang: "팔레트가 받침 밖으로 나갑니다 · 그대로 내려도 되는지 확인",
 };
 export function requestText(status) {
   const req = status && status.operator_request;
   if (!req || !req.kind) return "";
   const text = REQUEST_TEXT[req.kind];
   if (!text) return String(req.kind);
+  if (req.kind === "overhang") return `팔레트가 받침 밖으로 ${Math.round(Number(req.overhang_m) * 100)} cm 나갑니다 · 그대로 내려도 되는지 확인`;
+  // raised drop 4: the pallet touches the support before the blades are free of its pockets
+  if (req.kind === "settled" && Number(req.drop_surface_m) > 0) {
+    return `팔레트가 받침에 닿고, 포크와 팔레트 사이가 벌어졌는지 확인${req.lift_steps ? " · 아니면 1 cm 씩 맞추세요" : ""}`;
+  }
+  if (req.kind === "withdrawn" && Number(req.drop_surface_m) > 0) {
+    return `${req.tips_over ? "포크 끝이 아직 받침 위에 있을 수 있습니다 · " : ""}포크가 팔레트와 받침에서 완전히 빠졌는지 확인 · 누르면 포크가 바닥으로 내려갑니다`;
+  }
   if (req.kind !== "lifted") return text;
   const m = MODE_TEXT[status.transport_mode];
   // 17-a: a pick from a raised surface asks whether the pallet left the support (conveyor), not the floor
   const t = Number(req.pick_surface_m) > 0 ? "팔레트가 포크 위에 올라 받침(컨베이어)에서 떨어졌는지 확인" : text;
-  return m ? `${t} · ${m}` : t;
+  const low = Number.isFinite(req.drop_room_m) ? ` · 덜 올라와 내려놓을 받침 위로 ${(Number(req.drop_room_m) * 100).toFixed(1)} cm 만 남습니다` : "";
+  return (m ? `${t} · ${m}` : t) + low;
 }
+
+// Raised drop 4, a lift without its encoder: the forks moved a centimetre at a time while ``settled`` is asked.
+export const LIFT_STEPS = [["lift_down", "1 cm 더 내리기"], ["lift_up", "1 cm 올리기"]];
+export const liftSteps = (status) => (status?.operator_request?.lift_steps === true ? LIFT_STEPS : []);
 
 // PR-c2 (Cx-P2-4): the run's live warnings, the zero cap holding now and a record close under way -- orange rows
 // beside the preconditions, never blocking.

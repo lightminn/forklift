@@ -409,7 +409,8 @@ class MissionCore:
         self.withdraw_length_m = None  # PR-b 1: the planned withdraw's length (the checks keep it)
         self.settled_at = None  # PR-b 1: the operator's settled confirmation, its check (2) asked from it
         self.placed_pallet = None  # PR-b 1: where the pallet was put down (pose, correction, time)
-        self.lift_plan_spent = None  # 17-a: the raised plan used once, for the rest of the session
+        self.lift_plan_spent = None  # 17-a: the job's raised plan is over (``_spend_lift_plan``)
+        self.lower_nudge = None  # {"goal_m", "way"}: the operator's last step while lowering onto a support
         # PR-b 1 (Codex PR-b round 7): a taken check held to the first DRIVE that moves its stage (``withdraw_guard``)
         self.withdraw_guard: dict | None = None
         self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
@@ -587,11 +588,12 @@ class MissionCore:
 
     def transition(self, next_phase: str, t: float) -> None:
         ms, state, obstacle, pocket, slam, hooks = self.ms, self.state, self.obstacle, self.pocket, self.slam, self.hooks
-        if next_phase in ("recover_lower", "recover_withdraw") and self._raised_plan() is not None:
+        if (next_phase in ("recover_lower", "recover_withdraw") and self._raised_plan() is not None
+                and not (self._floor_pick_real() and ms.phase not in ("lower", "withdraw", "settle"))):
             # Lift height plan 2.5: a raised job never lowers into a raised pocket -- it holds and ends instead
             self._raised_fail(t, f"recovery_from_{ms.phase}", float(hooks.lift_position()))
         if (next_phase in ("observe", "approach") and ms.phase in ("raise_pick", "insert")
-                and self._raised_plan() is not None):
+                and self._raised_plan() is not None and not self._floor_pick_real()):
             # Lift height plan 2.3: a re-observation after the stand-and-lift would first lower to 0 standing; stage 1
             # has no path there (near tracking and the second near capture are refused before Isaac), so it ends
             self._raised_fail(t, f"reobserve_from_{ms.phase}", float(hooks.lift_position()))
@@ -762,7 +764,9 @@ class MissionCore:
                     and self.pocket.get("check") is None):
                 hooks.require(False, "pocket_check_missing_at_insert")  # no hook call on any other arrival
             raised_ = self._raised_plan()
-            if raised_ is not None and self._real_vehicle():
+            if self._floor_pick_real():
+                pass  # raised drop 4: only the drop is raised -- this pick is a floor one
+            elif raised_ is not None and self._real_vehicle():
                 # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.4): the real truck runs a raised pick of an
                 # operator-registered pallet (A) put on the floor; the support evidence is recorded only (17-b)
                 hooks.require(self.mission_kind not in ("B", "C"), "surface_unsupported:real_recognised")
@@ -775,7 +779,7 @@ class MissionCore:
                 # the insertion, that the adopted pallet sits on the expected support (no new call on a floor job).
                 why_ = hooks.surface_evidence()
                 hooks.require(why_ is None, f"surface:{why_}")
-            if raised_ is not None:
+            if raised_ is not None and not self._floor_pick_real():
                 if raised_.pick_m > 0.0:
                     transition("raise_pick", t)  # plan 2.3: stand at the approach end and lift to the pick surface
                     return SimpleNamespace(stop=False, rear=rear)
@@ -851,12 +855,16 @@ class MissionCore:
                     slam["control"][-1][1:4] = rear.tolist()
             elif self.real_transport_core() and self.jobs is not None:
                 # transport plan PR-b 1 (1): the withdraw from where the truck stopped, checked before the lower
+                if self._drop_overhang_wait(t):  # raised drop 4: asked first, before that check's grid wait starts
+                    return SimpleNamespace(stop=False, rear=rear, wait="drop_overhang")
                 self._withdraw_ask(t, hooks.rear(), "before_lower")
             else:
+                if self._drop_overhang_wait(t):
+                    return SimpleNamespace(stop=False, rear=rear, wait="drop_overhang")
                 transition("lower", t)
         elif ms.phase == "withdraw":
             raised_ = self._raised_plan()
-            if raised_ is not None and raised_.drop_m > 0.0:
+            if raised_ is not None and raised_.drop_m > 0.0 and not self._real_vehicle():
                 self._raised_withdraw_watch(raised_, t)  # plan 2.4: the last tick too, before the forks are free
             transition("settle", t)
         elif ms.phase == "return_home":
@@ -1278,13 +1286,26 @@ class MissionCore:
         return compose(tuple(float(v) for v in rear), tuple(float(v) for v in rel_)), source_
 
     def _spend_lift_plan(self, t: float) -> None:
-        """17-a (Codex plan r2 P2-2): the operator confirmed the pallet on the floor -- a raised plan is spent for the
-        rest of the run (the pallet's next pick, registered again, is a floor one)."""
+        """17-a (Codex plan r2 P2-2): the job's plan is over -- the operator confirmed the pallet on the floor, or the
+        forks are out from under one put on a support and down. The next job's heights are ``MapPlacement``'s, which
+        gives its plan; without one the next pick is a floor one."""
         if self._raised_plan() is not None:
             spent_ = {"time_s": float(t), "mission_id": self.commands.mission_id}
             # the session keeps it (Codex 17-a impl r1 P2-3: the mission's state is cleared at its end); the mission's
             # record keeps its own copy
             self.lift_plan_spent, self.state["lift_plan_spent"] = spent_, dict(spent_)
+
+    def _settled_down(self, t: float) -> None:
+        """The operator confirmed the pallet where it is put down. On the floor the plan is over; on a support (raised
+        drop 4) the forks stay at the drop height until they are out."""
+        if self._raised_drop_real():
+            self.lower_nudge = None  # the drive there is over: the drop height is the goal again
+            warn_ = getattr(self.hooks, "warn", None)
+            if warn_ is not None:
+                warn_(t, "withdraw_clearance_unmeasured", {"measured_lift_m": float(self.hooks.lift_position())},
+                      key=("raised", "withdraw"))
+        else:
+            self._spend_lift_plan(t)
 
     def _place_pallet(self, t: float) -> None:
         """Transport plan PR-b 1: where the pallet was put down (``_pallet_at`` the truck's pose), kept in odometry
@@ -1428,6 +1449,15 @@ class MissionCore:
             return None  # 17-a (Codex plan r2 P2-2): the pallet was put on the floor; a later job of this run is a floor one
         return None if plan_ is None or plan_.floor else plan_
 
+    def _floor_pick_real(self) -> bool:
+        """A real job raised only at its drop (docs/plans/2026-12-17-raised-drop.md 4): its pick is a floor one."""
+        plan_ = self._raised_plan()
+        return plan_ is not None and not plan_.pick_m > 0.0 and self._real_vehicle()
+
+    def _raised_drop_real(self) -> bool:
+        plan_ = self._raised_plan()
+        return plan_ is not None and plan_.drop_m > 0.0 and self._real_vehicle()
+
     def _carry_target_m(self) -> float:
         """The carry height the lift goes to (17-a): the raised plan's, else autonomy.yaml's ``lift_target_m``."""
         plan_ = self._raised_plan()
@@ -1452,7 +1482,8 @@ class MissionCore:
         """The lift plan of a raised job that adopts the far recognition's estimate, else None (floor jobs and truth
         runs never reach anything below)."""
         plan_ = self._raised_plan()
-        return plan_ if plan_ is not None and getattr(self.hooks, "far_recognition", None) is not None else None
+        return (plan_ if plan_ is not None and not self._floor_pick_real()
+                and getattr(self.hooks, "far_recognition", None) is not None else None)
 
     def _support_frame_m(self) -> float:
         """Plan 2.6: the height the near detector reads from -- the pick surface (0 on a floor pick)."""
@@ -1794,6 +1825,115 @@ class MissionCore:
         self.transition("complete", t)
         return True
 
+    def _real_raised_settle(self, t: float) -> bool:
+        """The real truck's settle after a drop on a support (docs/plans/2026-12-17-raised-drop.md 4), each tick of
+        ``lift_and_timers``: the forks stay at the drop height, the operator is asked once whether they are out, then
+        they go down to the floor while the wheels stand, and the SLAM hold is released and the return begins. True:
+        the mission completed."""
+        ms, hooks, slam, state = self.ms, self.hooks, self.slam, self.state
+        key_ = float(ms.phase_started)
+        st_ = state.get("raised_settle")
+        if st_ is None or st_.get("phase_started") != key_:
+            st_ = state["raised_settle"] = {"phase_started": key_, "open": False, "lowering": False, "down_s": None,
+                                            "release_scheduled_s": None}
+        was_open_, st_["open"] = bool(st_["open"]), bool(hooks.raise_stand(t))
+        measured_ = float(hooks.lift_position())
+        if not st_["lowering"]:
+            if self.commands.work_elapsed(ms.phase_started, t) <= 1.0:
+                return False
+            if "tips_outside_face_m" not in st_ and st_["open"]:
+                st_["tips_outside_face_m"] = float(hooks.tips_outside_face_m())
+            verdict_ = self._operator_gate(t, "withdrawn", self._operator_reached("withdrawn"))
+            hooks.require(verdict_ != "timeout", "The truck did not stand after the withdraw")
+            if verdict_ == "reject":
+                hooks.require(False, "Forks are not out (operator)")
+            if verdict_ == "confirm":
+                self.cargo.confirm_out()
+                st_["lowering"], st_["lowering_s"] = True, float(t)
+            return False
+        if st_["down_s"] is None:
+            if was_open_ and not st_["open"] and math.isfinite(measured_):
+                ms.lift_command = measured_  # it stops where it is, not at the last command
+            drive_ = self._lift_drive()
+            if (drive_ is not None and drive_.short and st_.get("again", 0) < self.SETTLE_AGAIN
+                    and self._real_lift_down(measured_)):
+                # the board ended the presses early, and nobody is asked after this lowering: the rest of its time
+                st_["again"], st_["lowering_s"] = st_.get("again", 0) + 1, float(t)
+                drive_.again()
+            if not (abs(float(ms.lift_command)) <= 1e-9 and self._real_lift_down(measured_)):
+                limit_ = self.REAL_LIFT_RAMP_S + self.LIFT_REACH_LIMIT_S + self._lift_drive_extra_s()
+                if self.commands.work_elapsed(st_["lowering_s"], t) > limit_:
+                    self._raised_fail(t, "settle_timeout", measured_)
+                return False
+            st_["down_s"] = float(t)
+            if slam is not None and slam["tracker"].mode == "holding":
+                slam["pending_release"] = "settle"
+                slam["release_wait_from"] = t
+                st_["release_scheduled_s"] = float(t)
+        if slam is not None and (slam.get("pending_release") is not None
+                                 or (self.pending is not None and self.pending.site != "scene_replan")
+                                 or self.release_replan_needed is not None):
+            return False  # the release, then the return replan it issued
+        st_["end_s"] = float(t)
+        self._spend_lift_plan(t)
+        if "return_home" in self.trackers:
+            self.transition("return_home", t)
+            return False
+        self.transition("complete", t)
+        return True
+
+    SETTLE_AGAIN = 3  # a lowering by drive time that ended short goes on this often; then told, and the truck goes home
+
+    def _real_lift_down(self, measured: float) -> bool:
+        """The forks on the floor as the floor's own real checks read it; by drive time, that drive over."""
+        drive_ = self._lift_drive()
+        return drive_.done(0.0, -1) if drive_ is not None else measured < self.LIFT_FLOOR_BAND_M
+
+    DROP_OVERHANG_M = 0.05  # raised drop 4, provisional: past it over the support's edge the operator is asked first
+
+    def _drop_overhang_wait(self, t: float) -> bool:
+        """Before a real lowering onto a support: True while the operator is asked whether to put the pallet down
+        though it would stick out over the support's edge (``hooks.drop_overhang_m``: how far, where the truck stands)."""
+        hook_ = getattr(self.hooks, "drop_overhang_m", None)
+        if hook_ is None or not self._raised_drop_real():
+            return False
+        row_ = self.state.get("drop_overhang")
+        if row_ is None or row_["phase_started"] != float(self.ms.phase_started):
+            got_ = hook_([float(v) for v in self._pallet_at(tuple(float(v) for v in self.hooks.rear()))[0]])
+            row_ = self.state["drop_overhang"] = {"phase_started": float(self.ms.phase_started), "time_s": float(t),
+                                                  "overhang_m": None if got_ is None else float(got_), "go": False}
+        if row_["go"] or row_["overhang_m"] is None or row_["overhang_m"] <= self.DROP_OVERHANG_M:
+            return False
+        verdict_ = self._operator_gate(t, "overhang", self._operator_reached("overhang"))
+        if verdict_ == "reject":
+            self.hooks.require(False, "The pallet is not over its support (operator)")
+        row_["go"] = verdict_ == "confirm"
+        return not row_["go"]
+
+    LOWER_NUDGE_M = 0.01
+
+    def nudge_lower(self, t: float, way: int) -> str | None:
+        """Without a lift encoder the drive ends above or on the support: one step of ``LOWER_NUDGE_M`` down (-1) or up
+        (+1) while ``settled`` is asked. The refusal, or None: the question closes and comes again after the drive."""
+        req_, drive_ = self._operator["request"], self._lift_drive()
+        if (req_ is None or req_["kind"] != "settled" or self._operator["answer"] is not None or drive_ is None
+                or self.ms.phase != "lower" or not self._raised_drop_real()):
+            return "no_lift_step"
+        at_ = float(self.hooks.lift_position())
+        if way < 0 and at_ < 2 * self.LOWER_NUDGE_M:
+            # a goal of 0 is a drive to the floor, far longer than a step: the operator sees them higher than counted
+            drive_.stands_at(2 * self.LOWER_NUDGE_M)
+            at_ = float(self.hooks.lift_position())
+        self.lower_nudge = {"goal_m": max(0.0, at_ + way * self.LOWER_NUDGE_M), "way": way}
+        self.lift_goal_m = self.lower_nudge["goal_m"]
+        self.state.setdefault("lower_nudges", []).append({"time_s": float(t), "from_m": at_, **self.lower_nudge})
+        self.operator_watch(t)
+        return None
+
+    @property
+    def lower_way(self) -> int:
+        return -1 if self.lower_nudge is None else self.lower_nudge["way"]
+
     POCKET_CLEAR_M = 0.002  # plan 2.1 / 2.4: the blades clear the pocket by this before the insertion and the withdrawal
     POCKET_CLEAR_S = 0.2  # ... held this long before the withdrawal
 
@@ -1890,10 +2030,12 @@ class MissionCore:
             )
         else:
             desired_lift = self._raised_lift_target(raised_, ms.phase)
+            if ms.phase == "lower" and self.lower_nudge is not None:
+                desired_lift = self.lower_nudge["goal_m"]
             if ms.phase == "raise_pick" and not (state.get("raise_pick") or {}).get("open"):
                 desired_lift = ms.lift_command  # plan 2.3: the lift moves only while the stand window is open
             if ms.phase == "settle" and self._raised_settle_on():
-                if self._raised_settle(raised_, t):
+                if (self._real_raised_settle(t) if self._real_vehicle() else self._raised_settle(raised_, t)):
                     return True
                 if ms.phase == "settle":
                     st_ = state["raised_settle"]
@@ -1919,7 +2061,7 @@ class MissionCore:
             )
         if raised_ is not None and ms.phase in ("lift", "lower") and not self._real_vehicle():
             return self._raised_lift_stage(raised_, t, stage_measured_)
-        if raised_ is not None and ms.phase == "withdraw" and raised_.drop_m > 0.0:
+        if raised_ is not None and ms.phase == "withdraw" and raised_.drop_m > 0.0 and not self._real_vehicle():
             self._raised_withdraw_watch(raised_, t)
         if (ms.phase == "lift" and getattr(self.options, "s10_stop_at_lift", False)
                 and self.commands.status != "running"):
@@ -1958,12 +2100,12 @@ class MissionCore:
                 elif verdict_ == "confirm" and real_core_:
                     # transport plan PR-b 1: where the pallet now stands, then (2) the withdraw checked again on a
                     # grid holding a scan taken after this confirmation
-                    self._spend_lift_plan(t)
+                    self._settled_down(t)
                     self._place_pallet(t)
                     self.settled_at = float(t)
                     self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
                 elif verdict_ == "confirm":
-                    self._spend_lift_plan(t)
+                    self._settled_down(t)
                     transition("withdraw", t)
             else:
                 hooks.require(
@@ -8135,7 +8277,8 @@ class MissionCore:
         if releasing and self.ms.phase == "settle" and self._raised_settle_on():
             # plan 2.4: the raised settle released its hold once down; the lift must still be down when it fires
             measured_ = float(hooks.lift_position())
-            if not abs(measured_) <= self.SETTLE_DOWN_M:
+            if not (self._real_lift_down(measured_) if self._real_vehicle()
+                    else abs(measured_) <= self.SETTLE_DOWN_M):
                 self._raised_fail(t, "settle_lift_rose", measured_)
         if releasing:
             waited = self.commands.work_elapsed(slam["release_wait_from"], t)
@@ -8601,7 +8744,7 @@ class MissionCore:
         if drive_ is not None and kind in ("lifted", "settled"):
             # lift by drive time: the question opens when the drive is over and its output off, whatever the estimate
             # says -- a lowering the board ended early is the operator's to see
-            if not drive_.done(self.lift_goal_m, 1 if kind == "lifted" else -1):
+            if not drive_.done(self.lift_goal_m, 1 if kind == "lifted" else self.lower_way):
                 return False
             if kind == "settled":
                 return True
@@ -8611,7 +8754,15 @@ class MissionCore:
         if kind == "lifted":
             return abs(lift_ - self._carry_target_m()) <= self.LIFT_REACH_M
         if kind == "settled":
+            if self._raised_drop_real():
+                return abs(lift_ - self._raised_plan().drop_command_m) <= self.LIFT_REACH_M
             return lift_ < 0.012
+        if kind == "overhang":
+            return True  # nothing moves until the answer, whatever is measured
+        if kind == "withdrawn" and self._raised_drop_real():
+            # the forks go down after this answer, whatever they read: the wheels' stand alone, for the stop detector
+            # waits for a lift that stays a few mm off its command
+            return bool((self.state.get("raised_settle") or {}).get("open"))
         if kind == "withdrawn":
             slam_ = self.slam
             return lift_ < 0.012 and (bool(slam_["stop_now"]) if slam_ is not None
@@ -8662,9 +8813,11 @@ class MissionCore:
                 op["answer"] = got[1]
                 self._operator_record(t, op["request"], got[1])
                 drive_, plan_ = self._lift_drive(), self._raised_plan()
-                if drive_ is not None and kind == "settled" and got[1] == "confirm" \
-                        and (plan_ is None or not plan_.drop_m > 0.0):
-                    drive_.floor()  # the operator saw the pallet down and the forks with it
+                if drive_ is not None and kind == "settled" and got[1] == "confirm":
+                    if plan_ is None or not plan_.drop_m > 0.0:
+                        drive_.floor()  # the operator saw the pallet down and the forks with it
+                    else:
+                        drive_.stands_at(plan_.drop_command_m)  # ... on the support, whose height is known
         return op["answer"] or "wait"
 
     def _operator_issue(self, t: float, key: tuple) -> None:
@@ -8675,6 +8828,20 @@ class MissionCore:
         plan_ = self._raised_plan()
         if plan_ is not None and key[0] == "lifted":
             op["request"]["pick_surface_m"] = float(plan_.pick_m)  # 17-a: the console asks about the support
+            stand_, mode_ = op.get("lift_stand") or {}, self._lift_mode(t)
+            if plan_.drop_m > 0.0 and mode_ is not None and mode_[0] == "residual":
+                room_ = plan_.rise_drop_m + float(stand_["accepted"]) - plan_.carry_command_m
+                if room_ < LIFT_PLAN.RISE_MIN_M - 1e-9:
+                    op["request"]["drop_room_m"] = float(room_)  # raised drop 4: carried this low over its support
+        if self._raised_drop_real():
+            if key[0] == "settled":
+                op["request"].update(drop_surface_m=float(plan_.drop_m), lift_steps=self._lift_drive() is not None)
+            elif key[0] == "withdrawn":
+                tips_ = (self.state.get("raised_settle") or {}).get("tips_outside_face_m")
+                op["request"].update(drop_surface_m=float(plan_.drop_m),
+                                     tips_over=tips_ is not None and tips_ < self.RAISE_TIPS_OUTSIDE_M)
+            elif key[0] == "overhang":
+                op["request"]["overhang_m"] = float(self.state["drop_overhang"]["overhang_m"])
         op["answer"] = None
         self._operator_record(t, op["request"], "requested")
 
@@ -8685,8 +8852,9 @@ class MissionCore:
         if req is None:
             return None
         out = {"kind": req["kind"], "serial": req["serial"], "phase": req["phase"]}
-        if "pick_surface_m" in req:
-            out["pick_surface_m"] = req["pick_surface_m"]  # 17-a: a raised pick's lifted check
+        # 17-a: a raised pick's lifted check; raised drop 4: what its drop's checks show
+        out.update({k: req[k] for k in ("pick_surface_m", "drop_room_m", "drop_surface_m", "lift_steps", "tips_over",
+                                        "overhang_m") if k in req})
         return out
 
     def operator_request_again(self, t: float) -> bool:

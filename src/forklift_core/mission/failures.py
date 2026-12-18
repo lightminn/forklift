@@ -87,6 +87,7 @@ PREFIXES = {
     "Pallet did not settle onto destination floor": MISSION, "Fork did not lower": MISSION,
     "Lift did not reach its position": MISSION,  # the real truck's lift/lower motion stage (sim-to-real 4d-2b-1)
     "Forks are not out (operator)": MISSION,  # the real truck's settle confirmation refused (sim-to-real 4d-2b-2)
+    "The truck did not stand after the withdraw": MISSION, "The pallet is not over its support (operator)": MISSION,  # a drop on a support
     "withdraw_not_certified": MISSION, "withdraw_tracking_exceeded": MISSION, "pocket_stop": MISSION,
     "transport_recovery_after_docking": MISSION, "stall_replan_failed": MISSION, "Mission planning failed": MISSION,
     "approach:": MISSION, "insert:": MISSION, "extract:": MISSION, "transport:": MISSION, "withdraw:": MISSION,
