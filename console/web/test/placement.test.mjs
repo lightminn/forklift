@@ -457,8 +457,12 @@ test("a drop whose way in was hard to find is a warning with one easier move, ne
   delete s.placement.check.easier;
   assert.match(checkLine(s).text, /벽·선반에서 1 m 넘게 띄우기를 권합니다/);
   assert.deepEqual([step(s).key, step(s).tone, step(s).buttons], [plain.key, plain.tone, plain.buttons]); // still the operator's
+  s.placement.check.too_close = true; // by the camera: the way to the drop is still not known (Codex PR-1027 round 3 P2)
+  assert.equal(checkLine(s, { direct: false }).tone, "warn");
+  assert.match(checkLine(s, { direct: false }).text, /확인하지 못했고.*카메라 없이 바로 들어가기에는 너무 가깝습니다/);
+  assert.equal(checkLine(s).tone, "bad"); // straight in: the refusal of its own goes first
   delete s.placement.check.unconfirmed;
-  s.placement.check.too_close = true; // a refusal of its own goes first
+  assert.equal(checkLine(s, { direct: false }).tone, "warn");
   assert.equal(checkLine(s).tone, "bad");
 });
 

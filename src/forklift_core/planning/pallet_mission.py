@@ -543,7 +543,8 @@ class SyntheticMissionGeometry:
 
 @dataclass(frozen=True)
 class MissionPlan:
-    """Every runnable path, or no paths if any stage failed.
+    """Every runnable path, or no paths if any stage failed -- except a transport search stopped by
+    ``PlannerConfig.ladder_steps`` (the map screen's check), which keeps the approach, insert and extract before it.
 
     Load after insert, unload after transport. Stop at every stage boundary
     and every gear-change cusp. Pocket collision checks are adapter-owned.
