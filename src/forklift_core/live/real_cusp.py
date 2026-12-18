@@ -35,6 +35,7 @@ END_WINDOW_M = 0.05  # PR-b 4+0: the final gear leg's end window (its stall is t
 STALL_COMMANDED_M = 0.02  # PR-b 4+0: the least commanded travel a stall is judged on
 STALL_RATIO = 0.25  # ... and the share of it that counts as no progress (the goal creep's)
 MID_GAP_S = 0.1  # a longer gap between monitor ticks (follow skipped) restarts the window
+SWING_RUN_M = 0.03  # docs/plans/2026-12-18-swing-creep.md: 3 cm confirmed (2 s at the 0.015 m/s floor), across waits
 # 8.1 (docs/plans/2026-12-08-real-leg-end-creep.md): a hold decided by the leg end's slack (``note_obstacle(...,
 # end_hold=True)``) is not the obstacle side's. Near a cusp, or inside a replan phase's final end window, END_HOLD_S
 # from the first such hold without STALL_PROGRESS_M of progress is a stop (``end_hold`` in its record); a short DRIVE
@@ -67,6 +68,7 @@ class RealCuspMonitor:
         self.swing_release = swing_release
         self.swing_cancel = swing_cancel
         self._swing_released_tick = None
+        self._swing_run = None  # the no-motion run across the loop's waits: {"sent", "odom0", "last"}
 
     def note_request(self, speed_mps: float, odom_travel_m: float, held: bool = False) -> None:
         """PR-b 4+0: once per loop tick before ``follow`` -- the confirmed applied drive speed (OutputBook's
@@ -122,6 +124,30 @@ class RealCuspMonitor:
         if self._replan_key():
             self._progress.clear()
 
+    def _swing_watch(self, now_s: float, phase: str, tracker) -> None:
+        """docs/plans/2026-12-18-swing-creep.md (Codex impl rounds 1-2): the stall window restarts on every wait the
+        loop makes (a snapshot wait every fifth tick), so a halved leg whose wheels do not start may never be judged
+        there. This run sums the confirmed applied drive across those waits (a waiting tick adds nothing and keeps it;
+        an obstacle's stand, a pause, a new leg start it over) against the raw odometry travel: 3 cm sent with under a
+        quarter of it travelled asks the core (``no_motion``); a release restarts the stall window once -- the creep
+        gets a whole window of its own -- and the run starts over either way, as it does when the wheels moved."""
+        if self._obstacle_owned or float(tracker.leg_remaining_m()) <= CUSP_NEAR_M + 1e-9:
+            self._swing_run = None  # an obstacle's stand; the leg's last 5 cm, never halved (the core's own bound)
+            return
+        run = self._swing_run
+        if run is None:
+            run = self._swing_run = {"sent": 0.0, "odom0": self._odom, "last": now_s}
+        if self._written > 0.0:
+            run["sent"] += self._written * min(max(now_s - run["last"], 0.0), MID_GAP_S)
+        run["last"] = now_s
+        if run["sent"] < SWING_RUN_M - 1e-12:
+            return
+        moved = abs(self._odom - run["odom0"])
+        self._swing_run = None
+        if moved < STALL_RATIO * run["sent"] and self.swing_release(now_s, phase, tracker, "no_motion"):
+            self._swing_released_tick = self._ticks
+            self._clear_mid()
+
     def released_this_tick(self) -> bool:
         """A halved leg's release taken on this very monitor tick (``withdraw_new_stall`` would cancel it)."""
         return self._swing_released_tick is not None and self._swing_released_tick == self._ticks
@@ -143,10 +169,12 @@ class RealCuspMonitor:
         """A mission pause ended: the progress window's times move by it (no stall is judged across a pause)."""
         self._progress = deque((t + float(length_s), p) for t, p in self._progress)
         self._clear_mid()  # no stall judged across a pause
+        self._swing_run = None
         self._end = None
 
     def reset(self) -> None:
         self.stop, self._key = None, None
+        self._swing_run = None
         self._end = None
         self._progress.clear()
         self._clear_mid()
@@ -158,6 +186,8 @@ class RealCuspMonitor:
             self.reset()
             self._key = key
         replans = phase in self.replan_phases
+        if replans and self.swing_release is not None:
+            self._swing_watch(float(now_s), phase, tracker)
         off_ = replans and (getattr(raw, "off_path", False) or raw.failure == "cross_track")
         if (self.stop is not None and replans and not off_ and raw.status == "arrived"
                 and self.stop["reason"] == "end_stall"):

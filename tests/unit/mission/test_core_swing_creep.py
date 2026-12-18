@@ -180,33 +180,27 @@ def test_the_ask_needs_half_the_window_halved():
     assert core.swing_creep_release(12.0, "transport", trk) is False
 
 
-def test_a_halved_leg_that_does_not_move_is_given_back_by_the_core_across_the_loops_waits():
-    """Codex impl round 1 P2-1: the stall watch restarts on every wait (a snapshot wait every fifth tick), so the core
-    gives the leg back itself after 3 cm commanded at the half with under a quarter of it travelled -- one warning
-    (``by: no_motion``); the watch's next ask on that leg within its window is taken once, silently."""
+def test_a_cap_at_the_half_makes_no_difference_so_nothing_is_given_back():
+    """Codex impl round 2 P1-2: a permission cap equal to the half sends the same speed with the option off -- the
+    half changed nothing, it is not counted and the stall watch's ask is refused."""
+    core, _ = make(slew=True)
+    trk = core.trackers["transport"]
+    for k in range(100):
+        t = 10.0 + 0.02 * k
+        core.obstacle["permission_cap"] = (t, 0.015)
+        assert round(speed(core, 0.12, t=t), 4) == min(0.006 * (k + 1), 0.015)
+    assert core.swing_creep_summary("m1") is None
+    assert core.swing_creep_release(12.0, "transport", trk) is False
+
+
+def test_the_no_motion_ask_is_named_in_the_warning():
     core, _ = make()
     trk = core.trackers["transport"]
-    t = 10.0
-    for k in range(99):
-        assert speed(core, 0.12, t=t) == pytest.approx(0.015)
-        t += 0.02
-    assert core.hooks.warned == []
-    assert speed(core, 0.12, t=t) == pytest.approx(0.015)  # the hundredth: 3 cm commanded, 0 travelled
-    assert [w[1] for w in core.hooks.warned] == ["swing_creep_stalled"] and core.hooks.warned[0][2]["by"] == "no_motion"
-    assert speed(core, 0.12, t=t + 0.02) == pytest.approx(0.12 * CREEP_FACTOR)  # its creep back
-    assert core.swing_creep_release(t + 1.0, "transport", trk) is True  # the watch's window: excused once
-    assert core.swing_creep_release(t + 1.5, "transport", trk) is False
-    assert len(core.hooks.warned) == 1
-
-
-def test_a_halved_leg_that_moves_is_kept_halved():
-    core, _ = make()
-    t = 10.0
-    for k in range(300):
-        speed(core, 0.12, t=t)
-        core.hooks.rear_now[0] += 0.015 * 0.02  # it travels what it is commanded
-        t += 0.02
-    assert core.hooks.warned == [] and speed(core, 0.12, t=t) == pytest.approx(0.015)
+    speed(core, 0.12, t=10.0)
+    assert core.swing_creep_release(10.5, "transport", trk, "no_motion") is True
+    speed(core, 0.12, t=10.52)
+    assert [(w[1], w[2]["by"]) for w in core.hooks.warned] == [("swing_creep_stalled", "no_motion")]
+    assert core.swing_creep_release(10.6, "transport", trk) is False  # once a leg
 
 
 def test_the_last_five_centimetres_of_a_leg_are_not_halved():

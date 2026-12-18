@@ -3,7 +3,7 @@ creep.md, lead 2026-12-18): the same run and judgement as test_real_run_hil_tran
 own -- ``on`` in the head row without the argument, a leg halved in a mission's result (``swing_creep.legs``; a 0.015 m/s
 DRIVE alone may be the plain creep or the end's slowing, Codex P2-5), and no leg stood still for it: no ``mid_leg_stall``
 warning, no stop replan of a stall reason, no leg given its creep back (``swing_creep_stalled``), no arrival on an end
-stall (the endpoint warning's ``end_stall``; Codex impl round 1 P2-4). ``legs`` counts only a half the tick sent. Its own file: the
+stall (the endpoint warning's ``end_stall``; Codex impl round 1 P2-4). ``ticks`` counts only ticks that sent less for the half (at least 25). Its own file: the
 realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
@@ -36,7 +36,9 @@ def judge_swing(rows) -> None:
     assert head and head[0].get("swing_creep") == "on", head[:1]
     results = events(rows, "mission_result")
     halved = [r["swing_creep"] for r in results if r.get("swing_creep")]
-    assert halved and sum(h["legs"] for h in halved) > 0, results
+    # half a second of ticks that sent less for the half (Codex impl round 2 P2-3: one decision a late wait replaced
+    # proves nothing)
+    assert halved and sum(h["ticks"] for h in halved) >= 25, results
     slow = [q["speed_mps"] for _seq, (ph, q) in stage_of_frames(rows).items()
             if ph in ("transport", "return_home") and abs(abs(q["speed_mps"]) - SWING_CREEP_FLOOR_MPS) < 1e-4]
     assert slow, "no DRIVE at the swing creep's speed was written in transport or return_home"

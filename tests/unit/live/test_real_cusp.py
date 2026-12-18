@@ -451,13 +451,14 @@ def test_a_stall_on_a_halved_swing_leg_gives_the_leg_back_its_creep_once_then_st
     again; the same stall after it is the stop it always was."""
     asked = []
 
-    def release(now_s, phase, tracker):
-        asked.append((round(now_s, 2), phase, int(tracker.leg_index)))
-        return len(asked) == 1
+    def release(now_s, phase, tracker, by="stall_watch"):
+        asked.append((round(now_s, 2), phase, int(tracker.leg_index), by))
+        return by == "stall_watch" and [a[3] for a in asked].count("stall_watch") == 1
 
     m = RealCuspMonitor(replan_phases=REPLAN, swing_release=release)
     held = drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=400)
-    assert asked[0] == (3.0, "transport", 0)
+    asked = [a for a in asked if a[3] == "stall_watch"]  # (the no-motion run asks too: refused here)
+    assert asked[0] == (3.0, "transport", 0, "stall_watch")
     assert [r["t"] >= asked[0][0] + 2.0 - 1e-9 for r in m.records] == [True]  # no stop recorded at the release
     assert held is not None and held - asked[0][0] >= 2.0 - 1e-9  # a whole window again before the stop
     assert m.stop["reason"] == "stalled" and len(asked) == 2
@@ -495,3 +496,34 @@ def test_a_release_taken_on_a_tick_whose_stall_is_withdrawn_is_cancelled_too():
     assert cancelled == [1] and m.stop is None
     m.withdraw_new_stall()  # a later withdrawal: nothing released on its tick
     assert cancelled == [1]
+
+
+def test_a_leg_whose_wheels_do_not_move_across_the_loops_waits_is_asked_about_by_the_no_motion_run():
+    """Codex impl rounds 1-2 (P2-1, P2-2): a held tick every fifth (a snapshot wait) restarts the stall window, so it
+    never judges; the run sums the confirmed drive across them against the raw odometry -- 3 cm sent (2.5 s at
+    0.015 m/s with the waits) and no travel asks ``no_motion``, and a release restarts the stall window once."""
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    trk = Trk(remaining=0.3)
+    k = 0
+    while not asked and k < 300:
+        m.note_request(0.0 if k % 5 == 4 else 0.015, 0.3, held=k % 5 == 4)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+        k += 1
+    assert asked and asked[0][3] == "no_motion" and 2.4 <= asked[0][0] - 1.0 <= 2.6
+    assert m.released_this_tick() and m.stop is None
+
+
+def test_a_leg_that_moves_or_stands_for_an_obstacle_is_not_asked_about():
+    asked = []
+    m = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    trk = Trk(remaining=0.3)
+    for k in range(300):  # it travels what it is sent
+        m.note_request(0.015, 0.3 + 0.015 * 0.02 * k)
+        tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.3 + 0.015 * 0.02 * k))
+    m2 = RealCuspMonitor(replan_phases=REPLAN, swing_release=lambda *a: asked.append(a) or True)
+    m2.note_obstacle(True)
+    for k in range(300):
+        m2.note_request(0.015, 0.3)
+        tick(m2, 1.0 + 0.02 * k, trk, cmd(progress=0.3))
+    assert asked == []
