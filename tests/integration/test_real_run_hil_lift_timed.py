@@ -73,6 +73,8 @@ def heights(rows, axis, since_us=0) -> dict:
     floor, out, i = axis[0][3], {}, 0
     stages = stage_of_frames(rows)
     for w in events(rows, "frame_written"):
+        if w["kind"] != "DRIVE":  # the run's first write, a DISARM, carries a seq a later DRIVE reaches (ws1 30166)
+            continue
         ph, q = stages.get(w["seq"], (None, None))
         if q is None or q["speed_mps"] == 0.0:
             continue
