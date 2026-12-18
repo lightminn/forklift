@@ -176,3 +176,6 @@ truth heading error at the leg ends.
   the frame is the hand-over (wheels 0 at the held steering) and the next tick drives. The permission is asked first,
   so an occupied cell holds as before (no hold / hand alternation). P2 (the HIL's move from a replaced path) -- a moving
   DRIVE of that leg is marked `presteer.step: move` with the stage's install time, and the HIL ties by it.
+- Codex round 8: P1 (a wait after the first move, the steering still on its way) -- the hand-over is kept for the
+  whole steered leg, not only before its first move; P2 -- a stage frame keeps its own mark, `move` only on the
+  leg's moves until one is written.

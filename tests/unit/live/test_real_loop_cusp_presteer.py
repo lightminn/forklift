@@ -297,6 +297,12 @@ def test_a_wait_after_steered_hands_its_watch_over_before_the_legs_first_move():
     r.loop._axis_end, r.loop._axis = end_, None  # noqa: SLF001
     k = len(r.transport.sent)
     run_until(r, lambda rec: moving(drives_since(r, k)))
-    assert r.loop._presteer_after is None  # noqa: SLF001
+    assert r.loop._presteer_after["moved"]  # noqa: SLF001 -- kept for the leg (Codex r8 P1): a later wait hands over too
+    r.loop._axis = {"h0": float(r.mcu.lift), "q0": float(r.mcu.q), "end_pending": False}  # noqa: SLF001
+    r.loop._axis_end = lambda *a, **k: None  # noqa: SLF001
+    k = len(r.transport.sent)
+    r.tick()
+    assert drives_since(r, k) and not moving(drives_since(r, k))
+    r.loop._axis_end, r.loop._axis = end_, None  # noqa: SLF001
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

@@ -5967,9 +5967,10 @@ class RealLoop:
                 self._presteer_after = after_ = None
         if (after_ is not None and self._axis is not None and requested_speed != 0.0 and not obstacle_hold
                 and not dwell_hold and not plan_wait_ and not paused_):
-            # docs/plans/2026-12-19-cusp-presteer.md 4 (Codex r7 P1): a leg the stage steered, not moved yet, back from
-            # a wait whose axis watch is on -- the permission allowed the move, so this tick's frame is the hand-over
-            # (wheels 0 at the held steering) that ends the watch; the next tick drives
+            # docs/plans/2026-12-19-cusp-presteer.md 4 (Codex r7-r8 P1): a leg the stage steered, back from a wait whose
+            # axis watch is on (before or after its first move: the steering may still be on its way) -- the permission
+            # allowed the move, so this tick's frame is the hand-over (wheels 0 at the held steering) that ends the
+            # watch; the next tick drives. Kept for the whole leg.
             requested_speed, dwell_hold = 0.0, True
             core.standing_steer_t, self._steer_frame_ns = t, int(now_ns)
             self._presteer_frame = (int(now_ns), after_["leg"], "hand", after_["stage_s"])
@@ -7828,8 +7829,10 @@ class RealLoop:
         if pf_ is not None and pf_[0] == int(now_ns):
             queued["presteer"] = {"leg": pf_[1], "step": pf_[2], "stage_s": pf_[3]}  # docs/plans/2026-12-19-cusp-presteer.md
         af_ = getattr(self, "_presteer_after", None)
-        if af_ is not None and kind == "drive" and float(speed) != 0.0:
-            queued["presteer"] = {"leg": af_["leg"], "step": "move", "stage_s": af_["stage_s"]}  # Codex r7 P2
+        if (af_ is not None and not af_.get("moved") and "presteer" not in queued and kind == "drive"
+                and float(speed) != 0.0):
+            # Codex r7 P2, r8 P2: the steered leg's moves until one is written (a stage frame's own mark is kept)
+            queued["presteer"] = {"leg": af_["leg"], "step": "move", "stage_s": af_["stage_s"]}
         if kind == "drive" and getattr(self.core, "swing_less_now", False) and float(speed) != 0.0:
             queued["swing_less"] = True  # docs/plans/2026-12-18-swing-creep.md: it sends less for the swing's half
         if kind == "hold":
@@ -8335,7 +8338,8 @@ class RealLoop:
                 fb_ = next((f for f in self.book.frames if f.seq == (int(seq) & 0xFFFF)), None)
                 if fb_ is not None and fb_.kind == "drive" and float(fb_.speed_mps) != 0.0:
                     self._moved_for = self.core.commands.mission_id  # 5c-2 (6, 6): the start check ends
-                    self._presteer_after = None  # cusp presteer: the steered leg moved
+                    if getattr(self, "_presteer_after", None) is not None:
+                        self._presteer_after["moved"] = True  # cusp presteer: the steered leg's first move went out
                 if fb_ is not None and fb_.kind == "drive":
                     # U3b-1: the insert moves from its first moving frame written whole until a zero one is
                     self._insert_moving = self.core.ms.phase == "insert" and float(fb_.speed_mps) != 0.0
