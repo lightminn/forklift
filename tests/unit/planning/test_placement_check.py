@@ -329,3 +329,24 @@ def test_the_rounded_easier_move_keeps_the_far_side_clear_too():
     grid = rasterize([], bounds, 0.05)
     drop = (5.36, -1.5, -math.pi / 2)
     assert pc.easier_move(drop, geometry=GEOMETRY, bounds=bounds, occupancy=grid) is None
+
+
+def test_a_stopped_transport_search_still_judges_its_approach_and_a_pallets_refusal_stands(monkeypatch):
+    """Codex PR-1027 round 2 P2-1 / P2-2: the stop keeps the approach for too_close, and a pallet put down earlier that
+    takes the way is still told as such."""
+    from types import SimpleNamespace
+
+    from forklift_core.planning.pallet_mission import LADDER_STOPPED, MissionPlan
+
+    leg = SimpleNamespace(poses=np.zeros((2, 3)), directions=np.array([1, -1]))
+    answers = []
+    monkeypatch.setattr(pc, "plan_transport", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(pc, "reverse_within_end", lambda approach, lead: approach is leg)
+    spots = {"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}
+    s = {**_judge_scene(), "lead_m": 1.7}
+    answers[:] = [MissionPlan(False, f"transport:{LADDER_STOPPED}", approach=leg), MissionPlan(False, "approach:no_path")]
+    got = pc.judge(spots=spots, first="drop", truck=TRUCK, home=TRUCK, scene=s)
+    assert got["state"] == "ok" and got["too_close"] is True and got["unconfirmed"] is True
+    answers[:] = [MissionPlan(False, f"transport:{LADDER_STOPPED}", blocking_pallets=("P-2",))]
+    got = pc.judge(spots=spots, first="drop", truck=TRUCK, home=TRUCK, scene=_judge_scene())
+    assert (got["state"], got["reason"], got["pallets"]) == ("bad", pc.PALLET_IN_WAY, ["P-2"])

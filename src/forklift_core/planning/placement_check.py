@@ -218,7 +218,7 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
                           **({"transport_travel_config": dataclasses.replace(config, ladder_steps=1)} if stop_hard else {}))
     if plan.success:
         return {"item": None, "state": "ok", "reason": None, "move": None, "path": route_poses(plan)}, plan
-    if plan.status == f"transport:{LADDER_STOPPED}":
+    if plan.status == f"transport:{LADDER_STOPPED}" and not plan.blocking_pallets:  # a pallet's refusal stands
         return {"item": None, "state": "ok", "reason": None, "move": None, "path": [], "hard_route": True,
                 "unconfirmed": True}, plan
     if plan.blocking_pallets:
@@ -231,6 +231,12 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
         reason = NO_ROUTE.get(stage, "no_route")
         item = "drop" if reason == "no_route_to_drop" else "pallet"
     return {"item": item, "state": "bad", "reason": reason, "move": None, "path": [], "status": plan.status}, plan
+
+
+def usable(answer: dict, plan) -> bool:
+    """A route the screen judges further (``too_close``): planned whole, or its transport search stopped by
+    ``stop_hard`` with the approach planned (Codex PR-1027 round 2 P2-1)."""
+    return plan.success or (bool(answer.get("unconfirmed")) and getattr(plan, "approach", None) is not None)
 
 
 def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports=None) -> dict:
@@ -251,11 +257,11 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
                                others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
 
         got, plan = route(scene["geometry"])
-        if lead is not None and plan.success and reverse_within_end(plan.approach, lead):
+        if lead is not None and usable(got, plan) and reverse_within_end(plan.approach, lead):
             again, second = None, None
             if longer is not None:
                 again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)))
-            if second is not None and second.success and not reverse_within_end(second.approach, lead):
+            if second is not None and usable(again, second) and not reverse_within_end(second.approach, lead):
                 got, plan = again, second  # the taken plan judges the route's ease (Codex PR-1027 round 1 P3)
             else:
                 on_ = [] if second is None else list(second.blocking_pallets)
@@ -272,6 +278,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
                                            bounds=scene["bounds"], occupancy=scene["occupancy"], planner=planner,
                                            deadline=time.monotonic() + EASIER_S, stop_hard=True,
                                            others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
-                    if third.success and not hard_route(third):
-                        got["easier"] = move
+                    if (third.success and not hard_route(third)
+                            and not (lead is not None and reverse_within_end(third.approach, lead))):
+                        got["easier"] = move  # reached at once, and straight in as the start without the camera goes
     return got

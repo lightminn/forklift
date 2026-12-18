@@ -72,7 +72,8 @@ def test_off_fields_are_left_out_of_records():
     assert "short_cusp_arc_m" not in H.planner_config_record(off)
     assert H.planner_config_record(off) == {k: v for k, v in dataclasses.asdict(off).items()
                                              if k not in ("short_cusp_arc_m", "short_cusp_arc_penalty_m",
-                                                          "margin_ratio")}  # also off (plan 2026-12-11)
+                                                          "margin_ratio", "ladder_steps")}  # also off (plan 2026-12-11;
+    # ladder_steps: the map screen's check, docs/plans/2026-12-17-map-placement.md 6a)
     on = cfg(**ON)
     assert {"short_cusp_arc_m", "short_cusp_arc_penalty_m"} <= {f.name for f in replay_codec.recorded_fields(on)}
     assert H.planner_config_record(on)["short_cusp_arc_m"] == 0.6

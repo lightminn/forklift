@@ -301,6 +301,8 @@ def _search(
     # The tail only for a search without a deadline (the release replans): a budgeted or shared deadline keeps the ladder
     # it had -- a tail would spend the time the caller's next candidate needs, and tie a deterministic result to the
     # clock (Codex review P2 2-3).
+    if steps is not None and len(attempts) >= steps and not result.success and result.status in _RETRIED_STATUSES:
+        result = replace(result, status=LADDER_STOPPED)  # the limit met on the ladder's last step: no tail either
     if (extended and deadline is None and FALLBACK_TAIL_YAW_RAD is not None and not result.success
             and result.status in _RETRIED_STATUSES):
         tail = replace(config, yaw_resolution_rad=min(FALLBACK_TAIL_YAW_RAD, config.yaw_resolution_rad),
@@ -2340,6 +2342,9 @@ def plan_transport(
         # replans do, once more with no clearance -- the swelling holds the
         # placement error and the permission guards every tick.
         transport = note("transport_search_tight", transport_from(replace(loaded_travel, clearance_m=0.0)))
+    if transport.status == LADDER_STOPPED:
+        # the map screen's check (``ladder_steps``): its approach is judged too (too_close), so the legs before stay
+        return replace(_failed("transport", transport), approach=approach, insert=insert, extract=extract)
     if not transport.success:
         return _failed("transport", transport)
     transport_tail = note(
