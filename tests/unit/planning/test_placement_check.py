@@ -320,3 +320,12 @@ def test_a_stopped_transport_search_is_ok_unconfirmed_with_the_checked_move(monk
     assert got["state"] == "ok" and got["hard_route"] is True and got["unconfirmed"] is True and got["path"] == []
     assert got["easier"] == [-0.85, 0.0]
     assert [a[1] for a in asked] == [1, 1] and asked[0][2] is None and asked[1][2] is not None
+
+
+def test_the_rounded_easier_move_keeps_the_far_side_clear_too():
+    """Codex PR-1027 round 1 P3: 1.37 m and 0.64 m either side -- 0.36 m rounds to 0.40 m, which leaves 0.97 m on the
+    far side: no move offered."""
+    bounds = Bounds(3.99, 6.0, -2.5, 2.5)
+    grid = rasterize([], bounds, 0.05)
+    drop = (5.36, -1.5, -math.pi / 2)
+    assert pc.easier_move(drop, geometry=GEOMETRY, bounds=bounds, occupancy=grid) is None

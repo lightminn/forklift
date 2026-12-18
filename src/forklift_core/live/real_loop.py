@@ -6978,6 +6978,11 @@ class RealLoop:
         own = [lp for lp in core.obstacle.get("live_plans", ()) if lp.get("phase") == phase]
         if not own or own[-1].get("status") == "success":
             return None
+        # only while the live leg is still to be had: asked now (a request or its grid wait) or to be asked again -- a
+        # blocked replan's path installs the stage too and leaves the failed answer last (Codex PR-1027 round 1 P2)
+        asking = any(getattr(n, "site", None) == "live_leg" for n in (core.pending, core.grid_need))
+        if not asking and core.obstacle.get("live_replanned", {}).get(phase):
+            return None
         failed = [lp for lp in own if lp.get("status") != "success"]
         return {"phase": phase, "failed": len(failed), "since_s": float(t - float(failed[0]["time_s"]))}
 

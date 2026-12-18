@@ -26,3 +26,25 @@ def test_after_a_failed_live_plan_the_status_says_the_search_goes_on_until_a_pat
     assert r.loop.real_status(r.now)["live_search"] is None
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert r.loop.real_status(r.now)["live_search"] is None
+
+
+@pytest.mark.parametrize("pending, grid_need, replanned, shown", [
+    (None, None, False, True),  # to be asked again after the failure
+    ("live_leg", None, True, True),  # asked now
+    (None, "live_leg", True, True),  # its grid awaited
+    (None, None, True, False),  # a blocked replan's path took the stage (Codex PR-1027 round 1 P2)
+    ("stop_replan", None, True, False),
+])
+def test_the_search_is_told_only_while_the_live_leg_is_still_to_be_had(pending, grid_need, replanned, shown):
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_loop import RealLoop
+
+    core = SimpleNamespace(
+        commands=SimpleNamespace(status="running"), ms=SimpleNamespace(phase="transport"),
+        obstacle={"live_plans": [{"phase": "transport", "time_s": 10.0, "status": "invalid_goal"}],
+                  "live_replanned": {"transport": replanned}},
+        pending=None if pending is None else SimpleNamespace(site=pending),
+        grid_need=None if grid_need is None else SimpleNamespace(site=grid_need))
+    got = RealLoop._live_search_view(SimpleNamespace(core=core), 40.0)
+    assert (got == {"phase": "transport", "failed": 1, "since_s": 30.0}) if shown else got is None

@@ -170,5 +170,5 @@ def test_a_slow_program_says_the_truck_stands_and_how_often(tmp_path):
 def test_after_a_failed_live_plan_the_search_for_the_drop_is_told_with_its_time(tmp_path):
     """Mock day 30125: five live transport plans of some 200 s each, the page silent; display only."""
     got = run(tmp_path)
-    assert [r["text"] for r in got["liveDrop"]] == ["내려놓을 자리로 가는 길을 찾는 중 · 오래 걸리면 자리를 옮기세요 · 212초째"]
-    assert [r["text"] for r in got["liveHome"]] == ["출발 자리로 돌아가는 길을 찾는 중 · 40초째"]
+    assert [r["text"] for r in got["liveDrop"]] == ["내려놓을 자리로 가는 길을 찾는 중 · 212초째 · 차는 서 있습니다 · 오래 걸리면 작업을 멈추고 내려놓을 자리를 벽에서 띄워 다시 놓으세요"]
+    assert [r["text"] for r in got["liveHome"]] == ["출발 자리로 돌아가는 길을 찾는 중 · 40초째 · 차는 서 있습니다"]

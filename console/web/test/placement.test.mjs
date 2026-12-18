@@ -399,6 +399,15 @@ test("a spot that could not be judged is told of that placing only", () => {
   assert.equal(runWarningRows(s).length, 0);
 });
 
+test("a live search after a failed plan is said on the card, the panel being folded", () => {
+  // Codex PR-1027 round 1 P3: mock day 30125 stood minutes with the card saying only that it was on its way
+  const running = (more) => base({ mission: { status: "running", mission_id: "m2", phase: "transport" }, warnings: [], ...more });
+  assert.equal(step(running()).text, "");
+  const s = step(running({ live_search: { phase: "transport", failed: 2, since_s: 61.2 } }));
+  assert.equal(s.tone, "ask");
+  assert.match(s.text, /내려놓을 자리로 가는 길을 찾는 중 · 61초째 · 차는 서 있습니다 · 오래 걸리면 작업을 멈추고/);
+});
+
 test("an approach that backs up says so on the card itself, for its own mission and only on the approach", () => {
   const reverse = { reverse_m: 0.86, reverse_after_m: 0, starts_after_s: 5 };
   const at = (phase, view) => base({ mission: { status: "running", mission_id: "m2", phase }, warnings: [], // the list keeps eight

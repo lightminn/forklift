@@ -198,7 +198,7 @@ def easier_move(drop, *, geometry, bounds: Bounds, occupancy: OccupancyGrid) -> 
     if min(near_l, near_r) >= EASIER_CLEAR_M or near_l + near_r < 2 * EASIER_CLEAR_M:
         return None
     shift = math.ceil((EASIER_CLEAR_M - min(near_l, near_r)) / STEP_M - 1e-9) * STEP_M
-    if shift > REACH_M:
+    if shift > REACH_M or max(near_l, near_r) - shift < EASIER_CLEAR_M:  # the rounded move, checked on the far side too
         return None
     sign = -1.0 if near_l < near_r else 1.0  # away from the nearer side, along the left normal (-sin, cos)
     return [round(sign * shift * -s_, 3), round(sign * shift * c, 3)]
@@ -256,7 +256,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
             if longer is not None:
                 again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)))
             if second is not None and second.success and not reverse_within_end(second.approach, lead):
-                got = again
+                got, plan = again, second  # the taken plan judges the route's ease (Codex PR-1027 round 1 P3)
             else:
                 on_ = [] if second is None else list(second.blocking_pallets)
                 got = {**got, "too_close": True, **({"pallets": on_} if on_ else {})}

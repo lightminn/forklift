@@ -500,6 +500,17 @@ export const reverseText = (w) => (Number(w.reverse_after_m) >= 0.01
   ? `${Number(w.reverse_after_m).toFixed(2)} m 앞으로 간 뒤 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`
   : `먼저 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`);
 // The running approach's reverse, from its adopted path: the warnings' list keeps the last few only.
+// Mock day 30125: the stage's live plan failed and the truck stands while it is asked again (display only). The drop
+// cannot be moved during the run, so the advice is to stop the job first (Codex PR-1027 round 1 P3).
+export function liveSearchText(status) {
+  const ls = status?.live_search;
+  if (!ls) return "";
+  const s = `${Math.round(Number(ls.since_s))}초째`;
+  return ls.phase === "transport"
+    ? ["내려놓을 자리로 가는 길을 찾는 중", s, "차는 서 있습니다", "오래 걸리면 작업을 멈추고 내려놓을 자리를 벽에서 띄워 다시 놓으세요"].join(" · ")
+    : [`${ls.phase === "return_home" ? "출발 자리로 돌아가는" : "다음"} 길을 찾는 중`, s, "차는 서 있습니다"].join(" · ");
+}
+
 export function reverseNow(status) {
   const v = status?.case_a_view;
   return status?.mission?.phase === "approach" && v?.reverse && !v.replanned_since && v.mission_id === status.mission.mission_id
@@ -651,10 +662,8 @@ export function runWarningRows(status) {
     rows.push({ key: "plan_wait", cls: "note",
       text: `${PHASE_TEXT[d.phase] ?? "다음"} ${d.detour ? "우회 경로를 찾는 중" : "경로를 계산하는 중"} ${Math.round(Number(d.since_s))} s${limit} · 그동안 차는 서 있습니다` });
   }
-  const ls = status.live_search;  // mock day 30125: the stage's live plan failed and is asked again (display only)
-  if (ls) rows.push({ key: "live_search", cls: "note", text: (ls.phase === "transport"
-    ? ["내려놓을 자리로 가는 길을 찾는 중", "오래 걸리면 자리를 옮기세요"] : [`${ls.phase === "return_home" ? "출발 자리로 돌아가는" : `${PHASE_TEXT[ls.phase] ?? "다음"}`} 길을 찾는 중`])
-    .concat(`${Math.round(Number(ls.since_s))}초째`).join(" · ") });
+  const lsText = liveSearchText(status);  // mock day 30125: the stage's live plan failed and is asked again
+  if (lsText) rows.push({ key: "live_search", cls: "note", text: lsText });
   const w = status.slam_wait;  // the SLAM's answers stopped: up to 5 s at rest (lead 2026-12-17)
   if (w) rows.push({ key: "slam_wait", cls: "note",
     text: `위치 계산을 기다리는 중 ${Math.round(Number(w.since_s))} s / ${Math.round(Number(w.limit_s))} s · 그동안 차는 서 있습니다` });

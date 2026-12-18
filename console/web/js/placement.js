@@ -3,7 +3,7 @@
 // thing to do next. Drawing is placement_draw.js, wiring placement_dom.js. A pose is [x, y, yaw] in the map: the
 // pallet's centre and the direction the truck drives in.
 import { screenToWorld, worldToScreen } from "./mapview.js";
-import { answerKey, checksKey, confirmWaitText, isSupport, liftSteps, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
+import { answerKey, checksKey, confirmWaitText, isSupport, liftSteps, liveSearchText, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
 import { OBSERVE_TEXT, observeOnlyNotice, recognitionOf, registeredPose } from "./realrecognition.js";
 
 export const ITEM_TEXT = { pallet: "팔레트", drop: "내려놓을 자리" };
@@ -419,7 +419,9 @@ function stepOf(ctx) {
     }
     // an approach that backs up: the panel with its warning is folded, so the card says it (the truck goes by itself)
     const back = reverseNow(status);
-    return step("run", 2, PHASE_TEXT[status.mission.phase] ?? "작업을 하고 있습니다", back ? { text: back, tone: "ask" } : {});
+    const look = liveSearchText(status); // the panel is folded: the card says the live search too (Codex PR-1027 P3)
+    const told = [back, look].filter(Boolean).join(" · ");
+    return step("run", 2, PHASE_TEXT[status.mission.phase] ?? "작업을 하고 있습니다", told ? { text: told, tone: "ask" } : {});
   }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
