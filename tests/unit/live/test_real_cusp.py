@@ -443,3 +443,47 @@ def test_a_cusp_pending_on_the_watchs_last_tick_is_judged_as_one():
     m.note_obstacle(False, end_hold=True)
     r = tick(m, 1.0 + 0.02 * n, trk, pending(progress=0.581))  # under 1 cm since the watch began
     assert r.hold and m.stop["reason"] == "cusp_pending", m.stop
+
+
+def test_a_window_phase_restarts_its_cusp_window_on_a_wait_and_withdraws_a_same_tick_no_progress():
+    """2026-12-18 (approach stop replan, Codex plan r1 P2-3): the real A approach's cusp window restarts on a known
+    wait and a ``no_progress`` decided on a tick the loop turned into a wait is withdrawn, as a replan phase's; without
+    ``window_phases`` the approach keeps PR-a's window (the wait does not restart it)."""
+    m, trk = RealCuspMonitor(replan_phases=REPLAN, window_phases=("approach",)), Trk(remaining=0.04)
+    for k in range(200):
+        m.note_request(0.0, 0.0, held=True)
+        assert not tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold
+    for k in range(99):
+        m.note_request(0.03, 0.0)
+        assert not tick(m, 5.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold
+    assert m.replan_phases == REPLAN  # the stop order of the replan phases stays theirs
+    old = RealCuspMonitor(replan_phases=REPLAN)
+    held = [tick(old, 1.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold
+            for k in range(200) if old.note_request(0.0, 0.0, held=True) is None]
+    assert any(held)  # PR-a's approach: the waits do not restart the window
+    m2, trk2 = RealCuspMonitor(replan_phases=REPLAN, window_phases=("approach",)), Trk(remaining=0.04)
+    out = None
+    for k in range(200):
+        m2.note_request(0.03, 0.0)
+        out = tick(m2, 1.0 + 0.02 * k, trk2, cmd(progress=0.58), phase="approach")
+        if out.hold:
+            break
+    assert m2.stop["reason"] == "no_progress"
+    m2.withdraw_new_stall()  # the stop's own tick turned into a wait
+    assert m2.stop is None and m2.records[-1]["withdrawn"] is True
+
+
+def test_the_window_phase_follows_its_gate():
+    """Codex impl r2 P2: the approach's window restart only while ``window_open`` says the replan is open (an A
+    approach before the lead with the option on); closed, the approach keeps PR-a's window and stop."""
+    gate = {"open": False}
+    m, trk = RealCuspMonitor(replan_phases=REPLAN, window_phases=("approach",), window_open=lambda: gate["open"]), \
+        Trk(remaining=0.04)
+    held = [tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold
+            for k in range(200) if m.note_request(0.0, 0.0, held=True) is None]
+    assert any(held)  # closed: as PR-a
+    gate["open"] = True
+    m2 = RealCuspMonitor(replan_phases=REPLAN, window_phases=("approach",), window_open=lambda: gate["open"])
+    for k in range(200):
+        m2.note_request(0.0, 0.0, held=True)
+        assert not tick(m2, 1.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold

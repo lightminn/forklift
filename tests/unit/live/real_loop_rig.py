@@ -405,7 +405,7 @@ class Rig:
 
         tick = SimpleNamespace(
             slam_rear=slam_rear, speed=speed, steering=steering,
-            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(core_options),
+            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(core_options, loop_box),
             standing=lambda: bool(loop_box["loop"].core.slam.get("stop_now")),
             now_s=lambda: (self.now - 10_000 * MS) / 1e9)
         built = {}
@@ -893,12 +893,14 @@ class _NullHolds:
         pass
 
 
-def _cusp_monitor(core_options=None):
+def _cusp_monitor(core_options=None, loop_box=None):
     from forklift_core.live.real_cusp import RealCuspMonitor
 
     # the real assembly's (transport plan PR-a 3); PR-b 4+0: its replan phases with the transport core, as real_run
     on = bool((core_options or {}).get("real_transport_core"))
-    return RealCuspMonitor(replan_phases=("transport", "return_home") if on else ())
+    return RealCuspMonitor(replan_phases=("transport", "return_home") if on else (),
+                           window_phases=("approach",) if on else (),
+                           window_open=None if loop_box is None else lambda: loop_box["loop"].core.approach_replan_open())
 
 
 class _OkCheck:

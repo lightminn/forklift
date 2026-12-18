@@ -40,7 +40,10 @@ export const REASONS = {
   "real:exception:RealRequireFailed:obstacle_no_progress in observe: blocked": "앞이 1분 동안 막혀 끝냈습니다 · 치운 뒤 정지를 풀고 [시작]을 누르면 됩니다",
   "real:exception:RealRequireFailed:obstacle_no_progress in": "1분 동안 나아가지 못해 끝냈습니다 · 바퀴와 앞을 살핀 뒤 정지를 풀고 [시작]을 누르면 됩니다",
   "real:arm_failed": "보드가 출발 허가에 답하지 않아 시작하지 않았습니다 · 정지를 푼 뒤 다시 [시작]을 누르면 됩니다(팔레트와 내려놓을 자리는 그대로입니다)",
-  "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 오래 서 있어 끝냈습니다",
+  // 2026-12-18 (approach stop replan): what to do -- an approach stop is replanned before the alignment straight only
+  "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 5 초 서 있었고 그 자리에서 다시 계획할 수 없어 끝냈습니다(정렬 직선 위이거나 재계획 횟수를 다 씀) · 포크에 짐이 없으면 주변을 살핀 뒤 정지를 풀고 같은 팔레트로 [시작]을 누르면 지금 자리에서 다시 계획합니다 · 포크에 짐이 있으면 현장에서 내려놓을지 정하세요",
+  "real:exception:RealRequireFailed:grid_wait_timeout:stop_replan": "멈춘 자리에서 다시 계획한 길을 제한 시간 안에 찾지 못해 끝냈습니다 · 포크에 짐이 없으면 길을 막는 것을 살핀 뒤 정지를 풀고 같은 팔레트로 [시작]을 누르면 지금 자리에서 다시 계획합니다 · 포크에 짐이 있으면 현장에서 내려놓을지 정하세요",
+  "grid_wait_timeout:stop_replan": "멈춘 자리에서 다시 계획한 길을 제한 시간 안에 찾지 못해 끝냈습니다 · 포크에 짐이 없으면 길을 막는 것을 살핀 뒤 정지를 풀고 같은 팔레트로 [시작]을 누르면 지금 자리에서 다시 계획합니다 · 포크에 짐이 있으면 현장에서 내려놓을지 정하세요",
   // PR-b 4+0: a stop the real truck could not replan from (the replans of the mission spent)
   "cross_track_off": "경로에서 옆으로 벗어나 멈췄고 남은 재계획이 없어 끝냈습니다",
   "mid_leg_stall": "주행 중 명령만큼 움직이지 못해 멈췄고 남은 재계획이 없어 끝냈습니다",

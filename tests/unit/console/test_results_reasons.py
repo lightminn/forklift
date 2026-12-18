@@ -173,7 +173,8 @@ def test_a_leg_that_ended_on_another_pallet_names_it():
           f"console.log(JSON.stringify({json.dumps(codes)}.map((c) => reasonText(c).text)));")
     got = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True,
                                     check=True).stdout)
-    assert got[0] == "다른 팔레트가 길을 막았습니다 — P-NEXT" and "팔레트" not in got[1]
+    # without a named pallet no pallet is said to block (2026-12-18: its text now says to submit the same pallet)
+    assert got[0] == "다른 팔레트가 길을 막았습니다 — P-NEXT" and "팔레트가" not in got[1] and "P-NEXT" not in got[1]
     assert got[2] == "다른 팔레트가 귀환 길을 막았습니다 — P2, S1"
 
 
@@ -201,3 +202,27 @@ def test_a_mission_ended_before_a_blocked_way_says_so_and_how_to_go_on():
     assert "앞이 1분 동안 막혀" in got[0] and "[시작]" in got[0]
     assert "막혀" not in got[1] and "[시작]" in got[1]
     assert "포크" in got[2] and "[시작]" not in got[2]
+
+
+def test_a_stop_that_could_not_be_replanned_says_what_to_do():
+    """2026-12-18 (approach stop replan): a cusp stop the truck could not replan from -- on the approach's alignment
+    straight, or with the replans spent -- and a stop replan that found no way in time tell the person what to do: a
+    pallet not yet on the forks is submitted again from where the truck stands; a load on them is the field's."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("node") is None:
+        pytest.skip("no node")
+    codes = ["cusp_off_tolerance", "grid_wait_timeout:stop_replan", "grid_wait_timeout",
+             "real:exception:RealRequireFailed:grid_wait_timeout:stop_replan"]
+    js = (f"import {{ reasonText }} from {json.dumps((ROOT / 'console/web/js/results.js').as_uri())};\n"
+          f"console.log(JSON.stringify({json.dumps(codes)}.map((c) => reasonText(c).text)));")
+    got = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True,
+                                    check=True).stdout)
+    for text in got[:2]:
+        assert "정지를 풀고" in text and "[시작]" in text and "포크에 짐" in text
+    assert "찾지 못해" in got[1] and "지도" not in got[1]
+    assert "지도" in got[2]  # a grid that never came keeps its own words
+    assert got[3] == got[1]  # the real truck's end carries the prefix (Codex impl r2 P3-2)

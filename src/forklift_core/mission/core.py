@@ -11197,6 +11197,47 @@ class MissionCore:
         here = sum(math.hypot(x - float(rear[0]), y - float(rear[1])) <= self.STOP_PLACE_M for x, y in own)
         return here < most and len(own) < stage
 
+    # docs/plans/2026-12-18-approach-stop-replan.md: the real A approach's stop, before the D5 lead
+    def approach_lead_m(self) -> float:
+        """The approach's last stretch kept forward and straight: the D5 straight and the first frame's lead."""
+        return float(self.geometry.alignment_straight_m) + self.KNOWN_FRAME_LEAD_M
+
+    def approach_line(self) -> tuple:
+        """The replanned approach's final straight: the installed approach's end, and the pose ``approach_lead_m`` plus
+        the lead retry's margin before it on the end's heading -- the straight the operating run's lead retry plans."""
+        end = np.asarray(self.paths["approach"].poses[-1], dtype=float)
+        back = self.approach_lead_m() + self.LEAD_RETRY_MARGIN_M
+        start = (float(end[0] - back * math.cos(end[2])), float(end[1] - back * math.sin(end[2])), float(end[2]))
+        return PlanningPose(*start), PlanningPose(float(end[0]), float(end[1]), float(end[2]))
+
+    def approach_replan_open(self) -> bool:
+        """An approach stop the stop replan takes on: ``real_approach_stop_replan``, an A mission, and the truck still
+        before the D5 lead -- the pocket check not built, no first-frame stand, no near capture taken or pending.
+        Otherwise the stop ends the mission as before."""
+        ms, pocket = self.ms, self.pocket
+        if not (getattr(self.options, "real_approach_stop_replan", False) and ms.phase == "approach"
+                and self.mission_kind == "A" and "approach" in self.trackers and "approach" in self.paths):
+            return False
+        near_ = self.state.get("near_capture") or {}
+        if (pocket.get("check") is not None or pocket.get("first_frame_since") is not None
+                or near_.get("status") == "done" or (near_.get("second") or {}).get("status") == "pending"
+                or pocket.get("planning_pickup") is None):
+            return False
+        return self.trackers["approach"].remaining_to_goal_m() > self.approach_lead_m()
+
+    def approach_answer_refusal(self, path) -> str | None:
+        """A replanned approach taken only when it ends on the installed approach's end (1 mm, 1 mrad) and no reverse
+        ends inside its lead (the adoption's own rule); else the refusal, answered as no path."""
+        from forklift_core.planning.path_compare import reverse_within_end
+
+        end, new = np.asarray(self.paths["approach"].poses[-1], float), np.asarray(path.poses[-1], float)
+        yaw_ = math.atan2(math.sin(new[2] - end[2]), math.cos(new[2] - end[2]))
+        if math.hypot(new[0] - end[0], new[1] - end[1]) > 1e-3 or abs(yaw_) > 1e-3:
+            return "approach_end_moved"
+        if reverse_within_end(path, self.approach_lead_m()):
+            return "approach_reverse_in_lead"
+        return None
+
     def stop_replan(self, t: float, reason: str, stop: dict) -> bool:
         """The loop's held stop (a cusp miss or stall, off the path, a stall elsewhere) after its 5 s measured stand:
         True when a replan from the measured pose to the stage's final goal is taken on (the real transport core, a
@@ -11206,7 +11247,7 @@ class MissionCore:
         ms, options = self.ms, self.options
         open_ = self.stop_need
         if not (self.real_transport_core() and getattr(options, "grid_planning", False) and self.jobs is not None
-                and ms.phase in self.STOP_REPLAN_PHASES and ms.phase in self.trackers
+                and (ms.phase in self.STOP_REPLAN_PHASES or self.approach_replan_open()) and ms.phase in self.trackers
                 and (open_ is None or open_.get("kind") == "blocked")
                 and self.stop_replans_left(ms.phase, self.hooks.rear())):
             return False
@@ -11339,6 +11380,8 @@ class MissionCore:
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
             payload = self._leg_payload("transport", self._stop_world(sc_, left_, long_), start, hooks.grid_kwargs(None),
                                         retry_on=retry_)
+        elif sn["phase"] == "approach":
+            payload = self._approach_payload(self._stop_world(options.scenario, left_, long_), start)
         else:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
@@ -11375,6 +11418,22 @@ class MissionCore:
                            "others": bool(getattr(getattr(payload["args"][0], "others", None), "pallets", ()))})
         if blocked_:
             self._note_blocked_submit(sn, payload, t)
+
+    def _approach_payload(self, world, start) -> dict:
+        """The approach's ``leg`` job (plan_approach_leg): to the approach line on the mission plan's grids -- the shared
+        one with the target pallet as an obstacle, the straight on the grid without its own cells -- with the scene's
+        bounds as the real preparation plans (no pickup bounds), and no clearance-0 retry."""
+        options, geometry = self.options, self.geometry
+        pick = self.pocket["planning_pickup"]
+        target = PlanningPose(float(pick.x_m), float(pick.y_m), float(pick.yaw_rad))
+        grid_ = dict(self.hooks.grid_kwargs("mission", target))
+        grid_["pickup_obstacle"] = Rectangle(target.x_m, target.y_m, geometry.pallet_depth_m, geometry.pallet_width_m,
+                                             target.yaw_rad)
+        line_start, line_end = self.approach_line()
+        args = (world, start, line_start, line_end, options.planner_config)
+        kwargs = dict(geometry=geometry, pickup_bounds=None, **grid_)
+        return {"kind": "approach", "args": args, "kwargs": kwargs, "retry_on": (), "tight_args": args,
+                "tight_kwargs": dict(kwargs)}
 
     def _stop_replan_finish(self, p, value, t: float, rear) -> None:
         """A stop replan's answer taken: a path replaces the stage's whole remaining path and its tracker (as the first
@@ -11438,6 +11497,15 @@ class MissionCore:
                                       "kappa_inv_m": float(np.asarray(live.curvatures_inv_m, dtype=float)[0]),
                                       "noted": []}
         self.stop_need = None
+        dirs_ = np.asarray(getattr(live, "directions", ()), dtype=int)
+        if sn.get("kind") != "blocked" and dirs_.size > 1 and dirs_[1] < 0:
+            # lead 2026-12-18: a stop replan's way that starts in reverse is shown -- one line, no wait or confirmation
+            # (the truck has stood its 5 s; the rear obstacle check stays)
+            back_ = int(np.argmax(dirs_[1:] > 0)) + 1 if (dirs_[1:] > 0).any() else len(dirs_)
+            seg_ = np.asarray(live.poses, dtype=float)[:back_, :2]
+            hooks.warn(t, "stop_replan_reverse", {"phase": phase,
+                                                  "reverse_m": float(np.hypot(*np.diff(seg_, axis=0).T).sum())},
+                       key=(phase, float(t), "reverse"))
         if sn.get("kind") == "blocked":
             self._blocked_acc = None
             hooks.warn(t, "obstacle_replan", {"phase": phase, "stage": "answered", "status": "success", "installed": True,
@@ -11891,6 +11959,15 @@ class MissionCore:
         if (self.real_transport_core() and p.site == "withdraw" and why is None and ok
                 and isinstance(value, dict) and not getattr(value.get("result"), "success", True)):
             keep_wait_ = True  # PR-b 1: a blocked withdraw is asked again on a newer grid inside the same wait
+        if (self.real_transport_core() and p.site == "stop_replan" and why is None and ok and isinstance(value, dict)
+                and p.ctx["need"]["phase"] == "approach" and getattr(value.get("result"), "success", False)):
+            # 2026-12-18 (Codex plan r1 P2-5): an approach answer that moves the end or reverses in the lead is no path
+            # -- judged here, before the wait is kept or ended, as the withdraw's recheck is
+            refused_ = self.approach_answer_refusal(value["result"])
+            if refused_ is not None:
+                value = {**value, "result": PlanResult(False, refused_, np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                                       np.empty(0), 0.0, 0)}
+                out = (ok, value)
         if (self.real_transport_core() and p.site == "stop_replan" and why is None and ok
                 and isinstance(value, dict) and not getattr(value.get("result"), "success", True)):
             keep_wait_ = True  # PR-b 4+0: a stop replan without a path is asked again on a newer grid, same wait
