@@ -143,6 +143,31 @@ Six runs, each alone, in this order: w7 off, w7 on, then w4's four.
 Read: cusp stops, heading loss at each stop, replans, `cusp_presteer` installs / steered / timeouts and stand time,
 truth heading error at the leg ends.
 
+### Result (2026-12-19) and decision
+
+The first six runs (`test_runs/mdp`, ws1 30286-30296) were made without `MOCK_KIND` on a day registered with the
+bundled pallet: the world and the judgement simulated a 0.6 x 0.8 m pallet that the planner, keeping the registered
+0.295 x 0.455 m one clear, never knew (w7's first drop read `collision`, `truck_to_it_after_m` 0; #1031 now reads the
+kind from the day). They also shared one day folder, so only w7 off and on ran. The runs below are the ones with the
+sizes matching (`test_runs/mdq`, r = f26f0215d, ws1 30297-30301, a day folder per run); every one finished both
+carries, `collision: false`.
+
+| run | cusp stops (replans) | heading at the stops | ended | stages / steered / timeouts | stood |
+|---|---|---|---|---|---|
+| w7 off | 3 (3) | 0.051, 0.083, 0.015 rad | 1759 s | -- | -- |
+| w4 off 1 | 1 (0) | 0.040 rad | 1564 s | -- | -- |
+| w4 off 2 | 0 | -- | 1567 s | -- | -- |
+| w4 on 1 | 2 (2) | 0.052, 0.046 rad | 1894 s | 17 / 17 / 0 | 12.4 s |
+| w4 on 2 | 0 | -- | 1813 s | 15 / 15 / 0 | 11.0 s |
+
+The stages work as written (each steered within a second, no timeout), but they took no cusp stop away (off 1 and 0,
+on 2 and 0, within run-to-run differences) and both runs on ended about 290 s (18 %) later, of which standing is 11-12 s;
+the rest was not looked into. Decision (lead 2026-12-19): `real_cusp_presteer` stays off. The open round-10 P2 (a
+residual steering error with frequent snapshot waits holds the truck) is to be settled only if it is ever turned on.
+
+With the sizes matching, w4 off ended its cusps with 0-1 stops; 30124's failed floor return (0.6 x 0.8 m world on the
+same bundled registration) may have had the size mismatch in it too. Noted only, not followed up.
+
 ## Self-review
 
 (filled after the Codex round)
