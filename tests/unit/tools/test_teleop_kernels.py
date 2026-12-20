@@ -86,8 +86,8 @@ def test_freeze_startup_moves_the_startup_objects_out_of_collections():
         row = teleop_bridge.freeze_startup()
         assert row["t"] == "gc_freeze" and row["frozen"] > 0 and row["collect_ms"] >= 0.0
         assert not any(o is made for o in gc.get_objects())  # out of every generation a collection walks
-        # After the freeze the count can only fall: a frozen object another thread drops (a pytest-xdist worker's
-        # own threads) leaves it, and nothing new joins it -- ws1 job 30720 recorded 1161600 and read 1161598 after.
+        # After the freeze the count can only fall (no other gc.freeze()/unfreeze() meanwhile): a frozen object another
+        # thread drops leaves it, and nothing new joins it -- ws1 job 30720 recorded 1161600 and read 1161598 after.
         assert 0 < gc.get_freeze_count() <= row["frozen"]
     finally:
         gc.unfreeze()
