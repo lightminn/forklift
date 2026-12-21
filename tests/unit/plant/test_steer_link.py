@@ -1,0 +1,108 @@
+"""Drive-to-spot plan D3: the loose steering link file and its play operator."""
+
+import math
+
+import numpy as np
+import pytest
+
+from forklift_core.plant import steer_link as sl
+
+# the 2026-12-21 rolls (kth deg, approach, wheel deg) the file was drawn from (rolls.json of steer_yaw-mainb/-mainc):
+# "below" approached turning up, "above" turning down, "stood" stood and then reversed (either branch or between)
+ROLLS = [(-0.18, "above", -0.43), (0.35, "above", -0.41), (-0.53, "below", -1.96), (9.05, "below", 3.02),
+         (-8.44, "above", -3.53), (8.96, "above", 4.30), (-9.58, "below", -9.26), (8.96, "below", 3.36),
+         (-9.14, "above", -3.99), (8.88, "above", 3.68), (-8.88, "below", -7.75), (15.29, "below", 6.49),
+         (-15.03, "above", -9.63)]
+STOOD = [(-0.44, -0.63), (0.26, -0.66), (9.05, 3.72), (-8.70, -4.70), (8.79, 3.51), (-8.79, -7.99), (15.21, 7.16),
+         (-15.03, -11.04)]
+
+
+def test_the_file_loads_and_keeps_up_below_down_over_the_mechanism():
+    link = sl.load()
+    for q in np.radians(np.linspace(-30.3, 30.3, 121)):
+        assert link.branch(0, q) <= link.branch(1, q) + 1e-12
+    assert link.measured_q["up"] == pytest.approx((math.radians(-9.20), math.radians(15.29)))
+    assert link.measured_q["down"] == pytest.approx((math.radians(-15.03), math.radians(15.21)))
+    assert sl.measured(link, math.radians(-5.0)) and not sl.measured(link, math.radians(-12.0))
+
+
+@pytest.mark.parametrize("kth,side,wheel", ROLLS)
+def test_each_approached_roll_lies_on_its_branch(kth, side, wheel):
+    """Within 0.9 deg: two rolls at the same approach were averaged into one point, and those pairs differ by up to
+    1.5 deg (-9.58/-9.26 and -8.88/-7.75)."""
+    link = sl.load()
+    got = math.degrees(link.branch(0 if side == "below" else 1, math.radians(kth)))
+    assert got == pytest.approx(wheel, abs=0.9)
+
+
+@pytest.mark.parametrize("kth,wheel", STOOD)
+def test_each_stood_roll_lies_between_the_branches(kth, wheel):
+    link = sl.load()
+    q = math.radians(kth)
+    assert math.degrees(link.branch(0, q)) - 0.3 <= wheel <= math.degrees(link.branch(1, q)) + 0.3
+
+
+def test_the_operator_holds_inside_the_band_and_follows_the_branch_outside():
+    link = sl.load()
+    w = link.branch(1, 0.0)
+    assert link.step(w, math.radians(1.0)) == w  # up 1 deg from straight: inside the band, the wheel stays
+    w = link.step(w, math.radians(12.0))
+    assert w == pytest.approx(link.branch(0, math.radians(12.0)))
+    assert link.step(w, math.radians(11.0)) == w  # back 1 deg: inside again
+
+
+def test_model_arg_is_the_mcu_models_two_tables_in_rad():
+    link = sl.load()
+    up, down = link.model_arg().split("/")
+    pts = [tuple(map(float, p.split(":"))) for p in up.split(",")]
+    assert len(pts) == len(link.up) and pts[0] == pytest.approx(tuple(link.up[0]), abs=1e-6)
+    assert len(down.split(",")) == len(link.down)
+
+
+def test_a_branch_above_the_other_refuses():
+    with pytest.raises(ValueError):
+        sl.SteerLink(np.array([[0.0, 0.1], [0.1, 0.2]]), np.array([[0.0, 0.0], [0.1, 0.1]]), {})
+
+
+def test_branches_crossing_beyond_their_knots_refuse():
+    """Codex A P2-3: 0:0,0.1:0.1 / 0:0.05,0.1:0.11 is fine at the knots and crosses by q = 0.2 rad."""
+    with pytest.raises(ValueError):
+        sl.SteerLink(np.array([[0.0, 0.0], [0.1, 0.1]]), np.array([[0.0, 0.05], [0.1, 0.11]]), {})
+
+
+# up above down only between q = 0 and 0.001 rad (0.0006 > 0.0005 at its knot q = 0.0005), at or below it at every
+# multiple of 0.001 rad and along both end slopes' continuations (Codex A r3 P2: a sampled check passes it)
+UP_SPIKE = np.array([[-0.1, -0.1], [-0.05, -0.05], [0.0, -0.0001], [0.0005, 0.0006], [0.001, 0.0009], [0.1, 0.0999]])
+
+
+def test_the_spike_is_up_above_down_only_between_samples():
+    down = np.array([[-0.1, -0.1], [0.1, 0.1]])
+    link = sl.SteerLink.__new__(sl.SteerLink)
+    object.__setattr__(link, "up", UP_SPIKE)
+    object.__setattr__(link, "down", down)
+    qs = np.linspace(-sl.RANGE_RAD, sl.RANGE_RAD, 1081)
+    assert all(link.branch(0, q) <= link.branch(1, q) + 1e-12 for q in qs)
+    assert link.branch(0, 0.0005) > link.branch(1, 0.0005)
+
+
+def test_a_crossing_between_any_samples_refuses():
+    """Codex A r2 P2-3: up above down only around q = 0.0005 rad, between two 0.001 rad samples."""
+    with pytest.raises(ValueError):
+        sl.SteerLink(UP_SPIKE, np.array([[-0.1, -0.1], [0.1, 0.1]]), {})
+
+
+def test_reach_curvature_is_the_weaker_side_shrunk_by_the_uncertainty():
+    link = sl.load()
+    q = math.radians(15.0)
+    left = link.branch(0, q)  # 6.3 deg on the up branch: the weaker side
+    want = math.tan(left * 0.85 - math.radians(1.0)) / 0.66
+    assert sl.reach_curvature(link, q, 0.66) == pytest.approx(want)
+    assert sl.reach_curvature(link, math.radians(30.0), 0.66) > sl.reach_curvature(link, q, 0.66)
+
+
+def test_inverse_gives_the_motor_angle_back_on_each_branch():
+    link = sl.load()
+    for b, pts in ((0, link.up), (1, link.down)):
+        for q in np.radians([-20.0, -9.0, 0.0, 9.0, 14.0, 25.0]):
+            assert sl.inverse(pts, link.branch(b, q)) == pytest.approx(q, abs=1e-9)
+

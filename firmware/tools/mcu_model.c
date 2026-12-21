@@ -82,7 +82,13 @@
    wheel steering angle.
    --steer-play UP:DOWN[:W0] (real play PR-2b, docs/plans/2026-12-12-real-play-compensation.md section 6): a fixed
    steering dead band -- the KTH reads the motor, the wheel stays within [motor - UP, motor + DOWN] and starts W0 off
-   the motor (-UP <= W0 <= DOWN; 0 <= UP, DOWN < 0.5 rad). */
+   the motor (-UP <= W0 <= DOWN; 0 <= UP, DOWN < 0.5 rad).
+   --steer-link UP/DOWN (drive-to-spot PR-A, docs/plans/2026-12-22-drive-to-spot.md 3): a loose link as two branches,
+   each "q:w,q:w,..." (rad, 2-8 points, q and w strictly increasing, linear between and beyond the ends, UP <= DOWN
+   over the mechanism (|q| <= 0.54 rad), each option once, the geometry only with a link): the wheel stays
+   within [UP(motor), DOWN(motor)] and starts on DOWN; not with --steer-play. The encoders then roll on the wheel's
+   path: the mean wheel speed split by tan(wheel) / WHEELBASE x TRACK / 2 (--steer-link-geometry TRACK:WHEELBASE[:BIAS],
+   default 0.53:0.66:0, BIAS an encoder curvature bias in 1/m); the logged wheel speeds stay the motors' own. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
 #include <fcntl.h>
@@ -534,6 +540,15 @@ static long arg_long(int argc, char **argv, const char *name, long dflt)
     return dflt;
 }
 
+static int arg_count(int argc, char **argv, const char *name)
+{
+    int n = 0;
+    for (int i = 1; i < argc; i++) {
+        n += strcmp(argv[i], name) == 0;
+    }
+    return n;
+}
+
 static const char *arg_str(int argc, char **argv, const char *name)
 {
     for (int i = 1; i + 1 < argc; i++) {
@@ -859,6 +874,100 @@ int main(int argc, char **argv)
         B.p.steer_play_up = up;
         B.p.steer_play_down = down;
         B.p.steer_wheel_rad = B.p.steer_rad + w0;
+        B.steer_play = true;
+    }
+    const char *steer_link = arg_str(argc, argv, "--steer-link");
+    if (steer_link == NULL && argc > 1 && strcmp(argv[argc - 1], "--steer-link") == 0) {
+        fprintf(stderr, "--steer-link UP/DOWN: no value\n");
+        return 2;
+    }
+    /* Codex A P2-2: a repeated option, or the geometry without a link, is refused, never silently half-used */
+    if (arg_count(argc, argv, "--steer-link") > 1 || arg_count(argc, argv, "--steer-link-geometry") > 1) {
+        fprintf(stderr, "--steer-link / --steer-link-geometry: given more than once\n");
+        return 2;
+    }
+    if (steer_link == NULL && arg_count(argc, argv, "--steer-link-geometry") > 0) {
+        fprintf(stderr, "--steer-link-geometry: only with --steer-link\n");
+        return 2;
+    }
+    if (steer_link) {
+        /* drive-to-spot PR-A: the loose link's two branches "q:w,q:w,.../q:w,..." (rad); the wheel starts on the
+           down branch at the start motor; the axis log then carries it as a 10th field, as with --steer-play */
+        if (play) {
+            fprintf(stderr, "--steer-link and --steer-play: one steering model\n");
+            return 2;
+        }
+        const char *c = steer_link;
+        bool ok = true;
+        for (int b = 0; b < 2 && ok; b++) {
+            int n = 0;
+            for (;;) {
+                double q, w;
+                int used = -1;
+                if (n == PLANT_LINK_MAX || sscanf(c, "%lf:%lf%n", &q, &w, &used) != 2 || used <= 0 ||
+                    (n > 0 && !(q > B.p.link_q[b][n - 1] && w > B.p.link_w[b][n - 1])) || !isfinite(q) ||
+                    !isfinite(w)) {
+                    ok = false;
+                    break;
+                }
+                B.p.link_q[b][n] = q;
+                B.p.link_w[b][n] = w;
+                n++;
+                c += used;
+                if (*c == ',') {
+                    c++;
+                    continue;
+                }
+                break;
+            }
+            B.p.link_n[b] = n;
+            if (ok && n < 2) {
+                ok = false;
+            }
+            if (ok && b == 0) {
+                ok = *c == '/';
+                c++;
+            }
+        }
+        ok = ok && *c == '\0';
+        /* up never above down over the whole command range, the end slopes' continuations included (Codex A P2-3:
+           knots alone let two branches cross beyond them) */
+        /* the branches' difference is piecewise linear: both branches' knots inside the range and its two ends
+           decide it exactly (Codex A r2 P2-3: a sampled check let a crossing between samples through) */
+        for (int b = 0; b < 3 && ok; b++) {
+            int n = b < 2 ? B.p.link_n[b] : 2;
+            for (int k = 0; k < n && ok; k++) {
+                double q = b < 2 ? B.p.link_q[b][k] : (k == 0 ? -PLANT_LINK_RANGE_RAD : PLANT_LINK_RANGE_RAD);
+                if (q < -PLANT_LINK_RANGE_RAD || q > PLANT_LINK_RANGE_RAD) {
+                    continue;
+                }
+                ok = plant_link_branch(&B.p, 0, q) <= plant_link_branch(&B.p, 1, q) + 1e-12;
+            }
+        }
+        if (!ok) {
+            B.p.link_n[0] = B.p.link_n[1] = 0;
+            fprintf(stderr, "--steer-link UP/DOWN: two tables \"q:w,...\" of 2-%d points (rad), q and w strictly "
+                            "increasing, UP <= DOWN over |q| <= %.1f rad\n", PLANT_LINK_MAX, PLANT_LINK_RANGE_RAD);
+            return 2;
+        }
+        B.p.steer_wheel_rad = plant_link_branch(&B.p, 1, B.p.steer_rad);
+        double track = 0.53, base = 0.66, bias = 0.0; /* the measured chassis' track and the steering map's wheelbase */
+        const char *geo = arg_str(argc, argv, "--steer-link-geometry");
+        if (geo || (argc > 1 && strcmp(argv[argc - 1], "--steer-link-geometry") == 0)) {
+            int used = -1;
+            int used3 = -1;
+            bool shape = geo != NULL && sscanf(geo, "%lf:%lf%n", &track, &base, &used) == 2 && used > 0 &&
+                         (geo[used] == '\0' ||
+                          (sscanf(geo + used, ":%lf%n", &bias, &used3) == 1 && used3 > 0 && geo[used + used3] == '\0'));
+            if (!shape || !(track > 0.0 && track < 5.0) || !(base > 0.0 && base < 5.0) || !(fabs(bias) < 0.2)) {
+                fprintf(stderr, "--steer-link-geometry TRACK:WHEELBASE[:BIAS]: two lengths in metres, each in (0, 5), "
+                                "and an encoder curvature bias in 1/m, |BIAS| < 0.2\n");
+                return 2;
+            }
+        }
+        B.p.link_track_m = track;
+        B.p.link_wheelbase_m = base;
+        B.p.link_enc_k_bias = bias;
         B.steer_play = true;
     }
     if (B.p.lift_mt) {
