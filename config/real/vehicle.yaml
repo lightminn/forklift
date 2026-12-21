@@ -79,9 +79,9 @@ wheel_count_sign:
   # The wheel encoders' count sign (L, R): the board's wheel_enc sign, a raw MT count times it is the vehicle's count
   # (+ forward); the host and the polarity checks read the counts after it. 2026-12-08 on the truck (lead): L counted
   # negative going forward, also rolled forward by hand, and DEGRADE dropped it for polarity. R stayed at 0 or noise
-  # (sensor or wiring, a hardware check), so its sign is not seen and stays +1.
+  # then (its connector CN2 was off). 2026-12-21, CN2 back in: pushed forward by hand, both count up with these signs.
   left: {value: -1, provenance: {source: lead_observed_2026_12_08_truck_l_counts_negative_forward, measured: true, until: S2}}
-  right: {value: 1, provenance: {source: unchecked_2026_12_08_r_mt_zero_or_noise, measured: false, until: S2}}
+  right: {value: 1, provenance: {source: hand_push_2026_12_21_truck_both_count_up_forward, measured: true, until: S2}}
 
 encoder_jump_limit:
   # The firmware's wheel-encoder bounds (rad/s at the wheel), the larger side for both wheels: a tick's MT step

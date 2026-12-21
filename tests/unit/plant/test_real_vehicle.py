@@ -565,11 +565,12 @@ def test_wheel_count_sign_is_per_side_with_its_own_provenance(cfg):
 
 
 def test_the_truck_file_flips_only_the_left_count_sign():
-    """Lead 2026-12-09: L counted forward negative (by hand too); R was 0 or noise, so it stays +1, unmeasured."""
+    """Lead 2026-12-09: L counted forward negative (by hand too). 2026-12-21, R's connector back in: a hand push forward
+    counts up on both sides, so R's +1 is measured too."""
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     assert veh.wheel_count_sign == (-1, 1)
     assert veh.provenance["wheel_count_sign.left"]["measured"] is True
-    assert veh.provenance["wheel_count_sign.right"]["measured"] is False
+    assert veh.provenance["wheel_count_sign.right"]["measured"] is True
 
 
 @pytest.mark.parametrize("bad", [
