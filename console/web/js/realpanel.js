@@ -357,6 +357,7 @@ export function startFields(registered, status, targets = null) {
   if (bc && bc.pallet_id === registered.pallet && bc.register_serial === registered.serial) {
     if (typeof bc.key !== "string") return null;
     out.b_key = bc.key;
+    if (bc.relook === true) out.relook = true; // c-relook 2.2: the shown relook moves are part of what is confirmed
     const p = status.b_preview;
     if (p && p.pallet_id === registered.pallet && typeof p.hash === "string") out.b_preview = p.hash;
   }
@@ -374,6 +375,10 @@ export function bStartText(status) {
   // Codex 10b-2 impl round 4 P2: the stand moved back so the forks clear the placement range by the stopping reach
   const back = status.b_confirm && Number(status.b_confirm.stand_moved_back_m);
   if (back > 0) parts.push(`정지 지점을 ${Math.round(back * 1000)} mm 뒤로 옮겼습니다(정지 거리 여유)`);
+  // c-relook 2.2: what the confirmation also allows -- the vehicle's own straight relook moves after B
+  if (status.b_confirm && status.b_confirm.relook === true) {
+    parts.push("C 를 못 읽으면 차가 스스로 두 번까지 곧게(10–20 cm) 앞뒤로 움직여 다시 봅니다");
+  }
   // 10b-3a-ii: a C registration's nominal fork budget and fit warnings -- shown, never blocking
   const cc = status.c_confirm;
   if (cc && Array.isArray(cc.warnings)) {

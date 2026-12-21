@@ -171,6 +171,25 @@ export function retryLine(status) {
   return "";
 }
 
+// docs/design/2026-12-22-c-relook-mission-path.md 2.4, 2.6: the vehicle's own C relook -- the move it shows before it
+// leaves (direction and distance), the move under way, the C after it, or why the person decides now.
+export function relookLine(status) {
+  const rl = status?.c_relook;
+  if (!rl) return "";
+  const cm = Math.round(Math.abs(rl.step_m ?? 0) * 100);
+  const dir = (rl.step_m ?? 0) > 0 ? "앞으로" : "뒤로";
+  const moves = `이동 ${rl.moves ?? 0}/2`;
+  switch (rl.state) {
+    case "observing": return `C 를 스스로 다시 보는 중 · ${moves}`;
+    case "waiting": return `C 를 못 읽어 ${dir} ${cm} cm 곧게 움직여 다시 봅니다 · ${rl.wait_s ?? 5} 초 뒤 출발`;
+    case "submitted": return `${dir} ${cm} cm 곧게 움직이는 중`;
+    case "moved": return `${dir} ${cm} cm 움직였습니다 · 다시 보는 중 · ${moves}`;
+    case "read": return `다시 봐서 읽었습니다 · C 를 확인하세요 · ${moves}`;
+    case "person": return `스스로 다시 보기 끝 · 직접 판단하세요 (${rl.why ?? "?"}) · ${moves}`;
+    default: return "";
+  }
+}
+
 // 10b-3b-3 (Codex plan r1 P2-6): the vehicle registered the same C again by itself (no register ack); panel.registered
 // takes it when the console holds no registration or an older one of that pallet in this session -- then the
 // existing C confirmation and submit name it. null: nothing to take.

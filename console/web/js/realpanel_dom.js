@@ -8,7 +8,7 @@ import { answerKey, answerStillOpen, bypassButtons, checksKey, clockRateNotice, 
   finalText } from "./realpanel.js";
 import { reasonText } from "./results.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
-  missionWarnings, retryLine, retryRegistered, recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings,
+  missionWarnings, relookLine, retryLine, retryRegistered, recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings,
   registrationWhy, submitFields, warnText }
   from "./realrecognition.js";
 
@@ -426,8 +426,9 @@ export function renderRealPanel(m, clientId) {
     const rw = registrationWarnings(st); // the registration's warnings now (a correction moving after the ack)
     const mw = missionWarnings(st); // 10b-3b-2: the C mission's warnings while it runs
     const rl = retryLine(st); // 10b-3b-3: the C hold retry's state
+    const lk = relookLine(st); // c-relook: the vehicle's own relook and the move it is about to make
     $("rp-rec-observe").textContent = observeText(st) + (rw.length ? ` · 등록 경고: ${rw.join(", ")}` : "")
-      + (mw.length ? ` · C 임무 경고: ${mw.join(", ")}` : "") + (rl ? ` · ${rl}` : "");
+      + (mw.length ? ` · C 임무 경고: ${mw.join(", ")}` : "") + (rl ? ` · ${rl}` : "") + (lk ? ` · ${lk}` : "");
     $("rp-observe").disabled = why !== null;
     const crows = candidateRows(st, panel.rejectText ?? ((r) => r));
     const csig = JSON.stringify([crows, why, mine]);

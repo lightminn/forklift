@@ -259,6 +259,10 @@ class Arbiter:
         self.fault_clear_request = None
         # 10b-1 (Codex round 1 P1-1): (msg) -> refusal reason or None, a submit judged at receipt (recognition on)
         self.submit_admit = None
+        self.internal_replies: list = []  # the loop's own submits' answers (c-relook), taken by the loop
+        # (now) -> None, called at mission_context's start: after the cycle's console requests, before the mission's
+        # are queued (c-relook: the loop's own submit judged after a person's request of the same cycle)
+        self.before_context = None
         self.on_rearmed = None
         # docs/design/2026-11-19-real-loop.md 2.1 (the real executor; None: unused): stop_evidence(now) -> (fresh,
         # standing) read inside observe() when config.external_stop; on_disarm(now) told of every DISARM taken
@@ -704,6 +708,14 @@ class Arbiter:
             return self._reply(kind, request_id, problem)
         if kind in self._leased() and self.session_request is not None:
             return self._reply(kind, request_id, "session_ending")  # the session closes (console plan D7)
+        refused = self._state_refusal(kind, request_id, msg)
+        if refused is not None:
+            return refused
+        handler = getattr(self, f"_on_{kind}")
+        return handler(client_id, request_id, msg, now_mono)
+
+    def _state_refusal(self, kind: str, request_id, msg: dict) -> dict | None:
+        """The truck's own state refusals of a request after its generation checks (a console's or the loop's own)."""
         if self.reloc is not None and (kind in RELOC_REFUSED
                                        or (kind == "mode_request" and msg.get("to") in ("AUTO", "TELEOP"))):
             return self._reply(kind, request_id, "relocalizing")
@@ -719,8 +731,28 @@ class Arbiter:
         if pose is not None and pose != "confirmed" and (kind in POSE_REFUSED
                                                          or (kind == "mode_request" and msg.get("to") == "AUTO")):
             return self._reply(kind, request_id, "pose_unconfirmed")
-        handler = getattr(self, f"_on_{kind}")
-        return handler(client_id, request_id, msg, now_mono)
+        return None
+
+    # --- the loop's own requests (docs/design/2026-12-22-c-relook-mission-path.md 2.4) ----------------------------
+    def internal_rearm(self, now_mono: float) -> str | None:
+        """C's relook: the loop rearms a latch its B's own clean end left, through the console's rearm checks (the
+        real truck's conditions, the stand). None: PAUSED now; else the refusal."""
+        return self._on_rearm(None, None, {}, now_mono).get("reason")
+
+    def internal_submit(self, request_id: str, pallet_id, destination_id, targets_revision, register_serial,
+                        now_mono: float) -> str | None:
+        """C's relook: the loop's own submit, through the console's checks after the lease (the state refusals,
+        PAUSED, the stand, the loop's admission) and the same queue -- mission_context, the lifecycle, resolve. None:
+        queued (its answer in ``internal_replies``); else the refusal."""
+        msg = {"pallet_id": pallet_id, "destination_id": destination_id, "targets_revision": targets_revision,
+               "register_serial": register_serial}
+        refused = self._state_refusal("mission_submit", request_id, msg)
+        if refused is None:
+            refused = self._on_mission_submit(None, request_id, msg, now_mono)
+        if refused is not None:
+            return refused.get("reason") or "invalid"
+        self.pending[-1]["internal"] = True
+        return None
 
     def _on_lease_request(self, client_id, request_id, msg, now_mono):
         if self.lease is not None:
@@ -1161,6 +1193,8 @@ class Arbiter:
         """After the messages: queue the mission requests still valid (a boundary since they arrived refuses them
         stale_control) and return the stop kind to give the mission. ``none`` replaces ``controlled`` only when a
         queued submit or resume can be taken by the lifecycle as it stands (B5)."""
+        if self.before_context is not None:
+            self.before_context(now_mono)
         status = self.mission.status if self.mission is not None else "idle"
         self.provisional_auto = False
         self._context_gen = self.control_gen
@@ -1248,6 +1282,9 @@ class Arbiter:
 
     def _settle(self, p: dict, reply: dict) -> None:
         p["settled"] = True
+        if p.get("internal"):  # the loop's own (c-relook): no client, no ledger
+            self.internal_replies.append(reply)
+            return
         if p.get("ledger_key") is not None:  # confirmed where it was admitted, whatever connection is current now
             self.ledger.put(*p["ledger_key"], reply, self._cycle_mono)
         else:

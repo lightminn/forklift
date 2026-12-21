@@ -108,6 +108,10 @@ class Frozen:
     start_ref_odom: tuple | None = None  # the mission's start reference in odom (B: the observe tape; C: the handover)
     #                                       -- required: a missing one would skip its drift check (Codex round 3 P2-2)
     frames_wanted: int | None = None     # B: a window cut short at the deadline -- the frames got of these wanted
+    # C's relook (docs/design/2026-12-22-c-relook-mission-path.md 2.5): (half_m, half_deg) on B's pallet centre; None:
+    # the first C's window on B's face (the decision's c_search_half_*). One definition for the read, the rivals
+    # judged again and the register.
+    relook_window: tuple | None = None
 
     def __post_init__(self):
         # frozen means frozen: a later change to the caller's decision dict must not reach a queued job (Codex P3)
@@ -166,6 +170,7 @@ class Result:
     counts: dict = field(default_factory=dict)    # B: fit failures, evidence-only reads, oversize (the record)
     frames: tuple = ()                            # B: (got, wanted)
     seen: tuple = ()                              # B: every pallet read, in range or not (``SeenPallet``)
+    relook: bool = False  # C: a candidate for moving to look again (design 2.1); the loop's own checks decide
 
 
 @dataclass(frozen=True)
@@ -241,17 +246,19 @@ def _compute(fz: Frozen, *, read) -> Result:
                                    [(c.candidate_id, q) for c, q in zip(cands, rows, strict=True)], back))
     if fz.handoff is None:
         raise ValueError("C needs the handover record")
-    window = (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"]))
+    window, centre = c_window(fz)
     # in the map at the freeze's correction, as B's range stage: the window on B's registered face, the competitors
     # against the placement range (Codex 10b-3a impl round 1 P1-2, P2-4)
     h = fz.handoff
     rng = c_range(fz, fz.correction)
     reads_map = [bd.moved(bd.moved(r, base), fz.correction) for r in reads]
     dec = bd.c_decide(reads_map, compose(fz.correction, b_face_odom(fz)), window, fz.decision, rng=rng,
-                      deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted)
+                      deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted, centre_depth_m=centre)
     frames = dec.frames
     if dec.status != "c_result":
-        return Result(fz, dec.status, (), (), frames=frames)
+        # nothing read, none of it held for not a pallet: moving may read it (design 2.1); two pallets never
+        return Result(fz, dec.status, (), (), frames=frames,
+                      relook=dec.status == "c_unresolved" and not dec.non_pallet)
     face_odom = compose(inverse(fz.correction), dec.face)
     why = bd.range_check_c(dec.face, rng, deck_depth_m=fz.deck_depth_m)
     if why is not None:
@@ -266,7 +273,8 @@ def _compute(fz: Frozen, *, read) -> Result:
                      spread=dec.spread, members=len(dec.blockage), blockage=dec.blockage,
                      low=tuple(blade_way.moved(p, base).astype("f4") for p in low), low_seen=len(saw),
                      rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frame) for rv in dec.rivals))
-    return Result(fz, "c_result", (cand,), (), frames=frames)
+    # the openings blocked in most reads: a candidate for moving (the loop asks its other register checks, 2.1)
+    return Result(fz, "c_result", (cand,), (), frames=frames, relook=c_gate(cand) == "opening_blocked")
 
 
 def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) -> bd.BDecision:
@@ -286,6 +294,17 @@ def b_gate(cand: Candidate, res: Result, correction) -> str | None:
     fz = res.frozen
     why = bd.range_check_c(compose(correction, cand.face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m)
     return why
+
+
+RELOOK_WINDOW = (0.15, 15.0)  # m, deg about B's pallet centre: B's own error 12 cm / 15 deg inside it (plan 3.2)
+
+
+def c_window(fz: Frozen) -> tuple:
+    """((half_m, half_deg), centre_depth_m): the first C's window on B's face (None), or the relook's on B's pallet
+    centre (the deck depth; design 2.5)."""
+    if fz.relook_window is not None:
+        return (float(fz.relook_window[0]), float(fz.relook_window[1])), float(fz.deck_depth_m)
+    return (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"])), None
 
 
 def b_face_odom(fz: Frozen) -> tuple:
@@ -311,11 +330,13 @@ def c_rival_status(cand: Candidate, res: Result, correction) -> str | None:
     """The frozen rival reads projected with ``correction`` (Codex 10b-3a plan check P1-2): ``c_ambiguous``,
     ``c_competitor_seen`` or None -- the one verdict for the refusal and the warning (impl round 2 P2-2)."""
     fz = res.frozen
-    win = bd.Range(*compose(correction, b_face_odom(fz)), float(fz.decision["c_search_half_m"]),
-                   float(fz.decision["c_search_half_deg"]))
+    (half_m, half_deg), centre = c_window(fz)
+    b_face = compose(correction, b_face_odom(fz))
+    anchor = b_face if centre is None else bd.pallet_centre(b_face, centre)
+    win = bd.Range(*anchor, half_m, half_deg)
     rivals = [bd.Rival(compose(correction, rv.face), rv.frame) for rv in cand.rivals]
     return bd.rival_status(rivals, win, c_range(fz, correction), fz.deck_depth_m, cluster_m=float(fz.decision["c_cluster_m"]),
-                           cluster_deg=float(fz.decision["c_cluster_deg"]))
+                           cluster_deg=float(fz.decision["c_cluster_deg"]), centre_depth_m=centre)
 
 
 def c_rivals_why(cand: Candidate, res: Result, correction) -> str | None:
