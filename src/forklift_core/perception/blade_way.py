@@ -11,9 +11,10 @@ import math
 
 import numpy as np
 
-# over the frame's own floor: the blades' height, from 1.2 cm (2.5 cm in the plan): a plate deep in the pocket shows
-# only its lowest centimetres past the deck at C, and the truck day's 75 frames hold no return there either
-LOW_Z_M = (0.012, 0.055)
+# over the frame's own floor: the blades' height (their nominal bottom 2.75 cm: a lower thing passes under them). A plate
+# deep in the pocket shows only its lowest centimetres past the deck, and from the truck-day lens height (0.34 m) not
+# even those: it is not seen here, nor was it by the dense rule this replaces (Codex round 4, the pairs at 0.34 m)
+LOW_Z_M = (0.025, 0.055)
 AHEAD_M, HALF_Y_M = 1.60, 0.60  # kept: this far ahead of the lens and to each side of it
 POINTS = 16                  # this many in a 2 x 2 cm block stand in the way (empty: 0 in 376 frames)
 FRAMES = 3                   # ... in this many of the frames
