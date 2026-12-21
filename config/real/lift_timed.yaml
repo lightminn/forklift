@@ -2,15 +2,14 @@
 # Filled by tools/hwday/lift_timed.py from the order sheet's ⑧a branch. Not in vehicle.yaml: the stop records are bound
 # to that file's hash. Heights are metres above the lowest fork position, speeds at up_duty and down_duty.
 schema: lift_timed/1
-measured: false
-up_duty: 0.15           # the press duties the host asks for, and the speeds below were measured at
-down_duty: 0.06
-reverse: false          # true when R1 lowers the forks (the motor wired the other way): no reflash needed
-empty:                  # bare forks
-  up_mps: null
-  down_mps: null
-loaded: null            # with the pallet on: {up_mps, down_mps}; null takes the bare forks' speeds
-start_delay_s: 0.0      # from the press to the first movement
-top_m: null             # the highest fork position
-battery_v: null         # the battery during the measurement; null: no voltage correction
-sink_m_per_min: null    # how far the loaded forks sink by themselves in a minute
+measured: true
+up_duty: 0.6  # the press duties the host asks for, and the speeds below were measured at
+down_duty: 0.6
+reverse: true  # true when R1 lowers the forks (the motor wired the other way): no reflash needed
+empty: {up_mps: 0.06258, down_mps: 0.07051}  # bare forks
+loaded: null  # with the pallet on: {up_mps, down_mps}; null takes the bare forks' speeds
+start_delay_s: 0.0  # from the press to the first movement
+floor_delay_s: 0.32  # more of it, once, when the forks start from the floor (slack wound off there)
+top_m: 0.252  # the highest fork position
+battery_v: 12.05  # the battery during the measurement; null: no voltage correction
+sink_m_per_min: null  # how far the loaded forks sink by themselves in a minute

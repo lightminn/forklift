@@ -12,13 +12,21 @@ import math
 from collections import OrderedDict
 
 from forklift_core.mcu_link.messages import FaultFlag, Mode
-from forklift_core.plant.lift_timed import H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, LiftPress, LiftTimedEstimator
+from forklift_core.plant.lift_timed import (
+    H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, REPORT_GAP_US, LiftPress, LiftTimedEstimator,
+)
 
 AT_GOAL_M = 0.004  # no press for less: a tick's worth of travel either way
 RELEASE_US = 150_000  # H off this long between two presses: the board has had a frame without the bit
 PRESS_US = 3_200_000  # a press asked for this long has ended on the board (its cap is 3 s), seen or not
 EXTRA_PRESSES = 4  # presses the board ended early, over the ones the time needs
 KEEP_STATES = 1000
+# A lowering ends when something holds the motor: the H current stays this high this long. Truck 2026-12-21 at duty 0.6:
+# 0.6 A on the way down (2.4 A for the first 0.1 s), 5.4 A on the floor. Below about duty 0.35 a held motor draws less
+# than this, and the lowering ends by its time.
+HELD_MA = 3000
+HELD_US = 150_000
+SHORT_OF_FLOOR_M = 0.02  # held further above the floor than this and the count's own error: told as a short drive
 
 
 class TimedLift:
@@ -139,14 +147,17 @@ class TimedLift:
         self.short = False
         return {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
                 "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
-                "ended": False}
+                "ended": False, "held_us": None, "seen_us": None}
 
     def _track(self, d: dict, state) -> None:
         """One STATE of the drive under way."""
         if d["ended"]:
             return
         now, on = int(state.mcu_time_us), int(state.duty_e4[H_CHANNEL]) != 0
-        if d["phase"] == "press":
+        if d["phase"] == "press" and d["way"] < 0 and self._held(d, state, on):
+            d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
+            self.short = d["goal"] > 0.0 or self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M
+        elif d["phase"] == "press":
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)
             elif (d["ran"] and not on) or now - d["since_us"] >= PRESS_US:
@@ -159,6 +170,21 @@ class TimedLift:
                 d["ended"] = True
             elif d["presses"] >= d["max"]:
                 d["ended"], self.short = True, True
+
+    @staticmethod
+    def _held(d: dict, state, on: bool) -> bool:
+        """The motor has been held for :data:`HELD_US` by this STATE, on currents measured without a hole."""
+        now, last = int(state.mcu_time_us), d["seen_us"]
+        d["seen_us"] = now
+        if last is None or now - last > REPORT_GAP_US:
+            d["held_us"] = None
+        sensed = not FaultFlag(int(state.fault_flags)) & FaultFlag.CURRENT_SENSE_INVALID  # else the last one, repeated
+        if not on or not sensed or abs(int(getattr(state, "current_ma", (0, 0, 0, 0))[H_CHANNEL])) < HELD_MA:
+            d["held_us"] = None
+            return False
+        if d["held_us"] is None:
+            d["held_us"] = now
+        return now - d["held_us"] >= HELD_US
 
     def step(self, goal_m: float, state, way: int):
         """The frame that takes the forks to ``goal_m`` now, ``(lift_mode, duty)``; None: no press (there, between two,
@@ -176,8 +202,8 @@ class TimedLift:
         if d["phase"] == "release":
             if int(state.duty_e4[H_CHANNEL]) != 0 or now - d["since_us"] < RELEASE_US:
                 return None
-            d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1)
-        return self.press.frame(d["way"])
+            d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1, held_us=None, seen_us=None)
+        return self.press.frame(d["way"], (now - d["since_us"]) * 1e-6)
 
     def done(self, goal_m: float, way: int) -> bool:
         """The drive to ``goal_m`` is over and H is off (``short``: it ended before its time), or none was needed
