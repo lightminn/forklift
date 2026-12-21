@@ -351,6 +351,14 @@ def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
     x, y, yaw = a["truth"]
     summary = {"truth_end": [x, y, yaw], "goals": goals, "events": a["goto_events"], "strict": a["strict"],
                "mcu_stops": a["mcu_stops"], "timing": a["timing"]}
+    recs = a["r"].recs
+    first_stop = next((i for i, rec in enumerate(recs) if rec.get("mcu_mode") == "STOPPING" or rec.get("stop")), None)
+    keep = ("cycle_gap_ms", "teleop_age_ms", "teleop_left_ms", "teleop_client", "stop", "disarm", "phase", "refused",
+            "teleop_refused", "arm", "mcu_mode", "events")
+    if first_stop is not None:  # the records before the first stop: why the commands ran out (the demo's own runs)
+        summary["before_stop"] = [{k: rec.get(k) for k in keep if rec.get(k) is not None}
+                                  for rec in recs[max(0, first_stop - 60):first_stop + 3]]
+        summary["rec_keys"] = sorted(recs[first_stop].keys())
     if goals and goals[-1].get("target"):
         g = goals[-1]["target"]  # the snapped goal the client drove to
         summary["truth_error_m"] = math.hypot(x - g[0], y - g[1])
