@@ -156,3 +156,13 @@ def test_what_does_not_settle_it_is_refused(site, pick, heights):
     assert tool.main([str(rec), "--yaml", str(out), "--pick", pick, "--height-cm", heights, "--load", "empty",
                       "--write"]) == 2
     assert out.read_text() == before
+
+
+def test_a_press_with_the_soft_start_has_the_duty_it_reached(tmp_path):
+    rows = [{"t": "state", "boot_id": 3, "mcu_time_us": 10_000 * i, "battery_adc": None, "current_ma": None,
+             "duty_e4": [0, 0, 0, min(8000, 3500 + 100 * i)]} for i in range(60)]
+    rec = tmp_path / "teleop.jsonl"
+    rec.write_text("\n".join(json.dumps(r) for r in rows))
+    assert [p.duty for p in tool.load_presses([rec])] == [0.8]
+    rec.write_text("\n".join(json.dumps(r) for r in rows[:46]))  # let go just after it got there
+    assert [p.duty for p in tool.load_presses([rec])] == [0.8]

@@ -1,5 +1,6 @@
 """The lift's height from its drive time (docs/plans/2026-12-17-lift-by-drive-time.md 3)."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -197,3 +198,17 @@ def test_the_file_gives_a_table_or_none_until_it_is_measured():
 def test_a_bad_file_is_an_error(over):
     with pytest.raises(ValueError):
         parse_lift_timed(yaml_text(**over))
+
+
+def test_a_soft_start_is_the_tables_duty_and_a_press_that_never_gets_there_is_not():
+    press = LiftPress(up_duty=0.8, down_duty=0.06)
+    assert [press.frame(1, s)[1] for s in (0.0, 0.2, 0.45, 2.0)] == pytest.approx([0.35, 0.55, 0.8, 0.8])
+    assert press.frame(1) == ("raise", 0.8) and press.frame(-1, 0.0) == ("lower", 0.0)
+    assert LiftPress(up_duty=0.2).frame(1, 0.0) == ("raise", 0.2)
+    est, b = made(0.0, table=replace(TABLE, up_duty=0.8))
+    for i in range(100):
+        b.run(min(8000, 3500 + 100 * i), 0.01)
+    assert not est.duty_differs
+    est, b = made(0.0, table=replace(TABLE, up_duty=0.8))
+    b.run(5000, 1.0)
+    assert est.duty_differs

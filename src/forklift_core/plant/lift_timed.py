@@ -24,6 +24,12 @@ VOLTS_RATIO = (0.7, 1.3)  # a battery reading outside this is no battery of this
 
 BOARD_DOWN_DUTY = 0.06  # the board's own lowering duty (board_config.c lift_lower): asked for as 0, it keeps the board's
 # bottom-current stop, which a duty given by the host does without
+# A press's soft start (lead 2026-12-21; a step to duty 0.5 once reset the Jetson, bench 2026-11-30): a larger duty is
+# asked for from here up, in the DRIVEs, by the console and the autonomous loop alike -- the measured start delay has it
+# in. It softens the start only: a stalled motor still draws its stall current at the duty reached.
+PRESS_SOFT_DUTY = 0.35
+PRESS_RAMP_PER_S = 1.0  # bench_limits.HOLD_SLEW_DEFAULT's rate
+RAMP_LATE_S = 0.2  # how far a report may lag the ramp and still be a soft start
 
 
 @dataclass(frozen=True)
@@ -34,13 +40,14 @@ class LiftPress:
     down_duty: float = BOARD_DOWN_DUTY
     reverse: bool = False  # the motor is wired the other way: up is the board's lowering
 
-    def frame(self, direction: int) -> tuple[str, float]:
-        """``(lift_mode, duty)`` of the port's command that moves the forks up (+1) or down (-1)."""
+    def frame(self, direction: int, held_s: float = math.inf) -> tuple[str, float]:
+        """``(lift_mode, duty)`` of the port's command that moves the forks up (+1) or down (-1), ``held_s`` into the
+        press."""
         duty = self.up_duty if direction > 0 else self.down_duty
         mode = "raise" if (direction > 0) != self.reverse else "lower"
         if direction < 0 and not self.reverse and duty == BOARD_DOWN_DUTY:
             return mode, 0.0
-        return mode, duty
+        return mode, min(duty, PRESS_SOFT_DUTY + PRESS_RAMP_PER_S * max(0.0, held_s))
 
 
 @dataclass(frozen=True)
@@ -116,8 +123,11 @@ class LiftTimedEstimator:
         """One STATE, every one of them in order; the height at that STATE."""
         duty = int(state.duty_e4[H_CHANNEL]) * self.duty_sign
         way = (duty > 0) - (duty < 0)
-        if way and abs(abs(duty) - 1e4 * (self.table.up_duty if way > 0 else self.table.down_duty)) > DUTY_TOL_E4:
-            self.duty_differs = True
+        if way:
+            want = self.table.up_duty if way > 0 else self.table.down_duty
+            soft = PRESS_SOFT_DUTY + PRESS_RAMP_PER_S * max(0.0, self._press_us * 1e-6 - RAMP_LATE_S)
+            if not 1e4 * min(want, soft) - DUTY_TOL_E4 <= abs(duty) <= 1e4 * want + DUTY_TOL_E4:
+                self.duty_differs = True
         boot, now = int(state.boot_id), int(state.mcu_time_us)
         arm = int(state.arm_gen)
         last, self._last = self._last, (boot, now, way, arm)

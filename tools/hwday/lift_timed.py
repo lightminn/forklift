@@ -84,7 +84,7 @@ def load_presses(paths, *, duty_sign: int = 1, scale=None) -> list[Press]:
         volts = [v for r in run if scale is not None and (v := battery_volts(r.get("battery_adc"), scale)) is not None]
         out.append(Press(index=len(out), t_s=(int(run[0]["mcu_time_us"]) - t0) * 1e-6,
                          way=1 if run[0]["duty_e4"][H] * duty_sign > 0 else -1, driven_s=driven,
-                         duty=abs(statistics.median(r["duty_e4"][H] for r in run)) / 1e4,
+                         duty=max(abs(r["duty_e4"][H]) for r in run) / 1e4,  # reached after the soft start
                          current_ma=statistics.median(amps) if amps else None,
                          battery_v=statistics.median(volts) if volts else None))
 

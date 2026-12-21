@@ -177,7 +177,7 @@ class TimedLift:
             if int(state.duty_e4[H_CHANNEL]) != 0 or now - d["since_us"] < RELEASE_US:
                 return None
             d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1)
-        return self.press.frame(d["way"])
+        return self.press.frame(d["way"], (now - d["since_us"]) * 1e-6)
 
     def done(self, goal_m: float, way: int) -> bool:
         """The drive to ``goal_m`` is over and H is off (``short``: it ended before its time), or none was needed
