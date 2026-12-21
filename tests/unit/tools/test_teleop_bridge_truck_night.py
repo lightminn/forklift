@@ -65,6 +65,14 @@ def test_a_degrade_bridge_shows_obstacles_by_default_and_the_switch_turns_the_st
     assert not tb.Bridge(NoDevice(), safety_watch=False).core.obstacle_advisory  # outside DEGRADE: never
 
 
+def test_a_hand_driven_survey_only_shows_obstacles_and_the_explorer_never_does():
+    assert tb.Bridge(NoDevice(), safety_watch=False, survey_advisory=True).core.survey_advisory
+    assert not tb.Bridge(NoDevice(), safety_watch=False, survey_advisory=True, degrade=True).core.survey_advisory
+    src = (REPO / "tools/teleop_bridge.py").read_text(encoding="utf-8")
+    assert "by_hand = surveying and not args.survey_explore and not args.obstacle_stop" in src
+    assert "survey_advisory=by_hand" in src
+
+
 def test_the_top_line_names_an_advisory_obstacle_only_while_armed():
     b = tb.Bridge(NoDevice(), safety_watch=False, degrade=True)
     b.core._last_cycle_ns = 5  # noqa: SLF001

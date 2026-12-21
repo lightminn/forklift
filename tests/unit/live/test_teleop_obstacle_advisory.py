@@ -67,6 +67,33 @@ def test_without_degrade_the_obstacle_still_stops():
     assert not r.nonzero_sent() and not r.bridge.obstacle_advisory
 
 
+def survey_rig(floor, advisory=True):
+    r = Rig(floor=floor, bridge_kw={"survey_advisory": advisory})
+    r.to_teleop()
+    r.arm()
+    return r
+
+
+@pytest.mark.parametrize("why", ["unknown", "occupied", "limit", "moving_fast"])
+def test_a_survey_driven_by_hand_shows_the_obstacle_and_goes_on(why):
+    """Truck day 2026-12-21: unseen cells held a non-DEGRADE survey at 0 both ways."""
+    r = survey_rig(Floor(why, 0.0))
+    r.run(40, teleop=FWD)
+    assert r.nonzero_sent() and r.bridge.advisory_now() == why
+    assert r.bridge.permit_view()["reason"] == f"advisory:{why}"
+    r = survey_rig(Floor(why, 0.0), advisory=False)
+    r.run(30, teleop=FWD)
+    assert not r.nonzero_sent() and r.bridge.advisory_now() is None
+
+
+@pytest.mark.parametrize("why", ["scan_stale", "no_scan", "sensor_silent:lidar", "state_delay_over_budget",
+                                 "synthetic_scan", "layer_pending"])
+def test_a_survey_driven_by_hand_still_holds_without_a_judgement(why):
+    r = survey_rig(Floor(why, 0.0))
+    r.run(30, teleop=FWD)
+    assert not r.nonzero_sent() and r.bridge.advisory_now() is None
+
+
 @pytest.mark.parametrize("above", ["state_delay_over_budget", "synthetic_scan"])
 def test_the_stops_above_the_cap_stay(above):
     r = armed(rig(Floor(above, 0.0), advisory=True))

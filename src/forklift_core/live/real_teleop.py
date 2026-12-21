@@ -857,7 +857,7 @@ class TeleopBridge:
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
-                 obstacle_advisory: bool = False,
+                 obstacle_advisory: bool = False, survey_advisory: bool = False,
                  lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
                  lift_lower_calibration: int | None = None, lift_press=None, raw_of=None, handover=None) -> None:
         self.link, self.arbiter = link, link.a
@@ -931,6 +931,9 @@ class TeleopBridge:
         # cap is shown (advisory:<why>), never cut; off keeps plan 2.6/2.8 (the obstacle stops, a later unjudgeable
         # permit halves the cap)
         self.obstacle_advisory = bool(obstacle_advisory) and self.degrade
+        # a survey a person drives (truck day 2026-12-21: unseen cells held the truck both ways): the same rule outside
+        # DEGRADE -- a judged obstacle is shown, the command cap stays; what cannot be judged still holds at 0
+        self.survey_advisory = bool(survey_advisory) and not self.degrade
         self._advisories: dict[int, tuple[int | None, str]] = {}  # direction -> (cycle, reason) shown, not obeyed
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
@@ -1171,7 +1174,8 @@ class TeleopBridge:
         return t is not None and t.get("drive_input_released") is True
 
     def _permit(self, curvatures, direction, check_speed):
-        """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
+        """The floor permit as the session reads it: unchanged without DEGRADE (a hand-driven survey shows a judged
+        obstacle instead of obeying it, ``survey_advisory``); in DEGRADE (plan 2.6, 2.8) a permit
         that cannot be judged gives the operator's cap -- half of it, and the obstacle's reason kept, when it
         follows a layer zero in that direction while the same drive input is still held."""
         lim, why = self.floor_permit(curvatures, direction, check_speed)
@@ -1180,7 +1184,17 @@ class TeleopBridge:
             # (Codex item 20 r1 P2-2)
             lim, why = 0.0, "lidar_off"
         if not self.degrade:
-            return lim, why
+            if not self.survey_advisory:
+                return lim, why
+            cap = self._teleop_cap_mps(direction)
+            self._advisories.pop(direction, None)
+            self._permit_last = why
+            if lim >= cap or not (why == "ok" or why in OBSTACLE_REASONS):
+                return lim, why
+            if why != "ok":  # a clear layer's own slow-down: nothing to show, as in DEGRADE
+                self._permit_last = f"advisory:{why}"
+                self._advisories[direction] = (self._last_cycle_ns, why)
+            return max(cap, float(check_speed)), self._permit_last
         released = self._input_released()
         if released:
             self._latch.clear()
