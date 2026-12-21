@@ -8,6 +8,7 @@ import { shownMode } from "./placement.js";
 import { summarize } from "./summary.js";
 import { bypassBanner } from "./realstatus.js";
 import { poseSourceChip } from "./sitemap.js";
+import { batteryChip } from "./battery.js";
 import { capView, partsRows, sessionLines } from "./parts.js";
 import { surveyCard } from "./survey.js";
 import { bayCheckKey, candidateButtons, placeActions, relocActions, relocOf, relocSummary } from "./reloc.js";
@@ -417,8 +418,17 @@ export function render(m) {
   $("r-v").textContent = Number.isFinite(st.rear_axle_speed_mps) ? st.rear_axle_speed_mps.toFixed(2) : "—";
   $("r-st").textContent = st.steering_rad ? deg(st.steering_rad[0]) : "—";
   $("r-lift").textContent = Number.isFinite(st.lift_m) ? Math.round(st.lift_m * 1000) : "—";
-  // battery plan 3: shown only where the back end sends it (the real teleop bridge); no threshold, no colour
+  // battery plan 3: shown only where the back end sends it (the real teleop bridge); low is a colour, never a stop
   const bat = st.battery;
+  const batEl = $("bat-chip");
+  const batView = batteryChip(bat, batEl.dataset.low === "1");
+  batEl.hidden = !batView;
+  if (batView) {
+    chip(batEl, batView.tone, batView.text);
+    batEl.title = batView.title;
+    batEl.dataset.low = batView.low ? "1" : "";
+    $("r-bat-state").textContent = batView.text.replace("배터리 ", "");
+  }
   $("ro-bat").hidden = !bat;
   if (bat) {
     $("r-bat").textContent = Number.isFinite(bat.v) ? bat.v.toFixed(1) : "—";

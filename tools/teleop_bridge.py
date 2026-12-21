@@ -284,7 +284,8 @@ class Bridge:
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
                  survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
                  loaded=None, record_min_free_b: int | None = None, record_dir=None, disk_free=None,
-                 disk_period_s: float = 1.0, obstacle_advisory: bool = True, handover=None, hub_wait: bool = False):
+                 disk_period_s: float = 1.0, obstacle_advisory: bool = True, handover=None, hub_wait: bool = False,
+                 survey_advisory: bool = False):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -432,6 +433,7 @@ class Bridge:
                                     safety_watch=SafetyWatch(load_watch_config(SAFETY_WATCH_YAML),
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
+                                    survey_advisory=survey_advisory,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
                                         "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle),
                                         "obstacle_advisory": obstacle_advisory,
@@ -1163,7 +1165,7 @@ class Bridge:
     CLEAR_JUDGE_NS = 100_000_000
 
     def _advisory(self) -> str | None:
-        """The obstacle the DEGRADE session only shows (``advisory:<why>``), while the truck is armed."""
+        """The obstacle a DEGRADE or hand-driven survey session only shows (``advisory:<why>``), while armed."""
         return self.core.advisory_now() if self.core.phase == rt.READY else None
 
     def _clear_answer(self, st) -> str | None:
@@ -1781,8 +1783,9 @@ def _main(argv, stop_asked: dict) -> int:
                     help="the session as before parts could go missing (docs/plans/2026-12-04-teleop-degraded-parts.md:"
                          " every part required; a survey always drives this way)")
     ap.add_argument("--obstacle-stop", action="store_true",
-                    help="DEGRADE: a judged obstacle stops the truck (plan 2.6, 2.8) instead of only being shown -- the "
-                         "default since 2026-12-08 is the person's judgement first (user)")
+                    help="DEGRADE and a survey driven by hand: a judged obstacle stops the truck (plan 2.6, 2.8) "
+                         "instead of only being shown -- the default since 2026-12-08 is the person's judgement first "
+                         "(user); a --survey-explore session always stops")
     ap.add_argument("--duty-cap", type=float, default=rt.DUTY_CAP_DEFAULT,
                     help=f"DEGRADE: the open-loop duty cap at start ({rt.DUTY_CAP_RANGE[0]}-{rt.DUTY_CAP_RANGE[1]}, "
                          f"default {rt.DUTY_CAP_DEFAULT}; the console changes it)")
@@ -2012,6 +2015,8 @@ def _main(argv, stop_asked: dict) -> int:
                 lidar_note = "socket_bind_failed"
                 if record is not None:
                     record.put_row({"t": "lidar_unconfigured", "why": lidar_note, "detail": str(exc)})
+        # the person at the controls of a survey judges the obstacles; the explorer and a profile have no such person
+        by_hand = surveying and not (args.survey_explore or args.profile or args.obstacle_stop)
         if scan_sock is not None:
             import bridge_scan
 
@@ -2028,7 +2033,7 @@ def _main(argv, stop_asked: dict) -> int:
                            else scan_vehicle.teleop_speed_limit_mps),
                 accel_mps2=float(loaded.params.axle_accel_mps2),
                 allow_synthetic=synthetic is not None, degrade=degrade,
-                advisory_only=bool(degrade) and not args.obstacle_stop)
+                advisory_only=bool(degrade) and not args.obstacle_stop, by_hand=by_hand)
         # the link's clock (hostclock, v3): MONOTONIC stamps that keep their RAW twins for the delay bound and the rate
         # guard -- the link and the Bridge share the one instance, so every receipt and write stamp has its twin
         # A --bench model's MCU clock follows this host's MONOTONIC (mcu_model.c), so there the "RAW" twin is MONOTONIC
@@ -2045,8 +2050,10 @@ def _main(argv, stop_asked: dict) -> int:
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded,
-                        obstacle_advisory=not args.obstacle_stop,
+                        obstacle_advisory=not args.obstacle_stop, survey_advisory=by_hand,
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None)
+        if bridge.core.survey_advisory:
+            bridge.start_notes.append("장애물 판정은 표시만 · 멈추지 않음(사람 판단)")
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:
             # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the

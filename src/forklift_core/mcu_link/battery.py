@@ -2,8 +2,7 @@
 
 The board sends PC5's averaged 16-bit ADC counts. The divider and the reference live in ``config/real/battery.yaml``
 (board constants, not measured until a multimeter check), outside every file a binding hashes, so correcting them
-invalidates nothing and needs no reflash. Display only: no threshold, no warning (the battery's specification is not
-known)."""
+invalidates nothing and needs no reflash. Display only: ``low_v`` colours the console's chip and stops nothing."""
 
 from __future__ import annotations
 
@@ -22,6 +21,7 @@ class BatteryScale:
     adc_vref_v: float
     adc_full_scale: int
     measured: bool
+    low_v: float | None = None  # below it the console's battery chip turns red; nothing stops
 
 
 def load_battery_scale(path: Path | str = BATTERY_YAML) -> BatteryScale:
@@ -50,7 +50,11 @@ def _parse(text: str, path) -> BatteryScale:
     measured = provenance.get("measured") if isinstance(provenance, dict) else None
     if not isinstance(measured, bool):
         raise ValueError(f"{path}: provenance.measured must be true or false")
-    return BatteryScale(ratio, vref, full, measured)
+    low = data.get("low_v")
+    if low is not None and not (isinstance(low, (int, float)) and not isinstance(low, bool) and math.isfinite(low)
+                                and low > 0.0):
+        raise ValueError(f"{path}: low_v must be a number of volts or null")
+    return BatteryScale(ratio, vref, full, measured, None if low is None else float(low))
 
 
 def battery_volts(raw: int | None, scale: BatteryScale) -> float | None:
@@ -62,6 +66,6 @@ def battery_volts(raw: int | None, scale: BatteryScale) -> float | None:
 
 
 def battery_view(raw: int | None, scale: BatteryScale | None) -> dict:
-    """The console's ``battery`` field: volts (None: no value) and whether the scale was measured."""
-    return {"v": None if scale is None else battery_volts(raw, scale), "raw": raw,
+    """The console's ``battery`` field: volts (None: no value), whether the scale was measured, and the low line."""
+    return {"low_v": None if scale is None else scale.low_v, "v": None if scale is None else battery_volts(raw, scale), "raw": raw,
             "measured": bool(scale.measured) if scale is not None else False}

@@ -226,6 +226,7 @@ class ScanPermit:
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
                  allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
                  worker=None, accel_mps2: float = 0.8, advisory_only: bool = False,
+                 by_hand: bool = False,
                  raw_link: bool = False) -> None:
         """``raw_link``: the delay bounds come converted from the RAW clock (the teleop CLI's PairClock), so the
         file's STATE delay budget is used as ``hostclock.mono_budget_s`` -- it still judges the RAW bound, and the
@@ -287,6 +288,9 @@ class ScanPermit:
         # limit and a scan is placed however fast the truck moves or turns -- the grid is the display and the
         # advisory, drawn at the table's speed (at 0.5 m/s the table's v dt left no FREE cell within 3 m)
         self.advisory_only = bool(advisory_only) and bool(degrade)
+        # a survey driven by hand: the grid is shown only there too, so a scan is placed at any speed or turn (else a
+        # full-lock turn's refused scans end in sensor_silent and a stop); the command cap stays the table's
+        self.place_any_motion = self.advisory_only or bool(by_hand)
         v_tab = min(self.v_max, V_TABLE_MPS)
         self.timing = {"dt_s": dt, "d_e_m": v_tab * dt, "d_psi_rad": v_tab * kappa * dt,
                        "v_max_mps": self.v_max, "v_table_mps": v_tab, "kappa_max_inv_m": kappa,
@@ -660,7 +664,7 @@ class ScanPermit:
             bound = self._yaw_rate_bound(t_scan, t_recv)
             if bound is None:
                 why = "motion_uncovered"
-            elif self.advisory_only:
+            elif self.place_any_motion:
                 why = None  # the display and the advisory only: placed at any speed or turn
             elif bound[0] > self.timing["v_table_mps"] + 1e-9:
                 why = "moving_fast"

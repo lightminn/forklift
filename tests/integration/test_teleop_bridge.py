@@ -1036,7 +1036,8 @@ def test_the_cli_runs_against_the_model_records_and_disarms_at_the_end(mcu_model
         # battery plan 3 (Codex r1 P3): the scale the screen used, so a later correction leaves the old volts recoverable
         bat = rows[0]["battery"]
         assert bat["sha256"] == hashlib.sha256(tb.BATTERY_YAML.read_bytes()).hexdigest()
-        assert bat["scale"] == {"divider_ratio": 11.0, "adc_vref_v": 3.3, "adc_full_scale": 65535, "measured": False}
+        assert bat["scale"] == {"divider_ratio": 11.0, "adc_vref_v": 3.3, "adc_full_scale": 65535, "measured": False,
+                                "low_v": 11.3}
         assert rows[-1]["t"] == "footer" and rows[-1]["dropped"] == 0 and rows[-1]["write_errors"] == 0
         states = [i for i, r in enumerate(rows) if r.get("t") == "state"]
         cycles = [i for i, r in enumerate(rows) if "t" not in r]
@@ -1245,4 +1246,4 @@ def test_the_state_carries_the_battery_reading_for_display_only(run):
     r.to_ready()
     r.cycles(10)
     assert r.b.host.state.battery_adc == 0
-    assert r.c.states[-1]["battery"] == {"v": None, "raw": 0, "measured": False}
+    assert r.c.states[-1]["battery"] == {"low_v": 11.3, "v": None, "raw": 0, "measured": False}

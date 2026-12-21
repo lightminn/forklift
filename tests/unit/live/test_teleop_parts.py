@@ -162,15 +162,72 @@ def test_polarity_is_judged_in_vehicle_forward_terms_with_duty_sign():
 
 
 def test_a_reversed_wheel_is_missing_after_k_pol_counts_past_the_settle_time():
-    tr = MtTracker(PartsConfig())
+    tr = MtTracker(PartsConfig(k_pol=90))
     c = observed(tr)
     # R counts backwards under a forward duty; within the 0.5 s settle nothing is judged
     cl, cr = drive(tr, 30, 530, 30, -30, 800, 800, c=c)
     assert tr.status(1).state == "ok"
-    tr.on_state(state(540, cl + 30, cr - 30, 800, 800))  # the first pair after 30 ms + 0.5 s: 30 counts >= 20
+    cl, cr = drive(tr, 540, 550, 30, -30, 800, 800, c=(cl + 30, cr - 30))  # the first pairs after it: 60 counts
+    assert tr.status(1).state == "ok"
+    tr.on_state(state(560, cl + 30, cr - 30, 800, 800))
     assert tr.status(1).state == "missing" and tr.status(1).reason == "polarity"
     assert tr.status(0).state == "ok"
-    assert tr.view()["wheels"][1]["opposite_counts"] >= 20
+    assert tr.view()["wheels"][1]["opposite_counts"] >= 90
+
+
+@pytest.mark.parametrize("step", [84, 167, 626])  # 0.02, 0.04, 0.15 m/s at 327680 counts a turn, a 0.125 m wheel
+def test_a_reversed_wheel_is_found_by_the_first_state_past_the_threshold(step):
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 530, step, -step, 800, 800, c=c)
+    n = -(-PartsConfig().k_pol // step)  # judged increments to reach it
+    cl, cr = drive(tr, 540, 530 + 10 * (n - 1), step, -step, 800, 800, c=(cl + step, cr - step))
+    assert tr.status(1).state == "ok"
+    tr.on_state(state(530 + 10 * n, cl + step, cr - step, 800, 800))
+    assert tr.status(1).reason == "polarity" and tr.status(0).state == "ok"
+
+
+def test_a_wheel_that_sticks_and_rocks_back_on_its_way_forward_keeps_its_polarity():
+    """The truck at 0.04 m/s (2026-12-21): slips forward, sticks, rocks back some tens of counts, again and again."""
+    tr = MtTracker(PartsConfig())
+    cl, cr = observed(tr)
+    t = 30
+    for _ in range(200):  # 200 x 60 counts back: far over ``k_pol`` altogether, each far below it
+        for step in (150, 150, 0, -40, -20, 0):
+            cl, cr = cl + step, cr + step
+            tr.on_state(state(t, cl, cr, 600, 600))
+            t += 10
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+    assert tr.view()["wheels"][1]["opposite_total"] >= 10000
+
+
+# The truck coming to a stop (2026-12-21, the bridge's record of 17:09, 865 s in): counts a 10 ms STATE while the forward
+# duty still ramped down from 0.045, and the wheels, stopped, rocked back.
+STOP_L = (146, 67, 6, -1, 0, 0, 0, 0, 0, 0, -3, 0, 0, 0, 0, -1, -11, -16, -11, -5, -3, -5, -9, -15, -11, -4, -1, -2,
+          0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -2, -2, -2, -9, -12, -9, -5, -5, -5, -5, -1, -1, 0, -3, -6, -6, -5, -5,
+          -7, -6, -4, -2, -1, -1, 0, -1, 0, -1, 0, 0, 0, 0, 0, -1)
+STOP_R = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -2, 0, 0, 0, 0, 0, -4, -1, 0, 0, -1, -3, -15, -24, -16, -1, 0, 0, 0, 0, 0, 0,
+          0, 0, 0, 0, -4, -5, -4, -1, -1, 0, -7, -10, -6, -1, -3, -5, -3, -1, 0, 0, -4, -6, -5, -2, -2, -5, -4, -2, 0,
+          0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0)
+
+
+def test_the_trucks_own_stop_keeps_both_wheels():
+    tr = MtTracker(PartsConfig(duty_sign=(1, -1)))
+    cl, cr = drive(tr, 30, 1030, 150, 150, 448, -509, c=observed(tr))
+    for i, (left, right) in enumerate(zip(STOP_L, STOP_R, strict=True)):
+        cl, cr = cl + left, cr + right
+        tr.on_state(state(1040 + 10 * i, cl, cr, 263, -299))
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+    assert min(w["opposite_total"] for w in tr.view()["wheels"]) > 100  # the old limit was 20
+
+
+def test_rolling_back_farther_than_it_went_forward_is_a_reversed_wheel():
+    """Forward counts taken off never go below zero: a long way forward does not buy a long way back."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 2030, 260, 260, 800, 800, c=c)
+    drive(tr, 2040, 2150, 0, -200, 800, 800, c=(cl, cr))
+    assert tr.status(1).reason == "polarity"
 
 
 def test_coasting_after_a_reversal_is_not_a_polarity_fault():

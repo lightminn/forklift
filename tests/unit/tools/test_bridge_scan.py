@@ -417,10 +417,10 @@ def test_the_console_anchor_follows_a_restart_until_the_first_arm_and_every_hist
     assert w.permit.restarts == 2 and w.permit.anchor == retaken and w.permit.anchor_restarts == 1
 
 
-def turning(q, speed, *, steer_ok=True, n=25):
+def turning(q, speed, *, steer_ok=True, n=25, **kw):
     """A World whose STATEs carry steering ``q`` while the wheels roll at ``speed`` (straight-line counts: only the
     speed and the steering matter to the yaw-rate gate)."""
-    w = World()
+    w = World(**kw)
     w.step(30)  # past the first STATE's window (it has no earlier STATE: its speed bound is v_max)
     used = w.permit.status()["scans_used"]
     for _ in range(n):
@@ -448,6 +448,15 @@ def test_a_scan_is_placed_unless_the_truck_turns_faster_than_the_table_allows():
         w, used = turning(q, v)
         assert (used > 0) == placed, (q, v, used, w.permit.status()["dropped"])
         assert (w.permit.status()["dropped"].get("turning_fast", 0) > 0) == (not placed), (q, v)
+
+
+def test_a_survey_driven_by_hand_places_the_scans_of_a_full_lock_turn():
+    """Codex survey-advisory r1 P2-5: refused, they ended in sensor_silent and a stop within half a second. The
+    command cap stays the judging permit's."""
+    w, used = turning(VEH.steering.angle_range[1], 0.15, by_hand=True)
+    assert used > 0 and not w.permit.status()["dropped"].get("turning_fast")
+    assert not str(w.ask()[1]).startswith("sensor_silent")
+    assert w.permit.command_cap_mps() == pytest.approx(World().permit.command_cap_mps())
 
 
 def test_the_yaw_rate_is_bounded_only_over_continuous_readable_states():
