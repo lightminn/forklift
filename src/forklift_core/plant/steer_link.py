@@ -69,6 +69,19 @@ def reach_curvature(link: SteerLink, q_max: float, wheelbase_m: float) -> float:
     return max(0.0, math.tan(wheel) / wheelbase_m)
 
 
+def middle(link: SteerLink, q: float) -> float:
+    """The middle of the band at q: the wheel when the side it rests on is not known."""
+    return 0.5 * (link.branch(0, q) + link.branch(1, q))
+
+
+def wheel_curvature_band(link: SteerLink, q: float, wheelbase_m: float) -> tuple[float, float]:
+    """The curvatures the wheels may hold at the motor angle q: both branches, widened by the table's uncertainty
+    (GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD) -- what the strict permit's arcs must cover (plan D6, Codex BC r1 P1-4)."""
+    ks = [math.tan(w * g + o) / wheelbase_m for b in (0, 1) for w in (link.branch(b, q),)
+          for g in (1.0 - GAIN_UNCERTAINTY, 1.0 + GAIN_UNCERTAINTY) for o in (-OFFSET_UNCERTAINTY_RAD, OFFSET_UNCERTAINTY_RAD)]
+    return min(ks), max(ks)
+
+
 def load(path: Path | str = DEFAULT_PATH) -> SteerLink:
     doc = yaml.safe_load(Path(path).read_text())
     if doc.get("unit") != "deg":
@@ -106,8 +119,9 @@ class ClientSteer:
 
     def observe(self, q: float) -> None:
         q = float(q)
-        # the side it rests on is unknown at the start: the down branch (as the MCU model's --steer-link starts)
-        self.wheel = self.link.branch(1, q) if self.wheel is None else self.link.step(self.wheel, q)
+        # the side it rests on is unknown at the start: the middle of the band (the smallest worst error; the first
+        # turn past the band's width puts it on a branch) (Codex BC r1 P2-14)
+        self.wheel = middle(self.link, q) if self.wheel is None else self.link.step(self.wheel, q)
         self.q = q
 
     def curvature(self) -> float | None:

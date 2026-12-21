@@ -43,7 +43,9 @@ class Goal:
     xy: list
     yaw: float | None  # None: a plain click (no heading asked)
     setter: str  # the client id of the page that pressed [이동]
+    setter_conn: str | None = None  # ... and its connection: a new connection of that id is not the pressing page
     confirmed: bool = False
+    confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
     watch_mono: float | None = None
     handed: bool = False  # the goto client took the lease for it
@@ -55,28 +57,49 @@ class GotoSession:
         self.zone = [float(v) for v in zone]
         self._token = str(child_token)
         self.child: str | None = None  # the client id the token was last seen from
+        self.child_conn: str | None = None  # ... and its connection (a new connection of that id must show the token)
+        self.used_ids: set[str] = set()  # a goal id is used once (a confirm names the goal it confirms, Codex BC r1)
         self.localize: dict | None = None
         self.snap: dict | None = None
         self.goal: Goal | None = None
         self.status: dict | None = None
         self.ended: dict | None = None  # the last goal's end (why), shown until the next goal
         self.events: list[dict] = []
+        # the bridge's: both wheel encoders measured (a DEGRADE session's MTs seen turning); the strict permit gives the
+        # client no speed without them, so the truck is not handed over before (Codex BC r1 P1-5)
+        self.wheels_ok = lambda: True
 
     # ------------------------------------------------------------------ who
     def _is_child(self, msg) -> bool:
         tok = msg.get("child_token")
         return isinstance(tok, str) and hmac.compare_digest(tok, self._token)
 
-    def taker_ok(self, client_id: str) -> bool:
-        return self.child is not None and client_id == self.child
+    def taker_ok(self, client_id: str, arbiter=None) -> bool:
+        """The goto client: the token's client id on the connection the token was last shown from."""
+        if self.child is None or client_id != self.child:
+            return False
+        return arbiter is None or arbiter.conns.get(client_id) == self.child_conn
 
-    def handoff_ok(self) -> bool:
+    def handoff_ok(self, client_id: str | None = None, arbiter=None) -> bool:
+        """The truck may be handed over: the goal's snap found a spot, the client stands localized in the zone, a moved
+        snap was pressed twice. With the arbiter's view (at the release): released by the page that set the goal, on
+        the connection it set it from, with no STOP since (Codex BC r1 P1-2, P2-10)."""
         g, s, loc = self.goal, self.snap, self.localize
         if g is None or s is None or loc is None or s.get("goal_id") != g.goal_id or s.get("pose") is None:
             return False
-        if loc.get("status") != "accepted" or loc.get("in_zone") is not True:
+        if loc.get("status") != "accepted" or loc.get("in_zone") is not True or not self.wheels_ok():
             return False
-        return bool(g.confirmed or not s.get("confirm"))
+        if client_id is not None and client_id != g.setter:
+            return False
+        if arbiter is not None and (arbiter.stops != g.stops_at_set or arbiter.conns.get(g.setter) != g.setter_conn):
+            return False
+        if arbiter is not None and not self.child_here(arbiter):
+            return False  # the goto client gone: nobody would take the truck (Codex BC r2 P1-9)
+        return bool((g.confirmed and g.confirmed_pose == s["pose"]) or not s.get("confirm"))
+
+    def child_here(self, arbiter) -> bool:
+        return (self.child is not None and self.child in arbiter.clients
+                and arbiter.conns.get(self.child) == self.child_conn)
 
     # ------------------------------------------------------------------ requests
     def request(self, kind: str, msg: dict, now_mono: float, client_id: str, arbiter) -> tuple:
@@ -85,9 +108,12 @@ class GotoSession:
         if not self._is_child(msg):
             return "not_goto_client", {}
         if kind == "goto_localize":
-            if self.child != client_id and arbiter.lease_handoff == "goto":
+            if msg.get("map_id") != self.map_id:
+                return "wrong_map", {}  # a client of another map (plan D5: bound to the bridge's map_id)
+            conn = arbiter.conns.get(client_id)
+            if (self.child, self.child_conn) != (client_id, conn) and arbiter.lease_handoff == "goto":
                 return "goto_busy", {}  # another connection drives under the token: no rebinding mid-drive
-            self.child = client_id
+            self.child, self.child_conn = client_id, conn
             return self._localize(msg)
         # goto_status: the goto lease's holder only
         if not (arbiter.lease is not None and arbiter.lease.client_id == client_id and arbiter.lease_handoff == "goto"):
@@ -100,12 +126,23 @@ class GotoSession:
             return "invalid", {}
         if arbiter.lease_handoff == "goto" or arbiter.handoff == "goto":
             return "goto_running", {}  # the truck is (being) handed over: a new goal after it stops
-        if self.goal is not None and self.goal.goal_id == gid and msg.get("confirm") is True:
-            self.goal.confirmed = True  # the second press on a moved goal (plan D4)
-            self.goal.setter, self.goal.watch_mono = client_id, now_mono
+        conn = arbiter.conns.get(client_id)
+        if msg.get("confirm") is True:
+            # the second press on a moved goal (plan D4): of the goal and the snap the page showed (Codex BC r1 P1-3)
+            g, sn = self.goal, self.snap
+            shown = _pose(msg.get("snap_pose"))
+            if g is not None and (client_id != g.setter or conn != g.setter_conn):
+                return "not_goal_setter", {}  # only the page that set the goal confirms it (Codex BC r2 P1-2)
+            if g is None or g.goal_id != gid or sn is None or sn.get("goal_id") != gid or sn.get("pose") is None \
+                    or shown is None or max(abs(a - b) for a, b in zip(shown, sn["pose"], strict=True)) > 1e-6:
+                return "stale_snap", {}
+            g.confirmed, g.confirmed_pose, g.watch_mono = True, list(sn["pose"]), now_mono
             return None, {"goto": self.view()}
-        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, stops_at_set=arbiter.stops,
-                         watch_mono=now_mono)
+        if gid in self.used_ids:
+            return "goal_id_used", {}
+        self.used_ids.add(gid)
+        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn,
+                         stops_at_set=arbiter.stops, watch_mono=now_mono)
         self.snap, self.status, self.ended = None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw})
         return None, {"goto": self.view()}
@@ -125,6 +162,8 @@ class GotoSession:
                          "reason": snap.get("reason") if isinstance(snap.get("reason"), str) else None,
                          "confirm": bool(_finite(moved) and float(moved) > SNAP_CONFIRM_M),
                          "path": self._path(snap.get("path"))}
+            if self.goal.confirmed and self.goal.confirmed_pose != self.snap["pose"]:
+                self.goal.confirmed, self.goal.confirmed_pose = False, None  # another spot: press again (r2 P1-2)
         return None, {}
 
     @staticmethod
@@ -163,13 +202,17 @@ class GotoSession:
             self._end(now_mono, "stopped", arbiter.stopped_for)
             return None
         live = arbiter.handoff == "goto" or arbiter.lease_handoff == "goto"
+        if arbiter.handoff == "goto" and not self.child_here(arbiter):
+            # handed over to a client that is gone: the handover ends (the STOP clears it, Codex BC r2 P1-9)
+            self._end(now_mono, "stopped", "goto_client_gone")
+            return "goto_client_gone"
         if g.handed and not live:
             # the client gave the truck back (arrived, failed, or asked the operator to move it)
             st = self.status or {}
             self._end(now_mono, st.get("phase") or "returned", st.get("reason"))
             return None
         if live:
-            gone = g.setter not in arbiter.clients
+            gone = g.setter not in arbiter.clients or arbiter.conns.get(g.setter) != g.setter_conn
             if gone or g.watch_mono is None or now_mono - g.watch_mono > WATCH_LOST_S:
                 why = "goto_page_gone" if gone else "goto_watch_lost"
                 self._end(now_mono, "stopped", why)
@@ -187,12 +230,16 @@ class GotoSession:
         """Plan D6: the strict permit while the goto client holds the lease; the operator's own stays advisory."""
         return arbiter.lease_handoff == "goto"
 
-    def view(self) -> dict:
+    def view(self, arbiter=None) -> dict:
+        """The state's goto card. With the arbiter: the client counts only while connected on its bound connection
+        (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
         g = self.goal
-        return {"map_id": self.map_id, "zone": self.zone, "child": self.child is not None,
+        child = self.child is not None if arbiter is None else self.child_here(arbiter)
+        return {"map_id": self.map_id, "zone": self.zone, "child": child,
                 "localize": self.localize, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw,
                                                  "confirmed": g.confirmed, "handed": g.handed},
-                "ready": self.localize is not None and self.localize.get("status") == "accepted"
-                and self.localize.get("in_zone") is True,
-                "handoff_ok": self.handoff_ok()}
+                "wheels_ok": bool(self.wheels_ok()),
+                "ready": child and self.localize is not None and self.localize.get("status") == "accepted"
+                and self.localize.get("in_zone") is True and bool(self.wheels_ok()),
+                "handoff_ok": self.handoff_ok(None, arbiter)}

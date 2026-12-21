@@ -481,11 +481,18 @@ def test_with_the_link_the_odometry_turns_on_the_wheel_the_table_holds():
     def wheel_of(q_eff):
         return math.atan(curv(q_eff) * 0.66)
 
-    assert wheel_of(p._through_link(0.0)) == pytest.approx(link.branch(1, 0.0), abs=1e-6)  # starts on DOWN
-    up = p._through_link(0.3)
+    def through(q):  # as on_state uses it: the wheel committed once the odometry took the STATE
+        out, p._link_wheel = p._through_link(q)
+        return out
+
+    assert wheel_of(through(0.0)) == pytest.approx(sl.middle(link, 0.0), abs=1e-6)  # unknown side: the band's middle
+    up = through(0.3)
     assert wheel_of(up) == pytest.approx(link.branch(0, 0.3), abs=1e-6)  # turned up: the up branch
-    back = p._through_link(0.25)  # a step back: the play operator's wheel (held inside the band)
+    held = p._link_wheel
+    q_old, w_old = p._through_link(-0.3)  # a STATE the odometry refuses: nothing committed
+    assert p._link_wheel == held and w_old != held
+    back = through(0.25)  # a step back: the play operator's wheel (held inside the band)
     assert wheel_of(back) == pytest.approx(link.step(link.branch(0, 0.3), 0.25), abs=1e-6)
-    assert math.isnan(p._through_link(math.nan))
+    assert math.isnan(through(math.nan)) and p._link_wheel is not None  # unreadable: the history kept
     p.set_link(None, 0.66)
-    assert p._through_link(0.2) == 0.2
+    assert p._through_link(0.2) == (0.2, None)

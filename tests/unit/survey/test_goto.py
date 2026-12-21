@@ -141,6 +141,10 @@ def test_localize_tries_the_seeds_in_order_and_names_the_one_that_held():
     assert calls == [(5.0, 0.0, 0.0), (2.0, 0.0, 0.0), ("commit", "accepted")]
     none = goto.localize(M(), [("end", (5.0, 0.0, 0.0))], scans=[1], driven_m=0.0)
     assert none.seed is None and [r for _, r in none.tried][0].reason == "far"
+    # the client commits itself, once it checked the truck stood still meanwhile (Codex BC r2 P1-8)
+    calls.clear()
+    held = goto.localize(M(), [("start", (2.0, 0.0, 0.0))], scans=[1], driven_m=0.0, commit=False)
+    assert held.seed == "start" and calls == [(2.0, 0.0, 0.0)]
 
 
 def test_a_survey_map_localizes_the_truck_from_the_seed_near_it():
@@ -218,3 +222,35 @@ def test_the_wheel_count_pose_restarts_on_a_new_boot_or_an_untrusted_wheel():
     assert w.view() is None  # an older MCU time changes nothing
     w.update(boot_id=3, mcu_time_us=1, count_left=0, count_right=0, both_ok=True, stamp_s=2.3)
     assert w.restarts == 3  # a new boot
+
+
+def test_the_clearance_test_needs_no_scipy_and_matches_the_distance_transform():
+    """Codex BC r1 P2-18: the installs name no SciPy; the NumPy test equals the Euclidean distance transform's."""
+    import numpy as np
+
+    from forklift_core.survey.goto import near_blocked
+
+    rng = np.random.default_rng(3)
+    occ = rng.random((40, 30)) < 0.05
+    for radius in (1.0, 2.5, 6.0):
+        try:
+            from scipy.ndimage import distance_transform_edt
+        except ImportError:
+            pytest.skip("no scipy to compare against")
+        assert np.array_equal(near_blocked(occ, radius), distance_transform_edt(~occ) < radius)
+
+
+def test_one_candidate_timing_out_says_timeout_even_with_budget_left():
+    """Codex BC r1 P2-17: the first candidate spent its own share and the rest failed fast, the whole budget not
+    spent -- "timeout" (try another spot), not "no path"."""
+    from types import SimpleNamespace
+
+    calls = []
+
+    def plan(*a, **k):
+        calls.append(1)
+        return SimpleNamespace(success=False, status="timeout" if len(calls) == 1 else "no_path")
+
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), 0.0, budget_s=8.0, plan=plan,
+                       clock=lambda: 0.0)
+    assert s.pose is None and s.reason == "timeout" and len(calls) > 1

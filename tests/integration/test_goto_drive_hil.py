@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
@@ -161,19 +162,31 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)
     feed = TruthFeed(truth)
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
-                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps)
+    # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
+    # change a policy that is really there
+    # the layer as the synthetic HIL runs it (config/real/obstacle_layer_real.yaml's own note): a cell wholly inside
+    # the body at a scan's pose is FREE on the beams. Off in the operating file until the 4b pre-activation check --
+    # with it off the strict permit's arcs (widened by the link's band, Codex BC r1 P1-4) hold on "unknown" in the
+    # band the outline withheld at the forks and the last approach stalls (HIL 2026-12-22, three legs at 0 m): the
+    # real truck's goto needs 4b as the operating loop does
+    layer = yaml.safe_load(bscan_t.CONFIG.read_text(encoding="utf-8"))
+    layer["grid"]["inside_free_observed"] = True
+    config = base / "obstacle_layer_hil.yaml"
+    config.write_text(yaml.safe_dump(layer, sort_keys=False), encoding="utf-8")
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=config, vehicle=bscan_t.VEH,
+                                   v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
     feed.permit = permit
-    permit.set_link(link, 0.66)  # as the CLI's --drive-map
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
-    r = run("--steer-link", link.model_arg(), "--axis-log", str(axis), scan_permit=permit, goto=goto)
+    r = run("--steer-link", link.model_arg(), "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
+            obstacle_advisory=True)
+    assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
     store = MediaStore()
     media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
     r.b.attach_media(media)
     media.start(period_s=0.02)
     server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True))
     port = server.start()
-    stop, mcu_stops, timing, strict_seen = threading.Event(), [], [], []
+    stop, mcu_stops, timing, strict_seen, permit_seen = threading.Event(), [], [], [], []
     client_path, page_path = base / "goto_drive.json", base / "page.json"
     cycle = r.b.cycle
 
@@ -181,8 +194,12 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
         t0 = time.monotonic_ns()
         rec = cycle(now_ns)
         timing.append((now_ns, time.monotonic_ns() - t0))
-        if r.b.goto_strict and not strict_seen:
-            strict_seen.append((r.b.core.strict, r.b.scan_permit.advisory_only))
+        now = (r.b.core.strict, r.b.scan_permit.advisory_only)
+        if not strict_seen or strict_seen[-1] != now:
+            strict_seen.append(now)  # each policy change: before, while the client drives, after
+        if strict_seen[-1][0] and (not permit_seen or now_ns - permit_seen[-1]["ns"] > 1_000_000_000):
+            # the scans the strict permit placed and dropped, by reason, each second while the client drove
+            permit_seen.append({"ns": now_ns, **r.b.scan_permit.status()})
         st = r.b.host.state
         if st is not None and st.mode == Mode.STOPPING and not mcu_stops:
             mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
@@ -241,6 +258,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
             "truth": final_truth, "truth_rows": truth.rows, "mcu_stops": mcu_stops, "strict": strict_seen,
+            "permit": permit_seen,
             "goto_events": list(goto.events), "client_out": out[-3000:],
             "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)}}
 
@@ -261,14 +279,15 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path):
     goals = (client.get("goto") or {}).get("goals") or []
     looks = (client.get("goto") or {}).get("looks") or []
     why = {"page": {k: page.get(k) for k in ("ready", "set", "snap", "release", "handed", "statuses", "view")},
-           "goals": goals, "looks": looks[-6:], "events": a["goto_events"], "mcu": a["mcu_stops"],
+           "permit": a.get("permit", [])[-40:], "goals": goals, "looks": looks[-6:], "events": a["goto_events"],
+           "mcu": a["mcu_stops"],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     assert page.get("ready") and page["snap"].get("pose") is not None, why
     assert page["release"]["t"] == "ack" and page.get("handed"), why
     assert page.get("ended_seen") and page["view"]["ended"]["end"] == "arrived", why
     # the strict permit while the client drove (plan D6), the operator's own advisory before and after
-    assert a["strict"] and a["strict"][0] == (True, False), a["strict"]
+    assert a["strict"][:3] == [(False, True), (True, False), (False, True)], a["strict"]
     assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None
     # arrived by the truth: the snapped goal within the promise (0.15 m), the heading free (a plain click)
     target = page["snap"]["pose"]

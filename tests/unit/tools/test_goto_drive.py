@@ -64,3 +64,67 @@ def test_the_child_refuses_to_start_without_its_token(tmp_path, monkeypatch, cap
     monkeypatch.delenv(gd.TOKEN_ENV, raising=False)
     code = gd.main(["--port", "1", "--drive-map", str(_write(tmp_path)), "--report", str(tmp_path / "r.json")])
     assert code == 2 and gd.TOKEN_ENV in capsys.readouterr().err
+
+
+def test_the_first_state_seen_counts_the_path_the_encoders_already_drove():
+    """A truck nudged by hand before the client's first look (a DEGRADE session's first wheel turn): the start seed's
+    budget counts that path too, so the look is not refused as out of bound."""
+    b = gd.Belief()
+    b.track(_state(0.2, 0.0, 0.0, driven=0.6))
+    assert b.path_m == pytest.approx(0.6)
+    b.track(_state(0.3, 0.0, 0.0, driven=0.7))
+    assert b.path_m == pytest.approx(0.7)
+
+
+def _client(state):
+    from types import SimpleNamespace
+
+    from forklift_core.plant import steer_link as sl
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
+    link = sl.load()
+    c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None,
+                        steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
+                                             q_max_rad=math.radians(25.0)))
+    c.state = lambda: state
+    return c
+
+
+def test_the_steering_is_settled_only_once_this_legs_angle_was_sent_and_reached():
+    """Codex BC r1 P2-13 / r2 P2-5: nothing sent yet in the leg, or the motor short of the angle sent, is unsettled
+    (the tour driver waits, steering)."""
+    s = {**_state(0.0, 0.0, 0.0), "steering_rad": [math.radians(2.0)]}
+    c = _client(s)
+    assert gd.GotoClient.leg_state(c, s)["applied"]["curvature_inv_m"] == math.inf
+    c.q_sent = math.radians(-2.9)
+    assert gd.GotoClient.leg_state(c, s)["applied"]["curvature_inv_m"] == math.inf
+    c.q_sent = math.radians(2.5)
+    assert math.isfinite(gd.GotoClient.leg_state(c, s)["applied"]["curvature_inv_m"])
+
+
+def test_the_turn_speed_is_judged_on_the_wheel_as_the_bridge_judges_it():
+    """Codex BC r2 P2-7: the bridge places scans on the wheel's angle through the link; the client's cap uses the
+    same angle (a motor-angle bound would ask a speed under the truck's start duty)."""
+    turn = {"yaw_rate_max_rad_s": 0.5, "lag_mps": 0.0, "margin_rad": 0.0, "kappa_map_inv_m": 10.0}
+    c = _client({"scan_turn": turn})
+    c.steer.observe(math.radians(20.7))
+    k_wheel = c.steer.curvature()
+    cap = gd.GotoClient.turn_cap_mps(c, k_wheel)
+    q_eq = c.vehicle.steering.angle(k_wheel)
+    assert cap == pytest.approx(gd.TURN_SHARE * 0.5 / c.vehicle.steering.curvature_bound([q_eq], 0.0))
+    motor_k = c.vehicle.steering.curvature(math.radians(20.7))
+    assert cap > gd.TURN_SHARE * 0.5 / motor_k  # the motor angle would have asked less
+    assert gd.GotoClient.turn_cap_mps(_client({}), k_wheel) is None
+
+
+def test_the_seeds_are_carried_by_the_encoders_until_they_restart():
+    """A truck nudged by hand before its first look (DEGRADE's first wheel turn) is looked for where the encoders say
+    it went from the survey's start; after an encoder restart that path is lost and the seed is taken as it is."""
+    from types import SimpleNamespace
+
+    c = SimpleNamespace(seeds=[("start", (2.0, 1.0, math.pi / 2))])
+    got = gd.GotoClient.seeds_now(c, _state(0.3, 0.0, 0.0, driven=0.5))
+    assert got[0][0] == "start" and got[0][1] == pytest.approx((2.0, 1.3, math.pi / 2))
+    assert got[1] == ("start_as_surveyed", (2.0, 1.0, math.pi / 2))  # the operator may have put it back (D8)
+    assert gd.GotoClient.seeds_now(c, _state(0.3, 0.0, 0.0, restarts=1)) == [("start", (2.0, 1.0, math.pi / 2))]

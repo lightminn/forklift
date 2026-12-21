@@ -26,7 +26,7 @@ class Goto:
         self.calls.append((kind, client_id))
         return None, {"goto": {"seen": kind}}
 
-    def handoff_ok(self):
+    def handoff_ok(self, client_id=None):
         return self.pending
 
     def taker_ok(self, client_id):
@@ -71,8 +71,8 @@ def test_only_the_designated_child_takes_the_goto_handover_and_its_lease_has_the
     lid = lease(a, "page")
     g.pending = False
     reply = leased(a, "page", lid, "lease_release", "R0", 0.1, handoff="goto")
-    assert reply["t"] == "ack" and a.lease is None and a.handoff is None  # no goal pending: a plain release
-    lid = lease(a, "page", 0.2, "L2")
+    # no goal the handover allows: the lease stays with the page, not a plain release anyone may take (Codex BC r3)
+    assert reply["reason"] == "goto_not_ready" and a.lease is not None and a.handoff is None
     g.pending = True
     assert leased(a, "page", lid, "lease_release", "R1", 0.3, handoff="goto")["t"] == "ack" and a.handoff == "goto"
     a.connect("intruder", 0.4)

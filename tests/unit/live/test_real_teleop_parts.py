@@ -439,3 +439,49 @@ def test_the_error_width_follows_the_measured_steering_and_its_change():
     e = p.error(0, 0.02, 0.05, k, dk, 0.3)
     assert e == pytest.approx(p.axle_accel_mps2 * (1 + k * p.track_m / 2) * 0.06 + 0.3 * dk * p.track_m / 2 + quant)
     assert p.error(0, 0.02, 0.05) == pytest.approx(p.wheel_accel_mps2 * 0.06 + quant)  # no map given: as before
+
+
+def _goto_core(*, strict, degrade=True, both_mts=True, band=None, q=0.2, q_cmd=0.25):
+    """The few attributes the permit's strict path reads (drive-to-spot plan D6)."""
+    seen = {}
+    c = object.__new__(rt.TeleopBridge)
+    c.strict, c.degrade, c.link_band = strict, degrade, band
+    c.part_off = {"lidar": False}
+    c._advisories, c._permit_last = {}, None
+    c.mt = SimpleNamespace(measured=lambda: both_mts)
+    c.reading = rt.EncoderReading(SafetySpeed(0.0, 0.01, (1, -1)), 0.0, None, steering_rad=q)
+    c.q_cmd = q_cmd
+
+    def floor_permit(curvatures, direction, check_speed):
+        seen["arcs"] = list(curvatures)
+        return 0.3, "ok"
+    c.floor_permit = floor_permit
+    return c, seen
+
+
+def test_strict_drives_only_on_both_encoders_and_the_steering_measured():
+    """Codex BC r1 P1-5: while the goto client drives, a DEGRADE session's unmeasured speed, one encoder missing or an
+    unknown steering give no speed; the operator's own drive keeps DEGRADE's allowance."""
+    c, _ = _goto_core(strict=True)
+    assert c._strict_measured(c.reading)
+    unmeasured = rt.EncoderReading(SafetySpeed(0.0, 0.0, (1, -1), valid=False), None,
+                                   rt.UNMEASURED)
+    assert not c._unmeasured(unmeasured) and not c._strict_measured(unmeasured)
+    c2, _ = _goto_core(strict=False)
+    assert c2._unmeasured(unmeasured)  # the operator's DEGRADE drive: unchanged
+    one, _ = _goto_core(strict=True, both_mts=False)
+    assert not one._strict_measured(one.reading)
+    blind = rt.EncoderReading(SafetySpeed(0.0, 0.01, (1, -1)), 0.0, None, steering_rad=0.0, steering_known=False)
+    assert not c._strict_measured(blind)
+
+
+def test_the_link_band_joins_the_permit_arcs_only_when_set():
+    """Codex BC r1 P1-4: with the drive map's link band the arcs cover the wheels behind the link at the measured and
+    the commanded motor angle; without it (every other session) the arcs are the ones asked."""
+    plain, seen = _goto_core(strict=True)
+    plain._permit([0.4, 0.45], 1, 0.1)
+    assert seen["arcs"] == [0.4, 0.45]
+    band = {0.2: (0.10, 0.12), 0.25: (0.13, 0.16)}
+    linked, seen2 = _goto_core(strict=True, band=lambda q: band[round(q, 2)])
+    linked._permit([0.4, 0.45], 1, 0.1)
+    assert min(seen2["arcs"]) <= 0.10 and max(seen2["arcs"]) >= 0.45

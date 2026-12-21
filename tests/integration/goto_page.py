@@ -19,6 +19,29 @@ sys.path.insert(0, str(REPO / "tools"))
 from live_console_probe import Probe  # noqa: E402
 
 
+async def nudge(p) -> dict:
+    """Forward then back a little under the operator's lease, then PAUSED: the wheels are seen turning."""
+    got = {"teleop": await p.request("mode_request", to="TELEOP")}
+    for _ in range(40):
+        if (got["teleop"] or {}).get("t") == "ack":
+            break
+        await asyncio.sleep(0.25)
+        got["teleop"] = await p.request("mode_request", to="TELEOP")
+    arm = await p.request("arm")
+    got["arm"] = arm
+    p.arm_gen = (arm or {}).get("arm_gen", 0)
+    for ratio in (0.3, -0.3):
+        for _ in range(30):  # 1.5 s each way at 20 Hz
+            await p.teleop(ratio, 0.0, True)
+            await asyncio.sleep(0.05)
+    for _ in range(30):
+        await p.teleop(0.0, 0.0, True)
+        await asyncio.sleep(0.05)
+    got["paused"] = await p.request("mode_request", to="PAUSED")
+    got["wheels_ok"] = ((p.state or {}).get("goto") or {}).get("wheels_ok")
+    return got
+
+
 async def main(port: int, out: Path, goal: list, yaw) -> int:
     rep: dict = {"goal": goal, "yaw": yaw}
     p = Probe(port, rep)
@@ -26,13 +49,18 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
     gid = "g1"
     try:
         await p.open()
-        rep["ready"] = await p.until(lambda s: (s.get("goto") or {}).get("ready"), 240, label="ready")
-        rep["ready_view"] = (p.state or {}).get("goto")
+        await p.until(lambda s: s.get("goto") is not None, 60, label="goto_view")
         lease = await p.request("lease_request")
         rep["lease"] = lease
         if not lease or lease.get("t") != "ack":
             return 1
         p.lease_id = lease["lease_id"]
+        if ((p.state or {}).get("goto") or {}).get("wheels_ok") is False:
+            # a DEGRADE session's MTs not seen turning yet (Codex BC r1 P1-5): the screen says so and the operator
+            # nudges the truck by hand first (until then no speed is measured and the client cannot see it stand)
+            rep["nudge"] = await nudge(p)
+        rep["ready"] = await p.until(lambda s: (s.get("goto") or {}).get("ready"), 240, label="ready")
+        rep["ready_view"] = (p.state or {}).get("goto")
         rep["set"] = await p.request("goto_set", goal=goal, yaw=yaw, goal_id=gid)
         rep["snapped"] = await p.until(
             lambda s: ((s.get("goto") or {}).get("snap") or {}).get("goal_id") == gid, 120, label="snap")
@@ -42,7 +70,8 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
             await p.request("lease_release")
             return 0
         if snap.get("confirm"):
-            rep["confirm"] = await p.request("goto_set", goal=goal, yaw=yaw, goal_id=gid, confirm=True)
+            rep["confirm"] = await p.request("goto_set", goal=goal, yaw=yaw, goal_id=gid, confirm=True,
+                                             snap_pose=snap["pose"])
 
         async def watch():
             while p.closed_code is None:

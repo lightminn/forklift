@@ -48,7 +48,15 @@ FLOWS = {
                           ("call", "parts_request", [("tools/teleop_bridge.py", frozenset({"_parts_request"}))]),
                           # the teleop screen's [결함 지우기] (lead 2026-12-08): the bridge decides
                           ("call", "fault_clear_request",
-                           [("tools/teleop_bridge.py", frozenset({"_fault_clear_request"}))])],
+                           [("tools/teleop_bridge.py", frozenset({"_fault_clear_request"}))]),
+                          # drive to a spot (plan 2026-12-22 D5): the bridge's goto session judges
+                          ("call", "goto_request",
+                           [("src/forklift_core/live/goto_session.py",
+                             frozenset({"request"}))])],
+    # drive to a spot: the goto session's request hands each kind to its own judge
+    ("src/forklift_core/live/goto_session.py", "self._status(msg)"): ("direct", None, [("src/forklift_core/live/goto_session.py", frozenset({"_status"}))]),
+    ("src/forklift_core/live/goto_session.py", "self._set(msg, now_mono, client_id, arbiter)"): ("direct", None, [("src/forklift_core/live/goto_session.py", frozenset({"_set"}))]),
+    ("src/forklift_core/live/goto_session.py", "self._localize(msg)"): ("direct", None, [("src/forklift_core/live/goto_session.py", frozenset({"_localize"}))]),
     ("tools/teleop_bridge.py", "self.survey.request(kind, now_ns, mark=msg.get('mark'))"): (
         "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"request"}))]),
     ("src/forklift_core/live/survey_record.py", "why"): (

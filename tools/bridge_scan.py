@@ -458,11 +458,12 @@ class ScanPermit:
             # a stuck or wrong-way report rises after a window the wheel's counts were already wrong over: the layer
             # placed on them goes, once; the odometry goes on with the other wheel from here (Codex fw r3 P2-1)
             cut, ref_only, use = True, False, None
-        steer = self._through_link(steer)
+        steer, link_wheel = self._through_link(steer)
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
                                encoder_cut=cut, use_wheel=use, reference_only=ref_only)
         if step.reason == "time_not_increasing":
             return  # an old STATE (a reconnect's) changes nothing the next interval rests on (Codex fw r3 P2-2)
+        self._link_wheel = link_wheel  # the link's history moves only with a STATE the odometry took (Codex BC r1)
         self._ok_prev, self._late_prev = (s.boot_id, ok), late
         self.used_wheels = () if ref_only or cut else wheels if use is None else (use,)
         if self.degrade:
@@ -590,14 +591,26 @@ class ScanPermit:
         curvature; an unreadable steering stays unreadable."""
         self.steer_link, self._link_base, self._link_wheel = link, float(wheelbase_m), None
 
-    def _through_link(self, steer: float) -> float:
+    def _through_link(self, steer: float) -> tuple[float, float | None]:
+        """(the odometry's steering, the link's wheel after this STATE): the wheel is committed by the caller only once
+        the odometry took the STATE; unknown history starts at the middle of the band (Codex BC r1 P2-14)."""
+        wheel = getattr(self, "_link_wheel", None)
         if self.steer_link is None or not math.isfinite(steer):
-            return steer
+            return steer, wheel
+        from forklift_core.plant.steer_link import middle
+
         link = self.steer_link
-        self._link_wheel = (link.branch(1, steer) if self._link_wheel is None
-                            else link.step(self._link_wheel, steer))
-        q = self.odo.cfg.steering.angle(math.tan(self._link_wheel) / self._link_base)
-        return math.nan if q is None else q
+        wheel = middle(link, steer) if wheel is None else link.step(wheel, steer)
+        q = self.odo.cfg.steering.angle(math.tan(wheel) / self._link_base)
+        return (math.nan if q is None else q), wheel
+
+    def turn_view(self) -> dict:
+        """What a placed scan allows while turning (Codex BC r1 P2-11): a scan is placed while (v + lag) x k stays under
+        the table's yaw rate, k the steering's bound with ``margin_rad`` -- the goto client slows its turns by it."""
+        return {"yaw_rate_max_rad_s": float(self.timing["yaw_rate_max_rad_s"]),
+                "lag_mps": self.accel * (MOTION_GAP_S + self.state_delay_s),
+                "margin_rad": STEERING_BACKLASH_RAD + self.steer_rate * MOTION_GAP_S,
+                "kappa_map_inv_m": float(self.kappa_map)}
 
     def set_strict(self, on: bool) -> None:
         """Drive to a spot (plan D6): while the goto client drives, the grid is obeyed -- a scan placed only within the

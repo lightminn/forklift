@@ -15,7 +15,11 @@ import numpy as np
 
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
 from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
-from forklift_core.planning.hybrid_astar import PlannerConfig, PlanResult, plan_hybrid_astar
+from forklift_core.planning.hybrid_astar import (
+    PlannerConfig,
+    PlanResult,
+    plan_hybrid_astar,
+)
 
 OCCUPIED_MIN = 50  # a bundle cell at or above this is a wall (the grid holds -1 unknown, 0..100)
 ARRIVE_M = 0.15  # plan D4: the arrival tolerance
@@ -90,18 +94,31 @@ class Snap:
     tried: int = 0
 
 
+def near_blocked(occ: np.ndarray, radius_cells: float) -> np.ndarray:
+    """Cells with a blocked cell's centre nearer than ``radius_cells`` (outside the grid is open) -- the exact
+    Euclidean test, in NumPy alone (the installs name no SciPy, Codex BC r1 P2-18)."""
+    out = np.zeros_like(occ, dtype=bool)
+    n = int(math.ceil(radius_cells))
+    nx, ny = occ.shape
+    for di in range(-n, n + 1):
+        for dj in range(-n, n + 1):
+            if di * di + dj * dj >= radius_cells * radius_cells:
+                continue
+            src = occ[max(0, -di):nx - max(0, di), max(0, -dj):ny - max(0, dj)]
+            out[max(0, di):nx - max(0, -di), max(0, dj):ny - max(0, -dj)] |= src
+    return out
+
+
 def reach_field(dmap: DriveMap, start_xy: tuple, body_m: float) -> np.ndarray:
     """Free-space path length (m) from the start to every cell, over the cells at least ``body_m`` from a blocked one
     (the truck's half width and clearance): inf where the truck's middle cannot get. A cheap order for the snap's
     candidates -- the planner itself still decides (plan D4)."""
     from collections import deque  # noqa: PLC0415
 
-    from scipy.ndimage import distance_transform_edt  # noqa: PLC0415
-
     g = dmap.grid()
     occ = np.asarray(g.occupied)  # (nx, ny)
     r = float(g.resolution_m)
-    room = distance_transform_edt(~occ) * r >= body_m
+    room = ~near_blocked(occ, body_m / r)
     nx, ny = occ.shape
     dist = np.full(occ.shape, np.inf)
     i0, j0 = int((start_xy[0] - g.origin_x_m) / r), int((start_xy[1] - g.origin_y_m) / r)
@@ -188,7 +205,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     # nearest to the click first, the route's length a quarter as much: a pose 0.1 m nearer that needs a loop round
     # a block loses to one beside the way (moved + REACH_WEIGHT x route), then the heading's rank
     cands.sort(key=lambda c: (round(c[0] * SNAP_STEP_M + REACH_WEIGHT * c[1], 3), c[2]))
-    tried, timed_out, done = 0, False, []
+    tried, timed_out, any_timeout, done = 0, False, False, []
     for ring, _, _, pose in cands:
         if tried >= max_plans:
             break
@@ -209,10 +226,12 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
             moved = math.hypot(pose[0] - cx, pose[1] - cy)
             return Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M,
                         tried=tried)
-        if res.status == "timeout" and clock() >= deadline:
-            timed_out = True
-            break
-    if timed_out or (tried and clock() >= deadline):
+        if res.status == "timeout":
+            any_timeout = True  # a candidate the search did not close on in its share: not "no path" (P2-17)
+            if clock() >= deadline:
+                timed_out = True
+                break
+    if timed_out or any_timeout or (tried and clock() >= deadline):
         return Snap(None, 0.0, "timeout", tried=tried)
     return Snap(None, 0.0, "no_path" if any_spot else "no_spot", tried=tried)
 
@@ -245,16 +264,18 @@ class Localized:
     tried: list = field(default_factory=list)
 
 
-def localize(matcher, seeds, *, scans, driven_m: float) -> Localized:
+def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> Localized:
     """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
     the rear axle); the first accepted is committed and named. None held: nothing committed -- the operator places
-    the truck on the map (or moves it to the start) and it is tried again."""
+    the truck on the map (or moves it to the start) and it is tried again. ``commit`` False: the caller commits once
+    it checked the truck stood still meanwhile (Codex BC r2 P1-8)."""
     tried = []
     for name, pose in seeds:
         res = matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False)
         tried.append((name, res))
         if res.status == "accepted":
-            matcher.commit(res)
+            if commit:
+                matcher.commit(res)
             return Localized(name, res, tried)
     return Localized(None, None, tried)
 

@@ -218,6 +218,7 @@ class Arbiter:
         # says handoff "explore" ([자동 탐사]) sets it, any grant or other loss clears it -- a dropped page or a plain
         # release never hands the truck over
         self.handoff: str | None = None
+        self.handoff_from: tuple | None = None  # (client, connection) that handed it over: it alone takes it back
         # drive to a spot (plan D5): the lease taken on the "goto" handover (its commands' shorter age), and the
         # bridge's hooks -- goto_request(kind, msg, now, client_id) -> (reason, fields), goto_handoff_ok() (a goal is
         # pending), goto_taker_ok(client_id) (the bridge's own goto client), goto_watch(client_id, msg, now)
@@ -736,8 +737,10 @@ class Arbiter:
         if goto and not (self.handoff == "goto" and self.goto_taker_ok is not None and self.goto_taker_ok(client_id)):
             # plan D5: only the bridge's own goto client takes the goto handover, and only while it stands
             return self._reply("lease_request", request_id, "no_handoff")
-        if not goto and self.handoff == "goto" and self.goto_taker_ok is not None and self.goto_taker_ok(client_id):
-            return self._reply("lease_request", request_id, "no_handoff")  # the goto client never takes it plainly
+        if not goto and self.handoff == "goto" and (client_id, self.conns.get(client_id)) != self.handoff_from:
+            # while the truck is being handed to the goto client only the page that handed it takes it back plainly;
+            # anyone else waits (a STOP ends the handover) (Codex BC r1 P1-2)
+            return self._reply("lease_request", request_id, "goto_handoff")
         self.reserved = None
         self.handoff = None
         self.lease_handoff = "goto" if goto else None
@@ -749,12 +752,17 @@ class Arbiter:
     def _on_lease_release(self, client_id, request_id, msg, now_mono):
         if self.lease is None or self.lease.client_id != client_id or msg.get("lease_id") != self.lease.lease_id:
             return self._reply("lease_release", request_id, "no_lease")
+        goto = msg.get("handoff") == "goto" and self.config.goto_requests
+        if goto and not (self.goto_handoff_ok is not None and self.goto_handoff_ok(client_id)):
+            # plan D5: a goto handover the goal does not allow (no goal, no client, a STOP since) keeps the lease
+            # where it is -- never a plain release that opens the truck to anyone (Codex BC r3 P1-1)
+            return self._reply("lease_release", request_id, "goto_not_ready")
         self._lose_lease(now_mono, "lease_released", reserve=False)
         if msg.get("handoff") == "explore":
             self.handoff = "explore"
-        elif (msg.get("handoff") == "goto" and self.config.goto_requests and self.goto_handoff_ok is not None
-              and self.goto_handoff_ok()):
-            self.handoff = "goto"  # plan D5: only with a goal the page set (else a plain release)
+        elif goto:
+            self.handoff = "goto"
+            self.handoff_from = (client_id, self.conns.get(client_id))  # that connection, not a new one of its id
         return self._reply("lease_release", request_id)
 
     def _on_targets_request(self, client_id, request_id, msg, now_mono):
