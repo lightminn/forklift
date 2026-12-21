@@ -54,7 +54,7 @@ def cfg():
 
 def test_repository_config_resolves_the_chassis_model_and_the_user_estimate():
     c = load_real_vehicle(VEHICLE_YAML)
-    assert c.counts_per_wheel_rev == (327680.0, 327680.0)
+    assert c.counts_per_wheel_rev == pytest.approx((409600.0, 409600.0))
     assert c.wheelbase_m == pytest.approx(0.66)
     assert c.track_m == pytest.approx(0.53)
     assert c.wheel_radius_m == (0.125, 0.125)
@@ -65,13 +65,13 @@ def test_repository_config_resolves_the_chassis_model_and_the_user_estimate():
     assert c.steering.curvature_range[1] == pytest.approx(1.51515, abs=1e-6)
     assert c.steering.angle_range[1] == pytest.approx(0.78540, abs=1e-6)
     assert c.auto_command_curvature_range[1] == pytest.approx(0.3616, abs=1e-6)
-    assert c.provenance["wheel_counts.left"]["source"] == "user_estimate_2026_11_11"
+    assert c.provenance["wheel_counts.left"]["source"] == "tape_241cm_and_25cm_wheel_2026-12-21"
     assert c.provenance["wheel_counts.left"]["measured"] is False
 
 
 def test_loading_does_not_depend_on_the_working_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert load_real_vehicle(VEHICLE_YAML).counts_per_wheel_rev[0] == 327680.0
+    assert load_real_vehicle(VEHICLE_YAML).counts_per_wheel_rev[0] == pytest.approx(409600.0)
 
 
 def test_measured_counts_per_wheel_rev_may_be_fractional():
@@ -381,8 +381,8 @@ def test_an_encoder_continuity_cut_breaks_the_odometry_and_the_next_sample_reref
 def test_the_encoder_jump_limit_is_the_bench_measurement_with_l_measured_and_r_taking_l():
     """2026-12-02 bench (user via the lead): L duty 1.0 unloaded at 12 V, 199.9 motor rev/s at most; 13 V x 1.25."""
     c = load_real_vehicle(VEHICLE_YAML)
-    assert c.enc_jump_rad_s == 21.3
-    assert c.enc_jump_rad_s == pytest.approx(199.9 * 13.0 / 12.0 * 2 * math.pi / 80.0 * 1.25, abs=0.05)
+    assert c.enc_jump_rad_s == 17.01
+    assert c.enc_jump_rad_s == pytest.approx(199.9 * 13.0 / 12.0 * 2 * math.pi / 100.0 * 1.25, abs=0.05)
     assert c.provenance["encoder_jump_limit.left"]["measured"] is True
     right = c.provenance["encoder_jump_limit.right"]  # R is not measured: C12 asks for a lead exception
     assert right["measured"] is False and "left_applied" in right["source"]
