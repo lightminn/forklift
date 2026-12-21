@@ -13,6 +13,7 @@ down:  [[-15.03, -9.63], [-8.79, -3.76], [0.08, -0.42], [8.92, 3.99], [15.21, 7.
 measured_q_deg: {up: [-9.20, 15.29], down: [-15.03, 15.21]}
 provenance:
   measured: true
+  condition: before the steering linkage repair, truck day 2026-12-21 (연결부 수리 전, 12-21)
   source: data/jetson_check/2026-12-21/steer_yaw-mainb/rolls.json + steer_yaw-mainc/rolls.json (21 rolls)
   # each branch point is one roll's (kth, wheel) or the mean of two at the same approach: up (approached from
   # below): (-9.58,-9.26)+(-8.88,-7.75), (-0.53,-1.96), (9.05,3.02)+(8.96,3.36), (15.29,6.49); down (from above):
