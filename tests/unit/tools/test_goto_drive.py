@@ -144,3 +144,56 @@ def test_a_truck_held_short_inside_the_promise_has_arrived_with_a_warning():
     assert gd.arrival((3.70, -1.28, -0.785 + 0.2), t, True, "stalled") is None  # the heading asked: 11 deg off
     assert gd.arrival((3.70, -1.28, -0.785 + 0.1), t, True, "stalled") == ("arrived", "short")
     assert gd.arrival(None, t, False, "stalled") is None
+    assert gd.arrival((3.70, -1.28, -0.80), t, False, "arrived") == ("arrived", "short")  # plan end, still off
+    for end in ("steer_timeout", "feedback_missing", "disarmed", "stop_timeout", "left_teleop", "state_stale"):
+        assert gd.arrival((3.70, -1.28, -0.80), t, False, end) is None, end  # a device or control loss is no arrival
+
+
+def test_the_steering_settles_on_a_moving_command_and_again_after_a_direction_change():
+    """Codex E r4 P2-3: the driver's standing command (a new leg's first, the old curvature) settles nothing; the
+    first command that asks to move must see the motor within 1 deg, then 3 deg holds; a reverse settles again."""
+    d = math.radians
+    st = gd.SteerSettle()
+    assert not st.allow(0.0, d(0.0))  # the standing first command reached: not settled
+    assert not st.allow(0.05, d(2.92))  # the tracking target 2.9 deg away: no speed
+    assert st.allow(0.05, d(0.8)) and st.allow(0.05, d(2.5))  # settled, then held within 3 deg
+    assert not st.allow(0.05, d(3.5))
+    assert not st.allow(-0.05, d(2.0))  # reverse: settle again
+    assert st.allow(-0.05, d(0.5))
+
+
+def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
+    """Codex E r4 P1-1: three legs that got nowhere end on a standing look -- arrived short only when it is accepted
+    inside the promise; the encoders' dead reckoning alone is never an arrival."""
+    import asyncio
+    from types import SimpleNamespace
+
+    t = (3.6, -1.2, 0.0)
+
+    def client(look, pose):
+        async def look_(why):
+            return look
+
+        return SimpleNamespace(look=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose))
+
+    end = lambda c, leg="stalled": asyncio.run(gd.GotoClient.fail_limit_end(c, t, False, leg))  # noqa: E731
+    assert end(client("accepted", (3.7, -1.28, 0.0))) == ("arrived", None, "short")
+    assert end(client("no_scans", (3.7, -1.28, 0.0))) == ("failed", "stalled", None)  # no fresh look: not arrived
+    assert end(client("accepted", (3.8, -1.3, 0.0))) == ("failed", "stalled", None)  # outside the promise
+    assert end(client("accepted", (3.7, -1.28, 0.0)), "steer_timeout") == ("failed", "steer_timeout", None)
+
+
+def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal():
+    """2026-12-22 HIL: the last correction planned in reverse, refused every time on the cells behind the truck the
+    LiDAR never sees -- the next plans of the goal cost reverse at REVERSE_AVOID_PENALTY."""
+    back = {"event": "permit_blocked", "permit": {"direction": -1, "blocked": "unknown"}}
+    ahead = {"event": "permit_blocked", "permit": {"direction": 1, "blocked": "unknown"}}
+    wall = {"event": "permit_blocked", "permit": {"direction": -1, "blocked": "occupied"}}
+    assert gd.backing_refused_unseen([{"event": "departed"}, back, {"event": "stalled"}])
+    assert not gd.backing_refused_unseen([back, ahead, {"event": "stalled"}])  # the last block counts
+    assert not gd.backing_refused_unseen([wall]) and not gd.backing_refused_unseen([])
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+    import dataclasses
+
+    cfg = dataclasses.replace(PlannerConfig(), reverse_penalty=gd.REVERSE_AVOID_PENALTY)
+    assert cfg.reverse_penalty == gd.REVERSE_AVOID_PENALTY > PlannerConfig().reverse_penalty

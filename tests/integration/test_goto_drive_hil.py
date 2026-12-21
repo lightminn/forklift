@@ -299,18 +299,23 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path):
     x, y, _ = a["truth"]
     err = math.hypot(x - target[0], y - target[1])
     assert goals and goals[-1]["end"] == "arrived"
+    assert err <= 0.15, (err, a["truth"], target, goals)  # arrived by the truth, either way (Codex E r4 P1-2)
     if goals[-1].get("warning") == "short":
         reported = goals[-1]["belief_error_m"]
         assert reported <= 0.15 and abs(err - reported) <= 0.05, (err, reported, a["truth"], target, goals)
         assert page["view"]["ended"].get("warning") == "short"
-    else:
-        assert err <= 0.15, (err, a["truth"], target, goals)
     assert a["r"].nonzero()
     # the page loaded the bridge as the browser does: its media read the whole run, a teleop stream refused
     # through the goto (stale lease) -- and the truck still got there
-    assert page.get("media_messages", 0) > 100 and page.get("stream_sent", 0) > 300, page
-    assert "stale_lease" in page.get("rejects", []), page.get("rejects")
-    print(json.dumps({"truth_error_m": round(err, 3), "media_messages": page.get("media_messages"),
-                      "stream_sent": page.get("stream_sent"), "warning": goals[-1].get("warning"), "looks": len(looks),
+    load = {k: page.get(k) for k in ("media_during", "media_max_gap_s", "stream_during", "stream_max_gap_s",
+                                     "tasks_alive", "task_errors", "rejects")}
+    # scan 10 Hz + grid 1 Hz without a gap over 2 s, the 33 ms stream without one over 1 s, through the whole goto
+    # (no RGB source in this harness: the camera subscription is asked, its frames are not sent)
+    assert page.get("media_during", 0) >= 50 and page.get("media_max_gap_s", 99) <= 2.0, load
+    assert page.get("stream_during", 0) >= 300 and page.get("stream_max_gap_s", 99) <= 1.0, load
+    assert page.get("tasks_alive") == [True, True] and not page.get("task_errors"), load
+    assert "stale_lease" in page.get("rejects", []), load
+    print(json.dumps({"truth_error_m": round(err, 3), "media_during": page.get("media_during"),
+                      "stream_during": page.get("stream_during"), "warning": goals[-1].get("warning"), "looks": len(looks),
                       "legs": len(goals[-1]["legs"]),
                       "belief_error_m": goals[-1].get("belief_error_m")}))

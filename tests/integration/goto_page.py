@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -24,6 +25,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from live_console_probe import Probe  # noqa: E402
 
+MARKS = {"media": [], "stream": []}  # when each media message came and each teleop went (monotonic)
 TELEOP_PERIOD_S = 1 / 30  # the page's frame-paced stream (main.js TELEOP_MIN_INTERVAL_MS)
 
 
@@ -38,6 +40,7 @@ async def console_media(p, rep: dict) -> None:
     try:
         async for _raw in ws:
             rep["media_messages"] += 1
+            MARKS["media"].append(time.monotonic())
     finally:
         await ws.close()
 
@@ -48,6 +51,7 @@ async def teleop_stream(p, rep: dict) -> None:
     while p.closed_code is None:
         await p.teleop(0.0, 0.0, True)
         rep["stream_sent"] += 1
+        MARKS["stream"].append(time.monotonic())
         await asyncio.sleep(TELEOP_PERIOD_S)
 
 
@@ -119,6 +123,7 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
         p.lease_id = None
         rep["handed"] = await p.until(lambda s: ((s.get("goto") or {}).get("goal") or {}).get("handed"), 60,
                                       label="handed")
+        handed_at = time.monotonic()
         statuses = []
 
         def ended(s):
@@ -130,6 +135,15 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
         rep["ended_seen"] = await p.until(ended, 900, label="ended")
         rep["statuses"] = statuses
         rep["view"] = (p.state or {}).get("goto")
+        ended_at = time.monotonic()
+        # the load through the goto itself (Codex E r4 P2-6): counts and the longest silence between the handover and
+        # the end, and both tasks still running at the end (a task that died early fails the run)
+        for k in ("media", "stream"):
+            ts = [handed_at] + [t for t in MARKS[k] if handed_at <= t <= ended_at] + [ended_at]
+            rep[f"{k}_during"] = len(ts) - 2
+            rep[f"{k}_max_gap_s"] = round(max(b - a for a, b in zip(ts, ts[1:])), 3)
+        rep["tasks_alive"] = [not t.done() for t in tasks]
+        rep["task_errors"] = [repr(t.exception()) for t in tasks if t.done() and not t.cancelled() and t.exception()]
         rep["rejects"] = sorted({s_.get("reject") for s_ in p.states if s_.get("reject")})
         watcher.cancel()
         return 0
