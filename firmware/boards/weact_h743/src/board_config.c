@@ -138,12 +138,12 @@ static drive_config make(void)
     /* Lift L2a-2 (plan 3): DEGRADE L1 lowering of a lift its sensor cut -- 0.06 duty (a board constant), one press at
        most 3 s, stopped on the homing's bottom current (FW_LIFT_HOME_BOTTOM_MA_MIN, provisional) held 100 ms or on a
        valid count that moves at most 8 over 200 ms from 300 ms into the press. Raising (plan 2026-12-17): 0.15 duty
-       unless the DRIVE gives its own, at most 0.5 (provisional: no duty has lifted these forks yet), the same 3 s, no
-       current stop */
+       unless the DRIVE gives its own, up to 1.0 (user 2026-12-21: this motor ran straight off the battery; a stall
+       at 0.8 or more may pull the battery to the input protection's 10.41 V), the same 3 s, no current stop */
     c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u,
                                        .bottom_a = (float)FW_LIFT_HOME_BOTTOM_MA_MIN / 1000.0f, .bottom_ms = 100u,
                                        .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u,
-                                       .raise_duty = 0.15f, .duty_max = 0.5f, .sign = 1};
+                                       .raise_duty = 0.15f, .duty_max = 1.0f, .sign = 1};
 #if !defined(FW_CORE_LIFT_MULTITURN)
     c.lift_lower.sign = FW_LIFT_DUTY_SIGN; /* duty_sign[H] stays +1 on this image: the sign goes to the press alone */
 #endif

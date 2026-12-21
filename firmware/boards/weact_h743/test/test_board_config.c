@@ -136,6 +136,11 @@ int main(void)
             CHECK(a.valid);
             CHECK_NEAR(a.position, want[i] * 6.283185307179586 / 4096.0, 2e-4);
         }
+#if defined(FW_CORE_LIFT_OPEN)
+        /* user 2026-12-21: no duty limit on the lift press; its default duties and the 3 s cap stay */
+        CHECK(c->lift_lower.duty_max == 1.0f && c->lift_lower.raise_duty == 0.15f && c->lift_lower.duty == 0.06f);
+        CHECK_EQ_U(c->lift_lower.press_max_ms, 3000u);
+#endif
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_M], 1);
         /* 2026-12-08 on the floor (user): R is the reversed rear motor; the steering PI raised from kp 1.0 / 0.2 */
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_L], 1);
