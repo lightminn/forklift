@@ -351,3 +351,36 @@ def test_the_look_s_time_starts_again_after_the_loop_stood_elsewhere():
     ready["on"], look.polls = True, 0  # the frames are read once the loop comes back 5 s later
     got = [r.loop._c_way_before_insert(t0 + int(5e9) + i * int(0.1e9), -0.30, {}) for i in range(12)]
     assert "blade_way_blocked" in got and len(look.asked) == 2
+
+
+def test_a_narrow_fit_goes_in_warned():
+    """Plan 2026-12-21 2.3: room under 2.5 cm past the budget is warned at the transition, not refused."""
+    r = _rig()
+    c_submitted(r)
+    orig = cr.fit_check
+
+    def narrow(*a, **k):
+        got = orig(*a, **k)
+        return {**got, "gap_m": 0.01} if got["why"] is None else got
+
+    cr.fit_check, was = narrow, cr.fit_check
+    try:
+        run_until(r, lambda: r.core.ms.phase == "insert" or ended(r), limit=8000)
+    finally:
+        cr.fit_check = was
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
+    assert "insert_gap_narrow" in r.core.state["c_mission"]["warnings"]
+
+
+def test_the_fit_reports_the_room_left():
+    fit = SimpleNamespace(ready=True, m_eff_m=0.05, depth_line_m=0.30)
+    import forklift_core.live.fork_trial as ft_
+
+    lat = ft_.lateral_fits
+    ft_.lateral_fits = lambda result, *, offset_m, yaw_deg, budget_m: (
+        abs(offset_m) + math.tan(math.radians(abs(yaw_deg))) * result.depth_line_m + budget_m <= result.m_eff_m)
+    try:
+        got = cr.fit_check(fit, rear=(-1.0, 0.0, 0.0), face=(0.0, 0.01, 0.0), recog=(0.01, 0.01, 0.0))
+    finally:
+        ft_.lateral_fits = lat
+    assert got["why"] is None and got["gap_m"] == pytest.approx(0.05 - 0.01 - 0.01, abs=1e-9)

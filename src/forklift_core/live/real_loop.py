@@ -3586,6 +3586,10 @@ class RealLoop:
         if fit_["why"] is not None:
             record["why"] = {"lateral": "insert_start_misaligned", "yaw": "insert_yaw_bound"}[fit_["why"]]
             return record["why"]
+        if fit_.get("gap_m") is not None and fit_["gap_m"] < cr.GAP_WARN_M:
+            warn = self.core.state.setdefault("c_mission", {}).setdefault("warnings", [])
+            if "insert_gap_narrow" not in warn:
+                warn.append("insert_gap_narrow")  # plan 2026-12-21 2.3: goes in, warned
         # R3 at the proven stand (Codex 3b-2 r1 P2): already past a measured usable depth ends here, cargo free
         reach = self._c_reach(fit_, region, stop_m=0.0, yaw_rad=0.0)
         record["reach_m"] = reach

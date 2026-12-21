@@ -83,6 +83,7 @@ export const WARN_TEXT = {
   lift_sample_unusable: "승강 측정값 없음",
   steer_response_nominal: "조향 축 응답 명목값",
   c_hold_retry: "위치 유지 만료 뒤 같은 C 재시도",
+  insert_gap_narrow: "포크와 포켓 벽 사이 틈이 2.5 cm 보다 좁음 · 그대로 넣음",
 };
 
 export function warnText(w) {

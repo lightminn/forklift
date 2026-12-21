@@ -44,7 +44,8 @@ decision:
   c_search_half_m: 0.10
   c_search_half_deg: 10.0
   range_half_m: 0.15
-  range_half_deg: 15.0
+  # the taped range's yaw (plan 2026-12-21 2.3): a pallet laid at 15 deg passes on the reading's own error alone at 15
+  range_half_deg: 20.0
   # a pallet picked by hand on the map (plan 2026-12-17 pallet pick range): the search around the pick
   pick_half_m: 0.60
   pick_half_deg: 45.0
