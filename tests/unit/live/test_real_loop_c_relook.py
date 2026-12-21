@@ -357,3 +357,45 @@ def test_a_b_confirmed_without_the_relook_scope_binds_no_relook():
     assert reply["t"] == "ack", reply
     run_until(r, lambda: ended(r))
     assert r.loop._relook is None  # noqa: SLF001
+
+
+# --- Codex c-relook impl round 2 ---------------------------------------------------------------------------------------
+def test_an_operators_b_without_the_relook_scope_drops_an_earlier_relook():
+    """P1-1: an earlier B's relook record does not outlive a later B the operator confirmed without the moves."""
+    from test_real_loop_b_mission import confirm
+    from test_real_loop_recognition import b_registered, submit_
+
+    r = b_rig_on()
+    reg = b_registered(r)
+    confirm(r, reg, relook=False)
+    r.loop._relook = {"state": "bound", "stale": True}  # noqa: SLF001 -- what an earlier B left
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
+    for _ in range(5):
+        r.tick()
+    assert r.loop._relook is None  # noqa: SLF001
+
+
+def test_a_persons_submit_refused_while_the_move_waits_still_ends_it():
+    """P2-1: a person's submit in any cycle of the 5 s -- here after the person's own rearm, one the preparation refuses
+    (no start confirmation) -- hands the relook over."""
+    def submit_while_waiting(r, rl):
+        if rl is None or rl.get("state") != "waiting" or getattr(r, "asked_", 0) >= 2:
+            return
+        r.asked_ = getattr(r, "asked_", 0) + 1
+        if r.asked_ == 1:
+            r.say("rearm")
+        else:
+            r.rid_ = r.say("mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=r.core.targets.revision,
+                  register_serial=r.reg["register_serial"])
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=submit_while_waiting)
+    assert end["state"] == "person" and end["why"] == "mission_submitted", end
+    assert not [e for e in asked(r) if e["state"] == "submitted"]
+    assert [m for m in r.console_out if m.get("request_id") == r.rid_][0]["t"] == "reject"  # refused, yet it counts
+
+
+def b_rig_on():
+    from test_real_loop_b_mission import b_rig
+
+    return b_rig(rig_kw=RELOOK_ON)

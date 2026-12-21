@@ -551,3 +551,16 @@ test("a pallet put down on a support: what to look at, and the forks stepped whe
   assert.match(asked({ kind: "overhang", serial: 5, overhang_m: 0.084 }).text, /받침 밖으로 8 cm/);
   assert.match(asked({ kind: "lifted", serial: 2, pick_surface_m: 0, drop_room_m: 0.035 }).text, /3\.5 cm 만 남습니다/);
 });
+
+test("the vehicle's own relook is named on the card: the start lines include it, and the waiting move is told", () => {
+  const s = base({ b_confirm: { pallet_id: "P1", register_serial: 2, key: "k", relook: true } });
+  const lines = startLines(s, { stage: "B", pallet: "P1" });
+  assert.equal(lines.length, 7);
+  assert.match(lines.at(-1), /스스로 두 번까지 곧게/);
+  assert.equal(startLines(base(), { stage: "B", pallet: "P1" }).length, 6);
+  const w = step({ ...s, recognition_handoff: { pallet_id: "P1" }, c_relook: { state: "waiting", step_m: -0.1, moves: 0, wait_s: 5 } });
+  assert.equal(w.key, "relook");
+  assert.match(w.text, /뒤로 10 cm/);
+  assert.match(w.text, /정지/);
+  assert.notEqual(step({ ...s, c_relook: { state: "person", why: "spent" } }).key, "relook");
+});

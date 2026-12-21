@@ -3216,7 +3216,14 @@ class RealLoop:
         record, the observation it was bound to, no submit of the person's in this cycle, the lease live, the stand
         and camera -- then B's own clean latch is rearmed and the move submitted into this very queue."""
         rl, rec_, a, core = self._relook, self.recognition, self.link.a, self.core
-        if rl is None or rl.get("state") != "waiting" or not rl.get("due") or not self._relook_open():
+        if rl is None or rl.get("state") != "waiting" or not self._relook_open():
+            return
+        if any(p.get("kind") in ("mission_submit", "mission_resume") and not p.get("settled") and not p.get("internal")
+               for p in a.pending):
+            # a person's submit in any cycle of the 5 s, taken or refused (Codex 5b-2 round 2 P2-1)
+            self._relook_person(rl, "mission_submitted")
+            return
+        if not rl.get("due"):
             return
         now_ns = int(self.clock())
         why = self._relook_why(rl, now_ns)
@@ -6148,8 +6155,12 @@ class RealLoop:
                             "start_rear": None if start_ref_ is None else list(start_ref_),
                             "c": {k: v for k, v in c_in_.items() if k not in ("warnings", "judge")},
                             "warnings": list(c_in_["warnings"])})
-            if kind_ == "B" and relook_ is None and self._relook_open() and (used_ or {}).get("relook"):
-                self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
+            if kind_ == "B" and relook_ is None:
+                # an operator's B: whatever relook an earlier B left goes first (Codex 5b-2 round 2 P1-1); a new one only
+                # when this confirmation named the relook moves
+                self._relook, self.relook_last = None, None
+                if self._relook_open() and (used_ or {}).get("relook"):
+                    self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
             if kind_ == "B":
                 self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
                             "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
