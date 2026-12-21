@@ -38,6 +38,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 TOKEN_ENV = "FORKLIFT_GOTO_TOKEN"
 ARRIVE_BELIEF_M, ARRIVE_BELIEF_RAD = 0.10, math.radians(6.0)  # PR-A: stop inside these for the 0.15 m / 8 deg promise
+PROMISE_M, PROMISE_RAD = 0.15, math.radians(8.0)  # the promise itself: a truck held short inside it has arrived, warned
 LOST_M = 3.0  # plan D1: no accepted look over this much path hands the truck back
 LOOK_STAND_S = 0.5  # standing this long (three new states) before a look's scans count
 STATUS_EVERY_S = 0.5
@@ -65,6 +66,22 @@ def wheel_of(s):
     if not isinstance(w, dict) or w.get("x_m") is None:
         return None
     return float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"]), w.get("restarts"), float(w.get("driven_m") or 0.0)
+
+
+def arrival(pose, target, has_heading: bool, last_leg_end) -> tuple | None:
+    """``("arrived", None)`` inside the belief's arrival box; ``("arrived", "short")`` when the last leg could not get
+    closer (it ended other than by its look: stalled, blocked) and the truck already stands inside the promise -- an
+    arrival miss is a warning with the distance left, not a failure (plan "refuse little"; ws1 job 30905: three more
+    legs boxed in by the forks' unseen band ended a truck 0.13 m off as "failed"); else None."""
+    if pose is None:
+        return None
+    d = math.hypot(pose[0] - target[0], pose[1] - target[1])
+    dyaw = abs(math.remainder(pose[2] - target[2], 2 * math.pi)) if has_heading else 0.0
+    if d <= ARRIVE_BELIEF_M and dyaw <= ARRIVE_BELIEF_RAD:
+        return "arrived", None
+    if last_leg_end not in (None, "look") and d <= PROMISE_M and dyaw <= PROMISE_RAD:
+        return "arrived", "short"
+    return None
 
 
 class Belief:
@@ -517,14 +534,14 @@ class GotoClient:
         last_status = 0.0
         fails = 0
         look_path0 = self.belief.path_m
+        last_leg_end, warning = None, None
         while end is None and p.closed_code is None:
             st = await self.look("goal")
             s = self.state()
             pose = self.belief.pose(s)
-            if st == "accepted" and pose is not None and math.hypot(pose[0] - target[0], pose[1] - target[1]) <= \
-                    ARRIVE_BELIEF_M and (not has_heading or abs(math.remainder(pose[2] - target[2], 2 * math.pi))
-                                         <= ARRIVE_BELIEF_RAD):
-                end = "arrived"
+            got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
+            if got is not None:
+                end, warning = got
                 break
             if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
                 end, reason = "failed", "lost"
@@ -617,6 +634,7 @@ class GotoClient:
                     self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn)
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
                                 "events": driver.events[-6:]})
+            last_leg_end = leg_end
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
             fails = 0 if leg_end == "look" or driver.best > 0.10 else fails + 1
@@ -630,7 +648,12 @@ class GotoClient:
                 end, reason = "failed", "not_standing"
                 break
             if fails >= LEG_FAILS_MAX:
-                end, reason = "failed", str(leg_end)
+                s = self.state()
+                got = arrival(self.belief.pose(s), target, has_heading, leg_end)
+                if got is not None:  # the dead-reckoned pose inside the promise: arrived short, not failed
+                    end, warning = got
+                else:
+                    end, reason = "failed", str(leg_end)
                 break
             if leg_end in ("left_teleop", "encoders_restarted") or p.closed_code is not None:
                 if leg_end == "left_teleop":
@@ -642,7 +665,7 @@ class GotoClient:
             self.localized = False
         s = self.state()
         pose = self.belief.pose(s)
-        rec["end"], rec["reason"] = end or "closed", reason
+        rec["end"], rec["reason"], rec["warning"] = end or "closed", reason, warning
         rec["belief_error_m"] = None if pose is None else math.hypot(pose[0] - target[0], pose[1] - target[1])
         rec["look_path_m"] = self.belief.path_m - look_path0
         if reason != "state_stale":
@@ -650,7 +673,8 @@ class GotoClient:
         if p.closed_code is None and self.in_control(self.state()):
             await p.request("mode_request", to="PAUSED")
         await self.status(gid, "arrived" if end == "arrived" else "failed" if end == "failed" else "stopped",
-                          reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose))
+                          reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose),
+                          warning=warning)
         if p.closed_code is None and p.lease_id is not None:
             await p.request("lease_release")
 

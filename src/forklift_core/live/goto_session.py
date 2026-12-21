@@ -224,7 +224,8 @@ class GotoSession:
     def _end(self, now_mono, how, why) -> None:
         g = self.goal
         self.ended = {"goal_id": g.goal_id, "end": how, "reason": why,
-                      "error_m": (self.status or {}).get("error_m")}
+                      "error_m": (self.status or {}).get("error_m"),
+                      "warning": (self.status or {}).get("warning")}  # "short": arrived inside the promise, held short
         self.events.append({"t": now_mono, "event": "goal_end", **self.ended})
         self.goal, self.snap = None, None
 

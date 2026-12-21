@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WATCH_MS } from "../js/goto.js";
+import { gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -168,4 +168,16 @@ test("a drive session draws its map whatever frame the bridge's odometry placeme
   assert.equal(driveSiteMap({ ...st, goto: undefined }, site, null), null);
   assert.equal(driveSiteMap(st, site, "off"), null);
   assert.equal(driveSiteMap(st, { mapId: "A", bitmap: null }, null), null);
+});
+
+test("an arrival held short inside the promise is shown with its warning and the distance left", () => {
+  const g = { ready: true, wheels_ok: true, localize: { status: "accepted", in_zone: true },
+    ended: { goal_id: "g1", end: "arrived", reason: null, error_m: 0.129, warning: "short" } };
+  const c = gotoCard(g, { hasLease: true });
+  assert.deepEqual(c.chip, ["warn", "약속 안에 도착"]);
+  assert.equal(c.warning, WARNING_TEXT.short);
+  assert.ok(c.lines.some((l) => l.includes("13 cm 남음")));
+  const plain = gotoCard({ ...g, ended: { ...g.ended, warning: null, error_m: 0.06 } }, { hasLease: true });
+  assert.deepEqual(plain.chip, ["ok", "도착"]);
+  assert.equal(plain.warning, null);
 });

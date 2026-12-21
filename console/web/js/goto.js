@@ -52,7 +52,11 @@ export const REASON_TEXT = {
   goto_client_gone: "이동 클라이언트가 끊겨 넘기지 못했습니다 · 콘솔을 다시 시작하세요",
 };
 export const reasonText = (code) => (code ? REASON_TEXT[code] ?? String(code) : null);
-export const WARNING_TEXT = { steer_estimate: "조향이 15° 를 넘었습니다 · 그 밖은 측정 밖 추정 구간입니다" };
+export const WARNING_TEXT = {
+  steer_estimate: "조향이 15° 를 넘었습니다 · 그 밖은 측정 밖 추정 구간입니다",
+  // the client could not get closer, the truck already within 15 cm / 8° of the spot by its own pose
+  short: "더 다가가지 못하고 15 cm 안에서 멈췄습니다 · 남은 거리를 확인하세요",
+};
 const PHASE_TEXT = { planning: "길 계획 중", driving: "가는 중", looking: "서서 위치 맞추는 중" };
 const END_TEXT = { arrived: "도착", failed: "멈춤", stopped: "정지됨", returned: "조종권이 돌아옴", closed: "끝남" };
 
@@ -74,7 +78,9 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   if (!goal) {
     if (ended) {
       const end = ended.end;
-      chip = [end === "arrived" ? "ok" : "crit", END_TEXT[end] ?? String(end)];
+      const short = end === "arrived" && ended.warning === "short";
+      chip = [end === "arrived" ? (short ? "warn" : "ok") : "crit", short ? "약속 안에 도착" : END_TEXT[end] ?? String(end)];
+      if (short) warning = WARNING_TEXT.short;
       if (end === "arrived") lines.push(Number.isFinite(ended.error_m) ? `도착 · 위치 추정으로 ${fmtM(ended.error_m)} 남음` : "도착");
       else top = reasonText(ended.reason) ?? END_TEXT[end] ?? String(end);
     }
