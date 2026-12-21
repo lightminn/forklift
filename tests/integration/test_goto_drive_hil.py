@@ -31,7 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
-from test_teleop_bridge import bscan_t, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+from test_teleop_bridge import bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
 
 import rt_evidence  # noqa: E402
 sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
@@ -213,7 +213,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     def loop():
         r.b.core.loop_slow_count = rt.LOOP_SLOW_COUNT
         r.b.cycle = recorded
-        tb.run(r.b, duration_s=None, stop=stop.is_set)
+        cli_loop(r.b, stop.is_set)  # the CLI's loop with its collector setting, as main runs it
 
     tt = threading.Thread(target=truth.run, daemon=True)
     cycler, client, page, out, page_out = threading.Thread(target=loop, daemon=True), None, None, b"", b""
@@ -306,6 +306,11 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path):
     else:
         assert err <= 0.15, (err, a["truth"], target, goals)
     assert a["r"].nonzero()
-    print(json.dumps({"truth_error_m": round(err, 3), "warning": goals[-1].get("warning"), "looks": len(looks),
+    # the page loaded the bridge as the browser does: its media read the whole run, a teleop stream refused
+    # through the goto (stale lease) -- and the truck still got there
+    assert page.get("media_messages", 0) > 100 and page.get("stream_sent", 0) > 300, page
+    assert "stale_lease" in page.get("rejects", []), page.get("rejects")
+    print(json.dumps({"truth_error_m": round(err, 3), "media_messages": page.get("media_messages"),
+                      "stream_sent": page.get("stream_sent"), "warning": goals[-1].get("warning"), "looks": len(looks),
                       "legs": len(goals[-1]["legs"]),
                       "belief_error_m": goals[-1].get("belief_error_m")}))

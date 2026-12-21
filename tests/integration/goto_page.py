@@ -3,6 +3,12 @@ browser is: waits until the goto client has placed the truck on the map, takes t
 twice when the snap moved it), sends goto_watch every 0.25 s and gives the truck over ([이동]); waits for the goal's
 end and writes what it saw.
 
+It also loads the bridge as the browser page does (2026-12-22: the in-browser demo's extra allocation brought the
+collector's pauses into the cycles of a harness that ran the loop bare): the page's own media subscription (camera
+15 Hz, scan 10 Hz, grid 1 Hz) read for the whole run, and from the moment the truck is placed a teleop message every
+33 ms -- as an armed page before the fix kept sending through the whole goto, each refused (stale lease) once the
+lease is the goto client's.
+
     python goto_page.py PORT REPORT X Y [YAW|none]
 """
 
@@ -17,6 +23,32 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
 from live_console_probe import Probe  # noqa: E402
+
+TELEOP_PERIOD_S = 1 / 30  # the page's frame-paced stream (main.js TELEOP_MIN_INTERVAL_MS)
+
+
+async def console_media(p, rep: dict) -> None:
+    """The page's media subscription (main.js), every message read and counted."""
+    from websockets.asyncio.client import connect
+
+    ws = await connect(f"ws://127.0.0.1:{p.port}/api/v1/media", max_size=None)
+    await ws.send(json.dumps({"t": "media_subscribe", "client_id": p.client_id, "camera_rgb": {"hz": 15},
+                              "scan": {"hz": 10}, "grid": {"hz": 1}}))
+    rep["media_messages"] = 0
+    try:
+        async for _raw in ws:
+            rep["media_messages"] += 1
+    finally:
+        await ws.close()
+
+
+async def teleop_stream(p, rep: dict) -> None:
+    """A teleop message every 33 ms, zeros, whatever the lease (refused once the goto client holds it)."""
+    rep["stream_sent"] = 0
+    while p.closed_code is None:
+        await p.teleop(0.0, 0.0, True)
+        rep["stream_sent"] += 1
+        await asyncio.sleep(TELEOP_PERIOD_S)
 
 
 async def nudge(p) -> dict:
@@ -47,8 +79,10 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
     p = Probe(port, rep)
     p.client_id, p.relock = "page-goto", False
     gid = "g1"
+    tasks = []
     try:
         await p.open()
+        tasks.append(asyncio.create_task(console_media(p, rep)))
         await p.until(lambda s: s.get("goto") is not None, 60, label="goto_view")
         lease = await p.request("lease_request")
         rep["lease"] = lease
@@ -61,6 +95,7 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
             rep["nudge"] = await nudge(p)
         rep["ready"] = await p.until(lambda s: (s.get("goto") or {}).get("ready"), 240, label="ready")
         rep["ready_view"] = (p.state or {}).get("goto")
+        tasks.append(asyncio.create_task(teleop_stream(p, rep)))
         rep["set"] = await p.request("goto_set", goal=goal, yaw=yaw, goal_id=gid)
         rep["snapped"] = await p.until(
             lambda s: ((s.get("goto") or {}).get("snap") or {}).get("goal_id") == gid, 120, label="snap")
@@ -95,9 +130,12 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
         rep["ended_seen"] = await p.until(ended, 900, label="ended")
         rep["statuses"] = statuses
         rep["view"] = (p.state or {}).get("goto")
+        rep["rejects"] = sorted({s_.get("reject") for s_ in p.states if s_.get("reject")})
         watcher.cancel()
         return 0
     finally:
+        for t in tasks:
+            t.cancel()
         out.write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
 
 

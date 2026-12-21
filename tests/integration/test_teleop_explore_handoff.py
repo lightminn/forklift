@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
-from test_teleop_bridge import CastFeed, bscan_t, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+from test_teleop_bridge import CastFeed, bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
 
 import rt_evidence  # noqa: E402 -- a spoiled attempt's line in the run's evidence file
 
@@ -107,7 +107,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
         # every console speaks through the websocket server
         r.b.core.loop_slow_count = rt.LOOP_SLOW_COUNT
         r.b.cycle = recorded
-        tb.run(r.b, duration_s=None, stop=stop.is_set)
+        cli_loop(r.b, stop.is_set)  # the CLI's loop with its collector setting, as main runs it
 
     cycler, explorer, page, out, page_out = threading.Thread(target=loop, daemon=True), None, None, b"", b""
     try:
