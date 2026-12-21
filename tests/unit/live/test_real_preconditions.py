@@ -161,10 +161,11 @@ def test_todays_settings_are_refused_with_their_reasons():
     assert not any(":watch:" in r for r in out)
     # refusal bundle 2: the mount and the C12 accuracy keys run on nominal values with a warning
     assert "precondition:C5:lidar:mount_unmeasured" not in out
-    assert "precondition:C12:vehicle:wheel_radius:unmeasured" not in out
+    assert "precondition:C12:vehicle:steering_map:unmeasured" not in out
     lines = [w["line"] for w in rp.operating_warnings(f)]
     assert "precondition:C5:lidar:mount_unmeasured" in lines
-    assert "precondition:C12:vehicle:wheel_radius:unmeasured" in lines
+    assert "precondition:C12:vehicle:steering_map:unmeasured" in lines
+    assert "precondition:C12:vehicle:wheel_radius:unmeasured" not in lines  # by tape, 2026-12-21
     assert {"precondition:C13:watch:current:unmeasured", "precondition:C13:watch:wheel:unmeasured"} <= set(lines)
     # the teleop bridge's own values are not S10's
     assert not any("teleop_speed_limit" in r or ":watch:tilt:" in r for r in out)
