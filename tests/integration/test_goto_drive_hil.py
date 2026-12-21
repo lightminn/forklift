@@ -292,12 +292,20 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path):
     # the strict permit while the client drove (plan D6), the operator's own advisory before and after
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)], a["strict"]
     assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None
-    # arrived by the truth: the snapped goal within the promise (0.15 m), the heading free (a plain click)
+    # arrived by the truth: the snapped goal within the promise (0.15 m), the heading free (a plain click); a truck
+    # held short inside the promise by its own pose ends "arrived" with the warning "short" and the distance it
+    # reports (ws1 job 30905) -- that distance must then be the truth's within the localization's 0.05 m
     target = page["snap"]["pose"]
     x, y, _ = a["truth"]
     err = math.hypot(x - target[0], y - target[1])
-    assert err <= 0.15, (err, a["truth"], target, goals)
     assert goals and goals[-1]["end"] == "arrived"
+    if goals[-1].get("warning") == "short":
+        reported = goals[-1]["belief_error_m"]
+        assert reported <= 0.15 and abs(err - reported) <= 0.05, (err, reported, a["truth"], target, goals)
+        assert page["view"]["ended"].get("warning") == "short"
+    else:
+        assert err <= 0.15, (err, a["truth"], target, goals)
     assert a["r"].nonzero()
-    print(json.dumps({"truth_error_m": round(err, 3), "looks": len(looks), "legs": len(goals[-1]["legs"]),
+    print(json.dumps({"truth_error_m": round(err, 3), "warning": goals[-1].get("warning"), "looks": len(looks),
+                      "legs": len(goals[-1]["legs"]),
                       "belief_error_m": goals[-1].get("belief_error_m")}))
