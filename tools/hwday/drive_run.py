@@ -452,6 +452,11 @@ def plan(a):
     return f"back {n} m", float(n)
 
 
+def at_the_curves_angle(c, target):
+    if abs(math.degrees(c.q()) - target) > 5.0:
+        raise End(f"조향이 {math.degrees(c.q()):+.1f}° — curveback 은 같은 번호의 curve 바로 뒤에 부릅니다")
+
+
 async def run(c, st, a):
     name, far = plan(a)
     n, way = a.number, -1 if a.kind in ("back", "curveback") else 1
@@ -485,10 +490,10 @@ async def run(c, st, a):
         target = 0.0
     elif a.kind == "curveback":
         target = 9.0 if n % 2 else -9.0
-        if abs(math.degrees(c.q()) - target) > 5.0:
-            raise End(f"조향이 {math.degrees(c.q()):+.1f}° — curveback 은 같은 번호의 curve 바로 뒤에 부릅니다")
+        at_the_curves_angle(c, target)
         await st.go(target, 1.0, f"선 채로 {target:+.0f}° 유지", hold_s=0.5)
         await still(c, a.still)
+        at_the_curves_angle(c, target)  # it may have come back while standing
     elif a.kind == "curve":
         target = 9.0 if n % 2 else -9.0
         await st.go(0.0, 1.5, "선 채로 0° 로", hold_s=0.5)

@@ -263,3 +263,25 @@ def test_the_steering_is_switched_off_only_with_a_read_angle_near_zero(part, deg
         return d.k_ready(c)
     with pytest.raises(s.End, match=why):
         d.k_ready(c)
+
+
+@pytest.mark.parametrize("miss", [1.0, -1.0])
+def test_a_curve_moves_its_command_until_the_measured_angle_is_back(run, monkeypatch, miss):
+    """held: the angle one degree off the target; the command goes against it, at most BIAS_MAX_DEG from the target."""
+    c, drive = run
+    drive.started, sent = True, []
+    c.q = lambda: (9.0 + miss) * 3.14159 / 180.0
+
+    async def tick(want, cmd, cmd_max=0.0):
+        sent.append(cmd)
+        await asyncio.sleep(0)
+        return 0.0
+
+    async def halt(cmd, seconds):
+        pass
+
+    monkeypatch.setattr(d, "HELD_RATE", 1000.0)
+    drive.tick, drive.halt = tick, halt
+    asyncio.run(drive.roll(9.0, 9.0, 1, seconds=0.05, held=True))
+    assert sent[0] == 9.0 and (sent[1] - 9.0) * miss < 0
+    assert max(abs(x - 9.0) for x in sent) == pytest.approx(d.BIAS_MAX_DEG)
