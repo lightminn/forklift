@@ -1306,7 +1306,8 @@ function frame(now) {
   // a drive session: the drive map in its own frame, the bridge's odometry grid not drawn on it (Codex E r3 P2-5)
   const siteMap = driveSession ? driveSiteMap(st, m.siteFetch.site, m.siteMapOff)
     : siteMapToDraw(shown, m.siteFetch.site, m.siteMapOff);
-  const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: shown?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
+  // a drive session draws no odometry grid: its frame does not judge the goto pose (the demo, PR-F: the truck hidden)
+  const agree = frameAgreement({ gridFrame: driveSession ? null : grid?.head.frame ?? null, poseFrame: shown?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
   m.frameNote = agree.note;
   const scanOk = !driveSession && agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
     && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
