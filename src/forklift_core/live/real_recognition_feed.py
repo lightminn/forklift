@@ -387,8 +387,9 @@ class WayLook:
         try:
             scenes = [scene_from_frame(f, self._mount)[0] for f in w.frames]
             reads = self._pool.read(scenes, self._spec, "W", self._params, None)
-            # a frame without its own floor has no blades' height to speak of
-            box["out"] = ([r.low if r.floor is None or r.floor.found else None for r in reads], int(w.t_last_ns))
+            # every frame's points are judged; a frame without its own floor does not count as one that saw the way
+            box["out"] = ([r.low for r in reads], [r.floor is None or bool(r.floor.found) for r in reads],
+                          int(w.t_last_ns))
         except Exception as exc:  # noqa: BLE001 -- shown as a warning; the insert goes on with the first look
             box["out"] = f"failed:{type(exc).__name__}"
 

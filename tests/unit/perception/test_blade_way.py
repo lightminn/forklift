@@ -37,6 +37,14 @@ def test_only_what_the_blades_sweep_counts(x, y, hit):
     assert (_way([_block(x, y)], AHEAD)[0] >= bw.POINTS) is hit
 
 
+def test_a_thing_beside_a_blade_that_the_turn_sweeps_is_counted():
+    """Codex round 2: 1 cm beside the left blade where the truck stands; a slight left turn sweeps it."""
+    s = np.linspace(0.0, 0.08, 9)
+    turn = np.column_stack((s, s * s * 0.25 / 2, s * 0.25))
+    thing = _block(0.94 + 0.34, 0.133, 40, 0.008)
+    assert _way([thing], turn)[0] >= bw.POINTS
+
+
 def test_each_frame_is_counted_on_its_own_and_an_empty_one_is_zero():
     got = _way([_block(1.45, 0.095, 20), np.zeros((0, 2)), _block(1.45, 0.095, 5)], AHEAD)
     assert got == [20, 0, 5]  # under a centimetre wide: whole in one 2 x 2 cm block wherever the grid lies

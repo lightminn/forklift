@@ -115,12 +115,12 @@ class Look:
         self.polls = 0
 
     def poll(self, now_ns):
-        assert self.r.core.ms.phase == "approach"
+        assert self.r.core.ms.phase in ("approach", "insert")
         self.polls += 1
-        got = self.rounds[len(self.asked) - 1]
+        got = self.rounds[min(len(self.asked), len(self.rounds)) - 1]
         if got is None or self.polls < 3:
             return None
-        return got if isinstance(got, str) else (got, now_ns)
+        return got if isinstance(got, str) else (got, [True] * len(got), now_ns)
 
 
 def _at_the_stand(r, rounds):
@@ -215,7 +215,8 @@ def test_a_thing_is_counted_however_few_returns_the_frame_has_else():
 
 
 def test_a_clear_look_gone_stale_while_waiting_is_taken_again():
-    """P1-3: the truck waited after the look (an operator, the layer); the insert asks for new frames first."""
+    """P1-3: the truck waited after the look (an operator, the layer); the insert asks for new frames first, and
+    after ``WAY_LOOK_AGAIN`` such looks it goes on."""
     r = _rig()
     look = r.loop.recognition.s.way_look = Look(r, [_stand_frames(r, [0] * 5), _stand_frames(r, [0] * 5)])
     c_submitted(r)
@@ -226,7 +227,7 @@ def test_a_clear_look_gone_stale_while_waiting_is_taken_again():
         got = orig(now_ns, tip, record)
         if got is None and not held["n"]:  # looked: a few seconds go by before the insert
             held["n"] += 1
-            r.loop._c_way["at_ns"] -= int(2e9)
+            r.loop._c_way["at_ns"] -= int(3e9)
             return "wait:held"
         return got
 
@@ -276,3 +277,34 @@ def test_a_c_that_did_not_see_into_the_pockets_warns_on_its_row():
     r = _rig()
     c_ready(r)
     assert "blade_way_unseen" not in c_candidate(r)["warnings"]
+
+
+def test_a_look_read_too_late_or_gone_stale_before_the_first_byte_is_taken_again():
+    """Codex round 2: the frames' result came after a wait, or the insert waited before its first moving piece; a
+    thing standing there in the new look stops it, cargo free."""
+    r = _rig()
+    rounds = [_stand_frames(r, [0] * 5), _stand_frames(r, [1] * 5), _stand_frames(r, [1] * 5)]
+    look = r.loop.recognition.s.way_look = Look(r, rounds)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "insert" or ended(r), limit=8000)
+    assert r.core.ms.phase == "insert" and len(look.asked) == 1
+    r.loop._c_way["at_ns"] -= int(3e9)  # the first piece waits past the look's hold
+    run_until(r, lambda: r.loop.session.results, limit=4000)
+    assert [e["reason"] for e in r.loop.session.results] == ["real:first_byte:blade_way_blocked"], stages(r)
+    assert len(look.asked) >= 2 and r.core.field_recovery is None
+
+
+def test_a_frame_without_its_own_floor_still_stops_on_what_it_saw():
+    """Codex round 2: its points are judged; it does not count as one that saw the way."""
+    r = _rig()
+
+    class NoFloor(Look):
+        def poll(self, now_ns):
+            got = super().poll(now_ns)
+            return got if got is None or isinstance(got, str) else (got[0], [False] * len(got[0]), got[2])
+
+    look = r.loop.recognition.s.way_look = NoFloor(r, [_stand_frames(r, [1] * 5), _stand_frames(r, [1] * 5)])
+    c_submitted(r)
+    run_until(r, lambda: r.loop.session.results, limit=8000)
+    assert [e["reason"] for e in r.loop.session.results] == ["blade_way_blocked"]
+    assert len(look.asked) == 2

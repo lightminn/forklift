@@ -3443,11 +3443,14 @@ class RealLoop:
     WAY_LOOK_FRAMES = 5
     WAY_LOOK_S = 4.0  # past it the insert goes on with the first look, warned
     WAY_LOOK_MIN_POINTS = 100  # the pallet's own legs at the blades' height: a frame with fewer did not see the way
-    WAY_LOOK_FRESH_S = 1.0  # a clear look older than this when the insert would start is taken again
+    WAY_LOOK_FRESH_S = 2.0  # a clear look older than this when the insert would start is taken again
+    WAY_LOOK_AGAIN = 3
 
     def _c_way_before_insert(self, now_ns: int, tip_depth_m: float, record: dict):
         """The same look once more from the stand, straight in (plan 2026-12-21 2.2): five new frames, five more when
-        one of them shows something, two of the ten refuse. None (go on), "wait:blade_way" or ``blade_way_blocked``."""
+        one of them shows something, two of the ten refuse. None (go on), "wait:blade_way" or ``blade_way_blocked``.
+        A clear look holds ``WAY_LOOK_FRESH_S`` from its last frame: past it (the truck waited for an operator, the
+        layer, a slow read) it is taken again, ``WAY_LOOK_AGAIN`` times at most, then the insert goes on warned."""
         from forklift_core.perception import blade_way as bw
         from forklift_core.perception.pallet_geometry import target_insertion_depth_m
 
@@ -3455,14 +3458,11 @@ class RealLoop:
         look, blades, mid = getattr(s, "way_look", None), s.fork_blades, self.core.commands.mission_id
         st = self._c_way
         if st is not None and st["mission_id"] == mid and st["done"] == "looked" \
-                and now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9):
-            st = None  # the truck waited after the look (an operator, the layer): what stands there now is not known
+                and now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9) and st["again"] < self.WAY_LOOK_AGAIN:
+            st = self._c_way = self._c_way_start(look, blades, mid, now_ns, again=st["again"] + 1)
+            return "wait:blade_way"
         if st is None or st["mission_id"] != mid:
-            st = self._c_way = {"mission_id": mid, "began_ns": now_ns, "points": [], "seen": 0, "done": None}
-            if look is None or blades is None:
-                st["done"] = "no_reader"
-            else:
-                look.start(now_ns, self.WAY_LOOK_FRAMES)
+            st = self._c_way = self._c_way_start(look, blades, mid, now_ns, again=0)
         while st["done"] is None:
             got = look.poll(now_ns)
             if got is None:
@@ -3472,27 +3472,40 @@ class RealLoop:
             elif isinstance(got, str):
                 st["done"] = got
             else:
-                low = [q for q in got[0] if q is not None]
+                low, floor_seen, st["at_ns"] = got[0], got[1], int(got[2])
                 depth = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
                 ahead = max(0.0, depth - float(tip_depth_m))
                 rear = (float(s.rear_offset_m), 0.0, 0.0)
-                st["points"] += bw.in_the_way([bw.moved(q, rear) for q in low], [(0.0, 0.0, 0.0), (ahead, 0.0, 0.0)],
-                                              blades=blades, tip_m=float(g.axle_to_fork_tip_m))
-                st["seen"] += sum(1 for q in low if len(q) >= self.WAY_LOOK_MIN_POINTS)
-                st["at_ns"] = int(got[1])
-                st["rounds"] = st.get("rounds", 0) + 1
+                frames = [np.zeros((0, 2)) if q is None else bw.moved(q, rear) for q in low]
+                st["points"] += bw.in_the_way(frames, [(0.0, 0.0, 0.0), (ahead, 0.0, 0.0)], blades=blades,
+                                              tip_m=float(g.axle_to_fork_tip_m))
+                st["seen"] += sum(1 for q, f in zip(low, floor_seen, strict=True)
+                                  if f and q is not None and len(q) >= self.WAY_LOOK_MIN_POINTS)
+                st["rounds"] += 1
                 if st["rounds"] == 1 and any(n >= bw.POINTS for n in st["points"]):
-                    look.start(got[1] + 1, self.WAY_LOOK_FRAMES)
+                    look.start(st["at_ns"] + 1, self.WAY_LOOK_FRAMES)
                     st["began_ns"] = now_ns
                     return "wait:blade_way"
                 st["done"] = "looked"
+                if now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9) and st["again"] < self.WAY_LOOK_AGAIN \
+                        and not any(n >= bw.POINTS for n in st["points"]):
+                    return self._c_way_before_insert(now_ns, tip_depth_m, record)  # read too late: again
         verdict = bw.judge(st["points"], seen=st["seen"], frames=2)
-        record["blade_way"] = {**verdict, "look": st["done"]}
+        record["blade_way"] = {**verdict, "look": st["done"], "again": st["again"]}
         if verdict["warning"] is not None:
             warn = self.core.state.setdefault("c_mission", {}).setdefault("warnings", [])
             if verdict["warning"] not in warn:
                 warn.append(verdict["warning"])
         return verdict["why"]
+
+    def _c_way_start(self, look, blades, mid, now_ns: int, *, again: int) -> dict:
+        st = {"mission_id": mid, "began_ns": now_ns, "points": [], "seen": 0, "done": None, "rounds": 0,
+              "again": int(again), "at_ns": int(now_ns)}
+        if look is None or blades is None:
+            st["done"] = "no_reader"
+        else:
+            look.start(now_ns, self.WAY_LOOK_FRAMES)
+        return st
 
     def _c_fit(self, extra_m: float, rear=None, face=None):
         """The fork fit judged as deep as the forks really go (plan 2026-12-21 2.3): the insertion target, or the tips'
@@ -3719,6 +3732,13 @@ class RealLoop:
             if pend is None or pend["mission_id"] != mid or int(pend["seq"]) != seq_:
                 self._c_first_pend = {"mission_id": mid, "seq": seq_, "lw_before": self._last_write_of(seq_)}
         self._c_height_note(cm)
+        if self._c_first_write != mid and self._c_way is not None and self._c_way["mission_id"] == mid:
+            # the look before the insert holds until the first byte is out (Codex: a wait after the transition)
+            tip_ = (cm.get("transition") or {}).get("tip_depth_m")
+            why_ = self._c_way_before_insert(int(self.clock()), 0.0 if tip_ is None else float(tip_),
+                                             writes.setdefault("blade_way", {}))
+            if why_ is not None:
+                return (why_, "wait") if why_.startswith("wait:") else (why_, "alarm")
         env = self._c_envelope(booked)
         if env["kappa_basis"] == "steer_bound" and "steer_response_nominal" not in cm.setdefault("warnings", []):
             cm["warnings"].append("steer_response_nominal")
