@@ -324,3 +324,18 @@ def test_a_raise_draws_what_it_needs():
     t = lift(b)
     move(t, b, 0.05)
     assert b.h == pytest.approx(0.05, abs=0.002) and not t.short
+
+
+@pytest.mark.parametrize("lost", ("sense", "gap"))
+def test_a_current_not_measured_holds_nothing(lost):
+    """Codex 2026-12-21 P2: the board repeats the last current while its sense is invalid, and a hole has none."""
+    b = on_current(Board(height=0.2), lambda b: 5.4)
+    t = TimedLift(TABLE)
+    t.observe(b.state(), loaded=False)
+    t.stands_at(0.2)
+    for i in range(100):
+        s = b.tick(t.step(0.0, b.state(), -1), dt=0.12 if lost == "gap" and i % 10 == 0 else 0.01)
+        if lost == "sense" and i % 10 == 0:
+            s.fault_flags |= FaultFlag.CURRENT_SENSE_INVALID
+        t.observe(s, loaded=False)
+    assert not t.done(0.0, -1) and b.h < 0.18
