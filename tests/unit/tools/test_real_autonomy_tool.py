@@ -207,11 +207,11 @@ def test_the_real_precheck_reads_the_first_state_judges_and_writes_nothing(monke
     assert tool.main(["--run", "--client", "real", "--precheck", "--device", "/dev/forklift-mcu"]) == 2
     rec = json.loads(capsys.readouterr().out)
     assert rec["refused"] and "precondition:unlock_incomplete" not in rec["refused"]  # U3e-2: the lock is gone
-    # refusal bundle 2 (plan 1.5 #11): the repository's unmeasured mount and steering map are warnings, listed apart;
+    # refusal bundle 2 (plan 1.5 #11): the repository's unmeasured steering map is a warning, listed apart;
     # the exit code stays the refusals'
     warned = {(w["file"], w["key"]) for w in rec["warnings"]}
-    assert {("lidar", "mount"), ("vehicle", "steering_map")} <= warned, rec["warnings"]
-    assert not any(r.endswith(":mount_unmeasured") or ":steering_map:" in r for r in rec["refused"])
+    assert ("vehicle", "steering_map") in warned and ("lidar", "mount") not in warned, rec["warnings"]
+    assert not any(":steering_map:" in r for r in rec["refused"])
     assert rec["board"]["state_seen"] is True and rec["board"]["usb_serial"] == "ABC"
     assert made and made[0].real_operating is False
     import errno

@@ -151,6 +151,8 @@ def test_todays_settings_are_refused_with_their_reasons():
                   s10a_path=REAL / "s10a.yaml", layer_path=REAL / "obstacle_layer_real.yaml",
                   budget_path=REAL / "obstacle_layer.yaml", vehicle_path=REAL / "vehicle.yaml",
                   watch_path=REAL / "safety_watch.yaml")
+    assert "precondition:C5:lidar:mount_unmeasured" not in [w["line"] for w in rp.operating_warnings(f)]  # 2026-12-21
+    f.lidar["mount"]["measured"] = False  # as shipped before the tape
     out = judged(f)
     assert out and "precondition:unlock_incomplete" not in out  # U3e-2: what refuses is S10's own judgement
     for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:first_beam_err_s",
@@ -302,8 +304,8 @@ def test_the_calibration_policy_hash_is_the_one_gather_binds():
     data = (REAL / "lidar.yaml").read_bytes()
     sha = rp.no_return_policy_sha256_of(data, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml")
     assert sha is not None and sha == f.no_return_policy_sha256
-    assert data.count(b"  xyz: [0.22, 0.0, 1.05]") == 1
-    moved = data.replace(b"  xyz: [0.22, 0.0, 1.05]", b"  xyz: [0.30, 0.05, 1.05]")
+    assert data.count(b"  xyz: [0.21, 0.0, 1.05]") == 1
+    moved = data.replace(b"  xyz: [0.21, 0.0, 1.05]", b"  xyz: [0.30, 0.05, 1.05]")
     assert rp.no_return_policy_sha256_of(moved, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") != sha
     assert rp.no_return_policy_sha256_of(b"[", REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") is None
 

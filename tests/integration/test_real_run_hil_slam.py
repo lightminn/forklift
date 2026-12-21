@@ -14,10 +14,13 @@ assertion says why from the run's record (``explained``)."""
 from __future__ import annotations
 
 import hashlib
+import math
 import signal
 import time
+from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("websockets")
 
@@ -27,10 +30,12 @@ from test_real_run_hil import Console, Runner, complete, end_of, events, explain
 SILENT_AT_MS, SILENT_MS = 9000, 400  # a same-boot STATE gap past the odometry's 0.2 s: a relocalization generation
 
 
-# bundle 5a: the synthetic HIL's hello carries the layer file's nominal LiDAR mount in base_link (rear axle
-# (0.22, 0, 1.05) with the dls08_measured rear axle 0.34 m behind base_link); the fake bridge compares it as the real
-# one does, so every run here checks the four parts (Codex plan r4-r5)
-HIL_LASER = (-0.12, 0.0, 1.05, 0.0)
+# bundle 5a: the synthetic HIL's hello carries the layer file's LiDAR mount in base_link (the dls08_measured rear axle
+# is 0.34 m behind base_link); the fake bridge compares it as the real one does, so every run here checks the four
+# parts (Codex plan r4-r5). Worked out here from the file's numbers, not with the code under test.
+_LIDAR = next(s for s in yaml.safe_load((Path(__file__).resolve().parents[2] / "config/real/obstacle_layer_real.yaml")
+                                        .read_text(encoding="utf-8"))["sensors"] if s["name"] == "lidar")
+HIL_LASER = (_LIDAR["xyz"][0] - 0.34, _LIDAR["xyz"][1], _LIDAR["xyz"][2], math.radians(_LIDAR["yaw_deg"]))
 
 
 def _bridge(tmp_path, **kw):

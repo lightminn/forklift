@@ -56,7 +56,7 @@ def scan(n=8, first=None, step=None, ranges=None, synthetic=False, recv=10**12, 
 
 def test_the_shipped_config_keeps_every_scan_diagnostic():
     c = lc.load_lidar_config(REPO / "config" / "real" / "lidar.yaml")
-    assert c.first_beam_err_s is None and not c.mount_measured and c.timing_basis is None and not c.bound_usable
+    assert c.first_beam_err_s is None and c.mount_measured and c.timing_basis is None and not c.bound_usable
     assert c.limit_m == pytest.approx(0.10 / math.sin(math.radians(1.0)))
     assert lc.to_layer_scan(scan(first=5 * 10**9), c, 0) == (None, "no_time_bound")
 
