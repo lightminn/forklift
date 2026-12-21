@@ -200,3 +200,79 @@ def test_the_fit_is_judged_as_deep_as_the_forks_go_not_the_whole_deck():
     at = {"rear": (-1.4, -1.4 * math.tan(tilt), tilt), "face": (0.0, 0.0, 0.0), "recog": (0.0, 0.0, 0.0)}
     assert cr.fit_check(dataclasses.replace(fit, **room), **at)["why"] is not None
     assert cr.fit_check(dataclasses.replace(got, **room), **at)["why"] is None
+
+
+# --- Codex stage-2 review round 1 -----------------------------------------------------------------------------------
+def test_a_thing_is_counted_however_few_returns_the_frame_has_else():
+    """P1-2: frames that saw too little of the legs to call the way clear still stop on what they did see."""
+    r = _rig()
+    g = r.core.geometry
+    face = g.axle_to_fork_tip_m + 0.30 - float(r.loop.recognition.s.rear_offset_m)
+    alone = [_block(face + 0.05, _blade(r), 24)] * 5
+    _at_the_stand(r, [alone, alone])
+    run_until(r, lambda: r.loop.session.results, limit=2000)
+    assert [e["reason"] for e in r.loop.session.results] == ["blade_way_blocked"]
+
+
+def test_a_clear_look_gone_stale_while_waiting_is_taken_again():
+    """P1-3: the truck waited after the look (an operator, the layer); the insert asks for new frames first."""
+    r = _rig()
+    look = r.loop.recognition.s.way_look = Look(r, [_stand_frames(r, [0] * 5), _stand_frames(r, [0] * 5)])
+    c_submitted(r)
+    orig = r.loop._c_way_before_insert
+    held = {"n": 0}
+
+    def late(now_ns, tip, record):
+        got = orig(now_ns, tip, record)
+        if got is None and not held["n"]:  # looked: a few seconds go by before the insert
+            held["n"] += 1
+            r.loop._c_way["at_ns"] -= int(2e9)
+            return "wait:held"
+        return got
+
+    r.loop._c_way_before_insert = late
+    run_until(r, lambda: r.core.ms.phase == "insert" or ended(r), limit=8000)
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
+    assert len(look.asked) == 2
+
+
+def test_the_adoption_carries_the_points_with_the_registration_s_own_correction():
+    """P1-4: a C registered again under a new correction plans to the new pose; the way is judged with it."""
+    r = _rig((0.05, _blade(_rig()) + 0.30))  # 0.30 m beside the left blade's way as observed
+    r = _adopted(r)
+    assert not ended(r), r.core.commands.end_reason
+    rec_ = r.loop.recognition
+    reg = rec_.registration
+    assert tuple(reg.correction) == (0.0, 0.0, 0.0)
+    blades, g = rec_.s.fork_blades, r.core.geometry
+    assert r.loop._c_way_adopted(r.plan, blades, g)["why"] is None
+    # registered again under a correction that carries the odom points 0.30 m right: onto the blade's way
+    rec_.registration = dataclasses.replace(reg, correction=(0.0, -0.30, 0.0))
+    assert r.loop._c_way_adopted(r.plan, blades, g)["why"] == "blade_way_blocked"
+
+
+def test_the_fit_depth_follows_tips_already_past_the_target():
+    """P2-6: at the insert end with the tips past the target, the line is where they are, not the target."""
+    r = _rig()
+    c_submitted(r)
+    rec_ = r.loop.recognition
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, depth_line_m=0.30)
+    g = r.core.geometry
+    deep = target_insertion_depth_m(0.30, g.carriage_limit_m, g.insertion_reserve_m)
+    face = (0.0, 0.0, 0.0)
+    at = lambda d: (d - g.axle_to_fork_tip_m, 0.0, 0.0)  # noqa: E731 -- the tips ``d`` behind the face
+    assert r.loop._c_fit(0.03, at(0.10), face).depth_line_m == pytest.approx(deep + 0.03)
+    assert r.loop._c_fit(0.03, at(0.26), face).depth_line_m == pytest.approx(0.29)
+    assert r.loop._c_fit(0.03, at(0.29), face).depth_line_m == pytest.approx(0.30)  # never past the deck
+
+
+def test_a_c_that_did_not_see_into_the_pockets_warns_on_its_row():
+    """P2-7: the operator sees it before registering and can look again."""
+    from test_real_loop_c_observe import c_candidate, c_ready
+
+    r = _rig(saw=((5, 0.0, 0, ()), (200, 0.0, 0, ())))
+    c_ready(r)
+    assert "blade_way_unseen" in c_candidate(r)["warnings"]
+    r = _rig()
+    c_ready(r)
+    assert "blade_way_unseen" not in c_candidate(r)["warnings"]

@@ -41,7 +41,8 @@ def _scene(true, stated, *, boxes=(), noise=0.0, floor=True):
 
 
 @pytest.mark.parametrize("dh, pitch, roll", [(0, 0, 0), (0.02, 0, 0), (-0.02, 0, 0), (0, 2, 0), (0, -2, 0), (0, 0, 2),
-                                             (0.02, 2, -2), (-0.03, -2.5, 1)])
+                                             (0.02, 2, -2), (-0.03, -2.5, 1),
+                                             (-0.07, 0, 0), (-0.07, -2, 1), (0.06, 5, 0)])  # the truck day's 7 cm
 def test_the_height_and_tilt_come_back_from_the_frame(dh, pitch, roll):
     true, stated = _mount(yaw_deg=1.5), _mount(0.33 + dh, 12.0 + pitch, roll, 1.5)
     got, why = fr.refit(_scene(true, stated, noise=0.004))
@@ -71,9 +72,9 @@ def test_a_flat_top_nearer_the_stated_floor_is_not_taken_for_the_floor():
 
 @pytest.mark.parametrize("scene", [
     _scene(_mount(), _mount(), floor=False),              # nothing returned
-    _scene(_mount(), _mount(0.33 + 0.07)),                # further off than is taken
-    _scene(_mount(), _mount(0.33, 12.0 + 6.0)),
-], ids=["empty", "7 cm", "6 deg"])
+    _scene(_mount(), _mount(0.33 + 0.14)),                # further off than is taken
+    _scene(_mount(), _mount(0.33, 12.0 + 10.0)),
+], ids=["empty", "14 cm", "10 deg"])
 def test_no_floor_within_reach_leaves_the_scene_as_it_is(scene):
     got, why = fr.refit(scene)
     assert got is scene and why == fr.FloorRefit(False)

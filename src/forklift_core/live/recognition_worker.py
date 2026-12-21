@@ -335,6 +335,10 @@ def c_warnings(res: Result, correction) -> list:
     ``handoff_warnings``."""
     cs = [c for c in res.candidates if c.stage == "C"]
     out = ["c_competitor_seen"] if any(c_rival_status(c, res, correction) == "c_competitor_seen" for c in cs) else []
+    # the blades' way was not seen in enough frames: look again before registering (plan 2026-12-21 2.2; moving to
+    # look again is stage 5's)
+    if any(c.low and c.low_seen < blade_way.FRAMES for c in cs):
+        out.append("blade_way_unseen")
     return out + handoff_warnings(res)
 
 

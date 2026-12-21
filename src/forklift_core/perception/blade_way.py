@@ -16,7 +16,7 @@ AHEAD_M, HALF_Y_M = 1.60, 0.60  # kept: this far ahead of the lens and to each s
 POINTS = 16                  # this many in a 2 x 2 cm block stand in the way (empty: 0 in 376 frames)
 FRAMES = 3                   # ... in this many of the frames
 BLADE_M = 0.35               # a blade's length behind its tip
-OWN_M = 0.02                 # around the blades where the truck stands: their own returns
+OWN_M = 0.02                 # beside the blades where the truck stands: their own returns (never ahead of the tips)
 STEP_M, CELL_M = 0.01, 0.01
 
 
@@ -77,7 +77,7 @@ def in_the_way(frames, rears, *, blades, tip_m: float) -> list:
     x, y = truck(path[0])
     own = np.zeros(len(p), bool)
     for at, width in blades:
-        own |= (x < tip_m + OWN_M) & (np.abs(y - at) < width / 2 + OWN_M)
+        own |= (x < tip_m) & (np.abs(y - at) < width / 2 + OWN_M)
     p, of = p[~own], of[~own]
     hit = np.zeros(len(p), bool)
     for pose in path[1:]:

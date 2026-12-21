@@ -13,9 +13,11 @@ import numpy as np
 
 ZONE_X_M = (0.30, 1.40)      # ahead of the lens
 ZONE_HALF_Y_M = 0.40
-ZONE_HALF_Z_M = 0.10         # about the stated floor
-HEIGHT_MAX_M = 0.045         # the largest difference taken, at the lens: at the pallet 2 cm and 2 deg are already 4.8 cm
-TILT_MAX_DEG = 4.0
+ZONE_HALF_Z_M = 0.20         # about the stated floor
+# the largest difference taken: the truck day's lens stood 0.34 m over the floor against the nominal mount's 0.27
+# (its lift not read), and 2 cm and 2 deg at the pallet are already 4.8 cm
+HEIGHT_MAX_M = 0.12
+TILT_MAX_DEG = 8.0
 INLIER_M = 0.006
 BELOW_M, BELOW_SHARE = 0.012, 0.03  # more than this share of the points further below the plane: it is no floor (a deck)
 MIN_POINTS, MIN_SHARE = 800, 0.15
@@ -77,6 +79,8 @@ def refit(scene) -> tuple:
     height = -float(n @ mid)
     tilt = math.degrees(math.acos(min(1.0, float(n @ up0))))
     if abs(height - t[2]) > HEIGHT_MAX_M or tilt > TILT_MAX_DEG:
+        return none
+    if float(((q @ n + height) < -BELOW_M).mean()) >= BELOW_SHARE:  # the plane as refined: still nothing below it
         return none
     fwd = rot[0] - (rot[0] @ n) * n   # the heading kept
     fwd /= np.linalg.norm(fwd)

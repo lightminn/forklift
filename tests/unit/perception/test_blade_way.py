@@ -31,6 +31,7 @@ AHEAD = [(0.0, 0.0, 0.0), (0.4, 0.0, 0.0)]
     (1.45, 0.15, False),     # beside them
     (1.75, 0.095, False),    # past where the path ends
     (1.28, 0.095, False),    # the blades themselves where the truck stands
+    (1.30, 0.095, True),     # a centimetre ahead of the tips: met at once (Codex P1)
 ])
 def test_only_what_the_blades_sweep_counts(x, y, hit):
     assert (_way([_block(x, y)], AHEAD)[0] >= bw.POINTS) is hit
