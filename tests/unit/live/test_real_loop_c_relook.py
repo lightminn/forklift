@@ -194,6 +194,37 @@ def test_a_c_not_read_at_bs_stand_is_looked_at_again_then_after_one_move_and_reg
     assert reply["t"] == "ack" and reply["stage"] == "C" and reply["parent_serial"] == r.reg["register_serial"]
 
 
+def b_yaw_off(r, deg):
+    """The pallet truly turned ``deg`` from what B read, about its centre: every later C read sees it so."""
+    import math
+
+    from forklift_core.perception import bundled_decision as bd
+
+    depth = 0.30  # b_rig's bundled shape (0.30 x 0.42 m)
+    f0 = list(r.face0)
+    c = bd.pallet_centre(tuple(f0), depth)
+    yaw = f0[2] + math.radians(deg)
+    r.face0 = [c[0] - math.cos(yaw) * depth / 2, c[1] - math.sin(yaw) * depth / 2, yaw]
+
+
+@pytest.mark.parametrize("deg", [11.0, -11.0])
+def test_a_b_eleven_degrees_off_is_read_by_the_loops_own_look(deg):
+    """The plan's stage 5 criterion, B 11 degrees off: the console's C (its usual window) does not read it, the loop's own
+    look at the same stand (15 degrees about B's pallet centre) does, without a move."""
+    r = b_done()
+    b_yaw_off(r, deg)
+    end = relook_through(r, [True])
+    assert end["state"] == "read" and end["moves"] == 0, end
+    assert [e["state"] for e in asked(r)] == ["observing", "read"]
+
+
+def test_a_b_eleven_degrees_off_and_unread_at_first_is_read_after_one_move():
+    r = b_done()
+    b_yaw_off(r, 11.0)
+    end = relook_through(r, [False, True])
+    assert end["state"] == "read" and end["moves"] == 1, end
+
+
 def test_a_forward_move_refused_for_distance_goes_back_then_the_other_way(monkeypatch):
     """2.3: the lens rule refuses forward at B's stand -> back 0.10; still not read -> forward 0.20 refused too ->
     0.10 more back; still not read -> the person, the two moves spent."""
