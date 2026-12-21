@@ -54,6 +54,7 @@ from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live import stop_why  # noqa: E402
+from forklift_core.live.goto_session import GotoSession  # noqa: E402
 from forklift_core.live.handover_gate import HandoverGate, disarm_answered, write_close_verdict  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
 from forklift_core.live.teleop_lift import (  # noqa: E402
@@ -285,7 +286,7 @@ class Bridge:
                  survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
                  loaded=None, record_min_free_b: int | None = None, record_dir=None, disk_free=None,
                  disk_period_s: float = 1.0, obstacle_advisory: bool = True, handover=None, hub_wait: bool = False,
-                 survey_advisory: bool = False):
+                 survey_advisory: bool = False, goto=None):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -351,6 +352,12 @@ class Bridge:
             self.vehicle.teleop_speed_limit_mps, self.params, degrade=bool(degrade), permit_cap_mps=permit_cap,
             degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle),
             degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle))
+        # drive to a spot (Codex BC r2 P1-3, r3): while the goto client drives, the speeds are judging teleop's -- the
+        # command cap under the vehicle limit by the encoder error width (and the scan permit's table), the overspeed
+        # stop at the limit -- not DEGRADE's uncapped ones: the obstacle checks run at the cap, and at DEGRADE's
+        # 1.016 m/s their stop arc reached ~1.3 m past the forks into cells no scan had freed (HIL 2026-12-22)
+        self.strict_cap, self.strict_overspeed_mps = rt.teleop_speed_caps(
+            self.vehicle.teleop_speed_limit_mps, self.params, degrade=False, permit_cap_mps=permit_cap)
         self.kin = RealKinematics(self.vehicle)
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:
@@ -361,6 +368,7 @@ class Bridge:
         limits = (rt.uncapped_teleop_limits if degrade else rt.real_teleop_limits)(
             TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
         self.limits = limits
+        self.strict_limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.strict_cap)
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
         # the autonomous survey's handover (plan 2026-10-27 A-v6 PR-4b): the survey card offers [자동 탐사] after the
@@ -403,8 +411,22 @@ class Bridge:
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
                                                          parts_requests=self.degrade, video_enabled=False,
-                                                         fault_clear_requests=True),
+                                                         fault_clear_requests=True,
+                                                         goto_requests=goto is not None),
                                lambda: secrets.token_hex(16), mission=None)
+        # drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D5/D6): the goto session (``goto_session``) the
+        # page and the goto client speak through; its strict permit while the client holds the lease
+        self.goto = goto
+        self.goto_strict = False
+        self._goto_ev = 0
+        if goto is not None:
+            a_ = self.arbiter
+            a_.goto_request = lambda kind, msg, now, cid: goto.request(kind, msg, now, cid, a_)
+            a_.goto_handoff_ok = lambda cid: goto.handoff_ok(cid, a_)
+            a_.goto_taker_ok = lambda cid: goto.taker_ok(cid, a_)
+            a_.goto_watch = goto.watch
+            # read when asked: the core is made below (Codex BC r1 P1-5: no handover before both MTs are measured)
+            goto.wheels_ok = lambda: not self.core.degrade or self.core.mt.measured()
         if survey is not None:
             self.arbiter.survey_request = self._survey_request
         if self.degrade:
@@ -605,6 +627,30 @@ class Bridge:
                                   delay_bound_s=self.core.delay_s(state, received_ns))
         self.core.add_sample(sample)
 
+    def _goto_step(self, now_ns: int) -> None:
+        """Plan D5/D6, before the core's cycle: the pressing page's watch (a STOP when it is lost) and the permit's
+        policy -- strict while the goto client holds the lease, the session's own otherwise."""
+        now = now_ns / 1e9
+        why = self.goto.step(now, self.arbiter)
+        if why is not None:
+            self.arbiter.stop(now, why)
+        strict = self.goto.strict(self.arbiter)
+        if strict != self.goto_strict:
+            self.goto_strict = strict
+            self.core.strict = strict
+            self.core.limit_mps = min(self.overspeed_mps, self.strict_overspeed_mps) if strict else self.overspeed_mps
+            lim = self.strict_limits if strict else self.limits
+            self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
+            self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
+            if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
+                self.scan_permit.set_strict(strict)
+            if self.record is not None:
+                self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict})
+        for e in self.goto.events[self._goto_ev:]:
+            if self.record is not None:
+                self.record.put_row({"t": "goto", "host_ns": now_ns, **e})
+        self._goto_ev = len(self.goto.events)
+
     def _survey_request(self, kind, msg, now_mono):
         """The arbiter's survey callback: the recorder answers (its view in the reply). The bridge's clock, else the
         arbiter's time."""
@@ -725,6 +771,8 @@ class Bridge:
             self.scan_permit.poll(now_ns)  # the scans received since the last cycle, before the decision
         if self.displays:
             self._register_frames()  # teleop console (e) design 1: before the decision reads frame echoes
+        if self.goto is not None:
+            self._goto_step(now_ns)
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
@@ -765,6 +813,11 @@ class Bridge:
                 # itself -- the explorer -- uses the bridge's own, an override included)
                 # and its measured own-hit angles in the scan frame (PR-4c: the media scan is the raw array; the
                 # explorer leaves those beams out of its match and its map, as the permit does)
+                # drive-to-spot plan D2: the rear encoders' pose (its own frame, restarted on any break), what the goto
+                # client turns on between its standing looks
+                msg["odom_wheel"] = p.wheel_pose.view()
+                if self.goto is not None and hasattr(p, "turn_view"):
+                    msg["scan_turn"] = p.turn_view()  # the goto client's turn speed (Codex BC r1 P2-11)
                 msg["lidar_mount"] = {"x_m": p.mount[0], "y_m": p.mount[1], "yaw_rad": p.mount[3],
                                       "self_mask_rad": [[lo, hi] for lo, hi in p.mask]}
                 site = self.media.site_declaration()
@@ -780,6 +833,8 @@ class Bridge:
             # the escape running
             msg["escape_offer"] = self.core.offer_view()
             msg["escape"] = self.core.escape_view()
+            if self.goto is not None:
+                msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict}
             if self.survey is not None:
                 msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
                 if self.survey_explore:
@@ -1716,6 +1771,53 @@ def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
     return not no_degrade and not surveying and not profile
 
 
+GOTO_DRIVE = REPO / "tools" / "goto_drive.py"
+
+
+def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None) -> bool:
+    """Drive to a spot (plan D3/D6): with a drive map only, the permit reads the loose link (config/real/steer_link.yaml,
+    the table the goto client steers by) -- its odometry turns on the link's wheel, and both arc checks of the core
+    cover the wheels' band behind the link (Codex BC r1 P1-4); every other session keeps the rigid reading. True when
+    it was set."""
+    if drive_meta is None or scan_permit is None:
+        return False
+    from forklift_core.plant import steer_link
+
+    link = steer_link.load(link_path) if link_path else steer_link.load()
+    base = vehicle.steering.wheelbase_m
+    scan_permit.set_link(link, base)
+    if core is not None:
+        core.link_band = lambda q: steer_link.wheel_curvature_band(link, q, base)
+    return True
+
+
+def start_goto_child(args, port: int, token: str, record):
+    """Drive-to-spot plan D5: the goto client on this console's port, known by ``token`` (its environment, never its
+    command line); its report beside the record (or in the working folder)."""
+    import subprocess
+
+    out = (Path(args.record).resolve().parent if args.record else Path.cwd()) / "goto_drive.json"
+    argv = [sys.executable, str(GOTO_DRIVE), "--port", str(int(port)), "--drive-map", str(args.drive_map),
+            "--report", str(out), "--vehicle", str(VEHICLE_YAML)]
+    child = subprocess.Popen(argv, env={**os.environ, "FORKLIFT_GOTO_TOKEN": token}, stdin=subprocess.DEVNULL)
+    if record is not None:
+        record.put_row({"t": "goto_child", "pid": child.pid, "report": str(out), "host_ns": time.monotonic_ns()})
+    return child
+
+
+def stop_goto_child(child, wait_s: float = 5.0) -> None:
+    """The goto client ends with the console: asked first, killed after ``wait_s``."""
+    import subprocess
+
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(wait_s)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
 def site_map_loader(args, map_start, surveying: bool, store, media):
     """Teleop console (c): the session's survey map loader, or None (no map asked for, a survey drive, or no bundle
     root). It loads off the cycle and, once it has the map, puts the PNG where the server serves it and attaches the
@@ -1821,6 +1923,10 @@ def _main(argv, stop_asked: dict) -> int:
                          "(not the site's map); needs --map-start and the scan permit")
     ap.add_argument("--map-start", metavar="X,Y,YAW",
                     help="the start (map <- base_link, metres, radians) the truck stands on for --map-bundle")
+    ap.add_argument("--drive-map", metavar="FILE",
+                    help="drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D7): a drive_map/1 file (the survey "
+                    "bundle, its zone and start); the map is shown, a click goes there through the goto client this "
+                    "bridge starts (tools/goto_drive.py); needs the scan permit (--scan-socket)")
     ap.add_argument("--no-site-map", action="store_true",
                     help="teleop console (c): no survey map under the console (default: the operating site's map "
                          "under the bundle root, when there is one)")
@@ -1828,6 +1934,21 @@ def _main(argv, stop_asked: dict) -> int:
                     help="teleop console (b): the D435i colour picture on the console (display only; auto: tried on "
                          "a real device, the console starts without it when it does not open; off on a bench device)")
     args = ap.parse_args(argv)
+    drive_meta = None
+    if args.drive_map is not None:
+        if args.map_bundle is not None or args.no_site_map or args.scan_socket is None:
+            print("--drive-map shows its own map and needs the scan permit (--scan-socket); not with --map-bundle or "
+                  "--no-site-map", file=sys.stderr)
+            return 2
+        import goto_drive
+
+        try:
+            drive_meta = goto_drive.read_drive_map(args.drive_map)
+        except (OSError, ValueError) as exc:
+            print(f"--drive-map: {exc}", file=sys.stderr)
+            return 2
+        args.map_bundle = drive_meta["bundle"]
+        args.map_start = ",".join(repr(v) for v in drive_meta["start_pose"])
     if (args.map_bundle is None) != (args.map_start is None):
         print("--map-bundle and --map-start go together", file=sys.stderr)
         return 2
@@ -1858,6 +1979,13 @@ def _main(argv, stop_asked: dict) -> int:
               file=sys.stderr)
         return 2
     surveying = args.survey is not None or args.survey_supplement is not None
+    if surveying and drive_meta is not None:
+        print("--drive-map is not a survey drive", file=sys.stderr)
+        return 2
+    if args.profile and drive_meta is not None:
+        # a drive profile rewrites the commands' ratios: the goto client's held zeros would drive (Codex BC r1 P1-8)
+        print("--drive-map takes no --profile", file=sys.stderr)
+        return 2
     if not surveying and (args.site_record or args.survey_socket):
         print("--site-record and --survey-socket belong to --survey", file=sys.stderr)
         return 2
@@ -1987,7 +2115,8 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
     # from the record's creation on, every exit path closes it (Codex code review P2-3: a failed start left the writer
     # and the sink open)
-    bridge = server = scan_sock = camera = camera_close = None
+    bridge = server = scan_sock = camera = camera_close = goto_child = None
+    goto_token = secrets.token_hex(16)  # drive to a spot: the goto client's, through its environment only
     started = False
     out: dict = {}
     code = 0
@@ -2051,7 +2180,10 @@ def _main(argv, stop_asked: dict) -> int:
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded,
                         obstacle_advisory=not args.obstacle_stop, survey_advisory=by_hand,
-                        handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None)
+                        handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None,
+                        goto=None if drive_meta is None else GotoSession(
+                            map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
+        goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core)
         if bridge.core.survey_advisory:
             bridge.start_notes.append("장애물 판정은 표시만 · 멈추지 않음(사람 판단)")
         bridge.survey_explore = bool(args.survey_explore)
@@ -2170,6 +2302,8 @@ def _main(argv, stop_asked: dict) -> int:
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True
+        if drive_meta is not None:
+            goto_child = start_goto_child(args, server.port, goto_token, record)
         if site_load is not None:
             bridge.site_loader = site_load
             site_load.start()  # teleop console (c): after the server and before the cycle; nothing waits on it
@@ -2205,6 +2339,11 @@ def _main(argv, stop_asked: dict) -> int:
             code = 2
     finally:
         st = {"released": True}
+
+        def stop_child():
+            # after the release (its DISARM): the client's end never delays the truck's stop (Codex BC r1 P1-9)
+            if goto_child is not None:
+                stop_goto_child(goto_child)
 
         def close_scan():
             permit = None if bridge is None else getattr(bridge, "scan_permit", None)
@@ -2280,7 +2419,7 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             # every step runs whatever an earlier one raised (Codex P4b-1 round 4 P2-3)
-            run_all(close_scan, release, stop_media, close_camera, link_rows, hub_verdict, stop_server, close_survey,
+            run_all(close_scan, release, stop_child, stop_media, close_camera, link_rows, hub_verdict, stop_server, close_survey,
                     close_record,
                     lambda: print(json.dumps(out), flush=True))
         finally:

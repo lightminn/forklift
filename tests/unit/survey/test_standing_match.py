@@ -307,3 +307,19 @@ def test_a_refused_hit_near_the_handover_still_blocks_the_planning():
     ex.map.soft[ahead] = ex.map.soft[under] = True
     g = ex.planning_grid()
     assert g.occupied[ahead] and not g.occupied[under]
+
+
+def test_a_frozen_reference_from_the_map_matches_and_never_grows():
+    """Drive-to-spot plan D1: the built map's wall points as a fixed reference -- the first look is matched against it
+    (no "first" seeding), an accepted look's points do not join it, a drift is brought back."""
+    walls = np.argwhere(REAL_ROOM.occ) * REAL_ROOM.res + np.array([REAL_ROOM.x0, REAL_ROOM.y0]) + REAL_ROOM.res / 2
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    m.preset(walls)
+    n = len(m.reference)
+    truth = (3.0, 0.5, 0.2)
+    out = m.look((3.08, 0.45, 0.17), scans_at(REAL_ROOM, truth), 0.5)
+    assert out.status == "accepted", out.reason
+    assert math.hypot(out.rear[0] - truth[0], out.rear[1] - truth[1]) < 0.03 and abs(out.rear[2] - truth[2]) < 0.01
+    assert len(m.reference) == n and m.driven_at_accept == 0.5
+    m.reset()
+    assert len(m.reference) == n  # a frozen reference is the map's: reset does not drop it

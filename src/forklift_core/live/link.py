@@ -3,7 +3,7 @@ control thread, and the cycle the runner calls. Isaac-free and ROS-free.
 
 Channels (one lock): a STOP channel that never drops (one entry per connection and request id), an ordered
 channel for connections, disconnections and reliable requests (bounded: a full channel answers ``busy`` at once,
-not stored -- the request was not taken), and latest-value slots for ``teleop``, ``echo`` and ``input_state`` (one
+not stored -- the request was not taken), and latest-value slots for ``teleop``, ``echo``, ``input_state`` and ``goto_watch`` (one
 per connection and kind, contract section 1). The arbiter only ever runs on the control thread.
 """
 
@@ -15,7 +15,7 @@ from typing import Callable
 
 from forklift_core.safety.validate import problem
 
-LATEST = ("teleop", "echo", "input_state")
+LATEST = ("teleop", "echo", "input_state", "goto_watch")  # goto_watch: drive-to-spot plan D5, the page's keep-alive
 
 
 def takes_away(msg: dict) -> bool:

@@ -939,6 +939,12 @@ class TeleopBridge:
         # DEGRADE -- a judged obstacle is shown, the command cap stays; what cannot be judged still holds at 0
         self.survey_advisory = bool(survey_advisory) and not self.degrade
         self._advisories: dict[int, tuple[int | None, str]] = {}  # direction -> (cycle, reason) shown, not obeyed
+        # drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D6): True while the goto client drives -- the floor
+        # permit is obeyed as it answers (no advisory, an unjudgeable permit is 0); the bridge sets it each cycle
+        self.strict = False
+        # drive to a spot (plan D6): (q -> (k_lo, k_hi)) the curvatures the wheels may hold behind the loose steering
+        # link; its band joins both permit checks' arcs. Set by the bridge with --drive-map only.
+        self.link_band = None
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
@@ -1183,11 +1189,17 @@ class TeleopBridge:
         obstacle instead of obeying it, ``survey_advisory``); in DEGRADE (plan 2.6, 2.8) a permit
         that cannot be judged gives the operator's cap -- half of it, and the obstacle's reason kept, when it
         follows a layer zero in that direction while the same drive input is still held."""
+        if self.link_band is not None:
+            curvatures = self._link_arcs(curvatures)
         lim, why = self.floor_permit(curvatures, direction, check_speed)
         if self.degrade and self.part_off["lidar"] and why not in STOPS_ABOVE_CAP:
             # the scan's judgement is left out: no scan source (the latch rules hold); the stops above the cap stay
             # (Codex item 20 r1 P2-2)
             lim, why = 0.0, "lidar_off"
+        if self.strict:
+            self._advisories.pop(direction, None)
+            self._permit_last = why
+            return lim, why
         if not self.degrade:
             if not self.survey_advisory:
                 return lim, why
@@ -1477,7 +1489,23 @@ class TeleopBridge:
                 "mt_missing": tuple(self.mt.status(w).state == MISSING for w in (0, 1))}
 
     def _unmeasured(self, reading: EncoderReading) -> bool:
-        return self.degrade and reading.reason == UNMEASURED
+        # strict (plan D6): the goto client drives only on a measured speed
+        return self.degrade and not self.strict and reading.reason == UNMEASURED
+
+    def _strict_measured(self, reading: EncoderReading) -> bool:
+        """Plan D6: while the goto client drives, both encoders, the speed and the steering measured -- else no speed
+        (a DEGRADE session's one-wheel speed or unknown steering is the operator's, not the client's)."""
+        return (reading.speed.valid and reading.steering_known
+                and (not self.degrade or self.mt.measured()))
+
+    def _link_arcs(self, curvatures):
+        """The arcs widened to the wheels' band behind the loose link at the measured and the commanded motor angle."""
+        ks = list(curvatures)
+        r = self.reading
+        for q in ((r.steering_rad if r is not None else None), self.q_cmd):
+            if q is not None and math.isfinite(float(q)):
+                ks.extend(self.link_band(float(q)))
+        return bundle(min(ks), max(ks)) if ks else curvatures
 
     def parts_view(self) -> dict | None:
         if not self.degrade:
@@ -2035,7 +2063,8 @@ class TeleopBridge:
         held = self.degrade and bool(getattr(self.link, "motion_held", False))
         follow = (out.source == "teleop" and out.policy.drive_allowed and a.armed and a.preempt_latch is None
                   and active and bool(a.teleop.get("deadman")) and not held
-                  and (reading.speed.valid or self._unmeasured(reading)))
+                  and (reading.speed.valid or self._unmeasured(reading))
+                  and (not self.strict or self._strict_measured(reading)))
         requested = a.drive.target(a.teleop, loaded=out.policy.loaded)[0] if a.teleop is not None else 0.0
         perm = getattr(out, "permit", None)
         if perm is not None and math.isfinite(float(perm[0])):

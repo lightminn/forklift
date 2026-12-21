@@ -406,6 +406,17 @@ export const REJECT = {
   operator_placed_start: "운전자가 놓은 출발 위치입니다 · 자동 운행과 미션은 받지 않습니다(수동 운전만)",
   // the bench console (docs/plans/2026-11-27-bench-console.md 3.1, B1): bench_run / clear_faults refusals
   bench_refused: "벤치 실행 요청이 거부됐습니다 · 함께 온 사유를 보세요",
+  // drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D5): the bridge's goto session
+  goal_id_used: "이미 쓴 이동 목표입니다 · 지도에서 다시 찍어 [이동]",
+  goto_busy: "이동 클라이언트가 다른 연결에서 운전 중입니다",
+  goto_handoff: "차를 이동 클라이언트에 넘기는 중입니다 · 되찾으려면 STOP",
+  goto_running: "자동 이동 중입니다 · 새 목표는 멈춘 뒤에",
+  no_goto_lease: "이동 클라이언트가 조종권을 갖고 있지 않습니다",
+  not_goto_client: "이동 클라이언트만 보낼 수 있는 요청입니다",
+  not_goal_setter: "이 이동 목표를 보낸 화면만 확인할 수 있습니다",
+  goto_not_ready: "아직 넘길 수 없습니다 · 조종권은 그대로입니다",
+  stale_snap: "화면에 보인 옮긴 자리가 바뀌었습니다 · 새 자리를 보고 다시 누르세요",
+  wrong_map: "다른 지도의 이동 클라이언트입니다",
   // the real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): the teleop bridge's recorder refusals
   survey_ended: "조사가 이미 끝났습니다 · 새 조사는 다리를 다시 띄워 시작하세요",
   survey_started: "조사가 이미 시작됐습니다",

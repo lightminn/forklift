@@ -1,0 +1,335 @@
+"""Drive to a spot replayed on the MCU model (docs/plans/2026-12-22-drive-to-spot.md, PR-C): the real teleop bridge
+(the firmware core as the MCU model over a pty, with the loose steering link of config/real/steer_link.yaml; the
+scan permit; the console media and the websocket server; its CLI's own loop) with a goto session on a survey map of
+the room; the goto client (tools/goto_drive.py, its own process, the token in its environment) localizes on the map,
+snaps the page's click and drives there; the page (goto_page.py, its own process) clicks, presses [이동] and keeps
+its goto_watch going.
+
+The world is the model's own plant: its axis log (wheel rates and the wheel's own angle at every 1 ms tick) integrated
+on tan(wheel) / wheelbase, the scans cast from that true pose -- never from anything the bridge or the client
+computes. What it proves: the handover, the strict permit while the client drives, the standing looks on the frozen
+map, the steering through the link's table and the arrival within 0.15 m of the snapped goal by the truth. A run the
+harness's wall clock spoiled is retried once (rt_evidence), as the explore handover's."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests" / "integration"))
+sys.path.insert(0, str(REPO / "tools"))
+from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
+from test_teleop_bridge import bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+
+import rt_evidence  # noqa: E402
+sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
+import drive_map_fixture as fx  # noqa: E402
+
+TOKEN = "hil-goto-token-0123456789abcdef"  # this test's own; the bridge makes a random one
+RES = 0.05
+# blocks beside the way and about the room (rear-axle frame of the start): the room alone is a box
+BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), (0.8, 1.2, -4.0, -3.3)]
+# plain clicks (the heading the easiest one). OPEN: straight ahead of the start, driven forward the whole way, so no
+# correction ever has to back into cells the forward LiDAR never saw. TURNED: a turned approach whose last 0.1-0.3 m
+# the strict permit refuses on the never-seen band beside and behind the body (ws1 30919: 0.17 m off; a goal at
+# (3.0, 0.4) overshot and held backing too) -- kept as the known failure the strict permit's survey-map fallback
+# (PR (a)) must make pass
+GOAL_OPEN = (3.0, 0.0)
+GOAL_TURNED = (3.6, -1.2)
+UNSEEN_BAND = "차체 옆 unknown 띠, (a) 에서 해소: the strict permit refuses the last 0.1-0.3 m on never-seen cells at the truck's own outline"
+ZONE = [-4.0, 6.0, -4.0, 4.0]  # x0, x1, y0, y1
+
+
+def boxes():
+    return bscan_t.WALLS + BLOCKS
+
+
+def write_bundle(folder: Path) -> str:
+    """A slam_map_bundle/1 folder of the room as a built map has it: the walls' and blocks' faces occupied, the inside
+    free, behind the faces and outside unknown."""
+    from forklift_core.localization import slam_map
+
+    x0, y0, x1, y1 = -6.6, -5.6, 7.2, 5.6
+    w, h = int(round((x1 - x0) / RES)), int(round((y1 - y0) / RES))
+    data = np.full((h, w), -1, np.int8)
+    cx = x0 + (np.arange(w) + 0.5) * RES
+    cy = y0 + (np.arange(h) + 0.5) * RES
+    X, Y = np.meshgrid(cx, cy)
+    data[(X > -6.0) & (X < 6.6) & (Y > -5.0) & (Y < 5.0)] = 0
+    solid = np.zeros_like(data, dtype=bool)
+    for bx0, bx1, by0, by1 in boxes():
+        solid |= (X >= bx0) & (X <= bx1) & (Y >= by0) & (Y <= by1)
+    data[solid] = -1
+    free = data == 0
+    face = np.zeros_like(free)  # a solid cell beside a free one: the surface a scan sees, as a built map has it
+    face[1:, :] |= free[:-1, :]
+    face[:-1, :] |= free[1:, :]
+    face[:, 1:] |= free[:, :-1]
+    face[:, :-1] |= free[:, 1:]
+    data[solid & face] = 100
+    folder.mkdir(parents=True)
+    buf = io.BytesIO()
+    np.savez(buf, data=data, origin=np.asarray((x0, y0, 0.0)), resolution_m=np.float64(RES))
+    (folder / "grid.npz").write_bytes(buf.getvalue())
+    (folder / "map.posegraph").write_bytes(b"graph")
+    (folder / "map.data").write_bytes(b"data")
+    hashes = {n: hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in slam_map.BUNDLE_FILES}
+    map_id = slam_map.map_id_of(hashes)
+    (folder / "manifest.json").write_text(json.dumps({"format": slam_map.FORMAT, "files": hashes, "map_id": map_id}))
+    return map_id
+
+
+class Truth:
+    """The model's axis log (a plain file it appends to) integrated on the MCU clock, the wheel's own angle."""
+
+    def __init__(self, path: Path, wheelbase_m: float) -> None:
+        from forklift_core.plant.real_vehicle import load_real_vehicle
+
+        self.path, self.base = path, float(wheelbase_m)
+        self.r = load_real_vehicle(tb.VEHICLE_YAML).wheel_radius_m
+        self.pose, self.last, self.off = (0.0, 0.0, 0.0), None, 0
+        self.lock, self.stop = threading.Lock(), threading.Event()
+        self.rows = 0
+
+    def run(self) -> None:
+        from forklift_core.plant.real_vehicle import advance_arc
+
+        buf = b""
+        while not self.stop.is_set():
+            try:
+                with open(self.path, "rb") as f:
+                    f.seek(self.off)
+                    data = f.read()
+            except FileNotFoundError:
+                data = b""
+            self.off += len(data)
+            *lines, buf = (buf + data).split(b"\n")
+            with self.lock:
+                for line in lines:
+                    f_ = line.split()
+                    if len(f_) < 10:
+                        continue
+                    t_us, wl, wr, wheel = int(f_[0]), float(f_[5]), float(f_[6]), float(f_[9])
+                    v = (wl * self.r[0] + wr * self.r[1]) / 2
+                    if self.last is not None:
+                        self.pose = advance_arc(*self.pose, v * (t_us - self.last) * 1e-6, math.tan(wheel) / self.base)
+                    self.last = t_us
+                    self.rows += 1
+            time.sleep(0.005)
+
+    def now(self):
+        with self.lock:
+            return self.pose
+
+
+class TruthFeed:
+    """The scan permit's feed: a scan every 100 ms cast from the true pose against the room."""
+
+    def __init__(self, truth: Truth) -> None:
+        self.truth, self.permit, self.last, self.k = truth, None, None, 0
+
+    def poll(self):
+        now = time.monotonic_ns()
+        if self.permit is None or not self.permit.hist or (self.last is not None and now - self.last < 100_000_000):
+            return []
+        self.last = now
+        angles, ranges = bscan_t.cast(self.truth.now(), bscan_t.MOUNT, boxes())
+        self.k += 1
+        return [bscan_t.scan(self.k, now, ranges, angles)]
+
+
+def _attempt(run, base: Path, goal=GOAL_OPEN) -> dict:  # noqa: F811
+    import teleop_media
+    import teleop_site_map
+
+    from console.live.server import LiveServer, MediaStore
+    from forklift_core.live import real_teleop as rt
+    from forklift_core.live.goto_session import GotoSession
+    from forklift_core.localization.start_reloc import base_from_rear
+    from forklift_core.mcu_link.messages import FaultFlag, Mode
+    from forklift_core.plant import steer_link as sl
+
+    base.mkdir(parents=True)
+    map_id = write_bundle(base / "bundle")
+    off = teleop_site_map.rear_offset_from(tb.VEHICLE_YAML)
+    drive_map = base / "drive_map.json"
+    drive_map.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "bundle", "map_id": map_id,
+                                             "zone": ZONE, "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))},
+                                            base)))
+    link = sl.load()
+    axis = base / "axis.log"
+    truth = Truth(axis, 0.66)
+    feed = TruthFeed(truth)
+    # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
+    # change a policy that is really there
+    # the layer as the synthetic HIL runs it (config/real/obstacle_layer_real.yaml's own note): a cell wholly inside
+    # the body at a scan's pose is FREE on the beams. Off in the operating file until the 4b pre-activation check --
+    # with it off the strict permit's arcs (widened by the link's band, Codex BC r1 P1-4) hold on "unknown" in the
+    # band the outline withheld at the forks and the last approach stalls (HIL 2026-12-22, three legs at 0 m): the
+    # real truck's goto needs 4b as the operating loop does
+    layer = yaml.safe_load(bscan_t.CONFIG.read_text(encoding="utf-8"))
+    layer["grid"]["inside_free_observed"] = True
+    config = base / "obstacle_layer_hil.yaml"
+    config.write_text(yaml.safe_dump(layer, sort_keys=False), encoding="utf-8")
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=config, vehicle=bscan_t.VEH,
+                                   v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
+    feed.permit = permit
+    goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
+    r = run("--steer-link", link.model_arg(), "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
+            obstacle_advisory=True)
+    assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
+    store = MediaStore()
+    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
+    r.b.attach_media(media)
+    media.start(period_s=0.02)
+    server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True))
+    port = server.start()
+    stop, mcu_stops, timing, strict_seen, permit_seen = threading.Event(), [], [], [], []
+    client_path, page_path = base / "goto_drive.json", base / "page.json"
+    cycle = r.b.cycle
+
+    def recorded(now_ns):
+        t0 = time.monotonic_ns()
+        rec = cycle(now_ns)
+        timing.append((now_ns, time.monotonic_ns() - t0))
+        now = (r.b.core.strict, r.b.scan_permit.advisory_only)
+        if not strict_seen or strict_seen[-1] != now:
+            strict_seen.append(now)  # each policy change: before, while the client drives, after
+        if strict_seen[-1][0] and (not permit_seen or now_ns - permit_seen[-1]["ns"] > 1_000_000_000):
+            # the scans the strict permit placed and dropped, by reason, each second while the client drove
+            permit_seen.append({"ns": now_ns, **r.b.scan_permit.status()})
+        st = r.b.host.state
+        if st is not None and st.mode == Mode.STOPPING and not mcu_stops:
+            mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
+                              "gap_ms": rec.get("cycle_gap_ms")})
+        r.recs.append(rec)
+        return rec
+
+    def loop():
+        r.b.core.loop_slow_count = rt.LOOP_SLOW_COUNT
+        r.b.cycle = recorded
+        cli_loop(r.b, stop.is_set)  # the CLI's loop with its collector setting, as main runs it
+
+    tt = threading.Thread(target=truth.run, daemon=True)
+    cycler, client, page, out, page_out = threading.Thread(target=loop, daemon=True), None, None, b"", b""
+    try:
+        tt.start()
+        cycler.start()
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]),
+                   FORKLIFT_GOTO_TOKEN=TOKEN)
+        client = subprocess.Popen([sys.executable, str(REPO / "tools" / "goto_drive.py"), "--port", str(port),
+                                   "--drive-map", str(drive_map), "--report", str(client_path), "--time-s", "600"],
+                                  env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        end = time.monotonic() + 120.0
+        while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
+            time.sleep(0.2)  # the client's ARM needs the verified clock, as the explorer's
+        page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
+                                 str(page_path), str(goal[0]), str(goal[1]), "none"],
+                                env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            page_out, _ = page.communicate(timeout=600.0)
+        except subprocess.TimeoutExpired:
+            page.kill()
+            page_out, _ = page.communicate()
+        final_truth = truth.now()
+    finally:
+        for proc in (client, page):
+            if proc is None:
+                continue
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                out_, _ = proc.communicate(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out_, _ = proc.communicate()
+            if proc is client:
+                out = out_ or b""
+        stop.set()
+        truth.stop.set()
+        if cycler.is_alive():
+            cycler.join(timeout=5.0)
+        server.stop()
+        media.stop()
+    assert page_path.is_file(), page_out[-3000:]
+    assert client_path.is_file(), out[-3000:]
+    return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
+            "truth": final_truth, "truth_rows": truth.rows, "mcu_stops": mcu_stops, "strict": strict_seen,
+            "permit": permit_seen,
+            "goto_events": list(goto.events), "client_out": out[-3000:],
+            "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)}}
+
+
+def _stalled(a: dict) -> bool:
+    s = a["mcu_stops"]
+    late = bool(s) and s[0]["faults"] == ["COMMAND_TIMEOUT"] and (s[0]["gap_ms"] or 0.0) >= 40.0
+    return late or any(rec.get("stop") == "loop_slow" for rec in a["r"].recs)
+
+
+@pytest.mark.parametrize("goal", [
+    pytest.param(GOAL_OPEN, id="open"),
+    pytest.param(GOAL_TURNED, id="turned", marks=pytest.mark.xfail(strict=False, reason=UNSEEN_BAND)),
+])
+def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal):  # noqa: F811
+    for k in range(2):
+        a = _attempt(run, tmp_path / f"attempt{k}", goal)
+        if not _stalled(a):
+            break
+        rt_evidence.retry("goto_drive_stall", final=k == 1, mcu_stop=a["mcu_stops"][:1], timing=a["timing"])
+    page, client = a["page"], a["client"]
+    goals = (client.get("goto") or {}).get("goals") or []
+    looks = (client.get("goto") or {}).get("looks") or []
+    why = {"page": {k: page.get(k) for k in ("ready", "set", "snap", "release", "handed", "statuses", "view")},
+           "permit": a.get("permit", [])[-40:], "goals": goals, "looks": looks[-6:], "events": a["goto_events"],
+           "mcu": a["mcu_stops"],
+           "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
+    (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
+    assert page.get("ready") and page["snap"].get("pose") is not None, why
+    assert page["release"]["t"] == "ack" and page.get("handed"), why
+    assert page.get("ended_seen") and page["view"]["ended"]["end"] == "arrived", why
+    # the strict permit while the client drove (plan D6), the operator's own advisory before and after
+    assert a["strict"][:3] == [(False, True), (True, False), (False, True)], a["strict"]
+    assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None
+    # arrived by the truth: the snapped goal within the promise (0.15 m), the heading free (a plain click); a truck
+    # held short inside the promise by its own pose ends "arrived" with the warning "short" and the distance it
+    # reports (ws1 job 30905) -- that distance must then be the truth's within the localization's 0.05 m
+    target = page["snap"]["pose"]
+    x, y, _ = a["truth"]
+    err = math.hypot(x - target[0], y - target[1])
+    assert goals and goals[-1]["end"] == "arrived"
+    assert err <= 0.15, (err, a["truth"], target, goals)  # arrived by the truth, either way (Codex E r4 P1-2)
+    if goals[-1].get("warning") == "short":
+        reported = goals[-1]["belief_error_m"]
+        assert reported <= 0.15 and abs(err - reported) <= 0.05, (err, reported, a["truth"], target, goals)
+        assert page["view"]["ended"].get("warning") == "short"
+    assert a["r"].nonzero()
+    # the page loaded the bridge as the browser does: its media read the whole run, a teleop stream refused
+    # through the goto (stale lease) -- and the truck still got there
+    load = {k: page.get(k) for k in ("media_during", "media_max_gap_s", "stream_during", "stream_max_gap_s",
+                                     "tasks_alive", "task_errors", "rejects")}
+    # scan 10 Hz + grid 1 Hz without a gap over 2 s, the 33 ms stream without one over 1 s, through the whole goto
+    # (no RGB source in this harness: the camera subscription is asked, its frames are not sent)
+    assert page.get("media_during", 0) >= 50 and page.get("media_max_gap_s", 99) <= 2.0, load
+    assert page.get("stream_during", 0) >= 300 and page.get("stream_max_gap_s", 99) <= 1.0, load
+    assert page.get("tasks_alive") == [True, True] and not page.get("task_errors"), load
+    # no 'stale_lease' check: after the release the stream's lease_id is None, which the link drops as malformed
+    # before the arbiter (validate.problem) -- the real page sends no teleop at all once its lease is gone
+    # (protocol.js leaseId null), so this stream is more than the page's load, never less
+    print(json.dumps({"truth_error_m": round(err, 3), "media_during": page.get("media_during"),
+                      "stream_during": page.get("stream_during"), "warning": goals[-1].get("warning"), "looks": len(looks),
+                      "legs": len(goals[-1]["legs"]),
+                      "belief_error_m": goals[-1].get("belief_error_m")}))

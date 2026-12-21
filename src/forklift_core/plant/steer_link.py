@@ -69,6 +69,19 @@ def reach_curvature(link: SteerLink, q_max: float, wheelbase_m: float) -> float:
     return max(0.0, math.tan(wheel) / wheelbase_m)
 
 
+def middle(link: SteerLink, q: float) -> float:
+    """The middle of the band at q: the wheel when the side it rests on is not known."""
+    return 0.5 * (link.branch(0, q) + link.branch(1, q))
+
+
+def wheel_curvature_band(link: SteerLink, q: float, wheelbase_m: float) -> tuple[float, float]:
+    """The curvatures the wheels may hold at the motor angle q: both branches, widened by the table's uncertainty
+    (GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD) -- what the strict permit's arcs must cover (plan D6, Codex BC r1 P1-4)."""
+    ks = [math.tan(w * g + o) / wheelbase_m for b in (0, 1) for w in (link.branch(b, q),)
+          for g in (1.0 - GAIN_UNCERTAINTY, 1.0 + GAIN_UNCERTAINTY) for o in (-OFFSET_UNCERTAINTY_RAD, OFFSET_UNCERTAINTY_RAD)]
+    return min(ks), max(ks)
+
+
 def load(path: Path | str = DEFAULT_PATH) -> SteerLink:
     doc = yaml.safe_load(Path(path).read_text())
     if doc.get("unit") != "deg":
@@ -89,3 +102,43 @@ def inverse(pts: np.ndarray, wheel: float) -> float:
     k = int(np.clip(np.searchsorted(pts[:, 1], wheel) - 1, 0, len(pts) - 2))
     (q0, w0), (q1, w1) = pts[k], pts[k + 1]
     return float(q0 + (q1 - q0) * (wheel - w0) / (w1 - w0))
+
+
+class ClientSteer:
+    """The goto client's steering through the loose link (drive-to-spot plan D3): its own wheel estimate (the table's
+    play operator run on the measured motor angle -- the truth's wheel is never known), the motor angle for a wanted
+    curvature (the up branch to turn up, the down branch to turn down, the motor held when the estimate is already
+    there), clipped to +-``q_max_rad``."""
+
+    HOLD_RAD = math.radians(0.3)
+
+    def __init__(self, link: SteerLink, *, wheelbase_m: float, q_max_rad: float) -> None:
+        self.link, self.base, self.q_max = link, float(wheelbase_m), float(q_max_rad)
+        self.q: float | None = None
+        self.wheel: float | None = None
+
+    def observe(self, q: float) -> None:
+        q = float(q)
+        # the side it rests on is unknown at the start: the middle of the band (the smallest worst error; the first
+        # turn past the band's width puts it on a branch) (Codex BC r1 P2-14)
+        self.wheel = middle(self.link, q) if self.wheel is None else self.link.step(self.wheel, q)
+        self.q = q
+
+    def curvature(self) -> float | None:
+        return None if self.wheel is None else math.tan(self.wheel) / self.base
+
+    def motor_for(self, k: float) -> float:
+        w = math.atan(float(k) * self.base)
+        if self.q is not None and self.wheel is not None:
+            inside = self.link.branch(0, self.q) - 1e-9 <= w <= self.link.branch(1, self.q) + 1e-9
+            if inside and abs(w - self.wheel) < self.HOLD_RAD:
+                return self.q
+            up = w > self.wheel
+        else:
+            up = w > 0.0
+        q = inverse(self.link.up if up else self.link.down, w)
+        return max(-self.q_max, min(self.q_max, q))
+
+    def estimate_only(self, q: float) -> bool:
+        """q outside a branch's measured reach: the wheel there is the end slope's estimate (shown as a warning)."""
+        return not measured(self.link, q)

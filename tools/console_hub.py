@@ -71,6 +71,9 @@ from forklift_core.live.handover_gate import (  # noqa: E402
     read_end_reason,
 )
 
+sys.path.insert(0, str(REPO / "tools"))
+import hub_survey  # noqa: E402
+
 MODES = ("teleop", "bench", "operating")
 # per-mode stop limits (Codex plan r1 P2-3): teleop's SLAM bridge child and its container (its unit's 90 s), bench's
 # 15 s, operating's SLAM budget
@@ -121,6 +124,7 @@ class Child:
         self.tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
         self.code: int | None = None
         self.verdict_text = ""
+        self.survey_folder: str | None = None  # the folder a survey child records into (its start line; PR-E)
 
     def read_verdict(self) -> dict | None:
         """Whatever the child wrote on its hub fd, its last ``hub_close`` line."""
@@ -214,7 +218,8 @@ class Hub:
                  origins: frozenset, default_mode: str = "off", env: dict | None = None,
                  stop_limits: dict | None = None, start_limit_s: float = START_LIMIT_S,
                  lock_wait_s: float = LOCK_WAIT_S, restart_delay_s: float = RESTART_DELAY_S,
-                 flash: FlashConfig | None = None) -> None:
+                 flash: FlashConfig | None = None, surveys: hub_survey.SurveyConfig | None = None,
+                 read_bundle=None) -> None:
         self.runners = {m: list(a) for m, a in runners.items() if a}
         self.device, self.child_port, self.web_root, self.origins = device, child_port, web_root, origins
         self.default_mode = default_mode
@@ -246,6 +251,13 @@ class Hub:
         self.job: fs.Job | None = None
         self.dfu_seen: dict | None = None  # ROM DFU devices the watcher sees that it does not write (shown)
         self._flash_task: asyncio.Task | None = None
+        # drive to a spot PR-E (hub_survey.py): the teleop variant running (survey / drive / none), the one before it,
+        # the child's extra arguments, and the background build
+        self.survey_cfg = surveys
+        self.builder = hub_survey.Builder(surveys, self.changed, read_bundle) if surveys is not None else None
+        self.variant: dict | None = None
+        self.previous_variant: dict | None = None
+        self.teleop_args: list = []
 
     # --- status ------------------------------------------------------------------------------------------------------
     def status(self) -> dict:
@@ -259,7 +271,17 @@ class Hub:
             "last_stop": self.last_stop, "lease_holder": self.lease_holder,
             "flash": None if self.store is None else {"job": None if self.job is None else self.job.public(),
                                                       "dfu_seen": self.dfu_seen},
+            "teleop_variant": self.variant, "previous_variant": self.previous_variant,
+            "survey": self._survey_status(),
         }
+
+    def _survey_status(self) -> dict | None:
+        cfg = self.survey_cfg
+        if cfg is None:
+            return None
+        problem = hub_survey.drive_map_problem(cfg, cached=True)
+        return {"problem": cfg.survey_problem(), "site": cfg.site(),
+                "drive_map": {"ready": problem is None, "problem": problem}, **self.builder.status()}
 
     def _spawn(self, coro) -> None:
         t = asyncio.get_running_loop().create_task(coro)
@@ -282,6 +304,9 @@ class Hub:
         os.set_blocking(r, False)
         env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port), CONSOLE_HUB_DEVICE=self.device,
                    CONSOLE_HUB_ARGS=f"--handover-gate --hub-fd {w}", PYTHONUNBUFFERED="1")
+        env.pop("CONSOLE_HUB_TELEOP_ARGS", None)
+        if mode == "teleop" and self.teleop_args:  # the variant's arguments, one JSON list (PR-E)
+            env["CONSOLE_HUB_TELEOP_ARGS"] = json.dumps(self.teleop_args)
         # the page the hub serves comes from the child while it listens: the hub's own web root, absolute and in its
         # own value (the start scripts pass it as one argument, whatever directory they run in), so a bench tools copy
         # synced from an older commit still draws the mode bar (Codex PR-2 r1 P2-5, r2 P2-3)
@@ -309,6 +334,9 @@ class Hub:
                 return
             text = line.decode(errors="replace").rstrip("\n")
             c.tail.append(text)
+            if c.survey_folder is None and text.startswith('{"survey": '):  # teleop_bridge's own start line
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
+                    c.survey_folder = Path(json.loads(text)["survey"]).parent.name
             print(f"[{c.mode}] {text}", flush=True)
 
     async def _listening(self, port: int, c: Child | None = None) -> bool:
@@ -531,12 +559,18 @@ class Hub:
             return True
         return False
 
-    async def switch(self, to: str, *, client_id=None, lease_id=None, epoch=None,
-                     why: str = "request") -> tuple[bool, str | None]:
+    async def switch(self, to: str, *, client_id=None, lease_id=None, epoch=None, why: str = "request",
+                     teleop=None, prepare=None) -> tuple[bool, str | None]:
+        """``teleop``: the teleop variant (hub_survey.variant_args); ``prepare()`` runs under the lock once every
+        check passed and before anything changes, its refusal string ending the switch (the drive map's write)."""
         if to not in ("off",) + MODES:
             return False, f"unknown_mode:{to}"
         if to != "off" and to not in self.runners:
             return False, f"mode_not_configured:{to}"
+        if teleop is not None and to != "teleop":
+            return False, "variant_not_teleop"
+        if self.builder is not None and self.builder.busy and why != "survey_build":
+            return False, "building"
         if self._maintenance_refusal(why):
             return False, "maintenance"
         if self._lock.locked():
@@ -553,6 +587,12 @@ class Hub:
                 return False, "maintenance"
             if self._closing:  # nothing ends, nothing starts (r1 P2)
                 return False, "closing"
+            if prepare is not None and (refused := prepare()) is not None:
+                return False, refused
+            args, refused = hub_survey.variant_args(self.survey_cfg, teleop) if to == "teleop" else ([], None)
+            if refused is not None:
+                return False, refused
+            new_variant = hub_survey.clean_variant(teleop) if to == "teleop" else None
             if self.job is not None:  # done / ended: the page's explicit choice ends the maintenance (plan 7.9)
                 self.store.archive()
                 self.job, self.dfu_seen = None, None
@@ -573,9 +613,10 @@ class Hub:
                 self.switching = None
                 self.changed()
                 return False, "closing"
-            if frm not in (to, "off"):
-                self.previous_mode = frm
+            if frm != "off" and (frm, self.variant) != (to, new_variant):  # a variant counts (Codex E r1 P2-6)
+                self.previous_mode, self.previous_variant = frm, self.variant
             self.mode = to
+            self.variant, self.teleop_args = new_variant, args
             self.restarts.clear()
             if to == "off":
                 self.switching = None
@@ -587,7 +628,87 @@ class Hub:
     async def revert(self, **kw) -> tuple[bool, str | None]:
         if self.previous_mode is None:
             return False, "no_previous_mode"
-        return await self.switch(self.previous_mode, why="revert", **kw)
+        variant = self.previous_variant if self.previous_mode == "teleop" else None
+        return await self.switch(self.previous_mode, why="revert", teleop=variant, **kw)
+
+    # --- survey -> map -> drive (PR-E, hub_survey.py) ------------------------------------------------------------------
+    def _quick_refusal(self, client_id, lease_id, epoch) -> str | None:
+        """The switch's own cheap checks, before any file is read (Codex E r2 P1-1)."""
+        if self.job is not None and self.job.stage in fs.ACTIVE:
+            return "maintenance"
+        if self._lock.locked():
+            return "switching"
+        if epoch is not None and epoch != self.epoch:
+            return "stale_epoch"
+        return self._lease_refusal(client_id, lease_id)
+
+    def _current_survey(self) -> str | None:
+        """The folder the running survey child records into ("" while its start line has not come), None when no
+        survey runs (Codex E r3 P1-3: the recorder takes the first free number, not the largest)."""
+        v = self.variant if self.mode == "teleop" else None
+        if not (v and v.get("kind") == "survey"):
+            return None
+        c = self.child
+        return (c.survey_folder if c is not None else None) or ""
+
+    async def survey_build(self, folder, *, client_id=None, lease_id=None, epoch=None) -> tuple[bool, str | None]:
+        """[지도 만들기]: the survey folder checked complete while its console still runs (only the folder the running
+        survey records into, or any when no survey runs), the console stopped, the build started in the background
+        (one at a time; no switch or flash while it runs)."""
+        if self.builder is None:
+            return False, "survey_not_configured"
+        if (refused := self._quick_refusal(client_id, lease_id, epoch)) is not None:
+            return False, refused
+        if (refused := self.builder.folder_refusal(folder, self._current_survey())) is not None:
+            return False, refused
+        self.builder.reserved = True
+        try:
+            complete = await self.builder.complete(folder)  # off the event loop: the relays go on meanwhile
+            if not complete:
+                return False, "survey_not_ended"
+            # what ran when the record was read must still run (a restart opens a new folder)
+            if (refused := self.builder.folder_refusal(folder, self._current_survey())) not in (None, "building"):
+                return False, refused
+            ok, refused = await self.switch("off", client_id=client_id, lease_id=lease_id, epoch=epoch,
+                                            why="survey_build")
+            if ok and not self._closing:
+                self.builder.start(folder)
+                return True, None
+            return False, refused or "closing"
+        finally:
+            self.builder.reserved = False
+
+    async def drive_mode(self, *, folder=None, build=None, report_sha256=None, client_id=None, lease_id=None,
+                         epoch=None) -> tuple[bool, str | None]:
+        """[이 지도로 이동 모드]: only the drivable build the page showed (its folder, number and report hash; Codex E
+        r2 P2-8), judged again off the event loop, written as the drive map under the switch lock, and the teleop
+        console started on it. [이동 모드] on the drive map already there is a plain mode request with the drive
+        variant."""
+        if self.builder is None:
+            return False, "survey_not_configured"
+        b = self.builder
+        res = b.result
+        if b.busy:
+            return False, "building"
+        if not res or not res.get("drivable") or res.get("build") is None:
+            return False, "no_drivable_build"
+        if (folder, build, report_sha256) != (res.get("folder"), res.get("build"), res.get("report_sha256")):
+            return False, "build_changed"
+        if (refused := self._quick_refusal(client_id, lease_id, epoch)) is not None:
+            return False, refused
+        r = await asyncio.to_thread(hub_survey.dmf.judge_build, Path(self.survey_cfg.bundle_root) / folder, build,
+                                    b.read_bundle)
+        if not r["drivable"] or r["report_sha256"] != report_sha256 or r["map_id"] != res.get("map_id"):
+            return False, "build_not_drivable"
+
+        def prepare():
+            try:
+                hub_survey.dmf.write_drive_map(r, self.survey_cfg.drive_map)
+            except OSError as exc:
+                return f"drive_map_not_written:{exc}"
+            return None
+        return await self.switch("teleop", client_id=client_id, lease_id=lease_id, epoch=epoch,
+                                 teleop={"kind": "drive"}, prepare=prepare)
 
     def request_close(self) -> None:
         """The service's stop, from the signal handler: a switch under way (the boot one too) starts nothing more."""
@@ -596,6 +717,8 @@ class Hub:
     async def shutdown(self) -> None:
         self._closing = True
         self._close_relays(1001, "hub stopping")
+        if self.builder is not None:  # the build's group too (its runner's EXIT trap removes its containers)
+            await self.builder.stop()
         t = self._flash_task
         if t is not None and not t.done():  # a dfu-util step is killed; the job's stage on disk says where it was
             t.cancel()
@@ -678,6 +801,8 @@ class Hub:
             return False, "flash_not_configured"
         if self.job is not None and self.job.stage in fs.ACTIVE:
             return False, "maintenance"
+        if self.builder is not None and self.builder.busy:  # the build would be cut by the board's restart (PR-E)
+            return False, "building"
         if self._lock.locked():
             return False, "switching"
         if epoch is not None and epoch != self.epoch:
@@ -719,8 +844,9 @@ class Hub:
             self.epoch += 1
             frm = self.mode
             if frm != "off":
-                self.previous_mode = frm
+                self.previous_mode, self.previous_variant = frm, self.variant
             self.mode = "off"
+            self.variant, self.teleop_args = None, []
             self.restarts.clear()
             self.failed = None
             old = self.child
@@ -1160,7 +1286,12 @@ class Hub:
                 kw = {"client_id": msg.get("client_id"), "lease_id": msg.get("lease_id"), "epoch": msg.get("epoch")}
                 t = msg.get("t")
                 if t == "mode":
-                    fn = self.switch(str(msg.get("to")), **kw)
+                    fn = self.switch(str(msg.get("to")), teleop=msg.get("teleop"), **kw)
+                elif t == "survey_build":
+                    fn = self.survey_build(msg.get("folder"), **kw)
+                elif t == "drive_map":
+                    fn = self.drive_mode(folder=msg.get("folder"), build=msg.get("build"),
+                                         report_sha256=msg.get("report_sha256"), **kw)
                 elif t == "revert":
                     fn = self.revert(**kw)
                 elif t == "flash":
@@ -1213,6 +1344,15 @@ def build_parser() -> argparse.ArgumentParser:
     cli.add_argument("--end-maintenance", action="store_true",
                      help="end the open flash job as 'ended' (service stopped; needs --why)")
     p.add_argument("--why", help="why --end-maintenance (kept in the job)")
+    sv = p.add_argument_group("survey -> map -> drive (docs/plans/2026-12-22-drive-to-spot.md D7)")
+    sv.add_argument("--bundle-root", default=os.environ.get("SLAM_BUNDLE_ROOT"),
+                    help="turns the flow on: survey folders, builds and drive_map.json live here "
+                         "(default $SLAM_BUNDLE_ROOT)")
+    sv.add_argument("--survey-site-record", help="the site record a survey copies (site_record/1 YAML)")
+    sv.add_argument("--survey-socket", help="the second scan adapter's socket the survey binds")
+    sv.add_argument("--site-layout", help="the site layout the build reads (site_layout YAML)")
+    sv.add_argument("--survey-build", help="the build command (split on spaces; default: this Python and "
+                                           "tools/real_survey_build.py)")
     return p
 
 
@@ -1281,8 +1421,16 @@ async def amain(args) -> int:
         if take_hub_lock(fs.Store(flash.state_dir)) is None:  # held for the process's life
             log(f"another hub holds {flash.state_dir}/hub.lock")
             return 2
+    surveys = None
+    if args.bundle_root:
+        surveys = hub_survey.SurveyConfig(
+            Path(args.bundle_root).expanduser(),
+            site_record=Path(args.survey_site_record).expanduser() if args.survey_site_record else None,
+            survey_socket=args.survey_socket,
+            site_layout=Path(args.site_layout).expanduser() if args.site_layout else None,
+            **({"build_cmd": args.survey_build.split()} if args.survey_build else {}))
     hub = Hub(dict(args.child), device=args.device, child_port=args.child_port, web_root=web_root, origins=origins,
-              default_mode=args.mode, flash=flash)
+              default_mode=args.mode, flash=flash, surveys=surveys)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

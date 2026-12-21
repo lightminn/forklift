@@ -12,7 +12,7 @@ import { offRequest, releasedField } from "./parts.js";
 import { surveyRequest } from "./survey.js";
 import { drawMap, fitCanvas, palletAt } from "./map.js";
 import { safeCall } from "./gridimage.js";
-import { fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
+import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
 import { API, createSession } from "./protocol.js";
@@ -28,6 +28,8 @@ import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
 import { caseAViewFor } from "./realpanel.js";
 import { displayState, placementOf } from "./placement.js";
 import { bindPlacement } from "./placement_dom.js";
+import { bindGoto, drawGoto } from "./goto_dom.js";
+import { gotoDriving } from "./goto.js";
 import { bindOperatorWait } from "./operatorwait.js";
 import { drawPlacement } from "./placement_draw.js";
 import { createBenchController } from "./bench.js";
@@ -219,7 +221,8 @@ const clientId = tabClientId();
 m.session = createSession({ clientId, send, now: () => performance.now(), newId: randomId,
   onStaleToken: () => control?.close() });
 // console hub PR-2: the mode bar, only when the page is served through the hub (its /hub/status answers)
-startHub({ clientId, leaseId: () => m.session.generations.lease_id, log, onEntered: openEnteredView });
+startHub({ clientId, leaseId: () => m.session.generations.lease_id, log, onEntered: openEnteredView })
+  .then((hub) => { m.hub = hub; }); // the survey card's [지도 만들기] is the hub's request (PR-E)
 
 // a bench switch this page asked: open the bench screen once it is mounted, the operator's own path to it, so its
 // free-lease take runs (Codex PR-2 r1 P2-4) -- only while no later switch began (r2 P2-1); given up after a minute
@@ -365,6 +368,7 @@ m.session.subscribe((msg) => {
     if (msg.map) m.siteFetch.onState(displayState(msg)); // the operating run's survey map (plan 2026-12-17)
   } else if (msg.t === "state") {
     m.stateAt = performance.now();
+    m.link.lastStateAt = m.stateAt; // plan 2026-12-22 D9: the link chip's state age
     m.siteFetch.onState(msg); // teleop console (c): fetches a newly declared survey map once, off the frame loop
     m.queue.onState(msg); // mission queue plan D3, D4: silence, anomalies, the lease, last_result
     healthTick(); // status panel plan D3: also on each state (a background tab slows the timers, not the socket)
@@ -667,6 +671,11 @@ $("parts-table").addEventListener("pointerdown", (e) => {
 $("survey-buttons").addEventListener("click", (e) => {
   const r = surveyRequest(e.target?.dataset);
   if (!r || m.surveyPending) return;
+  if (r.hub) { // [지도 만들기]: the hub checks the record, closes this console and builds (PR-E)
+    m.hub?.send(r.kind, null, r.fields);
+    e.target?.blur?.();
+    return;
+  }
   m.surveyPending = true; // every button waits for this answer
   const epoch = m.session.generations?.session_epoch;
   req(r.kind, r.fields).then((reply) => {
@@ -1021,8 +1030,11 @@ mapCv.addEventListener("pointerdown", (e) => {
   if (press && m.view.fitted) {
     const { rc, w, h } = mapSize();
     press.placing = m.placement.pointer.down({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h);
+    // drive to a spot (plan 2026-12-22 D9): in a drive-map session a press picks the spot, a drag its heading
+    if (!press.placing) press.placing = m.goto.pointer.down({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h);
   } else {
     m.placement.pointer.up(null, 0, 0, { click: false, cancelled: true }); // a second finger: a pinch, not a placement
+    m.goto.pointer.up(null, 0, 0, { click: false, cancelled: true });
   }
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
@@ -1035,7 +1047,8 @@ mapCv.addEventListener("pointermove", (e) => {
   const cur = { x: e.clientX, y: e.clientY };
   if (!prev || press?.placing) {
     const { rc, w, h } = mapSize();
-    m.placement.pointer.move({ x: cur.x - rc.left, y: cur.y - rc.top }, w, h); // dragging an item, or hovering one
+    const at = { x: cur.x - rc.left, y: cur.y - rc.top };
+    if (!m.goto.pointer.move(at, w, h)) m.placement.pointer.move(at, w, h); // dragging an item, or hovering one
     return;
   }
   pointers.set(e.pointerId, cur);
@@ -1065,8 +1078,9 @@ function endPointer(e) {
   if (pointers.size < 2) pinch = null;
   if (press && pointers.size === 0) {
     const { rc, w, h } = mapSize();
-    const taken = m.placement.pointer.up({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h,
-                                         { click: !press.moved, cancelled: e.type !== "pointerup" });
+    const at = { x: e.clientX - rc.left, y: e.clientY - rc.top };
+    const how = { click: !press.moved, cancelled: e.type !== "pointerup" };
+    const taken = m.goto.pointer.up(at, w, h, how) || m.placement.pointer.up(at, w, h, how);
     if (taken) press = null;
   }
   if (e.type === "pointerup" && press && !press.moved && pointers.size === 0) {
@@ -1251,8 +1265,9 @@ function frame(now) {
   m.teleop.lastRead = r;
   m.teleop.videoReady = currentVideoReady();
   if (m.teleop.gate.mode === "video" && !m.teleop.videoReady) videoLostNow("영상 조종 조건이 사라짐");
-  const allowed = m.session.hasLease && teleShown; // hidden controls never drive
-  if (!m.session.armed) sendGap.reset(); // a gap across a disarm says nothing of this page's pace
+  const goDriving = gotoDriving(st?.goto); // the goto client holds the truck: no manual stream beside it
+  const allowed = m.session.hasLease && teleShown && !goDriving; // hidden controls never drive
+  if (!m.session.armed || goDriving) sendGap.reset(); // a gap across a disarm or a goto says nothing of this page's pace
   if (st && st.mode === "TELEOP" && m.session.armed && allowed && now - m.teleop.lastSentAt >= TELEOP_MIN_INTERVAL_MS) {
     const cmd = m.session.teleopCommand({
       mode: m.teleop.gate.mode,
@@ -1282,11 +1297,21 @@ function frame(now) {
     m.lastViewGen = st.view.gen;
   }
   const placing = placementOf(m.session.realStatus); // the operating run: no state, the map and pose in real_status
-  const shown = st ?? displayState(m.session.realStatus);
-  const siteMap = siteMapToDraw(shown, m.siteFetch.site, m.siteMapOff);
-  const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: shown?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
+  let shown = st ?? displayState(m.session.realStatus);
+  // a drive session (PR-D/E, Codex E r2 P1-4): the truck where the goto client placed it, not the bridge's odometry
+  // from the survey start; the live scan (placed by that odometry) is not drawn beside it
+  const driveSession = Boolean(st?.goto);
+  if (driveSession) {
+    const gp = m.goto.pose();
+    shown = { ...st, pose: gp ? { ...(st.pose ?? {}), frame: "map", x_m: gp[0], y_m: gp[1], yaw_rad: gp[2] } : null };
+  }
+  // a drive session: the drive map in its own frame, the bridge's odometry grid not drawn on it (Codex E r3 P2-5)
+  const siteMap = driveSession ? driveSiteMap(st, m.siteFetch.site, m.siteMapOff)
+    : siteMapToDraw(shown, m.siteFetch.site, m.siteMapOff);
+  // a drive session draws no odometry grid: its frame does not judge the goto pose (the demo, PR-F: the truck hidden)
+  const agree = frameAgreement({ gridFrame: driveSession ? null : grid?.head.frame ?? null, poseFrame: shown?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
   m.frameNote = agree.note;
-  const scanOk = agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
+  const scanOk = !driveSession && agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
     && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
   // B-P2c: the candidate a first click armed (drawn filled, its button says once more) until sent or timed out
   const armedKey = m.confirm.armed?.key;
@@ -1296,7 +1321,7 @@ function frame(now) {
   const drawn = m.mapOff ? null : safeCall(() => drawMap(
     $("map"),
     {
-      grid,
+      grid: driveSession ? null : grid,
       siteMap,
       onSiteMapError: (reason) => m.siteFetch.turnOff(`그리기 실패: ${reason}`),
       scanPoints: scanOk ? m.scan.points : [],
@@ -1322,6 +1347,7 @@ function frame(now) {
     m.layers,
   ));
   if (placing && drawn?.ok) safeCall(() => drawPlacement($("map"), m.placement.drawing(), tok, m.view));
+  if (m.goto.visible() && drawn?.ok) safeCall(() => drawGoto($("map"), m.goto.drawing(), tok, m.view));
   if (drawn && !drawn.ok) {
     m.mapOff = drawn.error;
     log(`지도 표시 꺼짐: ${drawn.error} — 조종은 그대로`, "warn");
@@ -1388,6 +1414,7 @@ setInterval(() => {
   m.placement.sync();
   renderRealPanel(m, clientId); // 5c-1b: the real truck's operator panel
   m.placement.render();
+  m.goto.render();
   m.operatorWait.render(); // the truck waits for this page's press: on top of everything
   renderBench(m, { rejectText }); // the bench screen, when there is one
   hubGate(m.session.benchState?.handover ?? null); // the bench console's hand-over gate beside the hub bar
@@ -1405,6 +1432,11 @@ setInterval(() => {
 }, 100);
 bindRealPanel(m, rejectText, clientId);
 m.placement = bindPlacement(m, { clientId, rejectText, askLease });
+// the pick is taken only on the drive map the page draws (the site map of the goto's map id; Codex E r2 P1-3)
+m.goto = bindGoto(m, { req, send, pressStop, askLease, log, mapShown: () => {
+  const st = m.session.state;
+  return Boolean(driveSiteMap(st, m.siteFetch.site, m.siteMapOff));
+} });
 m.operatorWait = bindOperatorWait(m, { clientId, askLease, rejectText, pressStop });
 connectControl();
 connectMedia();

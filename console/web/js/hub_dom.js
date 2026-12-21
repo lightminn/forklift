@@ -3,7 +3,7 @@
 // The bar's state comes from /hub/api, which pushes the status on every change; a closed socket (the hub restarting)
 // is opened again every 2 s.
 
-import { firmwareChoices, handoverText, hubReplyText, hubRequest, hubView } from "./hub.js";
+import { firmwareChoices, handoverText, hubReplyText, hubRequest, hubView, surveyFlow } from "./hub.js";
 
 const $ = (id) => document.getElementById(id);
 const RETRY_MS = 2000;
@@ -80,7 +80,8 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     if (v.action) {
       act.textContent = v.action.label;
       act.disabled = v.action.disabled;
-      act.onclick = () => (v.action.kind === "flash_retry" ? openFirmware() : send(v.action.kind, v.action.to ?? null));
+      act.onclick = () => (v.action.kind === "flash_retry" ? openFirmware()
+        : send(v.action.kind, v.action.to ?? null, v.action.teleop ? { teleop: v.action.teleop } : {}));
     }
     const act2 = $("hub-action2");
     act2.hidden = !v.action2;
@@ -94,6 +95,33 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     fwBtn.disabled = v.firmware.disabled;
     fwBtn.title = v.firmware.title;
     if (firmware) drawFirmware();
+    drawSurvey();
+  }
+
+  // survey -> map -> drive (PR-E): [조사 모드] with its name, [이동 모드], and the build's card
+  function drawSurvey() {
+    const f = surveyFlow(st, { clientId, live });
+    $("hub-survey").hidden = !f;
+    $("hub-build").hidden = !f?.build;
+    if (!f) return;
+    $("hub-survey-site").textContent = f.site;
+    const name = $("hub-survey-name").value.trim();
+    const go = $("hub-survey-go");
+    go.disabled = f.survey.disabled || !f.nameOk(name);
+    go.title = f.survey.title || (f.nameOk(name) ? "" : "조사 이름: 영문·숫자로 시작하는 48 자 이하");
+    $("hub-drive-go").disabled = f.drive.disabled;
+    $("hub-drive-go").title = f.drive.title;
+    if (!f.build) return;
+    $("hub-build").dataset.tone = f.build.tone;
+    $("hub-build-line").textContent = f.build.line;
+    $("hub-build-warn").hidden = f.build.warnings.length === 0;
+    $("hub-build-warn").textContent = f.build.warnings.length ? `경고: ${f.build.warnings.join(" · ")}` : "";
+    const drive = $("hub-build-drive");
+    drive.hidden = !f.build.go;
+    if (f.build.go) {
+      drive.textContent = f.build.go.label;
+      drive.disabled = f.build.go.disabled;
+    }
   }
 
   // the 펌웨어 control: the image list from GET /hub/firmware, read again on every open (plan 7.4)
@@ -159,7 +187,7 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     }
     seq += 1;
     const requestId = `${clientId}-${seq}`;
-    asked.set(requestId, kind === "mode" ? to : kind === "revert" ? st.previous_mode : null);
+    asked.set(requestId, kind === "mode" ? to : kind === "revert" ? st.previous_mode : kind === "drive_map" ? "teleop" : null);
     $("hub-msg").textContent = "";
     const jobId = extra.jobId ?? st.flash?.job?.job_id ?? null;
     ws.send(JSON.stringify(hubRequest(kind, st, { to, clientId, leaseId: leaseId(), requestId, ...extra, jobId })));
@@ -208,7 +236,17 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
 
   $("hub-fw-open").addEventListener("click", () => (firmware ? ((firmware = null), (firmwareSeq += 1), drawFirmware())
                                                               : openFirmware()));
+  $("hub-survey-name").addEventListener("input", drawSurvey);
+  $("hub-survey-go").addEventListener("click", () => {
+    send("mode", "teleop", { teleop: { kind: "survey", name: $("hub-survey-name").value.trim() } });
+  });
+  $("hub-drive-go").addEventListener("click", () => send("mode", "teleop", { teleop: { kind: "drive" } }));
+  $("hub-build-drive").addEventListener("click", () => {
+    const go = surveyFlow(st, { clientId, live })?.build?.go;
+    if (go && !go.disabled) send("drive_map", null, { build: go.build });
+  });
   draw();
   open();
-  return { get status() { return st; } };
+  // the survey card's [지도 만들기] goes to the hub (main.js): send(kind, to, extra)
+  return { get status() { return st; }, send };
 }

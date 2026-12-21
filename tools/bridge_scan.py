@@ -32,6 +32,7 @@ from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
 from forklift_core.safety.teleop_drive import BundlePermit
 from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
+from forklift_core.survey.goto import WheelCountPose
 
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
@@ -315,6 +316,10 @@ class ScanPermit:
         # (PR 7 design 4, Codex 7a-1 P3)
         self.limit_m = load_lidar_config().limit_m
         self.odo = RealOdometry(vehicle, max_gap_s=MAX_GAP_S)
+        self.wheel_pose = WheelCountPose(float(vehicle.track_m), tuple(vehicle.wheel_radius_m),
+                                         tuple(vehicle.counts_per_wheel_rev))
+        self.steer_link = None  # drive to a spot (plan D3/D6): the loose link's table, set_link
+        self._link_wheel: float | None = None
         self.pose = (0.0, 0.0, 0.0)
         self.hist: deque = deque()
         self.stamps: deque = deque(maxlen=11)
@@ -453,10 +458,12 @@ class ScanPermit:
             # a stuck or wrong-way report rises after a window the wheel's counts were already wrong over: the layer
             # placed on them goes, once; the odometry goes on with the other wheel from here (Codex fw r3 P2-1)
             cut, ref_only, use = True, False, None
+        steer, link_wheel = self._through_link(steer)
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
                                encoder_cut=cut, use_wheel=use, reference_only=ref_only)
         if step.reason == "time_not_increasing":
             return  # an old STATE (a reconnect's) changes nothing the next interval rests on (Codex fw r3 P2-2)
+        self._link_wheel = link_wheel  # the link's history moves only with a STATE the odometry took (Codex BC r1)
         self._ok_prev, self._late_prev = (s.boot_id, ok), late
         self.used_wheels = () if ref_only or cut else wheels if use is None else (use,)
         if self.degrade:
@@ -478,6 +485,12 @@ class ScanPermit:
             self._clear_hist()
             self._new_layer()
         t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
+        # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
+        # both wheels trusted at both ends only -- the steering's validity does not enter it
+        self.wheel_pose.update(boot_id=int(s.boot_id), mcu_time_us=int(s.mcu_time_us),
+                               count_left=int(s.wheel_count_left), count_right=int(s.wheel_count_right),
+                               both_ok=len(both_ends) == 2 and not late,
+                               stamp_s=t)
         self._motion_step(s, t, steer, timed)
         new = tuple(float(v) for v in step.pose)
         if self.hist and not step.continuity_broken:
@@ -569,6 +582,48 @@ class ScanPermit:
         k = self.kappa_map if k is None else min(float(k), self.kappa_map)
         # never cut at v_max: a bound (Codex #869 r5 P1)
         return max(m[2] for m in win) + self.accel * edge, (max(m[2] for m in win) + self.accel * edge) * k
+
+    def set_link(self, link, wheelbase_m: float) -> None:
+        """Drive to a spot (plan D3/D6): the odometry turns on the wheel the steering table says the measured motor
+        angle holds -- its play operator, the same estimate the goto client steers by -- not on the motor angle as
+        if the link were rigid (pre-repair, 12-21: the two differ by up to the band, and the layer placed on the
+        rigid reading slid beside the body in the HIL). The odometry gets the steering-map angle of that wheel's
+        curvature; an unreadable steering stays unreadable."""
+        self.steer_link, self._link_base, self._link_wheel = link, float(wheelbase_m), None
+
+    def _through_link(self, steer: float) -> tuple[float, float | None]:
+        """(the odometry's steering, the link's wheel after this STATE): the wheel is committed by the caller only once
+        the odometry took the STATE; unknown history starts at the middle of the band (Codex BC r1 P2-14)."""
+        wheel = getattr(self, "_link_wheel", None)
+        if self.steer_link is None or not math.isfinite(steer):
+            return steer, wheel
+        from forklift_core.plant.steer_link import middle
+
+        link = self.steer_link
+        wheel = middle(link, steer) if wheel is None else link.step(wheel, steer)
+        q = self.odo.cfg.steering.angle(math.tan(wheel) / self._link_base)
+        return (math.nan if q is None else q), wheel
+
+    def turn_view(self) -> dict:
+        """What a placed scan allows while turning (Codex BC r1 P2-11): a scan is placed while (v + lag) x k stays under
+        the table's yaw rate, k the steering's bound with ``margin_rad`` -- the goto client slows its turns by it."""
+        return {"yaw_rate_max_rad_s": float(self.timing["yaw_rate_max_rad_s"]),
+                "lag_mps": self.accel * (MOTION_GAP_S + self.state_delay_s),
+                "margin_rad": STEERING_BACKLASH_RAD + self.steer_rate * MOTION_GAP_S,
+                "kappa_map_inv_m": float(self.kappa_map)}
+
+    def set_strict(self, on: bool) -> None:
+        """Drive to a spot (plan D6): while the goto client drives, the grid is obeyed -- a scan placed only within the
+        table's speed and turn, and the evidence the advisory session placed at any motion is dropped (a new layer:
+        nothing is free until fresh scans say so); off gives the session's own policy back."""
+        if on:
+            if getattr(self, "_policy_saved", None) is None:
+                self._policy_saved = (self.advisory_only, self.place_any_motion)
+            self.advisory_only, self.place_any_motion = False, False
+            self._new_layer()
+        elif getattr(self, "_policy_saved", None) is not None:
+            self.advisory_only, self.place_any_motion = self._policy_saved
+            self._policy_saved = None
 
     def command_cap_mps(self) -> float:
         """The teleop command cap a judging permit keeps the scans placed under: the table's speed less the gate's
