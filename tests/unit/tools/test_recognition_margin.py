@@ -1,0 +1,45 @@
+"""tools/recognition_margin.py on the truck day's committed depth frames (plan 2026-12-21-recognition-start-over-refusal)."""
+import numpy as np
+import pytest
+
+from tools import recognition_margin as m
+
+
+@pytest.fixture(scope="module")
+def frames():
+    return m.load()
+
+
+def test_the_fixture_holds_five_stands_of_four_frames(frames):
+    assert set(frames.sets) == {"look1", "look2", "after", "fail", "test"}
+    assert all(z.shape == (4, 480, 640) and z.dtype == np.uint16 for z in frames.sets.values())
+    assert all(not z[:, :200].any() and (z[:, 200:] > 0).mean() > 0.5 for z in frames.sets.values())
+    assert frames.scale == pytest.approx(0.001, abs=1e-6)
+
+
+def test_the_reference_floor_is_the_same_at_every_stand(frames):
+    got = [m.reference_mount(m.metres(z[0], frames.scale), frames.k) for z in frames.sets.values()]
+    heights = [t[2] for _, t in got]
+    assert 0.32 < min(heights) and max(heights) < 0.36 and max(heights) - min(heights) < 0.01
+    for r, _ in got:
+        assert np.allclose(r @ r.T, np.eye(3), atol=1e-9) and np.linalg.det(r) == pytest.approx(1.0)
+
+
+def test_a_wrong_mount_is_off_by_what_was_asked():
+    r, t = m.wrong(np.eye(3), [0.6, 0.0, 0.3], (2, 0, 0))
+    assert np.allclose(r, np.eye(3)) and t[2] == pytest.approx(0.32)
+    r, t = m.wrong(np.eye(3), [0.6, 0.0, 0.3], (0, 2, 0))
+    assert np.degrees(np.arccos(r[2, 2])) == pytest.approx(2.0) and t[2] == pytest.approx(0.3)
+
+
+def test_todays_reader_loses_the_pallet_two_centimetres_off(frames):
+    """What stage 2 of the plan changes: nothing is read once the stated floor is 2 cm or 2 deg off."""
+    got = m.mount(frames, per_set=1, errors=((0, 0, 0), (2, 0, 0), (0, -2, 0)), jobs=1)
+    assert got["no_reference_floor"] == 0 and got["frames"] == 5
+    assert got["read"][(0, 0, 0)] >= 3
+    assert got["read"][(2, 0, 0)] == got["read"][(0, -2, 0)] == 0
+
+
+def test_a_missing_recording_is_told_not_read(tmp_path, capsys):
+    assert m.main(["mount", "--frames", str(tmp_path / "gone")]) == 0
+    assert "SKIPPED" in capsys.readouterr().out
