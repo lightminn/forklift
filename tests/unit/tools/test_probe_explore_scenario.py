@@ -532,6 +532,17 @@ def test_the_real_survey_is_never_explored_without_the_handover(monkeypatch):
     assert v.report["explore"]["end"] == "survey_without_handoff" and v.lease_requests == [] and not v.timed
 
 
+def test_no_first_state_no_lease(monkeypatch):
+    # the first state never came: the session may be a survey driven by hand (Codex survey-advisory r2 P1)
+    async def never(self, *_a, **_k):
+        self.state = None
+        return False
+
+    monkeypatch.setattr(HandoffVehicle, "until", never)
+    room, v = _handoff(monkeypatch, [(1.0, "drop")], handoff=False)
+    assert v.report["explore"]["end"] == "no_state" and v.lease_requests == [] and not v.timed
+
+
 def test_a_survey_without_its_zone_is_no_handover(monkeypatch):
     # an older bridge (no zone in the survey): the probe's default zone is not the site record's -- nothing is done
     room, v = _handoff(monkeypatch, [(1.0, "start")], zone=None)
