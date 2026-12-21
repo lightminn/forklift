@@ -288,12 +288,14 @@ class BApproach:
     d_now_m: float
     blocking_pallets: tuple = ()  # plan 2026-12-17: the other pallets a failed plan's way goes through
     other_gaps: dict | None = None  # name -> the truck's smallest distance to it on the path (None: none were given)
+    out_of_time: bool = False  # a way round the other pallets was still being looked for when its time ended
 
 
 def plan_approach(scenario: TransportScenario, config=None, *, geometry: SyntheticMissionGeometry,
                   target_pickup: PalletSite, start_rear: Pose2D, c_stop_distance_m: float, lens_to_fork_tip_m: float,
                   pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
-                  deadline=None, trace: list | None = None, others=(), truck_parts=None) -> BApproach:
+                  deadline=None, trace: list | None = None, others=(), truck_parts=None,
+                  budget_s: float | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -356,8 +358,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     if not truck_parts:
         raise ValueError("plan_approach: the other pallets need the truck's parts")
 
-    def refused(status, clear):
-        return replace(done(MissionPlan(False, status)), blocking_pallets=op.touched(clear), other_gaps=clear)
+    def refused(status, clear, late=False):
+        return replace(done(MissionPlan(False, status)), blocking_pallets=op.touched(clear), other_gaps=clear,
+                       out_of_time=bool(late))
 
     ends = [pickup["prealign"], pickup["approach"]]
     clear = op.gaps([(p.x_m, p.y_m, p.yaw_rad) for p in ends], truck_parts, others)
@@ -371,13 +374,14 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             return {"blocking": gone}
         return {"close": True} if op.near(poses, truck_parts, others) else {}
 
+    # ``budget_s``: the stop replan's share for the ways round them (3b-1; None: other_pallets.DETOUR_S)
     got, met, first = op.ways(way, lambda g: g.plan.success, judge, others, geo.unloaded_footprint,
-                               (start, pickup["prealign"]), approach_config.clearance_m)
+                               (start, pickup["prealign"]), approach_config.clearance_m, budget_s=budget_s)
     if got is None:
         return refused("approach:path_collision" if first is None or first.plan.success else first.plan.status,
-                       met["blocking"])
+                       met["blocking"], met.get("out_of_time"))
     if not got.plan.success:
-        return got
+        return replace(got, out_of_time=bool(met.get("out_of_time")))
     return replace(got, warnings=got.warnings + (("other_pallet_close",) if met else ()),
                    other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
 

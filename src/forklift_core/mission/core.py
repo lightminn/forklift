@@ -11697,6 +11697,9 @@ class MissionCore:
             # pallets beside, the target fixed on the map; the grid and correction of now
             req_ = self.b_request
             payload = self._b_approach_payload(req_, start, self._stop_world(req_["scenario"], left_, long_))
+            if payload["kwargs"].get("others"):  # the ways round them get the transport's share (Codex impl r1 P2-3)
+                payload["kwargs"]["budget_s"] = (left_ * self.STOP_LONG_DETOUR if long_
+                                                 else min(self.STOP_DETOUR_S, max(left_, 0.0) / 2))
         elif sn["phase"] == "approach":
             payload = self._approach_payload(self._stop_world(options.scenario, left_, long_), start)
         else:
@@ -11712,7 +11715,8 @@ class MissionCore:
         # the need ends after its limit: no first try with steering room in front of the search, which may use it up
         # (8 s against 22 s for one transport, 2026-12-17)
         steering_room(payload, drop=True)
-        if getattr(payload["args"][0], "others", None) is not None:
+        others_ = getattr(payload["args"][0], "others", None) is not None or bool(payload["kwargs"].get("others"))
+        if others_:
             for kw_ in (payload["kwargs"], payload.get("tight_kwargs", {})):
                 kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)
         if blocked_:
@@ -11732,7 +11736,7 @@ class MissionCore:
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "plan_approach" if sn.get("b") else "leg", payload, t, rear, self._applied_now(),
                       ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_(),
-                           "others": getattr(payload["args"][0], "others", None) is not None})
+                           "others": others_})
         if blocked_:
             self._note_blocked_submit(sn, payload, t)
 
@@ -12344,9 +12348,12 @@ class MissionCore:
             refused_ = (None if path_ is None or not getattr(res_, "success", False)
                         else self.b_answer_refusal(path_))
             if path_ is None or not getattr(res_, "success", False) or refused_ is not None:
-                value = {**value, "result": PlanResult(False, refused_ or str(getattr(res_, "status", "no_path")),
-                                                       np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0),
-                                                       0.0, 0)}
+                status_ = refused_ or str(getattr(res_, "status", "no_path"))
+                blocking_ = (value.get("b") or {}).get("blocking_pallets")
+                value = {**value, "result": PlanResult(
+                    False, "timeout" if status_.endswith(":timeout") else status_, np.empty((0, 3)),
+                    np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0,
+                    other_pallets={"blocking": list(blocking_)} if blocking_ else None)}
             else:
                 value = {**value, "result": path_}
             out = (ok, value)

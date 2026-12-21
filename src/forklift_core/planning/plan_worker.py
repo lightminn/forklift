@@ -176,6 +176,8 @@ def _run(name: str, payload: dict):
             if again.plan.success:
                 got, trace, near_from = again, near.get("trace"), got.plan.status
         return {"result": got.plan, "trace": trace, **({} if near_from is None else {"near_growth": near_from}),
+                # 3b-1: a B stop replan that ran out of its time round the other pallets is asked once more, longer
+                **({"late": True} if getattr(got, "out_of_time", False) else {}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
                       # plan 2026-12-17: only with other pallets seen, so an answer without them is as before
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),

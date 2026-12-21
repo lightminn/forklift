@@ -160,3 +160,93 @@ def test_the_gate_opens_for_b_only_with_the_option():
     assert r.core.approach_replan_open() and r.core.b_replan_open()
     r.core.options.real_b_stop_replan = False
     assert not r.core.approach_replan_open()
+
+
+def test_a_monitor_stop_during_the_off_path_stand_does_not_restart_it(monkeypatch):
+    # Codex impl r1 P2-2: the first held stop is the one -- a no_progress declared while B stands off its path
+    from test_real_loop_stop_replan import inject
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    t0 = r.now
+    put_back(r)
+    done = inject(r, monkeypatch, "no_progress", phase="approach", when=lambda r_: (r_.now - t0) > 2e9)
+    run_until(r, lambda: bool(r.stop_asked) or ended(r))
+    assert done, "the monitor's stop was not injected"
+    assert (r.now - t0) / 1e9 < r.loop.CUSP_STAND_S + 1.0  # not 5 s again from the monitor's stop
+    assert [x["reason"] for x in r.core.state["stop_replans"]] == ["b_off_path"]
+
+
+def test_a_monitor_stop_holding_first_is_not_taken_over_by_the_off_path(monkeypatch):
+    from test_real_loop_stop_replan import inject
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.loop._first_drive is not None  # noqa: SLF001
+              and r.loop._first_drive["proven"])  # noqa: SLF001
+    done = inject(r, monkeypatch, "no_progress", phase="approach")
+    run_until(r, lambda: bool(done))
+    r.core.paths["approach"].poses[:, 1] += 0.15
+    r.tick(3)
+    assert r.loop._b_off_stop is None  # noqa: SLF001
+
+
+def test_the_proof_taken_on_the_off_path_tick_holds_it(monkeypatch):
+    # Codex impl r1 P2-1: the first DRIVE's proof is judged before the held stops -- proven on this very tick, the
+    # off-path is held and replanned, not ended
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    seen = []
+    real = r.loop._first_drive_end  # noqa: SLF001
+
+    def end(now_ns):
+        out = real(now_ns)
+        if fd["proven"] and not seen:
+            seen.append(now_ns)
+            r.core.paths["approach"].poses[:, 1] += 0.15  # off on the tick the proof comes in
+        return out
+    monkeypatch.setattr(r.loop, "_first_drive_end", end)
+    run_until(r, lambda: r.loop._b_off_stop is not None or ended(r))  # noqa: SLF001
+    assert not ended(r) and r.loop._b_off_stop is not None  # noqa: SLF001
+
+
+def test_an_unproven_first_drive_superseded_by_a_monitor_stop_ends_first_drive_unproven(monkeypatch):
+    from test_real_loop_stop_replan import inject
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    r.loop._first_drive.update(proven=False, superseded=True)  # noqa: SLF001
+    inject(r, monkeypatch, "no_progress", phase="approach")
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "first_drive_unproven")
+    assert r.stop_asked == []
+
+
+def test_a_b_answer_out_of_time_round_other_pallets_is_asked_once_more_longer():
+    # Codex impl r1 P2-3: the worker's late answer opens the one longer try, as a transport's
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    put_back(r)
+
+    def late(pend):
+        return PlanResult(False, "approach:timeout", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+    r.stop_answers = [late]
+    r.answer_extras = [{"late": True}]
+    orig = r.core._stop_replan_submit  # noqa: SLF001
+
+    def with_others(t, rear, sn):
+        orig(t, rear, sn)
+        if r.core.pending is not None:
+            r.core.pending.ctx["others"] = True  # as with pallets seen beside the target
+    r.core._stop_replan_submit = with_others  # noqa: SLF001
+    run_until(r, lambda: len(r.stop_asked) >= 2 or ended(r))
+    row = r.core.state["stop_replans"][0]
+    assert row.get("second_try_s") is not None
+    assert row["answers"][0]["status"] == "timeout"

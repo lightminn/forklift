@@ -2902,7 +2902,8 @@ class RealLoop:
                                or st["tracker"] != id(tracker)):
             st = self._b_off_stop = None
         fd = self._first_drive
-        if (st is not None or core.mission_kind != "B" or core.ms.phase != "approach" or self.frozen is None
+        monitor_ = core.hooks.cusp_monitor() if hasattr(core.hooks, "cusp_monitor") else None
+        if (st is not None or getattr(monitor_, "stop", None) is not None or core.mission_kind != "B" or core.ms.phase != "approach" or self.frozen is None
                 or self.frozen.kind != "B" or tracker is None or not core.b_replan_open()
                 or (fd is not None and not fd["proven"] and fd["mission_id"] == core.commands.mission_id)
                 or not core.stop_replans_left("approach", core.hooks.rear()) or not self._b_off_path(rear)):
@@ -5449,7 +5450,8 @@ class RealLoop:
         ``continued`` and the next leg; refused: the stand runs on to the end as before. Each stop's warning has its
         own key (Codex round 1 P3)."""
         monitor = self.core.hooks.cusp_monitor()
-        stop = getattr(monitor, "stop", None) or self._b_off_stop
+        # 3b-1 (Codex impl r1 P2-2): a B off-path stop, once held, stays the one stop until its new tracker
+        stop = self._b_off_stop or getattr(monitor, "stop", None)
         w = self._cusp_wait
         released_now = False
         if w is not None and w.get("asked") and not w.get("decided"):
@@ -5958,6 +5960,16 @@ class RealLoop:
                 self._emergency(now_ns, "unsupported:scene_raised")
                 return
             tracking, cusp_hold = follow_.tracking, follow_.cusp_hold
+            if core.mission_kind == "B" and core.b_replan_open():
+                # 3b-1 (Codex impl r1 P2-1): the first moving DRIVE's proof before either held stop -- proven this
+                # tick, an off-path is held; unproven and superseded, the attempt ends as before
+                fd_end_ = self._first_drive_end(now_ns)
+                if fd_end_ is not None:
+                    cmds.terminate("failed", t, fd_end_)
+                    self._mark_stop()
+                    rec.branch, rec.reason = fd_end_, fd_end_
+                    self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                    return
             self._b_off_watch(t, rear)  # 3b-1: before the command, which the off tracker may fail
             cusp_wait_ = self._cusp_stand(now_ns, t)
             if cusp_wait_ is not None:
