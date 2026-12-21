@@ -797,6 +797,10 @@ class RealLoop:
         self._rec_checked = False  # the last gate piece ran the recognition identity check (final_check again)
         self._rec_write_latch: tuple | None = None
         self._b_done: dict | None = None
+        # docs/design/2026-12-22-c-relook-mission-path.md (``real_c_relook``): per B registration, the observations
+        # handled and the relooks taken; the newest outcome for the console
+        self._relook: dict | None = None
+        self.relook_last: dict | None = None
         # 10b-3a (Codex impl round 1 P2-3): the published handoff's own span, noted on every STATE as the observation
         # span is (``_span_note``): the MCU stand and the odometry since B's settled end, no SLAM term
         self._handoff_span: dict | None = None
@@ -1658,6 +1662,8 @@ class RealLoop:
             # 10b-2 (plan decision 2): the B end's handoff, in memory (handoff_not_durable); None: none valid
             "recognition_handoff": None if self.recognition is None or self.recognition.handoff is None
             else dict(self.recognition.handoff),
+            # 2026-12-22 c-relook: the relook in progress or how the last one ended (None: none)
+            "c_relook": None if self.relook_last is None else dict(self.relook_last),
             # Codex 10b-2 impl round 1 P1-2: the geometry a B confirmation binds (drawn; named by its key)
             "b_confirm": (b_conf_ := self._b_confirm_status()),
             # 10b-3a-ii: the newest C registration's frozen region (= register_region.region) and nominal budget
@@ -2889,6 +2895,76 @@ class RealLoop:
         self._handoff_span = {"pose": end, "lo": lift, "hi": lift, "bad": lift is None or not math.isfinite(lift)}
         self._b_done = None
         self._emit({"t": "b_handoff", **rec_.handoff})
+
+    def _relook_open(self) -> bool:
+        return bool(getattr(self.core.options, "real_c_relook", False)) and self.recognition is not None
+
+    def _relook_tick(self, now_ns: int) -> None:
+        """docs/design/2026-12-22-c-relook-mission-path.md 2.1, 2.6 (stage 5b-1, ``real_c_relook``): a C observation
+        that ended with the worker's relook verdict -- nothing read with nothing held for not a pallet, or the openings
+        blocked in most reads as the registration's only refusal -- is observed once more from the same stand by the
+        loop itself, through the console's own ``recognize`` checks, on the widened window about B's pallet centre.
+        Counted per B registration (the handoff's serial): a mission's end does not reset it. The straight moves of
+        2.3-2.4 are stage 5b-2; until then a second miss goes to the person."""
+        rec_ = self.recognition
+        if not self._relook_open() or rec_.busy():
+            return
+        o, h = rec_.observe, rec_.handoff
+        if o is None or o.get("stage") != "C" or o.get("status") in ("observing", "computing") or h is None:
+            return
+        serial = int(h["b_register_serial"])
+        rl = self._relook
+        if rl is None or rl["serial"] != serial:
+            rl = self._relook = {"serial": serial, "pallet_id": h["pallet_id"], "handled": None, "looks": 0}
+        if o["observe_id"] == rl["handled"]:
+            return
+        rl["handled"] = o["observe_id"]
+        why = self._relook_why(o, now_ns)
+        base = {"b_register_serial": serial, "observe_id": o["observe_id"], "status": o.get("status"),
+                "looks": rl["looks"]}
+        if why is not None:
+            if why != "read":
+                self.relook_last = {**base, "state": "person", "why": why}
+                self._emit({"t": "c_relook", **self.relook_last})
+            elif o.get("relook_asked"):
+                self.relook_last = {**base, "state": "read"}
+                self._emit({"t": "c_relook", **self.relook_last})
+            return
+        if rl["looks"] >= 1:
+            # the moves (design 2.3-2.4) come with stage 5b-2: the person decides now
+            self.relook_last = {**base, "state": "person", "why": "relook_moves_not_built"}
+            self._emit({"t": "c_relook", **self.relook_last})
+            return
+        if self.core.commands.status in self.MISSION_ACTIVE:
+            return
+        rl["looks"] += 1
+        refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"], "relook": True})
+        self.relook_last = {**base, "looks": rl["looks"], "state": "observing" if refused is None else "person",
+                            "why": refused, "next_observe_id": fields.get("observe_id")}
+        self._emit({"t": "c_relook", **self.relook_last})
+
+    def _relook_why(self, o: dict, now_ns: int) -> str | None:
+        """None when the ended observation is one to look at again (design 2.1); "read" when it read the pallet; else
+        why it goes to the person. A ``c_result`` needs its candidate refused by the blocked openings alone: the
+        register's other checks (``c_why``: the fork fit, the region) pass (Codex design round 2 P2-1)."""
+        rec_ = self.recognition
+        if not o.get("relook"):
+            if o.get("status") == "c_result":
+                return "read"
+            return o.get("status") or "unknown"
+        if o.get("status") != "c_result":
+            return None
+        view = self._rec_view(now_ns)
+        ids = [cid for cid, oid in rec_._observe_of.items() if oid == o["observe_id"]]  # noqa: SLF001
+        for cid in ids:
+            res = rec_._results.get(cid)  # noqa: SLF001
+            cand = None if res is None else next((c for c in res.candidates if c.candidate_id == cid), None)
+            if cand is None:
+                continue
+            if rec_.c_why(cand, res, view) is None:
+                return None
+            return "c_register_refused"
+        return "candidate_gone"
 
     def _b_off_watch(self, t: float, rear) -> None:
         """3b-1 (design 2.1, 2.9, 2.10): with ``real_b_stop_replan`` B off its path is held as one stop -- the wheels 0,
@@ -4629,6 +4705,7 @@ class RealLoop:
             self.recognition.tick(self._rec_view(now_ns), self._still_serial if still else None)
             self._b_handoff_tick(now_ns)  # 10b-2: the B end's in-memory handoff once DISARM and hold allow
             self._c_retry_tick(now_ns)  # 10b-3b-3: the C retry record -- issue, guard, bind and register again
+            self._relook_tick(now_ns)  # 2026-12-22 c-relook: a C not read is looked at again by the loop itself
         if not still and self.operator_start is not None:
             self.operator_start.void("moved")  # 5c-1: a check given before the truck moved does not count
         if self.operator_start is not None and self._d5_confirm_required() and self._d5_disturbed():

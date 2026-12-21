@@ -255,7 +255,8 @@ class Recognition:
                 # plan 2.2: B's start reference is the observe tape carried into odom by the freeze's correction
                 **({"start_ref_odom": rw.compose(rw.inverse(view.correction), start_map)} if h is None
                    else c_kw),
-                frames_wanted=want if short else None)
+                frames_wanted=want if short else None,
+                relook_window=rw.RELOOK_WINDOW if ctx.get("relook") else None)
         except (ValueError, TypeError) as exc:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
             return
@@ -315,6 +316,10 @@ class Recognition:
             self.observe["result_warnings"] = list(result_warnings)
             if res is not None and res.frames and view is not None:
                 self.observe["frames"] = list(res.frames)
+            # the worker's relook verdict for an observation that ended on its own result (design 2.1): a candidate
+            # only, the loop asks the registration's other checks before it moves
+            self.observe["relook"] = bool(res is not None and view is not None and status == res.status
+                                          and getattr(res, "relook", False))
             if self.s.warnings is not None:  # the feed's quality warnings as the observation ended (2026-12-05)
                 self.observe["warnings"] = dict(self.s.warnings(self._frame_warnings))
             self._record_observed(status, ctx, res, view, list(result_warnings))
@@ -445,11 +450,13 @@ class Recognition:
         observe_id = next(self._ids)
         self._ctx = {"stage": stage, "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng),
                      "observe_id": observe_id, "handoff": handoff,
+                     # the loop's own relook request (design 2026-12-22 c-relook 2.5): the widened centre window
+                     "relook": stage == "C" and bool(msg.get("relook")),
                      "handoff_gen": None if handoff is None else self.handoff_gen}
         self._frame_warnings = {}  # this observation's frames' warnings only (Codex feed round 4 P2-1)
         self.observe = {"observe_id": observe_id, "stage": stage, "pallet_id": msg["pallet_id"],
                         "stop_id": [stop.session, stop.serial], "n": n, "have": 0, "status": "observing",
-                        "reason": None}
+                        "reason": None, "relook_asked": self._ctx["relook"], "relook": False}
         return None, {"observe_id": observe_id, "stage": stage, "stop_id": [stop.session, stop.serial], "n": n}
 
     def _c_request_why(self, pallet_id, view: View | None, odom_gen, stop) -> str | None:

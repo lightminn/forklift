@@ -296,6 +296,9 @@ def b_gate(cand: Candidate, res: Result, correction) -> str | None:
     return why
 
 
+RELOOK_WINDOW = (0.15, 15.0)  # m, deg about B's pallet centre: B's own error 12 cm / 15 deg inside it (plan 3.2)
+
+
 def c_window(fz: Frozen) -> tuple:
     """((half_m, half_deg), centre_depth_m): the first C's window on B's face (None), or the relook's on B's pallet
     centre (the deck depth; design 2.5)."""
