@@ -57,6 +57,7 @@ class Client(s.Client):
         self.speed_ratio = 0.0
         self.warned = False
         self.track_s = []
+        self.k_cap = self.undo = None  # 0-K: the duty cap to arm with, and what to put back
 
     def check(self):
         # a standing or creeping wheel stops 2-5 deg short on this floor: the stuck warning is shown, the settling rule
@@ -99,6 +100,19 @@ class Client(s.Client):
     def travel(self):
         """(left, right) metres since ``base``, forward positive."""
         return [((n - o + 2**31) % 2**32 - 2**31) * k for n, o, k in zip(self.counts(), self.base, self.m_per_count, strict=True)]
+
+    async def before_arm(self):
+        """0-K: the steering off and the duty cap, both the console's own switches. The steering's goes with the next
+        ARM and it stays where it is, so its angle is judged here, the last time it is read."""
+        if self.k_cap is None:
+            return
+        k_ready(self)
+        self.steer = False
+        self.undo = (self.state["parts"]["duty_cap"], bool(self.state["parts"]["off"]["steering"]))
+        await self.must("parts_set", part="steering", off=True)
+        got = await self.must("duty_cap_set", value=self.k_cap)
+        if abs(got["parts"]["duty_cap"] - self.k_cap) > 1e-6:
+            raise End(f"duty 상한이 {got['parts']['duty_cap']} 로만 들어감")
 
     async def teleop(self, curvature_ratio, *, live, lift=0, speed=0.0):
         self.seq += 1
@@ -217,6 +231,7 @@ class Drive:
         say(f"아주 천천히 굴리며 조향 {deg:+.0f}° 맞춤 (지금 {math.degrees(c.q()):+.1f}°)", big=True)
         while True:
             s_m = await self.tick(CRAWL, cmd, CRAWL_CMD_MAX)
+            s_m = max(s_m, abs(sum(c.travel())) / 2.0)  # as new as the angle below
             now, q = time.monotonic(), math.degrees(c.q())
             hist = [(t, x, d) for t, x, d in hist if now - t < 0.8] + [(now, q, s_m)]
             steady = now - hist[0][0] > 0.6 and max(x for _, x, _ in hist) - min(x for _, x, _ in hist) < 0.4
@@ -365,6 +380,15 @@ async def run_s8(c, d, a):
     c.put("s8", first=first, second=second, left_m=left, right_m=right, steer_off_max_deg=d.off_max)
     say(f"S8 {a.number}회: 표시 {first} → {second} · 카운트로는 왼 {left:.3f} 오 {right:.3f} m · 조향 최대 {d.off_max:.1f}°")
     say("줄자로 재세요: 도착 눈금 − 출발 눈금 (뒷바퀴 접지 중심)", big=True)
+
+
+def k_ready(c):
+    """The steering is switched off by the next ARM and stays where it is: only with a read angle near 0."""
+    what, q = c.state["parts"].get("steering"), c.q()
+    if what != "ok" or q is None:  # the angle then reads 0, whatever the wheel does
+        raise End(f"조향 부품 {what} — 각을 모르는 채로 끌 수 없음")
+    if abs(math.degrees(q)) > K_STEER_DEG:
+        raise End(f"조향이 {math.degrees(q):+.1f}° — 조향을 끄면 그대로 굽니다. drive_run.py zero 1 을 먼저 실행하세요")
 
 
 async def run_k(c, d, a):
@@ -542,7 +566,6 @@ async def main_async(a, log):
                          max_size=None, open_timeout=5, close_timeout=1, proxy=None) as ws:
         c = Client(ws, log)
         reader = asyncio.create_task(c.read())
-        undo = None
         await c.send({"t": "hello", "api": "console/1", "client_id": s.ME})
         try:
             end = time.monotonic() + 8.0
@@ -581,19 +604,8 @@ async def main_async(a, log):
             c.hold_of = st.of_measured
             c.track = float(vehicle.track_m)
             c.m_per_count = [2.0 * math.pi * r_ / n_ for r_, n_ in zip(vehicle.wheel_radius_m, vehicle.counts_per_wheel_rev, strict=True)]
-            if a.kind == "k":  # both are the console's own switches; the steering's goes with the next ARM
-                c.steer = False
-                if c.state["parts"].get("steering") != "ok":  # its angle then reads 0, whatever the wheel does
-                    raise End(f"조향 부품 {c.state['parts'].get('steering')} — 각을 모르는 채로 끌 수 없음")
-                q0 = c.q()
-                if q0 is None or abs(math.degrees(q0)) > K_STEER_DEG:
-                    raise End(f"조향이 {'?' if q0 is None else f'{math.degrees(q0):+.1f}°'} — 조향을 끄면 그대로 굽니다. "
-                              "drive_run.py zero 1 을 먼저 실행하세요")
-                undo = (c.state["parts"]["duty_cap"], bool(c.state["parts"]["off"]["steering"]))
-                await c.must("parts_set", part="steering", off=True)
-                got = await c.must("duty_cap_set", value=K_CAPS[a.number - 1])
-                if abs(got["parts"]["duty_cap"] - K_CAPS[a.number - 1]) > 1e-6:
-                    raise End(f"duty 상한이 {got['parts']['duty_cap']} 로만 들어감")
+            if a.kind == "k":
+                c.k_cap = K_CAPS[a.number - 1]
             await c.arm()
             await s.countdown(c)
             await run(c, st, a)
@@ -604,7 +616,7 @@ async def main_async(a, log):
             say(f"중단: {exc}", big=True)
             return 1
         finally:
-            await to_the_end(way_out(c, undo))
+            await to_the_end(way_out(c, c.undo))
             reader.cancel()
 
 

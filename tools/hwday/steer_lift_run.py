@@ -185,6 +185,9 @@ class Client:
             await asyncio.sleep(SEND_S)
 
     # ---------------------------------------------------------------------------------------------- arm, stop
+    async def before_arm(self):
+        """For another script: the last requests before the ARM."""
+
     async def arm(self):
         """PAUSED -> TELEOP -> armed and the board ready, on this script's own generation chain."""
         self.watching = False
@@ -197,6 +200,7 @@ class Client:
                 raise End(f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}")
             await asyncio.sleep(0.3)
         self.hold = self.hold_of(self.q())  # else the console's own curvature runs to 0 while nothing is held
+        await self.before_arm()
         r = await self.must("arm")
         self.arm_gen, self.seq, asked = r["arm_gen"], 0, time.monotonic()
         while not (self.state["armed"] and self.state["arm_gen"] == self.arm_gen):

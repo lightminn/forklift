@@ -254,3 +254,12 @@ def test_a_second_interrupt_does_not_cut_the_way_out_short():
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(go())
     assert done == [True]
+
+
+@pytest.mark.parametrize(("part", "deg", "why"), [("ok", 2.0, None), ("ok", -4.0, "zero 1"), ("unknown", 0.0, "모르는")])
+def test_the_steering_is_switched_off_only_with_a_read_angle_near_zero(part, deg, why):
+    c = argparse.Namespace(state={"parts": {"steering": part}}, q=lambda: deg * 3.14159 / 180.0)
+    if why is None:
+        return d.k_ready(c)
+    with pytest.raises(s.End, match=why):
+        d.k_ready(c)
