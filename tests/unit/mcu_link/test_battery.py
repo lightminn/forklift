@@ -57,4 +57,16 @@ def test_a_conversion_that_is_not_finite_shows_no_volts():
     encoder drops the whole message)."""
     scale = BatteryScale(divider_ratio=1.0e308, adc_vref_v=3.3, adc_full_scale=65535, measured=False)
     assert battery_volts(40000, scale) is None
-    assert battery_view(40000, scale) == {"v": None, "raw": 40000, "measured": False}
+    assert battery_view(40000, scale) == {"low_v": None, "v": None, "raw": 40000, "measured": False}
+
+
+def test_the_low_line_is_optional_and_a_wrong_one_is_refused(tmp_path):
+    text = BATTERY_YAML.read_text(encoding="utf-8")
+    assert load_battery_scale(BATTERY_YAML).low_v == 11.3 and battery_view(40000, load_battery_scale())["low_v"] == 11.3
+    p = tmp_path / "battery.yaml"
+    p.write_text(text.replace("low_v: 11.3", "low_v: null"), encoding="utf-8")
+    assert load_battery_scale(p).low_v is None
+    for bad in ("true", "-1", ".nan", "low"):
+        p.write_text(text.replace("low_v: 11.3", f"low_v: {bad}"), encoding="utf-8")
+        with pytest.raises(ValueError, match="low_v"):
+            load_battery_scale(p)
