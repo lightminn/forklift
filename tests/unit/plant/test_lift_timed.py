@@ -258,4 +258,4 @@ def test_the_truck_s_own_values():
     for driven, way, cm in ((1.08, 1, 8.5), (2.06, 1, 21.3), (1.10, 1, 28.3), (1.05, -1, 20.5), (2.08, -1, 6.0)):
         b.run(-6000 * way, driven + 0.01)
         b.run(0, 0.2)
-        assert est.height_m == pytest.approx((cm - 3.75) / 100, abs=0.006)
+        assert est.height_m == pytest.approx((cm - 3.75) / 100, abs=0.005)

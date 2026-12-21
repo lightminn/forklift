@@ -184,3 +184,18 @@ def test_a_press_from_the_floor_gives_its_own_delay_and_not_the_speed(site, caps
     assert tool.main([*args, "--from-floor", "0"]) == 0
     table = parse_lift_timed(out.read_text())
     assert table.floor_delay_s == pytest.approx(0.3, abs=0.03) and table.up_mps == pytest.approx(UP, rel=0.02)
+    old = "\n".join(x for x in out.read_text().splitlines() if not x.startswith("floor_delay_s")) + "\n"
+    out.write_text(old)  # a file from before the key: written in, not dropped
+    assert tool.main([*args, "--from-floor", "0"]) == 0
+    assert parse_lift_timed(out.read_text()).floor_delay_s == table.floor_delay_s
+    assert tool.main(["--yaml", str(out), "--up-duty", "0.3", "--write"]) == 0
+    assert "floor_delay_s: 0.0" in out.read_text()
+
+
+def test_the_press_from_the_floor_is_at_the_others_duty():
+    def press(i, way, s, duty=0.2):
+        return tool.Press(index=i, t_s=0.0, way=way, driven_s=s, duty=duty, current_ma=None, battery_v=None)
+
+    runs = [press(0, 1, 1, 0.4), press(1, 1, 1), press(2, 1, 2), press(3, -1, 1), press(4, -1, 2)]
+    with pytest.raises(ValueError, match="duty"):
+        tool.fit(runs, [0, 1, 3, 7, 5, 1], from_floor=0)

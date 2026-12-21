@@ -128,7 +128,7 @@ def fit(presses: list[Press], heights_cm: list[float], *, skip=(), delay_s: floa
         ko = "올림" if way > 0 else "내림"
         if len(pts) < 2 or max(x[0] for x in pts) - min(x[0] for x in pts) < SPREAD_MIN_S:
             raise ValueError(f"{ko}: 길이가 {SPREAD_MIN_S} 초 넘게 다른 누름이 둘 이상 필요합니다")
-        duties = [p.duty for p in used if p.way == way]
+        duties = [p.duty for p in presses if p.way == way and (p in used or p.index == from_floor)]
         if max(duties) - min(duties) > DUTY_TOL_E4 / 1e4:
             raise ValueError(f"{ko}: 고른 누름의 duty 가 서로 다릅니다 {sorted(set(duties))}")
         even = [(t, h / r) for t, h, r in pts]  # what it would have moved at the reference battery
@@ -166,6 +166,9 @@ def _pair(p) -> str:
 def render(data: dict, text: str) -> str:
     """``text`` (the file) with the values of ``data``, its comments kept."""
     lines, skip = [], False
+    if not any(line.startswith("floor_delay_s:") for line in text.splitlines()):  # a file from before 2026-12-21
+        text = "\n".join(line + ("\nfloor_delay_s: 0.0" if line.startswith("start_delay_s:") else "")
+                         for line in text.splitlines())
     values = {"measured": str(data["measured"]).lower(), "up_duty": _num(data["up_duty"], 3),
               "down_duty": _num(data["down_duty"], 3), "reverse": str(data["reverse"]).lower(), "empty": _pair(data["empty"]), "loaded": _pair(data["loaded"]),
               "start_delay_s": _num(data["start_delay_s"], 3),
@@ -260,6 +263,7 @@ def main(argv=None) -> int:
                 continue
             if key in ("up_duty", "down_duty") and data[key] != value and (data["empty"] or data["loaded"]):
                 data["empty"] = data["loaded"] = None
+                data["floor_delay_s"] = 0.0
                 print("duty 가 바뀌어 앞서 잰 속도를 지웠습니다. 다시 재야 합니다")
             data[key] = value * factor
         if a.reverse is not None:
