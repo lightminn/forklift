@@ -29,7 +29,7 @@ def test_an_mt_distance_by_counts_and_by_motor_turns():
     a, _p, _n = bringup._check_commission_args(args(stop_counts=2000, count_sign=1))
     ask = bringup._bench_ask(args(stop_counts=2000, count_sign=1))
     assert (ask.source, ask.stop_counts, ask.axis) == (2, 2000, 0)
-    assert ask.units["motor_cpr"] == 4096 and ask.units["measured"] is False  # fixed with the record
+    assert ask.units["motor_cpr"] == 4096 and ask.units["measured"] is True  # fixed with the record
     ask = bringup._bench_ask(args(axis="R", duty=-0.1, stop_turns=0.5, count_sign=1))
     assert (ask.source, ask.stop_counts) == (2, -2048)  # half a MOTOR shaft turn, signed by the duty
     ask = bringup._bench_ask(args(measure=True, count_sign=-1))

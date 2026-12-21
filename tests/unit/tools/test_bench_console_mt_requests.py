@@ -63,7 +63,7 @@ def test_mt_refusals(kw, why):
 
 def test_the_welcome_carries_the_wheels_units_for_the_derived_wheel_turn(monkeypatch, tmp_path):
     w = bc.welcome(3, "p", bc.welcome_units())
-    assert w["bench_units"]["L"]["motor_cpr"] == 4096 and w["bench_units"]["R"]["counts_per_wheel_rev"] == 327680
+    assert w["bench_units"]["L"]["motor_cpr"] == 4096 and w["bench_units"]["R"]["counts_per_wheel_rev"] == 409600
     monkeypatch.setattr(bc.bringup, "VEHICLE_YAML", tmp_path / "missing.yaml")
     assert bc.welcome_units() is None  # unreadable: no derived turn on the screen; each run reads its own units
     for text in ("", "wheel_counts: [", "wheel_counts: 3\n"):  # empty, a YAML error, a wrong shape (r1 P2-1)
@@ -75,9 +75,9 @@ def test_the_welcome_carries_the_wheels_units_for_the_derived_wheel_turn(monkeyp
 
 def test_units_the_screen_showed_that_differ_from_the_runs_are_recorded_never_refused():
     """The page sends the units it derived its wheel turn from; a run whose own read differs goes on its own units with
-    the advisory units_changed (user 2026-11-30: no restart asked for). Equal after JSON (80 for 80.0) is the same."""
+    the advisory units_changed (user 2026-11-30: no restart asked for). Equal after JSON (100 for 100.0) is the same."""
     shown = bc.welcome_units()["L"]
-    a = ask(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen={**shown, "gear_ratio": 80})
+    a = ask(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen={**shown, "gear_ratio": 100})
     assert a.bench.stop_counts == 40 * 4096
     assert "units_changed" not in a.advisories
     other = {**shown, "motor_cpr": 8192, "gear_ratio": 40}

@@ -44,11 +44,11 @@ def test_the_real_vehicle_yaml_reads():
     from pathlib import Path
 
     left, right = bl.mt_units(Path(__file__).resolve().parents[3] / "config" / "real" / "vehicle.yaml")
-    assert left.motor_cpr == right.motor_cpr == 4096 and left.gear_ratio == 80.0 and not left.measured
+    assert left.motor_cpr == right.motor_cpr == 4096 and left.gear_ratio == 100.0 and left.measured
 
 
 def test_distance_stops_in_turns_and_counts():
-    assert bl.turns_stop_counts(1.0, 4096, 0.2, 1) == 4096  # one motor shaft turn = 1/80 of a wheel turn
+    assert bl.turns_stop_counts(1.0, 4096, 0.2, 1) == 4096  # one motor shaft turn = 1/100 of a wheel turn
     assert bl.turns_stop_counts(0.5, 8192, -0.2, 1) == -4096
     assert bl.turns_stop_counts(1.0, 4096, 0.2, -1) == -4096
     assert bl.counts_stop(40, 0.2, 1) == 40 and bl.counts_stop(40, -0.2, 1) == -40 and bl.counts_stop(40, 0.2, -1) == -40
