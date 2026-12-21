@@ -5,6 +5,7 @@ bridge's part reading first, and the lidar left unconfigured instead of refusing
 from __future__ import annotations
 
 import hashlib
+import math
 import sys
 from pathlib import Path
 
@@ -119,8 +120,15 @@ def test_without_degrade_the_scan_permit_is_called_as_before():
     assert permit.calls == [None]
 
 
-def test_an_unmeasured_lidar_mount_leaves_the_lidar_unconfigured_in_degrade(tmp_path):
-    sock = str(tmp_path / "s.sock")
+def test_an_unmeasured_lidar_mount_leaves_the_lidar_unconfigured_in_degrade(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from forklift_core.sensors import lidar_cfg
+
+    sock, real = str(tmp_path / "s.sock"), lidar_cfg.load_lidar_config
+    (mount, mask), note = tb.lidar_setup(sock, None, None, degrade=True)  # as shipped: by tape, turned round
+    assert mount == pytest.approx((0.21, 0.0, 1.05, math.pi)) and mask == [] and note is None
+    monkeypatch.setattr(lidar_cfg, "load_lidar_config", lambda *a, **k: replace(real(*a, **k), mount_measured=False))
     got = tb.lidar_setup(sock, None, None, degrade=True)
     assert got == (None, "mount_unmeasured")
 

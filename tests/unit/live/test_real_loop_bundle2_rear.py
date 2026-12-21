@@ -5,13 +5,17 @@ reverse DRIVE is written; once they are clear and seen, the reverse goes out, an
 and a standstill come before the first forward DRIVE. On the fake truck with a real RealLayer (a few seconds each)."""
 
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 
 from real_loop_rig import CuspPath, Path_, Plan, Rig
 from test_real_loop_bundle2 import _started_of, submit, warned
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class ReverseFirst(Plan):
@@ -57,10 +61,14 @@ def _ticks_until(r, cond, limit):
 
 
 def _rear_blind(scan):
-    """The beams looking backwards (|angle| > 120 deg) give no reading: the cells behind are never seen."""
+    """The beams looking backwards from the truck (over 120 deg off its heading, the sensor's own turn counted) give no
+    reading: the cells behind are never seen."""
     import dataclasses
 
-    valid = np.asarray(scan.valid, bool) & (np.abs(np.asarray(scan.angles_rad)) <= math.radians(120.0))
+    layer = yaml.safe_load((ROOT / "config/real/obstacle_layer_real.yaml").read_text(encoding="utf-8"))
+    turn = math.radians(next(s["yaw_deg"] for s in layer["sensors"] if s["name"] == "lidar"))
+    off = np.abs((np.asarray(scan.angles_rad) + turn + math.pi) % (2 * math.pi) - math.pi)
+    valid = np.asarray(scan.valid, bool) & (off <= math.radians(120.0))
     return dataclasses.replace(scan, valid=valid)
 
 

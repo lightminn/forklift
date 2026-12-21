@@ -248,8 +248,8 @@ def test_the_run_policy_takes_the_lidar_file_the_chassis_and_the_layers_minimum_
                                   layer_cfg=_yaml("config/real/obstacle_layer_real.yaml"))
     p = out.no_return
     assert (p.clear_m, p.ring_m, p.range_min_m) == pytest.approx((1.5, 0.25, 0.2))
-    assert p.body == pytest.approx(BODY) and p.mount_xy_yaw == pytest.approx((0.22, 0.0, 0.0))
-    assert p.ring_ok(angles()).all()  # the nominal mount: every direction (lead 2026-12-06)
+    assert p.body == pytest.approx(BODY) and p.mount_xy_yaw == pytest.approx((0.21, 0.0, math.pi))
+    assert p.ring_ok(angles()).all()  # the measured mount: every direction too
     head = lc.policy_head(out)
     assert {k: head[k] for k in p.describe()} == p.describe()
     assert head["self_mask_rad"] == [list(m) for m in lidar.mask_rad] and head["band_limit_m"] == lidar.limit_m
