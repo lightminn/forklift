@@ -30,10 +30,10 @@ def define(text, name):
 def test_header_carries_the_rounded_counts_limits_and_calibration_id():
     cfg = load_real_vehicle(VEHICLE_YAML)
     text = gen.render_header(cfg)
-    assert define(text, "FW_WHEEL_COUNTS_PER_REV_L") == "327680u"
-    assert define(text, "FW_WHEEL_COUNTS_PER_REV_R") == "327680u"
+    assert define(text, "FW_WHEEL_COUNTS_PER_REV_L") == "409600u"
+    assert define(text, "FW_WHEEL_COUNTS_PER_REV_R") == "409600u"
     assert define(text, "FW_MAX_WHEEL_RAD_S") == "8.0f"
-    assert define(text, "FW_ENC_JUMP_RAD_S") == "21.3f"  # the 2026-12-02 bench bound, apart from the speed limit
+    assert define(text, "FW_ENC_JUMP_RAD_S") == "17.01f"  # the 2026-12-02 bench bound at gear ratio 100, apart from the speed limit
     assert define(text, "FW_ENC_GAP_MAX_US") == "14000u"
     assert float(define(text, "FW_STEER_MAX_RAD").rstrip("f")) == pytest.approx(cfg.steering.angle_range[1], abs=1e-9)
     assert float(define(text, "FW_STEER_MIN_RAD").rstrip("f")) == pytest.approx(cfg.steering.angle_range[0], abs=1e-9)
@@ -45,7 +45,7 @@ def test_header_carries_the_rounded_counts_limits_and_calibration_id():
     lo, hi = cfg.steering.angle_range
     assert cfg.command_curvature_range == (cfg.steering.curvature(lo + margin), cfg.steering.curvature(hi - margin))
     assert define(text, "FW_VEHICLE_CALIBRATION_ID_U32") == f"0x{cfg.calibration_id[:8]}u"
-    assert "user_estimate_2026_11_11" in text and "measured: false" in text
+    assert "user_confirmed_2026-12-21" in text and "measured: false" in text
     assert gen.render_header(cfg) == text  # deterministic
 
 
