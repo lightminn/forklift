@@ -803,6 +803,11 @@ RECORDS_TAIL = 64
 
 # --------------------------------------------------------------- the wall escape (standing-direction-rule design 4)
 ESCAPE_MPS = 0.05  # the escape's command cap (the physical speed is watched per wheel)
+# The open-loop lift press's soft start (lead 2026-12-21; a step to duty 0.5 once reset the Jetson, bench 2026-11-30): a
+# larger duty is asked for from here up, in the DRIVEs. It softens the start only -- a stalled motor still draws its stall
+# current at the duty reached.
+PRESS_SOFT_DUTY = 0.35
+PRESS_RAMP_PER_S = 1.0  # bench_limits.HOLD_SLEW_DEFAULT's rate
 ESCAPE_WHEEL_MARGIN_MPS = 0.02  # a wheel over ESCAPE_MPS + this is a STOP
 ESCAPE_DISTANCE_M = 0.20  # the operating budget: per wheel cumulative absolute travel, to the stand
 ESCAPE_TIME_S = 4.0
@@ -962,6 +967,7 @@ class TeleopBridge:
         self.lift_press = LiftPress() if lift_press is None else lift_press()
         self._press_arm: tuple | None = None
         self._press_dir = 0  # the way of the press in force: +1 R1, -1 L1
+        self._press_from_ns = 0  # when it began (its soft start)
         self._raise_why: str | None = "board_no_raise"
         self._lower_frames: list = []  # the lowering DRIVEs queued in this press: dropped when it ends
         self._lower_why: str | None = "unsupported"
@@ -2211,6 +2217,9 @@ class TeleopBridge:
             # L2a-2, lift by drive time: L1 or R1 held on a cut lift -- the board moves it open loop while each DRIVE
             # asks (3 s per press at most); the wheels stay at 0. ``lift_m`` carries the press's duty, 0 the board's own
             mode, duty = self.lift_press.frame(lift_dir) if self.lift_open_board else ("lower", 0.0)
+            if not self._lower_active:
+                self._press_from_ns = int(now_ns)
+            duty = min(duty, PRESS_SOFT_DUTY + PRESS_RAMP_PER_S * (int(now_ns) - self._press_from_ns) / 1e9)
             step = LiftStep(duty, mode, True, False, step.ended)
             self._lower_active, self._press_dir = True, lift_dir
         else:
