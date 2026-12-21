@@ -21,7 +21,11 @@
    every earlier byte, every input and every reply frame is identical.
    Re-recorded 2026-12-09 for wheel_count_sign (-1, +1) (lead: L counted forward negative): 959 output frames differ,
    every one only in the 4-byte vehicle_calibration and the frame CRC -- the shared vehicle model wires the raw counts
-   by the same sign, so every count, speed and verdict is byte-identical. */
+   by the same sign, so every count, speed and verdict is byte-identical.
+   Re-recorded 2026-12-21 for the gear ratio 100 (user; 80 before): 959 output frames differ, only in the wheel counts
+   and rates, the wheel duties the loop makes of them, the vehicle_calibration and the frame CRC.
+   Re-recorded 2026-12-21 for the wheel radius 0.127 m (S8): 959 output frames differ, every one only in the 4-byte
+   vehicle_calibration and the frame CRC -- the board does not compute with the radius. */
 #include <stdlib.h>
 #include <string.h>
 

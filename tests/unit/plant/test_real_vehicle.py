@@ -54,10 +54,10 @@ def cfg():
 
 def test_repository_config_resolves_the_chassis_model_and_the_user_estimate():
     c = load_real_vehicle(VEHICLE_YAML)
-    assert c.counts_per_wheel_rev == (327680.0, 327680.0)
+    assert c.counts_per_wheel_rev == pytest.approx((409600.0, 409600.0))
     assert c.wheelbase_m == pytest.approx(0.66)
     assert c.track_m == pytest.approx(0.53)
-    assert c.wheel_radius_m == (0.125, 0.125)
+    assert c.wheel_radius_m == (0.127, 0.127)  # S8, two taped runs (docs/validation/2026-12-21-wheel-radius.md)
     assert c.wheel_rate_limit_rad_s == 8.0
     # 2026-12-08 truck (user): a table to +-45 deg so the teleop reaches the mechanism ends, tan(q) / 0.66; AUTO keeps
     # the old map's command range through steering_control.auto_curvature_inv_m (the inner wheel at the model's 15 deg)
@@ -65,13 +65,13 @@ def test_repository_config_resolves_the_chassis_model_and_the_user_estimate():
     assert c.steering.curvature_range[1] == pytest.approx(1.51515, abs=1e-6)
     assert c.steering.angle_range[1] == pytest.approx(0.78540, abs=1e-6)
     assert c.auto_command_curvature_range[1] == pytest.approx(0.3616, abs=1e-6)
-    assert c.provenance["wheel_counts.left"]["source"] == "user_estimate_2026_11_11"
-    assert c.provenance["wheel_counts.left"]["measured"] is False
+    assert c.provenance["wheel_counts.left"]["source"] == "user_confirmed_2026-12-21"
+    assert c.provenance["wheel_counts.left"]["measured"] is True
 
 
 def test_loading_does_not_depend_on_the_working_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert load_real_vehicle(VEHICLE_YAML).counts_per_wheel_rev[0] == 327680.0
+    assert load_real_vehicle(VEHICLE_YAML).counts_per_wheel_rev[0] == pytest.approx(409600.0)
 
 
 def test_measured_counts_per_wheel_rev_may_be_fractional():
@@ -381,8 +381,8 @@ def test_an_encoder_continuity_cut_breaks_the_odometry_and_the_next_sample_reref
 def test_the_encoder_jump_limit_is_the_bench_measurement_with_l_measured_and_r_taking_l():
     """2026-12-02 bench (user via the lead): L duty 1.0 unloaded at 12 V, 199.9 motor rev/s at most; 13 V x 1.25."""
     c = load_real_vehicle(VEHICLE_YAML)
-    assert c.enc_jump_rad_s == 21.3
-    assert c.enc_jump_rad_s == pytest.approx(199.9 * 13.0 / 12.0 * 2 * math.pi / 80.0 * 1.25, abs=0.05)
+    assert c.enc_jump_rad_s == 17.01
+    assert c.enc_jump_rad_s == pytest.approx(199.9 * 13.0 / 12.0 * 2 * math.pi / 100.0 * 1.25, abs=0.05)
     assert c.provenance["encoder_jump_limit.left"]["measured"] is True
     right = c.provenance["encoder_jump_limit.right"]  # R is not measured: C12 asks for a lead exception
     assert right["measured"] is False and "left_applied" in right["source"]
@@ -565,11 +565,12 @@ def test_wheel_count_sign_is_per_side_with_its_own_provenance(cfg):
 
 
 def test_the_truck_file_flips_only_the_left_count_sign():
-    """Lead 2026-12-09: L counted forward negative (by hand too); R was 0 or noise, so it stays +1, unmeasured."""
+    """Lead 2026-12-09: L counted forward negative (by hand too). 2026-12-21, R's connector back in: a hand push forward
+    counts up on both sides, so R's +1 is measured too."""
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     assert veh.wheel_count_sign == (-1, 1)
     assert veh.provenance["wheel_count_sign.left"]["measured"] is True
-    assert veh.provenance["wheel_count_sign.right"]["measured"] is False
+    assert veh.provenance["wheel_count_sign.right"]["measured"] is True
 
 
 @pytest.mark.parametrize("bad", [

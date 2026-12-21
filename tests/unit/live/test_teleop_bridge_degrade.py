@@ -1807,6 +1807,21 @@ def test_r1_raises_and_l1_lowers_a_lift_without_its_encoder_at_the_files_duty():
         assert not any(m.lift_raise or m.lift_lower for m in drives(r, n)[1:])
 
 
+@pytest.mark.parametrize(("way", "flag"), [(1, "lift_raise"), (-1, "lift_lower")])
+def test_a_large_press_duty_climbs_from_its_soft_start_and_every_press_starts_there_again(way, flag):
+    r = open_rig(LiftPress(up_duty=0.8, down_duty=0.8))
+    for _press in range(2):
+        n = len(r.sent)
+        r.run(40, teleop=lifting(way, released=False))
+        asked = [(t, m.lift_m) for t, m in r.sent[n:] if isinstance(m, Drive) and getattr(m, flag)]
+        duties = [d for _t, d in asked]
+        assert duties[0] == pytest.approx(0.35, abs=0.03) and duties == sorted(duties)
+        assert max(b - a for a, b in zip(duties, duties[1:])) < 0.1 and duties[-1] == pytest.approx(0.8)
+        n = len(r.sent)
+        r.run(5, teleop=lifting(0, released=True))
+        assert not any(m.lift_raise or m.lift_lower for m in drives(r, n)[1:])
+
+
 def test_the_boards_own_lowering_duty_and_a_motor_wired_the_other_way():
     r = open_rig(LiftPress(up_duty=0.25))
     n = len(r.sent)

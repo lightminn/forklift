@@ -266,3 +266,76 @@ def test_the_height_confirmed_on_a_support_moves_the_ones_kept_too():
     off = t.stands_at(0.10)
     assert off == pytest.approx(was - 0.10) and t.height_m == 0.10 and t.of(st) == pytest.approx(0.10)
     assert t.done(0.10, -1) and not t.done(0.0, -1)
+
+
+def test_a_large_duty_climbs_as_the_consoles_press_does_and_is_the_tables_duty():
+    """Lead 2026-12-21: the speeds and the start delay are measured with the console's soft start (Codex r1 P2)."""
+    b = Board()
+    t = TimedLift(LiftTimedTable(up_mps=0.02, down_mps=0.03, top_m=0.28, start_delay_s=0.1, up_duty=0.8, down_duty=0.8))
+    t.observe(b.state(), loaded=False)
+    t.floor()
+    for goal, way in ((0.10, 1), (0.0, -1)):
+        seen, frame = [], None
+        for i in range(2000):
+            if i % 2 == 0:
+                frame = t.step(goal, b.state(), way)
+            t.observe(b.tick(frame), loaded=False)
+            seen.append(abs(b.duty))
+            if t.done(goal, way):
+                break
+        starts = [i for i in range(1, len(seen)) if seen[i] and not seen[i - 1]] or [0]
+        assert b.presses >= 2 and all(seen[i] == pytest.approx(0.35, abs=0.03) for i in starts)
+        assert max(seen) == pytest.approx(0.8) and seen[starts[0] + 20] == pytest.approx(0.55, abs=0.04)
+    assert not t.est.duty_differs
+
+
+def on_current(b, amps):
+    """The board's STATE with its H current: ``amps(board)`` while driven."""
+    plain = b.state
+
+    def state():
+        s = plain()
+        s.current_ma = (0, 0, 0, round(1000 * amps(b)) if s.duty_e4[3] else 0)
+        return s
+    b.state = state
+    return b
+
+
+def test_a_lowering_ends_when_the_floor_holds_the_motor():
+    """Truck 2026-12-21: 0.6 A lowering, 5.4 A pushing on the floor; the time's margin alone pushed 1.6 s on."""
+    b = on_current(Board(), lambda b: 5.4 if b.way < 0 and b.h == 0.0 else 2.4 if b.on_s < 0.12 else 0.6)
+    t = lift(b)
+    move(t, b, 0.10)
+    took = move(t, b, 0.0)
+    assert b.h == 0.0 and not t.short and took < 0.10 / 0.03 + 0.1 + 0.6  # one gap, two presses, no push
+    assert t.done(0.0, -1) and t.step(0.0, b.state(), -1) is None  # and no press again
+
+
+def test_a_lowering_held_well_above_the_floor_is_told():
+    b = on_current(Board(), lambda b: 5.4 if b.way < 0 and b.h < 0.12 else 0.6)
+    t = lift(b)
+    move(t, b, 0.20)
+    move(t, b, 0.0)
+    assert t.short and b.h > 0.10
+
+
+def test_a_raise_draws_what_it_needs():
+    b = on_current(Board(), lambda b: 5.0)
+    t = lift(b)
+    move(t, b, 0.05)
+    assert b.h == pytest.approx(0.05, abs=0.002) and not t.short
+
+
+@pytest.mark.parametrize("lost", ("sense", "gap"))
+def test_a_current_not_measured_holds_nothing(lost):
+    """Codex 2026-12-21 P2: the board repeats the last current while its sense is invalid, and a hole has none."""
+    b = on_current(Board(height=0.2), lambda b: 5.4)
+    t = TimedLift(TABLE)
+    t.observe(b.state(), loaded=False)
+    t.stands_at(0.2)
+    for i in range(100):
+        s = b.tick(t.step(0.0, b.state(), -1), dt=0.12 if lost == "gap" and i % 10 == 0 else 0.01)
+        if lost == "sense" and i % 10 == 0:
+            s.fault_flags |= FaultFlag.CURRENT_SENSE_INVALID
+        t.observe(s, loaded=False)
+    assert not t.done(0.0, -1) and b.h < 0.18

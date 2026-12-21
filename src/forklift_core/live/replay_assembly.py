@@ -173,7 +173,9 @@ def replay_start(plan: ReplayPlan, cfg, map_id: str, rear_offset_m: float):
     if d > START_TOL_M or dyaw > START_TOL_RAD:
         refused.append(f"replay_start_mismatch:{d:.3f}m:{math.degrees(dyaw):.1f}deg")
     laser = tuple(float(v) for v in base_from_laser(plan.lidar_cfg.mount, float(rear_offset_m)))
-    if any(abs(a - b) > BASE_LASER_TOL for a, b in zip(laser, rec_laser)):
+    off_by = [a - b for a, b in zip(laser, rec_laser)]
+    off_by[-1] = math.remainder(off_by[-1], math.tau)  # the yaw: -pi is pi
+    if any(abs(d) > BASE_LASER_TOL for d in off_by):
         refused.append("replay_base_laser_mismatch")
     if refused:
         raise AssemblyRefused(refused)

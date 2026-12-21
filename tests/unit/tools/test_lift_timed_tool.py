@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -40,6 +41,10 @@ def site(tmp_path):
     rec.write_text("\n".join(json.dumps(r) for r in rows) + '\n{"t": "state", "boo')
     out = tmp_path / "lift_timed.yaml"
     out.write_text(LIFT_TIMED_YAML.read_text(encoding="utf-8"), encoding="utf-8")
+    # as before any measurement: the repository's file holds the truck's own values since 2026-12-21
+    assert tool.main(["--yaml", str(out), "--reverse", "no", "--up-duty", "0.15", "--down-duty", "0.06", "--write"]) == 0
+    out.write_text(re.sub(r"(?m)^top_m: \S+", "top_m: null", out.read_text()), encoding="utf-8")
+    assert parse_lift_timed(out.read_text()) is None
     return rec, ",".join(f"{x:.2f}" for x in heights), out
 
 
@@ -156,3 +161,43 @@ def test_what_does_not_settle_it_is_refused(site, pick, heights):
     assert tool.main([str(rec), "--yaml", str(out), "--pick", pick, "--height-cm", heights, "--load", "empty",
                       "--write"]) == 2
     assert out.read_text() == before
+
+
+def test_a_press_with_the_soft_start_has_the_duty_it_reached(tmp_path):
+    rows = [{"t": "state", "boot_id": 3, "mcu_time_us": 10_000 * i, "battery_adc": None, "current_ma": None,
+             "duty_e4": [0, 0, 0, min(8000, 3500 + 100 * i)]} for i in range(60)]
+    rec = tmp_path / "teleop.jsonl"
+    rec.write_text("\n".join(json.dumps(r) for r in rows))
+    assert [p.duty for p in tool.load_presses([rec])] == [0.8]
+    rec.write_text("\n".join(json.dumps(r) for r in rows[:46]))  # let go just after it got there
+    assert [p.duty for p in tool.load_presses([rec])] == [0.8]
+
+
+def test_a_press_from_the_floor_gives_its_own_delay_and_not_the_speed(site, capsys):
+    """Truck 2026-12-21: the first press up rose 1.2 cm less than the speed of the others."""
+    rec, heights, out = site
+    hs = [float(x) for x in heights.split(",")]
+    hs = [hs[0]] + [x - 0.6 for x in hs[1:]]  # 0.3 s of the up speed (2 cm/s) lost by the first press
+    args = [str(rec), "--yaml", str(out), "--pick", "0-4", "--height-cm", ",".join(f"{x:.2f}" for x in hs), "--load",
+            "empty", "--top-cm", "27", "--write"]
+    assert tool.main([*args, "--from-floor", "3"]) == 2  # a press down
+    out.write_text(re.sub(r"(?m)^floor_delay_s: \S+", "floor_delay_s: 0.9", out.read_text()))  # of duty 0.15
+    assert tool.main(args) == 0 and parse_lift_timed(out.read_text()).floor_delay_s == 0.0
+    assert tool.main([*args, "--from-floor", "0"]) == 0
+    table = parse_lift_timed(out.read_text())
+    assert table.floor_delay_s == pytest.approx(0.3, abs=0.03) and table.up_mps == pytest.approx(UP, rel=0.02)
+    old = "\n".join(x for x in out.read_text().splitlines() if not x.startswith("floor_delay_s")) + "\n"
+    out.write_text(old)  # a file from before the key: written in, not dropped
+    assert tool.main([*args, "--from-floor", "0"]) == 0
+    assert parse_lift_timed(out.read_text()).floor_delay_s == table.floor_delay_s
+    assert tool.main(["--yaml", str(out), "--up-duty", "0.3", "--write"]) == 0
+    assert "floor_delay_s: 0.0" in out.read_text()
+
+
+def test_the_press_from_the_floor_is_at_the_others_duty():
+    def press(i, way, s, duty=0.2):
+        return tool.Press(index=i, t_s=0.0, way=way, driven_s=s, duty=duty, current_ma=None, battery_v=None)
+
+    runs = [press(0, 1, 1, 0.4), press(1, 1, 1), press(2, 1, 2), press(3, -1, 1), press(4, -1, 2)]
+    with pytest.raises(ValueError, match="duty"):
+        tool.fit(runs, [0, 1, 3, 7, 5, 1], from_floor=0)

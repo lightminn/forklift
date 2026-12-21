@@ -12,20 +12,26 @@ chassis_model: ../../sim/models/dls08_measured/parameters.yaml
 wheel_counts:
   # Quadrature counts per *wheel* revolution, per side. Give exactly one of
   # {motor_counts_per_rev + gear_ratio} or {counts_per_wheel_rev} (the S2 measurement).
+  # Gear ratio 100: the user's decision of 2026-12-21, instead of the 80 estimate and of S2's ten hand turns. On the
+  # floor a straight run of 2.961 m by the counts (at 80) was 241 cm by the tape, the driven wheels measure 25 cm across,
+  # and one turned about 2.8 times. What is left over (the tape gives 98.3) goes into the effective radius (S8).
   left:
     motor_counts_per_rev: 4096  # MT6701 ABZ 1024 pulses/rev x 4; the chip's programmed resolution is checked in S2
-    gear_ratio: 80.0
-    provenance: {source: user_estimate_2026_11_11, measured: false, until: S2}
+    gear_ratio: 100.0
+    provenance: {source: user_confirmed_2026-12-21, measured: true, until: none}
   right:
     motor_counts_per_rev: 4096
-    gear_ratio: 80.0
-    provenance: {source: user_estimate_2026_11_11, measured: false, until: S2}
+    gear_ratio: 100.0
+    provenance: {source: user_confirmed_2026-12-21, measured: true, until: none}
 
 wheel_radius:
   # Effective rolling radius per side; null = the chassis model's nominal radius (provisional).
-  left: null
-  right: null
-  provenance: {source: chassis_model_nominal, measured: false, until: S8}
+  # 2026-12-21: 0.127 on both sides from two taped straight runs (3.545 m and 2.41 m; 0.1266-0.1273, about 1 %), by hand
+  # and not by real_calibrate (it wants three runs taped between markers): docs/validation/2026-12-21-wheel-radius.md.
+  # One value for both sides (lead): the loose steering linkage turned the truck, so left/right waits for its repair.
+  left: 0.127
+  right: 0.127
+  provenance: {source: hand_tape_2_runs_2026-12-21, measured: true, until: straight_runs_after_linkage_repair}
 
 steering_map:
   # The MCU steers the mechanism angle q (mcu-link DRIVE/STATE steering_rad, the KTH7801 axis after
@@ -79,9 +85,9 @@ wheel_count_sign:
   # The wheel encoders' count sign (L, R): the board's wheel_enc sign, a raw MT count times it is the vehicle's count
   # (+ forward); the host and the polarity checks read the counts after it. 2026-12-08 on the truck (lead): L counted
   # negative going forward, also rolled forward by hand, and DEGRADE dropped it for polarity. R stayed at 0 or noise
-  # (sensor or wiring, a hardware check), so its sign is not seen and stays +1.
+  # then (its connector CN2 was off). 2026-12-21, CN2 back in: pushed forward by hand, both count up with these signs.
   left: {value: -1, provenance: {source: lead_observed_2026_12_08_truck_l_counts_negative_forward, measured: true, until: S2}}
-  right: {value: 1, provenance: {source: unchecked_2026_12_08_r_mt_zero_or_noise, measured: false, until: S2}}
+  right: {value: 1, provenance: {source: hand_push_2026_12_21_truck_both_count_up_forward, measured: true, until: S2}}
 
 encoder_jump_limit:
   # The firmware's wheel-encoder bounds (rad/s at the wheel), the larger side for both wheels: a tick's MT step
@@ -90,16 +96,16 @@ encoder_jump_limit:
   # wheel_rate_limit (the operating speed, 8.0).
   # Bench 2026-12-02, L only (duty_L_20261202_231002): duty 1.0 unloaded at 12 V (the user's word) gave 199.9 rev/s
   # on the motor shaft at most (steady 198-199); scaled to 13.0 V (a lead-acid battery full at rest) 216.6 rev/s =
-  # 17.0 rad/s at the wheel (gear ratio 80); x 1.25 margin -> 21.3 rad/s (14.4 V charging stays inside it).
+  # 13.6 rad/s at the wheel (gear ratio 100.0); x 1.25 margin -> 17.01 rad/s (14.4 V charging stays inside it).
   # The bound is about 271 motor rev/s: if a gear ratio changes (S2), recompute that side's rad_s from it (a new
   # encoder resolution alone needs nothing: it enters the counts bound and the read gap by itself);
   # tests/unit/plant/test_real_vehicle.py pins each side as that motor speed.
   left:
-    rad_s: 21.3
+    rad_s: 17.01
     provenance: {source: bench_2026_12_02_duty1_unloaded_12V_to_13V_x1.25, measured: true, until: none}
   right:
     # not measured: L's value applied (the same motor and driver, the user's judgement 2026-12-02)
-    rad_s: 21.3
+    rad_s: 17.01
     provenance: {source: left_applied_same_motor_driver_user_2026_12_02, measured: false, until: R_measured}
 
 steering_control:

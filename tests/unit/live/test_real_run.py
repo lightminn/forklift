@@ -757,7 +757,7 @@ def test_the_full_transport_hil_scan_leaves_the_pallet_out_from_the_extract(base
 
     def pallet_seen() -> bool:
         scan = sources.scans._cast(0.0, 0.1)
-        ahead = int(np.argmin(np.abs(scan.angles_rad)))
+        ahead = int(np.argmax(np.cos(scan.angles_rad + rr.lidar_mount(prep)[2])))  # the sensor sits turned round
         return bool(abs(scan.ranges_m[ahead] - face) < 0.02)
 
     assert pallet_seen()

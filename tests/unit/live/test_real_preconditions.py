@@ -151,6 +151,8 @@ def test_todays_settings_are_refused_with_their_reasons():
                   s10a_path=REAL / "s10a.yaml", layer_path=REAL / "obstacle_layer_real.yaml",
                   budget_path=REAL / "obstacle_layer.yaml", vehicle_path=REAL / "vehicle.yaml",
                   watch_path=REAL / "safety_watch.yaml")
+    assert "precondition:C5:lidar:mount_unmeasured" not in [w["line"] for w in rp.operating_warnings(f)]  # 2026-12-21
+    f.lidar["mount"]["measured"] = False  # as shipped before the tape
     out = judged(f)
     assert out and "precondition:unlock_incomplete" not in out  # U3e-2: what refuses is S10's own judgement
     for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:first_beam_err_s",
@@ -161,10 +163,11 @@ def test_todays_settings_are_refused_with_their_reasons():
     assert not any(":watch:" in r for r in out)
     # refusal bundle 2: the mount and the C12 accuracy keys run on nominal values with a warning
     assert "precondition:C5:lidar:mount_unmeasured" not in out
-    assert "precondition:C12:vehicle:wheel_radius:unmeasured" not in out
+    assert "precondition:C12:vehicle:steering_map:unmeasured" not in out
     lines = [w["line"] for w in rp.operating_warnings(f)]
     assert "precondition:C5:lidar:mount_unmeasured" in lines
-    assert "precondition:C12:vehicle:wheel_radius:unmeasured" in lines
+    assert "precondition:C12:vehicle:steering_map:unmeasured" in lines
+    assert "precondition:C12:vehicle:wheel_radius:unmeasured" not in lines  # by tape, 2026-12-21
     assert {"precondition:C13:watch:current:unmeasured", "precondition:C13:watch:wheel:unmeasured"} <= set(lines)
     # the teleop bridge's own values are not S10's
     assert not any("teleop_speed_limit" in r or ":watch:tilt:" in r for r in out)
@@ -301,8 +304,8 @@ def test_the_calibration_policy_hash_is_the_one_gather_binds():
     data = (REAL / "lidar.yaml").read_bytes()
     sha = rp.no_return_policy_sha256_of(data, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml")
     assert sha is not None and sha == f.no_return_policy_sha256
-    assert data.count(b"  xyz: [0.22, 0.0, 1.05]") == 1
-    moved = data.replace(b"  xyz: [0.22, 0.0, 1.05]", b"  xyz: [0.30, 0.05, 1.05]")
+    assert data.count(b"  xyz: [0.21, 0.0, 1.05]") == 1
+    moved = data.replace(b"  xyz: [0.21, 0.0, 1.05]", b"  xyz: [0.30, 0.05, 1.05]")
     assert rp.no_return_policy_sha256_of(moved, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") != sha
     assert rp.no_return_policy_sha256_of(b"[", REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") is None
 
@@ -636,15 +639,14 @@ def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) added one. Hardware-day
     # review item 1 (user 2026-12-08): wheel_feedforward and the six record items C5 scan_load / scan_coverage, C9,
     # C10, C12 firmware_build and C14 became warnings, 7 fewer on both sides. wheel_count_sign (lead 2026-12-09): R
-    # stays +1 unmeasured, one more C12 refusal on both sides until it is measured or the lead takes an exception.
+    # stayed +1 unmeasured, one more C12 refusal on both sides, until the hand push of 2026-12-21 measured it.
     # The watch thresholds current / wheel (lead 2026-12-12) became warnings, 2 fewer on both sides
-    assert "precondition:C12:vehicle:wheel_count_sign.right:unmeasured" in after
-    assert not any(":wheel_count_sign.left:" in r for r in after)
+    assert not any(":wheel_count_sign." in r for r in after)
     warned = {(w["file"], w["key"]) for w in rp.operating_warnings(_repo_facts(rp.RECORD_YAML))}
     assert ("vehicle", "wheel_feedforward") in warned and not any(":wheel_feedforward:" in r for r in after)
     assert ("vehicle", "fork_spacing") in warned and not any(":fork_spacing:" in r for r in after)
     assert {k for f, k in warned if f == "record"} == set(rp.WARN_ITEMS)
-    assert (len(before), len(after)) == (18, 14), (len(before), len(after))
+    assert (len(before), len(after)) == (17, 13), (len(before), len(after))
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -1352,9 +1354,11 @@ def test_a_lift_by_drive_time_needs_no_reading_against_the_tape_and_says_so(site
     rec["items"]["lift"]["origin"] = {}
     site.write_record(rec)
     board = {**BOARD, "usb_product": PRODUCT + " ol=1", "lift_reads": False}
-    f = site.facts(board)
-    assert f.lift_by_time is False and "precondition:C11:lift:origin_values" in rp.operating_preconditions(f)
     import dataclasses
+
+    assert site.facts(board).lift_by_time is True  # the repository's table is the truck's own since 2026-12-21
+    f = dataclasses.replace(site.facts(board), lift_by_time=False)
+    assert "precondition:C11:lift:origin_values" in rp.operating_preconditions(f)
 
     from forklift_core.live.teleop_lift import lift_by_time
 

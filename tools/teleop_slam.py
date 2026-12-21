@@ -69,9 +69,11 @@ def start_status(*, surveying: bool, no_site_map: bool, check_map: bool, bundle_
         return off("lidar_timing_unmeasured")
     if not lidar.mount_measured:
         return off("mount_unmeasured")
-    if lidar_mount is not None and any(abs(float(a) - float(b)) > MOUNT_TOL
-                                       for a, b in zip(lidar_mount, lidar.mount, strict=True)):
-        return off("mount_override")
+    if lidar_mount is not None:
+        off_by = [float(a) - float(b) for a, b in zip(lidar_mount, lidar.mount, strict=True)]
+        off_by[3] = math.remainder(off_by[3], math.tau)  # -180 deg given is the file's 180
+        if any(abs(d) > MOUNT_TOL for d in off_by):
+            return off("mount_override")
     return {"state": "starting", "why": None}
 
 

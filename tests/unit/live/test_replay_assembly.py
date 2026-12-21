@@ -71,8 +71,13 @@ def test_a_synthetic_hil_run_keeps_the_layer_files_lidar():
     assert p.layer_cfg["bridge"]["scan_period_s"] == 0.1 and p.obstacles
 
 
-def test_the_shipped_configs_are_refused_for_want_of_a_bound(inputs):
+def test_the_shipped_configs_are_refused_for_want_of_a_bound(inputs, tmp_path):
     got = reasons(inputs, lidar_config=REPO / "config/real/lidar.yaml", imu_config=REPO / "config/real/imu.yaml")
+    assert not any(r.startswith("replay_needs_bound:") and r.endswith(":mount") for r in got), got  # by tape, 2026-12-21
+    before = tmp_path / "lidar.yaml"  # as shipped before the tape
+    text = (REPO / "config/real/lidar.yaml").read_text(encoding="utf-8")
+    before.write_text(text.replace("  measured: true\n", "  measured: false\n"), encoding="utf-8")
+    got = reasons(inputs, lidar_config=before, imu_config=REPO / "config/real/imu.yaml")
     assert any(r.startswith("replay_needs_bound:") and r.endswith(":mount") for r in got), got
     assert any(r.startswith("replay_needs_bound:") and r.endswith(":timing") for r in got), got
     got = reasons(inputs, imu_config=REPO / "config/real/imu.yaml")

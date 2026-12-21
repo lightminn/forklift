@@ -34,9 +34,9 @@ def test_the_drive_holds_the_other_axes():
 
 
 def test_the_cap_comes_from_the_vehicle_limit_and_the_configured_radius():
-    # 0.2 m/s on the configured (nominal, until S8) radius 0.125 m: 1.6 rad/s, under the 8 rad/s operating limit
+    # 0.2 m/s on the configured radius 0.127 m (S8): 1.575 rad/s, under the 8 rad/s operating limit
     # (plan v1 e-stop waiver 3: the 1.0 rad/s of an unmeasured radius refused the 0.132 m/s test, 1.06 rad/s)
-    assert bringup._cap() == pytest.approx(1.6)
+    assert bringup._cap() == pytest.approx(0.2 / 0.127)
 
 
 def test_an_unconfirmed_operator_refuses(monkeypatch):

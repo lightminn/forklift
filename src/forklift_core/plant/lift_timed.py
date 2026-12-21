@@ -24,6 +24,12 @@ VOLTS_RATIO = (0.7, 1.3)  # a battery reading outside this is no battery of this
 
 BOARD_DOWN_DUTY = 0.06  # the board's own lowering duty (board_config.c lift_lower): asked for as 0, it keeps the board's
 # bottom-current stop, which a duty given by the host does without
+# A press's soft start (lead 2026-12-21; a step to duty 0.5 once reset the Jetson, bench 2026-11-30): a larger duty is
+# asked for from here up, in the DRIVEs, by the console and the autonomous loop alike -- the measured start delay has it
+# in. It softens the start only: a stalled motor still draws its stall current at the duty reached.
+PRESS_SOFT_DUTY = 0.35
+PRESS_RAMP_PER_S = 1.0  # bench_limits.HOLD_SLEW_DEFAULT's rate
+RAMP_LATE_S = 0.2  # how far a report may lag the ramp and still be a soft start
 
 
 @dataclass(frozen=True)
@@ -34,13 +40,14 @@ class LiftPress:
     down_duty: float = BOARD_DOWN_DUTY
     reverse: bool = False  # the motor is wired the other way: up is the board's lowering
 
-    def frame(self, direction: int) -> tuple[str, float]:
-        """``(lift_mode, duty)`` of the port's command that moves the forks up (+1) or down (-1)."""
+    def frame(self, direction: int, held_s: float = math.inf) -> tuple[str, float]:
+        """``(lift_mode, duty)`` of the port's command that moves the forks up (+1) or down (-1), ``held_s`` into the
+        press."""
         duty = self.up_duty if direction > 0 else self.down_duty
         mode = "raise" if (direction > 0) != self.reverse else "lower"
         if direction < 0 and not self.reverse and duty == BOARD_DOWN_DUTY:
             return mode, 0.0
-        return mode, duty
+        return mode, min(duty, PRESS_SOFT_DUTY + PRESS_RAMP_PER_S * max(0.0, held_s))
 
 
 @dataclass(frozen=True)
@@ -56,6 +63,7 @@ class LiftTimedTable:
     start_delay_s: float = 0.0
     battery_v: float | None = None
     sink_m_per_min: float | None = None
+    floor_delay_s: float = 0.0  # more of the same, once, for forks that stood on the floor: the slack wound off there
 
     def speed(self, direction: int, *, loaded: bool, volts: float | None) -> float:
         """The size of the fork speed going up (+1) or down (-1)."""
@@ -75,11 +83,12 @@ class LiftTimedTable:
         out = 0.0
         for way, factor, extra in ((1, 1.0, 0.0), (-1, LOWER_FACTOR, LOWER_EXTRA_S))[:2 if lower else 1]:
             run = height_m / self.speed(way, loaded=loaded, volts=None) * factor + extra
+            run += self.floor_delay_s if way > 0 else 0.0
             out += run + math.ceil(run / 2.5) * (self.start_delay_s + 0.5)
         return out
 
     def raise_s(self, rise_m: float, *, loaded: bool, volts: float | None) -> float:
-        """The drive time of one press that raises the forks ``rise_m``."""
+        """The drive time of one press that raises the forks ``rise_m``, not from the floor (``floor_delay_s``)."""
         return self.start_delay_s + max(0.0, rise_m) / self.speed(1, loaded=loaded, volts=volts)
 
     def lower_s(self, height_m: float, *, loaded: bool, volts: float | None) -> float:
@@ -102,11 +111,16 @@ class LiftTimedEstimator:
         self.duty_differs = False  # driven at another duty than the table's since then: the speeds do not hold
         self._last: tuple | None = None  # (boot_id, mcu_time_us, direction, arm_gen)
         self._press_us = 0
+        self._slack_us = 0  # of floor_delay_s, still to be taken up before the forks leave the floor
 
     def set_height(self, height_m: float) -> None:
         """A height known otherwise: the floor the operator confirmed, or the last the encoder gave."""
         self.height_m, self.travel_m = float(height_m), 0.0
         self.uncertain = self.duty_differs = False
+        self._at_floor()
+
+    def _at_floor(self) -> None:
+        self._slack_us = round(self.table.floor_delay_s * 1e6) if self.height_m is not None and self.height_m <= 0.0 else 0
 
     @property
     def error_m(self) -> float:
@@ -116,8 +130,11 @@ class LiftTimedEstimator:
         """One STATE, every one of them in order; the height at that STATE."""
         duty = int(state.duty_e4[H_CHANNEL]) * self.duty_sign
         way = (duty > 0) - (duty < 0)
-        if way and abs(abs(duty) - 1e4 * (self.table.up_duty if way > 0 else self.table.down_duty)) > DUTY_TOL_E4:
-            self.duty_differs = True
+        if way:
+            want = self.table.up_duty if way > 0 else self.table.down_duty
+            soft = PRESS_SOFT_DUTY + PRESS_RAMP_PER_S * max(0.0, self._press_us * 1e-6 - RAMP_LATE_S)
+            if not 1e4 * min(want, soft) - DUTY_TOL_E4 <= abs(duty) <= 1e4 * want + DUTY_TOL_E4:
+                self.duty_differs = True
         boot, now = int(state.boot_id), int(state.mcu_time_us)
         arm = int(state.arm_gen)
         last, self._last = self._last, (boot, now, way, arm)
@@ -138,15 +155,21 @@ class LiftTimedEstimator:
         delay = round(self.table.start_delay_s * 1e6)
         moved_us = max(0, self._press_us + dt - delay) - max(0, self._press_us - delay)
         self._press_us += dt
+        if way > 0:
+            taken = min(moved_us, self._slack_us)
+            self._slack_us, moved_us = self._slack_us - taken, moved_us - taken
         step = moved_us * 1e-6 * self.table.speed(way, loaded=loaded, volts=volts)
         self.moved_m += step
         if self.height_m is not None and moved_us:
             self.height_m = min(max(self.height_m + way * step, 0.0), self.table.top_m)
             self.travel_m += step
+            if way < 0:
+                self._at_floor()
         return self.height_m
 
 
 _KEYS = {"schema", "measured", "up_duty", "down_duty", "reverse", "empty", "loaded", "start_delay_s", "top_m", "battery_v", "sink_m_per_min"}
+_OPTIONAL = {"floor_delay_s"}  # left out: 0
 
 
 def _number(value, name: str, *, zero: bool = False) -> float:
@@ -167,7 +190,7 @@ def _read(text: str) -> tuple[dict, LiftPress]:
         data = yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise ValueError(f"lift_timed: {error}") from error
-    if not isinstance(data, dict) or data.get("schema") != "lift_timed/1" or set(data) != _KEYS \
+    if not isinstance(data, dict) or data.get("schema") != "lift_timed/1" or set(data) - _OPTIONAL != _KEYS \
             or not isinstance(data["measured"], bool) or not isinstance(data["reverse"], bool):
         raise ValueError("lift_timed: not a lift_timed/1 file")
     duties = {k: _number(data[k], k) for k in ("up_duty", "down_duty")}
@@ -192,6 +215,7 @@ def parse_lift_timed(text: str) -> LiftTimedTable | None:
                 for k in ("battery_v", "sink_m_per_min")}
     return LiftTimedTable(up_mps=up, down_mps=down, loaded_up_mps=l_up, loaded_down_mps=l_down,
                           start_delay_s=_number(data["start_delay_s"], "start_delay_s", zero=True),
+                          floor_delay_s=_number(data.get("floor_delay_s", 0.0), "floor_delay_s", zero=True),
                           top_m=_number(data["top_m"], "top_m"), up_duty=press.up_duty, down_duty=press.down_duty,
                           reverse=press.reverse, **optional)
 
