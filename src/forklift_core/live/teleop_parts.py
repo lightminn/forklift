@@ -5,8 +5,9 @@ A DEGRADE arming drives the wheels open loop, so no MT is in the control path; t
 
 - ``unobserved``: the counts have not changed since the boot (a standing truck, or no encoder at all);
 - ``missing`` for the arming: a diagnosis bit (``ENCODER_GAP`` both wheels, a wheel's jump/stuck/polarity bit), the
-  host's own polarity check (``k_pol`` counts against the vehicle-forward duty, judged only after the same-sign duty
-  held ``t_pol_settle_s``), not installed (``teleop_parts.yaml``) or switched off by the operator;
+  host's own polarity check (``k_pol`` counts back from the farthest point of the stretch, against the vehicle-forward
+  duty: a slow wheel that sticks rocks back a little; judged only after the same-sign duty held ``t_pol_settle_s``),
+  not installed (``teleop_parts.yaml``) or switched off by the operator;
 - ``unconfirmed`` (recoverable): a driven wheel whose counts stand while (a) its |duty| >= ``duty_min`` for
   ``still_s``, (b) the other wheel moved ``other_counts`` within ``other_window_s`` under same-sign duty, or (c) both
   driven wheels stood ``still_s``; released by its counts moving again or by both duties zero for ``t_coast_s``.
@@ -41,7 +42,10 @@ class PartsConfig:
     other_counts: int = 200  # (b)
     t_coast_s: float = 1.0  # both duties zero this long: the wheels have stopped (model tau 0.05 s x 20)
     t_pol_settle_s: float = 0.5  # the same-sign duty held this long before a count increment is judged
-    k_pol: int = 20  # opposite counts in one settled stretch: the wheel's polarity is reversed
+    # counts rolled back, net, in one settled stretch: the wheel's polarity is reversed. About 4.8 mm at 327680 counts a
+    # turn and a 0.125 m wheel; 20 (0.05 mm) was reached on the truck by a right wheel that stuck and rocked back
+    # at 0.04 m/s (2026-12-21).
+    k_pol: int = 2000
     gap_s: float = 0.1  # two STATEs further apart than this break every wheel's history
 
     def __post_init__(self) -> None:
@@ -71,7 +75,7 @@ class _Wheel:
         self.big_since: float | None = None  # |duty| >= duty_min continuously since
         self.sign = 0  # the current nonzero duty sign (vehicle forward) and since when
         self.sign_since = 0.0
-        self.opposite = 0  # opposite counts in this settled stretch
+        self.opposite = 0  # counts back from the farthest point of this settled stretch
         self.opposite_total = 0  # opposite counts under a nonzero duty this arming (the odometry error's record)
         self.count = 0
 
@@ -169,10 +173,10 @@ class MtTracker:
             eligible = self._last_t is not None and self._last_t - wh.sign_since >= c.t_pol_settle_s - 1e-9
         if sign != 0 and delta * sign < 0:
             wh.opposite_total += abs(delta)
-            if eligible:
-                wh.opposite += abs(delta)
-                if wh.opposite >= c.k_pol:
-                    wh.polarity = wh.diag = True
+        if eligible:
+            wh.opposite = max(0, wh.opposite - delta * sign)
+            if wh.opposite >= c.k_pol:
+                wh.polarity = wh.diag = True
 
     def _judge_moving(self, t: float, duty: tuple[float, float]) -> None:
         c = self.cfg

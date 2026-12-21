@@ -162,15 +162,50 @@ def test_polarity_is_judged_in_vehicle_forward_terms_with_duty_sign():
 
 
 def test_a_reversed_wheel_is_missing_after_k_pol_counts_past_the_settle_time():
-    tr = MtTracker(PartsConfig())
+    tr = MtTracker(PartsConfig(k_pol=90))
     c = observed(tr)
     # R counts backwards under a forward duty; within the 0.5 s settle nothing is judged
     cl, cr = drive(tr, 30, 530, 30, -30, 800, 800, c=c)
     assert tr.status(1).state == "ok"
-    tr.on_state(state(540, cl + 30, cr - 30, 800, 800))  # the first pair after 30 ms + 0.5 s: 30 counts >= 20
+    cl, cr = drive(tr, 540, 550, 30, -30, 800, 800, c=(cl + 30, cr - 30))  # the first pairs after it: 60 counts
+    assert tr.status(1).state == "ok"
+    tr.on_state(state(560, cl + 30, cr - 30, 800, 800))
     assert tr.status(1).state == "missing" and tr.status(1).reason == "polarity"
     assert tr.status(0).state == "ok"
-    assert tr.view()["wheels"][1]["opposite_counts"] >= 20
+    assert tr.view()["wheels"][1]["opposite_counts"] >= 90
+
+
+@pytest.mark.parametrize("speed", [0.02, 0.04, 0.15])  # m/s, 327680 counts a turn, a 0.125 m wheel
+def test_a_reversed_wheel_is_found_within_five_millimetres_past_the_settle_time(speed):
+    per_m = 327680 / (2 * 3.14159265 * 0.125)
+    step = round(speed * 0.01 * per_m)
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    drive(tr, 30, 530 + 1000 * 0.0048 / speed + 20, step, -step, 800, 800, c=c)
+    assert tr.status(1).reason == "polarity" and tr.status(0).state == "ok"
+
+
+def test_a_wheel_that_sticks_and_rocks_back_on_its_way_forward_keeps_its_polarity():
+    """The truck at 0.04 m/s (2026-12-21): slips forward, sticks, rocks back some tens of counts, again and again."""
+    tr = MtTracker(PartsConfig())
+    cl, cr = observed(tr)
+    t = 30
+    for _ in range(200):  # 200 x 60 counts back: far over ``k_pol`` altogether, each far below it
+        for step in (150, 150, 0, -40, -20, 0):
+            cl, cr = cl + step, cr + step
+            tr.on_state(state(t, cl, cr, 600, 600))
+            t += 10
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+    assert tr.view()["wheels"][1]["opposite_total"] >= 10000
+
+
+def test_rolling_back_farther_than_it_went_forward_is_a_reversed_wheel():
+    """Forward counts taken off never go below zero: a long way forward does not buy a long way back."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 2030, 260, 260, 800, 800, c=c)
+    drive(tr, 2040, 2150, 0, -200, 800, 800, c=(cl, cr))
+    assert tr.status(1).reason == "polarity"
 
 
 def test_coasting_after_a_reversal_is_not_a_polarity_fault():
