@@ -161,7 +161,8 @@ def test_operator_arm_drive_and_stop_on_expiry(bench_factory):
     b.run_until(lambda: False, timeout_s=1.0, every=send)
     s = b.state()
     assert s.mode == Mode.ARMED and s.reject_reason.name == "NONE"  # repeated DRIVEs were accepted
-    rolled_m = (s.wheel_count_left - start_counts) / VEHICLE.counts_per_wheel_rev[0] * 2 * math.pi * VEHICLE.wheel_radius_m[0]
+    turns = (s.wheel_count_left - start_counts) / VEHICLE.counts_per_wheel_rev[0]
+    rolled_m = turns * 2 * math.pi * VEHICLE.wheel_radius_m[0]
     assert rolled_m > 0.1  # about 0.3 m/s for most of a second, after the wheel's lag
     assert abs(s.steering_rad - cmd.steering_rad) < 0.02  # the steering axis followed the mechanism angle
     assert poses[-1][0] > 0.1 and poses[-1][2] > 0.0  # forward and turning left on the host odometry
