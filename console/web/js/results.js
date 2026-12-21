@@ -12,6 +12,8 @@ export const REASONS = {
   "b_off_path": "B 경로에서 허용보다 벗어나 멈췄습니다",
   "b_fork_clearance": "계획 끝에서 포크 끝이 배치 범위에 너무 가까워 시작하지 않았습니다",
   "b_plan_changed": "계획 경로가 확인한 영역을 벗어나 시작하지 않았습니다 · 미리보기를 보고 다시 확인하세요",
+  // c-relook (plan 2026-12-21 stage 5b): the vehicle's own relook move ended before it started -- the person takes over
+  "relook:": "차가 스스로 다시 보려던 이동을 시작하지 않았습니다 · C 를 직접 다시 보거나 B 를 다시 하세요",
   // 10b-3b: C's adoption and its check before the insert (cargo free) -- the operator goes back to B or relocalizes
   "c_fork_clearance": "계획 끝에서 포크 끝이 팔레트에 너무 가까워 시작하지 않았습니다",
   "blade_way_blocked": "포크가 지나갈 자리에 물건이 보여 멈췄습니다 · 치운 뒤 다시 관측하세요",
