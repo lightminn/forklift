@@ -106,3 +106,35 @@ def test_inverse_gives_the_motor_angle_back_on_each_branch():
         for q in np.radians([-20.0, -9.0, 0.0, 9.0, 14.0, 25.0]):
             assert sl.inverse(pts, link.branch(b, q)) == pytest.approx(q, abs=1e-9)
 
+
+
+def test_the_client_steer_holds_inside_the_band_and_takes_the_branch_it_turns_on():
+    """Drive-to-spot D3: the client's own wheel estimate on the measured motor angle; a wanted curvature above it is
+    reached on the up branch, below it on the down branch; one already held keeps the motor where it is."""
+    link = sl.load()
+    c = sl.ClientSteer(link, wheelbase_m=0.66, q_max_rad=math.radians(30.0))
+    c.observe(0.0)
+    w0 = c.wheel
+    assert w0 == pytest.approx(sl.middle(link, 0.0))  # unknown side at the start: the band's middle (Codex BC r1)
+    k = math.tan(math.radians(5.0)) / 0.66
+    q = c.motor_for(k)
+    assert q == pytest.approx(sl.inverse(link.up, math.radians(5.0)))
+    c.observe(q)
+    assert c.curvature() == pytest.approx(k, rel=1e-6)
+    assert c.motor_for(k) == q  # held
+    q2 = c.motor_for(0.0)
+    assert q2 == pytest.approx(sl.inverse(link.down, 0.0))
+    assert c.motor_for(10.0) == pytest.approx(math.radians(30.0))  # clipped to the command limit
+    assert not c.estimate_only(math.radians(10.0)) and c.estimate_only(math.radians(20.0))
+
+
+def test_the_wheel_band_covers_both_branches_and_the_uncertainty():
+    """Codex BC r1 P1-4: the strict permit's arcs cover the wheels both branches allow at q, widened by the table's
+    uncertainty -- at 15.29 deg the band holds 0.172-0.191 1/m (both branches) and more, well under the motor's."""
+    link = sl.load()
+    q = math.radians(15.29)
+    lo, hi = sl.wheel_curvature_band(link, q, 0.66)
+    for b in (0, 1):
+        k = math.tan(link.branch(b, q)) / 0.66
+        assert lo < k < hi
+    assert hi < 0.3

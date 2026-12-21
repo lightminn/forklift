@@ -1,0 +1,256 @@
+"""Drive-to-spot plan D1-D4 (docs/plans/2026-12-22-drive-to-spot.md): the map as grid and reference, the goal snap,
+arrival and the rear encoders' odometry."""
+
+import math
+
+import numpy as np
+import pytest
+
+from forklift_core.planning.geometry import Footprint
+from forklift_core.planning.hybrid_astar import PlannerConfig
+from forklift_core.survey import goto
+
+FP = Footprint(1.29, 0.17, 0.36)
+PLANNER = PlannerConfig(curvature_limit_inv_m=0.3, clearance_m=0.10, max_expansions=20000, primitive_length_m=0.5,
+                        obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
+RES = 0.05
+
+
+def room(w=9.0, h=6.0, wall_at=None, unknown_box=None):
+    """A free room (-1.5 .. w-1.5, -h/2 .. h/2) with walls on its border, as a bundle grid with 0.5 m of unknown
+    outside."""
+    x0, y0 = -2.0, -h / 2 - 0.5
+    nx, ny = int(round((w + 1.0) / RES)), int(round((h + 1.0) / RES))
+    d = np.full((ny, nx), -1, np.int8)
+    cx = x0 + (np.arange(nx) + 0.5) * RES
+    cy = y0 + (np.arange(ny) + 0.5) * RES
+    inside = (cx[None, :] > -1.5) & (cx[None, :] < w - 1.5) & (np.abs(cy[:, None]) < h / 2)
+    d[inside] = 0
+    border = (cx[None, :] > -1.6) & (cx[None, :] < w - 1.4) & (np.abs(cy[:, None]) < h / 2 + 0.1) & ~inside
+    d[border] = 100
+    if wall_at is not None:
+        bx0, bx1, by0, by1 = wall_at
+        d[(cx[None, :] >= bx0) & (cx[None, :] <= bx1) & (cy[:, None] >= by0) & (cy[:, None] <= by1)] = 100
+    if unknown_box is not None:
+        bx0, bx1, by0, by1 = unknown_box
+        d[(cx[None, :] >= bx0) & (cx[None, :] <= bx1) & (cy[:, None] >= by0) & (cy[:, None] <= by1)] = -1
+    return goto.DriveMap(d, (x0, y0, 0.0), RES, (-1.5, w - 1.5, -h / 2, h / 2), "m1")
+
+
+def test_the_grid_blocks_walls_unknown_and_outside_the_zone():
+    m = room(unknown_box=(2.0, 2.5, 0.0, 0.5))
+    g = m.grid()
+    i = lambda x, y: (int((x - g.origin_x_m) / RES), int((y - g.origin_y_m) / RES))  # noqa: E731
+    assert not g.occupied[i(1.0, 0.0)]
+    assert g.occupied[i(2.2, 0.2)]  # unknown
+    assert g.occupied[i(-1.55, 0.0)]  # the wall
+    small = goto.DriveMap(m.data, m.origin, RES, (0.0, 5.0, -1.0, 1.0))
+    assert small.grid().occupied[i(-0.5, 0.0)]  # free on the map, outside the zone
+
+
+def test_wall_points_are_the_occupied_cell_centres():
+    m = room()
+    pts = m.wall_points()
+    assert len(pts) == int((np.asarray(m.data) >= 50).sum())
+    assert pts[:, 0].min() > -1.65 and pts[:, 0].max() < 7.65
+
+
+def test_a_free_click_is_taken_as_clicked():
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), 0.0)
+    assert s.reason == "as_clicked" and s.pose == pytest.approx((4.0, 0.0, 0.0)) and s.plan.success
+    assert not s.confirm
+
+
+def test_a_click_on_the_wall_moves_to_the_nearest_standing_pose_and_keeps_the_dragged_heading():
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 2.95), 0.0)
+    assert s.reason == "moved" and s.pose[2] == 0.0 and s.plan.success
+    assert 0.2 < s.moved_m < 0.8 and s.pose[1] < 2.95
+
+
+def test_a_plain_click_picks_a_heading_with_the_shortest_path():
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), None)
+    assert s.pose is not None and abs(math.remainder(s.pose[2], 2 * math.pi)) < math.radians(1.0)
+
+
+def test_a_far_move_asks_for_a_second_press():
+    m = room(wall_at=(3.0, 5.0, -1.0, 1.0))
+    s = goto.snap_goal(m, FP, PLANNER, (0.0, -2.0, 0.0), (4.0, 0.0), 0.0)
+    assert s.pose is not None and s.moved_m > goto.SNAP_CONFIRM_M and s.confirm
+
+
+def test_no_standing_pose_in_reach_says_no_spot():
+    m = room(wall_at=(-1.5, 7.5, -3.0, 3.0))  # the whole room a wall
+    s = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), 0.0, budget_s=1.0)
+    assert s.pose is None and s.reason == "no_spot"
+
+
+def test_a_spent_budget_says_timeout_not_no_path():
+    t = iter([0.0, 10.0, 10.0, 10.0, 10.0, 10.0])
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), 0.0, budget_s=5.0, clock=lambda: next(t))
+    assert s.pose is None and s.reason == "timeout"
+
+
+def test_arrival_tolerances():
+    assert goto.arrived((1.0, 0.1, 0.1), (1.0, 0.0, 0.0), True)
+    assert not goto.arrived((1.0, 0.2, 0.0), (1.0, 0.0, 0.0), True)
+    assert not goto.arrived((1.0, 0.0, 0.2), (1.0, 0.0, 0.0), True)
+    assert goto.arrived((1.0, 0.0, 2.0), (1.0, 0.0, 0.0), False)
+
+
+def test_wheel_odometry_turns_by_the_difference_over_the_track():
+    o = goto.WheelOdometry(track_m=0.5)
+    assert o.update(0.0, 0.0)
+    r = 2.0  # a left arc of radius 2 m about the axle middle: the wheels at 1.75 and 2.25 m
+    for k in range(1, 101):
+        a = k * (math.pi / 2) / 100
+        assert o.update(1.75 * a, 2.25 * a)
+    assert o.pose == pytest.approx([r, r, math.pi / 2], abs=2e-3)
+    assert o.distance_m == pytest.approx(r * math.pi / 2, abs=1e-6)
+    assert not o.update(100.0, 100.0)  # a jump is not driven
+
+
+def test_the_goto_planner_plans_on_the_sure_reach_with_five_degree_bins():
+    """Plan D3/D6 after PR-A: the curvature the table surely reaches at the command limit x 0.84, 5 deg heading bins;
+    the tracker limit is the sure reach itself."""
+    from forklift_core.plant import steer_link as sl
+
+    link = sl.load()
+    cfg, track_k = goto.goto_planner(link, math.radians(30.0), wheelbase_m=0.66)
+    assert track_k == pytest.approx(sl.reach_curvature(link, math.radians(30.0), 0.66))
+    assert cfg.curvature_limit_inv_m == pytest.approx(0.84 * track_k)
+    assert cfg.yaw_resolution_rad == pytest.approx(math.radians(5.0))
+    assert cfg.goal_connection == "reeds_shepp" and cfg.primitive_length_m == 0.5
+
+
+def test_localize_tries_the_seeds_in_order_and_names_the_one_that_held():
+    """Plan D8: the survey's end pose first, then its start (rear axle); the first the matcher accepts wins."""
+    calls = []
+
+    class M:
+        def look(self, believed, scans, driven, commit=True):
+            calls.append(tuple(believed))
+            ok = abs(believed[0] - 2.0) < 1e-9
+            return type("R", (), {"status": "accepted" if ok else "refused", "reason": None if ok else "far",
+                                  "rear": believed, "stats": {}})()
+
+        def commit(self, res):
+            calls.append(("commit", res.status))
+
+    got = goto.localize(M(), [("end", (5.0, 0.0, 0.0)), ("start", (2.0, 0.0, 0.0))], scans=[1], driven_m=0.0)
+    assert got.seed == "start" and got.result.status == "accepted"
+    assert calls == [(5.0, 0.0, 0.0), (2.0, 0.0, 0.0), ("commit", "accepted")]
+    none = goto.localize(M(), [("end", (5.0, 0.0, 0.0))], scans=[1], driven_m=0.0)
+    assert none.seed is None and [r for _, r in none.tried][0].reason == "far"
+    # the client commits itself, once it checked the truck stood still meanwhile (Codex BC r2 P1-8)
+    calls.clear()
+    held = goto.localize(M(), [("start", (2.0, 0.0, 0.0))], scans=[1], driven_m=0.0, commit=False)
+    assert held.seed == "start" and calls == [(2.0, 0.0, 0.0)]
+
+
+def test_a_survey_map_localizes_the_truck_from_the_seed_near_it():
+    """Plan D1 + D8 on a synthetic room: the map's wall points as the frozen reference, a seed 1.2 m off refused, the
+    start seed 4 cm / 1 deg off accepted and pulled to the truth."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    from room_sim import FOOTPRINT, LIDAR_X_M, Room  # noqa: PLC0415
+
+    from forklift_core.survey.standing_match import StandingMatcher  # noqa: PLC0415
+
+    rm = Room(-1.0, 7.0, -2.5, 2.5, boxes=[(5.0, 5.4, 1.5, 2.5), (1.5, 2.5, -2.5, -1.7)])
+    # the room as a bundle grid (rows = y, 0 free, 100 wall)
+    dmap = goto.DriveMap(np.where(rm.occ.T, 100, 0).astype(np.int8), (rm.x0, rm.y0, 0.0), rm.res,
+                         (-1.0, 7.0, -2.5, 2.5), "syn")
+    m = StandingMatcher(FOOTPRINT, (LIDAR_X_M, 0.0, 0.0))
+    m.preset(dmap.wall_points())
+    truth = (3.0, 0.4, 0.1)
+    scans = [rm.scan(truth)[1:] for _ in range(3)]
+    got = goto.localize(m, [("end", (4.2, 0.4, 0.1)), ("start", (3.04, 0.37, 0.1 + math.radians(1.0)))],
+                        scans=scans, driven_m=0.0)
+    assert got.seed == "start", [(n, r.status, r.reason) for n, r in got.tried]
+    assert math.hypot(got.result.rear[0] - truth[0], got.result.rear[1] - truth[1]) < 0.03
+    assert abs(got.result.rear[2] - truth[2]) < 0.01
+
+
+def _counts_for(dist_l, dist_r, radius=0.05, cpr=1000.0):
+    return int(round(dist_l / (2 * math.pi * radius) * cpr)), int(round(dist_r / (2 * math.pi * radius) * cpr))
+
+
+def test_the_wheel_count_pose_turns_on_the_encoders_difference():
+    """Plan D2: distance the two wheels' mean, heading their difference over the track; a quarter circle of radius
+    1 m to the left from counts alone."""
+    w = goto.WheelCountPose(track_m=0.53, wheel_radius_m=(0.05, 0.05), counts_per_wheel_rev=(1000.0, 1000.0))
+    assert w.view() is None
+    r_mid, n = 1.0, 200
+    for k in range(n + 1):
+        a = (math.pi / 2) * k / n
+        cl, cr = _counts_for(a * (r_mid - 0.265), a * (r_mid + 0.265))
+        w.update(boot_id=1, mcu_time_us=1000 * k, count_left=cl, count_right=cr, both_ok=True, stamp_s=0.01 * k)
+    v = w.view()
+    assert v["x_m"] == pytest.approx(1.0, abs=0.01) and v["y_m"] == pytest.approx(1.0, abs=0.01)
+    assert v["yaw_rad"] == pytest.approx(math.pi / 2, abs=0.01) and v["restarts"] == 0
+    assert v["stamp_s"] == pytest.approx(2.0) and v["driven_m"] == pytest.approx(math.pi / 2, abs=0.01)
+
+
+def test_the_wheel_count_pose_restarts_on_a_new_boot_or_an_untrusted_wheel():
+    w = goto.WheelCountPose(track_m=0.53, wheel_radius_m=(0.05, 0.05), counts_per_wheel_rev=(1000.0, 1000.0))
+    t = [0]
+
+    def drive(boot, c0, metres, ok=True):
+        # 1 cm per STATE, straight; returns the last count
+        n = int(round(metres / 0.01))
+        for k in range(n + 1):
+            t[0] += 10
+            c = c0 + _counts_for(0.01 * k, 0.01 * k)[0]
+            w.update(boot_id=boot, mcu_time_us=t[0], count_left=c, count_right=c, both_ok=ok, stamp_s=t[0] / 1e6)
+        return c
+
+    c = drive(1, 0, 1.0)
+    assert w.view()["x_m"] == pytest.approx(1.0, abs=0.01)
+    t[0] += 10
+    w.update(boot_id=1, mcu_time_us=t[0], count_left=c + 30, count_right=c + 30, both_ok=False, stamp_s=1.0)
+    assert w.view() is None and w.restarts == 1  # one wheel not trusted: no pose until both are again
+    c = drive(1, c + 60, 1.0)
+    v = w.view()
+    assert v["restarts"] == 1 and v["x_m"] == pytest.approx(1.0, abs=0.01)  # a new origin from the re-reference
+    t[0] += 10
+    w.update(boot_id=1, mcu_time_us=t[0], count_left=c + 5000, count_right=c + 5000, both_ok=True, stamp_s=2.0)
+    assert w.view() is None and w.restarts == 2  # 1.57 m in one STATE: a jump, not a step
+    w.update(boot_id=2, mcu_time_us=5, count_left=0, count_right=0, both_ok=True, stamp_s=2.1)
+    w.update(boot_id=2, mcu_time_us=4, count_left=10, count_right=10, both_ok=True, stamp_s=2.2)
+    assert w.view() is None  # an older MCU time changes nothing
+    w.update(boot_id=3, mcu_time_us=1, count_left=0, count_right=0, both_ok=True, stamp_s=2.3)
+    assert w.restarts == 3  # a new boot
+
+
+def test_the_clearance_test_needs_no_scipy_and_matches_the_distance_transform():
+    """Codex BC r1 P2-18: the installs name no SciPy; the NumPy test equals the Euclidean distance transform's."""
+    import numpy as np
+
+    from forklift_core.survey.goto import near_blocked
+
+    rng = np.random.default_rng(3)
+    occ = rng.random((40, 30)) < 0.05
+    for radius in (1.0, 2.5, 6.0):
+        try:
+            from scipy.ndimage import distance_transform_edt
+        except ImportError:
+            pytest.skip("no scipy to compare against")
+        assert np.array_equal(near_blocked(occ, radius), distance_transform_edt(~occ) < radius)
+
+
+def test_one_candidate_timing_out_says_timeout_even_with_budget_left():
+    """Codex BC r1 P2-17: the first candidate spent its own share and the rest failed fast, the whole budget not
+    spent -- "timeout" (try another spot), not "no path"."""
+    from types import SimpleNamespace
+
+    calls = []
+
+    def plan(*a, **k):
+        calls.append(1)
+        return SimpleNamespace(success=False, status="timeout" if len(calls) == 1 else "no_path")
+
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), 0.0, budget_s=8.0, plan=plan,
+                       clock=lambda: 0.0)
+    assert s.pose is None and s.reason == "timeout" and len(calls) > 1

@@ -52,6 +52,12 @@ PARTS_LEASED = ("parts_set", "duty_cap_set")
 # ArbiterConfig.fault_clear_requests (the teleop bridge, lead 2026-12-08; off: not reliable), answered by
 # ``fault_clear_request``: the board's CLEAR_FAULTS from the teleop screen, without taking the bridge down
 FAULT_CLEAR_LEASED = ("fault_clear",)
+# ArbiterConfig.goto_requests (drive-to-spot plan D5; off: not reliable -- no answer): the page's goto_set is leased;
+# the goto client's localize and status reports are not (it reports before it holds the lease) -- ``goto_request``
+# judges who sent them. ``goto_watch`` (the pressing page's keep-alive) is a latest-value message.
+GOTO_LEASED = ("goto_set",)
+GOTO_UNLEASED = ("goto_localize", "goto_status")
+GOTO_COMMAND_MAX_AGE_S = 0.30  # plan D5: a goto lease's commands live this long (the operator's own stay as set)
 PARTS = ("steering", "lift", "mt_left", "mt_right", "lidar")  # lidar: hardware-day review item 20, host side at once
 # B-P2c (start relocalization plan 1.2 step 4): while the start is unknown nothing may move the truck or replace the
 # session's scene; mode_request is refused for AUTO and TELEOP (its other targets do not move the truck)
@@ -112,6 +118,8 @@ class ArbiterConfig:
     parts_requests: bool = False
     # the teleop bridge (lead 2026-12-08): fault_clear goes to ``fault_clear_request``; off: as before
     fault_clear_requests: bool = False
+    # drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D5): the goto requests and handover; off: as before
+    goto_requests: bool = False
     # Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.3; the bridge's DEGRADE only): a fresh
     # feedback whose speed is not measured is feedback -- never a confirmed stand, no no_feedback preempt, no
     # not_stopped fault -- and the entry and the rearm take the ``speed_unmeasured`` waiver. Off: as before.
@@ -210,6 +218,15 @@ class Arbiter:
         # says handoff "explore" ([자동 탐사]) sets it, any grant or other loss clears it -- a dropped page or a plain
         # release never hands the truck over
         self.handoff: str | None = None
+        self.handoff_from: tuple | None = None  # (client, connection) that handed it over: it alone takes it back
+        # drive to a spot (plan D5): the lease taken on the "goto" handover (its commands' shorter age), and the
+        # bridge's hooks -- goto_request(kind, msg, now, client_id) -> (reason, fields), goto_handoff_ok() (a goal is
+        # pending), goto_taker_ok(client_id) (the bridge's own goto client), goto_watch(client_id, msg, now)
+        self.lease_handoff: str | None = None
+        self.goto_request = None
+        self.goto_handoff_ok = None
+        self.goto_taker_ok = None
+        self.goto_watch = None
         self.mode = "PAUSED"
         self.control_gen = 0
         self.arm_gen = 0
@@ -340,6 +357,7 @@ class Arbiter:
         decides the rest -- AUTO keeps working (user decision, design 2), TELEOP stops on a safety preempt."""
         lost, holder = self.lease, self.lease.client_id
         self.lease = None
+        self.lease_handoff = None
         self.reserved = (holder, now_mono + self.config.grace_s) if reserve else None
         self.handoff = None
         if self.mode == "TELEOP":
@@ -471,14 +489,16 @@ class Arbiter:
                 + (BENCH_LEASED if self.config.bench_requests else ())
                 + (SURVEY_LEASED if self.config.survey_requests else ())
                 + (PARTS_LEASED if self.config.parts_requests else ())
-                + (FAULT_CLEAR_LEASED if self.config.fault_clear_requests else ()))
+                + (FAULT_CLEAR_LEASED if self.config.fault_clear_requests else ())
+                + (GOTO_LEASED + GOTO_UNLEASED if self.config.goto_requests else ()))
 
     def _leased(self) -> tuple:
         return (LEASED + (REAL_LEASED if self.config.real_requests else ())
                 + (BENCH_LEASED if self.config.bench_requests else ())
                 + (SURVEY_LEASED if self.config.survey_requests else ())
                 + (PARTS_LEASED if self.config.parts_requests else ())
-                + (FAULT_CLEAR_LEASED if self.config.fault_clear_requests else ()))
+                + (FAULT_CLEAR_LEASED if self.config.fault_clear_requests else ())
+                + (GOTO_LEASED if self.config.goto_requests else ()))
 
     def _real(self, kind, request_id, msg, now_mono, client_id=None):
         """5c-1: the payload checked here (real_requests only -- the shared validate is unchanged), then the loop."""
@@ -545,6 +565,24 @@ class Arbiter:
         reply = self._reply("fault_clear", request_id, reason)
         reply.update(fields or {})
         return reply
+
+    def _goto(self, kind, client_id, request_id, msg, now_mono):
+        """Drive to a spot (plan D5): the bridge's goto session judges the payload and the sender."""
+        if self.goto_request is None:
+            return self._reply(kind, request_id, "unsupported")
+        reason, fields = self.goto_request(kind, msg, now_mono, client_id)
+        reply = self._reply(kind, request_id, reason)
+        reply.update(fields or {})
+        return reply
+
+    def _on_goto_set(self, client_id, request_id, msg, now_mono):
+        return self._goto("goto_set", client_id, request_id, msg, now_mono)
+
+    def _on_goto_localize(self, client_id, request_id, msg, now_mono):
+        return self._goto("goto_localize", client_id, request_id, msg, now_mono)
+
+    def _on_goto_status(self, client_id, request_id, msg, now_mono):
+        return self._goto("goto_status", client_id, request_id, msg, now_mono)
 
     def _on_survey_start(self, client_id, request_id, msg, now_mono):
         return self._survey("survey_start", request_id, msg, now_mono)
@@ -695,8 +733,17 @@ class Arbiter:
             # the explorer asks only on a handover; checked here, at the grant, not where it read the state: a page
             # that took the lease back and released it plainly meanwhile handed nothing over (Codex PR-4b r2 P1)
             return self._reply("lease_request", request_id, "no_handoff")
+        goto = msg.get("handoff") == "goto" and self.config.goto_requests
+        if goto and not (self.handoff == "goto" and self.goto_taker_ok is not None and self.goto_taker_ok(client_id)):
+            # plan D5: only the bridge's own goto client takes the goto handover, and only while it stands
+            return self._reply("lease_request", request_id, "no_handoff")
+        if not goto and self.handoff == "goto" and (client_id, self.conns.get(client_id)) != self.handoff_from:
+            # while the truck is being handed to the goto client only the page that handed it takes it back plainly;
+            # anyone else waits (a STOP ends the handover) (Codex BC r1 P1-2)
+            return self._reply("lease_request", request_id, "goto_handoff")
         self.reserved = None
         self.handoff = None
+        self.lease_handoff = "goto" if goto else None
         self.lease = Lease(client_id, self._token(), now_mono)
         self.events.append({"t": now_mono, "event": "lease", "client_id": client_id})
         return self._reply("lease_request", request_id, lease_id=self.lease.lease_id,
@@ -705,9 +752,17 @@ class Arbiter:
     def _on_lease_release(self, client_id, request_id, msg, now_mono):
         if self.lease is None or self.lease.client_id != client_id or msg.get("lease_id") != self.lease.lease_id:
             return self._reply("lease_release", request_id, "no_lease")
+        goto = msg.get("handoff") == "goto" and self.config.goto_requests
+        if goto and not (self.goto_handoff_ok is not None and self.goto_handoff_ok(client_id)):
+            # plan D5: a goto handover the goal does not allow (no goal, no client, a STOP since) keeps the lease
+            # where it is -- never a plain release that opens the truck to anyone (Codex BC r3 P1-1)
+            return self._reply("lease_release", request_id, "goto_not_ready")
         self._lose_lease(now_mono, "lease_released", reserve=False)
         if msg.get("handoff") == "explore":
             self.handoff = "explore"
+        elif goto:
+            self.handoff = "goto"
+            self.handoff_from = (client_id, self.conns.get(client_id))  # that connection, not a new one of its id
         return self._reply("lease_release", request_id)
 
     def _on_targets_request(self, client_id, request_id, msg, now_mono):
@@ -829,17 +884,29 @@ class Arbiter:
         return self._reply("relocalize_place_confirm", request_id)
 
     # --- stops ---------------------------------------------------------------------------------------------------
+    def command_max_age_s(self) -> float:
+        """The command age this lease's teleop commands are held to: the goto handover's shorter one (plan D5)."""
+        if self.lease_handoff == "goto":
+            return min(GOTO_COMMAND_MAX_AGE_S, self.config.command_max_age_s)
+        return self.config.command_max_age_s
+
     def stop(self, now_mono: float, reason: str) -> None:
         """A safety preempt stop from any mode: STOPPED until a rearm, disarmed, a control boundary. A repeated
         STOP while stopped is a boundary too -- a rearm made after the first STOP must not run after the second
         (Codex M-b plan review P1)."""
         self.stops += 1
         self.operator_wait, self.stopped_for = None, reason
+        if self.handoff == "goto":
+            self.handoff = None  # plan D5: a STOP ends a pending goto handover
+        goto_lease = self.lease is not None and self.lease_handoff == "goto"
         if self.mode == "STOPPED":
             self._disarm(now_mono, reason)
             self._boundary(now_mono, reason)
         else:
             self._set_mode("STOPPED", now_mono, reason)
+        if goto_lease:
+            # ... and the goto client's lease goes: it cannot re-arm, the page takes the truck back (no reserve)
+            self._lose_lease(now_mono, f"goto_stopped:{reason}", reserve=False)
 
     def _pose_view(self) -> dict | None:
         if self._pose_end is not None:
@@ -864,6 +931,10 @@ class Arbiter:
             reason = self._teleop(client_id, msg, now_mono)
             if reason is not None:
                 self.last_teleop_reject = reason
+        elif kind == "goto_watch":
+            if (self.config.goto_requests and self.goto_watch is not None
+                    and msg.get("session_epoch") == self.session_epoch):
+                self.goto_watch(client_id, msg, now_mono)
         elif kind == "input_state":
             if self.lease is not None and self.lease.client_id == client_id and \
                     msg.get("session_epoch") == self.session_epoch and msg.get("lease_id") == self.lease.lease_id:
@@ -888,7 +959,7 @@ class Arbiter:
         sent = self.ticks.sent_mono(echo.get("state_seq"), echo.get("token"))
         if sent is None:
             return "bad_echo"
-        deadline = sent + self.config.command_max_age_s
+        deadline = sent + self.command_max_age_s()
         if now_mono > deadline:
             return "expired"
         mode = msg.get("mode")
@@ -920,7 +991,7 @@ class Arbiter:
         self.teleop = {"deadline": deadline, "mode": mode, "deadman": msg.get("deadman") is True,
                        "speed_ratio": _ratio(msg.get("speed_ratio")), "curvature_ratio": _ratio(msg.get("curvature_ratio")),
                        "lift_dir": int(msg.get("lift_dir") or 0), "expiry": "stale_video" if mode == "video" and
-                       deadline < sent + self.config.command_max_age_s else "expired",
+                       deadline < sent + self.command_max_age_s() else "expired",
                        # diagnostics only, never a decision input (R2-3 (b)): when it came and what the console said
                        # of its own page -- its send gap and whether it was visible and focused
                        "rx_mono": now_mono, "client": _client(msg.get("client")),

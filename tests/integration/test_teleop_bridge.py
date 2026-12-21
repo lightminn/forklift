@@ -154,7 +154,7 @@ class Console:
 
 class Run:
     def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), profile=None, scan_permit=None,
-                 degrade=False, obstacle_advisory=False, survey=None):
+                 degrade=False, obstacle_advisory=False, survey=None, goto=None):
         self.model = Model(exe, *extra)
         self.dev = PtyDevice(self.model.master)
         # the operating rate guard (D5 3.11, rho 0.001): the model MCU runs on the host's monotonic clock, so its rate
@@ -164,7 +164,7 @@ class Run:
         self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile,
                            rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade, survey=survey,
                            # the harness keeps plan 2.6's obstacle stop unless a test asks for the 2026-12-08 advisory
-                           obstacle_advisory=obstacle_advisory)
+                           obstacle_advisory=obstacle_advisory, goto=goto)
         # this harness is not real time: on a loaded CI node its own cycles can run late three times in a second and
         # stop the armed truck as loop_slow (D5 3.12) -- a test artefact; loop_slow has its own unit tests
         self.b.core.loop_slow_count = HARNESS_LOOP_SLOW_OFF
@@ -757,6 +757,68 @@ def test_the_cli_refuses_half_a_map_bundle_setup(tmp_path, capsys):
     assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), "--map-bundle", str(tmp_path),
                     "--map-start", "0,0"]) == 2
     assert "three finite" in capsys.readouterr().err
+
+
+def test_the_loose_link_odometry_is_the_drive_maps_alone():
+    """The lead's pin (PR-BC): only a session with --drive-map turns the permit's odometry on the steering table's
+    wheel; without it the permit keeps the rigid reading it always had."""
+    feed = CastFeed([])
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps)
+    assert permit.steer_link is None and permit._through_link(0.2)[0] == 0.2
+    core = SimpleNamespace(link_band=None)
+    assert tb.goto_permit_link(None, permit, bscan_t.VEH, core) is False and permit.steer_link is None
+    assert core.link_band is None
+    assert tb.goto_permit_link({"map_id": "m"}, permit, bscan_t.VEH, core) is True and permit.steer_link is not None
+    assert permit._through_link(0.2)[0] != 0.2  # the table's wheel, not the motor
+    lo, hi = core.link_band(math.radians(15.29))  # both arc checks cover the wheels behind the link (Codex BC r1 P1-4)
+    assert 0.1 < lo < hi < 0.3
+
+
+def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_bound():
+    """Codex BC r2 P1-3: while the goto client holds the truck the overspeed stop is judging teleop's (the vehicle
+    limit); the operator's own DEGRADE bound comes back when it gives the truck back."""
+    from forklift_core.safety.arbiter import ArbiterConfig
+    from forklift_core.live import real_teleop as rtl
+    from forklift_core.safety.teleop_drive import TeleopLimits
+
+    def rt_limits(cap):
+        return rtl.uncapped_teleop_limits(TeleopLimits(), cap)
+
+    strict = {"on": True}
+    goto = SimpleNamespace(step=lambda now, arb: None, strict=lambda arb: strict["on"], events=[])
+    own, judging = rt_limits(1.016), rt_limits(0.3)
+    arb = SimpleNamespace(config=ArbiterConfig(teleop_limits=own), drive=SimpleNamespace(limits=own))
+    br = SimpleNamespace(goto=goto, arbiter=arb, goto_strict=False, core=SimpleNamespace(strict=False, limit_mps=1.27),
+                         overspeed_mps=1.27, strict_overspeed_mps=0.5, limits=own, strict_limits=judging,
+                         scan_permit=None, record=None, _goto_ev=0)
+    tb.Bridge._goto_step(br, 1_000_000_000)
+    assert br.core.strict and br.core.limit_mps == 0.5
+    # the command cap too: the obstacle checks run at it (Codex BC r2 P1-3; DEGRADE's 1.016 m/s stop arc, HIL)
+    assert arb.config.teleop_limits is judging and arb.drive.limits is judging
+    strict["on"] = False
+    tb.Bridge._goto_step(br, 2_000_000_000)
+    assert not br.core.strict and br.core.limit_mps == 1.27
+    assert arb.config.teleop_limits is own and arb.drive.limits is own
+
+
+def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys):
+    """Drive to a spot (plan D7): its map needs the scan permit, a readable drive_map/1 file and no second map."""
+    dm = tmp_path / "drive_map.json"
+    dm.write_text(json.dumps({"format": "drive_map/1", "bundle": "b", "map_id": "m", "zone": [-1, 4, -1, 3],
+                              "start_pose": [0.34, 0.0, 0.0]}))
+    sock = str(tmp_path / "s.sock")
+    assert tb.main(["--device", "pty", "--drive-map", str(dm)]) == 2
+    assert "needs the scan permit" in capsys.readouterr().err
+    assert tb.main(["--device", "pty", "--scan-socket", sock, "--drive-map", str(dm), "--map-bundle", "x",
+                    "--map-start", "0,0,0"]) == 2
+    assert "not with --map-bundle" in capsys.readouterr().err
+    assert tb.main(["--device", "pty", "--scan-socket", sock, "--drive-map", str(dm), "--profile", "p.yaml",
+                    "--record", str(tmp_path / "rec")]) == 2
+    assert "takes no --profile" in capsys.readouterr().err  # its ratios would turn the client's zeros into a drive
+    dm.write_text("{}")
+    assert tb.main(["--device", "pty", "--scan-socket", sock, "--drive-map", str(dm)]) == 2
+    assert "not a drive_map/1" in capsys.readouterr().err
 
 
 def test_the_camera_picture_turning_off_mid_drive_leaves_the_drive_and_tells_the_operator(run):

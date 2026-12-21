@@ -1,0 +1,261 @@
+"""Drive-to-spot plan D5 (docs/plans/2026-12-22-drive-to-spot.md): the bridge's goto session with the real arbiter --
+who may report, when the truck may be handed over, the pressing page's watch, and how a goal ends."""
+
+import itertools
+
+import pytest
+
+from forklift_core.live.goto_session import GotoSession
+from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
+
+EPOCH = 7
+TOKEN = "s3cret"
+
+
+def setup():
+    counter = itertools.count(1)
+    a = Arbiter(EPOCH, ArbiterConfig(lease_timeout_s=1.0, command_max_age_s=1.0, goto_requests=True),
+                lambda: f"tok{next(counter)}")
+    s = GotoSession(map_id="m1", zone=(-1.0, 7.0, -2.5, 2.5), child_token=TOKEN)
+    a.goto_request = lambda kind, msg, now, cid: s.request(kind, msg, now, cid, a)
+    a.goto_handoff_ok = lambda cid: s.handoff_ok(cid, a)  # as the bridge wires it
+    a.goto_taker_ok = lambda cid: s.taker_ok(cid, a)
+    a.goto_watch = s.watch
+    a.connect("page", 0.0)
+    a.connect("child", 0.0)
+    rid = itertools.count(1)
+
+    def send(client, kind, now=0.0, **f):
+        lease = a.lease.lease_id if a.lease is not None and a.lease.client_id == client else None
+        return a.handle(client, {"t": kind, "request_id": f"r{next(rid)}", "session_epoch": EPOCH,
+                                 "lease_id": lease, "control_gen": a.control_gen, **f}, now)
+    return a, s, send
+
+
+def localized(send, now=0.0, **f):
+    return send("child", "goto_localize", now, child_token=TOKEN, map_id="m1", status="accepted",
+                pose=[1.0, 0.0, 0.0], in_zone=True, **f)
+
+
+def test_only_the_token_is_the_goto_client():
+    a, s, send = setup()
+    assert send("page", "goto_localize", status="accepted", child_token="guess")["reason"] == "not_goto_client"
+    assert localized(send)["t"] == "ack" and s.child == "child" and s.view()["ready"]
+
+
+def test_the_handover_needs_a_goal_a_localized_client_and_its_snap():
+    a, s, send = setup()
+    send("page", "lease_request")
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")["t"] == "ack"
+    assert not s.handoff_ok()  # no localization, no snap
+    localized(send)
+    assert not s.handoff_ok()
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked",
+                          "path": [[1.0, 0.0], [4.0, 0.0]]})
+    assert s.handoff_ok() and s.view()["snap"]["path"] == [[1.0, 0.0], [4.0, 0.0]]
+    assert send("page", "lease_release", handoff="goto")["t"] == "ack" and a.handoff == "goto"
+    reply = send("child", "lease_request", handoff="goto")
+    assert reply["t"] == "ack" and a.lease_handoff == "goto" and s.strict(a)
+
+
+def test_a_goal_moved_far_needs_the_second_press():
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.8, 0.0], "moved_m": 0.8, "reason": "moved"})
+    assert s.view()["snap"]["confirm"] and not s.handoff_ok()
+    # a confirm binds to the snap the page showed: another pose, or none, confirms nothing (Codex BC r1 P1-3)
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", confirm=True)["reason"] == "stale_snap"
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", confirm=True,
+                snap_pose=[4.0, 0.7, 0.0])["reason"] == "stale_snap"
+    assert not s.handoff_ok()
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", confirm=True, snap_pose=[4.0, 0.8, 0.0])
+    assert s.handoff_ok()
+    # a goal id is used once: the same id with new coordinates is refused, not a new goal under the old snap
+    assert send("page", "goto_set", goal=[5.0, 0.0], yaw=None, goal_id="g1")["reason"] == "goal_id_used"
+
+
+def test_a_stale_snap_for_an_older_goal_does_not_count():
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    assert s.snap is None and not s.handoff_ok()
+
+
+def handed(a, s, send):
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    send("page", "lease_release", 0.1, handoff="goto")
+    send("child", "lease_request", 0.1, handoff="goto")
+    assert s.step(0.1, a) is None and s.goal.handed
+
+
+def test_the_status_is_the_goto_lease_holders_and_names_the_goal():
+    a, s, send = setup()
+    assert send("child", "goto_status", child_token=TOKEN, phase="driving", goal_id="g1")["reason"] == "no_goto_lease"
+    handed(a, s, send)
+    assert send("child", "goto_status", 0.2, child_token=TOKEN, phase="driving", goal_id="zz")["reason"] == "invalid"
+    r = send("child", "goto_status", 0.2, child_token=TOKEN, phase="driving", goal_id="g1", remaining_m=2.5,
+             path=[[1, 0], [2, 0]])
+    assert r["t"] == "ack" and s.view()["status"]["remaining_m"] == 2.5
+
+
+def test_the_watch_lost_or_the_page_gone_stops_the_truck():
+    a, s, send = setup()
+    handed(a, s, send)
+    a.handle("page", {"t": "goto_watch", "session_epoch": EPOCH, "goal_id": "g1"}, 0.8)
+    assert s.step(1.5, a) is None
+    assert s.step(1.9, a) == "goto_watch_lost" and s.goal is None and s.ended["reason"] == "goto_watch_lost"
+    a2, s2, send2 = setup()
+    handed(a2, s2, send2)
+    a2.disconnect("page", 0.2)
+    assert s2.step(0.2, a2) == "goto_page_gone"
+
+
+def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_phase():
+    a, s, send = setup()
+    handed(a, s, send)
+    send("page", "stop", 0.3, source="console")
+    assert a.lease is None
+    s.step(0.3, a)
+    assert s.goal is None and s.ended["end"] == "stopped"
+    a2, s2, send2 = setup()
+    handed(a2, s2, send2)
+    send2("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.06)
+    send2("child", "lease_release", 0.5)
+    s2.step(0.5, a2)
+    assert s2.goal is None and s2.ended == {"goal_id": "g1", "end": "arrived", "reason": None, "error_m": 0.06,
+                                            "warning": None}
+
+
+def test_no_new_goal_while_the_truck_is_handed_over():
+    a, s, send = setup()
+    handed(a, s, send)
+    a.connect("page", 0.2)
+    assert send("page", "lease_request", 0.2)["reason"] == "no_lease"
+
+
+@pytest.mark.parametrize("bad", [{"goal": [1.0], "goal_id": "g"}, {"goal": [1.0, 2.0], "goal_id": ""},
+                                 {"goal": [1.0, float("nan")], "goal_id": "g"},
+                                 {"goal": [1.0, 2.0], "goal_id": "g", "yaw": "east"}])
+def test_a_bad_goal_is_invalid(bad):
+    a, s, send = setup()
+    send("page", "lease_request")
+    assert send("page", "goto_set", **bad)["reason"] == "invalid"
+
+
+def test_a_client_of_another_map_or_another_connection_is_not_the_goto_client():
+    """Codex BC r1 P1-1: the token binds the client to its connection and the bridge's map; a new connection under
+    its client id is no taker until it shows the token again."""
+    a, s, send = setup()
+    assert send("child", "goto_localize", child_token=TOKEN, map_id="other", status="accepted")["reason"] == "wrong_map"
+    localized(send)
+    assert s.taker_ok("child", a)
+    a.connect("child", 0.1, conn_id="c2")  # a new connection with the same client id
+    assert not s.taker_ok("child", a)
+    localized(send, 0.2)
+    assert s.taker_ok("child", a)
+
+
+def test_the_handover_is_the_setting_pages_and_no_stop_since():
+    """Codex BC r1 P1-2 / P2-10: released by another page, or after a STOP, the release hands nothing over; while the
+    truck is being handed over only the page that handed it takes the lease back plainly."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    assert not s.handoff_ok("other", a) and s.handoff_ok("page", a)
+    send("page", "stop", 0.1, source="console")
+    assert not s.handoff_ok("page", a)  # the STOP is counted before the step ends the goal
+    a2, s2, send2 = setup()
+    send2("page", "lease_request")
+    send2("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send2, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    send2("page", "lease_release", 0.1, handoff="goto")
+    assert a2.handoff == "goto"
+    a2.connect("third", 0.1)
+    assert send2("third", "lease_request", 0.1)["reason"] == "goto_handoff"
+    assert send2("page", "lease_request", 0.1)["t"] == "ack"  # the page that handed it over takes it back
+
+
+def test_the_pressing_page_reconnected_is_gone():
+    a, s, send = setup()
+    handed(a, s, send)
+    a.connect("page", 0.2, conn_id="new")  # a reload: the same client id on a new connection
+    assert s.step(0.2, a) == "goto_page_gone"
+
+
+def test_no_handover_before_both_wheel_encoders_are_measured():
+    """Codex BC r1 P1-5: the strict permit gives the client no speed on an unmeasured wheel; until a DEGRADE session
+    has seen both MTs turn, the page shows why and the truck is not handed over."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    s.wheels_ok = lambda: False
+    assert not s.handoff_ok() and s.view()["ready"] is False and s.view()["wheels_ok"] is False
+    s.wheels_ok = lambda: True
+    assert s.handoff_ok() and s.view()["ready"]
+
+
+def test_the_handing_page_takes_the_truck_back_only_on_its_own_connection():
+    """Codex BC r2 P1-1: a new connection under the handing page's id (a reload) is not the page that handed over."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    send("page", "lease_release", 0.1, handoff="goto")
+    a.connect("page", 0.1, conn_id="reload")
+    assert send("page", "lease_request", 0.1)["reason"] == "goto_handoff"
+
+
+def test_only_the_setting_page_confirms_and_a_new_spot_needs_a_new_press():
+    """Codex BC r2 P1-2: another page cannot confirm (and so take over) a goal it did not set; a confirmed snap that
+    moves to another spot is no longer confirmed."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1")
+    send("page", "lease_release")
+    localized(send, snap={"goal_id": "g1", "pose": [4.8, 0.0, 0.0], "moved_m": 0.8, "reason": "moved"})
+    a.connect("other", 0.0)
+    send("other", "lease_request")
+    reply = send("other", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", confirm=True, snap_pose=[4.8, 0.0, 0.0])
+    assert reply["reason"] == "not_goal_setter" and not s.handoff_ok("other", a)
+    send("other", "lease_release")
+    send("page", "lease_request")
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", confirm=True,
+                snap_pose=[4.8, 0.0, 0.0])["t"] == "ack"
+    assert s.handoff_ok("page", a)
+    localized(send, snap={"goal_id": "g1", "pose": [5.7, 0.0, 0.0], "moved_m": 1.7, "reason": "moved"})
+    assert not s.handoff_ok("page", a) and s.view()["snap"]["confirm"]
+
+
+def test_a_goto_client_gone_before_it_took_the_truck_ends_the_handover():
+    """Codex BC r2 P1-9: nobody would take the truck -- not ready, and a pending handover ends (the STOP clears it)."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    send("page", "lease_release", 0.1, handoff="goto")
+    assert a.handoff == "goto"
+    a.disconnect("child", 0.2)
+    assert not s.handoff_ok("page", a)
+    s.watch("page", {"t": "goto_watch"}, 0.2)
+    assert s.step(0.2, a) == "goto_client_gone" and s.view()["ended"]["reason"] == "goto_client_gone"
+
+
+def test_a_goto_client_gone_before_the_release_keeps_the_lease_and_shows_not_ready():
+    """Codex BC r3 P1-1: the client dropped after its snap and before the page's release -- the card is not ready and
+    the goto release is refused with the lease kept (no plain release a third page could take)."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    assert s.view(a)["ready"] and s.view(a)["handoff_ok"]
+    a.disconnect("child", 0.1)
+    v = s.view(a)
+    assert v["child"] is False and not v["ready"] and not v["handoff_ok"]
+    assert send("page", "lease_release", 0.1, handoff="goto")["reason"] == "goto_not_ready"
+    assert a.lease is not None and a.lease.client_id == "page" and a.handoff is None

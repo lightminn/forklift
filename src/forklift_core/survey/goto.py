@@ -1,0 +1,373 @@
+"""Drive to a spot clicked on the survey map (docs/plans/2026-12-22-drive-to-spot.md D1-D4): the map as the planner's
+grid and the standing matcher's frozen reference, the goal snapped to the nearest pose the truck can stand at and plan
+to, and the rear encoders' odometry. No new planner and no new tracker: the existing ``plan_hybrid_astar`` plans,
+``RearAxlePathTracker`` follows (in the client).
+
+Frames: everything here is the survey map's frame (map <- rear axle), the bundle grid's own (rows = y)."""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
+from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
+from forklift_core.planning.hybrid_astar import (
+    PlannerConfig,
+    PlanResult,
+    plan_hybrid_astar,
+)
+
+OCCUPIED_MIN = 50  # a bundle cell at or above this is a wall (the grid holds -1 unknown, 0..100)
+ARRIVE_M = 0.15  # plan D4: the arrival tolerance
+ARRIVE_RAD = math.radians(8.0)
+SNAP_STEP_M = 0.1  # plan D4: the rings the goal is moved out along
+SNAP_MAX_M = 3.0
+SNAP_CONFIRM_M = 0.5  # a goal moved farther than this is shown and needs a second press (plan D4, agy 9)
+SNAP_BUDGET_S = 8.0  # all candidates' planning together (Codex r2 P2; 5 s in the plan, raised once measured: one
+# plan round a block takes 2-3 s on the laptop)
+SNAP_TRY_S = 3.0  # one candidate's search at most
+REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
+SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
+SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
+# exhausts itself (a goal 1 mm inside it took 18,944 expansions, 20 s, and no path)
+
+
+@dataclass(frozen=True)
+class DriveMap:
+    """A built survey map for driving: the bundle grid (int8, rows = y, -1 unknown, 0..100), its origin (x, y, yaw;
+    yaw 0) and cell size, and the survey zone (x0, x1, y0, y1) every path and goal stays inside (plan D8: the build
+    may erase outside it)."""
+
+    data: np.ndarray
+    origin: tuple
+    resolution_m: float
+    zone: tuple
+    map_id: str = ""
+
+    def __post_init__(self):
+        d = np.asarray(self.data)
+        if d.ndim != 2 or not d.size:
+            raise ValueError("drive map: a 2-D grid")
+        if abs(float(self.origin[2])) > 1e-9:
+            raise ValueError("drive map: a rotated grid origin is not supported")
+        x0, x1, y0, y1 = (float(v) for v in self.zone)
+        if not (x1 > x0 and y1 > y0):
+            raise ValueError("drive map: an empty zone")
+
+    def wall_points(self) -> np.ndarray:
+        """The occupied cells' centres (the frozen reference of the standing match, plan D1)."""
+        rows, cols = np.nonzero(np.asarray(self.data) >= OCCUPIED_MIN)
+        r = float(self.resolution_m)
+        return np.column_stack((self.origin[0] + (cols + 0.5) * r, self.origin[1] + (rows + 0.5) * r))
+
+    def grid(self) -> OccupancyGrid:
+        """The planner's cells: walls, unknown and everything outside the zone blocked (plan D4: the planner's own
+        OccupancyGrid takes nothing it is not told as occupied)."""
+        d = np.asarray(self.data)
+        r = float(self.resolution_m)
+        blocked = (d >= OCCUPIED_MIN) | (d < 0)
+        h, w = d.shape
+        cx = self.origin[0] + (np.arange(w) + 0.5) * r
+        cy = self.origin[1] + (np.arange(h) + 0.5) * r
+        x0, x1, y0, y1 = (float(v) for v in self.zone)
+        outside = (cy[:, None] < y0) | (cy[:, None] > y1) | (cx[None, :] < x0) | (cx[None, :] > x1)
+        return OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
+
+    def bounds(self) -> Bounds:
+        x0, x1, y0, y1 = (float(v) for v in self.zone)
+        return Bounds(x0, x1, y0, y1)
+
+
+@dataclass
+class Snap:
+    """Where the truck will go for a click: ``pose`` None when nothing within reach can be planned to."""
+
+    pose: tuple | None
+    moved_m: float
+    reason: str  # "as_clicked" | "moved" | "no_spot" | "no_path" | "timeout"
+    plan: PlanResult | None = None
+    confirm: bool = False  # moved over SNAP_CONFIRM_M: shown, a second press goes
+    tried: int = 0
+
+
+def near_blocked(occ: np.ndarray, radius_cells: float) -> np.ndarray:
+    """Cells with a blocked cell's centre nearer than ``radius_cells`` (outside the grid is open) -- the exact
+    Euclidean test, in NumPy alone (the installs name no SciPy, Codex BC r1 P2-18)."""
+    out = np.zeros_like(occ, dtype=bool)
+    n = int(math.ceil(radius_cells))
+    nx, ny = occ.shape
+    for di in range(-n, n + 1):
+        for dj in range(-n, n + 1):
+            if di * di + dj * dj >= radius_cells * radius_cells:
+                continue
+            src = occ[max(0, -di):nx - max(0, di), max(0, -dj):ny - max(0, dj)]
+            out[max(0, di):nx - max(0, -di), max(0, dj):ny - max(0, -dj)] |= src
+    return out
+
+
+def reach_field(dmap: DriveMap, start_xy: tuple, body_m: float) -> np.ndarray:
+    """Free-space path length (m) from the start to every cell, over the cells at least ``body_m`` from a blocked one
+    (the truck's half width and clearance): inf where the truck's middle cannot get. A cheap order for the snap's
+    candidates -- the planner itself still decides (plan D4)."""
+    from collections import deque  # noqa: PLC0415
+
+    g = dmap.grid()
+    occ = np.asarray(g.occupied)  # (nx, ny)
+    r = float(g.resolution_m)
+    room = ~near_blocked(occ, body_m / r)
+    nx, ny = occ.shape
+    dist = np.full(occ.shape, np.inf)
+    i0, j0 = int((start_xy[0] - g.origin_x_m) / r), int((start_xy[1] - g.origin_y_m) / r)
+    if not (0 <= i0 < nx and 0 <= j0 < ny):
+        return dist
+    # the start's own cell is let in even when it is tight (the truck stands there)
+    room[i0, j0] = True
+    dist[i0, j0] = 0.0
+    q = deque([(i0, j0)])
+    steps = ((1, 0, r), (-1, 0, r), (0, 1, r), (0, -1, r), (1, 1, r * 1.41421356), (1, -1, r * 1.41421356),
+             (-1, 1, r * 1.41421356), (-1, -1, r * 1.41421356))
+    while q:  # a label-correcting pass: 8-connected, cheap enough on a site grid
+        i, j = q.popleft()
+        d = dist[i, j]
+        for di, dj, c in steps:
+            a, b = i + di, j + dj
+            if 0 <= a < nx and 0 <= b < ny and room[a, b] and d + c < dist[a, b] - 1e-9:
+                dist[a, b] = d + c
+                q.append((a, b))
+    return dist
+
+
+def _arrival_heading(field: np.ndarray, dmap: DriveMap, x: float, y: float) -> float | None:
+    """The direction the free-space route arrives at (x, y) from: down the reach field's gradient, reversed."""
+    g = dmap.grid()
+    r = float(g.resolution_m)
+    i, j = int((x - g.origin_x_m) / r), int((y - g.origin_y_m) / r)
+    best = None
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            a, b = i + di, j + dj
+            if (di or dj) and 0 <= a < field.shape[0] and 0 <= b < field.shape[1] and np.isfinite(field[a, b]):
+                if best is None or field[a, b] < field[best]:
+                    best = (a, b)
+    if best is None:
+        return None
+    return math.atan2(j - best[1], i - best[0])
+
+
+def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
+              yaw: float | None, *, clearance_m: float | None = None, budget_s: float = SNAP_BUDGET_S,
+              plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
+    """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
+    unknown and the zone's edge, SNAP_EXTRA_M more) and a path reaches it, else the nearest such pose along rings of
+    SNAP_STEP_M out to SNAP_MAX_M. A dragged heading is kept exactly; a plain click (``yaw`` None) tries the heading
+    the free-space route arrives with, its reverse, the truck's own, then 8 directions. Candidates are ordered by
+    moved distance plus a quarter of that route's length; the planner runs on them in that order (at most ``max_plans``, all sharing
+    ``budget_s``) and the first path wins. Running out of time is "timeout", never "no path"; a spot no free-space
+    route reaches is not planned at all."""
+    grid, bounds = dmap.grid(), dmap.bounds()
+    margin = (planner.clearance_m if clearance_m is None else float(clearance_m)) + SNAP_EXTRA_M
+    checker = make_checker((), footprint, bounds, grid)
+    field = reach_field(dmap, start, footprint.half_width_m + planner.clearance_m)
+    r = float(grid.resolution_m)
+
+    def reach(x, y):
+        i, j = int((x - grid.origin_x_m) / r), int((y - grid.origin_y_m) / r)
+        ok = 0 <= i < field.shape[0] and 0 <= j < field.shape[1]
+        return field[i, j] if ok else math.inf
+
+    deadline = clock() + float(budget_s)
+    cx, cy = float(click_xy[0]), float(click_xy[1])
+    cands, any_spot = [], False
+    for ring in range(int(round(SNAP_MAX_M / SNAP_STEP_M)) + 1):
+        rad = ring * SNAP_STEP_M
+        pts = [(cx, cy)] if ring == 0 else [
+            (cx + rad * math.cos(a), cy + rad * math.sin(a))
+            for a in np.linspace(0, 2 * math.pi, max(8, int(round(2 * math.pi * rad / SNAP_STEP_M))), endpoint=False)]
+        for x, y in pts:
+            d = reach(x, y)
+            if yaw is not None:
+                heads = [float(yaw)]
+            else:
+                arr = _arrival_heading(field, dmap, x, y) if math.isfinite(d) else None
+                heads = ([arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [
+                    k * math.pi / 4 for k in range(8)]
+            for k, h in enumerate(heads):
+                if checker.free((x, y, h), margin):
+                    any_spot = True
+                    if math.isfinite(d):
+                        cands.append((ring, d, k, (x, y, math.remainder(h, 2 * math.pi))))
+        if len(cands) >= 8 * max_plans:
+            break
+    # nearest to the click first, the route's length a quarter as much: a pose 0.1 m nearer that needs a loop round
+    # a block loses to one beside the way (moved + REACH_WEIGHT x route), then the heading's rank
+    cands.sort(key=lambda c: (round(c[0] * SNAP_STEP_M + REACH_WEIGHT * c[1], 3), c[2]))
+    tried, timed_out, any_timeout, done = 0, False, False, []
+    for ring, _, _, pose in cands:
+        if tried >= max_plans:
+            break
+        # one plan per neighbourhood: a pose the search could not close on has neighbours it cannot either (three
+        # poses 0.1 m apart east of a block each spent the whole budget)
+        if any(math.hypot(pose[0] - p[0], pose[1] - p[1]) < SNAP_SPACING_M
+               and abs(math.remainder(pose[2] - p[2], 2 * math.pi)) < 0.3 for p in done):
+            continue
+        now = clock()
+        if now >= deadline:
+            timed_out = True
+            break
+        tried += 1
+        done.append(pose)
+        res = plan(Pose2D(*start), Pose2D(*pose), (), footprint, bounds, planner, occupancy=grid,
+                   deadline=min(deadline, now + SNAP_TRY_S))
+        if res.success:
+            moved = math.hypot(pose[0] - cx, pose[1] - cy)
+            return Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M,
+                        tried=tried)
+        if res.status == "timeout":
+            any_timeout = True  # a candidate the search did not close on in its share: not "no path" (P2-17)
+            if clock() >= deadline:
+                timed_out = True
+                break
+    if timed_out or any_timeout or (tried and clock() >= deadline):
+        return Snap(None, 0.0, "timeout", tried=tried)
+    return Snap(None, 0.0, "no_path" if any_spot else "no_spot", tried=tried)
+
+
+GOTO_YAW_BIN_RAD = math.radians(5.0)  # plan D3 after PR-A: 10 deg bins found no turn in a 6 x 3.5 m room
+PLAN_SHARE = 0.84  # the plan's share of the sure-reach curvature; the tracker keeps the rest (PR-A, Codex A r3)
+
+
+def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: float = 0.10,
+                 max_expansions: int = 20000) -> tuple[PlannerConfig, float]:
+    """The planner the goto client plans with and the tracker's curvature limit (plan D3/D6): the curvature the
+    steering table surely reaches at +-``q_max_rad`` (``steer_link.reach_curvature``: the weaker side less the table's
+    uncertainty) is the tracker's; the plan takes PLAN_SHARE of it, on 5 deg heading bins."""
+    from forklift_core.plant.steer_link import reach_curvature  # noqa: PLC0415
+
+    track_k = reach_curvature(link, float(q_max_rad), float(wheelbase_m))
+    cfg = PlannerConfig(curvature_limit_inv_m=PLAN_SHARE * track_k, clearance_m=float(clearance_m),
+                        max_expansions=int(max_expansions), primitive_length_m=0.5,
+                        obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
+                        yaw_resolution_rad=GOTO_YAW_BIN_RAD)
+    return cfg, track_k
+
+
+@dataclass
+class Localized:
+    """``localize``'s answer: the seed that held (None: none did), its match, and every (seed, match) tried."""
+
+    seed: str | None
+    result: object | None
+    tried: list = field(default_factory=list)
+
+
+def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> Localized:
+    """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
+    the rear axle); the first accepted is committed and named. None held: nothing committed -- the operator places
+    the truck on the map (or moves it to the start) and it is tried again. ``commit`` False: the caller commits once
+    it checked the truck stood still meanwhile (Codex BC r2 P1-8)."""
+    tried = []
+    for name, pose in seeds:
+        res = matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False)
+        tried.append((name, res))
+        if res.status == "accepted":
+            if commit:
+                matcher.commit(res)
+            return Localized(name, res, tried)
+    return Localized(None, None, tried)
+
+
+def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:
+    """Plan D4: within 0.15 m, and 8 deg when the goal was given a heading."""
+    if math.hypot(pose[0] - goal[0], pose[1] - goal[1]) > ARRIVE_M:
+        return False
+    return not goal_has_heading or abs(math.remainder(pose[2] - goal[2], 2 * math.pi)) <= ARRIVE_RAD
+
+
+@dataclass
+class WheelOdometry:
+    """Plan D2: the rear encoders' odometry -- distance the wheels' mean, heading their difference over the track --
+    integrated in a local frame from the first reading. ``update`` returns False (and keeps the pose) when a count
+    jumps more than ``max_step_m`` (a restart or a wrap the caller missed)."""
+
+    track_m: float
+    max_step_m: float = 0.5
+    pose: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    distance_m: float = 0.0
+    _last: tuple | None = None
+
+    def update(self, left_m: float, right_m: float) -> bool:
+        cur = (float(left_m), float(right_m))
+        if self._last is None:
+            self._last = cur
+            return True
+        dl, dr = cur[0] - self._last[0], cur[1] - self._last[1]
+        self._last = cur
+        if abs(dl) > self.max_step_m or abs(dr) > self.max_step_m:
+            return False
+        ds, dpsi = (dl + dr) / 2.0, (dr - dl) / self.track_m
+        p = self.pose
+        p[0] += ds * math.cos(p[2] + dpsi / 2.0)
+        p[1] += ds * math.sin(p[2] + dpsi / 2.0)
+        p[2] = math.remainder(p[2] + dpsi, 2 * math.pi)
+        self.distance_m += abs(ds)
+        return True
+
+
+@dataclass
+class WheelCountPose:
+    """Plan D2 on the bridge: ``WheelOdometry`` fed from the STATE's wheel counts -- both wheels trusted at both ends
+    of the interval, one boot, MCU time increasing. Anything else restarts it (``restarts`` + 1, no pose until the
+    next STATE gives a reference): the goto client composes only within one ``restarts``."""
+
+    track_m: float
+    wheel_radius_m: tuple
+    counts_per_wheel_rev: tuple
+    restarts: int = 0
+    _odo: WheelOdometry | None = None
+    _ref: tuple | None = None  # (boot, mcu_time_us, count_left, count_right)
+    _stamp_s: float | None = None
+    _has_step: bool = False
+
+    def _restart(self) -> None:
+        if self._ref is not None or self._odo is not None:
+            self.restarts += 1
+        self._ref, self._odo, self._has_step = None, None, False
+
+    def update(self, *, boot_id: int, mcu_time_us: int, count_left: int, count_right: int, both_ok: bool,
+               stamp_s: float) -> None:
+        from forklift_core.mcu_link.messages import wheel_count_delta  # noqa: PLC0415
+
+        ref = self._ref
+        if ref is not None and boot_id == ref[0] and int(mcu_time_us) <= ref[1]:
+            return  # an old STATE (a reconnect's) changes nothing
+        if not both_ok or (ref is not None and boot_id != ref[0]):
+            self._restart()
+            if not both_ok:
+                return
+            ref = None
+        if ref is None:
+            self._ref = (boot_id, int(mcu_time_us), int(count_left), int(count_right))
+            self._odo = WheelOdometry(self.track_m)
+            self._odo.update(0.0, 0.0)
+            self._stamp_s = float(stamp_s)
+            return
+        dl = wheel_count_delta(int(count_left), ref[2]) * 2 * math.pi / self.counts_per_wheel_rev[0]
+        dr = wheel_count_delta(int(count_right), ref[3]) * 2 * math.pi / self.counts_per_wheel_rev[1]
+        self._ref = (boot_id, int(mcu_time_us), int(count_left), int(count_right))
+        o = self._odo
+        if not o.update(o._last[0] + dl * self.wheel_radius_m[0], o._last[1] + dr * self.wheel_radius_m[1]):
+            self._restart()
+            return
+        self._stamp_s, self._has_step = float(stamp_s), True
+
+    def view(self) -> dict | None:
+        """The state's ``odom_wheel`` (rear axle, its own frame from the last restart), or None before a first step."""
+        if self._odo is None or not self._has_step:
+            return None
+        x, y, yaw = self._odo.pose
+        return {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": self._stamp_s, "restarts": self.restarts,
+                "driven_m": self._odo.distance_m}
