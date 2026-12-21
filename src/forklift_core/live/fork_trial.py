@@ -400,7 +400,18 @@ def lateral_fits(result: FitResult, *, offset_m: float, yaw_deg: float, budget_m
     return abs(offset) + math.tan(yaw) * result.depth_line_m + budget <= result.m_eff_m + 1e-12
 
 
+def insert_gap_m(result: FitResult, *, offset_m: float, yaw_rad: float, depth_m: float | None = None,
+                 budget_m: float = 0.0) -> float | None:
+    """The room ``lateral_fits`` leaves: m_eff - |offset at the face| - tan|yaw| x the depth (the fit's depth line
+    unless given) - the budget, in metres; negative: a blade meets its wall. None when the fit is not ready or has no
+    m_eff (the C fit's ``gap_m`` and the hardware day's look, plan 2026-12-21 2.3 and 4.1)."""
+    if not result.ready or result.m_eff_m is None:
+        return None
+    depth = float(result.depth_line_m if depth_m is None else depth_m)
+    return float(result.m_eff_m) - abs(float(offset_m)) - math.tan(abs(float(yaw_rad))) * depth - float(budget_m)
+
+
 __all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "WALL_PROVENANCES", "YAW_MAX_DEG", "checked_blades", "depth_line_mm",
-           "FORK_PROVENANCES", "NOMINAL_REAL_FORK", "estimated_walls_m", "fit_warnings", "fork_growth_m", "fork_sha12", "judge", "lateral_fits", "max_reach_m", "nominal_corridor_m", "nominal_result",
+           "FORK_PROVENANCES", "NOMINAL_REAL_FORK", "estimated_walls_m", "fit_warnings", "fork_growth_m", "fork_sha12", "insert_gap_m", "judge", "lateral_fits", "max_reach_m", "nominal_corridor_m", "nominal_result",
            "offset_at_face_m", "outer_corner_m", "parse",
            "trial_centre_shift_m"]
