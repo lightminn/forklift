@@ -133,3 +133,18 @@ The permission core (`drive_permission.py`) is not changed.
 - Objects that entered the band after the survey and that the LiDAR never saw. The survey map is taken as true there,
   as the lead's rule accepts.
 - The planner side (it already plans on the survey map).
+
+## 5. Self-review and review rounds
+
+- Design, Codex (one thread), three rounds: 8 → 6 → 3 P1/P2. All of round 3 went into this plan: a hold or coast
+  voids the fix, `map_cells` on blocks, `released` measured against the source snapshot, and the cycles that count.
+- Implementation, where it differs from section 3:
+  - The OCCUPIED memory (`SeenMemory`) covers the layer's whole hall in the odometry frame. The published snapshots
+    are windows that move with the truck, so each window is placed by its own origin.
+  - The survey-obstacle case (UNKNOWN → OCCUPIED, block held, `map_cells`) is tested on the scan permit, not in the
+    HIL.
+  - "Unchanged after the screen takes the truck back" is shown in two places. On the scan permit, an
+    `enabled: false` twin with the same history gives the same answers once strict is off. The HIL also checks that
+    the fallback state is gone after the goto.
+  - A fix the session cannot read turns FREE off, as a refused look does.
+- Implementation review: section 6 lists the rounds.
