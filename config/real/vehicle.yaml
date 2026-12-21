@@ -12,14 +12,17 @@ chassis_model: ../../sim/models/dls08_measured/parameters.yaml
 wheel_counts:
   # Quadrature counts per *wheel* revolution, per side. Give exactly one of
   # {motor_counts_per_rev + gear_ratio} or {counts_per_wheel_rev} (the S2 measurement).
+  # Gear ratio 100: the user's decision of 2026-12-21, instead of the 80 estimate and of S2's ten hand turns. On the
+  # floor a straight run of 2.961 m by the counts (at 80) was 241 cm by the tape, the driven wheels measure 25 cm across,
+  # and one turned about 2.8 times. What is left over (the tape gives 98.3) goes into the effective radius (S8).
   left:
     motor_counts_per_rev: 4096  # MT6701 ABZ 1024 pulses/rev x 4; the chip's programmed resolution is checked in S2
     gear_ratio: 100.0
-    provenance: {source: tape_241cm_and_25cm_wheel_2026-12-21, measured: false, until: S2}
+    provenance: {source: user_confirmed_2026-12-21, measured: true, until: none}
   right:
     motor_counts_per_rev: 4096
     gear_ratio: 100.0
-    provenance: {source: tape_241cm_and_25cm_wheel_2026-12-21, measured: false, until: S2}
+    provenance: {source: user_confirmed_2026-12-21, measured: true, until: none}
 
 wheel_radius:
   # Effective rolling radius per side; null = the chassis model's nominal radius (provisional).
