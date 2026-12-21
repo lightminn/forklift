@@ -939,6 +939,9 @@ class TeleopBridge:
         # DEGRADE -- a judged obstacle is shown, the command cap stays; what cannot be judged still holds at 0
         self.survey_advisory = bool(survey_advisory) and not self.degrade
         self._advisories: dict[int, tuple[int | None, str]] = {}  # direction -> (cycle, reason) shown, not obeyed
+        # drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D6): True while the goto client drives -- the floor
+        # permit is obeyed as it answers (no advisory, an unjudgeable permit is 0); the bridge sets it each cycle
+        self.strict = False
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
@@ -1188,6 +1191,10 @@ class TeleopBridge:
             # the scan's judgement is left out: no scan source (the latch rules hold); the stops above the cap stay
             # (Codex item 20 r1 P2-2)
             lim, why = 0.0, "lidar_off"
+        if self.strict:
+            self._advisories.pop(direction, None)
+            self._permit_last = why
+            return lim, why
         if not self.degrade:
             if not self.survey_advisory:
                 return lim, why

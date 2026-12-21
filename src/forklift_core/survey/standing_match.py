@@ -82,6 +82,7 @@ class StandingMatcher:
         self._cells: set = set()
         self.driven_at_accept = 0.0
         self.counts = {"first": 0, "accepted": 0, "refused": 0}
+        self.frozen = False  # drive-to-spot plan D1: a reference preset from a built map never grows
 
     def rear_points(self, scans) -> np.ndarray:
         """The looks' scans ``[(ranges, angle_min_rad, angle_increment_rad[, rel]), ...]`` as points in the stand's
@@ -136,8 +137,17 @@ class StandingMatcher:
         """No accepted match for ``lost_m`` of path (the first look counts as one)."""
         return float(driven_m) - self.driven_at_accept >= self.cfg.lost_m
 
+    def preset(self, points) -> None:
+        """Drive-to-spot plan D1: a fixed reference (the built map's wall points, the map frame); accepted looks are
+        matched against it and never join it, and ``reset`` keeps it."""
+        self.reference, self._cells = np.zeros((0, 2)), set()
+        self._add(self._thin(np.asarray(points, dtype=float).reshape(-1, 2)))
+        self.frozen = True
+
     def reset(self) -> None:
-        """Forget the reference (the next look begins it again)."""
+        """Forget the reference (the next look begins it again); a preset one stays."""
+        if self.frozen:
+            return
         self.reference, self._cells = np.zeros((0, 2)), set()
 
     def commit(self, res: LookMatch) -> None:
@@ -146,7 +156,8 @@ class StandingMatcher:
         truck moved under (Codex r2 P2-1: a discarded answer had already changed the reference)."""
         self.counts[res.status] += 1
         if res.status in ("first", "accepted") and res.points is not None:
-            self._add(transform_points(res.points, res.rear))
+            if not self.frozen:
+                self._add(transform_points(res.points, res.rear))
             self.driven_at_accept = float(res.driven_m)
 
     def look(self, believed_rear: tuple, scans, driven_m: float, *, commit: bool = True) -> LookMatch:

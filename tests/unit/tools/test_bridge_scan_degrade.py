@@ -445,3 +445,47 @@ def test_a_wheel_back_after_both_were_missing_references_and_integrates_the_next
     w.dstep(1, speed=0.1, duty=(400, 400))
     assert w.permit.breaks == breaks and w.permit.odo_reason is None
     assert w.permit.pose[0] - x0 == pytest.approx(0.002, abs=0.0015)
+
+
+def test_the_wheel_pose_follows_both_encoders_and_restarts_when_one_goes():
+    """Drive-to-spot plan D2: ``odom_wheel`` from the rear encoders alone (the steering's reading does not enter it);
+    one MT missing ends it (restart) while the steering odometry goes on on the other wheel."""
+    w = DWorld()
+    w.dstep(25, speed=0.1, duty=(400, 400))
+    v0 = w.permit.wheel_pose.view()
+    assert v0 is not None and v0["yaw_rad"] == pytest.approx(0.0, abs=1e-9)
+    w.parts = {"steering_unknown": True, "mt_missing": (False, False)}
+    w.dstep(25, speed=0.1, duty=(400, 400))
+    v1 = w.permit.wheel_pose.view()
+    assert v1["restarts"] == v0["restarts"] and v1["x_m"] - v0["x_m"] == pytest.approx(0.05, abs=0.003)
+    w.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w.frozen = {1}
+    w.dstep(5, speed=0.1, duty=(400, 400))
+    assert w.permit.wheel_pose.view() is None and w.permit.wheel_pose.restarts == v0["restarts"] + 1
+
+
+def test_with_the_link_the_odometry_turns_on_the_wheel_the_table_holds():
+    """Drive-to-spot plan D3/D6: ``set_link`` feeds the odometry the steering-map angle of the wheel the loose link's
+    play operator holds at the measured motor angle -- inside the band the wheel stays where it was; an unreadable
+    steering stays unreadable."""
+    import math
+
+    from forklift_core.plant import steer_link as sl
+
+    w = DWorld()
+    p = w.permit
+    link = sl.load()
+    p.set_link(link, 0.66)
+    curv = p.odo.cfg.steering.curvature
+
+    def wheel_of(q_eff):
+        return math.atan(curv(q_eff) * 0.66)
+
+    assert wheel_of(p._through_link(0.0)) == pytest.approx(link.branch(1, 0.0), abs=1e-6)  # starts on DOWN
+    up = p._through_link(0.3)
+    assert wheel_of(up) == pytest.approx(link.branch(0, 0.3), abs=1e-6)  # turned up: the up branch
+    back = p._through_link(0.25)  # a step back: the play operator's wheel (held inside the band)
+    assert wheel_of(back) == pytest.approx(link.step(link.branch(0, 0.3), 0.25), abs=1e-6)
+    assert math.isnan(p._through_link(math.nan))
+    p.set_link(None, 0.66)
+    assert p._through_link(0.2) == 0.2

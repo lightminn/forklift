@@ -1,0 +1,621 @@
+#!/usr/bin/env python3
+"""The goto client: drive the empty truck to a spot clicked on the survey map (docs/plans/2026-12-22-drive-to-spot.md
+D1-D5). A child of the teleop bridge (``--drive-map``), on its websocket like the page, known by the token the bridge
+gave it (``FORKLIFT_GOTO_TOKEN``, never on the command line).
+
+No new planner and no new tracker: ``plan_hybrid_astar`` plans on the map (walls, unknown and outside the zone
+blocked), tools/survey_tour.py's ``TourDriver`` follows the legs, through the ordinary teleop path and the bridge's
+permit (strict while this client holds the lease).
+
+- **Where the truck is** (D1, D2, D8): standing scans matched against the map's wall points (a frozen reference); the
+  first from the survey's seeds, every later one from the belief -- the last accepted match carried by the rear
+  encoders' pose (``odom_wheel``). A look every ``--look-m`` of path or ``--look-deg`` of turn, and before the
+  ``LOST_M`` budget without an accepted look runs out; three refused looks in a row, or the budget spent, hand the
+  truck back to the operator where it stands.
+- **The goal** (D4): the page's click snapped (``goto.snap_goal``) while the truck stands, sent back with the path; the
+  bridge lets the page hand the truck over only for that snap (a far move pressed twice).
+- **Steering** (D3): the wheel curvature the tracker wants turned into a motor angle by the steering table
+  (``steer_link.ClientSteer``), sent as the teleop curvature ratio of that angle on the vehicle's steering map.
+- **The end**: within 0.10 m / 6 deg of the goal on the belief after an accepted look (0.15 m / 8 deg is the promise),
+  the truck stands, PAUSED, the lease goes back; the status says arrived / failed and why.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import collections
+import json
+import math
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "tools"))
+
+TOKEN_ENV = "FORKLIFT_GOTO_TOKEN"
+ARRIVE_BELIEF_M, ARRIVE_BELIEF_RAD = 0.10, math.radians(6.0)  # PR-A: stop inside these for the 0.15 m / 8 deg promise
+LOST_M = 3.0  # plan D1: no accepted look over this much path hands the truck back
+LOOK_STAND_S = 0.5  # standing this long (three new states) before a look's scans count
+STATUS_EVERY_S = 0.5
+
+
+def compose(a, b):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], math.remainder(a[2] + b[2], 2 * math.pi))
+
+
+def invert(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (-c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2])
+
+
+def wheel_of(s):
+    """The state's rear-encoder pose (x, y, yaw, restarts, driven_m), or None."""
+    w = (s or {}).get("odom_wheel")
+    if not isinstance(w, dict) or w.get("x_m") is None:
+        return None
+    return float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"]), w.get("restarts"), float(w.get("driven_m") or 0.0)
+
+
+class Belief:
+    """map <- rear: the last accepted match's pose carried by the rear encoders (plan D1/D2). ``path_m`` sums the
+    encoders' path across their restarts (the matcher's budget); a restart since the match leaves no belief."""
+
+    def __init__(self) -> None:
+        self.corr = None  # map <- wheel odometry
+        self.restarts = None
+        self.path_m = 0.0
+        self._last = None  # (restarts, driven_m)
+        self.last = None  # the last belief pose given (the seed after an encoder restart)
+
+    def track(self, s) -> None:
+        w = wheel_of(s)
+        if w is None:
+            return
+        if self._last is not None and self._last[0] == w[3]:
+            self.path_m += max(0.0, w[4] - self._last[1])
+        self._last = (w[3], w[4])
+
+    def set(self, rear_map, s) -> bool:
+        w = wheel_of(s)
+        if w is None:
+            return False
+        self.corr, self.restarts = compose(tuple(rear_map), invert(w[:3])), w[3]
+        return True
+
+    def pose(self, s):
+        w = wheel_of(s)
+        if self.corr is None or w is None or w[3] != self.restarts:
+            return None
+        self.last = compose(self.corr, w[:3])
+        return self.last
+
+
+def read_drive_map(path) -> dict:
+    """``drive_map/1`` JSON (the hub writes it, plan D7): ``bundle`` (the survey bundle folder, relative to the file or
+    absolute), ``map_id``, ``zone`` [x0, x1, y0, y1] (the site record's order) and ``start_pose`` (map <- base_link, the build report's)
+    with an optional ``end_pose`` (the survey's last node, the same frame). Checked and returned with ``bundle``
+    resolved; ValueError on anything else."""
+    meta = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or meta.get("format") != "drive_map/1":
+        raise ValueError("not a drive_map/1 file")
+    folder = Path(str(meta.get("bundle") or ""))
+    if not folder.is_absolute():
+        folder = Path(path).resolve().parent / folder
+    zone = meta.get("zone")
+    if not (isinstance(zone, list) and len(zone) == 4 and all(isinstance(v, (int, float)) for v in zone)
+            and zone[0] < zone[1] and zone[2] < zone[3]):
+        raise ValueError("zone is [x0, x1, y0, y1]")
+    poses = {}
+    for key in ("start_pose", "end_pose"):
+        v = meta.get(key)
+        if v is None and key == "end_pose":
+            continue
+        if not (isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) and math.isfinite(x)
+                                                            for x in v)):
+            raise ValueError(f"{key} is [x, y, yaw]")
+        poses[key] = tuple(float(x) for x in v)
+    if not isinstance(meta.get("map_id"), str):
+        raise ValueError("map_id is the bundle's id")
+    return {**meta, "bundle": str(folder), "zone": [float(v) for v in zone], **poses}
+
+
+def load_drive_map(path, rear_offset_m: float):
+    """(DriveMap, seeds, meta): the bundle read and checked against the map id, the seeds as rear-axle poses (the
+    survey's start, then its end)."""
+    import teleop_site_map
+
+    from forklift_core.localization.start_reloc import rear_from_base
+    from forklift_core.survey.goto import DriveMap
+
+    meta = read_drive_map(path)
+    map_id, data, origin, res = teleop_site_map.read_bundle(meta["bundle"], meta["map_id"])
+    seeds = [(k.split("_")[0], rear_from_base(meta[k], rear_offset_m)) for k in ("start_pose", "end_pose") if k in meta]
+    return DriveMap(data, tuple(origin), float(res), tuple(meta["zone"]), map_id), seeds, meta
+
+
+class GotoClient:
+    def __init__(self, p, args, dmap, seeds, link, vehicle):
+        import numpy as np  # noqa: F401 -- loaded once here, not in the loop
+
+        from forklift_core.planning.geometry import Footprint
+        from forklift_core.plant.steer_link import ClientSteer
+        from forklift_core.survey import goto as G
+
+        self.p, self.args, self.dmap, self.seeds, self.vehicle = p, args, dmap, seeds, vehicle
+        self.G = G
+        self.token = os.environ.get(TOKEN_ENV, "")
+        self.footprint = Footprint(*args.footprint)
+        base = float(vehicle.steering.wheelbase_m)
+        q_max = math.radians(args.q_max_deg)
+        self.planner, self.track_k = G.goto_planner(link, q_max, wheelbase_m=base, clearance_m=args.clearance_m)
+        self.steer = ClientSteer(link, wheelbase_m=base, q_max_rad=q_max)
+        self.grid, self.bounds = dmap.grid(), dmap.bounds()
+        self.belief = Belief()
+        self.matcher = None
+        self.refused_row = 0
+        self.localized = False
+        self.snapped = {}  # goal_id -> the snap sent
+        self.save = None  # main's report writer
+        self.report = p.report
+        self.report.update(goto={"planner_curvature_inv_m": self.planner.curvature_limit_inv_m,
+                                 "track_curvature_inv_m": self.track_k, "q_max_deg": args.q_max_deg,
+                                 "looks": [], "goals": [], "warnings": []})
+
+    # ------------------------------------------------------------------ helpers
+    def state(self):
+        return self.p.state or {}
+
+    def standing(self, s=None):
+        return self.p.standing(s if s is not None else self.state())
+
+    def mount(self):
+        m = self.state().get("lidar_mount")
+        if isinstance(m, dict) and all(isinstance(m.get(k), (int, float)) for k in ("x_m", "y_m", "yaw_rad")):
+            return float(m["x_m"]), float(m["y_m"]), float(m["yaw_rad"])
+        return None
+
+    def mask(self):
+        m = (self.state().get("lidar_mount") or {}).get("self_mask_rad")
+        return [(float(a), float(b)) for a, b in m] if isinstance(m, list) else []
+
+    def in_zone(self, rear) -> bool:
+        from forklift_core.planning.grid_collision import make_checker
+
+        return make_checker((), self.footprint, self.bounds, None).free(tuple(rear), 0.0)
+
+    async def hold_zero(self):
+        if self.p.lease_id is not None:
+            await self.p.teleop(0.0, 0.0, True)
+
+    async def off_loop(self, fn):
+        """Run ``fn`` off the event loop with the truck held at zero meanwhile (as the explorer plans)."""
+        job = asyncio.get_running_loop().run_in_executor(None, fn)
+        while not job.done() and self.p.closed_code is None:
+            await self.hold_zero()
+            await asyncio.sleep(0.05)
+        return job.result() if job.done() else None
+
+    async def send(self, kind, **fields):
+        return await self.p.request(kind, child_token=self.token, **fields)
+
+    # ------------------------------------------------------------------ looks
+    async def stand_scans(self, limit=3, wait_s=3.0):
+        """Plan D2: the scans taken while the truck stands -- standing for LOOK_STAND_S over three new states, then the
+        scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
+        import numpy as np
+
+        p = self.p
+        since, seqs, stamp, w0 = None, set(), None, None
+        stop_by = time.monotonic() + 10.0
+        while time.monotonic() < stop_by and p.closed_code is None:
+            await self.hold_zero()
+            s = self.state()
+            w = wheel_of(s)
+            if self.standing(s) and w is not None:
+                if since is None:
+                    since, seqs, w0 = time.monotonic(), set(), w
+                    stamp = (s.get("odom_wheel") or {}).get("stamp_s")
+                seqs.add(s.get("state_seq"))
+                if time.monotonic() - since >= LOOK_STAND_S and len(seqs) >= 3 and stamp is not None:
+                    break
+            else:
+                since = None
+            await asyncio.sleep(0.05)
+        else:
+            return [], None
+        if since is None or stamp is None:
+            return [], None
+        out, seen = [], set()
+        end = time.monotonic() + wait_s
+        while time.monotonic() < end and len(out) < limit and p.closed_code is None:
+            await self.hold_zero()
+            if not self.standing():
+                return [], None
+            for _mono, head, body in list(p.scans):
+                key = (head.get("scan_id"), head.get("stamp_s"))
+                if key in seen or head.get("stamp_s") is None or float(head["stamp_s"]) < float(stamp):
+                    continue
+                seen.add(key)
+                r = np.frombuffer(body, dtype="<f4").astype(float)
+                m = self.mask()
+                if m:
+                    a = float(head["angle_min_rad"]) + float(head["angle_increment_rad"]) * np.arange(r.size)
+                    a = np.arctan2(np.sin(a), np.cos(a))
+                    for lo, hi in m:
+                        r[(a >= lo) & (a <= hi)] = np.nan
+                if int((np.isfinite(r) & (r >= 0.15)).sum()) < 50:
+                    continue
+                out.append((r, float(head["angle_min_rad"]), float(head["angle_increment_rad"]), (0.0, 0.0, 0.0)))
+                self._last_stamps = (float(stamp), float(head["stamp_s"]))
+                if len(out) >= limit:
+                    break
+            await asyncio.sleep(0.05)
+        w1 = wheel_of(self.state())
+        if (w1 is None or w0 is None or w1[3] != w0[3] or math.hypot(w1[0] - w0[0], w1[1] - w0[1]) > 0.02
+                or abs(math.remainder(w1[2] - w0[2], 2 * math.pi)) > 0.01):
+            return [], None
+        return out, self.state()
+
+    def ensure_matcher(self):
+        if self.matcher is None:
+            from forklift_core.survey.standing_match import StandingMatcher
+
+            m = self.mount()
+            self.matcher = StandingMatcher(self.footprint, m if m is not None else (0.0, 0.0, 0.0))
+            self.matcher.preset(self.dmap.wall_points())
+        return self.matcher
+
+    async def look(self, where: str):
+        """One standing look. Before the first accepted one, from the seeds (D8); after, from the belief. Returns
+        the match's status ("accepted" / "refused" / "no_scans")."""
+        scans, at = await self.stand_scans()
+        rec = {"wall": time.monotonic(), "where": where, "scans": len(scans), "wheel": wheel_of(at),
+               "stamps": getattr(self, "_last_stamps", None)}
+        if not scans:
+            rec["status"] = "no_scans"
+            self.report["goto"]["looks"].append(rec)
+            return "no_scans"
+        if self.matcher is None and self.mount() is None:
+            rec["status"] = "no_mount"  # the bridge's state names the LiDAR mount (its scan permit's)
+            self.report["goto"]["looks"].append(rec)
+            return "no_mount"
+        m = self.ensure_matcher()
+        self.belief.track(at)
+        path = self.belief.path_m
+        believed = self.belief.pose(at)
+        if believed is None:
+            # before the first accepted look the survey's seeds (D8); after an encoder restart the last belief (the
+            # truck stood or crept since -- the matcher's bound says how far it may be)
+            seeds = (list(self.seeds) if not self.localized or self.belief.last is None
+                     else [("last", self.belief.last)])
+            got = await self.off_loop(lambda: self.G.localize(m, seeds, scans=scans, driven_m=path))
+            tried = [] if got is None else [(n, r.status, r.reason) for n, r in got.tried]
+            rec.update(seed=None if got is None else got.seed, tried=tried)
+            res = None if got is None else got.result
+        else:
+            res = await self.off_loop(lambda: m.look(believed, scans, path, commit=False))
+            if res is not None and res.status == "accepted":
+                m.commit(res)
+            rec["believed"] = [round(v, 4) for v in believed]
+        moved = wheel_of(self.state())
+        w = wheel_of(at)
+        if (res is not None and res.status == "accepted" and moved is not None and w is not None
+                and moved[3] == w[3] and math.hypot(moved[0] - w[0], moved[1] - w[1]) <= 0.02):
+            self.belief.set(res.rear, at)
+            self.localized, self.refused_row = True, 0
+            rec.update(status="accepted", pose=[round(v, 4) for v in res.rear], **res.stats)
+        else:
+            self.refused_row += 1
+            rec.update(status="refused", reason=None if res is None else res.reason)
+        self.report["goto"]["looks"].append(rec)
+        return rec["status"]
+
+    # ------------------------------------------------------------------ the observer part
+    async def report_localize(self, snap=None):
+        s = self.state()
+        pose = self.belief.pose(s)
+        st = "none" if not self.localized else "accepted" if pose is not None else "lost"
+        fields = {"status": st, "pose": None if pose is None else [float(v) for v in pose],
+                  "in_zone": bool(pose is not None and self.in_zone(pose)),
+                  "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
+        if snap is not None:
+            fields["snap"] = snap
+        return await self.send("goto_localize", **fields)
+
+    async def snap_for(self, goal: dict):
+        pose = self.belief.pose(self.state())
+        if pose is None:
+            return None
+        xy, yaw = goal["goal"], goal.get("yaw")
+        sn = await self.off_loop(lambda: self.G.snap_goal(self.dmap, self.footprint, self.planner, pose,
+                                                          tuple(xy), yaw, clearance_m=self.planner.clearance_m))
+        if sn is None:
+            return None
+        path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
+        return {"goal_id": goal["goal_id"], "pose": None if sn.pose is None else [float(v) for v in sn.pose],
+                "moved_m": float(sn.moved_m), "reason": sn.reason, "path": path}
+
+    async def run(self):
+        p = self.p
+        p.relock = False
+        p.scans = collections.deque(maxlen=64)
+        await p.open()
+        await p.open_media()
+        await p.until(lambda s: True, 10, label="first_state")
+        next_look = 0.0
+        while p.closed_code is None:
+            s = self.state()
+            g = s.get("goto") or {}
+            if not self.localized or self.belief.pose(s) is None:
+                if self.standing(s) and time.monotonic() >= next_look:
+                    st = await self.look("start")
+                    await self.report_localize()
+                    next_look = time.monotonic() + (1.0 if st == "accepted" else 2.0)
+            goal = g.get("goal")
+            if goal and self.localized and goal["goal_id"] not in self.snapped and self.standing(s):
+                snap = await self.snap_for(goal)
+                if snap is not None:
+                    self.snapped[goal["goal_id"]] = snap
+                    await self.report_localize(snap)
+            lease = s.get("lease") or {}
+            if (goal and g.get("handoff_ok") and lease.get("holder") is None and lease.get("handoff") == "goto"
+                    and goal["goal_id"] in self.snapped):
+                reply = await p.request("lease_request", handoff="goto")
+                if reply is not None and reply.get("t") == "ack":
+                    p.lease_id = reply["lease_id"]
+                    await self.drive(goal, self.snapped[goal["goal_id"]])
+                    p.lease_id = None
+                    if self.save is not None:
+                        self.save()  # each goal's record on disk at once
+                    await self.report_localize()
+            if time.monotonic() >= next_look and self.localized:
+                await self.report_localize()  # the page keeps a fresh "where it is"
+                next_look = time.monotonic() + 1.0
+            await asyncio.sleep(0.1)
+        self.report["close_code"] = p.closed_code
+
+    # ------------------------------------------------------------------ driving
+    async def status(self, goal_id, phase, **f):
+        return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
+
+    def leg_state(self, s):
+        """The state the tour driver reads: the pose is the belief (map frame); the applied curvature is the wheel's
+        estimate (what the steering settles on), not the motor's (plan D3)."""
+        pose = self.belief.pose(s)
+        q = s.get("steering_rad")
+        if q:
+            self.steer.observe(float(sum(q) / len(q)))
+        k = self.steer.curvature()
+        out = dict(s)
+        if pose is not None:
+            out["pose"] = {**(s.get("pose") or {}), "x_m": pose[0], "y_m": pose[1], "yaw_rad": pose[2]}
+        else:
+            out["pose"] = None
+        if k is not None:
+            out["applied"] = {**(s.get("applied") or {}), "curvature_inv_m": k}
+        return out
+
+    def motor_ratio(self, k_wheel: float) -> float:
+        q = self.steer.motor_for(k_wheel)
+        km = self.vehicle.steering.curvature(q)
+        lim = float((self.state().get("limits") or {}).get("curvature_inv_m") or 1.0)
+        return max(-1.0, min(1.0, (km or 0.0) / lim))
+
+    async def enter(self) -> str | None:
+        p = self.p
+        await p.request("mode_request", to="PAUSED")
+        await p.until(p.standing, 20, label="standing_before_teleop")
+        entered = None
+        for _ in range(60):
+            entered = await p.request("mode_request", to="TELEOP")
+            if entered is None or (entered.get("reason") not in ("not_stopped", "no_feedback:rear_axle_speed")
+                                   and entered.get("detail") != "pacing"):
+                break
+            await asyncio.sleep(0.5)
+        if not entered or entered.get("t") != "ack":
+            return "teleop_refused"
+        arm = await p.request("arm")
+        if not arm or arm.get("t") != "ack":
+            return "arm_refused"
+        p.arm_gen = arm.get("arm_gen", 0)
+        return None
+
+    def in_control(self, s):
+        return s.get("mode") == "TELEOP" and (s.get("lease") or {}).get("holder") == self.p.client_id
+
+    async def drive(self, goal: dict, snap: dict):
+        import numpy as np
+        from survey_tour import TourDriver
+
+        from forklift_core.planning.geometry import Pose2D
+        from forklift_core.planning.hybrid_astar import plan_hybrid_astar
+
+        p, gid = self.p, goal["goal_id"]
+        target = tuple(snap["pose"])
+        has_heading = goal.get("yaw") is not None
+        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "legs": [], "end": None}
+        self.report["goto"]["goals"].append(rec)
+        await self.status(gid, "planning")
+        why = await self.enter()
+        end, reason = (None, None) if why is None else ("failed", why)
+        last_status = 0.0
+        look_path0 = self.belief.path_m
+        while end is None and p.closed_code is None:
+            st = await self.look("goal")
+            s = self.state()
+            pose = self.belief.pose(s)
+            if st == "accepted" and pose is not None and math.hypot(pose[0] - target[0], pose[1] - target[1]) <= \
+                    ARRIVE_BELIEF_M and (not has_heading or abs(math.remainder(pose[2] - target[2], 2 * math.pi))
+                                         <= ARRIVE_BELIEF_RAD):
+                end = "arrived"
+                break
+            if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
+                end, reason = "failed", "lost"
+                break
+            if pose is None:
+                end, reason = "failed", "no_belief"
+                break
+            plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
+                Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=self.grid,
+                deadline=time.monotonic() + self.args.plan_s))
+            if plan is None or not plan.success:
+                end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"
+                break
+            limits = s.get("limits") or {}
+            driver = TourDriver(np.asarray(plan.poses), np.asarray(plan.directions),
+                                np.asarray(plan.curvatures_inv_m), forward_mps=float(limits.get("forward_mps", 0.5)),
+                                reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
+                                cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None)
+            driver.start(time.monotonic())
+            leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
+            restarts0 = self.belief.restarts
+            path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
+            while leg_end is None and p.closed_code is None:
+                await asyncio.sleep(0.05)
+                s = self.state()
+                self.belief.track(s)
+                if not self.in_control(s):
+                    leg_end = "left_teleop"
+                    break
+                if wheel_of(s) is None or wheel_of(s)[3] != restarts0:
+                    leg_end = "encoders_restarted"
+                    break
+                ls = self.leg_state(s)
+                new, done = driver.step(time.monotonic(), ls)
+                if done is not None:
+                    leg_end = done
+                    break
+                bp = self.belief.pose(s)
+                since = self.belief.path_m - path0
+                if bp is not None and (since >= self.args.look_m
+                                       or abs(math.remainder(bp[2] - yaw0, 2 * math.pi)) >= math.radians(
+                                           self.args.look_deg)):
+                    leg_end = "look"
+                    break
+                v = s.get("rear_axle_speed_mps") or 0.0
+                if self.belief.path_m - self._accepted_path() + v * v / 0.6 + 0.02 >= LOST_M:
+                    leg_end = "look"  # stand and look before the loss budget runs out (PR-A, Codex A r3)
+                    break
+                if driver.rearm_request:
+                    arm = await p.request("arm")
+                    if arm is not None and arm.get("t") == "ack":
+                        p.arm_gen = arm.get("arm_gen", p.arm_gen)
+                    driver.rearm_sent(time.monotonic(), arm)
+                if driver.arm_gen is not None:
+                    p.arm_gen, driver.arm_gen = driver.arm_gen, None
+                if new is not None:
+                    sr, kr = new
+                    await p.teleop(sr, self.motor_ratio(kr * self.track_k), True)
+                elif driver.command is not None:
+                    await p.teleop(driver.command[0], self.motor_ratio(driver.command[1] * self.track_k), True)
+                if time.monotonic() - last_status >= STATUS_EVERY_S and bp is not None:
+                    last_status = time.monotonic()
+                    rem = math.hypot(bp[0] - target[0], bp[1] - target[1])
+                    q = s.get("steering_rad")
+                    warn = ("steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
+                    await self.status(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn)
+            rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
+                                "events": driver.events[-6:]})
+            await self.hold_standing(15.0)
+            if leg_end in ("left_teleop", "encoders_restarted") or p.closed_code is not None:
+                if leg_end == "left_teleop":
+                    end, reason = "stopped", leg_end
+                    break
+            await self.status(gid, "looking")
+        s = self.state()
+        pose = self.belief.pose(s)
+        rec["end"], rec["reason"] = end or "closed", reason
+        rec["belief_error_m"] = None if pose is None else math.hypot(pose[0] - target[0], pose[1] - target[1])
+        rec["look_path_m"] = self.belief.path_m - look_path0
+        await self.hold_standing(15.0)
+        if p.closed_code is None and self.in_control(self.state()):
+            await p.request("mode_request", to="PAUSED")
+        await self.status(gid, "arrived" if end == "arrived" else "failed" if end == "failed" else "stopped",
+                          reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose))
+        if p.closed_code is None and p.lease_id is not None:
+            await p.request("lease_release")
+
+    def _accepted_path(self):
+        m = self.matcher
+        return 0.0 if m is None else float(m.driven_at_accept)
+
+    async def hold_standing(self, limit_s):
+        stop_by = time.monotonic() + limit_s
+        while time.monotonic() < stop_by and self.p.closed_code is None:
+            await self.hold_zero()
+            self.belief.track(self.state())
+            if self.standing():
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--drive-map", type=Path, required=True)
+    ap.add_argument("--report", type=Path, required=True)
+    ap.add_argument("--vehicle", type=Path, default=REPO / "config" / "real" / "vehicle.yaml")
+    ap.add_argument("--steer-link", type=Path, default=REPO / "config" / "real" / "steer_link.yaml")
+    ap.add_argument("--q-max-deg", type=float, default=30.0,
+                    help="the motor command limit (PR-A: the mechanism's ends; beyond 15 deg the table is an estimate)")
+    ap.add_argument("--footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36), metavar=("FRONT", "REAR", "HALF"))
+    ap.add_argument("--clearance-m", type=float, default=0.10)
+    ap.add_argument("--cruise-mps", type=float, default=0.20)
+    ap.add_argument("--look-m", type=float, default=1.0)
+    ap.add_argument("--look-deg", type=float, default=15.0)
+    ap.add_argument("--plan-s", type=float, default=8.0)
+    ap.add_argument("--stall-s", type=float, default=30.0)
+    ap.add_argument("--time-s", type=float, default=None, help="end after this many wall seconds (tests)")
+    args = ap.parse_args(argv)
+    if not os.environ.get(TOKEN_ENV):
+        print(f"goto_drive: {TOKEN_ENV} is not set (the bridge starts this client)", file=sys.stderr)
+        return 2
+    import teleop_site_map
+    from live_console_probe import Probe
+
+    from forklift_core.plant import steer_link as sl
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    dmap, seeds, _meta = load_drive_map(args.drive_map, teleop_site_map.rear_offset_from(args.vehicle))
+    report: dict = {"tool": "goto_drive.py", "map_id": dmap.map_id}
+    p = Probe(args.port, report)
+    p.client_id = f"goto-{os.getpid()}"
+    client = GotoClient(p, args, dmap, seeds, sl.load(args.steer_link), load_real_vehicle(args.vehicle))
+
+    async def go():
+        if args.time_s is None:
+            await client.run()
+        else:
+            try:
+                await asyncio.wait_for(client.run(), timeout=args.time_s)
+            except asyncio.TimeoutError:
+                report["end"] = "time"
+
+    def save():
+        tmp = args.report.with_suffix(".tmp")
+        tmp.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+        tmp.replace(args.report)
+
+    client.save = save
+
+    def ended(_sig, _frame):
+        raise KeyboardInterrupt  # the bridge ends its child with SIGTERM: the report is still written
+
+    signal.signal(signal.SIGTERM, ended)
+    try:
+        asyncio.run(go())
+    except KeyboardInterrupt:
+        report["end"] = "terminated"
+    finally:
+        save()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

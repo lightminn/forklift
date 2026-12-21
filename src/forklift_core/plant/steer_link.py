@@ -89,3 +89,42 @@ def inverse(pts: np.ndarray, wheel: float) -> float:
     k = int(np.clip(np.searchsorted(pts[:, 1], wheel) - 1, 0, len(pts) - 2))
     (q0, w0), (q1, w1) = pts[k], pts[k + 1]
     return float(q0 + (q1 - q0) * (wheel - w0) / (w1 - w0))
+
+
+class ClientSteer:
+    """The goto client's steering through the loose link (drive-to-spot plan D3): its own wheel estimate (the table's
+    play operator run on the measured motor angle -- the truth's wheel is never known), the motor angle for a wanted
+    curvature (the up branch to turn up, the down branch to turn down, the motor held when the estimate is already
+    there), clipped to +-``q_max_rad``."""
+
+    HOLD_RAD = math.radians(0.3)
+
+    def __init__(self, link: SteerLink, *, wheelbase_m: float, q_max_rad: float) -> None:
+        self.link, self.base, self.q_max = link, float(wheelbase_m), float(q_max_rad)
+        self.q: float | None = None
+        self.wheel: float | None = None
+
+    def observe(self, q: float) -> None:
+        q = float(q)
+        # the side it rests on is unknown at the start: the down branch (as the MCU model's --steer-link starts)
+        self.wheel = self.link.branch(1, q) if self.wheel is None else self.link.step(self.wheel, q)
+        self.q = q
+
+    def curvature(self) -> float | None:
+        return None if self.wheel is None else math.tan(self.wheel) / self.base
+
+    def motor_for(self, k: float) -> float:
+        w = math.atan(float(k) * self.base)
+        if self.q is not None and self.wheel is not None:
+            inside = self.link.branch(0, self.q) - 1e-9 <= w <= self.link.branch(1, self.q) + 1e-9
+            if inside and abs(w - self.wheel) < self.HOLD_RAD:
+                return self.q
+            up = w > self.wheel
+        else:
+            up = w > 0.0
+        q = inverse(self.link.up if up else self.link.down, w)
+        return max(-self.q_max, min(self.q_max, q))
+
+    def estimate_only(self, q: float) -> bool:
+        """q outside a branch's measured reach: the wheel there is the end slope's estimate (shown as a warning)."""
+        return not measured(self.link, q)
