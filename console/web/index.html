@@ -369,6 +369,13 @@
             <div class="notice warn" id="survey-problems" hidden></div>
             <div class="notice" id="survey-result" hidden></div>
           </div>
+          <div class="survey" id="goto" hidden aria-label="지도에서 찍은 곳으로 이동">
+            <div class="parts-cap"><b>찍은 곳으로 이동</b> <span class="chip" id="goto-state">—</span> <button class="btn" id="goto-pickmode" type="button" aria-pressed="true">찍기 (끌면 방향)</button></div>
+            <div class="notice crit" id="goto-top" hidden></div>
+            <div class="notice warn" id="goto-warning" hidden></div>
+            <div class="hint" id="goto-lines"></div>
+            <div class="survey-buttons" id="goto-buttons"></div>
+          </div>
           <div class="parts" id="parts" hidden>
             <div class="parts-cap"><b id="parts-cap">—</b>
               <label>duty 상한 <input id="duty-cap" type="number" min="0.05" max="0.80" step="0.05" inputmode="decimal"></label>

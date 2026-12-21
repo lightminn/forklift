@@ -11,6 +11,7 @@ import { poseSourceChip } from "./sitemap.js";
 import { batteryChip } from "./battery.js";
 import { capView, partsRows, sessionLines } from "./parts.js";
 import { surveyCard } from "./survey.js";
+import { linkChip } from "./goto.js";
 import { bayCheckKey, candidateButtons, placeActions, relocActions, relocOf, relocSummary } from "./reloc.js";
 import { poseBand, poseCheckOf, startBand } from "./posecheck.js";
 import { ACTIVE as MISSION_ACTIVE, adviceText, destinationLabel, reasonText, noteText, recoveryGuide, sessionButtons, slamLabel } from "./results.js";
@@ -184,7 +185,8 @@ export function render(m) {
   $("d-id").textContent = w?.vehicle_id ?? "—";
   $("d-sub").textContent = w ? `${backend} · session ${w.session_epoch}${w.capabilities?.provisional_limits && w.capabilities?.control !== false ? " · 잠정 상한" : ""}` : "연결 중";
   $("l-ep").textContent = `ws://${location.host}/api/v1/control`;
-  chip($("link-chip"), m.link.up ? "ok" : "crit", m.link.up ? "연결됨" : "끊김");
+  // plan 2026-12-22 D9: up or not, and how old the newest state is (a link up with no state is not a live truck)
+  chip($("link-chip"), ...linkChip({ up: m.link.up, lastStateAtMs: m.link.lastStateAt ?? null, nowMs: performance.now() }));
   $("l-rtt").textContent = m.link.up && m.link.tickGapMs !== null ? `${Math.round(m.link.tickGapMs)} ms` : "—";
   $("lease").textContent = lease ? "조종 권한: 이 기기" : "조종 권한 받기";
   $("lease").setAttribute("aria-pressed", String(lease));
@@ -505,13 +507,14 @@ export function render(m) {
   const notes = [...(st.notes ?? []), ...(m.frameNote ? [m.frameNote] : [])];
   $("notes").hidden = notes.length === 0;
   $("notes").textContent = notes.join(" · ");
-  renderWhy(st);
+  renderWhy(st, m.goto?.top?.() ?? null);
 }
 
 // lead 2026-12-08: the bridge's why (stop_why.py) on top; with nothing wrong, the speed and the applied output while
 // armed, else nothing. The fixed guidance goes folded and small below.
-function renderWhy(st) {
-  const why = st.why ?? null;
+function renderWhy(st, gotoTop = null) {
+  // drive to a spot (plan D9): the goto card's reason -- why it stopped or cannot go -- when the bridge names none
+  const why = st.why ?? (gotoTop ? { tone: "warn", text: gotoTop } : null);
   const banner = $("why-banner");
   const duty = st.parts?.applied_duty;
   const speed = st.rear_axle_speed_mps;

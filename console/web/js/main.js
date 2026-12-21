@@ -28,6 +28,7 @@ import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
 import { caseAViewFor } from "./realpanel.js";
 import { displayState, placementOf } from "./placement.js";
 import { bindPlacement } from "./placement_dom.js";
+import { bindGoto, drawGoto } from "./goto_dom.js";
 import { bindOperatorWait } from "./operatorwait.js";
 import { drawPlacement } from "./placement_draw.js";
 import { createBenchController } from "./bench.js";
@@ -365,6 +366,7 @@ m.session.subscribe((msg) => {
     if (msg.map) m.siteFetch.onState(displayState(msg)); // the operating run's survey map (plan 2026-12-17)
   } else if (msg.t === "state") {
     m.stateAt = performance.now();
+    m.link.lastStateAt = m.stateAt; // plan 2026-12-22 D9: the link chip's state age
     m.siteFetch.onState(msg); // teleop console (c): fetches a newly declared survey map once, off the frame loop
     m.queue.onState(msg); // mission queue plan D3, D4: silence, anomalies, the lease, last_result
     healthTick(); // status panel plan D3: also on each state (a background tab slows the timers, not the socket)
@@ -1021,8 +1023,11 @@ mapCv.addEventListener("pointerdown", (e) => {
   if (press && m.view.fitted) {
     const { rc, w, h } = mapSize();
     press.placing = m.placement.pointer.down({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h);
+    // drive to a spot (plan 2026-12-22 D9): in a drive-map session a press picks the spot, a drag its heading
+    if (!press.placing) press.placing = m.goto.pointer.down({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h);
   } else {
     m.placement.pointer.up(null, 0, 0, { click: false, cancelled: true }); // a second finger: a pinch, not a placement
+    m.goto.pointer.up(null, 0, 0, { click: false, cancelled: true });
   }
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
@@ -1035,7 +1040,8 @@ mapCv.addEventListener("pointermove", (e) => {
   const cur = { x: e.clientX, y: e.clientY };
   if (!prev || press?.placing) {
     const { rc, w, h } = mapSize();
-    m.placement.pointer.move({ x: cur.x - rc.left, y: cur.y - rc.top }, w, h); // dragging an item, or hovering one
+    const at = { x: cur.x - rc.left, y: cur.y - rc.top };
+    if (!m.goto.pointer.move(at, w, h)) m.placement.pointer.move(at, w, h); // dragging an item, or hovering one
     return;
   }
   pointers.set(e.pointerId, cur);
@@ -1065,8 +1071,9 @@ function endPointer(e) {
   if (pointers.size < 2) pinch = null;
   if (press && pointers.size === 0) {
     const { rc, w, h } = mapSize();
-    const taken = m.placement.pointer.up({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h,
-                                         { click: !press.moved, cancelled: e.type !== "pointerup" });
+    const at = { x: e.clientX - rc.left, y: e.clientY - rc.top };
+    const how = { click: !press.moved, cancelled: e.type !== "pointerup" };
+    const taken = m.goto.pointer.up(at, w, h, how) || m.placement.pointer.up(at, w, h, how);
     if (taken) press = null;
   }
   if (e.type === "pointerup" && press && !press.moved && pointers.size === 0) {
@@ -1322,6 +1329,7 @@ function frame(now) {
     m.layers,
   ));
   if (placing && drawn?.ok) safeCall(() => drawPlacement($("map"), m.placement.drawing(), tok, m.view));
+  if (m.goto.visible() && drawn?.ok) safeCall(() => drawGoto($("map"), m.goto.drawing(), tok, m.view));
   if (drawn && !drawn.ok) {
     m.mapOff = drawn.error;
     log(`지도 표시 꺼짐: ${drawn.error} — 조종은 그대로`, "warn");
@@ -1388,6 +1396,7 @@ setInterval(() => {
   m.placement.sync();
   renderRealPanel(m, clientId); // 5c-1b: the real truck's operator panel
   m.placement.render();
+  m.goto.render();
   m.operatorWait.render(); // the truck waits for this page's press: on top of everything
   renderBench(m, { rejectText }); // the bench screen, when there is one
   hubGate(m.session.benchState?.handover ?? null); // the bench console's hand-over gate beside the hub bar
@@ -1405,6 +1414,7 @@ setInterval(() => {
 }, 100);
 bindRealPanel(m, rejectText, clientId);
 m.placement = bindPlacement(m, { clientId, rejectText, askLease });
+m.goto = bindGoto(m, { req, send, pressStop, askLease, log });
 m.operatorWait = bindOperatorWait(m, { clientId, askLease, rejectText, pressStop });
 connectControl();
 connectMedia();

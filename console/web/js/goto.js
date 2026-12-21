@@ -1,0 +1,149 @@
+// Drive to a spot on the survey map (docs/plans/2026-12-22-drive-to-spot.md D4, D5, D9): the decisions, pure (no DOM,
+// no sockets). The bridge's state carries `goto` (its GotoSession.view(): map_id, zone, localize, snap, goal, status,
+// ended, ready, handoff_ok) only in a --drive-map session. The page picks a spot (a click; a drag sets the heading),
+// [이동] sends goto_set, a snap moved farther than 0.5 m asks a second press, and once the bridge says the truck may be
+// handed over the page gives its lease to the goto client (lease_release handoff "goto") and keeps sending goto_watch
+// every 0.25 s until the goal ends. [취소] is a STOP. After the end the page takes the lease back.
+import { screenToWorld } from "./mapview.js";
+
+export const WATCH_MS = 250; // plan D5: the pressing page's keep-alive; the bridge stops after 1 s without it
+export const STATE_LATE_MS = 1000; // plan D9: a state older than this turns the connection chip red
+const DRAG_PX = 12; // a shorter drag is a plain click: no heading asked
+
+export const gotoOf = (state) => (state?.goto && typeof state.goto === "object" ? state.goto : null);
+
+// plan D9: "차와 연결됨 · 상태 0.1 s 전" / late (red) / gone -- [kind, text] for the top bar's link chip
+export function linkChip({ up, lastStateAtMs = null, nowMs = 0 }) {
+  if (!up) return ["crit", "차와 끊김"];
+  if (!Number.isFinite(lastStateAtMs)) return ["warn", "차와 연결됨 · 상태 없음"];
+  const age = Math.max(0, nowMs - lastStateAtMs) / 1000;
+  return [age * 1000 > STATE_LATE_MS ? "crit" : "ok", `차와 연결됨 · 상태 ${age.toFixed(1)} s 전`];
+}
+
+// The picked spot from a press and its release on the map: [x, y] and the heading the drag points (null: none asked).
+export function pickFromGesture(view, w, h, down, up) {
+  if (!view?.fitted) return null;
+  const [x, y] = screenToWorld(view, w, h, down.x, down.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const drag = Math.hypot(up.x - down.x, up.y - down.y) >= DRAG_PX;
+  return { xy: [x, y], yaw: drag ? Math.atan2(-(up.y - down.y), up.x - down.x) : null }; // the screen's y grows down
+}
+
+// What a code from the bridge or the goto client means, in words (the top line).
+export const REASON_TEXT = {
+  // the client's localization (goto_localize)
+  not_localized: "아직 지도에서 위치를 못 잡았습니다 · 차를 세워 두세요",
+  encoders_restarted: "엔코더가 다시 시작됐습니다 · 차를 세워 두면 다시 맞춥니다",
+  out_of_zone: "차가 지도 구역 밖입니다 · 손으로 구역 안에 옮기세요",
+  wheels_unobserved: "바퀴 엔코더를 아직 확인하지 못했습니다 · 손으로 조금 앞뒤로 움직인 뒤 [이동]",
+  // the snap (D4)
+  no_spot: "그 근처에 차가 설 수 있는 자리가 없습니다",
+  no_path: "그곳까지 갈 길이 없습니다",
+  timeout: "길 찾기 시간이 다 됐습니다 · 조금 다른 곳을 찍어 보세요",
+  plan_timeout: "길 찾기 시간이 다 됐습니다 · 조금 다른 곳을 찍어 보세요",
+  // the drive's end
+  lost: "가는 중 위치를 잃었습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
+  no_belief: "위치 추정이 끊겼습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
+  teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다",
+  arm_refused: "차가 무장을 받지 않았습니다",
+  left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다",
+  goto_watch_lost: "이 화면의 감시 신호가 끊겨 멈췄습니다",
+  goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다",
+  goto_client_gone: "이동 클라이언트가 끊겨 넘기지 못했습니다 · 콘솔을 다시 시작하세요",
+};
+export const reasonText = (code) => (code ? REASON_TEXT[code] ?? String(code) : null);
+export const WARNING_TEXT = { steer_estimate: "조향이 15° 를 넘었습니다 · 그 밖은 측정 밖 추정 구간입니다" };
+const PHASE_TEXT = { planning: "길 계획 중", driving: "가는 중", looking: "서서 위치 맞추는 중" };
+const END_TEXT = { arrived: "도착", failed: "멈춤", stopped: "정지됨", returned: "조종권이 돌아옴", closed: "끝남" };
+
+const fmtM = (m) => (m >= 1 ? `${m.toFixed(2)} m` : `${Math.round(m * 100)} cm`);
+
+// The card: visible, the chip, the top line (why it stopped or cannot go), the lines, the buttons.
+// sent: the goal_id this page set (null: none); pick: the spot picked on the map ({xy, yaw}) or null.
+export function gotoCard(g, { hasLease = false, pick = null, sent = null, pending = false } = {}) {
+  if (!g) return { visible: false };
+  const goal = g.goal ?? null;
+  const loc = g.localize ?? null;
+  const lines = [];
+  const buttons = [];
+  let top = null;
+  let warning = null;
+  let chip = ["", "대기"];
+  const mine = Boolean(goal && sent && goal.goal_id === sent);
+  const ended = g.ended ?? null;
+  if (!goal) {
+    if (ended) {
+      const end = ended.end;
+      chip = [end === "arrived" ? "ok" : "crit", END_TEXT[end] ?? String(end)];
+      if (end === "arrived") lines.push(Number.isFinite(ended.error_m) ? `도착 · 위치 추정으로 ${fmtM(ended.error_m)} 남음` : "도착");
+      else top = reasonText(ended.reason) ?? END_TEXT[end] ?? String(end);
+    }
+    // the wheels first: until both MTs turned once no speed is measured and the truck cannot be seen standing
+    if (g.wheels_ok === false) top ??= reasonText("wheels_unobserved");
+    else if (!loc || loc.status !== "accepted") top ??= reasonText(loc?.reason ?? "not_localized");
+    else if (loc.in_zone !== true) top ??= reasonText("out_of_zone");
+    if (g.ready) {
+      if (!ended) chip = ["ok", "위치 잡힘"];
+      lines.push(pick ? "찍은 곳으로 갈 수 있으면 [이동]" : "지도에서 갈 곳을 누르세요 · 끌면 도착 방향");
+    }
+    buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
+    if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
+    return { visible: true, chip, top, lines, buttons, warning };
+  }
+  const snap = g.snap && g.snap.goal_id === goal.goal_id ? g.snap : null;
+  const st = g.status ?? null;
+  if (goal.handed) {
+    chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
+    if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
+    warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
+    if (!mine) lines.push("다른 화면이 보낸 이동입니다");
+  } else if (!snap) {
+    chip = ["", "갈 자리 찾는 중"];
+  } else if (!snap.pose) {
+    chip = ["crit", "갈 수 없음"];
+    top = reasonText(snap.reason);
+    buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
+  } else if (snap.confirm && !goal.confirmed) {
+    chip = ["warn", "옮긴 자리 확인"];
+    lines.push(`찍은 곳에서 ${fmtM(snap.moved_m ?? 0)} 옮긴 자리입니다 · 한 번 더 누르면 그리로 갑니다`);
+    buttons.push({ kind: "confirm", label: "옮긴 자리로 이동", enabled: Boolean(mine && hasLease && !pending) });
+  } else {
+    chip = ["warn", g.handoff_ok ? "차에 넘기는 중" : "넘길 준비 중"];
+    if (Number.isFinite(snap.moved_m) && snap.moved_m > 0.005) lines.push(`찍은 곳에서 ${fmtM(snap.moved_m)} 옮긴 자리로 갑니다`);
+  }
+  buttons.push({ kind: "cancel", label: "취소 (정지)", enabled: true });
+  return { visible: true, chip, top, lines, buttons, warning };
+}
+
+// What the page does on its own this frame: give the lease over once the bridge allows it, keep watching while the
+// goal it set is live, take the lease back once that goal ended. done: {released, reclaimed} goal ids already acted on.
+export function gotoActions(g, { hasLease = false, sent = null, done = {} } = {}) {
+  const goal = g?.goal ?? null;
+  const live = Boolean(goal && sent && goal.goal_id === sent);
+  const release = live && g.handoff_ok === true && hasLease && done.released !== sent;
+  const reclaim = Boolean(!live && sent && g?.ended?.goal_id === sent && !hasLease && done.reclaimed !== sent
+    && done.released === sent);
+  return { watch: live, release, reclaim };
+}
+
+// What to draw: the picked spot, the goal and its snapped pose (both when moved), the path, the remaining distance.
+export function gotoDrawing(g, pick) {
+  if (!g) return null;
+  const goal = g.goal ?? null;
+  const snap = goal && g.snap?.goal_id === goal.goal_id ? g.snap : null;
+  const st = goal?.handed ? g.status : null;
+  const path = st?.path?.length > 1 ? st.path : snap?.path?.length > 1 ? snap.path : null;
+  const target = snap?.pose ?? null;
+  return {
+    pick: goal ? null : pick,
+    clicked: goal ? { xy: goal.goal, yaw: goal.yaw ?? null } : null,
+    target,
+    moved: Boolean(target && Number.isFinite(snap?.moved_m) && snap.moved_m > 0.005),
+    path,
+    remaining: Number.isFinite(st?.remaining_m) ? st.remaining_m : null,
+    zone: Array.isArray(g.zone) && g.zone.length === 4 ? g.zone : null,
+  };
+}
+
+let counter = 0;
+export const newGoalId = (nowMs) => `g${Math.round(nowMs)}-${(counter += 1)}`;
