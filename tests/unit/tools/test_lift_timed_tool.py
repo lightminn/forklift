@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -40,6 +41,10 @@ def site(tmp_path):
     rec.write_text("\n".join(json.dumps(r) for r in rows) + '\n{"t": "state", "boo')
     out = tmp_path / "lift_timed.yaml"
     out.write_text(LIFT_TIMED_YAML.read_text(encoding="utf-8"), encoding="utf-8")
+    # as before any measurement: the repository's file holds the truck's own values since 2026-12-21
+    assert tool.main(["--yaml", str(out), "--reverse", "no", "--up-duty", "0.15", "--down-duty", "0.06", "--write"]) == 0
+    out.write_text(re.sub(r"(?m)^top_m: \S+", "top_m: null", out.read_text()), encoding="utf-8")
+    assert parse_lift_timed(out.read_text()) is None
     return rec, ",".join(f"{x:.2f}" for x in heights), out
 
 
@@ -166,3 +171,16 @@ def test_a_press_with_the_soft_start_has_the_duty_it_reached(tmp_path):
     assert [p.duty for p in tool.load_presses([rec])] == [0.8]
     rec.write_text("\n".join(json.dumps(r) for r in rows[:46]))  # let go just after it got there
     assert [p.duty for p in tool.load_presses([rec])] == [0.8]
+
+
+def test_a_press_from_the_floor_gives_its_own_delay_and_not_the_speed(site, capsys):
+    """Truck 2026-12-21: the first press up rose 1.2 cm less than the speed of the others."""
+    rec, heights, out = site
+    hs = [float(x) for x in heights.split(",")]
+    hs = [hs[0]] + [x - 0.6 for x in hs[1:]]  # 0.3 s of the up speed (2 cm/s) lost by the first press
+    args = [str(rec), "--yaml", str(out), "--pick", "0-4", "--height-cm", ",".join(f"{x:.2f}" for x in hs), "--load",
+            "empty", "--top-cm", "27", "--write"]
+    assert tool.main([*args, "--from-floor", "3"]) == 2  # a press down
+    assert tool.main([*args, "--from-floor", "0"]) == 0
+    table = parse_lift_timed(out.read_text())
+    assert table.floor_delay_s == pytest.approx(0.3, abs=0.03) and table.up_mps == pytest.approx(UP, rel=0.02)

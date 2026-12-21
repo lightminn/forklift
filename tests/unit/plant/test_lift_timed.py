@@ -189,7 +189,6 @@ def test_the_file_gives_a_table_or_none_until_it_is_measured():
     assert table.up_duty == 0.2
     assert parse_lift_timed(yaml_text(measured=False)) is None
     assert parse_lift_press(yaml_text(measured=False)) == LiftPress(up_duty=0.2, down_duty=0.06)
-    assert load_lift_timed() is None  # the repository's own file: not measured yet
 
 
 @pytest.mark.parametrize("over", ({"schema": "x"}, {"empty": {"up_mps": 0.0, "down_mps": 0.03}}, {"top_m": None},
@@ -212,3 +211,51 @@ def test_a_soft_start_is_the_tables_duty_and_a_press_that_never_gets_there_is_no
     est, b = made(0.0, table=replace(TABLE, up_duty=0.8))
     b.run(5000, 1.0)
     assert est.duty_differs
+
+
+FLOOR = replace(TABLE, floor_delay_s=0.3, battery_v=None)
+
+
+def test_the_first_way_up_from_the_floor_loses_the_slack_once():
+    """Truck 2026-12-21: pressed onto the floor the lift winds off slack, taken up again before the forks leave it."""
+    est, b = made(table=FLOOR)
+    b.run(1500, 0.2)  # 0.1 s start delay, 0.1 s of the slack
+    b.run(0, 0.1)
+    b.run(1500, 0.31)  # the rest of it: the next press goes on where the first ended
+    assert est.height_m == pytest.approx(0.0, abs=0.0005) and est.moved_m == pytest.approx(0.0, abs=0.0005)
+    b.run(1500, 1.0)
+    b.run(0, 0.1)
+    assert est.height_m == pytest.approx(0.02, abs=0.0005)
+    b.run(1500, 1.11)  # off the floor: only the start delay
+    b.run(0, 0.1)
+    assert est.height_m == pytest.approx(0.04, abs=0.001)
+    b.run(-600, 3.0)  # down onto the floor: there again
+    b.run(0, 0.1)
+    b.run(1500, 0.4)
+    assert est.height_m == pytest.approx(0.0, abs=0.0005)
+
+
+def test_a_height_set_above_the_floor_has_no_slack():
+    est, b = made(0.05, table=FLOOR)
+    b.run(1500, 1.11)
+    assert est.height_m == pytest.approx(0.07, abs=0.0005)
+
+
+def test_the_floor_delay_is_read_and_may_be_left_out():
+    assert parse_lift_timed(yaml_text()).floor_delay_s == 0.0
+    assert parse_lift_timed(yaml_text(floor_delay_s=0.32)).floor_delay_s == 0.32
+    with pytest.raises(ValueError):
+        parse_lift_timed(yaml_text(floor_delay_s=-0.1))
+    assert FLOOR.drive_s(0.09, loaded=False) == pytest.approx(
+        replace(FLOOR, floor_delay_s=0.0).drive_s(0.09, loaded=False) + 0.3)
+
+
+def test_the_truck_s_own_values():
+    """The tape of 2026-12-21 (bare forks, duty 0.6, record teleop_20261221_165611_6803), given back within 5 mm."""
+    t = load_lift_timed()
+    assert t is not None and t.reverse and t.top_m == 0.252
+    est, b = made(table=replace(t, battery_v=None))
+    for driven, way, cm in ((1.08, 1, 8.5), (2.06, 1, 21.3), (1.10, 1, 28.3), (1.05, -1, 20.5), (2.08, -1, 6.0)):
+        b.run(-6000 * way, driven + 0.01)
+        b.run(0, 0.2)
+        assert est.height_m == pytest.approx((cm - 3.75) / 100, abs=0.006)

@@ -75,11 +75,15 @@ def test_no_kth_and_frozen_encoders_arm_drive_both_ways_and_stop(run, tmp_path):
     assert max(w for w, _ in rates) > 0.5 and min(w for w, _ in rates) < -0.5  # the plant turned both ways
 
 
-def test_r1_raises_and_l1_lowers_the_forks_without_the_lift_encoder(run, tmp_path):
+def test_r1_raises_and_l1_lowers_the_forks_without_the_lift_encoder(run, tmp_path, monkeypatch):
     """Lift by drive time (docs/plans/2026-12-17-lift-by-drive-time.md 3), through the firmware core: the lift KTH
     invalid from the boot, R1 raises the model's forks at the file's duty for at most 3 s a press, L1 lowers them, the
     wheels stand -- and the console's record gives hwday/lift_timed.py the two presses."""
     axis = tmp_path / "axis.log"
+    timed = tmp_path / "lift_timed.yaml"  # the model's motor is wired the usual way; the truck's file says reversed
+    timed.write_text("schema: lift_timed/1\nmeasured: false\nup_duty: 0.15\ndown_duty: 0.06\nreverse: false\n"
+                     "empty: null\nloaded: null\nstart_delay_s: 0.0\ntop_m: null\nbattery_v: null\nsink_m_per_min: null\n")
+    monkeypatch.setattr(tb, "LIFT_TIMED_YAML", timed)
     r = run("--kth-invalid-at-ms", "H:0", "--axis-log", str(axis), floor=tb.no_scan, degrade=True)
     r.b.core.lift_open_board = True  # the product string's ol=1, which a pty has none of
     r.to_ready()

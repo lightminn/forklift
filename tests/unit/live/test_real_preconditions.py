@@ -1352,9 +1352,11 @@ def test_a_lift_by_drive_time_needs_no_reading_against_the_tape_and_says_so(site
     rec["items"]["lift"]["origin"] = {}
     site.write_record(rec)
     board = {**BOARD, "usb_product": PRODUCT + " ol=1", "lift_reads": False}
-    f = site.facts(board)
-    assert f.lift_by_time is False and "precondition:C11:lift:origin_values" in rp.operating_preconditions(f)
     import dataclasses
+
+    assert site.facts(board).lift_by_time is True  # the repository's table is the truck's own since 2026-12-21
+    f = dataclasses.replace(site.facts(board), lift_by_time=False)
+    assert "precondition:C11:lift:origin_values" in rp.operating_preconditions(f)
 
     from forklift_core.live.teleop_lift import lift_by_time
 
