@@ -37,3 +37,12 @@ def test_the_link_chip_and_the_top_reason_come_from_the_goto_module():
     assert 'import { linkChip } from "./goto.js";' in ui
     assert 'chip($("link-chip"), ...linkChip(' in ui
     assert "renderWhy(st, m.goto?.top?.() ?? null)" in ui
+
+
+def test_a_drive_session_draws_the_truck_at_the_goto_pose_over_its_own_map():
+    """The demo (PR-F) showed the truck hidden: the odometry grid, not drawn in a drive session, still judged the map
+    frame of the goto pose. In a drive session neither the grid nor its frame take part."""
+    main = (WEB / "js" / "main.js").read_text(encoding="utf-8")
+    assert "gridFrame: driveSession ? null : grid?.head.frame ?? null" in main
+    assert "grid: driveSession ? null : grid," in main
+    assert 'frame: "map", x_m: gp[0], y_m: gp[1], yaw_rad: gp[2]' in main
