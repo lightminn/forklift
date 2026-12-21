@@ -42,9 +42,9 @@ class PartsConfig:
     other_counts: int = 200  # (b)
     t_coast_s: float = 1.0  # both duties zero this long: the wheels have stopped (model tau 0.05 s x 20)
     t_pol_settle_s: float = 0.5  # the same-sign duty held this long before a count increment is judged
-    # counts rolled back, net, in one settled stretch: the wheel's polarity is reversed. About 4.8 mm at 327680 counts a
-    # turn and a 0.125 m wheel; 20 (0.05 mm) was reached on the truck by a right wheel that stuck and rocked back
-    # at 0.04 m/s (2026-12-21).
+    # counts rolled back, net, in one settled stretch: the wheel's polarity is reversed. 2000 is 4-5 mm at the wheel
+    # (0.125 m, gear ratio 100-80). On the truck a good wheel rocked back 207 at most over the eight runs of the
+    # 17:09 record of 2026-12-21, mostly while stopping; the former 20 counts were passed in every one of them.
     k_pol: int = 2000
     gap_s: float = 0.1  # two STATEs further apart than this break every wheel's history
 

@@ -201,6 +201,26 @@ def test_a_wheel_that_sticks_and_rocks_back_on_its_way_forward_keeps_its_polarit
     assert tr.view()["wheels"][1]["opposite_total"] >= 10000
 
 
+# The truck coming to a stop (2026-12-21, the bridge's record of 17:09, 865 s in): counts a 10 ms STATE while the forward
+# duty still ramped down from 0.045, and the wheels, stopped, rocked back.
+STOP_L = (146, 67, 6, -1, 0, 0, 0, 0, 0, 0, -3, 0, 0, 0, 0, -1, -11, -16, -11, -5, -3, -5, -9, -15, -11, -4, -1, -2,
+          0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -2, -2, -2, -9, -12, -9, -5, -5, -5, -5, -1, -1, 0, -3, -6, -6, -5, -5,
+          -7, -6, -4, -2, -1, -1, 0, -1, 0, -1, 0, 0, 0, 0, 0, -1)
+STOP_R = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -2, 0, 0, 0, 0, 0, -4, -1, 0, 0, -1, -3, -15, -24, -16, -1, 0, 0, 0, 0, 0, 0,
+          0, 0, 0, 0, -4, -5, -4, -1, -1, 0, -7, -10, -6, -1, -3, -5, -3, -1, 0, 0, -4, -6, -5, -2, -2, -5, -4, -2, 0,
+          0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0)
+
+
+def test_the_trucks_own_stop_keeps_both_wheels():
+    tr = MtTracker(PartsConfig(duty_sign=(1, -1)))
+    cl, cr = drive(tr, 30, 1030, 150, 150, 448, -509, c=observed(tr))
+    for i, (left, right) in enumerate(zip(STOP_L, STOP_R, strict=True)):
+        cl, cr = cl + left, cr + right
+        tr.on_state(state(1040 + 10 * i, cl, cr, 263, -299))
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+    assert min(w["opposite_total"] for w in tr.view()["wheels"]) > 100  # the old limit was 20
+
+
 def test_rolling_back_farther_than_it_went_forward_is_a_reversed_wheel():
     """Forward counts taken off never go below zero: a long way forward does not buy a long way back."""
     tr = MtTracker(PartsConfig())
