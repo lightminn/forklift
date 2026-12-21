@@ -255,8 +255,8 @@ C 에서 틈이 모자라면 새 계획기를 만들지 않고 이미 있는 B �
 
 2026-12-22 처리: `tools/hwday/pallet_look.py`·`pallet_cam.py`·`insert_run.py`(옛 `insert_run2.py`). 보기는 운영 C 의 읽기(모델 장착 +
 프레임마다 바닥 다시 잡기), `blade_way`, C 맞춤의 틈(`fork_trial.insert_gap_m`, `c_region.fit_check` 와 같은 식)을 쓴다. 삽입은 덱 깊이 − 2 cm,
-최대는 − 5 mm(12-21 의 28·29.5 cm). `insert_run.py forward [M]` 이 곧은 전진 0.10 m(0.05–0.20)를 더하고, 읽은 앞면 10 cm 앞을 넘지
-않으며 앞면을 못 읽었으면 가지 않는다. 기록·보기 결과는 저장소 밖(`~/hwday_looks`, `~/hwday_video`, `~/hwday_logs`)에 쓴다.
+최대는 − 5 mm(덱 29.5 cm 에서 27.5·29.0 cm, 12-21 은 28·29.5 cm). `insert_run.py forward [M]` 이 곧은 전진 0.10 m(0.05–0.20)를 더하고, 읽은 앞면 10 cm 앞을 넘지
+않으며(가까운 날 끝 기준, 멈춤 여유 3.5 cm 포함) 앞면을 못 읽었거나 날 진로가 막혔거나 본 때 바퀴 카운트를 모르면 가지 않는다. 보기는 운영 C 처럼 과반 프레임의 입구 막힘과 m_eff 음수에서 멈춘다. 기록·보기 결과는 저장소 밖(`~/hwday_looks`, `~/hwday_video`, `~/hwday_logs`)에 쓴다.
 
 ### 4.2 녹화를 회귀 자료로 쓰기
 

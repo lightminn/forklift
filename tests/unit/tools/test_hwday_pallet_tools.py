@@ -3,6 +3,7 @@ docs/plans/2026-12-21-recognition-start-over-refusal.md 4.1): the look reads as 
 with each frame's own floor, the blades' way, the C fit's gap on the spec), and the forward leg goes at most to 10 cm
 before a face it read."""
 
+import dataclasses
 import importlib.util
 import json
 import sys
@@ -71,6 +72,28 @@ def test_the_insert_depth_comes_from_the_spec():
     assert s["insert_m"] == pytest.approx(deck - 0.02) and s["deepest_m"] == pytest.approx(deck - 0.005)
 
 
+def test_openings_blocked_in_most_frames_stop_the_look_as_c_does(look2):
+    s, rows = look2
+    rows_ = [{**r, "faces": [[*f[:4], True, sorted({*f[5], "opening_blocked"})] for f in r["faces"]]} for r in rows]
+    g = pl.judge(rows_, (0.0, 0.0, 0.0), s)
+    assert not g["ok"] and any("입구" in m for m in g["say"])
+    one = [rows_[0], *rows[1:]]  # one frame of four is left out
+    assert pl.judge(one, (0.0, 0.0, 0.0), s)["ok"]
+
+
+def test_a_fork_wider_than_the_pockets_stops_the_look(look2):
+    s, rows = look2
+    unfit = dataclasses.replace(s["fit"], m_eff_m=-0.0025, not_ready=["m_eff_negative"])
+    g = pl.judge(rows, (0.0, 0.0, 0.0), {**s, "fit": unfit})
+    assert not g["ok"] and any("m_eff" in m for m in g["say"])
+
+
+def test_the_nearer_tip_comes_first_when_turned(look2):
+    s, rows = look2
+    g = pl.judge(rows, (0.0, 0.0, 0.0), s)
+    assert g["near_tip_to_face_m"] <= g["tip_to_face_m"]
+
+
 # --- the straight legs --------------------------------------------------------------------------------------------
 @pytest.fixture
 def ir(monkeypatch):
@@ -83,25 +106,32 @@ def args(tmp_path, kind, number=None, **look):
     looks.mkdir(parents=True, exist_ok=True)
     if look:
         (looks / "latest.json").write_text(json.dumps({"from": time.time() - 1.0, "at": time.time(), "live": True,
-                                                       "counts": None, **look}))
+                                                       **{"counts": None, **look}}))
     return SimpleNamespace(kind=kind, number=number, looks=looks, seen=None, insert=0.275, deepest=0.29)
 
 
-def test_forward_goes_10_cm_and_never_past_10_cm_before_the_face(ir, tmp_path):
-    face = {"face": [1.4, 0.0, 0.0], "ok": False, "say": ["서로 맞는 읽기가 2 장이 안 됨"]}
-    _, far = ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.40, **face))
+def test_forward_goes_10_cm_and_keeps_its_stop_10_cm_before_the_nearer_tip(ir, tmp_path):
+    face = {"face": [1.4, 0.0, 0.0], "ok": False, "say": ["서로 맞는 읽기가 2 장이 안 됨"], "counts": [0, 0]}
+    _, far = ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.40, near_tip_to_face_m=0.40, **face))
     assert far == pytest.approx(0.10)
-    _, far = ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.17, **face))
-    assert far == pytest.approx(0.07)
+    # the goal, its cap and the brake stay 10 cm before the nearer tip, not the tips' mean
+    _, far = ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.22, near_tip_to_face_m=0.20, **face))
+    assert far == pytest.approx(0.20 - ir.FACE_KEEP - ir.OVERRUN)
+    assert far + ir.FORWARD_CAP + 0.013 <= 0.20 - ir.FACE_KEEP + 1e-9
     with pytest.raises(ir.End, match="앞으로 가지 않습니다"):
-        ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.12, **face))
+        ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.17, near_tip_to_face_m=0.17, **face))
 
 
-def test_forward_needs_the_face_read(ir, tmp_path):
+def test_forward_needs_the_face_a_clear_way_and_the_counts(ir, tmp_path):
     with pytest.raises(ir.End, match="앞면을 모르면"):
         ir.plan(args(tmp_path, "forward", 0.10, ok=False, say=["x"]))
     with pytest.raises(ir.End, match="본 기록이 없음"):
         ir.plan(args(tmp_path / "none", "forward", 0.10))
+    face = {"face": [1.4, 0.0, 0.0], "tip_to_face_m": 0.40, "ok": False, "say": ["x"]}
+    with pytest.raises(ir.End, match="물건이 보임"):
+        ir.plan(args(tmp_path, "forward", 0.10, **face, counts=[0, 0], way={"why": "blade_way_blocked"}))
+    with pytest.raises(ir.End, match="카운트를 몰라"):
+        ir.plan(args(tmp_path, "forward", 0.10, **face))
 
 
 def test_deep_goes_the_spec_insert_behind_the_face(ir, tmp_path):

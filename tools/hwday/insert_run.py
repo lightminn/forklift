@@ -33,6 +33,9 @@ SHORT = 0.13                    # m: near ends this far before the face (nearer,
 COAST = 0.028                   # m asked of roll() on top: it brakes 7 cm early, the truck stood 3.5-5.5 cm on (7 legs 12-21)
 FORWARD = (0.05, 0.20)          # m, forward's range
 FACE_KEEP = 0.10                # m: forward never brings the tips nearer the face than this
+FORWARD_CAP = 0.02              # m past forward's goal its mean travel ends the leg
+OVERRUN = FORWARD_CAP + 0.015   # m forward keeps for its stop: the cap and the brake past it (1.3 cm on a mock wheel that
+                                # follows the command, Codex stage 4 r1 P1-1)
 STEER_OK, STEER_TRIES = 1.0, 4  # deg off 0 the leg starts with; standing moves to get there
 STEER_ROLL = 2.5                # deg off 0 on the way
 AMPS, AMPS_S = 4.0, 0.15        # a wheel's current over this for so long: against something (today's runs: median 1, 3.7 at most)
@@ -103,7 +106,11 @@ def looked(a):
     if a.kind == "forward":
         if "face" not in g:
             raise End("앞면을 못 읽음 — 앞면을 모르면 앞으로 가지 않습니다(뒤로: out 0.1)")
-        return g  # a look that read the face but refused the insert is why forward is asked
+        if (g.get("way") or {}).get("why") is not None:
+            raise End("포크가 지나갈 자리에 물건이 보임 — 치우고 다시 보세요")  # forward drives that way too
+        if g.get("counts") is None:
+            raise End("본 때의 바퀴 카운트를 몰라 앞으로 가지 않습니다 — 콘솔을 켠 채 다시 보세요")
+        return g  # a look that read the face but refused the insert (a narrow gap, a doubt) is why forward is asked
     if not g["ok"]:
         raise End("조건 밖: " + " / ".join(g["say"]))
     return g
@@ -115,7 +122,8 @@ def plan(a):
     g = a.seen = a.seen or looked(a)  # one look for the whole leg
     tip = g["tip_to_face_m"]
     if a.kind == "forward":
-        far = min(a.number, tip - FACE_KEEP)
+        near = g.get("near_tip_to_face_m", tip)
+        far = min(a.number, near - FACE_KEEP - OVERRUN)
         if far < FORWARD[0]:
             raise End(f"앞면까지 {tip * 100:.0f} cm — 앞면 {FACE_KEEP * 100:.0f} cm 앞을 넘게 되어 앞으로 가지 않습니다")
         return f"다시 보려고 곧게 전진 {far:.2f} m (앞면까지 {tip * 100:.0f} cm)", far
@@ -148,7 +156,8 @@ async def run(c, st, a):
         elif max(abs(n - o) * k for n, o, k in zip(c.counts(), seen, c.m_per_count, strict=True)) > STOOD:
             raise End("본 뒤에 바퀴가 돌았음 — 다시 보세요")
     way = -1 if a.kind == "out" else 1
-    r = Drive(c, st, name, mean_cap=far + (a.deepest - a.insert if a.kind == "deep" else 0.05), side_cap=far + 0.08,
+    over = {"deep": a.deepest - a.insert, "forward": FORWARD_CAP}.get(a.kind, 0.05)
+    r = Drive(c, st, name, mean_cap=far + over, side_cap=far + 0.08,
               time_cap=far / d.V * 1.5 + 15.0)
     c.put("run", name=name, far=far, mean_cap=r.mean_cap, time_cap=r.time_cap)
     say(f"{name}, {d.V} m/s")

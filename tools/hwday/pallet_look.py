@@ -110,14 +110,16 @@ def judge(rows, move, s=None):
     """The frames' median face before the forks; ok unless a blade would touch or a thing stands in its way."""
     from forklift_core.live import fork_trial as ft
     from forklift_core.perception import blade_way as bw
+    from forklift_core.perception import bundled_decision as bd
 
     s = s or _SETUP or setup()
-    faces, whys = [], []
-    for r in rows:
+    faces, whys, blocked = [], [], []
+    for k, r in enumerate(rows):
         near = [f for f in r.get("faces", []) if abs(f[1]) < 0.30 and abs(f[2]) < math.radians(30) and f[0] < 2.2]
         sure = [f for f in near if f[3].startswith("confirmed") or (f[5] and set(f[5]) <= SOFT)]
         if len(sure) == 1:
             faces.append(moved(move, sure[0][:3]))
+            blocked.append((k, bool(sure[0][4])))
         else:
             whys.append(r.get("why") or ("several" if len(sure) > 1 else json.dumps(
                 [[f[3], *f[5]] for f in near] or r.get("counts", {}))))
@@ -131,6 +133,8 @@ def judge(rows, move, s=None):
         return {**out, "ok": False, "say": ["서로 맞는 읽기가 2 장이 안 됨 — 다시 보세요"]}
     x, y, w = np.median(a, 0)
     tip = float(x - s["tip_x"] + y * math.tan(w))  # the two tips' mean to the face
+    # the nearer blade's outer corner to the face: the turn brings one tip nearer than the mean (Codex stage 4 r1 P1-1)
+    near_tip = tip - max(abs(at) + wb / 2 for at, wb in s["blades"]) * abs(math.tan(w))
     yaw = math.degrees(w)
     # the truck's centre line where it crosses the face, off the pallet's centre line, and the C fit's gap at the lift
     across = float(-y / math.cos(w))
@@ -142,11 +146,15 @@ def judge(rows, move, s=None):
     counts = bw.in_the_way(frames, [(0.0, 0.0, 0.0), (max(0.0, tip) + s["insert_m"], 0.0, 0.0)], blades=s["blades"],
                            tip_m=s["axle_to_tip"])
     way = bw.judge(counts, seen=sum(1 for r in rows if r.get("floor_found") and r.get("low")))
-    out.update(face=[float(x), float(y), float(w)], tip_to_face_m=tip, lens_to_face_m=float(x - s["lens_x"] - move[0]),
+    out.update(face=[float(x), float(y), float(w)], tip_to_face_m=tip, near_tip_to_face_m=float(near_tip), lens_to_face_m=float(x - s["lens_x"] - move[0]),
                across_m=float(y), yaw_deg=yaw, side_left_m=float(gap) if gap is not None else None,
                spread_m_m_deg=spread, way=way, insert_m=s["insert_m"])
     stop, tell = [], []
-    if gap is None:
+    if bd.mostly_blocked(blocked):  # the operating C's gate on the openings (recognition_worker.c_gate)
+        stop.append("포켓 입구가 대부분의 프레임에서 막혀 보임 — 입구를 확인하고 다시 보세요")
+    if gap is None and "m_eff_negative" in (s["fit"].not_ready or []):
+        stop.append("포크가 이 팔레트의 포켓에 들어갈 폭이 아님(포크 맞춤 m_eff 음수)")
+    elif gap is None:
         tell.append("포크 틈을 계산하지 못함(포크 맞춤 값 없음)")
     elif gap < GAP_STOP:
         turn = f"위에서 볼 때 {'시계' if yaw > 0 else '반시계'} 방향으로 {abs(yaw):.0f}° 돌리고 " if abs(yaw) > 3.0 else ""
