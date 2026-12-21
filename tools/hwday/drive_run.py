@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""Truck day 2026-12-21: one slow rolling run (order sheet 4a and 6, field sheet B 4-6) through the teleop console, on
+steer_lift_run.py's client (its generation chain, watch, STOP and release rules). One call drives one run.
+
+  drive_run.py play 1..6       right 17 deg (1, 3, 5) or left 17 deg (2, 4, 6), back to 0 standing, crawl, 2 m
+  drive_run.py straight 1..4   from the left (1, 3) or the right (2, 4), 20 s, crawl to 0, 3 m in all
+  drive_run.py curve 1..4      +9, -9 from 0; +9, -9 from 23 deg outward; --seconds 5..15 (15)
+  drive_run.py curveback 1..4  after curve 1..4: the same measured angle, backward 1.6 m once it stands
+  drive_run.py back METRES     steering 0, backward, at most 3.5 m
+  drive_run.py s8 1..3         0-S8: crawl to 0 deg, stand, mark, 3 m, stand, mark (tools/real_calibrate.py wheel-radius);
+                               --mark FIFO RECORD writes the two Enters into the bridge's terminal and reads them back
+  drive_run.py zero 1          only the crawl that brings the steering to 0 (before k)
+  drive_run.py k 1..4          0-K: steering off, 3 s straight at the duty cap 0.11, 0.10, 0.08, 0.06
+
+Limits: the wheels' counts (the mean of the two and the larger one) and the time; over either: speed 0, then disarmed.
+DEGRADE teleop only shows obstacles ("장애물 있음"): it does NOT stop for them, and neither does this script."""
+import argparse
+import asyncio
+import json
+import math
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import steer_lift_run as s
+from steer_lift_run import SEND_S, End, say
+
+s.ME = f"hwday-drive-{os.getpid()}"  # its own client: another script's connection under one name would take its lease away
+
+V, ACC = 0.15, 0.10  # m/s, m/s^2 (up and down)
+# 0.04 m/s stuck and slipped on the truck (2026-12-21), so 0.09
+CRAWL, CRAWL_CMD_MAX, CRAWL_M, CRAWL_S = 0.09, 0.20, 0.60, 25.0
+# A DEGRADE arming drives the wheels open loop (duty = kff x the target), so the speed command is trimmed here, slowly,
+# by the counts' speed: command = wanted + trim
+TRIM_KI, TRIM_LO, TRIM_HI, CMD_MAX = 0.8, -0.10, 0.12, 0.27
+# The truck's steering stops 2-5 deg short of its command (friction against a proportional loop), so in the crawl the
+# command is moved past the target by what is missing, only while the steering stands, at most this much.
+BIAS_MAX_DEG, BIAS_STEP_DEG = 6.0, 2.0
+# A curve keeps its measured angle: beyond HELD_DEG the command moves at HELD_RATE deg/s.
+HELD_DEG, HELD_RATE = 0.3, 1.0
+CURVE_CRAWL_M, CURVEBACK_M = 1.0, 1.6
+# In the run: this far off its target for half a second, once STEER_FREE_M were rolled, the steering is not following.
+STEER_OFF_DEG, STEER_FREE_M = 4.0, 0.40
+OVERSPEED = 0.30
+K_CAPS, K_CMD, K_S, K_ACC, K_M = (0.11, 0.10, 0.08, 0.06), 0.28, 3.0, 0.5, 1.0  # 0-K; K_CMD asks more than any cap gives
+K_STEER_DEG = 3.0
+S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
+# How far the wheels may be driven (command x time) while no count moves: to break a stand loose and in the crawl, and
+# once the run is at its speed. Judged before each command; then the run ends.
+BLIND_START_M, BLIND_CRAWL_M, BLIND_ROLL_M, BLIND_STOP_M = 0.35, 0.20, 0.10, 0.05  # each wheel's
+ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 a second come)
+
+
+class Client(s.Client):
+    def __init__(self, ws, log):
+        super().__init__(ws, log)
+        self.base = self.m_per_count = self.track = None
+        self.speed_ratio = 0.0
+        self.warned = False
+        self.track_s = []
+        self.k_cap = self.undo = None  # 0-K: the duty cap to arm with, and what to put back
+
+    def check(self):
+        # a standing or creeping wheel stops 2-5 deg short on this floor: the stuck warning is shown, the settling rule
+        # below decides (the console itself only warns too)
+        stuck = [e for e in self.events if e.get("kind") == "steering_stuck"]
+        if stuck:
+            self.events = [e for e in self.events if e.get("kind") != "steering_stuck"]
+            say(f"  (콘솔 알림: {stuck[0].get('reason')})")
+        super().check()
+        if self.watching and self.base is not None:
+            mt = self.state["parts"]["mt"]
+            if any(w["state"] == "missing" for w in mt["wheels"]):
+                raise End(f"바퀴 엔코더를 믿을 수 없음: {[w['reason'] for w in mt['wheels']]}")
+            v = self.speed()
+            if abs(v) > OVERSPEED:
+                raise End(f"속도 {v:+.2f} m/s 가 한도 {OVERSPEED} 를 넘음")
+        why = (self.state.get("why") or {}).get("text") or ""
+        if self.watching and "장애물" in why and not self.warned:
+            self.warned = True
+            say(f"  콘솔 장애물 알림(차는 스스로 서지 않음, 사람이 봅니다): {why}")
+
+    def counts(self):
+        return [w["count"] for w in self.state["parts"]["mt"]["wheels"]]
+
+    def made_at(self):
+        """No later than when the newest state was made: its odometry's stamp (the console and this script share the
+        Jetson's monotonic clock); without an odometry pose, when the state came."""
+        odom = (self.state.get("pose") or {}).get("odom") or {}
+        return self.state_at if odom.get("stamp_s") is None else min(self.state_at, odom["stamp_s"])
+
+    def speed(self):
+        """The mean wheel speed over the newest 0.3 s of states (m/s, forward positive), from the counts."""
+        if not self.track_s or self.track_s[-1][0] != self.state_at:
+            self.track_s.append((self.state_at, sum(self.travel()) / 2.0))
+            while len(self.track_s) > 2 and self.track_s[1][0] <= self.state_at - 0.3:
+                self.track_s.pop(0)
+        (t0, a), (t1, b) = self.track_s[0], self.track_s[-1]
+        return (b - a) / (t1 - t0) if t1 - t0 > 0.05 else 0.0
+
+    def travel(self):
+        """(left, right) metres since ``base``, forward positive."""
+        return [((n - o + 2**31) % 2**32 - 2**31) * k for n, o, k in zip(self.counts(), self.base, self.m_per_count, strict=True)]
+
+    async def before_arm(self):
+        """0-K: the steering off and the duty cap, both the console's own switches. The steering's goes with the next
+        ARM and it stays where it is, so its angle is judged here, the last time it is read."""
+        if self.k_cap is None:
+            return
+        k_ready(self)
+        self.steer = False
+        self.undo = (self.state["parts"]["duty_cap"], bool(self.state["parts"]["off"]["steering"]))
+        await self.must("parts_set", part="steering", off=True)
+        got = await self.must("duty_cap_set", value=self.k_cap)
+        if abs(got["parts"]["duty_cap"] - self.k_cap) > 1e-6:
+            raise End(f"duty 상한이 {got['parts']['duty_cap']} 로만 들어감")
+
+    async def teleop(self, curvature_ratio, *, live, lift=0, speed=0.0):
+        self.seq += 1
+        ratio = 0.0
+        if live and speed:
+            lim = self.state["limits"]
+            ratio = speed / float(lim["forward_mps"] if speed > 0 else lim["reverse_mps"])
+        await self.send({"t": "teleop", "session_epoch": self.epoch, "lease_id": self.lease, "control_gen": self.gen,
+                         "arm_gen": self.arm_gen, "seq": self.seq, "echo": self.echo(), "mode": "direct",
+                         "deadman": bool(live), "speed_ratio": ratio, "curvature_ratio": float(curvature_ratio),
+                         "lift_dir": 0, "drive_input_released": ratio == 0.0, "lift_input_released": True})
+
+
+class Drive:
+    def __init__(self, c, st, name, *, mean_cap, side_cap, time_cap):
+        self.c, self.st, self.name = c, st, name
+        self.mean_cap, self.side_cap, self.time_cap = mean_cap, side_cap, time_cap
+        self.v = self.trim = 0.0  # the wanted speed (ramped) and the open-loop correction, along ``way``
+        self.way = 1
+        self.expect = 0.0  # the right wheel's lead over the left the measured steering explains
+        self.last_s = 0.0
+        self.t0 = None
+        self.cmd = 0.0
+        self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
+        self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
+        self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
+        self.stand = None  # the wheels' travel where the truck came to stand; None once it is asked to roll
+        self.band = None  # deg: the steering's allowed distance from 0 now (s8, between its marks)
+        self.off_max = 0.0
+
+    def begin(self):
+        self.c.base, self.c.track_s = self.c.counts(), []
+        self.t0 = self.sent_at = time.monotonic()
+
+    def limits(self):
+        """The travelled distance (magnitude of the mean); ends the run over a cap or on wheels that disagree."""
+        left, right = self.c.travel()
+        mean, side = abs(left + right) / 2.0, max(abs(left), abs(right))
+        step = (left + right) / 2.0 - self.last_s
+        self.last_s += step
+        k = self.st.map.curvature(self.c.q())
+        self.expect += (0.0 if k is None else k) * self.c.track * step
+        age = time.monotonic() - self.c.made_at()
+        if self.cmd > 0.0 and age > ROLL_STATE_OLD_S:
+            raise End(f"구르는 중 상태가 {age:.2f} s 안 옴")
+        # driven since that state, or since a wheel stopped counting
+        ahead = max(self.cmd, abs(self.c.speed())) * age
+        more = [max(ahead, b if self.started else 0.0) for b in self.blind]
+        gone = mean
+        mean, side = mean + sum(more) / 2.0, max(abs(left) + more[0], abs(right) + more[1])
+        if mean > self.mean_cap or side > self.side_cap:
+            raise End(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
+        if time.monotonic() - self.t0 > self.time_cap:
+            raise End(f"시간 상한 {self.time_cap:.0f} s")
+        if abs((right - left) - self.expect) > 0.15 + 0.10 * mean:
+            raise End(f"좌우 바퀴 차이가 큼: 왼 {left:+.2f} 오 {right:+.2f} m (조향으로 설명되는 차 {self.expect:+.2f})")
+        return gone
+
+    async def tick(self, want, deg, cmd_max=CMD_MAX):
+        """One command: ``want`` m/s along ``way`` (>= 0), the steering at ``deg``."""
+        c = self.c
+        c.check()
+        s_m = self.limits()
+        if self.band is not None:
+            self.off_max = max(self.off_max, abs(math.degrees(c.q())))
+            if self.off_max > self.band:
+                raise End(f"조향이 ±{self.band:.0f}° 를 벗어남({math.degrees(c.q()):+.1f}°) — 이 회의 표시는 쓰지 않습니다")
+        now = time.monotonic()
+        if self.aim is not None:
+            off = math.degrees(c.q()) - self.aim
+            if s_m <= STEER_FREE_M or abs(off) <= STEER_OFF_DEG:
+                self.aim_ok = now
+            elif now - self.aim_ok > 0.5:
+                raise End(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
+        for w, x in enumerate(c.travel()):
+            self.blind[w] += self.cmd * (now - self.sent_at)
+            if abs(x - self.moved[w]) > 0.004:
+                self.moved[w], self.blind[w] = x, 0.0
+        self.sent_at = now
+        self.started = self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
+        blind = max(self.blind)
+        bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
+        rolling = want >= V  # else the crawl
+        if want > 0.0:
+            if blind > (BLIND_START_M if not self.started else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
+                raise End(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
+            if self.started and rolling and bad:
+                raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
+        elif bad or blind > BLIND_STOP_M:
+            self.v = 0.0  # slowing down on a wheel that no longer counts, or already standing: nothing more is driven
+        dv = ACC * SEND_S
+        self.v += max(-dv, min(dv, want - self.v))
+        cmd = 0.0
+        if self.v > 1e-6:
+            if want > 0.0:
+                step = TRIM_KI * (self.v - self.way * c.speed()) * SEND_S
+                if not (self.started and rolling and blind > 0.02 and step > 0.0):  # no more push while the counts stand
+                    self.trim += step
+                self.trim = max(TRIM_LO, min(TRIM_HI, self.trim))
+            else:
+                self.trim *= max(0.0, 1.0 - dv / (self.v + dv))  # it goes with the wanted speed
+            cmd = max(0.0, min(cmd_max, self.v + self.trim))
+        self.cmd = cmd
+        c.hold = self.st.ratio(deg)
+        await c.teleop(c.hold, live=True, speed=self.way * cmd)
+        c.put("tick", want=self.v, cmd=cmd, speed=c.speed(), travel=c.travel(), q_rad=c.q())
+        await asyncio.sleep(SEND_S)
+        return s_m
+
+    async def settle(self, deg, way, *, tol=1.0, loose=2.5, least_m=0.05, most_m=CRAWL_M):
+        """Roll as slowly as the truck will until the steering stands still near ``deg``; returns the distance and the
+        steering command that holds it there (kept for the run)."""
+        c, hist, cmd, bumped = self.c, [], deg, 0.0
+        self.way, self.stand, t0 = way, None, time.monotonic()
+        c.put("crawl_begin", target_deg=deg, q_rad=c.q())
+        say(f"아주 천천히 굴리며 조향 {deg:+.0f}° 맞춤 (지금 {math.degrees(c.q()):+.1f}°)", big=True)
+        while True:
+            s_m = await self.tick(CRAWL, cmd, CRAWL_CMD_MAX)
+            s_m = max(s_m, abs(sum(c.travel())) / 2.0)  # as new as the angle below
+            now, q = time.monotonic(), math.degrees(c.q())
+            hist = [(t, x, d) for t, x, d in hist if now - t < 0.8] + [(now, q, s_m)]
+            steady = now - hist[0][0] > 0.6 and max(x for _, x, _ in hist) - min(x for _, x, _ in hist) < 0.4
+            rolled = s_m - hist[0][2] > 0.01 and s_m > 0.05
+            over = s_m > most_m or now - t0 > CRAWL_S + (least_m - 0.05) / CRAWL
+            if not over and steady and rolled and self.started and s_m >= least_m and abs(q - deg) <= tol:
+                break
+            if over:
+                if loose is not None and steady and self.started and s_m >= least_m and abs(q - deg) <= loose:
+                    say(f"  ±{tol:.1f}° 안은 아니지만 멈춰 있어 이어 갑니다: {q:+.1f}°")
+                    break
+                raise End(f"{s_m:.2f} m 굴렸는데 조향이 {deg:+.0f}° 에 안 섬(또는 한쪽 바퀴 카운트가 없음): {q:+.1f}°")
+            if steady and rolled and self.started and s_m - bumped > 0.03 and abs(q - deg) > tol:
+                want = cmd + max(-BIAS_STEP_DEG, min(BIAS_STEP_DEG, deg - q))
+                want = max(deg - BIAS_MAX_DEG, min(deg + BIAS_MAX_DEG, want))
+                if want != cmd:
+                    cmd, bumped, hist = want, s_m, []
+                    c.put("bias", cmd_deg=cmd, q_rad=c.q(), s_m=s_m)
+                    continue
+        c.put("crawl_end", target_deg=deg, steer_cmd_deg=cmd, q_rad=c.q(), s_m=s_m, cmd_mps=self.cmd)
+        say(f"  조향이 섬: {q:+.1f}° (조향 명령 {cmd:+.1f}°, {s_m:.2f} m 굴림, 명령 {self.cmd:.2f} m/s, 실제 {c.speed():+.2f} m/s)")
+        return s_m, cmd
+
+    async def roll(self, deg, cmd, way, *, metres=None, seconds=None, held=False):
+        """The run itself: the target ``deg``, held there with the command ``cmd`` the crawl ended with;
+        returns the last command. ``held`` (a curve): the measured angle is kept within half a degree of the target,
+        whatever command that takes (on the truck the angle followed the bias back: -9.1 became -8.4 deg)."""
+        c = self.c
+        self.way, self.stand, t0 = way, None, time.monotonic()
+        way_of_bias, most = math.copysign(1.0, cmd - deg), abs(cmd - deg)
+        bias, self.aim, self.aim_ok = most, deg, t0
+        c.put("roll_begin", target_deg=deg, q_rad=c.q(), travel=c.travel())
+        say(f"{self.name} 주행 시작", big=True)
+        while True:
+            s_m = await self.tick(V, cmd)
+            # the bias also splits the two wheels' speeds, so it is let go, never past the target, as long as the
+            # steering stays; part of it comes back when the steering follows it away from the target
+            off = (math.degrees(c.q()) - deg) * way_of_bias
+            if held:
+                miss = deg - math.degrees(c.q())
+                if abs(miss) > HELD_DEG:
+                    want = cmd + math.copysign(HELD_RATE * SEND_S, miss)
+                    cmd = max(deg - BIAS_MAX_DEG, min(deg + BIAS_MAX_DEG, want))
+            elif off > -0.5:
+                bias = max(0.0, bias - 2.0 * SEND_S)
+            elif off < -0.7:
+                bias = min(most, bias + 2.0 * SEND_S)
+            if not held:
+                cmd = deg + way_of_bias * bias
+            brake = self.v * self.v / (2.0 * ACC)
+            if metres is not None and s_m >= metres - brake - 0.02:
+                break
+            if seconds is not None and time.monotonic() - t0 >= seconds:
+                break
+        await self.halt(cmd, 0.8)
+        self.aim = None
+        left, right = c.travel()
+        c.put("roll_end", target_deg=deg, steer_cmd_deg=cmd, q_rad=c.q(), left_m=left, right_m=right)
+        say(f"{self.name} 멈춤: 간 거리 평균 {(left + right) / 2:+.3f} m (왼 {left:+.3f} 오 {right:+.3f}), 조향 "
+            f"{math.degrees(c.q()):+.1f}°", big=True)
+        return cmd
+
+    async def halt(self, cmd, seconds):
+        """Down to 0 and ``seconds`` of standing, the steering command kept (let go, it springs back 4-7 deg)."""
+        while self.v > 1e-6:
+            await self.tick(0.0, cmd)
+        if self.stand is None:
+            at, since, t0 = self.c.travel(), time.monotonic(), time.monotonic()
+            while time.monotonic() - since < 0.4:  # both wheels' counts stand
+                await self.tick(0.0, cmd)
+                now = self.c.travel()
+                if max(abs(x - o) for x, o in zip(now, at, strict=True)) > 0.001:
+                    at, since = now, time.monotonic()
+                if time.monotonic() - t0 > 2.5:
+                    raise End("속도 0 을 명령했는데 바퀴가 계속 구름")
+            self.stand = at
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            await self.tick(0.0, cmd)
+            if max(abs(x - o) for x, o in zip(self.c.travel(), self.stand, strict=True)) > 0.01:
+                raise End("서 있어야 하는데 바퀴가 구름")
+
+    def again(self):
+        """The next start is one from a stand: the wheels get the start's allowance to break loose."""
+        self.started, self.stood, self.trim = False, self.c.travel(), 0.0
+        self.moved, self.blind = list(self.stood), [0.0, 0.0]
+
+
+def last_marker(record, after_ns):
+    with open(record, "rb") as f:
+        f.seek(max(0, os.path.getsize(record) - 1_000_000))
+        rows = [x for x in f.read().split(b"\n") if b'"t": "marker"' in x]
+    for raw in reversed(rows):
+        try:
+            m = json.loads(raw)
+        except ValueError:
+            continue
+        if m["host_ns"] >= after_ns:
+            return m["index"]
+    return None
+
+
+async def mark(d, cmd, a, what):
+    """One Enter for the bridge's --markers, 1.5 s of standing on each side of it."""
+    c = d.c
+    await d.halt(cmd, 1.5)
+    if a.mark is None:
+        say(f"지금 표시(Enter) 하세요: {what}", big=True)
+        await d.halt(cmd, 5.0)
+        return "?"
+    fifo, record = a.mark
+    t0 = time.monotonic_ns()
+    try:
+        fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            os.write(fd, b"\n")
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise End(f"표시를 못 씀 {fifo}: {exc}") from None
+    await d.halt(cmd, 1.5)
+    try:
+        index = last_marker(record, t0)
+    except OSError as exc:
+        raise End(f"기록을 못 읽음: {exc}") from None
+    if index is None:
+        raise End(f"표시가 기록에 안 들어감: {record}")
+    c.put("marker", index=index, what=what, travel=c.travel(), q_rad=c.q())
+    say(f"표시 {index}: {what}")
+    return index
+
+
+async def run_s8(c, d, a):
+    d.begin()
+    await countdown_hold(c)
+    s0, cmd = await d.settle(0.0, 1, tol=0.5, loose=S8_BAND_DEG - 0.2, least_m=0.50, most_m=1.0)
+    await d.halt(cmd, 1.5)
+    if abs(math.degrees(c.q())) > S8_BAND_DEG - 0.2:
+        raise End(f"멈춘 뒤 조향이 {math.degrees(c.q()):+.1f}° — 다시 실행하세요")
+    say(f"멈췄습니다. 출발 눈금을 읽으세요 ({a.read_s:.0f} s). 바퀴에 손을 넣지 마세요", big=True)
+    await d.halt(cmd, a.read_s)
+    d.band, d.off_max = S8_BAND_DEG, 0.0
+    first = await mark(d, cmd, a, "출발 정지")
+    for n in (3, 2, 1):
+        say(f"구르기까지 {n} ...")
+        await d.halt(cmd, 0.6)
+    d.again()
+    start = c.travel()
+    cmd = await d.roll(0.0, cmd, 1, metres=abs(sum(start)) / 2.0 + 3.0)
+    second = await mark(d, cmd, a, "도착 정지")
+    d.band = None
+    left, right = (b - o for b, o in zip(c.travel(), start, strict=True))
+    c.put("s8", first=first, second=second, left_m=left, right_m=right, steer_off_max_deg=d.off_max)
+    say(f"S8 {a.number}회: 표시 {first} → {second} · 카운트로는 왼 {left:.3f} 오 {right:.3f} m · 조향 최대 {d.off_max:.1f}°")
+    say("줄자로 재세요: 도착 눈금 − 출발 눈금 (뒷바퀴 접지 중심)", big=True)
+
+
+def k_ready(c):
+    """The steering is switched off by the next ARM and stays where it is: only with a read angle near 0."""
+    what, q = c.state["parts"].get("steering"), c.q()
+    if what != "ok" or q is None:  # the angle then reads 0, whatever the wheel does
+        raise End(f"조향 부품 {what} — 각을 모르는 채로 끌 수 없음")
+    if abs(math.degrees(q)) > K_STEER_DEG:
+        raise End(f"조향이 {math.degrees(q):+.1f}° — 조향을 끄면 그대로 굽니다. drive_run.py zero 1 을 먼저 실행하세요")
+
+
+async def run_k(c, d, a):
+    cap = K_CAPS[a.number - 1]
+    d.begin()
+    say(f"duty 상한 {c.state['parts']['duty_cap']:.2f}, 조향 끔", big=True)
+    t0, v, before = time.monotonic(), 0.0, c.travel()
+    c.put("k_begin", cap=cap)
+    while time.monotonic() - t0 < K_S:
+        c.check()
+        d.limits()
+        v = min(K_CMD, v + K_ACC * SEND_S)
+        d.cmd = min(v, 2.0 * abs(c.speed()) + 0.02)  # for limits(): the distance since the newest state
+        await c.teleop(0.0, live=True, speed=v)
+        c.put("tick", want=v, speed=c.speed(), travel=c.travel(), q_rad=c.q())
+        await asyncio.sleep(SEND_S)
+    top = c.speed()
+    c.put("k_end", cap=cap, speed=top, travel=c.travel())
+    d.cmd = 0.0
+    await c.neutral(1.5)
+    left, right = (b - o for b, o in zip(c.travel(), before, strict=True))
+    went = ["출발" if abs(x) > 0.01 else "안 움직임" for x in (left, right)]
+    say(f"K {a.number}/4 duty 상한 {cap:.2f}: 왼 {went[0]} {left:.3f} m · 오 {went[1]} {right:.3f} m · 끝 속도 {top:.3f} m/s", big=True)
+
+
+async def still(c, seconds):
+    c.put("still_begin", seconds=seconds, q_rad=c.q())
+    say(f"{seconds:.0f} s 가만히 (자이로 편향)")
+    await c.neutral(seconds)
+    c.put("still_end", q_rad=c.q())
+
+
+def plan(a):
+    """(name, limits) of the run asked for."""
+    n = a.number
+    if a.kind == "play":
+        return f"play {n}/6 ({'오른쪽' if n % 2 else '왼쪽'}에서)", 2.0 + CRAWL_M
+    if a.kind == "straight":
+        return f"straight {n}/4 ({'왼쪽(위)' if n % 2 else '오른쪽(아래)'}에서)", 3.0
+    if a.kind == "s8":
+        return f"s8 {n}/3 (3 m, 정지에서 정지)", 4.0
+    if a.kind == "zero":
+        return "zero (조향만 0° 로)", CRAWL_M
+    if a.kind == "k":
+        return f"k {n}/4 (duty 상한 {K_CAPS[n - 1]:.2f}, {K_S:.0f} s)", K_M - 0.2
+    if a.kind == "curveback":
+        return f"curveback {n}/4 ({9 if n % 2 else -9:+d}° 그대로 후진)", CURVEBACK_M + CURVE_CRAWL_M
+    if a.kind == "curve":
+        return f"curve {n}/4 ({9 if n % 2 else -9:+d}°, {'0°' if n <= 2 else '23°'} 에서)", V * a.seconds + CURVE_CRAWL_M
+    return f"back {n} m", float(n)
+
+
+def at_the_curves_angle(c, target):
+    if abs(math.degrees(c.q()) - target) > 5.0:
+        raise End(f"조향이 {math.degrees(c.q()):+.1f}° — curveback 은 같은 번호의 curve 바로 뒤에 부릅니다")
+
+
+async def run(c, st, a):
+    name, far = plan(a)
+    n, way = a.number, -1 if a.kind in ("back", "curveback") else 1
+    # the pre-steer stands: 7 deg/s, held 0.7 s
+    d = Drive(c, st, name, mean_cap=far + 0.20, side_cap=far * 1.10 + 0.35, time_cap=far / V * 1.5 + CRAWL_S + 10.0 + (30.0 + a.read_s if a.kind == "s8" else 0.0))
+    c.put("run", name=name, mean_cap=d.mean_cap, side_cap=d.side_cap, time_cap=d.time_cap)
+    say(f"{name}: 최대 {d.mean_cap:.2f} m, {d.time_cap:.0f} s, {V} m/s {'후진' if way < 0 else '전진'}")
+    if a.kind == "k":
+        return await run_k(c, d, a)
+    if a.kind == "zero":
+        await st.go(0.0, 1.5, "선 채로 0° 로", hold_s=0.5)
+        d.begin()
+        await countdown_hold(c)
+        _, cmd = await d.settle(0.0, 1)
+        return await d.halt(cmd, 1.0)
+    if a.kind == "s8":
+        # always from the left: with the wheels' 6-8 deg of play a run that came from the other side has another
+        # left/right ratio, and wheel-radius leaves it out as slip (1 %)
+        await st.go(a.pre, a.pre / 7.0, f"선 채로 {a.pre:+.0f}°", hold_s=0.7)
+        return await run_s8(c, d, a)
+    if a.kind == "play":
+        await still(c, a.still)
+        side = -17.0 if n % 2 else 17.0
+        await st.go(side, 2.5, f"선 채로 {side:+.0f}°", hold_s=0.7)
+        await st.go(0.0, 2.5, "선 채로 0° 로", hold_s=0.3)
+        target = 0.0
+    elif a.kind == "straight":
+        side = a.pre if n % 2 else -a.pre
+        await st.go(side, max(1.5, a.pre / 7.0), f"선 채로 {side:+.0f}°", hold_s=0.7)
+        await still(c, a.still)
+        target = 0.0
+    elif a.kind == "curveback":
+        target = 9.0 if n % 2 else -9.0
+        at_the_curves_angle(c, target)
+        await st.go(target, 1.0, f"선 채로 {target:+.0f}° 유지", hold_s=0.5)
+        await still(c, a.still)
+        at_the_curves_angle(c, target)  # it may have come back while standing
+    elif a.kind == "curve":
+        target = 9.0 if n % 2 else -9.0
+        await st.go(0.0, 1.5, "선 채로 0° 로", hold_s=0.5)
+        await still(c, a.still)
+        if n > 2:
+            await st.go(math.copysign(23.0, target), 3.0, "선 채로 23° 까지", hold_s=0.7)
+        await st.go(target, 2.0, f"선 채로 {target:+.0f}° 로", hold_s=0.7)
+    else:
+        await st.go(0.0, 1.5, "선 채로 0° 로", hold_s=0.5)
+        target = 0.0
+    d.begin()
+    await countdown_hold(c)
+    if a.kind == "back":
+        s0, cmd = 0.0, target
+    elif a.kind in ("curve", "curveback"):
+        s0, cmd = await d.settle(target, way, tol=0.5, loose=1.0, most_m=CURVE_CRAWL_M)
+    else:
+        s0, cmd = await d.settle(target, way)
+    if a.kind == "play":
+        await d.roll(target, cmd, way, metres=s0 + 2.0)
+    elif a.kind == "curveback":
+        await d.roll(target, cmd, way, metres=s0 + CURVEBACK_M, held=True)
+    elif a.kind == "curve":
+        await d.roll(target, cmd, way, seconds=a.seconds, held=True)
+    else:
+        await d.roll(target, cmd, way, metres=far)
+    await c.neutral(1.0)
+
+
+async def countdown_hold(c):
+    """3 s of standing with the steering command kept (letting go would spring it back 4-7 deg)."""
+    for n in (3, 2, 1):
+        say(f"구르기까지 {n} ...")
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end:
+            c.check()
+            await c.teleop(c.hold, live=True)
+            await asyncio.sleep(SEND_S)
+
+
+async def slow_down(c):
+    """On the way out while still ours: nothing held, the console slows the wheels to 0, then the release disarms."""
+    end = time.monotonic() + 1.5
+    try:
+        while not c.closed and time.monotonic() < end and c.state["mode"] == "TELEOP" and c.state["armed"]:
+            await c.teleop(c.hold, live=False)
+            v = c.state.get("rear_axle_speed_mps")
+            if v is not None and abs(v) < 0.01 and time.monotonic() > end - 1.2:
+                break
+            await asyncio.sleep(SEND_S)
+    except Exception as exc:  # noqa: BLE001 -- the release still disarms
+        c.put("slow_down_failed", why=str(exc))
+
+
+async def put_back(c, cap, off):
+    """k's two switches back as they were, disarmed first (the raised cap must not reach this arming)."""
+    left = [("duty_cap_set", {"value": cap}), ("parts_set", {"part": "steering", "off": off})]
+    end = time.monotonic() + 3.0
+    try:
+        if c.arm_gen is not None and c.state["armed"]:
+            await c.request("disarm", wait_s=1.5)
+        while left and time.monotonic() < end:
+            # after somebody's STOP too, with the newest state's generation: neither switch moves anything disarmed
+            c.gen = c.state["control_gen"]
+            if (await c.request(left[0][0], wait_s=1.5, **left[0][1]))["t"] == "ack":
+                left.pop(0)
+            else:
+                await asyncio.sleep(0.15)
+    except Exception as exc:  # noqa: BLE001 -- the release still follows
+        c.put("put_back_failed", why=str(exc))
+    if left:
+        say(f"duty 상한({cap:.2f})과 조향({'끔' if off else '켬'})을 되돌리지 못함 — 콘솔 화면에서 되돌리세요", big=True)
+
+
+async def way_out(c, undo):
+    c.watching = False
+    await slow_down(c)
+    if undo is not None:
+        await put_back(c, *undo)
+    await s.release(c)
+
+
+async def to_the_end(coro):
+    """Another Ctrl+C does not cut the way out short (it stops the truck first and lasts some seconds at most)."""
+    task, cut = asyncio.ensure_future(coro), False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cut = True
+    if cut:
+        raise asyncio.CancelledError
+
+
+async def main_async(a, log):
+    sys.path.insert(0, str(Path(a.repo) / "src"))
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+    vehicle = load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml")
+    url = f"ws://127.0.0.1:{a.port}"
+    async with s.connect(url + "/api/v1/control", origin=f"http://127.0.0.1:{a.port}",
+                         max_size=None, open_timeout=5, close_timeout=1, proxy=None) as ws:
+        c = Client(ws, log)
+        reader = asyncio.create_task(c.read())
+        await c.send({"t": "hello", "api": "console/1", "client_id": s.ME})
+        try:
+            end = time.monotonic() + 8.0
+            while c.welcome is None or c.state is None or c.tick is None:
+                if c.closed or time.monotonic() > end:
+                    raise End("콘솔이 상태를 보내지 않음(텔레옵 모드인지 확인)")
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(1.0)
+            s.summary(c)
+            mt = (c.state.get("parts") or {}).get("mt") or {}
+            say(f"바퀴 엔코더 측정 {mt.get('measured')} · 카운트 {[w['count'] for w in mt.get('wheels', [])]}")
+            if a.dry_run:
+                say(f"dry-run: {plan(a)[0]} — 조종권도 무장도 요청하지 않고 끝냅니다")
+                return 0
+            if c.welcome.get("vehicle_id") != "real-forklift" or c.welcome["capabilities"].get("mission"):
+                raise End("텔레옵 콘솔이 아님")
+            states = [w["state"] for w in mt.get("wheels", [])]
+            if len(states) != 2 or "missing" in states:
+                raise End("바퀴 엔코더 둘 다 읽혀야 함(거리 상한)")
+            if "unobserved" in states:
+                say("  이 세션에서 바퀴가 아직 안 굴렀음: 카운트가 안 늘면 곧 끝냅니다")
+            holder = (c.state.get("lease") or {}).get("holder")
+            if holder is not None:
+                raise End(f"조종권을 {holder} 가 쥐고 있음 — 콘솔 화면에서 조종권을 반납한 뒤 다시 실행")
+            stopped = c.state["mode"] == "STOPPED"
+            if stopped and not a.rearm:
+                raise End("STOP 상태 — 콘솔에서 정지를 풀거나 --rearm 을 붙여 다시 실행")
+            r = await c.must("lease_request")
+            c.lease = r["lease_id"]
+            if r.get("control_gen") != c.first_gen:
+                raise End("조종권을 받는 사이 STOP 이나 모드 변경이 있었음 — 다시 확인하고 실행")
+            if stopped:
+                await c.must("rearm")
+            say("조종권 받음. 무장합니다")
+            st = s.Steer(c, vehicle.steering, c.state["limits"]["curvature_inv_m"])
+            c.hold_of = st.of_measured
+            c.track = float(vehicle.track_m)
+            c.m_per_count = [2.0 * math.pi * r_ / n_ for r_, n_ in zip(vehicle.wheel_radius_m, vehicle.counts_per_wheel_rev, strict=True)]
+            if a.kind == "k":
+                c.k_cap = K_CAPS[a.number - 1]
+            await c.arm()
+            await s.countdown(c)
+            await run(c, st, a)
+            say("끝: 주행 하나를 마쳤습니다", big=True)
+            return 0
+        except End as exc:
+            c.put("end", why=str(exc))
+            say(f"중단: {exc}", big=True)
+            return 1
+        finally:
+            await to_the_end(way_out(c, c.undo))
+            reader.cancel()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("kind", choices=("play", "straight", "curve", "back", "curveback", "s8", "k", "zero"))
+    ap.add_argument("number", type=float, help="the run's number; for back the metres")
+    ap.add_argument("--seconds", type=float, default=15.0)
+    ap.add_argument("--mark", nargs=2, metavar=("FIFO", "RECORD"), help="s8: where the bridge's terminal reads from, and "
+                    "the record its markers go to")
+    ap.add_argument("--read-s", type=float, default=12.0, help="s8: standing time to read the tape before the start")
+    ap.add_argument("--pre", type=float, default=14.0, help="straight: the side to come from, deg commanded (the field "
+                    "sheet's 6 comes back less than the wheels' 6-8 deg of play)")
+    ap.add_argument("--still", type=float, default=20.0)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--rearm", action="store_true")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--repo", default=str(Path.home() / "forklift"))
+    ap.add_argument("--log-dir", default=str(Path.home() / "hwday_scripts" / "logs"))
+    a = ap.parse_args()
+    if a.kind == "back":
+        if not 0.2 <= a.number <= 3.5:
+            ap.error("back takes 0.2 to 3.5 m")
+    else:
+        if a.number not in range(1, {"play": 7, "s8": 4, "zero": 2}.get(a.kind, 5)):
+            ap.error("no such run number")
+        a.number = int(a.number)
+    if not 1.0 <= a.read_s <= 60.0:
+        ap.error("--read-s 1..60")
+    if not 3.0 <= a.pre <= 23.0:
+        ap.error("--pre 3..23")
+    if not 5.0 <= a.seconds <= 15.0 or not 0.0 <= a.still <= 60.0:
+        ap.error("--seconds 5..15, --still 0..60")
+    os.makedirs(a.log_dir, exist_ok=True)
+    path = Path(a.log_dir) / f"{time.strftime('%Y%m%d_%H%M%S')}_{a.kind}_{a.number}_{os.getpid()}.jsonl"
+
+    async def go():
+        task = asyncio.current_task()
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
+        with open(path, "x", encoding="utf-8", buffering=1) as log:
+            return await main_async(a, log)
+
+    try:
+        code = asyncio.run(go())
+    except asyncio.CancelledError:
+        say("중단: Ctrl+C 또는 종료 신호", big=True)
+        code = 130
+    except Exception as exc:  # noqa: BLE001
+        say(f"중단: {type(exc).__name__}: {exc}", big=True)
+        code = 1
+    say(f"기록 {path}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

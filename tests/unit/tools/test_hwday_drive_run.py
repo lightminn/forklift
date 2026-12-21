@@ -1,0 +1,287 @@
+"""The guards of tools/hwday/drive_run.py and the press summary of steer_lift_run.py, without a console."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools" / "hwday"))
+import drive_run as d  # noqa: E402
+import steer_lift_run as s  # noqa: E402
+
+
+class Map:
+    def curvature(self, q):
+        return q / 0.66
+
+
+class Steering:
+    map = Map()
+
+    def ratio(self, deg):
+        return deg / 23.0
+
+
+class Truck(d.Client):
+    """A client whose state is written by the test: metres per wheel, ``ok`` per wheel, the state's age."""
+
+    def __init__(self):
+        super().__init__(None, None)
+        self.m, self.ok, self.age, self.sent = [0.0, 0.0], [True, True], 0.0, []
+        self.base, self.m_per_count, self.track = [0, 0], [1e-4, 1e-4], 0.53
+
+    @property
+    def state(self):
+        now = time.monotonic() - self.age
+        wheels = [{"count": round(x / 1e-4), "state": "ok" if ok else "unconfirmed", "reason": None if ok else "still"}
+                  for x, ok in zip(self.m, self.ok, strict=True)]
+        return {"parts": {"mt": {"wheels": wheels}}, "steering_rad": [0.0], "limits": {},
+                "pose": {"source": "slam", "age_s": 0.0, "odom": {"stamp_s": now}}}
+
+    @state.setter
+    def state(self, _):
+        pass
+
+    @property
+    def state_at(self):
+        return time.monotonic()
+
+    @state_at.setter
+    def state_at(self, _):
+        pass
+
+    def check(self):
+        pass
+
+    def put(self, *a, **k):
+        pass
+
+    async def teleop(self, ratio, *, live, lift=0, speed=0.0):
+        self.sent.append(speed)
+
+
+@pytest.fixture
+def run(monkeypatch):
+    monkeypatch.setattr(d, "SEND_S", 0.01)
+    monkeypatch.setattr(d, "ACC", 0.5)
+    c = Truck()
+    drive = d.Drive(c, Steering(), "t", mean_cap=1.0, side_cap=1.2, time_cap=30.0)
+    drive.begin()
+    drive.v = d.V
+    return c, drive
+
+
+def ticks(drive, n, want=d.V, step=None):
+    async def go():
+        for _ in range(n):
+            if step is not None:
+                step()
+            await drive.tick(want, 0.0)
+
+    asyncio.run(go())
+
+
+def test_the_distance_cap_counts_what_was_driven_since_the_state(run):
+    c, drive = run
+    drive.cmd, c.m, c.age = 0.15, [0.98, 0.98], 0.2
+    with pytest.raises(s.End, match="거리 상한"):
+        drive.limits()
+
+
+def test_an_old_state_ends_a_rolling_run_whatever_the_pose_source(run):
+    c, drive = run
+    drive.cmd, c.age = 0.15, 0.4
+    with pytest.raises(s.End, match="상태가"):
+        drive.limits()
+
+
+def test_counts_that_stop_while_rolling_end_it_before_a_tenth_of_a_metre_more(run):
+    c, drive = run
+    drive.started, c.m, drive.moved = True, [0.5, 0.5], [0.5, 0.5]
+    drive.expect, drive.last_s = 0.0, 0.5
+    with pytest.raises(s.End, match="카운트가 안 늘음"):
+        ticks(drive, 400)
+    assert max(c.sent) <= d.V + 0.02  # no push upwards while blind
+
+
+def test_one_wheel_that_never_counts_does_not_start_the_run(run):
+    c, drive = run
+
+    def step():
+        c.m[1] += 0.0004
+
+    ticks(drive, 60, step=step)
+    assert not drive.started
+
+
+def test_a_doubtful_wheel_in_the_slow_down_drops_the_speed_to_zero(run):
+    c, drive = run
+    drive.started, c.ok = True, [True, False]
+    ticks(drive, 1, want=0.0)
+    assert c.sent == [0.0]
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_the_press_summary_reads_the_consoles_record(tmp_path, capsys, lost):
+    rec = tmp_path / "runs" / "teleop_x" / "teleop.jsonl"
+    rec.parent.mkdir(parents=True)
+    rows = [{"t": "state", "host_ns": int(i * 1e7), "mcu_time_us": i * 10_000, "duty_e4": [0, 0, 0, 0 if lost or not
+             100 <= i < 200 else 5000 if i > 115 else 3500], "current_ma": [0, 0, 0, 2000 + (i == 150) * 1500],
+             "battery_adc": 21000 if i == 150 else 22000} for i in range(300)]
+    rec.write_text("cut line}\n" + "".join(json.dumps(r) + "\n" for r in rows))
+    a = argparse.Namespace(log_dir=str(tmp_path), runs_dir=str(tmp_path / "runs"), repo=str(REPO), which="up", seconds=1)
+    s.press_report(a, 1_000_000_000, 2_000_000_000, 1.0)
+    s.press_report(a, 1_000_000_000, 2_000_000_000, 1.0)
+    out = capsys.readouterr().out
+    assert "누름 1 " in out and "누름 2 " in out
+    book = (tmp_path / "lift_presses.csv").read_text().splitlines()
+    assert len(book) == 3 and len(book[1].split(",")) == len(book[0].split(","))
+    if lost:
+        assert "못 찾음" in out
+    else:
+        assert "duty 최고 0.50 · 실제 0.99 s · 전류 중앙 2.00 A 최대 3.50 A · 배터리 최저 11.63 V (누르기 전 12.19 V" in out
+
+
+def test_a_start_from_a_stand_gets_the_starts_allowance_again(run):
+    c, drive = run
+    c.m, drive.started = [0.5, 0.5], True
+    drive.last_s = 0.5
+    drive.again()
+
+    def step():
+        c.m = [x + 0.0002 for x in c.m]
+
+    ticks(drive, 20, step=step)
+    assert not drive.started  # 4 mm since the stand, whatever was driven before
+    assert max(drive.blind) < d.BLIND_START_M
+
+
+def test_the_steering_leaving_one_degree_between_the_marks_ends_the_run(run, monkeypatch):
+    c, drive = run
+    drive.band = 1.0
+    monkeypatch.setattr(c, "q", lambda: 0.0)
+    ticks(drive, 2, want=0.0)
+    monkeypatch.setattr(c, "q", lambda: 0.02)  # 1.15 deg
+    with pytest.raises(s.End, match="벗어남"):
+        ticks(drive, 1, want=0.0)
+
+
+def test_the_newest_marker_after_the_enter_is_read_back(tmp_path):
+    rec = tmp_path / "r.jsonl"
+    rec.write_text("".join(json.dumps(r) + "\n" for r in ({"t": "marker", "host_ns": 5, "index": 0, "label": ""},
+                                                         {"t": "state", "host_ns": 8},
+                                                         {"t": "marker", "host_ns": 9, "index": 1, "label": ""})))
+    assert d.last_marker(rec, 6) == 1 and d.last_marker(rec, 10) is None
+
+
+def test_a_stand_that_keeps_rolling_ends_the_run(run):
+    c, drive = run
+    drive.v = 0.0
+    drive.started = True
+
+    async def go():
+        async def creep():
+            while True:
+                c.m = [x + 0.0005 for x in c.m]
+                await asyncio.sleep(0.01)
+
+        task = asyncio.get_running_loop().create_task(creep())
+        try:
+            await drive.halt(0.0, 1.0)
+        finally:
+            task.cancel()
+
+    with pytest.raises(s.End, match="계속 구름"):
+        asyncio.run(go())
+
+
+def test_a_drift_over_two_stands_in_a_row_ends_the_run(run):
+    """The second halt() keeps the first one's place: 3 cm pushed in between or at its beginning is not a new stand."""
+    c, drive = run
+    drive.v, drive.started = 0.0, True
+
+    async def go():
+        await drive.halt(0.0, 0.1)
+        c.m = [x + 0.03 for x in c.m]
+        await drive.halt(0.0, 0.1)
+
+    with pytest.raises(s.End, match="서 있어야"):
+        asyncio.run(go())
+
+
+def test_a_steering_that_settles_past_the_crawls_distance_is_refused_without_a_looser_way_out(run, monkeypatch):
+    c, drive = run
+    drive.started = True
+    c.q = lambda: 0.0 if c.m[0] > 0.103 else 0.05 * (1 if len(c.sent) % 2 else -1)
+
+    async def go():
+        async def creep():
+            while True:
+                c.m = [x + 0.0005 for x in c.m]
+                await asyncio.sleep(0.01)
+
+        task = asyncio.get_running_loop().create_task(creep())
+        try:
+            await drive.settle(0.0, 1, tol=0.5, loose=None, least_m=0.05, most_m=0.10)
+        finally:
+            task.cancel()
+
+    with pytest.raises(s.End, match="안 섬"):
+        asyncio.run(go())
+
+
+def test_a_second_interrupt_does_not_cut_the_way_out_short():
+    done = []
+
+    async def way_out():
+        await asyncio.sleep(0.1)
+        done.append(True)
+
+    async def go():
+        task = asyncio.ensure_future(d.to_the_end(way_out()))
+        for _ in range(2):
+            await asyncio.sleep(0.02)
+            task.cancel()
+        await task
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(go())
+    assert done == [True]
+
+
+@pytest.mark.parametrize(("part", "deg", "why"), [("ok", 2.0, None), ("ok", -4.0, "zero 1"), ("unknown", 0.0, "모르는")])
+def test_the_steering_is_switched_off_only_with_a_read_angle_near_zero(part, deg, why):
+    c = argparse.Namespace(state={"parts": {"steering": part}}, q=lambda: deg * 3.14159 / 180.0)
+    if why is None:
+        return d.k_ready(c)
+    with pytest.raises(s.End, match=why):
+        d.k_ready(c)
+
+
+@pytest.mark.parametrize("miss", [1.0, -1.0])
+def test_a_curve_moves_its_command_until_the_measured_angle_is_back(run, monkeypatch, miss):
+    """held: the angle one degree off the target; the command goes against it, at most BIAS_MAX_DEG from the target."""
+    c, drive = run
+    drive.started, sent = True, []
+    c.q = lambda: (9.0 + miss) * 3.14159 / 180.0
+
+    async def tick(want, cmd, cmd_max=0.0):
+        sent.append(cmd)
+        await asyncio.sleep(0)
+        return 0.0
+
+    async def halt(cmd, seconds):
+        pass
+
+    monkeypatch.setattr(d, "HELD_RATE", 1000.0)
+    drive.tick, drive.halt = tick, halt
+    asyncio.run(drive.roll(9.0, 9.0, 1, seconds=0.05, held=True))
+    assert sent[0] == 9.0 and (sent[1] - 9.0) * miss < 0
+    assert max(abs(x - 9.0) for x in sent) == pytest.approx(d.BIAS_MAX_DEG)
