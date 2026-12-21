@@ -11697,7 +11697,9 @@ class MissionCore:
             # pallets beside, the target fixed on the map; the grid and correction of now
             req_ = self.b_request
             payload = self._b_approach_payload(req_, start, self._stop_world(req_["scenario"], left_, long_))
-            if payload["kwargs"].get("others"):  # the ways round them get the transport's share (Codex impl r1 P2-3)
+            if payload["kwargs"].get("others") or getattr(payload["args"][0], "others", None) is not None:
+                # the ways round them (seen beside the target or on the map) get the transport's share (Codex impl r1
+                # P2-3, r2 P2-2)
                 payload["kwargs"]["budget_s"] = (left_ * self.STOP_LONG_DETOUR if long_
                                                  else min(self.STOP_DETOUR_S, max(left_, 0.0) / 2))
         elif sn["phase"] == "approach":

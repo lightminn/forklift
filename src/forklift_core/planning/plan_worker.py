@@ -169,15 +169,23 @@ def _run(name: str, payload: dict):
         got = ba.plan_approach(*payload["args"], **kwargs)
         near = None if getattr(got.plan, "success", True) else near_kwargs(kwargs)
         near_from = None
+
+        def late_(x) -> bool:  # its search ended with its time, not with no way
+            return bool(getattr(x, "out_of_time", False)) or str(x.plan.status).endswith(":timeout")
+        late = late_(got)
         if near is not None:
             if trace is not None:
                 near["trace"] = []
             again = ba.plan_approach(*payload["args"], **near)
+            late = late or late_(again)
             if again.plan.success:
                 got, trace, near_from = again, near.get("trace"), got.plan.status
+        deadline = kwargs.get("deadline")
+        # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too
+        late = late or (isinstance(deadline, (int, float)) and time.monotonic() >= float(deadline))
         return {"result": got.plan, "trace": trace, **({} if near_from is None else {"near_growth": near_from}),
                 # 3b-1: a B stop replan that ran out of its time round the other pallets is asked once more, longer
-                **({"late": True} if getattr(got, "out_of_time", False) else {}),
+                **({"late": True} if late and not got.plan.success else {}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
                       # plan 2026-12-17: only with other pallets seen, so an answer without them is as before
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),

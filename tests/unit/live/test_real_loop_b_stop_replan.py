@@ -250,3 +250,18 @@ def test_a_b_answer_out_of_time_round_other_pallets_is_asked_once_more_longer():
     row = r.core.state["stop_replans"][0]
     assert row.get("second_try_s") is not None
     assert row["answers"][0]["status"] == "timeout"
+
+
+def test_pallets_on_the_map_alone_give_the_b_replan_its_detour_share(monkeypatch):
+    # Codex impl r2 P2-2: the map's other pallets (in the world, none seen beside) -- the budget and deadline all the same
+    from types import SimpleNamespace
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    put_back(r)
+    monkeypatch.setattr(r.core, "_stop_world",
+                        lambda sc, left_s=10.0, long=False: SimpleNamespace(others=SimpleNamespace(budget_s=4.0)))
+    run_until(r, lambda: bool(r.stop_asked) or ended(r))
+    name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
+    assert payload["kwargs"]["budget_s"] == r.core.STOP_DETOUR_S and "deadline" in payload["kwargs"]
