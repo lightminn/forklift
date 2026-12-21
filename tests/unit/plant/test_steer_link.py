@@ -70,11 +70,25 @@ def test_branches_crossing_beyond_their_knots_refuse():
         sl.SteerLink(np.array([[0.0, 0.0], [0.1, 0.1]]), np.array([[0.0, 0.05], [0.1, 0.11]]), {})
 
 
+# up above down only between q = 0 and 0.001 rad (0.0006 > 0.0005 at its knot q = 0.0005), at or below it at every
+# multiple of 0.001 rad and along both end slopes' continuations (Codex A r3 P2: a sampled check passes it)
+UP_SPIKE = np.array([[-0.1, -0.1], [-0.05, -0.05], [0.0, -0.0001], [0.0005, 0.0006], [0.001, 0.0009], [0.1, 0.0999]])
+
+
+def test_the_spike_is_up_above_down_only_between_samples():
+    down = np.array([[-0.1, -0.1], [0.1, 0.1]])
+    link = sl.SteerLink.__new__(sl.SteerLink)
+    object.__setattr__(link, "up", UP_SPIKE)
+    object.__setattr__(link, "down", down)
+    qs = np.linspace(-sl.RANGE_RAD, sl.RANGE_RAD, 1081)
+    assert all(link.branch(0, q) <= link.branch(1, q) + 1e-12 for q in qs)
+    assert link.branch(0, 0.0005) > link.branch(1, 0.0005)
+
+
 def test_a_crossing_between_any_samples_refuses():
     """Codex A r2 P2-3: up above down only around q = 0.0005 rad, between two 0.001 rad samples."""
     with pytest.raises(ValueError):
-        sl.SteerLink(np.array([[-0.1, -0.1], [0.0005, 0.0004], [0.1, 0.1]]),
-                     np.array([[-0.1, -0.1], [0.0, 0.0], [0.1, 0.1]]), {})
+        sl.SteerLink(UP_SPIKE, np.array([[-0.1, -0.1], [0.1, 0.1]]), {})
 
 
 def test_reach_curvature_is_the_weaker_side_shrunk_by_the_uncertainty():

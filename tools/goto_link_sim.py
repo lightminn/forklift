@@ -270,6 +270,8 @@ def run_goal(truck: Truck, goal: tuple, obstacles: list, bounds: Bounds, rng, bu
             last_yaw = truck.believed[2]
             if state["since_look"] >= c.look_m or state["turned"] >= math.radians(c.look_deg):
                 leg_end = "look"
+            elif state["since_accept"] + truck.v ** 2 / (2 * ACCEL) + 0.02 >= LOST_M:
+                leg_end = "look"  # D1's loss budget: stand and look before the braking would pass it (Codex A r3 P2)
         while end is None and abs(truck.v) > 1e-3:  # stop, then look
             tick(0.0, truck.q)
         if end is not None:
@@ -293,9 +295,9 @@ def run_goal(truck: Truck, goal: tuple, obstacles: list, bounds: Bounds, rng, bu
             rec["rejects"] += 1
             rejects_row += 1
             # plan D1: a refused look lets the truck go on on its belief to the next look (a metre on, a new place:
-            # the bound grows with the path since the last accepted one); three refused in a row, or LOST_M of path
-            # (braking included) without an accepted one, end it
-            if rejects_row >= 3 or state["since_accept"] >= LOST_M:
+            # the bound grows with the path since the last accepted one); three refused in a row end it, and so does a
+            # refusal with too little of the LOST_M budget left to drive on (the leg stands before the budget runs out)
+            if rejects_row >= 3 or state["since_accept"] + min(c.look_m, 0.5) > LOST_M:
                 end = "lost"
     rec["end"] = end or "time"
     rec["sim_s"] = round(state["t"], 1)
