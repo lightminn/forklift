@@ -133,6 +133,13 @@ export function gotoActions(g, { hasLease = false, sent = null, done = {} } = {}
   return { watch: live, release, reclaim };
 }
 
+// The goto client drives (its goal handed over, the lease its own): this page's manual teleop sends nothing -- the
+// bridge would refuse every message (stale lease) and the stream only loads the bridge's process (2026-12-22 demo:
+// an armed page kept sending 30 per second through the whole drive).
+export function gotoDriving(g) {
+  return Boolean(g?.goal?.handed);
+}
+
 // A spot can be picked: no goal, or a goal not handed over whose snap found no way (a new spot replaces it; the
 // bridge takes a new goal id before the handover -- Codex E r2 P2-10).
 export function pickOpen(g) {

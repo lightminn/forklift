@@ -29,6 +29,7 @@ import { caseAViewFor } from "./realpanel.js";
 import { displayState, placementOf } from "./placement.js";
 import { bindPlacement } from "./placement_dom.js";
 import { bindGoto, drawGoto } from "./goto_dom.js";
+import { gotoDriving } from "./goto.js";
 import { bindOperatorWait } from "./operatorwait.js";
 import { drawPlacement } from "./placement_draw.js";
 import { createBenchController } from "./bench.js";
@@ -1264,8 +1265,9 @@ function frame(now) {
   m.teleop.lastRead = r;
   m.teleop.videoReady = currentVideoReady();
   if (m.teleop.gate.mode === "video" && !m.teleop.videoReady) videoLostNow("영상 조종 조건이 사라짐");
-  const allowed = m.session.hasLease && teleShown; // hidden controls never drive
-  if (!m.session.armed) sendGap.reset(); // a gap across a disarm says nothing of this page's pace
+  const goDriving = gotoDriving(st?.goto); // the goto client holds the truck: no manual stream beside it
+  const allowed = m.session.hasLease && teleShown && !goDriving; // hidden controls never drive
+  if (!m.session.armed || goDriving) sendGap.reset(); // a gap across a disarm or a goto says nothing of this page's pace
   if (st && st.mode === "TELEOP" && m.session.armed && allowed && now - m.teleop.lastSentAt >= TELEOP_MIN_INTERVAL_MS) {
     const cmd = m.session.teleopCommand({
       mode: m.teleop.gate.mode,

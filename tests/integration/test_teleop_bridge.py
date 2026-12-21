@@ -268,6 +268,21 @@ class Run:
         self.model.close()
 
 
+def cli_loop(bridge, stop) -> list[int]:
+    """The CLI's own loop as its main runs it on the truck: the start-up frozen out of the collector
+    (``freeze_startup``) and what the session keeps frozen every 5 s (``keep_frozen``). A wall-clock harness that ran
+    ``tb.run`` bare had each whole collection walk all it kept and land inside a cycle (2026-12-22: 49-89 ms on the
+    loop thread with a browser attached, the board's 100 ms DRIVE life ran out, COMMAND_TIMEOUT) -- a stop the truck,
+    which freezes, does not have. The freeze is undone after the loop for the tests after it in the process."""
+    import gc
+
+    tb.freeze_startup()
+    try:
+        return tb.run(bridge, duration_s=None, stop=stop, keep_frozen=True)
+    finally:
+        gc.unfreeze()
+
+
 @pytest.fixture
 def run(mcu_model):  # noqa: F811
     # the kernels the operating bridge takes before its loop (start_kernels: numba when installed, warmed up), so the
