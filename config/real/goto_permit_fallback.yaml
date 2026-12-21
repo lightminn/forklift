@@ -1,0 +1,19 @@
+# Drive to a spot (a): the strict permit's survey-map fallback for the band beside the truck the LiDAR cannot see
+# (docs/plans/2026-12-22-goto-permit-survey-fallback.md 2). Read by tools/teleop_bridge.py only for a drive-map
+# session while the goto client holds the lease. Its own file: the obstacle-layer file is hashed by survey bundles.
+enabled: true
+# The body outline (front 0.94, rear 0.17, half width 0.36) grown by this, cells overlapping it (per-axis growth:
+# a cell centre up to 0.125 m from a side, about 0.177 m at a corner). Basis: eight goto HIL runs (2026-12-22, hilB-G,
+# hilO1-2, ws1 30919) logged 352 refusals on `unknown`, each listing up to 20 refused cells; every listed cell lies
+# within 0.103 m of both the checked outline (front 1.29) and the body outline.
+band_m: 0.10
+# The error margin per cell: m0 + theta0 (s + r) + b s^2/2 + b s r (s: path since the last accepted look, r: rear
+# axle to the cell's farthest corner). m0 and theta0 are simulation values the goto HIL scores at every accepted
+# look; on the real truck the FREE substitution stays off until both are measured (survey day, standing looks).
+m0_m: {value: 0.05, measured: false, source: "goto HIL: |truth - belief| position at accepted looks (simulation)"}
+theta0_deg: {value: 1.5, measured: false, source: "goto HIL: |truth - belief| heading at accepted looks (simulation)"}
+bias_inv_m: {value: 0.028, measured: false, source: "docs/plans/2026-12-22-drive-to-spot.md: the encoder curvature bias the goto measurement runs with"}
+# A cell whose margin passes this is not freed (at s = 1.0 m a cell 1.21 m from the rear axle reaches 0.156).
+margin_max_m: 0.15
+# No cell is freed this far past the last accepted look (the client looks about every 1 m of path).
+path_max_m: 1.5

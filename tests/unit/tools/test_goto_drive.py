@@ -205,3 +205,40 @@ def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal()
 
     cfg = dataclasses.replace(PlannerConfig(), reverse_penalty=gd.REVERSE_AVOID_PENALTY)
     assert cfg.reverse_penalty == gd.REVERSE_AVOID_PENALTY > PlannerConfig().reverse_penalty
+
+
+def test_a_backing_block_on_survey_cells_reads_as_unseen():
+    """Plan (a) 2.3 (Codex design r3 P2-1): a reverse held on cells the survey fallback made OCCUPIED is avoided as
+    the never-seen ``unknown`` is; a real occupied block behind is not."""
+    def ev(why, **f):
+        return {"event": "stalled", "permit": {"direction": -1, "blocked": why, **f}}
+
+    assert gd.backing_refused_unseen([ev("occupied", map_cells=3)])
+    assert not gd.backing_refused_unseen([ev("occupied", map_cells=0)]) and not gd.backing_refused_unseen([ev("occupied")])
+
+
+def test_each_look_sends_its_fix_and_counts_an_unacknowledged_one():
+    """Plan (a) 2.4: the accepted look's corr / restarts / the encoders' own path at the look; a refused one says so;
+    a reply other than ack is counted."""
+    import asyncio
+
+    state = _state(1.0, 0.5, 0.2, restarts=2, driven=3.5)
+    c = _client(state)
+    sent = []
+
+    async def status(gid, phase, **f):
+        sent.append((gid, phase, f))
+        return replies.pop(0)
+
+    replies = [{"t": "ack"}, {"t": "reject", "reason": "invalid"}]
+    c.status, c.report = status, {"goto": {}}
+    c.belief.set((4.0, 1.0, 0.5), state)
+    c.last_fix = {"look_id": "k1", "status": "accepted", "corr": [float(v) for v in c.belief.corr],
+                  "restarts": c.belief.restarts, "driven_m": float(c.belief.fix_driven)}
+    assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is True
+    gid, phase, f = sent[-1]
+    assert (gid, phase) == ("g1", "looking") and f["fix"]["driven_m"] == 3.5 and f["fix"]["restarts"] == 2
+    assert f["pose"] == pytest.approx([4.0, 1.0, 0.5])
+    c.last_fix = {"look_id": "k2", "status": "refused", "corr": None, "restarts": None, "driven_m": None}
+    assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is False
+    assert sent[-1][2]["fix"]["status"] == "refused" and c.report["goto"]["fix_unacked"] == 1

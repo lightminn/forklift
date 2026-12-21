@@ -189,3 +189,15 @@ test("the page's manual teleop stops only while the goto client drives the hande
   assert.equal(gotoDriving({ goal: { goal_id: "g", handed: true } }), true);
   assert.equal(gotoDriving({ goal: null, ended: { goal_id: "g", end: "arrived" } }), false); // ended: back to the page
 });
+
+test("the survey fallback's cells show as a warning while the truck drives", () => {
+  const st = { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null };
+  const base = { goal: goal({ handed: true }), snap: snap(), status: st };
+  assert.equal(gotoCard(view(base), { sent: "g1" }).warning, null);
+  const off = gotoCard(view({ ...base, permit_fallback: { free: 0, occupied: 3, refused: 0, released: 0, off: "unmeasured" } }), { sent: "g1" });
+  assert.equal(off.warning, null);
+  const on = gotoCard(view({ ...base, permit_fallback: { free: 12, occupied: 0, refused: 0, released: 1, off: null } }), { sent: "g1" });
+  assert.match(on.warning, /12칸을 지도 값으로/);
+  const both = gotoCard(view({ ...base, status: { ...st, warning: "short" }, permit_fallback: { free: 12 } }), { sent: "g1" });
+  assert.equal(both.warning, WARNING_TEXT.short); // the arrival's own warning first
+});

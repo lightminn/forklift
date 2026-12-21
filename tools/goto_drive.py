@@ -101,7 +101,9 @@ def backing_refused_unseen(events) -> bool:
         if e.get("event") != "stalled":
             continue
         pm = e.get("permit") or {}  # the permit as it held at the stall itself (Codex E r5 P2-2), not the first block
-        return pm.get("direction") == -1 and pm.get("blocked") == "unknown"
+        # a backing block on cells the survey fallback made OCCUPIED reads as unseen too (plan (a) 2.3, Codex r3 P2-1)
+        return pm.get("direction") == -1 and (pm.get("blocked") == "unknown"
+                                              or (pm.get("blocked") == "occupied" and bool(pm.get("map_cells"))))
     return False
 
 
@@ -152,6 +154,7 @@ class Belief:
         if w is None:
             return False
         self.corr, self.restarts = compose(tuple(rear_map), invert(w[:3])), w[3]
+        self.fix_driven = w[4]  # the encoders' own path at the look (the bridge's fix, plan (a) 2.4)
         return True
 
     def pose(self, s):
@@ -373,8 +376,12 @@ class GotoClient:
         """One standing look. Before the first accepted one, from the seeds (D8); after, from the belief. Returns
         the match's status ("accepted" / "refused" / "no_scans")."""
         scans, at = await self.stand_scans()
+        self.looks_n = getattr(self, "looks_n", 0) + 1
         rec = {"wall": time.monotonic(), "where": where, "scans": len(scans), "wheel": wheel_of(at),
-               "stamps": getattr(self, "_last_stamps", None)}
+               "stamps": getattr(self, "_last_stamps", None), "look_id": f"k{self.looks_n}"}
+        # the bridge's fix for this look (plan (a) 2.4): refused until the match is accepted below
+        self.last_fix = {"look_id": rec["look_id"], "status": "refused", "corr": None, "restarts": None,
+                         "driven_m": None}
         if not scans:
             rec["status"] = "no_scans"
             self.report["goto"]["looks"].append(rec)
@@ -407,11 +414,28 @@ class GotoClient:
             self.belief.set(res.rear, at)
             self.localized, self.refused_row = True, 0
             rec.update(status="accepted", pose=[round(v, 4) for v in res.rear], **res.stats)
+            self.last_fix = {"look_id": rec["look_id"], "status": "accepted",
+                             "corr": [float(v) for v in self.belief.corr], "restarts": self.belief.restarts,
+                             "driven_m": float(self.belief.fix_driven)}
         else:
             self.refused_row += 1
             rec.update(status="refused", reason=None if res is None else res.reason)
         self.report["goto"]["looks"].append(rec)
         return rec["status"]
+
+    async def send_fix(self, gid) -> bool:
+        """The look just taken, to the bridge's strict permit (plan (a) 2.4), awaited before the next drive command:
+        an accepted fix frames the survey fallback, any other turns its FREE off until the next accepted one. A fix
+        the bridge did not acknowledge is counted (the bridge keeps its older one, whose path margin grows)."""
+        fx = getattr(self, "last_fix", None)
+        if fx is None:
+            return False
+        bp = self.belief.pose(self.state())
+        rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx)
+        ok = isinstance(rep, dict) and rep.get("t") == "ack"
+        if not ok:
+            self.report["goto"]["fix_unacked"] = self.report["goto"].get("fix_unacked", 0) + 1
+        return ok
 
     # ------------------------------------------------------------------ the observer part
     async def report_localize(self, snap=None):
@@ -593,6 +617,7 @@ class GotoClient:
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
             st = await self.look("goal")
+            await self.send_fix(gid)
             s = self.state()
             if last_leg_end is not None and not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
                 end, reason = "stopped", "left_teleop"

@@ -94,6 +94,9 @@ class LayerJob:
     input_ns: int  # the cycle time they were handed over
     now_s: float  # the refresh's time (the cycle's, at the handover)
     pose: tuple  # the truck's pose then (the refresh's path ahead)
+    # drive to a spot (a): the cells seen OCCUPIED since the goto took the truck (permit_fallback.SeenMemory), added
+    # here with every snapshot the worker makes (not only the ones the cycle reads); None outside a goto
+    memory: object = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,8 @@ def run_jobs(jobs) -> LayerResult | None:
             n += 1
     layer.refresh(last.now_s, (0.0, 0.0, 0.0), 0, current_pose=last.pose, path_ahead=np.array([last.pose]),
                   loaded=False, direction=0)
+    if last.memory is not None:
+        last.memory.add(layer.snapshot)  # before the result is published
     return LayerResult(gen, layer.snapshot, dict(layer.last_scan_s), last.input_ns,
                        (time.perf_counter() - t0) * 1e3, n)
 
@@ -374,6 +379,22 @@ class ScanPermit:
         # the cycle's own time since poll() began: a read later in the cycle is that much past now_ns (Codex r2 P2-2)
         self._clock = time.perf_counter_ns
         self._poll_t0 = None
+        # drive to a spot (a) (docs/plans/2026-12-22-goto-permit-survey-fallback.md): the survey fallback of the strict
+        # permit -- the settings and the map (set_fallback, drive-map sessions only), the goto client's fixes, the
+        # cells seen OCCUPIED since the goto took the truck, and this cycle's substituted snapshot
+        self.fb_cfg = None
+        self.fb_map = None
+        self.fb_on = False  # strict for the goto client (set_strict)
+        self.fb_lease_ok = lambda: True  # the bridge's: the goto client holds the lease right now
+        self.fb_fix: dict | None = None  # the newest fix (accepted or refused)
+        self.fb_corr: dict | None = None  # the newest accepted fix (its corr frames the map, FREE or not)
+        self.fb_void: str | None = None  # a hold / coast since the newest accepted fix: no FREE until the next one
+        self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
+        self.fb_seen = None
+        self.fb_snap = None
+        self._fb_prev = None  # (source snapshot, cells, substituted snapshot): kept while unchanged
+        self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "released": 0, "off": None}
+        self._fb_pending: dict[int, bool] = {}
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -383,6 +404,7 @@ class ScanPermit:
                                       loaded=self.footprint, body_front_m=self.body_front_m,
                                       rear_axle_x_in_base_m=0.0, noise_seed=0, blades_rear_m=())
         self.bundle = BundlePermit(self.layer.permission.config)
+        self._fb_src_bundle = BundlePermit(self.layer.permission.config)  # (a)'s released check, never the live cache
         self.generation += 1
         # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
@@ -480,6 +502,10 @@ class ScanPermit:
         timed = not self.delay_over  # its measurement time is proven within the budget (Codex #869 r5 P1)
         if delay_s is None:
             delay_s = self.state_delay_s
+        if step.continuity_broken or restart == "moved" or (self.degrade and self.odo_reason is not None):
+            self.fb_broken = True  # (a): the odometry frame the memory and the fix rest on did not carry over
+        elif restart == "coast":
+            self.fb_void = "coast"  # a hold ended without the motion confirmed: the fix waits for the next look
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
@@ -624,6 +650,18 @@ class ScanPermit:
         elif getattr(self, "_policy_saved", None) is not None:
             self.advisory_only, self.place_any_motion = self._policy_saved
             self._policy_saved = None
+        # (a): a goto starts with no fix and an empty memory; off drops both with the fallback
+        self.fb_on = bool(on) and self.fb_cfg is not None
+        self.fb_fix = self.fb_corr = self.fb_void = None
+        self.fb_broken, self.fb_snap, self._fb_prev, self._fb_pending = False, None, None, {}
+        if self.fb_on:
+            from forklift_core.survey.permit_fallback import SeenMemory
+
+            g = self.layer.grid.config
+            self.fb_seen = SeenMemory(g.shape, g.x_min_m, g.y_min_m, g.resolution_m)
+        else:
+            self.fb_seen = None
+        self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "released": 0, "off": None}
 
     def command_cap_mps(self) -> float:
         """The teleop command cap a judging permit keeps the scans placed under: the table's speed less the gate's
@@ -755,10 +793,12 @@ class ScanPermit:
             # the layer is the worker's from here: the scans and one refresh there, the cycle goes on
             self._pending.append(self.now_ns)
             self.worker.submit(LayerJob(self.layer, self.generation, tuple(batch), self.now_ns, self.now_ns / 1e9,
-                                        tuple(self.pose)))
+                                        tuple(self.pose), self.fb_seen if self.fb_on else None))
             self._take()  # an inline worker has published already
         self._lagging = bool(self._pending) and self._read_ns() - self._pending[0] > self.layer_budget_s * 1e9
         self.lag_events += self._lagging or self._late
+        self._fb_pending = {}
+        self._fb_step()
 
     def _read_ns(self) -> int:
         """Now on the cycle's clock: now_ns plus the time this poll has taken so far."""
@@ -801,12 +841,27 @@ class ScanPermit:
         if why is not None:
             return (0.0, why), None
         snap = self.snapshot
+        sub = self.fb_snap is not None and self.fb_on and self.fb_lease_ok()  # (a): the lease at the call itself
+        if sub:
+            snap = self.fb_snap
         key = (id(snap), float(snap.stamp_s), self.generation)
         fp, own = self.layer.footprints(False, direction)
-        out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, pose=self.pose,
-                                curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
-                                footprint=fp, own_footprint=own)
-        return out, self.bundle.last_block
+        args = dict(pose=self.pose, curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
+                    footprint=fp, own_footprint=own)
+        out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, **args)
+        block = self.bundle.last_block
+        if sub:
+            block = self._fb_annotate(block)
+            if out[0] > 0.0 and self.fb_counts["free"] > 0:
+                # released (plan 3): the source snapshot alone, at the same pose, curvatures and check speed, in a
+                # bundle of its own; counted by note_applied only when the cycle really drives this direction
+                src = self.snapshot
+                o = self._fb_src_bundle.limit(src, (id(src), float(src.stamp_s), self.generation),
+                                              self.now_ns / 1e9, self.snap_last_s, **args)
+                b = self._fb_src_bundle.last_block
+                if o[0] <= 0.0 and b is not None and b.get("blocked") == "unknown":
+                    self._fb_pending[1 if direction >= 0 else -1] = True
+        return out, block
 
     def permit_block(self, reason) -> dict | None:
         """The block record of the deciding answer -- among this cycle's answers (``poll`` clears them) the smallest
@@ -896,6 +951,89 @@ class ScanPermit:
                          # the path the odometry has driven (every step, either way): the explorer's guard and path cap
                          # count what the truck moved, not what it planned (Codex PR-4b r1 P2-4)
                          "driven_m": self.driven_m}}
+
+    # ------------------------------------------------------------------ drive to a spot (a): the survey fallback
+    def set_fallback(self, cfg, dmap) -> None:
+        """The settings (permit_fallback.load_config) and the survey map: a drive-map session only."""
+        self.fb_cfg, self.fb_map = cfg, dmap
+
+    def put_fix(self, fix: dict | None) -> None:
+        """The goto client's newest look as a fix ({look_id, status, corr, restarts, driven_m}): an accepted one
+        frames the map and clears a hold / coast void, a refused one turns FREE off until the next accepted one."""
+        self.fb_fix = fix
+        if fix is not None and fix.get("status") == "accepted" and fix.get("corr") is not None:
+            self.fb_corr, self.fb_void = fix, None
+
+    def note_applied(self, speed_mps) -> None:
+        """The cycle's submitted speed: a nonzero one in a direction a substituted answer let go that the source
+        snapshot held on ``unknown`` counts one release (plan 3)."""
+        if speed_mps is not None and speed_mps != 0.0 and self._fb_pending.get(1 if speed_mps > 0 else -1):
+            self.fb_counts["released"] += 1
+
+    def _fb_free_off(self, w, fix) -> str | None:
+        """Why FREE is not substituted now (None: it may be)."""
+        if not self.fb_cfg.free_ok:
+            return "unmeasured"
+        if self.fb_broken:
+            return "continuity"
+        if self.hold:
+            return "hold"
+        if self.fb_void is not None:
+            return self.fb_void
+        if self.fb_fix is not fix:
+            return "look_refused"
+        path = float(w["driven_m"]) - float(fix["driven_m"])
+        if not (0.0 <= path <= self.fb_cfg.path_max_m):
+            return "path"
+        return None
+
+    def _fb_step(self) -> None:
+        """Once per cycle: this cycle's substituted snapshot (or None) and its counts."""
+        self.fb_snap = None
+        c = self.fb_counts
+        c["free"] = c["occupied"] = c["refused"] = 0
+        if not self.fb_on or self.snapshot is None:
+            c["off"] = None if not self.fb_on else "no_snapshot"
+            return
+        fix, w = self.fb_corr, self.wheel_pose.view()
+        if fix is None or w is None or w.get("restarts") != fix.get("restarts"):
+            c["off"] = "no_fix" if fix is None else "no_wheel" if w is None else "encoder_restart"
+            return
+        from forklift_core.survey import permit_fallback as pf
+
+        t = pf.map_from_layer(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])),
+                              self.pose)
+        off = self._fb_free_off(w, fix)
+        path = max(0.0, float(w["driven_m"]) - float(fix["driven_m"]))
+        sub = pf.substitute(self.snapshot, self.pose, self.layer.footprints(False)[1], self.fb_cfg, self.fb_map, t,
+                            free_ok=off is None, path_m=path, seen_occupied=self.fb_seen.window(self.snapshot))
+        c["free"], c["occupied"], c["refused"], c["off"] = sub.free, sub.occupied, sub.refused, off
+        if sub.snapshot is self.snapshot:
+            self._fb_prev = None
+            return
+        prev = self._fb_prev
+        if prev is not None and prev[0] is self.snapshot and prev[1] == sub.cells:
+            self.fb_snap = prev[2]  # unchanged: the same object, so the bundle's install cache keys as before
+            return
+        self.fb_snap = sub.snapshot
+        self._fb_prev = (self.snapshot, sub.cells, sub.snapshot)
+        res = self.snapshot.resolution_m
+        self._fb_occ_xy = {(round(self.snapshot.origin_x_m + (i + 0.5) * res, 3),
+                            round(self.snapshot.origin_y_m + (j + 0.5) * res, 3)) for i, j, v in sub.cells
+                           if v == 2}  # OCCUPIED
+
+    def _fb_annotate(self, block):
+        """A block on cells the survey made OCCUPIED says how many (``map_cells``): the goto client's reverse
+        avoidance reads it as it reads ``unknown`` (Codex design r3 P2-1)."""
+        if block is None or block.get("blocked") != "occupied" or not getattr(self, "_fb_occ_xy", None):
+            return block
+        cells = block.get("cells_xy_m") or ([block["first_cell_xy_m"]] if block.get("first_cell_xy_m") else [])
+        n = sum((round(float(x), 3), round(float(y), 3)) in self._fb_occ_xy for x, y in cells)
+        return {**block, "map_cells": n} if n else block
+
+    def fallback_view(self) -> dict | None:
+        """The state's and the record's (a) counts while the goto drives, else None."""
+        return dict(self.fb_counts) if self.fb_on else None
 
     def record_view(self) -> dict:
         """What each cycle record carries (small): scans used, the newest scan time and the drops so far."""

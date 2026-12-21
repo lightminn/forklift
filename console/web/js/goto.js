@@ -102,6 +102,9 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
     if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
+    // plan (a): cells beside the truck the LiDAR cannot see, judged on the survey map instead
+    const fb = g.permit_fallback ?? null;
+    if (fb && fb.free > 0) warning ??= `라이다가 못 보는 차 옆 ${fb.free}칸을 지도 값으로 판단 중`;
     if (!mine) lines.push("다른 화면이 보낸 이동입니다");
   } else if (!snap) {
     chip = ["", "갈 자리 찾는 중"];
