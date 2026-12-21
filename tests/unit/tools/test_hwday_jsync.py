@@ -96,6 +96,20 @@ def test_a_hand_placed_file_merged_and_since_replaced_does_not_refuse_the_sync(s
     assert jetson(sides, "config/real/lidar.yaml") == "mount: by hand, comment corrected\n"
 
 
+def test_a_new_measurement_equal_to_an_older_version_still_refuses(sides):
+    """Codex P2: measured again on the Jetson after a sync, a value may come out as an older commit's."""
+    laptop, home = sides
+    (laptop / "config" / "real" / "lidar.yaml").write_text("mount: second\n")
+    _git(laptop, "commit", "-q", "-am", "second")
+    assert jsync(sides).returncode == 0
+    (home / "forklift" / "config" / "real" / "lidar.yaml").write_text("mount: shipped\n")
+    (laptop / "config" / "real" / "lidar.yaml").write_text("mount: third\n")
+    _git(laptop, "commit", "-q", "-am", "third")
+    r = jsync(sides)
+    assert r.returncode == 3 and "lidar.yaml" in r.stderr
+    assert jetson(sides, "config/real/lidar.yaml") == "mount: shipped\n"
+
+
 def test_a_laptop_change_alone_overwrites_the_jetson(sides):
     laptop, _home = sides
     assert jsync(sides).returncode == 0

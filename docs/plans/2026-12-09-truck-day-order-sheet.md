@@ -24,7 +24,7 @@
 
 2026-12-21 에 Jetson 과 보드에 넣은 값이 그 뒤 main 에서 바뀌었다(바퀴 반지름 0.125 → 0.127 m, 보정 ID `9aee2c1f` → `0ad0ea53`).
 **동기와 굽기를 같은 날 이 순서로 함께 한다.** 하나만 하면 보드와 Jetson 의 보정 ID 가 어긋나는데, 지금 이미지(승강 단회전)에서는
-화면에 아무 말도 나오지 않는다. 이날은 아래가 1 일차의 ①·② 를 대신한다. 모두 노트북의 메인 체크아웃에서 친다.
+화면에 아무 말도 나오지 않는다. 이날은 아래가 1 일차의 ①·② 를 대신한다. 1–5 는 노트북의 메인 체크아웃에서, 6 은 Jetson `~/forklift` 에서 친다.
 
 | # | 할 일 | 명령 | 합격 |
 |---|---|---|---|
@@ -33,10 +33,10 @@
 | 3 | 만들어 둔 이미지가 아직 맞는지 본다 | `git diff --quiet 058c95572 HEAD -- firmware config/real/vehicle.yaml && echo IMAGE_OK` | `IMAGE_OK`. 안 나오면 총괄이 이미지를 새로 만들고, 4·6 의 폴더와 ID 도 새 것을 쓴다 |
 | 4 | 굽기(콘솔을 스스로 끈다) | `bash data/jetson_check/2026-12-21/fw_058c95572/after_boot.sh $(head -1 data/jetson_check/<날짜>/host.txt)` | `vehicle.yaml is this image's` 와 `VERIFY_OK`(leave 종료 74 는 정상) |
 | 5 | 허브 재설치와 콘솔 시작 | `HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | 표 3 행·7 행 `PASS` |
-| 6 | 보드의 보정 ID | 콘솔에서 무장 한 번 뒤 ② 의 `vehicle_calibration` 줄 | `0xad0ea53`(`hex()` 가 맨 앞 0 을 뺀다) |
+| 6 | 보드의 보정 ID | 콘솔에서 무장 한 번 뒤 Jetson: 「쓰는 법」의 `R=…`·`P=…` 두 줄을 치고 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `0xad0ea53`(`hex()` 가 맨 앞 0 을 뺀다) |
 
 **2 가 `jsync: refused` 로 멈추면** 이름이 나온 파일은 아직 커밋되지 않은 값이다. `JSYNC_OVERWRITE_CONFIG=1` 로 넘기지 말고 총괄에 보낸다.
-아래 파일은 넣었던 내용이 모두 main 이력에 있어 동기가 막히지 않고 그대로 덮는다.
+아래 설정 파일 넷은 넣었던 내용이 main 이력에 있어 동기가 막히지 않고, 코드 다섯은 대신하는 PR 이 main 에 있다. 모두 그대로 덮는다.
 
 **덮어써도 되는 파일** (2026-12-21 에 Jetson `~/forklift` 에 손으로 넣은 것)
 
