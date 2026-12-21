@@ -139,6 +139,17 @@ RELOCALIZE_WAIT_S = 3.0  # an attempt's limit from its acceptance (provisional)
 SEED_WAIT_S = 20.0
 DECLARE_COMMIT_S = 0.5
 START_TOL_M = 0.10  # the registered start's tolerance (provisional)
+# C's relook moves (docs/design/2026-12-22-c-relook-mission-path.md 2.3-2.6): two straight moves at most, the first
+# 0.10 m (forward when no distance rule refuses it), the second 0.20 m the other way (or 0.10 m more the same way);
+# 5 s standing with the move shown before it is submitted
+RELOOK_MOVES = 2
+RELOOK_STEP_M, RELOOK_SWING_M = 0.10, 0.20
+RELOOK_WAIT_S = 5.0
+RELOOK_LENS_M = 0.70  # the lens no nearer the face than this after a forward move
+RELOOK_TIP_KEEP_M = 0.10  # nor the fork tip nearer the face than this
+RELOOK_HANDOFF_S = 30.0  # after a move, the new handoff and its C within this or the person
+RELOOK_DISTANCE = ("lens_too_close", "tip_too_close", "hull_too_close")
+RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 START_TOL_RAD = math.radians(5.0)
 
 
@@ -2318,6 +2329,9 @@ class RealLoop:
         m_ = self.core.commands.mission
         if self.recognition is None or m_ is None or self.core.commands.status not in ("accepted", "preparing"):
             return "A", None
+        rl_ = self._relook_for(m_)
+        if rl_ is not None:  # C's relook move: from where the truck stands, the handoff's stand (c-relook 2.4)
+            return "B", self._relook_stand(rl_)
         kind = self.recognition.kind_of(m_)
         if kind == "C":
             return kind, self._c_start_rear()
@@ -2593,6 +2607,13 @@ class RealLoop:
         reg = rec_.registration
         if reg is None or reg.pallet_id != fz.pallet_id or reg.register_serial != fz.register_serial:
             return "rec_write:registration_changed"
+        if fz.kind == "B" and (fz.b or {}).get("relook_m") is not None:
+            # C's relook move stands on its own record, not on B's registration (observed again by C): design 2.2
+            rl_ = self._relook
+            if rl_ is None or rl_.get("state") not in ("submitted", "moving"):
+                return "rec_write:relook_gone"
+            why = self._relook_why(rl_, max(ns, int(limit_ns)))
+            return None if why is None else f"rec_write:relook:{why}"
         at = max(ns, int(limit_ns))
         if base is not None and self._fd_moved(base):
             return "rec_write:stop_ended"  # a later piece: the truck must still stand where the first one passed
@@ -2900,52 +2921,278 @@ class RealLoop:
     def _relook_open(self) -> bool:
         return bool(getattr(self.core.options, "real_c_relook", False)) and self.recognition is not None
 
+    # --- C's relook (docs/design/2026-12-22-c-relook-mission-path.md, ``real_c_relook``) -------------------------
+    def _relook_bind(self, now_ns: int, b_in: dict) -> None:
+        """2.2: at the B submit the operator confirmed, the relook's own authority -- B's serial, the targets
+        revision, session, lease, the confirmed geometry (no preview), the moves left, the odometry and
+        relocalization it was given under and the STOP count. B's registration rules stay as they are."""
+        a, m_ = self.link.a, self.core.commands.mission
+        self._relook = {
+            "serial": int(m_.register_serial), "pallet_id": m_.pallet_id, "handled": None, "looks": 0, "moves": 0,
+            "steps": [], "state": None,
+            "auth": {"b": {k: v for k, v in b_in.items() if k not in ("preview_ok", "preview_area", "relook_m")},
+                     "destination_id": m_.destination_id, "targets_revision": int(m_.targets_revision),
+                     "session_epoch": int(a.session_epoch), "lease_id": None if a.lease is None else a.lease.lease_id,
+                     "stops": int(a.stops), "odom_gen": self.odom_gen,
+                     "reloc_key": list(self._rec_view(now_ns).reloc_key)}}
+        self.relook_last = None
+
+    def operator_start_ok(self, now_ns: int, lease_id) -> bool:
+        """The readiness's operator check (``ReadyEvidence.operator_start_ok``): the operator's start check, or -- in
+        its place (c-relook design 2.2) -- a live relook record while its own move's submit waits in the arbiter."""
+        if self.operator_start.ok(lease_id):
+            return True
+        rl = self._relook
+        if rl is None or rl.get("state") != "submitted" or not self._relook_open():
+            return False
+        waiting = any(p.get("internal") and p.get("request_id") == rl.get("request_id") and not p.get("settled")
+                      for p in self.link.a.pending)
+        return waiting and self._relook_why(rl, int(now_ns)) is None
+
+    def _relook_clean_end(self) -> None:
+        """2.4: the STOP count the relook record allows is the one its B's (or its move's) own clean end left -- a
+        latch by that end alone; any STOP after it ends the record."""
+        rl, fz = self._relook, self.frozen
+        if rl is None or rl.get("auth") is None or fz is None or fz.kind != "B" \
+                or int(fz.register_serial or -1) != int(rl["serial"]):
+            return
+        rl["auth"]["stops"] = int(self._clean_end_stops)
+
+    def _relook_why(self, rl: dict, now_ns: int) -> str | None:
+        """2.2: the relook record alive (None) -- at the move's submit, in the operator confirmation's place at the
+        preparation, at ARM and at the first DRIVE."""
+        auth, rec_, a, core = rl.get("auth"), self.recognition, self.link.a, self.core
+        if auth is None:
+            return "relook_unbound"
+        reg = rec_.registration
+        if reg is None or int(reg.register_serial) != int(rl["serial"]) or reg.pallet_id != rl["pallet_id"]:
+            return "registration_changed"
+        if int(a.session_epoch) != auth["session_epoch"]:
+            return "session_changed"
+        if a.lease is None or a.lease.lease_id != auth["lease_id"]:
+            return "lease_changed"
+        if self.odom_gen != auth["odom_gen"] or not self.odom_continuous:
+            return "odometry_broken"
+        if list(self._rec_view(now_ns).reloc_key) != list(auth["reloc_key"]):
+            return "relocalized"
+        if getattr(core, "field_recovery", None) is not None:
+            return "field_recovery"
+        if int(a.stops) != int(auth["stops"]):
+            return "stopped"
+        # not the targets revision: it goes up with every mission state and correction (B's own end included); the
+        # pallet is bound by its registration serial above, the move's submit takes the revision of now
+        return None
+
+    def _relook_for(self, mission):
+        """The relook record whose move ``mission`` is (None: another submit)."""
+        rl = self._relook
+        if rl is None or mission is None or rl.get("state") not in ("submitted", "moving"):
+            return None
+        return rl if getattr(mission, "request_id", None) == rl.get("request_id") else None
+
+    def _relook_stand(self, rl):
+        applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
+        return tuple(float(v) for v in compose(tuple(applied), tuple(rl["stand_odom_rear"])))
+
+    def _relook_person(self, rl: dict, why: str, **extra) -> None:
+        rl["state"] = "person"
+        self.relook_last = {"b_register_serial": rl["serial"], "looks": rl["looks"], "moves": rl["moves"],
+                            "steps": list(rl["steps"]), "state": "person", "why": why, **extra}
+        self._emit({"t": "c_relook", **self.relook_last})
+
+    def _relook_note(self, rl: dict, state: str, **extra) -> None:
+        self.relook_last = {"b_register_serial": rl["serial"], "looks": rl["looks"], "moves": rl["moves"],
+                            "steps": list(rl["steps"]), "state": state, **extra}
+        self._emit({"t": "c_relook", **self.relook_last})
+
     def _relook_tick(self, now_ns: int) -> None:
-        """docs/design/2026-12-22-c-relook-mission-path.md 2.1, 2.6 (stage 5b-1, ``real_c_relook``): a C observation
-        that ended with the worker's relook verdict -- nothing read with nothing held for not a pallet, or the openings
-        blocked in most reads as the registration's only refusal -- is observed once more from the same stand by the
-        loop itself, through the console's own ``recognize`` checks, on the widened window about B's pallet centre.
-        Counted per B registration (the handoff's serial): a mission's end does not reset it. The straight moves of
-        2.3-2.4 are stage 5b-2; until then a second miss goes to the person."""
+        """2.1, 2.6: a C observation that ended with the worker's relook verdict -- nothing read with nothing held for
+        not a pallet, or the openings blocked in most reads as the registration's only refusal -- is observed once
+        more from the same stand by the loop itself, through the console's own ``recognize`` checks, on the widened
+        window about B's pallet centre; then up to two straight moves (2.3, 2.4), a C after each. Counted per B
+        registration: a mission's end does not reset it. A read held for not a pallet, two pallets, the moves spent
+        or a refused move go to the person."""
         rec_ = self.recognition
-        if not self._relook_open() or rec_.busy():
+        if not self._relook_open():
+            return
+        rl = self._relook
+        if rl is not None and rl.get("state") in ("waiting", "submitted", "moving", "moved"):
+            self._relook_move_tick(rl, now_ns)
+            return
+        if rec_.busy():
             return
         o, h = rec_.observe, rec_.handoff
         if o is None or o.get("stage") != "C" or o.get("status") in ("observing", "computing") or h is None:
             return
         serial = int(h["b_register_serial"])
-        rl = self._relook
         if rl is None or rl["serial"] != serial:
-            rl = self._relook = {"serial": serial, "pallet_id": h["pallet_id"], "handled": None, "looks": 0}
+            rl = self._relook = {"serial": serial, "pallet_id": h["pallet_id"], "handled": None, "looks": 0,
+                                 "moves": 0, "steps": [], "state": None, "auth": None}
         if o["observe_id"] == rl["handled"]:
             return
         rl["handled"] = o["observe_id"]
-        why = self._relook_why(o, now_ns)
-        base = {"b_register_serial": serial, "observe_id": o["observe_id"], "status": o.get("status"),
-                "looks": rl["looks"]}
+        why = self._relook_verdict(o, now_ns)
+        base = {"observe_id": o["observe_id"], "status": o.get("status")}
         if why is not None:
             if why != "read":
-                self.relook_last = {**base, "state": "person", "why": why}
-                self._emit({"t": "c_relook", **self.relook_last})
+                self._relook_person(rl, why, **base)
             elif o.get("relook_asked"):
-                self.relook_last = {**base, "state": "read"}
-                self._emit({"t": "c_relook", **self.relook_last})
+                rl["state"] = "read"
+                self._relook_note(rl, "read", **base)
             return
-        if rl["looks"] >= 1:
-            # the moves (design 2.3-2.4) come with stage 5b-2: the person decides now
-            self.relook_last = {**base, "state": "person", "why": "relook_moves_not_built"}
-            self._emit({"t": "c_relook", **self.relook_last})
+        if rl.get("state") == "person" or rl["moves"] >= RELOOK_MOVES:
+            self._relook_person(rl, "relook_spent", **base)
             return
         if self.core.commands.status in self.MISSION_ACTIVE:
             return
-        rl["looks"] += 1
-        refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]},
-                                               relook=True)
-        self.relook_last = {**base, "looks": rl["looks"], "state": "observing" if refused is None else "person",
-                            "why": refused, "next_observe_id": fields.get("observe_id")}
-        self._emit({"t": "c_relook", **self.relook_last})
+        if rl["looks"] == 0 and rl["moves"] == 0:  # 2.6 1: once more from the same stand, nothing moves
+            rl["looks"] += 1
+            refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]},
+                                                  relook=True)
+            if refused is not None:
+                self._relook_person(rl, f"recognize:{refused}", **base)
+            else:
+                self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
+            return
+        why = self._relook_why(rl, now_ns)
+        step, why_step = (None, None) if why is not None else self._relook_step(rl)
+        if why is not None or step is None:
+            self._relook_person(rl, why or why_step, **base)
+            return
+        rl.update(state="waiting", since_ns=int(now_ns), step_m=float(step), observe_id=o["observe_id"])
+        self._relook_note(rl, "waiting", step_m=float(step), wait_s=RELOOK_WAIT_S, **base)
 
-    def _relook_why(self, o: dict, now_ns: int) -> str | None:
+    def _relook_step(self, rl: dict) -> tuple:
+        """2.3: (signed metres, None) of the next move, or (None, why). The first: forward 0.10 m unless a distance
+        rule refuses it (then back 0.10 m); the second: 0.20 m the other way, or 0.10 m more the same way when that
+        is forward and a distance rule refuses it. A back move's way is judged by the plan and the gates."""
+        steps = rl["steps"]
+        if not steps:
+            fwd = self._relook_forward_why(rl, RELOOK_STEP_M)
+            if fwd is None:
+                return RELOOK_STEP_M, None
+            return (-RELOOK_STEP_M, None) if fwd in RELOOK_DISTANCE else (None, fwd)
+        want = -math.copysign(RELOOK_SWING_M, steps[0])
+        if want < 0:
+            return want, None
+        fwd = self._relook_forward_why(rl, want)
+        if fwd is None:
+            return want, None
+        return (math.copysign(RELOOK_STEP_M, steps[0]), None) if fwd in RELOOK_DISTANCE else (None, fwd)
+
+    def _relook_forward_why(self, rl: dict, d: float) -> str | None:
+        """2.3's distance rules for ``d`` m forward from the handoff's stand: the lens no nearer B's face than 0.70 m,
+        the fork tip no nearer than 0.10 m, the hull clear of the stop's reach at the end and on the way."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Rectangle
+
+        rec_, core = self.recognition, self.core
+        h = rec_.handoff
+        if h is None:
+            return "handoff_gone"
+        face_x = float(h["b_face_base"][0])
+        off_ = float(self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m)
+        if face_x - float(rec_.s.camera_xy[0]) - d < RELOOK_LENS_M:
+            return "lens_too_close"
+        if face_x - (float(core.geometry.axle_to_fork_tip_m) - off_) - d < RELOOK_TIP_KEEP_M:
+            return "tip_too_close"
+        b = rl["auth"]["b"]
+        hull = Rectangle(*(float(v) for v in b["hull"]))
+        x, y, yaw = (float(v) for v in compose(tuple(core._applied_now()), tuple(h["end_odom_rear"])))  # noqa: SLF001
+        n = max(2, int(math.ceil(d / 0.02)) + 1)
+        poses = np.array([(x + f * d * math.cos(yaw), y + f * d * math.sin(yaw), yaw) for f in np.linspace(0, 1, n)])
+        fp = core.geometry.unloaded_footprint
+        need = float(b["bounds"]["stop_error_m"]) + float(core.B_FORK_MARGIN_M)
+        if ba.fork_clearance(poses[-1], fp, hull) < need or not ba.hull_clear_of_reach(
+                poses, fp, hull, float(b.get("hull_reach_m", 0.0))):
+            return "hull_too_close"
+        return None
+
+    def _relook_move_tick(self, rl: dict, now_ns: int) -> None:
+        """2.4: the 5 s standing with the move shown, the rearm of B's own clean latch, the loop's own submit through
+        the arbiter, the move, the new handoff and its C."""
+        rec_, a, core = self.recognition, self.link.a, self.core
+        cmds = core.commands
+        state = rl["state"]
+        if state == "waiting":
+            why = self._relook_why(rl, now_ns)
+            o = rec_.observe
+            if why is None and (o is None or o.get("observe_id") != rl["observe_id"]):
+                why = "observed_again"  # a person's observation meanwhile (Codex design round 2 P1-2)
+            if why is None and cmds.status in self.MISSION_ACTIVE:
+                why = "mission_submitted"
+            h = rec_.handoff
+            if why is None and (h is None or int(h["b_register_serial"]) != int(rl["serial"])):
+                why = "handoff_gone"
+            if why is not None:
+                self._relook_person(rl, why)
+                return
+            if int(now_ns) - int(rl["since_ns"]) < int(RELOOK_WAIT_S * 1e9):
+                return
+            now_s = int(now_ns) / 1e9
+            if a.mode == "STOPPED":
+                if not (self.permit.state == ra.LATCHED and self._clean_end_stops == a.stops):
+                    self._relook_person(rl, "latched")  # latched by more than B's own clean end (round 2 P1-1)
+                    return
+                why = a.internal_rearm(now_s)
+                if why is not None:
+                    self._relook_person(rl, f"rearm:{why}")
+                    return
+            rid = f"relook-{rl['serial']}-{rl['moves'] + 1}-{secrets.token_hex(3)}"
+            why = a.internal_submit(rid, rl["pallet_id"], rl["auth"]["destination_id"], int(core.targets.revision),
+                                    int(rl["serial"]), now_s)
+            if why is not None:
+                self._relook_person(rl, f"submit:{why}")
+                return
+            rl.update(state="submitted", request_id=rid, stand_odom_rear=[float(v) for v in h["end_odom_rear"]],
+                      handoff_gen=int(rec_.handoff_gen), since_ns=int(now_ns))
+            self._relook_note(rl, "submitted", step_m=rl["step_m"], request_id=rid)
+            return
+        if state == "submitted":
+            got = [r for r in a.internal_replies if r.get("request_id") == rl["request_id"]]
+            a.internal_replies = [r for r in a.internal_replies if r.get("request_id") != rl["request_id"]]
+            if not got:
+                if int(now_ns) - int(rl["since_ns"]) > int(RELOOK_HANDOFF_S * 1e9):
+                    self._relook_person(rl, "submit:unanswered")
+                return
+            if got[-1].get("t") != "ack":
+                self._relook_person(rl, f"submit:{got[-1].get('reason')}")
+                return
+            rl.update(state="moving", mission_id=got[-1].get("mission_id"))
+            return
+        if state == "moving":
+            if cmds.mission_id != rl.get("mission_id") or cmds.status not in RELOOK_ENDS:
+                return
+            if cmds.status != "done":
+                self._relook_person(rl, f"move_ended:{cmds.end_reason or cmds.status}")
+                return
+            rl["moves"] += 1
+            rl["steps"].append(float(rl["step_m"]))
+            rl.update(state="moved", since_ns=int(now_ns))
+            self._relook_note(rl, "moved", step_m=rl["step_m"])
+            return
+        # moved: the new handoff (DISARM, the hold released, a new stand), then C on the widened window
+        why = self._relook_why(rl, now_ns)
+        if why is not None:
+            self._relook_person(rl, why)
+            return
+        if int(now_ns) - int(rl["since_ns"]) > int(RELOOK_HANDOFF_S * 1e9):
+            self._relook_person(rl, "handoff_not_made")
+            return
+        h = rec_.handoff
+        if h is None or int(rec_.handoff_gen) <= int(rl["handoff_gen"]) or rec_.busy() \
+                or int(h["b_register_serial"]) != int(rl["serial"]):
+            return
+        refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
+        if refused in ("not_still", "slam_stale", "recognition_busy"):
+            return  # the stand settles first
+        if refused is not None:
+            self._relook_person(rl, f"recognize:{refused}")
+            return
+        rl["state"] = None
+        self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"))
+
+    def _relook_verdict(self, o: dict, now_ns: int) -> str | None:
         """None when the ended observation is one to look at again (design 2.1); "read" when it read the pallet; else
         why it goes to the person. A ``c_result`` needs its candidate refused by the blocked openings alone: the
         register's other checks (``c_why``: the fork fit, the region) pass (Codex design round 2 P2-1)."""
@@ -3166,6 +3413,13 @@ class RealLoop:
     def _on_console_disarm(self, now_mono: float) -> None:
         self._disarms_taken += 1  # 5c-2: a waiting relocalization attempt is void after any DISARM taken
         self._console_disarm = True  # taken inside the console cycle; the emergency branch runs right after it
+        rl_ = self._relook
+        if rl_ is not None and rl_.get("auth") is not None:
+            # c-relook 2.4 (Codex design round 3 P1-1): a DISARM taken -- on a latch too, where no STOP is counted --
+            # takes the relook's authority and any move waiting with it
+            rl_["auth"] = None
+            if rl_.get("state") in ("waiting", "submitted"):
+                self._relook_person(rl_, "disarm")
 
     # --- the head -------------------------------------------------------------------------------------------------
     def set_handover(self, gate) -> None:
@@ -5757,7 +6011,13 @@ class RealLoop:
         # the preparation (design 2.2 5)
         if cmds.status == "accepted" and self.frozen is None:
             b_in_ = c_in_ = None
-            if kind_ == "B":
+            relook_ = self._relook_for(cmds.mission) if kind_ == "B" else None
+            if relook_ is not None:
+                # C's relook move (design 2.2, 2.4): the B's confirmed geometry from its record, the straight's length;
+                # no preview (the basic area only)
+                b_in_ = {**relook_["auth"]["b"], "relook_m": float(relook_["step_m"]), "preview_ok": None,
+                         "preview_area": None}
+            elif kind_ == "B":
                 b_in_ = self._b_inputs_for(cmds.mission.pallet_id)
                 if isinstance(b_in_, str):
                     cmds.terminate("cancelled", t, f"b_inputs:{b_in_}")  # round 2 P3: a head with a text
@@ -5767,8 +6027,14 @@ class RealLoop:
                 if isinstance(c_in_, str):
                     cmds.terminate("cancelled", t, f"c_inputs:{c_in_}")
                     return
+            if relook_ is not None:
+                why_ = self._relook_why(relook_, now_ns)  # in the operator's confirmation's place (design 2.2)
+                if why_ is not None:
+                    cmds.terminate("cancelled", t, f"relook:{why_}")
+                    return
+                self._timed_lift_floor()
             # 10b-2 (plan 1.4): a B or C submit takes the operator's bound confirmation whatever the bypass says
-            if self.operator_start is not None and (not self._bypassed("operator_start") or kind_ in ("B", "C")):
+            elif self.operator_start is not None and (not self._bypassed("operator_start") or kind_ in ("B", "C")):
                 lease = self.link.a.lease
                 m_ = cmds.mission
                 key = None
@@ -5797,7 +6063,7 @@ class RealLoop:
                     self._d5_used_span = self._span_base  # the same notes go on, until the first ARM is written
             else:
                 self._timed_lift_floor()  # the start's check bypassed: the same footing
-            if kind_ == "B":
+            if kind_ == "B" and relook_ is None:
                 used_ = None if self.operator_start is None else self.operator_start.used
                 if used_ is None or used_.get("b_key") != b_in_["key"]:
                     # round 1 P1-2: only the geometry the operator was shown and confirmed
@@ -5814,6 +6080,8 @@ class RealLoop:
                             "start_rear": None if start_ref_ is None else list(start_ref_),
                             "c": {k: v for k, v in c_in_.items() if k not in ("warnings", "judge")},
                             "warnings": list(c_in_["warnings"])})
+            if kind_ == "B" and relook_ is None and self._relook_open():
+                self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
             if kind_ == "B":
                 self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
                             "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
@@ -7534,6 +7802,7 @@ class RealLoop:
             if row_.get("outcome") == "done" and not row_.get("collect_failed") \
                     and str(self.permit.reason).startswith("mission_end:"):
                 self._clean_end_stops = self.link.a.stops
+                self._relook_clean_end()
             self.frozen, self.adopted_for, self.waiting = None, None, None
 
     def _release_allowed(self, now_ns: int):
@@ -7636,6 +7905,8 @@ class RealLoop:
         """Whether a lease lost now is waited for, not the end: the mission drives (armed, running, its first moving
         DRIVE proven, no S10 stop or release under way) and the operator did not ask for the end just before."""
         cmds, fd = self.core.commands, self._first_drive
+        if self.frozen is not None and (self.frozen.b or {}).get("relook_m") is not None:
+            return False  # C's relook move ends with its lease (design 2.2): never waited for, never resumed
         return (self.permit.state == ra.DRIVING and cmds.status == "running" and not self._s10_stopping
                 and not self.closing and self.core.end_release_due is None
                 and (fd is None or fd["proven"] or fd["mission_id"] != cmds.mission_id

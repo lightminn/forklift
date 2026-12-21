@@ -295,7 +295,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   target_pickup: PalletSite, start_rear: Pose2D, c_stop_distance_m: float, lens_to_fork_tip_m: float,
                   pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
-                  budget_s: float | None = None) -> BApproach:
+                  budget_s: float | None = None, relook_m: float | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -303,7 +303,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     at the target is judged by the truck's real outline alone; the search keeps clear of them
     (``other_pallets.search_rectangles``), and its way is judged by the real outline too. With no such way, the way
     there would be without them names the ones it touches (``blocking_pallets``), or is taken when it touches none.
-    ``other_pallet_close`` warns a way that the observation's error could make touch."""
+    ``other_pallet_close`` warns a way that the observation's error could make touch.
+
+    ``relook_m`` (docs/design/2026-12-22-c-relook-mission-path.md 2.4): C's relook move instead -- a straight from
+    the start along its own heading, forward when positive, back when negative, on the same obstacles, range rectangle
+    and other pallets; no search and no way round."""
     from forklift_core.planning import other_pallets as op
 
     config = config if config is not None else make_transport_planner_config()
@@ -328,6 +332,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         return BApproach(plan, straight, warn, geo, d_now)
 
     props = scenario_props(scenario)
+    if relook_m is not None:
+        return _relook_straight(start, float(relook_m), props, pickup_obstacle, scenario, geo,
+                                pickup_bounds if pickup_bounds is not None else scenario.bounds,
+                                min(config.clearance_m, geo.approach_gap_m / 2), occupancy, others, truck_parts, note,
+                                done)
     search_props = scenario_props(scenario, **_keepout_of(geo))
     pickup = site_poses(target_pickup, geo)
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
@@ -384,6 +393,32 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         return replace(got, out_of_time=bool(met.get("out_of_time")))
     return replace(got, warnings=got.warnings + (("other_pallet_close",) if met else ()),
                    other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
+
+
+def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, clearance_m, occupancy, others, truck_parts,
+                     note, done):
+    """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back)."""
+    from forklift_core.planning import other_pallets as op
+
+    if not math.isfinite(d) or d == 0.0:
+        raise ValueError("relook_m: a finite, non-zero distance")
+    pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
+        scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
+    goal = Pose2D(start.x_m + d * math.cos(start.yaw_rad), start.y_m + d * math.sin(start.yaw_rad), start.yaw_rad)
+    path = note("relook_straight", _straight_plan(start, goal, 1 if d > 0 else -1, props + [pallet],
+                                                  geo.unloaded_footprint, bounds, clearance_m, occupancy))
+    if not path.success:
+        return done(MissionPlan(False, f"approach:{path.status}"))
+    got = done(MissionPlan(True, "approach_only", approach=path))
+    if others:
+        if not truck_parts:
+            raise ValueError("plan_approach: the other pallets need the truck's parts")
+        gaps = op.gaps(path.poses, truck_parts, others)
+        if op.touched(gaps):
+            return replace(done(MissionPlan(False, "approach:path_collision")), blocking_pallets=op.touched(gaps),
+                           other_gaps=gaps)
+        return replace(got, other_gaps=gaps)
+    return got
 
 
 __all__ = ["BOUND_KEYS", "B_MIN_STRAIGHT_M", "BApproach", "Rectangle", "b_clearance", "b_envelope", "b_geometry",

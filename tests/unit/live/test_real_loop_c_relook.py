@@ -3,6 +3,7 @@ read with its openings blocked in most frames as its registration's only refusal
 stand by the loop itself, on the widened window about B's pallet centre (+-0.15 m / 15 deg); a read held for not a
 pallet, two pallets, a second miss go to the person. Option off: as before."""
 
+import pytest
 from test_real_loop_c_observe import _reads_with, c_ready
 from test_real_loop_recognition import PID, ask, rig, status
 
@@ -64,7 +65,7 @@ def test_a_second_miss_goes_to_the_person_with_one_look_only():
     r.reads.ahead = 1.75 + 0.5
     run(r, 60)
     assert [st for _, st in observed(r)] == ["c_unresolved", "c_unresolved"]
-    assert relook(r)["state"] == "person" and relook(r)["why"] == "relook_moves_not_built"
+    assert relook(r)["state"] == "person" and relook(r)["why"] == "relook_unbound"
 
 
 def test_a_read_held_for_not_a_pallet_is_not_looked_at_again():
@@ -115,3 +116,162 @@ def test_a_console_cannot_ask_for_the_relook_window():
     reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, relook=True)
     r.tick(30)
     assert [st for _, st in observed(r)] == ["c_unresolved"] and not status(r)["observe"]["relook_asked"]
+
+
+# --- 5b-2: the straight moves on the mission path (design 2.2-2.4, 3) ------------------------------------------------
+RELOOK_ON = {"core_options": {"real_c_relook": True}}
+
+
+def b_done(**kw):
+    """A real B mission to its end and the handoff the loop publishes, with C ready to observe (the rig's 3 C frames,
+    the layer grid) and the loop's records kept (``r.got``)."""
+    from test_real_loop_b_mission import b_rig, b_submitted, ended, run_until
+    from test_real_loop_c_observe import c_grid
+
+    r = b_rig(rig_kw=kw.pop("rig_kw", RELOOK_ON), **kw)
+    r.got = []
+    r.loop.events = r.got.append
+    r.reg = b_submitted(r)
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: r.loop.recognition.handoff is not None)
+    r.face0 = [float(v) for v in r.loop.recognition.handoff["b_face_base"]]
+    r.loop.recognition.s.n_c = 3
+    r.loop.c_grid = (c_grid(), 0.25)
+    return r
+
+
+def state_is(r, *names):
+    return (r.loop.relook_last or {}).get("state") in names
+
+
+def show(r, readable, x):
+    """The camera at stand ``x`` m from B's: B's face where it is (``readable``), or nothing in the window."""
+    f0 = r.face0
+    r.reads.ahead, r.reads.side, r.reads.yaw = (f0[0] - x if readable else f0[0] + 0.5), f0[1], f0[2]
+
+
+def relook_through(r, readable_at, limit=3000, on_tick=None):
+    """The console's C at B's stand, then the loop alone: the rig's worker answers each move the loop shows, the camera
+    reads at the stands where ``readable_at[k]`` (k moves made) -- until the relook reads or goes to the person."""
+    from real_loop_rig import Path_, Plan
+
+    planned, moved = set(), {0}
+    show(r, readable_at[0], 0.0)
+    c_at_stand(r, 2)
+    for _ in range(limit):
+        r.tick()
+        rl = r.loop._relook  # noqa: SLF001
+        if on_tick is not None:
+            on_tick(r, rl)
+        if rl is not None and rl.get("state") == "waiting" and rl["moves"] not in planned:
+            planned.add(rl["moves"])
+            x0 = float(r.loop.recognition.handoff["end_odom_rear"][0])
+            p = Plan(approach_to=x0 + rl["step_m"])
+            p.approach = Path_(x0, x0 + rl["step_m"], 1 if rl["step_m"] > 0 else -1)
+            r.plan = p
+        if rl is not None and rl.get("state") == "moved" and rl["moves"] not in moved:
+            moved.add(rl["moves"])
+            show(r, readable_at[rl["moves"]], sum(rl["steps"]))
+        if state_is(r, "read", "person"):
+            return r.loop.relook_last
+    raise AssertionError(f"relook not ended: {r.loop.relook_last}")
+
+
+def test_a_c_not_read_at_bs_stand_is_looked_at_again_then_after_one_move_and_registers():
+    """Design 3, first case: nothing read at the first stand, nor once more there; the loop shows the move, stands
+    5 s, rearms B's own clean latch, submits a 0.10 m straight on the B record (forward: the rig's stand leaves the
+    lens, the fork tip and the stop's reach room), the new handoff is made there and the C after it reads; the person
+    registers that C."""
+    r = b_done()
+    end = relook_through(r, [False, True])
+    assert end["state"] == "read" and end["moves"] == 1 and end["steps"] == [pytest.approx(0.10)], end
+    assert [e["state"] for e in asked(r)] == ["observing", "waiting", "submitted", "moved", "observing", "read"]
+    waiting = next(e for e in asked(r) if e["state"] == "waiting")
+    assert waiting["wait_s"] == 5.0
+    (c,) = [c for c in status(r)["candidates"] if c["stage"] == "C"]
+    assert c["registrable"], c
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack" and reply["stage"] == "C" and reply["parent_serial"] == r.reg["register_serial"]
+
+
+def test_a_forward_move_refused_for_distance_goes_back_then_the_other_way(monkeypatch):
+    """2.3: the lens rule refuses forward at B's stand -> back 0.10; still not read -> forward 0.20 refused too ->
+    0.10 more back; still not read -> the person, the two moves spent."""
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 5.0)
+    r = b_done()
+    end = relook_through(r, [False, False, False])
+    assert end["state"] == "person" and end["why"] == "relook_spent", end
+    assert end["steps"] == [pytest.approx(-0.10), pytest.approx(-0.10)]
+
+
+def test_the_second_move_is_twenty_centimetres_the_other_way():
+    r = b_done()
+    end = relook_through(r, [False, False, True])
+    assert end["state"] == "read" and end["steps"] == [pytest.approx(0.10), pytest.approx(-0.20)], end
+
+
+def test_a_stop_while_it_waits_cancels_the_move_and_a_rearm_does_not_bring_it_back():
+    def stop_once(r, rl):
+        if rl is not None and rl.get("state") == "waiting" and not getattr(r, "stopped_", False):
+            r.stopped_ = True
+            ok, _ = ask(r, "stop")
+            assert ok["t"] == "ack", ok
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=stop_once)
+    assert end["state"] == "person" and end["why"] == "stopped", end
+    assert end["moves"] == 0 and r.core.commands.status != "running"
+
+
+def test_a_console_disarm_while_it_waits_takes_the_record():
+    def disarm_once(r, rl):
+        if rl is not None and rl.get("state") == "waiting" and not getattr(r, "disarmed_", False):
+            r.disarmed_ = True
+            ask(r, "disarm")
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=disarm_once)
+    assert end["state"] == "person" and end["why"] == "disarm", end
+    assert r.loop._relook["auth"] is None  # noqa: SLF001
+
+
+def test_a_persons_observation_while_it_waits_cancels_the_move():
+    def look_once(r, rl):
+        if rl is not None and rl.get("state") == "waiting" and not getattr(r, "looked_", False):
+            r.looked_ = True
+            reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
+            assert reply["t"] == "ack", reply
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=look_once)
+    assert end["state"] == "person" and end["why"] == "observed_again", end
+
+
+def test_a_move_the_plan_refuses_ends_with_the_person_and_nothing_moves():
+    from real_loop_rig import Path_
+
+    def blocked(r, rl):
+        if rl is not None and rl.get("state") == "submitted":
+            r.plan.approach = Path_(0.0, 0.0, -1, status="straight_collision")
+            r.plan.status = "approach:straight_collision"
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=blocked)
+    assert end["state"] == "person" and end["why"].startswith("move_ended:"), end
+
+
+def test_a_b_without_the_option_binds_no_relook():
+    r = b_done(rig_kw={})
+    assert r.loop._relook is None  # noqa: SLF001
+    show(r, False, 0.0)
+    c_at_stand(r, 400)
+    assert r.loop.relook_last is None and r.core.commands.status != "running"
+
+
+def c_at_stand(r, ticks):
+    """The console's C at the stand, then ``ticks`` ticks."""
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(ticks)
