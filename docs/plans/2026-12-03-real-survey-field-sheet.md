@@ -76,7 +76,7 @@ Jetson 이 켜지면 콘솔 서비스가 바로 뜨고, 그 뒤 systemd-timesync
 노트북 체크아웃의 추적 파일로 Jetson 의 `~/forklift` 를 덮는다. Jetson 에서 `config/real` 에 측정값을 쓴 단계(0-C 등)는 그 파일과
 기록을 노트북으로 가져와 커밋·머지한 뒤에 동기화한다. 노트북에서 쓴 값은 `jsync` 가 작업 트리 그대로 보낸다. 다만 `sync_main.sh` 는
 고친 파일이 남은 체크아웃을 갱신하지 않는다(끝 코드 2). 그래서 다음 `sync_main.sh` 앞에 오는 노트북 측정(0-S8)은 그 자리에서
-머지하고, 0-A·0-0·0-5 의 `lidar.yaml` 은 0-6 에서 한 번에 머지한다. `jsync` 는 지난 동기화 뒤 Jetson 에서 바뀌었고 노트북에 없는 `config/real` 파일이 있으면 아무것도 복사하지 않고
+머지하고, 0-A·0-0·0-5 의 `lidar.yaml` 은 0-6 에서 한 번에 머지한다. `jsync` 는 지난 동기화 뒤 Jetson 에서 바뀌었고 노트북에 없는 `config/real` 파일이 있고 그 내용이 main 이력에도 없으면 아무것도 복사하지 않고
 `jsync: refused …` 로 멈춘다(끝 코드 3). 그 파일을 가져와 머지한 뒤 다시 돌린다. 버려도 되는 값이면 `JSYNC_OVERWRITE_CONFIG=1` 을 앞에 붙인다.
 
 **조사 전에 조향 센서와 바퀴의 고장 표시가 없어야 한다.** 특히 조향 센서(`STEER_SENSOR_INVALID`; 조향 KTH 점퍼가 간헐적으로 끊긴

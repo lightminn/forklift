@@ -76,6 +76,26 @@ def test_once_the_measurement_is_in_the_checkout_the_sync_goes_on(sides):
     assert jsync(sides).returncode == 0  # and the list now holds the merged values
 
 
+def test_a_hand_placed_file_merged_and_since_replaced_does_not_refuse_the_sync(sides):
+    """2026-12-21: vehicle.yaml and lidar.yaml were put on the Jetson by hand, merged, then changed again on main. The
+    Jetson's versions are in the history, so they are overwritten; an uncommitted one beside them still refuses."""
+    laptop, home = sides
+    real = home / "forklift" / "config" / "real"
+    assert jsync(sides).returncode == 0
+    (real / "lidar.yaml").write_text("mount: by hand\n")
+    for text in ("mount: by hand\n", "mount: by hand, comment corrected\n"):
+        (laptop / "config" / "real" / "lidar.yaml").write_text(text)
+        _git(laptop, "commit", "-q", "-am", text.strip())
+    (real / "depth.yaml").write_text("measured: true\n")
+    r = jsync(sides)
+    assert r.returncode == 3 and "depth.yaml" in r.stderr and "lidar.yaml" not in r.stderr
+    assert jetson(sides, "config/real/lidar.yaml") == "mount: by hand\n"
+    (real / "depth.yaml").write_text("measured: false\n")
+    r = jsync(sides)
+    assert r.returncode == 0, r.stderr
+    assert jetson(sides, "config/real/lidar.yaml") == "mount: by hand, comment corrected\n"
+
+
 def test_a_laptop_change_alone_overwrites_the_jetson(sides):
     laptop, _home = sides
     assert jsync(sides).returncode == 0

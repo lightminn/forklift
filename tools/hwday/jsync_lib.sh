@@ -3,9 +3,11 @@
 # Guard (lead 2026-12-08, after #831): a calibration step on the Jetson writes its measurement into config/real; a sync
 # before that file is brought back, committed and merged would overwrite it. Each sync leaves the hashes of the
 # config/real files it wrote in ~/forklift/.jsync_config.sha256. The next sync refuses (exit 3, nothing copied) when a
-# Jetson config/real file this checkout tracks differs from this checkout's file and either differs from that list or,
-# with no list yet (an existing install before its first guarded sync), matches no committed version of that file in
-# this checkout's history (so an older synced file is not a measurement; a Jetson without ~/forklift is set up as is).
+# Jetson config/real file this checkout tracks differs from this checkout's file, differs from that list (or there is
+# no list yet: an existing install before its first guarded sync), and matches no committed version of that file in
+# this checkout's history. A committed version is not lost by the copy: an older synced file, or a file put on the
+# Jetson by hand on a truck day, merged, and since replaced on main (2026-12-21: vehicle.yaml, lidar.yaml).
+# A Jetson without ~/forklift is set up as is.
 # JSYNC_OVERWRITE_CONFIG=1 overwrites anyway. A check or copy that fails, or a list that is empty or not hash lines,
 # is exit 1 (never reported as synced); the list is replaced atomically.
 jsync() {
@@ -43,7 +45,7 @@ REMOTE
     path="${line#*  }"; sum="${line%%  *}"
     grep -q "  ${path}\$" <<<"$here" || continue      # not tracked here: the copy does not touch it
     grep -qxF "$sum  $path" <<<"$here" && continue
-    if [[ "$mode" == nolist ]] && _jsync_committed "$path" "$sum"; then continue; fi
+    if _jsync_committed "$path" "$sum"; then continue; fi
     lost+=("$path")
   done <<<"$check"
   if [[ "$ended" != 1 || -z "$mode" ]]; then
@@ -67,7 +69,7 @@ REMOTE
     || { echo "jsync: copied, but the list of what was synced was not written" >&2; return 1; }
 }
 
-# whether sha256 $2 is a committed version of $1 in this checkout's history (an older sync, not a measurement)
+# whether sha256 $2 is a committed version of $1 in this checkout's history (git keeps it: not a measurement to lose)
 _jsync_committed() {
   local c
   while IFS= read -r c; do

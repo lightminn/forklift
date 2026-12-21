@@ -20,6 +20,39 @@
 - **같은 말**: *시작 자리* = 조사 때 T 테이프(뒷바퀴 접지 중심). *팔레트 거리* = 포크 끝에서 팔레트 앞면까지. *앞면* = 동봉 팔레트의 45.5 cm 면(설정 이름 `face_42`).
   *포크 간격* = 두 포크의 가운데끼리 19.0 cm.
 
+## 다음 실차 날 맨 처음: 동기 → 굽기 → 콘솔 (2026-12-21 뒤 한 번, 약 15 분)
+
+2026-12-21 에 Jetson 과 보드에 넣은 값이 그 뒤 main 에서 바뀌었다(바퀴 반지름 0.125 → 0.127 m, 보정 ID `9aee2c1f` → `0ad0ea53`).
+**동기와 굽기를 같은 날 이 순서로 함께 한다.** 하나만 하면 보드와 Jetson 의 보정 ID 가 어긋나는데, 지금 이미지(승강 단회전)에서는
+화면에 아무 말도 나오지 않는다. 이날은 아래가 1 일차의 ①·② 를 대신한다. 모두 노트북의 메인 체크아웃에서 친다.
+
+| # | 할 일 | 명령 | 합격 |
+|---|---|---|---|
+| 1 | BOOT0 를 누른 채 차 전원을 넣고 Jetson 을 찾는다 | `HW_DAY=<날짜> bash tools/hwday/jetson_find.sh` | `ssh OK` |
+| 2 | 동기 | `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` | `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 도 진행) |
+| 3 | 만들어 둔 이미지가 아직 맞는지 본다 | `git diff --quiet 058c95572 HEAD -- firmware config/real/vehicle.yaml && echo IMAGE_OK` | `IMAGE_OK`. 안 나오면 총괄이 이미지를 새로 만들고, 4·6 의 폴더와 ID 도 새 것을 쓴다 |
+| 4 | 굽기(콘솔을 스스로 끈다) | `bash data/jetson_check/2026-12-21/fw_058c95572/after_boot.sh $(head -1 data/jetson_check/<날짜>/host.txt)` | `vehicle.yaml is this image's` 와 `VERIFY_OK`(leave 종료 74 는 정상) |
+| 5 | 허브 재설치와 콘솔 시작 | `HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | 표 3 행·7 행 `PASS` |
+| 6 | 보드의 보정 ID | 콘솔에서 무장 한 번 뒤 ② 의 `vehicle_calibration` 줄 | `0xad0ea53`(`hex()` 가 맨 앞 0 을 뺀다) |
+
+**2 가 `jsync: refused` 로 멈추면** 이름이 나온 파일은 아직 커밋되지 않은 값이다. `JSYNC_OVERWRITE_CONFIG=1` 로 넘기지 말고 총괄에 보낸다.
+아래 파일은 넣었던 내용이 모두 main 이력에 있어 동기가 막히지 않고 그대로 덮는다.
+
+**덮어써도 되는 파일** (2026-12-21 에 Jetson `~/forklift` 에 손으로 넣은 것)
+
+| 파일 | 손으로 넣은 것 | main |
+|---|---|---|
+| `config/real/vehicle.yaml` | 감속비 100(`e5a1f7c99ec2`) | #1038, 그 뒤 #1040 이 반지름을 바꿈 |
+| `config/real/lidar.yaml` | 앞 0.21 · 높이 1.05 · 180°(`9f3bfb86e12a`) | #1041(값은 같고 머리말만 다름) |
+| `config/real/lift_timed.yaml` | 승강 속도 실측(`912068a60cf1`) | #1035, 같음 |
+| `config/real/safety_watch.yaml` | 승강 전류 한계 8 A(`c49610f3948d`) | #1035, 같음 |
+| `src/forklift_core/live/real_teleop.py` | 승강 듀티 올림, 조사 장애물 표시만(`SURVEY_ADVISORY`) | #1035·#1042 가 대신한다 |
+| `src/forklift_core/live/teleop_parts.py` | `k_pol` 2000 | #1039 가 대신한다 |
+| `src/forklift_core/live/timed_lift.py`, `src/forklift_core/plant/lift_timed.py`, `tools/hwday/lift_timed.py` | 승강 구동 시간 | #1035·#1036 |
+
+동기가 건드리지 않는 것: `~/.config/forklift-teleop/env` 의 `--lidar-mount 0.21,0,1.05,180` 은 `lidar.yaml` 과 같은 값이라 그대로 둔다. 0-A 에서
+자리를 다시 재면 그 인자를 지운다. `~/hwday_scripts/logs/`·`~/hwday/`·`~/before_20261221_*/` 는 그날의 기록과 원본이니 지우지 않는다.
+
 ## 준비물
 
 | 언제 | 챙길 것 |
@@ -35,7 +68,7 @@
 | # | 할 일 | 분 | 명령 (한 줄) | 합격 | 안 되면 |
 |---|---|---|---|---|---|
 | ① | main 맞추기 → Jetson 동기 → 허브·시작 스크립트 재설치 → 콘솔 재시작 | 10 | 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` → 끝 줄이 `synced` 이거나 덤퍼만 없는 `NOT SYNCED: dumper` 일 때만 `HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | `jetson_sync` 가 `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 는 진행; 그 밖의 `NOT SYNCED`·실패면 '안 되면'으로), 표 3 행·7 행 `PASS` | `NOT SYNCED`·실패면 네트워크를 보고 한 번 더 친다. 그래도 안 되면 총괄이 고치는 동안 지난번에 동기한 트리로 ④ 를 먼저 한다(기록만 하는 줄이다) |
-| ② | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | 15 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xbb39fbea`** | DFU 가 안 잡히면 BOOT0 를 누른 채 전원을 다시 넣는다. 두 번 안 되면 옛 이미지로는 **바퀴를 굴리지 않는 ④ 만** 하고, 그 뒤 노트북에 USB 를 꽂아 굽는다. 옛 이미지는 왼쪽 바퀴 부호가 반대일 수 있어 ④a 부터의 기록과 조사가 틀어진다. 굽다가 끊겨 보드가 안 뜨면 같은 줄을 다시 친다 |
+| ② | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | 15 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xad0ea53`** | DFU 가 안 잡히면 BOOT0 를 누른 채 전원을 다시 넣는다. 두 번 안 되면 옛 이미지로는 **바퀴를 굴리지 않는 ④ 만** 하고, 그 뒤 노트북에 USB 를 꽂아 굽는다. 옛 이미지는 왼쪽 바퀴 부호가 반대일 수 있어 ④a 부터의 기록과 조사가 틀어진다. 굽다가 끊겨 보드가 안 뜨면 같은 줄을 다시 친다 |
 | (카메라 끄기) | ④·④a·⑥ 동안 콘솔이 카메라를 놓게 한다(세 줄 앞에 한 번만) | 2 | Jetson `~/.config/forklift-teleop/env` 에 `TELEOP_EXTRA='--camera off'` 를 넣고 노트북: `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` → `HW_DAY=<날짜> bash tools/hwday/jetson_steer_yaw.sh check` | `imu rows` > 0, `console record ... growing` | `console record` 가 없거나 `not growing` 이면 ④ 기록도 남지 않으니 콘솔을 다시 켜고 다시 본다. IMU 쪽만 안 되면 ④ 는 하고, ④a·⑥ 은 건너뛰고 ⑧ 로 간다(유격 보상은 예비 값 0.045 로, 「팔레트 삽입 전 준비」 1) |
 | ④ | **조향 유격 바닥 측정 — 이날 가장 중요한 줄**([현장표](2026-12-09-steering-yaw-field-sheet.md) A) | 30 | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번(바퀴에 자를 대고 스틱을 천천히 움직여 **오른쪽·왼쪽 각각** 바퀴가 움직이기 시작한 순간의 시각을 적는다), 23° 쯤 꺾고 STOP 뒤 2 초 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각, 유격 3 번의 좌·우 시작 시각을 종이에 적었다(계산은 Claude, 아래 주의) | 시각을 놓친 회만 다시 한다. 눈으로 안 보이면 3 번 기록만 남기고 ④a 로 간다 |
 | ④a | 조향 유격 학습기 기록만(보상은 켜지 않음, [3.1b](2026-12-11-play-learner-record-only.md)) | 15 | 노트북: `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh check` → `... start` → 20 초 정지 → 전진만, 0.15 m/s 쯤, 번갈아 세 번씩(약 12 m): **위**=선 채로 오른쪽 약 17°(표시)까지 꺾고 스틱을 놓음 → R2 를 아주 살짝 눌러 조향이 0° 로 돌아가 표시가 멈춘 것을 본 뒤(⑥ 직진과 같음) 2 m 굴림, **아래**=왼쪽 약 17° 에서 같게 → 20 초 정지 → `... stop` → `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh fetch` → `python tools/steer_play_learn_replay.py --teleop data/jetson_check/<날짜>/steer_yaw-play/teleop.jsonl --imu data/jetson_check/<날짜>/steer_yaw-play/imu.jsonl --out data/jetson_check/<날짜>/steer_yaw-play/learn.json` | 당일: 종료 0(`PROBLEM` 없음)이면 기록 확보, `full_play_rad`·`half_up`·`half_down` 을 ④ 의 실측 유격 옆에 종이에 적었다. | `PROBLEM` 이면 `HW_PART=playb` 로 한 번 더 한다. 또 나오면 넘어간다 — ④ 의 종이를 총괄에 보내고, 유격 보상은 예비 값 0.045 로 운영한다(「팔레트 삽입 전 준비」 1) |
@@ -43,7 +76,7 @@
 | ✂ | **끊어도 되는 곳 1 (약 1.5 시간). 유격과 영점이 남는다. 나머지는 다음 날 ⑧ 부터 한다** | | | | |
 | ⑧ | R MT 수리 뒤 부호 확인(카메라 끄기 줄은 여기서 지우고 콘솔을 다시 켠다) | 5 | DISARM 에서 차를 손으로 1 m 앞으로 민 뒤 `.venv/bin/python -c "$P; print(S[-1]['wheel_count_left']-S[0]['wheel_count_left'], S[-1]['wheel_count_right']-S[0]['wheel_count_right'])" $R` (밀기 직전 콘솔 재시작으로 새 기록) | 두 값 모두 **양수**, 크기 비슷. 양수면 0-S2 PR 에 `measured: true` 를 같이 싣는다(0-S2 가 안 되면 이것만이라도 PR — 없으면 2 일차 운영이 거부된다). R 이 음수면 부호 PR → ② 를 새 ID 로 다시 → 0-S2(아래 주의) | 0 이거나 잡음이면 R MT 배선을 본다. 이날 못 고치면 0-S2 부터의 줄은 하지 않고 '시간이 남으면'의 0-C·⑨e 로 간다(느린 직진은 조사 다리를 쓰므로 이때는 안 된다). 2 일차는 미룬다(맨 위 주의) |
 | 0-S2 | 바퀴 카운트: 바퀴를 띄우고 손으로 10 바퀴씩 | 5 + PR | [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절의 `0-S2` 줄 | `valid: true`, `cpr` 두 값을 총괄에 → PR·동기 | 바퀴 수를 다시 세고 한 번 더. 또 안 되면 지금 값으로 간다. 0-S8 계산이 잰 카운트를 요구하므로 0-S8 도 그 '안 되면'대로 간다. 바퀴 고장 비트가 남으면 조사가 무장되지 않으니 총괄에 알린다 |
-| 0-S8 | 바퀴 반지름: 3 m 를 세 번 직진 | 10 + PR | [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절의 `0-S8` 줄 | `config written`, 종료 0 → PR·동기 | 주행을 한 번 더. 또 안 되면 지금 반지름(0.125 m)으로 조사까지 간다. 2 일차 정지 시험(1.5)에는 잰 값이 필요하니 **2 일차 1.1 을 시작하기 전에** 다시 재고, 값이 바뀌면 조사를 다시 한다 |
+| 0-S8 | 바퀴 반지름: 3 m 를 세 번 직진 | 10 + PR | [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절의 `0-S8` 줄 | `config written`, 종료 0 → PR·동기 | 주행을 한 번 더. 또 안 되면 지금 반지름(0.127 m, 2026-12-21 직진 두 번)으로 조사까지 간다. 2 일차 정지 시험(1.5)에는 잰 값이 필요하니 **2 일차 1.1 을 시작하기 전에** 다시 재고, 값이 바뀌면 조사를 다시 한다 |
 | 0-K | 바닥 kff: 듀티 상한 네 칸에서 3 초씩 직진 | 5 | [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절의 `0-K` 줄 | 칸마다 출발했는지를 총괄에 | 지금 값으로 간다(경고만) |
 | ⑧a | 승강 감속비·부호([운영 현장 줄](2026-12-08-real-hwday-operating-lines.md) 1.0) | 10 | 무장 뒤 R1/L1 로 포크를 높이 여섯쯤에 차례로 두고 높이마다 1 초 넘게 멈춘 채 줄자 값(cm)을 적는다, R1 을 짧게 눌러 처음 움직이는 방향을 두 번 본다, 원시 0 근처를 위·아래 천천히 지난다 → Jetson: `.venv/bin/python tools/hwday/lift_ratio.py $R --pick … --tape-cm …` | 끝 0, `ok` true, `max_residual_cm` ≤ 0.5, 원시 0 통과에서 `lift_epoch` 가 늘지 않음 | R1/L1 이 범위 결함으로 막히면 건너뛰고 총괄에 알린다. 조사는 그대로 하되, 승강 값이 나중에 들어가면 조사를 다시 한다 |
 | ⑧a-2 | **승강 엔코더가 없으면 ⑧a 대신**: 포크 속도를 구동 시간으로 잰다([계획](2026-12-17-lift-by-drive-time.md), 아래 「⑧a-2 적는 법」) | 15 | 무장 뒤 R1/L1 로 1·2·3 초씩 올리고 1·2·3 초씩 내리며 누를 때마다 줄자 값(cm)을 적는다. 빈 포크로 한 번, 동봉 팔레트를 싣고 한 번 → Jetson: `.venv/bin/python tools/hwday/lift_timed.py $R` 로 번호를 보고 `--pick … --height-cm … --load empty --write`, 짐 쪽은 `--load loaded --write` | 끝 0, 두 번 모두 `올림`·`내림` 속도가 나오고 `config/real/lift_timed.yaml` 이 `measured: true` | 속도가 안 나오면 그 누름만 다시 한다. 그래도 안 되면 조사까지는 그대로 하고(R1/L1 은 눈으로 보며 쓴다) 총괄에 알린다. 속도 표가 없으면 2 일차 운영이 거부되므로(C11) **2 일차 1.4 앞까지 이 줄을 다시 해서 값을 얻는다** |
@@ -229,7 +262,7 @@ T2·T3 dmesg 판정 칸:
   [계획](2026-12-08-host-clock-monotonic-raw.md))은 #890 으로 main 에 들어갔다. 실차 확인은 ①a.
 - ② `$BIN` 은 총괄이 ① 에서 동기한 main 커밋으로 만든 bin(`arm-none-eabi-objcopy -O binary`)이다. **그 커밋에 #997(`70f7f311f`)이 들어 있어야 한다**: 승강
   엔코더 없이 R1 로 올리는 것(⑧a-2)이 그때 들어갔고, 그 이미지는 USB 제품 문자열에 `ol=1` 이 있다. 그 뒤 main `731b22a5f` 까지 펌웨어는 바뀌지 않았다.
-  `0xbb39fbea` 는 `vehicle.yaml` 보정 ID(`bb39fbeab1747893`) 앞 32 비트다(main `731b22a5f`, 2026-12-18 확인). `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
+  `0xad0ea53` 은 `vehicle.yaml` 보정 ID(`0ad0ea53…`) 앞 32 비트에서 맨 앞 0 이 빠진 것이다(main `b2444cb31`, 2026-12-21 확인). `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
   `PYTHONPATH=src python -c "from pathlib import Path; from forklift_core.plant.real_vehicle import load_real_vehicle as L; print(L(Path('config/real/vehicle.yaml')).calibration_id[:8])"`.
 - ②·②a T1·T6·②b 확인은 **한 번의 DFU 진입**에서 한다: ②b 규칙 설치 → 전원 투입 BOOT0 → ②b `check_dfu_rule.sh --dfu`·②a T6
   측정 → ②a T1(BOOT0 를 누른 채 RESET, DFU 재열거 확인) → ② 굽기·대조·leave → 전원 껐다 켜기 → ②b 보드 등록. 표 순서대로 ② 를 먼저 끝내면 ②b 를 위해 DFU 에 다시 들어가야 한다.
