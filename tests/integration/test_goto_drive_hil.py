@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -151,7 +152,11 @@ class TruthFeed:
         return [bscan_t.scan(self.k, now, ranges, angles)]
 
 
-def _attempt(run, base: Path, goal=GOAL_OPEN) -> dict:  # noqa: F811
+def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None) -> dict:  # noqa: F811
+    """One run. ``browser``: the demo (PR-F) -- the console page itself is served (console/web) with the drive map
+    shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
+    of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
+    (or ``browser/stop`` appears)."""
     import teleop_media
     import teleop_site_map
 
@@ -195,11 +200,33 @@ def _attempt(run, base: Path, goal=GOAL_OPEN) -> dict:  # noqa: F811
     media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
     r.b.attach_media(media)
     media.start(period_s=0.02)
-    server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True))
+    if browser is not None:  # the bridge CLI's own map loading (--drive-map -> --map-bundle --map-start)
+        import teleop_bridge
+
+        loader = teleop_bridge.site_map_loader(
+            SimpleNamespace(no_site_map=False, map_bundle=str(base / "bundle"), bundle_root=None),
+            base_from_rear((0.0, 0.0, 0.0), off), False, store, media)
+        loader.start()
+    server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True),
+                        web_root=None if browser is None else REPO / "console" / "web")
     port = server.start()
     stop, mcu_stops, timing, strict_seen, permit_seen = threading.Event(), [], [], [], []
     client_path, page_path = base / "goto_drive.json", base / "page.json"
     cycle = r.b.cycle
+
+    gc_runs = []  # the demo's whole collections and any over 5 ms: (generation, ms, thread) -- none inside a cycle
+    import gc
+
+    def gc_seen(phase, info, t0={}):
+        if phase == "start":
+            t0["t"] = time.monotonic_ns()
+        elif "t" in t0:
+            ms = (time.monotonic_ns() - t0.pop("t")) / 1e6
+            if info["generation"] == 2 or ms > 5.0:
+                gc_runs.append((info["generation"], round(ms, 1), threading.current_thread().name))
+
+    if browser is not None:
+        gc.callbacks.append(gc_seen)
 
     def recorded(now_ns):
         t0 = time.monotonic_ns()
@@ -231,22 +258,40 @@ def _attempt(run, base: Path, goal=GOAL_OPEN) -> dict:  # noqa: F811
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]),
                    FORKLIFT_GOTO_TOKEN=TOKEN)
         client = subprocess.Popen([sys.executable, str(REPO / "tools" / "goto_drive.py"), "--port", str(port),
-                                   "--drive-map", str(drive_map), "--report", str(client_path), "--time-s", "600"],
+                                   "--drive-map", str(drive_map), "--report", str(client_path), "--time-s",
+                                   os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else "600"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         end = time.monotonic() + 120.0
         while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
             time.sleep(0.2)  # the client's ARM needs the verified clock, as the explorer's
-        page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
-                                 str(page_path), str(goal[0]), str(goal[1]), "none"],
-                                env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        try:
-            page_out, _ = page.communicate(timeout=600.0)
-        except subprocess.TimeoutExpired:
-            page.kill()
-            page_out, _ = page.communicate()
+        if browser is not None:
+            browser.mkdir(parents=True, exist_ok=True)
+            (browser / "port").write_text(str(port))
+            end = time.monotonic() + float(os.environ.get("GOTO_DEMO_TIME_S", "1200"))
+            while time.monotonic() < end and not (browser / "stop").exists():
+                x, y, yaw = truth.now()
+                tmp = browser / "truth.json.tmp"
+                tmp.write_text(json.dumps({"x": x, "y": y, "yaw": yaw}))
+                os.replace(tmp, browser / "truth.json")
+                if any(e.get("event") == "goal_end" for e in goto.events):
+                    time.sleep(5.0)  # the ended card on the screen for the recording
+                    break
+                time.sleep(0.1)
+            page_path.write_text(json.dumps({"browser": True}))
+        else:
+            page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
+                                     str(page_path), str(goal[0]), str(goal[1]), "none"],
+                                    env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            try:
+                page_out, _ = page.communicate(timeout=600.0)
+            except subprocess.TimeoutExpired:
+                page.kill()
+                page_out, _ = page.communicate()
         final_truth = truth.now()
     finally:
+        if gc_seen in gc.callbacks:
+            gc.callbacks.remove(gc_seen)
         for proc in (client, page):
             if proc is None:
                 continue
@@ -271,7 +316,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN) -> dict:  # noqa: F811
             "truth": final_truth, "truth_rows": truth.rows, "mcu_stops": mcu_stops, "strict": strict_seen,
             "permit": permit_seen,
             "goto_events": list(goto.events), "client_out": out[-3000:],
-            "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)}}
+            "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)},
+            "gc": gc_runs}
 
 
 def _stalled(a: dict) -> bool:
@@ -333,3 +379,31 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
                       "stream_during": page.get("stream_during"), "warning": goals[-1].get("warning"), "looks": len(looks),
                       "legs": len(goals[-1]["legs"]),
                       "belief_error_m": goals[-1].get("belief_error_m")}))
+
+
+def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
+    """PR-F's recording: only with GOTO_DEMO_DIR set (a person or a driven browser clicks on the served page)."""
+    import pytest
+
+    out = os.environ.get("GOTO_DEMO_DIR")
+    if not out:
+        pytest.skip("the demo runs only with GOTO_DEMO_DIR")
+    a = _attempt(run, tmp_path / "demo", browser=Path(out))
+    goals = (a["client"].get("goto") or {}).get("goals") or []
+    x, y, yaw = a["truth"]
+    summary = {"truth_end": [x, y, yaw], "goals": goals, "events": a["goto_events"], "strict": a["strict"],
+               "mcu_stops": a["mcu_stops"], "timing": a["timing"],
+               "client_out": a["client_out"].decode("utf-8", "replace"), "gc": a["gc"]}
+    recs = a["r"].recs
+    first_stop = next((i for i, rec in enumerate(recs) if rec.get("mcu_mode") == "STOPPING" or rec.get("stop")), None)
+    keep = ("cycle_gap_ms", "teleop_age_ms", "teleop_left_ms", "teleop_client", "stop", "disarm", "phase", "refused",
+            "teleop_refused", "arm", "mcu_mode", "events")
+    if first_stop is not None:  # the records before the first stop: why the commands ran out (the demo's own runs)
+        summary["before_stop"] = [{k: rec.get(k) for k in keep if rec.get(k) is not None}
+                                  for rec in recs[max(0, first_stop - 60):first_stop + 3]]
+        summary["rec_keys"] = sorted(recs[first_stop].keys())
+    if goals and goals[-1].get("target"):
+        g = goals[-1]["target"]  # the snapped goal the client drove to
+        summary["truth_error_m"] = math.hypot(x - g[0], y - g[1])
+    (Path(out) / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
+    print(json.dumps({k: summary.get(k) for k in ("truth_end", "truth_error_m")}))
