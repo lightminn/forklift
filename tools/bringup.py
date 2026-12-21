@@ -2502,7 +2502,7 @@ def floor_refusal(flags, *, allow_locked: bool, estop_waived: bool) -> str | Non
 
 def _cap() -> float:
     cfg = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
-    # 0.2 m/s on the larger wheel radius (the configured one: nominal until S8, plan v1 e-stop waiver 3 -- without it
+    # 0.2 m/s on the larger wheel radius (the configured one, S8's; plan v1 e-stop waiver 3 -- without it
     # the cap stayed 1.0 rad/s and the 0.132 m/s test, 1.06 rad/s, was refused)
     return wheel_rate_cap(cfg.wheel_rate_limit_rad_s, max(cfg.wheel_radius_m))
 
