@@ -128,6 +128,7 @@ def judge(rows, move, s=None):
         a = np.array(faces)
         off = np.abs(a - np.median(a, 0)) <= [AGREE[0], AGREE[1], math.radians(AGREE[2])]
         a = a[off.all(1)]
+        blocked = [b for b, keep in zip(blocked, off.all(1), strict=True) if keep]  # the reads kept (Codex r2 P2-1)
         out["reads"] = len(a)
     if out["reads"] < min(2, len(rows)):
         return {**out, "ok": False, "say": ["서로 맞는 읽기가 2 장이 안 됨 — 다시 보세요"]}

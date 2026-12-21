@@ -79,6 +79,10 @@ def test_openings_blocked_in_most_frames_stop_the_look_as_c_does(look2):
     assert not g["ok"] and any("입구" in m for m in g["say"])
     one = [rows_[0], *rows[1:]]  # one frame of four is left out
     assert pl.judge(one, (0.0, 0.0, 0.0), s)["ok"]
+    # far reads left out of the face do not dilute the blocked ones: three of four kept are blocked
+    far = [{**r, "faces": [[f[0] + 0.07, *f[1:]] for f in r["faces"]]} for r in rows[:3]]
+    g = pl.judge([*rows_[:3], rows[3], *far], (0.0, 0.0, 0.0), s)
+    assert g["reads"] == 4 and not g["ok"]
 
 
 def test_a_fork_wider_than_the_pockets_stops_the_look(look2):
@@ -132,6 +136,8 @@ def test_forward_needs_the_face_a_clear_way_and_the_counts(ir, tmp_path):
         ir.plan(args(tmp_path, "forward", 0.10, **face, counts=[0, 0], way={"why": "blade_way_blocked"}))
     with pytest.raises(ir.End, match="카운트를 몰라"):
         ir.plan(args(tmp_path, "forward", 0.10, **face))
+    with pytest.raises(ir.End, match="옛 기록"):  # a look without the nearer tip is looked again
+        ir.plan(args(tmp_path, "forward", 0.10, **face, counts=[0, 0]))
 
 
 def test_deep_goes_the_spec_insert_behind_the_face(ir, tmp_path):

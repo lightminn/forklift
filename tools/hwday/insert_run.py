@@ -122,8 +122,9 @@ def plan(a):
     g = a.seen = a.seen or looked(a)  # one look for the whole leg
     tip = g["tip_to_face_m"]
     if a.kind == "forward":
-        near = g.get("near_tip_to_face_m", tip)
-        far = min(a.number, near - FACE_KEEP - OVERRUN)
+        if "near_tip_to_face_m" not in g:
+            raise End("이 보기에는 가까운 날 끝 거리가 없음(옛 기록) — 다시 보세요")  # Codex r2 P1-1
+        far = min(a.number, g["near_tip_to_face_m"] - FACE_KEEP - OVERRUN)
         if far < FORWARD[0]:
             raise End(f"앞면까지 {tip * 100:.0f} cm — 앞면 {FACE_KEEP * 100:.0f} cm 앞을 넘게 되어 앞으로 가지 않습니다")
         return f"다시 보려고 곧게 전진 {far:.2f} m (앞면까지 {tip * 100:.0f} cm)", far
