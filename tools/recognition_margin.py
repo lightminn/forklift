@@ -199,8 +199,7 @@ def _window(task):
     refused = dec.status != "c_result" or bool(dec.blocked)
     return name, {"status": dec.status, "votes": dec.votes, "blocked": dec.blocked, "flags": list(dec.flags),
                   "frames": len(zs), "no_reference_floor": unknown,
-                  # a frame left out may have been the one that refuses
-                  "refused": True if refused else None if unknown else False}
+                  "refused": None if unknown else refused}  # a frame left out changes the shares: undecided
 
 
 def windows(frames: Frames, *, jobs: int = 4) -> dict:
