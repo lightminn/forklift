@@ -73,12 +73,16 @@ REMOTE
 }
 
 # whether sha256 $2 is a committed version of $1 in this checkout's history, newer than the version $3 when given
+# ($3 not in the history either, a sync of an uncommitted file: no)
 _jsync_committed() {
-  local c s
+  local c s newer=1
   while IFS= read -r c; do
     s="$(cd "$HW_REPO" && git show "$c:$1" 2>/dev/null | sha256sum | cut -d' ' -f1)"
-    [[ -n "${3:-}" && "$s" == "$3" ]] && return 1
-    [[ "$s" == "$2" ]] && return 0
+    [[ -n "${3:-}" && "$s" == "$3" ]] && return "$newer"
+    if [[ "$s" == "$2" ]]; then
+      [[ -z "${3:-}" ]] && return 0
+      newer=0
+    fi
   done < <(cd "$HW_REPO" && git log --topo-order --format=%H -- "$1")
   return 1
 }

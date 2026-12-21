@@ -110,6 +110,17 @@ def test_a_new_measurement_equal_to_an_older_version_still_refuses(sides):
     assert jetson(sides, "config/real/lidar.yaml") == "mount: shipped\n"
 
 
+def test_an_older_version_refuses_after_a_sync_of_an_uncommitted_file(sides):
+    """Codex P2: the last sync carried an edit never committed, so nothing says what came after it."""
+    laptop, home = sides
+    (laptop / "config" / "real" / "lidar.yaml").write_text("mount: never committed\n")
+    assert jsync(sides).returncode == 0
+    (home / "forklift" / "config" / "real" / "lidar.yaml").write_text("mount: shipped\n")
+    r = jsync(sides)
+    assert r.returncode == 3 and "lidar.yaml" in r.stderr
+    assert jetson(sides, "config/real/lidar.yaml") == "mount: shipped\n"
+
+
 def test_a_laptop_change_alone_overwrites_the_jetson(sides):
     laptop, _home = sides
     assert jsync(sides).returncode == 0
