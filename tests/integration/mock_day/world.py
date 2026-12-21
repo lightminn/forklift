@@ -2,8 +2,8 @@
 the transport: the MCU model on a pty, the truck's true pose, the room, the pallet and the LiDAR.
 
 The true pose is integrated from the model's own plant (``--axis-log``: wheel rates and steering at every 1 ms tick, the
-wheels' own angle when ``--steer-play`` is on), never from anything the robot computes. The LiDAR casts the room from
-that pose, each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
+wheels' own angle when ``--steer-play`` or ``--steer-link`` is on), never from anything the robot computes. The LiDAR
+casts the room from that pose, each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
 feeds (``scan.sock``: the driver's topic; ``scan_sdk.sock``: the patched driver's). The pallet is under the LiDAR's plane
 (z 1.05 m) and never in a scan; it goes with the forks while the lift is up with the forks in it.
 
@@ -356,7 +356,8 @@ def main() -> int:
         time.sleep(0.05)
     lidar = Lidar(truth, args.scan_dir)
     lidar.start()
-    truth.event("world_up", pts=bench["pts"], model_pid=proc.pid, steer_play="--steer-play" in args.model_arg)
+    truth.event("world_up", pts=bench["pts"], model_pid=proc.pid,
+                steer_play="--steer-play" in args.model_arg or "--steer-link" in args.model_arg)
     while not stop.wait(0.05) and proc.poll() is None and lidar.is_alive() and reader.is_alive():
         drain_between_programs(hold)
         if (ask := args.out / "put.json").exists():

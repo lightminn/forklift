@@ -1,0 +1,21 @@
+# Drive-to-spot (docs/plans/2026-12-22-drive-to-spot.md D3, section 6 (1)): the loose steering link of the 2026-12-21
+# truck, before the linkage is fixed (user: the steering connection is loose; re-measure 10 rolls after the repair and
+# replace this file). A play operator over the motor-side KTH angle q: the wheel stays within [up(q), down(q)] -- up
+# is where the wheel sits once the motor has turned up (toward +, left) to q, down once it has turned down to q.
+# Wheel angles are the gyro yaw rate's curvature taken back through config/real/vehicle.yaml steering_map (the same
+# unit the mock day's truth world feeds steering.curvature). Linear between points and along the end segments beyond.
+unit: deg
+up:    [[-9.20, -8.50], [-0.53, -1.96], [9.00, 3.20], [15.29, 6.49]]
+down:  [[-15.03, -9.63], [-8.79, -3.76], [0.08, -0.42], [8.92, 3.99], [15.21, 7.16]]
+# each branch's measured reach (Codex plan r3 P2-5): beyond it the end segment's slope continues as an estimate
+# (up's -9.2 .. -15 deg on the right is such an estimate; the goto client may steer to the mechanism ends, +-30.3 deg,
+# showing the estimate as a warning: docs/validation/2026-12-22-goto-link-sim.md)
+measured_q_deg: {up: [-9.20, 15.29], down: [-15.03, 15.21]}
+provenance:
+  measured: true
+  source: data/jetson_check/2026-12-21/steer_yaw-mainb/rolls.json + steer_yaw-mainc/rolls.json (21 rolls)
+  # each branch point is one roll's (kth, wheel) or the mean of two at the same approach: up (approached from
+  # below): (-9.58,-9.26)+(-8.88,-7.75), (-0.53,-1.96), (9.05,3.02)+(8.96,3.36), (15.29,6.49); down (from above):
+  # (-15.03,-9.63), (-8.44,-3.53)+(-9.14,-3.99), (-0.18,-0.43)+(0.35,-0.41), (8.96,4.30)+(8.88,3.68), and the
+  # stood roll (15.21,7.16) as the down end (no roll from above there)
+  rolls_checked: tests/unit/plant/test_steer_link.py

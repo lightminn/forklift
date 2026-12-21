@@ -35,6 +35,8 @@ void plant_init(plant *p, const drive_config *c)
     p->steer_wheel_rad = p->steer_rad;
     p->steer_play_up = 0.0;
     p->steer_play_down = 0.0;
+    p->link_n[0] = p->link_n[1] = 0;
+    p->link_track_m = p->link_wheelbase_m = p->link_enc_k_bias = 0.0;
     p->lift_m = start_in(&c->lift);
 #if defined(FW_CORE_LIFT_MULTITURN)
     if (c->lift_axis.counts_per_m > 0.0f) {
@@ -63,10 +65,26 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
     for (int i = 0; i < 2; i++) {
         double target = p->wheel_full_rad_s * applied(out, i) * (double)p->wheel_wiring[i];
         p->wheel_rad_s[i] += (target - p->wheel_rad_s[i]) / PLANT_WHEEL_TAU_S * dt;
-        p->wheel_counts[i] += p->wheel_rad_s[i] * dt * p->counts_per_rev[i] / TWO_PI;
+    }
+    double split = 0.0; /* drive-to-spot PR-A: the encoders follow the wheel angle's path, not the motors' split */
+    if (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0) {
+        split = (tan(p->steer_wheel_rad) / p->link_wheelbase_m + p->link_enc_k_bias) * p->link_track_m / 2.0;
+    }
+    double mean = (p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0;
+    for (int i = 0; i < 2; i++) {
+        double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0) ? mean * (i == 0 ? 1.0 - split : 1.0 + split)
+                                                                       : p->wheel_rad_s[i];
+        p->wheel_counts[i] += roll * dt * p->counts_per_rev[i] / TWO_PI;
     }
     p->steer_rad += applied(out, DRIVE_CH_M) * PLANT_STEER_RAD_S_PER_DUTY * dt;
-    if (p->steer_wheel_rad < p->steer_rad - p->steer_play_up) {
+    if (p->link_n[0] > 0) {
+        double lo = plant_link_branch(p, 0, p->steer_rad), hi = plant_link_branch(p, 1, p->steer_rad);
+        if (p->steer_wheel_rad < lo) {
+            p->steer_wheel_rad = lo;
+        } else if (p->steer_wheel_rad > hi) {
+            p->steer_wheel_rad = hi;
+        }
+    } else if (p->steer_wheel_rad < p->steer_rad - p->steer_play_up) {
         p->steer_wheel_rad = p->steer_rad - p->steer_play_up;
     } else if (p->steer_wheel_rad > p->steer_rad + p->steer_play_down) {
         p->steer_wheel_rad = p->steer_rad + p->steer_play_down;
@@ -147,4 +165,14 @@ bool plant_spi_take(plant *p, uint8_t *ch, uint16_t *rx, uint32_t *tag)
     *rx = p->spi_rx;
     *tag = p->spi_tag;
     return true;
+}
+
+double plant_link_branch(const plant *p, int b, double q)
+{
+    int n = p->link_n[b], k = 0;
+    while (k < n - 2 && q > p->link_q[b][k + 1]) {
+        k++;
+    }
+    double q0 = p->link_q[b][k], q1 = p->link_q[b][k + 1], w0 = p->link_w[b][k], w1 = p->link_w[b][k + 1];
+    return w0 + (w1 - w0) * (q - q0) / (q1 - q0);
 }
