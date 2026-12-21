@@ -131,7 +131,7 @@ def judge(rows, move, s=None):
         blocked = [b for b, keep in zip(blocked, off.all(1), strict=True) if keep]  # the reads kept (Codex r2 P2-1)
         out["reads"] = len(a)
     if out["reads"] < min(2, len(rows)):
-        return {**out, "ok": False, "say": ["서로 맞는 읽기가 2 장이 안 됨 — 다시 보세요"]}
+        return {**out, "ok": False, "stops": ["not_read"], "say": ["서로 맞는 읽기가 2 장이 안 됨 — 다시 보세요"]}
     x, y, w = np.median(a, 0)
     tip = float(x - s["tip_x"] + y * math.tan(w))  # the two tips' mean to the face
     # the nearer blade's outer corner to the face: the turn brings one tip nearer than the mean (Codex stage 4 r1 P1-1)
@@ -150,20 +150,24 @@ def judge(rows, move, s=None):
     out.update(face=[float(x), float(y), float(w)], tip_to_face_m=tip, near_tip_to_face_m=float(near_tip), lens_to_face_m=float(x - s["lens_x"] - move[0]),
                across_m=float(y), yaw_deg=yaw, side_left_m=float(gap) if gap is not None else None,
                spread_m_m_deg=spread, way=way, insert_m=s["insert_m"])
-    stop, tell = [], []
-    if bd.mostly_blocked(blocked):  # the operating C's gate on the openings (recognition_worker.c_gate)
+    stop, tell, codes = [], [], []  # codes: what stopped it, for relook.py (not_read / opening_blocked: look again)
+    if bd.mostly_blocked(blocked):
+        codes.append("opening_blocked")  # the operating C's gate on the openings (recognition_worker.c_gate)
         stop.append("포켓 입구가 대부분의 프레임에서 막혀 보임 — 입구를 확인하고 다시 보세요")
     if gap is None and "m_eff_negative" in (s["fit"].not_ready or []):
+        codes.append("m_eff_negative")
         stop.append("포크가 이 팔레트의 포켓에 들어갈 폭이 아님(포크 맞춤 m_eff 음수)")
     elif gap is None:
         tell.append("포크 틈을 계산하지 못함(포크 맞춤 값 없음)")
     elif gap < GAP_STOP:
+        codes.append("gap")
         turn = f"위에서 볼 때 {'시계' if yaw > 0 else '반시계'} 방향으로 {abs(yaw):.0f}° 돌리고 " if abs(yaw) > 3.0 else ""
         stop.append(f"이대로면 포크가 포켓 벽에 닿음(틈 {gap*1000:.0f} mm) — 팔레트를 {turn}차 기준 "
                     f"{'오른쪽' if y > 0 else '왼쪽'}으로 {abs(y)*100:.1f} cm 옮기세요")
     elif gap < GAP_WARN:
         tell.append(f"포크 옆 틈이 {gap*1000:.0f} mm 로 좁음")
     if way["why"] is not None:
+        codes.append("blade_way")
         stop.append("포크가 지나갈 자리에 물건이 보임 — 치우고 다시 보세요")
     elif way["warning"] is not None:
         tell.append("포크 자리를 충분히 보지 못함(바닥을 못 찾은 프레임이 많음)")
@@ -171,7 +175,7 @@ def judge(rows, move, s=None):
         tell.append(f"프레임끼리 흔들림 {spread[0]*1000:.0f}/{spread[1]*1000:.0f} mm, {spread[2]:.1f}°")
     if not out["taught"]:
         tell.append("줄자로 맞추지 않음(--teach): 좌우와 각도는 카메라 기준 값")
-    out.update(ok=not stop, say=[*(stop or ["들어가도 됩니다"]), *[f"  주의: {w_}" for w_ in tell]])
+    out.update(ok=not stop, stops=codes, say=[*(stop or ["들어가도 됩니다"]), *[f"  주의: {w_}" for w_ in tell]])
     return out
 
 

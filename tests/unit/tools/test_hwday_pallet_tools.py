@@ -146,3 +146,110 @@ def test_deep_goes_the_spec_insert_behind_the_face(ir, tmp_path):
     assert far == pytest.approx(0.14 + 0.275)
     with pytest.raises(ir.End, match="조건 밖"):
         ir.plan(args(tmp_path, "deep", **seen, ok=False, say=["막힘"]))
+
+
+# --- the relook order (plan 3.2: the program moves, a person watches) ----------------------------------------------
+class FakeTruck:
+    """Looks in order; legs recorded; ``check`` refuses forward when the look before it had no face."""
+
+    def __init__(self, looks, refuse=None):
+        self.looks, self.legs, self.refuse, self.last = list(looks), [], refuse or {}, None
+        self.a = SimpleNamespace(looks=Path("/nowhere"))
+
+    def look(self):
+        self.last = self.looks.pop(0) if self.looks else None
+        return self.last
+
+    def check(self, kind, metres):
+        if kind == "forward" and "face" not in (self.last or {}):
+            return "앞면을 모르면 앞으로 가지 않습니다"
+        return self.refuse.get(kind)
+
+    def leg(self, kind, metres):
+        self.legs.append((kind, metres))
+        return 0
+
+
+def unread():
+    return {"ok": False, "stops": ["not_read"], "reads": 0, "frames": 15, "say": ["서로 맞는 읽기가 2 장이 안 됨"],
+            "not_read": []}
+
+
+def blocked(lens):
+    return {"ok": False, "stops": ["opening_blocked"], "reads": 15, "frames": 15, "say": ["입구 막힘"], "not_read": [],
+            "face": [lens + 0.62, 0.0, 0.0], "lens_to_face_m": lens, "tip_to_face_m": lens - 0.33,
+            "near_tip_to_face_m": lens - 0.33, "across_m": 0.0, "yaw_deg": 0.0, "side_left_m": 0.04}
+
+
+def ready():
+    return {**blocked(0.6), "ok": True, "stops": [], "say": ["들어가도 됩니다"]}
+
+
+@pytest.fixture
+def rl():
+    pytest.importorskip("websockets")
+    return _load("relook")
+
+
+def test_a_read_pallet_is_not_moved_for(rl):
+    t = FakeTruck([ready()])
+    assert rl.relook(t)["end"] == "ready" and t.legs == []
+
+
+def test_not_read_looks_again_then_backs_10_then_goes_on_20_when_a_face_came(rl):
+    t = FakeTruck([unread(), unread(), blocked(0.9), ready()])
+    out = rl.relook(t)
+    assert out["end"] == "ready" and out["looks"] == 4
+    assert t.legs == [("out", 0.10), ("forward", 0.20)]  # unknown distance: back first; then the other way
+
+
+def test_far_from_the_face_the_first_move_is_on(rl):
+    t = FakeTruck([blocked(0.9), blocked(0.9), ready()])
+    assert rl.relook(t)["end"] == "ready" and t.legs == [("forward", 0.10)]
+
+
+def test_near_the_face_the_first_move_is_back(rl):
+    t = FakeTruck([blocked(0.5), blocked(0.5), ready()])
+    rl.relook(t)
+    assert t.legs == [("out", 0.10)]
+
+
+def test_two_moves_at_most_then_the_person(rl):
+    t = FakeTruck([blocked(0.9)] * 6)
+    out = rl.relook(t)
+    assert out["end"] == "person" and t.legs == [("forward", 0.10), ("out", 0.20)] and out["looks"] == 4
+
+
+def test_no_face_after_backing_never_goes_on_it_asks_the_person(rl):
+    t = FakeTruck([unread(), unread(), unread()])
+    out = rl.relook(t)
+    assert out["end"] == "person" and t.legs == [("out", 0.10)] and "앞면을 모르면" in out["why"]
+
+
+def test_a_forward_refused_first_backs_instead(rl):
+    t = FakeTruck([blocked(0.9), blocked(0.9), ready()], refuse={"forward": "앞면 10 cm 앞을 넘게 되어"})
+    rl.relook(t)
+    assert t.legs == [("out", 0.10)]
+
+
+def test_a_stop_moving_does_not_change_goes_to_the_person_unmoved(rl):
+    for stop in ("gap", "blade_way", "m_eff_negative"):
+        t = FakeTruck([{**blocked(0.9), "stops": [stop], "say": [stop]}])
+        out = rl.relook(t)
+        assert out["end"] == "person" and t.legs == [] and out["looks"] == 1
+
+
+def test_a_leg_that_stops_ends_the_order(rl):
+    t = FakeTruck([blocked(0.9), blocked(0.9), ready()])
+    t.leg = lambda kind, metres: 1
+    assert rl.relook(t)["end"] == "leg_stopped"
+
+
+def test_no_look_ends_it(rl):
+    assert rl.relook(FakeTruck([]))["end"] == "no_look"
+
+
+def test_the_look_names_why_it_stopped(look2):
+    s, rows = look2
+    assert pl.judge(rows, (0.0, 0.0, 0.0), s)["stops"] == []
+    assert pl.judge([{**r, "faces": []} for r in rows], (0.0, 0.0, 0.0), s)["stops"] == ["not_read"]
