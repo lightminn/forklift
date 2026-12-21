@@ -13,6 +13,8 @@
 #define PLANT_DRV_REGS 0x0Eu
 
 #define PLANT_LINK_MAX 8 /* drive-to-spot PR-A: points per steering-link branch */
+#define PLANT_LINK_RANGE_RAD 0.54 /* the branches are checked over |q| <= this: the mechanism ends, +-30.32 deg */
+#define PLANT_LINK_RANGE_STEPS 540
 
 typedef struct {
     /* Parameters (plant_init, from the drive configuration). */

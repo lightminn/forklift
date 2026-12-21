@@ -371,10 +371,11 @@ def test_steer_link_holds_the_wheel_between_its_two_branches(mcu_model, tmp_path
 
 
 @pytest.mark.parametrize("bad", ["", "0:0", "0:0/", "0:0,0.1:0.1/0:0", "0.1:0,0:0/0:0,0.1:0.1",
-                                 "0:0.1,0.1:0.2/0:0,0.1:0.1", "0:0,0.1:0.1/0:0,0.1:x", "0:0,0.1:0.1/0:0,0.1:0.1/0:0"])
+                                 "0:0.1,0.1:0.2/0:0,0.1:0.1", "0:0,0.1:0.1/0:0,0.1:x", "0:0,0.1:0.1/0:0,0.1:0.1/0:0",
+                                 "0:0,0.1:0.1/0:0.05,0.1:0.11", "0:0,0.1:0.1,0.2:0.1/0:0.1,0.1:0.2,0.2:0.3"])
 def test_a_bad_steer_link_refuses_the_start(mcu_model, bad):
-    """Two tables of 2-8 points, each strictly increasing in the motor angle, the up branch never above the down one
-    at any knot of either."""
+    """Two tables of 2-8 points, each strictly increasing in the motor angle and the wheel, the up branch never above
+    the down one over |q| <= 0.54 rad, the mechanism (crossing beyond the knots, Codex A P2-3)."""
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-link", bad], capture_output=True, text=True,
                        timeout=10)
     assert r.returncode == 2 and "--steer-link" in r.stderr
@@ -393,3 +394,14 @@ def test_a_bad_steer_link_geometry_refuses_the_start(mcu_model, bad):
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-link", LINK, "--steer-link-geometry", bad],
                        capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "--steer-link-geometry" in r.stderr
+
+
+@pytest.mark.parametrize("args", [["--steer-link-geometry", "0.53:0.66"],
+                                  ["--steer-link", LINK, "--steer-link", LINK],
+                                  ["--steer-link", LINK, "--steer-link-geometry", "0.53:0.66",
+                                   "--steer-link-geometry", "0.5:0.6"]])
+def test_a_lone_geometry_or_a_repeated_link_option_refuses_the_start(mcu_model, args):
+    """Codex A P2-2: never silently ignored or half-used."""
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--steer-link" in r.stderr
+

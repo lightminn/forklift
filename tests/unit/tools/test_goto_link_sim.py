@@ -22,7 +22,9 @@ def test_sensor_odometry_is_lost_and_encoder_odometry_arrives():
     assert lost[0]["end"] == "lost" and lost[0]["rejects"] == 3
     got = gs.run_case(gs.CASES["wheel_inverse"], 0, link)
     assert [r["end"] for r in got] == ["arrived", "arrived"]
-    assert all(r["pos_err_m"] < 0.2 and r["rejects"] == 0 for r in got)
+    # the truth's own verdict, plan D4's 0.15 m / 8 deg (Codex A P1-1: never the belief's)
+    assert all(r["success"] and r["pos_err_m"] <= 0.15 and r["yaw_err_deg"] <= 8.0 for r in got)
+    assert all(r["rejects"] == 0 for r in got)
 
 
 def test_the_inverse_steers_the_wheel_to_the_wanted_curvature_from_either_side():

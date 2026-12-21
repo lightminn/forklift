@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+RANGE_RAD, RANGE_STEPS = 0.54, 540  # firmware/plant/plant.h PLANT_LINK_RANGE_RAD / _STEPS: the mechanism ends
 DEFAULT_PATH = Path(__file__).resolve().parents[3] / "config" / "real" / "steer_link.yaml"
 
 
@@ -29,9 +30,11 @@ class SteerLink:
 
     def __post_init__(self):
         for b in (self.up, self.down):
-            if b.ndim != 2 or b.shape[1] != 2 or not 2 <= len(b) <= 8 or not np.all(np.diff(b[:, 0]) > 0):
-                raise ValueError("steer link: each branch 2-8 points (q, wheel), q strictly increasing")
-        for q in np.concatenate([self.up[:, 0], self.down[:, 0]]):
+            if (b.ndim != 2 or b.shape[1] != 2 or not 2 <= len(b) <= 8 or not np.all(np.diff(b[:, 0]) > 0)
+                    or not np.all(np.diff(b[:, 1]) > 0)):
+                raise ValueError("steer link: each branch 2-8 points (q, wheel), q and wheel strictly increasing")
+        # over the whole command range, the end slopes' continuations included (the MCU model's own check)
+        for q in np.linspace(-RANGE_RAD, RANGE_RAD, 2 * RANGE_STEPS + 1):
             if self.branch(0, q) > self.branch(1, q) + 1e-12:
                 raise ValueError(f"steer link: up above down at q {q:.4f} rad")
 
@@ -60,3 +63,10 @@ def load(path: Path | str = DEFAULT_PATH) -> SteerLink:
 def measured(link: SteerLink, q: float) -> bool:
     """Both branches measured at q (else at least one is the end slope's estimate)."""
     return all(lo <= q <= hi for lo, hi in link.measured_q.values())
+
+
+def inverse(pts: np.ndarray, wheel: float) -> float:
+    """The motor angle on a branch (wheel strictly increasing in q) giving ``wheel``; the end segments' slope beyond."""
+    k = int(np.clip(np.searchsorted(pts[:, 1], wheel) - 1, 0, len(pts) - 2))
+    (q0, w0), (q1, w1) = pts[k], pts[k + 1]
+    return float(q0 + (q1 - q0) * (wheel - w0) / (w1 - w0))

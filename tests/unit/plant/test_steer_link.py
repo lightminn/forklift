@@ -62,3 +62,17 @@ def test_model_arg_is_the_mcu_models_two_tables_in_rad():
 def test_a_branch_above_the_other_refuses():
     with pytest.raises(ValueError):
         sl.SteerLink(np.array([[0.0, 0.1], [0.1, 0.2]]), np.array([[0.0, 0.0], [0.1, 0.1]]), {})
+
+
+def test_branches_crossing_beyond_their_knots_refuse():
+    """Codex A P2-3: 0:0,0.1:0.1 / 0:0.05,0.1:0.11 is fine at the knots and crosses by q = 0.2 rad."""
+    with pytest.raises(ValueError):
+        sl.SteerLink(np.array([[0.0, 0.0], [0.1, 0.1]]), np.array([[0.0, 0.05], [0.1, 0.11]]), {})
+
+
+def test_inverse_gives_the_motor_angle_back_on_each_branch():
+    link = sl.load()
+    for b, pts in ((0, link.up), (1, link.down)):
+        for q in np.radians([-20.0, -9.0, 0.0, 9.0, 14.0, 25.0]):
+            assert sl.inverse(pts, link.branch(b, q)) == pytest.approx(q, abs=1e-9)
+

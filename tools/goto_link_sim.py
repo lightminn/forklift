@@ -14,10 +14,12 @@ runner's ``RearAxlePathTracker`` (the tour driver's settings) on a believed pose
 with the distance exact, and a standing scan match every ``--look-m`` driven or ``--look-deg`` believed turn: accepted
 (believed := truth + N(0, 3 cm / 0.5 deg)) when the believed pose is within the matcher's bound of the truth
 (``StandingMatchConfig``: 0.15 m + 0.10 m/m, 2 deg + 2 deg/m, capped 0.6 m / 10 deg), else rejected; three rejections
-in a row end the run (``lost``). The steering command is the tracker's curvature taken to a wheel angle and, with
+in a row end the run (``lost``); the matcher's answer is the truth plus that noise, and the bound is checked on it.
+The client's steering knows only its table and its own play-operator estimate of the wheel (``--link+`` / ``-`` cases
+give the truth a different link: wheel angles x 1.15 / 0.85, +-1 deg). The steering command is the tracker's curvature taken to a wheel angle and, with
 ``--inverse``, through the link's inverse (the branch the wheel must be pushed along); without it the motor is sent the
 wheel angle as if the link were rigid. A run ends ``arrived`` when a final accepted look puts the believed pose within
-0.15 m (and 8 deg when the goal has a heading); the truth's own error is what is reported. Nothing here is a robot
+0.15 m (and 8 deg when the goal has a heading) -- the client's verdict; ``success`` is the truth's own, within 0.15 m / 8 deg. Nothing here is a robot
 result: no scans are cast, the match is a bound and a noise, the planner sees exact walls.
 
     python tools/goto_link_sim.py --out OUT.jsonl [--seeds 3] [--case NAME ...]
@@ -80,10 +82,14 @@ class Case:
     q_rate: float = 0.3  # rad/s motor slew (the teleop curvature slew 0.5 1/m/s is about 0.33 rad/s of q near 0)
     noise_m: float = 0.03
     noise_deg: float = 0.5
+    yaw_res_deg: float = 10.0  # the planner's heading bins (its default pi / 18)
+    link_gain_err: float = 0.0  # the truth link's wheel angles x (1 + this) against the client's table (Codex A P1-3)
+    link_offset_deg: float = 0.0  # and shifted by this
 
 
 WIDE = (-1.5, 7.5, -3.0, 3.0)
 NARROW = (-1.0, 5.0, -1.75, 1.75)
+_N = dict(room=NARROW, start=(0.0, -0.6, 0.0), goals=((3.6, 0.6, 0.0), (0.5, 0.0, math.pi)))
 CASES = {c.name: c for c in [
     Case("sensor_rigid", odom="sensor", inverse=False),
     Case("wheel_rigid", odom="wheel", inverse=False),
@@ -91,10 +97,13 @@ CASES = {c.name: c for c in [
     Case("wheel_inverse", odom="wheel", inverse=True),
     Case("wheel_inverse_bias+", enc_bias=0.028),
     Case("wheel_inverse_bias-", enc_bias=-0.028),
+    Case("wheel_inverse_link+", link_gain_err=0.15, link_offset_deg=1.0),
+    Case("wheel_inverse_link-", link_gain_err=-0.15, link_offset_deg=-1.0),
     Case("wheel_inverse_q30", q_max_deg=30.0),
-    Case("wheel_inverse_narrow", room=NARROW, start=(0.0, -0.6, 0.0), goals=((3.6, 0.6, 0.0), (0.5, 0.0, math.pi))),
-    Case("wheel_inverse_narrow_q30", room=NARROW, start=(0.0, -0.6, 0.0), q_max_deg=30.0,
-         goals=((3.6, 0.6, 0.0), (0.5, 0.0, math.pi))),
+    Case("wheel_inverse_narrow", **_N),
+    Case("wheel_inverse_narrow_yaw5", yaw_res_deg=5.0, **_N),
+    Case("wheel_inverse_narrow_q30", q_max_deg=30.0, **_N),
+    Case("wheel_inverse_narrow_q30_yaw5", q_max_deg=30.0, yaw_res_deg=5.0, **_N),
 ]}
 
 
@@ -102,45 +111,55 @@ def wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
-def _inverse(pts: np.ndarray, w: float) -> float:
-    """q on a branch (monotone increasing in w) giving wheel w; the end segments' slope beyond."""
-    order = pts[:, 1]
-    k = int(np.clip(np.searchsorted(order, w) - 1, 0, len(pts) - 2))
-    (q0, w0), (q1, w1) = pts[k], pts[k + 1]
-    return float(q0 + (q1 - q0) * (w - w0) / (w1 - w0))
+def perturbed(link: sl.SteerLink, gain_err: float, offset_deg: float) -> sl.SteerLink:
+    """The truth's link: the client's table with its wheel angles scaled and shifted (an uncertainty the client does
+    not know about)."""
+    if not gain_err and not offset_deg:
+        return link
+    f = lambda b: np.column_stack((b[:, 0], b[:, 1] * (1 + gain_err) + math.radians(offset_deg)))  # noqa: E731
+    return sl.SteerLink(f(link.up), f(link.down), link.measured_q)
 
 
 @dataclass
 class Truck:
-    link: sl.SteerLink
+    link: sl.SteerLink  # the client's table
     case: Case
     x: float
     y: float
     yaw: float
     q: float = 0.0
-    wheel: float = 0.0
+    wheel: float = 0.0  # the truth's wheel angle
+    wheel_est: float = 0.0  # the client's: its table's play operator run on the measured motor angle
     v: float = 0.0
     believed: list = field(default_factory=list)
+    truth_link: sl.SteerLink | None = None
 
     def __post_init__(self):
-        self.wheel = self.link.branch(1, self.q)
+        if self.truth_link is None:
+            self.truth_link = perturbed(self.link, self.case.link_gain_err, self.case.link_offset_deg)
+        self.wheel = self.truth_link.branch(1, self.q)
+        self.wheel_est = self.link.branch(1, self.q)
         self.believed = [self.x, self.y, self.yaw]
 
     def motor_for(self, k: float) -> float:
-        """The motor command for a wanted true curvature."""
+        """The motor command for a wanted curvature, from what the client knows (its table and its own wheel
+        estimate, never the truth's wheel)."""
         w = math.atan(k * WHEELBASE_M)
         q_max = math.radians(self.case.q_max_deg)
         if not self.case.inverse:
             return max(-q_max, min(q_max, w))
-        if self.link.branch(0, self.q) <= w <= self.link.branch(1, self.q) and abs(w - self.wheel) < math.radians(0.3):
+        if (self.link.branch(0, self.q) <= w <= self.link.branch(1, self.q)
+                and abs(w - self.wheel_est) < math.radians(0.3)):
             return self.q  # already there: hold the motor (inside the band the wheel does not move)
-        q = _inverse(self.link.up, w) if w > self.wheel else _inverse(self.link.down, w)
+        q = sl.inverse(self.link.up, w) if w > self.wheel_est else sl.inverse(self.link.down, w)
         return max(-q_max, min(q_max, q))
 
-    def step(self, v_cmd: float, q_cmd: float) -> None:
+    def step(self, v_cmd: float, q_cmd: float) -> float:
+        """One tick; returns the distance rolled."""
         dq = max(-self.case.q_rate * DT, min(self.case.q_rate * DT, q_cmd - self.q))
         self.q += dq
-        self.wheel = self.link.step(self.wheel, self.q)
+        self.wheel = self.truth_link.step(self.wheel, self.q)
+        self.wheel_est = self.link.step(self.wheel_est, self.q)
         dv = max(-ACCEL * DT, min(ACCEL * DT, v_cmd - self.v))
         self.v += dv
         ds = self.v * DT
@@ -153,13 +172,14 @@ class Truck:
         b[0] += ds * math.cos(b[2] + k_odom * ds / 2)
         b[1] += ds * math.sin(b[2] + k_odom * ds / 2)
         b[2] = wrap(b[2] + k_odom * ds)
+        return abs(ds)
 
     def achievable_k(self) -> float:
         """The smaller of the two sides' true curvature at the command limit (the wheel's worse branch there)."""
         q = math.radians(self.case.q_max_deg)
         if not self.case.inverse:
             return math.tan(q) / WHEELBASE_M  # what the rigid assumption believes
-        left = self.link.branch(0, q)
+        left = self.link.branch(0, q)  # the client's table: it plans with what it believes
         right = -self.link.branch(1, -q)
         return math.tan(min(left, right)) / WHEELBASE_M
 
@@ -180,16 +200,37 @@ def match_bound(d: float) -> tuple[float, float]:
 
 
 def run_goal(truck: Truck, goal: tuple, obstacles: list, bounds: Bounds, rng, budget_s: float = 400.0) -> dict:
+    """One goal. ``end`` is the client's own verdict (``arrived`` on its belief after an accepted look); ``success`` is
+    the truth's: within plan D4's 0.15 m / 8 deg of the goal (Codex A P1-1: a belief inside and the truth outside is
+    not a success)."""
     c = truck.case
     kappa = truck.achievable_k()
     planner = PlannerConfig(curvature_limit_inv_m=0.84 * kappa, clearance_m=0.10, max_expansions=20000,
-                            primitive_length_m=0.5, obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
+                            primitive_length_m=0.5, obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
+                            yaw_resolution_rad=math.radians(c.yaw_res_deg))
     checker = make_checker(obstacles, FOOTPRINT, bounds, None)
     rec = {"goal": list(goal), "planner_k": planner.curvature_limit_inv_m, "looks": 0, "rejects": 0, "plans": 0,
-           "plan_fail": 0, "legs": 0, "collision": False, "max_off_m": 0.0, "max_heading_err_deg": 0.0}
-    t_sim, since_look, rejects_row, turned = 0.0, 0.0, 0, 0.0
+           "plan_fail": 0, "legs": 0, "collision": False, "max_off_m": 0.0, "max_heading_err_deg": 0.0,
+           "driven_m": 0.0}
+    state = {"t": 0.0, "since_look": 0.0, "since_accept": 0.0, "turned": 0.0}
     end = None
-    while end is None and t_sim < budget_s:
+
+    def tick(v_cmd, q_cmd):
+        nonlocal end
+        ds = truck.step(v_cmd, q_cmd)
+        state["t"] += DT
+        state["since_look"] += ds
+        state["since_accept"] += ds
+        rec["driven_m"] += ds
+        if ds and not checker.free((truck.x, truck.y, truck.yaw), 0.0):  # braking counts too (Codex A P2-1)
+            rec["collision"] = True
+            end = "collision"
+        rec["max_off_m"] = max(rec["max_off_m"], math.hypot(truck.x - truck.believed[0], truck.y - truck.believed[1]))
+        rec["max_heading_err_deg"] = max(rec["max_heading_err_deg"],
+                                         abs(math.degrees(wrap(truck.yaw - truck.believed[2]))))
+
+    rejects_row = 0
+    while end is None and state["t"] < budget_s:
         rec["plans"] += 1
         t0 = time.monotonic()
         plan = plan_hybrid_astar(Pose2D(*truck.believed), Pose2D(*goal), obstacles, FOOTPRINT, bounds, planner,
@@ -208,68 +249,64 @@ def run_goal(truck: Truck, goal: tuple, obstacles: list, bounds: Bounds, rng, bu
         # steer standing to the leg's first curvature (the tour driver's departure)
         q0 = truck.motor_for(float(plan.curvatures_inv_m[1] if len(plan.curvatures_inv_m) > 1 else 0.0))
         for _ in range(int(3.0 / DT)):
-            truck.step(0.0, q0)
-            t_sim += DT
+            tick(0.0, q0)
             if abs(truck.q - q0) < 1e-3:
                 break
         leg_end, last_yaw = None, truck.believed[2]
-        while leg_end is None and t_sim < budget_s:
+        while leg_end is None and end is None and state["t"] < budget_s:
             cmd = tracker.update(np.array(truck.believed), truck.v, DT)
             if cmd.status in ("arrived", "failed") or (cmd.cusp_pending and abs(truck.v) < 0.012):
                 leg_end = cmd.status if not cmd.cusp_pending else "cusp"
                 break
-            truck.step(cmd.speed_mps, truck.motor_for(cmd.curvature_inv_m))
-            t_sim += DT
-            since_look += abs(truck.v) * DT
-            turned += abs(wrap(truck.believed[2] - last_yaw))
+            tick(cmd.speed_mps, truck.motor_for(cmd.curvature_inv_m))
+            state["turned"] += abs(wrap(truck.believed[2] - last_yaw))
             last_yaw = truck.believed[2]
-            if not checker.free((truck.x, truck.y, truck.yaw), 0.0):
-                rec["collision"] = True
-                end = "collision"
-                break
-            err = math.hypot(truck.x - truck.believed[0], truck.y - truck.believed[1])
-            rec["max_off_m"] = max(rec["max_off_m"], err)
-            rec["max_heading_err_deg"] = max(rec["max_heading_err_deg"],
-                                             abs(math.degrees(wrap(truck.yaw - truck.believed[2]))))
-            if since_look >= c.look_m or turned >= math.radians(c.look_deg):
+            if state["since_look"] >= c.look_m or state["turned"] >= math.radians(c.look_deg):
                 leg_end = "look"
+        while end is None and abs(truck.v) > 1e-3:  # stop, then look
+            tick(0.0, truck.q)
         if end is not None:
             break
-        # stop, then look
-        while abs(truck.v) > 1e-3:
-            truck.step(0.0, truck.q)
-            t_sim += DT
         rec["looks"] += 1
-        t_sim += LOOK_S
-        bm, br = match_bound(since_look)
-        dpos = math.hypot(truck.x - truck.believed[0], truck.y - truck.believed[1])
-        dyaw = abs(wrap(truck.yaw - truck.believed[2]))
+        state["t"] += LOOK_S
+        state["since_look"], state["turned"] = 0.0, 0.0
+        # the match's answer is the truth plus its noise, accepted only within the bound of the path since the last
+        # accepted look (standing_match.py: the bound is checked on the candidate, Codex A P1-2)
+        cand = (truck.x + rng.normal(0, c.noise_m), truck.y + rng.normal(0, c.noise_m),
+                wrap(truck.yaw + math.radians(rng.normal(0, c.noise_deg))))
+        bm, br = match_bound(state["since_accept"])
+        dpos = math.hypot(cand[0] - truck.believed[0], cand[1] - truck.believed[1])
+        dyaw = abs(wrap(cand[2] - truck.believed[2]))
         if dpos <= bm and dyaw <= br:
-            truck.believed = [truck.x + rng.normal(0, c.noise_m), truck.y + rng.normal(0, c.noise_m),
-                              wrap(truck.yaw + math.radians(rng.normal(0, c.noise_deg)))]
-            rejects_row, since_look, turned = 0, 0.0, 0.0
-            accepted = True
+            truck.believed = list(cand)
+            rejects_row, state["since_accept"] = 0, 0.0
+            if arrived_belief(truck.believed, goal):
+                end = "arrived"
         else:
             rec["rejects"] += 1
             rejects_row += 1
-            accepted = False
+            # plan D1: a refused look lets the truck go on on its belief to the next look (a metre on, a new place:
+            # the bound grows with the path since the last accepted one); three refused in a row end it
             if rejects_row >= 3:
                 end = "lost"
-                break
-        if accepted:
-            d = math.hypot(truck.believed[0] - goal[0], truck.believed[1] - goal[1])
-            dh = abs(wrap(truck.believed[2] - goal[2]))
-            if d <= 0.15 and dh <= math.radians(8.0):
-                end = "arrived"
-            elif leg_end == "arrived":
-                end = None  # arrived on the old belief but not on the new one: plan again from the look
     rec["end"] = end or "time"
-    rec["sim_s"] = round(t_sim, 1)
+    rec["sim_s"] = round(state["t"], 1)
     rec["pos_err_m"] = round(math.hypot(truck.x - goal[0], truck.y - goal[1]), 3)
     rec["yaw_err_deg"] = round(abs(math.degrees(wrap(truck.yaw - goal[2]))), 2)
-    for k in ("max_off_m", "max_heading_err_deg", "planner_k"):
+    rec["success"] = bool(rec["end"] == "arrived" and rec["pos_err_m"] <= 0.15 and rec["yaw_err_deg"] <= 8.0)
+    for k in ("max_off_m", "max_heading_err_deg", "planner_k", "driven_m"):
         rec[k] = round(rec[k], 3)
     return rec
+
+
+ARRIVE_BELIEF_M, ARRIVE_BELIEF_DEG = 0.10, 6.0  # the client stops inside these on its belief, leaving the match's
+# own error room inside plan D4's 0.15 m / 8 deg promise (the first run stopped at 0.15 m on belief: 3 truths at
+# 0.151-0.160 m, Codex A P1-1)
+
+
+def arrived_belief(pose, goal) -> bool:
+    return (math.hypot(pose[0] - goal[0], pose[1] - goal[1]) <= ARRIVE_BELIEF_M
+            and abs(wrap(pose[2] - goal[2])) <= math.radians(ARRIVE_BELIEF_DEG))
 
 
 def run_case(case: Case, seed: int, link: sl.SteerLink) -> list:
@@ -306,7 +343,7 @@ def main(argv=None) -> int:
                 for r in run_case(CASES[name], seed, link):
                     f.write(json.dumps(r) + "\n")
                     f.flush()
-                    print(f"{name:28s} s{seed} goal{r['goal'][:2]} {r['end']:20s} pos {r['pos_err_m']:.3f} m "
+                    print(f"{name:30s} s{seed} goal{r['goal'][:2]} {r['end']:18s} ok={int(r['success'])} pos {r['pos_err_m']:.3f} m "
                           f"yaw {r['yaw_err_deg']:.1f} deg looks {r['looks']} rej {r['rejects']} plans {r['plans']} "
                           f"off {r['max_off_m']:.2f} m {r['sim_s']} s", flush=True)
     return 0
