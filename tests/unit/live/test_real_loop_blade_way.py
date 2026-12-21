@@ -308,3 +308,46 @@ def test_a_frame_without_its_own_floor_still_stops_on_what_it_saw():
     run_until(r, lambda: r.loop.session.results, limit=8000)
     assert [e["reason"] for e in r.loop.session.results] == ["blade_way_blocked"]
     assert len(look.asked) == 2
+
+
+def test_a_passing_look_whose_frames_came_late_is_taken_again():
+    """Codex round 3 P1-1: one frame over, five more clear, the frames read 3 s before the result was taken: the
+    insert waits for new ones."""
+    r = _rig()
+
+    class Late(Look):
+        def poll(self, now_ns):
+            got = super().poll(now_ns)
+            if got is None or isinstance(got, str) or len(self.asked) > 2:
+                return got
+            return got[0], got[1], now_ns - int(3e9)
+
+    rounds = [_stand_frames(r, [1, 0, 0, 0, 0]), _stand_frames(r, [0] * 5), _stand_frames(r, [0] * 5)]
+    look = r.loop.recognition.s.way_look = Late(r, rounds)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "insert" or ended(r), limit=8000)
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
+    assert len(look.asked) == 3
+
+
+def test_the_look_s_time_starts_again_after_the_loop_stood_elsewhere():
+    """Codex round 3 P2-1: an operator wait while the frames were read does not use up the look's 4 s."""
+    r = _rig()
+    c_submitted(r)
+    ready = {"on": False}
+
+    class Held(Look):
+        def poll(self, now_ns):
+            self.polls += 1
+            if not ready["on"] or self.polls < 2:  # the reader starts on the first poll after the wait
+                return None
+            got = self.rounds[len(self.asked) - 1]
+            return got, [True] * len(got), now_ns
+
+    look = r.loop.recognition.s.way_look = Held(r, [_stand_frames(r, [1] * 5), _stand_frames(r, [1] * 5)])
+    r.loop._c_way = None
+    t0 = int(100e9)
+    assert r.loop._c_way_before_insert(t0, -0.30, {}) == "wait:blade_way"  # the tips 0.30 m before the face
+    ready["on"], look.polls = True, 0  # the frames are read once the loop comes back 5 s later
+    got = [r.loop._c_way_before_insert(t0 + int(5e9) + i * int(0.1e9), -0.30, {}) for i in range(12)]
+    assert "blade_way_blocked" in got and len(look.asked) == 2

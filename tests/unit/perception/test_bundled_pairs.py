@@ -95,8 +95,20 @@ def _c(case, c_x):
     hand = rw.Handoff(b_face_base=(b.face_odom[0] - (B_X - c_x), b.face_odom[1], b.face_odom[2]),
                       b_openings_through=b.openings_through, parent_serial=1)
     res = rw.compute(_frozen("C", [CASES[case](c_x, s + 10) for s in range(3)], c_x, hand))
-    inserts = res.status == "c_result" and all(rw.c_gate(k) is None for k in res.candidates)
+    inserts = res.status == "c_result" and all(rw.c_gate(k) is None and _way_clear(k, c_x) for k in res.candidates)
     return res, inserts
+
+
+def _way_clear(k, c_x):
+    """The adoption's blade-way judgement (plan 2026-12-21 2.2) on a straight insert: the tips 2 cm short of the face
+    at the stand, carried to the insert's depth."""
+    from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
+    from forklift_core.perception import blade_way as bw
+
+    tip = REAR + c_x - 0.02  # in the rear axle's frame, the rear axle at -REAR
+    rears = [(-REAR, 0.0, 0.0), (-REAR + 0.02 + 0.33, 0.0, 0.0)]
+    return bw.judge(bw.in_the_way(list(k.low), rears, blades=NOMINAL_REAL_FORK["blades"], tip_m=tip), seen=k.low_seen)["why"] \
+        is None
 
 
 def test_the_pallet_registers_b_verified_and_c_inserts_high():

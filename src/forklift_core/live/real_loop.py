@@ -3463,6 +3463,10 @@ class RealLoop:
             return "wait:blade_way"
         if st is None or st["mission_id"] != mid:
             st = self._c_way = self._c_way_start(look, blades, mid, now_ns, again=0)
+        gap = now_ns - st.get("polled_ns", now_ns)
+        if gap > int(0.5e9):  # the loop stood elsewhere (an operator, the link): the look's time starts again
+            st["began_ns"] += gap
+        st["polled_ns"] = now_ns
         while st["done"] is None:
             got = look.poll(now_ns)
             if got is None:
@@ -3487,10 +3491,12 @@ class RealLoop:
                     st["began_ns"] = now_ns
                     return "wait:blade_way"
                 st["done"] = "looked"
-                if now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9) and st["again"] < self.WAY_LOOK_AGAIN \
-                        and not any(n >= bw.POINTS for n in st["points"]):
-                    return self._c_way_before_insert(now_ns, tip_depth_m, record)  # read too late: again
         verdict = bw.judge(st["points"], seen=st["seen"], frames=2)
+        if verdict["why"] is None and st["done"] == "looked" and st["again"] < self.WAY_LOOK_AGAIN \
+                and now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9):
+            # a passing look read too late (a wait while its frames were read): new frames first
+            self._c_way = self._c_way_start(look, blades, mid, now_ns, again=st["again"] + 1)
+            return "wait:blade_way"
         record["blade_way"] = {**verdict, "look": st["done"], "again": st["again"]}
         if verdict["warning"] is not None:
             warn = self.core.state.setdefault("c_mission", {}).setdefault("warnings", [])

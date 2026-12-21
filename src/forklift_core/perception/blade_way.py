@@ -3,15 +3,17 @@
 In place of C's "four blocked returns in 2 x 2 cm of the opening" (plan docs/plans/2026-12-21-recognition-start-over-refusal.md
 2.2): that rule counted the scattered returns at the legs' edges and refused empty pockets. The way is swept along the
 path the truck will drive, not straight ahead from where it stood, so an attempt to line up is not refused for the leg
-it is about to turn away from. A thing lower than ``LOW_Z_M`` or hidden behind the deck (from about 9 cm into the pocket
-at C's distance) is not seen."""
+it is about to turn away from. A thing lower than ``LOW_Z_M`` or hidden behind the deck (its parts above the ray past the
+deck's lower edge) is not seen, nor one within ``OWN_M`` of the tips where the truck stands."""
 from __future__ import annotations
 
 import math
 
 import numpy as np
 
-LOW_Z_M = (0.025, 0.055)     # over the frame's own floor: the blades' height
+# over the frame's own floor: the blades' height, from 1.2 cm (2.5 cm in the plan): a plate deep in the pocket shows
+# only its lowest centimetres past the deck at C, and the truck day's 75 frames hold no return there either
+LOW_Z_M = (0.012, 0.055)
 AHEAD_M, HALF_Y_M = 1.60, 0.60  # kept: this far ahead of the lens and to each side of it
 POINTS = 16                  # this many in a 2 x 2 cm block stand in the way (empty: 0 in 376 frames)
 FRAMES = 3                   # ... in this many of the frames
