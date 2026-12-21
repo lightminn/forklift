@@ -7,8 +7,8 @@ live scan. The forward 180 deg A2 never sees a strip beside and behind the truck
 
 - OCCUPIED when any survey cell under its square (grown by its error margin) is a wall -- only ever a block more;
 - FREE when every survey cell there is free, the square and its margin lie inside the survey zone and the map, the
-  margin is within the cap, the caller allows FREE (a held fix, the real truck's error bounds measured) and the cell
-  was not seen OCCUPIED since the goto took the truck;
+  margin is within the cap, the caller allows FREE (a held fix) and the cell was not seen OCCUPIED since the goto took
+  the truck;
 - UNKNOWN otherwise.
 
 What the LiDAR saw (FREE, OCCUPIED, RETAINED) is never replaced, and the source snapshot is never written. Frames:
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +26,8 @@ import numpy as np
 from forklift_core.control.drive_permission import in_shape, parts_of, shape_cells
 from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, UNKNOWN
 from forklift_core.survey.goto import OCCUPIED_MIN
+
+EDGE = 1e-6  # of a survey cell: a box edge this near a cell's edge touches it
 
 
 @dataclass(frozen=True)
@@ -37,37 +39,49 @@ class FallbackConfig:
     bias_inv_m: float  # the encoder curvature bias the error grows with since the look
     margin_max_m: float  # a cell whose margin passes this is not freed
     path_max_m: float  # no cell is freed this far past the look
-    free_ok: bool  # FREE substitution allowed at all (the real truck: off until m0 and theta0 are measured)
+    estimated: bool = False  # m0 or theta0 not measured: the console says so, the fallback runs all the same
+    bounds: dict | None = field(default=None, compare=False)  # the settings' values and sources, for the record
 
 
-def _value(raw, key):
-    v = raw[key]
-    return (float(v["value"]), bool(v.get("measured", False))) if isinstance(v, dict) else (float(v), True)
+def _number(v, key) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not (math.isfinite(v) and v >= 0.0):
+        raise ValueError(f"goto permit fallback: {key} must be a finite non-negative number")
+    return float(v)
+
+
+def _flag(v, key) -> bool:
+    if not isinstance(v, bool):
+        raise ValueError(f"goto permit fallback: {key} must be true or false")
+    return v
 
 
 def load_config(path, *, real: bool) -> FallbackConfig:
-    """The settings file; on the real truck FREE stays off while the look's error bounds (m0, theta0) are not
-    measured (plan 2.5, Codex design r2): only the OCCUPIED substitution, which adds blocks, runs then."""
+    """The settings file with the ``real`` truck's look bounds or the ``model``'s. A bound that is not measured is an
+    estimate: it is said and recorded, never a reason not to run (lead decision 2026-12-22)."""
     import yaml
 
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    m0, m0_meas = _value(raw, "m0_m")
-    th, th_meas = _value(raw, "theta0_deg")
-    b, _ = _value(raw, "bias_inv_m")
-    cfg = FallbackConfig(enabled=bool(raw["enabled"]), band_m=float(raw["band_m"]), m0_m=m0,
-                         theta0_rad=math.radians(th), bias_inv_m=b, margin_max_m=float(raw["margin_max_m"]),
-                         path_max_m=float(raw["path_max_m"]), free_ok=not real or (m0_meas and th_meas))
-    for k in ("band_m", "m0_m", "theta0_rad", "bias_inv_m", "margin_max_m", "path_max_m"):
-        v = getattr(cfg, k)
-        if not (math.isfinite(v) and v >= 0.0):
-            raise ValueError(f"goto permit fallback: {k} must be a finite non-negative number")
-    return cfg
+    which = "real" if real else "model"
+    b = raw["bounds"][which]
+    kept = {"which": which}
+    for k in ("m0_m", "theta0_deg", "bias_inv_m"):
+        v = b[k]
+        if not isinstance(v, dict) or not isinstance(v.get("source"), str):
+            raise ValueError(f"goto permit fallback: {which}.{k} must be {{value, measured, source}}")
+        kept[k] = {"value": _number(v.get("value"), f"{which}.{k}"),
+                   "measured": _flag(v.get("measured"), f"{which}.{k}.measured"), "source": v["source"]}
+    kept["margin_max_m"] = _number(b["margin_max_m"], f"{which}.margin_max_m")
+    return FallbackConfig(enabled=_flag(raw["enabled"], "enabled"), band_m=_number(raw["band_m"], "band_m"),
+                          m0_m=kept["m0_m"]["value"], theta0_rad=math.radians(kept["theta0_deg"]["value"]),
+                          bias_inv_m=kept["bias_inv_m"]["value"], margin_max_m=kept["margin_max_m"],
+                          path_max_m=_number(raw["path_max_m"], "path_max_m"),
+                          estimated=not (kept["m0_m"]["measured"] and kept["theta0_deg"]["measured"]), bounds=kept)
 
 
-def margin_m(cfg: FallbackConfig, path_m: float, r_m: float) -> float:
+def margin_m(cfg: FallbackConfig, path_m: float, r_m):
     """``m0 + theta0 (s + r) + b s^2 / 2 + b s r``: the error at a point ``r`` from the rear axle after ``s`` of path
-    since the look (plan 2.5)."""
-    s, r = float(path_m), float(r_m)
+    since the look (plan 2.5); ``r_m`` a number or an array."""
+    s, r = float(path_m), r_m
     return cfg.m0_m + cfg.theta0_rad * (s + r) + cfg.bias_inv_m * s * s / 2 + cfg.bias_inv_m * s * r
 
 
@@ -134,7 +148,7 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
     cx = np.stack([x0, x0 + res, x0, x0 + res], axis=1)
     cy = np.stack([y0, y0, y0 + res, y0 + res], axis=1)
     r = np.max(np.hypot(cx - pose[0], cy - pose[1]), axis=1)  # the farthest corner from the rear axle
-    m = np.array([margin_m(cfg, path_m, v) for v in r])
+    m = margin_m(cfg, path_m, r)
     tx, ty, tt = t_map_layer
     c, s = math.cos(tt), math.sin(tt)
     mx = tx + cx * c - cy * s
@@ -146,11 +160,12 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
     mr = float(dmap.resolution_m)
     ox, oy = float(dmap.origin[0]), float(dmap.origin[1])
     zx0, zx1, zy0, zy1 = (float(v) for v in dmap.zone)
-    # survey cells whose square overlaps the grown box (closed): cols c0..c1, rows r0..r1
-    c0 = np.floor((lo_x - ox) / mr).astype(int)
-    c1 = np.ceil((hi_x - ox) / mr).astype(int) - 1
-    r0 = np.floor((lo_y - oy) / mr).astype(int)
-    r1 = np.ceil((hi_y - oy) / mr).astype(int) - 1
+    # survey cells whose closed square meets the closed grown box, one only touching its edge too (Codex impl r1
+    # P2-9; EDGE: the division's rounding): cols c0..c1, rows r0..r1
+    c0 = np.ceil((lo_x - ox) / mr - EDGE).astype(int) - 1
+    c1 = np.floor((hi_x - ox) / mr + EDGE).astype(int)
+    r0 = np.ceil((lo_y - oy) / mr - EDGE).astype(int) - 1
+    r1 = np.floor((hi_y - oy) / mr + EDGE).astype(int)
     in_map = (c0 >= 0) & (r0 >= 0) & (c1 < w) & (r1 < h)
     in_zone = (lo_x >= zx0) & (hi_x <= zx1) & (lo_y >= zy0) & (hi_y <= zy1)
     if seen_occupied is not None:
@@ -161,6 +176,7 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
                 i, j = cells[:, 0] + di, cells[:, 1] + dj
                 ok = (i >= 0) & (i < nx) & (j >= 0) & (j < ny)
                 near[ok] |= seen[i[ok], j[ok]]
+                near |= ~ok  # past the memory's window: not known, so not freed
     else:
         near = np.zeros(len(cells), dtype=bool)
     new_state = np.full(len(cells), UNKNOWN, dtype=np.uint8)
@@ -192,13 +208,18 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
 
 
 class SeenMemory:
-    """The cells seen OCCUPIED since the goto took the truck, over the layer's whole hall (odometry frame): the
-    published snapshots are windows that move with the truck, so each is placed by its own origin. ``add`` runs on
-    the layer worker before a result is published; ``window`` gives the part under a snapshot (rows = x)."""
+    """The cells seen OCCUPIED since the goto took the truck, over an area of the layer's hall size around where it
+    took it (odometry frame; the odometry of a session driven by hand first may lie anywhere, Codex impl r1 P1-3):
+    the published snapshots are windows that move with the truck, so each is placed by its own origin. ``add`` runs
+    on the layer worker before a result is published; ``window`` gives the part under a snapshot (rows = x), every
+    cell past the area as remembered (nothing is freed there)."""
 
-    def __init__(self, shape, x_min_m: float, y_min_m: float, resolution_m: float) -> None:
+    def __init__(self, shape, x_min_m: float, y_min_m: float, resolution_m: float, center=None) -> None:
         self.cells = np.zeros(tuple(shape), dtype=bool)
         self.x0, self.y0, self.res = float(x_min_m), float(y_min_m), float(resolution_m)
+        if center is not None:  # moved by whole cells: the snapshots' own grid
+            self.x0 += round((float(center[0]) - self.x0) / self.res - shape[0] / 2) * self.res
+            self.y0 += round((float(center[1]) - self.y0) / self.res - shape[1] / 2) * self.res
 
     def _offset(self, snapshot):
         if abs(float(snapshot.resolution_m) - self.res) > 1e-9:
@@ -225,12 +246,9 @@ class SeenMemory:
             np.logical_or(self.cells[hall], snapshot.state[win] == OCCUPIED, out=self.cells[hall])
 
     def window(self, snapshot) -> np.ndarray:
-        """(nx, ny) bool under ``snapshot``; a snapshot of another resolution sees every cell as remembered (nothing
-        is freed rather than a misplaced memory)."""
-        out = np.zeros(snapshot.state.shape, dtype=bool)
-        if self._offset(snapshot) is None:
-            out[:] = True
-            return out
+        """(nx, ny) bool under ``snapshot``; past the area, or under a snapshot of another resolution, every cell
+        counts as remembered (nothing is freed rather than a misplaced or missing memory)."""
+        out = np.ones(snapshot.state.shape, dtype=bool)
         s = self._slices(snapshot)
         if s is not None:
             hall, win = s

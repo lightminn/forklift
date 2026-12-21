@@ -299,6 +299,10 @@ class BundlePermit:
         return {"n": len(done), "arcs": [a for _, a, _, _ in done], "wall_ms": round(sum(w for *_, w, _ in done), 3),
                 "cpu_ms": round(sum(c for *_, c in done), 3), "dirs": [d for d, *_ in done]}
 
+    def forget(self) -> None:
+        """Every installed arc dropped: the next question installs at its own pose (a policy change)."""
+        self._cache.clear()
+
     def advance(self, driven_m: float) -> None:
         """Distance driven since the last call (sim distance, both directions count), for every installed arc."""
         for entry in self._cache.values():

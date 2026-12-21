@@ -217,28 +217,52 @@ def test_a_backing_block_on_survey_cells_reads_as_unseen():
     assert not gd.backing_refused_unseen([ev("occupied", map_cells=0)]) and not gd.backing_refused_unseen([ev("occupied")])
 
 
-def test_each_look_sends_its_fix_and_counts_an_unacknowledged_one():
-    """Plan (a) 2.4: the accepted look's corr / restarts / the encoders' own path at the look; a refused one says so;
-    a reply other than ack is counted."""
-    import asyncio
+def _fix_client(replies):
+    """A client whose status() answers from ``replies`` (the last one again and again), standing still."""
+    from types import SimpleNamespace
 
-    state = _state(1.0, 0.5, 0.2, restarts=2, driven=3.5)
-    c = _client(state)
-    sent = []
+    c = _client(_state(1.0, 0.5, 0.2, restarts=2, driven=3.5))
+    sent, zeros = [], []
 
     async def status(gid, phase, **f):
         sent.append((gid, phase, f))
-        return replies.pop(0)
+        return replies.pop(0) if len(replies) > 1 else replies[0]
 
-    replies = [{"t": "ack"}, {"t": "reject", "reason": "invalid"}]
-    c.status, c.report = status, {"goto": {}}
-    c.belief.set((4.0, 1.0, 0.5), state)
+    async def hold_zero():
+        zeros.append(1)
+
+    c.status, c.hold_zero, c.report = status, hold_zero, {"goto": {}}
+    c.p = SimpleNamespace(closed_code=None)
+    return c, sent, zeros
+
+
+def test_each_look_sends_its_fix_until_the_bridge_has_it():
+    """Plan (a) 2.4: the accepted look's corr / restarts / the encoders' own path at the look. A busy bridge or no
+    answer keeps the older fix, so it is sent again, standing (Codex impl r1 P1-1); ``invalid`` is an answer: the
+    bridge took it as a refused look."""
+    import asyncio
+
+    c, sent, zeros = _fix_client([{"t": "reject", "reason": "busy"}, None, {"t": "ack"}])
+    c.belief.set((4.0, 1.0, 0.5), c.state())
     c.last_fix = {"look_id": "k1", "status": "accepted", "corr": [float(v) for v in c.belief.corr],
-                  "restarts": c.belief.restarts, "driven_m": float(c.belief.fix_driven)}
+                  "restarts": c.belief.restarts, "driven_m": float(c.belief.fix_driven), "stamp_s": 1.0}
     assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is True
+    assert len(sent) == 3 and len(zeros) == 2 and c.report["goto"]["fix_unacked"] == 2
+    assert all(f["fix"] is c.last_fix for _g, _p, f in sent)
     gid, phase, f = sent[-1]
     assert (gid, phase) == ("g1", "looking") and f["fix"]["driven_m"] == 3.5 and f["fix"]["restarts"] == 2
     assert f["pose"] == pytest.approx([4.0, 1.0, 0.5])
-    c.last_fix = {"look_id": "k2", "status": "refused", "corr": None, "restarts": None, "driven_m": None}
+    c, sent, _ = _fix_client([{"t": "reject", "reason": "invalid"}])
+    c.last_fix = {"look_id": "k2", "status": "refused"}
+    assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is True and len(sent) == 1
+
+
+@pytest.mark.parametrize("reply, most", [({"t": "reject", "reason": "busy"}, 99), ({"t": "reject", "reason": "stale_lease"}, 1)])
+def test_a_fix_the_bridge_never_takes_ends_the_wait(monkeypatch, reply, most):
+    import asyncio
+
+    monkeypatch.setattr(gd, "FIX_ACK_S", 0.25)
+    c, sent, _ = _fix_client([reply])
+    c.last_fix = {"look_id": "k1", "status": "refused"}
     assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is False
-    assert sent[-1][2]["fix"]["status"] == "refused" and c.report["goto"]["fix_unacked"] == 1
+    assert 1 <= len(sent) <= most

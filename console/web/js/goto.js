@@ -46,6 +46,7 @@ export const REASON_TEXT = {
   no_belief: "위치 추정이 끊겼습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
   teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다",
   arm_refused: "차가 무장을 받지 않았습니다",
+  fix_not_sent: "차에 위치 맞춤 결과를 전하지 못해 멈췄습니다 · 다시 [이동]을 눌러 보세요",
   left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다",
   goto_watch_lost: "이 화면의 감시 신호가 끊겨 멈췄습니다",
   goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다",
@@ -104,7 +105,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
     // plan (a): cells beside the truck the LiDAR cannot see, judged on the survey map instead
     const fb = g.permit_fallback ?? null;
-    if (fb && fb.free > 0) warning ??= `라이다가 못 보는 차 옆 ${fb.free}칸을 지도 값으로 판단 중`;
+    if (fb && fb.free > 0) warning ??= `라이다가 못 보는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
     if (!mine) lines.push("다른 화면이 보낸 이동입니다");
   } else if (!snap) {
     chip = ["", "갈 자리 찾는 중"];

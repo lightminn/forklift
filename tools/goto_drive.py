@@ -69,6 +69,7 @@ def wheel_of(s):
     return float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"]), w.get("restarts"), float(w.get("driven_m") or 0.0)
 
 
+FIX_ACK_S = 10.0  # a look's fix the bridge has not taken for this long ends the goal
 SHORT_ENDS = ("stalled", "arrived")  # the leg ends that mean "could not get closer": held by the permit, or its plan
 # driven to the end -- never a device or control loss (steer_timeout, feedback_missing, disarmed, left_teleop, ...),
 # which a short arrival would hide (Codex E r4 P2-4)
@@ -381,7 +382,11 @@ class GotoClient:
                "stamps": getattr(self, "_last_stamps", None), "look_id": f"k{self.looks_n}"}
         # the bridge's fix for this look (plan (a) 2.4): refused until the match is accepted below
         self.last_fix = {"look_id": rec["look_id"], "status": "refused", "corr": None, "restarts": None,
-                         "driven_m": None}
+                         "driven_m": None, "stamp_s": None}
+        # the look's own scans (mm; 0: nothing), kept in the report: tools/look_scatter.py matches them one by one, so
+        # the real truck's repeatability gathers from its goto drives without any extra measurement
+        rec["scans_mm"] = [[[int(round(v * 1e3)) if math.isfinite(v) else 0 for v in r], a0, da]
+                           for r, a0, da, _rel in scans]
         if not scans:
             rec["status"] = "no_scans"
             self.report["goto"]["looks"].append(rec)
@@ -416,7 +421,8 @@ class GotoClient:
             rec.update(status="accepted", pose=[round(v, 4) for v in res.rear], **res.stats)
             self.last_fix = {"look_id": rec["look_id"], "status": "accepted",
                              "corr": [float(v) for v in self.belief.corr], "restarts": self.belief.restarts,
-                             "driven_m": float(self.belief.fix_driven)}
+                             "driven_m": float(self.belief.fix_driven),
+                             "stamp_s": (at.get("odom_wheel") or {}).get("stamp_s"), "stats": dict(res.stats)}
         else:
             self.refused_row += 1
             rec.update(status="refused", reason=None if res is None else res.reason)
@@ -424,18 +430,25 @@ class GotoClient:
         return rec["status"]
 
     async def send_fix(self, gid) -> bool:
-        """The look just taken, to the bridge's strict permit (plan (a) 2.4), awaited before the next drive command:
-        an accepted fix frames the survey fallback, any other turns its FREE off until the next accepted one. A fix
-        the bridge did not acknowledge is counted (the bridge keeps its older one, whose path margin grows)."""
-        fx = getattr(self, "last_fix", None)
-        if fx is None:
-            return False
-        bp = self.belief.pose(self.state())
-        rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx)
-        ok = isinstance(rep, dict) and rep.get("t") == "ack"
-        if not ok:
+        """The look just taken, to the bridge's strict permit (plan (a) 2.4), before the next drive command: an
+        accepted fix frames the survey fallback, any other turns its FREE off until the next accepted one. Sent again
+        until the bridge has it (a busy bridge keeps the older fix, and the next leg would drive on that: Codex impl
+        r1 P1-1), standing meanwhile; ``invalid`` is an answer too -- the bridge took it as a refused look. False: no
+        answer in FIX_ACK_S, or the truck taken back."""
+        fx = self.last_fix
+        end = time.monotonic() + FIX_ACK_S
+        while self.p.closed_code is None:
+            s = self.state()
+            bp = self.belief.pose(s)
+            rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx)
+            if isinstance(rep, dict) and (rep.get("t") == "ack" or rep.get("reason") == "invalid"):
+                return True
             self.report["goto"]["fix_unacked"] = self.report["goto"].get("fix_unacked", 0) + 1
-        return ok
+            if time.monotonic() >= end or (rep or {}).get("reason") in ("no_goto_lease", "no_lease", "stale_lease"):
+                return False
+            await self.hold_zero()
+            await asyncio.sleep(0.1)
+        return False
 
     # ------------------------------------------------------------------ the observer part
     async def report_localize(self, snap=None):
@@ -617,10 +630,13 @@ class GotoClient:
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
             st = await self.look("goal")
-            await self.send_fix(gid)
+            told = await self.send_fix(gid)
             s = self.state()
             if last_leg_end is not None and not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
                 end, reason = "stopped", "left_teleop"
+                break
+            if not told:  # no leg is driven on a look the bridge's permit does not know
+                end, reason = "failed", "fix_not_sent"
                 break
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None

@@ -389,12 +389,20 @@ class ScanPermit:
         self.fb_fix: dict | None = None  # the newest fix (accepted or refused)
         self.fb_corr: dict | None = None  # the newest accepted fix (its corr frames the map, FREE or not)
         self.fb_void: str | None = None  # a hold / coast since the newest accepted fix: no FREE until the next one
+        self._fb_void_s = -math.inf  # ... and its STATE's time: a look taken before it is no proof after it
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
         self.fb_seen = None
         self.fb_snap = None
         self._fb_prev = None  # (source snapshot, cells, substituted snapshot): kept while unchanged
+        self._fb_ver = 0  # one number per substituted snapshot: the bundle's cache key (an id is used again)
+        self._fb_restarts = 0  # the wheel pose's restarts when the goto took the truck
         self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "released": 0, "off": None}
         self._fb_pending: dict[int, bool] = {}
+        # the released check asks the source snapshot too, about the permit's own cost again: a measurement (the HIL
+        # turns it on), off in operation
+        self.fb_check_released = False
+        self.fb_releases: deque = deque(maxlen=8192)  # (cycle ns, +1 / -1) of each release counted
+        self.fb_ms: deque = deque(maxlen=8192)  # the fallback's own time per cycle (the released check not in it)
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -511,18 +519,23 @@ class ScanPermit:
             self._clear_hist()
             self._new_layer()
         t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
+        if restart == "coast":
+            self._fb_void_s = t
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
         # both wheels trusted at both ends only -- the steering's validity does not enter it
         self.wheel_pose.update(boot_id=int(s.boot_id), mcu_time_us=int(s.mcu_time_us),
                                count_left=int(s.wheel_count_left), count_right=int(s.wheel_count_right),
                                both_ok=len(both_ends) == 2 and not late,
                                stamp_s=t)
+        if self.fb_on and self.wheel_pose.restarts != self._fb_restarts:
+            self.fb_broken = True  # (a): one wheel's dropout breaks the fix's frame for this goto (Codex impl r1 P1-2)
         self._motion_step(s, t, steer, timed)
         new = tuple(float(v) for v in step.pose)
         if self.hist and not step.continuity_broken:
             d = math.hypot(new[0] - self.pose[0], new[1] - self.pose[1])
             if d > 0.0:
                 self.bundle.advance(d)
+                self._fb_src_bundle.advance(d)
                 self.driven_m += d
         self.pose = new
         if restart == "moved":
@@ -650,6 +663,9 @@ class ScanPermit:
         elif getattr(self, "_policy_saved", None) is not None:
             self.advisory_only, self.place_any_motion = self._policy_saved
             self._policy_saved = None
+            # the arcs installed under the other policy go, with the fallback or without it: the first answer after
+            # is asked at the truck's own pose either way (Codex impl r1 P2-8)
+            self.bundle.forget()
         # (a): a goto starts with no fix and an empty memory; off drops both with the fallback
         self.fb_on = bool(on) and self.fb_cfg is not None
         self.fb_fix = self.fb_corr = self.fb_void = None
@@ -658,7 +674,10 @@ class ScanPermit:
             from forklift_core.survey.permit_fallback import SeenMemory
 
             g = self.layer.grid.config
-            self.fb_seen = SeenMemory(g.shape, g.x_min_m, g.y_min_m, g.resolution_m)
+            self.fb_seen = SeenMemory(g.shape, g.x_min_m, g.y_min_m, g.resolution_m, center=self.pose)
+            self._fb_restarts = self.wheel_pose.restarts
+            self.fb_releases.clear()
+            self.fb_ms.clear()
         else:
             self.fb_seen = None
         self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "released": 0, "off": None}
@@ -844,18 +863,22 @@ class ScanPermit:
         sub = self.fb_snap is not None and self.fb_on and self.fb_lease_ok()  # (a): the lease at the call itself
         if sub:
             snap = self.fb_snap
-        key = (id(snap), float(snap.stamp_s), self.generation)
+        key = (("fb", self._fb_ver) if sub else id(snap), float(snap.stamp_s), self.generation)
         fp, own = self.layer.footprints(False, direction)
         args = dict(pose=self.pose, curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
                     footprint=fp, own_footprint=own)
+        had = self.bundle._cache.get(direction)
         out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, **args)
         block = self.bundle.last_block
         if sub:
             block = self._fb_annotate(block)
-            if out[0] > 0.0 and self.fb_counts["free"] > 0:
+            if self.fb_check_released and out[0] > 0.0 and self.fb_counts["free"] > 0:
                 # released (plan 3): the source snapshot alone, at the same pose, curvatures and check speed, in a
-                # bundle of its own; counted by note_applied only when the cycle really drives this direction
+                # bundle of its own installed at the same poses as the live one (Codex impl r1 P2-6); counted by
+                # note_applied only when the cycle really drives this direction
                 src = self.snapshot
+                if self.bundle._cache.get(direction) is not had:
+                    self._fb_src_bundle._cache.pop(direction, None)
                 o = self._fb_src_bundle.limit(src, (id(src), float(src.stamp_s), self.generation),
                                               self.now_ns / 1e9, self.snap_last_s, **args)
                 b = self._fb_src_bundle.last_block
@@ -958,22 +981,25 @@ class ScanPermit:
         self.fb_cfg, self.fb_map = cfg, dmap
 
     def put_fix(self, fix: dict | None) -> None:
-        """The goto client's newest look as a fix ({look_id, status, corr, restarts, driven_m}): an accepted one
-        frames the map and clears a hold / coast void, a refused one turns FREE off until the next accepted one."""
+        """The goto client's newest look as a fix ({look_id, status, corr, restarts, driven_m, stamp_s}): an accepted
+        one frames the map and clears a coast it was taken after, a refused one turns FREE off until the next accepted
+        one."""
         self.fb_fix = fix
         if fix is not None and fix.get("status") == "accepted" and fix.get("corr") is not None:
-            self.fb_corr, self.fb_void = fix, None
+            self.fb_corr = fix
+            if float(fix["stamp_s"]) > self._fb_void_s:
+                self.fb_void = None
+        self._fb_step()  # this cycle's answers are the new fix's, never the last one's (Codex impl r1 P2-5)
 
     def note_applied(self, speed_mps) -> None:
         """The cycle's submitted speed: a nonzero one in a direction a substituted answer let go that the source
         snapshot held on ``unknown`` counts one release (plan 3)."""
         if speed_mps is not None and speed_mps != 0.0 and self._fb_pending.get(1 if speed_mps > 0 else -1):
             self.fb_counts["released"] += 1
+            self.fb_releases.append((self.now_ns, 1 if speed_mps > 0 else -1))
 
     def _fb_free_off(self, w, fix) -> str | None:
         """Why FREE is not substituted now (None: it may be)."""
-        if not self.fb_cfg.free_ok:
-            return "unmeasured"
         if self.fb_broken:
             return "continuity"
         if self.hold:
@@ -988,7 +1014,13 @@ class ScanPermit:
         return None
 
     def _fb_step(self) -> None:
-        """Once per cycle: this cycle's substituted snapshot (or None) and its counts."""
+        """Once per cycle, and again when a fix arrives: this cycle's substituted snapshot (or None) and its counts."""
+        t0 = time.perf_counter()
+        self._fb_substitute()
+        if self.fb_on:
+            self.fb_ms.append((time.perf_counter() - t0) * 1e3)
+
+    def _fb_substitute(self) -> None:
         self.fb_snap = None
         c = self.fb_counts
         c["free"] = c["occupied"] = c["refused"] = 0
@@ -1016,6 +1048,7 @@ class ScanPermit:
             self.fb_snap = prev[2]  # unchanged: the same object, so the bundle's install cache keys as before
             return
         self.fb_snap = sub.snapshot
+        self._fb_ver += 1
         self._fb_prev = (self.snapshot, sub.cells, sub.snapshot)
         res = self.snapshot.resolution_m
         self._fb_occ_xy = {(round(self.snapshot.origin_x_m + (i + 0.5) * res, 3),
@@ -1032,8 +1065,15 @@ class ScanPermit:
         return {**block, "map_cells": n} if n else block
 
     def fallback_view(self) -> dict | None:
-        """The state's and the record's (a) counts while the goto drives, else None."""
-        return dict(self.fb_counts) if self.fb_on else None
+        """The state's and the record's (a) counts while the goto drives, else None. ``estimated``: the look bounds
+        the margins rest on are not measured (the console says so)."""
+        return {**self.fb_counts, "estimated": self.fb_cfg.estimated} if self.fb_on else None
+
+    def fallback_settings(self) -> dict | None:
+        """The bounds in use with their sources, for the record (one row per goto)."""
+        c = self.fb_cfg
+        return None if c is None else {"enabled": c.enabled, "band_m": c.band_m, "path_max_m": c.path_max_m,
+                                       "estimated": c.estimated, "bounds": c.bounds}
 
     def record_view(self) -> dict:
         """What each cycle record carries (small): scans used, the newest scan time and the drops so far."""

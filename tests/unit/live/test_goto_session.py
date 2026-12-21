@@ -276,13 +276,15 @@ def test_the_status_carries_the_looks_fix_for_the_permit_and_a_new_goal_drops_it
     s = GotoSession(map_id="m", zone=[-1, 4, -1, 3], child_token="t")
     s.goal = SimpleNamespace(goal_id="g1")
     st = {"phase": "looking", "goal_id": "g1"}
-    ok = {"look_id": "k3", "status": "accepted", "corr": [0.1, -0.2, 0.01], "restarts": 0, "driven_m": 1.25}
+    ok = {"look_id": "k3", "status": "accepted", "corr": [0.1, -0.2, 0.01], "restarts": 0, "driven_m": 1.25,
+          "stamp_s": 12.5, "stats": {"points": 300.0}}
     assert s._status({**st, "fix": ok}) == (None, {})
     assert s.fix == {**ok, "goal_id": "g1"}
+    odd = {**ok, "stats": {"points": 300.0, "note": "x", "shift_m": float("nan"), "other": 1.0}}
+    assert s._status({**st, "fix": odd}) == (None, {}) and s.fix["stats"] == {"points": 300.0}  # known numbers only
     assert s._status({**st, "fix": {"look_id": "k4", "status": "refused"}}) == (None, {})
     assert s.fix["status"] == "refused" and s.fix["corr"] is None and s.fix["look_id"] == "k4"
-    for bad in ({"look_id": "k5", "status": "accepted", "corr": [0, 0], "restarts": 0, "driven_m": 1.0},
-                {"look_id": "k5", "status": "accepted", "corr": [0, 0, 0], "restarts": 0, "driven_m": None},
+    for bad in ({**ok, "corr": [0, 0]}, {**ok, "driven_m": None}, {**ok, "stamp_s": None},
                 {"look_id": "", "status": "refused"}, {"look_id": "k5", "status": "maybe"}, "k5"):
         assert s._status({**st, "fix": ok}) == (None, {}) and s.fix["status"] == "accepted"
         assert s._status({**st, "fix": bad}) == ("invalid", {})

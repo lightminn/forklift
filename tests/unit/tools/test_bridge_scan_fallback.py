@@ -7,16 +7,17 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from test_bridge_scan import CONFIG, MOUNT, VEH, World, bs
+import pytest
+from test_bridge_scan import REPO, World
 from test_bridge_scan_degrade import DWorld
 
-from forklift_core.perception.obstacle_grid import OCCUPIED, UNKNOWN
+from forklift_core.perception.obstacle_grid import UNKNOWN
 from forklift_core.survey import permit_fallback as pf
 from forklift_core.survey.goto import DriveMap
 
 REAR_MASK = [(-180.0, -100.0), (100.0, 180.0)]  # beams behind the mount: the body hides them
 CFG = pf.FallbackConfig(enabled=True, band_m=0.10, m0_m=0.05, theta0_rad=math.radians(1.5), bias_inv_m=0.028,
-                        margin_max_m=0.15, path_max_m=1.5, free_ok=True)
+                        margin_max_m=0.15, path_max_m=1.5)
 
 
 def survey(walls=()):
@@ -34,14 +35,17 @@ def fix(p, look="L1", status="accepted"):
     """The goto client's fix at the bridge's own wheel odometry (map <- wheel = identity)."""
     w = p.wheel_pose.view()
     return {"look_id": look, "status": status, "corr": [0.0, 0.0, 0.0] if status == "accepted" else None,
-            "restarts": w["restarts"], "driven_m": w["driven_m"]}
+            "restarts": w["restarts"], "driven_m": w["driven_m"], "stamp_s": w["stamp_s"]}
 
 
-def goto_world(cls=World, walls=(), cfg=CFG, **kw):
+def goto_world(cls=World, walls=(), cfg=CFG, advisory=None, **kw):
     w = cls(mask=REAR_MASK, **kw) if cls is World else cls(**kw)
     if cls is not World:
         w.permit.mask = [(math.radians(a), math.radians(b)) for a, b in REAR_MASK]
+    if advisory is not None:
+        w.permit.advisory_only = w.permit.place_any_motion = advisory
     w.permit.set_fallback(cfg, survey(walls))
+    w.permit.fb_check_released = True
     w.step(5) if cls is World else w.dstep(5)
     w.permit.set_strict(True)
     (w.step if cls is World else w.dstep)(35)
@@ -74,16 +78,14 @@ def test_a_survey_wall_behind_keeps_reverse_blocked_and_says_the_cells_came_from
     assert rec["blocked"] == "occupied" and rec.get("map_cells", 0) > 0
 
 
-def test_a_refused_look_turns_free_off_until_the_next_accepted_one():
+def test_a_refused_look_turns_free_off_at_once_until_the_next_accepted_one():
+    """The fix is judged in the cycle it arrives in, before any new poll (Codex impl r1 P2-5)."""
     w = goto_world()
     w.permit.put_fix(fix(w.permit))
-    w.step(1, scans=False)
     assert w.ask(-1)[0] > 0.0
     w.permit.put_fix(fix(w.permit, "L2", "refused"))
-    w.step(1, scans=False)
     assert w.ask(-1) == (0.0, "unknown") and w.permit.fallback_view()["off"] == "look_refused"
     w.permit.put_fix(fix(w.permit, "L3"))
-    w.step(1, scans=False)
     assert w.ask(-1)[0] > 0.0
 
 
@@ -96,13 +98,15 @@ def test_past_the_path_cap_nothing_is_freed():
     assert w.ask(-1)[0] == 0.0  # (moving at 0.2 m/s the scans are not placed either: any refusal)
 
 
-def test_unmeasured_bounds_substitute_only_occupied():
-    w = goto_world(walls=[(-0.40, -0.25, 0.2, 0.6)], cfg=pf.FallbackConfig(**{**CFG.__dict__, "free_ok": False}))
+def test_the_real_trucks_estimated_bounds_open_the_band_and_say_so():
+    """Lead decision 2026-12-22: not measured is a warning and a record, never a refusal."""
+    w = goto_world(cfg=pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True))
     w.permit.put_fix(fix(w.permit))
-    w.step(1, scans=False)
     v = w.permit.fallback_view()
-    assert v["off"] == "unmeasured" and v["free"] == 0 and v["occupied"] > 0
-    assert w.ask(-1)[0] == 0.0
+    assert v["off"] is None and v["free"] > 0 and v["refused"] == 0 and v["estimated"] is True
+    assert w.ask(-1)[0] > 0.0
+    said = w.permit.fallback_settings()
+    assert said["bounds"]["which"] == "real" and said["bounds"]["m0_m"]["source"]
 
 
 def test_a_hold_and_then_a_coast_void_the_fix_until_a_new_look():
@@ -118,9 +122,31 @@ def test_a_hold_and_then_a_coast_void_the_fix_until_a_new_look():
     w.frozen = set()
     w.dstep(35)
     assert w.permit.fallback_view()["off"] == "coast"
-    w.permit.put_fix(fix(w.permit, "L2"))
-    w.dstep(1, scans=False)
+    late = fix(w.permit, "L2")
+    late["stamp_s"] = w.permit._fb_void_s - 0.1  # a look taken before the coast, its match done after
+    w.permit.put_fix(late)
+    assert w.permit.fallback_view()["off"] == "coast"
+    w.permit.put_fix(fix(w.permit, "L3"))
     assert w.permit.fallback_view()["off"] is None
+
+
+def test_one_wheels_dropout_turns_free_off_for_the_rest_of_the_goto():
+    """Codex impl r1 P1-2: the layer's odometry goes on with the other wheel, the wheel pose the fix rests on starts
+    again -- a new accepted look does not open FREE in this goto; the next goto does."""
+    w = goto_world(DWorld)
+    w.permit.put_fix(fix(w.permit))
+    assert w.ask(-1)[0] > 0.0
+    w.parts = {"steering_unknown": False, "mt_missing": (True, False)}
+    w.dstep(1)
+    w.parts = {"steering_unknown": False, "mt_missing": (False, False)}
+    w.dstep(35)
+    w.permit.put_fix(fix(w.permit, "L2"))
+    assert w.permit.fallback_view()["off"] == "continuity" and w.ask(-1)[0] == 0.0
+    w.permit.set_strict(False)
+    w.permit.set_strict(True)
+    w.dstep(35)
+    w.permit.put_fix(fix(w.permit, "L3"))
+    assert w.permit.fallback_view()["off"] is None and w.ask(-1)[0] > 0.0
 
 
 def hall_ij(mem, x, y):
@@ -151,22 +177,45 @@ def test_the_memory_is_gathered_by_the_worker_kept_through_a_coast_and_never_fre
     assert src.state[si, sj] == UNKNOWN and fb.state[si, sj] == UNKNOWN
 
 
-def test_a_lost_lease_or_strict_off_uses_the_source_snapshot_and_the_twin_agrees():
-    a = goto_world()
-    b = goto_world(cfg=pf.FallbackConfig(**{**CFG.__dict__, "enabled": False}))
+OFF = pf.FallbackConfig(**{**CFG.__dict__, "enabled": False})
+
+
+def test_a_lost_lease_uses_the_source_snapshot():
+    a, b = goto_world(), goto_world(cfg=OFF)
     for w in (a, b):
         w.permit.put_fix(fix(w.permit))
-        w.step(1, scans=False)
     a.permit.fb_lease_ok = lambda: False
     assert a.ask(-1) == b.ask(-1) == (0.0, "unknown")
     a.permit.fb_lease_ok = lambda: True
     assert a.ask(-1)[0] > 0.0
-    for w in (a, b):
+
+
+@pytest.mark.parametrize("advisory", [False, True])  # --obstacle-stop, and the DEGRADE console's default
+def test_the_truck_given_back_is_judged_as_if_the_fallback_had_never_been(advisory):
+    """The lead's pass criterion: a DEGRADE session after the goto against a twin whose fallback is disabled, the same
+    history -- from the very first question after the switch, before any new scan (Codex impl r1 P2-8)."""
+    twins = [goto_world(DWorld, advisory=advisory), goto_world(DWorld, cfg=OFF, advisory=advisory)]
+    for w in twins:
+        w.permit.put_fix(fix(w.permit))
+        w.ask(-1), w.ask(1)
+        w.dstep(3, scans=False, speed=0.17, duty=(400, 400))  # about 1 cm on with the arcs installed
+        w.ask(-1), w.ask(1)
+    a, b = twins
+    assert a.permit.fb_snap is not None and b.permit.fb_snap is None
+    for w in twins:
         w.permit.set_strict(False)
-        w.step(10)
-    assert a.permit.fb_snap is None and a.permit.fallback_view() is None
-    for d in (1, -1):
-        assert a.ask(d) == b.ask(d)
+    assert a.permit.fb_snap is None and a.permit.fallback_view() is None and a.permit.fb_seen is None
+    assert a.permit.advisory_only == b.permit.advisory_only == advisory
+    assert a.permit.place_any_motion == b.permit.place_any_motion == advisory
+    for n in range(12):
+        for d in (-1, 1):
+            assert a.ask(d) == b.ask(d), (n, d)
+        said = [w.permit.status() for w in twins]
+        for st in said:
+            st["layer"].pop("refresh_ms_max")  # the wall clock
+        assert said[0] == said[1]
+        for w in twins:
+            w.dstep(5, speed=0.0 if n < 6 else -0.1, duty=(0, 0) if n < 6 else (-300, -300))
 
 
 def test_an_unchanged_substitution_keeps_the_same_snapshot_object():
@@ -178,16 +227,51 @@ def test_an_unchanged_substitution_keeps_the_same_snapshot_object():
     assert first is not None and w.permit.fb_snap is first
 
 
+def test_every_new_substitution_has_its_own_cache_key():
+    """The bundle's key is the substitution's own number: an id is used again once its snapshot is gone."""
+    w = goto_world()
+    seen = []
+    for k in range(4):
+        w.permit.put_fix(fix(w.permit, f"L{k}"))
+        assert w.ask(-1)[0] > 0.0
+        seen.append(w.permit._fb_ver)
+        w.permit.put_fix(fix(w.permit, f"R{k}", "refused"))
+        assert w.ask(-1) == (0.0, "unknown")
+        w.step(5)  # a new scan: a new source snapshot
+    assert len(set(seen)) == 4
+
+
 def test_a_release_counts_only_when_the_cycle_drives_that_way():
     w = goto_world()
     w.permit.put_fix(fix(w.permit))
-    w.step(1, scans=False)
     assert w.ask(-1)[0] > 0.0
     w.permit.note_applied(0.0)
     w.permit.note_applied(0.05)  # forward: not the released direction
     assert w.permit.fallback_view()["released"] == 0
     w.permit.note_applied(-0.05)
-    assert w.permit.fallback_view()["released"] == 1
+    assert w.permit.fallback_view()["released"] == 1 and w.permit.fb_releases[-1][1] == -1
+
+
+def test_the_sources_arcs_are_installed_and_advanced_with_the_live_ones():
+    """Codex impl r1 P2-6: a release compares the two snapshots at the same poses."""
+    w = goto_world()
+    w.permit.put_fix(fix(w.permit))
+    w.ask(-1)
+    w.step(4, scans=False, speed=0.17)
+    w.ask(-1)
+    live, src = w.permit.bundle._cache[-1], w.permit._fb_src_bundle._cache[-1]
+    assert w.permit.driven_m > 0.0
+    for f in ("pose", "driven", "driven_m"):
+        if hasattr(live, f):
+            assert getattr(live, f) == getattr(src, f), f
+
+
+def test_the_released_check_is_off_in_operation():
+    w = goto_world()
+    w.permit.fb_check_released = False
+    w.permit.put_fix(fix(w.permit))
+    assert w.ask(-1)[0] > 0.0 and not w.permit._fb_src_bundle._cache
+    assert World(mask=REAR_MASK).permit.fb_check_released is False
 
 
 def test_no_fallback_without_a_drive_map():
@@ -197,7 +281,3 @@ def test_no_fallback_without_a_drive_map():
     w.step(35)
     assert w.permit.fallback_view() is None and w.permit.fb_seen is None
     assert w.ask(-1) == (0.0, "unknown")
-
-
-def test_the_unused_names_stay_importable():
-    assert bs.ScanPermit and CONFIG and MOUNT and VEH and OCCUPIED

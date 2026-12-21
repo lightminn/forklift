@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,7 +19,7 @@ from forklift_core.survey.goto import DriveMap
 BODY = Footprint(0.94, 0.17, 0.36)
 RES = 0.05
 CFG = pf.FallbackConfig(enabled=True, band_m=0.10, m0_m=0.05, theta0_rad=math.radians(1.5), bias_inv_m=0.028,
-                        margin_max_m=0.15, path_max_m=1.5, free_ok=True)
+                        margin_max_m=0.15, path_max_m=1.5)
 
 
 def live(state_fill=UNKNOWN, n=80, origin=(-2.0, -2.0), stamp=10.0):
@@ -173,22 +174,48 @@ def test_map_from_layer_composes_the_fix_with_both_odometries():
     assert math.remainder(got[2] - want[2], math.tau) == pytest.approx(0.0, abs=1e-12)
 
 
-def test_load_config_turns_free_off_on_the_real_truck_until_measured(tmp_path):
-    raw = {"enabled": True, "band_m": 0.10, "margin_max_m": 0.15, "path_max_m": 1.5,
-           "bias_inv_m": {"value": 0.028, "measured": False, "source": "drive-to-spot plan"},
-           "m0_m": {"value": 0.05, "measured": False, "source": "HIL"},
-           "theta0_deg": {"value": 1.5, "measured": False, "source": "HIL"}}
+def settings():
+    def bounds(m0, th, cap):
+        return {"m0_m": {"value": m0, "measured": False, "source": "a"},
+                "theta0_deg": {"value": th, "measured": False, "source": "b"},
+                "bias_inv_m": {"value": 0.028, "measured": True, "source": "c"}, "margin_max_m": cap}
+
+    return {"enabled": True, "band_m": 0.10, "path_max_m": 1.5,
+            "bounds": {"model": bounds(0.05, 1.5, 0.15), "real": bounds(0.08, 2.0, 0.22)}}
+
+
+def load(tmp_path, raw, real):
     p = tmp_path / "f.yaml"
     p.write_text(yaml.safe_dump(raw))
-    assert pf.load_config(p, real=True).free_ok is False
-    model = pf.load_config(p, real=False)
-    assert model.free_ok is True and model.theta0_rad == pytest.approx(math.radians(1.5))
-    raw["m0_m"]["measured"] = raw["theta0_deg"]["measured"] = True
-    p.write_text(yaml.safe_dump(raw))
-    assert pf.load_config(p, real=True).free_ok is True
+    return pf.load_config(p, real=real)
+
+
+def test_an_estimated_bound_runs_and_is_said_with_its_source(tmp_path):
+    raw = settings()
+    real, model = load(tmp_path, raw, True), load(tmp_path, raw, False)
+    assert real.enabled and real.estimated is True and (real.m0_m, real.margin_max_m) == (0.08, 0.22)
+    assert real.bounds["which"] == "real" and real.bounds["m0_m"] == {"value": 0.08, "measured": False, "source": "a"}
+    assert model.m0_m == 0.05 and model.theta0_rad == pytest.approx(math.radians(1.5))
+    raw["bounds"]["real"]["m0_m"]["measured"] = True
+    assert load(tmp_path, raw, True).estimated is True  # both the position and the heading
+    raw["bounds"]["real"]["theta0_deg"]["measured"] = True
+    assert load(tmp_path, raw, True).estimated is False
     raw["enabled"] = False
-    p.write_text(yaml.safe_dump(raw))
-    assert pf.load_config(p, real=False).enabled is False
+    assert load(tmp_path, raw, False).enabled is False
+
+
+@pytest.mark.parametrize("path, bad", [
+    (("enabled",), "false"), (("bounds", "real", "m0_m"), 0.05), (("bounds", "real", "m0_m", "measured"), "false"),
+    (("bounds", "real", "m0_m", "value"), float("nan")), (("bounds", "real", "theta0_deg", "value"), "2"),
+    (("bounds", "real", "margin_max_m"), -0.1), (("bounds", "real", "theta0_deg", "source"), None)])
+def test_a_malformed_setting_is_refused_not_guessed(tmp_path, path, bad):
+    raw = settings()
+    d = raw
+    for k in path[:-1]:
+        d = d[k]
+    d[path[-1]] = bad
+    with pytest.raises(ValueError):
+        load(tmp_path, raw, True)
 
 
 def test_disabled_changes_nothing():
@@ -198,9 +225,49 @@ def test_disabled_changes_nothing():
     assert out.snapshot is snap and out.free == out.occupied == 0
 
 
-def test_the_repo_settings_file_loads():
-    from pathlib import Path
+REPO_SETTINGS = Path(__file__).resolve().parents[3] / "config" / "real" / "goto_permit_fallback.yaml"
 
-    path = Path(__file__).resolve().parents[3] / "config" / "real" / "goto_permit_fallback.yaml"
-    real = pf.load_config(path, real=True)
-    assert real.enabled and real.band_m == pytest.approx(0.10) and real.free_ok is False
+
+def test_the_repo_settings_the_real_bounds_wider_than_the_models_and_estimated():
+    real, model = pf.load_config(REPO_SETTINGS, real=True), pf.load_config(REPO_SETTINGS, real=False)
+    assert real.enabled and real.estimated and real.band_m == pytest.approx(0.10)
+    assert real.m0_m > model.m0_m and real.theta0_rad > model.theta0_rad
+
+
+@pytest.mark.parametrize("real", [False, True])
+@pytest.mark.parametrize("path_m", [0.0, 0.5, 1.0, 1.1])
+def test_the_repo_settings_free_the_band_beside_the_truck_over_a_whole_leg(real, path_m):
+    """The lead's check 2026-12-22: the settings must really open the band -- beside the rear axle, and (the real
+    truck's wider bounds with their own cap) every band cell up to the client's look spacing of 1 m and its stop."""
+    cfg = pf.load_config(REPO_SETTINGS, real=real)
+    snap = live()
+    out = run(snap, survey(), cfg=cfg, path_m=path_m)
+    if path_m <= 1.0:
+        assert out.snapshot.state[ij(snap, *BESIDE)] == FREE
+        assert out.snapshot.state[ij(snap, -0.22, 0.0)] == FREE  # behind the rear face
+    if real:
+        assert out.refused == 0 and out.free > 0
+
+
+def test_a_survey_wall_only_touching_the_grown_square_blocks():
+    """Codex impl r1 P2-9: the squares are closed."""
+    cfg = pf.FallbackConfig(**{**CFG.__dict__, "theta0_rad": 0.0, "bias_inv_m": 0.0, "m0_m": 0.05})
+    snap = live()
+    i, j = ij(snap, -0.22, 0.0)  # its square's rear edge at -0.25, grown to -0.30
+    out = run(snap, survey(walls=[(-0.35, -0.30, -1.0, 1.0)]), cfg=cfg)  # the wall cell's edge exactly at -0.30
+    assert out.snapshot.state[i, j] == OCCUPIED
+    out = run(snap, survey(walls=[(-0.40, -0.35, -1.0, 1.0)]), cfg=cfg)
+    assert out.snapshot.state[i, j] == FREE
+
+
+@pytest.mark.parametrize("at", [(0.0, 0.0), (21.0, -33.0)])
+def test_the_memory_lies_around_where_the_goto_began_and_past_it_nothing_is_freed(at):
+    """Codex impl r1 P1-3: an odometry far from its start still remembers."""
+    mem = pf.SeenMemory((800, 800), -20.0, -20.0, RES, center=at)
+    snap = live(origin=(at[0] - 2.0, at[1] - 2.0))
+    snap.state[10, 20] = OCCUPIED
+    mem.add(snap)
+    got = mem.window(live(origin=(at[0] - 2.0, at[1] - 2.0)))
+    assert got[10, 20] and got.sum() == 1
+    off = mem.window(live(origin=(at[0] + 18.0, at[1])))  # half past the area's 20 m
+    assert off[41:].all() and not off[:39].any()

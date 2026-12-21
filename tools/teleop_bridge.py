@@ -654,6 +654,9 @@ class Bridge:
                 self._fb_fix_sent = None  # a new goto: the current fix is handed over again below
             if self.record is not None:
                 self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict})
+                fbs = getattr(self.scan_permit, "fallback_settings", None)
+                if strict and fbs is not None and fbs() is not None:  # plan (a): the bounds and where they come from
+                    self.record.put_row({"t": "goto_permit_fallback", "host_ns": now_ns, **fbs()})
         fx = self.goto.fix if self.goto_strict else None
         if fx is not self._fb_fix_sent and self.scan_permit is not None and hasattr(self.scan_permit, "put_fix"):
             self._fb_fix_sent = fx
@@ -1816,8 +1819,8 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
 
 def goto_permit_fallback(drive_meta, scan_permit, *, real: bool, path=None, dmap=None) -> bool:
     """Drive to a spot (a) (docs/plans/2026-12-22-goto-permit-survey-fallback.md): with a drive map only, the strict
-    permit's survey fallback -- the settings (config/real/goto_permit_fallback.yaml; on the real truck FREE stays off
-    until the look's error bounds are measured) and the drive map's grid. True when it was set."""
+    permit's survey fallback -- the settings (config/real/goto_permit_fallback.yaml: the real truck's look bounds or
+    the model's) and the drive map's grid. True when it was set."""
     if drive_meta is None or scan_permit is None or not hasattr(scan_permit, "set_fallback"):
         return False
     from forklift_core.survey import permit_fallback as pf

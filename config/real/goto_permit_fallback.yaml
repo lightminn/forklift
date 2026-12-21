@@ -7,13 +7,31 @@ enabled: true
 # hilO1-2, ws1 30919) logged 352 refusals on `unknown`, each listing up to 20 refused cells; every listed cell lies
 # within 0.103 m of both the checked outline (front 1.29) and the body outline.
 band_m: 0.10
-# The error margin per cell: m0 + theta0 (s + r) + b s^2/2 + b s r (s: path since the last accepted look, r: rear
-# axle to the cell's farthest corner). m0 and theta0 are simulation values the goto HIL scores at every accepted
-# look; on the real truck the FREE substitution stays off until both are measured (survey day, standing looks).
-m0_m: {value: 0.05, measured: false, source: "goto HIL: |truth - belief| position at accepted looks (simulation)"}
-theta0_deg: {value: 1.5, measured: false, source: "goto HIL: |truth - belief| heading at accepted looks (simulation)"}
-bias_inv_m: {value: 0.028, measured: false, source: "docs/plans/2026-12-22-drive-to-spot.md: the encoder curvature bias the goto measurement runs with"}
-# A cell whose margin passes this is not freed (at s = 1.0 m a cell 1.21 m from the rear axle reaches 0.156).
-margin_max_m: 0.15
 # No cell is freed this far past the last accepted look (the client looks about every 1 m of path).
 path_max_m: 1.5
+# The error margin per cell: m0 + theta0 (s + r) + b s^2/2 + b s r (s: path since the last accepted look, r: rear
+# axle to the cell's farthest corner). The survey must be free over the cell grown by the margin, so a larger bound
+# asks for more free survey, never less. A cell whose margin passes margin_max_m is not freed.
+# `measured: false` = an estimate: the fallback runs all the same (lead decision 2026-12-22, the user's principle that
+# accuracy not yet measured warns and records, never refuses); the console says so and the record carries these values.
+bounds:
+  model:  # the mock plant and the HIL (a synthetic device)
+    m0_m: {value: 0.05, measured: false, source: "goto HIL: |truth - belief| position at accepted looks (simulation)"}
+    theta0_deg: {value: 1.5, measured: false, source: "goto HIL: |truth - belief| heading at accepted looks (simulation)"}
+    bias_inv_m: {value: 0.028, measured: false, source: "docs/plans/2026-12-22-drive-to-spot.md: encoder minus gyro, 2026-12-21 rolls, at most 1.6 deg/m"}
+    # at s = 1.0 m a cell 1.21 m from the rear axle reaches 0.156
+    margin_max_m: 0.15
+  real:
+    # Basis (tools/look_scatter.py on the 2026-12-21 practice survey, 6 stands, 64 looks of 3 scans, all accepted):
+    # looks of one stand within 0.029 m / 0.25 deg of their mean; the stands' means within 0.063 m / 0.24 deg of the
+    # survey graph's own pose carried by the encoders. The map was built from the same scans, so a common bias does
+    # not show: rounded up from 0.063 + the 0.0155 of that same stand (0.0785 m), and for the heading 0.5 deg plus
+    # 1.5 deg for what this data cannot see (the LiDAR's 180 deg mounting, taped by eye). Not a measurement against
+    # an independent reference.
+    m0_m: {value: 0.08, measured: false, source: "look_scatter 2026-12-21: scatter 0.029 m, offset to the survey graph 0.063 m, rounded up"}
+    theta0_deg: {value: 2.0, measured: false, source: "look_scatter 2026-12-21: 0.25 + 0.24 deg, plus 1.5 deg for the mounting angle"}
+    bias_inv_m: {value: 0.028, measured: true, source: "docs/plans/2026-12-22-drive-to-spot.md: encoder minus gyro, 2026-12-21 rolls, at most 1.6 deg/m"}
+    # With these bounds 0.15 would free the band beside the rear axle to 0.8 m past a look and the front corners only
+    # to 0.4 m. 0.22 covers the client's whole look spacing (1.0 m + 0.1 m to stop) at the farthest corner (r 1.21:
+    # 0.215).
+    margin_max_m: 0.22

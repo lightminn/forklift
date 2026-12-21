@@ -37,17 +37,29 @@ def _pose(v, n=3):
     return None
 
 
+REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
+               "stamp_s": None}
+FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information", "shift_m", "turn_rad",
+             "path_since_accept_m", "spread_m", "spread_rad")
+
+
 def _fix(v) -> dict | None:
-    """A goto_status ``fix`` (plan (a) 2.4): {look_id, status accepted|refused, corr [x, y, yaw] (accepted only),
-    restarts, driven_m}; None when malformed."""
+    """A goto_status ``fix`` (plan (a) 2.4): {look_id, status accepted|refused, corr [x, y, yaw], restarts, driven_m,
+    stamp_s (the look's wheel state) -- accepted only}; None when malformed. ``stats``, the match's own numbers, is
+    kept for the record (the real truck's looks gather there; nothing decides on it)."""
     if not isinstance(v, dict) or not (isinstance(v.get("look_id"), str) and 0 < len(v["look_id"]) <= 32):
         return None
+    stats = v.get("stats")
+    stats = {k: stats[k] for k in FIX_STATS if _finite(stats.get(k))} if isinstance(stats, dict) else {}
     if v.get("status") == "refused":
-        return {"look_id": v["look_id"], "status": "refused", "corr": None, "restarts": None, "driven_m": None}
+        return {**REFUSED_FIX, "look_id": v["look_id"], "stats": stats}
     corr, rs, dm = _pose(v.get("corr")), v.get("restarts"), v.get("driven_m")
-    if v.get("status") != "accepted" or corr is None or not _finite(dm) or not (rs is None or _finite(rs)):
+    st = v.get("stamp_s")
+    if (v.get("status") != "accepted" or corr is None or not _finite(dm) or not _finite(st)
+            or not (rs is None or _finite(rs))):
         return None
-    return {"look_id": v["look_id"], "status": "accepted", "corr": corr, "restarts": rs, "driven_m": float(dm)}
+    return {"look_id": v["look_id"], "status": "accepted", "corr": corr, "restarts": rs, "driven_m": float(dm),
+            "stamp_s": float(st), "stats": stats}
 
 
 @dataclass
@@ -203,8 +215,7 @@ class GotoSession:
             fx = _fix(msg.get("fix"))
             if fx is None:
                 # a fix the bridge cannot read leaves the fallback's FREE off, as a refused look (plan (a) 3)
-                self.fix = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
-                            "goal_id": self.goal.goal_id}
+                self.fix = {**REFUSED_FIX, "goal_id": self.goal.goal_id}
                 return "invalid", {}
             self.fix = {**fx, "goal_id": self.goal.goal_id}
         return None, {}

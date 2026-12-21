@@ -194,10 +194,13 @@ test("the survey fallback's cells show as a warning while the truck drives", () 
   const st = { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null };
   const base = { goal: goal({ handed: true }), snap: snap(), status: st };
   assert.equal(gotoCard(view(base), { sent: "g1" }).warning, null);
-  const off = gotoCard(view({ ...base, permit_fallback: { free: 0, occupied: 3, refused: 0, released: 0, off: "unmeasured" } }), { sent: "g1" });
+  const off = gotoCard(view({ ...base, permit_fallback: { free: 0, occupied: 3, refused: 0, released: 0, off: "look_refused" } }), { sent: "g1" });
   assert.equal(off.warning, null);
   const on = gotoCard(view({ ...base, permit_fallback: { free: 12, occupied: 0, refused: 0, released: 1, off: null } }), { sent: "g1" });
   assert.match(on.warning, /12칸을 지도 값으로/);
+  assert.doesNotMatch(on.warning, /추정값/);
+  const est = gotoCard(view({ ...base, permit_fallback: { free: 12, estimated: true, off: null } }), { sent: "g1" });
+  assert.match(est.warning, /맞춤 오차는 추정값/); // the look's error bounds not measured: said, not refused
   const both = gotoCard(view({ ...base, status: { ...st, warning: "short" }, permit_fallback: { free: 12 } }), { sent: "g1" });
   assert.equal(both.warning, WARNING_TEXT.short); // the arrival's own warning first
 });

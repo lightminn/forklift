@@ -50,13 +50,14 @@ Only while the goto client holds the lease, checked at the permit call itself (t
    - `T_map<-layer = corr ∘ T_wheel<-rear(now) ∘ inverse(T_layer<-rear(now))`. Both poses are this cycle's rear
      axle: `wheel_pose.view()` and the permit's pose, updated from the same STATE.
    - `corr` reaches the bridge as a **fix**, sent after every standing look in a `goto_status` the client awaits the
-     ack of before its next drive command: `{look_id, status, corr, restarts, driven_m}`.
+     ack of before its next drive command: `{look_id, status, corr, restarts, driven_m, stamp_s}`. A busy bridge or
+     no answer is asked again for 10 s, standing; then the goal ends `failed` / `fix_not_sent`.
    - A refused look sends a fix with status `refused` and no `corr`, which turns the FREE fallback off until the next
      accepted look.
    - The bridge keeps only the lease holder's latest fix. FREE needs all of:
      - the fix accepted;
      - `wheel_pose.view()` not None;
-     - `wheel_pose.restarts == fix.restarts`;
+     - `wheel_pose.restarts == fix.restarts`, and no restart since the goto began (one wheel's dropout too);
      - the path since the fix (the bridge's `wheel_pose` `driven_m` minus the fix's) at most `path_max_m`;
      - no scan hold in progress, and no `coast` since the fix. A hold means a wheel's counts stood while it was
        driven, so where the truck is is unknown; a `coast` ends a hold without confirming motion. Either one voids the
@@ -66,14 +67,33 @@ Only while the goto client holds the lease, checked at the permit call itself (t
    - `r` = the distance from the rear axle to the cell square's farthest corner;
    - `b` = 0.028 m⁻¹, the encoder curvature bias the drive-to-spot measurement runs with (plan
      2026-12-22-drive-to-spot.md);
-   - `m0` = 0.05 m and `θ0` = 1.5°, both simulation values: the HIL scores the truth against the belief at every
-     accepted look, as a position and as a heading, and requires both bounds.
-   - **On the real truck the FREE fallback is off while `m0` or `θ0` is `measured: false`** (Codex r2 new P1-1).
-     The strict permit then stays as it is today, and only the OCCUPIED substitution, which adds blocks, runs. The
-     model and HIL runs enable it through an explicit model settings file. The real values come from the survey day's
-     standing looks.
-   - `margin_max_m` = 0.15 and `path_max_m` = 1.5. At s = 0, r = 1.21 m: m = 0.082. At s = 0.5, r = 0.5: m = 0.087.
-     At s = 1.0, r = 1.21: m = 0.156, so a far cell is refused after 1 m.
+   - `m0`, `θ0` and `margin_max_m` in two sets, the **model**'s and the **real** truck's:
+
+   | | m0 | θ0 | margin_max | rests on |
+   |---|---|---|---|---|
+   | model | 0.05 m | 1.5° | 0.15 m | the HIL scores every accepted look against the truth, position and heading |
+   | real | 0.08 m | 2.0° | 0.22 m | the 2026-12-21 practice survey (below), an estimate |
+
+   - **FREE is on for the real truck with these estimates** (lead decision 2026-12-22, replacing the "off while
+     `measured: false`" of design round 2). The user's rule for the real truck is that an accuracy not yet measured
+     warns and records, and never refuses. With FREE off the truck stays 0.17-0.86 m short, which is the very fault
+     this PR is for. What stands in for the measurement: a larger bound only asks for a larger free survey around
+     each cell; a cell seen OCCUPIED is never freed; survey-unknown stays blocked; no FREE without an accepted look,
+     after a hold, a coast or a break, or past the caps. The page adds "맞춤 오차는 추정값", and the record carries
+     the values with their sources (row `goto_permit_fallback`).
+   - **The real values** (`tools/look_scatter.py`, 6 stands of the 2026-12-21 practice survey, 64 looks of 3 scans,
+     all accepted):
+     - looks of one stand lie within 0.029 m / 0.25° of their mean;
+     - the stands' means lie within 0.063 m / 0.24° of the survey graph's pose carried on by the encoders, which
+       holds the odometry's own error too;
+     - the map was built from these same scans, so a bias common to both does not show, and nothing here is an
+       independent reference. `m0` is 0.063 + 0.0155 (that stand's own scatter) rounded up. `θ0` is 0.25 + 0.24 plus
+       1.5° for the LiDAR's 180° mounting angle, which was set by eye.
+     - The goto's own looks keep their scans and numbers in `goto_drive.json` and the record, so the scatter gathers
+       from ordinary drives; no extra measurement is asked of anyone.
+   - **The cap must let the band through**: with the real bounds a cap of 0.15 m frees the band beside the rear axle
+     to 0.8 m past a look, and the farthest corner (r = 1.21 m) only to 0.4 m. 0.22 m covers the client's whole look
+     spacing, 1.0 m plus 0.1 m to stop (0.215 m there). A unit test holds the settings file to it.
 6. **Settings** (`config/real/goto_permit_fallback.yaml`, its own file: the obstacle-layer file is hashed by survey
    bundles):
    - `band_m: 0.10`. Basis: the 352 `unknown` records of eight HIL runs list up to 20 refused cells each, and every
@@ -103,7 +123,7 @@ The permission core (`drive_permission.py`) is not changed.
   - a fix changed mid-drive, a refused look, an encoder restart and then a new accepted look;
   - the margin cap on its own: a test settings file with a lowered `margin_max_m` lets a near cell through and
     refuses a far one within `path_max_m` (Codex r2 new P2-1); the path cap separately;
-  - the real truck with `measured: false` and an accepted fix: no FREE, OCCUPIED still substituted;
+  - the real settings file: every band cell freed from the look to 1.1 m past it, `estimated` said;
   - a `coast` new layer keeps the memory; a continuity break turns FREE off for the goal;
   - a refused look (`no_scans`, `no_mount`, a refused match) and an unacknowledged fix leave FREE off;
   - the same snapshot turned on → off → on with another fix;
@@ -113,16 +133,16 @@ The permission core (`drive_permission.py`) is not changed.
     are judged exactly as by an `enabled: false` twin with the same drive map, strict switch and STATE/scan history;
   - the warning reaches the state.
 - HIL:
-  - `test_goto_drive_hil[turned]` loses its `xfail` and passes twice in a row on ws1. Each run must show:
+  - `test_goto_drive_hil[turned]` loses its `xfail` and passes twice in a row on ws1, as does the same goal on the real
+    truck's bounds (`[turned-real-bounds]`). Each run must show:
     - `released > 0`. `released` counts only cycles that sent the MCU a nonzero speed in a direction whose answer
       used FREE substitutions, after every direction asked that cycle and the final steering check passed. For each
       such cycle the bridge evaluates the source snapshot once, with a separate permit bundle (never the live one's
       cache) at the same pose, curvature and check speed; `released` counts the cycles where that answer is `unknown` /
       0 (Codex r2 P2-4, r3 P2-2);
     - movement in that direction after it;
-    - no `loop_slow` in **any** attempt: a `loop_slow` attempt fails the run instead of being retried (Codex r2
-      new P2-2);
-    - every accepted look within `m0` and `θ0` of the truth;
+    - no `loop_slow` stop and no MCU fault stop, with no second attempt; the cycles over 40 ms are only counted;
+    - every accepted look within the `m0` and `θ0` in use, by the truth;
   - a survey obstacle in the band at the final pose shows `UNKNOWN → OCCUPIED` substitutions > 0 and its block holds;
   - `[open]` and the explore handoff still pass.
 - The replay gate (runs29) before merge, at the lead's request.
@@ -148,3 +168,29 @@ The permission core (`drive_permission.py`) is not changed.
     the fallback state is gone after the goto.
   - A fix the session cannot read turns FREE off, as a refused look does.
 - Implementation review: section 6 lists the rounds.
+
+## 6. Implementation review
+
+**Round 1** (Codex, 4 P1 + 6 P2), all taken:
+
+| finding | change |
+|---|---|
+| P1 a rejected (`busy`) fix left the old one in force | `send_fix` repeats until the bridge has it; else the goal ends |
+| P1 one wheel's dropout did not end FREE | a restart of the wheel pose during the goto turns FREE off for it |
+| P1 the OCCUPIED memory forgot what lay outside the hall | the memory lies around where the goto began; past it nothing is freed |
+| P1 settings such as `"false"` or a bare number were accepted | strict types, refused at load |
+| P2 a new fix took effect one answer late | the substitution is recomputed when the fix arrives |
+| P2 the source bundle of `released` was not advanced | advanced and installed with the live one |
+| P2 `released` > 0 did not show movement | the HIL measures the true displacement after each release |
+| P2 the first answer after strict off could differ from the disabled twin | the installed arcs are dropped at the switch, in both |
+| P2 a survey cell only touching the grown square was missed | closed on both sides |
+| P2 the HIL's look bounds were constants | read from the settings in use |
+
+Found beside them: the bundle's key held an `id()` that a later snapshot could reuse (now a counter), and a look
+taken before a coast but answered after it cleared the coast (now judged by the look's own stamp). The `released`
+check asks the permit a second time, so it runs in the HIL only.
+
+**Cost, on against off.** The substitution takes about 1.3 ms a cycle on the laptop. One permit question a
+direction, over 500 cycles with the bridge's own numba kernels (p50 / p99 ms, forward): on 0.4 / 4.6; off and blind
+0.3 / 2.9, where the walk ends at the first unknown cell; off with the whole surroundings seen 0.3 / 3.7. So on costs
+what any permitted arc costs. Not measured on the Jetson.
