@@ -420,7 +420,8 @@ class Recognition:
     def busy(self) -> bool:
         return self._collector is not None or self._job is not None
 
-    def request(self, msg: dict, now_ns: int, *, view: View | None = None, odom_gen: int | None = None) -> tuple:
+    def request(self, msg: dict, now_ns: int, *, view: View | None = None, odom_gen: int | None = None,
+                relook: bool = False) -> tuple:
         """``recognize`` after the loop's own refusals (lease, mission, armed, relocalization, still, pallet). C
         (10b-3a) needs the B end's handoff, still valid: ``view`` and ``odom_gen`` are the loop's now."""
         stage = msg["stage"]
@@ -451,7 +452,8 @@ class Recognition:
         self._ctx = {"stage": stage, "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng),
                      "observe_id": observe_id, "handoff": handoff,
                      # the loop's own relook request (design 2026-12-22 c-relook 2.5): the widened centre window
-                     "relook": stage == "C" and bool(msg.get("relook")),
+                     # never from the console's message (Codex c-relook impl round 1 P1-1)
+                     "relook": stage == "C" and bool(relook),
                      "handoff_gen": None if handoff is None else self.handoff_gen}
         self._frame_warnings = {}  # this observation's frames' warnings only (Codex feed round 4 P2-1)
         self.observe = {"observe_id": observe_id, "stage": stage, "pallet_id": msg["pallet_id"],

@@ -106,3 +106,12 @@ def test_the_count_is_kept_per_b_registration_not_per_observation():
     run(r, 60)  # the person asks again by hand: no second relook of this B
     assert [st for _, st in observed(r)] == ["c_unresolved"] * 3
     assert [e["state"] for e in asked(r)] == ["observing", "person", "person"]
+
+
+def test_a_console_cannot_ask_for_the_relook_window():
+    """Codex c-relook impl round 1 P1-1: the widened window is the loop's own, never a console field."""
+    r = watched()
+    r.reads.ahead = 1.75 + 0.13
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, relook=True)
+    r.tick(30)
+    assert [st for _, st in observed(r)] == ["c_unresolved"] and not status(r)["observe"]["relook_asked"]

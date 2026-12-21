@@ -427,3 +427,14 @@ def test_rivals_are_judged_on_the_same_centre_window():
     centre = bd.Range(*bd.pallet_centre(B_FACE, DEPTH), 0.15, 15.0)
     assert bd.rival_status(rv, centre, None, None, cluster_m=0.05, cluster_deg=5.0,
                            centre_depth_m=DEPTH) == "c_ambiguous"
+
+
+def test_on_the_centre_window_ties_and_rivals_are_judged_centre_to_centre():
+    """Codex c-relook impl round 1 P2-1, P2-2: a face 0.13 m behind B's with a same-frame fit 0.02 m nearer, and a
+    rival 0.24 m behind -- the vote is the nearer centre to B's, the rival out of the centre window is no rival."""
+    near = _e(B_FACE[0] + 0.11, 0.0, 0.0)
+    far = _e(B_FACE[0] + 0.13, 0.0, 0.0)
+    rival = _e(B_FACE[0] + 0.24, 0.0, 0.0)
+    reads = [_f(near, far)] * 3 + [_f(rival)] * 3
+    got = bd.c_decide(reads, B_FACE, (0.15, 15.0), DEC, centre_depth_m=DEPTH)
+    assert got.status == "c_result" and abs(got.face[0] - near.x) < 1e-9, got

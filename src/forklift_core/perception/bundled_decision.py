@@ -590,11 +590,13 @@ def rival_status(rivals, window: Range, rng: Range | None, deck_depth_m: float |
     return "c_competitor_seen" if eligible else None
 
 
-def _tie_key(e: Entry, win: Range):
+def _tie_key(e: Entry, win: Range, centre_depth_m: float | None = None):
     """A same-face vote's order: the fewest reasons, then the nearest to B's face in its own frame (distance, |yaw|,
     lateral, along, signed yaw) -- the same under any correction that moves the reads and B's face together, and
-    total for distinct poses (Codex 10b-3a impl round 5 P2: equal and opposite yaws)."""
-    a, b = _local(win, e.x, e.y)
+    total for distinct poses (Codex 10b-3a impl round 5 P2: equal and opposite yaws). On the relook's window the
+    read's pallet centre against B's (Codex c-relook impl round 1 P2-2)."""
+    x, y = (e.x, e.y) if centre_depth_m is None else pallet_centre((e.x, e.y, e.yaw), centre_depth_m)[:2]
+    a, b = _local(win, x, y)
     d = _wrap(e.yaw - win.yaw)
     return len(e.reasons), round(math.hypot(a, b), 9), round(abs(d), 9), round(b, 9), round(a, 9), round(d, 9)
 
@@ -645,7 +647,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         if any(not _near_entry(a, b, cm, cdeg) for i, a in enumerate(inside) for b in inside[i + 1:]):
             ambiguous += 1
         elif inside:
-            votes.append((k, min(inside, key=lambda e: _tie_key(e, win))))
+            votes.append((k, min(inside, key=lambda e: _tie_key(e, win, centre_depth_m))))
     if ambiguous / n > float(decision["c_ambiguous_share"]) + SHARE_TOL:
         return CDecision("c_ambiguous", None, 0, ambiguous, frames=frames)
     groups = _cluster(votes, cm, cdeg)
@@ -657,7 +659,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
     member_ids = {id(e) for _, e in members}
     rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in every if not e.evidence_only and id(e) not in member_ids)
-    rv = rival_status(rivals, win, rng, deck_depth_m, cluster_m=cm, cluster_deg=cdeg)
+    rv = rival_status(rivals, win, rng, deck_depth_m, cluster_m=cm, cluster_deg=cdeg, centre_depth_m=centre_depth_m)
     if rv == "c_ambiguous":
         return CDecision("c_ambiguous", None, len(best), ambiguous, frames=frames, rivals=rivals)
     face = _median(best, win)

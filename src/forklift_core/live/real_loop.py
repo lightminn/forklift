@@ -1433,7 +1433,8 @@ class RealLoop:
             self.last_refusal = {"kind": kind, "reason": reason}
         return reason, fields
 
-    def _real_request_(self, kind: str, msg: dict):
+    def _real_request_(self, kind: str, msg: dict, *, relook: bool = False):
+        """``relook``: the loop's own C relook (``_relook_tick``) -- an argument, never a field a console can send."""
         core, permit = self.core, self.permit
         now_ns = int(self.clock())  # the instant it is judged at, not the tick's start (r3 P2-2)
         if not self._lease_valid(now_ns):
@@ -1491,7 +1492,7 @@ class RealLoop:
             bound = None if self.operator_start is None else self.operator_start.binding
             self._handoff_guard(now_ns)
             observe_why, fields = self.recognition.request(msg, now_ns, view=self._rec_view(now_ns),
-                                                           odom_gen=self.odom_gen)
+                                                           odom_gen=self.odom_gen, relook=relook)
             if (observe_why is None and bound is not None and bound.get("pallet_id") == msg["pallet_id"]
                     and bound.get("stage") in ("B", "C")):
                 # Codex 10b-1 round 2 P2-2: the confirmation of the recognition registration this observation voids
@@ -2938,7 +2939,8 @@ class RealLoop:
         if self.core.commands.status in self.MISSION_ACTIVE:
             return
         rl["looks"] += 1
-        refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"], "relook": True})
+        refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]},
+                                               relook=True)
         self.relook_last = {**base, "looks": rl["looks"], "state": "observing" if refused is None else "person",
                             "why": refused, "next_observe_id": fields.get("observe_id")}
         self._emit({"t": "c_relook", **self.relook_last})
