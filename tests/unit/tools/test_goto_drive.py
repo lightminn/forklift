@@ -128,3 +128,16 @@ def test_the_seeds_are_carried_by_the_encoders_until_they_restart():
     assert got[0][0] == "start" and got[0][1] == pytest.approx((2.0, 1.3, math.pi / 2))
     assert got[1] == ("start_as_surveyed", (2.0, 1.0, math.pi / 2))  # the operator may have put it back (D8)
     assert gd.GotoClient.seeds_now(c, _state(0.3, 0.0, 0.0, restarts=1)) == [("start", (2.0, 1.0, math.pi / 2))]
+
+
+def test_a_truck_held_short_inside_the_promise_has_arrived_with_a_warning():
+    """ws1 job 30905: legs boxed in by the forks' unseen band, the truck 0.13 m off -- arrived short, not failed."""
+    t = (3.6, -1.2, -0.785)
+    assert gd.arrival((3.65, -1.22, -0.8), t, False, None) == ("arrived", None)
+    assert gd.arrival((3.70, -1.28, -0.80), t, False, "look") is None  # a look leg: drive on
+    assert gd.arrival((3.70, -1.28, -0.80), t, False, "stalled") == ("arrived", "short")
+    assert gd.arrival((3.70, -1.28, -0.80), t, False, None) is None  # no leg yet: it is driven
+    assert gd.arrival((3.80, -1.28, -0.80), t, False, "stalled") is None  # outside the promise: failed as before
+    assert gd.arrival((3.70, -1.28, -0.785 + 0.2), t, True, "stalled") is None  # the heading asked: 11 deg off
+    assert gd.arrival((3.70, -1.28, -0.785 + 0.1), t, True, "stalled") == ("arrived", "short")
+    assert gd.arrival(None, t, False, "stalled") is None
