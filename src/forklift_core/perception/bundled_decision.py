@@ -118,6 +118,7 @@ class CDecision:
     reasons: dict = field(default_factory=dict)  # the unconfirmed votes' reasons (the fallback pool)
     rivals: tuple = ()   # Rival reads (frame of the reads): projected again at commit and register
     blockage: tuple = ()  # (frame, blocked, Entry.blockage) per member of the chosen face, the record only (6.5)
+    non_pallet: bool = False  # a read in the window held for not a pallet (NON_PALLET): no relook (5 design 2.1)
 
 
 def _wrap(a: float) -> float:
@@ -552,6 +553,15 @@ def mostly_blocked(reads) -> bool:
 
 
 HARD_REASONS = ("material_fill", "seen_through", "exterior", "opening_blocked")
+NON_PALLET = ("material_fill", "seen_through", "exterior")  # what says the thing read is not a pallet at all
+
+
+def _in_window(face, win: Range, centre_depth_m: float | None) -> bool:
+    """A read in C's window: by its face (the first C), or by its pallet centre against a window on B's centre
+    (``centre_depth_m``, the relook's: design docs/design/2026-12-22-c-relook-mission-path.md 2.5)."""
+    if centre_depth_m is not None:
+        face = pallet_centre(face, centre_depth_m)
+    return _face_check(face, win) is None
 
 
 @dataclass(frozen=True)
@@ -563,13 +573,13 @@ class Rival:
 
 
 def rival_status(rivals, window: Range, rng: Range | None, deck_depth_m: float | None, *, cluster_m: float,
-                 cluster_deg: float) -> str | None:
+                 cluster_deg: float, centre_depth_m: float | None = None) -> str | None:
     """The rival reads in the window or with their pallet centre in the placement range: two of them from different
     frames within ``cluster_m`` / ``cluster_deg`` of each other refuse (``c_ambiguous``), any other is the warning
     ``c_competitor_seen``, none is None (plan 10b-3a; Codex 10b-3a plan check P1-1). The reads are frozen; the caller
     projects them with the correction of its own moment (plan check P1-2). Pairwise, so independent of order."""
     eligible = [rv for rv in rivals
-                if _face_check(rv.face, window) is None or (
+                if _in_window(rv.face, window, centre_depth_m) or (
                     rng is not None and deck_depth_m is not None
                     and range_check_c(rv.face, rng, deck_depth_m=deck_depth_m) is None)]
     for i, a in enumerate(eligible):
@@ -590,7 +600,7 @@ def _tie_key(e: Entry, win: Range):
 
 
 def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
-             frames_wanted: int | None = None) -> CDecision:
+             frames_wanted: int | None = None, centre_depth_m: float | None = None) -> CDecision:
     """C over its frames (reads, ``b_face`` and ``rng`` in one frame): window, one vote per frame, identity, spread.
 
     Plan docs/plans/2026-12-06-recognition-bc-open.md 10b-3a (Codex 10b-3a impl round 1 and plan check). The votes are
@@ -599,7 +609,9 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     physical gate (``blocked``). Every other non-evidence-only read is a rival (``rival_status``). Shortfalls warn on
     the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence."""
     half_m, half_deg = (float(v) for v in window)
-    win = Range(float(b_face[0]), float(b_face[1]), float(b_face[2]), half_m, half_deg)
+    # the relook's window on B's pallet centre (``centre_depth_m``): B's centre and each read's (design 2.5)
+    anchor = b_face if centre_depth_m is None else pallet_centre(b_face, centre_depth_m)
+    win = Range(float(anchor[0]), float(anchor[1]), float(anchor[2]), half_m, half_deg)
     if frames_wanted is None:
         n = _frames(reads, decision, "n_c_frames")
         wanted = n
@@ -614,7 +626,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         return all(math.isfinite(v) for v in (e.x, e.y, e.yaw))
 
     def in_win(e):
-        return _face_check((e.x, e.y, e.yaw), win) is None
+        return _in_window((e.x, e.y, e.yaw), win, centre_depth_m)
 
     every = [(k, e) for k, r in enumerate(reads) for e in r.entries if finite(e)]
     confirmed = any(e.identity == "confirmed_shape" and not e.evidence_only and in_win(e) for _, e in every)
@@ -638,7 +650,9 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         return CDecision("c_ambiguous", None, 0, ambiguous, frames=frames)
     groups = _cluster(votes, cm, cdeg)
     if not groups:
-        return CDecision("c_unresolved", None, 0, ambiguous, frames=frames)
+        # a read in the window held for not a pallet: the person, never a relook (design 2.1)
+        non_pallet = any(in_win(e) and not e.evidence_only and set(e.reasons) & set(NON_PALLET) for _, e in every)
+        return CDecision("c_unresolved", None, 0, ambiguous, frames=frames, non_pallet=non_pallet)
     best = max(groups, key=len)
     members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
     member_ids = {id(e) for _, e in members}

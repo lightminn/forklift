@@ -394,3 +394,36 @@ def test_c_a_tie_of_equal_and_opposite_yaws_is_the_same_vote_in_either_order():
     b = _c([_f(hi, lo)] * 6)
     assert a.status == b.status == "c_result" and a.face == pytest.approx(b.face)
     assert a.face[2] == pytest.approx(math.radians(-1.4))
+
+
+# --- C's relook window (docs/design/2026-12-22-c-relook-mission-path.md 2.1, 2.5) -----------------------------------
+def test_c_relook_window_on_the_centres_reads_what_the_face_window_misses():
+    # B's centre 12 cm aside of the true one and 15 deg off (the configured B error): outside +-0.10 m / 10 deg on the
+    # face, inside +-0.15 m / 15 deg on the centre (plan 3.2)
+    yaw = math.radians(15.0)
+    centre = bd.pallet_centre(B_FACE, DEPTH)
+    face = (centre[0] - math.cos(yaw) * DEPTH / 2, 0.12 - math.sin(yaw) * DEPTH / 2)
+    reads = [_f(_e(face[0], face[1], 15.0))] * 6
+    assert bd.c_decide(reads, B_FACE, WIN, DEC).status == "c_unresolved"
+    got = bd.c_decide(reads, B_FACE, (0.15, 15.0), DEC, centre_depth_m=DEPTH)
+    assert got.status == "c_result" and abs(got.face[1] - face[1]) < 1e-9  # the face is still the face
+
+
+def test_c_a_read_held_for_not_a_pallet_marks_the_unresolved_window():
+    fill = bd.Entry(0.80, 0.0, 0.0, "unconfirmed", ("material_fill",), True, 0.80)
+    got = bd.c_decide([_f(fill)] * 6, B_FACE, WIN, DEC)
+    assert got.status == "c_unresolved" and got.non_pallet
+    assert not bd.c_decide([_f()] * 6, B_FACE, WIN, DEC).non_pallet  # nothing read: a relook may read it
+    far = bd.Entry(0.80 + 0.5, 0.0, 0.0, "unconfirmed", ("material_fill",), True, 1.3)
+    assert not bd.c_decide([_f(far)] * 6, B_FACE, WIN, DEC).non_pallet  # outside the window: not about this pallet
+
+
+def test_rivals_are_judged_on_the_same_centre_window():
+    yaw = math.radians(15.0)
+    face = (bd.pallet_centre(B_FACE, DEPTH)[0] - math.cos(yaw) * DEPTH / 2, 0.12 - math.sin(yaw) * DEPTH / 2, yaw)
+    rv = [bd.Rival(face, k) for k in (0, 1)]
+    win = bd.Range(*B_FACE, 0.10, 10.0)
+    assert bd.rival_status(rv, win, None, None, cluster_m=0.05, cluster_deg=5.0) is None
+    centre = bd.Range(*bd.pallet_centre(B_FACE, DEPTH), 0.15, 15.0)
+    assert bd.rival_status(rv, centre, None, None, cluster_m=0.05, cluster_deg=5.0,
+                           centre_depth_m=DEPTH) == "c_ambiguous"
