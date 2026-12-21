@@ -460,7 +460,7 @@ HANDOFF_ROOM = ((5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9))
 
 
 def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0,
-             explore_pose=None, **kw):
+             explore_pose=None, handoff=True, **kw):
     room = Room(*explore_scenes.ROOM_SITE, boxes=HANDOFF_ROOM)
     clock = Clock()
     v = HandoffVehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale, **kw)
@@ -479,7 +479,7 @@ def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=path_m, tour_cruise_mps=0.30,
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=False, explore_pose=explore_pose,
-                           explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=True,
+                           explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=handoff,
                            explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6,
                            explore_look_every_m=3.0)
     try:
@@ -524,6 +524,12 @@ def test_no_handover_no_lease(monkeypatch, script, state, why):
     rep = v.report["explore"]
     assert rep["end"] == why and v.lease_requests == [] and v.released == []
     assert v.holder == ("page" if not any(s[1] == "drop" for s in script) else None)
+
+
+def test_the_real_survey_is_never_explored_without_the_handover(monkeypatch):
+    # a survey driven by hand only shows the obstacles: an explorer that asks for the lease itself leaves it alone
+    room, v = _handoff(monkeypatch, [(1.0, "drop")], handoff=False)
+    assert v.report["explore"]["end"] == "survey_without_handoff" and v.lease_requests == [] and not v.timed
 
 
 def test_a_survey_without_its_zone_is_no_handover(monkeypatch):

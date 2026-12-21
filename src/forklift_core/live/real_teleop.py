@@ -68,6 +68,10 @@ OBSTACLE_REASONS = ("occupied", "edge", "unknown", "limit",
                     # a live lidar's scans refused placement (bridge_scan.REFUSALS, lead 2026-12-09): no judged
                     # evidence, but the lidar works -- advisory as unknown is, obeyed with --obstacle-stop
                     "motion_uncovered", "moving_fast", "turning_fast")
+# a survey driven by hand shows free cells not seen anew within the evidence age too: the lidar is live there (a silent
+# one is sensor_silent, asked first on every bundle), and in one bundle such an arc ties at 0 with an unseen one, so
+# telling the two apart would only depend on the arcs' order (Codex survey-advisory r1 P1-2)
+SURVEY_SHOWN = (*OBSTACLE_REASONS, "evidence_stale")
 # what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
 STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
               "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
@@ -1186,15 +1190,16 @@ class TeleopBridge:
         if not self.degrade:
             if not self.survey_advisory:
                 return lim, why
-            cap = self._teleop_cap_mps(direction)
+            # the command cap, and never under the speed a motion check asks at (a residual motion's bound is above it)
+            need = max(self._teleop_cap_mps(direction), float(check_speed))
             self._advisories.pop(direction, None)
             self._permit_last = why
-            if lim >= cap or not (why == "ok" or why in OBSTACLE_REASONS):
+            if lim >= need or not (why == "ok" or why in SURVEY_SHOWN):
                 return lim, why
             if why != "ok":  # a clear layer's own slow-down: nothing to show, as in DEGRADE
                 self._permit_last = f"advisory:{why}"
                 self._advisories[direction] = (self._last_cycle_ns, why)
-            return max(cap, float(check_speed)), self._permit_last
+            return need, self._permit_last
         released = self._input_released()
         if released:
             self._latch.clear()

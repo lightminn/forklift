@@ -69,8 +69,8 @@ def test_a_hand_driven_survey_only_shows_obstacles_and_the_explorer_never_does()
     assert tb.Bridge(NoDevice(), safety_watch=False, survey_advisory=True).core.survey_advisory
     assert not tb.Bridge(NoDevice(), safety_watch=False, survey_advisory=True, degrade=True).core.survey_advisory
     src = (REPO / "tools/teleop_bridge.py").read_text(encoding="utf-8")
-    assert "by_hand = surveying and not args.survey_explore and not args.obstacle_stop" in src
-    assert "survey_advisory=by_hand" in src
+    assert "by_hand = surveying and not (args.survey_explore or args.profile or args.obstacle_stop)" in src
+    assert "survey_advisory=by_hand" in src and "by_hand=by_hand)" in src
 
 
 def test_the_top_line_names_an_advisory_obstacle_only_while_armed():

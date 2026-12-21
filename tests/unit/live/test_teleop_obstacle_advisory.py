@@ -74,7 +74,7 @@ def survey_rig(floor, advisory=True):
     return r
 
 
-@pytest.mark.parametrize("why", ["unknown", "occupied", "limit", "moving_fast"])
+@pytest.mark.parametrize("why", ["unknown", "occupied", "limit", "evidence_stale"])
 def test_a_survey_driven_by_hand_shows_the_obstacle_and_goes_on(why):
     """Truck day 2026-12-21: unseen cells held a non-DEGRADE survey at 0 both ways."""
     r = survey_rig(Floor(why, 0.0))
@@ -84,6 +84,16 @@ def test_a_survey_driven_by_hand_shows_the_obstacle_and_goes_on(why):
     r = survey_rig(Floor(why, 0.0), advisory=False)
     r.run(30, teleop=FWD)
     assert not r.nonzero_sent() and r.bridge.advisory_now() is None
+
+
+def test_a_survey_driven_by_hand_answers_a_motion_check_at_its_own_speed():
+    """Codex survey-advisory r1 P2-4: a judged limit over the command cap but under a residual motion's bound cut the
+    change of direction, while one under the cap did not."""
+    core = survey_rig(Floor("unknown", 0.0)).bridge
+    cap = core._teleop_cap_mps(1)  # noqa: SLF001
+    core.floor_permit = lambda c, d, v: (cap + 0.01, "unknown")
+    assert core._permit([0.0], 1, cap + 0.03) == (pytest.approx(cap + 0.03), "advisory:unknown")  # noqa: SLF001
+    assert core._permit([0.0], 1, cap) == (pytest.approx(cap + 0.01), "unknown")  # noqa: SLF001 -- enough already
 
 
 @pytest.mark.parametrize("why", ["scan_stale", "no_scan", "sensor_silent:lidar", "state_delay_over_budget",

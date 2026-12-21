@@ -2015,6 +2015,8 @@ def _main(argv, stop_asked: dict) -> int:
                 lidar_note = "socket_bind_failed"
                 if record is not None:
                     record.put_row({"t": "lidar_unconfigured", "why": lidar_note, "detail": str(exc)})
+        # the person at the controls of a survey judges the obstacles; the explorer and a profile have no such person
+        by_hand = surveying and not (args.survey_explore or args.profile or args.obstacle_stop)
         if scan_sock is not None:
             import bridge_scan
 
@@ -2031,7 +2033,7 @@ def _main(argv, stop_asked: dict) -> int:
                            else scan_vehicle.teleop_speed_limit_mps),
                 accel_mps2=float(loaded.params.axle_accel_mps2),
                 allow_synthetic=synthetic is not None, degrade=degrade,
-                advisory_only=bool(degrade) and not args.obstacle_stop)
+                advisory_only=bool(degrade) and not args.obstacle_stop, by_hand=by_hand)
         # the link's clock (hostclock, v3): MONOTONIC stamps that keep their RAW twins for the delay bound and the rate
         # guard -- the link and the Bridge share the one instance, so every receipt and write stamp has its twin
         # A --bench model's MCU clock follows this host's MONOTONIC (mcu_model.c), so there the "RAW" twin is MONOTONIC
@@ -2041,8 +2043,6 @@ def _main(argv, stop_asked: dict) -> int:
                 if synthetic is None
                 else ReconnectingLink(args.device, baud=args.baud, opener=bench_opener(open_raw, synthetic["bench"]),
                                       clock=pclock, exclusive=True))
-        # the person at the controls of a survey judges the obstacles; the explorer has no such person
-        by_hand = surveying and not args.survey_explore and not args.obstacle_stop
         bridge = Bridge(link, record=record, clock=pclock,
                         record_min_free_b=(None if args.record_min_free_gb is None or record is None
                                            else int(args.record_min_free_gb * 2**30)),

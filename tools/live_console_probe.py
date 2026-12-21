@@ -1928,6 +1928,11 @@ async def explore_scenario(p: Probe, args):
     p.scans = collections.deque(maxlen=64)
     await p.open()
     await p.until(lambda s: True, 10, label="first_state")
+    if not handoff and isinstance((p.state or {}).get("survey"), dict):
+        # the real bridge's survey (only its state carries one): the explorer drives there only by the handover --
+        # one driven by hand shows the obstacles instead of stopping for them (Codex survey-advisory r1 P1-1)
+        rep["end"] = "survey_without_handoff"
+        return
     if not handoff:
         lease = await p.request("lease_request")
         p.lease_id = lease.get("lease_id") if lease else None
