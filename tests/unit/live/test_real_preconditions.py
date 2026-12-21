@@ -151,6 +151,8 @@ def test_todays_settings_are_refused_with_their_reasons():
                   s10a_path=REAL / "s10a.yaml", layer_path=REAL / "obstacle_layer_real.yaml",
                   budget_path=REAL / "obstacle_layer.yaml", vehicle_path=REAL / "vehicle.yaml",
                   watch_path=REAL / "safety_watch.yaml")
+    assert "precondition:C5:lidar:mount_unmeasured" not in [w["line"] for w in rp.operating_warnings(f)]  # 2026-12-21
+    f.lidar["mount"]["measured"] = False  # as shipped before the tape
     out = judged(f)
     assert out and "precondition:unlock_incomplete" not in out  # U3e-2: what refuses is S10's own judgement
     for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:first_beam_err_s",
