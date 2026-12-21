@@ -172,6 +172,7 @@ class Recognition:
         self._ctx: dict | None = None           # the open observation's own inputs (pallet, range, revision)
         self._job: rw.Frozen | None = None      # the frozen inputs handed to the worker, its result awaited
         self.observe: dict | None = None        # real_status.recognition.observe
+        self.observed_camera: tuple | None = None  # (observe_id, camera token, mount record) of the last observation
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
         self.registration: Registration | None = None
@@ -320,6 +321,11 @@ class Recognition:
             # only, the loop asks the registration's other checks before it moves
             self.observe["relook"] = bool(res is not None and view is not None and status == res.status
                                           and getattr(res, "relook", False))
+            if res is not None and getattr(res, "frozen", None) is not None:
+                # the camera and mount this observation was made with: a relook move it causes is sent only while
+                # they hold (Codex c-relook impl round 1 P1-3)
+                self.observed_camera = (self.observe["observe_id"], tuple(res.frozen.token),
+                                        res.frozen.mount_record)
             if self.s.warnings is not None:  # the feed's quality warnings as the observation ended (2026-12-05)
                 self.observe["warnings"] = dict(self.s.warnings(self._frame_warnings))
             self._record_observed(status, ctx, res, view, list(result_warnings))

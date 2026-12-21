@@ -245,7 +245,7 @@ class RealSession:
         self.collect_failed: str | None = None
 
     def tick_start(self, t: float, now_mono: float, feedback, context_kwargs: dict, collect=None,
-                   submit_check=None, submit_first=None) -> tuple:
+                   submit_check=None, submit_first=None, submit_own=None) -> tuple:
         """``link.begin`` -> collect -> ``commands.apply`` -> collect (design 2.1 5): a mission the head ended (a latch
         in ``permit.tick``) is collected before the apply could clear its final status. ``submit_check(queue)``: the
         operating run's judgement of this batch's submit itself (unlock U3b-1) -- read after ``link.begin`` took the
@@ -260,9 +260,17 @@ class RealSession:
         queued = list(getattr(self.core.commands, "_queue", ()))  # read only (U3b-1)
         has_submit = any(getattr(c, "kind", None) == "submit" for c in queued)
         first = submit_first(queued) if submit_first is not None and has_submit else None
+        own = submit_own(queued) if submit_own is not None and has_submit and first is None else None
         if first is not None:
             # 10b plan 3.4: a recognition registration's submit is classified before any other refusal of its batch
             context_kwargs = {**context_kwargs, "submit_refusal": first}
+        elif own is not None:
+            # c-relook: the loop's own submit meets its own readiness (the relook record for the operator's check),
+            # then the operating run's judgement as any submit
+            refusal = own[0]
+            if refusal is None and submit_check is not None:
+                refusal = submit_check(queued)
+            context_kwargs = {**context_kwargs, "submit_refusal": refusal}
         elif submit_check is not None and context_kwargs.get("submit_refusal") is None and has_submit:
             context_kwargs = {**context_kwargs, "submit_refusal": submit_check(queued)}
         records = self.core.commands.apply(t, Context(stop_kind=stop_kind, **context_kwargs))
@@ -766,6 +774,8 @@ class RealLoop:
             self.recognition.c_preflight = self._c_region_why  # 10b-3a-ii: a C row shows the region check too
             # Codex 10b-1 round 1 P1-1: a submit is classified by the origin it was sent under, before it is queued
             link.a.submit_admit = self._submit_admit
+            # c-relook 2.4: a due relook move is judged and submitted after the cycle's console requests
+            link.a.before_context = self._relook_due
         # U3c (Codex round 2 P1): every still span (standing, continuous odometry, fresh SLAM) gets a number; the
         # pallet confirmation names the span its six lines were ticked in, so a move in between voids them
         self._still_serial = 0
@@ -2607,16 +2617,26 @@ class RealLoop:
         reg = rec_.registration
         if reg is None or reg.pallet_id != fz.pallet_id or reg.register_serial != fz.register_serial:
             return "rec_write:registration_changed"
+        at = max(ns, int(limit_ns))
+        if base is not None and self._fd_moved(base):
+            return "rec_write:stop_ended"  # a later piece: the truck must still stand where the first one passed
         if fz.kind == "B" and (fz.b or {}).get("relook_m") is not None:
             # C's relook move stands on its own record, not on B's registration (observed again by C): design 2.2
             rl_ = self._relook
             if rl_ is None or rl_.get("state") not in ("submitted", "moving"):
                 return "rec_write:relook_gone"
-            why = self._relook_why(rl_, max(ns, int(limit_ns)))
-            return None if why is None else f"rec_write:relook:{why}"
-        at = max(ns, int(limit_ns))
-        if base is not None and self._fd_moved(base):
-            return "rec_write:stop_ended"  # a later piece: the truck must still stand where the first one passed
+            why = self._relook_why(rl_, at)
+            if why is not None:
+                return f"rec_write:relook:{why}"
+            if base is None and (rec_.handoff is None or int(rec_.handoff_gen) != int(rl_["handoff_gen"])):
+                # the first pass: still at the stand the move was submitted from (Codex impl round 1 P1-2)
+                return "rec_write:relook:handoff_gone"
+            if rec_.s.mount_now() != rl_["mount"]:
+                return "rec_write:mount_changed"
+            now_ = int(self.clock())
+            if not rec_.token_ok(rl_["token"], now_, max(now_, int(limit_ns))):
+                return "rec_write:camera_changed"  # the camera the C was observed with (round 1 P1-3)
+            return None
         # a later piece of the first frame: the still window closed when it was queued -- the frozen baseline above
         # stands in for it (Codex 10b-2 impl round 1 P2-1); the rest of the identity is judged again as at its start
         why = rec_.registration_why(self._rec_view(at), token=False, stop=base is None)
@@ -2937,17 +2957,27 @@ class RealLoop:
                      "reloc_key": list(self._rec_view(now_ns).reloc_key)}}
         self.relook_last = None
 
-    def operator_start_ok(self, now_ns: int, lease_id) -> bool:
-        """The readiness's operator check (``ReadyEvidence.operator_start_ok``): the operator's start check, or -- in
-        its place (c-relook design 2.2) -- a live relook record while its own move's submit waits in the arbiter."""
-        if self.operator_start.ok(lease_id):
-            return True
+    def _relook_submit_ready(self, queued):
+        """``tick_start``'s ``submit_own`` (c-relook 2.2, Codex impl round 1 P1-1): None when the batch's first submit
+        is not the relook record's own; else (refusal,) -- the readiness the console's submit meets, judged now, with
+        the live relook record in the operator's start check's place."""
         rl = self._relook
-        if rl is None or rl.get("state") != "submitted" or not self._relook_open():
-            return False
-        waiting = any(p.get("internal") and p.get("request_id") == rl.get("request_id") and not p.get("settled")
-                      for p in self.link.a.pending)
-        return waiting and self._relook_why(rl, int(now_ns)) is None
+        first = next((c for c in queued if getattr(c, "kind", None) == "submit"), None)
+        if rl is None or first is None or rl.get("state") != "submitted" \
+                or getattr(first, "request_id", None) != rl.get("request_id"):
+            return None
+        now_ns = int(self.clock())
+        why = self._relook_why(rl, now_ns)
+        if why is not None:
+            return (f"relook:{why}",)
+        if self.session.collect_failed is not None:
+            return ("not_ready:collect_failed",)
+        why = self.core.cargo.submit_refusal()
+        if why is None:
+            ready = ra.auto_ready_refusal(now_ns, "submit", self.evidence,
+                                          bypass=frozenset(self._tick_bypass) | {"operator_start"})
+            why = None if ready is None else f"not_ready:{ready}"
+        return (why,)
 
     def _relook_clean_end(self) -> None:
         """2.4: the STOP count the relook record allows is the one its B's (or its move's) own clean end left -- a
@@ -3059,7 +3089,12 @@ class RealLoop:
         if why is not None or step is None:
             self._relook_person(rl, why or why_step, **base)
             return
-        rl.update(state="waiting", since_ns=int(now_ns), step_m=float(step), observe_id=o["observe_id"])
+        cam = rec_.observed_camera
+        if cam is None or cam[0] != o["observe_id"]:
+            self._relook_person(rl, "camera_unknown", **base)
+            return
+        rl.update(state="waiting", since_ns=int(now_ns), step_m=float(step), observe_id=o["observe_id"],
+                  token=tuple(cam[1]), mount=cam[2], due=False)
         self._relook_note(rl, "waiting", step_m=float(step), wait_s=RELOOK_WAIT_S, **base)
 
     def _relook_step(self, rl: dict) -> tuple:
@@ -3127,26 +3162,9 @@ class RealLoop:
             if why is not None:
                 self._relook_person(rl, why)
                 return
-            if int(now_ns) - int(rl["since_ns"]) < int(RELOOK_WAIT_S * 1e9):
-                return
-            now_s = int(now_ns) / 1e9
-            if a.mode == "STOPPED":
-                if not (self.permit.state == ra.LATCHED and self._clean_end_stops == a.stops):
-                    self._relook_person(rl, "latched")  # latched by more than B's own clean end (round 2 P1-1)
-                    return
-                why = a.internal_rearm(now_s)
-                if why is not None:
-                    self._relook_person(rl, f"rearm:{why}")
-                    return
-            rid = f"relook-{rl['serial']}-{rl['moves'] + 1}-{secrets.token_hex(3)}"
-            why = a.internal_submit(rid, rl["pallet_id"], rl["auth"]["destination_id"], int(core.targets.revision),
-                                    int(rl["serial"]), now_s)
-            if why is not None:
-                self._relook_person(rl, f"submit:{why}")
-                return
-            rl.update(state="submitted", request_id=rid, stand_odom_rear=[float(v) for v in h["end_odom_rear"]],
-                      handoff_gen=int(rec_.handoff_gen), since_ns=int(now_ns))
-            self._relook_note(rl, "submitted", step_m=rl["step_m"], request_id=rid)
+            # the 5 s over: the rearm and the submit wait for the cycle's console requests (``_relook_due``, the arbiter's
+            # ``before_context``) -- a person's observation or submit of this same cycle comes first (round 1 P1-1)
+            rl["due"] = int(now_ns) - int(rl["since_ns"]) >= int(RELOOK_WAIT_S * 1e9)
             return
         if state == "submitted":
             got = [r for r in a.internal_replies if r.get("request_id") == rl["request_id"]]
@@ -3191,6 +3209,51 @@ class RealLoop:
             return
         rl["state"] = None
         self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"))
+
+    def _relook_due(self, now_mono: float) -> None:
+        """The arbiter's ``before_context`` (c-relook 2.4, Codex impl round 1 P1-1, P2-1): after this cycle's console
+        requests and before its mission requests are queued, a waiting move whose 5 s are over is judged again -- the
+        record, the observation it was bound to, no submit of the person's in this cycle, the lease live, the stand
+        and camera -- then B's own clean latch is rearmed and the move submitted into this very queue."""
+        rl, rec_, a, core = self._relook, self.recognition, self.link.a, self.core
+        if rl is None or rl.get("state") != "waiting" or not rl.get("due") or not self._relook_open():
+            return
+        now_ns = int(self.clock())
+        why = self._relook_why(rl, now_ns)
+        o, h = rec_.observe, rec_.handoff
+        if why is None and (o is None or o.get("observe_id") != rl["observe_id"] or rec_.busy()):
+            why = "observed_again"
+        if why is None and (core.commands.status in self.MISSION_ACTIVE or any(
+                p.get("kind") in ("mission_submit", "mission_resume") and not p.get("settled") for p in a.pending)):
+            why = "mission_submitted"
+        if why is None and not self._lease_valid(now_ns):
+            why = "lease_lost"
+        if why is None and (h is None or int(h["b_register_serial"]) != int(rl["serial"])):
+            why = "handoff_gone"
+        if why is None and rec_.s.mount_now() != rl["mount"]:
+            why = "mount_changed"
+        if why is None and not rec_.token_ok(rl["token"], now_ns):
+            why = "camera_changed"
+        if why is not None:
+            self._relook_person(rl, why)
+            return
+        if a.mode == "STOPPED":
+            if not (self.permit.state == ra.LATCHED and self._clean_end_stops == a.stops):
+                self._relook_person(rl, "latched")  # latched by more than B's own clean end (design round 2 P1-1)
+                return
+            why = a.internal_rearm(float(now_mono))
+            if why is not None:
+                self._relook_person(rl, f"rearm:{why}")
+                return
+        rid = f"relook-{rl['serial']}-{rl['moves'] + 1}-{secrets.token_hex(3)}"
+        why = a.internal_submit(rid, rl["pallet_id"], rl["auth"]["destination_id"], int(core.targets.revision),
+                                int(rl["serial"]), float(now_mono))
+        if why is not None:
+            self._relook_person(rl, f"submit:{why}")
+            return
+        rl.update(state="submitted", request_id=rid, stand_odom_rear=[float(v) for v in h["end_odom_rear"]],
+                  handoff_gen=int(rec_.handoff_gen), since_ns=now_ns)
+        self._relook_note(rl, "submitted", step_m=rl["step_m"], request_id=rid)
 
     def _relook_verdict(self, o: dict, now_ns: int) -> str | None:
         """None when the ended observation is one to look at again (design 2.1); "read" when it read the pallet; else
@@ -5032,7 +5095,8 @@ class RealLoop:
             t, now_ns / 1e9, feedback, {"submit_refusal": refusal, "clear_for_submit": True,
                                         "localization_ok": True, "start_blocked": self._start_blocked()}, collect=lambda: self._collect(now_ns, t, rec),
             submit_check=(lambda q: self._operating_submit_refusal(q, now_ns)) if self.operating else None,
-            submit_first=None if self.recognition is None else self._recognition_submit_refusal)
+            submit_first=None if self.recognition is None else self._recognition_submit_refusal,
+            submit_own=self._relook_submit_ready if self._relook_open() else None)
         self._submit_warnings(t)  # refusal bundle 2 (plan 2.1): on the mission the apply accepted
         if self._stop_kind != "none" and core.commands.status == "accepted":
             # a stop (the operator lost included) ends a preparation in ``commands.apply``; one still waiting for its
@@ -5234,6 +5298,8 @@ class RealLoop:
             out["b_preview"], out["b_preview_area"] = prev["hash"], list(prev["area"])
         if stage == "B":
             out["b_key"] = msg.get("b_key")
+            # c-relook (Codex impl round 1 P2-2): the console showed and the operator confirmed the relook moves
+            out["relook"] = bool(msg.get("relook") is True and self._relook_open())
         return out
 
     def _b_confirm_refusal(self, msg, binding) -> str | None:
@@ -5309,7 +5375,9 @@ class RealLoop:
             return {**base, "refusal": got}
         return {**base, "hull": list(got["hull"]), "area": list(got["area"]), "stand": list(got["stand"]),
                 "key": got["key"], "warnings": list(got.get("warnings", [])),
-                "stand_moved_back_m": float(got.get("stand_moved_back_m", 0.0))}
+                "stand_moved_back_m": float(got.get("stand_moved_back_m", 0.0)),
+                # c-relook 2.2: the confirmation's scope names the relook moves the vehicle may make by itself
+                **({"relook": True} if self._relook_open() else {})}
 
     def _d5_moved(self, lift, broken: bool = False) -> bool:
         """This odometry pose and this lift against the baseline the D5 confirmation was used at, and the range of the
@@ -6080,7 +6148,7 @@ class RealLoop:
                             "start_rear": None if start_ref_ is None else list(start_ref_),
                             "c": {k: v for k, v in c_in_.items() if k not in ("warnings", "judge")},
                             "warnings": list(c_in_["warnings"])})
-            if kind_ == "B" and relook_ is None and self._relook_open():
+            if kind_ == "B" and relook_ is None and self._relook_open() and (used_ or {}).get("relook"):
                 self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
             if kind_ == "B":
                 self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,

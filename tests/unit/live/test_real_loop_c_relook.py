@@ -275,3 +275,85 @@ def c_at_stand(r, ticks):
     reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
     assert reply["t"] == "ack", reply
     r.tick(ticks)
+
+
+# --- Codex c-relook impl round 1 ---------------------------------------------------------------------------------------
+def test_a_persons_observation_in_the_cycle_the_move_falls_due_comes_first():
+    """P1-1: the rearm and the submit wait for the cycle's console requests -- the person's C taken in that very cycle
+    cancels the move, nothing rearmed or submitted."""
+    def due_with_a_look(r, rl):
+        if rl is not None and rl.get("state") == "waiting" and not getattr(r, "looked_", False):
+            r.looked_ = True
+            rl["since_ns"] -= int(10e9)  # the 5 s over in the next cycle
+            r.say("recognize", stage="C", pallet_id=PID)
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=due_with_a_look)
+    assert end["state"] == "person" and end["why"] == "observed_again", end
+    assert r.arbiter.mode == "STOPPED" and not [e for e in asked(r) if e["state"] == "submitted"]
+
+
+def test_the_stand_lost_before_the_first_drive_ends_the_move_before_it_moves():
+    """P1-2: the handoff the move was submitted from gone before its first byte -- the gate refuses, nothing moves."""
+    def drop_stand(r, rl):
+        if rl is not None and rl.get("state") == "moving" and not getattr(r, "dropped_", False):
+            r.dropped_ = True
+            r.x0_ = float(r.loop.odom_pose[0])
+            r.loop.recognition.invalidate_handoff("test")
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=drop_stand)
+    assert end["state"] == "person" and end["why"].startswith("move_ended:"), end
+    assert abs(float(r.loop.odom_pose[0]) - r.x0_) < 0.005
+
+
+def test_a_camera_lost_while_it_waits_goes_to_the_person():
+    """P1-3: the camera the C was observed with is checked before the submit (and again at the gate)."""
+    def lose_camera(r, rl):
+        if rl is not None and rl.get("state") == "waiting":
+            r.ring.valid = False
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=lose_camera)
+    assert end["state"] == "person" and end["why"] == "camera_changed", end
+    assert r.arbiter.mode == "STOPPED"
+
+
+def test_a_camera_lost_after_the_submit_refuses_the_first_drive():
+    def lose_camera(r, rl):
+        if rl is not None and rl.get("state") == "moving" and not getattr(r, "lost_", False):
+            r.lost_ = True
+            r.x0_ = float(r.loop.odom_pose[0])
+            r.ring.valid = False
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=lose_camera)
+    assert end["state"] == "person" and end["why"].startswith("move_ended:"), end
+    assert abs(float(r.loop.odom_pose[0]) - r.x0_) < 0.005
+
+
+def test_a_lease_gone_when_the_move_falls_due_rearms_nothing():
+    """P2-1: the lease is judged live before B's latch is rearmed."""
+    def lease_gone(r, rl):
+        if rl is not None and rl.get("state") == "waiting":
+            r.loop._lease_valid = lambda ns: False  # noqa: SLF001
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=lease_gone)
+    assert end["state"] == "person" and end["why"] == "lease_lost", end
+    assert r.arbiter.mode == "STOPPED"
+
+
+def test_a_b_confirmed_without_the_relook_scope_binds_no_relook():
+    """P2-2: the relook moves are part of what the operator confirms; a B confirmation without them binds none."""
+    from test_real_loop_b_mission import b_rig, confirm, ended, run_until
+    from test_real_loop_recognition import b_registered, submit_
+
+    r = b_rig(rig_kw=RELOOK_ON)
+    reg = b_registered(r)
+    assert r.loop.real_status(r.now)["b_confirm"]["relook"] is True
+    confirm(r, reg, relook=False)
+    reply = submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])
+    assert reply["t"] == "ack", reply
+    run_until(r, lambda: ended(r))
+    assert r.loop._relook is None  # noqa: SLF001

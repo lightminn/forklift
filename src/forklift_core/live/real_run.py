@@ -2504,8 +2504,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                        getattr(core, "hold_mission_id", None) if tracker.mode == "holding" else None,
                                        box["loop"].hold_limit_now()),
             snapshot=snapshot_view,
-            operator_start_ok=lambda n: box["loop"].operator_start_ok(
-                n, None if arbiter.lease is None else arbiter.lease.lease_id),
+            operator_start_ok=lambda n: box["loop"].operator_start.ok(
+                None if arbiter.lease is None else arbiter.lease.lease_id),
             core_refusal=lambda n: real_auto_refusal(core.safety_state(None)),
             mission_gen=lambda n: core.commands.mission_id,
             imu_unqualified=(lambda n: True) if imu_unqualified else None)

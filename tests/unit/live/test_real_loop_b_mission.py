@@ -25,6 +25,8 @@ def confirm(r, reg, **extra):
     st = r.loop.real_status(r.now)
     bc = st["b_confirm"]
     assert bc and bc["pallet_id"] == PID and isinstance(bc["key"], str), bc
+    if bc.get("relook") is True:  # c-relook 2.2: as the console, the shown relook moves are confirmed with it
+        extra.setdefault("relook", True)
     ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
                 register_serial=reg["register_serial"], still_serial=st["still_serial"], b_key=bc["key"], **extra)
     assert ok["t"] == "ack" and ok["scope"] == "approach", ok

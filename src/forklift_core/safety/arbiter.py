@@ -243,6 +243,9 @@ class Arbiter:
         # 10b-1 (Codex round 1 P1-1): (msg) -> refusal reason or None, a submit judged at receipt (recognition on)
         self.submit_admit = None
         self.internal_replies: list = []  # the loop's own submits' answers (c-relook), taken by the loop
+        # (now) -> None, called at mission_context's start: after the cycle's console requests, before the mission's
+        # are queued (c-relook: the loop's own submit judged after a person's request of the same cycle)
+        self.before_context = None
         self.on_rearmed = None
         # docs/design/2026-11-19-real-loop.md 2.1 (the real executor; None: unused): stop_evidence(now) -> (fresh,
         # standing) read inside observe() when config.external_stop; on_disarm(now) told of every DISARM taken
@@ -1119,6 +1122,8 @@ class Arbiter:
         """After the messages: queue the mission requests still valid (a boundary since they arrived refuses them
         stale_control) and return the stop kind to give the mission. ``none`` replaces ``controlled`` only when a
         queued submit or resume can be taken by the lifecycle as it stands (B5)."""
+        if self.before_context is not None:
+            self.before_context(now_mono)
         status = self.mission.status if self.mission is not None else "idle"
         self.provisional_auto = False
         self._context_gen = self.control_gen

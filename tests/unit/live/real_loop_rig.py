@@ -556,7 +556,7 @@ class Rig:
             slam=lambda n: ra.SlamView(self.tracker.mode, n, float(getattr(self.tracker, "hold_travel_m", 0.0)),
                                        core.commands.mission_gen, loop_box["loop"].hold_limit_now()),
             snapshot=snapshot_view,
-            operator_start_ok=(lambda n: self.loop.operator_start_ok(n, self.lease)) if real_requests
+            operator_start_ok=(lambda n: self.loop.operator_start.ok(self.lease)) if real_requests
             else (lambda n: True), core_refusal=lambda n: real_auto_refusal(core.safety_state(None)),
             mission_gen=lambda n: core.commands.mission_gen,
             imu_unqualified=(lambda n: True) if imu_unqualified else None)  # U3a: as the operating assembly gives it
