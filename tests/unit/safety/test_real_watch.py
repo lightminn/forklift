@@ -42,8 +42,8 @@ def test_config_values_carry_provenance_and_are_provisional():
     raw = yaml.safe_load((REPO / "config" / "real" / "safety_watch.yaml").read_text())
     for part in ("current", "wheel", "tilt"):
         assert raw[part]["provenance"]["measured"] is False and raw[part]["provenance"]["until"]
-    # 3.8 A (user 2026-12-08); the steering M not watched here (null: its 10 A firmware FAULT only)
-    assert CFG.current_limit_a == (3.8, 3.8, math.inf, 3.8) and CFG.current_hold_s == 0.5
+    # 3.8 A (user 2026-12-08); the steering M not watched here (null: its 10 A firmware FAULT only); the lift H 8.0 (user 2026-12-21)
+    assert CFG.current_limit_a == (3.8, 3.8, math.inf, 8.0) and CFG.current_hold_s == 0.5
 
 
 def test_normal_driving_never_trips():
