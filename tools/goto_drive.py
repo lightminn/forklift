@@ -98,9 +98,9 @@ def backing_refused_unseen(events) -> bool:
     behind the truck: the 180 deg LiDAR does not see there; 2026-12-22 HIL: the final correction planned in reverse,
     refused every time 0.10 m behind the outline, the truck left 0.18-0.24 m off)."""
     for e in reversed(events or []):
-        if e.get("event") != "permit_blocked":
+        if e.get("event") != "stalled":
             continue
-        pm = e.get("permit") or {}
+        pm = e.get("permit") or {}  # the permit as it held at the stall itself (Codex E r5 P2-2), not the first block
         return pm.get("direction") == -1 and pm.get("blocked") == "unknown"
     return False
 
@@ -484,7 +484,12 @@ class GotoClient:
         standing look inside the promise, never on the encoders' dead reckoning alone (Codex E r4 P1-1: wheels that
         slipped report a path the truck did not make); else failed with the last leg's end."""
         st = await self.look("goal")
-        got = arrival(self.belief.pose(self.state()), target, has_heading, leg_end) if st == "accepted" else None
+        s = self.state()
+        if not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
+            return "stopped", "left_teleop", None
+        if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
+            return "failed", "lost", None  # the main loop's own loss rule (Codex E r5 P2-3)
+        got = arrival(self.belief.pose(s), target, has_heading, leg_end) if st == "accepted" else None
         if got is not None:
             return got[0], None, got[1]
         return "failed", str(leg_end), None
@@ -589,6 +594,9 @@ class GotoClient:
         while end is None and p.closed_code is None:
             st = await self.look("goal")
             s = self.state()
+            if last_leg_end is not None and not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
+                end, reason = "stopped", "left_teleop"
+                break
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
             if got is not None:
@@ -603,6 +611,11 @@ class GotoClient:
             plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
                 Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, planner, occupancy=self.grid,
                 deadline=time.monotonic() + self.args.plan_s))
+            if (plan is None or not plan.success) and planner is not self.planner:
+                # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1)
+                plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
+                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=self.grid,
+                    deadline=time.monotonic() + self.args.plan_s))
             if plan is None or not plan.success:
                 end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"
                 break

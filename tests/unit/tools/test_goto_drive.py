@@ -170,28 +170,36 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
 
     t = (3.6, -1.2, 0.0)
 
-    def client(look, pose):
+    def client(look, pose, control=True, refused=0):
         async def look_(why):
             return look
 
-        return SimpleNamespace(look=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose))
+        return SimpleNamespace(look=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
+                               in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0)
 
     end = lambda c, leg="stalled": asyncio.run(gd.GotoClient.fail_limit_end(c, t, False, leg))  # noqa: E731
     assert end(client("accepted", (3.7, -1.28, 0.0))) == ("arrived", None, "short")
     assert end(client("no_scans", (3.7, -1.28, 0.0))) == ("failed", "stalled", None)  # no fresh look: not arrived
     assert end(client("accepted", (3.8, -1.3, 0.0))) == ("failed", "stalled", None)  # outside the promise
     assert end(client("accepted", (3.7, -1.28, 0.0)), "steer_timeout") == ("failed", "steer_timeout", None)
+    # a STOP during the look, and the third refusal in a row: the main loop's rules (Codex E r5 P2-3/4)
+    assert end(client("accepted", (3.7, -1.28, 0.0), control=False)) == ("stopped", "left_teleop", None)
+    assert end(client("refused", (3.7, -1.28, 0.0), refused=3)) == ("failed", "lost", None)
 
 
 def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal():
     """2026-12-22 HIL: the last correction planned in reverse, refused every time on the cells behind the truck the
     LiDAR never sees -- the next plans of the goal cost reverse at REVERSE_AVOID_PENALTY."""
-    back = {"event": "permit_blocked", "permit": {"direction": -1, "blocked": "unknown"}}
-    ahead = {"event": "permit_blocked", "permit": {"direction": 1, "blocked": "unknown"}}
-    wall = {"event": "permit_blocked", "permit": {"direction": -1, "blocked": "occupied"}}
-    assert gd.backing_refused_unseen([{"event": "departed"}, back, {"event": "stalled"}])
-    assert not gd.backing_refused_unseen([back, ahead, {"event": "stalled"}])  # the last block counts
-    assert not gd.backing_refused_unseen([wall]) and not gd.backing_refused_unseen([])
+    def ev(kind, d, why):
+        return {"event": kind, "permit": {"direction": d, "blocked": why}}
+
+    assert gd.backing_refused_unseen([{"event": "departed"}, ev("permit_blocked", -1, "unknown"),
+                                      ev("stalled", -1, "unknown")])
+    # the permit at the stall itself, not the first block (Codex E r5 P2-2)
+    assert not gd.backing_refused_unseen([ev("permit_blocked", -1, "unknown"), ev("stalled", 1, "occupied")])
+    assert gd.backing_refused_unseen([ev("permit_blocked", 1, "occupied"), ev("stalled", -1, "unknown")])
+    assert not gd.backing_refused_unseen([ev("stalled", -1, "occupied")]) and not gd.backing_refused_unseen([])
+    assert not gd.backing_refused_unseen([ev("permit_blocked", -1, "unknown")])  # no stall: nothing
     from forklift_core.planning.hybrid_astar import PlannerConfig
     import dataclasses
 
