@@ -137,6 +137,7 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                "endpoint_stop_t", "withdraw_length_m", "settled_at", "placed_pallet", "lower_nudge", "withdraw_guard",
                "_moving_carry",
                "mission_kind", "b_plan",  # 10b-2: the adopted mission's kind and B's plan values
+               "b_replanned",  # 3b-1: a B stop replan taken (the transmit sweep's area)
                "c_plan",  # 10b-3b: C's frozen region and plan inputs
                "_end_miss")  # refusal bundle 4: the A / C final heading miss latch
 

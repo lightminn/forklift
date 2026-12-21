@@ -709,6 +709,9 @@ class RealLoop:
         self.stand_since_ns: int | None = None  # the MCU sample stand, no SLAM term (design 6, 3)
         # transport plan PR-a 3: the cusp stall being stood out (its first zero frame written, the stand after it)
         self._cusp_wait: dict | None = None
+        # 3b-1 (docs/design/2026-12-22-b-stop-replan-late-hold.md 2.10): B off its path, held as one stop until a new
+        # approach tracker or the mission's end
+        self._b_off_stop: dict | None = None
         self._cusp_obstacle = False  # this tick's obstacle-side stand, read by the cusp release (follow-up r1 P2-1)
         self._stop_clock: list | None = None  # PR-b 4+0: the plan wait a monitor stop opened (the work clock stands)
         self._followed_ns: int | None = None  # PR-b 4+0: the tick whose follow ran (a stall withdrawn only on it)
@@ -2341,8 +2344,10 @@ class RealLoop:
             return "b_sweep_bound"
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
+        # 3b-1 (Codex design round 2 P1-2): once a stop replan was taken, the confirmed area alone -- the preview's grown
+        # area was confirmed for the first path only
         area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
-                                              else b["area"])))
+                                              and not self.core.b_replanned else b["area"])))
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
                                   Rectangle(*(float(x) for x in b["hull"])), area, speed_mps=v, **self._b_stop_model())
 
@@ -2884,6 +2889,31 @@ class RealLoop:
         self._handoff_span = {"pose": end, "lo": lift, "hi": lift, "bad": lift is None or not math.isfinite(lift)}
         self._b_done = None
         self._emit({"t": "b_handoff", **rec_.handoff})
+
+    def _b_off_watch(self, t: float, rear) -> None:
+        """3b-1 (design 2.1, 2.9, 2.10): with ``real_b_stop_replan`` B off its path is held as one stop -- the wheels 0,
+        the 5 s stand, then the core's stop replan -- from the tick it is first seen until a new approach tracker or
+        the mission's end; never while the first moving DRIVE is unproven (its own end goes first) or without a
+        replan left (it ends ``b_off_path`` at once, as before)."""
+        core = self.core
+        st = self._b_off_stop
+        tracker = core.trackers.get("approach")
+        if st is not None and (st["gen"] != core.commands.mission_gen or core.ms.phase != "approach"
+                               or st["tracker"] != id(tracker)):
+            st = self._b_off_stop = None
+        fd = self._first_drive
+        if (st is not None or core.mission_kind != "B" or core.ms.phase != "approach" or self.frozen is None
+                or self.frozen.kind != "B" or tracker is None or not core.b_replan_open()
+                or (fd is not None and not fd["proven"] and fd["mission_id"] == core.commands.mission_id)
+                or not core.stop_replans_left("approach", core.hooks.rear()) or not self._b_off_path(rear)):
+            return
+        from forklift_core.planning import b_approach as ba
+
+        ct, hd = ba.path_deviation(np.asarray(core.paths["approach"].poses, float), tuple(float(v) for v in rear))
+        self._b_off_stop = {"phase": "approach", "leg": int(tracker.leg_index), "t": float(t), "reason": "b_off_path",
+                            "failure": None, "remaining_m": float(tracker.remaining_to_goal_m()),
+                            "position_error_m": float(ct), "yaw_error_rad": float(hd),
+                            "gen": core.commands.mission_gen, "tracker": id(tracker)}
 
     def _b_off_path(self, rear) -> bool:
         from forklift_core.planning import b_approach as ba
@@ -5419,7 +5449,7 @@ class RealLoop:
         ``continued`` and the next leg; refused: the stand runs on to the end as before. Each stop's warning has its
         own key (Codex round 1 P3)."""
         monitor = self.core.hooks.cusp_monitor()
-        stop = getattr(monitor, "stop", None)
+        stop = getattr(monitor, "stop", None) or self._b_off_stop
         w = self._cusp_wait
         released_now = False
         if w is not None and w.get("asked") and not w.get("decided"):
@@ -5468,7 +5498,8 @@ class RealLoop:
         if w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9:
             # PR-b 4+0: the stop's warning, then a replan from the measured pose when the core takes it on (budget,
             # stage, option); otherwise the mission ends with it as before
-            kind_ = {"off_path": "cross_track_off", "stalled": "mid_leg_stall"}.get(stop["reason"], "cusp_off_tolerance")
+            kind_ = {"off_path": "cross_track_off", "stalled": "mid_leg_stall",
+                     "b_off_path": "b_off_path"}.get(stop["reason"], "cusp_off_tolerance")
             values_ = {k: stop[k] for k in (
                 "phase", "leg", "reason", "failure", "remaining_m", "position_error_m", "yaw_error_rad")}
             if stop.get("end_hold"):
@@ -5927,6 +5958,7 @@ class RealLoop:
                 self._emergency(now_ns, "unsupported:scene_raised")
                 return
             tracking, cusp_hold = follow_.tracking, follow_.cusp_hold
+            self._b_off_watch(t, rear)  # 3b-1: before the command, which the off tracker may fail
             cusp_wait_ = self._cusp_stand(now_ns, t)
             if cusp_wait_ is not None:
                 # PR-a 3: a cusp stall stands -- no stall branch, command or arrival this tick (the core's command
