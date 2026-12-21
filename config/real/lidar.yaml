@@ -1,11 +1,10 @@
 # The real A2M12's one source for its mount, self mask and timing bounds (PR 7 design 4, 7a-1).
 # Read by the observe run's scan conversion and by the teleop bridge when --lidar-mount / --lidar-mask are not given.
-# Every value is provisional until measured (S7): mount.measured: false and timing.basis: null keep it out of
-# operating use.
+# The mount is measured (2026-12-21). The timing bound is not: timing.basis: null keeps it out of operating use.
 mount:
-  xyz: [0.22, 0.0, 1.05]   # rear-axle frame, metres -- the model's nominal (Isaac base_link (-0.12, 0, 1.05)), unmeasured
-  yaw_deg: 0.0
-  measured: false
+  xyz: [0.21, 0.0, 1.05]   # rear-axle frame, metres -- by tape on the truck, 2026-12-21 (z: the laser above the floor)
+  yaw_deg: 180.0           # the A2M12 sits turned round: its 0 deg points to the rear (user, 2026-12-21)
+  measured: true
 self_mask_deg: []          # sensor-frame angle intervals [a, b] (degrees, -180..180) the truck's own body hides
 height_band:
   max_tilt_deg: 1.0        # same values as obstacle_layer_real.yaml bridge: (limit_m = band_half_m / sin(tilt))

@@ -138,12 +138,12 @@ static drive_config make(void)
     /* Lift L2a-2 (plan 3): DEGRADE L1 lowering of a lift its sensor cut -- 0.06 duty (a board constant), one press at
        most 3 s, stopped on the homing's bottom current (FW_LIFT_HOME_BOTTOM_MA_MIN, provisional) held 100 ms or on a
        valid count that moves at most 8 over 200 ms from 300 ms into the press. Raising (plan 2026-12-17): 0.15 duty
-       unless the DRIVE gives its own, at most 0.5 (provisional: no duty has lifted these forks yet), the same 3 s, no
-       current stop */
+       unless the DRIVE gives its own, up to 1.0 (user 2026-12-21: this motor ran straight off the battery; a stall
+       at 0.8 or more may pull the battery to the input protection's 10.41 V), the same 3 s, no current stop */
     c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u,
                                        .bottom_a = (float)FW_LIFT_HOME_BOTTOM_MA_MIN / 1000.0f, .bottom_ms = 100u,
                                        .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u,
-                                       .raise_duty = 0.15f, .duty_max = 0.5f, .sign = 1};
+                                       .raise_duty = 0.15f, .duty_max = 1.0f, .sign = 1};
 #if !defined(FW_CORE_LIFT_MULTITURN)
     c.lift_lower.sign = FW_LIFT_DUTY_SIGN; /* duty_sign[H] stays +1 on this image: the sign goes to the press alone */
 #endif
@@ -194,8 +194,8 @@ static drive_config make(void)
     c.wheel_duty_slew_per_s = 2.0f; /* S1/S3 실측 대기 */
     /* Encoder fault detection (plan 3.3). The jump bound and the physical maximum are vehicle.yaml's
        encoder_jump_limit (2026-12-02 bench: L duty 1.0 unloaded, 13 V equivalent x 1.25); the gap limit
-       is derived so the largest real step inside it stays unambiguous: 0.014 s x 21.3 rad/s x 327680 / 2pi
-       = 15551 <= 16383 (the 15 rad/s / 20 ms pair was under the measured 15.7 rad/s). */
+       is derived so the largest real step inside it stays unambiguous: 0.014 s x 17.01 rad/s x 409600 / 2pi
+       = 15525 <= 16383 (the 15 rad/s / 20 ms pair was under the measured 15.7 rad/s). */
     c.enc_gap_max_us = FW_ENC_GAP_MAX_US;
     c.enc_phys_max_rad_s = FW_ENC_JUMP_RAD_S;
     c.enc_jump_rad_s = FW_ENC_JUMP_RAD_S;
