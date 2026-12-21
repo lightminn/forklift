@@ -206,6 +206,20 @@ def _attempt(run, base: Path, browser: Path | None = None) -> dict:  # noqa: F81
     client_path, page_path = base / "goto_drive.json", base / "page.json"
     cycle = r.b.cycle
 
+    gc_runs = []  # the demo's whole collections and any over 5 ms: (generation, ms, thread) -- none inside a cycle
+    import gc
+
+    def gc_seen(phase, info, t0={}):
+        if phase == "start":
+            t0["t"] = time.monotonic_ns()
+        elif "t" in t0:
+            ms = (time.monotonic_ns() - t0.pop("t")) / 1e6
+            if info["generation"] == 2 or ms > 5.0:
+                gc_runs.append((info["generation"], round(ms, 1), threading.current_thread().name))
+
+    if browser is not None:
+        gc.callbacks.append(gc_seen)
+
     def recorded(now_ns):
         t0 = time.monotonic_ns()
         rec = cycle(now_ns)
@@ -268,6 +282,8 @@ def _attempt(run, base: Path, browser: Path | None = None) -> dict:  # noqa: F81
                 page_out, _ = page.communicate()
         final_truth = truth.now()
     finally:
+        if gc_seen in gc.callbacks:
+            gc.callbacks.remove(gc_seen)
         for proc in (client, page):
             if proc is None:
                 continue
@@ -292,7 +308,8 @@ def _attempt(run, base: Path, browser: Path | None = None) -> dict:  # noqa: F81
             "truth": final_truth, "truth_rows": truth.rows, "mcu_stops": mcu_stops, "strict": strict_seen,
             "permit": permit_seen,
             "goto_events": list(goto.events), "client_out": out[-3000:],
-            "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)}}
+            "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)},
+            "gc": gc_runs}
 
 
 def _stalled(a: dict) -> bool:
@@ -357,7 +374,7 @@ def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
     x, y, yaw = a["truth"]
     summary = {"truth_end": [x, y, yaw], "goals": goals, "events": a["goto_events"], "strict": a["strict"],
                "mcu_stops": a["mcu_stops"], "timing": a["timing"],
-               "client_out": a["client_out"].decode("utf-8", "replace")}
+               "client_out": a["client_out"].decode("utf-8", "replace"), "gc": a["gc"]}
     recs = a["r"].recs
     first_stop = next((i for i, rec in enumerate(recs) if rec.get("mcu_mode") == "STOPPING" or rec.get("stop")), None)
     keep = ("cycle_gap_ms", "teleop_age_ms", "teleop_left_ms", "teleop_client", "stop", "disarm", "phase", "refused",
