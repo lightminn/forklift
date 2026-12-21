@@ -26,9 +26,12 @@ wheel_counts:
 
 wheel_radius:
   # Effective rolling radius per side; null = the chassis model's nominal radius (provisional).
-  left: null
-  right: null
-  provenance: {source: chassis_model_nominal, measured: false, until: S8}
+  # 2026-12-21: 0.127 on both sides from two taped straight runs (3.545 m and 2.41 m; 0.1266-0.1273, about 1 %), by hand
+  # and not by real_calibrate (it wants three runs taped between markers): docs/validation/2026-12-21-wheel-radius.md.
+  # One value for both sides (lead): the loose steering linkage turned the truck, so left/right waits for its repair.
+  left: 0.127
+  right: 0.127
+  provenance: {source: hand_tape_2_runs_2026-12-21, measured: true, until: straight_runs_after_linkage_repair}
 
 steering_map:
   # The MCU steers the mechanism angle q (mcu-link DRIVE/STATE steering_rad, the KTH7801 axis after

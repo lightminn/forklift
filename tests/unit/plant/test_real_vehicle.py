@@ -57,7 +57,7 @@ def test_repository_config_resolves_the_chassis_model_and_the_user_estimate():
     assert c.counts_per_wheel_rev == pytest.approx((409600.0, 409600.0))
     assert c.wheelbase_m == pytest.approx(0.66)
     assert c.track_m == pytest.approx(0.53)
-    assert c.wheel_radius_m == (0.125, 0.125)
+    assert c.wheel_radius_m == (0.127, 0.127)  # S8, two taped runs (docs/validation/2026-12-21-wheel-radius.md)
     assert c.wheel_rate_limit_rad_s == 8.0
     # 2026-12-08 truck (user): a table to +-45 deg so the teleop reaches the mechanism ends, tan(q) / 0.66; AUTO keeps
     # the old map's command range through steering_control.auto_curvature_inv_m (the inner wheel at the model's 15 deg)
