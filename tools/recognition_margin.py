@@ -2,7 +2,9 @@
 """How far the bundled pallet's recognition carries before it refuses (plan docs/plans/2026-12-21-recognition-start-over-refusal.md).
 
   recognition_margin.py mount [--frames F]    recorded depth read with the stated floor wrong by each of ERRORS
-  recognition_margin.py windows [--frames F]  C's own decision over 15 frames in a row
+  recognition_margin.py windows [--frames F]  C's vote and blocked reads over 15 frames in a row; there is no B look
+                                              here, so the window stands on the reads' own median and neither B's
+                                              search window nor the placement range is tried
   recognition_margin.py scenes [--limit N]    tools/bundled_scenes.py's dev scenes under the same errors
 
 F: the committed fixture (default), a folder of ``set_*.npy`` with ``device.json``, or a recording folder of
@@ -179,20 +181,26 @@ def mount(frames: Frames, *, per_set: int | None = None, errors=ERRORS, jobs: in
 def _window(task):
     name, zs, k, scale = task
     sp, cfg = _setup()
-    reads = []
+    reads, unknown = [], 0
     for z in zs:
         d = metres(z, scale)
         ref = reference_mount(d, k)
         if ref is not None:
             reads.append(bd.read_frame(scene(d, k, *ref), sp, stage="C", params=cfg["params"], b_openings_through=True))
+        else:
+            unknown += 1
+    hard = set(bd.HARD_REASONS) - {"opening_blocked"}
     near = [e for r in reads for e in r.entries if not e.evidence_only and abs(e.y) < NEAR_Y_M
-            and set(e.reasons) <= {"opening_blocked"}]
+            and not set(e.reasons) & hard]
     if not near:
         return name, None
     seed = np.median([(e.x, e.y, e.yaw) for e in near], axis=0)
-    dec = bd.c_decide(reads, tuple(float(v) for v in seed), (0.10, 10.0), cfg["decision"], frames_wanted=len(zs))
+    dec = bd.c_decide(reads, tuple(float(v) for v in seed), (0.10, 10.0), cfg["decision"], frames_wanted=WINDOW)
+    refused = dec.status != "c_result" or bool(dec.blocked)
     return name, {"status": dec.status, "votes": dec.votes, "blocked": dec.blocked, "flags": list(dec.flags),
-                  "refused": dec.status != "c_result" or bool(dec.blocked)}
+                  "frames": len(zs), "no_reference_floor": unknown,
+                  # a frame left out may have been the one that refuses
+                  "refused": True if refused else None if unknown else False}
 
 
 def windows(frames: Frames, *, jobs: int = 4) -> dict:
