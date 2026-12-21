@@ -301,8 +301,8 @@ def test_the_calibration_policy_hash_is_the_one_gather_binds():
     data = (REAL / "lidar.yaml").read_bytes()
     sha = rp.no_return_policy_sha256_of(data, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml")
     assert sha is not None and sha == f.no_return_policy_sha256
-    assert data.count(b"  xyz: [0.22, 0.0, 1.05]") == 1
-    moved = data.replace(b"  xyz: [0.22, 0.0, 1.05]", b"  xyz: [0.30, 0.05, 1.05]")
+    assert data.count(b"  xyz: [0.21, 0.0, 1.05]") == 1
+    moved = data.replace(b"  xyz: [0.21, 0.0, 1.05]", b"  xyz: [0.30, 0.05, 1.05]")
     assert rp.no_return_policy_sha256_of(moved, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") != sha
     assert rp.no_return_policy_sha256_of(b"[", REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") is None
 
