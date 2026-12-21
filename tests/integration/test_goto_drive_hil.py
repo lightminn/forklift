@@ -34,6 +34,8 @@ from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped 
 from test_teleop_bridge import bscan_t, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
 
 import rt_evidence  # noqa: E402
+sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
+import drive_map_fixture as fx  # noqa: E402
 
 TOKEN = "hil-goto-token-0123456789abcdef"  # this test's own; the bridge makes a random one
 RES = 0.05
@@ -156,8 +158,9 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     map_id = write_bundle(base / "bundle")
     off = teleop_site_map.rear_offset_from(tb.VEHICLE_YAML)
     drive_map = base / "drive_map.json"
-    drive_map.write_text(json.dumps({"format": "drive_map/1", "bundle": "bundle", "map_id": map_id, "zone": ZONE,
-                                     "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))}))
+    drive_map.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "bundle", "map_id": map_id,
+                                             "zone": ZONE, "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))},
+                                            base)))
     link = sl.load()
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)

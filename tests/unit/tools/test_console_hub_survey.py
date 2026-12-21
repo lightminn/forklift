@@ -1,0 +1,238 @@
+"""The console hub's survey -> map -> drive flow (drive-to-spot plan D7, PR-E; tools/hub_survey.py) with fake backends
+(fake_hub_child.py) and a fake build (fake_survey_build.py): the teleop variants and their arguments, the build only
+on a survey closed cleanly, judged by its report, the drive map written under the switch lock, and what a running
+build refuses."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "survey"))
+import drive_map_fixture as fx  # noqa: E402
+from test_console_hub import Rig, ch, run  # noqa: E402
+
+import hub_survey  # noqa: E402
+
+FAKE_BUILD = [sys.executable, str(Path(__file__).with_name("fake_survey_build.py"))]
+
+
+def config(tmp_path, **kw) -> hub_survey.SurveyConfig:
+    root = tmp_path / "bundles"
+    root.mkdir(exist_ok=True)
+    site = tmp_path / "site_record.yaml"
+    site.write_text("kind: site_record/1\n")
+    layout = tmp_path / "site_layout.yaml"
+    layout.write_text("pallets: []\n")
+    return hub_survey.SurveyConfig(root, **dict({"site_record": site, "survey_socket": str(tmp_path / "s2.sock"),
+                                                 "site_layout": layout, "build_cmd": FAKE_BUILD, "build_stop_s": 3.0},
+                                                **kw))
+
+
+def survey_folder(cfg, name="room_s1", ended=True) -> str:
+    folder = Path(cfg.bundle_root) / name
+    folder.mkdir()
+    (folder / "survey.jsonl").write_text("{}\n")
+    if ended:
+        (folder / "ENDED").write_text("")
+    return name
+
+
+@pytest.fixture(autouse=True)
+def ended_marker(monkeypatch):
+    """The survey's clean end (the record's .ok and footer, survey_record.survey_complete) stood in by a file."""
+    monkeypatch.setattr(hub_survey, "survey_complete", lambda p: {} if (Path(p).parent / "ENDED").exists() else None)
+
+
+def teleop_args(hub) -> list | None:
+    line = next((t for t in hub.child.tail if t.startswith("teleop args ")), None)
+    raw = None if line is None else line[len("teleop args "):]
+    return None if raw in (None, "None") else json.loads(raw)
+
+
+async def until(cond, timeout=20.0):
+    end = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < end, "timed out"
+        await asyncio.sleep(0.05)
+
+
+async def wait_args(hub):
+    await until(lambda: hub.child is not None and any(t.startswith("teleop args ") for t in hub.child.tail))
+    return teleop_args(hub)
+
+
+def test_the_survey_variant_starts_the_teleop_console_with_the_hubs_site_and_one_json_list(tmp_path):
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            ok, why = await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"})
+            assert ok, (why, r.hub.failed)
+            args = await wait_args(r.hub)
+            root = str(cfg.bundle_root.resolve())
+            assert args == ["--survey", "room", "--site-record", str(cfg.site_record.resolve()), "--survey-socket",
+                            cfg.survey_socket, "--bundle-root", root]
+            st = r.hub.status()
+            assert st["teleop_variant"] == {"kind": "survey", "name": "room"}
+            assert st["survey"]["drive_map"] == {"ready": False, "problem": "no_drive_map"}
+            ok, _ = await r.hub.switch("teleop")  # a plain request: no variant, no arguments
+            assert ok and await wait_args(r.hub) is None and r.hub.status()["teleop_variant"] is None
+            assert r.hub.status()["previous_variant"] == {"kind": "survey", "name": "room"}
+            ok, _ = await r.hub.revert()  # the previous (mode, variant), not the plain mode
+            assert ok and (await wait_args(r.hub))[:2] == ["--survey", "room"]
+
+    run(go())
+
+
+@pytest.mark.parametrize("to, variant, cfg_kw, why", [
+    ("teleop", {"kind": "survey", "name": "_room"}, {}, "bad_survey_name"),  # the recorder's own name rule
+    ("teleop", {"kind": "survey", "name": "room"}, {"site_layout": None}, "survey_not_configured"),
+    ("teleop", {"kind": "drive"}, {}, "no_drive_map"),
+    ("bench", {"kind": "drive"}, {}, "variant_not_teleop"),
+    ("teleop", {"kind": "fly"}, {}, "unknown_variant"),
+])
+def test_a_variant_that_cannot_start_is_refused_and_changes_nothing(tmp_path, to, variant, cfg_kw, why):
+    cfg = config(tmp_path, **cfg_kw)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            epoch = r.hub.epoch
+            ok, got = await r.hub.switch(to, teleop=variant)
+            assert (ok, got) == (False, why)
+            assert r.hub.epoch == epoch and r.hub.mode == "off" and r.hub.variant is None
+
+    run(go())
+
+
+def test_a_survey_not_ended_is_not_built_and_its_console_keeps_running(tmp_path):
+    """Codex E r1 P1-1: the console's close (SIGTERM) leaves a survey unfinished -- the folder is checked first."""
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            folder = survey_folder(cfg, ended=False)
+            pid = r.hub.child.pid
+            assert await r.hub.survey_build(folder) == (False, "survey_not_ended")
+            assert r.hub.child is not None and r.hub.child.pid == pid and r.hub.mode == "teleop"
+            assert await r.hub.survey_build("../etc") == (False, "bad_survey_folder")
+            assert await r.hub.survey_build("other_s1") == (False, "no_survey_folder")
+
+    run(go())
+
+
+def test_a_build_runs_after_the_console_stops_and_is_judged_by_its_report_not_its_exit_code(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    log = tmp_path / "build.json"
+    monkeypatch.setenv("FAKE_BUILD", "ok")
+    monkeypatch.setenv("FAKE_BUILD_LOG", str(log))
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            folder = survey_folder(cfg)
+            assert await r.hub.survey_build(folder) == (True, None)
+            assert r.hub.mode == "off" and r.hub.child is None
+            await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
+            b = r.hub.status()["survey"]["build"]
+            assert b["exit"] == 5 and b["result"]["drivable"] and b["result"]["map_id"] == fx.MAP
+            assert b["tail"] == ["first mapping", "final mapping"]
+            seen = json.loads(log.read_text())
+            assert seen["argv"] == ["all", str(cfg.bundle_root / folder), "--site-layout", str(cfg.site_layout)]
+            assert seen["venv_py"] == cfg.build_python
+            assert r.hub.status()["previous_variant"] == {"kind": "survey", "name": "room"}
+
+    run(go())
+
+
+@pytest.mark.parametrize("mode, refusal", [("no_map", "mapping_failed"), ("refused", "input_changed")])
+def test_a_build_without_a_drivable_map_shows_its_refusal_and_writes_no_drive_map(tmp_path, monkeypatch, mode,
+                                                                                    refusal):
+    cfg = config(tmp_path)
+    monkeypatch.setenv("FAKE_BUILD", mode)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            folder = survey_folder(cfg)
+            assert await r.hub.survey_build(folder) == (True, None)
+            await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
+            res = r.hub.status()["survey"]["build"]["result"]
+            assert not res["drivable"] and refusal in [x["what"] for x in res["refusals"]]
+            assert await r.hub.drive_mode() == (False, "build_not_drivable")
+            assert not cfg.drive_map.exists() and r.hub.mode == "off"
+
+    run(go())
+
+
+def test_the_drive_mode_writes_the_bound_drive_map_under_the_switch_and_starts_on_it(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    monkeypatch.setenv("FAKE_BUILD", "ok")
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            folder = survey_folder(cfg)
+            assert await r.hub.survey_build(folder) == (True, None)
+            await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
+            stale = r.hub.epoch - 1
+            assert await r.hub.drive_mode(epoch=stale) == (False, "stale_epoch")
+            assert not cfg.drive_map.exists()  # a refused switch writes nothing (Codex E r1 P2-5)
+            ok, why = await r.hub.drive_mode(epoch=r.hub.epoch)
+            assert ok, (why, r.hub.failed)
+            assert await wait_args(r.hub) == ["--drive-map", str(cfg.drive_map.resolve()), "--bundle-root",
+                                              str(cfg.bundle_root.resolve())]
+            st = r.hub.status()
+            assert st["teleop_variant"] == {"kind": "drive"} and st["survey"]["drive_map"]["ready"]
+            meta = json.loads(cfg.drive_map.read_text())
+            assert meta["bundle"] == "room_s1b1" and meta["report"] == "room_s1/site_survey_b1.json"
+            ok, _ = await r.hub.switch("off")
+            assert ok
+            ok, _ = await r.hub.switch("teleop", teleop={"kind": "drive"})  # [이동 모드] on the map already there
+            assert ok and (await wait_args(r.hub))[0] == "--drive-map"
+
+    run(go())
+
+
+def test_a_running_build_refuses_switches_and_flashing_and_the_hubs_stop_ends_its_group(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    monkeypatch.setenv("FAKE_BUILD", "sleep")
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            folder = survey_folder(cfg)
+            assert await r.hub.survey_build(folder) == (True, None)
+            await until(lambda: r.hub.builder.proc is not None)
+            pid = r.hub.builder.proc.pid
+            assert await r.hub.switch("teleop") == (False, "building")
+            assert await r.hub.drive_mode() == (False, "building")
+            assert await r.hub.survey_build(folder) == (False, "building")
+            r.hub.store = object()  # flashing configured: the build refuses it before anything else is read
+            assert await r.hub.flash_start("x", "0" * 64) == (False, "building")
+            r.hub.store = None
+            await r.hub.builder.stop()
+            await until(lambda: not r.hub.builder.busy)
+            assert ch.group_alive(pid) is False
+
+    run(go())
+
+
+def test_the_default_build_command_is_the_python_tool_not_the_runner_script(tmp_path):
+    """Codex E r1 P1-2: real_survey_build.sh is the tool's inner runner; `all` is the Python tool's."""
+    cfg = hub_survey.SurveyConfig(tmp_path, site_record=tmp_path / "r", survey_socket="s", site_layout=tmp_path / "l")
+    b = hub_survey.Builder(cfg, lambda: None, read_bundle=fx.read_bundle)
+    assert b.argv("room_s1") == [sys.executable, str(ch.REPO / "tools" / "real_survey_build.py"), "all",
+                                 str(tmp_path / "room_s1"), "--site-layout", str(tmp_path / "l")]
+    assert cfg.build_python == sys.executable
+
+
+def test_the_hub_cli_turns_the_flow_on_with_a_bundle_root():
+    a = ch.build_parser().parse_args(["--bundle-root", "/b", "--survey-site-record", "/r.yaml", "--survey-socket",
+                                      "/s.sock", "--site-layout", "/l.yaml"])
+    assert (a.bundle_root, a.survey_site_record, a.survey_socket, a.site_layout) == ("/b", "/r.yaml", "/s.sock",
+                                                                                      "/l.yaml")

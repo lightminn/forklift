@@ -16,6 +16,12 @@
 #   CONSOLE_STATE_DIR   the hub's flash job and board record; empty turns flashing off
 #                                                                   (default ~/.local/state/forklift-hub; plan 7)
 #   CONSOLE_FIRMWARE_ROOT  the images tools/hwday/firmware_push.sh puts here  (default ~/hwday/firmware)
+# Survey -> map -> drive (docs/plans/2026-12-22-drive-to-spot.md D7; off while CONSOLE_BUNDLE_ROOT is empty):
+#   CONSOLE_BUNDLE_ROOT        survey folders, builds and drive_map.json; the teleop child is given it too
+#                                                                   (default $SLAM_BUNDLE_ROOT, or empty: off)
+#   CONSOLE_SURVEY_SITE_RECORD the site record a survey copies (site_record/1)              (default none: no survey)
+#   CONSOLE_SURVEY_SOCKET      the second scan adapter's socket the survey binds            (default none: no survey)
+#   CONSOLE_SITE_LAYOUT        the site layout the build reads                              (default none: no survey)
 set -u
 
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/forklift-console/env"
@@ -36,6 +42,7 @@ CONSOLE_PORT="${CONSOLE_PORT:-8765}"
 CONSOLE_CHILD_PORT="${CONSOLE_CHILD_PORT:-8770}"
 CONSOLE_STATE_DIR="${CONSOLE_STATE_DIR-$HOME/.local/state/forklift-hub}"
 CONSOLE_FIRMWARE_ROOT="${CONSOLE_FIRMWARE_ROOT:-$HOME/hwday/firmware}"
+CONSOLE_BUNDLE_ROOT="${CONSOLE_BUNDLE_ROOT-${SLAM_BUNDLE_ROOT:-}}"
 scripts="$HOME/.config"
 
 log() { printf '%s console_run: %s\n' "$(date '+%F %T')" "$*"; }
@@ -56,6 +63,12 @@ args=(tools/console_hub.py --mode "$CONSOLE_MODE" --device "$CONSOLE_DEVICE" --p
       --child-port "$CONSOLE_CHILD_PORT" --web-root console/web)  # under the cd below; the hub resolves it
 if [ -n "$CONSOLE_STATE_DIR" ]; then
   args+=(--state-dir "$CONSOLE_STATE_DIR" --firmware-root "$CONSOLE_FIRMWARE_ROOT")
+fi
+if [ -n "$CONSOLE_BUNDLE_ROOT" ]; then  # one root for the hub and its survey / drive children (Codex E r1 P2-8)
+  args+=(--bundle-root "$CONSOLE_BUNDLE_ROOT")
+  [ -n "${CONSOLE_SURVEY_SITE_RECORD:-}" ] && args+=(--survey-site-record "$CONSOLE_SURVEY_SITE_RECORD")
+  [ -n "${CONSOLE_SURVEY_SOCKET:-}" ] && args+=(--survey-socket "$CONSOLE_SURVEY_SOCKET")
+  [ -n "${CONSOLE_SITE_LAYOUT:-}" ] && args+=(--site-layout "$CONSOLE_SITE_LAYOUT")
 fi
 if [ -x "$scripts/forklift-teleop/teleop_console_run.sh" ]; then
   args+=(--child "teleop=$scripts/forklift-teleop/teleop_console_run.sh")

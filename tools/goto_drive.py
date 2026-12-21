@@ -108,8 +108,9 @@ class Belief:
 def read_drive_map(path) -> dict:
     """``drive_map/1`` JSON (the hub writes it, plan D7): ``bundle`` (the survey bundle folder, relative to the file or
     absolute), ``map_id``, ``zone`` [x0, x1, y0, y1] (the site record's order) and ``start_pose`` (map <- base_link, the build report's)
-    with an optional ``end_pose`` (the survey's last node, the same frame). Checked and returned with ``bundle``
-    resolved; ValueError on anything else."""
+    with an optional ``end_pose`` (the survey's last node, the same frame), bound to the survey report by ``report`` and
+    ``report_sha256`` (``survey.drive_map_file.report_problem``). Checked and returned with ``bundle`` resolved;
+    ValueError on anything else."""
     meta = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(meta, dict) or meta.get("format") != "drive_map/1":
         raise ValueError("not a drive_map/1 file")
@@ -117,7 +118,8 @@ def read_drive_map(path) -> dict:
     if not folder.is_absolute():
         folder = Path(path).resolve().parent / folder
     zone = meta.get("zone")
-    if not (isinstance(zone, list) and len(zone) == 4 and all(isinstance(v, (int, float)) for v in zone)
+    if not (isinstance(zone, list) and len(zone) == 4
+            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in zone)
             and zone[0] < zone[1] and zone[2] < zone[3]):
         raise ValueError("zone is [x0, x1, y0, y1]")
     poses = {}
@@ -131,6 +133,13 @@ def read_drive_map(path) -> dict:
         poses[key] = tuple(float(x) for x in v)
     if not isinstance(meta.get("map_id"), str):
         raise ValueError("map_id is the bundle's id")
+    # PR-E (Codex E r1 P1-4): the zone, start and map id are the survey report's, and the report the bytes the hub
+    # judged -- a file with a widened zone or bound to another build drives nothing
+    from forklift_core.survey.drive_map_file import report_problem
+
+    problem = report_problem(meta, path)
+    if problem is not None:
+        raise ValueError(f"the drive map is not its survey report's: {problem}")
     return {**meta, "bundle": str(folder), "zone": [float(v) for v in zone], **poses}
 
 

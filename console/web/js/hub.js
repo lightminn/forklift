@@ -108,7 +108,10 @@ export function hubView(st, { clientId = null, live = true } = {}) {
     : other ? "다른 화면이 조종 권한을 가짐" : null;
   // the mode already running is not pressed again: the hub would restart its console (Codex PR-2 r1 P2-1); after an
   // exit or a failure the top row's own button restarts it
-  const running = (mode) => mode === st.mode && (mode === "off" || Boolean(st.child?.listening && !st.failed));
+  // a teleop variant (survey / drive, PR-E) is not the plain teleop: the plain one can be pressed to leave it
+  const variant = st.mode === "teleop" ? st.teleop_variant ?? null : null;
+  const running = (mode) => mode === st.mode && !(mode === "teleop" && variant)
+    && (mode === "off" || Boolean(st.child?.listening && !st.failed));
   const buttons = modes.map((mode) => ({ mode, label: ko(mode), pressed: mode === st.mode,
                                           disabled: blocked !== null || running(mode),
                                           title: blocked ?? (running(mode) ? "실행 중" : "") }));
@@ -123,7 +126,7 @@ export function hubView(st, { clientId = null, live = true } = {}) {
   } else if (st.mode === "off") {
     line = "콘솔 꺼짐";
   } else if (st.child && st.child.listening) {
-    line = `${ko(st.mode)} 실행 중${st.child.since ? ` · ${clock(st.child.since)} 부터` : ""}`;
+    line = `${ko(st.mode)} 실행 중${variantText(variant)}${st.child.since ? ` · ${clock(st.child.since)} 부터` : ""}`;
   } else if (st.child) {
     line = `${ko(st.mode)} 켜는 중`;
   } else {
@@ -161,7 +164,7 @@ export function hubView(st, { clientId = null, live = true } = {}) {
     why = { tone: done ? "wait" : "bad",
             text: `${ko(ex.mode)} 콘솔이 ${done ? "끝남" : "종료됨"} (exit ${ex.code})${text ? `: ${text}` : ""}`
                   + (stop ? ` · ${stop}` : "") };
-    action = { kind: "mode", to: st.mode, label: "다시 켜기" };
+    action = { kind: "mode", to: st.mode, label: "다시 켜기", teleop: variant }; // the variant kept (Codex E r1 P2-6)
   } else if (!switching && st.last_stop && st.last_stop.warning) {
     why = { tone: "wait", text: `${st.last_stop.warning} · 새 모드는 정지 확인 뒤에 움직입니다` };
   }
@@ -203,9 +206,11 @@ export function handoverText(h) {
 // The request a press sends on /hub/api: the hub's own epoch, this page's client id and, while this page holds the
 // lease, the lease id its backend gave it (the hub never shows it; Codex PR-1b r1 P2-6).
 export function hubRequest(kind, st, { to = null, clientId = null, leaseId = null, requestId = null, label = null,
-                                      sha256 = null, jobId = null } = {}) {
+                                      sha256 = null, jobId = null, teleop = null, folder = null } = {}) {
   const msg = { t: kind, epoch: st?.epoch ?? null, client_id: clientId, request_id: requestId };
   if (kind === "mode") msg.to = to;
+  if (kind === "mode" && teleop) msg.teleop = teleop;
+  if (kind === "survey_build") msg.folder = folder;
   if (kind === "flash" || kind === "flash_retry") Object.assign(msg, { label, sha256 });
   if (kind === "flash_retry" || kind === "flash_cancel") msg.job_id = jobId;
   if (leaseId) msg.lease_id = leaseId;
@@ -224,6 +229,16 @@ const REPLY_KO = {
   write_started: "이미 쓰기 시작함 · 취소할 수 없음",
   image_changed: "이미지가 목록을 연 뒤 바뀜 · 펌웨어 목록을 다시 여세요",
   image_missing: "그 이미지가 없음 · 펌웨어 목록을 다시 여세요",
+  // survey -> map -> drive (PR-E)
+  building: "지도 만드는 중 · 끝난 뒤 다시 누르세요",
+  survey_not_ended: "조사가 아직 끝나지 않음 · [조사 끝] 뒤 기록 완료를 기다리세요",
+  survey_not_configured: "이 허브는 조사 설정(현장 기록·레이아웃·스캔 소켓)이 없음",
+  bad_survey_name: "조사 이름은 영문·숫자로 시작하는 48 자 이하",
+  bad_survey_folder: "조사 폴더 이름이 맞지 않음",
+  no_survey_folder: "조사 폴더가 없음",
+  no_drive_map: "이동 지도가 아직 없음 · 조사 뒤 지도를 만드세요",
+  build_not_drivable: "그 빌드로는 이동할 수 없음 · 다시 만들거나 다시 조사하세요",
+  variant_not_teleop: "조사·이동은 원격조종 모드에서만",
 };
 
 // A refused request in words (null when it went through, or when it failed at a step the top row shows).
@@ -234,6 +249,60 @@ export function hubReplyText(reply) {
   if (why.startsWith("mode_not_configured:")) return `${ko(why.split(":")[1])} 모드는 아직 설정되지 않음`;
   if (why.startsWith("unknown_mode:")) return `모르는 모드: ${why.split(":")[1]}`;
   if (why.startsWith("flash_refused:")) return `굽기 거부: ${why.slice("flash_refused:".length)}`;
+  if (why.startsWith("drive_map_refused:")) return `이동 지도를 쓸 수 없음: ${why.slice("drive_map_refused:".length)}`;
   if (STEP_KO[why]) return null; // a failed step: the top row already says it, with its reason
   return why || "모드 요청 실패";
+}
+
+// --- survey -> map -> drive (docs/plans/2026-12-22-drive-to-spot.md D7, PR-E) ----------------------------------------
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/; // the survey recorder's own rule (survey_record.NAME)
+const FIX_KO = { rebuild: "다시 만들기", resurvey: "다시 조사", restore_settings: "설정 되돌리기",
+                 restore_record: "현장 기록 되돌리기" };
+const WARN_KO = { fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "현장 검사 벗어남",
+                  l4_failed: "시작 위치 확인(L4) 실패", l4_unjudged: "시작 위치 확인(L4) 판정 없음",
+                  erase_not_passed: "사람 지우기 검사 미통과" };
+
+function variantText(v) {
+  if (!v) return "";
+  return v.kind === "survey" ? ` · 조사 ${v.name ?? ""}` : v.kind === "drive" ? " · 지도에서 이동" : "";
+}
+
+const signed = (x) => (x < 0 ? `−${Math.abs(x).toFixed(2)}` : x.toFixed(2));
+
+// The hub's survey settings and build as the page draws them; null without the settings. ``nowS``: the clock the
+// build's elapsed time is read on (Date.now() / 1000 on the page).
+export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now() / 1000 } = {}) {
+  const sv = st?.t === "hub_status" ? st.survey ?? null : null;
+  if (!sv) return null;
+  const other = st.lease_holder != null && st.lease_holder !== clientId;
+  const b = sv.build ?? null;
+  const running = b?.state === "running";
+  const held = !live ? "허브에 다시 연결하는 중" : other ? "다른 화면이 조종 권한을 가짐"
+    : st.switching ? "모드 바꾸는 중" : running ? "지도 만드는 중" : null;
+  const z = sv.site?.zone;
+  const site = sv.site?.site && Array.isArray(z)
+    ? `현장 ${sv.site.site} · 구역 x ${signed(z[0])}…${signed(z[1])} m, y ${signed(z[2])}…${signed(z[3])} m` : "";
+  const survey = { disabled: held !== null || Boolean(sv.problem), title: held ?? (sv.problem ? REPLY_KO[sv.problem] : "") };
+  const dm = sv.drive_map ?? {};
+  const drive = { disabled: held !== null || !dm.ready,
+                  title: held ?? (dm.ready ? "" : "이동 지도가 아직 없음 · 조사 뒤 지도를 만드세요") };
+  let build = null;
+  if (running) {
+    const s = Number.isFinite(b.started) ? Math.max(0, Math.round(nowS - b.started)) : null;
+    const last = Array.isArray(b.tail) && b.tail.length ? ` · ${b.tail[b.tail.length - 1]}` : "";
+    build = { tone: "wait", line: `지도 만드는 중 (${b.folder})${s === null ? "" : ` · ${s} s`}${last}`, warnings: [],
+              go: null };
+  } else if (b && b.state) {
+    const r = b.result ?? {};
+    const warnings = (r.warnings ?? []).map((w) => WARN_KO[w.what] ?? String(w.what));
+    if (r.drivable) {
+      build = { tone: "ok", line: `지도 완성 (${b.folder})${warnings.length ? " · 경고가 있습니다" : ""}`, warnings,
+                go: { label: "이 지도로 이동 모드", disabled: held !== null } };
+    } else {
+      const first = (r.refusals ?? [])[0] ?? { what: b.reason ?? "no_report", fix: "rebuild" };
+      build = { tone: "bad", line: `지도를 만들지 못함 · ${first.what} · ${FIX_KO[first.fix] ?? first.fix ?? ""}`,
+                warnings, go: null };
+    }
+  }
+  return { site, survey, drive, build, nameOk: (name) => NAME_RE.test(String(name ?? "")) };
 }

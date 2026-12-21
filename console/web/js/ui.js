@@ -563,8 +563,9 @@ function renderParts(m, st) {
 function renderSurvey(m, st) {
   // the 5 s wait belongs to the session whose start this page saw (a restarted bridge starts a new one)
   const started = m.surveyStart && m.surveyStart.epoch === m.session.generations?.session_epoch ? m.surveyStart.at : null;
+  const hubSurvey = m.hub?.status?.survey ?? null; // the console hub builds it when its survey settings are on (PR-E)
   const card = surveyCard(st?.survey ?? null, { hasLease: m.session.hasLease, startedAtMs: started,
-    nowMs: performance.now(), pending: Boolean(m.surveyPending) });
+    nowMs: performance.now(), pending: Boolean(m.surveyPending), hubBuild: Boolean(hubSurvey && !hubSurvey.problem) });
   $("survey").hidden = !card.visible;
   if (!card.visible) return;
   const chip = $("survey-state");
@@ -582,7 +583,8 @@ function renderSurvey(m, st) {
   if (box.dataset.key !== key) {
     box.dataset.key = key;
     box.innerHTML = card.buttons.map((b) => `<button class="btn" type="button" data-survey="${esc(b.kind)}"`
-      + `${b.mark ? ` data-mark="${esc(b.mark)}"` : ""}${b.enabled ? "" : " disabled"}>${esc(b.label)}</button>`).join("");
+      + `${b.mark ? ` data-mark="${esc(b.mark)}"` : ""}${b.kind === "hub_build" ? ` data-folder="${esc(card.folder)}"` : ""}`
+      + `${b.enabled ? "" : " disabled"}>${esc(b.label)}</button>`).join("");
   }
   $("survey-counts").textContent = card.counts;
   const lease = $("survey-lease");

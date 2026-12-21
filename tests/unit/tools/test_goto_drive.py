@@ -15,6 +15,9 @@ sys.path.insert(0, str(REPO / "tools"))
 
 import goto_drive as gd  # noqa: E402
 
+sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
+import drive_map_fixture as fx  # noqa: E402
+
 
 def _state(x, y, yaw, restarts=0, driven=0.0):
     return {"odom_wheel": {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": 1.0, "restarts": restarts,
@@ -42,8 +45,8 @@ def test_the_belief_carries_the_match_by_the_encoders_and_drops_on_a_restart():
 
 
 def _write(tmp_path, **over):
-    meta = {"format": "drive_map/1", "bundle": "b", "map_id": "m", "zone": [-1, 4, -1, 3],
-            "start_pose": [0.34, 0.0, 0.0], **over}
+    meta = {**fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": "m", "zone": [-1, 4, -1, 3],
+                       "start_pose": [0.34, 0.0, 0.0]}, tmp_path), **over}
     p = tmp_path / "drive_map.json"
     p.write_text(json.dumps(meta))
     return p

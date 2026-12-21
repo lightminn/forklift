@@ -220,7 +220,8 @@ const clientId = tabClientId();
 m.session = createSession({ clientId, send, now: () => performance.now(), newId: randomId,
   onStaleToken: () => control?.close() });
 // console hub PR-2: the mode bar, only when the page is served through the hub (its /hub/status answers)
-startHub({ clientId, leaseId: () => m.session.generations.lease_id, log, onEntered: openEnteredView });
+startHub({ clientId, leaseId: () => m.session.generations.lease_id, log, onEntered: openEnteredView })
+  .then((hub) => { m.hub = hub; }); // the survey card's [지도 만들기] is the hub's request (PR-E)
 
 // a bench switch this page asked: open the bench screen once it is mounted, the operator's own path to it, so its
 // free-lease take runs (Codex PR-2 r1 P2-4) -- only while no later switch began (r2 P2-1); given up after a minute
@@ -669,6 +670,11 @@ $("parts-table").addEventListener("pointerdown", (e) => {
 $("survey-buttons").addEventListener("click", (e) => {
   const r = surveyRequest(e.target?.dataset);
   if (!r || m.surveyPending) return;
+  if (r.hub) { // [지도 만들기]: the hub checks the record, closes this console and builds (PR-E)
+    m.hub?.send(r.kind, null, r.fields);
+    e.target?.blur?.();
+    return;
+  }
   m.surveyPending = true; // every button waits for this answer
   const epoch = m.session.generations?.session_epoch;
   req(r.kind, r.fields).then((reply) => {

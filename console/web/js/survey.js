@@ -19,7 +19,9 @@ const STATE_TEXT = {
 
 // the recorder's view and the page's own time of the start's ack (performance.now() ms, or null)
 // pending: a press sent and not answered yet -- every button waits (a redraw never moves a second click onto another)
-export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs = 0, pending = false } = {}) {
+// hubBuild: the console hub can build this folder (its survey settings are on, PR-E)
+export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs = 0, pending = false,
+                                     hubBuild = false } = {}) {
   if (!survey || typeof survey !== "object") return { visible: false };
   const state = typeof survey.state === "string" ? survey.state : "ready";
   const [text, cls] = STATE_TEXT[state] ?? [state, "warn"];
@@ -58,8 +60,11 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   if (state === "ended") {
     const complete = survey.record?.complete === true;
     result = complete
-      ? { cls: "ok", text: "기록 완료 · 다리를 끝내고 빌드합니다" }
+      ? { cls: "ok", text: hubBuild ? "기록 완료 · [지도 만들기] 를 누르면 콘솔을 닫고 지도를 만듭니다"
+                                    : "기록 완료 · 다리를 끝내고 빌드합니다" }
       : { cls: "crit", text: "기록이 완전하지 않습니다 · 빌드가 받지 않습니다 (4 부터 다시)" };
+    // the build only on a record the recorder closed cleanly: the hub checks it too before it stops this console
+    if (complete && hubBuild) buttons.push({ kind: "hub_build", label: "지도 만들기", enabled: hasLease && !pending });
   }
   return {
     visible: true, state, text, cls, buttons, wait, folder: String(survey.folder ?? ""),
@@ -75,5 +80,8 @@ export function surveyRequest(dataset) {
   if (kind === "survey_start" || kind === "survey_end") return { kind, fields: {} };
   if (kind === "explore_handoff") return { kind: "lease_release", fields: { handoff: "explore" } }; // the explorer takes it next
   if (kind === "survey_mark" && typeof dataset.mark === "string" && dataset.mark) return { kind, fields: { mark: dataset.mark } };
+  if (kind === "hub_build" && typeof dataset.folder === "string" && dataset.folder) {
+    return { kind: "survey_build", hub: true, fields: { folder: dataset.folder } }; // the hub's request (PR-E)
+  }
   return null;
 }
