@@ -201,7 +201,10 @@ def test_wheel_radius_writes_with_warnings_and_records_other_faults(cfg, tmp_pat
 
 
 def test_wheel_radius_needs_measured_counts(cfg, tmp_path):
-    vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()  # shipped: counts estimated (until S2)
+    v = _load(cfg.vehicle)
+    v["wheel_counts"]["right"]["provenance"]["measured"] = False
+    cfg.vehicle.write_text(yaml.safe_dump(v))
+    vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
     recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
     with pytest.raises(CalibrationRefused) as e:
         rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)

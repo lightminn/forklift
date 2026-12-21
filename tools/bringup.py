@@ -3073,7 +3073,7 @@ HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadb
 # the L motor into a +/-14,000-count limit cycle (gui_auto_20261202_210432/hold_L_212527). Sized on the L motor fitted
 # from duty_L_20261202_210918 (about 205 rev/s per duty unloaded, breakaway near 0.03) and the hold law simulated at
 # 1 kHz: kp 0.004 duty/rad (loop crossover about 5 rad/s), deadband 250 counts (about 22 degrees of the motor shaft,
-# 0.27 degrees of the wheel at 80:1), minimum 0.04 just past the breakaway, the slew 2.0/s. Across K 100-300 rev/s/duty, breakaway 0.02-0.05
+# 0.22 degrees of the wheel at 100:1), minimum 0.04 just past the breakaway, the slew 2.0/s. Across K 100-300 rev/s/duty, breakaway 0.02-0.05
 # and tau 0.05-0.2 s it never cycles (it can stop outside the band when the breakaway is above 0.04: raise min then).
 # The same model reproduced the measured cycle with the gains above.
 # Revised the same evening (user's board runs, 2026-12-02): kp 0.004 / min 0.04 stalled 1,250-1,880 counts out
@@ -3087,7 +3087,7 @@ HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadb
 # (board_config.c wheel_duty_slew_per_s) after the hold, so a hold slew above 2 does nothing on L/R; at the real
 # 2/s the deadband sets it: 250 and 350 cycled in the model, 400 was clean only up to min 0.05, 450 clean across
 # kp 0.006-0.008, ki 0.04-0.05, min 0.045-0.055 (108 cases each). Hence deadband 450 counts (about 40 degrees of the
-# motor shaft, 0.5 degree of the wheel at 80:1), slew 2.0. The 250-in/400-out hysteresis and the integral reset in
+# motor shaft, 0.4 degree of the wheel at 100:1), slew 2.0. The 250-in/400-out hysteresis and the integral reset in
 # the band the lead asked for need the firmware (bench15). To be checked on the board
 # bench15: the hold owns the wheel's slew (drive.c hold_owns_slew), the integral goes to 0 in the deadband and stops
 # at the current limit. In the stiction model at the hold's own 6/s, deadband 250 with the integral reset was clean

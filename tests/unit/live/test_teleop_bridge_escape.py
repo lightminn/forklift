@@ -373,7 +373,7 @@ def test_a_steering_excursion_on_a_state_between_cycles_stops():
 
 
 def test_states_received_together_are_each_watched():
-    """Codex impl re-review 2 P2: one read hands every STATE in it the same receipt time -- a 0 -> +6 -> 0 count
+    """Codex impl re-review 2 P2: one read hands every STATE in it the same receipt time -- a 0 -> +12 -> 0 count
     excursion in one read is a reverse past 3 counts, and both steps are travel."""
     from forklift_core.mcu_link.messages import encode
 
@@ -386,7 +386,7 @@ def test_states_received_together_are_each_watched():
         m = rig.mcu
         base = list(m.counts)
         frames = b""
-        for extra in (6, 0):
+        for extra in (12, 0):
             m.t_us += 1_000
             m.counts = [base[0] + extra, base[1] + extra]
             frames += encode(m.state(), 1)
@@ -399,7 +399,7 @@ def test_states_received_together_are_each_watched():
     assert stopped_by(r, "wheel_reverse")[0], (stopped_by(r, "wheel_reverse")[1], r.recs[-1].get("escape"))
     assert r.nonzero_sent(n) == []
     end = r.bridge.escape_log[-1]
-    assert max(end["travel_m"]) - travel0 >= 11 * M_PER_COUNT  # 6 out and 6 back, not 6
+    assert max(end["travel_m"]) - travel0 >= 18 * M_PER_COUNT  # 12 out and 12 back, not 12 (logged to 0.01 mm)
 
 
 def test_an_operator_stop_ends_the_escape():
