@@ -268,6 +268,21 @@ class Run:
         self.model.close()
 
 
+def cli_loop(bridge, stop) -> list[int]:
+    """The CLI's own loop as its main runs it on the truck: the start-up frozen out of the collector
+    (``freeze_startup``) and what the session keeps frozen every 5 s (``keep_frozen``). A wall-clock harness that ran
+    ``tb.run`` bare had each whole collection walk all it kept and land inside a cycle (2026-12-22: 49-89 ms on the
+    loop thread with a browser attached, the board's 100 ms DRIVE life ran out, COMMAND_TIMEOUT) -- a stop the truck,
+    which freezes, does not have. The freeze is undone after the loop for the tests after it in the process."""
+    import gc
+
+    tb.freeze_startup()
+    try:
+        return tb.run(bridge, duration_s=None, stop=stop, keep_frozen=True)
+    finally:
+        gc.unfreeze()
+
+
 @pytest.fixture
 def run(mcu_model):  # noqa: F811
     # the kernels the operating bridge takes before its loop (start_kernels: numba when installed, warmed up), so the
@@ -805,8 +820,11 @@ def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_b
 def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys):
     """Drive to a spot (plan D7): its map needs the scan permit, a readable drive_map/1 file and no second map."""
     dm = tmp_path / "drive_map.json"
-    dm.write_text(json.dumps({"format": "drive_map/1", "bundle": "b", "map_id": "m", "zone": [-1, 4, -1, 3],
-                              "start_pose": [0.34, 0.0, 0.0]}))
+    sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
+    import drive_map_fixture as fx
+
+    dm.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": fx.MAP, "zone": [-1, 4, -1, 3],
+                                      "start_pose": [0.34, 0.0, 0.0]}, tmp_path)))
     sock = str(tmp_path / "s.sock")
     assert tb.main(["--device", "pty", "--drive-map", str(dm)]) == 2
     assert "needs the scan permit" in capsys.readouterr().err

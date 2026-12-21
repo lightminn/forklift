@@ -1,0 +1,166 @@
+"""The ``drive_map/1`` file of drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D7): what a survey build left,
+judged by its report (never by the build's exit code), written for the teleop bridge's ``--drive-map`` and checked
+against that report each time it is read.
+
+- ``judge_build(folder, k, read_bundle)``: the build ``b<k>`` of the survey folder ``<root>/<name>_s<n>``. Its report
+  ``site_survey_b<k>.json`` and its bundle ``<root>/<name>_s<n>b<k>/`` (read through ``read_bundle``, the page's own
+  bundle reader, so a map the console cannot draw is no map) are judged by ``real_site.survey_judgement``: a refusal
+  stops the drive mode, a warning is shown with it (the warn-not-refuse rule of the survey). The zone and the start
+  come from the report; the end from the final build report the report binds by ``final_build_sha256``, left out when
+  the build has none or its drive names an end problem.
+- ``write_drive_map(result, path)``: the file, written whole and renamed into place; ``bundle`` and ``report`` relative
+  to it.
+- ``report_problem(meta, path)``: the file's report still the bytes it names, and its map id, zone and start the
+  report's (a file with a widened zone, or bound to another build, is refused -- the build may have erased obstacles
+  outside the zone it was made for).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import tempfile
+from pathlib import Path
+
+FORMAT = "drive_map/1"
+FILE = "drive_map.json"
+
+
+def _finite_list(v, n: int) -> bool:
+    return isinstance(v, list) and len(v) == n and all(
+        isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)
+
+
+def _refusal(what: str, fix: str = "rebuild") -> dict:
+    return {"what": what, "fix": fix}
+
+
+def judge_build(folder, k: int, read_bundle) -> dict:
+    """``{drivable, folder, build, bundle, map_id, report, report_sha256, zone, start_pose, end_pose, refusals,
+    warnings}`` of build ``k`` of the survey ``folder``. ``read_bundle(path) -> (map_id, ...)`` raises on a bundle
+    that does not read."""
+    from forklift_core.live import real_site
+
+    folder = Path(folder)
+    out = {"drivable": False, "folder": folder.name, "build": int(k), "bundle": None, "map_id": None, "report": None,
+           "report_sha256": None, "zone": None, "start_pose": None, "end_pose": None, "refusals": [], "warnings": []}
+    report_path = folder / f"site_survey_b{k}.json"
+    try:
+        raw = report_path.read_bytes()
+        report = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        out["refusals"] = [_refusal("no_report")]
+        return out
+    out.update(report=str(report_path), report_sha256=hashlib.sha256(raw).hexdigest())
+    if not isinstance(report, dict):  # a report that is not an object (Codex E r2 P2-7)
+        out["refusals"] = [_refusal("report_unreadable")]
+        return out
+    bundle = folder.parent / f"{folder.name}b{k}"
+    try:
+        map_id = read_bundle(bundle)[0]
+    except Exception as err:  # noqa: BLE001 -- any reader refusal is "no map", with its words
+        out["refusals"] = [_refusal("no_map"), _refusal(f"bundle:{err}")]
+        return out
+    out.update(bundle=str(bundle), map_id=map_id)
+    refusals, warnings = real_site.survey_judgement(report, map_id)
+    refusals = list(refusals)
+    zone, start = report.get("zone"), report.get("start_pose")
+    if not (_finite_list(zone, 4) and zone[0] < zone[1] and zone[2] < zone[3]):
+        refusals.append(_refusal("zone_unreadable"))
+        zone = None  # never published as it was: an infinity breaks the hub's JSON (Codex E r3 P2-8)
+    if not _finite_list(start, 3):
+        refusals.append(_refusal("start_pose_missing"))
+        start = None
+    out.update(zone=zone, start_pose=start, end_pose=_end_pose(folder, k, report),
+               refusals=refusals, warnings=list(warnings), drivable=not refusals)
+    return out
+
+
+def _end_pose(folder: Path, k: int, report: dict):
+    """The survey's last node (map <- base_link) from the final build report bound to ``report``, or None."""
+    try:
+        raw = (folder / f"b{k}" / "final" / "build_report.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != report.get("final_build_sha256"):
+            return None
+        final = json.loads(raw.decode("utf-8"))
+        if (final.get("drive") or {}).get("end_problems"):
+            return None
+        pose = final["forced"]["nodes"]["end"]["graph_pose"]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return [float(v) for v in pose] if _finite_list(pose, 3) else None
+
+
+def write_drive_map(result: dict, path) -> dict:
+    """The ``drive_map/1`` of a drivable ``judge_build`` result at ``path`` (whole, synced, renamed); returns it."""
+    if not result.get("drivable"):
+        raise ValueError("the build is not drivable")
+    path = Path(path)
+    base = path.resolve().parent
+    meta = {"format": FORMAT, "bundle": os.path.relpath(result["bundle"], base),
+            "report": os.path.relpath(result["report"], base), "report_sha256": result["report_sha256"],
+            "map_id": result["map_id"], "zone": [float(v) for v in result["zone"]],
+            "start_pose": [float(v) for v in result["start_pose"]], "warnings": result.get("warnings") or [],
+            "folder": result["folder"], "build": result["build"]}
+    if result.get("end_pose") is not None:
+        meta["end_pose"] = [float(v) for v in result["end_pose"]]
+    data = json.dumps(meta, indent=1).encode()
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=base)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return meta
+
+
+def report_problem(meta: dict, path) -> str | None:
+    """None when the file's report is the bytes ``report_sha256`` names, still drivable by ``survey_judgement``, and
+    its map id, zone, start and (when the file has one) end are the file's -- the end read again from the final
+    build report the report binds (Codex E r2 P2-5); else what differs."""
+    from forklift_core.live import real_site
+    rel = meta.get("report")
+    if not isinstance(rel, str) or not isinstance(meta.get("report_sha256"), str):
+        return "no_report_binding"
+    p = Path(rel)
+    if not p.is_absolute():
+        p = Path(path).resolve().parent / p
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return "report_missing"
+    if hashlib.sha256(raw).hexdigest() != meta["report_sha256"]:
+        return "report_changed"
+    try:
+        report = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "report_unreadable"
+    if not isinstance(report, dict) or report.get("map_id") != meta.get("map_id"):
+        return "map_id_not_the_report"
+    for key, what in (("zone", "zone_not_the_report"), ("start_pose", "start_not_the_report")):
+        try:
+            same = [float(v) for v in meta.get(key) or []] == [float(v) for v in report.get(key) or []]
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            return what
+    refusals, _warnings = real_site.survey_judgement(report, meta.get("map_id"))
+    if refusals:
+        return f"report_refused:{refusals[0]['what']}"
+    if meta.get("end_pose") is not None:
+        m = re.fullmatch(r"site_survey_b([0-9]+)\.json", p.name)
+        end = None if m is None else _end_pose(p.parent, int(m.group(1)), report)
+        try:
+            same = end is not None and [float(v) for v in meta["end_pose"]] == end
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            return "end_not_the_report"
+    return None

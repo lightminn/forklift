@@ -34,6 +34,9 @@ def main() -> int:
     fd = int(hub_args[hub_args.index("--hub-fd") + 1]) if "--hub-fd" in hub_args else None
     port = int(os.environ["CONSOLE_HUB_PORT"])
     print(f"fake child up, args {hub_args}, web root {os.environ.get('CONSOLE_HUB_WEB_ROOT')}", flush=True)
+    print(f"teleop args {os.environ.get('CONSOLE_HUB_TELEOP_ARGS')}", flush=True)  # the variant's (PR-E)
+    if os.environ.get("FAKE_SURVEY_RECORD"):  # the survey's start line, as teleop_bridge prints it
+        print(json.dumps({"survey": os.environ["FAKE_SURVEY_RECORD"]}), flush=True)
     if "exit_now" in opts:
         print("refused: fake failure", flush=True)
         return 3

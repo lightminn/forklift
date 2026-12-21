@@ -24,6 +24,15 @@ export function siteMapToDraw(state, site, off) {
   return { decl: state.site_map, bitmap: site.bitmap };
 }
 
+// A drive session's map (drive to a spot, Codex E r3 P2-5): the site map of the goto's map id, whatever frame the
+// bridge's own odometry placement is in (a hold or an odometry restart ends that placement for good, while the goto
+// client places the truck on the map by its own looks).
+export function driveSiteMap(state, site, off) {
+  if (off || !site?.bitmap || !state?.site_map || !state.goto) return null;
+  if (state.site_map.map_id !== site.mapId || state.site_map.map_id !== state.goto.map_id) return null;
+  return { decl: state.site_map, bitmap: site.bitmap };
+}
+
 // One fetch per map_id; `fetchBitmap(url)` resolves to an ImageBitmap-like object. A failure turns off only the site
 // map (`onOff(reason)`), never the frame loop or the other displays.
 export class SiteMapFetcher {

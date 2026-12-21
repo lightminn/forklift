@@ -3,7 +3,9 @@ hub's start mode (lead assignment 2026-12-07; console hub plan 2026-12-10 PR-1b 
 
 import configparser
 import os
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -352,3 +354,41 @@ def test_the_hub_runs_with_flashing_on_unless_the_state_dir_is_emptied(tmp_path)
     assert args[args.index("--firmware-root") + 1] == f"{home}/hwday/firmware"
     off = _run_console(tmp_path, CONSOLE_STATE_DIR="")
     assert "--state-dir" not in off and "--firmware-root" not in off
+
+
+def test_the_start_script_appends_the_hubs_teleop_variant_as_one_argument_each(tmp_path):
+    """Drive to a spot PR-E: the survey / drive variant comes as one JSON list (a path with a space stays one
+    argument; Codex E r1 P2-8), after every other argument; a list that does not read starts nothing."""
+    repo, _py, _out, dev = _fake_repo(tmp_path)
+    out = tmp_path / "argv"
+    py = tmp_path / "py2"  # the real Python for the script's own -c, the argument printer for the bridge
+    py.write_text(f"#!/usr/bin/env bash\nif [ \"$1\" = -c ]; then exec {sys.executable} \"$@\"; fi\n"
+                  f"printf '%s\\0' \"$@\" > {out}\n")
+    py.chmod(0o755)
+    cfg = tmp_path / "cfg" / "forklift-teleop"
+    cfg.mkdir(parents=True)
+    (cfg / "env").write_text(f"TELEOP_REPO={repo}\nTELEOP_PY={py}\nTELEOP_DEVICE={dev}\nTELEOP_RUNS={tmp_path}/runs\n"
+                             "TELEOP_SCAN_SOCKET=none\nTELEOP_MIN_FREE_GB=999999999\n")
+    variant = ["--drive-map", "/b r/drive_map.json", "--bundle-root", "/b r"]
+    script = str(JETSON / "teleop_console_run.sh")
+    r = subprocess.run(["bash", script], env=_env(tmp_path, CONSOLE_HUB_TELEOP_ARGS=json.dumps(variant),
+                                                  CONSOLE_HUB_ARGS="--handover-gate --hub-fd 9"),
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    argv = out.read_bytes().decode().split("\0")[:-1]
+    assert argv[-7:] == ["--handover-gate", "--hub-fd", "9", *variant]
+    r = subprocess.run(["bash", script], env=_env(tmp_path, CONSOLE_HUB_TELEOP_ARGS="[not json"),
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "did not read" in r.stdout
+
+
+def test_the_hub_gets_the_survey_settings_only_with_a_bundle_root(tmp_path):
+    off = _run_console(tmp_path)
+    assert "--bundle-root" not in off and "--survey-socket" not in off
+    on = _run_console(tmp_path, CONSOLE_BUNDLE_ROOT="/bundles", CONSOLE_SURVEY_SITE_RECORD="/r.yaml",
+                      CONSOLE_SURVEY_SOCKET="/s2.sock", CONSOLE_SITE_LAYOUT="/l.yaml")
+    for flag, value in (("--bundle-root", "/bundles"), ("--survey-site-record", "/r.yaml"),
+                        ("--survey-socket", "/s2.sock"), ("--site-layout", "/l.yaml")):
+        assert on[on.index(flag) + 1] == value
+    via = _run_console(tmp_path, SLAM_BUNDLE_ROOT="/slam")
+    assert via[via.index("--bundle-root") + 1] == "/slam"

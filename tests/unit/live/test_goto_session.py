@@ -2,6 +2,7 @@
 who may report, when the truck may be handed over, the pressing page's watch, and how a goal ends."""
 
 import itertools
+from types import SimpleNamespace
 
 import pytest
 
@@ -259,3 +260,11 @@ def test_a_goto_client_gone_before_the_release_keeps_the_lease_and_shows_not_rea
     assert v["child"] is False and not v["ready"] and not v["handoff_ok"]
     assert send("page", "lease_release", 0.1, handoff="goto")["reason"] == "goto_not_ready"
     assert a.lease is not None and a.lease.client_id == "page" and a.handoff is None
+
+
+def test_the_status_keeps_the_goal_it_is_of():
+    """Codex E r3 P1-2: the page draws the driving pose only for its own goal -- the stored status names it."""
+    s = GotoSession(map_id="m", zone=[-1, 4, -1, 3], child_token="t")
+    s.goal = SimpleNamespace(goal_id="g1")
+    assert s._status({"phase": "driving", "goal_id": "g1", "pose": [1.0, 2.0, 0.1], "remaining_m": 1.5}) == (None, {})
+    assert s.status["goal_id"] == "g1" and s.status["pose"] == [1.0, 2.0, 0.1]

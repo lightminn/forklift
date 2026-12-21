@@ -20,7 +20,8 @@
 #                       running one pauses its record (the session goes on)              (default 20)
 # Started by the console hub (forklift-console.service, plan 2026-12-10-console-hub), two more come from the hub and win
 # over the file: CONSOLE_HUB_PORT (the loopback port it serves the hub on, in place of TELEOP_PORT) and CONSOLE_HUB_ARGS
-# (--handover-gate --hub-fd N).
+# (--handover-gate --hub-fd N). A teleop variant (survey / drive to a spot, docs/plans/2026-12-22-drive-to-spot.md D7)
+# comes as CONSOLE_HUB_TELEOP_ARGS, one JSON list of arguments (paths may hold spaces), appended last.
 # A record grows even idle (about 70 KB/s, 2026-12-07): the rotation bounds one file, the free-space floor stops new
 # records before the disk fills. Nothing is ever deleted here.
 set -u
@@ -97,6 +98,16 @@ read -r -a extra <<< "$TELEOP_EXTRA"
 args+=("${extra[@]}")
 read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"
 args+=("${hub_args[@]}")
+if [ -n "${CONSOLE_HUB_TELEOP_ARGS:-}" ]; then
+  variant=()
+  while IFS= read -r -d '' a; do variant+=("$a"); done < <("$TELEOP_PY" -c \
+    'import json, os, sys; [sys.stdout.write(str(a) + "\0") for a in json.loads(os.environ["CONSOLE_HUB_TELEOP_ARGS"])]')
+  if [ "${#variant[@]}" -eq 0 ]; then
+    log "CONSOLE_HUB_TELEOP_ARGS did not read"
+    exit 2
+  fi
+  args+=("${variant[@]}")
+fi
 # the hub's own page (absolute, one argument): it serves what this backend serves while it listens
 if [ -n "${CONSOLE_HUB_WEB_ROOT:-}" ]; then
   args+=(--web-root "$CONSOLE_HUB_WEB_ROOT")

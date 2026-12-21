@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import collections
+import dataclasses
 import json
 import math
 import os
@@ -68,20 +69,59 @@ def wheel_of(s):
     return float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"]), w.get("restarts"), float(w.get("driven_m") or 0.0)
 
 
+SHORT_ENDS = ("stalled", "arrived")  # the leg ends that mean "could not get closer": held by the permit, or its plan
+# driven to the end -- never a device or control loss (steer_timeout, feedback_missing, disarmed, left_teleop, ...),
+# which a short arrival would hide (Codex E r4 P2-4)
+
+
 def arrival(pose, target, has_heading: bool, last_leg_end) -> tuple | None:
     """``("arrived", None)`` inside the belief's arrival box; ``("arrived", "short")`` when the last leg could not get
-    closer (it ended other than by its look: stalled, blocked) and the truck already stands inside the promise -- an
-    arrival miss is a warning with the distance left, not a failure (plan "refuse little"; ws1 job 30905: three more
-    legs boxed in by the forks' unseen band ended a truck 0.13 m off as "failed"); else None."""
+    closer (``SHORT_ENDS``) and the truck already stands inside the promise -- an arrival miss is a warning with the
+    distance left, not a failure (plan "refuse little"; ws1 job 30905: three more legs boxed in by the forks' unseen
+    band ended a truck 0.13 m off as "failed"); else None. ``pose`` must be a freshly accepted standing look's."""
     if pose is None:
         return None
     d = math.hypot(pose[0] - target[0], pose[1] - target[1])
     dyaw = abs(math.remainder(pose[2] - target[2], 2 * math.pi)) if has_heading else 0.0
     if d <= ARRIVE_BELIEF_M and dyaw <= ARRIVE_BELIEF_RAD:
         return "arrived", None
-    if last_leg_end not in (None, "look") and d <= PROMISE_M and dyaw <= PROMISE_RAD:
+    if last_leg_end in SHORT_ENDS and d <= PROMISE_M and dyaw <= PROMISE_RAD:
         return "arrived", "short"
     return None
+
+
+REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refused on unseen cells (vs 1.3)
+
+
+def backing_refused_unseen(events) -> bool:
+    """Whether a stalled leg was held reversing into cells the live scan never saw (the strict permit's "unknown"
+    behind the truck: the 180 deg LiDAR does not see there; 2026-12-22 HIL: the final correction planned in reverse,
+    refused every time 0.10 m behind the outline, the truck left 0.18-0.24 m off)."""
+    for e in reversed(events or []):
+        if e.get("event") != "stalled":
+            continue
+        pm = e.get("permit") or {}  # the permit as it held at the stall itself (Codex E r5 P2-2), not the first block
+        return pm.get("direction") == -1 and pm.get("blocked") == "unknown"
+    return False
+
+
+class SteerSettle:
+    """A leg's steering before any speed (plan D3): the measured motor angle within 1 deg of the one sent, judged only
+    on commands that ask to move -- the tour driver's standing commands (a new leg's first, its old curvature; Codex
+    E r4 P2-3) settle nothing -- then held within 3 deg while driving; a change of direction settles again."""
+
+    def __init__(self) -> None:
+        self.settled, self.sign = False, 0
+
+    def allow(self, intent: float, off: float) -> bool:
+        """Whether the speed may go out: ``intent`` the driver's asked speed (signed), ``off`` the motor's distance
+        from the angle sent (rad)."""
+        if intent != 0.0:
+            sign = 1 if intent > 0 else -1
+            if sign != self.sign:
+                self.sign, self.settled = sign, False
+            self.settled = self.settled or off <= STEER_REACHED_RAD
+        return self.settled and off <= STEER_DRIVE_RAD
 
 
 class Belief:
@@ -125,8 +165,9 @@ class Belief:
 def read_drive_map(path) -> dict:
     """``drive_map/1`` JSON (the hub writes it, plan D7): ``bundle`` (the survey bundle folder, relative to the file or
     absolute), ``map_id``, ``zone`` [x0, x1, y0, y1] (the site record's order) and ``start_pose`` (map <- base_link, the build report's)
-    with an optional ``end_pose`` (the survey's last node, the same frame). Checked and returned with ``bundle``
-    resolved; ValueError on anything else."""
+    with an optional ``end_pose`` (the survey's last node, the same frame), bound to the survey report by ``report`` and
+    ``report_sha256`` (``survey.drive_map_file.report_problem``). Checked and returned with ``bundle`` resolved;
+    ValueError on anything else."""
     meta = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(meta, dict) or meta.get("format") != "drive_map/1":
         raise ValueError("not a drive_map/1 file")
@@ -134,7 +175,8 @@ def read_drive_map(path) -> dict:
     if not folder.is_absolute():
         folder = Path(path).resolve().parent / folder
     zone = meta.get("zone")
-    if not (isinstance(zone, list) and len(zone) == 4 and all(isinstance(v, (int, float)) for v in zone)
+    if not (isinstance(zone, list) and len(zone) == 4
+            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in zone)
             and zone[0] < zone[1] and zone[2] < zone[3]):
         raise ValueError("zone is [x0, x1, y0, y1]")
     poses = {}
@@ -148,6 +190,13 @@ def read_drive_map(path) -> dict:
         poses[key] = tuple(float(x) for x in v)
     if not isinstance(meta.get("map_id"), str):
         raise ValueError("map_id is the bundle's id")
+    # PR-E (Codex E r1 P1-4): the zone, start and map id are the survey report's, and the report the bytes the hub
+    # judged -- a file with a widened zone or bound to another build drives nothing
+    from forklift_core.survey.drive_map_file import report_problem
+
+    problem = report_problem(meta, path)
+    if problem is not None:
+        raise ValueError(f"the drive map is not its survey report's: {problem}")
     return {**meta, "bundle": str(folder), "zone": [float(v) for v in zone], **poses}
 
 
@@ -430,6 +479,21 @@ class GotoClient:
         self.report["close_code"] = p.closed_code
 
     # ------------------------------------------------------------------ driving
+    async def fail_limit_end(self, target, has_heading: bool, leg_end: str) -> tuple:
+        """``(end, reason, warning)`` once LEG_FAILS_MAX legs in a row got nowhere: arrived short only on a fresh
+        standing look inside the promise, never on the encoders' dead reckoning alone (Codex E r4 P1-1: wheels that
+        slipped report a path the truck did not make); else failed with the last leg's end."""
+        st = await self.look("goal")
+        s = self.state()
+        if not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
+            return "stopped", "left_teleop", None
+        if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
+            return "failed", "lost", None  # the main loop's own loss rule (Codex E r5 P2-3)
+        got = arrival(self.belief.pose(s), target, has_heading, leg_end) if st == "accepted" else None
+        if got is not None:
+            return got[0], None, got[1]
+        return "failed", str(leg_end), None
+
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
 
@@ -526,9 +590,13 @@ class GotoClient:
         fails = 0
         look_path0 = self.belief.path_m
         last_leg_end, warning = None, None
+        planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
             st = await self.look("goal")
             s = self.state()
+            if last_leg_end is not None and not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
+                end, reason = "stopped", "left_teleop"
+                break
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
             if got is not None:
@@ -541,8 +609,13 @@ class GotoClient:
                 end, reason = "failed", "no_belief"
                 break
             plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
-                Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=self.grid,
+                Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, planner, occupancy=self.grid,
                 deadline=time.monotonic() + self.args.plan_s))
+            if (plan is None or not plan.success) and planner is not self.planner:
+                # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1)
+                plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
+                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=self.grid,
+                    deadline=time.monotonic() + self.args.plan_s))
             if plan is None or not plan.success:
                 end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"
                 break
@@ -555,7 +628,7 @@ class GotoClient:
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
             restarts0 = self.belief.restarts
             seq_seen, seq_at = None, time.monotonic()
-            self.q_sent, sent, settled = None, None, False  # this leg's steering settles on its own target (r2/r3)
+            self.q_sent, sent, settle = None, None, SteerSettle()  # this leg's steering settles on its own target
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
@@ -604,6 +677,7 @@ class GotoClient:
                 cmd = sent
                 if cmd is not None:
                     sr, kr = cmd
+                    intent = sr
                     mr = self.motor_ratio(kr * self.track_k)
                     cap = self.turn_cap_mps(kr * self.track_k)
                     fwd = float(limits.get("forward_mps", 0.5) if sr >= 0 else limits.get("reverse_mps", 0.25))
@@ -611,10 +685,7 @@ class GotoClient:
                         sr = math.copysign(min(abs(sr), cap / fwd), sr)  # turns slow down with the scan placement
                     q = s.get("steering_rad")
                     off = abs(float(sum(q) / len(q)) - self.q_sent) if q else 0.0
-                    # the leg's steering settles on the angle its tracking asks now -- within 1 deg once, before any
-                    # speed (Codex BC r3 P2-2: the leg's first command is the old curvature); then 3 deg while driving
-                    settled = settled or off <= STEER_REACHED_RAD
-                    if not settled or off > STEER_DRIVE_RAD:
+                    if not settle.allow(intent, off):
                         sr = 0.0
                     await p.teleop(sr, mr, True)
                 if time.monotonic() - last_status >= STATUS_EVERY_S and bp is not None:
@@ -624,7 +695,9 @@ class GotoClient:
                     warn = ("steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
                     self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn)
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
-                                "events": driver.events[-6:]})
+                                "events": driver.events[-6:], "reverse_penalty": planner.reverse_penalty})
+            if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
+                planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
             last_leg_end = leg_end
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
@@ -638,19 +711,15 @@ class GotoClient:
             if not await self.hold_standing(15.0):
                 end, reason = "failed", "not_standing"
                 break
-            if fails >= LEG_FAILS_MAX:
-                s = self.state()
-                got = arrival(self.belief.pose(s), target, has_heading, leg_end)
-                if got is not None:  # the dead-reckoned pose inside the promise: arrived short, not failed
-                    end, warning = got
-                else:
-                    end, reason = "failed", str(leg_end)
+            if leg_end == "left_teleop":  # a STOP or a lost lease before any fail count (Codex E r4 P2-4)
+                end, reason = "stopped", leg_end
                 break
-            if leg_end in ("left_teleop", "encoders_restarted") or p.closed_code is not None:
-                if leg_end == "left_teleop":
-                    end, reason = "stopped", leg_end
-                    break
-            await self.status(gid, "looking")
+            if fails >= LEG_FAILS_MAX:
+                end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end)
+                break
+            bp = self.belief.pose(self.state())
+            # the truck stays drawn where the client believes it while it stands and looks (Codex E r4 P2-5)
+            await self.status(gid, "looking", pose=None if bp is None else list(bp))
         if end == "failed" and reason in ("lost", "no_belief", "not_standing", "state_stale"):
             # Codex BC r1 P1-7: a lost belief is no start for the next goal -- a new standing look must accept first
             self.localized = False

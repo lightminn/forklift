@@ -114,6 +114,16 @@ argument error shown. `journalctl --user -u forklift-console -n 50` shows the hu
 `[teleop]` / `[bench]`); `systemctl --user stop forklift-console` stops the console the way a switch does. The field
 sheets' `systemctl --user stop|start forklift-console` around a by-hand tool frees and retakes the board.
 
+**Survey → map → drive** (docs/plans/2026-12-22-drive-to-spot.md D7): with `CONSOLE_BUNDLE_ROOT` (default
+`$SLAM_BUNDLE_ROOT`) plus `CONSOLE_SURVEY_SITE_RECORD`, `CONSOLE_SURVEY_SOCKET` and `CONSOLE_SITE_LAYOUT` in
+`~/.config/forklift-console/env`, the mode bar gets [조사 모드] (a survey name; the teleop console with `--survey`), the
+survey card's [지도 만들기] after a clean [조사 끝] (the hub stops the console and runs `tools/real_survey_build.py all`
+in the background, judged by its report), [이 지도로 이동 모드] (the hub writes `drive_map.json` under the root, bound to
+that report, and starts the teleop console with `--drive-map`) and [이동 모드] on the drive map already there. The
+teleop start script takes the variant's arguments from `CONSOLE_HUB_TELEOP_ARGS` (one JSON list). The operating
+registry and `current_site.json` are not touched. The real truck's goto final approach still waits on the obstacle
+layer's 4b check (`inside_free_observed`), as the operating loop does.
+
 ### Operating run (the hub's 운용 mode)
 
 `operating_console_run.sh` → `tools/real_autonomy.py --run --client real --full-transport` (`OPERATING_MODE=s10`:

@@ -178,7 +178,9 @@ class GotoSession:
         if phase not in STATUS_PHASES or self.goal is None or msg.get("goal_id") != self.goal.goal_id:
             return "invalid", {}
         rem = msg.get("remaining_m")
-        self.status = {"phase": phase, "remaining_m": float(rem) if _finite(rem) else None,
+        # the goal it is of, kept (the page draws the driving pose only for its goal; Codex E r3 P1-2)
+        self.status = {"goal_id": self.goal.goal_id, "phase": phase,
+                       "remaining_m": float(rem) if _finite(rem) else None,
                        "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
                        "path": self._path(msg.get("path")), "pose": _pose(msg.get("pose")),
                        "error_m": float(msg["error_m"]) if _finite(msg.get("error_m")) else None,
