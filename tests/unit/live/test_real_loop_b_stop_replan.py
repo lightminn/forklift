@@ -1,0 +1,267 @@
+"""3b-1 (docs/design/2026-12-22-b-stop-replan-late-hold.md): a B approach off its path stands as one held stop, 5 s, and
+is replanned from the measured pose to the same stand on the first request's inputs -- under the hold it started with,
+inside the confirmed area alone; with the option off, an answer that moves the end or leaves the area, or before the
+first DRIVE's proof it ends ``b_off_path`` as before."""
+
+import numpy as np
+from real_loop_rig import Path_
+from test_real_loop_b_mission import b_rig as b_rig_
+from test_real_loop_b_mission import b_submitted, ended, run_until
+from test_real_loop_stop_replan import ON
+
+B_ON = {**ON, "real_b_stop_replan": True}
+
+
+def b_rig(options=B_ON):
+    r = b_rig_(rig_kw={"core_options": options})
+    r.events = []
+    r.loop.events = r.events.append
+    return r
+
+
+def pushed_off(r, dy=0.15):
+    """B under way, then its path moved ``dy`` beside the truck (as if the truck had slid off it)."""
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and "approach" in r.core.paths
+              and r.loop._first_drive is not None and r.loop._first_drive["proven"])  # noqa: SLF001
+    r.core.paths["approach"].poses[:, 1] += dy
+
+
+def put_back(r, dy=0.15):
+    r.core.paths["approach"].poses[:, 1] -= dy
+
+
+def warned(r, kind):
+    return [e for e in r.events if e.get("t") == "warning" and e.get("kind") == kind]
+
+
+def test_b_off_its_path_stands_5_s_and_is_replanned_to_the_same_stand():
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    tracker = r.core.trackers["approach"]
+    put_back(r)  # the installed end where it was: the answer (the rig's straight to it) ends there
+    assert r.core.slam["tracker"].mode == "holding"  # B holds from its start
+    holds = len(r.core.slam["holds"])
+    run_until(r, lambda: r.core.trackers.get("approach") is not tracker or ended(r))
+    assert not ended(r)
+    # asked and taken under the same hold (design 2.7): no release for it
+    assert r.core.slam["tracker"].mode == "holding"
+    assert not any(h.get("reason") == "stop_replan" for h in r.core.slam["holds"][holds:])
+    assert [p for p, _, _ in r.stop_asked] == ["approach"]
+    assert r.core.b_replanned
+    rows = r.core.state["stop_replans"]
+    assert [(x["phase"], x["reason"], x["status"]) for x in rows] == [("approach", "b_off_path", "success")]
+    w = warned(r, "b_off_path")
+    assert len(w) == 1 and w[0]["replan_asked"] is True
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+
+
+def test_the_stop_waits_5_s_of_measured_stand_before_it_asks():
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    t0 = r.now
+    put_back(r)
+    run_until(r, lambda: bool(r.stop_asked) or ended(r))
+    assert (r.now - t0) / 1e9 >= r.loop.CUSP_STAND_S
+
+
+def test_without_the_option_b_off_its_path_ends_at_once():
+    r = b_rig(options=ON)
+    pushed_off(r)
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "b_off_path")
+    assert r.stop_asked == [] and r.loop._b_off_stop is None  # noqa: SLF001
+
+
+def moved_end(pend):
+    return Path_(float(pend.rear[0]), float(pend.rear[0]) + 0.5, 1)  # not the installed stand
+
+
+def test_an_answer_that_moves_the_stand_is_not_taken_and_the_need_times_out():
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    put_back(r)
+    r.stop_answers = [moved_end] * 40
+    run_until(r, lambda: ended(r))
+    assert r.core.commands.status == "cancelled"
+    assert "grid_wait_timeout:stop_replan" in r.core.commands.end_reason
+    assert {a["status"] for a in r.loop.session.results[-1]["stop_replans"][0]["answers"]} == {"approach_end_moved"}
+    assert not r.core.b_replanned
+
+
+def test_an_answer_outside_the_confirmed_area_is_not_taken():
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    put_back(r)
+
+    def wide(pend):  # out 1.5 m to the side and back to the stand: the end kept, the way outside the area
+        end = r.core.paths["approach"].poses[-1]
+        x0 = float(pend.rear[0])
+        xs = np.linspace(x0, float(end[0]), 60)
+        p = Path_(x0, float(end[0]), 1)
+        p.poses = np.column_stack((xs, 1.5 * np.sin(np.linspace(0, np.pi, 60)), np.zeros(60)))
+        p.poses[-1] = end
+        p.directions, p.curvatures_inv_m = np.ones(60, int), np.zeros(60)
+        return p
+    r.stop_answers = [wide] * 40
+    run_until(r, lambda: ended(r))
+    assert {a["status"] for a in r.loop.session.results[-1]["stop_replans"][0]["answers"]} == {"b_outside_area"}
+
+
+def test_before_the_first_drives_proof_the_off_path_is_not_held():
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    r.loop._first_drive.update(proven=False)  # noqa: SLF001
+    r.core.paths["approach"].poses[:, 1] += 0.15
+    r.tick(3)
+    assert r.loop._b_off_stop is None  # noqa: SLF001
+
+
+def test_a_replanned_b_sweeps_inside_the_confirmed_area_alone(monkeypatch):
+    from types import SimpleNamespace
+
+    from forklift_core.planning import b_approach as ba
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    put_back(r)
+    tracker = r.core.trackers["approach"]
+    fz = r.loop.frozen
+    area = list(fz.b["area"])
+    # a preview's grown area far wider than the confirmed one (a B started on a confirmed preview)
+    r.loop.frozen = type(fz)(**{**fz.__dict__, "b": {**fz.b, "preview_area": [area[0], area[1], 50.0, 50.0,
+                                                                              area[4]]}})
+    seen = []
+    real = ba.b_sweep_refusal
+
+    def spy(pose, fp, hull, area_, **kw):
+        seen.append(float(area_.length_m))
+        return real(pose, fp, hull, area_, **kw)
+    monkeypatch.setattr(ba, "b_sweep_refusal", spy)
+    booked = SimpleNamespace(speed_mps=0.0)
+    r.loop._b_sweep_refusal(booked)  # noqa: SLF001
+    run_until(r, lambda: r.core.trackers.get("approach") is not tracker or ended(r))
+    assert r.core.b_replanned
+    r.loop._b_sweep_refusal(booked)  # noqa: SLF001
+    assert seen[0] == 50.0 and seen[-1] == float(area[2])
+
+
+def test_the_gate_opens_for_b_only_with_the_option():
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and "approach" in r.core.trackers)
+    assert r.core.approach_replan_open() and r.core.b_replan_open()
+    r.core.options.real_b_stop_replan = False
+    assert not r.core.approach_replan_open()
+
+
+def test_a_monitor_stop_during_the_off_path_stand_does_not_restart_it(monkeypatch):
+    # Codex impl r1 P2-2: the first held stop is the one -- a no_progress declared while B stands off its path
+    from test_real_loop_stop_replan import inject
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    t0 = r.now
+    put_back(r)
+    done = inject(r, monkeypatch, "no_progress", phase="approach", when=lambda r_: (r_.now - t0) > 2e9)
+    run_until(r, lambda: bool(r.stop_asked) or ended(r))
+    assert done, "the monitor's stop was not injected"
+    assert (r.now - t0) / 1e9 < r.loop.CUSP_STAND_S + 1.0  # not 5 s again from the monitor's stop
+    assert [x["reason"] for x in r.core.state["stop_replans"]] == ["b_off_path"]
+
+
+def test_a_monitor_stop_holding_first_is_not_taken_over_by_the_off_path(monkeypatch):
+    from test_real_loop_stop_replan import inject
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.loop._first_drive is not None  # noqa: SLF001
+              and r.loop._first_drive["proven"])  # noqa: SLF001
+    done = inject(r, monkeypatch, "no_progress", phase="approach")
+    run_until(r, lambda: bool(done))
+    r.core.paths["approach"].poses[:, 1] += 0.15
+    r.tick(3)
+    assert r.loop._b_off_stop is None  # noqa: SLF001
+
+
+def test_the_proof_taken_on_the_off_path_tick_holds_it(monkeypatch):
+    # Codex impl r1 P2-1: the first DRIVE's proof is judged before the held stops -- proven on this very tick, the
+    # off-path is held and replanned, not ended
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    seen = []
+    real = r.loop._first_drive_end  # noqa: SLF001
+
+    def end(now_ns):
+        out = real(now_ns)
+        if fd["proven"] and not seen:
+            seen.append(now_ns)
+            r.core.paths["approach"].poses[:, 1] += 0.15  # off on the tick the proof comes in
+        return out
+    monkeypatch.setattr(r.loop, "_first_drive_end", end)
+    run_until(r, lambda: r.loop._b_off_stop is not None or ended(r))  # noqa: SLF001
+    assert not ended(r) and r.loop._b_off_stop is not None  # noqa: SLF001
+
+
+def test_an_unproven_first_drive_superseded_by_a_monitor_stop_ends_first_drive_unproven(monkeypatch):
+    from test_real_loop_stop_replan import inject
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    r.loop._first_drive.update(proven=False, superseded=True)  # noqa: SLF001
+    inject(r, monkeypatch, "no_progress", phase="approach")
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "first_drive_unproven")
+    assert r.stop_asked == []
+
+
+def test_a_b_answer_out_of_time_round_other_pallets_is_asked_once_more_longer():
+    # Codex impl r1 P2-3: the worker's late answer opens the one longer try, as a transport's
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    put_back(r)
+
+    def late(pend):
+        return PlanResult(False, "approach:timeout", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+    r.stop_answers = [late]
+    r.answer_extras = [{"late": True}]
+    orig = r.core._stop_replan_submit  # noqa: SLF001
+
+    def with_others(t, rear, sn):
+        orig(t, rear, sn)
+        if r.core.pending is not None:
+            r.core.pending.ctx["others"] = True  # as with pallets seen beside the target
+    r.core._stop_replan_submit = with_others  # noqa: SLF001
+    run_until(r, lambda: len(r.stop_asked) >= 2 or ended(r))
+    row = r.core.state["stop_replans"][0]
+    assert row.get("second_try_s") is not None
+    assert row["answers"][0]["status"] == "timeout"
+
+
+def test_pallets_on_the_map_alone_give_the_b_replan_its_detour_share(monkeypatch):
+    # Codex impl r2 P2-2: the map's other pallets (in the world, none seen beside) -- the budget and deadline all the same
+    from types import SimpleNamespace
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    put_back(r)
+    monkeypatch.setattr(r.core, "_stop_world",
+                        lambda sc, left_s=10.0, long=False: SimpleNamespace(others=SimpleNamespace(budget_s=4.0)))
+    run_until(r, lambda: bool(r.stop_asked) or ended(r))
+    name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
+    assert payload["kwargs"]["budget_s"] == r.core.STOP_DETOUR_S and "deadline" in payload["kwargs"]

@@ -890,6 +890,17 @@ class Recognition:
             half_m, half_deg = (float(s.b_bounds[f"observed_pose_error_{k}"]) for k in ("m", "deg"))
         hull = ba.range_rectangle(at, half_m, half_deg, float(footprint[0]), float(footprint[1]), grow_m=along,
                                   grow_lateral_m=lateral)
+        hull_from = "pick" if rng.picked else "tape"
+        reg_ = self.registration
+        if (not rng.picked and reg_ is not None and reg_.pallet_id == pallet_id and reg_.stage == "B"
+                and getattr(reg_.candidate, "confidence", None) == "high"):
+            # a confirmed read (plan 2026-12-21 3.1): the pallet stands within the observation's own error of it as
+            # surely as within the tape -- the smaller of the two keeps the approach out of what is not there
+            err_m, err_deg = (float(s.b_bounds[f"observed_pose_error_{k}"]) for k in ("m", "deg"))
+            read = ba.range_rectangle(tuple(float(v) for v in pose), err_m, err_deg, float(footprint[0]),
+                                      float(footprint[1]), grow_m=along, grow_lateral_m=lateral)
+            if read.length_m * read.width_m < hull.length_m * hull.width_m:
+                hull, hull_from = read, "read"
         stand_off = (float(geometry.axle_to_fork_tip_m) + float(footprint[0]) / 2
                      + float(s.c_stop_distance_m) - lens_to_tip)
         px, py, pyaw = (float(v) for v in pose)
@@ -922,7 +933,7 @@ class Recognition:
                 "lens_to_fork_tip_m": lens_to_tip,
                 "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
                 "bounds": dict(s.b_bounds), "stop_reach_m": reach, "hull_reach_m": float(hull_reach_m),
-                "stand_moved_back_m": back, "warnings": warnings,
+                "stand_moved_back_m": back, "warnings": warnings, "hull_from": hull_from,
                 **({} if not others else {"others": others, "truck_parts": self._truck_parts(geometry)})}
 
     def _truck_parts(self, geometry) -> list:

@@ -22,6 +22,7 @@ from forklift_core.live import fork_trial as ft
 from forklift_core.live.recognition_worker import compose
 from forklift_core.perception.obstacle_grid import _reach_offsets
 
+GAP_WARN_M = 0.025                       # plan 2026-12-21 2.3: a fit with less room than this is warned, not refused
 DRIFT_FLOOR_M = 0.010                    # design 5.3: the drift allowance frozen into the region, at least
 DRIFT_FLOOR_RAD = math.radians(0.5)
 APPROACH_GAP_M = 0.10                    # the tips' nominal standoff before the face at the insertion start (5.3)
@@ -357,6 +358,9 @@ def fit_check(fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
     if fit is None:
         return {**out, "why": "lateral"}  # nothing to judge with is never a pass (lateral_fits' rule)
     if all(fits(y, budget) for y in ends):
+        # the narrowest gap left over the budget at either end (plan 2026-12-21 2.3: under GAP_WARN_M it is warned)
+        if fit.ready and fit.m_eff_m is not None:
+            out["gap_m"] = min(ft.insert_gap_m(fit, offset_m=off, yaw_rad=y, budget_m=budget) for y in ends)
         return out
     straight_ = ft.lateral_fits(fit, offset_m=off, yaw_deg=0.0, budget_m=budget)
     return {**out, "why": "yaw" if straight_ else "lateral"}

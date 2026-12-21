@@ -8,7 +8,7 @@
   recognition_margin.py scenes [--limit N]    tools/bundled_scenes.py's dev scenes under the same errors
 
 F: the committed fixture (default), a folder of ``set_*.npy`` with ``device.json``, or a recording folder of
-``pallet_cam.py`` (``z16.bin``, ``device.json``: 15 frames in a row, every ``--step``). No pose was measured by hand, so
+``tools/hwday/pallet_cam.py`` (``z16.bin``, ``device.json``: 15 frames in a row, every ``--step``). No pose was measured by hand, so
 the tables say whether the pallet was read and how far two readings of one frame differ -- never how accurate it is.
 
 The reference floor is fitted here on the whole lower image, apart from the product's own code."""

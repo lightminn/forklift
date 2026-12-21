@@ -245,3 +245,37 @@ def test_the_status_carries_the_guide_and_each_rows_distance_from_the_pick():
     r.loop.recognition.s.ranges = real
     g = status(r)["guide"]
     assert g["pallet_id"] == PID and g["source"] == "site" and g["state"] in pg.STATES
+
+
+@pytest.mark.parametrize("confidence, half_m, half_deg, want", [
+    ("high", 0.15, 20.0, "read"),   # the tape wider than the read's own error: the read
+    ("low", 0.15, 20.0, "tape"),    # not a confirmed read: the tape bounds it
+    ("high", 0.02, 2.0, "tape"),    # a tight tape stays the smaller
+])
+def test_a_confirmed_read_keeps_the_approach_to_its_own_error_when_that_is_smaller(confidence, half_m, half_deg, want):
+    """Plan 2026-12-21 3.1: B's approach on a taped pallet with a confirmed read stays clear of the read pose +- the
+    observation's error rather than the whole tape, whichever is smaller."""
+    import dataclasses
+
+    from forklift_core.planning import b_approach as ba
+
+    r = rig()
+    b_registered(r)
+    rec = r.loop.recognition
+    rec.s.camera_xy = (0.62, 0.0)
+    rows = r.ranges.rows[PID]
+    r.ranges.rows[PID] = (dataclasses.replace(rows[0], half_m=half_m, half_deg=half_deg),) + tuple(rows[1:])
+    rec.registration = dataclasses.replace(rec.registration,
+                                           candidate=dataclasses.replace(rec.registration.candidate,
+                                                                         confidence=confidence))
+    got = r.loop._b_inputs_for(PID)  # noqa: SLF001
+    assert got["hull_from"] == want
+    along, lateral = ba.b_clearance(rec.s.b_bounds, axle_to_fork_tip_m=r.core.geometry.axle_to_fork_tip_m)
+    shape = r.core.targets.shapes[r.core.targets.pallets[PID].kind]
+    if want == "read":
+        pose = rec.registration.pose
+        err = (float(rec.s.b_bounds["observed_pose_error_m"]), float(rec.s.b_bounds["observed_pose_error_deg"]))
+        exp = ba.range_rectangle(pose, *err, *shape, grow_m=along, grow_lateral_m=lateral)
+        assert got["hull"] == pytest.approx((exp.x_m, exp.y_m, exp.length_m, exp.width_m, exp.yaw_rad))
+    else:
+        assert got["hull"][:2] == pytest.approx((rows[0].x, rows[0].y))

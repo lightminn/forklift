@@ -587,3 +587,31 @@ def test_a_near_tight_retry_that_fails_keeps_both_ladders(monkeypatch):
     assert out["result"].status == "invalid_goal"
     assert out["near_try"]["near"] == "invalid_start" and out["near_try"]["near_tight"] == "no_path"
     assert out["near_try"]["ladder"] == [] and out["near_try"]["tight_ladder"] == [["no_path", 300, 12000]]
+
+
+def _b_answer(status, *, late=False):
+    from types import SimpleNamespace
+
+    plan = SimpleNamespace(success=status == "approach_only", status=status, approach=None)
+    return SimpleNamespace(plan=plan, straight_m=0.3, warnings=(), d_now_m=1.0, other_gaps=None, blocking_pallets=(),
+                           out_of_time=late)
+
+
+def test_a_b_answer_out_of_time_in_its_near_retry_is_late(monkeypatch):
+    # 3b-1 (Codex impl r2 P2-1): the first answer no way, the near retry's ran out of time -- the stop replan's one
+    # longer try is opened by "late"
+    import time
+
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning import plan_worker as pw
+
+    answers = [_b_answer("approach:invalid_goal"), _b_answer("approach:timeout")]
+    monkeypatch.setattr(ba, "plan_approach", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(pw, "near_kwargs", lambda kw: dict(kw))
+    got = pw._run("plan_approach", {"args": (), "kwargs": {}})
+    assert got["late"] is True and got["result"].status == "approach:invalid_goal"
+    answers[:] = [_b_answer("approach:invalid_goal")]
+    monkeypatch.setattr(pw, "near_kwargs", lambda kw: None)
+    assert "late" not in pw._run("plan_approach", {"args": (), "kwargs": {}})
+    answers[:] = [_b_answer("approach:invalid_goal")]
+    assert pw._run("plan_approach", {"args": (), "kwargs": {"deadline": time.monotonic() - 1.0}})["late"] is True
