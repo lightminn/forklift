@@ -68,6 +68,10 @@ OBSTACLE_REASONS = ("occupied", "edge", "unknown", "limit",
                     # a live lidar's scans refused placement (bridge_scan.REFUSALS, lead 2026-12-09): no judged
                     # evidence, but the lidar works -- advisory as unknown is, obeyed with --obstacle-stop
                     "motion_uncovered", "moving_fast", "turning_fast")
+# a survey driven by hand shows free cells not seen anew within the evidence age too: the lidar is live there (a silent
+# one is sensor_silent, asked first on every bundle), and in one bundle such an arc ties at 0 with an unseen one, so
+# telling the two apart would only depend on the arcs' order (Codex survey-advisory r1 P1-2)
+SURVEY_SHOWN = (*OBSTACLE_REASONS, "evidence_stale")
 # what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
 STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
               "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
@@ -857,7 +861,7 @@ class TeleopBridge:
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
-                 obstacle_advisory: bool = False,
+                 obstacle_advisory: bool = False, survey_advisory: bool = False,
                  lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
                  lift_lower_calibration: int | None = None, lift_press=None, raw_of=None, handover=None) -> None:
         self.link, self.arbiter = link, link.a
@@ -931,6 +935,9 @@ class TeleopBridge:
         # cap is shown (advisory:<why>), never cut; off keeps plan 2.6/2.8 (the obstacle stops, a later unjudgeable
         # permit halves the cap)
         self.obstacle_advisory = bool(obstacle_advisory) and self.degrade
+        # a survey a person drives (truck day 2026-12-21: unseen cells held the truck both ways): the same rule outside
+        # DEGRADE -- a judged obstacle is shown, the command cap stays; what cannot be judged still holds at 0
+        self.survey_advisory = bool(survey_advisory) and not self.degrade
         self._advisories: dict[int, tuple[int | None, str]] = {}  # direction -> (cycle, reason) shown, not obeyed
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
@@ -1172,7 +1179,8 @@ class TeleopBridge:
         return t is not None and t.get("drive_input_released") is True
 
     def _permit(self, curvatures, direction, check_speed):
-        """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
+        """The floor permit as the session reads it: unchanged without DEGRADE (a hand-driven survey shows a judged
+        obstacle instead of obeying it, ``survey_advisory``); in DEGRADE (plan 2.6, 2.8) a permit
         that cannot be judged gives the operator's cap -- half of it, and the obstacle's reason kept, when it
         follows a layer zero in that direction while the same drive input is still held."""
         lim, why = self.floor_permit(curvatures, direction, check_speed)
@@ -1181,7 +1189,18 @@ class TeleopBridge:
             # (Codex item 20 r1 P2-2)
             lim, why = 0.0, "lidar_off"
         if not self.degrade:
-            return lim, why
+            if not self.survey_advisory:
+                return lim, why
+            # the command cap, and never under the speed a motion check asks at (a residual motion's bound is above it)
+            need = max(self._teleop_cap_mps(direction), float(check_speed))
+            self._advisories.pop(direction, None)
+            self._permit_last = why
+            if lim >= need or not (why == "ok" or why in SURVEY_SHOWN):
+                return lim, why
+            if why != "ok":  # a clear layer's own slow-down: nothing to show, as in DEGRADE
+                self._permit_last = f"advisory:{why}"
+                self._advisories[direction] = (self._last_cycle_ns, why)
+            return need, self._permit_last
         released = self._input_released()
         if released:
             self._latch.clear()
