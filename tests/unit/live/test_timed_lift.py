@@ -266,3 +266,24 @@ def test_the_height_confirmed_on_a_support_moves_the_ones_kept_too():
     off = t.stands_at(0.10)
     assert off == pytest.approx(was - 0.10) and t.height_m == 0.10 and t.of(st) == pytest.approx(0.10)
     assert t.done(0.10, -1) and not t.done(0.0, -1)
+
+
+def test_a_large_duty_climbs_as_the_consoles_press_does_and_is_the_tables_duty():
+    """Lead 2026-12-21: the speeds and the start delay are measured with the console's soft start (Codex r1 P2)."""
+    b = Board()
+    t = TimedLift(LiftTimedTable(up_mps=0.02, down_mps=0.03, top_m=0.28, start_delay_s=0.1, up_duty=0.8, down_duty=0.8))
+    t.observe(b.state(), loaded=False)
+    t.floor()
+    for goal, way in ((0.10, 1), (0.0, -1)):
+        seen, frame = [], None
+        for i in range(2000):
+            if i % 2 == 0:
+                frame = t.step(goal, b.state(), way)
+            t.observe(b.tick(frame), loaded=False)
+            seen.append(abs(b.duty))
+            if t.done(goal, way):
+                break
+        starts = [i for i in range(1, len(seen)) if seen[i] and not seen[i - 1]] or [0]
+        assert b.presses >= 2 and all(seen[i] == pytest.approx(0.35, abs=0.03) for i in starts)
+        assert max(seen) == pytest.approx(0.8) and seen[starts[0] + 20] == pytest.approx(0.55, abs=0.04)
+    assert not t.est.duty_differs
