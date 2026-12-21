@@ -15,7 +15,15 @@ from pathlib import Path
 import pytest
 
 from forklift_core.mcu_link.framing import BODY_MAX
-from forklift_core.mcu_link.messages import Arm, ClearFaults, Disarm, LinkDecoder, McuState, StateFlag, encode
+from forklift_core.mcu_link.messages import (
+    Arm,
+    ClearFaults,
+    Disarm,
+    LinkDecoder,
+    McuState,
+    StateFlag,
+    encode,
+)
 
 _ENCODED_MAX = BODY_MAX + 1  # the framing module's bound on an encoded frame
 
@@ -322,3 +330,78 @@ def test_a_bad_steer_play_refuses_the_start(mcu_model, bad):
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-play", bad], capture_output=True, text=True,
                        timeout=10)
     assert r.returncode == 2 and "--steer-play" in r.stderr
+
+
+# drive-to-spot PR-A (docs/plans/2026-12-22-drive-to-spot.md 3): a loose steering link as two branches -- the wheel
+# held within [U(motor), D(motor)], U the branch the motor reaches turning up, D turning down (a play operator)
+LINK = "-0.2:-0.25,0:-0.03,0.2:0.1/-0.2:-0.1,0:-0.01,0.2:0.15"
+
+
+def _interp(table, q):
+    pts = [tuple(map(float, p.split(":"))) for p in table.split(",")]
+    (q0, w0), (q1, w1) = (pts[0], pts[1]) if q < pts[1][0] else (pts[-2], pts[-1])
+    for a, b in zip(pts, pts[1:], strict=False):
+        if a[0] <= q <= b[0]:
+            (q0, w0), (q1, w1) = a, b
+    return w0 + (w1 - w0) * (q - q0) / (q1 - q0)
+
+
+def test_steer_link_holds_the_wheel_between_its_two_branches(mcu_model, tmp_path):
+    """The wheel starts on the down branch at the start motor, a push up puts it on the up branch, and the axis log
+    carries it as the 10th field, as --steer-play's does (the mock day's truth world reads it)."""
+    up, down = LINK.split("/")
+    log = tmp_path / "axis.log"
+    m = Model(mcu_model, "--steer-link", LINK, "--axis-log", log, "--axis-push-steer-rad", "0.1")
+    try:
+        m.states(0.2)
+        m.proc.send_signal(signal.SIGUSR1)
+        m.states(0.2)
+    finally:
+        m.close()
+    rows = [line.split() for line in log.read_text().splitlines()]
+    assert rows and all(len(r) == 10 for r in rows)
+    first = rows[0]
+    assert float(first[9]) == pytest.approx(_interp(down, float(first[4])), abs=1e-6)
+    pushed = [i for i, r in enumerate(rows) if r[8] == "1"]
+    assert pushed, "no push tick"
+    after = rows[pushed[0] + 1]
+    q = float(after[4])
+    assert float(after[9]) == pytest.approx(min(max(float(first[9]), _interp(up, q)), _interp(down, q)), abs=1e-6)
+    assert float(after[9]) == pytest.approx(_interp(up, q), abs=1e-6)  # 0.1 rad up from the start takes up the band
+
+
+@pytest.mark.parametrize("bad", ["", "0:0", "0:0/", "0:0,0.1:0.1/0:0", "0.1:0,0:0/0:0,0.1:0.1",
+                                 "0:0.1,0.1:0.2/0:0,0.1:0.1", "0:0,0.1:0.1/0:0,0.1:x", "0:0,0.1:0.1/0:0,0.1:0.1/0:0",
+                                 "0:0,0.1:0.1/0:0.05,0.1:0.11", "-0.1:-0.1,-0.05:-0.05,0:-0.0001,0.0005:0.0006,0.001:0.0009,0.1:0.0999/-0.1:-0.1,0.1:0.1", "0:0,0.1:0.1,0.2:0.1/0:0.1,0.1:0.2,0.2:0.3"])
+def test_a_bad_steer_link_refuses_the_start(mcu_model, bad):
+    """Two tables of 2-8 points, each strictly increasing in the motor angle and the wheel, the up branch never above
+    the down one over |q| <= 0.54 rad, the mechanism (crossing beyond the knots, Codex A P2-3)."""
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-link", bad], capture_output=True, text=True,
+                       timeout=10)
+    assert r.returncode == 2 and "--steer-link" in r.stderr
+
+
+def test_steer_link_and_steer_play_refuse_together(mcu_model):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-link", LINK, "--steer-play", "0.04:0.03"],
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--steer-link" in r.stderr
+
+
+@pytest.mark.parametrize("bad", ["0.53", "0:0.66", "0.53:0", "x:y", "0.53:0.66:1", "0.53:0.66:0.01:2", "0.53:0.66:"])
+def test_a_bad_steer_link_geometry_refuses_the_start(mcu_model, bad):
+    """Codex plan r2 P1-4: with --steer-link the encoders roll on the wheel's path (the split is test_plant's
+    steer_link_branches_and_rolling); its geometry is two lengths."""
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-link", LINK, "--steer-link-geometry", bad],
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--steer-link-geometry" in r.stderr
+
+
+@pytest.mark.parametrize("args", [["--steer-link-geometry", "0.53:0.66"],
+                                  ["--steer-link", LINK, "--steer-link", LINK],
+                                  ["--steer-link", LINK, "--steer-link-geometry", "0.53:0.66",
+                                   "--steer-link-geometry", "0.5:0.6"]])
+def test_a_lone_geometry_or_a_repeated_link_option_refuses_the_start(mcu_model, args):
+    """Codex A P2-2: never silently ignored or half-used."""
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--steer-link" in r.stderr
+
