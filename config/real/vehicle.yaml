@@ -14,12 +14,12 @@ wheel_counts:
   # {motor_counts_per_rev + gear_ratio} or {counts_per_wheel_rev} (the S2 measurement).
   left:
     motor_counts_per_rev: 4096  # MT6701 ABZ 1024 pulses/rev x 4; the chip's programmed resolution is checked in S2
-    gear_ratio: 80.0
-    provenance: {source: user_estimate_2026_11_11, measured: false, until: S2}
+    gear_ratio: 100.0
+    provenance: {source: tape_241cm_and_25cm_wheel_2026-12-21, measured: false, until: S2}
   right:
     motor_counts_per_rev: 4096
-    gear_ratio: 80.0
-    provenance: {source: user_estimate_2026_11_11, measured: false, until: S2}
+    gear_ratio: 100.0
+    provenance: {source: tape_241cm_and_25cm_wheel_2026-12-21, measured: false, until: S2}
 
 wheel_radius:
   # Effective rolling radius per side; null = the chassis model's nominal radius (provisional).
@@ -90,16 +90,16 @@ encoder_jump_limit:
   # wheel_rate_limit (the operating speed, 8.0).
   # Bench 2026-12-02, L only (duty_L_20261202_231002): duty 1.0 unloaded at 12 V (the user's word) gave 199.9 rev/s
   # on the motor shaft at most (steady 198-199); scaled to 13.0 V (a lead-acid battery full at rest) 216.6 rev/s =
-  # 17.0 rad/s at the wheel (gear ratio 80); x 1.25 margin -> 21.3 rad/s (14.4 V charging stays inside it).
+  # 13.6 rad/s at the wheel (gear ratio 100.0); x 1.25 margin -> 17.01 rad/s (14.4 V charging stays inside it).
   # The bound is about 271 motor rev/s: if a gear ratio changes (S2), recompute that side's rad_s from it (a new
   # encoder resolution alone needs nothing: it enters the counts bound and the read gap by itself);
   # tests/unit/plant/test_real_vehicle.py pins each side as that motor speed.
   left:
-    rad_s: 21.3
+    rad_s: 17.01
     provenance: {source: bench_2026_12_02_duty1_unloaded_12V_to_13V_x1.25, measured: true, until: none}
   right:
     # not measured: L's value applied (the same motor and driver, the user's judgement 2026-12-02)
-    rad_s: 21.3
+    rad_s: 17.01
     provenance: {source: left_applied_same_motor_driver_user_2026_12_02, measured: false, until: R_measured}
 
 steering_control:
