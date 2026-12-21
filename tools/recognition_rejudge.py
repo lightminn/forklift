@@ -945,7 +945,8 @@ def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, w
         row["c"] = []
         for br in branches:
             why = [w for w in (br["status"] if br["status"] != "c_result" else None,
-                               br.get("range_check"), "opening_blocked" if br.get("blocked") else None) if w]
+                               br.get("range_check"), "opening_blocked" if bd.mostly_blocked([(m["frame"], m["blocked"]) for m in br.get("blockage", ())])
+                               else None) if w]
             why += [f for f in br["flags"] if f in C_WARNINGS]
             got = {"b_cluster": br["b_cluster"], "status": br["status"], "refused": why,
                    "blockage": br.get("blockage", [])}  # design 6.5: the members' blocked shares, the record only

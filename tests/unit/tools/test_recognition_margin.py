@@ -41,12 +41,12 @@ def test_a_window_says_how_many_frames_it_had(frames):
     assert got["frames"] == 4 and "frames_short" in got["flags"] and got["status"] == "c_result"
 
 
-def test_todays_reader_loses_the_pallet_two_centimetres_off(frames):
-    """What stage 2 of the plan changes: nothing is read once the stated floor is 2 cm or 2 deg off."""
-    got = m.mount(frames, per_set=1, errors=((0, 0, 0), (2, 0, 0), (0, -2, 0)), jobs=1)
+def test_the_pallet_is_read_as_well_two_centimetres_or_two_degrees_off(frames):
+    """Stage 2 of the plan: before it nothing was read once the stated floor was 2 cm or 2 deg off."""
+    got = m.mount(frames, per_set=1, errors=((0, 0, 0), (2, 0, 0), (0, -2, 0), (-2, 2, 2)), jobs=1)
     assert got["no_reference_floor"] == 0 and got["frames"] == 5
     assert got["read"][(0, 0, 0)] >= 3
-    assert got["read"][(2, 0, 0)] == got["read"][(0, -2, 0)] == 0
+    assert all(n >= got["read"][(0, 0, 0)] - 1 for n in got["read"].values()), got["read"]
 
 
 def test_a_missing_recording_is_told_not_read(tmp_path, capsys):

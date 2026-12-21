@@ -28,7 +28,8 @@ DYNAMIC = {
     ("src/forklift_core/mission/core.py", "self.cargo.relation"): "recovery:<relation> -- under the recovery: head",
     ("src/forklift_core/mission/core.py", "why_b"): "_b_adoption_refusal: b_fork_clearance or b_plan_changed (10b-2)",
     ("src/forklift_core/mission/core.py", "why_c"): "c_transition_check: hold_expired_before_insert, c_region_exceeded, "
-    "c_region_unknown, insert_start_misaligned, insert_yaw_bound, past_forward_limit, c_registration_lost (10b-3b-2)",
+    "c_region_unknown, insert_start_misaligned, insert_yaw_bound, past_forward_limit, c_registration_lost (10b-3b-2), "
+    "blade_way_blocked (2026-12-21 stage 2)",
     ("src/forklift_core/mission/core.py", "str(why_c)"): "the same verdict as text (10b-3b-2)",
     ("src/forklift_core/live/real_loop.py", "fd_end_"): "_first_drive_end: stop_ended or first_drive_unproven (10b-2)",
     ("src/forklift_core/live/real_loop.py", "dock_end_[1]"): "docking_end: insert_side_margin or insert_slam_jump, :before or "

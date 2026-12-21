@@ -154,7 +154,7 @@ def as_operating(row: dict, move, *, seen_through: bool = True) -> tuple:
     why = bd.range_check_c(got.face, rng, deck_depth_m=DEPTH_M)
     if why is not None:
         return None, why
-    return (None, "opening_blocked") if got.blocked else (tuple(got.face), None)
+    return (None, "opening_blocked") if bd.mostly_blocked(got.blockage) else (tuple(got.face), None)
 
 
 def _read(task):
@@ -172,7 +172,8 @@ def _read(task):
     if scene is None:
         raise ValueError(f"{folder.name}: {why}")
     cfg = br.load_recognition_config(ROOT / "config/real/recognition_bundled.yaml")
-    return bd.read_frame(scene, _spec(), stage="C" if near else "B", params=cfg["params"],
+    # the mount is what is judged here: read through it as it is
+    return bd.read_frame(scene, _spec(), stage="C" if near else "B", params=replace(cfg["params"], floor_refit=False),
                          b_openings_through=True if near else None)
 
 

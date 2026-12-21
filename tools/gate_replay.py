@@ -154,8 +154,10 @@ class CachedRead:
                 self.hits += 1
             _merge(warn, got[1])
             out.append(got[0])
+        from forklift_core.live.real_recognition_feed import floor_warnings
+
         r = Reads(out)
-        r.warnings = warn
+        r.warnings = {**warn, **floor_warnings(out)}
         return r
 
 

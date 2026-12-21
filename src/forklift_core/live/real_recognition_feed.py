@@ -236,6 +236,24 @@ class ParentReadGate:
             return False
 
 
+FLOOR_TOLD_M, FLOOR_TOLD_DEG = 0.010, 1.0  # a floor further from the stated one than this is told
+
+
+def floor_warnings(reads) -> dict:
+    """``floor_refitted``: the largest height (cm, signed) and tilt the frames' own floor differs from the mount's by,
+    once past ``FLOOR_TOLD_*``: the mount moved, or the floor here is not the floor it was measured on.
+    ``floor_not_found``: the frames read by the stated floor instead."""
+    floors = [r.floor for r in reads if getattr(r, "floor", None) is not None]
+    found, out = [f for f in floors if f.found], {}
+    if found:
+        height, tilt = max((f.height_m for f in found), key=abs), max(f.tilt_deg for f in found)
+        if abs(height) > FLOOR_TOLD_M or tilt > FLOOR_TOLD_DEG:
+            out["floor_refitted"] = {"height_cm": round(100 * height, 1), "tilt_deg": round(tilt, 2), "frames": len(found)}
+    if len(found) < len(floors):
+        out["floor_not_found"] = len(floors) - len(found)
+    return out
+
+
 def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
     these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
@@ -331,16 +349,59 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
         if why is not None:
             warn["read_pool"] = why
         got = Reads(out)
-        got.warnings = warn
+        got.warnings = {**warn, **floor_warnings(out)}
         return got
 
     return read
 
 
+class WayLook:
+    """The look at the blades' way from the stand before the insert (plan 2026-12-21 2.2): ``start`` asks for ``n`` new
+    frames from ``t0_ns``, ``poll`` gives None while they are gathered and read, then (the frames' returns at the
+    blades' height in base_link, the last frame's end) or the reason there is none. Read on the pool's children and
+    turned into scenes on a thread of its own: the loop's tick only polls. Without a ready pool there is no look --
+    this process does not read while a mission may drive (``ParentReadGate``)."""
+
+    def __init__(self, adapter, mount: Mount, pool, spec, params) -> None:
+        self._adapter, self._mount, self._pool, self._spec, self._params = adapter, mount, pool, spec, params
+        self._ask = self._box = None
+
+    def start(self, t0_ns: int, n: int) -> None:
+        self._ask, self._box = (int(t0_ns), int(n)), None
+
+    def poll(self, now_ns: int):
+        if self._box is not None:
+            return self._box.get("out")
+        if self._ask is None:
+            return "not_asked"
+        if self._pool.state != "ready":
+            return "no_reader"
+        w = self._adapter.window(self._ask[0], int(now_ns), self._ask[1])
+        if w is None:
+            return None
+        self._box = box = {}
+        threading.Thread(target=self._read, args=(w, box), name="blade-way-look", daemon=True).start()
+        return None
+
+    def _read(self, w, box) -> None:
+        try:
+            scenes = [scene_from_frame(f, self._mount)[0] for f in w.frames]
+            reads = self._pool.read(scenes, self._spec, "W", self._params, None)
+            # every frame's points are judged; a frame without its own floor does not count as one that saw the way
+            box["out"] = ([r.low for r in reads], [r.floor is None or bool(r.floor.found) for r in reads],
+                          int(w.t_last_ns))
+        except Exception as exc:  # noqa: BLE001 -- shown as a warning; the insert goes on with the first look
+            box["out"] = f"failed:{type(exc).__name__}"
+
+
 # --- the ring ------------------------------------------------------------------------------------------------------
 class RingAdapter:
-    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None) -> None:
+    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None,
+                 nominal_record: str | None = None) -> None:
         self.ring, self._clock = ring, clock
+        # while the mount is the model's, the camera's owner has no measured record to stamp (None): the windows carry
+        # the nominal mount's own name, or every result would end ``mount_changed`` (plan 2026-12-21 stage 2)
+        self._nominal_record = nominal_record
         self.rides_lift, self._lift_now = bool(rides_lift), lift_now
         self._lift_homed_now = lift_homed_now  # whether that reading is in the homed origin's coordinates
         self._local = threading.local()
@@ -361,7 +422,8 @@ class RingAdapter:
         from forklift_core.live.real_recognition import Window
 
         frames = tuple(dict(f, lift_m=lift, lift_homed=homed) for f in w.frames)
-        return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]), w.mount_record)
+        return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]),
+                      w.mount_record if self._nominal_record is None else self._nominal_record)
 
     def token_valid(self, token, now_ns: int) -> bool:
         inside = getattr(self._local, "inside", None)
@@ -569,7 +631,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     n_b, n_c = check_counts(decision, capacity=int(getattr(ring, "capacity", max(decision["n_b_frames"],
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
-                          lift_homed_now=lift_homed_now)
+                          lift_homed_now=lift_homed_now, nominal_record=mount.record if mount.nominal else None)
     pool = gate = recorder = None
     record_error = None
     if worker is None and record_dir is not None:
@@ -638,6 +700,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                       c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
                       b_bounds=dict(recognition.get("b_bounds") or {}) or None)
         setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
+        if pool is not None and getattr(recognition["params"], "blade_way", False):
+            setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool
