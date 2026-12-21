@@ -287,3 +287,40 @@ def test_a_large_duty_climbs_as_the_consoles_press_does_and_is_the_tables_duty()
         assert b.presses >= 2 and all(seen[i] == pytest.approx(0.35, abs=0.03) for i in starts)
         assert max(seen) == pytest.approx(0.8) and seen[starts[0] + 20] == pytest.approx(0.55, abs=0.04)
     assert not t.est.duty_differs
+
+
+def on_current(b, amps):
+    """The board's STATE with its H current: ``amps(board)`` while driven."""
+    plain = b.state
+
+    def state():
+        s = plain()
+        s.current_ma = (0, 0, 0, round(1000 * amps(b)) if s.duty_e4[3] else 0)
+        return s
+    b.state = state
+    return b
+
+
+def test_a_lowering_ends_when_the_floor_holds_the_motor():
+    """Truck 2026-12-21: 0.6 A lowering, 5.4 A pushing on the floor; the time's margin alone pushed 1.6 s on."""
+    b = on_current(Board(), lambda b: 5.4 if b.way < 0 and b.h == 0.0 else 2.4 if b.on_s < 0.12 else 0.6)
+    t = lift(b)
+    move(t, b, 0.10)
+    took = move(t, b, 0.0)
+    assert b.h == 0.0 and not t.short and took < 0.10 / 0.03 + 0.1 + 0.6  # one gap, two presses, no push
+    assert t.done(0.0, -1) and t.step(0.0, b.state(), -1) is None  # and no press again
+
+
+def test_a_lowering_held_well_above_the_floor_is_told():
+    b = on_current(Board(), lambda b: 5.4 if b.way < 0 and b.h < 0.12 else 0.6)
+    t = lift(b)
+    move(t, b, 0.20)
+    move(t, b, 0.0)
+    assert t.short and b.h > 0.10
+
+
+def test_a_raise_draws_what_it_needs():
+    b = on_current(Board(), lambda b: 5.0)
+    t = lift(b)
+    move(t, b, 0.05)
+    assert b.h == pytest.approx(0.05, abs=0.002) and not t.short
