@@ -452,6 +452,37 @@ def test_an_unmeasured_mount_builds_the_feed_on_the_nominal_one_with_its_warning
     closers[0]()
 
 
+@pytest.mark.parametrize("measured, stamped", [(False, "nominal:carriage_low_measured"), (True, None)])
+def test_the_owners_missing_mount_record_is_no_change_of_the_nominal_mount(measured, stamped):
+    """The shipped depth.yaml has no mount record: the owner stamps None, and every result ended ``mount_changed``
+    (plan 2026-12-21 stage 2). A measured mount still has to be the one the camera's owner read."""
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    ring, closers = _ring(), []
+    ring.mount_record = None
+    _feed(ring, 5)
+    made, why = rr._real_recognition(_assembly_prep(mount_measured=measured), SimpleNamespace(ring=ring, serial="123"),  # noqa: SLF001
+                                     _spec_pair(), closers, lambda: _now(4), {})
+    assert why is None
+    made.setup.ring.rides_lift = False
+    w = made.setup.ring.window(0, _now(4), 3)
+    assert w.mount_record == stamped and (w.mount_record == made.setup.mount_now()) is (not measured)
+    closers[0]()
+
+
+def test_a_floor_off_the_mounts_is_told_with_its_size():
+    from forklift_core.perception.floor_refit import FloorRefit
+
+    def reads(*floors):
+        return [bd.FrameRead((), floor=f) for f in floors]
+
+    assert feed.floor_warnings(reads(None, FloorRefit(True, 0.004, 0.5))) == {}
+    assert feed.floor_warnings(reads(FloorRefit(True, -0.021, 0.5), FloorRefit(True, 0.012, 1.8), FloorRefit(False))) == {
+        "floor_refitted": {"height_cm": -2.1, "tilt_deg": 1.8, "frames": 2}, "floor_not_found": 1}
+
+
 def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker():
     from types import SimpleNamespace
 

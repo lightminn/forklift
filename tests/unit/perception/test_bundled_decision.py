@@ -344,8 +344,11 @@ def test_c_rivals_are_frozen_for_a_later_correction():
 
 
 def test_c_a_read_with_a_physical_contradiction_never_votes():
-    """P1-3: a floor mismatch is observed, not missing: no fallback vote, nothing registrable."""
-    assert _c([_f(_u(0.80, "floor_mismatch"))] * 6).status == "c_unresolved"
+    """P1-3: what shows no pallet is observed, not missing: no fallback vote, nothing registrable. A floor off the
+    stated one is no such thing (plan 2026-12-21 2.3): the pallet stands where it was read, unconfirmed."""
+    assert _c([_f(_u(0.80, "material_fill"))] * 6).status == "c_unresolved"
+    got = _c([_f(_u(0.80, "floor_mismatch"))] * 6)
+    assert got.status == "c_result" and "c_unconfirmed" in got.flags and got.reasons == {"floor_mismatch": 6}
     assert _c([_f(_u(0.80, "spec_provisional", "c_too_far"))] * 6).status == "c_result"
 
 

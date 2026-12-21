@@ -236,6 +236,24 @@ class ParentReadGate:
             return False
 
 
+FLOOR_TOLD_M, FLOOR_TOLD_DEG = 0.010, 1.0  # a floor further from the stated one than this is told
+
+
+def floor_warnings(reads) -> dict:
+    """``floor_refitted``: the largest height (cm, signed) and tilt the frames' own floor differs from the mount's by,
+    once past ``FLOOR_TOLD_*``: the mount moved, or the floor here is not the floor it was measured on.
+    ``floor_not_found``: the frames read by the stated floor instead."""
+    floors = [r.floor for r in reads if getattr(r, "floor", None) is not None]
+    found, out = [f for f in floors if f.found], {}
+    if found:
+        height, tilt = max((f.height_m for f in found), key=abs), max(f.tilt_deg for f in found)
+        if abs(height) > FLOOR_TOLD_M or tilt > FLOOR_TOLD_DEG:
+            out["floor_refitted"] = {"height_cm": round(100 * height, 1), "tilt_deg": round(tilt, 2), "frames": len(found)}
+    if len(found) < len(floors):
+        out["floor_not_found"] = len(floors) - len(found)
+    return out
+
+
 def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
     these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
@@ -331,7 +349,7 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
         if why is not None:
             warn["read_pool"] = why
         got = Reads(out)
-        got.warnings = warn
+        got.warnings = {**warn, **floor_warnings(out)}
         return got
 
     return read
@@ -339,8 +357,12 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
 
 # --- the ring ------------------------------------------------------------------------------------------------------
 class RingAdapter:
-    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None) -> None:
+    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None,
+                 nominal_record: str | None = None) -> None:
         self.ring, self._clock = ring, clock
+        # while the mount is the model's, the camera's owner has no measured record to stamp (None): the windows carry
+        # the nominal mount's own name, or every result would end ``mount_changed`` (plan 2026-12-21 stage 2)
+        self._nominal_record = nominal_record
         self.rides_lift, self._lift_now = bool(rides_lift), lift_now
         self._lift_homed_now = lift_homed_now  # whether that reading is in the homed origin's coordinates
         self._local = threading.local()
@@ -361,7 +383,8 @@ class RingAdapter:
         from forklift_core.live.real_recognition import Window
 
         frames = tuple(dict(f, lift_m=lift, lift_homed=homed) for f in w.frames)
-        return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]), w.mount_record)
+        return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]),
+                      w.mount_record if self._nominal_record is None else self._nominal_record)
 
     def token_valid(self, token, now_ns: int) -> bool:
         inside = getattr(self._local, "inside", None)
@@ -569,7 +592,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     n_b, n_c = check_counts(decision, capacity=int(getattr(ring, "capacity", max(decision["n_b_frames"],
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
-                          lift_homed_now=lift_homed_now)
+                          lift_homed_now=lift_homed_now, nominal_record=mount.record if mount.nominal else None)
     pool = gate = recorder = None
     record_error = None
     if worker is None and record_dir is not None:

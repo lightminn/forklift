@@ -281,6 +281,7 @@ class Recognition:
             if why is None:
                 warn = rw.drift_warnings(res, view.correction)  # C's as B's (Codex 10b-3a impl round 1 P2-2)
                 warn += [w for w in rw.c_warnings(res, view.correction) if w not in warn]
+                warn += [w for w in ("floor_refitted", "floor_not_found") if w in self._frame_warnings]
                 out["warnings"] = warn
                 for c in res.candidates:
                     self.table.add(c, now_ns=view.now_ns)

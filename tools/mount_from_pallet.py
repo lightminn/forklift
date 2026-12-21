@@ -172,7 +172,8 @@ def _read(task):
     if scene is None:
         raise ValueError(f"{folder.name}: {why}")
     cfg = br.load_recognition_config(ROOT / "config/real/recognition_bundled.yaml")
-    return bd.read_frame(scene, _spec(), stage="C" if near else "B", params=cfg["params"],
+    # the mount is what is judged here: read through it as it is
+    return bd.read_frame(scene, _spec(), stage="C" if near else "B", params=replace(cfg["params"], floor_refit=False),
                          b_openings_through=True if near else None)
 
 

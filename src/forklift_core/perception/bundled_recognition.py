@@ -83,6 +83,9 @@ class BundledParams:
     # read-frame speed, not a judgement value (plan 2026-12-09 GPU RANSAC count): the proposer's RANSAC inlier counts
     # on the GPU, the same counts by construction; no GPU in the process = the CPU loop
     ransac_count_gpu: bool = False
+    # the camera's height and tilt taken from the frame's own floor before anything is proposed (``floor_refit``;
+    # plan 2026-12-21 recognition start over refusal 2.1)
+    floor_refit: bool = True
 
 
 @dataclass(frozen=True)
