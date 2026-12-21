@@ -28,8 +28,17 @@ def test_the_reference_floor_is_the_same_at_every_stand(frames):
 def test_a_wrong_mount_is_off_by_what_was_asked():
     r, t = m.wrong(np.eye(3), [0.6, 0.0, 0.3], (2, 0, 0))
     assert np.allclose(r, np.eye(3)) and t[2] == pytest.approx(0.32)
+    s = np.sin(np.radians(2.0))
     r, t = m.wrong(np.eye(3), [0.6, 0.0, 0.3], (0, 2, 0))
-    assert np.degrees(np.arccos(r[2, 2])) == pytest.approx(2.0) and t[2] == pytest.approx(0.3)
+    assert r @ [1, 0, 0] == pytest.approx([np.sqrt(1 - s * s), 0, -s]) and t[2] == pytest.approx(0.3)  # nose down
+    r, _ = m.wrong(np.eye(3), [0.6, 0.0, 0.3], (0, 0, 2))
+    assert r @ [0, 1, 0] == pytest.approx([0, np.sqrt(1 - s * s), s])  # the left side up
+
+
+def test_a_window_says_how_many_frames_it_had(frames):
+    few = m.Frames({"look2": frames.sets["look2"]}, frames.k, frames.scale)
+    got = m.windows(few, jobs=1)["look2"]
+    assert got["frames"] == 4 and "frames_short" in got["flags"] and got["status"] == "c_result"
 
 
 def test_the_pallet_is_read_as_well_two_centimetres_or_two_degrees_off(frames):
