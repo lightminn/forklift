@@ -192,6 +192,57 @@ static void a_reversed_wheel_turns_against_its_output(void)
     }
 }
 
+/* Drive-to-spot PR-A: a loose link as two branches -- the wheel held within [up(motor), down(motor)]; the encoders
+   then roll on the wheel's path: the mean wheel speed split by tan(wheel) / base x track / 2. */
+static void steer_link_branches_and_rolling(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    p.link_n[0] = p.link_n[1] = 2;
+    double uq[2] = {-1.0, 1.0}, uw[2] = {-1.2, 0.8}, dq[2] = {-1.0, 1.0}, dw[2] = {-0.8, 1.2};
+    memcpy(p.link_q[0], uq, sizeof uq);
+    memcpy(p.link_w[0], uw, sizeof uw);
+    memcpy(p.link_q[1], dq, sizeof dq);
+    memcpy(p.link_w[1], dw, sizeof dw);
+    p.link_track_m = 0.5;
+    p.link_wheelbase_m = 0.7;
+    CHECK(fabs(plant_link_branch(&p, 0, 0.0) + 0.2) < 1e-12 && fabs(plant_link_branch(&p, 1, 2.0) - 2.2) < 1e-12);
+    p.steer_wheel_rad = 0.0; /* between -0.2 and 0.2 at motor 0 */
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    out.duty[DRIVE_CH_M] = 0.2f;
+    for (int i = 0; i < 500; i++) { /* motor to +0.1: up branch -0.1, the wheel stays at 0 */
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(fabs(p.steer_wheel_rad) < 1e-12);
+    for (int i = 0; i < 1000; i++) { /* to +0.3: the wheel on the up branch, 0.2 below */
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(fabs(p.steer_wheel_rad - (p.steer_rad - 0.2)) < 1e-9);
+    double w = p.steer_wheel_rad;
+    out.duty[DRIVE_CH_M] = 0.0f;
+    out.duty[0] = out.duty[1] = 0.5f;
+    double c0 = p.wheel_counts[0], c1 = p.wheel_counts[1];
+    for (int i = 0; i < 1000; i++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    double s = tan(w) / 0.7 * 0.5 / 2.0;
+    double r0 = (p.wheel_counts[0] - c0) / 4096.0, r1 = (p.wheel_counts[1] - c1) / 8192.0; /* turns */
+    CHECK(fabs(r1 / r0 - (1.0 + s) / (1.0 - s)) < 1e-9);
+    CHECK(fabs(p.wheel_rad_s[0] - p.wheel_rad_s[1]) < 1e-12); /* the motors' own speeds are unchanged */
+    p.link_enc_k_bias = 0.03; /* the encoders' residual: their split leans by 0.03 1/m x track / 2 */
+    c0 = p.wheel_counts[0];
+    c1 = p.wheel_counts[1];
+    for (int i = 0; i < 1000; i++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    s = (tan(w) / 0.7 + 0.03) * 0.5 / 2.0;
+    r0 = (p.wheel_counts[0] - c0) / 4096.0;
+    r1 = (p.wheel_counts[1] - c1) / 8192.0;
+    CHECK(fabs(r1 / r0 - (1.0 + s) / (1.0 - s)) < 1e-9);
+}
+
 int main(void)
 {
     kth_round_trip();
@@ -200,6 +251,7 @@ int main(void)
     a_reversed_wheel_turns_against_its_output();
     steer_and_lift_integrate();
     steer_play_dead_band();
+    steer_link_branches_and_rolling();
     drv_spi_registers();
     return FW_TEST_RESULT();
 }

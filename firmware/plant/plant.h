@@ -12,6 +12,9 @@
 
 #define PLANT_DRV_REGS 0x0Eu
 
+#define PLANT_LINK_MAX 8 /* drive-to-spot PR-A: points per steering-link branch */
+#define PLANT_LINK_RANGE_RAD 0.54 /* the branches are checked over |q| <= this: the mechanism ends, +-30.32 deg */
+
 typedef struct {
     /* Parameters (plant_init, from the drive configuration). */
     double wheel_full_rad_s; /* wheel speed a full duty settles at */
@@ -32,6 +35,15 @@ typedef struct {
     /* real play PR-2b: a fixed steering dead band (host model only, 0 = none): steer_rad is the motor the KTH reads,
        steer_wheel_rad the wheel, held within [steer_rad - steer_play_up, steer_rad + steer_play_down] */
     double steer_play_up, steer_play_down, steer_wheel_rad;
+    /* drive-to-spot PR-A (host model only, link_n 0 = none): a loose link as two branches over the motor angle --
+       the wheel held within [up(steer_rad), down(steer_rad)], each a table of link_n[b] points (q strictly increasing,
+       linear between, the end segments' slope beyond); replaces the fixed play when set */
+    int link_n[2];
+    /* with a link: the encoders roll on the wheel angle's path -- the mean wheel speed split by tan(wheel) / base x
+       track / 2 (left slower turning left); the logged wheel speeds stay the motors' own */
+    double link_track_m, link_wheelbase_m, link_enc_k_bias; /* + an encoder curvature bias (1/m): the residual the
+                                                               rolls showed between encoders and gyro */
+    double link_q[2][PLANT_LINK_MAX], link_w[2][PLANT_LINK_MAX];
     int enc_flip; /* wheel whose counts run against its motion, -1 none */
     int enc_frozen; /* wheel whose counts never move (no encoder fitted), -1 none */
     uint8_t regs[DRIVE_CH_COUNT][PLANT_DRV_REGS];
@@ -43,6 +55,9 @@ typedef struct {
 } plant;
 
 /* Full duty reaches 1.25 x the configured wheel limit; time constants and rates below. */
+/* drive-to-spot PR-A: a steering-link branch (0 up, 1 down) at motor angle q */
+double plant_link_branch(const plant *p, int b, double q);
+
 #define PLANT_WHEEL_TAU_S 0.05
 #define PLANT_STEER_RAD_S_PER_DUTY 1.0
 #define PLANT_LIFT_M_S_PER_DUTY 0.1

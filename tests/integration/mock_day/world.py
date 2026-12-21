@@ -2,8 +2,8 @@
 the transport: the MCU model on a pty, the truck's true pose, the room, the pallet and the LiDAR.
 
 The true pose is integrated from the model's own plant (``--axis-log``: wheel rates and steering at every 1 ms tick, the
-wheels' own angle when ``--steer-play`` is on), never from anything the robot computes. The LiDAR casts the room from
-that pose, each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
+wheels' own angle when ``--steer-play`` or ``--steer-link`` is on), never from anything the robot computes. The LiDAR
+casts the room from that pose, each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
 feeds (``scan.sock``: the driver's topic; ``scan_sdk.sock``: the patched driver's). The pallet is under the LiDAR's plane
 (z 1.05 m) and never in a scan; it goes with the forks while the lift is up with the forks in it.
 
@@ -132,8 +132,11 @@ def fork_gap(rel) -> float | None:
 class Truth:
     """The plant's rows integrated on the MCU clock; ``at`` gives the pose at a host time."""
 
-    def __init__(self, fifo: Path, out: Path) -> None:
+    def __init__(self, fifo: Path, out: Path, link_base_m: float | None = None) -> None:
         self.cfg = load_real_vehicle(REPO / "config/real/vehicle.yaml")
+        # with --steer-link the plant rolls its encoders on tan(wheel) / base: the truth turns on the same, never on
+        # the steering map's table (Codex A P2-4: at -24 deg the two differ by 0.005 1/m, a bias nobody injected)
+        self.link_base_m = link_base_m
         self.fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # before the model opens it for writing
         self.pose, self.last = (0.0, 0.0, 0.0), None
         self.hist: deque = deque(maxlen=2000)  # host ns, x, y, yaw, v, kappa (2 s of 1 ms ticks)
@@ -180,7 +183,7 @@ class Truth:
         wheel = float(f[9]) if len(f) > 9 else motor
         r = self.cfg.wheel_radius_m
         self.v = (wl * r[0] + wr * r[1]) / 2
-        k = self.cfg.steering.curvature(wheel)
+        k = math.tan(wheel) / self.link_base_m if self.link_base_m else self.cfg.steering.curvature(wheel)
         if k is None:  # past the map's end: the end's own curvature
             lo, hi = self.cfg.steering.angle_range
             k = self.cfg.steering.curvature(min(max(wheel, lo), hi))
@@ -343,7 +346,12 @@ def main() -> int:
     args.scan_dir.mkdir(parents=True, exist_ok=True)
     fifo = args.out / "axis.fifo"
     os.mkfifo(fifo)
-    truth = Truth(fifo, args.out)
+    base = None
+    if "--steer-link" in args.model_arg:
+        base = 0.66  # the MCU model's --steer-link-geometry default
+        if "--steer-link-geometry" in args.model_arg:
+            base = float(args.model_arg[args.model_arg.index("--steer-link-geometry") + 1].split(":")[1])
+    truth = Truth(fifo, args.out, link_base_m=base)
     stop = threading.Event()
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stop.set())
@@ -356,7 +364,8 @@ def main() -> int:
         time.sleep(0.05)
     lidar = Lidar(truth, args.scan_dir)
     lidar.start()
-    truth.event("world_up", pts=bench["pts"], model_pid=proc.pid, steer_play="--steer-play" in args.model_arg)
+    truth.event("world_up", pts=bench["pts"], model_pid=proc.pid,
+                steer_play="--steer-play" in args.model_arg or "--steer-link" in args.model_arg)
     while not stop.wait(0.05) and proc.poll() is None and lidar.is_alive() and reader.is_alive():
         drain_between_programs(hold)
         if (ask := args.out / "put.json").exists():
