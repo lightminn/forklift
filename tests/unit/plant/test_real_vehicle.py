@@ -65,8 +65,8 @@ def test_repository_config_resolves_the_chassis_model_and_the_user_estimate():
     assert c.steering.curvature_range[1] == pytest.approx(1.51515, abs=1e-6)
     assert c.steering.angle_range[1] == pytest.approx(0.78540, abs=1e-6)
     assert c.auto_command_curvature_range[1] == pytest.approx(0.3616, abs=1e-6)
-    assert c.provenance["wheel_counts.left"]["source"] == "tape_241cm_and_25cm_wheel_2026-12-21"
-    assert c.provenance["wheel_counts.left"]["measured"] is False
+    assert c.provenance["wheel_counts.left"]["source"] == "user_confirmed_2026-12-21"
+    assert c.provenance["wheel_counts.left"]["measured"] is True
 
 
 def test_loading_does_not_depend_on_the_working_directory(tmp_path, monkeypatch):
