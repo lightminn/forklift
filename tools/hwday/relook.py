@@ -15,6 +15,8 @@ face read. Behind the truck there is no LiDAR check here: the person watches beh
 Needs pallet_cam.py running and the teleop console."""
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -27,6 +29,8 @@ import insert_run as ir  # noqa: E402
 import pallet_look as pl  # noqa: E402
 
 AGAIN = {"not_read", "opening_blocked"}  # a look these stop is looked at again; anything else goes to the person
+LOOK_N = 15                              # frames of each look here (plan 3.2; pallet_cam.py's own is 8)
+ANSWER_S = 60.0
 NEAR_LENS_M = 0.70                       # m, lens to face: nearer than this the first move is back
 STEP_M, SWING_M = 0.10, 0.20             # the first move and the second, the other way
 MOVES = 2
@@ -37,27 +41,41 @@ def say(text, big=False):
 
 
 class Truck:
-    """The camera's look and one straight leg, each its own process: what a person would type, typed by the program."""
+    """The camera's look (asked as pallet_cam.py --ask does, under this program's own id) and one straight leg in
+    insert_run.py's own process, driven only on that look: what a person would type, typed by the program."""
 
     def __init__(self, a):
-        self.a = a
+        self.a, self.look_id = a, None
 
     def look(self) -> dict | None:
-        """pallet_cam.py --ask, then the look it wrote (None: no fresh look came)."""
-        t0 = time.time()
-        subprocess.run([sys.executable, str(HERE / "pallet_cam.py"), "--ask", "--repo", str(self.a.repo),
-                        "--out", str(self.a.looks)], check=False)
-        try:
-            g = json.loads((self.a.looks / "latest.json").read_text())
-        except (OSError, ValueError):
+        """A look of LOOK_N frames; None: the camera did not answer this request."""
+        out, me = self.a.looks, f"relook-{os.getpid()}-{time.time()}"
+        beat = out / "live.jpg"
+        if not beat.exists() or time.time() - beat.stat().st_mtime > 3.0:
             return None
-        return g if float(g.get("at", 0.0)) >= t0 else None
+        tmp = out / "ask.json.tmp"
+        tmp.write_text(json.dumps({"id": me, "teach": None, "n": LOOK_N}))
+        os.replace(tmp, out / "ask.json")
+        end = time.monotonic() + ANSWER_S
+        while time.monotonic() < end:
+            time.sleep(0.2)
+            try:
+                if json.loads((out / "answer.json").read_text()).get("id") != me:
+                    continue
+                g = json.loads((out / "latest.json").read_text())
+            except (OSError, ValueError):
+                continue
+            if g.get("id") != me:
+                return None  # the answer came but its look is not on disk (a failed judgement)
+            self.look_id = me
+            return g
+        return None
 
     def check(self, kind, metres) -> str | None:
-        """insert_run.py's own plan of the leg on the last look: None, or why it will not go."""
+        """insert_run.py's own plan of the leg on this program's last look: None, or why it will not go."""
         lp = self.a.setup
         args = SimpleNamespace(kind=kind, number=metres, looks=self.a.looks, seen=None, insert=lp["insert_m"],
-                               deepest=lp["deepest_m"])
+                               deepest=lp["deepest_m"], look_id=self.look_id)
         try:
             ir.plan(args)
         except ir.End as exc:
@@ -68,13 +86,25 @@ class Truck:
         if self.a.dry_run:
             say(f"dry-run: insert_run.py {kind} {metres:.2f} 은 몰지 않음")
             return 0
-        return subprocess.run([sys.executable, str(HERE / "insert_run.py"), kind, f"{metres:.2f}", "--repo",
-                               str(self.a.repo), "--looks", str(self.a.looks)], check=False).returncode
+        child = subprocess.Popen([sys.executable, str(HERE / "insert_run.py"), kind, f"{metres:.2f}", "--repo",
+                                  str(self.a.repo), "--looks", str(self.a.looks), "--look-id", str(self.look_id)])
+        try:
+            return child.wait()
+        except KeyboardInterrupt:
+            # Ctrl+C or a stop signal on this program: the leg gets it too and is waited for, so that its slowing
+            # down and its release finish (Codex stage 5 r1 P2-3)
+            child.send_signal(signal.SIGINT)
+            child.wait()
+            raise
 
 
 def first_way(g) -> str:
-    lens = g.get("lens_to_face_m")
-    return "out" if lens is None or lens < NEAR_LENS_M else "forward"
+    """Back when the lens is near the face or the face unknown, or when on would not get FORWARD's least before the
+    nearer tip's 10 cm (insert_run's own limit, here so that only a distance turns it back: Codex stage 5 r1 P1-2)."""
+    lens, near = g.get("lens_to_face_m"), g.get("near_tip_to_face_m")
+    if lens is None or lens < NEAR_LENS_M or near is None:
+        return "out"
+    return "forward" if near - ir.FACE_KEEP - ir.OVERRUN >= ir.FORWARD[0] else "out"
 
 
 def relook(truck, log=lambda **kw: None) -> dict:
@@ -103,8 +133,8 @@ def relook(truck, log=lambda **kw: None) -> dict:
             return end("no_look", "카메라 보기가 오지 않음 — pallet_cam.py 가 떠 있는지 보세요")
         if g["ok"]:
             return end("ready", "들어가도 됩니다")
-        stops = set(g.get("stops") or ["not_read"])
-        if not stops <= AGAIN:
+        stops = set(g.get("stops") or [])
+        if not stops or not stops <= AGAIN:  # none named (an older camera process): never read as "not read"
             return end("person", "움직여 다시 봐도 바뀌지 않는 이유: " + " / ".join(g["say"]))
         if step == 0:
             say("못 읽음 — 움직이지 않고 한 번 더 봅니다", big=True)
@@ -117,9 +147,6 @@ def relook(truck, log=lambda **kw: None) -> dict:
         else:
             kind, metres = ("forward" if moves[0]["kind"] == "out" else "out"), SWING_M
         why = truck.check(kind, metres)
-        if why is not None and not moves and kind == "forward":
-            say(f"앞으로 못 감({why}) — 대신 뒤로")
-            kind, why = "out", truck.check("out", metres)
         if why is not None:
             return end("person", f"{'앞으로' if kind == 'forward' else '뒤로'} {metres * 100:.0f} cm 못 감: {why}")
         say(f"{'앞으로' if kind == 'forward' else '뒤로'} {metres * 100:.0f} cm 곧게 움직여 다시 봅니다"
@@ -133,6 +160,10 @@ def relook(truck, log=lambda **kw: None) -> dict:
     return end("person", f"{len(moves)} 번 움직여도 못 읽음 — 그림 {truck.a.looks / 'latest.png'} 을 보고 사람이 정하세요")
 
 
+def stopped(*_):
+    raise KeyboardInterrupt
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true")
@@ -142,9 +173,15 @@ def main():
     a = ap.parse_args()
     a.setup = pl.setup(a.repo)
     a.log_dir.mkdir(parents=True, exist_ok=True)
+    signal.signal(signal.SIGTERM, stopped)
     path = a.log_dir / f"{time.strftime('%Y%m%d_%H%M%S')}_relook.jsonl"
     with open(path, "x", encoding="utf-8", buffering=1) as f:
-        out = relook(Truck(a), log=lambda **kw: f.write(json.dumps({"at": time.time(), **kw}, ensure_ascii=False) + "\n"))
+        try:
+            out = relook(Truck(a), log=lambda **kw: f.write(json.dumps({"at": time.time(), **kw}, ensure_ascii=False)
+                                                             + "\n"))
+        except KeyboardInterrupt:
+            say("중단: Ctrl+C 또는 종료 신호", big=True)
+            return 130
     say(out["why"], big=True)
     say(f"기록 {path}")
     return 0 if out["end"] == "ready" else 1

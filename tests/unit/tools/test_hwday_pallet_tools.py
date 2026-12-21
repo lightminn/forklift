@@ -226,10 +226,23 @@ def test_no_face_after_backing_never_goes_on_it_asks_the_person(rl):
     assert out["end"] == "person" and t.legs == [("out", 0.10)] and "앞면을 모르면" in out["why"]
 
 
-def test_a_forward_refused_first_backs_instead(rl):
-    t = FakeTruck([blocked(0.9), blocked(0.9), ready()], refuse={"forward": "앞면 10 cm 앞을 넘게 되어"})
+def test_on_too_near_the_face_for_the_least_forward_backs_first(rl):
+    near = {**blocked(0.9), "near_tip_to_face_m": 0.17}  # 0.17 - 0.10 - 0.035 < 0.05
+    t = FakeTruck([near, near, ready()])
     rl.relook(t)
     assert t.legs == [("out", 0.10)]
+
+
+def test_a_leg_its_own_check_refuses_goes_to_the_person_unmoved(rl):
+    t = FakeTruck([blocked(0.9), blocked(0.9)], refuse={"forward": "본 뒤에 차가 움직였음"})
+    out = rl.relook(t)
+    assert out["end"] == "person" and t.legs == []
+
+
+def test_a_look_naming_no_stop_is_never_taken_as_not_read(rl):
+    old = {k: v for k, v in blocked(0.9).items() if k != "stops"}  # an older camera process's look
+    t = FakeTruck([old])
+    assert rl.relook(t)["end"] == "person" and t.legs == []
 
 
 def test_a_stop_moving_does_not_change_goes_to_the_person_unmoved(rl):
@@ -253,3 +266,18 @@ def test_the_look_names_why_it_stopped(look2):
     s, rows = look2
     assert pl.judge(rows, (0.0, 0.0, 0.0), s)["stops"] == []
     assert pl.judge([{**r, "faces": []} for r in rows], (0.0, 0.0, 0.0), s)["stops"] == ["not_read"]
+
+
+def test_relooks_back_leg_drives_only_on_its_own_unmoved_look(ir, tmp_path):
+    a = args(tmp_path, "out", 0.10, id="mine", face=[1.4, 0.0, 0.0])
+    a.look_id = "mine"
+    assert ir.plan(a)[1] == pytest.approx(0.10)
+    a.seen, a.look_id = None, "another"
+    with pytest.raises(ir.End, match="요청한 보기가 아닌"):
+        ir.plan(a)
+    (a.looks / "moved.json").write_text(json.dumps({"at": time.time() + 1.0}))
+    a.seen, a.look_id = None, "mine"
+    with pytest.raises(ir.End, match="움직였음"):
+        ir.plan(a)
+    plain = args(tmp_path / "plain", "out", 0.45)  # insert_run.py out by hand: no look needed, as before
+    assert ir.plan(plain)[1] == pytest.approx(0.45)

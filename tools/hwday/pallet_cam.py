@@ -133,7 +133,7 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
         move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
         g = pl.judge(rows, move, a.setup)
         good = [r for r in rows if "rot" in r]
-        g.update({"from": begun}, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
+        g.update({"from": begun}, id=me, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
                  took_s=round(time.monotonic() - t0, 1),
                  camera=[{x: round(r[x], 3) for x in ("height_m", "pitch_deg", "roll_deg", "valid")} for r in good[:1]])
         z, rgb = frames[-1]
@@ -236,7 +236,7 @@ def main():
                     (a.out / "ask.json").unlink()
                 elif asked is not None:
                     some.append((z, rgb))
-                    if len(some) == LOOK_N:
+                    if len(some) == int(asked.get("n") or LOOK_N):  # relook.py asks 15 (plan 3.2)
                         job = threading.Thread(target=judge_asked, args=(a, asked, some, begun, counts, dev, pool))
                         job.start()
                         asked = None

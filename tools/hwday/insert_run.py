@@ -90,8 +90,9 @@ class Amps:
             raise End("바퀴 전류 기록이 안 들어옴(콘솔 기록이 꺼졌는지, --runs-dir 이 맞는지)")
 
 
-def looked(a):
-    """The last look, if it may still be driven on."""
+def fresh(a):
+    """The last look, if the truck has not moved since and it came from the camera (and, given ``look_id``, it is the
+    look asked for: relook.py's, Codex stage 5 r1 P2-4): every leg's, out's included."""
     try:
         g = json.loads((a.looks / "latest.json").read_text())
     except (OSError, ValueError):
@@ -103,6 +104,14 @@ def looked(a):
         say(f"  주의: 본 지 {time.time() - g['at']:.0f} s 지남 — 그 뒤 팔레트를 옮겼으면 다시 보세요")
     if not g.get("live"):
         raise End("저장된 캡처로 본 것임 — 카메라로 다시 보세요")
+    if getattr(a, "look_id", None) is not None and g.get("id") != a.look_id:
+        raise End("요청한 보기가 아닌 보기가 마지막에 있음 — 다시 보세요")
+    return g
+
+
+def looked(a):
+    """The last look, if it may still be driven on."""
+    g = fresh(a)
     if a.kind == "forward":
         if "face" not in g:
             raise End("앞면을 못 읽음 — 앞면을 모르면 앞으로 가지 않습니다(뒤로: out 0.1)")
@@ -118,6 +127,8 @@ def looked(a):
 
 def plan(a):
     if a.kind == "out":
+        if getattr(a, "look_id", None) is not None:
+            a.seen = a.seen or fresh(a)  # relook.py's back move: on the look it asked for, the truck unmoved since
         return f"곧게 후진 {a.number:.2f} m", a.number
     g = a.seen = a.seen or looked(a)  # one look for the whole leg
     tip = g["tip_to_face_m"]
@@ -150,7 +161,7 @@ async def standing_zero(c, st):
 
 async def run(c, st, a):
     name, far = plan(a)
-    if a.kind != "out":
+    if a.seen is not None:  # every leg on a look, relook.py's out too
         seen = a.seen["counts"]
         if seen is None:
             say("  본 때의 바퀴 카운트를 몰라, 그 뒤 차가 움직였는지 확인하지 못합니다")
@@ -199,6 +210,7 @@ def main():
     ap.add_argument("--looks", type=Path, default=pl.LOOKS)
     ap.add_argument("--runs-dir", default=os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
     ap.add_argument("--log-dir", default=str(Path.home() / "hwday_logs"))
+    ap.add_argument("--look-id", help="relook.py: drive only on this look")
     a = ap.parse_args()
     if a.kind == "out":
         a.number = 0.45 if a.number is None else a.number
