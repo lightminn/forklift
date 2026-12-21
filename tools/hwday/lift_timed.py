@@ -249,6 +249,8 @@ def main(argv=None) -> int:
                           or abs(got["down_duty"] - data["down_duty"]) > DUTY_TOL_E4 / 1e4):
                 raise ValueError(f"빈 포크와 짐의 duty 가 다릅니다: 이번 {got['up_duty']:.2f}/{got['down_duty']:.2f}, "
                                  f"앞서 {data['up_duty']:.2f}/{data['down_duty']:.2f}. 같은 duty 로 재야 합니다")
+            if any(abs(got[k] - data[k]) > DUTY_TOL_E4 / 1e4 for k in ("up_duty", "down_duty")):
+                data["floor_delay_s"] = 0.0  # another duty's; --from-floor below gives this one's
             data[a.load] = {k: got[k] for k in ("up_mps", "down_mps")}
             data.update({k: got[k] for k in ("up_duty", "down_duty")}, start_delay_s=got["start_delay_s"])
             if got["floor_delay_s"] is not None:

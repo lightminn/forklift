@@ -181,6 +181,8 @@ def test_a_press_from_the_floor_gives_its_own_delay_and_not_the_speed(site, caps
     args = [str(rec), "--yaml", str(out), "--pick", "0-4", "--height-cm", ",".join(f"{x:.2f}" for x in hs), "--load",
             "empty", "--top-cm", "27", "--write"]
     assert tool.main([*args, "--from-floor", "3"]) == 2  # a press down
+    out.write_text(re.sub(r"(?m)^floor_delay_s: \S+", "floor_delay_s: 0.9", out.read_text()))  # of duty 0.15
+    assert tool.main(args) == 0 and parse_lift_timed(out.read_text()).floor_delay_s == 0.0
     assert tool.main([*args, "--from-floor", "0"]) == 0
     table = parse_lift_timed(out.read_text())
     assert table.floor_delay_s == pytest.approx(0.3, abs=0.03) and table.up_mps == pytest.approx(UP, rel=0.02)
