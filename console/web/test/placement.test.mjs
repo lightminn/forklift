@@ -564,3 +564,11 @@ test("the vehicle's own relook is named on the card: the start lines include it,
   assert.match(w.text, /정지/);
   assert.notEqual(step({ ...s, c_relook: { state: "person", why: "spent" } }).key, "relook");
 });
+
+test("the waiting relook comes ahead of the B latch's rearm card and of a placement edit", () => {
+  const s = base({ mode: "STOPPED", permit: { state: "LATCHED" }, recognition_handoff: { pallet_id: "P1" },
+    c_relook: { state: "waiting", step_m: 0.1, moves: 0, wait_s: 5 } });
+  assert.equal(step(s).key, "relook");
+  assert.equal(step(s, { arm: "pallet" }).key, "relook");
+  assert.match(step(s).text, /앞으로 10 cm/);
+});

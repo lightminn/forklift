@@ -399,3 +399,16 @@ def b_rig_on():
     from test_real_loop_b_mission import b_rig
 
     return b_rig(rig_kw=RELOOK_ON)
+
+
+# --- Codex c-relook impl round 3 ---------------------------------------------------------------------------------------
+def test_its_own_look_ended_without_the_stand_goes_to_the_person():
+    """P2-1: the stand (handoff) gone while the vehicle's own look runs -- the record goes to the person, the card with it."""
+    def drop_stand(r, rl):
+        if state_is(r, "observing") and not getattr(r, "dropped_", False):
+            r.dropped_ = True
+            r.loop.recognition.invalidate_handoff("test")
+
+    r = b_done()
+    end = relook_through(r, [False, True], on_tick=drop_stand)
+    assert end["state"] == "person" and end["why"] == "handoff_gone", end

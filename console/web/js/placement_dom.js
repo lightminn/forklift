@@ -287,6 +287,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if ($("op-left").textContent !== left) $("op-left").textContent = left;
     const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) || height.waiting() });
     s.step = step;
+    // c-relook (Codex 5b-2 round 3 P1-1): the vehicle is about to move by itself -- a placement edit in hand is dropped
+    if (step.key === "relook" && (s.arm || s.local)) [s.arm, s.drag, s.local] = [null, null, null];
     const sig = JSON.stringify([step, step.buttons.map((x) => keyOf(x.do, st)), s.note]);
     if ($("op-card").dataset.sig !== sig) {
       $("op-card").dataset.sig = sig;

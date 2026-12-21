@@ -3052,6 +3052,10 @@ class RealLoop:
         if rec_.busy():
             return
         o, h = rec_.observe, rec_.handoff
+        if h is None and rl is not None and rl.get("state") is None and (self.relook_last or {}).get("state") == "observing":
+            # its own look ended without the stand (stop_ended, a move): the person takes over (Codex 5b-2 round 3 P2-1)
+            self._relook_person(rl, "handoff_gone")
+            return
         if o is None or o.get("stage") != "C" or o.get("status") in ("observing", "computing") or h is None:
             return
         serial = int(h["b_register_serial"])

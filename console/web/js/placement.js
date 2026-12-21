@@ -429,6 +429,13 @@ function stepOf(ctx) {
     const told = [back, look].filter(Boolean).join(" · ");
     return step("run", 2, PHASE_TEXT[status.mission.phase] ?? "작업을 하고 있습니다", told ? { text: told, tone: "ask" } : {});
   }
+  // c-relook 2.4 (Codex 5b-2 rounds 2-3): the vehicle's own relook -- the move it is about to make, said on the card
+  // ahead of the stop, rearm and placement cards (the latch it waits in is B's own; a placement edit is dropped)
+  const lk = status.c_relook;
+  if (recognitionOf(status) && lk && ["waiting", "submitted", "moved", "observing"].includes(lk.state)) {
+    return step("relook", 1, lk.state === "waiting" ? "차가 곧 스스로 움직여 다시 봅니다" : "차가 스스로 다시 보고 있습니다",
+      { text: `${relookLine(status)} · 멈추려면 정지를 누르세요`, tone: lk.state === "waiting" ? "ask" : undefined });
+  }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
   // open on a truck that has no record yet (its first run) and after a run that ended with the forks in: before the
@@ -466,12 +473,6 @@ function stepOf(ctx) {
   }
   const rec = recognitionOf(status);
   const reg = registeredNow(status, targets);
-  // c-relook 2.4 (Codex 5b-2 round 2 P1-2): the vehicle's own relook -- the move it is about to make, said on the card
-  const lk = status.c_relook;
-  if (rec && lk && ["waiting", "submitted", "moved", "observing"].includes(lk.state)) {
-    return step("relook", 1, lk.state === "waiting" ? "차가 곧 스스로 움직여 다시 봅니다" : "차가 스스로 다시 보고 있습니다",
-      { text: `${relookLine(status)} · 멈추려면 정지를 누르세요`, tone: lk.state === "waiting" ? "ask" : undefined });
-  }
   // without the camera: only while the placed pallet's own registration is the one in force
   // D9: a pallet standing above the floor is picked from its own spot only, never from the camera's
   const raised = p.pick_height?.now_m > 0;
