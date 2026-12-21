@@ -175,13 +175,15 @@ def test_a_reversed_wheel_is_missing_after_k_pol_counts_past_the_settle_time():
     assert tr.view()["wheels"][1]["opposite_counts"] >= 90
 
 
-@pytest.mark.parametrize("speed", [0.02, 0.04, 0.15])  # m/s, 327680 counts a turn, a 0.125 m wheel
-def test_a_reversed_wheel_is_found_within_five_millimetres_past_the_settle_time(speed):
-    per_m = 327680 / (2 * 3.14159265 * 0.125)
-    step = round(speed * 0.01 * per_m)
+@pytest.mark.parametrize("step", [84, 167, 626])  # 0.02, 0.04, 0.15 m/s at 327680 counts a turn, a 0.125 m wheel
+def test_a_reversed_wheel_is_found_by_the_first_state_past_the_threshold(step):
     tr = MtTracker(PartsConfig())
     c = observed(tr)
-    drive(tr, 30, 530 + 1000 * 0.0048 / speed + 20, step, -step, 800, 800, c=c)
+    cl, cr = drive(tr, 30, 530, step, -step, 800, 800, c=c)
+    n = -(-PartsConfig().k_pol // step)  # judged increments to reach it
+    cl, cr = drive(tr, 540, 530 + 10 * (n - 1), step, -step, 800, 800, c=(cl + step, cr - step))
+    assert tr.status(1).state == "ok"
+    tr.on_state(state(530 + 10 * n, cl + step, cr - step, 800, 800))
     assert tr.status(1).reason == "polarity" and tr.status(0).state == "ok"
 
 
