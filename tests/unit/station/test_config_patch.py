@@ -171,7 +171,7 @@ def test_two_writers_are_serialised(vehicle):
     time.sleep(0.2)
     assert not done.is_set()  # waits on the lock
     # the first writer changes the file while holding the lock; the second must read after it
-    text = vehicle.read_text(encoding="utf-8").replace("  left: null\n", "  left: 0.0635\n", 1)
+    text = vehicle.read_text(encoding="utf-8").replace("  left: 0.127\n", "  left: 0.0635\n", 1)
     vehicle.write_text(text, encoding="utf-8")
     fcntl.flock(lock, fcntl.LOCK_UN)
     lock.close()
