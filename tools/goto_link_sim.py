@@ -61,6 +61,7 @@ WHEELBASE_M = 0.66  # config/real/vehicle.yaml steering_map: tan(q) / 0.66
 FOOTPRINT = Footprint(1.29, 0.17, 0.36)  # the explorer's unloaded outline (forks included), tests/unit/survey/room_sim
 DT = 0.02
 ACCEL = 0.30
+LOST_M = 3.0  # plan D1: no accepted look over this much path ends the drive (Codex A r2 P2)
 LOOK_S = 1.5  # a standing look: three scans at 10 Hz, the match and the settle before them
 
 
@@ -104,6 +105,12 @@ CASES = {c.name: c for c in [
     Case("wheel_inverse_narrow_yaw5", yaw_res_deg=5.0, **_N),
     Case("wheel_inverse_narrow_q30", q_max_deg=30.0, **_N),
     Case("wheel_inverse_narrow_q30_yaw5", q_max_deg=30.0, yaw_res_deg=5.0, **_N),
+    Case("wheel_inverse_q30_yaw5_link+", q_max_deg=30.0, yaw_res_deg=5.0, link_gain_err=0.15, link_offset_deg=1.0),
+    Case("wheel_inverse_q30_yaw5_link-", q_max_deg=30.0, yaw_res_deg=5.0, link_gain_err=-0.15, link_offset_deg=-1.0),
+    Case("wheel_inverse_narrow_q30_yaw5_link+", q_max_deg=30.0, yaw_res_deg=5.0, link_gain_err=0.15,
+         link_offset_deg=1.0, **_N),
+    Case("wheel_inverse_narrow_q30_yaw5_link-", q_max_deg=30.0, yaw_res_deg=5.0, link_gain_err=-0.15,
+         link_offset_deg=-1.0, **_N),
 ]}
 
 
@@ -175,13 +182,13 @@ class Truck:
         return abs(ds)
 
     def achievable_k(self) -> float:
-        """The smaller of the two sides' true curvature at the command limit (the wheel's worse branch there)."""
+        """What the client plans and tracks with: the curvature its table surely reaches at the command limit, the
+        weaker side shrunk by the table's uncertainty (steer_link.reach_curvature); with no inverse, what the rigid
+        assumption believes."""
         q = math.radians(self.case.q_max_deg)
         if not self.case.inverse:
-            return math.tan(q) / WHEELBASE_M  # what the rigid assumption believes
-        left = self.link.branch(0, q)  # the client's table: it plans with what it believes
-        right = -self.link.branch(1, -q)
-        return math.tan(min(left, right)) / WHEELBASE_M
+            return math.tan(q) / WHEELBASE_M
+        return sl.reach_curvature(self.link, q, WHEELBASE_M)
 
 
 def walls(room: tuple, boxes: tuple) -> list:
@@ -286,14 +293,17 @@ def run_goal(truck: Truck, goal: tuple, obstacles: list, bounds: Bounds, rng, bu
             rec["rejects"] += 1
             rejects_row += 1
             # plan D1: a refused look lets the truck go on on its belief to the next look (a metre on, a new place:
-            # the bound grows with the path since the last accepted one); three refused in a row end it
-            if rejects_row >= 3:
+            # the bound grows with the path since the last accepted one); three refused in a row, or LOST_M of path
+            # (braking included) without an accepted one, end it
+            if rejects_row >= 3 or state["since_accept"] >= LOST_M:
                 end = "lost"
     rec["end"] = end or "time"
     rec["sim_s"] = round(state["t"], 1)
-    rec["pos_err_m"] = round(math.hypot(truck.x - goal[0], truck.y - goal[1]), 3)
-    rec["yaw_err_deg"] = round(abs(math.degrees(wrap(truck.yaw - goal[2]))), 2)
-    rec["success"] = bool(rec["end"] == "arrived" and rec["pos_err_m"] <= 0.15 and rec["yaw_err_deg"] <= 8.0)
+    pos_err = math.hypot(truck.x - goal[0], truck.y - goal[1])
+    yaw_err = abs(math.degrees(wrap(truck.yaw - goal[2])))
+    rec["success"] = bool(rec["end"] == "arrived" and pos_err <= 0.15 and yaw_err <= 8.0)  # raw, before rounding
+    rec["pos_err_m"] = round(pos_err, 3)
+    rec["yaw_err_deg"] = round(yaw_err, 2)
     for k in ("max_off_m", "max_heading_err_deg", "planner_k", "driven_m"):
         rec[k] = round(rec[k], 3)
     return rec
@@ -323,7 +333,7 @@ def run_case(case: Case, seed: int, link: sl.SteerLink) -> list:
         r = run_goal(truck, g, obstacles, bounds, rng)
         r.update(case=case.name, seed=seed)
         out.append(r)
-        if r["end"] != "arrived":
+        if not r["success"]:  # a goal the truth missed ends the seed (the record's rule)
             break
     return out
 

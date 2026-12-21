@@ -70,6 +70,22 @@ def test_branches_crossing_beyond_their_knots_refuse():
         sl.SteerLink(np.array([[0.0, 0.0], [0.1, 0.1]]), np.array([[0.0, 0.05], [0.1, 0.11]]), {})
 
 
+def test_a_crossing_between_any_samples_refuses():
+    """Codex A r2 P2-3: up above down only around q = 0.0005 rad, between two 0.001 rad samples."""
+    with pytest.raises(ValueError):
+        sl.SteerLink(np.array([[-0.1, -0.1], [0.0005, 0.0004], [0.1, 0.1]]),
+                     np.array([[-0.1, -0.1], [0.0, 0.0], [0.1, 0.1]]), {})
+
+
+def test_reach_curvature_is_the_weaker_side_shrunk_by_the_uncertainty():
+    link = sl.load()
+    q = math.radians(15.0)
+    left = link.branch(0, q)  # 6.3 deg on the up branch: the weaker side
+    want = math.tan(left * 0.85 - math.radians(1.0)) / 0.66
+    assert sl.reach_curvature(link, q, 0.66) == pytest.approx(want)
+    assert sl.reach_curvature(link, math.radians(30.0), 0.66) > sl.reach_curvature(link, q, 0.66)
+
+
 def test_inverse_gives_the_motor_angle_back_on_each_branch():
     link = sl.load()
     for b, pts in ((0, link.up), (1, link.down)):

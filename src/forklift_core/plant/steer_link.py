@@ -11,7 +11,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-RANGE_RAD, RANGE_STEPS = 0.54, 540  # firmware/plant/plant.h PLANT_LINK_RANGE_RAD / _STEPS: the mechanism ends
+RANGE_RAD = 0.54  # firmware/plant/plant.h PLANT_LINK_RANGE_RAD: the mechanism ends
+# the table's uncertainty the planner and the permit allow for (drive-to-spot PR-A, Codex A r2 P1: a truth link 15 %
+# weaker and 1 deg off at full lock fell outside a plan drawn on the table itself)
+GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD = 0.15, math.radians(1.0)
 DEFAULT_PATH = Path(__file__).resolve().parents[3] / "config" / "real" / "steer_link.yaml"
 
 
@@ -33,8 +36,9 @@ class SteerLink:
             if (b.ndim != 2 or b.shape[1] != 2 or not 2 <= len(b) <= 8 or not np.all(np.diff(b[:, 0]) > 0)
                     or not np.all(np.diff(b[:, 1]) > 0)):
                 raise ValueError("steer link: each branch 2-8 points (q, wheel), q and wheel strictly increasing")
-        # over the whole command range, the end slopes' continuations included (the MCU model's own check)
-        for q in np.linspace(-RANGE_RAD, RANGE_RAD, 2 * RANGE_STEPS + 1):
+        # over the mechanism, the end slopes' continuations included: the difference of two piecewise-linear branches
+        # is piecewise linear, so its knots (both branches') and the range's ends decide it exactly (Codex A r2 P2-3)
+        for q in check_points(self.up, self.down):
             if self.branch(0, q) > self.branch(1, q) + 1e-12:
                 raise ValueError(f"steer link: up above down at q {q:.4f} rad")
 
@@ -48,6 +52,21 @@ class SteerLink:
     def model_arg(self) -> str:
         """``--steer-link`` for the MCU model: "q:w,.../q:w,..." in rad."""
         return "/".join(",".join(f"{q:.6f}:{w:.6f}" for q, w in b) for b in (self.up, self.down))
+
+
+def check_points(up: np.ndarray, down: np.ndarray) -> np.ndarray:
+    """Both branches' knots within the mechanism and its two ends."""
+    q = np.concatenate([up[:, 0], down[:, 0], [-RANGE_RAD, RANGE_RAD]])
+    return np.unique(q[(q >= -RANGE_RAD) & (q <= RANGE_RAD)])
+
+
+def reach_curvature(link: SteerLink, q_max: float, wheelbase_m: float) -> float:
+    """The curvature the truck surely reaches at a motor command of +-``q_max``: the weaker side's wheel on the branch
+    that reaches it last, shrunk by the table's uncertainty (GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD)."""
+    left = link.branch(0, q_max)
+    right = -link.branch(1, -q_max)
+    wheel = min(left, right) * (1.0 - GAIN_UNCERTAINTY) - OFFSET_UNCERTAINTY_RAD
+    return max(0.0, math.tan(wheel) / wheelbase_m)
 
 
 def load(path: Path | str = DEFAULT_PATH) -> SteerLink:

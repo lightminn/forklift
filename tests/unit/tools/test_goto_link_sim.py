@@ -20,7 +20,7 @@ def test_sensor_odometry_is_lost_and_encoder_odometry_arrives():
     link = sl.load()
     lost = gs.run_case(gs.CASES["sensor_rigid"], 0, link)
     assert lost[0]["end"] == "lost" and lost[0]["rejects"] == 3
-    got = gs.run_case(gs.CASES["wheel_inverse"], 0, link)
+    got = gs.run_case(gs.CASES["wheel_inverse_q30_yaw5_link-"], 0, link)
     assert [r["end"] for r in got] == ["arrived", "arrived"]
     # the truth's own verdict, plan D4's 0.15 m / 8 deg (Codex A P1-1: never the belief's)
     assert all(r["success"] and r["pos_err_m"] <= 0.15 and r["yaw_err_deg"] <= 8.0 for r in got)

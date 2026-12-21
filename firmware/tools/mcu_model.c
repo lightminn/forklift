@@ -932,9 +932,17 @@ int main(int argc, char **argv)
         ok = ok && *c == '\0';
         /* up never above down over the whole command range, the end slopes' continuations included (Codex A P2-3:
            knots alone let two branches cross beyond them) */
-        for (int k = -PLANT_LINK_RANGE_STEPS; k <= PLANT_LINK_RANGE_STEPS && ok; k++) {
-            double q = PLANT_LINK_RANGE_RAD * (double)k / (double)PLANT_LINK_RANGE_STEPS;
-            ok = plant_link_branch(&B.p, 0, q) <= plant_link_branch(&B.p, 1, q) + 1e-12;
+        /* the branches' difference is piecewise linear: both branches' knots inside the range and its two ends
+           decide it exactly (Codex A r2 P2-3: a sampled check let a crossing between samples through) */
+        for (int b = 0; b < 3 && ok; b++) {
+            int n = b < 2 ? B.p.link_n[b] : 2;
+            for (int k = 0; k < n && ok; k++) {
+                double q = b < 2 ? B.p.link_q[b][k] : (k == 0 ? -PLANT_LINK_RANGE_RAD : PLANT_LINK_RANGE_RAD);
+                if (q < -PLANT_LINK_RANGE_RAD || q > PLANT_LINK_RANGE_RAD) {
+                    continue;
+                }
+                ok = plant_link_branch(&B.p, 0, q) <= plant_link_branch(&B.p, 1, q) + 1e-12;
+            }
         }
         if (!ok) {
             B.p.link_n[0] = B.p.link_n[1] = 0;

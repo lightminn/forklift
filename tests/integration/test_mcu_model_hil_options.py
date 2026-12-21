@@ -372,7 +372,7 @@ def test_steer_link_holds_the_wheel_between_its_two_branches(mcu_model, tmp_path
 
 @pytest.mark.parametrize("bad", ["", "0:0", "0:0/", "0:0,0.1:0.1/0:0", "0.1:0,0:0/0:0,0.1:0.1",
                                  "0:0.1,0.1:0.2/0:0,0.1:0.1", "0:0,0.1:0.1/0:0,0.1:x", "0:0,0.1:0.1/0:0,0.1:0.1/0:0",
-                                 "0:0,0.1:0.1/0:0.05,0.1:0.11", "0:0,0.1:0.1,0.2:0.1/0:0.1,0.1:0.2,0.2:0.3"])
+                                 "0:0,0.1:0.1/0:0.05,0.1:0.11", "-0.1:-0.1,0.0005:0.0004,0.1:0.1/-0.1:-0.1,0:0,0.1:0.1", "0:0,0.1:0.1,0.2:0.1/0:0.1,0.1:0.2,0.2:0.3"])
 def test_a_bad_steer_link_refuses_the_start(mcu_model, bad):
     """Two tables of 2-8 points, each strictly increasing in the motor angle and the wheel, the up branch never above
     the down one over |q| <= 0.54 rad, the mechanism (crossing beyond the knots, Codex A P2-3)."""
