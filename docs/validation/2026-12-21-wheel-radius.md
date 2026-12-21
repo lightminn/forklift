@@ -1,6 +1,6 @@
 # Effective wheel radius from two taped straight runs (S8, truck, 2026-12-21)
 
-**Result: 0.127 m on both sides** (chassis model: 0.125 m), good to about 1 %. Set in `config/real/vehicle.yaml`.
+**Result: 0.127 m on both sides** (chassis model: 0.125 m), good to about 1 % as one value for driving (two runs do not prove 1 % for either wheel alone). Set in `config/real/vehicle.yaml`.
 
 | Run | Tape | Read at | Turns L / R | Heading change (gyro) | Radius by the taped point | Radius at the axle's middle |
 |---|---|---|---|---|---|---|
