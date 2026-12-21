@@ -154,7 +154,7 @@ def as_operating(row: dict, move, *, seen_through: bool = True) -> tuple:
     why = bd.range_check_c(got.face, rng, deck_depth_m=DEPTH_M)
     if why is not None:
         return None, why
-    return (None, "opening_blocked") if got.blocked else (tuple(got.face), None)
+    return (None, "opening_blocked") if bd.mostly_blocked(got.blockage) else (tuple(got.face), None)
 
 
 def _read(task):

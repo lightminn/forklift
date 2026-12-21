@@ -14,6 +14,7 @@ export const REASONS = {
   "b_plan_changed": "계획 경로가 확인한 영역을 벗어나 시작하지 않았습니다 · 미리보기를 보고 다시 확인하세요",
   // 10b-3b: C's adoption and its check before the insert (cargo free) -- the operator goes back to B or relocalizes
   "c_fork_clearance": "계획 끝에서 포크 끝이 팔레트에 너무 가까워 시작하지 않았습니다",
+  "blade_way_blocked": "포크가 지나갈 자리에 물건이 보여 멈췄습니다 · 치운 뒤 다시 관측하세요",
   "depth_unknown": "팔레트 깊이를 몰라(명목값도 없음) 시작하지 않았습니다",
   "past_forward_limit": "포크가 실측 삽입 가능 깊이를 넘게 되어 멈췄습니다",
   "hold_expired_before_insert": "위치 유지 한도를 넘어 삽입 전에 멈췄습니다(짐 없음) · 재시도 여부는 인식 줄을 보세요",

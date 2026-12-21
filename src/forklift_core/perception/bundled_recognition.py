@@ -86,6 +86,9 @@ class BundledParams:
     # the camera's height and tilt taken from the frame's own floor before anything is proposed (``floor_refit``;
     # plan 2026-12-21 recognition start over refusal 2.1)
     floor_refit: bool = True
+    # C: what stands where the blades will pass (``blade_way``, along the path adopted) in place of the dense-returns
+    # rule above, which the scattered returns at the legs' edges set off (plan 2026-12-21 2.2). B keeps that rule
+    blade_way: bool = True
 
 
 @dataclass(frozen=True)
@@ -637,6 +640,11 @@ def _lane_through(lane, params: BundledParams) -> bool:
     return len(observable) >= params.lane_observable_min * len(lane) and all(t >= 1 for t in observable)
 
 
+def _dense_px(stage: str, params: BundledParams) -> float:
+    """The dense-returns rule's count at ``stage``: none at C while the blades' own way is judged."""
+    return math.inf if stage == "C" and params.blade_way else params.lane_blocked_cluster
+
+
 def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: BundledPalletSpec,
                    params: BundledParams = BundledParams(), *, b_openings_through: bool | None = None):
     """(reasons, shape_reasons, openings_through) for one fitted frame under the stage's rules (3.3)."""
@@ -650,14 +658,14 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
         out.append("material_fill")
     if not ev["seen_through"] <= params.seen_through_max:
         out.append("seen_through")
-    ops = ev["openings"]
+    ops, dense = ev["openings"], _dense_px(stage, params)
     if any(o["observed"] < params.opening_min_pixels for o in ops):
         out.append("opening_unobserved")
     elif any(e >= params.lane_bin_min_px and u < params.lane_bin_min_px for o in ops for e, u, *_ in o["lane"]):
         out.append("lane_unobserved")  # the model sends rays there but they did not return (dropout)
     elif any(o["blocked"] > params.opening_blocked_max for o in ops) or any(
             b > params.lane_blocked_max * u for o in ops for _, u, b, *_ in o["lane"]) or any(
-            o["blocked_cluster"] >= params.lane_blocked_cluster for o in ops):
+            o["blocked_cluster"] >= dense for o in ops):
         out.append("opening_blocked")
     if any(e["observed"] < params.exterior_min_pixels for e in ev["exterior"]):
         out.append("exterior_unobserved")
@@ -696,16 +704,16 @@ def opening_blockage(ev: dict | None) -> tuple:
                  for o in ev["openings"])
 
 
-def registration_blocked(ev: dict | None, params: BundledParams = BundledParams()) -> bool:
+def registration_blocked(ev: dict | None, params: BundledParams = BundledParams(), *, stage: str = "B") -> bool:
     """A registration blockage from the same evidence as ``judge_evidence``, read for every opening on its own (plan
     docs/plans/2026-12-05-recognition-attempt.md 1): an unobserved opening never hides a blocked other one. The dense
     rule (``lane_blocked_cluster`` returns in one 2 x 2 cm block) holds however few rays the opening returned; the share
     rules need their samples -- the opening share ``opening_min_pixels`` rays, a lane bin ``lane_bin_min_px`` -- so one
-    stray return cannot refuse a registration. ``judge_evidence`` is not changed by this."""
+    stray return cannot refuse a registration. At C the dense rule gives way to ``blade_way``."""
     if ev is None:
         return False
     for o in ev["openings"]:
-        if o["blocked_cluster"] >= params.lane_blocked_cluster:
+        if o["blocked_cluster"] >= _dense_px(stage, params):
             return True
         if o["observed"] >= params.opening_min_pixels and o["blocked"] > params.opening_blocked_max:
             return True

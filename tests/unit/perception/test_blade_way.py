@@ -1,0 +1,137 @@
+"""perception/blade_way.py: what stands where the blades will pass (plan 2026-12-21 2.2)."""
+import dataclasses
+
+import numpy as np
+import pytest
+
+from forklift_core.live import recognition_worker as rw
+from forklift_core.perception import blade_way as bw
+from forklift_core.perception import bundled_decision as bd
+from forklift_core.perception import bundled_recognition as br
+from tools import recognition_margin as m
+
+BLADES = ((0.095, 0.055), (-0.095, 0.055))
+TIP = 1.29
+
+
+def _block(x, y, n=20, size=0.008):
+    return np.random.default_rng(0).uniform(-size / 2, size / 2, (n, 2)) + (x, y)
+
+
+def _way(frames, rears):
+    return bw.in_the_way(frames, rears, blades=BLADES, tip_m=TIP)
+
+
+AHEAD = [(0.0, 0.0, 0.0), (0.4, 0.0, 0.0)]
+
+
+@pytest.mark.parametrize("x, y, hit", [
+    (1.45, 0.095, True), (1.45, -0.095, True),
+    (1.45, 0.0, False),      # between the blades
+    (1.45, 0.15, False),     # beside them
+    (1.75, 0.095, False),    # past where the path ends
+    (1.28, 0.095, False),    # the blades themselves where the truck stands
+])
+def test_only_what_the_blades_sweep_counts(x, y, hit):
+    assert (_way([_block(x, y)], AHEAD)[0] >= bw.POINTS) is hit
+
+
+def test_each_frame_is_counted_on_its_own_and_an_empty_one_is_zero():
+    got = _way([_block(1.45, 0.095, 20), np.zeros((0, 2)), _block(1.45, 0.095, 5)], AHEAD)
+    assert got == [20, 0, 5]  # under a centimetre wide: whole in one 2 x 2 cm block wherever the grid lies
+    assert _way([], AHEAD) == [] and _way([_block(1.45, 0.095)], [(0.0, 0.0, 0.0)]) == [0]
+
+
+def test_scattered_returns_are_no_thing():
+    p = np.random.default_rng(1).uniform((1.35, 0.07), (1.65, 0.12), (60, 2))
+    assert _way([p], AHEAD)[0] < bw.POINTS
+
+
+def test_the_way_follows_the_path_not_the_truck_s_nose():
+    """A thing straight ahead that the adopted path turns away from is not in the way, and the one it turns to is."""
+    s = np.linspace(0.0, 0.6, 30)
+    turn = np.column_stack((s, s * s / (2 * 0.8), s / 0.8))  # a left turn
+    straight = [(0.0, 0.0, 0.0), (0.6, 0.0, 0.0)]
+    ahead = _block(1.80, 0.095)
+    tip = turn[20][:2] + TIP * np.array([np.cos(turn[20][2]), np.sin(turn[20][2])])
+    side = _block(*(tip + 0.095 * np.array([-np.sin(turn[20][2]), np.cos(turn[20][2])])))
+    assert _way([ahead, side], straight)[0] >= bw.POINTS > _way([ahead, side], turn)[0]
+    assert _way([ahead, side], turn)[1] >= bw.POINTS > _way([ahead, side], straight)[1]
+
+
+def test_the_way_is_the_same_in_any_frame():
+    pose = (3.0, -2.0, 2.0)
+    pts = _block(1.45, 0.095)
+    assert _way([bw.moved(pts, pose)], [rw.compose(pose, q) for q in AHEAD])[0] == 20
+
+
+@pytest.mark.parametrize("counts, seen, why, warning", [
+    ([0] * 15, 15, None, None),
+    ([0] * 13 + [16, 40], 15, None, None),                       # two frames are not three
+    ([0] * 12 + [16, 16, 40], 15, "blade_way_blocked", None),
+    ([16, 16, 16], 0, "blade_way_blocked", None),                # seen things count however little else was seen
+    ([0, 0], 2, None, "blade_way_unseen"), ([], 0, None, "blade_way_unseen"),
+])
+def test_three_frames_refuse_and_too_few_seen_are_told(counts, seen, why, warning):
+    got = bw.judge(counts, seen=seen)
+    assert (got["why"], got["warning"]) == (why, warning)
+
+
+# --- the truck day's frames ------------------------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def frames():
+    return m.load()
+
+
+REAR = 0.34   # base_link ahead of the rear axle here only: the blades' tips at 0.95 m in base_link
+
+
+def _read(z, frames, stage="C", params=None):
+    d = m.metres(z, frames.scale)
+    sp, cfg = m._setup()  # noqa: SLF001
+    ref = m.reference_mount(d, frames.k)
+    return bd.read_frame(m.scene(d, frames.k, *ref), sp, stage=stage, params=params or cfg["params"],
+                         b_openings_through=True), ref
+
+
+def _straight(low, face_x):
+    return bw.in_the_way([low], [(0.0, 0.0, 0.0), (face_x - 0.95 + 0.177, 0.0, 0.0)], blades=BLADES, tip_m=0.95)[0]
+
+
+@pytest.mark.parametrize("stand", ["look1", "fail", "look2"])
+def test_an_empty_pocket_is_not_blocked_and_its_way_is_clear(frames, stand):
+    """``look1`` and ``fail`` stood where C refused ``opening_blocked`` on the legs' edges with the pockets empty."""
+    n = 0
+    for z in frames.sets[stand]:
+        r, _ = _read(z, frames)
+        near = [e for e in r.entries if not e.evidence_only and abs(e.y) < 0.3]
+        assert not any(e.blocked for e in near)
+        assert _straight(r.low, 1.42) == 0
+        n += any(e.identity == "confirmed_shape" for e in near)
+        assert np.array_equal(_read(z, frames, "W")[0].low, r.low)
+    assert n >= 3
+
+
+def test_a_thing_drawn_in_the_pocket_is_in_the_way(frames):
+    """1 cm wide and 5 cm high, 5 cm into the right pocket (the plan's 1.2)."""
+    for z in frames.sets["look1"]:
+        r, (rot, t) = _read(z, frames)
+        sure = [e for e in r.entries if e.identity == "confirmed_shape"]
+        if sure:
+            break
+    z, face = z.copy(), sure[0]
+    k = frames.k
+    v, u = np.mgrid[:480, :640]
+    ray = np.stack([(u - k[2]) / k[0], (v - k[3]) / k[1], np.ones(u.shape)], -1) @ rot.T
+    q = (face.x + 0.05 - t[0]) / ray[..., 0]
+    y, h = t[1] + q * ray[..., 1], t[2] + q * ray[..., 2]
+    on = (np.abs(y - (face.y - 0.095)) < 0.005) & (h > 0) & (h < 0.05) & (z * frames.scale > q)
+    z[on] = np.round(q[on] / frames.scale)
+    assert _straight(_read(z, frames)[0].low, face.x) >= bw.POINTS
+
+
+def test_the_dense_rule_stays_at_b_and_without_the_blades_way():
+    ev = {"openings": [{"observed": 200, "blocked": 0.02, "lane": [], "blocked_cluster": 5}] * 2}
+    p = br.BundledParams()
+    assert br.registration_blocked(ev, p, stage="B") and not br.registration_blocked(ev, p, stage="C")
+    assert br.registration_blocked(ev, dataclasses.replace(p, blade_way=False), stage="C")

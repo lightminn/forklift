@@ -355,6 +355,44 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
     return read
 
 
+class WayLook:
+    """The look at the blades' way from the stand before the insert (plan 2026-12-21 2.2): ``start`` asks for ``n`` new
+    frames from ``t0_ns``, ``poll`` gives None while they are gathered and read, then (the frames' returns at the
+    blades' height in base_link, the last frame's end) or the reason there is none. Read on the pool's children and
+    turned into scenes on a thread of its own: the loop's tick only polls. Without a ready pool there is no look --
+    this process does not read while a mission may drive (``ParentReadGate``)."""
+
+    def __init__(self, adapter, mount: Mount, pool, spec, params) -> None:
+        self._adapter, self._mount, self._pool, self._spec, self._params = adapter, mount, pool, spec, params
+        self._ask = self._box = None
+
+    def start(self, t0_ns: int, n: int) -> None:
+        self._ask, self._box = (int(t0_ns), int(n)), None
+
+    def poll(self, now_ns: int):
+        if self._box is not None:
+            return self._box.get("out")
+        if self._ask is None:
+            return "not_asked"
+        if self._pool.state != "ready":
+            return "no_reader"
+        w = self._adapter.window(self._ask[0], int(now_ns), self._ask[1])
+        if w is None:
+            return None
+        self._box = box = {}
+        threading.Thread(target=self._read, args=(w, box), name="blade-way-look", daemon=True).start()
+        return None
+
+    def _read(self, w, box) -> None:
+        try:
+            scenes = [scene_from_frame(f, self._mount)[0] for f in w.frames]
+            reads = self._pool.read(scenes, self._spec, "W", self._params, None)
+            # a frame without its own floor has no blades' height to speak of
+            box["out"] = ([r.low if r.floor is None or r.floor.found else None for r in reads], int(w.t_last_ns))
+        except Exception as exc:  # noqa: BLE001 -- shown as a warning; the insert goes on with the first look
+            box["out"] = f"failed:{type(exc).__name__}"
+
+
 # --- the ring ------------------------------------------------------------------------------------------------------
 class RingAdapter:
     def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None,
@@ -661,6 +699,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                       c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
                       b_bounds=dict(recognition.get("b_bounds") or {}) or None)
         setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
+        if pool is not None and getattr(recognition["params"], "blade_way", False):
+            setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool

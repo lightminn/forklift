@@ -67,3 +67,4 @@ format_params:
     c_max_reach_m: 1.1
     # the camera's height and tilt over the floor taken from each frame (up to 4.5 cm and 4 deg off the mount's)
     floor_refit: true
+    blade_way: true

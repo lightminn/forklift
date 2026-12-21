@@ -1,0 +1,201 @@
+"""What stands where the fork blades will pass, in the loop (plan 2026-12-21-recognition-start-over-refusal 2.2-2.3):
+judged on the adopted path and once more from the stand before the insert; and the fork fit judged only as deep as the
+forks go."""
+import dataclasses
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from test_real_loop_b_mission import ended, run_until, stages
+from test_real_loop_c_mission import FACE_AHEAD_M, c_rig, c_submitted
+from test_real_loop_c_observe import N_C
+
+from forklift_core.live import c_region as cr
+from forklift_core.live import real_recognition as rr
+from forklift_core.live.recognition_worker import c_gate
+from forklift_core.perception import bundled_decision as bd
+from forklift_core.perception.pallet_geometry import target_insertion_depth_m
+
+
+@pytest.fixture(autouse=True)
+def c_open(monkeypatch):
+    monkeypatch.setattr(rr, "C_MISSION_OPEN", True)
+
+
+SAW = ((200, 0.0, 0, ()), (200, 0.0, 0, ()))
+
+
+def _block(x, y, n=20):
+    return np.random.default_rng(0).uniform(-0.004, 0.004, (n, 2)) + (x, y)
+
+
+def _legs(x):
+    """The pallet's own legs at the blades' height, beside and between the blades: 150 returns."""
+    p = np.random.default_rng(1).uniform(-0.01, 0.01, (150, 2))
+    return p + (x + 0.02, 0.0) + np.where(np.arange(150)[:, None] % 2, (0.0, 0.0), (0.0, 0.19))
+
+
+def _rig(thing=None, saw=SAW, frames=(0, 1, 2)):
+    """The C rig whose C reads carry the returns at the blades' height; ``thing``: (x past the face, y) in ``frames``."""
+    r = c_rig()
+
+    def read(fr, spec, stage, params, through):
+        got = r.reads(fr, spec, stage, params, through)
+        if stage != "C":
+            return got
+        out = []
+        for k, f in enumerate(got):
+            low = _legs(FACE_AHEAD_M)
+            if thing is not None and k in frames:
+                low = np.vstack((low, _block(FACE_AHEAD_M + thing[0], thing[1])))
+            out.append(dataclasses.replace(f, low=low, entries=tuple(dataclasses.replace(e, blockage=saw)
+                                                                     for e in f.entries)))
+        return out
+
+    r.loop.recognition.worker = rr.SyncWorker(read=read)
+    return r
+
+
+def _blade(r, k=0):
+    from forklift_core.live import fork_trial as ft
+
+    return float(ft.NOMINAL_REAL_FORK["blades"][k][0])
+
+
+# --- the adoption ----------------------------------------------------------------------------------------------------
+def _adopted(r):
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" or ended(r), limit=600)
+    return r
+
+
+def test_a_clear_way_is_adopted_without_a_word():
+    r = _adopted(_rig())
+    assert not ended(r), r.core.commands.end_reason
+    way = r.core.c_plan["adoption"]["blade_way"]
+    assert way["why"] is None and way["warning"] is None and way["seen"] == N_C and way["points"] == [0] * N_C
+
+
+@pytest.mark.parametrize("k", [0, 1])
+def test_a_thing_in_a_pocket_on_the_blades_path_is_not_adopted(k):
+    r = _rig()
+    y = _blade(r, k)
+    r = _rig((0.05, y))
+    c_submitted(r)
+    run_until(r, lambda: ended(r), limit=600)
+    assert r.core.commands.end_reason == "blade_way_blocked", stages(r)
+    assert "insert" not in stages(r)
+
+
+@pytest.mark.parametrize("dx, dy, frames", [(0.05, None, (0, 1)),   # in two of the frames only
+                                            (0.27, None, (0, 1, 2)),  # deeper than the forks go
+                                            (0.05, 0.0, (0, 1, 2))])  # between the blades
+def test_a_thing_the_blades_do_not_meet_does_not_stop_the_mission(dx, dy, frames):
+    r = _rig()
+    r = _adopted(_rig((dx, _blade(r) if dy is None else dy), frames=frames))
+    assert not ended(r), r.core.commands.end_reason
+
+
+def test_pockets_not_seen_into_go_on_with_a_warning():
+    r = _adopted(_rig(saw=((5, 0.0, 0, ()), (200, 0.0, 0, ()))))
+    assert not ended(r), r.core.commands.end_reason
+    assert "blade_way_unseen" in r.core.c_plan["adoption"]["warnings"]
+
+
+# --- just before the insert ------------------------------------------------------------------------------------------
+class Look:
+    """``rounds``: per ask, None (nothing ever comes), a reason, or the frames' returns made at the stand."""
+
+    def __init__(self, r, rounds):
+        self.r, self.rounds, self.asked, self.polls = r, list(rounds), [], 0
+
+    def start(self, t0_ns, n):
+        self.asked.append((t0_ns, n))
+        self.polls = 0
+
+    def poll(self, now_ns):
+        assert self.r.core.ms.phase == "approach"
+        self.polls += 1
+        got = self.rounds[len(self.asked) - 1]
+        if got is None or self.polls < 3:
+            return None
+        return got if isinstance(got, str) else (got, now_ns)
+
+
+def _at_the_stand(r, rounds):
+    look = r.loop.recognition.s.way_look = Look(r, rounds)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "insert" or ended(r), limit=8000)
+    return look
+
+
+def _stand_frames(r, things):
+    """Frames from the approach end, where the tips stand 0.30 m before the face; ``things``: which show the thing."""
+    g = r.core.geometry
+    face = g.axle_to_fork_tip_m + 0.30 - float(r.loop.recognition.s.rear_offset_m)
+    return [np.vstack((_legs(face), _block(face + 0.05, _blade(r)))) if t else _legs(face) for t in things]
+
+
+def test_a_clear_second_look_lets_the_insert_go_on():
+    r = _rig()
+    look = _at_the_stand(r, [_stand_frames(r, [0] * 5)])
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
+    way = r.core.state["c_mission"]["transition"]["blade_way"]
+    assert (way["look"], way["seen"], way["why"], way["warning"]) == ("looked", 5, None, None)
+    assert len(look.asked) == 1 and look.asked[0][1] == 5
+
+
+@pytest.mark.parametrize("second, why", [([0] * 5, None), ([0, 0, 1, 0, 0], "blade_way_blocked")])
+def test_a_thing_seen_once_is_looked_at_again_and_two_of_ten_stop_it(second, why):
+    r = _rig()
+    look = _at_the_stand(r, [_stand_frames(r, [0, 1, 0, 0, 0]), _stand_frames(r, second)])
+    assert len(look.asked) == 2 and look.asked[1][0] > look.asked[0][0]
+    if why is None:
+        assert r.core.ms.phase == "insert", r.core.commands.end_reason
+    else:
+        run_until(r, lambda: r.loop.session.results, limit=2000)
+        assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("cancelled", why)]
+        assert "insert" not in stages(r) and r.core.field_recovery is None  # cargo free
+
+
+@pytest.mark.parametrize("got, look", [(None, "timeout"), ("no_reader", "no_reader"), ("failed:X", "failed:X"),
+                                       ([None] * 5, "looked")])
+def test_no_second_look_is_a_warning_not_a_stop(got, look):
+    r = _rig()
+    _at_the_stand(r, [got])
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
+    cm = r.core.state["c_mission"]
+    assert cm["transition"]["blade_way"]["look"] == look and "blade_way_unseen" in cm["warnings"]
+
+
+# --- C's own gate, and the depth of the fit --------------------------------------------------------------------------
+@pytest.mark.parametrize("blocked, frames, why", [(0, 15, None), (1, 15, None), (7, 15, None),
+                                                  (8, 15, "opening_blocked"), (1, 1, "opening_blocked"),
+                                                  (1, 2, None), (0, 0, None)])
+def test_c_refuses_an_opening_blocked_in_most_of_the_frames_only(blocked, frames, why):
+    rows = [(k, k < blocked, ()) for k in range(frames)]
+    assert c_gate(SimpleNamespace(blockage=rows)) == why
+    # a clean read beside the blocked one in the same frame does not outvote it
+    assert bd.mostly_blocked(rows + [(k, False, ()) for k in range(blocked)]) is (why is not None)
+
+
+def test_the_fit_is_judged_as_deep_as_the_forks_go_not_the_whole_deck():
+    r = _rig()
+    c_submitted(r)
+    rec_ = r.loop.recognition
+    fit = rec_.s.fork_fit
+    assert fit.basis == "nominal"
+    got = r.loop._c_fit(0.03)
+    g = r.core.geometry
+    deep = target_insertion_depth_m(0.30, g.carriage_limit_m, g.insertion_reserve_m)
+    assert got.depth_line_m == pytest.approx(deep + 0.03)
+    assert got.depth_line_m < fit.depth_line_m
+    rec_.s.fork_fit = dataclasses.replace(fit, basis="trial")
+    assert r.loop._c_fit(0.03) is rec_.s.fork_fit  # a measured trial keeps its own line
+    # a yaw the whole deck's depth refused fits as deep as the forks really go
+    tilt = 0.03
+    room = {"m_eff_m": 1.1 * math.tan(tilt) * got.depth_line_m}
+    at = {"rear": (-1.4, -1.4 * math.tan(tilt), tilt), "face": (0.0, 0.0, 0.0), "recog": (0.0, 0.0, 0.0)}
+    assert cr.fit_check(dataclasses.replace(fit, **room), **at)["why"] is not None
+    assert cr.fit_check(dataclasses.replace(got, **room), **at)["why"] is None

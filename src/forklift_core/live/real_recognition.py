@@ -80,6 +80,8 @@ class Setup:
     # estimated or measured pocket walls) and the blades it was drawn for; None: the budget's ``d7_budget`` (missing)
     fork_fit: Any = None
     fork_blades: tuple | None = None
+    # the look at the blades' way just before the insert (``real_recognition_feed.WayLook``); None: not looked again
+    way_look: Any = None
 
 
 class SyncWorker:

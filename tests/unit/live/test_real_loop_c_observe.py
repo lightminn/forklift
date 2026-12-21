@@ -340,13 +340,13 @@ def _reads_with(r, extra_of_frame):
 
 
 def test_a_blocked_read_of_cs_face_refuses_its_registration():
-    """P1-1: two clean reads and one blocked read of the same face -- the row and the register say opening_blocked."""
+    """P1-1, by most of the reads since the plan 2026-12-21 2.3: the row and the register say opening_blocked."""
     from forklift_core.perception import bundled_decision as bd
 
     r = rig()
     c_ready(r)
     blocked = bd.Entry(1.75, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 1.75, blocked=True)
-    _reads_with(r, lambda k: (blocked,) if k == 0 else ())
+    _reads_with(r, lambda k: (blocked,))
     c = c_candidate(r)
     assert not c["registrable"] and c["why"] == "opening_blocked"
     reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
@@ -520,12 +520,12 @@ def test_a_refused_c_records_which_member_was_blocked():
     c_ready(r)
     ops = ((2009, 201 / 2009, 1, tuple((40, 0) for _ in range(8))), (900, 0.0, 0, tuple((40, 0) for _ in range(8))))
     blocked = bd.Entry(1.75, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 1.75, blocked=True, blockage=ops)
-    _reads_with(r, lambda k: (blocked,) if k == 0 else ())
+    _reads_with(r, lambda k: (blocked,) if k != 0 else ())  # three of the four frames
     c = c_candidate(r)
     assert not c["registrable"] and c["why"] == "opening_blocked"
     (row,) = c_observed_rows(got)
     marked = [m for m in row["blockage"] if m["blocked"]]
-    assert row["blocked"] == len(marked) == 1 and marked[0]["frame"] == 0
+    assert row["blocked"] == len(marked) == 3 and marked[0]["frame"] == 1
     assert marked[0]["openings"][0]["share"] == 201 / 2009
 
 

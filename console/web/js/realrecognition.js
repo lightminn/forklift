@@ -50,6 +50,7 @@ export const WARN_TEXT = {
   slam_bound_unqualified: "위치 오차 계획값",
   mount_unmeasured: "카메라 장착 공칭값",
   floor_refitted: "바닥이 설정과 달라 다시 잡음(카메라가 움직였거나 바닥이 꺾임)",
+  blade_way_unseen: "포크가 지나갈 자리를 다 보지 못함(직접 확인)",
   floor_not_found: "일부 프레임에서 바닥을 못 잡아 설정값으로 읽음",
   b_stand_moved_back: "정지 지점 뒤로 이동",
   handoff_not_durable: "인계 메모리에만 있음",
