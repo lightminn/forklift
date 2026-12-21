@@ -40,6 +40,19 @@ from forklift_core.survey import drive_map_file as dmf  # noqa: E402
 FOLDER = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]{0,47})_s(?P<n>[1-9][0-9]{0,5})")
 TAIL = 8
 LINE_MAX = 400  # characters of one shown output line
+RESULT_MAX = 1 << 20  # bytes of one result line kept
+PIPE_GRACE_S = 10.0  # after the build's parent ended, its pipes must close within this, or its group is ended
+
+
+def group_alive(pgid: int) -> bool:
+    """Any process left in the process group ``pgid``."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 BUILD_STOP_S = 30.0  # SIGTERM to the build's group, then SIGKILL: the runner's EXIT trap removes its containers
 
 
@@ -170,9 +183,9 @@ class Builder:
 
     def folder_refusal(self, folder, current_survey: str | None = None) -> str | None:
         """Why the survey folder ``folder`` (a name under the root) cannot be built now, or None -- the cheap checks;
-        ``complete`` reads the record. ``current_survey``: the name of the survey variant running now: then only its
-        newest folder (the one it records into) may be built -- building another would close the survey under way
-        unfinished (Codex E r2 P1-2)."""
+        ``complete`` reads the record. ``current_survey``: the folder the running survey child records into (its own
+        start line; "" before it came): then only that folder may be built -- building another would close the
+        survey under way unfinished (Codex E r2 P1-2, r3 P1-3)."""
         if (why := self.cfg.survey_problem()) is not None:
             return why
         m = FOLDER.fullmatch(folder) if isinstance(folder, str) else None
@@ -181,11 +194,8 @@ class Builder:
         path = Path(self.cfg.bundle_root) / folder
         if not path.is_dir():
             return "no_survey_folder"
-        if current_survey is not None:
-            ns = [int(q.group("n")) for d in Path(self.cfg.bundle_root).iterdir()
-                  if d.is_dir() and (q := FOLDER.fullmatch(d.name)) and q.group("name") == current_survey]
-            if m.group("name") != current_survey or int(m.group("n")) != max(ns, default=0):
-                return "not_current_survey"
+        if current_survey is not None and folder != current_survey:
+            return "not_current_survey"
         if self.busy:
             return "building"
         return None
@@ -241,8 +251,10 @@ class Builder:
             await self._end_group()
 
         async def pump(stream, sink, show):
-            # read in chunks, not lines: a line past the reader's limit would raise (Codex E r2 P2-7); one shown line
-            # is cut at LINE_MAX characters
+            # read in chunks, not lines: a line past the reader's limit would raise (Codex E r2 P2-7); a shown
+            # (stderr) line is cut at LINE_MAX characters, a result (stdout) line kept whole up to RESULT_MAX bytes
+            # (Codex E r3 P2-4)
+            cap = LINE_MAX if show else RESULT_MAX
             buf = b""
             while True:
                 chunk = await stream.read(1 << 16)
@@ -250,20 +262,34 @@ class Builder:
                     break
                 buf += chunk
                 *lines, buf = buf.split(b"\n")
-                if len(buf) > 1 << 20:  # an endless line: keep its end only
-                    buf = buf[-LINE_MAX:]
+                if len(buf) > RESULT_MAX:  # an endless line: keep its end only
+                    buf = buf[-RESULT_MAX:]
                 for raw in lines:
-                    sink.append(raw.decode("utf-8", "replace").rstrip()[-LINE_MAX:])
+                    sink.append(raw.decode("utf-8", "replace").rstrip()[-cap:])
                 if lines and show:
                     self.state["tail"] = list(sink)
                     self._changed()
             if buf:
-                sink.append(buf.decode("utf-8", "replace").rstrip()[-LINE_MAX:])
+                sink.append(buf.decode("utf-8", "replace").rstrip()[-cap:])
                 if show:
                     self.state["tail"] = list(sink)
 
-        await asyncio.gather(pump(self.proc.stderr, tail, True), pump(self.proc.stdout, out_lines, False))
+        pumps = asyncio.ensure_future(asyncio.gather(pump(self.proc.stderr, tail, True),
+                                                     pump(self.proc.stdout, out_lines, False)))
+        # Process.wait() also waits for the pipes: the parent's exit is read from returncode, so a child of its own
+        # still holding the pipes is ended with the group (Codex E r3 P2-7)
+        while self.proc.returncode is None and not pumps.done():
+            await asyncio.wait({pumps}, timeout=0.2)
+        if not pumps.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(pumps), PIPE_GRACE_S)
+            except asyncio.TimeoutError:
+                await self._end_group()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(pumps, 5.0)
         code = await self.proc.wait()
+        if group_alive(self.proc.pid):
+            await self._end_group()
         line = {}
         for raw in reversed(out_lines):
             with contextlib.suppress(ValueError):
@@ -290,19 +316,27 @@ class Builder:
         self._changed()
 
     async def _end_group(self) -> None:
-        """SIGTERM to the build's group, SIGKILL past the limit, the process reaped."""
+        """SIGTERM to the build's group, SIGKILL past the limit -- the group, not just the parent (a parent that
+        ended first can leave its children; Codex E r3 P2-7). Polled: Process.wait() would also wait for pipes a
+        left child still holds."""
         p = self.proc
-        if p is None or p.returncode is not None:
+        if p is None or (p.returncode is not None and not group_alive(p.pid)):
             return
+
+        async def gone(limit_s):
+            end = time.monotonic() + limit_s
+            while time.monotonic() < end:
+                if p.returncode is not None and not group_alive(p.pid):
+                    return True
+                await asyncio.sleep(0.1)
+            return False
+
         with contextlib.suppress(ProcessLookupError):
             os.killpg(p.pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(p.wait(), self.cfg.build_stop_s)
-        except asyncio.TimeoutError:
+        if not await gone(self.cfg.build_stop_s):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(p.wait(), 5.0)
+            await gone(5.0)
 
     def status(self) -> dict:
         return {"build": None if self.state is None else dict(self.state, result=self.result)}

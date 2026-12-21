@@ -122,9 +122,11 @@ def test_a_survey_not_ended_is_not_built_and_its_console_keeps_running(tmp_path)
     cfg = config(tmp_path)
 
     async def go():
-        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle,
+                       env={"FAKE_SURVEY_RECORD": str(cfg.bundle_root / "room_s1" / "survey.jsonl")}) as r:
             assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
             folder = survey_folder(cfg, ended=False)
+            await until(lambda: r.hub.child.survey_folder == folder)
             pid = r.hub.child.pid
             assert await r.hub.survey_build(folder) == (False, "survey_not_ended")
             assert r.hub.child is not None and r.hub.child.pid == pid and r.hub.mode == "teleop"
@@ -141,9 +143,11 @@ def test_a_build_runs_after_the_console_stops_and_is_judged_by_its_report_not_it
     monkeypatch.setenv("FAKE_BUILD_LOG", str(log))
 
     async def go():
-        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle,
+                       env={"FAKE_SURVEY_RECORD": str(cfg.bundle_root / "room_s1" / "survey.jsonl")}) as r:
             assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
             folder = survey_folder(cfg)
+            await until(lambda: r.hub.child.survey_folder == folder)
             assert await r.hub.survey_build(folder) == (True, None)
             assert r.hub.mode == "off" and r.hub.child is None
             await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
@@ -247,15 +251,25 @@ def test_the_hub_cli_turns_the_flow_on_with_a_bundle_root():
 
 
 def test_only_the_folder_the_running_survey_records_into_is_built(tmp_path):
-    """Codex E r2 P1-2: building an older, complete folder would close the survey under way unfinished."""
+    """Codex E r2 P1-2, r3 P1-3: building another complete folder would close the survey under way unfinished; the
+    running one is the child's own start line (the recorder takes the first free number, not the largest)."""
     cfg = config(tmp_path)
 
     async def go():
         async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
             survey_folder(cfg, "room_s1")
+            survey_folder(cfg, "room_s3")
             assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
-            survey_folder(cfg, "room_s2", ended=False)  # the one the running survey records into
-            assert await r.hub.survey_build("room_s1") == (False, "not_current_survey")
+            await until(lambda: any(t.startswith("teleop args ") for t in r.hub.child.tail))
+            assert await r.hub.survey_build("room_s3") == (False, "not_current_survey")  # no start line yet
+            r.hub.env["FAKE_SURVEY_RECORD"] = str(cfg.bundle_root / "room_s2" / "survey.jsonl")
+            await r.hub.switch("off")
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            await until(lambda: r.hub.child.survey_folder == "room_s2")
+            survey_folder(cfg, "room_s2", ended=False)  # the gap the recorder filled
+            for other in ("room_s1", "room_s3"):
+                assert await r.hub.survey_build(other) == (False, "not_current_survey")
+            assert await r.hub.survey_build("room_s2") == (False, "survey_not_ended")
             assert await r.hub.survey_build("hall_s1") == (False, "no_survey_folder")
             assert r.hub.mode == "teleop" and r.hub.child is not None
 
@@ -285,9 +299,10 @@ def test_reading_the_record_does_not_hold_the_hubs_relays(tmp_path, monkeypatch)
                     await asyncio.sleep(0.05)
                     ticks += 1
             t = asyncio.get_running_loop().create_task(ticker())
+            await asyncio.sleep(0)  # the ticker runs first
             assert await r.hub.survey_build(folder) == (False, "survey_not_ended")
+            assert ticks == 15 and len(reads) == 1  # counted while the record was read (Codex E r3 P2-9)
             await t
-            assert ticks == 15 and len(reads) == 1
             assert await r.hub.survey_build(folder, epoch=r.hub.epoch + 5) == (False, "stale_epoch")
             assert len(reads) == 1  # a request the cheap checks refuse reads nothing
 
@@ -326,3 +341,42 @@ def test_a_long_output_line_and_an_unreadable_report_end_as_a_failed_build_not_a
         assert not b.result["drivable"] and b.result["refusals"][0]["what"] == "report_unreadable"
 
     run(go())
+
+
+def test_a_long_result_line_is_read_whole_and_a_group_left_by_its_parent_is_ended(tmp_path):
+    """Codex E r3 P2-4: the result line (a 48-character name, warnings) is not cut like a shown line. P2-7: a build
+    whose parent ends first, leaving a child holding the pipes, has its group ended."""
+    name = "r" * 46 + "_s1"
+    script = ("import sys, json, subprocess, pathlib; sys.path.insert(0, sys.argv[-1]);"
+              "import drive_map_fixture as fx; f = pathlib.Path(sys.argv[2]);"
+              "fx.make_build(f.parent, f.name);"
+              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']);"
+              "print(json.dumps({'ok': True, 'reason': None, 'report': str(f / 'site_survey_b1.json'),"
+              " 'build': str(f / 'b1'), 'warnings': [{'what': 'w' * 200}] * 4}))")
+    cfg = config(tmp_path, build_cmd=[sys.executable, "-c", script])
+
+    async def go():
+        b = hub_survey.Builder(cfg, lambda: None, read_bundle=fx.read_bundle)
+        b.argv = lambda folder, _a=b.argv: [*_a(folder), str(Path(__file__).resolve().parents[1] / "survey")]
+        monkey = hub_survey.PIPE_GRACE_S
+        hub_survey.PIPE_GRACE_S = 1.0
+        try:
+            b.start(survey_folder(cfg, name))
+            await until(lambda: b._task is not None and b._task.done(), timeout=30)
+        finally:
+            hub_survey.PIPE_GRACE_S = monkey
+        assert b.result["drivable"], b.result
+        assert b.state["state"] == "done"
+
+    run(go())
+
+
+def test_a_report_with_an_infinite_zone_is_refused_and_published_without_it(tmp_path):
+    """Codex E r3 P2-8: the hub's status stays JSON."""
+    rep = fx.report(zone=[-1.0, float("inf"), -1.0, 1.0])
+    folder = fx.make_build(tmp_path, rep=rep)
+    from forklift_core.survey import drive_map_file as dmf
+
+    r = dmf.judge_build(folder, 1, fx.read_bundle)
+    assert not r["drivable"] and "zone_unreadable" in [x["what"] for x in r["refusals"]] and r["zone"] is None
+    json.dumps(r, allow_nan=False)

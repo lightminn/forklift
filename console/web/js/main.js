@@ -12,7 +12,7 @@ import { offRequest, releasedField } from "./parts.js";
 import { surveyRequest } from "./survey.js";
 import { drawMap, fitCanvas, palletAt } from "./map.js";
 import { safeCall } from "./gridimage.js";
-import { fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
+import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
 import { API, createSession } from "./protocol.js";
@@ -1303,7 +1303,9 @@ function frame(now) {
     const gp = m.goto.pose();
     shown = { ...st, pose: gp ? { ...(st.pose ?? {}), frame: "map", x_m: gp[0], y_m: gp[1], yaw_rad: gp[2] } : null };
   }
-  const siteMap = siteMapToDraw(driveSession ? st : shown, m.siteFetch.site, m.siteMapOff); // drawn before a look
+  // a drive session: the drive map in its own frame, the bridge's odometry grid not drawn on it (Codex E r3 P2-5)
+  const siteMap = driveSession ? driveSiteMap(st, m.siteFetch.site, m.siteMapOff)
+    : siteMapToDraw(shown, m.siteFetch.site, m.siteMapOff);
   const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: shown?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
   m.frameNote = agree.note;
   const scanOk = !driveSession && agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
@@ -1316,7 +1318,7 @@ function frame(now) {
   const drawn = m.mapOff ? null : safeCall(() => drawMap(
     $("map"),
     {
-      grid,
+      grid: driveSession ? null : grid,
       siteMap,
       onSiteMapError: (reason) => m.siteFetch.turnOff(`그리기 실패: ${reason}`),
       scanPoints: scanOk ? m.scan.points : [],
@@ -1430,7 +1432,7 @@ m.placement = bindPlacement(m, { clientId, rejectText, askLease });
 // the pick is taken only on the drive map the page draws (the site map of the goto's map id; Codex E r2 P1-3)
 m.goto = bindGoto(m, { req, send, pressStop, askLease, log, mapShown: () => {
   const st = m.session.state;
-  return Boolean(st?.goto && siteMapToDraw(st, m.siteFetch.site, m.siteMapOff) && st.site_map?.map_id === st.goto.map_id);
+  return Boolean(driveSiteMap(st, m.siteFetch.site, m.siteMapOff));
 } });
 m.operatorWait = bindOperatorWait(m, { clientId, askLease, rejectText, pressStop });
 connectControl();

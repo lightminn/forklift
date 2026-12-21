@@ -70,8 +70,10 @@ def judge_build(folder, k: int, read_bundle) -> dict:
     zone, start = report.get("zone"), report.get("start_pose")
     if not (_finite_list(zone, 4) and zone[0] < zone[1] and zone[2] < zone[3]):
         refusals.append(_refusal("zone_unreadable"))
+        zone = None  # never published as it was: an infinity breaks the hub's JSON (Codex E r3 P2-8)
     if not _finite_list(start, 3):
         refusals.append(_refusal("start_pose_missing"))
+        start = None
     out.update(zone=zone, start_pose=start, end_pose=_end_pose(folder, k, report),
                refusals=refusals, warnings=list(warnings), drivable=not refusals)
     return out

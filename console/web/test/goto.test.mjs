@@ -158,3 +158,14 @@ test("the truck is drawn where the goto client placed it: driving belief, else i
   assert.deepEqual(gotoPose({ goal, status: { goal_id: "g0", pose: [9, 9, 0] }, localize: { status: "accepted", pose: [0, 0, 0] } }),
                    [0, 0, 0]);
 });
+
+test("a drive session draws its map whatever frame the bridge's odometry placement is in (Codex E r3 P2-5)", async () => {
+  const { driveSiteMap } = await import("../js/sitemap.js");
+  const site = { mapId: "A", bitmap: {} };
+  const st = { site_map: { map_id: "A" }, goto: { map_id: "A" }, view: { frame: "odom" }, pose: { frame: "odom" } };
+  assert.deepEqual(driveSiteMap(st, site, null), { decl: st.site_map, bitmap: site.bitmap });
+  assert.equal(driveSiteMap({ ...st, goto: { map_id: "B" } }, site, null), null);
+  assert.equal(driveSiteMap({ ...st, goto: undefined }, site, null), null);
+  assert.equal(driveSiteMap(st, site, "off"), null);
+  assert.equal(driveSiteMap(st, { mapId: "A", bitmap: null }, null), null);
+});

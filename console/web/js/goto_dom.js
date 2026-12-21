@@ -79,13 +79,19 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   const pointer = {
     down(at) {
       if (!picking()) return false;
-      s.press = at;
+      // the session and map the press began on: a gesture that outlives them is cancelled (Codex E r3 P2-6)
+      s.press = { ...at, epoch: epoch(), mapId: g()?.map_id ?? null };
       return true;
     },
     move(at, w, h) {
       if (!s.press) return false;
+      if (s.press.epoch !== epoch() || s.press.mapId !== (g()?.map_id ?? null) || !picking()) {
+        s.press = null;
+        s.pick = null;
+        return true;
+      }
       const p = pickFromGesture(m.view, w, h, s.press, at);
-      if (p) s.pick = { ...p, epoch: epoch(), mapId: g()?.map_id ?? null };
+      if (p) s.pick = { ...p, epoch: s.press.epoch, mapId: s.press.mapId };
       return true;
     },
     up(at, w, h, { cancelled }) {

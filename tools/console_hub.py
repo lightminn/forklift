@@ -124,6 +124,7 @@ class Child:
         self.tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
         self.code: int | None = None
         self.verdict_text = ""
+        self.survey_folder: str | None = None  # the folder a survey child records into (its start line; PR-E)
 
     def read_verdict(self) -> dict | None:
         """Whatever the child wrote on its hub fd, its last ``hub_close`` line."""
@@ -333,6 +334,9 @@ class Hub:
                 return
             text = line.decode(errors="replace").rstrip("\n")
             c.tail.append(text)
+            if c.survey_folder is None and text.startswith('{"survey": '):  # teleop_bridge's own start line
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
+                    c.survey_folder = Path(json.loads(text)["survey"]).parent.name
             print(f"[{c.mode}] {text}", flush=True)
 
     async def _listening(self, port: int, c: Child | None = None) -> bool:
@@ -639,8 +643,13 @@ class Hub:
         return self._lease_refusal(client_id, lease_id)
 
     def _current_survey(self) -> str | None:
+        """The folder the running survey child records into ("" while its start line has not come), None when no
+        survey runs (Codex E r3 P1-3: the recorder takes the first free number, not the largest)."""
         v = self.variant if self.mode == "teleop" else None
-        return v.get("name") if v and v.get("kind") == "survey" else None
+        if not (v and v.get("kind") == "survey"):
+            return None
+        c = self.child
+        return (c.survey_folder if c is not None else None) or ""
 
     async def survey_build(self, folder, *, client_id=None, lease_id=None, epoch=None) -> tuple[bool, str | None]:
         """[지도 만들기]: the survey folder checked complete while its console still runs (only the folder the running

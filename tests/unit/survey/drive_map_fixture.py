@@ -18,22 +18,23 @@ START = [0.34, 0.0, 0.0]
 END = [0.9, 0.2, 0.1]
 
 
-def report(**over) -> dict:
-    erase = {"verdict": "pass", "reasons": [], "map_id": MAP, "fixed_objects_sha256": "c" * 64,
-             "evidence": {"mask_sha256": "d" * 64, "final_map_id": MAP, "inputs": {"mask.json": "e" * 64},
+def report(map_id: str = MAP, **over) -> dict:
+    """A judgement-2 report whose every check passed on ``map_id`` (every block bound to it)."""
+    erase = {"verdict": "pass", "reasons": [], "map_id": map_id, "fixed_objects_sha256": "c" * 64,
+             "evidence": {"mask_sha256": "d" * 64, "final_map_id": map_id, "inputs": {"mask.json": "e" * 64},
                           "two_percent": {"kind": "first_fit", "map_id": "f" * 64}, "alignment": None,
                           "supplement": None}}
-    out = {"kind": rs.SITE_REPORT_KIND, "judgement": 2, "ok": True, "reasons": [], "map_id": MAP,
+    out = {"kind": rs.SITE_REPORT_KIND, "judgement": 2, "ok": True, "reasons": [], "map_id": map_id,
            "fixed_objects_sha256": "c" * 64, "zone": list(ZONE), "start_pose": list(START),
            "fit": {"sha256": FIT, "ok": True, "transform": [0.01, 0.0, 0.0], "origin_rear": [0.0, 0.0, 0.0],
                    "limits": {"position_m": 0.10, "yaw_rad": 0.0873}},
-           "site_check": {"map_id": MAP, "fit_sha256": FIT, "problems": [], "position_max_m": 0.02,
+           "site_check": {"map_id": map_id, "fit_sha256": FIT, "problems": [], "position_max_m": 0.02,
                           "yaw_max_rad": 0.01, "limits": {"position_m": 0.10, "yaw_rad": 0.0524},
                           "loo": {"ok": True, "position_max_m": 0.02, "yaw_max_rad": 0.01},
                           "direct": {"ok": True, "position_max_m": 0.015, "yaw_max_rad": 0.005},
                           "start": {"ok": True, "position_m": 0.01, "yaw_rad": 0.0,
                                     "limits": {"position_m": 0.10, "yaw_rad": 0.0873}}},
-           "l4": {"verdict": "pass", "stage": "run", "reason": None, "map_id": MAP},
+           "l4": {"verdict": "pass", "stage": "run", "reason": None, "map_id": map_id},
            "erase": erase}
     out.update(over)
     return out
