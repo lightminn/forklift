@@ -236,7 +236,8 @@ def _attempt(run, base: Path, browser: Path | None = None) -> dict:  # noqa: F81
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]),
                    FORKLIFT_GOTO_TOKEN=TOKEN)
         client = subprocess.Popen([sys.executable, str(REPO / "tools" / "goto_drive.py"), "--port", str(port),
-                                   "--drive-map", str(drive_map), "--report", str(client_path), "--time-s", "600"],
+                                   "--drive-map", str(drive_map), "--report", str(client_path), "--time-s",
+                                   os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else "600"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         end = time.monotonic() + 120.0
         while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
@@ -350,7 +351,8 @@ def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
     goals = (a["client"].get("goto") or {}).get("goals") or []
     x, y, yaw = a["truth"]
     summary = {"truth_end": [x, y, yaw], "goals": goals, "events": a["goto_events"], "strict": a["strict"],
-               "mcu_stops": a["mcu_stops"], "timing": a["timing"]}
+               "mcu_stops": a["mcu_stops"], "timing": a["timing"],
+               "client_out": a["client_out"].decode("utf-8", "replace")}
     recs = a["r"].recs
     first_stop = next((i for i, rec in enumerate(recs) if rec.get("mcu_mode") == "STOPPING" or rec.get("stop")), None)
     keep = ("cycle_gap_ms", "teleop_age_ms", "teleop_left_ms", "teleop_client", "stop", "disarm", "phase", "refused",
