@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Hardware day: one process keeps the D435i, writes every raw frame (depth + colour) to the disk and shows the live
+picture; the pallet is read only when asked, while the truck stands (pallet_look.py's reader and judgement, the
+operating C's). Moved in from the 2026-12-21 truck day (plan docs/plans/2026-12-21-recognition-start-over-refusal.md 4.1).
+
+  pallet_cam.py                       record + http://127.0.0.1:8781 (Ctrl+C ends it; --max-s 900 at most)
+  pallet_cam.py --ask                 look now: the running process reads 8 new frames, LOOKS/latest.json as before
+  pallet_cam.py --ask --teach "LG RG LT RT"   the same, set to the tape
+Exit of --ask: 0 = "들어가도 됩니다", 1 = not. LOOKS is ~/hwday_looks; the recording goes to
+~/hwday_video/<time>/{z16.bin,rgb.bin,frames.jsonl,device.json} (people may be in its colour: it stays off the repo)."""
+import argparse
+import json
+import math
+import os
+import queue
+import signal
+import sys
+import threading
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pallet_look as pl  # sets the one-thread BLAS before numpy
+
+HERE = Path(__file__).resolve().parent
+W, H, FPS, LOOK_N = 640, 480, 15, 8
+
+
+def on_depth(z16, rgb, dev):
+    """The colour picture on the depth image's grid (zeros where it does not reach or the depth is missing)."""
+    i, c, e = dev["intrinsics"], dev["color_intrinsics"], dev["depth_to_color"]
+    vv, uu = np.nonzero(z16)
+    z = z16[vv, uu].astype(np.float32) * dev["depth_scale_m"]
+    p = np.stack([(uu - i["ppx"]) / i["fx"] * z, (vv - i["ppy"]) / i["fy"] * z, z])
+    r = np.asarray(e["rotation"], np.float32).reshape(3, 3).T  # librealsense keeps it by columns
+    q = r @ p.astype(np.float32) + np.asarray(e["translation_m"], np.float32)[:, None]
+    u = np.rint(q[0] / q[2] * c["fx"] + c["ppx"]).astype(int)
+    v = np.rint(q[1] / q[2] * c["fy"] + c["ppy"]).astype(int)
+    ok = (u >= 0) & (u < rgb.shape[1]) & (v >= 0) & (v < rgb.shape[0])
+    out = np.zeros((*z16.shape, 3), np.uint8)
+    out[vv[ok], uu[ok]] = np.maximum(rgb[v[ok], u[ok]], 1)
+    return out
+
+
+def put(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def ask(a):
+    beat = a.out / "live.jpg"
+    if not beat.exists() or time.time() - beat.stat().st_mtime > 3.0:
+        print("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")
+        return 1
+    was = pl.wheel_counts()
+    time.sleep(0.5)
+    if pl.wheel_counts() != was:
+        print("차가 움직이는 중 — 선 뒤에 다시")
+        return 1
+    me = f"{os.getpid()}-{time.time()}"
+    put(a.out / "ask.json", json.dumps({"id": me, "teach": a.teach}))
+    end = time.monotonic() + 45.0
+    while time.monotonic() < end:
+        time.sleep(0.2)
+        try:
+            g = json.loads((a.out / "answer.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if g.get("id") == me:
+            print("\n".join(g["lines"]))
+            return 0 if g["ok"] else 1
+    print("45 s 안에 답이 없음")
+    return 1
+
+
+def write_all(q, rec, stats):
+    """The disk's own thread: nothing waits for it but the queue; flushed each second so that no large flush comes."""
+    with open(rec / "z16.bin", "wb", buffering=0) as fz, open(rec / "rgb.bin", "wb", buffering=0) as fc, \
+            open(rec / "frames.jsonl", "w", buffering=1) as fj:
+        done, last = 0, time.monotonic()
+        while (got := q.get()) is not None:
+            row, z, rgb = got
+            fz.write(z)
+            fc.write(rgb)
+            fj.write(json.dumps(row) + "\n")
+            done += 1
+            if time.monotonic() - last > 1.0:
+                for f in (fz, fc):
+                    os.fdatasync(f.fileno())
+                    os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                last = time.monotonic()
+        stats["written"] = done
+
+
+def show_all(state, dev, out):
+    """The live picture, four times a second."""
+    from PIL import Image
+    while not state["end"]:
+        t0, got = time.monotonic(), state["new"]
+        if got is not None:
+            z, rgb = got
+            im = Image.fromarray(pl.seen(z, dev["depth_scale_m"], on_depth(z, rgb, dev)))
+            im.save(out / "live.tmp.jpg", quality=80)
+            os.replace(out / "live.tmp.jpg", out / "live.jpg")
+        time.sleep(max(0.05, 0.25 - (time.monotonic() - t0)))
+
+
+PAGE = """<!doctype html><meta charset=utf-8><title>팔레트 인식</title><body style="background:#111;color:#eee;font:22px sans-serif;margin:16px">
+<div style="display:flex;gap:16px"><div style="flex:1">지금<br><img id=l style="width:100%"></div><div style="flex:1">마지막 판정<br><img id=i style="width:100%"></div></div>
+<pre id=t style="font:inherit;white-space:pre-wrap"></pre><script>let at=0;
+setInterval(()=>{const n=new Image();n.onload=()=>{document.getElementById('l').src=n.src};n.src='live.jpg?'+Date.now()},300);
+setInterval(async()=>{try{const g=await(await fetch('latest.json?'+Date.now())).json();const t=document.getElementById('t');
+t.textContent=(g.ok?'✅ ':'⛔ ')+g.lines.join('\\n')+'\\n'+Math.round(Date.now()/1000-g.at)+' 초 전';t.style.color=g.ok?'#6f6':'#fc6';
+if(g.at!=at){at=g.at;document.getElementById('i').src='latest.png?'+at}}catch(e){}},700)</script>"""
+
+
+def judge_asked(a, asked, frames, begun, counts, dev, pool):
+    """pallet_look.py's look() on ``frames`` [(z16, rgb raw)]: latest.json / latest.png / teach.json as it writes them."""
+    me, i, scale, t0, kept = asked["id"], dev["intrinsics"], dev["depth_scale_m"], time.monotonic(), a.out / "teach.json"
+    try:
+        k = tuple(float(i[x]) for x in ("fx", "fy", "ppx", "ppy"))
+        rows = list(pool.map(pl.one, [(str(a.repo), z, scale, k) for z, _ in frames]))
+        head = []
+        if asked["teach"]:
+            try:
+                move = pl.taught(rows, asked["teach"], a.setup)
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from None
+            head = [f"맞춤 보정: 앞뒤 {move[0]*1000:+.0f} mm, 좌우 {move[1]*1000:+.0f} mm, 각 {math.degrees(move[2]):+.2f}°"]
+            put(kept, json.dumps({"move": move, "taped": asked["teach"], "at": time.time()}))
+        move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
+        g = pl.judge(rows, move, a.setup)
+        good = [r for r in rows if "rot" in r]
+        g.update({"from": begun}, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
+                 took_s=round(time.monotonic() - t0, 1),
+                 camera=[{x: round(r[x], 3) for x in ("height_m", "pitch_deg", "roll_deg", "valid")} for r in good[:1]])
+        z, rgb = frames[-1]
+        pl.picture(a.out / "latest.png", pl.seen(z, scale, on_depth(z, rgb, dev)), k, good[-1] if good else None, g, move,
+                   a.setup)
+        put(a.out / "latest.json", json.dumps(g, ensure_ascii=False, indent=1))
+        say = {"id": me, "ok": g["ok"], "lines": [*head, *g["lines"], f"  카메라 {g['camera']} · 계산 {g['took_s']} s"]}
+    except Exception as exc:  # noqa: BLE001 -- told to who asked; the recording goes on
+        say = {"id": me, "ok": False, "lines": [f"보기 실패: {type(exc).__name__}: {exc}"]}
+    put(a.out / "answer.json", json.dumps(say, ensure_ascii=False))
+    print("\n".join(say["lines"]), flush=True)
+
+
+def stream(a, rs=None):
+    """(pipeline, device): opened and set as the captures are, again if the camera's option writes fail."""
+    from tools import capture_d435i_noise as cap
+    if rs is None:
+        import pyrealsense2 as rs
+    from forklift_core.sensors.device_lock import DeviceLock
+    serial = cap._choose_serial(rs, None)
+    lock = DeviceLock(serial).acquire()
+    opts = argparse.Namespace(fps=FPS, color=True, warmup_s=3.0, preset=1, auto_exposure=1, exposure=None, emitter=1, laser_power=150)
+    for left in (3, 2, 1, 0):
+        pipe, conf = rs.pipeline(), rs.config()
+        conf.enable_device(serial)
+        conf.enable_stream(rs.stream.depth, W, H, rs.format.z16, FPS)
+        conf.enable_stream(rs.stream.color, W, H, rs.format.rgb8, FPS)
+        gen = cap._streaming(rs, pipe, conf, opts, W, H, True)
+        try:
+            return pipe, next(gen)[1], (lock, gen)
+        except RuntimeError as exc:
+            if not left:
+                raise
+            print(f"카메라 열기 다시 ({exc})", flush=True)
+            try:
+                pipe.stop()
+            except RuntimeError:
+                pass
+            time.sleep(2.0)
+
+
+def stop(*_):
+    raise KeyboardInterrupt
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--ask", action="store_true")
+    ap.add_argument("--teach")
+    ap.add_argument("--repo", type=Path, default=pl.REPO)
+    ap.add_argument("--out", type=Path, default=pl.LOOKS)
+    ap.add_argument("--rec", type=Path, default=Path.home() / "hwday_video")
+    ap.add_argument("--port", type=int, default=8781)
+    ap.add_argument("--max-s", type=float, default=900.0)
+    a = ap.parse_args()
+    if a.ask:
+        return ask(a)
+    if a.teach:
+        ap.error("--teach goes with --ask")
+    a.setup = pl.setup(a.repo)
+    os.nice(10)  # the console and the leg go first
+    a.out.mkdir(parents=True, exist_ok=True)
+    rec = a.rec / time.strftime("%Y%m%d_%H%M%S")
+    rec.mkdir(parents=True)
+    with ProcessPoolExecutor(4, initializer=signal.signal, initargs=(signal.SIGINT, signal.SIG_IGN)) as pool:
+        list(pool.map(math.sqrt, range(4)))  # before the camera's threads
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # also when a shell started it in the background
+            signal.signal(sig, stop)
+        pipe, dev, _keep = stream(a)
+        (rec / "device.json").write_text(json.dumps(dev, indent=1))
+        (a.out / "ask.json").unlink(missing_ok=True)
+        q, stats, state = queue.Queue(maxsize=90), {}, {"new": None, "end": False}
+        writer = threading.Thread(target=write_all, args=(q, rec, stats))
+        writer.start()
+        threading.Thread(target=show_all, args=(state, dev, a.out), daemon=True).start()
+        pl.serve(a.out, a.port, PAGE)
+        print(f"저장 {rec}", flush=True)
+        n = dropped = 0
+        asked, some, begun, counts, job, t0, last, gaps = None, [], 0.0, None, None, time.monotonic(), None, []
+        try:
+            while time.monotonic() - t0 < a.max_s and writer.is_alive():
+                got = pipe.wait_for_frames(5000)
+                now, d, c = time.monotonic_ns(), got.get_depth_frame(), got.get_color_frame()
+                if not d or not c:
+                    continue
+                z, rgb = np.asanyarray(d.get_data()).copy(), np.asanyarray(c.get_data()).copy()
+                row = {"n": n, "wall": time.time(), "mono_ns": now, "depth_ts": d.get_timestamp(), "color_ts": c.get_timestamp(),
+                       "depth_no": d.get_frame_number()}
+                try:
+                    q.put_nowait((row, z, rgb))
+                    n += 1
+                except queue.Full:
+                    dropped += 1
+                state["new"] = (z, rgb)
+                if last is not None:
+                    gaps.append((now - last) / 1e6)
+                last = now
+                if asked is None and (job is None or not job.is_alive()) and (a.out / "ask.json").exists():
+                    asked, some, begun, counts = json.loads((a.out / "ask.json").read_text()), [], time.time(), pl.wheel_counts()
+                    (a.out / "ask.json").unlink()
+                elif asked is not None:
+                    some.append((z, rgb))
+                    if len(some) == LOOK_N:
+                        job = threading.Thread(target=judge_asked, args=(a, asked, some, begun, counts, dev, pool))
+                        job.start()
+                        asked = None
+        except KeyboardInterrupt:
+            pass
+        finally:
+            state["end"] = True
+            q.put(None)
+            writer.join(20)
+            pipe.stop()
+            if gaps:
+                print(f"프레임 {stats.get('written')} 저장, 못 넣음 {dropped}, 프레임 간격 중앙 {np.median(gaps):.0f} ms 최대 {max(gaps):.0f} ms, {rec}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

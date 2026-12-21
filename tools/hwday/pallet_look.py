@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Hardware day: whether the forks may go into the bundled pallet before them, from the D435i (nothing is driven here).
+Moved in from the 2026-12-21 truck day (plan docs/plans/2026-12-21-recognition-start-over-refusal.md 4.1). The reading
+and its judgements are the operating C's: ``bundled_decision.read_frame`` through the nominal mount with each frame's
+own floor (``floor_refit``), the blades' way (``blade_way``) and the C fit's gap (``fork_trial.insert_gap_m``), all on
+the registered spec and the chassis model. A manual tool for supervised hardware days, not the autonomous insert.
+
+  pallet_look.py                     one look: 8 frames, the reading, LOOKS/latest.{json,png}
+  pallet_look.py --serve             look after look, shown at http://127.0.0.1:8781 (Ctrl+C ends it)
+  pallet_look.py --teach "LG RG LT RT"   the pallet stands still, taped (mm): left gap, right gap (pallet's end to the
+                                     fork's outside edge), left tip to the face, right tip to the face; the reading is
+                                     set to the tape and kept in LOOKS/teach.json for the looks after it
+  pallet_look.py --folder DIR        the same on saved z16_*.png + capture.json (no camera)
+
+LOOKS is ~/hwday_looks unless --out says. The console must not hold the camera (run it with the camera off, or stop it).
+Exit 0: "들어가도 됩니다"; 1: not."""
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+LOOKS = Path.home() / "hwday_looks"
+GAP_STOP, GAP_WARN = 0.010, 0.025  # m, a blade's side to its opening's wall anywhere on the way in: less stops / is told
+AGREE = (0.020, 0.015, 2.5)      # m along, m across, deg: readings this near their median are one reading; two are enough
+SPREAD = (0.010, 0.020, 1.5)     # the same three, their whole scatter: more is told (and refuses --teach)
+SOFT = {"opening_blocked", "opening_unobserved", "lane_unobserved", "exterior_unobserved"}  # not a doubt about the pallet
+
+
+def setup(repo=REPO) -> dict:
+    """What the look reads, once per process: the spec, the recognition config, the nominal mount (4 x 4, base_link <-
+    optical), the chassis (base_link to the tips, to the rear axle), the blades and the C fit on the spec."""
+    for p in (str(repo), f"{repo}/src"):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import yaml
+
+    from forklift_core.live import fork_trial as ft
+    from forklift_core.live import real_recognition_feed as feed
+    from forklift_core.live import real_run
+    from forklift_core.perception import bundled_recognition as br
+    from forklift_core.plant.real_vehicle import chassis_model_path
+    from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
+
+    spec = build(yaml.safe_load(Path(DEFAULT_MEASUREMENTS).read_text()))
+    spec = spec[0] if isinstance(spec, tuple) else spec
+    mount = feed.mount_from_depth(yaml.safe_load((repo / "config/real/depth.yaml").read_text()), base_z_m=0.0)
+    urdf = chassis_model_path(repo / "config/real/vehicle.yaml").parent / "forklift.urdf"
+    axle_to_tip, rear_x, _ = real_run.chassis_reference(urdf)
+    fit, blades = feed.nominal_fork_fit(spec)
+    deck = float(spec.deck_depth_m)
+    return {"spec": spec, "cfg": br.load_recognition_config(repo / "config/real/recognition_bundled.yaml"),
+            "mount": np.asarray(mount.transform, float), "axle_to_tip": float(axle_to_tip), "rear_x": float(rear_x),
+            "tip_x": float(axle_to_tip) - float(rear_x), "lens_x": float(np.asarray(mount.transform)[0, 3]),
+            "fit": fit, "blades": tuple(tuple(b) for b in (blades or ft.NOMINAL_REAL_FORK["blades"])),
+            # the tips behind the face when lifting, and the most: the 2026-12-21 truck day's 28 and 29.5 cm on its 30 cm
+            # deck, kept as the deck's depth less 2 cm and less 5 mm (not the autonomy's insertion rule, which is 18 cm)
+            "insert_m": deck - 0.02, "deepest_m": deck - 0.005}
+
+
+_SETUP = None
+
+
+def one(task):
+    """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor)."""
+    global _SETUP
+    repo, z16, scale, k = task
+    if _SETUP is None:
+        _SETUP = setup(Path(repo))
+    s = _SETUP
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception import blade_way as bw
+    from forklift_core.perception import bundled_decision as bd
+    from forklift_core.perception import floor_refit
+    from forklift_core.perception.scene_dataset import SceneInput
+    from forklift_core.sensors.rgbd import PinholeIntrinsics
+
+    d = z16.astype(float) * scale
+    d[z16 == 0] = np.nan
+    rows, cols = z16.shape
+    m = s["mount"]
+    scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
+                       RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+    read = bd.read_frame(scene, s["spec"], stage="C", params=s["cfg"]["params"], b_openings_through=True)
+    faces = [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons)) for e in read.entries
+             if not e.evidence_only and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
+    on_floor, fl = floor_refit.refit(scene)
+    rot, t = np.asarray(on_floor.base_from_optical.rotation, float), np.asarray(on_floor.base_from_optical.translation_m)
+    n = rot[2]  # base_link's up in the camera's axes
+    return {"faces": faces, "low": (bw.low_points(on_floor) * 1000).round().astype(int).tolist(),
+            "floor_found": bool(fl.found), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
+            "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
+            "valid": float((z16 > 0).mean())}
+
+
+def moved(m, f):
+    c, s = math.cos(m[2]), math.sin(m[2])
+    return c * f[0] - s * f[1] + m[0], s * f[0] + c * f[1] + m[1], f[2] + m[2]
+
+
+def judge(rows, move, s=None):
+    """The frames' median face before the forks; ok unless a blade would touch or a thing stands in its way."""
+    from forklift_core.live import fork_trial as ft
+    from forklift_core.perception import blade_way as bw
+
+    s = s or _SETUP or setup()
+    faces, whys = [], []
+    for r in rows:
+        near = [f for f in r.get("faces", []) if abs(f[1]) < 0.30 and abs(f[2]) < math.radians(30) and f[0] < 2.2]
+        sure = [f for f in near if f[3].startswith("confirmed") or (f[5] and set(f[5]) <= SOFT)]
+        if len(sure) == 1:
+            faces.append(moved(move, sure[0][:3]))
+        else:
+            whys.append(r.get("why") or ("several" if len(sure) > 1 else json.dumps(
+                [[f[3], *f[5]] for f in near] or r.get("counts", {}))))
+    out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4]}
+    if faces:
+        a = np.array(faces)
+        off = np.abs(a - np.median(a, 0)) <= [AGREE[0], AGREE[1], math.radians(AGREE[2])]
+        a = a[off.all(1)]
+        out["reads"] = len(a)
+    if out["reads"] < min(2, len(rows)):
+        return {**out, "ok": False, "say": ["서로 맞는 읽기가 2 장이 안 됨 — 다시 보세요"]}
+    x, y, w = np.median(a, 0)
+    tip = float(x - s["tip_x"] + y * math.tan(w))  # the two tips' mean to the face
+    yaw = math.degrees(w)
+    # the truck's centre line where it crosses the face, off the pallet's centre line, and the C fit's gap at the lift
+    across = float(-y / math.cos(w))
+    gap = ft.insert_gap_m(s["fit"], offset_m=across, yaw_rad=float(w), depth_m=s["insert_m"])
+    spread = (float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1])), float(np.degrees(np.ptp(a[:, 2]))))
+    low = [None if "low" not in r else bw.moved(np.asarray(r["low"], float).reshape(-1, 2) / 1000, move) for r in rows]
+    # base_link points on the rear axle's frame, the axle along straight to the lift depth (as the loop's look does)
+    frames = [np.zeros((0, 2)) if q is None else bw.moved(q, (s["rear_x"], 0.0, 0.0)) for q in low]
+    counts = bw.in_the_way(frames, [(0.0, 0.0, 0.0), (max(0.0, tip) + s["insert_m"], 0.0, 0.0)], blades=s["blades"],
+                           tip_m=s["axle_to_tip"])
+    way = bw.judge(counts, seen=sum(1 for r in rows if r.get("floor_found") and r.get("low")))
+    out.update(face=[float(x), float(y), float(w)], tip_to_face_m=tip, lens_to_face_m=float(x - s["lens_x"] - move[0]),
+               across_m=float(y), yaw_deg=yaw, side_left_m=float(gap) if gap is not None else None,
+               spread_m_m_deg=spread, way=way, insert_m=s["insert_m"])
+    stop, tell = [], []
+    if gap is None:
+        tell.append("포크 틈을 계산하지 못함(포크 맞춤 값 없음)")
+    elif gap < GAP_STOP:
+        turn = f"위에서 볼 때 {'시계' if yaw > 0 else '반시계'} 방향으로 {abs(yaw):.0f}° 돌리고 " if abs(yaw) > 3.0 else ""
+        stop.append(f"이대로면 포크가 포켓 벽에 닿음(틈 {gap*1000:.0f} mm) — 팔레트를 {turn}차 기준 "
+                    f"{'오른쪽' if y > 0 else '왼쪽'}으로 {abs(y)*100:.1f} cm 옮기세요")
+    elif gap < GAP_WARN:
+        tell.append(f"포크 옆 틈이 {gap*1000:.0f} mm 로 좁음")
+    if way["why"] is not None:
+        stop.append("포크가 지나갈 자리에 물건이 보임 — 치우고 다시 보세요")
+    elif way["warning"] is not None:
+        tell.append("포크 자리를 충분히 보지 못함(바닥을 못 찾은 프레임이 많음)")
+    if any(v > most for v, most in zip(spread, SPREAD, strict=True)):
+        tell.append(f"프레임끼리 흔들림 {spread[0]*1000:.0f}/{spread[1]*1000:.0f} mm, {spread[2]:.1f}°")
+    if not out["taught"]:
+        tell.append("줄자로 맞추지 않음(--teach): 좌우와 각도는 카메라 기준 값")
+    out.update(ok=not stop, say=[*(stop or ["들어가도 됩니다"]), *[f"  주의: {w_}" for w_ in tell]])
+    return out
+
+
+def lines(g):
+    head = f"읽은 프레임 {g['reads']}/{g['frames']}"
+    if "face" in g:
+        gap = "?" if g["side_left_m"] is None else f"{g['side_left_m']*1000:.0f}"
+        head += (f" · 포크 끝→앞면 {g['tip_to_face_m']*100:.1f} cm · 좌우 {g['across_m']*100:+.1f} cm(+왼쪽) · "
+                 f"각 {g['yaw_deg']:+.1f}°(+반시계) · 포크 옆 가장 좁은 틈 {gap} mm")
+    return [head, *g["say"], *[f"  못 읽은 이유: {w}" for w in g["not_read"]]]
+
+
+def picture(path, back, k, row, g, move, s=None):
+    """The face, its two openings and the forks' way drawn over ``back`` (on the depth image's grid)."""
+    from PIL import Image, ImageDraw
+
+    from forklift_core.live import fork_trial as ft
+
+    s = s or _SETUP or setup()
+    spec = s["spec"]
+    im = Image.fromarray(back).convert("RGB")
+    if "face" in g and row is not None:
+        dr, rot = ImageDraw.Draw(im), np.array(row["rot"])
+        t = np.array([s["lens_x"], 0.0, row["height_m"]])
+        c, sn = math.cos(-move[2]), math.sin(-move[2])
+
+        def px(x, y, z):
+            x, y = x - move[0], y - move[1]
+            q = rot.T @ (np.array([c * x - sn * y, sn * x + c * y, z]) - t)
+            return None if q[2] < 0.05 else (k[0] * q[0] / q[2] + k[2], k[1] * q[1] / q[2] + k[3])
+
+        def shape(points, colour, width=3):
+            at = [px(*p) for p in points]
+            if None not in at:
+                dr.line([*at, at[0]] if len(at) > 2 else at, fill=colour, width=width)
+        x, y, w = g["face"]
+        on = lambda side, z: (x - side * math.sin(w), y + side * math.cos(w), z)  # noqa: E731
+        box = lambda a, b, z0, z1: [on(a, z0), on(b, z0), on(b, z1), on(a, z1)]  # noqa: E731
+        width = float(spec.deck_width_m)
+        entry = float(spec.entry_height_m)
+        shape(box(-width / 2, width / 2, 0, entry + float(spec.deck_thickness_m)), (0, 220, 80))
+        leg = max(float(spec.column_width_top_m), float(spec.column_width_bottom_m))
+        walls = ft.estimated_walls_m(width, float(spec.column_spacing_m), leg)
+        for lo, hi in ((walls[0], walls[1]), (walls[2], walls[3])):  # from the deck's left edge seen facing the face
+            shape(box(width / 2 - hi, width / 2 - lo, 0, entry), (255, 210, 0))
+        for at, bw_ in s["blades"]:
+            for e in (-bw_ / 2, bw_ / 2):
+                shape([(s["tip_x"] + 0.02, at + e, 0.03), (x, at + e, 0.03)], (60, 160, 255), 2)
+    tmp = path.with_suffix(".tmp.png")
+    im.save(tmp)
+    os.replace(tmp, path)
+
+
+def shade(z16, scale):
+    d = np.clip(z16 * scale, 0.3, 2.0)
+    g = (255 * (2.0 - d) / 1.7).astype(np.uint8)
+    g[z16 == 0] = 0
+    return np.repeat(g[:, :, None], 3, 2)
+
+
+def seen(z16, scale, rgb):
+    """The colour where it reaches (its view is narrower than the depth's: the bottom rows have none), else the depth."""
+    back = shade(z16, scale)
+    return back if rgb is None else np.where(rgb.any(2, keepdims=True), rgb, back)
+
+
+PAGE = """<!doctype html><meta charset=utf-8><title>팔레트 인식</title><body style="background:#111;color:#eee;font:22px sans-serif;margin:16px">
+<img id=i style="width:min(100%,960px)"><pre id=t style="font:inherit;white-space:pre-wrap"></pre><script>
+setInterval(async()=>{try{const g=await(await fetch('latest.json?'+Date.now())).json();
+document.getElementById('t').textContent=(g.ok?'✅ ':'⛔ ')+g.lines.join('\\n')+'\\n'+Math.round(Date.now()/1000-g.at)+' 초 전';
+document.getElementById('t').style.color=g.ok?'#6f6':'#fc6';document.getElementById('i').src='latest.png?'+g.at}catch(e){}},700)</script>"""
+
+
+def wheel_counts():
+    """The two wheels' counts as the console last recorded them (within 2 s), or None."""
+    runs = Path(os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
+    for rec in sorted(runs.glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)[:1]:
+        with open(rec, "rb") as f:
+            f.seek(max(0, rec.stat().st_size - 400_000))
+            rows = [x for x in f.read().split(b"\n")[1:-1] if b'"t": "state"' in x]
+        if rows and time.time() - rec.stat().st_mtime < 2.0:
+            m = json.loads(rows[-1])
+            return [m["wheel_count_left"], m["wheel_count_right"]]
+    return None
+
+
+def serve(out, port, page=PAGE):
+    import functools
+    import http.server
+    import threading
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+    (out / "index.html").write_text(page)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Quiet, directory=str(out)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print(f"http://127.0.0.1:{port}/", flush=True)
+
+
+def taught(rows, teach, s=None):
+    """The correction that sets this look's face onto the tape (``--teach``), or SystemExit with why not."""
+    from tools import capture_d435i_noise as cap
+    from tools import mount_from_pallet as mfp
+
+    s = s or _SETUP or setup()
+    spacing = abs(s["blades"][0][0] - s["blades"][1][0])
+    t, _gaps = cap.gaps_truth(teach, spacing)
+    truth = (t["x_m"], t["y_m"], math.radians(t["yaw_deg"]))
+    g = judge(rows, (0.0, 0.0, 0.0), s)
+    if "face" not in g or any(v > most for v, most in zip(g["spread_m_m_deg"], SPREAD, strict=True)):
+        raise SystemExit("못 맞춤: 읽기가 모자라거나 흔들립니다 · " + " / ".join(lines(g)))
+    move = mfp.fit([tuple(g["face"])], [truth])
+    if max(abs(move[0]), abs(move[1])) > 0.12 or abs(math.degrees(move[2])) > 8.0:
+        raise SystemExit(f"보정이 너무 큽니다(앞뒤 {move[0]*1000:+.0f} mm, 좌우 {move[1]*1000:+.0f} mm, "
+                         f"각 {math.degrees(move[2]):+.2f}°): 줄자 값과 순서를 다시 보세요(저장하지 않음)")
+    return move
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--repo", type=Path, default=REPO)
+    ap.add_argument("--out", type=Path, help=f"where the looks go ({LOOKS}; {LOOKS}_saved with --folder)")
+    ap.add_argument("--frames", type=int, default=8)
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--warmup-s", type=float, default=4.0)
+    ap.add_argument("--serve", action="store_true")
+    ap.add_argument("--port", type=int, default=8781)
+    ap.add_argument("--teach")
+    ap.add_argument("--folder", type=Path)
+    a = ap.parse_args()
+    if a.serve and (a.teach or a.folder):
+        ap.error("--serve alone")
+    a.out = a.out or (LOOKS.with_name(LOOKS.name + "_saved") if a.folder else LOOKS)
+    s = setup(a.repo)
+    from tools import capture_d435i_noise as cap
+    a.out.mkdir(parents=True, exist_ok=True)
+    kept = a.out / "teach.json"
+    move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() and not a.teach else (0.0, 0.0, 0.0)
+
+    def look(frames, dev, pool, begun, counts=None):
+        nonlocal move
+        i, scale = dev["intrinsics"], float(dev["depth_scale_m"])
+        k = (float(i["fx"]), float(i["fy"]), float(i["ppx"]), float(i["ppy"]))
+        t0 = time.monotonic()
+        rows = list(pool.map(one, [(str(a.repo), z, scale, k) for z, _ in frames]))
+        if a.teach:
+            move = taught(rows, a.teach, s)
+            print(f"맞춤 보정: 앞뒤 {move[0]*1000:+.0f} mm, 좌우 {move[1]*1000:+.0f} mm, 각 {math.degrees(move[2]):+.2f}°")
+            kept.write_text(json.dumps({"move": move, "taped": a.teach, "at": time.time()}))
+        g = judge(rows, move, s)
+        good = [r for r in rows if "rot" in r]
+        g.update({"from": begun}, live=a.folder is None, counts=counts, at=time.time(), lines=lines(g),
+                 took_s=round(time.monotonic() - t0, 1),
+                 camera=[{x: round(r[x], 3) for x in ("height_m", "pitch_deg", "roll_deg", "valid")} for r in good[:1]])
+        z, rgb = frames[-1]
+        picture(a.out / "latest.png", seen(z, scale, rgb), k, good[-1] if good else None, g, move, s)
+        tmp = a.out / "latest.tmp"
+        tmp.write_text(json.dumps(g, ensure_ascii=False, indent=1))
+        os.replace(tmp, a.out / "latest.json")
+        print("\n".join(g["lines"]), f"\n  카메라 {g['camera']} · 계산 {g['took_s']} s", flush=True)
+        return g
+
+    with ProcessPoolExecutor(a.jobs) as pool:
+        if a.folder:
+            from PIL import Image
+            meta = json.loads((a.folder / "capture.json").read_text())
+            files = sorted(a.folder.glob("z16_*.png"))[:a.frames]
+            return 0 if look([(np.asarray(Image.open(f)).astype(np.uint16), None) for f in files], meta["device"], pool,
+                             time.time())["ok"] else 1
+        list(pool.map(math.sqrt, range(a.jobs)))  # the children start before the camera's threads do
+        opts = argparse.Namespace(serial=None, fps=15, color=True, warmup_s=a.warmup_s, preset=1, auto_exposure=1,
+                                  exposure=None, emitter=1, laser_power=150)
+
+        class Open:  # the camera's option writes fail now and then right after another program closed it
+            def __enter__(self):
+                for left in (3, 2, 1, 0):
+                    self.cm = cap.open_camera(opts, 640, 480)
+                    try:
+                        return self.cm.__enter__()
+                    except RuntimeError as exc:
+                        if not left:
+                            raise
+                        print(f"카메라 열기 다시 ({exc})", flush=True)
+                        time.sleep(2.0)
+
+            def __exit__(self, *exc):
+                return self.cm.__exit__(*exc)
+        with Open() as (grab, dev):
+            if a.serve:
+                serve(a.out, a.port)
+            while True:
+                begun, counts = time.time(), wheel_counts()
+                g = look([(f.z16, f.rgb) for f in grab(a.frames)], dev, pool, begun, counts)
+                if not a.serve:
+                    return 0 if g["ok"] else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

@@ -1,0 +1,112 @@
+"""The hardware day's pallet look and straight legs, moved in from the 2026-12-21 truck day (plan
+docs/plans/2026-12-21-recognition-start-over-refusal.md 4.1): the look reads as the operating C reads (the nominal mount
+with each frame's own floor, the blades' way, the C fit's gap on the spec), and the forward leg goes at most to 10 cm
+before a face it read."""
+
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools" / "hwday"))
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, REPO / "tools" / "hwday" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pl = _load("pallet_look")
+
+
+@pytest.fixture(scope="module")
+def look2():
+    """The truck day's second stand (tips about 14.5 cm before the face), read through the nominal mount (0.27 m)
+    while the lens stood 0.34 m over the floor."""
+    from tools import recognition_margin as rm
+
+    f = rm.load()
+    s = pl.setup(REPO)
+    z = f.sets["look2"]
+    return s, [pl.one((str(REPO), z[i], f.scale, f.k)) for i in range(len(z))]
+
+
+def test_the_look_reads_through_the_nominal_mount_on_its_own_floor(look2):
+    s, rows = look2
+    assert all(r["floor_found"] for r in rows)
+    assert all(abs(r["height_m"] - 0.34) < 0.01 for r in rows)  # the stated 0.27 m is moved to the floor's 0.34
+    g = pl.judge(rows, (0.0, 0.0, 0.0), s)
+    assert g["ok"] and g["reads"] == 4
+    assert 0.12 < g["tip_to_face_m"] < 0.17 and abs(g["across_m"]) < 0.02
+    assert g["way"]["why"] is None and max(g["way"]["points"]) == 0
+    # the C fit's gap: m_eff less the offset and the turn over the insert depth
+    from forklift_core.live import fork_trial as ft
+    assert g["side_left_m"] == pytest.approx(ft.insert_gap_m(
+        s["fit"], offset_m=-g["face"][1] / np.cos(g["face"][2]), yaw_rad=g["face"][2], depth_m=s["insert_m"]))
+
+
+def test_a_thing_on_the_blades_way_stops_the_look(look2):
+    s, rows = look2
+    g = pl.judge(rows, (0.0, 0.0, 0.0), s)
+    tip, at = s["tip_x"] + g["tip_to_face_m"] / 2, s["blades"][0][0]
+    # 40 returns in 2 x 2 cm halfway between the left tip and the face, at the blades' height, in every frame
+    block = [[round((tip + 0.005 * (i % 4)) * 1000), round((at + 0.005 * (i // 4 % 4)) * 1000)] for i in range(40)]
+    rows_ = [{**r, "low": r["low"] + block} for r in rows]
+    g = pl.judge(rows_, (0.0, 0.0, 0.0), s)
+    assert not g["ok"] and g["way"]["why"] == "blade_way_blocked"
+    assert "포크가 지나갈 자리에 물건이 보임" in g["say"][0]
+
+
+def test_the_insert_depth_comes_from_the_spec():
+    s = pl.setup(REPO)
+    deck = float(s["spec"].deck_depth_m)
+    assert s["insert_m"] == pytest.approx(deck - 0.02) and s["deepest_m"] == pytest.approx(deck - 0.005)
+
+
+# --- the straight legs --------------------------------------------------------------------------------------------
+@pytest.fixture
+def ir(monkeypatch):
+    pytest.importorskip("websockets")
+    return _load("insert_run")
+
+
+def args(tmp_path, kind, number=None, **look):
+    looks = tmp_path / "looks"
+    looks.mkdir(parents=True, exist_ok=True)
+    if look:
+        (looks / "latest.json").write_text(json.dumps({"from": time.time() - 1.0, "at": time.time(), "live": True,
+                                                       "counts": None, **look}))
+    return SimpleNamespace(kind=kind, number=number, looks=looks, seen=None, insert=0.275, deepest=0.29)
+
+
+def test_forward_goes_10_cm_and_never_past_10_cm_before_the_face(ir, tmp_path):
+    face = {"face": [1.4, 0.0, 0.0], "ok": False, "say": ["서로 맞는 읽기가 2 장이 안 됨"]}
+    _, far = ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.40, **face))
+    assert far == pytest.approx(0.10)
+    _, far = ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.17, **face))
+    assert far == pytest.approx(0.07)
+    with pytest.raises(ir.End, match="앞으로 가지 않습니다"):
+        ir.plan(args(tmp_path, "forward", 0.10, tip_to_face_m=0.12, **face))
+
+
+def test_forward_needs_the_face_read(ir, tmp_path):
+    with pytest.raises(ir.End, match="앞면을 모르면"):
+        ir.plan(args(tmp_path, "forward", 0.10, ok=False, say=["x"]))
+    with pytest.raises(ir.End, match="본 기록이 없음"):
+        ir.plan(args(tmp_path / "none", "forward", 0.10))
+
+
+def test_deep_goes_the_spec_insert_behind_the_face(ir, tmp_path):
+    seen = {"tip_to_face_m": 0.14, "face": [0.9, 0.0, 0.0], "across_m": 0.0, "yaw_deg": 0.0}
+    _, far = ir.plan(args(tmp_path, "deep", **seen, ok=True, say=[]))
+    assert far == pytest.approx(0.14 + 0.275)
+    with pytest.raises(ir.End, match="조건 밖"):
+        ir.plan(args(tmp_path, "deep", **seen, ok=False, say=["막힘"]))

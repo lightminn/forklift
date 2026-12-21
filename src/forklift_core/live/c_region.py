@@ -360,8 +360,7 @@ def fit_check(fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
     if all(fits(y, budget) for y in ends):
         # the narrowest gap left over the budget at either end (plan 2026-12-21 2.3: under GAP_WARN_M it is warned)
         if fit.ready and fit.m_eff_m is not None:
-            out["gap_m"] = min(float(fit.m_eff_m) - abs(off) - math.tan(abs(y)) * float(fit.depth_line_m) - budget
-                               for y in ends)
+            out["gap_m"] = min(ft.insert_gap_m(fit, offset_m=off, yaw_rad=y, budget_m=budget) for y in ends)
         return out
     straight_ = ft.lateral_fits(fit, offset_m=off, yaw_deg=0.0, budget_m=budget)
     return {**out, "why": "yaw" if straight_ else "lateral"}
