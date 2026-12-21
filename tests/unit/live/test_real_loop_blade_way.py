@@ -184,7 +184,8 @@ def test_the_fit_is_judged_as_deep_as_the_forks_go_not_the_whole_deck():
     r = _rig()
     c_submitted(r)
     rec_ = r.loop.recognition
-    fit = rec_.s.fork_fit
+    # the truck's nominal fit reaches the whole deck (``nominal_fork_fit``); the rig's stops at 0.20 m
+    fit = rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, depth_line_m=0.30)
     assert fit.basis == "nominal"
     got = r.loop._c_fit(0.03)
     g = r.core.geometry
