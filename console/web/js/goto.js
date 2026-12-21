@@ -102,6 +102,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   } else if (!snap.pose) {
     chip = ["crit", "갈 수 없음"];
     top = reasonText(snap.reason);
+    lines.push(pick ? "새로 찍은 곳으로 [이동]" : "지도에서 다른 곳을 누르세요");
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
   } else if (snap.confirm && !goal.confirmed) {
     chip = ["warn", "옮긴 자리 확인"];
@@ -126,6 +127,32 @@ export function gotoActions(g, { hasLease = false, sent = null, done = {} } = {}
   return { watch: live, release, reclaim };
 }
 
+// A spot can be picked: no goal, or a goal not handed over whose snap found no way (a new spot replaces it; the
+// bridge takes a new goal id before the handover -- Codex E r2 P2-10).
+export function pickOpen(g) {
+  const goal = g?.goal ?? null;
+  if (!goal) return Boolean(g);
+  const snap = g.snap && g.snap.goal_id === goal.goal_id ? g.snap : null;
+  return !goal.handed && Boolean(snap) && !snap.pose;
+}
+
+// A picked spot is good only for the session and map it was picked on (Codex E r2 P1-3): {epoch, mapId} now.
+export function pickValid(pick, { epoch = null, mapId = null, mapShown = false } = {}) {
+  return Boolean(pick && mapShown && pick.epoch === epoch && pick.mapId === mapId && mapId !== null);
+}
+
+// The truck as the goto client places it (rear axle, map frame; Codex E r2 P1-4): its driving belief for the goal
+// handed over, else its accepted look; null before it localized. The bridge's own pose in a drive session is the
+// odometry from the survey start, not where the client found the truck.
+export function gotoPose(g) {
+  const goal = g?.goal ?? null;
+  const st = g?.status ?? null;
+  const ok = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+  if (goal?.handed && st && st.goal_id === goal.goal_id && ok(st.pose)) return st.pose;
+  const loc = g?.localize ?? null;
+  return loc?.status === "accepted" && ok(loc.pose) ? loc.pose : null;
+}
+
 // What to draw: the picked spot, the goal and its snapped pose (both when moved), the path, the remaining distance.
 export function gotoDrawing(g, pick) {
   if (!g) return null;
@@ -135,7 +162,7 @@ export function gotoDrawing(g, pick) {
   const path = st?.path?.length > 1 ? st.path : snap?.path?.length > 1 ? snap.path : null;
   const target = snap?.pose ?? null;
   return {
-    pick: goal ? null : pick,
+    pick: pickOpen(g) ? pick : null,
     clicked: goal ? { xy: goal.goal, yaw: goal.yaw ?? null } : null,
     target,
     moved: Boolean(target && Number.isFinite(snap?.moved_m) && snap.moved_m > 0.005),

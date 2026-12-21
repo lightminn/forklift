@@ -154,7 +154,8 @@ export function hubView(st, { clientId = null, live = true } = {}) {
     if (st.last_stop?.warning) parts.push(st.last_stop.warning);
     why = { tone: "bad", text: parts.join(" · ") };
     if (f.step === "restart_limit" || (endedLate && !st.previous_mode)) {
-      action = { kind: "mode", to: f.mode, label: `다시 켜기 (${ko(f.mode)})` };
+      // the variant kept (Codex E r2 P2-9)
+      action = { kind: "mode", to: f.mode, label: `다시 켜기 (${ko(f.mode)})`, teleop: f.mode === "teleop" ? variant : null };
     } else if (st.previous_mode) action = { kind: "revert", label: `이전 모드로 되돌리기 (${ko(st.previous_mode)})` };
   } else if (!switching && !st.child && st.mode !== "off" && ex && ex.mode === st.mode) {
     const text = said(ex);
@@ -206,11 +207,12 @@ export function handoverText(h) {
 // The request a press sends on /hub/api: the hub's own epoch, this page's client id and, while this page holds the
 // lease, the lease id its backend gave it (the hub never shows it; Codex PR-1b r1 P2-6).
 export function hubRequest(kind, st, { to = null, clientId = null, leaseId = null, requestId = null, label = null,
-                                      sha256 = null, jobId = null, teleop = null, folder = null } = {}) {
+                                      sha256 = null, jobId = null, teleop = null, folder = null, build = null } = {}) {
   const msg = { t: kind, epoch: st?.epoch ?? null, client_id: clientId, request_id: requestId };
   if (kind === "mode") msg.to = to;
   if (kind === "mode" && teleop) msg.teleop = teleop;
   if (kind === "survey_build") msg.folder = folder;
+  if (kind === "drive_map" && build) Object.assign(msg, build); // {folder, build, report_sha256}
   if (kind === "flash" || kind === "flash_retry") Object.assign(msg, { label, sha256 });
   if (kind === "flash_retry" || kind === "flash_cancel") msg.job_id = jobId;
   if (leaseId) msg.lease_id = leaseId;
@@ -297,7 +299,9 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
     const warnings = (r.warnings ?? []).map((w) => WARN_KO[w.what] ?? String(w.what));
     if (r.drivable) {
       build = { tone: "ok", line: `지도 완성 (${b.folder})${warnings.length ? " · 경고가 있습니다" : ""}`, warnings,
-                go: { label: "이 지도로 이동 모드", disabled: held !== null } };
+                // the request names the build shown: the hub refuses another (Codex E r2 P2-8)
+                go: { label: "이 지도로 이동 모드", disabled: held !== null,
+                      build: { folder: r.folder, build: r.build, report_sha256: r.report_sha256 } } };
     } else {
       const first = (r.refusals ?? [])[0] ?? { what: b.reason ?? "no_report", fix: "rebuild" };
       build = { tone: "bad", line: `지도를 만들지 못함 · ${first.what} · ${FIX_KO[first.fix] ?? first.fix ?? ""}`,

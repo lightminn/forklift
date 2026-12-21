@@ -2,25 +2,32 @@
 // map, the page's own steps (release, watch, take back) and the drawing. The decisions are goto.js's. Shown only
 // while the bridge's state carries `goto` (a --drive-map session).
 import { worldToScreen } from "./mapview.js";
-import { gotoActions, gotoCard, gotoDrawing, gotoOf, newGoalId, pickFromGesture, WATCH_MS } from "./goto.js";
+import { gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, newGoalId, pickFromGesture, pickOpen, pickValid, WATCH_MS } from "./goto.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-export function bindGoto(m, { req, send, pressStop, askLease, log }) {
+// mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
+export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
   const s = { pick: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null };
   const g = () => gotoOf(m.session.state);
   const epoch = () => m.session.generations?.session_epoch ?? null;
   // a goal of an earlier session (a restarted bridge) is nobody's now
   const sent = () => (s.sent && s.sentEpoch === epoch() ? s.sent : null);
-  const card = () => gotoCard(g(), { hasLease: m.session.hasLease, pick: s.pick, sent: sent(), pending: s.pending });
+  // a spot picked on another session, another map or the odometry frame is dropped (Codex E r2 P1-3)
+  const pick = () => {
+    if (s.pick && !pickValid(s.pick, { epoch: epoch(), mapId: g()?.map_id ?? null, mapShown: mapShown() })) s.pick = null;
+    return s.pick;
+  };
+  const card = () => gotoCard(g(), { hasLease: m.session.hasLease, pick: pick(), sent: sent(), pending: s.pending });
 
   function go() {
     const v = g();
-    if (!v || !s.pick || s.pending) return;
+    const p = pick();
+    if (!v || !p || s.pending || !pickOpen(v)) return;
     const goalId = newGoalId(performance.now());
     s.pending = true;
-    req("goto_set", { goal_id: goalId, goal: s.pick.xy, yaw: s.pick.yaw }).then((r) => {
+    req("goto_set", { goal_id: goalId, goal: p.xy, yaw: p.yaw }).then((r) => {
       if (r?.t === "ack") {
         [s.sent, s.sentEpoch, s.done, s.pick] = [goalId, epoch(), {}, null];
         log("이동 목표를 보냈습니다 · 갈 자리를 찾는 중");
@@ -68,7 +75,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log }) {
   }, WATCH_MS);
 
   // ------------------------------------------------------------ the map: a press picks, a drag sets the heading
-  const picking = () => Boolean(g() && s.picking && !g().goal);
+  const picking = () => Boolean(g() && s.picking && pickOpen(g()) && mapShown());
   const pointer = {
     down(at) {
       if (!picking()) return false;
@@ -78,12 +85,13 @@ export function bindGoto(m, { req, send, pressStop, askLease, log }) {
     move(at, w, h) {
       if (!s.press) return false;
       const p = pickFromGesture(m.view, w, h, s.press, at);
-      if (p) s.pick = p;
+      if (p) s.pick = { ...p, epoch: epoch(), mapId: g()?.map_id ?? null };
       return true;
     },
     up(at, w, h, { cancelled }) {
       if (!s.press) return false;
-      if (!cancelled && at) pointer.move(at, w, h);
+      if (cancelled) s.pick = null; // a cancelled gesture picks nothing (Codex E r2 P1-3)
+      else if (at) pointer.move(at, w, h);
       s.press = null;
       return true;
     },
@@ -114,10 +122,11 @@ export function bindGoto(m, { req, send, pressStop, askLease, log }) {
     const mode = $("goto-pickmode");
     mode.setAttribute("aria-pressed", String(s.picking));
     mode.textContent = s.picking ? "찍기 (끌면 방향)" : "지도 옮기기";
-    mode.hidden = Boolean(g()?.goal);
+    mode.hidden = !pickOpen(g());
   }
 
-  return { pointer, render, top: () => card().top, drawing: () => gotoDrawing(g(), s.pick), visible: () => Boolean(g()) };
+  return { pointer, render, top: () => card().top, drawing: () => gotoDrawing(g(), pick()), visible: () => Boolean(g()),
+           pose: () => gotoPose(g()) };
 }
 
 // Drawn after drawMap on the same canvas and view: the zone, the picked spot, the clicked spot and the snapped one, the

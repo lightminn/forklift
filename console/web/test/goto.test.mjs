@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gotoActions, gotoCard, gotoDrawing, gotoOf, linkChip, pickFromGesture, reasonText, STATE_LATE_MS, WATCH_MS } from "../js/goto.js";
+import { gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -123,4 +123,38 @@ test("the drawing: the pick before a goal, the clicked spot and the snapped one,
   assert.deepEqual(driving.path, [[0, 0], [9, 9]]);
   assert.equal(driving.remaining, 1.2);
   assert.deepEqual(driving.zone, [-4, 6, -4, 4]);
+});
+
+// Codex E r2 P1-3 / P1-4 / P2-10
+test("a spot is picked only with no goal or after a snap found no way, and only for its session and map", () => {
+  const g = { map_id: "A", goal: null, snap: null };
+  assert.equal(pickOpen(g), true);
+  const goal = { goal_id: "g1", goal: [1, 0], yaw: null, confirmed: false, handed: false };
+  assert.equal(pickOpen({ ...g, goal }), false); // looking for the way
+  assert.equal(pickOpen({ ...g, goal, snap: { goal_id: "g1", pose: null, reason: "no_path" } }), true);
+  assert.equal(pickOpen({ ...g, goal, snap: { goal_id: "g1", pose: [1, 0, 0] } }), false);
+  assert.equal(pickOpen({ ...g, goal: { ...goal, handed: true }, snap: { goal_id: "g1", pose: null } }), false);
+  assert.equal(pickOpen(null), false);
+  const pick = { xy: [1, 0], yaw: null, epoch: 7, mapId: "A" };
+  assert.equal(pickValid(pick, { epoch: 7, mapId: "A", mapShown: true }), true);
+  assert.equal(pickValid(pick, { epoch: 8, mapId: "A", mapShown: true }), false); // a new session
+  assert.equal(pickValid(pick, { epoch: 7, mapId: "B", mapShown: true }), false); // another map
+  assert.equal(pickValid(pick, { epoch: 7, mapId: "A", mapShown: false }), false); // the odometry frame drawn
+  const failed = { ...g, goal, snap: { goal_id: "g1", pose: null, reason: "no_path" } };
+  assert.deepEqual(gotoDrawing(failed, pick).pick, pick);
+  const c = gotoCard({ ...failed, ready: true, child: true, wheels_ok: true, localize: { status: "accepted", in_zone: true } },
+                     { hasLease: true, pick, sent: "g1" });
+  assert.ok(c.buttons.find((b) => b.kind === "go").enabled);
+});
+
+test("the truck is drawn where the goto client placed it: driving belief, else its accepted look, else nothing", () => {
+  const goal = { goal_id: "g1", goal: [1, 0], yaw: null, confirmed: true, handed: true };
+  assert.deepEqual(gotoPose({ goal, status: { goal_id: "g1", pose: [1, 2, 0.1] }, localize: { status: "accepted", pose: [0, 0, 0] } }),
+                   [1, 2, 0.1]);
+  assert.deepEqual(gotoPose({ goal: null, localize: { status: "accepted", pose: [0.5, 0, 0] } }), [0.5, 0, 0]);
+  assert.equal(gotoPose({ goal: null, localize: { status: "lost", pose: null } }), null);
+  assert.equal(gotoPose({ goal: null, localize: null }), null);
+  // an old goal's status is not this goal's pose
+  assert.deepEqual(gotoPose({ goal, status: { goal_id: "g0", pose: [9, 9, 0] }, localize: { status: "accepted", pose: [0, 0, 0] } }),
+                   [0, 0, 0]);
 });

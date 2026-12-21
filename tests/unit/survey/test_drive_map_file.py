@@ -115,3 +115,21 @@ def test_the_client_refuses_an_infinite_zone(tmp_path):
     path.write_text(json.dumps(dict(meta, zone=[-1.0, float("inf"), -1.0, 1.0])))
     with pytest.raises(ValueError, match="zone"):
         gd.read_drive_map(path)
+
+
+def test_on_read_a_refused_report_or_an_end_not_the_bound_ones_is_refused(tmp_path):
+    """Codex E r2 P2-5: the file's report is judged again, and its end read again from the bound final report."""
+    folder = fx.make_build(tmp_path)
+    path = tmp_path / dmf.FILE
+    meta = dmf.write_drive_map(dmf.judge_build(folder, 1, fx.read_bundle), path)
+    path.write_text(json.dumps(dict(meta, end_pose=[10.0, 20.0, 0.0])))
+    with pytest.raises(ValueError, match="end_not_the_report"):
+        gd.read_drive_map(path)
+    refused = fx.report(ok=False, reasons=["input_changed"])
+    raw = json.dumps(refused).encode()
+    (folder / "site_survey_b1.json").write_bytes(raw)
+    import hashlib
+
+    path.write_text(json.dumps(dict(meta, report_sha256=hashlib.sha256(raw).hexdigest())))
+    with pytest.raises(ValueError, match="report_refused:input_changed"):
+        gd.read_drive_map(path)

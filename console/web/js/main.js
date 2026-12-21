@@ -1295,11 +1295,18 @@ function frame(now) {
     m.lastViewGen = st.view.gen;
   }
   const placing = placementOf(m.session.realStatus); // the operating run: no state, the map and pose in real_status
-  const shown = st ?? displayState(m.session.realStatus);
-  const siteMap = siteMapToDraw(shown, m.siteFetch.site, m.siteMapOff);
+  let shown = st ?? displayState(m.session.realStatus);
+  // a drive session (PR-D/E, Codex E r2 P1-4): the truck where the goto client placed it, not the bridge's odometry
+  // from the survey start; the live scan (placed by that odometry) is not drawn beside it
+  const driveSession = Boolean(st?.goto);
+  if (driveSession) {
+    const gp = m.goto.pose();
+    shown = { ...st, pose: gp ? { ...(st.pose ?? {}), frame: "map", x_m: gp[0], y_m: gp[1], yaw_rad: gp[2] } : null };
+  }
+  const siteMap = siteMapToDraw(driveSession ? st : shown, m.siteFetch.site, m.siteMapOff); // drawn before a look
   const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: shown?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
   m.frameNote = agree.note;
-  const scanOk = agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
+  const scanOk = !driveSession && agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
     && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
   // B-P2c: the candidate a first click armed (drawn filled, its button says once more) until sent or timed out
   const armedKey = m.confirm.armed?.key;
@@ -1420,7 +1427,11 @@ setInterval(() => {
 }, 100);
 bindRealPanel(m, rejectText, clientId);
 m.placement = bindPlacement(m, { clientId, rejectText, askLease });
-m.goto = bindGoto(m, { req, send, pressStop, askLease, log });
+// the pick is taken only on the drive map the page draws (the site map of the goto's map id; Codex E r2 P1-3)
+m.goto = bindGoto(m, { req, send, pressStop, askLease, log, mapShown: () => {
+  const st = m.session.state;
+  return Boolean(st?.goto && siteMapToDraw(st, m.siteFetch.site, m.siteMapOff) && st.site_map?.map_id === st.goto.map_id);
+} });
 m.operatorWait = bindOperatorWait(m, { clientId, askLease, rejectText, pressStop });
 connectControl();
 connectMedia();

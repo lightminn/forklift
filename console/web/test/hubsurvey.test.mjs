@@ -46,13 +46,14 @@ test("a running build: its progress and nothing to press; a switch is held", () 
 
 test("a finished build: a drivable map offers the drive mode with its warnings; a refused one says why on top", () => {
   const ok = { state: "done", folder: "room_s1", started: 100, tail: [], exit: 5,
-               result: { drivable: true, folder: "room_s1", build: 1, refusals: [],
+               result: { drivable: true, folder: "room_s1", build: 1, refusals: [], report_sha256: "ab",
                          warnings: [{ what: "l4_failed", source: "survey" }] } };
   const f = surveyFlow(st({ mode: "off", child: null }, { build: ok }), { clientId: "me" });
   assert.equal(f.build.tone, "ok");
   assert.match(f.build.line, /지도 완성/);
   assert.deepEqual(f.build.warnings, ["시작 위치 확인(L4) 실패"]);
-  assert.deepEqual(f.build.go, { label: "이 지도로 이동 모드", disabled: false });
+  assert.deepEqual(f.build.go, { label: "이 지도로 이동 모드", disabled: false,
+                                 build: { folder: "room_s1", build: 1, report_sha256: "ab" } });
   const bad = { ...ok, exit: 1, result: { drivable: false, folder: "room_s1", build: 1, warnings: [],
                                           refusals: [{ what: "mapping_failed", fix: "rebuild" }] } };
   const g = surveyFlow(st({ mode: "off", child: null }, { build: bad }), { clientId: "me" });
@@ -79,8 +80,9 @@ test("the requests carry the variant and the folder", () => {
                      teleop: { kind: "survey", name: "room" } });
   assert.deepEqual(hubRequest("survey_build", st(), { folder: "room_s1", clientId: "me", leaseId: "L" }),
                    { t: "survey_build", epoch: 3, client_id: "me", request_id: null, folder: "room_s1", lease_id: "L" });
-  assert.deepEqual(hubRequest("drive_map", st(), { clientId: "me" }),
-                   { t: "drive_map", epoch: 3, client_id: "me", request_id: null });
+  assert.deepEqual(hubRequest("drive_map", st(), { clientId: "me", build: { folder: "room_s1", build: 1, report_sha256: "ab" } }),
+                   { t: "drive_map", epoch: 3, client_id: "me", request_id: null, folder: "room_s1", build: 1,
+                     report_sha256: "ab" });
   assert.match(hubReplyText({ ok: false, why: "survey_not_ended" }), /조사 끝/);
   assert.match(hubReplyText({ ok: false, why: "building" }), /지도 만드는 중/);
   assert.match(hubReplyText({ ok: false, why: "drive_map_refused:report_changed" }), /이동 지도/);
@@ -96,4 +98,10 @@ test("the survey card offers [지도 만들기] only on a complete record and on
   assert.deepEqual(torn.buttons, []);
   assert.deepEqual(surveyRequest({ survey: "hub_build", folder: "room_s1" }),
                    { kind: "survey_build", hub: true, fields: { folder: "room_s1" } });
+});
+
+test("a restart after the restart limit keeps the variant too (Codex E r2 P2-9)", () => {
+  const v = hubView(st({ teleop_variant: { kind: "drive" }, child: null,
+                         failed: { step: "restart_limit", mode: "teleop", code: 1, tail: [] } }), { clientId: "me" });
+  assert.deepEqual(v.action.teleop, { kind: "drive" });
 });

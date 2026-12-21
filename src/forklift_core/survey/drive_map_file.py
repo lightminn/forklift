@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -54,6 +55,9 @@ def judge_build(folder, k: int, read_bundle) -> dict:
         out["refusals"] = [_refusal("no_report")]
         return out
     out.update(report=str(report_path), report_sha256=hashlib.sha256(raw).hexdigest())
+    if not isinstance(report, dict):  # a report that is not an object (Codex E r2 P2-7)
+        out["refusals"] = [_refusal("report_unreadable")]
+        return out
     bundle = folder.parent / f"{folder.name}b{k}"
     try:
         map_id = read_bundle(bundle)[0]
@@ -116,8 +120,10 @@ def write_drive_map(result: dict, path) -> dict:
 
 
 def report_problem(meta: dict, path) -> str | None:
-    """None when the file's report is the bytes ``report_sha256`` names and its map id, zone and start are the
-    file's; else what differs."""
+    """None when the file's report is the bytes ``report_sha256`` names, still drivable by ``survey_judgement``, and
+    its map id, zone, start and (when the file has one) end are the file's -- the end read again from the final
+    build report the report binds (Codex E r2 P2-5); else what differs."""
+    from forklift_core.live import real_site
     rel = meta.get("report")
     if not isinstance(rel, str) or not isinstance(meta.get("report_sha256"), str):
         return "no_report_binding"
@@ -143,4 +149,16 @@ def report_problem(meta: dict, path) -> str | None:
             same = False
         if not same:
             return what
+    refusals, _warnings = real_site.survey_judgement(report, meta.get("map_id"))
+    if refusals:
+        return f"report_refused:{refusals[0]['what']}"
+    if meta.get("end_pose") is not None:
+        m = re.fullmatch(r"site_survey_b([0-9]+)\.json", p.name)
+        end = None if m is None else _end_pose(p.parent, int(m.group(1)), report)
+        try:
+            same = end is not None and [float(v) for v in meta["end_pose"]] == end
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            return "end_not_the_report"
     return None

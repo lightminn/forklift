@@ -278,7 +278,7 @@ class Hub:
         cfg = self.survey_cfg
         if cfg is None:
             return None
-        problem = hub_survey.drive_map_problem(cfg)
+        problem = hub_survey.drive_map_problem(cfg, cached=True)
         return {"problem": cfg.survey_problem(), "site": cfg.site(),
                 "drive_map": {"ready": problem is None, "problem": problem}, **self.builder.status()}
 
@@ -628,17 +628,38 @@ class Hub:
         return await self.switch(self.previous_mode, why="revert", teleop=variant, **kw)
 
     # --- survey -> map -> drive (PR-E, hub_survey.py) ------------------------------------------------------------------
+    def _quick_refusal(self, client_id, lease_id, epoch) -> str | None:
+        """The switch's own cheap checks, before any file is read (Codex E r2 P1-1)."""
+        if self.job is not None and self.job.stage in fs.ACTIVE:
+            return "maintenance"
+        if self._lock.locked():
+            return "switching"
+        if epoch is not None and epoch != self.epoch:
+            return "stale_epoch"
+        return self._lease_refusal(client_id, lease_id)
+
+    def _current_survey(self) -> str | None:
+        v = self.variant if self.mode == "teleop" else None
+        return v.get("name") if v and v.get("kind") == "survey" else None
+
     async def survey_build(self, folder, *, client_id=None, lease_id=None, epoch=None) -> tuple[bool, str | None]:
-        """[지도 만들기]: the survey folder checked complete while its console still runs, the console stopped, the
-        build started in the background (one at a time; no switch or flash while it runs)."""
+        """[지도 만들기]: the survey folder checked complete while its console still runs (only the folder the running
+        survey records into, or any when no survey runs), the console stopped, the build started in the background
+        (one at a time; no switch or flash while it runs)."""
         if self.builder is None:
             return False, "survey_not_configured"
-        if self.job is not None and self.job.stage in fs.ACTIVE:
-            return False, "maintenance"
-        if (refused := self.builder.folder_refusal(folder)) is not None:
+        if (refused := self._quick_refusal(client_id, lease_id, epoch)) is not None:
+            return False, refused
+        if (refused := self.builder.folder_refusal(folder, self._current_survey())) is not None:
             return False, refused
         self.builder.reserved = True
         try:
+            complete = await self.builder.complete(folder)  # off the event loop: the relays go on meanwhile
+            if not complete:
+                return False, "survey_not_ended"
+            # what ran when the record was read must still run (a restart opens a new folder)
+            if (refused := self.builder.folder_refusal(folder, self._current_survey())) not in (None, "building"):
+                return False, refused
             ok, refused = await self.switch("off", client_id=client_id, lease_id=lease_id, epoch=epoch,
                                             why="survey_build")
             if ok and not self._closing:
@@ -648,25 +669,35 @@ class Hub:
         finally:
             self.builder.reserved = False
 
-    async def drive_mode(self, *, client_id=None, lease_id=None, epoch=None) -> tuple[bool, str | None]:
-        """[이 지도로 이동 모드]: the last build judged again, written as the drive map under the switch lock, and the
-        teleop console started on it; [이동 모드] without a new build starts on the drive map already there."""
+    async def drive_mode(self, *, folder=None, build=None, report_sha256=None, client_id=None, lease_id=None,
+                         epoch=None) -> tuple[bool, str | None]:
+        """[이 지도로 이동 모드]: only the drivable build the page showed (its folder, number and report hash; Codex E
+        r2 P2-8), judged again off the event loop, written as the drive map under the switch lock, and the teleop
+        console started on it. [이동 모드] on the drive map already there is a plain mode request with the drive
+        variant."""
         if self.builder is None:
             return False, "survey_not_configured"
         b = self.builder
-        prepare = None
-        if b.result is not None and b.result.get("build") is not None:
-            folder, k = b.result["folder"], b.result["build"]
+        res = b.result
+        if b.busy:
+            return False, "building"
+        if not res or not res.get("drivable") or res.get("build") is None:
+            return False, "no_drivable_build"
+        if (folder, build, report_sha256) != (res.get("folder"), res.get("build"), res.get("report_sha256")):
+            return False, "build_changed"
+        if (refused := self._quick_refusal(client_id, lease_id, epoch)) is not None:
+            return False, refused
+        r = await asyncio.to_thread(hub_survey.dmf.judge_build, Path(self.survey_cfg.bundle_root) / folder, build,
+                                    b.read_bundle)
+        if not r["drivable"] or r["report_sha256"] != report_sha256 or r["map_id"] != res.get("map_id"):
+            return False, "build_not_drivable"
 
-            def prepare():
-                r = hub_survey.dmf.judge_build(Path(self.survey_cfg.bundle_root) / folder, k, b.read_bundle)
-                if not r["drivable"]:
-                    return "build_not_drivable"
-                try:
-                    hub_survey.dmf.write_drive_map(r, self.survey_cfg.drive_map)
-                except OSError as exc:
-                    return f"drive_map_not_written:{exc}"
-                return None
+        def prepare():
+            try:
+                hub_survey.dmf.write_drive_map(r, self.survey_cfg.drive_map)
+            except OSError as exc:
+                return f"drive_map_not_written:{exc}"
+            return None
         return await self.switch("teleop", client_id=client_id, lease_id=lease_id, epoch=epoch,
                                  teleop={"kind": "drive"}, prepare=prepare)
 
@@ -1250,7 +1281,8 @@ class Hub:
                 elif t == "survey_build":
                     fn = self.survey_build(msg.get("folder"), **kw)
                 elif t == "drive_map":
-                    fn = self.drive_mode(**kw)
+                    fn = self.drive_mode(folder=msg.get("folder"), build=msg.get("build"),
+                                         report_sha256=msg.get("report_sha256"), **kw)
                 elif t == "revert":
                     fn = self.revert(**kw)
                 elif t == "flash":

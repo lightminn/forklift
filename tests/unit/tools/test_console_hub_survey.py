@@ -35,6 +35,12 @@ def config(tmp_path, **kw) -> hub_survey.SurveyConfig:
                                                 **kw))
 
 
+def bound(hub) -> dict:
+    """The build the page shows ([이 지도로 이동 모드] names it)."""
+    res = hub.builder.result
+    return {"folder": res["folder"], "build": res["build"], "report_sha256": res["report_sha256"]}
+
+
 def survey_folder(cfg, name="room_s1", ended=True) -> str:
     folder = Path(cfg.bundle_root) / name
     folder.mkdir()
@@ -165,7 +171,7 @@ def test_a_build_without_a_drivable_map_shows_its_refusal_and_writes_no_drive_ma
             await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
             res = r.hub.status()["survey"]["build"]["result"]
             assert not res["drivable"] and refusal in [x["what"] for x in res["refusals"]]
-            assert await r.hub.drive_mode() == (False, "build_not_drivable")
+            assert (await r.hub.drive_mode(folder="room_s1", build=1, report_sha256=None))[1] == "no_drivable_build"
             assert not cfg.drive_map.exists() and r.hub.mode == "off"
 
     run(go())
@@ -181,9 +187,11 @@ def test_the_drive_mode_writes_the_bound_drive_map_under_the_switch_and_starts_o
             assert await r.hub.survey_build(folder) == (True, None)
             await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
             stale = r.hub.epoch - 1
-            assert await r.hub.drive_mode(epoch=stale) == (False, "stale_epoch")
+            assert await r.hub.drive_mode(**bound(r.hub), epoch=stale) == (False, "stale_epoch")
             assert not cfg.drive_map.exists()  # a refused switch writes nothing (Codex E r1 P2-5)
-            ok, why = await r.hub.drive_mode(epoch=r.hub.epoch)
+            other = dict(bound(r.hub), report_sha256="0" * 64)  # not the build the page showed (Codex E r2 P2-8)
+            assert await r.hub.drive_mode(**other, epoch=r.hub.epoch) == (False, "build_changed")
+            ok, why = await r.hub.drive_mode(**bound(r.hub), epoch=r.hub.epoch)
             assert ok, (why, r.hub.failed)
             assert await wait_args(r.hub) == ["--drive-map", str(cfg.drive_map.resolve()), "--bundle-root",
                                               str(cfg.bundle_root.resolve())]
@@ -210,7 +218,7 @@ def test_a_running_build_refuses_switches_and_flashing_and_the_hubs_stop_ends_it
             await until(lambda: r.hub.builder.proc is not None)
             pid = r.hub.builder.proc.pid
             assert await r.hub.switch("teleop") == (False, "building")
-            assert await r.hub.drive_mode() == (False, "building")
+            assert await r.hub.drive_mode(folder="room_s1", build=1, report_sha256="x") == (False, "building")
             assert await r.hub.survey_build(folder) == (False, "building")
             r.hub.store = object()  # flashing configured: the build refuses it before anything else is read
             assert await r.hub.flash_start("x", "0" * 64) == (False, "building")
@@ -236,3 +244,85 @@ def test_the_hub_cli_turns_the_flow_on_with_a_bundle_root():
                                       "/s.sock", "--site-layout", "/l.yaml"])
     assert (a.bundle_root, a.survey_site_record, a.survey_socket, a.site_layout) == ("/b", "/r.yaml", "/s.sock",
                                                                                       "/l.yaml")
+
+
+def test_only_the_folder_the_running_survey_records_into_is_built(tmp_path):
+    """Codex E r2 P1-2: building an older, complete folder would close the survey under way unfinished."""
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            survey_folder(cfg, "room_s1")
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            survey_folder(cfg, "room_s2", ended=False)  # the one the running survey records into
+            assert await r.hub.survey_build("room_s1") == (False, "not_current_survey")
+            assert await r.hub.survey_build("hall_s1") == (False, "no_survey_folder")
+            assert r.hub.mode == "teleop" and r.hub.child is not None
+
+    run(go())
+
+
+def test_reading_the_record_does_not_hold_the_hubs_relays(tmp_path, monkeypatch):
+    """Codex E r2 P1-1: the record is hashed whole (~150 MB) -- off the event loop, after the cheap checks."""
+    cfg = config(tmp_path)
+    folder = survey_folder(cfg)
+    reads = []
+
+    def slow(path):
+        reads.append(path)
+        time.sleep(1.0)
+        return None  # not ended
+
+    monkeypatch.setattr(hub_survey, "survey_complete", slow)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            ticks = 0
+
+            async def ticker():
+                nonlocal ticks
+                for _ in range(15):
+                    await asyncio.sleep(0.05)
+                    ticks += 1
+            t = asyncio.get_running_loop().create_task(ticker())
+            assert await r.hub.survey_build(folder) == (False, "survey_not_ended")
+            await t
+            assert ticks == 15 and len(reads) == 1
+            assert await r.hub.survey_build(folder, epoch=r.hub.epoch + 5) == (False, "stale_epoch")
+            assert len(reads) == 1  # a request the cheap checks refuse reads nothing
+
+    run(go())
+
+
+def test_a_stop_before_the_build_process_exists_still_ends_it(tmp_path, monkeypatch):
+    """Codex E r2 P2-6."""
+    cfg = config(tmp_path)
+    monkeypatch.setenv("FAKE_BUILD", "sleep")
+
+    async def go():
+        b = hub_survey.Builder(cfg, lambda: None, read_bundle=fx.read_bundle)
+        b.start(survey_folder(cfg))
+        await b.stop()  # before _run made the process
+        assert not b.busy and b.proc is None
+        assert b.result["refusals"][0]["what"] == "build_stopped"
+
+    run(go())
+
+
+def test_a_long_output_line_and_an_unreadable_report_end_as_a_failed_build_not_a_stuck_one(tmp_path):
+    """Codex E r2 P2-7: a 70 000-byte stderr line and a report that is a JSON list."""
+    cfg = config(tmp_path, build_cmd=[sys.executable, "-c",
+                                      "import sys, json, pathlib; f = pathlib.Path(sys.argv[2]);"
+                                      "sys.stderr.write('x' * 70000 + '\\n'); sys.stderr.flush();"
+                                      "(f / 'b1').mkdir(); (f / 'site_survey_b1.json').write_text('[1, 2]');"
+                                      "print(json.dumps({'ok': False, 'reason': None, 'report': str(f / 'site_survey_b1.json'),"
+                                      " 'build': str(f / 'b1')}))"])
+
+    async def go():
+        b = hub_survey.Builder(cfg, lambda: None, read_bundle=fx.read_bundle)
+        b.start(survey_folder(cfg))
+        await until(lambda: not b.busy)
+        assert b.state["state"] == "done" and len(b.state["tail"][-1]) == hub_survey.LINE_MAX
+        assert not b.result["drivable"] and b.result["refusals"][0]["what"] == "report_unreadable"
+
+    run(go())

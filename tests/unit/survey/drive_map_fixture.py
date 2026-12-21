@@ -67,8 +67,8 @@ def read_bundle(folder):
 
 
 def bind(meta: dict, folder: Path) -> dict:
-    """``meta`` (a drive_map/1 written by a test) bound to a minimal report with its map id, zone and start, as the
-    hub binds a real one (``drive_map_file.report_problem`` reads only these)."""
-    raw = json.dumps({"map_id": meta["map_id"], "zone": meta["zone"], "start_pose": meta["start_pose"]}).encode()
-    (Path(folder) / "report.json").write_bytes(raw)
-    return {**meta, "report": "report.json", "report_sha256": hashlib.sha256(raw).hexdigest()}
+    """``meta`` (a drive_map/1 written by a test; its map id a 64-hex id) bound to a judgement-2 report whose checks
+    passed, with its map id, zone and start, as the hub binds a real one (no end: none is bound)."""
+    raw = json.dumps(report(map_id=meta["map_id"], zone=meta["zone"], start_pose=meta["start_pose"])).encode()
+    (Path(folder) / "site_survey_b1.json").write_bytes(raw)
+    return {**meta, "report": "site_survey_b1.json", "report_sha256": hashlib.sha256(raw).hexdigest()}

@@ -39,6 +39,7 @@ from forklift_core.survey import drive_map_file as dmf  # noqa: E402
 
 FOLDER = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]{0,47})_s(?P<n>[1-9][0-9]{0,5})")
 TAIL = 8
+LINE_MAX = 400  # characters of one shown output line
 BUILD_STOP_S = 30.0  # SIGTERM to the build's group, then SIGKILL: the runner's EXIT trap removes its containers
 
 
@@ -75,17 +76,31 @@ class SurveyConfig:
         return {"site": r.site, "zone": [float(v) for v in r.zone], "problem": None}
 
 
-def drive_map_problem(cfg: SurveyConfig) -> str | None:
-    """None when ``ROOT/drive_map.json`` reads and is its report's (the client's own reader)."""
+_DM_CACHE: dict = {}
+DM_RECHECK_S = 5.0  # the status is pushed on every change: the drive map is read again at most this often
+
+
+def drive_map_problem(cfg: SurveyConfig, *, cached: bool = False) -> str | None:
+    """None when ``ROOT/drive_map.json`` reads and is its report's (the client's own reader). ``cached``: the last
+    answer for the same file (size, mtime) within ``DM_RECHECK_S`` (the hub's pushed status; a switch reads it anew)."""
     import goto_drive
 
-    if not cfg.drive_map.is_file():
+    try:
+        st = cfg.drive_map.stat()
+    except OSError:
         return "no_drive_map"
+    key = (str(cfg.drive_map), st.st_size, st.st_mtime_ns)
+    hit = _DM_CACHE.get(key)
+    if cached and hit is not None and time.monotonic() - hit[0] < DM_RECHECK_S:
+        return hit[1]
     try:
         goto_drive.read_drive_map(cfg.drive_map)
+        problem = None
     except (OSError, ValueError) as exc:
-        return f"drive_map_refused:{exc}"
-    return None
+        problem = f"drive_map_refused:{exc}"
+    _DM_CACHE.clear()
+    _DM_CACHE[key] = (time.monotonic(), problem)
+    return problem
 
 
 def variant_args(cfg: SurveyConfig | None, variant) -> tuple[list | None, str | None]:
@@ -147,25 +162,39 @@ class Builder:
         self.result: dict | None = None
         self.proc = None
         self._task: asyncio.Task | None = None
+        self._stop = False
 
     @property
     def busy(self) -> bool:
         return self.reserved or (self._task is not None and not self._task.done())
 
-    def folder_refusal(self, folder) -> str | None:
-        """Why the survey folder ``folder`` (a name under the root) cannot be built now, or None."""
+    def folder_refusal(self, folder, current_survey: str | None = None) -> str | None:
+        """Why the survey folder ``folder`` (a name under the root) cannot be built now, or None -- the cheap checks;
+        ``complete`` reads the record. ``current_survey``: the name of the survey variant running now: then only its
+        newest folder (the one it records into) may be built -- building another would close the survey under way
+        unfinished (Codex E r2 P1-2)."""
         if (why := self.cfg.survey_problem()) is not None:
             return why
-        if not isinstance(folder, str) or FOLDER.fullmatch(folder) is None:
+        m = FOLDER.fullmatch(folder) if isinstance(folder, str) else None
+        if m is None:
             return "bad_survey_folder"
         path = Path(self.cfg.bundle_root) / folder
         if not path.is_dir():
             return "no_survey_folder"
-        if survey_complete(path / "survey.jsonl") is None:
-            return "survey_not_ended"  # [조사 끝] and its stop first: the console's close would leave it unfinished
+        if current_survey is not None:
+            ns = [int(q.group("n")) for d in Path(self.cfg.bundle_root).iterdir()
+                  if d.is_dir() and (q := FOLDER.fullmatch(d.name)) and q.group("name") == current_survey]
+            if m.group("name") != current_survey or int(m.group("n")) != max(ns, default=0):
+                return "not_current_survey"
         if self.busy:
             return "building"
         return None
+
+    async def complete(self, folder: str) -> bool:
+        """The record closed cleanly ([조사 끝] and its stop): read off the event loop (the record is ~150 MB and is
+        hashed whole; Codex E r2 P1-1)."""
+        path = Path(self.cfg.bundle_root) / folder / "survey.jsonl"
+        return (await asyncio.to_thread(lambda: survey_complete(path))) is not None
 
     def argv(self, folder: str) -> list:
         return [*self.cfg.build_cmd, "all", str(Path(self.cfg.bundle_root) / folder), "--site-layout",
@@ -175,13 +204,28 @@ class Builder:
         self.state = {"state": "running", "folder": folder, "started": time.time(), "tail": [], "exit": None,
                       "reason": None}
         self.result = None
+        self._stop = False
         self._task = asyncio.get_running_loop().create_task(self._run(folder))
         self.reserved = False
         self._changed()
 
     async def _run(self, folder: str) -> None:
+        """The build to its end, whatever happens: an error of the hub's own (a pipe, a report it cannot read) ends
+        the build's group before the state says failed (Codex E r2 P2-7)."""
+        try:
+            await self._run_build(folder)
+        except Exception as exc:  # noqa: BLE001 -- every hub-side error ends as a failed build, the group ended first
+            await self._end_group()
+            self.state.update(state="failed", reason=f"hub_build_error:{type(exc).__name__}: {exc}")
+            self.result = {"drivable": False, "folder": folder, "build": None, "warnings": [],
+                           "refusals": [{"what": "hub_build_error", "fix": "rebuild"}]}
+            self._changed()
+        finally:
+            self.proc = None
+
+    async def _run_build(self, folder: str) -> None:
         tail: collections.deque = collections.deque(maxlen=TAIL)
-        out_lines: list = []
+        out_lines: collections.deque = collections.deque(maxlen=64)
         env = dict(os.environ, VENV_PY=self.cfg.build_python, PYTHONUNBUFFERED="1")
         try:
             self.proc = await asyncio.create_subprocess_exec(
@@ -189,21 +233,34 @@ class Builder:
                 stderr=asyncio.subprocess.PIPE, env=env, start_new_session=True, cwd=str(REPO))
         except OSError as exc:
             self.state.update(state="failed", exit=None, reason=f"build_not_started:{exc}")
-            self.result = {"drivable": False, "folder": folder, "refusals": [{"what": "build_not_started",
-                                                                             "fix": "rebuild"}], "warnings": []}
+            self.result = {"drivable": False, "folder": folder, "build": None, "warnings": [],
+                           "refusals": [{"what": "build_not_started", "fix": "rebuild"}]}
             self._changed()
             return
+        if self._stop:  # the hub stopped while the process was being made (Codex E r2 P2-6)
+            await self._end_group()
 
         async def pump(stream, sink, show):
+            # read in chunks, not lines: a line past the reader's limit would raise (Codex E r2 P2-7); one shown line
+            # is cut at LINE_MAX characters
+            buf = b""
             while True:
-                raw = await stream.readline()
-                if not raw:
-                    return
-                line = raw.decode("utf-8", "replace").rstrip()
-                sink.append(line)
-                if show:
+                chunk = await stream.read(1 << 16)
+                if not chunk:
+                    break
+                buf += chunk
+                *lines, buf = buf.split(b"\n")
+                if len(buf) > 1 << 20:  # an endless line: keep its end only
+                    buf = buf[-LINE_MAX:]
+                for raw in lines:
+                    sink.append(raw.decode("utf-8", "replace").rstrip()[-LINE_MAX:])
+                if lines and show:
                     self.state["tail"] = list(sink)
                     self._changed()
+            if buf:
+                sink.append(buf.decode("utf-8", "replace").rstrip()[-LINE_MAX:])
+                if show:
+                    self.state["tail"] = list(sink)
 
         await asyncio.gather(pump(self.proc.stderr, tail, True), pump(self.proc.stdout, out_lines, False))
         code = await self.proc.wait()
@@ -216,33 +273,48 @@ class Builder:
                     break
         k = build_number(line)
         path = Path(self.cfg.bundle_root) / folder
-        if k is None:
+        if self._stop:
+            result = {"drivable": False, "folder": folder, "build": None, "warnings": [],
+                      "refusals": [{"what": "build_stopped", "fix": "rebuild"}]}
+        elif k is None:
             result = {"drivable": False, "folder": folder, "build": None,
                       "refusals": [{"what": line.get("reason") or "no_report", "fix": line.get("fix") or "rebuild"}],
                       "warnings": []}
         else:
-            result = dmf.judge_build(path, k, self.read_bundle)
+            result = await asyncio.to_thread(dmf.judge_build, path, k, self.read_bundle)
             if not result["drivable"] and result["report"] is None and line.get("reason"):
                 result["refusals"] = [{"what": line["reason"], "fix": line.get("fix") or "rebuild"}]
         self.result = result
-        self.state.update(state="done", exit=code, reason=line.get("reason"), elapsed_s=time.time() - self.state["started"])
-        self.proc = None
+        self.state.update(state="done", exit=code, reason=line.get("reason"),
+                          elapsed_s=time.time() - self.state["started"])
         self._changed()
+
+    async def _end_group(self) -> None:
+        """SIGTERM to the build's group, SIGKILL past the limit, the process reaped."""
+        p = self.proc
+        if p is None or p.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(p.wait(), self.cfg.build_stop_s)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(p.wait(), 5.0)
 
     def status(self) -> dict:
         return {"build": None if self.state is None else dict(self.state, result=self.result)}
 
     async def stop(self) -> None:
-        """The build's group stopped (the hub's own shutdown): SIGTERM, then SIGKILL past the limit."""
-        p, t = self.proc, self._task
-        if p is None or t is None or t.done():
+        """The build ended with the hub (its shutdown): asked to stop even before its process exists (Codex E r2
+        P2-6), the group ended, the task awaited."""
+        t = self._task
+        if t is None or t.done():
             return
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(p.pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(asyncio.shield(t), self.cfg.build_stop_s)
-        except (asyncio.TimeoutError, Exception):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGKILL)
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(t, 5.0)
+        self._stop = True
+        await self._end_group()
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            await asyncio.wait_for(asyncio.shield(t), self.cfg.build_stop_s + 10.0)
+        await self._end_group()  # a process made after the first look

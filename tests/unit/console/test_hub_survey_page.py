@@ -30,7 +30,7 @@ def test_the_page_has_the_entries_and_the_build_card_and_routes_the_build_to_the
     dom = (WEB / "js" / "hub_dom.js").read_text(encoding="utf-8")
     assert 'send("mode", "teleop", { teleop: { kind: "survey"' in dom
     assert 'send("mode", "teleop", { teleop: { kind: "drive" } })' in dom
-    assert 'send("drive_map", null)' in dom and "return { get status() { return st; }, send };" in dom
+    assert 'send("drive_map", null, { build: go.build })' in dom and "return { get status() { return st; }, send };" in dom
     main = (WEB / "js" / "main.js").read_text(encoding="utf-8")
     assert ".then((hub) => { m.hub = hub; })" in main and "m.hub?.send(r.kind, null, r.fields)" in main
     ui = (WEB / "js" / "ui.js").read_text(encoding="utf-8")

@@ -808,7 +808,7 @@ def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys):
     sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
     import drive_map_fixture as fx
 
-    dm.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": "m", "zone": [-1, 4, -1, 3],
+    dm.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": fx.MAP, "zone": [-1, 4, -1, 3],
                                       "start_pose": [0.34, 0.0, 0.0]}, tmp_path)))
     sock = str(tmp_path / "s.sock")
     assert tb.main(["--device", "pty", "--drive-map", str(dm)]) == 2

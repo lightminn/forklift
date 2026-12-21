@@ -45,7 +45,7 @@ def test_the_belief_carries_the_match_by_the_encoders_and_drops_on_a_restart():
 
 
 def _write(tmp_path, **over):
-    meta = {**fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": "m", "zone": [-1, 4, -1, 3],
+    meta = {**fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": fx.MAP, "zone": [-1, 4, -1, 3],
                        "start_pose": [0.34, 0.0, 0.0]}, tmp_path), **over}
     p = tmp_path / "drive_map.json"
     p.write_text(json.dumps(meta))

@@ -241,7 +241,10 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     send("mode", "teleop", { teleop: { kind: "survey", name: $("hub-survey-name").value.trim() } });
   });
   $("hub-drive-go").addEventListener("click", () => send("mode", "teleop", { teleop: { kind: "drive" } }));
-  $("hub-build-drive").addEventListener("click", () => send("drive_map", null));
+  $("hub-build-drive").addEventListener("click", () => {
+    const go = surveyFlow(st, { clientId, live })?.build?.go;
+    if (go && !go.disabled) send("drive_map", null, { build: go.build });
+  });
   draw();
   open();
   // the survey card's [지도 만들기] goes to the hub (main.js): send(kind, to, extra)
