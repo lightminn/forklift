@@ -69,8 +69,10 @@ class Truck:
                 g = json.loads((out / "latest.json").read_text())
             except (OSError, ValueError):
                 continue
-            if g.get("id") != me or g.get("counts") != was:
-                return None  # its look not on disk (a failed judgement), or the wheels turned before its frames
+            if g.get("id") != me or g.get("counts") != was or pl.wheel_counts() != was:
+                # its look not on disk (a failed judgement), or the wheels turned before or while its frames came
+                # (Codex stage 5 r3 P2)
+                return None
             self.look_id = me
             return g
         return None

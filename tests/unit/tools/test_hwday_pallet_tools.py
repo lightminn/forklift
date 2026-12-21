@@ -303,3 +303,21 @@ def test_relooks_back_leg_needs_the_counts_of_its_look(ir, tmp_path):
     a.look_id = "mine"
     with pytest.raises(ir.End, match="카운트를 몰라"):
         asyncio.run(ir.run(SimpleNamespace(), None, a))
+
+
+def test_relook_drops_a_look_the_wheels_turned_during(rl, tmp_path, monkeypatch):
+    looks = tmp_path / "looks"
+    looks.mkdir()
+    (looks / "live.jpg").write_bytes(b"x")
+    t = rl.Truck(SimpleNamespace(looks=looks))
+    monkeypatch.setattr(rl.time, "sleep", lambda s: None)
+    seq = iter([[0, 0], [0, 0], [6000, 6000]])  # standing at the ask, rolled by the answer
+    monkeypatch.setattr(rl.pl, "wheel_counts", lambda: next(seq))
+
+    def answered(*_):
+        me = json.loads((looks / "ask.json").read_text())["id"]
+        (looks / "answer.json").write_text(json.dumps({"id": me}))
+        (looks / "latest.json").write_text(json.dumps({"id": me, "counts": [0, 0], "ok": True}))
+
+    monkeypatch.setattr(rl.os, "replace", lambda a, b: (Path(a).rename(b), answered()))
+    assert t.look() is None
