@@ -69,7 +69,9 @@ def test_a_short_start_current_does_not_trip():
 
 def test_any_channel_counts_including_the_lift_and_the_sign():
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    first, _ = run(w, 0.6, **base(currents_a=(0.5, 0.5, 0.2, -4.0)))
+    first, t = run(w, 2.0, **base(currents_a=(0.5, 0.5, 0.2, -4.5)))  # the stall at duty 0.5 (2026-12-21)
+    assert first is None
+    first, _ = run(w, 0.6, t0=t, **base(currents_a=(0.5, 0.5, 0.2, -8.5)))
     assert first[0] == "watch_current"
 
 
