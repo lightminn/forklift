@@ -163,6 +163,8 @@ async def run(c, st, a):
     name, far = plan(a)
     if a.seen is not None:  # every leg on a look, relook.py's out too
         seen = a.seen["counts"]
+        if seen is None and getattr(a, "look_id", None) is not None:
+            raise End("본 때의 바퀴 카운트를 몰라 움직이지 않습니다 — 콘솔을 켠 채 다시 보세요")  # Codex stage 5 r2 P2-1
         if seen is None:
             say("  본 때의 바퀴 카운트를 몰라, 그 뒤 차가 움직였는지 확인하지 못합니다")
         elif max(abs(n - o) * k for n, o, k in zip(c.counts(), seen, c.m_per_count, strict=True)) > STOOD:

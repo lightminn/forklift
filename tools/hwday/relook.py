@@ -53,6 +53,10 @@ class Truck:
         beat = out / "live.jpg"
         if not beat.exists() or time.time() - beat.stat().st_mtime > 3.0:
             return None
+        was = pl.wheel_counts()  # standing, as pallet_cam.py --ask asks (Codex stage 5 r2 P2-2)
+        time.sleep(0.5)
+        if was is None or pl.wheel_counts() != was:
+            return None
         tmp = out / "ask.json.tmp"
         tmp.write_text(json.dumps({"id": me, "teach": None, "n": LOOK_N}))
         os.replace(tmp, out / "ask.json")
@@ -65,8 +69,8 @@ class Truck:
                 g = json.loads((out / "latest.json").read_text())
             except (OSError, ValueError):
                 continue
-            if g.get("id") != me:
-                return None  # the answer came but its look is not on disk (a failed judgement)
+            if g.get("id") != me or g.get("counts") != was:
+                return None  # its look not on disk (a failed judgement), or the wheels turned before its frames
             self.look_id = me
             return g
         return None
@@ -130,7 +134,7 @@ def relook(truck, log=lambda **kw: None) -> dict:
     g = seen()
     for step in range(1 + 1 + MOVES):  # the first look's verdict, one look again, then the moves
         if g is None:
-            return end("no_look", "카메라 보기가 오지 않음 — pallet_cam.py 가 떠 있는지 보세요")
+            return end("no_look", "보기를 못 얻음 — pallet_cam.py 가 떠 있는지, 콘솔이 바퀴 카운트를 기록하는지, 차가 서 있는지 보세요")
         if g["ok"]:
             return end("ready", "들어가도 됩니다")
         stops = set(g.get("stops") or [])

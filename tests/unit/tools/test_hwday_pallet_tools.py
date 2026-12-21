@@ -281,3 +281,25 @@ def test_relooks_back_leg_drives_only_on_its_own_unmoved_look(ir, tmp_path):
         ir.plan(a)
     plain = args(tmp_path / "plain", "out", 0.45)  # insert_run.py out by hand: no look needed, as before
     assert ir.plan(plain)[1] == pytest.approx(0.45)
+
+
+def test_relook_looks_only_standing_with_the_counts_known(rl, tmp_path, monkeypatch):
+    looks = tmp_path / "looks"
+    looks.mkdir()
+    (looks / "live.jpg").write_bytes(b"x")
+    t = rl.Truck(SimpleNamespace(looks=looks))
+    monkeypatch.setattr(rl.time, "sleep", lambda s: None)
+    counts = iter([[0, 0], [5, 5]])
+    monkeypatch.setattr(rl.pl, "wheel_counts", lambda: next(counts))
+    assert t.look() is None and not (looks / "ask.json").exists()  # rolling: not asked
+    monkeypatch.setattr(rl.pl, "wheel_counts", lambda: None)
+    assert t.look() is None and not (looks / "ask.json").exists()  # counts unknown: not asked
+
+
+def test_relooks_back_leg_needs_the_counts_of_its_look(ir, tmp_path):
+    import asyncio
+
+    a = args(tmp_path, "out", 0.10, id="mine", face=[1.4, 0.0, 0.0])
+    a.look_id = "mine"
+    with pytest.raises(ir.End, match="카운트를 몰라"):
+        asyncio.run(ir.run(SimpleNamespace(), None, a))
