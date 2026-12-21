@@ -5,6 +5,7 @@ steer_lift_run.py's client (its generation chain, watch, STOP and release rules)
   drive_run.py play 1..6       right 17 deg (1, 3, 5) or left 17 deg (2, 4, 6), back to 0 standing, crawl, 2 m
   drive_run.py straight 1..4   from the left (1, 3) or the right (2, 4), 20 s, crawl to 0, 3 m in all
   drive_run.py curve 1..4      +9, -9 from 0; +9, -9 from 23 deg outward; --seconds 5..15 (15)
+  drive_run.py curveback 1..4  after curve 1..4: the same measured angle, backward 1.6 m once it stands
   drive_run.py back METRES     steering 0, backward, at most 3.5 m
   drive_run.py s8 1..3         0-S8: crawl to 0 deg, stand, mark, 3 m, stand, mark (tools/real_calibrate.py wheel-radius);
                                --mark FIFO RECORD writes the two Enters into the bridge's terminal and reads them back
@@ -38,6 +39,9 @@ TRIM_KI, TRIM_LO, TRIM_HI, CMD_MAX = 0.8, -0.10, 0.12, 0.27
 # The truck's steering stops 2-5 deg short of its command (friction against a proportional loop), so in the crawl the
 # command is moved past the target by what is missing, only while the steering stands, at most this much.
 BIAS_MAX_DEG, BIAS_STEP_DEG = 6.0, 2.0
+# A curve keeps its measured angle: beyond HELD_DEG the command moves at HELD_RATE deg/s.
+HELD_DEG, HELD_RATE = 0.3, 1.0
+CURVE_CRAWL_M, CURVEBACK_M = 1.0, 1.6
 # In the run: this far off its target for half a second, once STEER_FREE_M were rolled, the steering is not following.
 STEER_OFF_DEG, STEER_FREE_M = 4.0, 0.40
 OVERSPEED = 0.30
@@ -240,7 +244,7 @@ class Drive:
             if not over and steady and rolled and self.started and s_m >= least_m and abs(q - deg) <= tol:
                 break
             if over:
-                if loose is not None and steady and self.started and abs(q - deg) <= loose:
+                if loose is not None and steady and self.started and s_m >= least_m and abs(q - deg) <= loose:
                     say(f"  ±{tol:.1f}° 안은 아니지만 멈춰 있어 이어 갑니다: {q:+.1f}°")
                     break
                 raise End(f"{s_m:.2f} m 굴렸는데 조향이 {deg:+.0f}° 에 안 섬(또는 한쪽 바퀴 카운트가 없음): {q:+.1f}°")
@@ -255,9 +259,10 @@ class Drive:
         say(f"  조향이 섬: {q:+.1f}° (조향 명령 {cmd:+.1f}°, {s_m:.2f} m 굴림, 명령 {self.cmd:.2f} m/s, 실제 {c.speed():+.2f} m/s)")
         return s_m, cmd
 
-    async def roll(self, deg, cmd, way, *, metres=None, seconds=None):
+    async def roll(self, deg, cmd, way, *, metres=None, seconds=None, held=False):
         """The run itself: the target ``deg``, held there with the command ``cmd`` the crawl ended with;
-        returns the last command."""
+        returns the last command. ``held`` (a curve): the measured angle is kept within half a degree of the target,
+        whatever command that takes (on the truck the angle followed the bias back: -9.1 became -8.4 deg)."""
         c = self.c
         self.way, self.stand, t0 = way, None, time.monotonic()
         way_of_bias, most = math.copysign(1.0, cmd - deg), abs(cmd - deg)
@@ -269,11 +274,17 @@ class Drive:
             # the bias also splits the two wheels' speeds, so it is let go, never past the target, as long as the
             # steering stays; part of it comes back when the steering follows it away from the target
             off = (math.degrees(c.q()) - deg) * way_of_bias
-            if off > -0.5:
+            if held:
+                miss = deg - math.degrees(c.q())
+                if abs(miss) > HELD_DEG:
+                    want = cmd + math.copysign(HELD_RATE * SEND_S, miss)
+                    cmd = max(deg - BIAS_MAX_DEG, min(deg + BIAS_MAX_DEG, want))
+            elif off > -0.5:
                 bias = max(0.0, bias - 2.0 * SEND_S)
             elif off < -0.7:
                 bias = min(most, bias + 2.0 * SEND_S)
-            cmd = deg + way_of_bias * bias
+            if not held:
+                cmd = deg + way_of_bias * bias
             brake = self.v * self.v / (2.0 * ACC)
             if metres is not None and s_m >= metres - brake - 0.02:
                 break
@@ -282,7 +293,7 @@ class Drive:
         await self.halt(cmd, 0.8)
         self.aim = None
         left, right = c.travel()
-        c.put("roll_end", target_deg=deg, q_rad=c.q(), left_m=left, right_m=right)
+        c.put("roll_end", target_deg=deg, steer_cmd_deg=cmd, q_rad=c.q(), left_m=left, right_m=right)
         say(f"{self.name} 멈춤: 간 거리 평균 {(left + right) / 2:+.3f} m (왼 {left:+.3f} 오 {right:+.3f}), 조향 "
             f"{math.degrees(c.q()):+.1f}°", big=True)
         return cmd
@@ -360,7 +371,7 @@ async def mark(d, cmd, a, what):
 async def run_s8(c, d, a):
     d.begin()
     await countdown_hold(c)
-    s0, cmd = await d.settle(0.0, 1, tol=0.5, loose=None, least_m=0.50, most_m=1.0)
+    s0, cmd = await d.settle(0.0, 1, tol=0.5, loose=S8_BAND_DEG - 0.2, least_m=0.50, most_m=1.0)
     await d.halt(cmd, 1.5)
     if abs(math.degrees(c.q())) > S8_BAND_DEG - 0.2:
         raise End(f"멈춘 뒤 조향이 {math.degrees(c.q()):+.1f}° — 다시 실행하세요")
@@ -434,14 +445,16 @@ def plan(a):
         return "zero (조향만 0° 로)", CRAWL_M
     if a.kind == "k":
         return f"k {n}/4 (duty 상한 {K_CAPS[n - 1]:.2f}, {K_S:.0f} s)", K_M - 0.2
+    if a.kind == "curveback":
+        return f"curveback {n}/4 ({9 if n % 2 else -9:+d}° 그대로 후진)", CURVEBACK_M + CURVE_CRAWL_M
     if a.kind == "curve":
-        return f"curve {n}/4 ({9 if n % 2 else -9:+d}°, {'0°' if n <= 2 else '23°'} 에서)", V * a.seconds + CRAWL_M
+        return f"curve {n}/4 ({9 if n % 2 else -9:+d}°, {'0°' if n <= 2 else '23°'} 에서)", V * a.seconds + CURVE_CRAWL_M
     return f"back {n} m", float(n)
 
 
 async def run(c, st, a):
     name, far = plan(a)
-    n, way = a.number, -1 if a.kind == "back" else 1
+    n, way = a.number, -1 if a.kind in ("back", "curveback") else 1
     # the pre-steer stands: 7 deg/s, held 0.7 s
     d = Drive(c, st, name, mean_cap=far + 0.20, side_cap=far * 1.10 + 0.35, time_cap=far / V * 1.5 + CRAWL_S + 10.0 + (30.0 + a.read_s if a.kind == "s8" else 0.0))
     c.put("run", name=name, mean_cap=d.mean_cap, side_cap=d.side_cap, time_cap=d.time_cap)
@@ -470,6 +483,12 @@ async def run(c, st, a):
         await st.go(side, max(1.5, a.pre / 7.0), f"선 채로 {side:+.0f}°", hold_s=0.7)
         await still(c, a.still)
         target = 0.0
+    elif a.kind == "curveback":
+        target = 9.0 if n % 2 else -9.0
+        if abs(math.degrees(c.q()) - target) > 5.0:
+            raise End(f"조향이 {math.degrees(c.q()):+.1f}° — curveback 은 같은 번호의 curve 바로 뒤에 부릅니다")
+        await st.go(target, 1.0, f"선 채로 {target:+.0f}° 유지", hold_s=0.5)
+        await still(c, a.still)
     elif a.kind == "curve":
         target = 9.0 if n % 2 else -9.0
         await st.go(0.0, 1.5, "선 채로 0° 로", hold_s=0.5)
@@ -482,11 +501,18 @@ async def run(c, st, a):
         target = 0.0
     d.begin()
     await countdown_hold(c)
-    s0, cmd = await d.settle(target, way) if a.kind != "back" else (0.0, target)
+    if a.kind == "back":
+        s0, cmd = 0.0, target
+    elif a.kind in ("curve", "curveback"):
+        s0, cmd = await d.settle(target, way, tol=0.5, loose=1.0, most_m=CURVE_CRAWL_M)
+    else:
+        s0, cmd = await d.settle(target, way)
     if a.kind == "play":
         await d.roll(target, cmd, way, metres=s0 + 2.0)
+    elif a.kind == "curveback":
+        await d.roll(target, cmd, way, metres=s0 + CURVEBACK_M, held=True)
     elif a.kind == "curve":
-        await d.roll(target, cmd, way, seconds=a.seconds)
+        await d.roll(target, cmd, way, seconds=a.seconds, held=True)
     else:
         await d.roll(target, cmd, way, metres=far)
     await c.neutral(1.0)
@@ -622,7 +648,7 @@ async def main_async(a, log):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=("play", "straight", "curve", "back", "s8", "k", "zero"))
+    ap.add_argument("kind", choices=("play", "straight", "curve", "back", "curveback", "s8", "k", "zero"))
     ap.add_argument("number", type=float, help="the run's number; for back the metres")
     ap.add_argument("--seconds", type=float, default=15.0)
     ap.add_argument("--mark", nargs=2, metavar=("FIFO", "RECORD"), help="s8: where the bridge's terminal reads from, and "
