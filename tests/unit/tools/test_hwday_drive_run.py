@@ -200,3 +200,57 @@ def test_a_stand_that_keeps_rolling_ends_the_run(run):
 
     with pytest.raises(s.End, match="계속 구름"):
         asyncio.run(go())
+
+
+def test_a_drift_over_two_stands_in_a_row_ends_the_run(run):
+    """The second halt() keeps the first one's place: 3 cm pushed in between or at its beginning is not a new stand."""
+    c, drive = run
+    drive.v, drive.started = 0.0, True
+
+    async def go():
+        await drive.halt(0.0, 0.1)
+        c.m = [x + 0.03 for x in c.m]
+        await drive.halt(0.0, 0.1)
+
+    with pytest.raises(s.End, match="서 있어야"):
+        asyncio.run(go())
+
+
+def test_a_steering_that_settles_past_the_crawls_distance_is_refused_without_a_looser_way_out(run, monkeypatch):
+    c, drive = run
+    drive.started = True
+    c.q = lambda: 0.0 if c.m[0] > 0.103 else 0.05 * (1 if len(c.sent) % 2 else -1)
+
+    async def go():
+        async def creep():
+            while True:
+                c.m = [x + 0.0005 for x in c.m]
+                await asyncio.sleep(0.01)
+
+        task = asyncio.get_running_loop().create_task(creep())
+        try:
+            await drive.settle(0.0, 1, tol=0.5, loose=None, least_m=0.05, most_m=0.10)
+        finally:
+            task.cancel()
+
+    with pytest.raises(s.End, match="안 섬"):
+        asyncio.run(go())
+
+
+def test_a_second_interrupt_does_not_cut_the_way_out_short():
+    done = []
+
+    async def way_out():
+        await asyncio.sleep(0.1)
+        done.append(True)
+
+    async def go():
+        task = asyncio.ensure_future(d.to_the_end(way_out()))
+        for _ in range(2):
+            await asyncio.sleep(0.02)
+            task.cancel()
+        await task
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(go())
+    assert done == [True]

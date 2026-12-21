@@ -2,7 +2,7 @@
 """Truck day 2026-12-21: one slow rolling run (order sheet 4a and 6, field sheet B 4-6) through the teleop console, on
 steer_lift_run.py's client (its generation chain, watch, STOP and release rules). One call drives one run.
 
-  tools/hwday/drive_run.py play 1..6       right 17 deg (1, 3, 5) or left 17 deg (2, 4, 6), back to 0 standing, crawl, 2 m
+  drive_run.py play 1..6       right 17 deg (1, 3, 5) or left 17 deg (2, 4, 6), back to 0 standing, crawl, 2 m
   drive_run.py straight 1..4   from the left (1, 3) or the right (2, 4), 20 s, crawl to 0, 3 m in all
   drive_run.py curve 1..4      +9, -9 from 0; +9, -9 from 23 deg outward; --seconds 5..15 (15)
   drive_run.py back METRES     steering 0, backward, at most 3.5 m
@@ -30,7 +30,8 @@ from steer_lift_run import SEND_S, End, say
 s.ME = f"hwday-drive-{os.getpid()}"  # its own client: another script's connection under one name would take its lease away
 
 V, ACC = 0.15, 0.10  # m/s, m/s^2 (up and down)
-CRAWL, CRAWL_CMD_MAX, CRAWL_M, CRAWL_S = 0.04, 0.20, 0.60, 25.0
+# 0.04 m/s stuck and slipped on the truck (2026-12-21), so 0.09
+CRAWL, CRAWL_CMD_MAX, CRAWL_M, CRAWL_S = 0.09, 0.20, 0.60, 25.0
 # A DEGRADE arming drives the wheels open loop (duty = kff x the target), so the speed command is trimmed here, slowly,
 # by the counts' speed: command = wanted + trim
 TRIM_KI, TRIM_LO, TRIM_HI, CMD_MAX = 0.8, -0.10, 0.12, 0.27
@@ -124,6 +125,7 @@ class Drive:
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
+        self.stand = None  # the wheels' travel where the truck came to stand; None once it is asked to roll
         self.band = None  # deg: the steering's allowed distance from 0 now (s8, between its marks)
         self.off_max = 0.0
 
@@ -210,7 +212,7 @@ class Drive:
         """Roll as slowly as the truck will until the steering stands still near ``deg``; returns the distance and the
         steering command that holds it there (kept for the run)."""
         c, hist, cmd, bumped = self.c, [], deg, 0.0
-        self.way, t0 = way, time.monotonic()
+        self.way, self.stand, t0 = way, None, time.monotonic()
         c.put("crawl_begin", target_deg=deg, q_rad=c.q())
         say(f"아주 천천히 굴리며 조향 {deg:+.0f}° 맞춤 (지금 {math.degrees(c.q()):+.1f}°)", big=True)
         while True:
@@ -219,9 +221,10 @@ class Drive:
             hist = [(t, x, d) for t, x, d in hist if now - t < 0.8] + [(now, q, s_m)]
             steady = now - hist[0][0] > 0.6 and max(x for _, x, _ in hist) - min(x for _, x, _ in hist) < 0.4
             rolled = s_m - hist[0][2] > 0.01 and s_m > 0.05
-            if steady and rolled and self.started and s_m >= least_m and abs(q - deg) <= tol:
+            over = s_m > most_m or now - t0 > CRAWL_S + (least_m - 0.05) / CRAWL
+            if not over and steady and rolled and self.started and s_m >= least_m and abs(q - deg) <= tol:
                 break
-            if s_m > most_m or now - t0 > CRAWL_S + (least_m - 0.05) / CRAWL:
+            if over:
                 if loose is not None and steady and self.started and abs(q - deg) <= loose:
                     say(f"  ±{tol:.1f}° 안은 아니지만 멈춰 있어 이어 갑니다: {q:+.1f}°")
                     break
@@ -241,7 +244,7 @@ class Drive:
         """The run itself: the target ``deg``, held there with the command ``cmd`` the crawl ended with;
         returns the last command."""
         c = self.c
-        self.way, t0 = way, time.monotonic()
+        self.way, self.stand, t0 = way, None, time.monotonic()
         way_of_bias, most = math.copysign(1.0, cmd - deg), abs(cmd - deg)
         bias, self.aim, self.aim_ok = most, deg, t0
         c.put("roll_begin", target_deg=deg, q_rad=c.q(), travel=c.travel())
@@ -273,18 +276,20 @@ class Drive:
         """Down to 0 and ``seconds`` of standing, the steering command kept (let go, it springs back 4-7 deg)."""
         while self.v > 1e-6:
             await self.tick(0.0, cmd)
-        at, since, t0 = self.c.travel(), time.monotonic(), time.monotonic()
-        while time.monotonic() - since < 0.4:  # both wheels' counts stand
-            await self.tick(0.0, cmd)
-            now = self.c.travel()
-            if max(abs(x - o) for x, o in zip(now, at, strict=True)) > 0.001:
-                at, since = now, time.monotonic()
-            if time.monotonic() - t0 > 2.5:
-                raise End("속도 0 을 명령했는데 바퀴가 계속 구름")
+        if self.stand is None:
+            at, since, t0 = self.c.travel(), time.monotonic(), time.monotonic()
+            while time.monotonic() - since < 0.4:  # both wheels' counts stand
+                await self.tick(0.0, cmd)
+                now = self.c.travel()
+                if max(abs(x - o) for x, o in zip(now, at, strict=True)) > 0.001:
+                    at, since = now, time.monotonic()
+                if time.monotonic() - t0 > 2.5:
+                    raise End("속도 0 을 명령했는데 바퀴가 계속 구름")
+            self.stand = at
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             await self.tick(0.0, cmd)
-            if max(abs(x - o) for x, o in zip(self.c.travel(), at, strict=True)) > 0.01:
+            if max(abs(x - o) for x, o in zip(self.c.travel(), self.stand, strict=True)) > 0.01:
                 raise End("서 있어야 하는데 바퀴가 구름")
 
     def again(self):
@@ -508,6 +513,26 @@ async def put_back(c, cap, off):
         say(f"duty 상한({cap:.2f})과 조향({'끔' if off else '켬'})을 되돌리지 못함 — 콘솔 화면에서 되돌리세요", big=True)
 
 
+async def way_out(c, undo):
+    c.watching = False
+    await slow_down(c)
+    if undo is not None:
+        await put_back(c, *undo)
+    await s.release(c)
+
+
+async def to_the_end(coro):
+    """Another Ctrl+C does not cut the way out short (it stops the truck first and lasts some seconds at most)."""
+    task, cut = asyncio.ensure_future(coro), False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cut = True
+    if cut:
+        raise asyncio.CancelledError
+
+
 async def main_async(a, log):
     sys.path.insert(0, str(Path(a.repo) / "src"))
     from forklift_core.plant.real_vehicle import load_real_vehicle
@@ -558,6 +583,8 @@ async def main_async(a, log):
             c.m_per_count = [2.0 * math.pi * r_ / n_ for r_, n_ in zip(vehicle.wheel_radius_m, vehicle.counts_per_wheel_rev, strict=True)]
             if a.kind == "k":  # both are the console's own switches; the steering's goes with the next ARM
                 c.steer = False
+                if c.state["parts"].get("steering") != "ok":  # its angle then reads 0, whatever the wheel does
+                    raise End(f"조향 부품 {c.state['parts'].get('steering')} — 각을 모르는 채로 끌 수 없음")
                 q0 = c.q()
                 if q0 is None or abs(math.degrees(q0)) > K_STEER_DEG:
                     raise End(f"조향이 {'?' if q0 is None else f'{math.degrees(q0):+.1f}°'} — 조향을 끄면 그대로 굽니다. "
@@ -577,11 +604,7 @@ async def main_async(a, log):
             say(f"중단: {exc}", big=True)
             return 1
         finally:
-            c.watching = False
-            await slow_down(c)
-            if undo is not None:
-                await put_back(c, *undo)
-            await s.release(c)
+            await to_the_end(way_out(c, undo))
             reader.cancel()
 
 
