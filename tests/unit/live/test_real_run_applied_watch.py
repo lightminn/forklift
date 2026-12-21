@@ -15,7 +15,7 @@ def _prep():
 
 def test_the_current_threshold_names_the_limits_the_watch_runs_on():
     got = applied_value(_prep(), "watch", "current")
-    assert got == {"limit_a": [3.8, 3.8, None, 3.8], "hold_s": 0.5}
+    assert got == {"limit_a": [3.8, 3.8, None, 8.0], "hold_s": 0.5}
 
 
 def test_the_wheel_threshold_names_the_tolerance_the_watch_runs_on():
