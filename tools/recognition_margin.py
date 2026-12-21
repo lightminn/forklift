@@ -196,7 +196,7 @@ def _window(task):
         return name, None
     seed = np.median([(e.x, e.y, e.yaw) for e in near], axis=0)
     dec = bd.c_decide(reads, tuple(float(v) for v in seed), (0.10, 10.0), cfg["decision"], frames_wanted=WINDOW)
-    refused = dec.status != "c_result" or bool(dec.blocked)
+    refused = dec.status != "c_result" or bd.mostly_blocked(dec.blockage)
     return name, {"status": dec.status, "votes": dec.votes, "blocked": dec.blocked, "flags": list(dec.flags),
                   "frames": len(zs), "no_reference_floor": unknown,
                   "refused": None if unknown else refused}  # a frame left out changes the shares: undecided

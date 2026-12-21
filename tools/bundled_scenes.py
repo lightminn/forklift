@@ -227,6 +227,10 @@ def render(scene: Scene, spec):
 
 def judge(frame, spec, stage: str, params: br.BundledParams) -> list[br.BundledCandidate]:
     """What the operating path would see: the frame, the spec and the site's params, no placement."""
+    if params.floor_refit:  # as ``bundled_decision.read_frame``
+        from forklift_core.perception.floor_refit import refit
+
+        frame, _ = refit(frame)
     return br.bundled_candidates(frame, spec, stage=stage, params=params)
 
 

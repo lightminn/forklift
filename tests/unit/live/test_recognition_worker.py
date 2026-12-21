@@ -341,7 +341,9 @@ def test_c_candidate_carries_its_shortfalls_and_blockage():
     blocked = bd.Entry(0.80, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
     res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.80), blocked], [_e(0.80, 0.012)]))
     (cand,) = res.candidates
-    assert cand.blocked == 1 and rw.c_gate(cand) == "opening_blocked"
+    assert cand.blocked == 1 and rw.c_gate(cand) is None  # one read of them (plan 2026-12-21 2.3)
+    most = rw.compute(fz, read=_reads([blocked], [_e(0.80), blocked], [_e(0.80, 0.012)])).candidates[0]
+    assert most.blocked == 2 and rw.c_gate(most) == "opening_blocked"
     assert "c_spread_wide" in cand.flags and cand.confidence == "low" and cand.spread[0] == pytest.approx(0.012)
 
 

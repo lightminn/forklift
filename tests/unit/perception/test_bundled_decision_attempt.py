@@ -205,7 +205,7 @@ def test_read_frame_counts_a_failed_fit_and_keeps_its_blocked_evidence(monkeypat
     monkeypatch.setattr(G, "propose", lambda *a, **k: SimpleNamespace(proposals=(), failures=()))
     monkeypatch.setattr(bd, "bundled_candidates", lambda *a, **k: cands)
     monkeypatch.setattr(instance_fit, "camera_xyz", lambda scene: (0.0, 0.0, 0.5))
-    r = bd.read_frame(object(), object(), stage="B")
+    r = bd.read_frame(object(), object(), stage="B", params=br.BundledParams(floor_refit=False))
     assert r.counts == {"fit:deck_span_long": 1, "fit:deck_scale": 1}
     (e,) = r.entries
     assert e.evidence_only and e.blocked and abs(e.x - 1.76) < 1e-9

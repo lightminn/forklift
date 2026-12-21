@@ -584,11 +584,11 @@ def test_operate_reads_no_truth_and_plays_b_then_c_through_the_taped_relative_po
     # the members' blocked shares ride the operate branch and the score row, the record only (design 6.5)
     assert isinstance(res["pairs"][0]["c"][0]["blockage"], list)
     rich = json.loads(json.dumps(res))
-    rich["pairs"][0]["c"][0]["blockage"] = [{"frame": 2, "openings": []}]
+    rich["pairs"][0]["c"][0]["blockage"] = [{"frame": 2, "blocked": False, "openings": []}]
     got = R.score_operate(tmp_path / "a", rich, cells_file=cells, width=640, height=48, frames=10)
-    assert got["pairs"][0]["c"][0]["blockage"] == [{"frame": 2, "openings": []}]
+    assert got["pairs"][0]["c"][0]["blockage"] == [{"frame": 2, "blocked": False, "openings": []}]
     # a C the live path refuses (blocked, outside the range, a vote warning) does not pass the score
-    for patch in ({"blocked": 1}, {"range_check": "outside_recognition_range"}, {"flags": ["c_low_votes"]}):
+    for patch in ({"blockage": [{"frame": k, "blocked": k < 8, "openings": []} for k in range(15)]}, {"range_check": "outside_recognition_range"}, {"flags": ["c_low_votes"]}):
         worse = json.loads(json.dumps(res))
         worse["pairs"][0]["c"][0].update(patch)
         got = R.score_operate(tmp_path / "a", worse, cells_file=cells, width=640, height=48, frames=10)

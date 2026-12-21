@@ -55,6 +55,10 @@ class FrameRead:
     entries: tuple
     oversize: tuple = ()
     counts: dict = field(default_factory=dict)  # per-reason counts of reads that are no entry or only evidence
+    floor: object = None  # ``floor_refit.FloorRefit`` of this frame; None = read by the stated floor as it is
+    # C: the returns at the blades' height (``blade_way.low_points``), in the read's own frame whatever ``moved`` made
+    # of the entries
+    low: object = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -137,7 +141,7 @@ def moved(read: FrameRead, pose) -> FrameRead:
     for o in read.oversize:
         x, y = _apply(pose, o.x, o.y)
         over.append(replace(o, x=x, y=y, cells=tuple(_apply(pose, cx, cy) for cx, cy in o.cells)))
-    return FrameRead(tuple(ents), tuple(over), dict(read.counts))
+    return FrameRead(tuple(ents), tuple(over), dict(read.counts), read.floor, read.low)
 
 
 def blockage_record(blockage) -> list:
@@ -538,7 +542,16 @@ def seen_pallets(reads, *, deck_depth_m: float) -> tuple:
     return tuple(out)
 
 
-HARD_REASONS = ("material_fill", "seen_through", "exterior", "floor_mismatch", "opening_blocked")
+# what the frame shows is no pallet or no way in. ``floor_mismatch`` is not one (plan 2026-12-21 2.3): the pallet stands
+# where it was read, and the difference is told as a warning
+def mostly_blocked(reads) -> bool:
+    """C: the opening is blocked in more than half of the frames that read the face -- one frame's is left out (plan
+    2026-12-21 2.3). ``reads``: (frame, blocked, ...) per member (``CDecision.blockage``); a frame may hold several."""
+    frames = {k for k, *_ in reads}
+    return 2 * len({k for k, blocked, *_ in reads if blocked}) > len(frames)
+
+
+HARD_REASONS = ("material_fill", "seen_through", "exterior", "opening_blocked")
 
 
 @dataclass(frozen=True)
@@ -662,10 +675,18 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
                b_openings_through: bool | None = None, crop=None) -> FrameRead:
     """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
     ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte). A component it keeps is labelled
-    and read whole as before, so ``_outlines`` (all components) needs no crop."""
+    and read whole as before, so ``_outlines`` (all components) needs no crop. With ``params.floor_refit`` the frame is
+    read over its own floor (``FrameRead.floor`` says how far off the stated one was), by the stated one where none is
+    found. Stage ``W``: no pallet is read, only the returns at the blades' height (the look just before the insert)."""
+    from forklift_core.perception import blade_way
     from forklift_core.perception import geometric_proposals as G
+    from forklift_core.perception.floor_refit import refit
     from forklift_core.perception.instance_fit import camera_xyz
 
+    scene, floor = refit(scene) if params.floor_refit else (scene, None)
+    low = blade_way.low_points(scene) if stage in ("C", "W") and params.blade_way else None
+    if stage == "W":
+        return FrameRead((), floor=floor, low=low)
     found = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
                                proposals=found.proposals)
@@ -685,13 +706,13 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
             continue
         along = (fx - cam[0]) * math.cos(f.yaw_rad) + (fy - cam[1]) * math.sin(f.yaw_rad)
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
-                          float(along), blocked=registration_blocked(c.evidence, params), evidence_only=not f.ok,
+                          float(along), blocked=registration_blocked(c.evidence, params, stage=stage), evidence_only=not f.ok,
                           blockage=opening_blockage(c.evidence)))
     big = [o for o in found.failures if o.reason == "oversize" and o.centre_xy is not None]
     outlines = _outlines(scene, [o.centre_xy for o in big], found=found) if big else ()
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)
                  for o, cells in zip(big, outlines))
-    return FrameRead(tuple(ents), over, counts)
+    return FrameRead(tuple(ents), over, counts, floor, low)
 
 
 def _outlines(scene, centres, found=None) -> tuple:

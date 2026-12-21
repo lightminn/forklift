@@ -63,7 +63,9 @@ def test_the_pallet_reads_the_same_on_the_subset(stage, face_x, yaw_deg, y, face
 @pytest.mark.parametrize("x", [0.8, 1.5])
 def test_a_closed_opening_reads_the_same_blocked_counts(plate, x):
     cands = _check(_stand(setback=0.0125, plate=plate, x=x), "C" if x < 1.1 else "B")
-    if x < 1.1:  # C after a verified B handoff: the plate is refused as blocked (Codex unstated-premises P2-5)
+    if x < 1.1:  # C after a verified B handoff: the plate is refused as blocked (Codex unstated-premises P2-5),
+        # the thinnest by the dense rule alone, which C leaves to the blades' way (plan 2026-12-21 2.2)
+        cands = _check(_stand(setback=0.0125, plate=plate, x=x), "C", params=br.BundledParams(blade_way=False))
         assert any("opening_blocked" in c.reasons for c in cands), [c.reasons for c in cands]
 
 
@@ -75,13 +77,13 @@ def test_a_dense_block_refused_by_the_cluster_alone_reads_the_same(depth_in, siz
     x = 1.0
     boxes = _stand_boxes(setback=0.0125, x=x) + [R.Box((x + depth_in, -0.095, z), (0.01, *size))]
     scene = R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=2, min_range_m=0.28, intrinsics=INTRINSICS_848)
-    p = br.BundledParams()
-    (c,) = [c for c in _check(scene, "C") if c.evidence is not None and abs(c.face_centre_xy[0] - x) < 0.03]
+    p = br.BundledParams(blade_way=False)  # C's dense rule, the gate without the blades' way
+    (c,) = [c for c in _check(scene, "C", params=p) if c.evidence is not None and abs(c.face_centre_xy[0] - x) < 0.03]
     ops = c.evidence["openings"]
     assert all(o["blocked"] <= p.opening_blocked_max for o in ops)
     assert all(b <= p.lane_blocked_max * u for o in ops for _, u, b, *_ in o["lane"])
     assert max(o["blocked_cluster"] for o in ops) >= p.lane_blocked_cluster
-    assert "opening_blocked" in c.reasons and br.registration_blocked(c.evidence, p)
+    assert "opening_blocked" in c.reasons and br.registration_blocked(c.evidence, p, stage="C")
 
 
 def test_the_on_path_computes_expected_returns_on_fewer_rays(monkeypatch):
@@ -208,7 +210,7 @@ def test_shared_outlines_equal_one_labelling_per_oversize():
 def test_read_frame_keeps_the_old_outlines():
     spec = _spec()
     scene = _walls_scene(1)
-    r = bd.read_frame(scene, spec, stage="B")
+    r = bd.read_frame(scene, spec, stage="B", params=br.BundledParams(floor_refit=False))
     found = G.propose(scene, bundled=spec, bundled_params=br.BundledParams())
     want = tuple(_outline_old(scene, o.centre_xy) for o in found.failures
                  if o.reason == "oversize" and o.centre_xy is not None)

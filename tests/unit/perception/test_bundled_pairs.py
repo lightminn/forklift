@@ -5,8 +5,10 @@ through the worker (``recognition_worker.compute`` -> ``range_stage``) and its g
 
 Since B no longer gates on the openings, the stands with a blocking plate register the approach (with the warnings)
 and the refusal is C's. The residual risks the lead accepted are asserted as they are, so a change shows: a full-width
-170 mm plate and a narrow 170 mm plate at the blade pass C at 0.5 m (C at 0.8 m refuses them), and a bar at the
-blades' height 170 mm in passes C at both distances (lead decision 2026-12-07 (i-b), (가))."""
+170 mm plate passes C at 0.5 m (C at 0.8 m refuses it), a bar at the blades' height 170 mm in passes C at both
+distances (lead decision 2026-12-07 (i-b), (가)); since C judges the blades' way (plan 2026-12-21 2.2) a full-width
+plate 120 mm in passes at 0.5 m and the narrow 170 mm plate at both distances. C insertion here is ``c_gate`` and
+the adoption's blade-way judgement together."""
 import functools
 import json
 
@@ -95,8 +97,20 @@ def _c(case, c_x):
     hand = rw.Handoff(b_face_base=(b.face_odom[0] - (B_X - c_x), b.face_odom[1], b.face_odom[2]),
                       b_openings_through=b.openings_through, parent_serial=1)
     res = rw.compute(_frozen("C", [CASES[case](c_x, s + 10) for s in range(3)], c_x, hand))
-    inserts = res.status == "c_result" and all(rw.c_gate(k) is None for k in res.candidates)
+    inserts = res.status == "c_result" and all(rw.c_gate(k) is None and _way_clear(k, c_x) for k in res.candidates)
     return res, inserts
+
+
+def _way_clear(k, c_x):
+    """The adoption's blade-way judgement (plan 2026-12-21 2.2) on a straight insert: the tips 2 cm short of the face
+    at the stand, carried to the insert's depth."""
+    from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
+    from forklift_core.perception import blade_way as bw
+
+    tip = REAR + c_x - 0.02  # in the rear axle's frame, the rear axle at -REAR
+    rears = [(-REAR, 0.0, 0.0), (-REAR + 0.02 + 0.33, 0.0, 0.0)]
+    return bw.judge(bw.in_the_way(list(k.low), rears, blades=NOMINAL_REAL_FORK["blades"], tip_m=tip), seen=k.low_seen)["why"] \
+        is None
 
 
 def test_the_pallet_registers_b_verified_and_c_inserts_high():
@@ -116,7 +130,7 @@ def test_a_blocked_stand_registers_the_approach_with_the_warnings(case):
     assert not ok[0].openings_through and {"b_opening_blocked", "b_openings_unverified"} <= set(ok[0].flags)
 
 
-@pytest.mark.parametrize("case", ["plate30", "plate60", "plate120", "bar50"])
+@pytest.mark.parametrize("case", ["plate30", "plate60", "bar50"])
 @pytest.mark.parametrize("c_x", [0.5, 0.8])
 def test_c_refuses_the_insertion_where_it_sees_the_blockage(case, c_x):
     c, inserts = _c(case, c_x)
@@ -124,13 +138,17 @@ def test_c_refuses_the_insertion_where_it_sees_the_blockage(case, c_x):
 
 
 @pytest.mark.parametrize("case, c_x, inserts", [
+    ("plate120", 0.8, False), ("plate120", 0.5, True),
     ("plate170", 0.8, False), ("plate170", 0.5, True),
-    ("narrow170", 0.8, False), ("narrow170", 0.5, True),
+    ("narrow170", 0.8, True), ("narrow170", 0.5, True),
     ("bar170", 0.8, True), ("bar170", 0.5, True),
 ])
 def test_the_residual_risks_are_as_stated(case, c_x, inserts):
     """Lead decision 2026-12-07 (i-b) / (가): a plate or bar deep at the blades' height that C cannot see still
-    registers for insertion -- at low confidence with b_openings_unverified. A change here changes the stated risk."""
+    registers for insertion -- at low confidence with b_openings_unverified. A change here changes the stated risk.
+    Since C judges the blades' way (plan 2026-12-21 2.2) a plate 120 mm in at 0.5 m and the narrow plate at 0.8 m pass
+    too: C sees at most the plate's lowest centimetre past the deck, and from the truck day's 0.34 m lens none of it,
+    neither did the dense rule it replaces (Codex 2026-12-22 round 4)."""
     c, got = _c(case, c_x)
     assert got is inserts, (c.status, [k.flags for k in c.candidates])
     if got:

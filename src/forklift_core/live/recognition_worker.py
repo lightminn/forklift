@@ -25,6 +25,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
+from forklift_core.perception import blade_way
 from forklift_core.perception import bundled_decision as bd
 
 D5_STILL_M = 0.01  # real_loop's still tolerances (the projection drift allowed, design 4.3-2)
@@ -148,6 +149,10 @@ class Candidate:
     spread: tuple | None = None  # C: (lateral, along, yaw deg) of its votes, for the fork error budget (10b-3a)
     rivals: tuple = ()  # C: bd.Rival reads frozen in odom, projected again at commit and register (10b-3a)
     blockage: tuple = ()  # C: bd.CDecision.blockage, the members' blocked shares for the record (design 6.5)
+    # C: each frame's returns at the blades' height, in odom (``blade_way``; () = not kept), and how many of the frames
+    # saw into both openings
+    low: tuple = field(default=(), compare=False, repr=False)
+    low_seen: int = 0
 
 
 @dataclass(frozen=True)
@@ -251,11 +256,15 @@ def _compute(fz: Frozen, *, read) -> Result:
     why = bd.range_check_c(dec.face, rng, deck_depth_m=fz.deck_depth_m)
     if why is not None:
         return Result(fz, why, (), (), frames=frames)
+    low = [r.low for r in reads if r.low is not None]
+    need = int(getattr(fz.params, "opening_min_pixels", 30))
+    saw = {k for k, _, ops in dec.blockage if ops and all(o[0] >= need for o in ops)}
     cand = Candidate(f"C{next(_ids)}", "C", fz.pallet_id, face_odom, fz.stop_id, fz.token, fz.reloc_key,
                      fz.correction, fz.mount_record, h.parent_serial, dec.votes, bool(h.b_openings_through),
                      confidence=dec.confidence,
                      flags=tuple(dec.flags), blocked=dec.blocked, reasons=tuple(sorted(dec.reasons.items())),
                      spread=dec.spread, members=len(dec.blockage), blockage=dec.blockage,
+                     low=tuple(blade_way.moved(p, base).astype("f4") for p in low), low_seen=len(saw),
                      rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frame) for rv in dec.rivals))
     return Result(fz, "c_result", (cand,), (), frames=frames)
 
@@ -326,12 +335,17 @@ def c_warnings(res: Result, correction) -> list:
     ``handoff_warnings``."""
     cs = [c for c in res.candidates if c.stage == "C"]
     out = ["c_competitor_seen"] if any(c_rival_status(c, res, correction) == "c_competitor_seen" for c in cs) else []
+    # the blades' way was not seen in enough frames: look again before registering (plan 2026-12-21 2.2; moving to
+    # look again is stage 5's)
+    if any(c.low and c.low_seen < blade_way.FRAMES for c in cs):
+        out.append("blade_way_unseen")
     return out + handoff_warnings(res)
 
 
 def c_gate(cand: Candidate) -> str | None:
-    """A C candidate's physical gate: a blocked read of its face (Codex 10b-3a impl round 1 P1-1)."""
-    return "opening_blocked" if cand.blocked else None
+    """A C candidate's physical gate: its openings broadly blocked in most of the reads (plan 2026-12-21 2.3); what the
+    blades themselves would meet is judged on the path adopted (``blade_way``)."""
+    return "opening_blocked" if bd.mostly_blocked(cand.blockage) else None
 
 
 def b_ranked(res: Result, correction) -> dict:

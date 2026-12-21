@@ -779,6 +779,7 @@ class RealLoop:
         self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
+        self._c_way = None  # the look at the blades' way before this mission's insert (``_c_way_before_insert``)
         # 10b-3b-3 (R7, Codex plan r1 P2-2): the running C's hold expiry before the insert, wherever it was found
         # (the transition, the recognition write gate, the readiness, the SLAM pose read) -- the end is classified
         # by it; and the retry record's still span (every STATE, as the B handoff's)
@@ -3414,9 +3415,126 @@ class RealLoop:
                       "usable_depth_m": usable, "support_predicted_m": target - along, "reach_m": reach}
             if usable is not None and reach > float(usable) + 1e-12:
                 return "past_forward_limit", warnings, record
-            return None, warnings, record
+            way = record["blade_way"] = self._c_way_adopted(plan, blades, g)
+            if way["warning"] is not None:
+                warnings.append(way["warning"])
+            return way["why"], warnings, record
 
         return judge
+
+    def _c_way_adopted(self, plan, blades, geometry) -> dict:
+        """The blades' way along the adopted approach and insert, on the registered look's frames (plan 2026-12-21
+        2.2): what the C look saw at the blades' height, carried into the map as the registration was."""
+        from forklift_core.live.recognition_worker import compose
+        from forklift_core.perception import blade_way as bw
+
+        reg = self.recognition.registration
+        cand = None if reg is None else reg.candidate
+        low = getattr(cand, "low", ())
+        path = [np.asarray(q, float).reshape(-1, 3) for q in
+                (getattr(getattr(plan, name, None), "poses", None) for name in ("approach", "insert")) if q is not None]
+        if not low or blades is None or not path:
+            return {**bw.judge((), seen=0), "detail": "not_looked"}
+        back = tuple(float(v) for v in reg.correction)  # the plan's target was registered with this one
+        counts = bw.in_the_way([bw.moved(p, back) for p in low], np.concatenate(path), blades=blades,
+                               tip_m=float(geometry.axle_to_fork_tip_m))
+        return bw.judge(counts, seen=int(cand.low_seen))
+
+    WAY_LOOK_FRAMES = 5
+    WAY_LOOK_S = 4.0  # past it the insert goes on with the first look, warned
+    WAY_LOOK_MIN_POINTS = 100  # the pallet's own legs at the blades' height: a frame with fewer did not see the way
+    WAY_LOOK_FRESH_S = 2.0  # a clear look older than this when the insert would start is taken again
+    WAY_LOOK_AGAIN = 3
+
+    def _c_way_before_insert(self, now_ns: int, tip_depth_m: float, record: dict):
+        """The same look once more from the stand, straight in (plan 2026-12-21 2.2): five new frames, five more when
+        one of them shows something, two of the ten refuse. None (go on), "wait:blade_way" or ``blade_way_blocked``.
+        A clear look holds ``WAY_LOOK_FRESH_S`` from its last frame: past it (the truck waited for an operator, the
+        layer, a slow read) it is taken again, ``WAY_LOOK_AGAIN`` times at most, then the insert goes on warned."""
+        from forklift_core.perception import blade_way as bw
+        from forklift_core.perception.pallet_geometry import target_insertion_depth_m
+
+        s, g = self.recognition.s, self.core.geometry
+        look, blades, mid = getattr(s, "way_look", None), s.fork_blades, self.core.commands.mission_id
+        st = self._c_way
+        if st is not None and st["mission_id"] == mid and st["done"] == "looked" \
+                and now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9) and st["again"] < self.WAY_LOOK_AGAIN:
+            st = self._c_way = self._c_way_start(look, blades, mid, now_ns, again=st["again"] + 1)
+            return "wait:blade_way"
+        if st is None or st["mission_id"] != mid:
+            st = self._c_way = self._c_way_start(look, blades, mid, now_ns, again=0)
+        gap = now_ns - st.get("polled_ns", now_ns)
+        if gap > int(0.5e9):  # the loop stood elsewhere (an operator, the link): the look's time starts again
+            st["began_ns"] += gap
+        st["polled_ns"] = now_ns
+        while st["done"] is None:
+            got = look.poll(now_ns)
+            if got is None:
+                if now_ns - st["began_ns"] <= int(self.WAY_LOOK_S * 1e9):
+                    return "wait:blade_way"
+                st["done"] = "timeout"
+            elif isinstance(got, str):
+                st["done"] = got
+            else:
+                low, floor_seen, st["at_ns"] = got[0], got[1], int(got[2])
+                depth = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+                ahead = max(0.0, depth - float(tip_depth_m))
+                rear = (float(s.rear_offset_m), 0.0, 0.0)
+                frames = [np.zeros((0, 2)) if q is None else bw.moved(q, rear) for q in low]
+                st["points"] += bw.in_the_way(frames, [(0.0, 0.0, 0.0), (ahead, 0.0, 0.0)], blades=blades,
+                                              tip_m=float(g.axle_to_fork_tip_m))
+                st["seen"] += sum(1 for q, f in zip(low, floor_seen, strict=True)
+                                  if f and q is not None and len(q) >= self.WAY_LOOK_MIN_POINTS)
+                st["rounds"] += 1
+                if st["rounds"] == 1 and any(n >= bw.POINTS for n in st["points"]):
+                    look.start(st["at_ns"] + 1, self.WAY_LOOK_FRAMES)
+                    st["began_ns"] = now_ns
+                    return "wait:blade_way"
+                st["done"] = "looked"
+        verdict = bw.judge(st["points"], seen=st["seen"], frames=2)
+        if verdict["why"] is None and st["done"] == "looked" and st["again"] < self.WAY_LOOK_AGAIN \
+                and now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9):
+            # a passing look read too late (a wait while its frames were read): new frames first
+            self._c_way = self._c_way_start(look, blades, mid, now_ns, again=st["again"] + 1)
+            return "wait:blade_way"
+        record["blade_way"] = {**verdict, "look": st["done"], "again": st["again"]}
+        if verdict["warning"] is not None:
+            warn = self.core.state.setdefault("c_mission", {}).setdefault("warnings", [])
+            if verdict["warning"] not in warn:
+                warn.append(verdict["warning"])
+        return verdict["why"]
+
+    def _c_way_start(self, look, blades, mid, now_ns: int, *, again: int) -> dict:
+        st = {"mission_id": mid, "began_ns": now_ns, "points": [], "seen": 0, "done": None, "rounds": 0,
+              "again": int(again), "at_ns": int(now_ns)}
+        if look is None or blades is None:
+            st["done"] = "no_reader"
+        else:
+            look.start(now_ns, self.WAY_LOOK_FRAMES)
+        return st
+
+    def _c_fit(self, extra_m: float, rear=None, face=None):
+        """The fork fit judged as deep as the forks really go (plan 2026-12-21 2.3): the insertion target, or the tips'
+        depth now at ``rear`` against ``face`` when they are already past it, and the ``extra_m`` they may run on,
+        never past the deck. A nominal fit stood for the whole deck's depth; a measured trial keeps its own line."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.perception.pallet_geometry import target_insertion_depth_m
+
+        s, g = self.recognition.s, self.core.geometry
+        fit = s.fork_fit
+        if fit is None or getattr(fit, "basis", "trial") != "nominal":
+            return fit
+        try:
+            deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+        except (TypeError, ValueError):
+            return fit
+        if rear is not None and face is not None:
+            deep = max(deep, cr.relative_pose(rear, face)[0] + float(g.axle_to_fork_tip_m))
+        return dataclasses.replace(fit, depth_line_m=min(float(fit.depth_line_m), deep + max(0.0, float(extra_m))))
+
+    def _c_stop_error_m(self) -> float:
+        got = (self.recognition.s.b_bounds or {}).get("stop_error_m")
+        return 0.0 if got is None else float(got)
 
     def c_transition_check(self, t: float):
         """10b-3b-2 (plan 3b-2 items 1 and 5, R2, R8): C's check at the approach end, still in ``approach`` and after
@@ -3461,8 +3579,9 @@ class RealLoop:
                 record["why"] = got_["why"]
                 return record["why"]
         applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
-        fit_ = cr.fit_check(rec_.s.fork_fit, rear=compose(applied, self.odom_pose),
-                            face=compose(applied, reg.candidate.face_odom), recog=region["recognition"])
+        rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
+                            recog=region["recognition"])
         record["fit"] = fit_
         if fit_["why"] is not None:
             record["why"] = {"lateral": "insert_start_misaligned", "yaw": "insert_yaw_bound"}[fit_["why"]]
@@ -3476,7 +3595,10 @@ class RealLoop:
         self._c_height_note(self.core.state.setdefault("c_mission", {}))  # R4 at the transition
         # R6: the tips' along distance to the face at this proven stand (negative before it): the insert's start depth
         record["tip_depth_m"] = float(fit_["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
-        return None
+        why = self._c_way_before_insert(now_ns, record["tip_depth_m"], record)
+        if why is not None and not why.startswith("wait:"):
+            record["why"] = why
+        return why
 
     def c_insert_end_check(self, t: float):
         """Refusal bundle 4 (Codex r4 P1): C's settled insert end, before the lift -- the measured fork fit at the stand
@@ -3493,8 +3615,9 @@ class RealLoop:
             return "c_registration_lost"
         region = reg.extra["c_region"]
         applied = self.core._applied_now()  # noqa: SLF001
-        fit_ = cr.fit_check(rec_.s.fork_fit, rear=compose(applied, self.odom_pose),
-                            face=compose(applied, reg.candidate.face_odom), recog=region["recognition"])
+        rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
+                            recog=region["recognition"])
         record = {"time_s": float(t), "fit": fit_}
         self.core.state.setdefault("c_mission", {})["insert_end_fit"] = record
         if fit_["why"] is not None:
@@ -3615,6 +3738,13 @@ class RealLoop:
             if pend is None or pend["mission_id"] != mid or int(pend["seq"]) != seq_:
                 self._c_first_pend = {"mission_id": mid, "seq": seq_, "lw_before": self._last_write_of(seq_)}
         self._c_height_note(cm)
+        if self._c_first_write != mid and self._c_way is not None and self._c_way["mission_id"] == mid:
+            # the look before the insert holds until the first byte is out (Codex: a wait after the transition)
+            tip_ = (cm.get("transition") or {}).get("tip_depth_m")
+            why_ = self._c_way_before_insert(int(self.clock()), 0.0 if tip_ is None else float(tip_),
+                                             writes.setdefault("blade_way", {}))
+            if why_ is not None:
+                return (why_, "wait") if why_.startswith("wait:") else (why_, "alarm")
         env = self._c_envelope(booked)
         if env["kappa_basis"] == "steer_bound" and "steer_response_nominal" not in cm.setdefault("warnings", []):
             cm["warnings"].append("steer_response_nominal")
@@ -3622,7 +3752,7 @@ class RealLoop:
         rear = compose(applied, self.odom_pose)
         face = compose(applied, reg.candidate.face_odom)
         fit = rec_.s.fork_fit
-        fit_ = cr.fit_check(fit, rear=rear, face=face, recog=region["recognition"],
+        fit_ = cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=region["recognition"],
                             envelope=(env["lateral_m"], env["yaw_rad"]))
         writes["judged"] = int(writes.get("judged", 0)) + 1
         writes["last"] = {"envelope": env, "fit": fit_}
