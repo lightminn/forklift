@@ -116,7 +116,7 @@ def test_wheels_that_turn_ahead_after_a_reverse_start_bring_the_other_way_back()
 BOTH = SafetySpeed(0.0, 0.017, (1, -1))
 
 
-def ask(r, speed, word=True, state=(), direction=-1):
+def ask(r, speed, word=True, state=(), direction=-1, applies=True):
     asked = []
 
     def limit(d_, v_, **kw):
@@ -124,6 +124,7 @@ def ask(r, speed, word=True, state=(), direction=-1):
         return (0.0, "occupied") if d_ > 0 else (0.151, "ok")
     r.core.state.update({"command_speed": 0.0, "outstanding_motion": {}, **dict(state)})
     r.core.from_stand = lambda d_: word
+    r.core._limit_applies = lambda measured_kw: applies  # noqa: SLF001
     out = r.core._direction_limits(limit, speed, direction, 0.1)  # noqa: SLF001
     return out, [q for q in asked if q[0] != direction]
 
@@ -145,9 +146,9 @@ def test_a_command_or_an_output_the_other_way_is_still_asked_at_its_own_speed(co
     assert (allowed, why, hold) == (0.0, "occupied", True) and other == [(1, asked)]
 
 
-def test_a_reading_that_names_the_other_way_alone_no_word_or_no_asked_way_is_as_before(core_rig):
+def test_the_other_way_alone_no_word_no_asked_way_or_a_limit_that_reaches_no_output_is_as_before(core_rig):
     for args in ({"speed": SafetySpeed(0.05, 0.07, (1,))}, {"speed": BOTH, "word": False},
-                 {"speed": BOTH, "direction": None}):
+                 {"speed": BOTH, "direction": None}, {"speed": BOTH, "applies": False}):
         out, _ = ask(core_rig, **args)
         assert out[0] == 0.0 and out[2]
 
@@ -167,10 +168,12 @@ def test_the_simulation_never_asks_it():
 
 
 # --- loaded, and backing out of a pallet put down ---------------------------------------------------------------------
-@pytest.mark.parametrize("core", [{}, {"real_transport_core": True}])
+TRANSPORT_CORE = {"real_transport_core": True}  # the operating run's
+
+
 @pytest.mark.parametrize("phase, loaded", [("transport", True), ("withdraw", False)])
-def test_a_loaded_leg_and_the_withdraw_start_in_reverse_beside_a_corner_ahead(phase, loaded, core):
-    r = rig(core_options=core)
+def test_a_loaded_leg_and_the_withdraw_start_in_reverse_beside_a_corner_ahead(phase, loaded):
+    r = rig(core_options=TRANSPORT_CORE)
     r.live_leg_hold_ticks = r.withdraw_hold_ticks = 60  # the truck stands while the scans see the corner
     r.start()
     r.submit()
@@ -187,3 +190,26 @@ def test_a_loaded_leg_and_the_withdraw_start_in_reverse_beside_a_corner_ahead(ph
         if r.core.ms.phase == phase and back_m(r, x0) > 0.1:
             break
     assert r.core.ms.phase == phase and r.loop.loaded() is loaded and back_m(r, x0) > 0.1
+
+
+@pytest.mark.parametrize("core", [{}, TRANSPORT_CORE])
+@pytest.mark.parametrize("phase", ["extract", "withdraw"])
+def test_with_both_ways_refused_no_reverse_goes_out_where_the_permission_does_not_act(phase, core):
+    """Codex round 1 P2: without the real transport core the extract and the withdraw apply no limit of the asked way --
+    the hold of the opposite way is their only stop, and it stays."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, direction_evidence=False, core_options=core)
+    r.start()
+    r.submit()
+    for _ in range(6000):
+        r.tick()
+        if r.core.ms.phase == {"extract": "lift", "withdraw": "lower"}[phase]:
+            break
+    r.core.obstacle["layer"].limit = lambda *a, **k: (0.0, "occupied")
+    for _ in range(1500):
+        if r.core.ms.phase == phase:
+            break
+        r.tick()
+    assert r.core.ms.phase == phase
+    k = len(r.transport.sent)
+    r.tick(80)
+    assert r.core.ms.phase == phase and not moving_back(r, k)
