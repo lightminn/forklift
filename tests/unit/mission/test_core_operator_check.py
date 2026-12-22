@@ -251,3 +251,43 @@ def test_s10_keeps_the_reject_and_the_reach_limit():
     core.lift_and_timers(5.0, 0.01)
     with pytest.raises(Failed, match="Lift did not reach its position"):
         core.lift_and_timers(15.1, 0.01)
+
+
+# --- the lift held for want of a fresh SLAM pose (lead 2026-12-23) -----------------------------------------------------
+def held(core, spans):
+    """The loop's word tick by tick at 0.1 s: held inside ``spans``."""
+    end = round(10 * max(b for _, b in spans)) + 1
+    for k in range(50, end + 1):
+        t = k / 10
+        core.lift_stale_tick(t, any(a <= t < b for a, b in spans))
+
+
+def test_the_time_the_lift_was_held_for_the_slam_is_no_reach_time():
+    core, hooks, _ = make(lift=0.005)
+    core.lift_and_timers(5.0, 0.01)
+    held(core, [(6.0, 9.0), (11.0, 13.0)])  # 5 s of it held
+    core.lift_and_timers(19.9, 0.01)  # 14.9 s on the clock, 9.9 s to move
+    with pytest.raises(Failed, match="Lift did not reach its position"):
+        core.lift_and_timers(20.1, 0.01)
+
+
+def test_a_lift_held_for_over_30_s_in_all_ends_on_the_slam_pose_not_on_the_lift():
+    from forklift_core.mission.failures import MISSION, classify
+
+    core, hooks, _ = make(lift=0.005)
+    core.lift_and_timers(5.0, 0.01)
+    held(core, [(5.0 + 5 * k, 9.0 + 5 * k) for k in range(8)])  # 4 s of every 5
+    core.lift_and_timers(34.0, 0.01)  # 24 s held
+    with pytest.raises(Failed, match="SLAM position too old"):
+        core.lift_and_timers(44.1, 0.01)  # about 7 s to move
+    assert classify("SLAM position too old: the lift was held for it", strict=True) == MISSION
+
+
+def test_a_stage_keeps_only_its_own_held_time():
+    core, hooks, _ = make(lift=0.005)
+    core.lift_and_timers(5.0, 0.01)
+    held(core, [(6.0, 9.0)])
+    core.ms.phase_started = 50.0  # the next stage
+    core.lift_and_timers(55.0, 0.01)
+    with pytest.raises(Failed, match="Lift did not reach its position"):
+        core.lift_and_timers(65.1, 0.01)

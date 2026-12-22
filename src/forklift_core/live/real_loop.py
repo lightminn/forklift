@@ -4926,6 +4926,7 @@ class RealLoop:
             self._motion_hold_tick(t, rec, written_)
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
+        core.lift_stale_tick(t, bool(self._stale_read))
         rec.phase, rec.permit = core.ms.phase, permit.state
         rec.steer = self._steer_row(t)
         self.records.append(rec)
@@ -5998,7 +5999,9 @@ class RealLoop:
         core's ``real_cusp_release_rad``) is put to the core once, ``CUSP_RELEASE_STAND_S`` into that measured stand
         (``core.real_cusp_ready``); the core decides on its next tick's tracking. Released: the warning marked
         ``continued`` and the next leg; refused: the stand runs on to the end as before. Each stop's warning has its
-        own key (Codex round 1 P3)."""
+        own key (Codex round 1 P3). A ``no_progress`` stand in transport / return_home is asked the same way
+        (``real_cusp_stand_release``): the core lets the next leg start where the truck stands once that leg passes its
+        checks from there, over the next ticks."""
         monitor = self.core.hooks.cusp_monitor()
         # 3b-1 (Codex impl r1 P2-2): a B off-path stop, once held, stays the one stop until its new tracker
         stop = self._b_off_stop or getattr(monitor, "stop", None)
@@ -6013,7 +6016,7 @@ class RealLoop:
                 released_now = row["decision"] == "released"
                 if released_now:
                     self.warn(t, "cusp_off_tolerance", {
-                        "phase": row["phase"], "leg": row["leg"], "reason": "cusp_pending", "failure": None,
+                        "phase": row["phase"], "leg": row["leg"], "reason": row.get("reason", "cusp_pending"), "failure": None,
                         "remaining_m": row["remaining_m"], "position_error_m": row["decided_position_error_m"],
                         "yaw_error_rad": row["decided_yaw_error_rad"], "continued": True,
                         "stop_yaw_error_rad": row["stop_yaw_error_rad"]}, key=w["key"])
@@ -6040,11 +6043,14 @@ class RealLoop:
             w["since_ns"] = None
         elif w["since_ns"] is None:
             w["since_ns"] = max(int(w["sent_ns"]), int(stand))
-        if (stop["reason"] == "cusp_pending" and not w.get("asked") and w["since_ns"] is not None
+        askable_ = (getattr(self.core.options, "real_cusp_release_rad", None) is not None
+                    if stop["reason"] == "cusp_pending" else
+                    stop["reason"] == "no_progress" and stop["phase"] in self.core.STOP_REPLAN_PHASES
+                    and getattr(self.core.options, "real_cusp_stand_release", False))
+        if (askable_ and not w.get("asked") and w["since_ns"] is not None
                 and not w.get("replanning")
                 and not self._cusp_obstacle
-                and now_ns - max(w["since_ns"], w.get("obstacle_ns") or 0) >= self.CUSP_RELEASE_STAND_S * 1e9
-                and getattr(self.core.options, "real_cusp_release_rad", None) is not None):
+                and now_ns - max(w["since_ns"], w.get("obstacle_ns") or 0) >= self.CUSP_RELEASE_STAND_S * 1e9):
             w["asked"], w["ask_stand_ns"] = True, self.stand_since_ns
             self.core.real_cusp_ready = {"stop": dict(stop), "tracker": id(self.core.trackers.get(stop["phase"]))}
         if w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9:

@@ -24,7 +24,11 @@ from forklift_core.control.path_tracking import (
     TrackerConfig,
     TrackingCommand,
 )
-from forklift_core.control.rollout import PrefixResult, leg_prefix_rollout
+from forklift_core.control.rollout import (
+    PrefixResult,
+    leg_prefix_rollout,
+    leg_prefix_steps,
+)
 
 PHASES = ("observe", "transport", "return_home")
 
@@ -240,6 +244,42 @@ def judge(
         trajectory,
         record,
     )
+
+
+NEXT_LEG_PREFIX_M = 1.5  # the next leg's part a real truck's stand is judged on
+NEXT_LEG_DT_S = 0.05  # its rollout's step
+
+
+def next_leg_steps(
+    tracker: RearAxlePathTracker,
+    rear,
+    sample_free: Callable[[tuple], bool],
+    stall: StallConfig = DEFAULT_STALL,
+):
+    """Whether the leg after the one the truck stands at the end of can be driven from ``rear``: the
+    tracker's own steering brings its first ``NEXT_LEG_PREFIX_M`` (or the whole leg) back to where it
+    goes from the planned cusp (``prefix_converged``), and ``sample_free`` holds along that way. A
+    generator, one tracker update or one sample a step, so a control loop spreads it over the ticks of
+    the stand; it returns ``(why not or None, the way's poses)``."""
+    path = tracker.path_arrays()
+    config, leg = tracker.config, tracker.leg_index + 1
+    how = {"start_leg": leg, "prefix_m": NEXT_LEG_PREFIX_M, "dt_s": NEXT_LEG_DT_S}
+    run = yield from leg_prefix_steps(
+        *path, config, np.asarray(rear, dtype=float), **how
+    )
+    reference = run
+    if run.status == "prefix":
+        reference = yield from leg_prefix_steps(
+            *path, config, path[0][tracker.leg_end_index], **how
+        )
+    way = thin(run.trajectory, stall.step_m)
+    if not prefix_converged(run, reference, lambda goal: False, stall):
+        return f"steering:{run.failure or run.status}", way
+    for pose in way:
+        if not sample_free(tuple(float(v) for v in pose)):
+            return "collision", way
+        yield
+    return None, way
 
 
 @dataclass
@@ -607,6 +647,7 @@ __all__ = [
     "TickResult",
     "cusp_tolerances",
     "judge",
+    "next_leg_steps",
     "pose_bounds",
     "prefix_converged",
     "thin",

@@ -1693,8 +1693,9 @@ class MissionCore:
         else:
             limit_ = LIFT_PLAN.stage_timing(plan_.pick_command_m,
                                             float(self.settings["lift_rate_mps"])).motion_limit_s
-        if self.commands.work_elapsed(ms.phase_started, t) > limit_:
-            self._raised_fail(t, "raise_timeout", measured_)
+        over_ = self._lift_over(ms.phase_started, t, limit_)
+        if over_ is not None:
+            self._raised_fail(t, "raise_timeout" if over_ == "timeout" else "raise_slam_stale", measured_)
         return True
 
     REAL_LIFT_RAMP_S = 4.5  # the real lift and lower gates open this far into the stage (lift_and_timers)
@@ -1854,6 +1855,7 @@ class MissionCore:
                 st_["tips_outside_face_m"] = float(hooks.tips_outside_face_m())
             verdict_ = self._operator_gate(t, "withdrawn", self._operator_reached("withdrawn"))
             hooks.require(verdict_ != "timeout", "The truck did not stand after the withdraw")
+            hooks.require(verdict_ != "slam_stale", "SLAM position too old: the lift was held for it")
             if verdict_ == "reject":
                 hooks.require(False, "Forks are not out (operator)")
             if verdict_ == "confirm":
@@ -1871,8 +1873,9 @@ class MissionCore:
                 drive_.again()
             if not (abs(float(ms.lift_command)) <= 1e-9 and self._real_lift_down(measured_)):
                 limit_ = self.REAL_LIFT_RAMP_S + self.LIFT_REACH_LIMIT_S + self._lift_drive_extra_s()
-                if self.commands.work_elapsed(st_["lowering_s"], t) > limit_:
-                    self._raised_fail(t, "settle_timeout", measured_)
+                over_ = self._lift_over(st_["lowering_s"], t, limit_)
+                if over_ is not None:
+                    self._raised_fail(t, "settle_timeout" if over_ == "timeout" else "settle_slam_stale", measured_)
                 return False
             st_["down_s"] = float(t)
             if slam is not None and slam["tracker"].mode == "holding":
@@ -2084,6 +2087,7 @@ class MissionCore:
                     self._lift_residual_note(t, mode_)
                 verdict_ = self._operator_gate(t, "lifted", self._operator_reached("lifted", t))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
+                hooks.require(verdict_ != "slam_stale", "SLAM position too old: the lift was held for it")
                 if verdict_ == "confirm":
                     self._lift_accept(t, mode_)
                 if verdict_ == "reject":
@@ -2104,6 +2108,7 @@ class MissionCore:
             elif self._real_vehicle():
                 verdict_ = self._operator_gate(t, "settled", self._operator_reached("settled"))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
+                hooks.require(verdict_ != "slam_stale", "SLAM position too old: the lift was held for it")
                 if verdict_ == "reject":
                     hooks.require(False, "Pallet did not settle onto destination floor (operator)")
                 elif verdict_ == "confirm" and real_core_:
@@ -4128,7 +4133,9 @@ class MissionCore:
                                   "cusp_pending": bool(tracking.cusp_pending), "failure": tracking.failure,
                                   "speed_mps": float(tracking.speed_mps)}
         if getattr(self, "real_cusp_ready", None) is not None:
-            tracking = self._real_cusp_decide(t, tracking)  # real cusp continue: the loop's measured stand
+            # real cusp continue: the loop's measured stand
+            tracking = (self._real_stand_decide(t, rear, tracking)
+                        if self.real_cusp_ready["stop"]["reason"] == "no_progress" else self._real_cusp_decide(t, tracking))
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
         # Fix A / A' records (cusp_heading_hold): every tracker tick, on the tracker's own
         # result before any rule below rewrites it or replaces the tracker (Codex A' design
@@ -8645,6 +8652,35 @@ class MissionCore:
 
     LIFT_REACH_M = 0.005  # 4d-2b-1: the lift is at its target within this (and a confirmation holds only while so)
     LIFT_REACH_LIMIT_S = 10.0  # 4d-2b-1: the motion stage's limit once the timed ramp is over
+    # PROVISIONAL (lead 2026-12-23): the most the lift may be held in one stage, in all, by waits for a fresh SLAM pose.
+    # They are taken off the reach limit: the lift stood on the loop's order (UBAI 1166550 / 1166552: 38 % and 58 % of the
+    # stage, the lift at its usual 18 mm/s between them, both ended as if it had not reached)
+    LIFT_STALE_LIMIT_S = 30.0
+
+    def lift_stale_tick(self, t: float, held: bool) -> None:
+        """The loop, once a tick after its output: whether this tick was held by a stale SLAM pose (wheels and lift).
+        Kept for the stage running now."""
+        kept = getattr(self, "_lift_stale", None)
+        if kept is None or kept["stage"] != self.ms.phase_started:
+            kept = self._lift_stale = {"stage": self.ms.phase_started, "spans": [], "from": None}
+        if kept["from"] is not None:
+            spans = kept["spans"]
+            if spans and spans[-1][1] == kept["from"]:
+                spans[-1][1] = float(t)
+            else:
+                spans.append([kept["from"], float(t)])
+        kept["from"] = float(t) if held else None
+
+    def _lift_over(self, since: float, t: float, limit_s: float) -> str | None:
+        """``"timeout"``: the lift had ``limit_s`` to move since ``since`` and is not there; ``"slam_stale"``: it was
+        held longer than ``LIFT_STALE_LIMIT_S`` in all for want of a fresh SLAM pose. None: it may go on."""
+        kept = getattr(self, "_lift_stale", None)
+        spans = kept["spans"] if kept is not None and kept["stage"] == self.ms.phase_started else ()
+        whole = self.commands.work_elapsed(since, t)
+        moved = self.commands.work_elapsed(since, t, spans) if spans else whole
+        if moved > limit_s:
+            return "timeout"
+        return "slam_stale" if whole - moved > self.LIFT_STALE_LIMIT_S else None
     # refusal bundle 4 item 3: a raise standing still within LIFT_RESIDUAL_STILL_M over LIFT_RESIDUAL_STILL_S of
     # observed STATEs, above the floor band and away from its target, is the residual mode (a warning and the operator
     # check at that height). Its own names: the raised stages' LIFT_STILL_S (0.2 s) is another rule (Codex r4 P2-1).
@@ -8840,7 +8876,7 @@ class MissionCore:
             if op["motion_since"] is None or op["motion_key"] != key:
                 op["motion_since"], op["motion_key"] = t, key  # (Codex 4d-2b-1 P2-1: never another key's timer)
             limit_ = self.LIFT_REACH_LIMIT_S + self._lift_drive_extra_s()
-            return "timeout" if self.commands.work_elapsed(op["motion_since"], t) > limit_ else "motion"
+            return self._lift_over(op["motion_since"], t, limit_) or "motion"
         op["motion_since"] = op["motion_key"] = None
         if op["request"] is not None and op["request"]["key"] != key and kind == "lifted":
             self._operator_record(t, op["request"], "dropped:precondition")  # bundle 4 item 3: the mode moved on
@@ -9921,6 +9957,72 @@ class MissionCore:
         }
 
     REAL_CUSP_RELEASE_POSITION_M = 0.03  # the cusp's own acceptance, read as a straight line (Codex round 2)
+
+    STAND_STEPS = 12  # of the next leg's check in one control tick
+    STAND_MOVED = 0.005  # m, rad: the stand's pose moved this much: the check starts over
+
+    def _real_stand_decide(self, t: float, rear, tracking):
+        """The real truck stood before a gear change, just outside the tracker's 8 mm window (``no_progress``; HIL
+        31606: 8.0-8.5 mm left, then 5.4 s of stand and replan each): within the cusp's own acceptance (3 cm, 0.05 rad)
+        the next leg starts from where it stands, as at every gear change, once that leg passes its checks from there
+        -- ``next_leg_steps`` (the steering, the other pallets and the field) over the ticks of the stand, then the
+        obstacle map's newest snapshot. Otherwise the stop's own rule replans it as before. Transport and return_home
+        only: never at a pallet (B's stand, C's insert). The row goes to ``state["cusp_releases"]``."""
+        from forklift_core.control import escape as esc
+
+        ready, ms = self.real_cusp_ready, self.ms
+        stop, tracker = ready["stop"], self.trackers.get(ms.phase)
+        if not (getattr(self.options, "real_cusp_stand_release", False) and ms.phase in self.STOP_REPLAN_PHASES
+                and ms.phase == stop["phase"] and tracker is not None and id(tracker) == ready["tracker"]
+                and int(tracker.leg_index) == int(stop["leg"])
+                and int(tracker.leg_end_index) < len(tracker.path_arrays()[0]) - 1):
+            self.real_cusp_ready = self._stand_check = None
+            return tracking
+        bound_m, bound_rad = CUSP_STALL.cusp_tolerances(tracker.config)
+        pose = tuple(float(v) for v in rear)
+        why = None
+        if tracking.status == "failed" or not (tracking.position_error_m <= bound_m
+                                               and abs(tracking.yaw_error_rad) <= bound_rad):
+            why = "errors"
+        else:
+            check = getattr(self, "_stand_check", None)
+            if check is None or check["ready"] is not ready or max(
+                    math.hypot(pose[0] - check["from"][0], pose[1] - check["from"][1]),
+                    abs(math.remainder(pose[2] - check["from"][2], 2.0 * math.pi))) > self.STAND_MOVED:
+                rects = self.cusp_leg_checker()
+                check = self._stand_check = {
+                    "ready": ready, "from": pose, "way": None,
+                    "steps": CUSP_STALL.next_leg_steps(tracker, pose, lambda p: esc.rectangles_sweep_free(rects, [p]))}
+            try:
+                for _ in range(self.STAND_STEPS):
+                    if check["way"] is None:
+                        next(check["steps"])
+            except StopIteration as done:
+                why, check["way"] = done.value
+                if why is None:
+                    return tracking  # the obstacle map on the next tick, alone
+            if check["way"] is None:
+                return tracking
+            if why is None:
+                layer = (self.obstacle or {}).get("layer")
+                _, directions, _ = tracker.path_arrays()
+                after = int(directions[min(tracker.leg_end_index + 1, len(directions) - 1)]) or 1
+                blocked = None if layer is None else layer.next_leg_blocked(
+                    check["way"], current_pose=pose, direction=after, loaded=self.hooks.loaded(),
+                    speed_mps=tracker.config.cruise_speed_mps)
+                why = None if blocked is None else f"obstacle:{blocked}"
+        remaining = float(tracker.leg_remaining_m())
+        if why is None and not tracker.release_cusp(True, within_m=bound_m):
+            why = "remaining"
+        self.real_cusp_ready = self._stand_check = None
+        self.state.setdefault("cusp_releases", []).append({
+            "t": float(t), "phase": ms.phase, "leg": int(stop["leg"]), "stop_t": float(stop["t"]),
+            "reason": stop["reason"], "decision": "released" if why is None else "refused", "why": why,
+            "bound_rad": bound_rad, "bound_m": bound_m, "rear": list(pose),
+            "stop_position_error_m": float(stop["position_error_m"]), "stop_yaw_error_rad": float(stop["yaw_error_rad"]),
+            "decided_position_error_m": float(tracking.position_error_m),
+            "decided_yaw_error_rad": float(tracking.yaw_error_rad), "remaining_m": remaining})
+        return tracking if why is not None else replace(tracking, status="braking", speed_mps=0.0)
 
     def _real_cusp_decide(self, t: float, tracking):
         """Real cusp continue (lead 2026-12-06; docs/plans/2026-12-03-real-full-pipeline.md): the loop asked for a

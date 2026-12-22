@@ -792,6 +792,17 @@ def test_a_restarted_slew_needs_a_finite_speed():
 CUSP = dict(**DOCKING, cusp_position_tolerance_m=0.03, cusp_yaw_tolerance_rad=0.05, cusp_brake_window_m=0.008)
 
 
+def test_a_stand_short_of_the_window_is_released_only_within_the_callers_bound():
+    tracker = RearAxlePathTracker(*CUSP_PATH, TrackerConfig(**CUSP))
+    for x in np.arange(0.0, 0.9911, 0.003):
+        tracker.update([x, 0.0, 0.0], 0.1, 0.02)
+    tracker.update([0.9915, 0.0, 0.0], 0.0, 0.02)  # HIL 31606: 8.5 mm left, the window 8.0 mm
+    assert tracker.leg_index == 0 and 0.008 < tracker.leg_remaining_m() < 0.009
+    assert not tracker.release_cusp(True) and not tracker.release_cusp(True, within_m=0.0082)
+    assert not tracker.release_cusp(False, within_m=0.03) and tracker.leg_index == 0
+    assert tracker.release_cusp(True, within_m=0.03) and tracker.leg_index == 1
+
+
 def test_an_offset_stop_beyond_the_cusp_tolerance_stalls_and_release_cusp_starts_the_next_leg():
     tracker = RearAxlePathTracker(*CUSP_PATH, TrackerConfig(**CUSP))
     commands = drive_past_cusp_off_line(tracker, lateral=0.04, yaw=0.01)
