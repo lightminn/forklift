@@ -477,7 +477,7 @@ class Explorer:
         a = np.linspace(-math.pi, math.pi, cfg.view_rays, endpoint=False)
         if yaw is not None:
             for lo, hi in cfg.blind_rad:
-                a = a[np.mod(a - yaw - lo, 2 * math.pi) > hi - lo]
+                a = a[np.mod(a - yaw - lo + 1e-9, 2 * math.pi) > hi - lo + 2e-9]  # both ends hidden, rounding or not
         px = x + np.cos(a)[:, None] * t[None, :]
         py = y + np.sin(a)[:, None] * t[None, :]
         ix, iy = self.map.cell(px, py)
@@ -611,8 +611,10 @@ class Explorer:
         grid = self.planning_grid(states)
         checker = make_checker((), self.footprint, self.bounds, grid)
         cands, stood = [], set()  # stood: the clusters with their standing places offered
+        groups: dict = {}  # frontiers whose centroids fall on one key are one cluster: tried, failed and parked together
         for m in clusters:
             key = self._key(m)
+            groups.setdefault(key, []).append(m)
             c = (self.map.x0 + (m[:, 0].mean() + 0.5) * cfg.resolution_m,
                  self.map.y0 + (m[:, 1].mean() + 0.5) * cfg.resolution_m)
             for k in range(cfg.bearings):
@@ -632,26 +634,31 @@ class Explorer:
                         hit = self._score(states, rear, (gx, gy, yaw), gain_rear)
                         if hit is not None:
                             cands.append((hit[0], key, (gx, gy, yaw), hit[1]))
+        for key, ms in groups.items():
             ring = [g for _, k_, g, _ in cands if k_ == key]
             if all(self._goal_key(g) in self.tried_goals.get(key, ()) for g in ring):
                 # none on the ring, or none a plan reaches: from where the truck can stand
                 stood.add(key)
-                cands += self._stands(states, rear, m, checker)
+                cands += self._stands(states, rear, np.concatenate(ms), checker)
         cands.sort(key=lambda r: -r[0])
         offered = {key for _, key, _, _ in cands}
         tried: dict = {}
         plans = 0
+        planned: dict = {}  # the lattice is one for all clusters: a pose offered by two is planned once a decision
         untried_left = False
         exhausted: list = []  # clusters whose every candidate has now been planned without a leg
         for key in dict.fromkeys(k for _, k, _, _ in cands):  # clusters in their best candidate's order
             done = self.tried_goals.setdefault(key, set())
             mine = [c for c in cands if c[1] == key and self._goal_key(c[2]) not in done]
             for score, _, goal, gain in mine[:cfg.max_plans_per_cluster]:
-                if plans >= cfg.max_plans:
-                    break
-                plans += 1
+                same = tuple(round(v, 6) for v in goal)
+                if same not in planned:
+                    if plans >= cfg.max_plans:
+                        break
+                    plans += 1
+                    planned[same] = self._plan(rear, goal, grid)
                 done.add(self._goal_key(goal))  # the next decision goes on with the candidates after it (P2-1)
-                plan = self._plan(rear, goal, grid)
+                plan = planned[same]
                 if plan.success and (plan.length_m < cfg.min_leg_m or len(plan.poses) < 2):
                     tried.setdefault(key, []).append("zero_length")  # a stand-in-place answer is no leg
                     continue
@@ -677,8 +684,7 @@ class Explorer:
                 exhausted.append(key)
         # nothing planned this time. A cluster with no candidate, or whose every candidate has now been planned
         # without a leg, counts one failure (and starts its candidates over); one with candidates left does not.
-        for m in clusters:
-            key = self._key(m)
+        for key in groups:
             if key not in offered:
                 self._fail(key, "no_candidate", free_now)
             elif key in exhausted and key not in self.budget_limited:
@@ -688,7 +694,7 @@ class Explorer:
                     # -- the region is gone at the next decision (Codex PR-4d r1 P2-6)
                     continue
                 self._fail(key, "plan_failed", free_now)
-        limited = self.budget_limited & {self._key(m) for m in clusters}
+        limited = self.budget_limited & set(groups)
         if limited and not untried_left and not self._held_now:
             # (a detour round the permit's region past the budget does not end the exploring: the next decision,
             # without it, plans again -- Codex PR-4d r2 P2-5)
