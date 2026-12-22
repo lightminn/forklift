@@ -35,6 +35,7 @@ from forklift_core.live.teleop_lift import (
     LIFT_AFTER_WHEELS_S, LIFT_JOG_HI_M, LIFT_JOG_LO_M, OPEN_LOOP, LiftStep, TeleopLiftJog,
 )
 from forklift_core.live.teleop_parts import MISSING, OK, MtTracker, TeleopParts
+from forklift_core.live.wheel_assist import WheelAssist
 
 SCHEMA = "teleop_bridge/1"
 STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
@@ -1032,6 +1033,11 @@ class TeleopBridge:
         self._duty_over_warned: tuple | None = None  # the arming (boot-free arm_gen) already warned
         self._sent_tops: list[tuple[int, float]] = []  # (host ns, largest |wheel target|) of the DRIVEs sent
         self.mt = MtTracker(parts.config) if self.degrade else None
+        # a wheel that falls behind while the goto client drives open loop gets a little more duty
+        # (docs/plans/2026-12-23-wheel-stall-assist.md)
+        self.assist = None if not self.degrade else WheelAssist(
+            kff=self.kff, radius_m=params.radius_m, counts_per_rev=params.counts_per_rev,
+            duty_sign=parts.config.duty_sign)
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False, "lidar": False}
         # hardware-day review item 6: R1/L1 lift on the real truck, DEGRADE sessions only (teleop_lift.py)
         self.lift_jog = TeleopLiftJog(*lift_ends) if self.degrade else None
@@ -1131,6 +1137,7 @@ class TeleopBridge:
         if self.mt is not None:
             self._board_duty(st)
             self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
+            self.assist.on_state(st)
             if st.mode == Mode.ARMED and st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
                 self._lift_cut = (st.boot_id, st.arm_gen)  # the firmware keeps the axis cut for this arming (1.3)
         if self.lift_jog is not None:
@@ -1606,6 +1613,40 @@ class TeleopBridge:
                 "direction_evidence": list(self.parts.direction_evidence),
                 "raw_zero": {"steering": kth_raw_zero(self.samples, 0), "lift": kth_raw_zero(self.samples, 1)}}
 
+    def _wheel_held(self, rec: dict, for_s: float = 0.0) -> bool:
+        """While the goto client drives open loop: a wheel stands under its duty with a held-up motor's current --
+        not an encoder that does not read (that wheel turns, and draws a turning motor's)."""
+        if not self.strict or self.assist is None:
+            return False
+        held = [i for i in self.assist.stalled() if self.assist.stood_s(i) >= for_s - 1e-9]
+        if held:
+            rec["wheel_stalled"] = {"wheels": ["LR"[i] for i in held], **(self.assist.view() or {})}
+        return bool(held)
+
+    def _assisted(self, now_ns: int, drive, rec: dict):
+        """(the DRIVE with the slow wheels' added duty, the axle speed that much duty stands for): within this
+        cycle's permit and the duty cap, so the board never gets more than a command they allow would give it."""
+        speed = float(drive.speed_mps)
+        if self.assist is None or not self.strict or not speed:
+            if self.assist is not None:
+                self.assist.reset()
+            return drive, speed
+        rates = drive.wheel_rates_rad_s
+        top = max(abs(float(w)) for w in rates)
+        ceiling = self._wheel_cap(1 if speed > 0 else -1, self.kin.held_curvature(drive.steering_rad) or 0.0)
+        lim = self._teleop_cap_mps(1 if speed > 0 else -1)
+        if self._perm_lim is not None:
+            lim = min(lim, self._perm_lim)
+        fastest = top * lim / abs(speed)  # the outer wheel at the permitted speed on this turn
+        ceiling = min(ceiling, fastest, self.assist.free_ceiling(fastest))
+        out = self.assist.step(now_ns, rates, ceiling)
+        view = self.assist.view()
+        if view is not None:
+            rec["wheel_assist"] = view
+        if out == tuple(float(w) for w in rates):
+            return drive, speed
+        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, max(abs(w) for w in out) / top)
+
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""
         a = self.arbiter
@@ -1731,7 +1772,11 @@ class TeleopBridge:
         st_now = self.host.state
         mcu_stopping = st_now is not None and st_now.mode == Mode.STOPPING
         if was_driving and not reading.speed.valid and not self._unmeasured(reading) and not mcu_stopping:
-            self._stop(now_ns, "speed_invalid", rec)
+            self._stop(now_ns, "wheel_stalled" if self._wheel_held(rec) else "speed_invalid", rec)
+            self._urgent = True
+        elif was_driving and self.strict and self._wheel_held(rec, self.parts.config.goto_still_s) and not mcu_stopping:
+            # no way made for the still-wheel time though the counts tremble (their every change restarts the MT's)
+            self._stop(now_ns, "wheel_stalled", rec)
             self._urgent = True
         elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps \
                 and (not self.degrade or self.mt.measured()):
@@ -2467,6 +2512,7 @@ class TeleopBridge:
             expires = now_ns + OUT_LIFE_NS if self.arbiter.lease is None else self._deadline_ns(now_ns, False)
             if expires <= now_ns:
                 return 0.0  # no lease life left: no frame at all (the MCU's own expiry stops it)
+        drive, reach = self._assisted(now_ns, drive, rec)  # reach: the axle speed its duty stands for (the gate's)
         lift_m, lift_mode = (0.0, "keep") if lift is None else (lift.lift_m, lift.mode)
         cmd = self.port.make_command(now_ns, expires, drive, q_cmd, lift_m, lift_mode)
         res = self.port.command(cmd, now_ns)
@@ -2493,8 +2539,8 @@ class TeleopBridge:
         self._made_under = (a.control_gen, a.arm_gen, a.armed)
         if speed != 0.0:
             self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s),
-                                       abs(float(speed))))
-        self._made_all.append((self.host.last_queued, self._made_under, float(speed),
+                                       abs(reach)))
+        self._made_all.append((self.host.last_queued, self._made_under, reach,
                                max(abs(float(w)) for w in drive.wheel_rates_rad_s), self.kin.held_curvature(q_cmd) or 0.0))
         self._out_moving = speed != 0.0
         if speed != 0.0:

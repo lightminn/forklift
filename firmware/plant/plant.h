@@ -47,6 +47,11 @@ typedef struct {
     /* the steering drive's dry friction (host model only, 0 = none), duty: [0] holds a motion up (left), [1] down --
        duty inside it moves nothing, beyond it the rest does; x steer_fric_roll while the wheels roll */
     double steer_fric[2], steer_fric_roll;
+    /* the drive wheels under load (host model only, wheel_load false = the plain first-order wheels): duty that friction
+       takes from a turning wheel, and more of it (wheel_extra) from load_at to load_at + load_len of the wheels' mean
+       travel (rad). A wheel standing starts only over PLANT_WHEEL_STATIC x that; the motor's current is read by the ADC */
+    bool wheel_load;
+    double wheel_run[2], wheel_extra[2], load_at, load_len, wheel_travel, wheel_amps[2], amps_to_raw;
     int enc_flip; /* wheel whose counts run against its motion, -1 none */
     int enc_frozen; /* wheel whose counts never move (no encoder fitted), -1 none */
     uint8_t regs[DRIVE_CH_COUNT][PLANT_DRV_REGS];
@@ -62,6 +67,11 @@ typedef struct {
 double plant_link_branch(const plant *p, int b, double q);
 
 #define PLANT_WHEEL_TAU_S 0.05
+/* the truck's drive motors as its record of 2026-12-22 has them (docs/plans/2026-12-23-wheel-stall-assist.md): the duty
+   a wheel's speed takes (per rad/s) and the current of the duty left over (A per duty) */
+#define PLANT_WHEEL_BACK_DUTY 0.065
+#define PLANT_WHEEL_A_PER_DUTY 35.6
+#define PLANT_WHEEL_STATIC 1.1
 #define PLANT_STEER_RAD_S_PER_DUTY 1.0
 #define PLANT_ROLL_RAD_S 0.1 /* the wheels' mean speed over this rolls (steer_fric_roll) */
 #define PLANT_LIFT_M_S_PER_DUTY 0.1
