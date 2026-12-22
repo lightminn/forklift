@@ -644,10 +644,10 @@ def test_lease_taken_right_after_the_arrival(run, tmp_path):  # noqa: F811
 
 @pytest.mark.slow
 def test_lease_taken_and_given_back_right_after_the_arrival(run, tmp_path):  # noqa: F811
-    """Not aligned either: it gets the lease, on a control generation that is not the one the bridge ended the drive with.
-    Refused for any other reason the run has not shown that, and fails."""
+    """Not aligned either: refused while the other still has it, or on a control generation that is not the one the bridge
+    ended the drive with -- which of the two is a matter of milliseconds here (the second alone: test_hwday_pallet_go.py)."""
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=lambda job: take_the_lease(job, False))
-    judge(a, cam, job, "out", why=CAME_BETWEEN)
+    judge(a, cam, job, "out", why=f"{HELD}|{CAME_BETWEEN}")
     assert [m["ended"]["end"] for m in job.rows() if m["e"] == "goto_ended"] == ["arrived"]
     assert not cam.asked and _moved_from(a["truth_path"], job.at)[0] < 0.01
 
