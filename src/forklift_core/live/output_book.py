@@ -36,6 +36,7 @@ class Frame:
     queued_ns: int = 0
     written_ns: int | None = None
     confirmed_ns: int | None = None
+    asks_steer: bool = True  # False: a DRIVE that keeps the steering where it was (with the measured play table)
 
 
 @dataclass

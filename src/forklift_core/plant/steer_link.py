@@ -34,9 +34,10 @@ class SteerLink:
 
     def __post_init__(self):
         for b in (self.up, self.down):
-            if (b.ndim != 2 or b.shape[1] != 2 or not 2 <= len(b) <= 8 or not np.all(np.diff(b[:, 0]) > 0)
+            if (b.ndim != 2 or b.shape[1] != 2 or not 2 <= len(b) <= 8 or not np.all(np.isfinite(b))
+                    or not np.all(np.diff(b[:, 0]) > 0)
                     or not np.all(np.diff(b[:, 1]) > 0)):
-                raise ValueError("steer link: each branch 2-8 points (q, wheel), q and wheel strictly increasing")
+                raise ValueError("steer link: each branch 2-8 finite points (q, wheel), q and wheel strictly increasing")
         # over the mechanism, the end slopes' continuations included: the difference of two piecewise-linear branches
         # is piecewise linear, so its knots (both branches') and the range's ends decide it exactly (Codex A r2 P2-3)
         for q in check_points(self.up, self.down):
@@ -83,14 +84,18 @@ def middle(link: SteerLink, q: float) -> float:
 def wheel_curvature_band(link: SteerLink, q: float, wheelbase_m: float) -> tuple[float, float]:
     """The curvatures the wheels may hold at the motor angle q: both branches, widened by the table's uncertainty
     (GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD) -- what the strict permit's arcs must cover (plan D6, Codex BC r1 P1-4)."""
-    ks = [math.tan(w * g + o) / wheelbase_m for b in (0, 1) for w in (link.branch(b, q),)
+    ks = [math.tan(link.branch(b, q) * g + o) / wheelbase_m for b in (0, 1)
           for g in (1.0 - GAIN_UNCERTAINTY, 1.0 + GAIN_UNCERTAINTY) for o in (-OFFSET_UNCERTAINTY_RAD, OFFSET_UNCERTAINTY_RAD)]
     return min(ks), max(ks)
 
 
 def load(path: Path | str = DEFAULT_PATH, use: str | None = None) -> SteerLink:
     """The table the file's ``use`` names; ``use`` given: that one whatever the file says (a test's loose truck)."""
-    doc = yaml.safe_load(Path(path).read_text())
+    return from_doc(yaml.safe_load(Path(path).read_text()), use)
+
+
+def from_doc(doc: dict, use: str | None = None) -> SteerLink:
+    """``load`` on a file already read."""
     if doc.get("unit") != "deg":
         raise ValueError("steer link: unit must be deg")
     use = doc.get("use", "loose") if use is None else use

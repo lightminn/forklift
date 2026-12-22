@@ -145,6 +145,10 @@ class StandingMatcher:
         stand put together do not count their information several times (Codex r1 P2-1)."""
         return points[self._first(points)] if len(points) else points
 
+    def look_points(self, scans) -> np.ndarray:
+        """A look's points as the match takes them: the rear-axle frame, thinned."""
+        return self._thin(self.rear_points(scans))
+
     def _share_by_wall(self, live: np.ndarray, pose: tuple, normals, nearest) -> float:
         """The share of a look's points on the reference's surfaces (``count_by_wall``)."""
         if not len(live):

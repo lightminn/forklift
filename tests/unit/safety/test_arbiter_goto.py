@@ -123,6 +123,16 @@ def test_a_stop_ends_the_goto_handover_and_takes_the_goto_lease_away():
     assert lease(a, "page", 0.7, "L3")
 
 
+def test_showing_where_the_truck_is_takes_the_lease_as_setting_a_goal_does():
+    a, g = wired()
+    lid = lease(a, "page")
+    a.connect("other", 0.0)
+    assert a.handle("other", {"t": "goto_place", "request_id": "X", "session_epoch": EPOCH, "lease_id": "nope",
+                              "control_gen": a.control_gen}, 0.1)["t"] == "reject"
+    assert leased(a, "page", lid, "goto_place", "P1", 0.1, place_id="p1", pose=[1.0, 2.0, 0.0])["t"] == "ack"
+    assert g.calls == [("goto_place", "page")]
+
+
 def test_with_the_flag_off_a_teleop_session_is_identical_whatever_goto_messages_arrive():
     """The lead's pin (PR-BC): ``goto_requests`` off, a teleop session -- lease, TELEOP, arm, commands, their expiry,
     a STOP, the release -- gives the same replies, events and state step by step whether or not goto_set /

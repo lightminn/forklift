@@ -55,7 +55,7 @@ FAULT_CLEAR_LEASED = ("fault_clear",)
 # ArbiterConfig.goto_requests (drive-to-spot plan D5; off: not reliable -- no answer): the page's goto_set is leased;
 # the goto client's localize and status reports are not (it reports before it holds the lease) -- ``goto_request``
 # judges who sent them. ``goto_watch`` (the pressing page's keep-alive) is a latest-value message.
-GOTO_LEASED = ("goto_set",)
+GOTO_LEASED = ("goto_set", "goto_place")  # goto_place: the operator shows where the truck stands on the map (D8)
 GOTO_UNLEASED = ("goto_localize", "goto_status")
 GOTO_COMMAND_MAX_AGE_S = 0.30  # plan D5: a goto lease's commands live this long (the operator's own stay as set)
 PARTS = ("steering", "lift", "mt_left", "mt_right", "lidar")  # lidar: hardware-day review item 20, host side at once
@@ -586,6 +586,9 @@ class Arbiter:
 
     def _on_goto_set(self, client_id, request_id, msg, now_mono):
         return self._goto("goto_set", client_id, request_id, msg, now_mono)
+
+    def _on_goto_place(self, client_id, request_id, msg, now_mono):
+        return self._goto("goto_place", client_id, request_id, msg, now_mono)
 
     def _on_goto_localize(self, client_id, request_id, msg, now_mono):
         return self._goto("goto_localize", client_id, request_id, msg, now_mono)

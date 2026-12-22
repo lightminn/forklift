@@ -1203,10 +1203,10 @@ def test_the_final_checks_lower_permit_cuts_the_faster_drives_pending(monkeypatc
     final = {"on": False}  # only the final check (at the steering submitted) sees the lower permit
     orig, real = r.bridge._permit, rt.output_direction_check  # noqa: SLF001
 
-    def check(fn, sp, req, out, cmd):
+    def check(fn, sp, req, out, cmd, **kw):
         final["on"] = True
         try:
-            return real(fn, sp, req, math.copysign(min(abs(out), slow), out), cmd)
+            return real(fn, sp, req, math.copysign(min(abs(out), slow), out), cmd, **kw)
         finally:
             final["on"] = False
     monkeypatch.setattr(r.bridge, "_permit", lambda c, d, v: (lim, "ok") if final["on"] else orig(c, d, v))

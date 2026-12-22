@@ -8539,6 +8539,7 @@ class MissionCore:
         the gate is ``real_play_gate``'s."""
         q = float(np.asarray(actual_steering, dtype=float)[0])  # the model is fed on the STATE path (odometry_step)
         self._play_presteer_t = None  # set again below on a presteer tick only
+        self.steer_asked = None
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
         if self.ms.phase == "insert":
@@ -8549,7 +8550,7 @@ class MissionCore:
                 if getattr(self, "_play_unknown_warned", None) != key:
                     self._play_unknown_warned = key
                     self.hooks.warn(t, "play_side_unknown", {"phase": self.ms.phase, "motor_rad": q})
-            return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
+            return self._real_play_motor(t, play, target_steering, q)
         # docs/plans/2026-12-11-real-blocked-escape.md section 8 (Codex r5 P2): the backoff's standing steer (its request
         # zeroed) learns an unknown contact side with the same presteer first -- a turn to the prefix shorter than the
         # play would never show it
@@ -8567,7 +8568,16 @@ class MissionCore:
                 self._play_presteer_t = t
                 target = play.settle_target(float(np.asarray(target_steering, dtype=float)[0]))
                 return np.array([play.motor_target(target, q)])
-        return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
+        return self._real_play_motor(t, play, target_steering, q)
+
+    def _real_play_motor(self, t: float, play, target_steering, q: float):
+        """The motor's target for the wheels' (steering-map angles), kept with it for the tick's record
+        (``steer_asked``; None on a held tick, docs/plans/2026-12-22-operating-link-play.md 2a)."""
+        target = float(np.asarray(target_steering, dtype=float)[0])
+        motor = play.motor_target(target, q)
+        self.steer_asked = {"t": t, "target_rad": target, "motor_rad": float(motor),
+                            "moves": float(motor) != q}
+        return np.array([motor])
 
     def real_play_gate(self, t: float, requested_speed: float) -> bool:
         """The partial-use gate (lead 2026-12-12), asked by the real loop before the tick's drive permission so the
@@ -8577,8 +8587,8 @@ class MissionCore:
         another condition than the gate holds and the standstill is not yet confirmed -- the loop holds the wheels at
         zero until it is, so no first DRIVE of a new direction or load inherits the old setting (Codex PR-1b r1 P2)."""
         play = getattr(self.kinematics, "play", None)
-        if play is None or requested_speed == 0.0:
-            return False
+        if play is None or requested_speed == 0.0 or getattr(play, "everywhere", False):
+            return False  # the measured table (``link_play``) knows no segment: nothing to wait for
         direction, loaded = (1 if requested_speed > 0 else -1), bool(self.hooks.loaded())
         standing = getattr(self.hooks, "play_standing", None)
         if standing is None or not standing():
@@ -8592,7 +8602,11 @@ class MissionCore:
     def _real_play_applies(self) -> bool:
         """Path following outside the pocket check (D4) -- and, where the docking follows the SLAM to its end, its
         straight and the insert too: steered there through the bare play, an exact entry still left the tips 24 mm off
-        (docs/plans/2026-12-17-insert-follow-slam.md)."""
+        (docs/plans/2026-12-17-insert-follow-slam.md). The measured table: everywhere but a scene replan's standing
+        presteer (docs/plans/2026-12-22-operating-link-play.md)."""
+        if getattr(getattr(self.kinematics, "play", None), "everywhere", False):
+            replan = getattr(self, "scene_replan", None)
+            return not (replan is not None and replan.active())
         follows = self.ms.phase in ("approach", "insert") and self.docking_follows_slam()
         if not self._steer_play_applies(insert=follows):
             return False

@@ -57,6 +57,22 @@ def test_each_required_value_missing_or_wrong_refuses(over, why):
     assert why in refusal(options(**over))
 
 
+def test_with_a_table_the_plan_may_keep_below_the_tracker_but_never_above():
+    """docs/plans/2026-12-22-operating-link-play.md 2a: the plan keeps to what the table surely reaches, the tracker to
+    AUTO's range; without a table all four are one as before."""
+    from forklift_core.plant import steer_link
+
+    linked = RealKinematics(KIN.cfg, link=steer_link.load())
+    low, far = SimpleNamespace(curvature_limit_inv_m=0.8 * CAP), SimpleNamespace(curvature_limit_inv_m=1.1 * CAP)
+    plan = {"planner_config": low, "travel_config": low}
+    assert refusal(options(kinematics=linked, **plan), preview=0.8 * CAP) == []
+    assert any(r.startswith("curvature_caps_differ:") for r in refusal(options(**plan), preview=0.8 * CAP))
+    for over, kw in (({"planner_config": low}, {}), (plan, {}), (plan, {"preview": 0.8 * CAP, "tracker": 0.7 * CAP})):
+        assert any(r.startswith("curvature_caps_differ:") for r in refusal(options(kinematics=linked, **over), **kw)), kw
+    over = options(kinematics=linked, planner_config=far, travel_config=far)
+    assert any(r.startswith("curvature_beyond_steering:") for r in refusal(over, tracker=1.1 * CAP, preview=1.1 * CAP))
+
+
 def test_full_transport_is_the_stop_at_lift_off_and_refused_unless_the_run_allows_it():
     """Transport plan PR-a 1: S10's stop at the carry height is set in one place (``stop_at_lift``, default on); off
     -- the full transport mission -- is refused until the caller allows it (the HIL run before PR-c)."""
