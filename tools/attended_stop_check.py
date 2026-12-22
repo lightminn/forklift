@@ -31,6 +31,7 @@ from forklift_core.live import attended_stop  # noqa: E402
 NAMES = {"console_stop": "콘솔 정지", "command_loss": "명령 끊김(USB 뽑기)", "power_cut": "주 전원 끄기"}
 NOT_COUNTED = {"released": "R2 를 놓은 뒤에 눌러 세지 않음 — R2 를 누른 채 STOP 을 다시",
                "board_gave_up": "보드가 STOP 이 아니라 명령이 끊겨 스스로 선 것이라 세지 않음 — 명령이 이어질 때 STOP 을 다시",
+               "stop_pressed": "선을 뽑기 바로 전에 STOP 을 눌러 무엇이 세웠는지 알 수 없어 세지 않음 — STOP 을 누르지 말고 다시 뽑기",
                "stood": "꺼지기 전에 차가 이미 서 있어 세지 않음 — 굴러가는 중에 다시"}
 OLD = {"old": f"셋 가운데 하나가 {attended_stop.MAX_AGE_S / 3600:.0f} 시간보다 오래됐거나 시각이 앞섬 — 그것을 다시 합니다"}
 WHY = {"too_far": "너무 멀리 감(10 cm)", "moved_again": "선 뒤 다시 움직임", "not_stopped": "선 모습이 기록에 없음",

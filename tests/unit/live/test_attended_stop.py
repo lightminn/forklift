@@ -200,6 +200,33 @@ def test_one_stop_is_not_both_the_consoles_and_the_lost_commands(silent):
     assert [g["why"] for g in out["not_counted"]] == ["board_gave_up"]
 
 
+@pytest.mark.parametrize("disconnected", [True, False])
+@pytest.mark.parametrize("states_before", [0, 2])
+@pytest.mark.parametrize("flags, counted", [(["LIFT_SENSOR_INVALID"], False),
+                                            (["COMMAND_TIMEOUT", "LIFT_SENSOR_INVALID"], True)])
+def test_a_stop_pressed_just_before_the_pull_leaves_no_lost_command(disconnected, states_before, flags, counted):
+    """Codex stack r1 P1: the STOP's DISARM reached the board and the cable went before a STATE said so. The board keeps
+    COMMAND_TIMEOUT until the next ARM, so without it the command loss was never tried."""
+    rows = usb_pull(disconnected=disconnected, faults=flags)
+    last = [k for k, r in enumerate(rows) if is_state(r) and r["mode"] == "ARMED"][-1 - states_before]
+    press = {**next(r for r in console_stop() if r.get("mode") == "STOPPED"), "now_ns": rows[last]["host_ns"] + 1}
+    rows = rows[:last + 1] + [press] + [{**r, "mode": "STOPPED"} if "now_ns" in r else r for r in rows[last + 1:]]
+    first = console_stop() + shifted(body(rows), 20.0, arm=1) + shifted(body(power_cut()), 60.0, arm=2)
+    out = judge(first, after_power(first), power_cut_stopped=True, usb_pulled=True)
+    assert out["pass"] is counted and out["missing"] == ([] if counted else ["command_loss"])
+    assert [g["why"] for g in out["not_counted"] if g["kind"] == "command_loss"] == ([] if counted else ["stop_pressed"])
+
+
+def test_a_stop_pressed_with_the_cable_already_out_leaves_the_pull():
+    """Nothing reached the board after the link was seen lost: the pull is what stopped it, flag or none."""
+    rows = usb_pull(faults=["LIFT_SENSOR_INVALID"])
+    i = next(k for k, r in enumerate(rows) if "link_events" in r)
+    press = {**next(r for r in console_stop() if r.get("mode") == "STOPPED"), "now_ns": rows[i]["now_ns"] + 1}
+    rows = [r if "now_ns" not in r or r.get("mode") != "STOPPED" else {**r, "mode": "DRIVE"} for r in rows]
+    out = judge(rows[:i + 1] + [press] + rows[i + 1:])
+    assert [e["by"] for e in out["items"]["command_loss"]] == ["usb_lost"] and out["items"]["command_loss"][0]["pass"]
+
+
 @pytest.mark.parametrize("next_state", [{}, {"mode": "DISARMED", "fault_flags": []}])
 def test_a_board_that_stayed_armed_with_the_cable_out_failed(next_state):
     """Codex attended r3-r5 P1: a good loss beside it does not cover it, whatever the STATE after says."""
