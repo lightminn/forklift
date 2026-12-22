@@ -91,7 +91,8 @@ class DriveMap:
         for x, y, yaw, length, width in boxes:
             c, s = math.cos(yaw), math.sin(yaw)
             u, v = (cx - x) * c + (cy - y) * s, (cy - y) * c - (cx - x) * s
-            d[(np.abs(u) <= length / 2 + pad_m + r / 2) & (np.abs(v) <= width / 2 + pad_m + r / 2)] = 100
+            half = r / 2 * (abs(c) + abs(s))  # a turned cell's reach
+            d[(np.abs(u) <= length / 2 + pad_m + half) & (np.abs(v) <= width / 2 + pad_m + half)] = 100
         return replace(self, data=d)
 
     def bounds(self) -> Bounds:

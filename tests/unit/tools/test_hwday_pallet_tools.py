@@ -388,12 +388,23 @@ def test_a_frame_the_near_reader_does_not_read_is_read_by_the_far_one(monkeypatc
         got = real(scene, spec, stage=stage, **k)
         return dataclasses.replace(got, entries=()) if stage == "C" else got
 
-    task = (str(REPO), f.sets["look2"][0], f.scale, f.k)
+    task = (str(REPO), f.sets["look2"][0], f.scale, f.k, True)
     near = pl.one(task)
     assert near["far"] == near["faces"] != []
     monkeypatch.setattr(bd, "read_frame", read)
     got = pl.one(task)
     assert asked == ["C", "B"] and got["faces"] == [] and got["far"][0][0] == pytest.approx(near["faces"][0][0], abs=0.02)
+    asked.clear()
+    assert "far" not in pl.one(task[:4]) and asked == ["C"]  # the console's camera asks for none: one reading as before
+
+
+def test_a_far_look_takes_no_thing_that_reads_as_no_pallet():
+    s = pl.setup(REPO)
+    rows = _far(s, [(1.5, 0.0, 0.0)], [(1.5, 0.0, 0.0)])
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s)
+    for r in rows:
+        r["far"][0][5].append("material_fill")
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s) is None
 
 
 def test_a_far_look_needs_two_frames_that_agree_within_reach():
@@ -404,4 +415,5 @@ def test_a_far_look_needs_two_frames_that_agree_within_reach():
 
 def test_a_near_look_has_a_rough_place_where_the_sure_one_is(look2):
     s, rows = look2
+    rows = [{**r, "far": r["faces"]} for r in rows]
     assert pl.rough(rows, (0.0, 0.0, 0.0), s)["face"] == pytest.approx(pl.judge(rows, (0.0, 0.0, 0.0), s)["face"], abs=0.02)

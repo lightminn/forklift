@@ -10,6 +10,7 @@ the registered spec and the chassis model. A manual tool for supervised hardware
   pallet_look.py --teach "LG RG LT RT"   the pallet stands still, taped (mm): left gap, right gap (pallet's end to the
                                      fork's outside edge), left tip to the face, right tip to the face; the reading is
                                      set to the tape and kept in LOOKS/teach.json for the looks after it
+  pallet_look.py --far               also a rough place of a pallet up to 1.5 m before the lens: to drive toward, never to go in
   pallet_look.py --folder DIR        the same on saved z16_*.png + capture.json (no camera)
 
 LOOKS is ~/hwday_looks unless --out says. The console must not hold the camera (run it with the camera off, or stop it).
@@ -77,9 +78,10 @@ _SETUP = None
 
 
 def one(task):
-    """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor)."""
+    """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor). A true
+    fifth item of the task: also ``far``, the faces the B stage reads where C reads none (a second reading's time)."""
     global _SETUP
-    repo, z16, scale, k = task
+    repo, z16, scale, k, *far = task
     if _SETUP is None:
         _SETUP = setup(Path(repo))
     s = _SETUP
@@ -101,11 +103,11 @@ def one(task):
         return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons)) for e in got.entries
                      if not e.evidence_only and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     read, faces = faces_at("C")
-    far = faces or faces_at("B")[1]  # C reads the pallet from 0.5-0.7 m; B up to 1.5 m, for ``rough`` alone
     on_floor, fl = floor_refit.refit(scene)
     rot, t = np.asarray(on_floor.base_from_optical.rotation, float), np.asarray(on_floor.base_from_optical.translation_m)
     n = rot[2]  # base_link's up in the camera's axes
-    return {"faces": faces, "far": far, "low": (bw.low_points(on_floor) * 1000).round().astype(int).tolist(),
+    more = {"far": faces or faces_at("B")[1]} if far and far[0] else {}  # C reads from 0.5-0.7 m, B up to 1.5 m
+    return {"faces": faces, **more, "low": (bw.low_points(on_floor) * 1000).round().astype(int).tolist(),
             "floor_found": bool(fl.found), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
             "valid": float((z16 > 0).mean())}
@@ -191,12 +193,14 @@ def judge(rows, move, s=None):
 
 def rough(rows, move, s=None):
     """The pallet's rough place from afar ({face, reads, lens_to_face_m, spread_m_m_deg}), any read of it counted, sure or
-    not; None when under two frames with one read agree. To drive toward and look again: ``judge`` alone says go in."""
+    not, but one whose reasons say it is no pallet; None when under two frames with one read agree. To drive toward and look again: ``judge`` alone says go in."""
+    from forklift_core.perception.bundled_decision import NON_PALLET
+
     s = s or _SETUP or setup()
     faces = []
     for r in rows:
         near = [f for f in r.get("far", []) if abs(f[1]) < FAR_SIDE_M and abs(f[2]) < math.radians(30)
-                and 0.0 < f[0] - s["lens_x"] < FAR_LENS_M]
+                and 0.0 < f[0] - s["lens_x"] < FAR_LENS_M and not set(f[5]) & set(NON_PALLET)]
         if len(near) == 1:
             faces.append(moved(move, near[0][:3]))
     if len(faces) < 2:
@@ -341,6 +345,7 @@ def main():
     ap.add_argument("--port", type=int, default=8781)
     ap.add_argument("--teach")
     ap.add_argument("--folder", type=Path)
+    ap.add_argument("--far", action="store_true", help="also the pallet's rough place, to 1.5 m before the lens (up to twice the time)")
     a = ap.parse_args()
     if a.serve and (a.teach or a.folder):
         ap.error("--serve alone")
@@ -360,13 +365,14 @@ def main():
         i, scale = dev["intrinsics"], float(dev["depth_scale_m"])
         k = (float(i["fx"]), float(i["fy"]), float(i["ppx"]), float(i["ppy"]))
         t0 = time.monotonic()
-        rows = list(pool.map(one, [(str(a.repo), z, scale, k) for z, _ in frames]))
+        rows = list(pool.map(one, [(str(a.repo), z, scale, k, a.far) for z, _ in frames]))
         if a.teach:
             move = taught(rows, a.teach, s)
             print(f"맞춤 보정: 앞뒤 {move[0]*1000:+.0f} mm, 좌우 {move[1]*1000:+.0f} mm, 각 {math.degrees(move[2]):+.2f}°")
             kept.write_text(json.dumps({"move": move, "taped": a.teach, "at": time.time()}))
         g = judge(rows, move, s)
-        g["rough"] = rough(rows, move, s)
+        if a.far:
+            g["rough"] = rough(rows, move, s)
         good = [r for r in rows if "rot" in r]
         g.update({"from": begun}, live=a.folder is None, counts=counts, at=time.time(), lines=lines(g),
                  took_s=round(time.monotonic() - t0, 1),
