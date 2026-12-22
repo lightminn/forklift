@@ -293,13 +293,16 @@ def test_a_survey_without_marks_is_a_warning_and_half_a_block_still_none():
     r = report(ok=False, reasons=["fit_not_ok", "site_check_not_ok"])
     r["fit"].update(ok=False, transform=[0.0, 0.0, 0.0])
     none = {"ok": False, "points": 0, "marks": {}, "why": "no_marks", "limits": {"position_m": 0.10, "yaw_rad": 0.0524}}
-    r["site_check"].update(position_max_m=None, yaw_max_rad=None, loo=dict(none), direct=dict(none))
+    r["site_check"].update(points=0, position_max_m=None, yaw_max_rad=None, loo=dict(none), direct=dict(none))
     refusals, warnings = judge(r)
     assert refusals == [] and whats(warnings) == ["fit_not_ok", "site_check_not_ok"]
     # marks named in it: the check of a survey that has them, without its figures (Codex #1094 r1 P2)
     r["site_check"]["loo"]["marks"] = {"mark_1": {"position_m": 0.02, "yaw_rad": 0.01}}
     assert "report_unreadable" in whats(judge(r)[0])
     r["site_check"]["loo"]["marks"] = {}
+    r["site_check"]["points"] = 3
+    assert "report_unreadable" in whats(judge(r)[0])
+    r["site_check"]["points"] = 0
     assert judge(r)[0] == []
     del r["site_check"]["direct"]["why"]
     assert "report_unreadable" in whats(judge(r)[0])
