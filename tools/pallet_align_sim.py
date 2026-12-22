@@ -74,7 +74,7 @@ class Case:
     enc_gain: float = 0.15  # and in proportion (the 12-21 rolls against the gyro: under 0.0013 1/m near straight)
     way_in: str = "closed"  # open: the motor at 0; closed: followed to the near look, then straight on; held: followed
     # all the way in on the encoders' pose since the last look; learned: the motor still, at the angle the truck last
-    # rolled straight at (0 at first): what a straight roll turned by the encoders moves it, always come to from the left
+    # rolled straight at (the table's at first): what a straight roll turned by the encoders moves it, always come to from the left
     lens0: float = 1.50  # m, the lens to the face at the drive-to-spot's goal
     side0: float = 0.15  # m, +- uniform
     yaw0_deg: float = 8.0  # +- uniform
@@ -85,6 +85,7 @@ class Case:
     rounds: int = 5
     watch: float | None = None  # m: on the way in, the room the encoders' pose leaves beside the blades 5 cm on goes
     # under this -- stand, back out the way it came, look and align again
+    near: bool = True  # False: from the stand to the end without the look at the near stand
     near_looks: int = 1  # looks at the near stand, their mean taken
     gap_stop: float = GAP_STOP  # m beside the blades at the near look to go on in
     straights: tuple = (0.80, 0.60, 0.40, 0.20)  # m, the last straight before the stand: the first with a plan
@@ -107,7 +108,9 @@ def _grid():
             for t, kw in truths.items():
                 out.append(Case(f"{link}_{way}{t}", link=link, way_in=way, **kw))
                 one = out[-1]
-                out += [replace(one, name=f"{one.name}_stop20", gap_stop=0.020),
+                out += [replace(one, name=f"{one.name}_nonear", near=False),
+                        replace(one, name=f"{one.name}_nonear_watch15", near=False, watch=0.015),
+                        replace(one, name=f"{one.name}_stop20", gap_stop=0.020),
                         replace(one, name=f"{one.name}_watch10", watch=0.010),
                         replace(one, name=f"{one.name}_stop20_watch15", gap_stop=0.020, watch=0.015),
                         replace(one, name=f"{one.name}_stop25_watch15_looks3", gap_stop=0.025, watch=0.015, near_looks=3)]
@@ -179,7 +182,7 @@ class Run:
         self.pallet = [Rectangle(DEPTH / 2, 0.0, DEPTH, WIDTH, 0.0)]
         self.k = min(ALIGN_CAP_K, self.truck.achievable_k())
         self.push, self.stick, self.dir, self.v_cmd = SteerPush(), 0.0, 0, 0.0
-        self.q0 = 0.0
+        self.q0 = sl.inverse(self.truck.link.down, 0.0)  # the table's own straight from the left, until a roll says
         self.t = self.driven = self.back = 0.0
         self.worst: float | None = None
         self.log: list = []
@@ -218,12 +221,13 @@ class Run:
         self.steer(self.q0, tol=0.7)
 
     def learn(self, x0, yaw0):
-        """After a roll with the motor still: the encoders' turn over it, taken back to a motor angle (the link's own
-        slope there about a half)."""
+        """After a roll with the motor still: the encoders' turn over it, taken back to a motor angle by the client's table's
+        slope there (come to from the left)."""
         gone = self.truck.believed[0] - x0
         if self.c.way_in == "learned" and abs(gone) >= 0.10:
-            k = gl.wrap(self.truck.believed[2] - yaw0) / gone
-            self.q0 = max(-math.radians(6.0), min(math.radians(6.0), self.truck.q - math.atan(k * gl.WHEELBASE_M) / 0.5))
+            k, link, q = gl.wrap(self.truck.believed[2] - yaw0) / gone, self.truck.link, self.truck.q
+            slope = (link.branch(1, q + 0.02) - link.branch(1, q - 0.02)) / 0.04
+            self.q0 = max(-math.radians(6.0), min(math.radians(6.0), self.truck.q - math.atan(k * gl.WHEELBASE_M) / slope))
 
     def steer(self, q, tol=1.0):
         self.push = SteerPush()  # a new leg's
@@ -374,7 +378,7 @@ class Run:
                 p = self.truck.believed = list(np.mean(seen, 0))
                 gap = way_in_gap(p)
             if tip <= STAND_MAX_TIP_M and gap >= (self.c.gap_stop if tip <= NEAR_TIP_M + 0.05 else GAP_GO):
-                deep = tip <= NEAR_TIP_M + 0.05
+                deep = tip <= NEAR_TIP_M + 0.05 or not self.c.near
                 how = self.go_in(-INSERT if deep else NEAR_TIP_M)
                 if how == "closing":
                     outs += 1
