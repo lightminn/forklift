@@ -301,14 +301,14 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
     and the start -- the first seed -- was taken for the truth with the survey's free cells of the wrong place."""
     import asyncio
 
-    from room_sim import FOOTPRINT, LIDAR_X_M
+    from room_sim import FOOTPRINT, MOUNT
 
     from forklift_core.survey import goto as G
     from forklift_core.survey.standing_match import StandingMatcher
 
     rm = _two_bays()
     dmap = G.DriveMap(np.where(rm.occ.T, 100, 0).astype(np.int8), (rm.x0, rm.y0, 0.0), rm.res, (-2, 4, -1.8, 5.8), "s")
-    m = StandingMatcher(FOOTPRINT, (LIDAR_X_M, 0.0, 0.0))
+    m = StandingMatcher(FOOTPRINT, MOUNT)
     m.preset(dmap.wall_points())
     at = _state(0.0, 0.0, 0.0)
     c = _client(at)

@@ -18,6 +18,7 @@ import tty
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from forklift_core.mcu_link.messages import Arm, Drive, LinkDecoder, Mode
@@ -27,16 +28,19 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 import teleop_bridge as tb  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
+from forklift_core.sensors import bench_lidar  # noqa: E402
+from forklift_core.sensors.lidar_cfg import load_lidar_config  # noqa: E402
 from real_mcu_link import TtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 import rt_evidence  # noqa: E402
 import importlib.util  # noqa: E402
 
-# 7b: the synthetic scan world of the scan permit's unit tests (boxes, the cast, the stand-in mount)
+# 7b: the synthetic scan world of the scan permit's unit tests (boxes); the scan itself is the truck's own (LIDAR)
 _bscan_spec = importlib.util.spec_from_file_location(
     "test_bridge_scan_helpers", REPO / "tests" / "unit" / "tools" / "test_bridge_scan.py")
 bscan_t = importlib.util.module_from_spec(_bscan_spec)
 _bscan_spec.loader.exec_module(bscan_t)
+LIDAR = load_lidar_config()  # config/real/lidar.yaml: where it stands, how it is turned, what the body hides
 
 # The end-to-end harness does not test loop_slow (D5 3.12; its unit tests do): its own loop is not real time, so a
 # loaded CI node could stop an armed truck through it. Out of reach rather than a magic number.
@@ -154,7 +158,7 @@ class Console:
 
 class Run:
     def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), profile=None, scan_permit=None,
-                 degrade=False, obstacle_advisory=False, survey=None, goto=None):
+                 degrade=False, obstacle_advisory=False, survey=None, goto=None, survey_advisory=False):
         self.model = Model(exe, *extra)
         self.dev = PtyDevice(self.model.master)
         # the operating rate guard (D5 3.11, rho 0.001): the model MCU runs on the host's monotonic clock, so its rate
@@ -164,7 +168,7 @@ class Run:
         self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile,
                            rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade, survey=survey,
                            # the harness keeps plan 2.6's obstacle stop unless a test asks for the 2026-12-08 advisory
-                           obstacle_advisory=obstacle_advisory, goto=goto)
+                           obstacle_advisory=obstacle_advisory, goto=goto, survey_advisory=survey_advisory)
         # this harness is not real time: on a loaded CI node its own cycles can run late three times in a second and
         # stop the armed truck as loop_slow (D5 3.12) -- a test artefact; loop_slow has its own unit tests
         self.b.core.loop_slow_count = HARNESS_LOOP_SLOW_OFF
@@ -378,24 +382,26 @@ def test_the_cli_floor_without_a_scan_moves_nothing(run):
 
 class CastFeed:
     """7b without the A2M12: a scan every 100 ms cast from the permit's own odometry pose against boxes (the
-    synthetic world of tests/unit/tools/test_bridge_scan.py)."""
+    synthetic world of tests/unit/tools/test_bridge_scan.py), from where the truck has its LiDAR."""
 
     def __init__(self, boxes):
         self.boxes, self.permit, self.last, self.k = boxes, None, None, 0
+        self.rng = np.random.default_rng(1)
 
     def poll(self):
         now = time.monotonic_ns()
         if self.permit is None or not self.permit.hist or (self.last is not None and now - self.last < 100_000_000):
             return []
         self.last = now
-        angles, ranges = bscan_t.cast(self.permit.pose, bscan_t.MOUNT, bscan_t.WALLS + self.boxes)
+        angles, ranges = bench_lidar.scan(self.permit.pose, bscan_t.WALLS + self.boxes, LIDAR,
+                                          view=bench_lidar.bench_view(), rng=self.rng)
         self.k += 1
         return [bscan_t.scan(self.k, now, ranges, angles)]
 
 
 def _scan_run(run, boxes):
     feed = CastFeed(boxes)
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+    permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=bscan_t.VEH.teleop_speed_limit_mps)
     feed.permit = permit
     return run(scan_permit=permit), permit
@@ -778,7 +784,7 @@ def test_the_loose_link_odometry_is_the_drive_maps_alone():
     """The lead's pin (PR-BC): only a session with --drive-map turns the permit's odometry on the steering table's
     wheel; without it the permit keeps the rigid reading it always had."""
     feed = CastFeed([])
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+    permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=bscan_t.VEH.teleop_speed_limit_mps)
     assert permit.steer_link is None and permit._through_link(0.2)[0] == 0.2
     core = SimpleNamespace(link_band=None)

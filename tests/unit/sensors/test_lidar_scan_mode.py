@@ -3,6 +3,7 @@ place -- read by the launcher through tools/scan_image.py, switched on the hardw
 (``scan_image.py set-scan-mode Standard``), validated by the LiDAR loader against its scan_modes row."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +25,9 @@ def _raw():
 
 # the switch's starting point on the hardware day: the shipped file with its one scan_mode line on Sensitivity (the
 # shipped file runs Standard since 2026-12-07, after the Jetson check's Ultra answer)
-SENS = LIDAR.read_bytes().replace(b"\nscan_mode: Standard\n", b"\nscan_mode: Sensitivity\n")
+# with no timing bound: the one the shipped file has since 2026-12-22 is for Standard and would hold the switch
+SENS = re.sub(rb"(?m)^(  (?:first_beam_err_s|basis|decision_id|basis_doc|applies_to): ).*$", rb"\1null",
+              LIDAR.read_bytes().replace(b"\nscan_mode: Standard\n", b"\nscan_mode: Sensitivity\n"))
 
 
 def _copy(tmp_path):
@@ -38,7 +41,7 @@ def _copy(tmp_path):
 def test_the_operating_file_runs_standard_with_both_modes_tabled():
     """The lead's decision: Sensitivity until the first scan_sdk_info showed an Ultra answer -- the Jetson check of
     2026-12-07 did (ans_type 0x84, 63 us, nan0), so the file runs Standard; both rows are the public figures (Ultra 0x84
-    at 63 us, plain 0x81 at 252 us). SENS differs from it in that one line only."""
+    at 63 us, plain 0x81 at 252 us). SENS differs from it in that line and its emptied timing bound only."""
     raw = _raw()
     assert raw["scan_mode"] == "Standard"
     assert raw["scan_modes"] == {"Sensitivity": {"ans_type": 0x84, "sample_period_us": 63},
@@ -46,8 +49,9 @@ def test_the_operating_file_runs_standard_with_both_modes_tabled():
     cfg = lidar_config_from(raw)
     assert cfg.scan_mode == "Standard" and dict(cfg.scan_mode_facts) == {"ans_type": 0x81, "sample_period_us": 252}
     shipped, sens = LIDAR.read_bytes().splitlines(), SENS.splitlines()
-    assert len(shipped) == len(sens) and [i for i, (a, b) in enumerate(zip(shipped, sens)) if a != b] == [
-        shipped.index(b"scan_mode: Standard")]
+    assert len(shipped) == len(sens)
+    assert [a.split(b":")[0].strip() for a, b in zip(shipped, sens, strict=True) if a != b] == [
+        b"first_beam_err_s", b"basis", b"decision_id", b"basis_doc", b"applies_to", b"scan_mode"]
 
 
 def test_the_stdlib_reader_reads_what_yaml_reads():
@@ -173,7 +177,7 @@ def test_the_switch_is_refused_while_a_bound_is_written(tmp_path):
         si.set_scan_mode("Standard", p)
     assert si.scan_mode(p) == "Sensitivity"
     assert si.set_scan_mode("Sensitivity", p) is False  # the same mode: nothing to refuse
-    assert not si.timing_bound_written(LIDAR)  # the shipped file: no bound yet, the switch is open
+    assert si.timing_bound_written(LIDAR)  # the shipped file: a bound for Standard, the switch is held
     (tmp_path / "q").mkdir()
     q = _copy(tmp_path / "q")
     q.write_text(q.read_text().replace("  applies_to: null", "  applies_to:\n    image_id: x"))
