@@ -2,8 +2,9 @@
 (docs/plans/2026-12-22-goto-permit-survey-fallback.md 2).
 
 While the goto client drives, the bridge's permit is strict: every cell a stop arc sweeps must be freshly FREE on the
-live scan. The forward 180 deg A2 never sees a strip beside and behind the truck's own outline, so the last
-0.1-0.3 m of an approach was refused on ``unknown``. Here an UNKNOWN cell of that band takes the survey map's value:
+live scan. Next to the truck there are always cells no beam cleared -- directions with no return, and the edge the pose
+error takes off what was cleared -- so a standing truck was refused on ``unknown`` (2026-12-21: at every place of the
+survey). Here an UNKNOWN cell in a band round the outline the permit checks takes the survey map's value:
 
 - OCCUPIED when any survey cell under its square (grown by its error margin) is a wall -- only ever a block more;
 - FREE when every survey cell there is free, the square and its margin lie inside the survey zone and the map, the
@@ -33,7 +34,7 @@ EDGE = 1e-6  # of a survey cell: a box edge this near a cell's edge touches it
 @dataclass(frozen=True)
 class FallbackConfig:
     enabled: bool
-    band_m: float  # the body outline grown by this (shape_cells' overlap rule)
+    band_m: float  # the permit's outline (to the fork tips) grown by this (shape_cells' overlap rule)
     m0_m: float  # the position error right after an accepted look
     theta0_rad: float  # ... and its heading error
     bias_inv_m: float  # the encoder curvature bias the error grows with since the look
@@ -80,13 +81,11 @@ def load_config(path, *, real: bool) -> FallbackConfig:
                           estimated=not (kept["m0_m"]["measured"] and kept["theta0_deg"]["measured"]), bounds=kept)
 
 
-def margin_m(cfg: FallbackConfig, path_m: float, r_m, lost: tuple = (0.0, 0.0)):
+def margin_m(cfg: FallbackConfig, path_m: float, r_m):
     """``m0 + theta0 (s + r) + b s^2 / 2 + b s r``: the error at a point ``r`` from the rear axle after ``s`` of path
-    since the look (plan 2.5); ``r_m`` a number or an array. ``lost``: (m, rad) the wheels may have moved uncounted
-    since the look, added to ``m0`` and ``theta0`` (Codex impl r3 P1-1)."""
+    since the look (plan 2.5); ``r_m`` a number or an array."""
     s, r = float(path_m), r_m
-    return (cfg.m0_m + float(lost[0]) + (cfg.theta0_rad + float(lost[1])) * (s + r)
-            + cfg.bias_inv_m * s * s / 2 + cfg.bias_inv_m * s * r)
+    return cfg.m0_m + cfg.theta0_rad * (s + r) + cfg.bias_inv_m * s * s / 2 + cfg.bias_inv_m * s * r
 
 
 def compose(a, b):
@@ -139,14 +138,16 @@ def _sums(dmap) -> tuple:
     return kept
 
 
-def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_layer, *, free_ok: bool,
-               path_m: float, seen_occupied=None, lost: tuple = (0.0, 0.0)) -> Substitution:
+def substitute(snapshot, pose, footprint, own_footprint, cfg: FallbackConfig, dmap, t_map_layer, *, free_ok: bool,
+               path_m: float, seen_occupied=None) -> Substitution:
     """The snapshot with the band's UNKNOWN cells given the survey's value (module doc). ``pose``: the rear axle in
-    the layer frame; ``t_map_layer``: map <- layer; ``seen_occupied``: (nx, ny) bool of cells seen OCCUPIED since the
+    the layer frame; ``footprint``: the outline the permit checks (the band is round it, so the cells beside the forks
+    are in it: 2026-12-21, half of the truck's places were held on them), ``own_footprint``: the body's own cells, left
+    as they are; ``t_map_layer``: map <- layer; ``seen_occupied``: (nx, ny) bool of cells seen OCCUPIED since the
     goto took the truck (dilated one cell here), or None."""
     if not cfg.enabled:
         return Substitution(snapshot, 0, 0, 0)
-    cells, _ = shape_cells(snapshot, pose, own_footprint, cfg.band_m)
+    cells, _ = shape_cells(snapshot, pose, footprint, cfg.band_m)
     nx, ny = snapshot.state.shape
     if len(cells):
         cells = cells[(cells[:, 0] >= 0) & (cells[:, 0] < nx) & (cells[:, 1] >= 0) & (cells[:, 1] < ny)]
@@ -163,7 +164,7 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
     cx = np.stack([x0, x0 + res, x0, x0 + res], axis=1)
     cy = np.stack([y0, y0, y0 + res, y0 + res], axis=1)
     r = np.max(np.hypot(cx - pose[0], cy - pose[1]), axis=1)  # the farthest corner from the rear axle
-    m = margin_m(cfg, path_m, r, lost)
+    m = margin_m(cfg, path_m, r)
     tx, ty, tt = t_map_layer
     c, s = math.cos(tt), math.sin(tt)
     mx = tx + cx * c - cy * s

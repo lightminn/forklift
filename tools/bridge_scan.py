@@ -60,6 +60,10 @@ V_TABLE_MPS = 0.3
 # synthetic World at a 20 ms STATE
 COUNT_MARGIN_MPS = 0.03
 MOTION_GAP_S = 0.05
+# (a) counts lost at speed: above the 0.019 m/s the truck's records reach before a stand under duty (2026-12-21). At
+# this speed a stand of the longest age that keeps the fix (0.55 s) hides 16 mm
+STAND_SPEED_MPS = 0.03
+STAND_WATCH_S = 0.1  # how long after a stand the coming-back speed is still read (counts may come back in steps)
 REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
 T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
 MAX_GAP_S = 0.1  # an MCU-clock gap past this breaks the odometry (the bridge's STATEs come every 20 ms)
@@ -371,6 +375,7 @@ class ScanPermit:
         # what blocked the permit (autonomous survey v6 PR-4a, the #918 follow-up): each direction's latest answer
         # (now_ns, limit, the bundle's block record or None) and the key of the block last written to the record
         self.answers: dict[int, tuple] = {}
+        self._held: tuple | None = None  # (direction, since ns, last seen ns, blocked): what keeps the truck standing
         self._block_key = None
         self.worker = worker if worker is not None else LayerThread()
         self.snapshot = None  # the newest published snapshot of the current layer (the permit's and the display's)
@@ -394,13 +399,12 @@ class ScanPermit:
         self.fb_lease_ok = lambda: True  # the bridge's: the goto client holds the lease right now
         self.fb_fix: dict | None = None  # the newest fix (accepted or refused)
         self.fb_corr: dict | None = None  # the newest accepted fix (its corr frames the map, FREE or not)
-        self.fb_void: str | None = None  # a hold / coast since the newest accepted fix: no FREE until the next one
+        # a hold / coast / lost counts since the newest accepted fix: no FREE until the next one
+        self.fb_void: str | None = None
         self._fb_void_s = -math.inf  # ... and its STATE's time: a look taken before it is no proof after it
-        # how far each wheel may have rolled while its counts stood under duty, cumulative
-        self.lost_log: list = [(-math.inf, 0.0, 0.0, 0.0, 0.0)]  # (s, left on, left back, right on, right back)
-        self._lost_step = [0.0] * 4  # this STATE's, in the same order
-        self._roll_m = [0.0, 0.0]  # each wheel's signed step in the last interval it counted, or rested, in
-        self._stand: list = [None, None]  # a wheel standing under duty: [s stood, m added, m/s before, counted since]
+        self._speed = [0.0, 0.0]  # each wheel's speed in the last interval it counted, or rested, in
+        self._stand: list = [None, None]  # a wheel that stood under duty: s since its counts came back
+        self._counts_lost = False  # this STATE's: a wheel's counts stood, or came back, at speed
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
         self.fb_seen = None
         self.fb_aged: list = []  # rows for the record: marks past the memory's path where a cell was freed
@@ -532,15 +536,15 @@ class ScanPermit:
             # does; past the permit's own evidence age no scan backs it, and the fix waits for the next look
             self.fb_void = "hold"
             self._fb_void_s = t
+        elif self._counts_lost:
+            self.fb_void = "counts_lost"
+            self._fb_void_s = t
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
             self._new_layer()
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
         # both wheels trusted at both ends only -- the steering's validity does not enter it
-        if any(self._lost_step):
-            last = self.lost_log[-1]
-            self.lost_log.append((t, *(a + b for a, b in zip(last[1:], self._lost_step, strict=True))))
         self.wheel_pose.update(boot_id=int(s.boot_id), mcu_time_us=int(s.mcu_time_us),
                                count_left=int(s.wheel_count_left), count_right=int(s.wheel_count_right),
                                both_ok=len(both_ends) == 2 and not late,
@@ -700,20 +704,11 @@ class ScanPermit:
         return max(0.0, float(self.timing["v_table_mps"]) - self.accel * (MOTION_GAP_S + self.state_delay_s)
                    - COUNT_MARGIN_MPS)
 
-    def _lose(self, w: int, signed_m: float) -> None:
-        self._lost_step[2 * w + (signed_m < 0.0)] += abs(signed_m)
-
-    def lost_since_look(self) -> tuple:
-        """(m, rad) the wheels may have rolled uncounted since the newest fix's look: the longer wheel's, and the
-        most the two can differ by over the track."""
-        lf, lb, rf, rb = (b - a for a, b in zip(self.lost_log[0][1:], self.lost_log[-1][1:], strict=True))
-        return max(lf + lb, rf + rb), max(lf + rb, lb + rf) / float(self.vehicle.track_m)
-
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
         increment holds the scans; the counts moving again release it ("moved": the layer stays, the history starts
         again), both duties zero for ``t_coast_s`` release it with a new layer ("coast")."""
-        self._lost_step = [0.0] * 4
+        self._counts_lost = False
         counts = (int(s.wheel_count_left), int(s.wheel_count_right))
         duty = (int(s.duty_e4[0]), int(s.duty_e4[1]))
         prev, self._prev = self._prev, (s.boot_id, int(s.mcu_time_us), counts, duty)
@@ -743,33 +738,24 @@ class ScanPermit:
             return None
         stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
         standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
-        # (a): a stand may be a start (nothing lost) or a wheel whose counts dropped out (Codex impl r3 P1-1: 80 ms of
-        # one wheel turned the frame 0.7 deg, and freed a cell beside a wall). What it may have rolled uncounted: its
-        # own last step again, or the other wheel's in this interval; a start from rest has neither -- until it counts
-        # again, when its speed tells (r4 P1-1: both wheels' counts gone from the start). Kept by direction: one wheel
-        # short driving on and the other backing turn the frame the same way
-        step = [dc[w] * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w]
-                for w in (0, 1)]
+        # (a): a stand is a start or a stop, slow at both of its ends (every one of the 12-21 truck records: under 0.02
+        # m/s before, 0.005 after), or a wheel whose counts dropped out while it rolled: how far and which way is then
+        # not known, and one wheel's few mm turn the frame (Codex impl r3-r5 P1) -- the fix waits for the next look
         dt = (int(s.mcu_time_us) - prev[1]) / 1e6
         for w in (0, 1):
-            if w not in used:
+            if w not in used or dt <= 0.0:
                 self._stand[w] = None
-            elif w in standing:
-                lost = max(self._roll_m[w], step[1 - w], key=abs)
-                self._lose(w, lost)
-                t_s, added, before, counted = self._stand[w] or (0.0, 0.0, abs(self._roll_m[w]) / max(dt, 1e-3), 0)
-                self._stand[w] = [t_s + dt, added + abs(lost), before, 0]
-            else:
-                self._roll_m[w] = step[w]
-                if self._stand[w] is not None and dt > 0.0:
-                    # it rolled no faster than it does now and gained no more than the axle can (an interval more, for
-                    # where in one it began). Two intervals are read: the counts may have come back in mid-interval
-                    t_s, added, before, counted = self._stand[w]
-                    v = abs(step[w]) / dt - (self.wheel_accel * dt if counted else 0.0)
-                    more = min(max(v, before) * t_s, before * t_s + self.wheel_accel * (t_s + dt) ** 2 / 2) - added
-                    if more > 0.0:
-                        self._lose(w, math.copysign(more, step[w]))
-                    self._stand[w] = None if counted else [t_s, added + max(more, 0.0), before, 1]
+                continue
+            v = abs(dc[w]) * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w] / dt
+            was, self._speed[w] = self._speed[w], v
+            if w in standing:
+                self._counts_lost |= was > STAND_SPEED_MPS
+                self._stand[w] = 0.0
+            elif self._stand[w] is not None:  # from a stand no wheel gains more than the axle can
+                self._counts_lost |= v > was + self.wheel_accel * dt + STAND_SPEED_MPS
+                self._stand[w] += dt
+                if self._stand[w] > STAND_WATCH_S:
+                    self._stand[w] = None
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
@@ -1032,11 +1018,9 @@ class ScanPermit:
         self.fb_fix = fix
         if fix is not None and fix.get("status") == "accepted" and fix.get("corr") is not None:
             if self.fb_corr is not None and float(fix["stamp_s"]) < float(self.fb_corr["stamp_s"]):
-                self._fb_step()  # an older look than the one in use: what was lost since it is no longer kept, so it is
-                return  # not taken, and FREE stays off (look_refused) until a newer one (Codex impl r4 P2-3)
+                self._fb_step()  # an older look than the one in use is not taken, and FREE stays off (look_refused)
+                return  # until a newer one (Codex impl r4 P2-3)
             self.fb_corr = fix
-            while len(self.lost_log) > 1 and self.lost_log[1][0] <= float(fix["stamp_s"]):
-                del self.lost_log[0]  # what was lost before the look is inside its match
             if float(fix["stamp_s"]) > self._fb_void_s:
                 self.fb_void = None
         self._fb_step()  # this cycle's answers are the new fix's, never the last one's (Codex impl r1 P2-5)
@@ -1080,10 +1064,9 @@ class ScanPermit:
                               self.pose)
         off = self._fb_free_off(w, fix)
         path = max(0.0, float(w["driven_m"]) - float(fix["driven_m"]))
-        sub = pf.substitute(self.snapshot, self.pose, self.layer.footprints(False)[1], self.fb_cfg, self.fb_map, t,
+        sub = pf.substitute(self.snapshot, self.pose, *self.layer.footprints(False), self.fb_cfg, self.fb_map, t,
                             free_ok=off is None, path_m=path,
-                            seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m),
-                            lost=self.lost_since_look())
+                            seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m))
         c["free"], c["occupied"], c["refused"], c["off"] = sub.free, sub.occupied, sub.refused, off
         if sub.snapshot is self.snapshot:
             self._fb_prev = None
@@ -1116,6 +1099,28 @@ class ScanPermit:
         cells = block.get("cells_xy_m") or ([block["first_cell_xy_m"]] if block.get("first_cell_xy_m") else [])
         n = sum((round(float(x), 3), round(float(y), 3)) in self._fb_occ_xy for x, y in cells)
         return {**block, "map_cells": n} if n else block
+
+    def note_held(self, now_ns: int, applied_mps: float, error_mps: float) -> None:
+        """Which side keeps a standing truck from starting, once a cycle: a side with a cell in the way allowing less
+        than the encoders' speed error. Not always the side asked for: a standing truck starts forward only when
+        backward allows that error too. Kept over 1 s without an answer (a stop between two tries)."""
+        self._held, was = None, self._held
+        if applied_mps:
+            return
+        sides = {d: a for d, a in self.answers.items() if a[1] < error_mps and (a[2] or {}).get("cells_xy_m")}
+        if sides:
+            d = min(sides, key=lambda k: sides[k][1])
+            since = was[1] if was is not None and was[0] == d else now_ns
+            self._held = (d, since, now_ns, sides[d][2].get("blocked"))
+        elif was is not None and now_ns - was[2] < 1_000_000_000:
+            self._held = was
+
+    def held_view(self) -> dict | None:
+        """{"side": "ahead" | "behind", "blocked"} once one side has kept the truck standing for 2 s, else None."""
+        h = self._held
+        if h is None or h[2] - h[1] < 2_000_000_000:
+            return None
+        return {"side": "ahead" if h[0] > 0 else "behind", "blocked": h[3]}
 
     def fallback_view(self) -> dict | None:
         """The state's and the record's (a) counts while the goto drives, else None. ``estimated``: the look bounds

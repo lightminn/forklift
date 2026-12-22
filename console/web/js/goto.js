@@ -105,7 +105,9 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
     if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
-    // plan (a): cells beside the truck the LiDAR cannot see, judged on the survey map instead
+    // a standing truck starts one way only when the other way is open for a little too: say which side is in the way
+    if (g.held) top = `${g.held.side === "behind" ? "뒤쪽" : "앞쪽"}이 막혀 출발하지 못하고 있습니다 · ${g.held.blocked === "occupied" ? "장애물" : "비었는지 모르는 칸"}`;
+    // plan (a): cells beside the truck with no fresh scan evidence, judged on the survey map instead
     const fb = g.permit_fallback ?? null;
     if (fb && fb.free > 0) warning ??= `지금 라이다 값이 없는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
     // the look holds at another place of the map too: the survey's free cells are not used until one is left

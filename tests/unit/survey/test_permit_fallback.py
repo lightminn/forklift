@@ -50,6 +50,7 @@ def ij(snap, x, y):
         int(math.floor((y - snap.origin_y_m) / snap.resolution_m))
 
 
+OUTLINE = Footprint(1.29, 0.17, 0.36)  # what the permit checks: to the fork tips
 POSE = (0.0, 0.0, 0.0)
 IDENT = (0.0, 0.0, 0.0)
 BESIDE = (0.0, 0.40)  # left of the rear axle: in the band (half width 0.36)
@@ -57,7 +58,7 @@ FAR = (0.0, 1.20)  # well outside the band
 
 
 def run(snap, dmap, t=IDENT, *, cfg=CFG, free_ok=True, path_m=0.0, seen=None, pose=POSE):
-    return pf.substitute(snap, pose, BODY, cfg, dmap, t, free_ok=free_ok, path_m=path_m, seen_occupied=seen)
+    return pf.substitute(snap, pose, OUTLINE, BODY, cfg, dmap, t, free_ok=free_ok, path_m=path_m, seen_occupied=seen)
 
 
 def test_an_unknown_band_cell_takes_the_survey_free_with_the_snapshots_stamp():
@@ -69,6 +70,13 @@ def test_an_unknown_band_cell_takes_the_survey_free_with_the_snapshots_stamp():
     k, m = ij(snap, *FAR)
     assert out.snapshot.state[k, m] == UNKNOWN  # outside the band: untouched
     assert snap.state[i, j] == UNKNOWN  # the source is never written
+
+
+@pytest.mark.parametrize("at, freed", [((1.075, 0.325), True), ((1.375, 0.325), True), ((1.375, -0.425), True),
+                                       ((1.475, 0.0), False), ((1.075, 0.525), False), ((0.5, 0.0), False)])
+def test_the_band_is_round_the_outline_the_permit_checks_beside_and_ahead_of_the_forks(at, freed):
+    """12-21 survey: round the body alone, the cells beside the forks held half of the truck's places."""
+    assert bool(run(live(), survey()).snapshot.state[ij(live(), *at)] == FREE) is freed
 
 
 def test_a_survey_wall_within_the_margin_makes_the_band_cell_occupied():
@@ -230,7 +238,7 @@ REPO_SETTINGS = Path(__file__).resolve().parents[3] / "config" / "real" / "goto_
 
 def test_the_repo_settings_the_real_bounds_wider_than_the_models_and_estimated():
     real, model = pf.load_config(REPO_SETTINGS, real=True), pf.load_config(REPO_SETTINGS, real=False)
-    assert real.enabled and real.estimated and real.band_m == pytest.approx(0.10)
+    assert real.enabled and real.estimated and real.band_m == pytest.approx(0.15)
     assert real.m0_m > model.m0_m and real.theta0_rad > model.theta0_rad
 
 

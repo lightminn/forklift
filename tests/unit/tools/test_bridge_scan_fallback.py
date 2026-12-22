@@ -67,6 +67,25 @@ def test_a_blind_rear_refused_unknown_opens_on_the_survey_free_and_counts():
     assert w.ask(1)[0] > 0.0
 
 
+def test_the_side_that_keeps_a_standing_truck_from_starting_is_told_after_two_seconds():
+    p = goto_world().permit
+    ahead, behind = (0, 0.051, None), (0, 0.019, {"blocked": "unknown", "cells_xy_m": [[-0.3, 0.38]]})
+    p.answers = {1: ahead, -1: behind}
+    p.note_held(0, 0.0, 0.028)
+    assert p.held_view() is None  # not yet
+    p.note_held(2_100_000_000, 0.0, 0.028)
+    assert p.held_view() == {"side": "behind", "blocked": "unknown"}
+    p.answers = {1: ahead}
+    p.note_held(2_500_000_000, 0.0, 0.028)
+    assert p.held_view() is not None  # a moment between two tries
+    p.note_held(3_200_000_000, 0.0, 0.028)
+    assert p.held_view() is None  # nothing in the way for a second
+    p.answers = {1: ahead, -1: behind}
+    p.note_held(4_000_000_000, 0.0, 0.028), p.note_held(7_000_000_000, 0.0, 0.028)
+    p.note_held(7_020_000_000, 0.03, 0.028)
+    assert p.held_view() is None  # it moves
+
+
 def test_a_survey_wall_behind_keeps_reverse_blocked_and_says_the_cells_came_from_the_map():
     w = goto_world(walls=[(-0.40, -0.25, -0.6, 0.6)])  # 0.08-0.23 m behind the rear face (-0.17)
     w.permit.put_fix(fix(w.permit))
@@ -119,6 +138,8 @@ def test_the_stand_before_a_wheel_starts_keeps_the_survey_free():
     w.dstep(5, speed=0.05, duty=(400, 400))
     assert w.permit.hold and w.permit.fallback_view()["off"] is None and w.ask(-1)[0] > 0.0
     w.frozen = set()
+    for v in (0.01, 0.02, 0.03, 0.04):
+        w.dstep(1, speed=v, duty=(400, 400))
     w.dstep(10, speed=0.05, duty=(400, 400))
     assert not w.permit.hold and w.permit.fallback_view()["off"] is None and w.ask(-1)[0] > 0.0
 
@@ -263,67 +284,64 @@ def test_a_look_that_holds_at_two_places_frees_nothing_until_one_is_left():
     assert w.ask(-1)[0] > 0.0
 
 
-def test_counts_lost_on_one_wheel_widen_the_margin_until_the_next_look():
+def start(p_world, sign=1.0, top=0.08):
+    """A start as the truck's: the duty on two STATEs before the wheels turn, then the axle's acceleration at most."""
+    duty = (int(400 * sign),) * 2
+    p_world.dstep(2, duty=duty)
+    for k in range(1, 8):
+        p_world.dstep(1, speed=sign * min(top, 0.6 * 0.02 * k), duty=duty)
+
+
+@pytest.mark.parametrize("gone", [{0}, {1}, {0, 1}])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_counts_gone_at_speed_turn_free_off_until_the_next_look(gone, sign):
     """Codex impl r3 P1-1: 80 ms of the left counts gone at 0.08 m/s turned the frame 0.7 deg, the hold ended as
-    "moved" and a cell beside a wall was freed on the wrong bearing. A start (both wheels resting, then counting)
-    loses nothing."""
+    "moved" and a cell beside a wall was freed on the wrong bearing. A start or a stop loses nothing."""
     w = goto_world(DWorld, advisory=False)
     p = w.permit
     p.put_fix(fix(p))
-    w.dstep(2, duty=(400, 400))  # the duty on before the wheels turn
-    w.dstep(10, speed=0.08, duty=(400, 400))
-    assert max(p.lost_log[-1][1:]) < 0.002 and p.fallback_view()["off"] is None  # a jump to 0.08 m/s
-    base = p.lost_log[-1]
-    before = p.fallback_view()["free"]
-    w.frozen = {0}
-    w.dstep(4, speed=0.08, duty=(400, 400))
+    start(w, sign)
+    assert p.fallback_view()["off"] is None
+    duty = (int(400 * sign),) * 2
+    w.frozen = gone
+    w.dstep(1, speed=0.08 * sign, duty=duty)
+    assert p.fallback_view()["off"] == "counts_lost"  # at the first STATE without them, not when they come back
     w.frozen = set()
-    w.dstep(3, speed=0.08, duty=(400, 400))
-    left, back, right, _ = (b - a for a, b in zip(base[1:], p.lost_log[-1][1:], strict=True))
-    assert left == pytest.approx(4 * 0.02 * 0.08, rel=0.2) and right == back == 0.0 and not p.hold
-    assert p.fallback_view()["free"] < before  # the far cells' margin passes the cap
-    p.put_fix(fix(p, "L2"))  # the look has it in its match
-    assert p.lost_log[-1] == p.lost_log[0]
+    w.dstep(3, speed=0.08 * sign, duty=duty)
+    assert not p.hold and p.fallback_view()["off"] == "counts_lost" and p.fallback_view()["free"] == 0
+    p.put_fix(fix(p, "L2"))
+    assert p.fallback_view()["off"] is None
 
 
-def test_counts_gone_on_both_wheels_from_the_start_are_told_by_the_speed_they_come_back_at():
-    """Codex impl r4 P1-1: both wheels' counts stood for the first 160 ms of a start in reverse while the truck gained
-    0.8 m/s2; 9.9 mm of it were taken for none. An ordinary start, its wheels resting as long, adds next to nothing."""
-    def start(gone):
-        w = goto_world(DWorld, advisory=False)
-        p = w.permit
-        p.put_fix(fix(p))
-        moved, v = 0.0, 0.0
-        for k in range(12):
-            w.frozen = {0, 1} if gone and k < 8 else set()
-            if gone or k >= 8:
-                v += 0.8 * 0.02
-                moved += v * 0.02 if gone and k < 8 else 0.0
-            w.dstep(1, speed=-v, duty=(-400, -400))
-        return p.lost_since_look(), moved
-    (lost, turn), moved = start(True)
-    assert lost >= moved > 0.01 and turn <= lost / VEH.track_m + 1e-9
-    assert start(False)[0][0] < 0.004
-
-
-def test_one_wheel_short_driving_on_and_the_other_backing_turn_the_frame_alike():
-    """Codex impl r4 P1-1: the longer wheel's alone gave half the heading error."""
+def test_a_stop_under_duty_keeps_the_fix():
     w = goto_world(DWorld, advisory=False)
     p = w.permit
     p.put_fix(fix(p))
-    for v, gone in ((0.08, {0}), (-0.08, {1})):
-        w.frozen = set()
-        w.dstep(5, speed=v, duty=(400, 400) if v > 0 else (-400, -400))
-        w.frozen = gone
-        w.dstep(6, speed=v, duty=(400, 400) if v > 0 else (-400, -400))
-        w.frozen = set()
-        w.dstep(3, speed=v, duty=(400, 400) if v > 0 else (-400, -400))
-    lost, turn = p.lost_since_look()
-    assert turn >= 2 * 6 * 0.02 * 0.08 / VEH.track_m * 0.9 and turn > 1.5 * lost / VEH.track_m
+    start(w)
+    for v in (0.06, 0.04, 0.02, 0.01):
+        w.dstep(1, speed=v, duty=(200, 200))
+    w.dstep(3, duty=(100, 100))
+    assert p.fallback_view()["off"] is None
+
+
+@pytest.mark.parametrize("steps", [(), (0.001, 0.001)])
+def test_counts_gone_from_the_start_are_told_by_the_speed_they_come_back_at(steps):
+    """Codex impl r4 P1-1, r5 P1-1: both wheels' counts gone from the start, back at once or in steps."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    w.frozen = {0, 1}
+    w.dstep(8, speed=-0.08, duty=(-400, -400))
+    assert p.fallback_view()["off"] is None  # a stand before a start, as far as anyone can tell
+    w.frozen = set()
+    for v in steps:
+        w.dstep(1, speed=-v, duty=(-400, -400))
+    w.dstep(1, speed=-0.08, duty=(-400, -400))
+    assert p.fallback_view()["off"] == "counts_lost"
 
 
 def test_an_older_look_after_a_newer_one_is_not_taken():
-    """Codex impl r4 P2-3: what was lost between the two was no longer known."""
+    """Codex impl r4 P2-3."""
     w = goto_world()
     old = fix(w.permit)
     w.permit.put_fix(old)
@@ -335,11 +353,6 @@ def test_an_older_look_after_a_newer_one_is_not_taken():
     assert w.ask(-1) == (0.0, "unknown")
     w.permit.put_fix(fix(w.permit, "L3"))
     assert w.ask(-1)[0] > 0.0
-
-
-def test_the_lost_distance_adds_to_the_position_and_the_heading_error():
-    m = pf.margin_m(CFG, 0.5, 1.2, (0.0064, 0.0064 / 0.53))
-    assert m - pf.margin_m(CFG, 0.5, 1.2) == pytest.approx(0.0064 + 0.0064 / 0.53 * 1.7)
 
 
 OFF = pf.FallbackConfig(**{**CFG.__dict__, "enabled": False})

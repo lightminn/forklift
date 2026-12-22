@@ -797,6 +797,10 @@ class Bridge:
             if fbv != self._fb_seen_view:
                 self._fb_seen_view = fbv
                 rec["permit_fallback"] = fbv  # plan (a) 2.7: once per change
+            if self.goto_strict and hasattr(self.scan_permit, "note_held"):
+                rd = self.core.reading
+                self.scan_permit.note_held(now_ns, float((rec.get("applied") or {}).get("speed_mps") or 0.0),
+                                           rd.speed.bound_mps if rd is not None and rd.speed.valid else 0.0)
             aged = getattr(self.scan_permit, "fb_aged", None)
             while aged:  # a remembered obstacle past the 5 m limit beside a freed cell: one row (lead 2026-12-22)
                 row = aged.pop(0)
@@ -863,6 +867,8 @@ class Bridge:
                 msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict}
                 if self.scan_permit is not None and hasattr(self.scan_permit, "fallback_view"):
                     msg["goto"]["permit_fallback"] = self.scan_permit.fallback_view()
+                    if self.goto_strict and hasattr(self.scan_permit, "held_view"):
+                        msg["goto"]["held"] = self.scan_permit.held_view()  # which side keeps it from starting
             if self.survey is not None:
                 msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
                 if self.survey_explore:

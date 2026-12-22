@@ -50,11 +50,9 @@ TOKEN = "hil-goto-token-0123456789abcdef"  # this test's own; the bridge makes a
 RES = 0.05
 # blocks beside the way and about the room (rear-axle frame of the start): the room alone is a box
 BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), (0.8, 1.2, -4.0, -3.3)]
-# plain clicks (the heading the easiest one). OPEN: straight ahead of the start, driven forward the whole way, so no
-# correction ever has to back into cells the forward LiDAR never saw. TURNED: a turned approach whose last 0.1-0.3 m
-# the strict permit refuses on the never-seen band beside and behind the body (ws1 30919: 0.17 m off; a goal at
-# (3.0, 0.4) overshot and held backing too) -- kept as the known failure the strict permit's survey-map fallback
-# (PR (a)) makes pass
+# plain clicks (the heading the easiest one). OPEN: straight ahead of the start. TURNED: a turned approach whose last
+# 0.1-0.3 m the strict permit refused on cells beside and behind the body nothing had cleared (ws1 30919: 0.17 m off),
+# which the strict permit's survey-map fallback (PR (a)) opens
 GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
 # the real truck's LiDAR, its place by config/real/lidar.yaml. It looks all round (yaw_deg 180 there is how it is
@@ -152,15 +150,10 @@ class Truth:
         with self.lock:
             return self.pose
 
-    def path(self) -> list:
-        """The true poses about every 0.1 s, the last one too."""
+    def track(self) -> list:
+        """(host monotonic s, true pose) of every tick."""
         with self.lock:
-            out, last = [], -math.inf
-            for t, p in zip(self.times, self.poses, strict=True):
-                if t - last >= 0.1:
-                    out.append(p)
-                    last = t
-            return out + self.poses[-1:]
+            return list(zip(self.times, self.poses, strict=True))
 
     def at(self, t_s: float):
         """The true pose at host monotonic ``t_s`` (the last tick at or before it)."""
@@ -217,16 +210,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     feed = TruthFeed(truth, view)
     # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
     # change a policy that is really there
-    # the layer as the synthetic HIL runs it (config/real/obstacle_layer_real.yaml's own note): a cell wholly inside
-    # the body at a scan's pose is FREE on the beams. Off in the operating file until the 4b pre-activation check --
-    # with it off the strict permit's arcs (widened by the link's band, Codex BC r1 P1-4) hold on "unknown" in the
-    # band the outline withheld at the forks and the last approach stalls (HIL 2026-12-22, three legs at 0 m): the
-    # real truck's goto needs 4b as the operating loop does
-    layer = yaml.safe_load(bscan_t.CONFIG.read_text(encoding="utf-8"))
-    layer["grid"]["inside_free_observed"] = True
-    config = base / "obstacle_layer_hil.yaml"
-    config.write_text(yaml.safe_dump(layer, sort_keys=False), encoding="utf-8")
-    permit = bscan_t.bs.ScanPermit(feed, mount=MOUNT, config_path=config, vehicle=bscan_t.VEH,
+    # the real truck's own layer file as it is (lead 2026-12-22), inside_free_observed off included
+    permit = bscan_t.bs.ScanPermit(feed, mount=MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
     feed.permit = permit
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
@@ -380,7 +365,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     assert page_path.is_file(), page_out[-3000:]
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
-            "truth": final_truth, "truth_rows": truth.rows, "truth_at": truth.at, "truth_path": truth.path(), "mcu_stops": mcu_stops,
+            "truth": final_truth, "truth_rows": truth.rows, "truth_at": truth.at, "truth_path": truth.track(),
+            "mcu_stops": mcu_stops,
             "strict": strict_seen,
             "permit": permit_seen,
             "trail": trail, "goto_events": list(goto.events), "client_out": out[-3000:],
@@ -409,15 +395,31 @@ def _releases(let_go, config) -> list:
     return sorted(out)
 
 
+BODY = (-0.17, 1.29, -0.36, 0.36)  # tail to fork tips, the half width (rear-axle frame)
+
+
 def _touched(path) -> tuple | None:
-    """The first (pose, box) where the body's outline reaches into the room's walls or blocks."""
-    lx, ly = np.meshgrid(np.linspace(-0.17, 1.29, 60), np.linspace(-0.36, 0.36, 30))
-    for x, y, th in path:
-        px, py = x + lx * math.cos(th) - ly * math.sin(th), y + lx * math.sin(th) + ly * math.cos(th)
-        for x0, x1, y0, y1 in boxes():
-            if ((px > x0) & (px < x1) & (py > y0) & (py < y1)).any():
-                return (x, y, th), (x0, x1, y0, y1)
+    """The first (pose, box) where the body's rectangle meets one of the room's walls or blocks (separating axes)."""
+    p = np.array([q for _, q in path])
+    c, s = np.cos(p[:, 2]), np.sin(p[:, 2])
+    bx, by = np.array([BODY[0], BODY[1], BODY[1], BODY[0]]), np.array([BODY[2], BODY[2], BODY[3], BODY[3]])
+    px, py = p[:, :1] + np.outer(c, bx) - np.outer(s, by), p[:, 1:2] + np.outer(s, bx) + np.outer(c, by)
+    for x0, x1, y0, y1 in boxes():
+        dx, dy = np.array([x0, x1, x1, x0]) - p[:, :1], np.array([y0, y0, y1, y1]) - p[:, 1:2]
+        lon, lat = dx * c[:, None] + dy * s[:, None], -dx * s[:, None] + dy * c[:, None]
+        hit = np.ones(len(p), dtype=bool)
+        for q, lo, hi in ((px, x0, x1), (py, y0, y1), (lon, BODY[0], BODY[1]), (lat, BODY[2], BODY[3])):
+            hit &= (q.max(axis=1) > lo) & (q.min(axis=1) < hi)
+        if hit.any():
+            return tuple(p[int(np.argmax(hit))]), (x0, x1, y0, y1)
     return None
+
+
+def _moved_from(path, t_s: float) -> tuple:
+    """(m the true pose went from where it was at ``t_s``, s it was watched for)."""
+    after = [(t, q) for t, q in path if t >= t_s]
+    x, y, _ = after[0][1]
+    return max(math.hypot(q[0] - x, q[1] - y) for _, q in after), after[-1][0] - after[0][0]
 
 
 def _moved_after_release(a: dict) -> float:
@@ -460,19 +462,11 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
     assert _touched(a["truth_path"]) is None, (_touched(a["truth_path"]), a["truth"])
     assert page.get("ended_seen"), why
     ended = page["view"]["ended"]
-    if view == "measured" and ended["end"] != "arrived":
-        # a stress run (lead 2026-12-22): those directions were far walls in one room, so a truck that does not get
-        # there is no failure -- it stands, says why, and the screen has it again
-        x, y, _ = a["truth"]
-        t = page["snap"]["pose"]
-        print(json.dumps({"stress": "not arrived", "ended": ended, "left_m": round(math.hypot(x - t[0], y - t[1]), 3),
-                          "fallback_ms_max": a["fallback_ms"][-1] if a["fallback_ms"] else None, **a["timing"]}))
-        assert ended["end"] == "failed" and ended.get("reason"), ended
-        p = a["truth_path"]
-        assert math.hypot(p[-1][0] - p[-2][0], p[-1][1] - p[-2][1]) < 0.002, p[-3:]
-        assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None
-        return
-    assert ended["end"] == "arrived", why
+    assert ended["end"] == "arrived", why  # in both views (lead 2026-12-22)
+    # it stands from the end the screen saw on, and the screen took the truck back
+    moved, watched = _moved_from(a["truth_path"], page["ended_mono"])
+    assert moved < 0.002 and watched >= 1.0, (moved, watched)
+    assert page["reclaim"].get("lease_id"), page["reclaim"]
     # the strict permit while the client drove (plan D6), the operator's own advisory before and after
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)], a["strict"]
     assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None

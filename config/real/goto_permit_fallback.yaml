@@ -2,10 +2,11 @@
 # (docs/plans/2026-12-22-goto-permit-survey-fallback.md 2). Read by tools/teleop_bridge.py only for a drive-map
 # session while the goto client holds the lease. Its own file: the obstacle-layer file is hashed by survey bundles.
 enabled: true
-# The body outline (front 0.94, rear 0.17, half width 0.36) grown by this, cells overlapping it (per-axis growth: a
-# cell centre up to band_m + 0.025 from a side). Basis: the refused `unknown` cells of eight HIL runs lie within
-# 0.103 m of the outline (plan 2.6).
-band_m: 0.10
+# The outline the permit checks (fork tips 1.29, rear 0.17, half width 0.36) grown by this, cells overlapping it
+# (per-axis growth: a cell centre up to band_m + 0.025 from a side). Round the body alone (front 0.94) the 2026-12-21
+# survey's scans left the cells beside the forks unknown, and 3 of its 6 stands without a start. 0.15: at 0.10 a cell
+# 3 mm past the band held a turned start, on the HIL and at 30 % of the survey's moving moments (plan 2.6).
+band_m: 0.15
 # No cell is freed this far past the last accepted look (the client looks about every 1 m of path).
 path_max_m: 1.5
 # A cell the LiDAR saw OCCUPIED -- while a person drove too -- is not freed for this much driving after it was last
@@ -23,8 +24,8 @@ bounds:
     m0_m: {value: 0.05, measured: false, source: "goto HIL: |truth - belief| position at accepted looks (simulation)"}
     theta0_deg: {value: 1.5, measured: false, source: "goto HIL: |truth - belief| heading at accepted looks (simulation)"}
     bias_inv_m: {value: 0.028, measured: false, source: "docs/plans/2026-12-22-drive-to-spot.md: encoder minus gyro, 2026-12-21 rolls, at most 1.6 deg/m"}
-    # at s = 1.0 m a cell 1.21 m from the rear axle reaches 0.156
-    margin_max_m: 0.15
+    # the client's look spacing (1.0 m + 0.1 m to stop) at the band's farthest corner (r 1.59): 0.187
+    margin_max_m: 0.19
   real:
     # Basis (tools/look_scatter.py on the 2026-12-21 practice survey, 6 stands, 64 looks of 3 scans, all accepted):
     # looks of one stand within 0.029 m / 0.25 deg of their mean; the stands' means within 0.063 m / 0.24 deg of the
@@ -35,5 +36,5 @@ bounds:
     m0_m: {value: 0.08, measured: false, source: "look_scatter 2026-12-21: scatter 0.029 m, offset to the survey graph 0.063 m, rounded up"}
     theta0_deg: {value: 2.0, measured: false, source: "look_scatter 2026-12-21: 0.25 + 0.24 deg, plus 1.5 deg for the mounting angle"}
     bias_inv_m: {value: 0.028, measured: true, source: "docs/plans/2026-12-22-drive-to-spot.md: encoder minus gyro, 2026-12-21 rolls, at most 1.6 deg/m"}
-    # Covers the client's whole look spacing (1.0 m + 0.1 m to stop) at the band's farthest corner (r 1.21: 0.215).
-    margin_max_m: 0.22
+    # Covers the client's whole look spacing (1.0 m + 0.1 m to stop) at the band's farthest corner (r 1.59: 0.240).
+    margin_max_m: 0.24

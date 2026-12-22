@@ -1,4 +1,4 @@
-# Drive to a spot (a): the strict permit reads the survey map for the band the LiDAR cannot see
+# Drive to a spot (a): the strict permit reads the survey map for a band round the truck
 
 Lead decision 2026-12-22 (after PR-D/E #1052): (c) the HIL goal moves into the open and the turned goal stays as an
 `xfail(strict=False)` record; (a) follows at once as its own PR, before any real-truck goto; (b) (advisory for the
@@ -7,8 +7,10 @@ last approach) is not done.
 ## 1. The problem, measured
 
 While the goto client holds the lease the bridge's permit is strict: every cell a stop arc sweeps must be freshly FREE
-on the live scan. The forward 180° A2 never sees a strip beside and behind the truck's own outline, so the last
-0.1-0.3 m of an approach is refused on `unknown` with the stop arc at 0 m:
+on the live scan. Next to the truck there are always cells no beam cleared: directions with no return (a far wall), and
+the edge the pose error takes off what was cleared. On the 2026-12-21 survey drive the strict permit would not have let
+the truck start at any of its six stands (section 2.6). On the HIL the last 0.1-0.3 m of an approach is refused on
+`unknown` with the stop arc at 0 m:
 
 - 8 laptop/ws1 HIL runs of the goto drive (hilB-G, hilO1-2, ws1 30919): 352 `permit_blocked`/`stalled` records with
   `blocked: unknown`; 296 forward, 56 reverse.
@@ -23,10 +25,11 @@ on the live scan. The forward 180° A2 never sees a strip beside and behind the 
 Only while the goto client holds the lease, checked at the permit call itself (the arbiter's lease, not only the
 `goto_strict` flag of the last `_goto_step`), and only for the cells the strict permit judges:
 
-1. **Which cells.** A cell of the permit's snapshot whose state is UNKNOWN and that overlaps the truck's present
-   body outline (`own_footprint` at the permit's pose) grown by `band_m`. Overlap uses the rule `shape_cells`
-   uses: rectangles grown per axis, so a cell centre up to `band_m` + half a cell from a side (0.125 m) and about
-   0.177 m at a corner. The cells wholly inside the outline are exempt today and stay so.
+1. **Which cells.** A cell of the permit's snapshot whose state is UNKNOWN and that overlaps the outline the permit
+   checks at the truck's present pose (front 1.29 m: the fork tips) grown by `band_m`. Overlap uses the rule
+   `shape_cells` uses: rectangles grown per axis, so a cell centre up to `band_m` + half a cell from a side (0.175 m).
+   The cells wholly inside the body are exempt today and stay so. (Until 2026-12-22 the band was drawn round the body
+   alone, front 0.94 m, and left out the cells beside the forks that the permit does check.)
 2. **Never substituted FREE**:
    - a cell the LiDAR saw OCCUPIED in any snapshot the layer worker produced since the drive map was put on,
      **whoever drove then** (implementation round 2 P1-2: an operator passes an obstacle, it slips into the blind
@@ -87,8 +90,8 @@ Only while the goto client holds the lease, checked at the permit call itself (t
 
    | | m0 | θ0 | margin_max | rests on |
    |---|---|---|---|---|
-   | model | 0.05 m | 1.5° | 0.15 m | the HIL scores every accepted look against the truth, position and heading |
-   | real | 0.08 m | 2.0° | 0.22 m | the 2026-12-21 practice survey (below), an estimate |
+   | model | 0.05 m | 1.5° | 0.19 m | the HIL scores every accepted look against the truth, position and heading |
+   | real | 0.08 m | 2.0° | 0.24 m | the 2026-12-21 practice survey (below), an estimate |
 
    - **FREE is on for the real truck with these estimates** (lead decision 2026-12-22, replacing the "off while
      `measured: false`" of design round 2). The user's rule for the real truck is that an accuracy not yet measured
@@ -107,35 +110,46 @@ Only while the goto client holds the lease, checked at the permit call itself (t
        1.5° for the LiDAR's 180° mounting angle, which was set by eye.
      - The goto's own looks keep their scans and numbers in `goto_drive.json` and the record, so the scatter gathers
        from ordinary drives; no extra measurement is asked of anyone.
-   - **The cap must let the band through**: with the real bounds a cap of 0.15 m frees the band beside the rear axle
-     to 0.8 m past a look, and the farthest corner (r = 1.21 m) only to 0.4 m. 0.22 m covers the client's whole look
-     spacing, 1.0 m plus 0.1 m to stop (0.215 m there). A unit test holds the settings file to it. Band cells freed
-     of 246, every one unknown live and free in the survey:
-
-     | past the look | 0 m | 0.5 m | 1.0 m | 1.1 m | 1.5 m |
-     |---|---|---|---|---|---|
-     | real bounds, cap 0.15 | 246 | 196 | 22 | 2 | 0 |
-     | real bounds, cap 0.22 | 246 | 246 | 246 | 246 | 144 |
-     | model bounds, cap 0.15 | 246 | 246 | 236 | 178 | 50 |
+   - **The cap must let the band through**: at the band's farthest corner (r = 1.59 m) after the client's whole look
+     spacing, 1.0 m plus 0.1 m to stop, the margin is 0.240 m on the real bounds and 0.187 m on the model's. A unit
+     test holds the settings file to it: every band cell freed over that distance.
 
      The rule itself is unchanged: the whole square grown by the margin must be free in the survey, so a larger cap
      lets a less certain cell through only where the survey is free that much further around it.
 6. **Settings** (`config/real/goto_permit_fallback.yaml`, its own file: the obstacle-layer file is hashed by survey
    bundles):
-   - `band_m: 0.10`. Basis: the 352 `unknown` records of eight HIL runs list up to 20 refused cells each, and every
-     listed cell lies within 0.103 m of both the checked outline (front 1.29 m) and the body outline (front 0.94 m).
-     The cells sit beside and behind the rear axle and, reversing, at the body's front face. (0.20 for a few hours of
-     2026-12-22, on the wrong premise of section 6 "the LiDAR's view".)
+   - `band_m: 0.15` round the checked outline (lead 2026-12-22). Basis: the 2026-12-21 survey's own scans, STATEs and
+     map through the bridge's permit code and the real settings (`tools/hwday/goto_start_replay.py`; 414 moments, 0.5 s
+     apart: six stands, 91 moments moving). A start one way counts only when the other way allows the encoders' speed
+     error too (0.028 m/s), as the bridge wants it (section 6). The look is taken as new and exact:
+
+     | band | stands with a start | moving, straight | moving, turned right / left |
+     |---|---|---|---|
+     | no map | 0 of 6 | 0 % | 0 / 0 % |
+     | 0.10, round the body | 3 of 6 | 36 % | 26 / 22 % (*) |
+     | 0.10 | 6 of 6 | 100 % | 70 / 71 % |
+     | 0.12 | 6 of 6 | 100 % | 95 / 100 % |
+     | **0.15** | 6 of 6 | 100 % | 95 / 100 % |
+
+     (*) an earlier script: `inside_free_observed` on, no memory of seen obstacles, the arcs a little otherwise.
+
+     At 0.10 the turned HIL goal in the sparse view stood for good on one cell 0.298 m behind the axle, 3 mm past the
+     band. 0.15 is what the HIL then arrived with. Limits of this record: one room, driven out and back once; two of the
+     six stands hold 277 of the 323 standing moments; steering at three places, not swept; the band was chosen on the same data it is
+     checked on. The replay runs again on every new survey (truck-day order sheet), and the six stands are a unit test
+     (`tests/unit/tools/test_goto_start_replay.py`).
      **Risk: a person or a thing that came behind the truck after the survey, in a direction with no return, is not
      known to the permit.** What stands against it: the reverse speed stays inside what the permit allows over the known
-     cells; anything the LiDAR saw OCCUPIED within the last 5 m of driving is not freed; the page counts the cells judged on the map while there are any; the first goto on the
-     truck has one person watching behind (truck-day order sheet);
+     cells; anything the LiDAR saw OCCUPIED within the last 5 m of driving is not freed; the page counts the cells judged
+     on the map while there are any; the first goto on the truck has one person watching behind (truck-day order sheet);
    - `m0`, `b`, `margin_max_m`, `path_max_m`, each with its basis;
    - `enabled: true`. `false` gives today's strict permit exactly.
 7. **Seen.** Per permit answer the counts substituted FREE, OCCUPIED, and refused by rule 2:
    - a record row `permit_fallback` when they change;
    - the state's `goto.permit_fallback`;
    - a page warning line while FREE > 0 ("지금 라이다 값이 없는 차 옆 N칸을 지도 값으로 판단 중");
+   - the state's `goto.held` {side, blocked} once a cell on one side has kept the truck standing for 2 s, and the page's
+     top line ("뒤쪽이 막혀 출발하지 못하고 있습니다"): the side in the way need not be the side asked for;
    - a record row `goto_memory_aged` when a remembered obstacle past the 5 m limit lies on or beside a freed cell, each
      mark once, with where it lies and how much driving ago it was seen.
 8. **Cost** (Codex P2-2). The substitution is computed once per cycle, not per permit call. The substituted
@@ -185,7 +199,10 @@ that preparation was most of an install's time (section 6, cost).
 
 ## 4. Not in scope
 
-- Cells behind the truck farther than `band_m`.
+- Cells farther out than `band_m`.
+- The no-return policy (`config/real/lidar.yaml` `no_return`: a marked beam clears 1.5 m) on the bridge. A follow-up
+  candidate: replayed on the same record with the older 0.10 band round the body, it raised the standing starts from 63
+  % to 94 % forward and 100 % back (one side asked at a time). It needs the marked scans on the bridge's intake.
 - Objects that entered the band after the survey and that the LiDAR never saw. The survey map is taken as true there,
   as the lead's rule accepts.
 - The planner side (it already plans on the survey map).
@@ -277,7 +294,7 @@ cell), `test_a_look_that_holds_at_two_places_frees_nothing_until_one_is_left` an
 
 | finding | change |
 |---|---|
-| P1-1 counts lost on one wheel for 80 ms turned the frame 0.7 deg, and FREE stayed on | the distance a wheel may have rolled uncounted adds to `m0`, and over the track to `theta0`, until the next look; a start from rest adds nothing |
+| P1-1 counts lost on one wheel for 80 ms turned the frame 0.7 deg, and FREE stayed on | replaced by round 5's rule |
 | P1-2 the true place, 0.04 deg past the matcher's bound, was dropped and the wrong one stood alone | a place the scans fit stays a rival whatever the bound says |
 | P1-3 5 m of driving forgets a mark although the truck came back to the same spot | a limit reproduced and accepted by the lead (2026-12-22), on the premise that a person watches the real truck drive; each time it matters the record says so (`goto_memory_aged`) |
 | P2-1 an arrival was said while two places held | `failed` / `place_ambiguous` |
@@ -293,52 +310,62 @@ That was wrong and rested on nothing: `yaw_deg: 180` in `config/real/lidar.yaml`
 practice survey (2462 scans, truck frame, 0 deg ahead, left +) has returns on 78 % of the beams ahead and 65 % behind.
 Two directions returned little: straight behind (+155..-150 deg, 0-13 % of the beams in most 5 deg bins) and front left
 (+30..+65 deg, 22-65 %). They are places with no return and not the truck hiding them: they change with where the truck
-stands, except -165..-160 deg, empty at every place. The HIL now runs with the LiDAR where `lidar.yaml` puts it, in two
-views: `round`, and `measured`, where those two directions return nothing, so the cells there stay unknown.
-The lead made `measured` a stress run the same day: the pass is `round`; in `measured` the truck may stop short, but it
-has to stand, untouched, with a reason, and give the screen back.
+stands, except -165..-160 deg, empty at every place. A beam with no return leaves its cells unknown on the bridge:
+`ScanFeed` turns every range that is not finite into NaN, the raw topic's +inf too. (A table here that said the truck
+starts without the map had put the +inf in after `ScanFeed`; it was wrong and is gone.)
 
-Laptop, code f9804e491, 0 MCU stops, longest cycle 18.6 ms (debugging only, the verdict is ws1's):
+**The HIL** runs in two views, `round` and `measured`, where those two directions return nothing. All three goals must
+arrive in both (lead 2026-12-22: `round` twice on ws1, `measured` once). Laptop, band 0.15 (debugging only, the verdict
+is ws1's), no stop, longest cycle 15.5 ms:
 
-| goal | `round`, band 0.10 | `measured`, band 0.10 | `measured`, band 0.20 |
-|---|---|---|---|
-| open | arrived, 0.110 m off | `stalled` at the start | not arrived |
-| turned | arrived, 0.009 m | `stalled` at the start | not arrived |
-| turned, real bounds | arrived, 0.017 m | `stalled` at the start | not arrived |
+| goal | `round`, off by the truth | `measured` |
+|---|---|---|
+| open | 0.096 m | 0.106 m |
+| turned | 0.019 m | 0.013 m |
+| turned, real bounds | 0.015 m | 0.015 m |
 
-A wider band does not help there, so it stays 0.10. (An earlier laptop round had three COMMAND_TIMEOUT stops with
-cycles of 60-80 ms while Codex's reproductions ran on the same laptop; it is not counted.)
+It reads the truck's own layer file as it is; until 2026-12-22 it turned `inside_free_observed` on, which the truck has
+off. (On the survey record the two gave the same starts.) What still differs from the truck:
 
-`measured` is also harder than the truck: it makes those beams NaN, "nothing known". The bridge's scans come from the
-upstream node's raw topic, which writes +inf for a zero reading, and the layer clears along +inf. The recorded scans of
-2026-12-21 put through the bridge's permit, standing at the survey's two stands, five arcs, 182 cycles each:
+- the scans have no range noise and no motion within a turn, come 20 ms old (the truck's 85 ms) and see only the room's
+  boxes; the scan code is the test's own (`MOUNT`, `UNSEEN_DEG`, `TruthFeed`), the LiDAR's place `lidar.yaml`'s;
+- the steering link is the loose model of `config/real/steer_link.yaml`, not the truck's play;
+- two of the three goals run on the model's look bounds, `turned-real-bounds` on the truck's;
+- the scan clock is not the link's RAW one, and the wheel acceleration is the permit's default;
+- the bridge and the client run on the laptop's or ws1's CPU: no number here is the Jetson's.
 
-| zero readings as | fallback | forward / reverse, first stand | second stand |
-|---|---|---|---|
-| +inf (raw, the bridge's) | off or on | 0.141 / 0.155 m/s | 0.141 / 0.155 m/s |
-| NaN | off | 0 / 0 | 0 / 0 |
-| NaN | on (an all-free map) | 0.141 / 0.085 m/s | 0 / 0 |
-
-The other side of that: with raw scans an angle the LiDAR did not sample reads as empty too. That is how the strict
-permit was before this PR; it does not change here.
+One earlier laptop round had three COMMAND_TIMEOUT stops with cycles of 60-80 ms while Codex's reproductions ran on the
+same laptop. It is not counted; on ws1 the same would stop the merge.
 
 **Round 4** (Codex on 71222661c, 2 P1 + 4 P2):
 
 | finding | change |
 |---|---|
-| P1-1 both wheels' counts gone from the start were taken for no movement; one wheel short driving on and the other backing gave half the heading error | when a wheel counts again, the speed it comes back at and the axle's acceleration bound say what it may have rolled; kept by direction, the most the two wheels can differ by over the track |
+| P1-1 both wheels' counts gone from the start were taken for no movement; one wheel short driving on and the other backing gave half the heading error | replaced by round 5's rule |
 | P1-2 the true place's match just short of the information asked (`degenerate`) was dropped, and the wrong place's free cells opened | `degenerate` keeps a place a rival, as `bound` does |
 | P2-1 the array checks rounded otherwise for a NaN or a float32 ramp | such input goes one by one, as before |
 | P2-2 the running sums stayed when the map's cells were changed in place | the drive map holds its own cells, closed to writing |
 | P2-3 an older fix after a newer one was taken with nothing lost since | it is not taken, and FREE stays off until a newer one |
 | P2-4 when the first place fails, a rival that fits alone is not taken up | left to the follow-up PR where the operator picks between places: until then the goal ends (`lost`), the truck standing |
 
-While a wheel stands under duty from rest and has not counted yet, nothing is added: it is at most 16 mm (0.2 s at
-0.8 m/s2), and past 0.2 s the fix is void.
+**Round 5** (Codex on c1b45af3e, 2 P1 + 3 P2):
+
+| finding | change |
+|---|---|
+| P1-1 counts coming back in steps, P1-2 a loss carried through a change of direction: both beat the estimate of what a wheel rolled uncounted | no estimate any more: counts that stand at speed, or come back faster than the axle can gain, turn FREE off (`counts_lost`) until a look taken after it |
+| P2-1 the HIL did not show the truck standing after its end | under 2 mm over 1 s or more from the end the page saw |
+| P2-2 the HIL's touch check looked at points 5 cm apart | the exact overlap of the body and each box |
+| P2-3 the HIL did not show the screen taking the truck back | the page takes the lease again after the end |
+
+The speeds in that rule come from the truck's records of 2026-12-21: every stand under duty began under 0.02 m/s and came
+back under 0.005 m/s, so 0.03 m/s takes no ordinary start or stop for a loss. What it can miss: a stand that begins
+slower, at most 16 mm in the 0.55 s a hold may last before it ends FREE by itself.
 
 **Why a standing truck is asked both ways**: at rest the encoders' speed has an error band that holds both signs, so the
 direction rule (`real_teleop.direction_limits`, the operating core's too) wants the other direction to allow that error
-speed, or it holds at 0. That is a real protection and stays.
+speed, or it holds at 0. That is a real protection and stays. It is what held the turned goal in the sparse view: 0.051
+m/s allowed ahead, 0.019 behind, the error 0.028. An earlier stall with 0.085 m/s allowed backward looks like the same
+rule and was not checked; it has not come back at 0.15.
 
 **A `loop_slow` stop, once, cause not established** (laptop, 2026-12-22: three gaps over 40 ms, longest 48.1 ms). The
 check behind `released` cost 3 ms a cycle then and was moved out of the cycle; no stop came since, which does not show
