@@ -36,6 +36,7 @@ class Truck(d.Client):
     def __init__(self):
         super().__init__(None, None)
         self.m, self.ok, self.age, self.sent = [0.0, 0.0], [True, True], 0.0, []
+        self.held = 0.0  # s the bridge has kept its odometry from advancing, in the newest state
         self.base, self.m_per_count, self.track = [0, 0], [1e-4, 1e-4], 0.53
 
     @property
@@ -44,7 +45,7 @@ class Truck(d.Client):
         wheels = [{"count": round(x / 1e-4), "state": "ok" if ok else "unconfirmed", "reason": None if ok else "still"}
                   for x, ok in zip(self.m, self.ok, strict=True)]
         return {"parts": {"mt": {"wheels": wheels}}, "steering_rad": [0.0], "limits": {},
-                "pose": {"source": "slam", "age_s": 0.0, "odom": {"stamp_s": now}}}
+                "pose": {"source": "slam", "age_s": self.held, "odom": {"stamp_s": now - self.held}}}
 
     @state.setter
     def state(self, _):
@@ -101,6 +102,17 @@ def test_an_old_state_ends_a_rolling_run_whatever_the_pose_source(run):
     drive.cmd, c.age = 0.15, 0.4
     with pytest.raises(s.End, match="상태가"):
         drive.limits()
+
+
+def test_an_odometry_the_bridge_holds_is_no_missing_state(run):
+    """The bridge's own short stop (its delay bound over the budget, 0.3 s in the mock of 2026-12-22): the states come,
+    the odometry's stamp stands. The counts in them are new; what ends a longer stop is that they do not grow."""
+    c, drive = run
+    drive.cmd, c.held = 0.15, 0.4
+    drive.limits()
+    assert time.monotonic() - c.made_at() == pytest.approx(d.HELD_STATE_S, abs=0.02)
+    c.held = 0.03  # as ever: the odometry's own stamp
+    assert time.monotonic() - c.made_at() == pytest.approx(0.03, abs=0.02)
 
 
 def test_counts_that_stop_while_rolling_end_it_before_a_tenth_of_a_metre_more(run):
