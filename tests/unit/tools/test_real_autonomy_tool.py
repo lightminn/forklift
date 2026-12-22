@@ -1064,6 +1064,33 @@ def test_the_hil_run_prepares_with_the_layer_and_budget_files_it_was_given(tmp_p
     assert seen["paths"].layer == layer and seen["paths"].budget == budget
 
 
+@pytest.mark.parametrize("client", ["hil", "real"])
+@pytest.mark.parametrize("told, want", [((), "on"), (("--wheel-start", "off"), "off")])
+def test_the_wheel_start_option_reaches_the_runs_preparation(tmp_path, monkeypatch, client, told, want):
+    """docs/validation/2026-12-22-low-speed-start/README.md: ``--wheel-start off`` is the way back to the old rules, so
+    an option taken and dropped would leave none."""
+    from forklift_core.live import real_run as rr
+
+    seen = {}
+
+    def prepare_run(paths, stop=None):
+        seen["paths"] = paths
+        raise rr.RunCancelled()
+    monkeypatch.setattr(rr, "prepare_run", prepare_run)
+    real = ("--client", "real", "--device", str(tmp_path / "tty"))
+    args = tool.build_parser().parse_args(["--run", *(("--hil",) if client == "hil" else real), *told,
+                                           "--out-dir", str(tmp_path / "rec"), "--duration-s", "1"])
+    if client == "hil":
+        tool._run_hil(args, None, None, (), ())  # noqa: SLF001
+    else:
+        held = SimpleNamespace(scan_path=None, scan_receiver=None, tr=None, prep=None)
+        end = {"reason": None, "opened": []}
+        tool._real_body(args, None, rr, rr.AssemblyRefused, _Rec(), held, end, None, lambda device: None,  # noqa: SLF001
+                        None)
+        assert end["opened"] == []
+    assert seen["paths"].wheel_start == want
+
+
 def test_a_closed_stderr_drops_the_start_lines_without_stopping(monkeypatch):
     """Refusal bundle 2 (Codex impl r2 P2-3): the screen lines before the board opens -- a stderr whose reader is gone
     raises a broken pipe on the first line; the rest are dropped and the start goes on."""

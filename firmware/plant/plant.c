@@ -37,6 +37,7 @@ void plant_init(plant *p, const drive_config *c)
     p->steer_play_down = 0.0;
     p->steer_fric[0] = p->steer_fric[1] = 0.0;
     p->steer_fric_roll = 1.0;
+    p->wheel_break[0] = p->wheel_break[1] = p->wheel_drag = 0.0;
     p->link_n[0] = p->link_n[1] = 0;
     p->link_track_m = p->link_wheelbase_m = p->link_enc_k_bias = 0.0;
     p->lift_m = start_in(&c->lift);
@@ -65,7 +66,15 @@ static double applied(const drive_outputs *out, int ch)
 void plant_step(plant *p, const drive_outputs *out, double dt)
 {
     for (int i = 0; i < 2; i++) {
-        double target = p->wheel_full_rad_s * applied(out, i) * (double)p->wheel_wiring[i];
+        double duty = applied(out, i);
+        if (p->wheel_break[i] > 0.0) {
+            if (fabs(duty) < p->wheel_break[i] && fabs(p->wheel_rad_s[i]) < PLANT_WHEEL_STANDS_RAD_S) {
+                p->wheel_rad_s[i] = 0.0;
+                continue;
+            }
+            duty = fabs(duty) <= p->wheel_drag ? 0.0 : duty - copysign(p->wheel_drag, duty);
+        }
+        double target = p->wheel_full_rad_s * duty * (double)p->wheel_wiring[i];
         p->wheel_rad_s[i] += (target - p->wheel_rad_s[i]) / PLANT_WHEEL_TAU_S * dt;
     }
     double split = 0.0; /* drive-to-spot PR-A: the encoders follow the wheel angle's path, not the motors' split */

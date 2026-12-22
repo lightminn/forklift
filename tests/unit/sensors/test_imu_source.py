@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from forklift_core.live.real_run import IMU_APPROVAL_GAP_BUDGET_S
 from forklift_core.safety.real_watch import ImuWatch, load_imu_config
 from forklift_core.sensors.imu_source import (
     IMU_YAML,
@@ -62,9 +63,10 @@ def test_a_measured_flag_without_a_bound_is_refused(tmp_path):
 
 
 def test_the_bound_must_leave_the_watch_its_gap():
-    """delay + one 200 Hz period within the watch's 50 ms: 45 ms fits, 46 ms would make every sample a gap."""
-    gap = load_imu_config(SAFETY).gap_max_s
-    assert gap == 0.05
+    """delay + one 200 Hz period within an approval's 50 ms budget (inside the watch's own 100 ms since 2026-12-22):
+    45 ms fits, 46 ms does not."""
+    gap = IMU_APPROVAL_GAP_BUDGET_S
+    assert gap == 0.05 and load_imu_config(SAFETY).gap_max_s == 0.1
     assert fits_watch(CFG, gap, bound_s=0.045) and not fits_watch(CFG, gap, bound_s=0.046)
     assert fits_watch(CFG, gap, bound_s=CFG.provisional_delay_bound_s)
     assert not fits_watch(CFG, gap)  # unmeasured: nothing fits
@@ -228,9 +230,9 @@ def test_a_reported_loss_opens_a_generation_on_the_next_read():
 
 
 # --- with the watch ------------------------------------------------------------------------------------------------
-def _watch_on(bound_s):
+def _watch_on(bound_s, gap_max_s=0.05):
     s, clock = src(replace(MEASURED, delay_bound_s=bound_s))
-    w = ImuWatch(load_imu_config(SAFETY))
+    w = ImuWatch(replace(load_imu_config(SAFETY), gap_max_s=gap_max_s))
     feed(s, 1000, 0, 20)
     clock.ns = 1095 * MS
     for item in s.samples(clock.ns, 64):

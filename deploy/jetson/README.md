@@ -37,7 +37,13 @@ Facts to check first, on the Jetson:
   `dialout`).
 - The repository is checked out at **one commit for every deployed file** (`~/forklift` by default): a receiver
   without the lock (an older checkout) beside one with it is not supported.
-- The Python environment with PyYAML (`~/forklift/.venv` by default).
+- The Python environment (`~/forklift/.venv` by default), made by `tools/hwday/jetson_setup.sh` from the extras
+  `.[real,console,perf]`: numpy, PyYAML, websockets, Pillow and numba. **There is no scipy, OpenCV or matplotlib**;
+  pyrealsense2 and CuPy come by scripts of their own. `PYTHONPATH=src .venv/bin/python
+  tools/hwday/runtime_env_check.py` says whether the searches the truck waits for run on their fast form there, and
+  compiles the kernels (again only for a source file whose time or size a sync changed). On a development computer
+  `tests/unit/test_jetson_runtime_env.py` runs the truck's programs without the packages the Jetson lacks: a new
+  import, or a slow form without it, fails there.
 - The ARM64 scan image is loaded locally (`docker image inspect "$(python3 tools/scan_image.py configured --arch
   arm64)"`); the wrapper never pulls.
 - The LiDAR's stable name: `udevadm info --query=property --name=/dev/ttyUSB0 | grep -E
