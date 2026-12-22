@@ -295,7 +295,7 @@ def start(p_world, sign=1.0, top=0.08):
         p_world.dstep(1, speed=sign * min(top, 0.6 * 0.02 * k), duty=duty)
 
 
-@pytest.mark.parametrize("gone", [{0}, {1}, {0, 1}])
+@pytest.mark.parametrize("gone", [{0, 1}])
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_counts_gone_at_speed_turn_free_off_until_the_next_look(gone, sign):
     """Codex impl r3 P1-1: 80 ms of the left counts gone at 0.08 m/s turned the frame 0.7 deg, the hold ended as
@@ -345,16 +345,19 @@ def test_counts_gone_from_the_start_are_told_by_the_speed_they_come_back_at(step
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_one_wheels_counts_gone_from_the_start_are_told_by_the_other_wheel(sign):
-    """Codex impl r6 P1-1: the left counts gone from rest and back in small steps, 26 mm short, 2.9 deg of heading."""
+    """Codex impl r6 P1-1: the left counts gone from rest. Up to 30 mm the margins widen by the heading it costs (the
+    truck's own starts roll one wheel 22 mm past the other, 2026-12-22), past it the fix waits for a look."""
     w = goto_world(DWorld, advisory=False)
     p = w.permit
     p.put_fix(fix(p))
     w.frozen = {0}
     for v in (0.02, 0.04):
         w.dstep(1, speed=v * sign, duty=(int(400 * sign),) * 2)
-    assert p.fallback_view()["off"] is None  # the other wheel first by 1.2 mm: the truck's own starts reach 2.5 mm
-    for v in (0.06, 0.08, 0.10, 0.12):
+    for v in (0.06, 0.08, 0.10):
         w.dstep(1, speed=v * sign, duty=(int(400 * sign),) * 2)
+    assert p.fallback_view()["off"] is None and p._short_top == pytest.approx(0.006, abs=0.002)
+    for _ in range(12):
+        w.dstep(1, speed=0.12 * sign, duty=(int(400 * sign),) * 2)
     assert p.fallback_view()["off"] == "counts_lost"
 
 
@@ -375,7 +378,7 @@ def test_one_wheels_counts_back_in_part_are_told_too():
     lame(w, 0.0, 0.016)
     lame(w, 0.0, 0.03)
     assert p.fallback_view()["off"] is None
-    for v in (0.04, 0.06, 0.08, 0.1, 0.12, 0.12):
+    for v in (0.04, 0.06, 0.08, 0.1, *[0.12] * 14):
         lame(w, 0.01, v)
     assert p.fallback_view()["off"] == "counts_lost"
 
@@ -389,7 +392,7 @@ def test_one_wheels_small_losses_add_up():
     w.dstep(1, speed=0.05, duty=(400, 400))
     w.dstep(3, speed=0.025, duty=(400, 400))
     off = []
-    for _ in range(3):
+    for _ in range(9):
         lame(w, 0.0, 0.025, 9)
         w.dstep(32, speed=0.025, duty=(400, 400))
         off.append(p.fallback_view()["off"])
@@ -405,7 +408,7 @@ def test_a_turn_within_the_steerings_band_keeps_the_fix():
     lame(w, 0.085, 0.1, 40)
     assert p.fallback_view()["off"] is None
     p._curvature_band = lambda s: (-0.1, 0.1)  # the same counts with the steering straight
-    lame(w, 0.085, 0.1, 60)
+    lame(w, 0.085, 0.1, 200)
     assert p.fallback_view()["off"] == "counts_lost"
 
 
@@ -417,9 +420,45 @@ def test_counts_gone_turn_free_off_without_degrade_too():
     p.put_fix(fix(p))
     start(w)
     assert p.fallback_view()["off"] is None
-    w.frozen = {0}
+    w.frozen = {0, 1}
     w.dstep(1, speed=0.08, duty=(400, 400))
     assert not p.hold and p.fallback_view()["off"] == "counts_lost"
+
+
+@pytest.mark.parametrize("leg", ["leg1", "leg2", "leg3"])
+def test_the_trucks_own_starts_keep_the_fix(leg):
+    """The first real goto (2026-12-22): one wheel broke loose before the other, both rules took it for lost counts, and
+    three legs stood 30 s each. Its STATEs, through the rule: kept, the heading's margin wider by what one wheel led."""
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from forklift_core.plant import steer_link as sl
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    rows = json.loads((Path(__file__).parent / "data" / "goto_first_starts_2026-12-22.json").read_text())[leg]
+    p = goto_world(DWorld, advisory=False).permit
+    p.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
+    p.set_link(sl.load(), p.vehicle.steering.wheelbase_m)
+    p._count_prev, lost = None, []
+    p._short, p._short_top = [0.0, 0.0], 0.0
+    for t, left, right, dl, dr, q in rows:
+        lost.append(p._count_step(SimpleNamespace(boot_id=1, mcu_time_us=t, wheel_count_left=left, wheel_count_right=right,
+                                                  duty_e4=(dl, dr), steering_rad=q, fault_flags=0)))
+    assert not any(lost) and 0.004 < p._short_top < 0.030
+
+
+def test_one_wheels_lead_widens_the_margins(monkeypatch):
+    w = goto_world()
+    p = w.permit
+    p.put_fix(fix(p))
+    was, real, seen = p.fallback_view()["free"], pf.substitute, []
+    monkeypatch.setattr(pf, "substitute", lambda *a, **k: seen.append(a[4].theta0_rad) or real(*a, **k))
+    p._short_top = 0.029
+    p._fb_step()
+    assert was > 0 and seen[-1] == pytest.approx(CFG.theta0_rad + 0.029 / p.vehicle.track_m)
+    p.put_fix(fix(p, "L2"))  # the look has it
+    assert p._short_top == 0.0 and seen[-1] == pytest.approx(CFG.theta0_rad)
 
 
 def test_an_older_look_after_a_newer_one_is_not_taken():

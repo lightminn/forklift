@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,8 +63,10 @@ MOTION_GAP_S = 0.05
 # (a) counts lost at speed: above the 0.019 m/s the truck's records reach before a stand under duty (2026-12-21). At
 # this speed a stand of the longest age that keeps the fix (0.55 s) hides 16 mm
 STAND_SPEED_MPS = 0.03
-SHORT_ROLL_M = 0.008  # one wheel short of what the steering lets it roll: 0.9 deg of heading. The records' drives reach it
-# nowhere (survey, S8); the steering tests only where one wheel rolled by itself
+# one wheel short of what the steering lets it roll. On the truck one wheel starts before the other (the loose steering
+# link, the friction): 22 mm at most in the first real goto (2026-12-22). Up to this it widens the margins by its heading
+# (3.2 deg at 30 mm), past it the fix waits for the next look
+SHORT_ROLL_M = 0.030
 ANY_CURVATURE_INV_M = 1.0  # past the tightest turn (0.65 1/m), for a steering that is not read
 STAND_WATCH_S = 0.1  # how long after a stand the coming-back speed is still read (counts may come back in steps)
 REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
@@ -409,6 +411,8 @@ class ScanPermit:
         self._stand: list = [None, None]  # a wheel that stands or stood under duty: (s stood, s since it counts again)
         self._short = [0.0, 0.0]  # m each wheel rolled less than the other and the steering explain
         self._count_prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the STATE before, _count_step's
+        self._fast_us: list = [None, None]  # ... each wheel's last start or stop too fast for the axle
+        self._short_top = 0.0  # the most one wheel rolled past the other since the fix (its heading is that uncertain)
         self._counts_lost = False  # this STATE's: a wheel's counts stood, or came back, at speed
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
         self.fb_seen = None
@@ -723,7 +727,7 @@ class ScanPermit:
         prev, self._count_prev = self._count_prev, now
         dt = 0.0 if prev is None or prev[0] != s.boot_id else (now[1] - prev[1]) / 1e6
         if dt <= 0.0:
-            self._stand, self._short = [None, None], [0.0, 0.0]
+            self._stand, self._short, self._fast_us = [None, None], [0.0, 0.0], [None, None]
             return False
         dc = [wheel_count_delta(now[2][w], prev[2][w]) for w in (0, 1)]
         roll = [dc[w] * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w]
@@ -736,10 +740,12 @@ class ScanPermit:
                 least = min((1.0 + side * k * half) / (1.0 - side * k * half) for k in band)
                 other = roll[1 - w]
                 self._short[w] = max(0.0, self._short[w] + least * abs(other) - math.copysign(1.0, other) * roll[w])
+            self._short_top = max(self._short_top, *self._short)
             if max(self._short) > SHORT_ROLL_M:
                 lost, self._short = True, [0.0, 0.0]
         else:
             self._short = [0.0, 0.0]
+        fast = [False, False]
         for w in (0, 1):
             was, self._speed[w] = self._speed[w], abs(roll[w]) / dt
             if w not in self.used_wheels:
@@ -747,12 +753,20 @@ class ScanPermit:
             elif dc[w] == 0 and (now[3][w] or prev[3][w]):
                 stood = (self._stand[w] or (0.0, None))[0] + dt
                 self._stand[w] = (stood, 0.0)
-                lost |= was > STAND_SPEED_MPS or stood > self.layer.permission.config.evidence_max_age_s
+                fast[w] = was > STAND_SPEED_MPS
+                lost |= stood > self.layer.permission.config.evidence_max_age_s
             elif self._stand[w] is not None:  # from a stand no wheel gains more than the axle can
                 stood, back = self._stand[w]
-                lost |= self._speed[w] > STAND_SPEED_MPS + min(was + self.wheel_accel * dt, self.wheel_accel * (back + dt))
+                fast[w] = (self._speed[w]
+                           > STAND_SPEED_MPS + min(was + self.wheel_accel * dt, self.wheel_accel * (back + dt)))
                 self._stand[w] = (stood, back + dt) if back + dt <= STAND_WATCH_S else None
-        return lost
+            if fast[w]:
+                self._fast_us[w] = now[1]
+        # one wheel alone breaking loose faster than the axle can is the truck's play (goto 2026-12-22): what it rolls
+        # past the other is summed above. Both at once is what this reading is for
+        both = all(self._fast_us[w] is not None and now[1] - self._fast_us[w] <= STAND_WATCH_S * 1e6
+                   for w in self.used_wheels)
+        return lost or (any(fast) and both)
 
     def _curvature_band(self, s) -> tuple[float, float]:
         """The curvatures the wheels may hold now: the loose link's band at the motor angle, or every one the truck has."""
@@ -1064,6 +1078,7 @@ class ScanPermit:
             self.fb_corr = fix
             if float(fix["stamp_s"]) > self._fb_void_s:
                 self.fb_void = None
+            self._short, self._short_top = [0.0, 0.0], 0.0  # the look was taken standing: what came before is in it
         self._fb_step()  # this cycle's answers are the new fix's, never the last one's (Codex impl r1 P2-5)
 
     def _fb_free_off(self, w, fix) -> str | None:
@@ -1105,7 +1120,9 @@ class ScanPermit:
                               self.pose)
         off = self._fb_free_off(w, fix)
         path = max(0.0, float(w["driven_m"]) - float(fix["driven_m"]))
-        sub = pf.substitute(self.snapshot, self.pose, *self.layer.footprints(False), self.fb_cfg, self.fb_map, t,
+        # a wheel that rolled past the other: real play or counts gone, the heading is that much less sure
+        cfg = replace(self.fb_cfg, theta0_rad=self.fb_cfg.theta0_rad + self._short_top / self.vehicle.track_m)
+        sub = pf.substitute(self.snapshot, self.pose, *self.layer.footprints(False), cfg, self.fb_map, t,
                             free_ok=off is None, path_m=path,
                             seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m))
         c["free"], c["occupied"], c["refused"], c["off"] = sub.free, sub.occupied, sub.refused, off
