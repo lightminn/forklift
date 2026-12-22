@@ -6,12 +6,14 @@ A DEGRADE arming's wheels are open loop: the duty is kff x the target whatever t
 command left them standing until the still-wheel stop. Here the host watches each wheel's counts, duty and current from
 the STATEs and adds a little duty to one that turns below ``slow`` of its target:
 
-- only while its current says the motor is held up (``held_a_per_duty``): a wheel that turns with an encoder that does
-  not read draws a turning motor's current, and never gets more duty for it;
+- only while its current says the motor is held up (``held_a_per_duty``; ``stood_a_per_duty`` for a wheel whose counts
+  stand): a wheel that turns with an encoder that does not read draws a turning motor's current, and never gets more
+  duty for it. Without a current reading nothing is added;
 - up at ``up_per_s`` to ``max_duty`` at most, down at ``down_per_s`` once the wheel is near its target again
-  (``near``), and gone at once when it reaches it, when the direction changes, at a zero command or past ``gap_s``;
-- the caller's ceiling (the permit's limit and the duty cap as a wheel rate) always holds: the board never gets more
-  than a command that limit allows would give it.
+  (``near``) or the command is on its way down (``easing``), and gone at once when it reaches it, when the direction
+  changes, at a zero command or past ``gap_s``;
+- each wheel's own ceiling (its rate at the permitted speed on this turn, as ``free_ceiling`` has it, and the duty cap)
+  always holds: a wheel let go of at once turns no faster than the permit lets it.
 
 Nothing here lifts a stop: the current watch, the duty cap and the still-wheel time are as they were, and
 ``stood_s`` is what the last one is told by (a wheel that made no way, whatever its counts tremble).
@@ -37,6 +39,8 @@ class AssistConfig:
     window_s: float = 0.1  # the rate that says slow
     release_window_s: float = 0.03  # the rate that says it turns again: the sooner, the shorter the jump
     held_a_per_duty: float = 21.0
+    stood_a_per_duty: float = 28.0  # counts that stand: a stood motor's own (a turning one with much friction drew 22)
+    stood_rad_s: float = 0.05
     duty_min: float = 0.05  # below it a free wheel may stand (PartsConfig.duty_min)
     up_per_s: float = 0.1
     down_per_s: float = 0.4
@@ -70,6 +74,7 @@ class WheelAssist:
         self._dir = 0  # the direction the board drives in, by its applied duty
         self._last_t: float | None = None
         self._step_ns: int | None = None
+        self._sensed = True
         self.w = (_Wheel(), _Wheel())
 
     def reset(self) -> None:
@@ -94,13 +99,17 @@ class WheelAssist:
         self._boot, self._dir, self._last_t = s.boot_id, d, t
         if d == 0:
             return
-        sensed = not s.fault_flags & FaultFlag.CURRENT_SENSE_INVALID
+        self._sensed = not s.fault_flags & FaultFlag.CURRENT_SENSE_INVALID
+        if not self._sensed:
+            for w in self.w:
+                w.hist.clear()  # held up or not is not known: a new stretch once the current reads again
         counts = (int(s.wheel_count_left), int(s.wheel_count_right))
         for i, w in enumerate(self.w):
-            amps = abs(s.current_ma[i]) / 1e3 if sensed else 0.0
-            w.hist.append((t, counts[i], abs(duty[i]), amps))
-            while t - w.hist[0][0] > self.cfg.slow_s:
-                w.hist.popleft()
+            amps = abs(s.current_ma[i]) / 1e3
+            if self._sensed:
+                w.hist.append((t, counts[i], abs(duty[i]), amps))
+                while t - w.hist[0][0] > self.cfg.slow_s:
+                    w.hist.popleft()
             if w.mark is None or wheel_count_delta(counts[i], w.mark[1]) * d >= self.way[i] or abs(duty[i]) < self.cfg.duty_min:
                 w.mark = (t, counts[i])
 
@@ -118,10 +127,12 @@ class WheelAssist:
     def held(self, i: int) -> bool:
         """The wheel's current over its duty, on average over ``slow_s``: a held-up motor's."""
         h = self.w[i].hist
-        if not h:
+        rate = self._rate(i, self.cfg.window_s)
+        if rate is None or not self._sensed:
             return False
         duty, amps = sum(x[2] for x in h), sum(x[3] for x in h)
-        return duty > 0.0 and amps / duty >= self.cfg.held_a_per_duty
+        need = self.cfg.stood_a_per_duty if abs(rate) < self.cfg.stood_rad_s else self.cfg.held_a_per_duty
+        return duty > 0.0 and amps / duty >= need
 
     def stood_s(self, i: int) -> float:
         """How long the wheel has made no way under its duty (MCU time)."""
@@ -132,9 +143,9 @@ class WheelAssist:
         """The wheels standing now, held up (their current says so): what a still-wheel stop is told as."""
         return [i for i in (0, 1) if self.stood_s(i) >= self.cfg.slow_s - 1e-9 and self.held(i)]
 
-    def step(self, now_ns: int, rates, ceiling_rad_s: float) -> tuple[float, float]:
+    def step(self, now_ns: int, rates, ceilings, easing: bool = False) -> tuple[float, float]:
         """``rates``: the command's wheel targets (rad/s, one sign). Returns them with what is added; no wheel's
-        magnitude over ``ceiling_rad_s`` by the addition."""
+        magnitude over its own of ``ceilings`` by the addition. ``easing``: the command comes down to a slower one."""
         c = self.cfg
         dt = 0.0 if self._step_ns is None else (now_ns - self._step_ns) / 1e9
         if not 0.0 <= dt <= c.gap_s:
@@ -144,7 +155,7 @@ class WheelAssist:
         out = []
         for i, (w, target) in enumerate(zip(self.w, rates, strict=True)):
             d, top = (1 if target > 0 else -1 if target < 0 else 0), abs(float(target))
-            if d == 0 or d != self._dir or top * self.kff < c.duty_min:
+            if d == 0 or d != self._dir or top * self.kff < c.duty_min or not self._sensed:
                 w.duty, w.slow_since = 0.0, None
                 out.append(float(target))
                 continue
@@ -156,20 +167,31 @@ class WheelAssist:
                 w.slow_since = t
             if soon is None or soon >= top:
                 w.duty = 0.0
-            elif soon >= c.near * top:
+            elif soon >= c.near * top or easing or (rate is not None and abs(rate) < c.stood_rad_s and not self.held(i)):
                 w.duty = max(0.0, w.duty - c.down_per_s * dt)
             elif rate is not None and rate < c.slow * top and soon < c.slow * top and w.slow_since is not None \
                     and t - w.slow_since >= c.slow_s - 1e-9 and self.held(i) and w.hist[-1][3] < c.current_max_a:
                 w.duty = min(c.max_duty, w.duty + c.up_per_s * dt)
-            most = max(top, min(top + w.duty / self.kff, float(ceiling_rad_s)))
+            most = max(top, min(top + w.duty / self.kff, float(ceilings[i])))
             w.duty = (most - top) * self.kff  # no more kept than was let through: it goes as soon as it may
             out.append(d * most)
         return out[0], out[1]
+
+    def ceilings(self, rates, permitted, cap_rad_s: float) -> list:
+        """The most to give each wheel (rad/s as a target): what turns it, held by nothing, at its own ``permitted``
+        rate; less by as much as the other's own command would already turn that one past its (the axle's speed is
+        the two's mean); and never over ``cap_rad_s``."""
+        over = [max(0.0, self.free_rate(w) - abs(p)) for w, p in zip(rates, permitted, strict=True)]
+        return [min(float(cap_rad_s), abs(p), self.free_ceiling(abs(p) - over[1 - i])) for i, p in enumerate(permitted)]
 
     def free_ceiling(self, rate_rad_s: float) -> float:
         """The wheel target whose duty would turn a wheel nothing holds at ``rate_rad_s`` (open loop turns a light wheel
         faster than asked): the most to give so a wheel let go of at once stays under the permit's speed."""
         return (self.cfg.free_duty + self.cfg.free_duty_per_rad_s * float(rate_rad_s)) / self.kff
+
+    def free_rate(self, target_rad_s: float) -> float:
+        """``free_ceiling``'s inverse: what a wheel nothing holds turns at under that target's duty."""
+        return max(0.0, (self.kff * abs(float(target_rad_s)) - self.cfg.free_duty) / self.cfg.free_duty_per_rad_s)
 
     def view(self) -> dict | None:
         """For the record while anything is added or a wheel stands."""

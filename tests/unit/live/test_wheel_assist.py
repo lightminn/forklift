@@ -86,10 +86,10 @@ def goto(mcu, cap_mps=None, assist=True):
     return r
 
 
-def drive(r, mps, s):
+def drive(r, mps, s, turn=0.0):
     ratio = mps / r.arbiter.config.teleop_limits.direct_forward_mps
     for _ in range(round(s / 0.02)):
-        r.cycle(teleop={"speed_ratio": ratio})
+        r.cycle(teleop={"speed_ratio": ratio, "curvature_ratio": turn})
         if r.arbiter.mode != "TELEOP":
             break
     return r
@@ -185,6 +185,98 @@ def test_one_wheel_held_gets_the_duty_alone_and_the_truck_turns_little(more, sto
     assert [x["stop"] for x in r.recs if x.get("stop")] == (["wheel_stalled"] if stops else [])
 
 
+def test_both_wheels_let_go_in_a_turn_keep_the_turn_and_the_permit():
+    """Codex r1 P1-1: each wheel up to its own rate at the permitted speed, not both to the outer one's."""
+    cap, mcu = 0.12, LoadedMcu(run=(0.022, 0.022))
+    r = goto(mcu, cap)
+    drive(r, 0.09, 0.5)
+    r.bridge.strict = r.bridge.mt.goto = True
+    drive(r, 0.09, 2.5, turn=0.3)
+    assert r.arbiter.mode == "TELEOP", r.recs[-1]
+    steady = [w * R for w in mcu.w]
+    assert steady[1] > 1.15 * steady[0]  # a left turn
+    block = (0.2, 0.2)
+    mcu.extra = lambda travel, t: block
+    drive(r, 0.09, 1.2, turn=0.3)
+    assert mcu.w == [0.0, 0.0] and all(w.duty > 0.0 for w in r.bridge.assist.w)
+    block, k = (0.0, 0.0), len(mcu.log)
+    drive(r, 0.09, 0.6, turn=0.3)
+    peak = max((x[1] + x[2]) / 2 * R for x in mcu.log[k:])
+    assert peak <= cap + 1e-3
+    assert max(x[1] for x in mcu.log[k:]) < max(x[2] for x in mcu.log[k:])  # the inner wheel under the outer still
+
+
+def test_one_wheel_helped_in_a_turn_keeps_the_axle_under_the_permit():
+    """Codex r2 P1-1: the outer wheel's own duty already turns it past its share, held by nothing."""
+    a = make()
+    rates, permitted = (0.0765 / R, 0.1275 / R), (0.09 / R, 0.15 / R)
+    most = a.ceilings(rates, permitted, 9.0)
+    assert (a.free_rate(max(most[0], rates[0])) + a.free_rate(rates[1])) / 2 * R <= 0.12 + 1e-9
+    assert a.ceilings((0.09 / R,) * 2, (0.12 / R,) * 2, 9.0) == [pytest.approx(a.free_ceiling(0.12 / R))] * 2
+
+
+def test_the_duty_cap_does_not_set_the_drives_speed():
+    """The default cap is the range's most (user 2026-12-21); a goto still drives at the speed it asks."""
+    assert rt.DUTY_CAP_DEFAULT == rt.DUTY_CAP_RANGE[1] == 0.80
+    mcu = LoadedMcu()
+    r = goto(mcu)
+    r.bridge.duty_cap = rt.DUTY_CAP_DEFAULT
+    roll(r, 0.20)
+    assert r.recs[-1]["applied_mps"] == pytest.approx(0.20, abs=1e-3)
+
+
+def test_a_permit_that_falls_takes_back_the_frames_with_added_duty():
+    """Codex r1 P1-2: a frame is held to the speed its duty may come to with nothing holding the wheel."""
+    mcu, cap = LoadedMcu(run=(0.02, 0.02)), [0.12]
+    r = drig(mcu=mcu, floor=lambda now, d, v, arcs=None: (cap[0], "ok"))
+    r.to_teleop()
+    r.arm()
+    roll(r, 0.09)
+    mcu.extra = lambda travel, t: (0.2, 0.2)
+    drive(r, 0.09, 1.2)
+    assert min(w.duty for w in r.bridge.assist.w) > 0.01
+    reach = r.bridge._made_all[-1][2]
+    assert reach == pytest.approx(0.12, abs=2e-3) and r.bridge.last_cmd[0] == reach
+    o = r.bridge._made_all[-1][0]
+    r.bridge._perm_lim = 0.11
+    assert r.bridge._drive_gate(o) == "permit"
+
+
+def test_a_command_on_its_way_down_or_a_current_not_read_lets_the_added_duty_go():
+    """Codex r1 P2-4, P2-5."""
+    for how in ("slower", "stop", "other way", "current"):
+        mcu = LoadedMcu()
+        r = goto(mcu)
+        roll(r, 0.12)
+        mcu.extra = lambda travel, t: (0.2, 0.2)
+        drive(r, 0.12, 0.8)
+        had = [w.duty for w in r.bridge.assist.w]
+        assert min(had) > 0.02
+        if how == "current":
+            mcu.faults |= FaultFlag.CURRENT_SENSE_INVALID
+        k = len(r.recs)
+        drive(r, {"slower": 0.08, "stop": 0.0, "other way": -0.12, "current": 0.12}[how], 0.04)
+        now = [w.duty for w in r.bridge.assist.w]
+        assert all(n < h for n, h in zip(now, had, strict=True)) if how == "slower" else now == [0.0, 0.0], (how, now, r.recs[k:][-1])
+
+
+@pytest.mark.parametrize("mps", (0.075, 0.09, 0.1))
+def test_a_heavy_wheel_whose_encoder_dies_gets_no_more_duty_either(mps):
+    """Codex r1 P1-3: at 0.09 m/s the left wheel turns at 22 A per duty, over ``held_a_per_duty``."""
+    mcu = LoadedMcu()
+    r = goto(mcu)
+    roll(r, 0.12)
+    drive(r, mps, 1.0)
+    assert min(mcu.w) > 0.1
+    k = len(mcu.log)
+    mcu.dead = {0, 1}
+    drive(r, mps, 3.0)
+    assert [x["stop"] for x in r.recs if x.get("stop")] == ["speed_invalid"]
+    most = max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k - 50:k])
+    assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k:]) <= most + 0.01  # up for the 0.1 s its counts take to read as standing
+    assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k + 300:]) <= KFF * mps / R + 1e-3  # and that let go
+
+
 def test_an_encoder_that_does_not_read_never_gets_more_duty_and_is_told_as_that():
     """The wheel turns: its current is a turning motor's. The stop stays the speed's, in its words."""
     mcu = LoadedMcu()
@@ -239,17 +331,17 @@ def make(**cfg):
                        cfg=AssistConfig(**cfg))
 
 
-def ramp(a, t0, n=10, rates=(0.8, 0.8), ceiling=3.0, ma=2800, **kw):
+def ramp(a, t0, n=10, rates=(0.8, 0.8), ceiling=3.0, ma=2800, easing=False, **kw):
     out = None
     for k in range(n):
         standing(a, t0 + 0.02 * k, 0.02, ma=ma, **kw)
-        out = a.step(round((t0 + 0.02 * k) * 1e9), rates, ceiling)
+        out = a.step(round((t0 + 0.02 * k) * 1e9), rates, (ceiling, ceiling), easing)
     return out
 
 
 def test_it_starts_after_slow_s_and_climbs_at_its_rate_to_its_most():
     a = make()
-    assert a.step(0, (0.8, 0.8), 3.0) == (0.8, 0.8)  # no STATE yet
+    assert a.step(0, (0.8, 0.8), (3.0, 3.0)) == (0.8, 0.8)  # no STATE yet
     t = standing(a, 0.0, 0.1)
     assert ramp(a, t, 2) == (0.8, 0.8)
     out = ramp(a, t + 0.1, 25)
@@ -279,7 +371,7 @@ def test_a_gap_a_reset_and_a_boot_begin_anew():
         if how == "reset":
             a.reset()
         elif how == "gap":
-            assert a.step(round(5e9), (0.8, 0.8), 3.0) == (0.8, 0.8)
+            assert a.step(round(5e9), (0.8, 0.8), (3.0, 3.0)) == (0.8, 0.8)
         else:
             a.on_state(S(9.0, (0, 0), (0.08, -0.08), (2800, 2800), boot=2))
         assert a.w[0].duty == a.w[1].duty == 0.0
@@ -309,7 +401,7 @@ def test_on_the_trucks_record_it_helps_in_the_stall_and_nowhere_else():
                 continue
             driven += 0.02 if all(rates) else 0.0
             last = t
-            out = a.step(round(t * 1e9), rates, 3.0) if all(rates) else a.reset()
+            out = a.step(round(t * 1e9), rates, (3.0, 3.0)) if all(rates) else a.reset()
             if out is not None and out != rates:
                 first = t if first is None else first
                 assert 6843.2 < t < 6845.0, t
