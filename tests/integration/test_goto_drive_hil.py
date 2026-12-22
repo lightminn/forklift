@@ -490,7 +490,8 @@ def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monke
     held = [q for q in let_go if q[0] < q[1]]  # reverse sent where the way ahead would have cut it
     told = {"gap_m": gap_m, "ended": (a["page"].get("view") or {}).get("ended"), "cuts": len(cuts),
             "let_go": len(let_go), "held_before": len(held), "examples": held[:3], "truth": a["truth"], "timing": a["timing"],
-            "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None}
+            "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None,
+            "nudge": {k: (a["page"].get("nudge") or {}).get(k) for k in ("rests", "left_at")}}
     print(json.dumps(told, default=str))
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
     assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
