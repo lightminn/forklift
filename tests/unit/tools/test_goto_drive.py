@@ -492,34 +492,6 @@ def test_a_motor_that_stops_short_of_its_command_does_not_keep_the_truck_standin
     assert bool(said) == warned and all(w["stood_deg"] == start for w in said)
 
 
-def test_a_flickering_angle_does_not_keep_a_leg_that_goes_as_it_stands(monkeypatch):
-    """Codex r2 P2-2: +-0.35 deg from state to state is more than the tour driver's own settled steering."""
-    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0, 0.35))
-    assert _go(c, 0.3)["end"] == "arrived"
-
-
-def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
-    """Codex r2 P2-1: 0.6 s without a state at 2.6 s of the standing wait: it starts again."""
-    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0))
-    fresh, held, t0, went = c.state, {}, time.monotonic(), []
-
-    def state():
-        if 2.6 < time.monotonic() - t0 < 3.2 and held:
-            return held["s"]
-        held["s"] = fresh()
-        return held["s"]
-
-    send = c.p.teleop
-
-    async def teleop(speed, curvature, deadman):
-        if speed:
-            went.append(time.monotonic() - t0)
-        await send(speed, curvature, deadman)
-
-    c.state, c.p.teleop = state, teleop
-    assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
-
-
 def test_a_new_session_begins_where_the_last_one_left_the_truck(tmp_path):
     """Truck day 2026-12-22: every restart asked for the truck back at the survey's start."""
     from types import SimpleNamespace
@@ -592,3 +564,31 @@ def test_the_goto_looks_as_far_as_the_room_and_fits_the_map_once(monkeypatch):
     assert m.cfg.range_max_m == 14.0 and len(made) == 1  # before the first look
     assert m._fitted()[0] is m._fitted()[0]
     assert gd.GotoClient.ensure_matcher(c) is m and len(made) == 1
+
+
+def test_a_flickering_angle_does_not_keep_a_leg_that_goes_as_it_stands(monkeypatch):
+    """Codex r2 P2-2: +-0.35 deg from state to state is more than the tour driver's own settled steering."""
+    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0, 0.35))
+    assert _go(c, 0.3)["end"] == "arrived"
+
+
+def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
+    """Codex r2 P2-1: 0.6 s without a state at 2.6 s of the standing wait: it starts again."""
+    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0))
+    fresh, held, t0, went = c.state, {}, time.monotonic(), []
+
+    def state():
+        if 2.6 < time.monotonic() - t0 < 3.2 and held:
+            return held["s"]
+        held["s"] = fresh()
+        return held["s"]
+
+    send = c.p.teleop
+
+    async def teleop(speed, curvature, deadman):
+        if speed:
+            went.append(time.monotonic() - t0)
+        await send(speed, curvature, deadman)
+
+    c.state, c.p.teleop = state, teleop
+    assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
