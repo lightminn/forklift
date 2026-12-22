@@ -295,7 +295,32 @@ Two directions returned little: straight behind (+155..-150 deg, 0-13 % of the b
 (+30..+65 deg, 22-65 %). They are places with no return and not the truck hiding them: they change with where the truck
 stands, except -165..-160 deg, empty at every place. The HIL now runs with the LiDAR where `lidar.yaml` puts it, in two
 views: `round`, and `measured`, where those two directions return nothing, so the cells there stay unknown.
-HIL_TABLE
+The lead made `measured` a stress run the same day: the pass is `round`; in `measured` the truck may stop short, but it
+has to stand, untouched, with a reason, and give the screen back.
+
+Laptop, code f9804e491, 0 MCU stops, longest cycle 18.6 ms (debugging only, the verdict is ws1's):
+
+| goal | `round`, band 0.10 | `measured`, band 0.10 | `measured`, band 0.20 |
+|---|---|---|---|
+| open | arrived, 0.110 m off | `stalled` at the start | not arrived |
+| turned | arrived, 0.009 m | `stalled` at the start | not arrived |
+| turned, real bounds | arrived, 0.017 m | `stalled` at the start | not arrived |
+
+A wider band does not help there, so it stays 0.10. (An earlier laptop round had three COMMAND_TIMEOUT stops with
+cycles of 60-80 ms while Codex's reproductions ran on the same laptop; it is not counted.)
+
+`measured` is also harder than the truck: it makes those beams NaN, "nothing known". The bridge's scans come from the
+upstream node's raw topic, which writes +inf for a zero reading, and the layer clears along +inf. The recorded scans of
+2026-12-21 put through the bridge's permit, standing at the survey's two stands, five arcs, 182 cycles each:
+
+| zero readings as | fallback | forward / reverse, first stand | second stand |
+|---|---|---|---|
+| +inf (raw, the bridge's) | off or on | 0.141 / 0.155 m/s | 0.141 / 0.155 m/s |
+| NaN | off | 0 / 0 | 0 / 0 |
+| NaN | on (an all-free map) | 0.141 / 0.085 m/s | 0 / 0 |
+
+The other side of that: with raw scans an angle the LiDAR did not sample reads as empty too. That is how the strict
+permit was before this PR; it does not change here.
 
 **Round 4** (Codex on 71222661c, 2 P1 + 4 P2):
 
