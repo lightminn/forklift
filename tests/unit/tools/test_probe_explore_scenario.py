@@ -202,7 +202,7 @@ class FakeVehicle:
         return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
 
 
-def _explore(monkeypatch, scene, explore_pose="map", curvature=None, **fake):
+def _explore(monkeypatch, scene, explore_pose="map", curvature=None, look_every_m=1.0, **fake):
     room = Room(*explore_scenes.ROOM_SITE, boxes=explore_scenes.BLOCKS_SITE[scene])
     clock = Clock()
     v = FakeVehicle(room, clock, **fake)
@@ -221,7 +221,9 @@ def _explore(monkeypatch, scene, explore_pose="map", curvature=None, **fake):
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=150.0, tour_cruise_mps=0.30,
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True, explore_pose=explore_pose,
-                           explore_curvature_inv_m=curvature, explore_plan_deadline_s=5.0, explore_look_every_m=3.0)
+                           explore_curvature_inv_m=curvature, explore_plan_deadline_s=5.0,
+                           explore_look_every_m=look_every_m,
+                           explore_return_look_every_m=3.0)
     try:
         asyncio.run(run())
     finally:
@@ -381,6 +383,7 @@ class HandoffVehicle(FakeVehicle):
         if zone is not None:
             self.survey["zone"] = [float(v) for v in zone]
         self.holder, self.handoff, self.restarts, self.script, self.released = "page", None, 0, list(script), []
+        self.said = []  # what each lease release said of the position
         self.lease_requests, self.timed, self.lost_until = [], [], -1.0
         self.driven, self._last_odom, self.driven_scale = 0.0, None, float(driven_scale)
         super().__init__(room, clock, **kw)
@@ -434,6 +437,7 @@ class HandoffVehicle(FakeVehicle):
                     self.restarts += 1
                 elif kind == "lose":
                     self.lost_until = self.clock.t + step[2]
+                    self.restarts += 1  # as the bridge: every break of its history counts (bridge_scan.py)
         super().advance(dt)
 
     async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
@@ -451,6 +455,7 @@ class HandoffVehicle(FakeVehicle):
             return {"t": "ack", "lease_id": "L"}
         if kind == "lease_release":
             self.released.append(self.clock.t)
+            self.said.append(fields.get("explore_end"))
             self.holder = None
             return {"t": "ack"}
         return await super().request(kind, timeout, **fields)
@@ -481,7 +486,8 @@ def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=False, explore_pose=explore_pose,
                            explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=handoff,
                            explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6,
-                           explore_look_every_m=3.0)
+                           explore_look_every_m=1.0,
+                           explore_return_look_every_m=3.0)
     try:
         asyncio.run(run())
     finally:
@@ -569,11 +575,23 @@ def test_the_site_records_zone_is_the_explorers(monkeypatch):
 def test_an_odometry_pose_gone_mid_leg_ends_the_survey(monkeypatch):
     # the bridge's history cleared (no pose, no restart count for a while): the same break as a restart -- the
     # explorer does not drive on through it on its last command (Codex PR-4b r1 P2-5)
-    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "lose", 5.0)]
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (27.0, "lose", 5.0)]
     room, v = _handoff(monkeypatch, script)
     rep = v.report["explore"]
     assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
     assert len(v.released) == 1 and abs(v.v) < 0.01
+    # the path since the last match says nothing once the odometry it was summed on is gone
+    assert v.said == [rep["position"]] and rep["position"]["uncertain"]
+    assert "odometry_broken" in rep["position"]["why"] and rep["position"]["path_since_match_m"] is None
+
+
+def test_a_survey_with_no_scan_at_all_ends_unsure_of_its_position(monkeypatch):
+    # nothing ever looked at: no matcher was made, and the note still goes out with the lease
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    room, v = _handoff(monkeypatch, script, stamps=False)
+    rep = v.report["explore"]
+    assert rep["end"] == "no_scans" and v.said == [rep["position"]] and rep["position"]["uncertain"]
+    assert {"never_matched", "no_start_reference"} <= set(rep["position"]["why"])
 
 
 def test_an_odometry_restart_ends_the_survey_where_the_truck_stands(monkeypatch):
@@ -583,6 +601,9 @@ def test_an_odometry_restart_ends_the_survey_where_the_truck_stands(monkeypatch)
     rep = v.report["explore"]
     assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
     assert len(v.released) == 1 and abs(v.v) < 0.01
+    # the path since the last match says nothing once the odometry it was summed on is gone
+    assert v.said == [rep["position"]] and rep["position"]["uncertain"]
+    assert "odometry_broken" in rep["position"]["why"] and rep["position"]["path_since_match_m"] is None
 
 
 def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_home(monkeypatch):
@@ -633,6 +654,7 @@ def test_the_t_reference_takes_the_operators_odometry_error_to_m3_out(monkeypatc
     assert rep["pose_frame"] == "match" and rep["t_reference"]["status"] == "first"
     first = next(look["match"] for look in rep["looks"] if look.get("match"))
     assert first["status"] == "accepted" and math.hypot(*first["correction"][:2]) == pytest.approx(0.25, abs=0.03)
+    assert rep["position"]["uncertain"] is False and v.said[-1] == rep["position"]
     assert rep["end"] in ("complete", "partial"), (rep["end"], rep.get("events", [])[-4:])
     x, y, _ = v.true
     assert math.hypot(x, y) <= 0.15 and not room.overlaps(v.path)
@@ -701,6 +723,9 @@ def test_a_start_t_reference_m3_never_meets_gives_the_truck_back_at_m3(monkeypat
     assert [m["status"] for m in matched] == ["refused"] * lcp.T_REFERENCE_TRIES, matched
     assert [w["warning"] for w in rep["warnings"]].count("t_reference_unmatched") == 1
     assert rep["end"] == "t_reference_unmatched" and not rep["legs"]
+    assert rep["position"]["uncertain"] and rep["position"]["last_look"] == "refused"
+    assert [w["warning"] for w in rep["warnings"]][-1] == "position_uncertain"
+    assert v.said[-1] == rep["position"]  # and the lease release carries it to the page
     assert (rep.get("lease_release") or {}).get("t") == "ack"
     x, y, _ = v.true
     assert math.hypot(x - 4.0, y) <= 0.05  # where the operator left it
@@ -738,7 +763,8 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     # PR-4c Isaac crate match runs: the runner's media scan numbers repeat (the length of a log the live spool drains
     # every 10 s); by the number alone, late in the survey every scan at a stand was "used before" and it ended
     # no_scans. Known by number and stamp, the survey goes on and no scan feeds the map twice
-    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", scan_id_mod=12)
+    # (looks every 3 m: at 1 m this room's way home is found by no plan from the stand by the crate)
+    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", scan_id_mod=12, look_every_m=3.0)
     rep = v.report["explore"]
     assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
     keys = [(sc["scan_id"], look["stamp_s"]) for look in rep["looks"] for sc in look["scans"]]
