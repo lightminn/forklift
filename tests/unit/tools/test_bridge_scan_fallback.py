@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 import pytest
-from test_bridge_scan import CURVS, REPO, World
+from test_bridge_scan import REPO, World
 from test_bridge_scan_degrade import DWorld
 
 from forklift_core.perception.obstacle_grid import UNKNOWN
