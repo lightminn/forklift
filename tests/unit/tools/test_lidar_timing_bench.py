@@ -7,7 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import math
-import shutil
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -251,8 +251,9 @@ def test_rx_takes_the_largest_residual_for_the_bound(tmp_path):
 @pytest.fixture
 def lidar_copy(tmp_path):
     p = tmp_path / "lidar.yaml"
-    shutil.copy(REPO / "config" / "real" / "lidar.yaml", p)
-    return p
+    text = (REPO / "config" / "real" / "lidar.yaml").read_text(encoding="utf-8")
+    p.write_text(re.sub(r"(?m)^(  (?:first_beam_err_s|basis|decision_id|basis_doc|applies_to): ).*$", r"\1null", text), encoding="utf-8")
+    return p  # with no bound written yet
 
 
 def test_write_puts_the_bound_into_the_timing_block_and_nothing_else(capture, lidar_copy):

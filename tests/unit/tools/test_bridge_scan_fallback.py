@@ -5,10 +5,12 @@ masked as the A2 behind the body) never sees the strip behind it, so a strict re
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
-from test_bridge_scan import REPO, VEH, World
+from test_bridge_scan import BOX_AHEAD, REPO, VEH, World
+from test_explore_unknown_shown import far_unseen
 from test_bridge_scan_degrade import DWorld
 
 from forklift_core.perception.obstacle_grid import UNKNOWN
@@ -122,7 +124,8 @@ def test_past_the_path_cap_nothing_is_freed():
 
 def test_the_real_trucks_estimated_bounds_open_the_band_and_say_so():
     """Lead decision 2026-12-22: not measured is a warning and a record, never a refusal."""
-    w = goto_world(cfg=pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True))
+    w = goto_world(cfg=replace(pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True),
+                               unseen_blocks=True))
     w.permit.put_fix(fix(w.permit))
     v = w.permit.fallback_view()
     assert v["off"] is None and v["free"] > 0 and v["refused"] == 0 and v["estimated"] is True
@@ -295,7 +298,7 @@ def start(p_world, sign=1.0, top=0.08):
         p_world.dstep(1, speed=sign * min(top, 0.6 * 0.02 * k), duty=duty)
 
 
-@pytest.mark.parametrize("gone", [{0}, {1}, {0, 1}])
+@pytest.mark.parametrize("gone", [{0, 1}])
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_counts_gone_at_speed_turn_free_off_until_the_next_look(gone, sign):
     """Codex impl r3 P1-1: 80 ms of the left counts gone at 0.08 m/s turned the frame 0.7 deg, the hold ended as
@@ -345,16 +348,19 @@ def test_counts_gone_from_the_start_are_told_by_the_speed_they_come_back_at(step
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 def test_one_wheels_counts_gone_from_the_start_are_told_by_the_other_wheel(sign):
-    """Codex impl r6 P1-1: the left counts gone from rest and back in small steps, 26 mm short, 2.9 deg of heading."""
+    """Codex impl r6 P1-1: the left counts gone from rest. Up to 30 mm the margins widen by the heading it costs (the
+    truck's own starts roll one wheel 22 mm past the other, 2026-12-22), past it the fix waits for a look."""
     w = goto_world(DWorld, advisory=False)
     p = w.permit
     p.put_fix(fix(p))
     w.frozen = {0}
     for v in (0.02, 0.04):
         w.dstep(1, speed=v * sign, duty=(int(400 * sign),) * 2)
-    assert p.fallback_view()["off"] is None  # the other wheel first by 1.2 mm: the truck's own starts reach 2.5 mm
-    for v in (0.06, 0.08, 0.10, 0.12):
+    for v in (0.06, 0.08, 0.10):
         w.dstep(1, speed=v * sign, duty=(int(400 * sign),) * 2)
+    assert p.fallback_view()["off"] is None and p._short_top == pytest.approx(0.006, abs=0.002)
+    for _ in range(12):
+        w.dstep(1, speed=0.12 * sign, duty=(int(400 * sign),) * 2)
     assert p.fallback_view()["off"] == "counts_lost"
 
 
@@ -375,7 +381,7 @@ def test_one_wheels_counts_back_in_part_are_told_too():
     lame(w, 0.0, 0.016)
     lame(w, 0.0, 0.03)
     assert p.fallback_view()["off"] is None
-    for v in (0.04, 0.06, 0.08, 0.1, 0.12, 0.12):
+    for v in (0.04, 0.06, 0.08, 0.1, *[0.12] * 14):
         lame(w, 0.01, v)
     assert p.fallback_view()["off"] == "counts_lost"
 
@@ -389,7 +395,7 @@ def test_one_wheels_small_losses_add_up():
     w.dstep(1, speed=0.05, duty=(400, 400))
     w.dstep(3, speed=0.025, duty=(400, 400))
     off = []
-    for _ in range(3):
+    for _ in range(9):
         lame(w, 0.0, 0.025, 9)
         w.dstep(32, speed=0.025, duty=(400, 400))
         off.append(p.fallback_view()["off"])
@@ -405,7 +411,7 @@ def test_a_turn_within_the_steerings_band_keeps_the_fix():
     lame(w, 0.085, 0.1, 40)
     assert p.fallback_view()["off"] is None
     p._curvature_band = lambda s: (-0.1, 0.1)  # the same counts with the steering straight
-    lame(w, 0.085, 0.1, 60)
+    lame(w, 0.085, 0.1, 200)
     assert p.fallback_view()["off"] == "counts_lost"
 
 
@@ -417,9 +423,45 @@ def test_counts_gone_turn_free_off_without_degrade_too():
     p.put_fix(fix(p))
     start(w)
     assert p.fallback_view()["off"] is None
-    w.frozen = {0}
+    w.frozen = {0, 1}
     w.dstep(1, speed=0.08, duty=(400, 400))
     assert not p.hold and p.fallback_view()["off"] == "counts_lost"
+
+
+@pytest.mark.parametrize("leg", ["leg1", "leg2", "leg3"])
+def test_the_trucks_own_starts_keep_the_fix(leg):
+    """The first real goto (2026-12-22): one wheel broke loose before the other, both rules took it for lost counts, and
+    three legs stood 30 s each. Its STATEs, through the rule: kept, the heading's margin wider by what one wheel led."""
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from forklift_core.plant import steer_link as sl
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    rows = json.loads((Path(__file__).parent / "data" / "goto_first_starts_2026-12-22.json").read_text())[leg]
+    p = goto_world(DWorld, advisory=False).permit
+    p.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
+    p.set_link(sl.load(), p.vehicle.steering.wheelbase_m)
+    p._count_prev, lost = None, []
+    p._short, p._short_top = [0.0, 0.0], 0.0
+    for t, left, right, dl, dr, q in rows:
+        lost.append(p._count_step(SimpleNamespace(boot_id=1, mcu_time_us=t, wheel_count_left=left, wheel_count_right=right,
+                                                  duty_e4=(dl, dr), steering_rad=q, fault_flags=0)))
+    assert not any(lost) and 0.004 < p._short_top < 0.030
+
+
+def test_one_wheels_lead_widens_the_margins(monkeypatch):
+    w = goto_world()
+    p = w.permit
+    p.put_fix(fix(p))
+    was, real, seen = p.fallback_view()["free"], pf.substitute, []
+    monkeypatch.setattr(pf, "substitute", lambda *a, **k: seen.append(a[4].theta0_rad) or real(*a, **k))
+    p._short_top = 0.029
+    p._fb_step()
+    assert was > 0 and seen[-1] == pytest.approx(CFG.theta0_rad + 0.029 / p.vehicle.track_m)
+    p.put_fix(fix(p, "L2"))  # the look has it
+    assert p._short_top == 0.0 and seen[-1] == pytest.approx(CFG.theta0_rad)
 
 
 def test_an_older_look_after_a_newer_one_is_not_taken():
@@ -447,6 +489,9 @@ def test_a_lost_lease_uses_the_source_snapshot():
     a.permit.fb_lease_ok = lambda: False
     assert a.ask(-1) == b.ask(-1) == (0.0, "unknown")
     a.permit.fb_lease_ok = lambda: True
+    a.permit.explorer = True  # never both in one session; if they were, the goto's grid is taken first
+    assert a.permit._grid_for_answer()[0] is a.permit.fb_snap
+    a.permit.explorer = False
     assert a.ask(-1)[0] > 0.0
 
 
@@ -524,3 +569,157 @@ def test_no_fallback_without_a_drive_map():
     w.step(35)
     assert w.permit.fallback_view() is None and w.permit.fb_seen is None
     assert w.ask(-1) == (0.0, "unknown")
+
+
+# ------------------------------------------------------------------ what was not seen is shown (lead 2026-12-22)
+SHOWN = replace(CFG, unseen_blocks=False)
+
+
+def shown_world(boxes=(), walls=(), *, fixed=True, override=far_unseen):
+    """As the truck in its room: nothing past 3 m returns, the rear masked."""
+    w = World(boxes, mask=REAR_MASK)
+    w.override = override
+    w.permit.set_link(steer_link.load(), VEH.steering.wheelbase_m)
+    w.permit.set_fallback(SHOWN, survey(walls))
+    w.step(5)
+    w.permit.set_strict(True)
+    w.step(35)
+    if fixed:
+        w.permit.put_fix(fix(w.permit))
+        w.step(1, scans=False)
+    return w
+
+
+def test_the_shipped_setting_lets_a_goto_past_what_was_not_seen():
+    cfg = pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True)
+    assert cfg.enabled and cfg.unseen_blocks is False
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_what_was_not_seen_does_not_hold_a_goto(fixed):
+    """With a fix or without one: a look refused, or the fix gone, is a warning."""
+    w = shown_world(fixed=fixed)
+    for d in (1, -1):
+        lim, why = w.ask(d)
+        assert lim >= 0.13 and why == "ok", (d, lim, why)
+    v = w.permit.fallback_view()
+    assert v["unseen_blocks"] is False and v["off"] == (None if fixed else "no_fix")
+
+
+def test_a_seen_obstacle_holds_a_goto_also_after_its_returns_are_gone():
+    w = shown_world([BOX_AHEAD], fixed=False)
+    assert w.ask(1) == (0.0, "occupied") and w.ask(-1)[0] > 0.0
+    w.override = lambda a, r: np.where(np.abs(a) < 0.52, np.nan, far_unseen(a, r))
+    w.step(100)
+    assert w.ask(1) == (0.0, "occupied")
+
+
+def test_an_obstacle_seen_past_unseen_floor_is_not_hidden_by_it():
+    clear, held = shown_world().ask(1, 0.5)[0], shown_world([(2.0, 2.3, -0.2, 0.2)]).ask(1, 0.5)[0]
+    assert 0.0 < held < clear
+
+
+def test_an_obstacle_seen_while_a_person_drove_holds_the_goto():
+    w = World([BOX_AHEAD], mask=REAR_MASK)
+    w.permit.set_link(steer_link.load(), VEH.steering.wheelbase_m)
+    w.permit.set_fallback(SHOWN, survey())
+    w.step(35)
+    w.override = lambda a, r: np.where(np.abs(a) < 0.52, np.nan, far_unseen(a, r))
+    w.permit.set_strict(True)
+    w.step(35)
+    assert w.ask(1) == (0.0, "occupied")
+
+
+def test_a_survey_wall_the_lidar_does_not_see_holds_only_with_a_fix():
+    wall = [(1.33, 1.45, -0.6, 0.6)]  # just ahead of the fork tips (1.29): glass
+    blind = lambda a, r: np.where(np.abs(a) < 0.9, np.nan, far_unseen(a, r))  # noqa: E731
+    w = shown_world(walls=wall, override=blind)
+    assert w.ask(1) == (0.0, "occupied") and w.permit.answers[1][2]["map_cells"] > 0
+    assert w.permit.fallback_view()["occupied"] > 0 and w.ask(-1)[0] > 0.0
+    w.permit.put_fix(fix(w.permit, "L2", status="refused"))
+    w.step(1, scans=False)
+    assert w.ask(1)[0] >= 0.13 and w.permit.fallback_view()["off"] == "look_refused"
+
+
+def test_a_survey_wall_drawn_under_the_standing_truck_does_not_hold_it():
+    w = shown_world(walls=[(1.05, 1.15, -0.6, 0.6)], override=lambda a, r: np.where(np.abs(a) < 0.9, np.nan, r))
+    under = w.permit.fallback_view()["occupied"]
+    assert under > 0  # the part beside the outline stays a wall
+    assert w.ask(1)[0] > 0.0
+
+
+def test_a_silent_scan_still_holds_a_goto():
+    w = shown_world()
+    assert w.ask(1)[0] > 0.0
+    w.step(40, scans=False)
+    lim, why = w.ask(1)
+    assert lim == 0.0 and why.startswith("sensor_silent")
+
+
+def test_the_grid_goes_back_to_the_sessions_own_after_the_goto():
+    w = shown_world()
+    w.permit.set_strict(False)
+    assert not w.permit.unseen_shown and w.permit.fallback_view() is None
+
+
+def test_a_missed_count_does_not_throw_a_gotos_scans_away():
+    """goto_run3, 2026-12-22: a wheel that counted nothing over one STATE at a small duty started a scan hold, whose end
+    cleared the pose history -- 0.3 s without a placed scan, and the target at zero a dozen times over 5.5 m."""
+    w = goto_world(DWorld, cfg=SHOWN)
+    w.permit.put_fix(fix(w.permit))
+    used, restarts = w.permit.status()["scans_used"], w.permit.restarts
+    for _ in range(20):
+        w.dstep(4, speed=0.1, duty=(400, 400))
+        w.dstep(1, duty=(400, 400))
+    s = w.permit.status()
+    assert not s["hold"] and w.permit.restarts == restarts
+    assert s["scans_used"] - used >= 15 and not s["dropped"].get("hold")
+
+
+def test_what_was_seen_stays_through_a_coast():
+    """Codex truck r1 P1-1: a stop whose last STATE counts nothing under a duty holds the scans and ends in a coast; the
+    odometry goes on in its frame, so the obstacle it saw still holds the goto that follows."""
+    w = goto_world(DWorld, cfg=SHOWN, boxes=[BOX_AHEAD])
+    w.permit.set_strict(False)
+    w.dstep(1, duty=(200, 200))
+    assert w.permit.hold
+    w.permit.set_strict(True)
+    w.override = lambda a, r: np.where(np.abs(a) < 0.52, np.nan, far_unseen(a, r))  # its returns drop out
+    w.dstep(90)
+    assert not w.permit.hold and w.ask(1) == (0.0, "occupied")
+
+
+def test_a_one_cell_pillar_is_found_at_any_turn_between_the_grids():
+    """Codex truck r1 P1-3: at 45 degrees no centre of the permit's grid may lie on a one-cell pillar of the map."""
+    w = shown_world(override=lambda a, r: np.full_like(np.asarray(r, float), np.nan))
+    snap, fp = w.permit.snapshot, w.permit.layer.footprints(False)[0]
+    data = np.zeros((320, 320), dtype=np.int8)
+    data[166, 196] = 100  # centre (1.825, 0.325)
+    dmap = replace(survey(), data=data)
+    for deg in range(0, 91, 5):
+        for dx in (0.0, 0.0125, 0.025, 0.0375):
+            a = math.radians(deg)
+            got = pf.map_walls(snap, (0.0, 0.0, 0.0), fp, dmap, (dx, dx / 2, a))
+            assert got.any(), (deg, dx)
+
+
+@pytest.mark.parametrize(("res", "cell", "axle", "kept"), [
+    (0.05, (1.305, 0.15), 0.009, True),  # the tips 1.299, then 1.301: the wall from 1.305 on is ahead of both
+    (0.05, (1.305, 0.15), 0.011, True),
+    (0.02, (1.329, 0.18), 0.034, True),  # r3: ahead of the tips at 1.324 and 1.326
+    (0.02, (1.329, 0.18), 0.036, True),
+    (0.05, (1.265, 0.15), 0.026, False),  # r3: all of it under the forks -- the position's error, no wall
+    (0.05, (1.265, 0.15), 0.036, False),
+    (0.05, (0.85, 0.40), 0.0, True),  # r4: 4 cm beside the outline, in no cell it runs through -- a turn reaches it
+    (0.05, (0.85, 0.35), 0.0, False),  # the cell the side runs through
+    (0.05, (0.85, 0.34), 0.0, False),  # r5: over the cell the side runs through and the one within the outline
+])
+def test_a_map_wall_at_the_outline_is_judged_where_the_map_draws_it(res, cell, axle, kept):
+    """Codex truck r2 P1-2, r3 P1-1 and P2-1, r4 P1."""
+    w = shown_world(override=lambda a, r: np.full_like(np.asarray(r, float), np.nan))
+    snap, fp = w.permit.snapshot, w.permit.layer.footprints(False)[0]
+    n = int(round(16.0 / res))
+    data = np.zeros((n, n), dtype=np.int8)
+    data[n // 2, n // 2] = 100
+    dmap = DriveMap(data, (cell[0] - n // 2 * res, cell[1] - n // 2 * res, 0.0), res, (-7.5, 7.5, -7.5, 7.5))
+    assert pf.map_walls(snap, (axle, 0.0, 0.0), fp, dmap, (0.0, 0.0, 0.0)).any() == kept

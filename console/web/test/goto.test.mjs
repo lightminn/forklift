@@ -222,3 +222,14 @@ test("the card says which steering table is in use, and a motor driven as it sta
   assert.equal(gotoCard(view({ goal: goal({ handed: true }), status: { goal_id: "g1", phase: "driving", warning: "steer_short" } })).warning,
     WARNING_TEXT.steer_short);
 });
+
+test("a goto that unseen floor does not hold says so all the time it drives, and warns while the look is gone", () => {
+  const base = { goal: goal({ handed: true }), snap: snap(), status: { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null } };
+  const note = "라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요";
+  const on = gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: false, off: null } }), { sent: "g1" });
+  assert.ok(on.lines.includes(note) && on.warning === null);
+  const off = gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: false, off: "look_refused" } }), { sent: "g1" });
+  assert.ok(off.lines.includes(note));
+  assert.match(off.warning, /지도의 벽으로는 서지 않습니다/);
+  assert.ok(!gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: true, off: null } }), { sent: "g1" }).lines.includes(note));
+});

@@ -140,7 +140,7 @@ def test_the_output_off_time_waits_for_the_board_to_take_this_disarm():
 def test_a_scenario_records_its_software_timeline_without_aborting_on_the_expected_stop(bench, kind):
     session = bringup.Session(bench, 1.0)
     res = bringup.run_scenario(bench, session, kind, 0.8)
-    assert res["result"] == "ok" and res["rolling_confirmed"], res
+    assert res["result"] == "ok" and res["rolling_confirmed"], json.dumps(res, default=str)  # pytest cuts a dict short
     # the event comes at the asked speed, not as the wheels pass half of it on the way up (a 0.06 m/s floor stop would
     # else be judged from 0.03 m/s), and the result says the speed it came at
     assert len(res["rate_at_event_rad_s"]) == 2 and min(res["rate_at_event_rad_s"]) > 0.9 * 0.8, res
