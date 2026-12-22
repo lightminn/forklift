@@ -13,10 +13,11 @@ import pytest
 
 from forklift_core.live import real_recognition as rreco
 from forklift_core.live.real_assembly import RealHooks, RealRequireFailed
+from forklift_core.live.wheel_start import WheelStart
 from forklift_core.planning.geometry import Rectangle
 from forklift_core.planning.pallet_mission import plan_transport
 
-from real_loop_rig import Plan
+from real_loop_rig import VEH, Plan
 from test_real_loop_b_mission import ended, run_until, stages
 from test_real_loop_c_observe import c_registered
 from test_real_loop_console import ask as console_ask
@@ -488,6 +489,21 @@ def test_every_moving_insert_piece_is_judged_and_the_mission_still_lifts(c_open)
     assert writes["judged"] > 1 and writes["first_region"]["why"] is None
     assert writes["last"]["envelope"]["kappa_basis"] == "steer_bound"
     assert "pocket_height_estimated" in r.core.state["c_mission"]["warnings"]
+
+
+def test_the_start_inside_the_insert_keeps_the_supervised_speed_and_the_mission_lifts(c_open):
+    """Codex 2026-12-22 P1: one insert piece raised to the start's 0.09 m/s left the next one refused
+    (``insert_yaw_bound``) with the forks in the pallet."""
+    r = c_rig(rig_kw={"real_layer": True})
+    r.loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    rows, events = [], r.loop.events
+    r.loop.events = lambda e: (rows.append((r.core.ms.phase, e)), None if events is None else events(e))[1]
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    drives = [(p, e) for p, e in rows if e["t"] == "frame_queued" and e["purpose"] == "drive"]
+    assert max(abs(e["speed_mps"]) for p, e in drives if p == "insert") <= 0.06 + 1e-9
+    assert max(abs(e["speed_mps"]) for p, e in drives if p != "insert" and e.get("wheel_start")) == pytest.approx(0.09)
 
 
 def test_a_fit_lost_inside_the_insert_refuses_the_next_piece_and_ends_with_the_field_recovery(c_open):

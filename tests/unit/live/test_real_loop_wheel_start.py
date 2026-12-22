@@ -9,7 +9,7 @@ import math
 import pytest
 
 from forklift_core.live import real_autonomy as ra
-from forklift_core.live.wheel_start import WheelStart
+from forklift_core.live.wheel_start import RUNNING, WheelStart
 from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
 
@@ -57,6 +57,17 @@ def rig(*wheels, wheel_start=True, speed_cap=None):
         r.loop._speed_cap = lambda: speed_cap  # noqa: SLF001 -- a supervised mission's
     r.loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev) \
         if wheel_start else None
+    r.asked = []  # (the phase and the direction the wheels were in, the mission's speed, the speed sent)
+    if wheel_start:
+        ws, command = r.loop.wheel_start, r.loop.wheel_start.command
+
+        def seen(speed, **kw):
+            before = (ws.phase, ws.sign)
+            out = command(speed, **kw)
+            r.asked.append((*before, speed, out))
+            return out
+
+        ws.command = seen
     r.rows = []
     r.loop.events = r.rows.append
     r.start()
@@ -92,6 +103,8 @@ def test_the_mission_drives_to_the_lift_on_sticking_wheels(breaks, cap):
     assert raised and max(x["speed_mps"] for x in raised) == pytest.approx(0.09)
     assert max(drives) <= (0.1 if cap is None else cap) + 1e-9
     assert len(raised) < 0.5 * len(drives)  # the start alone, not the way
+    turning = [(v, out) for phase, sign, v, out in r.asked if phase == RUNNING and v * sign > 0]
+    assert len(turning) > 100 and all(v == out for v, out in turning)  # by the wheels' own phase, not the row's mark
 
 
 def test_without_it_the_wheel_watch_ends_a_normal_start():

@@ -8467,10 +8467,13 @@ class RealLoop:
     def _start_speed(self, now_ns: int, speed: float) -> float:
         """The DRIVE's speed while the wheels are not both turning yet: at least the start's, within the permission's
         own limit of this tick and the approved cap. A supervised mission's own 0.06 m/s (``_speed_cap``) does not hold
-        it (lead 2026-12-22, for the start alone): held there, one wheel rolled up to 75 mm before the other turned."""
+        it (lead 2026-12-22, for the start alone): held there, one wheel rolled up to 75 mm before the other turned.
+        C's insertion keeps it: the write check judges the forks' fit at the speed the truck may still have, and the
+        piece after a 0.09 m/s one was refused inside the pallet (``insert_yaw_bound``, Codex 2026-12-22 P1)."""
         tracker = self.core.trackers.get(self.core.ms.phase)
         left = getattr(tracker, "leg_remaining_m", None)
-        cap = self.max_speed_mps
+        cap = self._speed_cap() if self.core.mission_kind == "C" and self.core.ms.phase == "insert" \
+            else self.max_speed_mps
         limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
         if limit is not None and limit[0] == self._t(now_ns):
             cap = min(cap, float(limit[1]))
