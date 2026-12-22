@@ -2514,6 +2514,12 @@ async def explore_scenario(p: Probe, args):
                 x, y, yaw = to_site(compose_(held[0], o), start_t)
                 return {**s, "pose": {**(s.get("pose") or {}), "x_m": x, "y_m": y, "yaw_rad": yaw}}
 
+            def believes(s):
+                # the way driven, as the leg believes it: what a return found by no plan backs out along
+                q = ((leg_state(s) or {}).get("pose") or {}) if odom_of(s) is not None else {}
+                if q.get("x_m") is not None:
+                    ex.drove((q["x_m"], q["y_m"], q["yaw_rad"]))
+
             def jumped(s, held=held):
                 # the live pose against the leg's pose under the correction held: a step past 0.15 m or 5 degrees (a
                 # loop closure, a relocalization) ends the leg and the truck looks again; a smaller one is taken --
@@ -2553,6 +2559,7 @@ async def explore_scenario(p: Probe, args):
                     leg_end = "odometry_restart"
                     break
                 track_odom(p.state)
+                believes(p.state)
                 if (permit_region_rel(p.state, (0.0, 0.0, 0.0)) and driver.replan_request is None
                         and getattr(driver, "_replan_wait", None) is None):
                     # kept until the driver decides to stop, before its zero goes out: a stand's state may check the
@@ -2613,6 +2620,8 @@ async def explore_scenario(p: Probe, args):
             stop_block = held_block[0] if held_block[0] is not None and time.monotonic() - held_block[0][0] <= max(
                 3.0, float(args.tour_stall_s) + 1.0) else None
             await hold_until_standing(15.0)
+            if not restarted(p.state):
+                believes(p.state)  # the braking too, before the look moves the correction
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
             now_driven = odom_driven_of(p.state)
             if driven0 is not None and now_driven is not None:

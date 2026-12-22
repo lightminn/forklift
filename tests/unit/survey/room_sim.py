@@ -154,6 +154,8 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
             c, s_ = math.cos(yaw), math.sin(yaw)
             ds = math.hypot(bx, by)
             tp.append((x + c * bx - s_ * by, y + s_ * bx + c * by, yaw + dyaw + heading_bias_per_m * ds))
+        for q in poses:
+            ex.drove(q)
         seg = float(np.hypot(np.diff(poses[:, 0]), np.diff(poses[:, 1])).sum())
         path.extend(tp[1:])
         driven += seg
