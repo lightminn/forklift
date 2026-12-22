@@ -13,6 +13,7 @@
 # DIR (short: a socket path under it must fit 107 bytes) gets home/ (the truck's ~), steps.tsv (step, exit, seconds),
 # the world's truth and every log. After a failed step only the hub's end and the judge run.
 set -u
+umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
 J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
 HERE=$ROOT/tests/integration/mock_day
@@ -30,7 +31,7 @@ run() { PYTHONPATH=$PP "$MOCK_DAY_PY" "$@"; }
 unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read these: the day's own files alone give them
 [ -e "$ROOT/.git" ] && { echo "run it from a copy without .git"; exit 2; }
 W=$J/world
-mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR/forklift" "$J/log"
+mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR" "$J/log"
 : > "$J/steps.tsv"
 pids=()
 finish() {

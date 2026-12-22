@@ -5,8 +5,11 @@ sending -- an SDK-only quality drop and an absent receiver are warnings, never a
 
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -449,3 +452,57 @@ def test_an_ending_run_says_stopping_before_its_clean_up(tmp_path):
     svc._docker = slow_rm
     svc._end("launcher_exited:1", 1)
     assert rows == ["stopping", "docker rm", "exited"]
+
+
+# --- the socket folder (2026-12-22: the Jetson's user services run with UMask 0002; made 0775, slam_launch refused it)
+@pytest.fixture
+def umask_0002():
+    old = os.umask(0o002)
+    yield
+    os.umask(old)
+
+
+def test_the_slam_launcher_takes_the_folder_the_service_made_under_the_jetsons_umask(rig, umask_0002):
+    from forklift_core.live import real_slam_launch as rsl
+
+    short = Path(tempfile.mkdtemp(prefix="scand", dir="/tmp"))  # below /tmp (sticky), as pytest's own folders may not be
+    try:
+        rig["station"].write_text(f"lidar_device: {rig['dev']}\nscan_dir: {short / 'forklift'}\n")
+        rig["scan_dir"] = short / "forklift"
+
+        def stop_when_waiting(p):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and _service_state(rig) is None:
+                time.sleep(0.02)
+            p.terminate()
+
+        code, _out, err = run_wrapper(rig, before=stop_when_waiting)
+        assert code == 0, err
+        assert stat.S_IMODE((short / "forklift").stat().st_mode) == 0o700
+        assert rsl._unprivate(short / "forklift") is None
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
+
+
+@pytest.mark.parametrize("was, now", [(0o775, 0o755), (0o777, 0o755), (0o2775, 0o2755), (0o755, 0o755), (0o700, 0o700)])
+def test_a_folder_that_is_there_loses_only_the_others_write(tmp_path, was, now):
+    d = tmp_path / "forklift"
+    d.mkdir()
+    d.chmod(was)
+    ss.make_scan_dir(d)
+    assert stat.S_IMODE(d.stat().st_mode) == now
+
+
+def test_the_folders_made_on_the_way_are_ours_alone_too(tmp_path, umask_0002):
+    d = tmp_path / "forklift" / "scan"  # a station's scan_dir below the launcher's folder
+    ss.make_scan_dir(d)
+    assert [stat.S_IMODE(p.stat().st_mode) for p in (d, d.parent)] == [0o700, 0o700]
+
+
+def test_another_accounts_folder_is_left_as_it_is(tmp_path, monkeypatch):
+    d = tmp_path / "forklift"
+    d.mkdir()
+    d.chmod(0o775)
+    monkeypatch.setattr(ss.os, "getuid", lambda: d.stat().st_uid + 1)
+    ss.make_scan_dir(d)
+    assert stat.S_IMODE(d.stat().st_mode) == 0o775
