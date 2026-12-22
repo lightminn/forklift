@@ -240,7 +240,7 @@ def test_the_insert_does_not_stand(monkeypatch):
     assert not [w for w in warnings(r, "cusp_presteer") if w["phase"] == "insert"]
 
 
-def test_the_way_rolled_counts_from_where_it_stood(monkeypatch):
+def test_the_way_rolled_counts_from_where_the_last_stand_to_steer_ended(monkeypatch):
     """Codex 3a impl r1 P2-2: the account began 9 mm before the stop, and 2 mm after it gave a new 10 s."""
     r = quiet(monkeypatch)
     x, y, yaw = r.loop.odom_pose
@@ -261,7 +261,8 @@ def test_a_motor_that_breaks_loose_after_the_last_drive_is_waited_for(monkeypatc
     st["seqs"].append(7)
     for _ in range(st["turned"].maxlen):
         r.loop._table_stand_written(7)  # noqa: SLF001
-    r.loop._measured_steering = lambda: q + 0.01  # noqa: SLF001
+    r.loop._table_stand_seen(q + 0.01)  # noqa: SLF001 -- one STATE of the tick's, back by the next (r2 P2-3)
+    r.loop._table_stand_seen(q)  # noqa: SLF001
     assert judged(r, 0.3)[0] == "steer"
     for _ in range(st["turned"].maxlen):
         r.loop._table_stand_written(7)  # noqa: SLF001

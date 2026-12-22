@@ -475,16 +475,25 @@ def test_the_loop_itself_keeps_the_stand_until_the_truck_drives():
     assert r.loop._axis is None and r.loop._stand is None  # noqa: SLF001
 
 
-def test_a_motor_that_backs_away_between_drives_and_waits_gets_twice_the_tolerance_at_most(monkeypatch):
-    """Codex 3a impl r1 P2-4: a wait is held at the angle read, which may lie behind where the motor had come to; it may be
-    sent back there, so the reading alone does not tell it from a creep. Once, and no further: 0.04 rad from the top."""
+@pytest.mark.parametrize("drives", (1, 3))
+def test_a_motor_that_backs_away_between_drives_and_waits_is_stopped_the_second_time(monkeypatch, drives):
+    """Codex 3a impl r1-r2: a wait is held at the angle read, which may lie behind where the motor had come to; it may be
+    sent back there, so the reading alone does not tell it from a creep. Once in a stand: the next wait is not taken."""
     w = watch(monkeypatch)
     w.state(w.write("hold", 0.0), 0.0)
-    for q in (0.1, 0.2, 0.3):
+    for q in (0.04, 0.08, 0.12):
         assert w.state(w.write("drive", q), q) is None
-    q = 0.3
-    for k in range(40):
-        q -= 0.004
-        if w.state(w.write("drive", 0.32) if k % 2 == 0 else w.write("hold", q), q) == "steer":
+    q, ask, waits = 0.12, 0.12, 0
+    for k in range(60):
+        read, q = q, q - 0.01
+        if k % (drives + 2) < drives:
+            ask += 0.02
+            seq = w.write("drive", ask)
+        else:
+            waits += k % (drives + 2) == drives
+            seq = w.write("hold", read)
+        if w.state(seq, q) == "steer":
             break
-    assert 0.3 - q <= 0.045, q
+    else:
+        raise AssertionError("never stopped")
+    assert waits <= 2 and q > 0.0, (waits, q)

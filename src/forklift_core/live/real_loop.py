@@ -3599,6 +3599,7 @@ class RealLoop:
         else:
             self._odom_good = True
         self._axis_judge(state)  # 6a: the displacement first, on every STATE, before the book takes it
+        self._table_stand_seen(float(state.steering_rad))
         if self.closing and self.closing_confirmed_ns is None:
             # 6a-2b (design 10.5): judged on each STATE -- a later one of the same read must not hide it
             fresh = int(self.clock()) - int(rx_ns) <= int(self.host.cfg.state_max_age_s * 1e9)
@@ -7443,7 +7444,8 @@ class RealLoop:
         return float(play.motor_target(float(target_q), float(q))) - float(q)
 
     def _stand_ledger(self, key, tracker) -> dict:
-        """What this leg stood and steered since the wheels last rolled; ``at``: where it stood last (None: not yet)."""
+        """What this leg stood and steered since the wheels last rolled; ``at``: where its
+        last stand to steer ended (None: not yet)."""
         led, now_ = getattr(self, "_stand_led", None), self.odom_pose
         at = None if led is None else led["at"]
         if led is None or led["key"] != key or led["tracker"] is not tracker \
@@ -7478,9 +7480,7 @@ class RealLoop:
         hand-over: the wait's watch knows what the DRIVEs ask of the motor (2a)."""
         core, kappa, led = self.core, float(st["kappa_inv_m"]), st["ledger"]
         elapsed = float(core.commands.work_elapsed(st["since_s"], t))
-        err, turned, q = self._motor_error(kappa), st["turned"], self._measured_steering()
-        if turned and q is not None and math.isfinite(q):
-            turned[-1] = (min(turned[-1][0], q), max(turned[-1][1], q))  # what the motor did since that DRIVE
+        err, turned = self._motor_error(kappa), st["turned"]
         end = why = None
         if elapsed > float(st["max_s"]):
             end, why = "timeout", "time"
@@ -7511,6 +7511,12 @@ class RealLoop:
         st, q = self.core.backoff_steer, self._measured_steering()
         if st is not None and int(seq) in st.get("seqs", ()) and q is not None and math.isfinite(q):
             st["turned"].append((float(q), float(q)))
+
+    def _table_stand_seen(self, q: float) -> None:
+        """Every STATE's reading: what the motor did since the stage's last DRIVE."""
+        turned = (self.core.backoff_steer or {}).get("turned")
+        if turned and math.isfinite(q):
+            turned[-1] = (min(turned[-1][0], q), max(turned[-1][1], q))
 
     def _presteer_would_trip(self, curvature: float) -> bool:
         """Codex r9 P2: the steered leg's hand-over only where this tick's steering would move the wait's watch past
