@@ -90,6 +90,47 @@ def test_the_file_is_read_once_and_hashed(tmp_path):
     assert "steer_link" not in dict(rr._hashed_files(rr.RunPaths(s10a=tmp_path / "s10a.yaml")))
 
 
+def _table_in(prep):
+    assert isinstance(prep.kin.play, LinkPlay) and prep.cap == pytest.approx(0.300, abs=5e-4)
+    assert prep.hashes["steer_link"] == hashlib.sha256(TABLE.read_bytes()).hexdigest()
+
+
+def test_the_hil_preparation_steers_through_the_named_table():
+    from test_real_run import HIL_YAML
+
+    _table_in(rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, steer_link=TABLE), jobs_factory=InlineJobs))
+
+
+def test_the_operating_preparation_steers_through_the_named_table(tmp_path):
+    from test_real_site import make_site, prepare
+
+    paths, _ = make_site(tmp_path)
+    paths.steer_link = TABLE
+    _table_in(prepare(paths))
+
+
+@pytest.mark.parametrize("client", ("hil", "real"))
+def test_the_tool_hands_the_path_to_the_preparation(monkeypatch, tmp_path, client):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import real_autonomy as tool
+
+    seen = []
+
+    def prepare(paths, **_kw):
+        seen.append(paths.steer_link)
+        raise AssemblyRefused(["stop_here"])
+
+    monkeypatch.setattr(rr, "prepare_run", prepare)
+    monkeypatch.setattr(tool, "real_inputs", lambda args: {"s10a": tmp_path / "s10a.yaml"})
+    args = tool.build_parser().parse_args(["--run", *(["--hil"] if client == "hil" else ["--client", "real"]),
+                                          "--out-dir", str(tmp_path / "rec"), "--steer-link", str(TABLE)])
+    if client == "hil":
+        assert tool._run_hil(args, None, None, (), ()) == 2
+    else:
+        assert tool._real_body(args, None, rr, AssemblyRefused, None, SimpleNamespace(), {}, None, None, None) == 2
+    assert seen == [TABLE]
+
+
 @pytest.mark.parametrize("text", (None, "unit: rad\n", "[1, 2]\n", "unit: deg\nuse: loose\nup: [[0, 0]]\n", "a: [\n"))
 def test_a_file_that_is_no_table_is_refused(tmp_path, text):
     path = tmp_path / "link.yaml"
@@ -171,4 +212,43 @@ def test_each_cycle_and_each_drive_carry_the_steering_with_a_table_alone(monkeyp
     assert rec.steer["q_rad"] == pytest.approx(q, abs=1e-6)
     assert rec.steer["wheel_rad"] == pytest.approx(play.wheel(q), abs=1e-6)
     assert rec.steer["asked_inv_m"] is not None and rec.steer["motor_target_rad"] is not None
-    assert frame["seq"] in rec.seqs and math.isfinite(frame["steer_rad"]) and math.isfinite(frame["kappa_inv_m"])
+    assert frame["seq"] in rec.seqs
+
+
+def test_what_is_recorded_is_what_was_asked_and_what_was_sent(monkeypatch):
+    """The motor at -9 deg asked for +0.2 1/m: the wheels' ask, the motor's target past the play and the slewed angle on
+    the wire are three different numbers, each recorded as itself."""
+    from forklift_core.live import real_autonomy as ra
+    from forklift_core.mcu_link.messages import Drive
+
+    import real_loop_rig as rig
+
+    play = LinkPlay(sl.load(), rig.KIN.cfg.steering)
+    monkeypatch.setattr(rig.KIN, "play", play)
+    r = rig.Rig(frames=True)
+    events = []
+    r.loop._emit = events.append
+    r.start()
+    r.submit()
+    for _ in range(4000):
+        if r.tick().branch == "auto" and r.permit.state == ra.DRIVING:
+            break
+    real = r.core.assemble_command
+    monkeypatch.setattr(r.core, "assemble_command",
+                        lambda t, dt, speed, _curvature, *a, **k: real(t, dt, speed, 0.2, *a, **k))
+    target = rig.KIN.cfg.steering.angle(0.2)
+    for _ in range(6):
+        k = len(r.transport.sent)
+        rec = r.tick()
+        q = float(r.loop.host.state.steering_rad)
+        if rec.branch != "auto":
+            continue
+        assert rec.steer["asked_inv_m"] == pytest.approx(0.2, abs=1e-5)
+        assert rec.steer["motor_target_rad"] == pytest.approx(play.motor_target(target, q), abs=1e-5)
+        row = [e for e in events if e.get("t") == "frame_queued" and e["purpose"] == "drive"][-1]
+        sent = [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
+        if sent:
+            assert row["steer_rad"] == pytest.approx(float(sent[-1].steering_rad), abs=2e-6)
+            assert row["kappa_inv_m"] == pytest.approx(rig.KIN.cfg.steering.curvature(play.wheel(row["steer_rad"])), abs=1e-4)
+            return
+    raise AssertionError("no DRIVE written")

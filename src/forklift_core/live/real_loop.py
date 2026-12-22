@@ -6599,15 +6599,18 @@ class RealLoop:
             if (core.commands.mission_id != after_["mission"] or tr_now_ is None or tr_now_ is not after_["tracker"]
                     or int(tr_now_.leg_index) != after_["leg"]):
                 self._presteer_after = after_ = None
-        if (after_ is not None and self._axis is not None and requested_speed != 0.0 and not obstacle_hold
+        if ((after_ is not None or self._link_play() is not None) and self._axis is not None
+                and requested_speed != 0.0 and not obstacle_hold
                 and not dwell_hold and not plan_wait_ and not paused_ and self._presteer_would_trip(curvature)):
             # docs/plans/2026-12-19-cusp-presteer.md 4 (Codex r7-r8 P1): a leg the stage steered, back from a wait whose
             # axis watch is on (before or after its first move: the steering may still be on its way) -- the permission
             # allowed the move, so this tick's frame is the hand-over (wheels 0 at the held steering) that ends the
-            # watch; the next tick drives. Kept for the whole leg.
+            # watch; the next tick drives. Kept for the whole leg. With the measured play table after any wait: the
+            # motor crosses the play for the same wheels, which the watch would take for a move of its own (2a r1 P2)
             requested_speed, dwell_hold = 0.0, True
             core.standing_steer_t, self._steer_frame_ns = t, int(now_ns)
-            self._presteer_frame = (int(now_ns), after_["leg"], "hand", after_["stage_s"])
+            if after_ is not None:
+                self._presteer_frame = (int(now_ns), after_["leg"], "hand", after_["stage_s"])
         if paused_:
             pt_ = core.paused_tick(t, rear, kappa, self.loaded())
             rear, obstacle_hold = pt_.rear, pt_.obstacle_hold

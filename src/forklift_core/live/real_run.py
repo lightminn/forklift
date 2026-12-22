@@ -264,7 +264,8 @@ def read_settings(path, raw: bytes | None = None) -> dict:
 
 
 def read_steer_link(path) -> tuple:
-    """(the measured play table, its bytes' sha256): one read (docs/plans/2026-12-22-operating-link-play.md 2a). A file
+    """(the measured play table, the sha256 of the bytes it was parsed from; docs/plans/2026-12-22-operating-link-play.md
+    2a) -- the preparation's end compares the file with them. A file
     named and not readable as a table is a structural refusal, never a run without it."""
     import yaml
 
@@ -2125,6 +2126,8 @@ def applied_value(prep, file: str, key: str):
             return float(v.wheel_rate_limit_rad_s)
         if key == "wheel_feedforward":
             return float(v.wheel_kff_duty_per_rad_s)
+        if key == "steering_control.play_compensation" and linked_play(prep.kin) is not None:
+            return None  # the measured table steers in its place
         if key == "steering_control.play_compensation":
             return {"half_rad": float(v.steering_control["play_compensation"]["half_up_rad"])}
         if key == "fork_spacing":

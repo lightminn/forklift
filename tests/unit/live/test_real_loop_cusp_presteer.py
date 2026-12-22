@@ -358,3 +358,35 @@ def test_the_trip_check_follows_the_play_settle_in_outside_the_auto_angles():
     r.loop._axis = {"h0": 0.0, "q0": 0.1966, "end_pending": False}  # noqa: SLF001
     assert r.loop._presteer_would_trip(0.3) and calls == [0.19]  # noqa: SLF001
     assert play._settled is False
+
+
+@pytest.mark.parametrize("table", (False, True))
+def test_with_the_table_a_waits_watch_is_handed_over_before_the_motor_crosses_the_play(monkeypatch, table):
+    """Codex 2a r1 P2: a snapshot wait's watch began at 0, the motor drifted to +0.012, straight is asked: the table sends
+    the motor to about +0.056 -- past the watch's 0.02 rad on the first DRIVE's STATE, an emergency stop for a normal
+    start. The tick hands the watch over first (wheels 0, the steering held). Without the table the motor goes back to 0
+    and the drive goes on as before."""
+    import real_loop_rig as rig
+
+    from forklift_core.plant.link_play import LinkPlay
+
+    if table:
+        monkeypatch.setattr(rig.KIN, "play", LinkPlay(steer_link.load(use="loose"), rig.KIN.cfg.steering))
+    r = cusp_rig()
+    to_leg_switch(r, q=0.0)
+    k0 = len(r.transport.sent)
+    run_until(r, lambda rec: moving(drives_since(r, k0)))
+    before = drives_since(r, k0)[-1].steering_rad
+    r.mcu.q = 0.012
+    r.loop._axis = {"h0": float(r.mcu.lift), "q0": 0.0, "end_pending": False}  # noqa: SLF001
+    end_ = r.loop._axis_end  # noqa: SLF001
+    r.loop._axis_end = lambda *a, **k: None  # noqa: SLF001
+    k = len(r.transport.sent)
+    r.tick()
+    frames = drives_since(r, k)
+    assert frames and bool(moving(frames)) is not table
+    if table:
+        assert all(m.steering_rad == before for m in frames)  # the steering held where the last frame had it
+    r.loop._axis_end, r.loop._axis = end_, None  # noqa: SLF001
+    k = len(r.transport.sent)
+    run_until(r, lambda rec: moving(drives_since(r, k)))
