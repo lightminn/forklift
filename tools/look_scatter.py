@@ -66,7 +66,7 @@ def main(argv=None) -> int:
     z = np.load(a.folder / "map.npz")
     dmap = DriveMap(z["data"], tuple(float(v) for v in z["origin"]), float(z["resolution_m"]), (-1e9, 1e9, -1e9, 1e9))
     nodes = [(float(r["stamp_s"]), (float(r["x"]), float(r["y"]), float(r["yaw"])))
-             for r in csv.DictReader(open(a.folder / "nodes.csv"))]
+             for r in csv.DictReader((a.folder / "nodes.csv").read_text(encoding="utf-8").splitlines())]
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     odo, track = WheelCountPose(float(veh.track_m), tuple(veh.wheel_radius_m), tuple(veh.counts_per_wheel_rev)), []
