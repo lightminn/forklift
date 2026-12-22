@@ -166,8 +166,10 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
     again = [v for v in c.sent if v > 0.0]
     assert not drive.started and again[0] < 0.03 and again == sorted(again) and drive.kept == 1
     # stops with a way between them: as many as come, the leg's time ends it; back and forth too (the mock of 12-22)
-    for way in (0.11, 0.11, 0.11, 0.11, -0.11, 0.11, -0.11, 0.11):
-        c.m = [x + way for x in c.m]
+    for on, back in [(0.11, 0.0)] * (d.KEPT_MAX + 1) + [(0.06, -0.06)] * (d.KEPT_MAX + 1):
+        c.m, c.applied = [x + on for x in c.m], 0.01
+        ticks(drive, 1)
+        c.m = [x + back for x in c.m]
         drive.started, drive.cmd, c.applied = True, d.V, 0.0
         ticks(drive, 1)
         drive.kept_until = 0.0
