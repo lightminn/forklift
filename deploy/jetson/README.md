@@ -129,7 +129,12 @@ sheets' `systemctl --user stop|start forklift-console` around a by-hand tool fre
 `~/.config/forklift-console/env`, the mode bar gets [조사 모드] (a survey name; the teleop console with `--survey`), the
 survey card's [지도 만들기] after a clean [조사 끝] (the hub stops the console and runs `tools/real_survey_build.py all`
 in the background, judged by its report), [이 지도로 이동 모드] (the hub writes `drive_map.json` under the root, bound to
-that report, and starts the teleop console with `--drive-map`) and [이동 모드] on the drive map already there. The
+that report, and starts the teleop console with `--drive-map`) and [이동 모드] on the drive map already there.
+[조사 모드] with **자동 탐사** ticked starts the same survey bridge with `--survey-explore --start-explorer`: the bridge
+starts the explorer (`tools/live_console_probe.py --scenario explore --explore-handoff`, the field sheet's arguments) as
+its own child and ends it with the mode, so no second terminal is needed. [조사 시작] waits until the explorer is
+attached (a minute at most, then the survey goes on by hand); M1–M3 are driven by hand as before, then [자동 탐사]. The
+survey card says how far it is and why it ended; its report is `teleop_explore.json` beside the session's record. The
 teleop start script takes the variant's arguments from `CONSOLE_HUB_TELEOP_ARGS` (one JSON list). The operating
 registry and `current_site.json` are not touched. The real truck's goto final approach still waits on the obstacle
 layer's 4b check (`inside_free_observed`), as the operating loop does.

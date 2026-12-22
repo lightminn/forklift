@@ -248,3 +248,31 @@ def test_the_prefix_rollout_takes_the_same_response():
     short = leg_prefix_rollout(*path, ARC_CONFIG, (0.0, 0.0, 0.0), start_leg=0, prefix_m=0.8,
                                curvature_response=CurvatureResponse(0.88, 1.0))
     assert same == ideal and abs(short.lateral_m) > abs(ideal.lateral_m)
+
+
+def test_the_stepped_rollout_is_the_same_run_and_the_next_leg_check_uses_it():
+    from forklift_core.control.cusp_stall import next_leg_steps
+    from forklift_core.control.path_tracking import RearAxlePathTracker
+    from forklift_core.control.rollout import leg_prefix_steps
+
+    def drain(steps):
+        n = 0
+        while True:
+            try:
+                next(steps)
+                n += 1
+            except StopIteration as done:
+                return done.value, n
+
+    path = _forward_then_reverse(4.0)
+    how = {"start_leg": 1, "prefix_m": 1.5, "dt_s": 0.05}
+    result, n = drain(leg_prefix_steps(*path, CUSP_CONFIG, (0.9915, 0.017, 0.028), **how))
+    assert result == leg_prefix_rollout(*path, CUSP_CONFIG, (0.9915, 0.017, 0.028), **how) and n > 50
+
+    tracker = RearAxlePathTracker(*path, CUSP_CONFIG)
+    (why, way), _ = drain(next_leg_steps(tracker, (0.9915, 0.017, 0.028), lambda p: True))  # HIL 31606's worst stand
+    assert why is None and way[0][0] == 0.9915 and way[-1][0] < -0.4
+    assert drain(next_leg_steps(tracker, (0.9915, 0.017, 0.028), lambda p: p[0] > 0.5))[0][0] == "collision"
+    # a stand the tracker's steering does not bring back over the leg's first part: another plan
+    assert drain(next_leg_steps(tracker, (0.9915, 0.30, 0.5), lambda p: True))[0][0].startswith("steering:")
+    assert tracker.leg_index == 0  # the check drives copies only

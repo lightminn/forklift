@@ -171,6 +171,9 @@ class Layer:
     def watchdog(self, now):
         return None
 
+    def next_leg_blocked(self, way, **k):
+        return None
+
 
 class FreshMcu(FakeMcu):
     """The shared fake MCU, with the firmware's COMMAND_FRESH (a DRIVE's validity not yet run out while armed) and a

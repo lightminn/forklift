@@ -361,7 +361,7 @@ C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일
 
 **C13 감시 값(watch `current`·`wheel`).** 재는 줄이 없다. 사용자 방침(2026-12-05: 정확도·품질 미달은 경고와 기록 뒤 진행)과
 총괄 결정(2026-12-12)에 따라 둘의 `measured: false` 는 운영 시작 **경고**다(`NOMINAL_WARN`, `precondition:C13:watch:current|wheel:unmeasured`
-가 `operating_warnings` 에 나온다). 감시 자체(3.8 A·0.05 m/s 등 멈추는 보호)는 적힌 값으로 그대로 켜져 있다. 예외 줄·결정 ID 는
+가 `operating_warnings` 에 나온다). 감시 자체(구동 바퀴 6.0 A·0.05 m/s 등 멈추는 보호)는 적힌 값으로 그대로 켜져 있다. 예외 줄·결정 ID 는
 필요 없다. 값은 아래 기록으로 Claude 가 제안하고 총괄이 정한다.
 
 **(선택) 1 일차 끝 감시 값 기록(손작업 0–5 분).** 그날 원격조종 기록(⑥·0-S8·⑧a 의 `~/teleop_runs`)에 채널별 `current_ma`

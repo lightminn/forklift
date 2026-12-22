@@ -590,6 +590,12 @@ def _others_of(scenario, geometry) -> tuple:
     return got.on, tuple(got.parts), (*got.parts, op.load_part(geometry))
 
 
+def others_blocking(kind: str, scenario, geometry, way):
+    """``op.meets_steps`` for a way of the ``transport`` or ``return`` leg."""
+    others, empty, loaded = _others_of(scenario, geometry)
+    return op.meets_steps(way, loaded if kind == "transport" else empty, others(kind))
+
+
 def _round(scenario, search, *a, even_failed: bool = False) -> PlanResult:
     """``op.route`` within the time the scenario gives the ways round the other pallets."""
     got = getattr(scenario, "others", None)

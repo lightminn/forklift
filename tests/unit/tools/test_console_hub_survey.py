@@ -97,6 +97,26 @@ def test_the_survey_variant_starts_the_teleop_console_with_the_hubs_site_and_one
     run(go())
 
 
+def test_the_exploring_survey_has_the_bridge_start_the_explorer_and_a_return_keeps_it(tmp_path):
+    cfg = config(tmp_path)
+    plain, _ = hub_survey.variant_args(cfg, {"kind": "survey", "name": "room"})
+    exploring = {"kind": "survey", "name": "room", "explore": True}
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            ok, why = await r.hub.switch("teleop", teleop=dict(exploring, other=1))
+            assert ok, (why, r.hub.failed)
+            assert await wait_args(r.hub) == [*plain, "--survey-explore", "--start-explorer"]
+            assert r.hub.status()["teleop_variant"] == exploring
+            ok, _ = await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room", "explore": "no"})
+            assert ok and await wait_args(r.hub) == plain  # only true asks for it
+            assert r.hub.status()["previous_variant"] == exploring
+            ok, _ = await r.hub.revert()
+            assert ok and (await wait_args(r.hub))[-1] == "--start-explorer"
+
+    run(go())
+
+
 @pytest.mark.parametrize("to, variant, cfg_kw, why", [
     ("teleop", {"kind": "survey", "name": "_room"}, {}, "bad_survey_name"),  # the recorder's own name rule
     ("teleop", {"kind": "survey", "name": "room"}, {"site_layout": None}, "survey_not_configured"),
