@@ -145,8 +145,12 @@ def reach(x, up, down, held, rows, q, at):
     the branch was measured; the rest of it is only the fit's smoothing."""
     out = {}
     for name, y in (("up", up), ("down", down)):
-        on = [q[i] for i in at if abs(held[i] - _at(x, y, q[i])) < ON_DEG]
-        out[name] = [float(min(on)), float(max(on))] if len(on) >= 3 else None
+        on = sorted(q[i] for i in at if abs(held[i] - _at(x, y, q[i])) < ON_DEG)
+        while len(on) >= 3 and on[2] - on[0] > BIN_DEG:  # an end is measured by three samples near each other
+            on.pop(0)
+        while len(on) >= 3 and on[-1] - on[-3] > BIN_DEG:
+            on.pop()
+        out[name] = [float(on[0]), float(on[-1])] if len(on) >= 3 else None
     return out
 
 
@@ -154,6 +158,18 @@ def table_points(x, y, span):
     """The branch over its measured reach: its two ends and the knots between, [[motor, wheel] deg]."""
     qs = [span[0], *(k for k in x if span[0] + 1.0 < k < span[1] - 1.0), span[1]]
     return [[float(v), float(_at(x, y, v))] for v in qs]
+
+
+def joined(tracks):
+    """Records one after another as one track: the wheel comes into the next as if the motor had turned straight there."""
+    rows, qs, rolls, ats, n, way = [], [], [], [], 0, 0.0
+    for one, q, roll, at in tracks:
+        rows += [{**r, "s": r["s"] + way} for r in one]
+        qs.append(q)
+        rolls.append(np.asarray(roll) - roll[0] + way)
+        ats.append(np.asarray(at) + n)
+        n, way = n + len(q), float(rolls[-1][-1])
+    return rows, np.concatenate(qs), np.concatenate(rolls), np.concatenate(ats)
 
 
 def passes(q):
@@ -241,22 +257,27 @@ def picture(path, rows, x, up, down, title):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("folder", type=Path)
+    ap.add_argument("more", nargs="*", type=Path, help="further records of the same steering, taken into one fit; the pictures and "
+                    "loop.json go to the first")
     ap.add_argument("--from", dest="t0", type=float, default=-math.inf, help="s of the Jetson's clock")
     ap.add_argument("--to", dest="t1", type=float, default=math.inf)
     a = ap.parse_args(argv)
-    src = next((p for p in (a.folder / "teleop_cut.jsonl", a.folder / "teleop.jsonl") if p.exists()), None)
-    if src is None or not (a.folder / "imu.jsonl").exists():
-        print(f"{a.folder}: needs teleop.jsonl and imu.jsonl")
-        return 2
     car = load_real_vehicle(REPO / "config/real/vehicle.yaml")
     m = 2 * math.pi * car.wheel_radius_m[0] / car.counts_per_wheel_rev[0]
-    st, imu = sy.load_state(src), sy.load_imu(a.folder / "imu.jsonl")
-    sy.check_together(st, imu)
-    rows = samples(st, imu, m, car.track_m, a.t0, a.t1)
-    if len(rows) < 20:
-        print(f"only {len(rows)} samples of {STEP_M} m: roll more")
-        return 1
-    q, roll, at = history(st, None, m, [r["i"] for r in rows])
+    tracks = []
+    for folder in (a.folder, *a.more):
+        src = next((p for p in (folder / "teleop_cut.jsonl", folder / "teleop.jsonl") if p.exists()), None)
+        if src is None or not (folder / "imu.jsonl").exists():
+            print(f"{folder}: needs teleop.jsonl and imu.jsonl")
+            return 2
+        st, imu = sy.load_state(src), sy.load_imu(folder / "imu.jsonl")
+        sy.check_together(st, imu)
+        one = samples(st, imu, m, car.track_m, a.t0, a.t1)
+        if len(one) < 20:
+            print(f"{folder}: only {len(one)} samples of {STEP_M} m: roll more")
+            return 1
+        tracks.append((one, *history(st, None, m, [r["i"] for r in one])))
+    rows, q, roll, at = joined(tracks)
     print(f"{len(rows)} samples over {rows[-1]['s']:.1f} m, motor {min(r['q'] for r in rows):+.1f} .. {max(r['q'] for r in rows):+.1f} deg, "
           f"{np.median([r['v'] for r in rows]):.2f} m/s")
     table = steer_link.load(use="loose")
@@ -292,7 +313,7 @@ def main(argv=None) -> int:
     picture(a.folder / "loop.png", rows, x, up, down, f"{a.folder.name}: model rms {rms(miss):.2f} deg, repeat "
             + ("-" if pooled is None else f"{pooled:.2f} deg"))
     (a.folder / "loop.json").write_text(json.dumps({
-        "source": src.name, "branches_deg": {n: table_points(x, y, spans[n]) if spans[n] else [] for n, y in (("up", up), ("down", down))},
+        "source": [f.name for f in (a.folder, *a.more)], "branches_deg": {n: table_points(x, y, spans[n]) if spans[n] else [] for n, y in (("up", up), ("down", down))},
         "lag_m": lag, "rms_deg": rms(miss), "simple_rms_deg": rms(miss1), "repeat_deg": pooled,
         "samples": [{k: r[k] for k in ("t", "s", "q", "wheel", "way", "v")} for r in rows]}))
     print(f"picture {a.folder / 'loop.png'}; table: tools/steer_link_table.py {a.folder / 'loop.json'} --label ...")
