@@ -664,11 +664,12 @@ def test_lease_taken_and_given_back_right_after_the_arrival(run, tmp_path):  # n
 @pytest.mark.slow
 @pytest.mark.parametrize("eye", [dict(refuse=(0, 1)), dict(near_refused=2)], ids=["far-twice", "near-twice"])
 def test_looks_refused(run, tmp_path, eye):  # noqa: F811
-    """Twice not read: 0.2 m nearer from afar, 0.3 m back from near, looked again, and in."""
+    """Twice not read: 0.3 m nearer from afar; from near, read before and the way in clear, a little nearer to the stand (10 cm at
+    most). Looked again, and in."""
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, **eye)
     judge(a, cam, job, "in")
     shifts = [m["what"][1] for m in job.rows() if m["e"] == "do" and m["what"][0] == "shift"]
-    assert shifts[:1] == [0.2 if "refuse" in eye else -0.3], shifts
+    assert shifts and (shifts[0] == 0.3 if "refuse" in eye else 0.0 < shifts[0] <= 0.10), shifts
 
 
 def gone(job):
@@ -679,10 +680,10 @@ def gone(job):
 @pytest.mark.slow
 @pytest.mark.parametrize("eye, then", [(dict(refuse=range(99)), None), ({}, gone)], ids=["never-read", "taken-away"])
 def test_looks_never_read(run, tmp_path, eye, then):  # noqa: F811
-    """Given up after four looks and one step of 0.2 m on: it does not go on by the mark."""
+    """Given up after five looks and two steps of 0.3 m on, the lens 1 m off still: it does not go on by the mark."""
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=then, **eye)
     judge(a, cam, job, "out", why="팔레트를 읽지 못함")
-    assert len(cam.asked) == 4 and _moved_from(a["truth_path"], cam.at[0])[0] < 0.30
+    assert len(cam.asked) == 5 and _moved_from(a["truth_path"], cam.at[0])[0] < 0.70
 
 
 @pytest.mark.slow
