@@ -474,7 +474,7 @@ def test_with_the_link_the_odometry_turns_on_the_wheel_the_table_holds():
 
     w = DWorld()
     p = w.permit
-    link = sl.load()
+    link = sl.load(use="loose")
     p.set_link(link, 0.66)
     curv = p.odo.cfg.steering.curvature
 

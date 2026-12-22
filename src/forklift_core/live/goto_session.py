@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import hmac
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 WATCH_LOST_S = 1.0  # plan D5: the pressing page's goto_watch older than this stops the truck
 SNAP_CONFIRM_M = 0.5  # plan D4: a goal moved farther than this needs a second press
 PATH_POINTS_MAX = 400  # the client's path in the state, at most this many points
 LOCALIZE_STATUSES = ("none", "accepted", "refused", "lost")
+AVOID_MAX, AVOID_SIDE_M = 4, 3.0  # boxes a goal may name to be planned round, and the longest side of one
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
 
 
@@ -35,6 +36,14 @@ def _pose(v, n=3):
     if isinstance(v, list) and len(v) == n and all(_finite(x) for x in v):
         return [float(x) for x in v]
     return None
+
+
+def _boxes(v) -> list | None:
+    """goto_set's ``avoid``: [[x, y, yaw, length, width], ...] in the map frame; None when malformed."""
+    if v is None:
+        return []
+    got = [_pose(b, 5) for b in v] if isinstance(v, list) and len(v) <= AVOID_MAX else [None]
+    return None if any(b is None or not (0.0 < b[3] <= AVOID_SIDE_M and 0.0 < b[4] <= AVOID_SIDE_M) for b in got) else got
 
 
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
@@ -69,6 +78,7 @@ class Goal:
     yaw: float | None  # None: a plain click (no heading asked)
     setter: str  # the client id of the page that pressed [이동]
     setter_conn: str | None = None  # ... and its connection: a new connection of that id is not the pressing page
+    avoid: list = field(default_factory=list)  # boxes every plan of this goal goes round (a pallet the LiDAR passes over)
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
@@ -164,13 +174,16 @@ class GotoSession:
                 return "stale_snap", {}
             g.confirmed, g.confirmed_pose, g.watch_mono = True, list(sn["pose"]), now_mono
             return None, {"goto": self.view()}
+        avoid = _boxes(msg.get("avoid"))
+        if avoid is None:
+            return "invalid", {}
         if gid in self.used_ids:
             return "goal_id_used", {}
         self.used_ids.add(gid)
-        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn,
+        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
                          stops_at_set=arbiter.stops, watch_mono=now_mono)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
-        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw})
+        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid})
         return None, {"goto": self.view()}
 
     def _localize(self, msg):
@@ -273,7 +286,7 @@ class GotoSession:
         child = self.child is not None if arbiter is None else self.child_here(arbiter)
         return {"map_id": self.map_id, "zone": self.zone, "child": child,
                 "localize": self.localize, "snap": self.snap, "status": self.status, "ended": self.ended,
-                "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw,
+                "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
                                                  "confirmed": g.confirmed, "handed": g.handed},
                 "wheels_ok": bool(self.wheels_ok()),
                 "ready": child and self.localize is not None and self.localize.get("status") == "accepted"

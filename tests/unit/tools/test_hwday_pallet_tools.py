@@ -359,3 +359,61 @@ def test_a_look_beside_the_console_runs_behind_the_loop_on_the_operating_pools_s
     with pytest.raises(Stop):
         pc.main()
     assert calls == [("nice", 10), ("pool", 3)]
+
+
+def _far(s, *reads):
+    """Frames of a look from afar: each the faces read in it, lens to face / aside / deg, none of them sure."""
+    return [{"faces": [], "far": [(s["lens_x"] + d, y, np.radians(w), "unknown", False, ["identity_unresolved"]) for d, y, w in frame]}
+            for frame in reads]
+
+
+def test_a_far_look_gives_a_rough_place_and_never_a_go():
+    s = pl.setup(REPO)
+    rows = _far(s, [(1.50, 0.45, -4.0)], [], [(1.52, 0.44, -7.0)], [(1.51, 0.45, -5.0)], [(1.1, -0.5, 20.0)], [(1.5, 0.4, 0), (1.2, 0, 0)])
+    far = pl.rough(rows, (0.0, 0.0, 0.0), s)
+    assert far["reads"] == 3 and far["lens_to_face_m"] == pytest.approx(1.51)  # the lone stray and the double are not in it
+    assert far["face"][1] == pytest.approx(0.45) and np.degrees(far["face"][2]) == pytest.approx(-5.0)
+    g = {**pl.judge(rows, (0.0, 0.0, 0.0), s), "rough": far}
+    assert not g["ok"] and g["stops"] == ["not_read"] and "face" not in g and "대강의 자리" in pl.lines(g)[0]
+
+
+def test_a_frame_the_near_reader_does_not_read_is_read_by_the_far_one(monkeypatch):
+    from forklift_core.perception import bundled_decision as bd
+    from tools import recognition_margin as rm
+
+    f, asked, real = rm.load(), [], bd.read_frame
+
+    def read(scene, spec, *, stage, **k):
+        asked.append(stage)
+        got = real(scene, spec, stage=stage, **k)
+        return dataclasses.replace(got, entries=()) if stage == "C" else got
+
+    task = (str(REPO), f.sets["look2"][0], f.scale, f.k, True)
+    near = pl.one(task)
+    assert near["far"] == near["faces"] != []
+    monkeypatch.setattr(bd, "read_frame", read)
+    got = pl.one(task)
+    assert asked == ["C", "B"] and got["faces"] == [] and got["far"][0][0] == pytest.approx(near["faces"][0][0], abs=0.02)
+    asked.clear()
+    assert "far" not in pl.one(task[:4]) and asked == ["C"]  # the console's camera asks for none: one reading as before
+
+
+def test_a_far_look_takes_no_thing_that_reads_as_no_pallet():
+    s = pl.setup(REPO)
+    rows = _far(s, [(1.5, 0.0, 0.0)], [(1.5, 0.0, 0.0)])
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s)
+    for r in rows:
+        r["far"][0][5].append("material_fill")
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s) is None
+
+
+def test_a_far_look_needs_two_frames_that_agree_within_reach():
+    s = pl.setup(REPO)
+    for reads in ([[(1.5, 0.0, 0.0)], []], [[(1.5, 0.0, 0.0)], [(1.1, 0.3, 20.0)]], [[(2.0, 0.0, 0.0)]] * 3, [[(1.5, 0.7, 0.0)]] * 3):
+        assert pl.rough(_far(s, *reads), (0.0, 0.0, 0.0), s) is None, reads
+
+
+def test_a_near_look_has_a_rough_place_where_the_sure_one_is(look2):
+    s, rows = look2
+    rows = [{**r, "far": r["faces"]} for r in rows]
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s)["face"] == pytest.approx(pl.judge(rows, (0.0, 0.0, 0.0), s)["face"], abs=0.02)

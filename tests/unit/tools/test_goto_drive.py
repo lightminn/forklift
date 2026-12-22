@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 import sys
 from pathlib import Path
 
@@ -87,7 +88,7 @@ def _client(state):
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
-    link = sl.load()
+    link = sl.load(use="loose")
     c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
@@ -347,7 +348,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     """``GotoClient.drive`` on a truck that does as it is told, 4 cm a command: planner and tour driver stand-ins, the
     legs' own loop, the belief and the arrival the real ones. ``errors``: how far ahead of the truth the belief runs
     from each look to the next (the last one again and again), found out by that next look.
-    ``motor`` (start deg, short deg): the real tour driver, and a steering motor that stops this far short of what it
+    ``motor`` (start deg, short deg[, flicker deg]): the real tour driver, and a steering motor that stops this far short of what it
     is sent (a quarter of it on rolling wheels), the truck's of 2026-12-21."""
     import types
     from types import SimpleNamespace
@@ -360,15 +361,17 @@ def _drive_client(monkeypatch, errors, motor=None):
     at = {"x": 0.0, "driven": 0.0, "seq": 0, "starts": 0, "moving": False, "v": 0.0,
           "q": math.radians(motor[0]) if motor else 0.0}
 
+    flicker = math.radians(motor[2]) if motor and len(motor) > 2 else 0.0
+
     def state():
         at["seq"] += 1
         return {**_state(at["x"], 0.0, 0.0, driven=at["driven"]), "state_seq": at["seq"], "mode": "TELEOP",
-                "lease": {"holder": "c"}, "limits": {}, "steering_rad": [c.q_sent or 0.0 if motor is None else at["q"]],
+                "lease": {"holder": "c"}, "limits": {}, "steering_rad": [c.q_sent or 0.0 if motor is None else at["q"] + flicker * (-1) ** at["seq"]],
                 "rear_axle_speed_mps": at["v"], "drive_allowed": True, "arm_generation": 1}
 
     class Driver:
         def __init__(self, *a, **k):
-            self.steer_tolerance = 0.05
+            self.steer_tolerance, self.steer_settle_rad = 0.05, 0.01
             self.best, self.events, self.rearm_request, self.arm_gen = 1.0, [], False, None
 
         def start(self, now):
@@ -378,6 +381,7 @@ def _drive_client(monkeypatch, errors, motor=None):
             return (0.5, 0.0), None
 
     def plan(start, goal, *a, **k):
+        c.grids.append(k["occupancy"].occupied)
         x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
                                poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
@@ -429,21 +433,22 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.lead_m, c.truth = 0.0, []
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
-    c.G, c.planner, c.track_k, c.grid, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None, None
+    c.G, c.planner, c.track_k, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None
+    c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async"):
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "map_for"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
     return c, at
 
 
-def _go(c, x):
+def _go(c, x, **goal):
     import asyncio
 
-    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None}, {"pose": [x, 0.0, 0.0]}))
+    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None, **goal}, {"pose": [x, 0.0, 0.0]}))
     return c.report["goto"]["goals"][-1]
 
 
@@ -454,6 +459,13 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     rec = _go(c, 0.8)
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
+
+
+def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypatch):
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
+    assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
+    assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
 
 
 def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):
@@ -487,3 +499,31 @@ def test_a_motor_that_stops_short_of_its_command_does_not_keep_the_truck_standin
     assert at["x"] == pytest.approx(0.5, abs=0.15)
     said = [w for w in c.report["goto"]["warnings"] if w["warning"] == "steer_short"]
     assert bool(said) == warned and all(w["stood_deg"] == start for w in said)
+
+
+def test_a_flickering_angle_does_not_keep_a_leg_that_goes_as_it_stands(monkeypatch):
+    """Codex r2 P2-2: +-0.35 deg from state to state is more than the tour driver's own settled steering."""
+    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0, 0.35))
+    assert _go(c, 0.3)["end"] == "arrived"
+
+
+def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
+    """Codex r2 P2-1: 0.6 s without a state at 2.6 s of the standing wait: it starts again."""
+    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0))
+    fresh, held, t0, went = c.state, {}, time.monotonic(), []
+
+    def state():
+        if 2.6 < time.monotonic() - t0 < 3.2 and held:
+            return held["s"]
+        held["s"] = fresh()
+        return held["s"]
+
+    send = c.p.teleop
+
+    async def teleop(speed, curvature, deadman):
+        if speed:
+            went.append(time.monotonic() - t0)
+        await send(speed, curvature, deadman)
+
+    c.state, c.p.teleop = state, teleop
+    assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0

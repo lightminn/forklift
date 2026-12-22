@@ -30,6 +30,7 @@ class SteerPush:
     def __init__(self, most_rad: float = MOST_RAD) -> None:
         self.most = float(most_rad)
         self.push, self.as_is, self.top = 0.0, False, 0.0
+        self.back = False  # the standing addition has not all gone back yet
         self.aim = None  # the wanted angle this standing move is judged on; None: the next step begins one
         self.t = self.best = self.nearer_at = self.pushed_at = None
 
@@ -47,11 +48,13 @@ class SteerPush:
             self.restart()
         if driven:
             dt = min(gap, 0.2)
-            if abs(off) <= SHORT_RAD or off * self.push < 0.0:
+            self.back = self.back and self.push != 0.0
+            if self.back or abs(off) <= SHORT_RAD or off * self.push < 0.0:
                 self.push -= math.copysign(min(abs(self.push), BACK_RAD_S * dt), self.push)
             else:
                 self.push = max(-self.most, min(self.most, self.push + math.copysign(HELD_RAD_S * dt, off)))
         else:
+            self.back = True
             if self.aim is None or abs(want - self.aim) > AIM_RAD:
                 self.aim, self.as_is = want, False
                 self.best, self.nearer_at, self.pushed_at = off, t, t
