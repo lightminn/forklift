@@ -17,6 +17,7 @@ import pytest
 from goto_page import Probe, nudge
 from test_goto_drive_hil import (  # noqa: F401
     REPO,
+    STIFF,
     _attempt,
     _touched,
     mcu_model,
@@ -62,7 +63,7 @@ async def rolled_a_little(port):
     await p.ws.close()
 
 
-def go(run, base, *, until, stop_at=None):  # noqa: F811
+def go(run, base, *, until, stop_at=None, friction=None):  # noqa: F811
     looks, cams = base / "looks", []
     looks.mkdir(parents=True)
 
@@ -86,7 +87,7 @@ def go(run, base, *, until, stop_at=None):  # noqa: F811
         return p
 
     try:
-        a = _attempt(run, base / "a", drive=drive)
+        a = _attempt(run, base / "a", drive=drive, friction=friction)
     finally:
         for cam in cams:
             cam.ends.set()
@@ -94,8 +95,9 @@ def go(run, base, *, until, stop_at=None):  # noqa: F811
     return a, cams[0]
 
 
-def test_from_across_the_room_to_the_forks_in_the_pallet(run, tmp_path):  # noqa: F811
-    a, cam = go(run, tmp_path, until="in")
+@pytest.mark.parametrize("friction", [None, STIFF], ids=["free", "stiff"])  # stiff: the motor stands short, as the truck's
+def test_from_across_the_room_to_the_forks_in_the_pallet(run, tmp_path, friction):  # noqa: F811
+    a, cam = go(run, tmp_path, until="in", friction=friction)
     assert a["page"]["code"] == 0, a["page"]["out"]
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02) and cam.worst > 0.0
     assert _touched(a["truth_path"]) is None
