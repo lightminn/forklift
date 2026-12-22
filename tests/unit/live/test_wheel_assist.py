@@ -206,6 +206,25 @@ def test_both_wheels_let_go_in_a_turn_keep_the_turn_and_the_permit():
     assert max(x[1] for x in mcu.log[k:]) < max(x[2] for x in mcu.log[k:])  # the inner wheel under the outer still
 
 
+def test_one_wheel_helped_in_a_turn_keeps_the_axle_under_the_permit():
+    """Codex r2 P1-1: the outer wheel's own duty already turns it past its share, held by nothing."""
+    a = make()
+    rates, permitted = (0.0765 / R, 0.1275 / R), (0.09 / R, 0.15 / R)
+    most = a.ceilings(rates, permitted, 9.0)
+    assert (a.free_rate(max(most[0], rates[0])) + a.free_rate(rates[1])) / 2 * R <= 0.12 + 1e-9
+    assert a.ceilings((0.09 / R,) * 2, (0.12 / R,) * 2, 9.0) == [pytest.approx(a.free_ceiling(0.12 / R))] * 2
+
+
+def test_the_duty_cap_does_not_set_the_drives_speed():
+    """The default cap is the range's most (user 2026-12-21); a goto still drives at the speed it asks."""
+    assert rt.DUTY_CAP_DEFAULT == rt.DUTY_CAP_RANGE[1] == 0.80
+    mcu = LoadedMcu()
+    r = goto(mcu)
+    r.bridge.duty_cap = rt.DUTY_CAP_DEFAULT
+    roll(r, 0.20)
+    assert r.recs[-1]["applied_mps"] == pytest.approx(0.20, abs=1e-3)
+
+
 def test_a_permit_that_falls_takes_back_the_frames_with_added_duty():
     """Codex r1 P1-2: a frame is held to the speed its duty may come to with nothing holding the wheel."""
     mcu, cap = LoadedMcu(run=(0.02, 0.02)), [0.12]

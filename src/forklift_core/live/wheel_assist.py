@@ -106,9 +106,10 @@ class WheelAssist:
         counts = (int(s.wheel_count_left), int(s.wheel_count_right))
         for i, w in enumerate(self.w):
             amps = abs(s.current_ma[i]) / 1e3
-            w.hist.append((t, counts[i], abs(duty[i]), amps))
-            while t - w.hist[0][0] > self.cfg.slow_s:
-                w.hist.popleft()
+            if self._sensed:
+                w.hist.append((t, counts[i], abs(duty[i]), amps))
+                while t - w.hist[0][0] > self.cfg.slow_s:
+                    w.hist.popleft()
             if w.mark is None or wheel_count_delta(counts[i], w.mark[1]) * d >= self.way[i] or abs(duty[i]) < self.cfg.duty_min:
                 w.mark = (t, counts[i])
 
@@ -175,6 +176,13 @@ class WheelAssist:
             w.duty = (most - top) * self.kff  # no more kept than was let through: it goes as soon as it may
             out.append(d * most)
         return out[0], out[1]
+
+    def ceilings(self, rates, permitted, cap_rad_s: float) -> list:
+        """The most to give each wheel (rad/s as a target): what turns it, held by nothing, at its own ``permitted``
+        rate; less by as much as the other's own command would already turn that one past its (the axle's speed is
+        the two's mean); and never over ``cap_rad_s``."""
+        over = [max(0.0, self.free_rate(w) - abs(p)) for w, p in zip(rates, permitted, strict=True)]
+        return [min(float(cap_rad_s), abs(p), self.free_ceiling(abs(p) - over[1 - i])) for i, p in enumerate(permitted)]
 
     def free_ceiling(self, rate_rad_s: float) -> float:
         """The wheel target whose duty would turn a wheel nothing holds at ``rate_rad_s`` (open loop turns a light wheel
