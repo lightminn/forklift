@@ -866,6 +866,9 @@ class Bridge:
             msg["escape"] = self.core.escape_view()
             if self.goto is not None:
                 msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict}
+                link = getattr(self.scan_permit, "steer_link", None)
+                if link is not None:
+                    msg["goto"]["steer_table"] = link.label  # the page says it: a repaired truck on the loose table
                 if self.scan_permit is not None and hasattr(self.scan_permit, "fallback_view"):
                     msg["goto"]["permit_fallback"] = self.scan_permit.fallback_view()
                     if self.goto_strict and hasattr(self.scan_permit, "held_view"):
