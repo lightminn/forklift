@@ -263,6 +263,12 @@ def load_drive_map(path, rear_offset_m: float):
     return DriveMap(data, tuple(origin), float(res), tuple(meta["zone"]), map_id), seeds, meta
 
 
+def search_told(job) -> None:
+    """The start's compile over; one that failed is said (the look then meets it itself)."""
+    if not job.cancelled() and job.exception() is not None:
+        print(f"goto_drive: the nearest search did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+
+
 class GotoClient:
     def __init__(self, p, args, dmap, seeds, link, vehicle):
         import numpy as np  # noqa: F401 -- loaded once here, not in the loop
@@ -586,6 +592,7 @@ class GotoClient:
         p.scans = collections.deque(maxlen=64)
         # compiled while the session opens (seconds after a new source); a first look that comes sooner waits for it
         self.search_ready = asyncio.get_running_loop().run_in_executor(None, standing_match.prepare)
+        self.search_ready.add_done_callback(search_told)
         await p.open()
         await p.open_media()
         await p.until(lambda s: True, 10, label="first_state")

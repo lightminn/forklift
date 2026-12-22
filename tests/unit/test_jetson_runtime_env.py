@@ -14,6 +14,7 @@ import ast
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,6 +36,10 @@ PROGRAMS = (
     "tools/hwday/pallet_look.py", "tools/hwday/relook.py", "tools/hwday/insert_run.py", "tools/hwday/drive_run.py",
     "tools/hwday/steer_lift_run.py", "tools/hwday/lift_timed.py", "tools/hwday/permit_install_bench.py",
     "tools/hwday/plan_time_bench.py", "tools/hwday/goto_permit_cost.py", "tools/hwday/runtime_env_check.py",
+    "tools/insert_depth_bench.py", "tools/slam_cost_table.py", "tools/h743_link_check.py",
+    "tools/capture_d435i_noise.py", "tools/hwday/colour_delay.py", "tools/hwday/gpu_smoke.py",
+    "tools/hwday/gpu_wheels_check.py", "tools/hwday/judge.py", "tools/hwday/scan_permit_check.py",
+    "tools/hwday/slam_start.py", "tools/hwday/tick_intervals.py", "tools/lidar_timing_bench.py",
 )
 
 # (file, package the Jetson was not given): what happens there. A new line belongs here only with what the truck then
@@ -45,6 +50,7 @@ WITHOUT = {
     ("src/forklift_core/live/read_pool.py", "threadpoolctl"): "the BLAS thread count is recorded as unknown",
     ("src/forklift_core/localization/global_match.py", "scipy"): "NOT_ON_TRUCK",
     ("src/forklift_core/localization/relocalization_samples.py", "scipy"): "NOT_ON_TRUCK",
+    ("tools/insert_depth_bench.py", "scipy"): "its version is recorded as missing",
     ("tools/global_match_eval.py", "scipy"): "a check of the simulation's places (tools/f1_place_eval.py)",
 }
 # the start relocalization (global_match and what is built on it) stops with ModuleNotFoundError on the Jetson. Nothing
@@ -134,6 +140,16 @@ def test_every_program_a_service_starts_is_checked_here():
     for script in sorted((REPO / "deploy/jetson").glob("*.sh")):
         named |= set(re.findall(r"tools/[a-z0-9_/]+\.py", script.read_text()))
     assert named and named <= set(PROGRAMS), sorted(named - set(PROGRAMS))
+
+
+def test_every_program_the_days_scripts_run_there_is_checked_here():
+    """Those the truck day's scripts start with the Jetson's Python -- its ``.venv``, or a script's variable for it."""
+    named = set()
+    for script in sorted((REPO / "tools/hwday").glob("*.sh")):
+        for line in script.read_text(encoding="utf-8").splitlines():
+            if not line.lstrip().startswith("#") and 'cd "$HW_REPO"' not in line:  # that one is the laptop's own
+                named |= set(re.findall(r'(?:venv/bin/python|"\$(?:A_)?PY")(?: -u)? (tools/[a-z0-9_/]+\.py)', line))
+    assert len(named) > 10 and named <= set(PROGRAMS), sorted(named - set(PROGRAMS))
 
 
 def test_a_package_the_jetson_lacks_is_written_down_with_what_happens(reached):
@@ -309,6 +325,29 @@ def test_the_count_would_have_caught_the_look_of_2026_12_22():
     """Without numba either, the search is that day's: the same look, far over the count, and it says ``brute``."""
     r = json.loads(jetson_env.run(LOOK, without=("numba", "llvmlite")).splitlines()[-1])
     assert r["search"] == "brute" and r["pairs"] > 20 * MAX_PAIRS and r["status"] == "accepted"
+
+
+@needs_numba
+def test_a_numba_that_does_not_compile_is_not_called_fast():
+    """With its JIT off numba runs the kernels as plain Python loops, slower than the brute force and uncounted (Codex
+    review)."""
+    out = jetson_env.run(
+        "from forklift_core.localization import insert_depth\nfrom forklift_core.survey import standing_match\n"
+        "print(standing_match.prepare(), insert_depth.search_name())", env={"NUMBA_DISABLE_JIT": "1"})
+    assert out.split() == ["brute", "brute"]
+
+
+@pytest.mark.parametrize("rc,said,failed", [(0, "OK", 0), (3, "WARN", 0), (1, "FAIL", 1)])
+def test_slow_searches_warn_and_do_not_fail_the_setup(tmp_path, rc, said, failed):
+    """Slow is a warning, by the user's standing rule (Codex review); a check that cannot run is a failed part."""
+    lib = (REPO / "tools/hwday/jetson_lib.sh").read_text()
+    out = subprocess.run(["bash", "-c", "set -euo pipefail\nfails=()\nsay() { echo \"$*\"; }\n"
+                          f"log={tmp_path / 'log'}\njssh() {{ return {rc}; }}\n" + lib[lib.index("jspeed() {"):].split("\n}\n")[0]
+                          + "\n}\njspeed\necho ${#fails[@]}"], capture_output=True, text=True)
+    lines = out.stdout.splitlines()
+    assert out.returncode == 0 and lines[0].startswith(said) and lines[-1] == str(failed), out
+    for script in jetson_env.SETUP:
+        assert "\njspeed\n" in (REPO / script).read_text(), script
 
 
 INSERT = COUNT + '''

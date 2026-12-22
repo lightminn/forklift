@@ -82,7 +82,7 @@ def _compiled():
         from forklift_core.localization import near_numba
     except Exception:  # noqa: BLE001 -- numba missing or not loadable here: scipy's tree, else the plain search
         return None
-    return near_numba
+    return near_numba if near_numba.compiled() else None
 
 
 def search_name() -> str:

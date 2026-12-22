@@ -51,6 +51,17 @@ def test_with_far_a_point_out_of_reach_has_its_nearest_too():
     assert np.isinf(d[-2]) and d[-1] > 9e8
 
 
+def test_of_points_equally_near_the_first_is_taken_as_the_brute_force_does():
+    """Codex review of test/jetson-runtime-env: on exact ties another point of the two changed an insert check's
+    verdict. scipy's tree promises neither; the compiled search is the brute force's, point for point."""
+    rng = np.random.default_rng(3)
+    ref = rng.permutation(np.stack(np.meshgrid(np.arange(-2, 2, 0.125), np.arange(-2, 2, 0.125)), -1).reshape(-1, 2))
+    q = np.vstack((rng.permutation(ref)[:300] + (0.0625, 0.0), ref[:300] + 0.0625, [[5.0, 0.0], [0.0, -6.0625]]))
+    d, j = near_numba.nearest(ref, 0.3, far=True)(q)
+    j0, d0 = scan_match._nearest(ref, q)
+    assert np.array_equal(j, j0) and np.array_equal(d, d0)
+
+
 def test_the_neighbours_are_the_trees():
     spatial = pytest.importorskip("scipy.spatial")
     ref = room()

@@ -7,7 +7,8 @@ truck's own Python after its setup or a sync:
 
 Prints the packages' versions, the search the standing look and the insert-depth check run on, and the seconds one of
 each takes. It compiles the numba kernels on its way (a kernel is compiled again once its source file's time or size
-changed, as a sync of a new version makes it), so the first look of the day does not. Exit 1 when a path is on its slow form; nothing moves and no device is opened.
+changed, as a sync of a new version makes it), so the first look of the day does not. Exit 3 when a path is on its slow form -- it works, and the setup scripts warn and go
+on; nothing moves and no device is opened.
 """
 
 from __future__ import annotations
@@ -84,8 +85,8 @@ def main() -> int:
     if check["search"] == "brute":
         slow.append("insert-depth check")
     if slow:
-        print("SLOW: " + ", ".join(slow) + " -- numba does not work in this Python (.[perf])")
-        return 1
+        print("SLOW: " + ", ".join(slow) + " -- numba does not work in this Python (.[perf]), or its JIT is off")
+        return 3
     print("READY")
     return 0
 

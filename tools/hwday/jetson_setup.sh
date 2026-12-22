@@ -19,8 +19,7 @@ run "venv ~/forklift/.venv with .[real,console,perf] (needs internet)" \
   jssh 'cd ~/forklift && { [ -x .venv/bin/python ] || python3 -m venv .venv; } && .venv/bin/python -m pip install -q -e ".[real,console,perf]"'
 run "venv imports (numpy, yaml, websockets, forklift_core)" \
   jssh 'cd ~/forklift && .venv/bin/python -c "import numpy, yaml, websockets, forklift_core; print(numpy.__version__)"'
-run "the fast searches work without the packages it has not (and are compiled)" \
-  jssh 'cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/hwday/runtime_env_check.py'
+jspeed
 run "cmake present (else ask the user: sudo apt-get install -y cmake)" jssh 'command -v cmake'
 run "MCU model built" jssh 'cd ~/forklift && cmake -S firmware -B build/rehearsal_mcu_model -DFW_MCU_MODEL=ON -DFW_PYTHON=$HOME/forklift/.venv/bin/python && cmake --build build/rehearsal_mcu_model --target mcu_model -j4 && test -x build/rehearsal_mcu_model/mcu_model'
 if (( ${#fails[@]} )); then say "NOT READY: ${fails[*]}"; exit 1; fi

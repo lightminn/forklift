@@ -4,13 +4,15 @@ The Jetson has numba and no scipy: there every solve compared each scan point wi
 points, and one standing look took over 30 s. The reference is binned once in squares of ``reach`` a side; a query reads
 the 3 x 3 squares round it, so what lies within ``reach`` is found exactly and anything farther reads as inf -- the
 matcher takes no pair past its ``max_correspondence_m`` anyway. ``far=True`` finds those too, by reading every
-reference point for them alone (the insert-depth check asks which point each one belongs to, however far).
+reference point for them alone (the insert-depth check asks which point each one belongs to, however far). Of points
+equally near the first in the reference is taken, as ``scan_match._nearest`` does (scipy's tree takes either).
 """
 
 from __future__ import annotations
 
 import numpy as np
 from numba import njit
+from numba.core.dispatcher import Dispatcher
 
 
 @njit(cache=True, fastmath=False)
@@ -28,13 +30,13 @@ def _query(q, ref, order, start, nx, ny, x0, y0, reach, far, dist, index):
                         for p in range(start[c], start[c + 1]):
                             r = order[p]
                             d = (x - ref[r, 0]) ** 2 + (y - ref[r, 1]) ** 2
-                            if d < best:
+                            if d < best or (d == best and r < at):
                                 best, at = d, r
         d = np.sqrt(best)
         if not d <= reach and far and np.isfinite(x) and np.isfinite(y):
             for r in range(ref.shape[0]):
                 e = (x - ref[r, 0]) ** 2 + (y - ref[r, 1]) ** 2
-                if e < best:
+                if e < best or (e == best and r < at):
                     best, at = e, r
             d = np.sqrt(best)
         dist[k] = d if d <= reach or far else np.inf
@@ -56,6 +58,12 @@ def _knn(ref, k, out, dist):
                     i -= 1
                 best[i], out[a, i] = d, b
         dist[a] = best
+
+
+def compiled() -> bool:
+    """The kernels are compiled ones: with numba's JIT off (NUMBA_DISABLE_JIT) ``njit`` gives the plain Python loops
+    back, slower than the brute force."""
+    return isinstance(_query, Dispatcher) and isinstance(_knn, Dispatcher)
 
 
 def nearest(reference, reach: float, *, far: bool = False):
