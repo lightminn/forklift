@@ -66,6 +66,8 @@ NEAR_LENS_M, FAR_LENS_M = 0.70, 1.30  # the truck day's own looks are nearer; th
 READ_YAW = math.radians(30.0)
 READ_VIEW = math.tan(math.radians(25.0))  # the whole 0.455 m face inside the depth view (69 deg wide at the least)
 V, V_BACK = 0.10, 0.10  # m/s, insert_run.py's
+BRAKE = 0.135  # m/s2 on the straight legs: the 2026-12-21 way in rolled 36-39 mm on after its stop from 0.10 m/s
+LEARN_M = 0.10  # m of still rolls the table's straight angle weighs as much as (its 1 deg against the walk below)
 ALIGN_CAP_K = 0.5  # 1/m, the plan's curvature at most (a repaired link)
 
 
@@ -78,8 +80,10 @@ class Case:
     enc: float = 0.0  # 1/m, the encoders' constant curvature bias
     enc_gain: float = 0.15  # and in proportion (the 12-21 rolls against the gyro: under 0.0013 1/m near straight)
     way_in: str = "closed"  # open: the motor at 0; closed: followed to the near look, then straight on; held: followed
-    # all the way in on the encoders' pose since the last look; learned: the motor still, at the angle the truck last
-    # rolled straight at (the table's at first): what a straight roll turned by the encoders moves it, always come to from the left
+    # all the way in on the encoders' pose since the last look; table: the motor still at the table's straight angle,
+    # always come to from the left; learned: that angle moved by what the still rolls turned by the encoders, by length
+    enc_walk_deg: float = 0.35  # deg per sqrt(m), the counts' turn against the gyro's on short rolls (encoder_short.py)
+    rev_flip: bool = False  # the wheel swings to the play's other side when the truck starts backing (no data)
     lens0: float = 1.50  # m, the lens to the face at the drive-to-spot's goal
     side0: float = 0.15  # m, +- uniform
     yaw0_deg: float = 8.0  # +- uniform
@@ -109,7 +113,7 @@ def _grid():
     truths = {"": {}, "_link+": dict(gain=0.15, offset_deg=1.0), "_link-": dict(gain=-0.15, offset_deg=-1.0)}
     out = []
     for link in ("loose", "fixed"):
-        for way in ("open", "learned", "closed", "held"):
+        for way in ("open", "table", "learned", "closed", "held"):
             for t, kw in truths.items():
                 out.append(Case(f"{link}_{way}{t}", link=link, way_in=way, **kw))
                 one = out[-1]
@@ -133,7 +137,10 @@ def _grid():
                 replace(base, name=f"{link}_no_push", push=False),
                 replace(base, name=f"{link}_roll_stick", roll_stick=1.0),
                 replace(base, name=f"{link}_no_stick", stick_deg=(0.0, 0.0)),
-                replace(base, name=f"{link}_short_straight", straights=(0.40, 0.20))]
+                replace(base, name=f"{link}_short_straight", straights=(0.40, 0.20)),
+                replace(base, name=f"{link}_enc_walk0.7", enc_walk_deg=0.7),
+                replace(base, name=f"{link}_enc_walk0", enc_walk_deg=0.0),
+                replace(base, name=f"{link}_rev_flip", rev_flip=True)]
     return {c.name: c for c in out}
 
 
@@ -173,7 +180,7 @@ def way_in_gap(p) -> float:
 
 class Run:
     def __init__(self, case: Case, seed: int):
-        self.c, self.rng = case, np.random.default_rng(seed)
+        self.c, self.rng, self.noise = case, np.random.default_rng(seed), np.random.default_rng((seed, 1))
         link = link_of(case.link)
         g = gl.Case(case.name, q_max_deg=30.0, enc_bias=case.enc, enc_gain=case.enc_gain, link_gain_err=case.gain,
                     link_offset_deg=case.offset_deg)
@@ -181,6 +188,7 @@ class Run:
         self.truck = gl.Truck(link, g, -(lens + AXLE_LENS), self.rng.uniform(-case.side0, case.side0),
                               math.radians(self.rng.uniform(-case.yaw0_deg, case.yaw0_deg)))
         self.start = (self.truck.x, self.truck.y, self.truck.yaw)
+        self.truck.believed = [-(case.lens0 + AXLE_LENS), 0.0, 0.0]  # before a look: where the drive was to end
         self.bias = (self.rng.normal(0, case.bias_m), math.radians(self.rng.normal(0, case.bias_deg)))
         x0 = -(case.lens0 + AXLE_LENS)
         self.bounds = Bounds(x0 - case.back_room - 0.17, DEPTH + 0.5, -case.side_room, case.side_room)
@@ -189,6 +197,7 @@ class Run:
         self.k = min(ALIGN_CAP_K, self.truck.achievable_k())
         self.push, self.stick, self.dir, self.v_cmd = SteerPush(), 0.0, 0, 0.0
         self.q0 = sl.inverse(self.truck.link.down, 0.0)  # the table's own straight from the left, until a roll says
+        self.still_m = 0.0  # of still rolls learned from
         self.t = self.driven = self.back = 0.0
         self.worst: float | None = None
         self.log: list = []
@@ -204,9 +213,14 @@ class Run:
             self.dir, self.stick = way, math.radians(self.rng.uniform(*c.stick_deg))
         return p.q + way * max(0.0, abs(e) - self.stick * (c.roll_stick if rolling else 1.0))
 
-    def tick(self, v, q):
-        self.v_cmd = v
-        self.truck.step(v, self.motor(q))
+    def tick(self, v, q, brake=False):
+        self.v_cmd, was = v, self.truck.v
+        if brake:
+            v = was + max(-BRAKE * gl.DT, min(BRAKE * gl.DT, v - was))
+        if self.c.rev_flip and v < 0.0 <= was:
+            self.truck.wheel = self.truck.truth_link.branch(0, self.truck.q)
+        ds = self.truck.step(v, self.motor(q))
+        self.truck.believed[2] += math.radians(self.c.enc_walk_deg) * math.sqrt(ds) * self.noise.standard_normal()
         self.t += gl.DT
         self.driven += abs(self.truck.v) * gl.DT
         self.back += max(0.0, -self.truck.v) * gl.DT
@@ -218,23 +232,25 @@ class Run:
     def touched(self):
         return self.worst is not None and self.worst < 0.0
 
-    def stop(self):
+    def stop(self, brake=False):
         while abs(self.truck.v) > 1e-3:
-            self.tick(0.0, self.truck.q)
+            self.tick(0.0, self.truck.q, brake)
 
     def straight(self):
         """The motor to the learned straight angle, from the left."""
         self.steer(self.q0 + math.radians(4.0))
         self.steer(self.q0, tol=0.7)
 
-    def learn(self, x0, yaw0):
-        """After a roll with the motor still: the encoders' turn over it, taken back to a motor angle by the client's table's
-        slope there (come to from the left)."""
-        gone = self.truck.believed[0] - x0
-        if self.c.way_in == "learned" and abs(gone) >= 0.10:
-            k, link, q = gl.wrap(self.truck.believed[2] - yaw0) / gone, self.truck.link, self.truck.q
+    def learn(self, gone, turned):
+        """After a roll of ``gone`` m with the motor still: the encoders' turn over it, taken back to a motor angle by the
+        client's table's slope there (come to from the left), weighed by its length against the rolls before it."""
+        if self.c.way_in == "learned" and gone >= 0.10:
+            link, q = self.truck.link, self.truck.q
             slope = (link.branch(1, q + 0.02) - link.branch(1, q - 0.02)) / 0.04
-            self.q0 = max(-math.radians(6.0), min(math.radians(6.0), self.truck.q - math.atan(k * gl.WHEELBASE_M) / slope))
+            straight = q - math.atan(turned / gone * gl.WHEELBASE_M) / slope
+            self.still_m += gone
+            self.q0 += (straight - self.q0) * gone / (self.still_m + LEARN_M)
+            self.q0 = max(-math.radians(6.0), min(math.radians(6.0), self.q0))
 
     def steer(self, q, tol=1.0):
         self.push = SteerPush()  # a new leg's
@@ -324,56 +340,68 @@ class Run:
         if self.c.way_in == "held" or self.c.way_in == "closed" and tip_goal > 0.0:
             xs = np.linspace(min(p.believed[0], x1 - 0.05), x1, 20)
             return self.follow(np.column_stack((xs, np.zeros((20, 2)))), np.ones(20, int), np.zeros(20), V, watch=True)
-        q = 0.0 if self.c.way_in == "open" else p.motor_for(0.0)  # inside the openings nothing steers any more
-        if self.c.way_in == "learned":
+        if self.c.way_in in ("learned", "table"):
             self.straight()
-            q = self.q0
         else:
-            self.steer(q)
-        x0, yaw0 = p.believed[0], p.believed[2]
-        while p.believed[0] + p.v ** 2 / (2 * gl.ACCEL) < x1 and not self.touched():
-            if self.closing():
-                self.stop()
-                self.learn(x0, yaw0)
-                return "closing"
-            self.tick(V, q)
-        self.stop()
-        self.learn(x0, yaw0)
-        return "arrived"
+            self.steer(0.0 if self.c.way_in == "open" else p.motor_for(0.0))  # inside nothing steers any more
+        q, yaw0, self.rolled = p.q, p.believed[2], 0.0  # held where the motor stands
+        how = "arrived"
+        while p.believed[0] + p.v ** 2 / (2 * BRAKE) < x1 and not self.touched():
+            if self.closing(yaw0):
+                how = "closing"
+                break
+            self.tick(V, q, True)
+            self.rolled += p.v * gl.DT
+        going = self.driven
+        self.stop(True)
+        self.rolled += self.driven - going
+        self.learn(self.rolled, gl.wrap(p.believed[2] - yaw0))
+        return how
 
-    def closing(self) -> bool:
-        """The way in is to be left: the blades 5 cm on along the believed heading have under ``watch`` beside them."""
+    def closing(self, yaw0=None) -> bool:
+        """The way in is to be left: the blades 5 cm on (the stop's own way is 3.7), turning on as they have since the
+        roll began at ``yaw0``, have under ``watch`` beside them."""
         if self.c.watch is None:
             return False
         x, y, w = self.truck.believed
-        room = tip_gap(x + 0.05 * math.cos(w), y + 0.05 * math.sin(w), w)
+        k = gl.wrap(w - yaw0) / self.rolled if yaw0 is not None and self.rolled > 0.10 else 0.0
+        room = tip_gap(x + 0.05 * math.cos(w), y + 0.05 * math.sin(w), w + 0.05 * k)
         return room is not None and room < self.c.watch
 
-    def back_out(self):
-        """Back the way it came, the motor left where it stands, to the stand."""
+    def back_out(self) -> bool:
+        """Back the way it came, the motor left where it stands, to the stand; False: the encoders' pose comes nearer a
+        wall than it was on the way in, stopped there for a person."""
         p, q = self.truck, self.truck.q
-        while p.believed[0] - p.v ** 2 / (2 * gl.ACCEL) > -(STAND_TIP_M + AXLE_TIP) and not self.touched():
-            self.tick(-V, q)
-        self.stop()
+        least = tip_gap(*p.believed)
+        while p.believed[0] - p.v ** 2 / (2 * BRAKE) > -(STAND_TIP_M + AXLE_TIP) and not self.touched():
+            room = tip_gap(*p.believed)
+            if least is not None and room is not None and room < min(least, 0.010) - 0.005:
+                self.stop(True)
+                return False
+            self.tick(-V, q, True)
+        self.stop(True)
+        return True
 
     def shift(self, m: float):
         """Straight on (+) or back (-) to be read from elsewhere."""
         gone, v = self.driven, math.copysign(V, m)
         self.steer(0.0)
-        while self.driven - gone < abs(m) and self.truck.x > self.bounds.x_min_m + 0.25 and not self.touched():
-            self.tick(v, 0.0)
-        self.stop()
+        while self.driven - gone < abs(m) and self.truck.believed[0] > self.bounds.x_min_m + 0.25 and not self.touched():
+            self.tick(v, 0.0, True)
+        self.stop(True)
 
     def go(self) -> dict:
-        end, drives, blind, plans, outs = None, 0, 0, [], 0
+        end, drives, blind, plans, outs, missed, read = None, 0, 0, [], 0, 0, False
         while end is None:
             if not self.look():
-                blind += 1
-                if blind > 6:
+                blind, missed = blind + 1, missed + 1
+                if missed > (6 if read else 3):
                     end = "not_read"
-                elif blind % 2 == 0:  # twice from one place, then 0.2 m nearer when far off, else 0.3 m back
-                    self.shift(0.20 if -self.truck.x - AXLE_LENS > 1.0 else -0.30)
+                elif missed % 2 == 0:  # twice in a row: 0.2 m nearer when far off (never read: once), else 0.3 m back
+                    self.shift(0.20 if -self.truck.believed[0] - AXLE_LENS > 1.0 else -0.30)
+                    end = "touch" if self.touched() else None
                 continue
+            read, missed = True, 0
             p = self.truck.believed
             tip = -(p[0] + AXLE_TIP * math.cos(p[2]))
             gap = way_in_gap(p)
@@ -389,15 +417,16 @@ class Run:
                 how = self.go_in(-INSERT if deep else NEAR_TIP_M)
                 if how == "closing":
                     outs += 1
-                    self.back_out()
-                    if outs > self.c.rounds:
+                    if not self.touched() and not self.back_out():
+                        end = "person"
+                    if end is None and outs > self.c.rounds:
                         end = "rounds"
                 if self.touched():
                     end = "touch"
                 elif how == "closing":
                     pass
                 elif deep:
-                    end = "in"
+                    end = "in" if self.truck.believed[0] + AXLE_TIP >= INSERT - 0.03 else f"short:{how}"
                 continue
             if drives >= self.c.rounds:
                 end = "rounds"
