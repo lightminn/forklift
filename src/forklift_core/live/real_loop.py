@@ -6667,8 +6667,9 @@ class RealLoop:
             # docs/plans/2026-12-11-real-blocked-escape.md section 8: an installed backoff prefix first stands (the stop
             # confirmed) and steers to its own curvature with the wheels at zero; the permission then asks its arc at
             # the steering the wheels hold
-            if getattr(core.options, "real_cusp_presteer", False):
+            if getattr(core.options, "real_cusp_presteer", False) or self._link_play() is not None:
                 # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg's first valid request judges it
+                # (with the measured play table by itself: docs/plans/2026-12-22-operating-link-play.md 3a)
                 self._cusp_presteer_judge(t, tracking, requested_speed, curvature,
                                           dwell_hold or safety_hold or cusp_hold)
             steer_ = self._backoff_steer(t, requested_speed, dwell_hold or safety_hold or cusp_hold)
@@ -6714,8 +6715,9 @@ class RealLoop:
             if (core.commands.mission_id != after_["mission"] or tr_now_ is None or tr_now_ is not after_["tracker"]
                     or int(tr_now_.leg_index) != after_["leg"]):
                 self._presteer_after = after_ = None
-        if (after_ is not None and self._axis is not None and requested_speed != 0.0 and not obstacle_hold
-                and not dwell_hold and not plan_wait_ and not paused_ and self._presteer_would_trip(curvature)):
+        if (after_ is not None and self._link_play() is None and self._axis is not None and requested_speed != 0.0
+                and not obstacle_hold and not dwell_hold and not plan_wait_ and not paused_
+                and self._presteer_would_trip(curvature)):
             # docs/plans/2026-12-19-cusp-presteer.md 4 (Codex r7-r8 P1): a leg the stage steered, back from a wait whose
             # axis watch is on (before or after its first move: the steering may still be on its way) -- the permission
             # allowed the move, so this tick's frame is the hand-over (wheels 0 at the held steering) that ends the
@@ -7350,6 +7352,8 @@ class RealLoop:
                 core.cusp_presteer_end(t, stale_)
             core.backoff_steer = None  # another path, phase or mission: the stage is not its
             return None
+        if "ledger" in st:
+            return self._table_stand(t, st, requested_speed, held)
         q = self._measured_steering()
         target_q = self.kin.cfg.steering.angle(float(st["kappa_inv_m"]))
         play = getattr(self.kin, "play", None)
@@ -7422,6 +7426,85 @@ class RealLoop:
                                 elapsed_s=float(elapsed))
         return "steer", float(st["kappa_inv_m"])
 
+    # docs/plans/2026-12-22-operating-link-play.md 3a: the standing steer with the measured play table
+    TABLE_STAND_RAD = math.radians(6.0)  # the motor farther than this from its target at a start: stand and steer first
+    TABLE_STILL_S = 3.0  # steering DRIVEs written this long ...
+    TABLE_STILL_RAD = math.radians(0.5)  # ... without the motor turning more than this: it does not turn any more
+    TABLE_ROLLED_M = 0.01  # the wheels rolled: a stand after it has its own time
+
+    def _motor_error(self, curvature: float) -> float | None:
+        """How far the motor is from where the table sends it for ``curvature``; None without a reading or a target."""
+        play, q = self._link_play(), self._measured_steering()
+        target_q = self.kin.cfg.steering.angle(float(curvature))
+        if target_q is None or q is None or not play.valid(float(q)):
+            return None
+        return float(play.motor_target(float(target_q), float(q))) - float(q)
+
+    def _stand_ledger(self, key, tracker) -> dict:
+        """What this leg stood and steered since the wheels last rolled."""
+        led, at = getattr(self, "_stand_led", None), self.odom_pose
+        if led is None or led["key"] != key or led["tracker"] is not tracker \
+                or math.hypot(at[0] - led["at"][0], at[1] - led["at"][1]) > self.TABLE_ROLLED_M:
+            led = self._stand_led = {"key": key, "tracker": tracker, "at": at, "used_s": 0.0, "over": False}
+        return led
+
+    def _table_judge(self, t: float, key, tracker, curvature: float) -> None:
+        """A valid request with no stage in the slot: the motor over ``TABLE_STAND_RAD`` from its target installs one, on
+        the leg's first request (the stage confirms the stop itself) or from a confirmed stand -- never between the first
+        moving DRIVE and its proof, nor after a limit until the wheels have rolled."""
+        core, first_ = self.core, key not in self._cusp_judged
+        self._cusp_judged[key] = tracker
+        led, fd = self._stand_ledger(key, tracker), self._first_drive
+        left_s = float(core.CUSP_PRESTEER_MAX_S) - led["used_s"]
+        if (led["over"] or left_s <= 0.0 or not (first_ or self.play_standing())
+                or (fd is not None and not fd["proven"] and fd["mission_id"] == core.commands.mission_id)):
+            return
+        err = self._motor_error(curvature)
+        if err is None or abs(err) <= self.TABLE_STAND_RAD:
+            return
+        core.backoff_steer = {"kind": "cusp", "phase": key[0], "tracker": id(tracker), "tracker_ref": tracker,
+                              "leg": key[2], "mission_id": core.commands.mission_id, "since_s": float(t),
+                              "kappa_inv_m": float(curvature), "max_s": left_s, "noted": [], "outcome": None,
+                              "done_rad": float(self.kin.creep_threshold_rad), "ledger": led, "asked_t": float(t),
+                              "seqs": deque(maxlen=8), "turned": deque(maxlen=round(self.TABLE_STILL_S / TICK_S))}
+        core.cusp_presteer_note(t, "install", error_rad=err, motor_rad=float(self._measured_steering()))
+
+    def _table_stand(self, t: float, st: dict, requested_speed: float, held: bool):
+        """The stage's tick: ``("stop", kappa)`` until the stop is confirmed, ``("steer", kappa)``, None once it is over
+        (the motor there at a request, the motor not turning any more, or its time) or while nothing is asked. No
+        hand-over: the wait's watch knows what the DRIVEs ask of the motor (2a)."""
+        core, kappa, led = self.core, float(st["kappa_inv_m"]), st["ledger"]
+        elapsed = float(core.commands.work_elapsed(st["since_s"], t))
+        err, turned = self._motor_error(kappa), st["turned"]
+        if st["phase"] == "approach":
+            core.note_steer_stand(st["since_s"], t)
+        end = why = None
+        if elapsed > float(st["max_s"]):
+            end, why = "timeout", "time"
+        elif st["asked_t"] == float(t) and err is not None and abs(err) <= st["done_rad"]:
+            end = "steered"
+        elif len(turned) == turned.maxlen and max(turned) - min(turned) < self.TABLE_STILL_RAD:
+            end, why = "timeout", "motor_still"
+        if end is not None:
+            core.backoff_steer_note(t, end, error_rad=err, elapsed_s=elapsed, **({} if why is None else {"why": why}))
+            led["used_s"] += elapsed
+            led["over"] = end == "timeout"
+            self._presteer_after = {"tracker": st["tracker_ref"], "leg": int(st["leg"]), "mission": st["mission_id"],
+                                    "stage_s": float(st["since_s"])}  # the record's: the leg's first move after it
+            core.backoff_steer = None
+            return None
+        if requested_speed == 0.0 or held:
+            return None
+        if err is None or self._measured_lift() is None or not self.play_standing():
+            return "stop", kappa
+        return "steer", kappa
+
+    def _table_stand_written(self, seq: int) -> None:
+        """A DRIVE went out: one of the stage's own steering ones notes where the motor is."""
+        st, q = self.core.backoff_steer, self._measured_steering()
+        if st is not None and int(seq) in st.get("seqs", ()) and q is not None and math.isfinite(q):
+            st["turned"].append(float(q))
+
     def _presteer_would_trip(self, curvature: float) -> bool:
         """Codex r9 P2: the steered leg's hand-over only where this tick's steering would move the wait's watch past
         half its tolerance (a short snapshot wait mid-drive keeps its steering and its roll-on as before)."""
@@ -7484,7 +7567,8 @@ class RealLoop:
         core = self.core
         phase = core.ms.phase
         tracker = core.trackers.get(phase)
-        if phase not in self.CUSP_PRESTEER_PHASES or tracker is None:
+        table_ = self._link_play() is not None  # 3a: the approach too, and at every start from a stand
+        if tracker is None or not (phase in self.CUSP_PRESTEER_PHASES or (table_ and phase == "approach")):
             return
         leg = int(tracker.leg_index)
         pre_ = getattr(self, "_pre_follow", None)  # Codex plan r3 P2-3: no leg switch inside this tick's follow
@@ -7509,6 +7593,12 @@ class RealLoop:
                     self._cusp_judged[key] = tracker  # the blocked stage owns this leg's start (plan r1 P2-6)
             elif valid and st.get("outcome") is None:
                 st["kappa_inv_m"] = float(curvature)  # plan r1 P2-5: the target follows the tracker
+                if "ledger" in st:
+                    st["asked_t"] = float(t)
+            return
+        if table_:
+            if valid:
+                self._table_judge(t, key, tracker, curvature)
             return
         if not valid or key in self._cusp_judged:
             return
@@ -8637,6 +8727,8 @@ class RealLoop:
         pf_ = getattr(self, "_presteer_frame", None)
         if pf_ is not None and pf_[0] == int(now_ns):
             queued["presteer"] = {"leg": pf_[1], "step": pf_[2], "stage_s": pf_[3]}  # docs/plans/2026-12-19-cusp-presteer.md
+            if pf_[2] == "steer" and "seqs" in (self.core.backoff_steer or {}):
+                self.core.backoff_steer["seqs"].append(seq)
         af_ = getattr(self, "_presteer_after", None)
         if (af_ is not None and not af_.get("moved") and "presteer" not in queued and kind == "drive"
                 and float(speed) != 0.0):
@@ -9173,6 +9265,7 @@ class RealLoop:
                 if booked is not None and booked.kind == "drive":
                     self.waiting = None  # a normal DRIVE out: the wait is over
                     self._axis_drive(booked, self.steering_command)
+                    self._table_stand_written(booked.seq)
                 elif booked is not None and booked.kind in HOLDING_KINDS:
                     self._axis_start(booked)  # 6a: the axis watch over the holding span (design 2)
                 steer = self._steer_of.get(int(seq) & 0xFFFF)

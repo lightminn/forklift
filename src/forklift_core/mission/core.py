@@ -3336,7 +3336,7 @@ class MissionCore:
                 self._blocked_seen_s = float(t)
                 if stopped_now and self._blocked_since_s is None:
                     self._blocked_since_s = float(t)
-        stalled_ = options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
+        stalled_ = options.grid_planning and acting and self.docking_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
         goes_on_ = ms.phase in REAL_PROGRESS_WARN_PHASES
         if self.real_transport_core() and ms.phase in ("approach", "insert"):
             # lead 2026-12-17: near the pallet a slow truck is warned and goes on; less than ``TRACKING_GOES_ON_M``
@@ -3864,7 +3864,7 @@ class MissionCore:
         the whole stretch since the last multiple is the end."""
         ms = self.ms
         limit = self.tracking_limit(t)
-        elapsed = self.commands.work_elapsed(ms.phase_started, t)
+        elapsed = self.docking_elapsed(ms.phase_started, t)
         docking_ = ms.phase in ("approach", "insert")
         if self.real_transport_core() and (docking_ or ms.phase in REAL_PROGRESS_WARN_PHASES):
             clock_ = (ms.phase, float(ms.phase_started))
@@ -3898,6 +3898,21 @@ class MissionCore:
     _blocked_since_s = None  # at rest before an occupied way since then, without a second's gap
     _near_trail = ()  # near the pallet, (when, way left from where the truck was) over the last minute of work time
 
+    steer_stands = ()  # [from, to] of the approach's standing steers (the real loop's, with the measured play table)
+
+    def note_steer_stand(self, since: float, t: float) -> None:
+        """The approach stands to steer since ``since``, until now: not counted by its own no-progress clocks."""
+        if self.steer_stands and self.steer_stands[-1][0] == float(since):
+            self.steer_stands[-1][1] = float(t)
+        else:
+            self.steer_stands = [*self.steer_stands, [float(since), float(t)]]
+
+    def docking_elapsed(self, since: float, now: float) -> float:
+        """``work_elapsed`` without the approach's standing steers inside that interval."""
+        return self.commands.work_elapsed(since, now) - sum(
+            self.commands.work_elapsed(max(a, since), min(b, now)) for a, b in self.steer_stands
+            if min(b, now) > max(a, since))
+
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last
         ``PROGRESS_LIMIT_S`` of work time (True while that much time is not noted yet)."""
@@ -3906,10 +3921,10 @@ class MissionCore:
             trail.append((float(t), float(here)))
         if not trail:
             return True
-        while len(trail) > 1 and self.commands.work_elapsed(trail[1][0], t) >= PROGRESS_LIMIT_S - 1e-6:
+        while len(trail) > 1 and self.docking_elapsed(trail[1][0], t) >= PROGRESS_LIMIT_S - 1e-6:
             trail.popleft()
         now_ = trail[-1][1] if here is None else float(here)
-        return self.commands.work_elapsed(trail[0][0], t) < PROGRESS_LIMIT_S - 1e-6 \
+        return self.docking_elapsed(trail[0][0], t) < PROGRESS_LIMIT_S - 1e-6 \
             or trail[0][1] - now_ >= TRACKING_GOES_ON_M - 1e-9
 
     def blocked_wait(self, t: float) -> dict | None:
@@ -14011,7 +14026,7 @@ class MissionCore:
         self.stop_need, self.stop_replans_used, self.stop_replans_at = None, 0, []  # PR-b 4+0: per mission
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self.cusp_presteer_end(t, "mission_end")
-        self.backoff_steer = None
+        self.backoff_steer, self.steer_stands = None, ()
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()
