@@ -507,7 +507,8 @@ def test_the_option_turns_exactly_those_into_warnings(site, tmp_path):
 @pytest.mark.parametrize("change, why", [
     ({"pass": False, "missing": ["power_cut"]}, "failed"), ({"board_serial": "F" * 24}, "board_serial"),
     ({"product": "another"}, "product"), ({"schema": "x"}, "schema"),
-    ({"schema": "attended_stop_check/3"}, "schema")])  # /3 passed one stop as two, and 12 cm on with 4 cm back
+    ({"schema": "attended_stop_check/3"}, "schema"),  # /3 passed one stop as two, and 12 cm on with 4 cm back
+    ({"schema": "attended_stop_check/5"}, "schema")])  # /4, /5: a DISARM just before the pull passed as the lost command
 def test_a_stop_check_that_failed_or_is_another_boards_or_days_refuses(site, tmp_path, change, why):
     f = undone(site)
     refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path, **change), now=NOW)

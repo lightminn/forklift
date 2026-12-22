@@ -35,7 +35,7 @@ from pathlib import Path
 
 from forklift_core.mcu_link.messages import wheel_count_delta
 
-SCHEMA = "attended_stop_check/5"  # a change of the judgement is a new one: an earlier pass is not taken over
+SCHEMA = "attended_stop_check/6"  # a change of the judgement is a new one: an earlier pass is not taken over
 KINDS = ("console_stop", "command_loss", "power_cut")
 DRIVING_MPS = 0.05  # slower than this a stop shows nothing
 LIMIT_M = 0.10  # the floor stops' own limit (order sheet 1.5), at the check's speed; above 0.2 m/s the stop model's
