@@ -971,7 +971,8 @@ def test_duty_disarm_on_the_model_judges_nothing_physical(model, monkeypatch):
 def test_duty_disarm_on_a_locked_board_proves_the_sequence_but_judges_nothing_physical(model, monkeypatch):
     b = model("--outputs-locked", "1", allow_locked=True)  # a locked build keeps the wheels at 0.15
     res = bringup.execute(dargs(duty=0.15, seconds=0.8), b)
-    assert res["result"] == "ok" and res["validity"]["valid"] and not res["physical"], res
+    # the whole result as text: pytest cuts a dict short, and its "aborted" was lost so on 2026-12-22 (ws1 30924)
+    assert res["result"] == "ok" and res["validity"]["valid"] and not res["physical"], json.dumps(res, default=str)
     assert res["external"]["output_response_ms"]["pass"] is None
 
 

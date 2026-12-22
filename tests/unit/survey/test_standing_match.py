@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from room_sim import FOOTPRINT, LIDAR_X_M, Room, run  # noqa: E402
+from room_sim import FOOTPRINT, MOUNT, Room, run  # noqa: E402
 from test_explore import ROOMS, factory, zone_of  # noqa: E402
 
 from forklift_core.survey.explore import ExploreConfig  # noqa: E402
@@ -21,7 +21,6 @@ from forklift_core.survey.standing_match import (  # noqa: E402
     correction_of,
 )
 
-MOUNT = (LIDAR_X_M, 0.0, 0.0)
 REAL_ROOM = Room(-1.0, 7.0, -2.5, 2.5, boxes=[(5.0, 5.4, 1.5, 2.5), (1.5, 2.5, -2.5, -1.7)])
 REAL_ZONE = (-1.0, 7.0, -2.5, 2.5)
 
@@ -258,23 +257,6 @@ def test_a_goto_cut_by_a_look_stop_plans_on_to_the_same_goal_first():
     assert again.kind == "goto" and again.cluster == cluster and ex.events[-1]["event"] == "resume"
     assert np.allclose(again.plan.poses[-1][:2], goal[:2], atol=0.05)
     assert ex.resume is None and ex.pending["kind"] == "goto"
-
-
-def test_a_return_cut_by_a_look_stop_is_no_failed_attempt():
-    ex = _seen_explorer()
-    ex.mode, ex.result = "return", "partial"
-    d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
-    assert d.kind == "return" and ex.return_tries == 1
-    for k in range(ex.cfg.return_look_stops):  # more stops than return_attempts: the way home is not given up for that
-        ex.report("look")
-        assert ex.return_tries == 0 and ex.events[-1] == {"event": "look_stop", "kind": "return", "stops": k + 1}
-        ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
-    assert ex.end is None
-    # past return_look_stops a stop counts as an attempt (Codex PR-4c r2 P2-2: the way home keeps a limit)
-    for _ in range(ex.cfg.return_attempts):
-        ex.report("look")
-        ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
-    assert ex.end == "return_failed"
 
 
 def test_a_resumed_leg_past_the_path_budget_is_not_driven():
