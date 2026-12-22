@@ -34,7 +34,7 @@ Map and scan agree on where the corner is (one simulated room). What the steerin
    sample within `BARRED_M` = 0.15 m and `BARRED_RAD` = 10 deg of the pose. An argument, not a setting: the settings' records
    and the rule for backing on unseen cells stay as they are. Empty: the search as before.
 2. `goto_drive.blocked_way`: a leg that ended `stalled` was held by something seen in its own way when the permit at the
-   stall names the gear the leg asked for, `occupied`, under 0.05 m/s. Not when it names the other way (the forward
+   stall names the gear the leg was sent in (a truck told to stand is answered for ahead all the same), `occupied`, under 0.05 m/s. Not when it names the other way (the forward
    side's bound on a leg that backs: fixed apart), and not for backing on unseen cells (`backing_refused_unseen`).
 3. The bar stands at the pose the next look gives, not at the one the leg believed it stopped at.
 4. The bars last for the goal: leaving out the next start alone would let a plan back off 0.5 m and come forward again.
@@ -65,3 +65,7 @@ first; more than six holds at different places end a goal that might have gone o
 - Codex on the design (2026-12-22), no P1, five P2, all taken: the gear and the limit read from the leg's own ask (2);
   apart from the unseen rule, by an argument instead of a setting (1); the bar at the looked-at pose and the arc's start
   checked (1, 3); the end through the arrival look, and what is not kept said (5, 6); no change of the settings' record (1).
+- Codex on the code, r1 (fe68cd526), no P1, four P2, all taken: a stand the client itself kept through a gap of states no longer
+  reads as a held way; the HIL run asks that the way was held and the next leg began the other way; tests that catch the
+  turn cycles without the bars and bars that are not forgotten (both changes tried: the tests fail); the last leg's bar
+  recorded.

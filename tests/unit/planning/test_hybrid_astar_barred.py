@@ -73,11 +73,15 @@ def test_a_malformed_bar_is_refused(bar):
         plan(barred=(bar,))
 
 
-def test_turn_cycles_keep_to_the_bars_too():
-    cfg = dataclasses.replace(CONFIG, turn_cycles=True)
-    bar = (STOP.x_m, STOP.y_m, STOP.yaw_rad, 1)
-    got = plan_hybrid_astar(STOP, GOAL, CORNER, TRUCK, BOUNDS, cfg, barred=(bar,))
-    assert got.success and got.directions[0] == -1 and not through(got, *bar)
+@pytest.mark.parametrize("back, left", [(None, 3), (0.0, 2), (0.5, 1)])
+def test_both_halves_of_a_turn_cycle_keep_to_the_bars_too(back, left):
+    """The start alone opened: of its cycles those that begin forward fall to a bar where the truck stands, those that
+    come forward after backing to one 0.5 m behind (Codex impl r1 P2-3: a search that reached the goal said nothing)."""
+    cfg = dataclasses.replace(CONFIG, turn_cycles=True, max_expansions=1)
+    bars = () if back is None else (
+        (STOP.x_m - back * math.cos(STOP.yaw_rad), STOP.y_m - back * math.sin(STOP.yaw_rad), STOP.yaw_rad, 1),)
+    got = plan_hybrid_astar(STOP, GOAL, CORNER, TRUCK, BOUNDS, cfg, barred=bars)
+    assert got.cycles_generated == left
 
 
 @pytest.mark.parametrize("ahead", [0.05, 0.14])

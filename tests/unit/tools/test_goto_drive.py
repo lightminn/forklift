@@ -1111,7 +1111,8 @@ def _stall(direction, why="occupied", **f):
 
 
 def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
-    ahead, back = {"intent": 0.7}, {"intent": -0.8}
+    ahead, back = {"intent": 0.7, "sent": 0.45}, {"intent": -0.8, "sent": -0.48}
+    assert gd.blocked_way([_stall(1)], {"intent": 0.7, "sent": 0.0}) is None  # told to stand: its steering settling
     assert gd.blocked_way([_stall(1)], ahead) == 1 and gd.blocked_way([_stall(-1)], back) == -1
     # the forward side's word on a leg that asked to back, or no word on the way: nothing was learnt of the way back
     assert gd.blocked_way([_stall(1)], back) is None and gd.blocked_way([_stall(None, "ok")], back) is None
@@ -1195,6 +1196,9 @@ def test_a_way_blocked_again_and_again_ends_the_goal_with_its_own_reason(monkeyp
     c = _blocked_client(monkeypatch, no_way_with_bars=True, creep=0.2)
     rec = _go(c, 9.0)
     assert c.legs == [1] * gd.BLOCKED_LEGS_MAX and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+    # forgotten for good each time, not left out of one search only (Codex impl r1 P2-4)
+    assert [len(b) for b in c.plans] == [0] + [1, 0] * (gd.BLOCKED_LEGS_MAX - 1)
+    assert all(leg["blocked_way"][3] == 1 for leg in rec["legs"])  # the last one's too
 
 
 def test_three_blocked_legs_without_progress_say_the_way_is_blocked(monkeypatch):
@@ -1299,3 +1303,57 @@ def test_a_way_that_opens_in_time_is_driven_on(monkeypatch):
     c = _early_client(monkeypatch, opens_s=0.3)
     rec = _go(c, 0.8)
     assert c.legs == [1] and rec["end"] == "arrived"
+
+
+def test_every_search_with_the_bars_comes_before_one_without(monkeypatch):
+    """Backing on unseen cells refused first, then the way ahead: dear reverse and usual reverse, each with the bar, then
+    each without it."""
+    import survey_tour
+
+    c = _blocked_client(monkeypatch, no_way_with_bars=True)
+    driver = survey_tour.TourDriver
+
+    class Unseen(driver):
+        def step(self, now, s):
+            if len(c.legs) == 1:
+                c.legs[0] = self.way = -1  # as if planned backing
+                self.events.append(_stall(-1, "unknown"))
+                return (0.0, 0.0), "stalled"
+            return super().step(now, s)
+
+    monkeypatch.setattr(survey_tour, "TourDriver", Unseen)
+    _go(c, 0.8)
+    dear, usual = gd.REVERSE_AVOID_PENALTY, c.planner.reverse_penalty
+    assert c.costs[:3] == [usual, dear, dear] and [len(b) for b in c.plans[:5]] == [0, 0, 1, 1, 0]
+    assert c.costs[3:5] == [usual, dear]
+
+
+def test_a_stand_the_client_itself_kept_says_nothing_of_the_way(monkeypatch):
+    """Codex impl r1 P2-1: zeros sent through a gap of states, the first state after it blocked ahead and the leg over:
+    the permit answered for a truck told to stand, not for the leg's way."""
+    import survey_tour
+
+    c = _blocked_client(monkeypatch)
+    state, gap = c.state, {}
+
+    class Driver(survey_tour.TourDriver):
+        def step(self, now, s):
+            self.n += 1
+            if self.n == 4 and not gap:
+                gap["from"] = time.monotonic()
+            if self.n == 6 and len(c.legs) == 1:  # the 5th is the last state before the gap
+                self.events.append(_stall(1))
+                return (0.0, 0.0), "stalled"
+            return (0.5, 0.0), None
+
+    def held_state():
+        if gap and time.monotonic() - gap["from"] < 0.5:
+            gap.setdefault("s", state())
+            return gap["s"]
+        return state()
+
+    monkeypatch.setattr(gd, "STATE_LOST_S", 5.0)
+    monkeypatch.setattr(survey_tour, "TourDriver", Driver)
+    c.state, c.shut_now = held_state, lambda: False
+    rec = _go(c, 0.8)
+    assert rec["legs"][0]["end"] == "stalled" and rec["legs"][0]["blocked_way"] is None and c.plans[1] == ()

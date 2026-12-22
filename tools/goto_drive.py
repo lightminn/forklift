@@ -115,10 +115,11 @@ BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not af
 
 
 def held_way(permit, command) -> int | None:
-    """The gear (1 or -1) ``command`` asks for when ``permit`` holds that very way to a stand for something seen in it."""
-    intent, pm = (command or {}).get("intent") or 0.0, permit or {}
-    way, limit = 1 if intent > 0 else -1, pm.get("limit_mps")
-    held = (intent and pm.get("direction") == way and pm.get("blocked") == "occupied" and limit is not None
+    """The gear (1 or -1) ``command`` drives in when ``permit`` holds that very way to a stand for something seen in it.
+    By what was sent: a truck told to stand (its steering settling, no new state) is answered for ahead all the same."""
+    sent, pm = (command or {}).get("sent") or 0.0, permit or {}
+    way, limit = 1 if sent > 0 else -1, pm.get("limit_mps")
+    held = (sent and pm.get("direction") == way and pm.get("blocked") == "occupied" and limit is not None
             and limit < BLOCKED_LIMIT_MPS and not (way == -1 and pm.get("map_cells")))
     return way if held else None
 
@@ -1071,6 +1072,7 @@ class GotoClient:
                 elif time.monotonic() - seq_at > STATE_STALE_S:
                     await p.teleop(0.0, 0.0, True)  # no new state: zero on the fresh tick (Codex BC r1 P1-6)
                     self.push.restart()
+                    held = None if held is None else {**held, "sent": 0.0}
                     continue
                 self.track(s)
                 if not self.in_control(s):
@@ -1177,11 +1179,14 @@ class GotoClient:
                         fix_sent = fix_tried = fix_out
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
                                 "events": driver.events[-6:], "last_command": held,
-                                "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty})
+                                "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty,
+                                "gear": int(plan.directions[0])})
             if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
             way = blocked_way(driver.events, held) if leg_end == "stalled" else None
             blocked_legs += way is not None
+            at = self.belief.pose(self.state())
+            rec["legs"][-1]["blocked_way"] = None if way is None or at is None else [*(float(v) for v in at), way]
             last_leg_end = leg_end
             rec["stands"] += 1
             if live is not None:
