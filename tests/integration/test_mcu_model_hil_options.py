@@ -438,3 +438,9 @@ def test_a_lone_geometry_or_a_repeated_link_option_refuses_the_start(mcu_model, 
 def test_a_bad_wheel_load_refuses_the_start(mcu_model, bad):
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-load", bad], capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "--wheel-load" in r.stderr
+
+
+def test_the_two_models_of_the_drive_wheels_are_not_given_together(mcu_model):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-friction", "0.06:0.09",
+                        "--wheel-load", "0.02:0.02:0:0:0:0"], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "give one" in r.stderr

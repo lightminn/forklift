@@ -211,11 +211,6 @@ def here_seed(path, map_id) -> list:
     return [("here", rear)] if good else []
 
 
-def beside(a, b) -> bool:
-    """Two places so near that a search about one is a search about the other."""
-    return math.dist(a[:2], b[:2]) <= 0.01 and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= math.radians(0.2)
-
-
 def beyond_bound(m, a, b, driven_m: float) -> bool:
     """``a`` further from ``b`` than the matcher lets the encoders be out at ``driven_m``."""
     c, d = m.cfg, max(0.0, float(driven_m) - m.driven_at_accept)
@@ -648,11 +643,11 @@ class GotoClient:
         # where the matches on the way moved the belief off the encoders' place, that is searched for rivals too: in a
         # repeated room they may have followed the next repeat, the true one about the encoders (#1094 r1 P1). Further
         # off than the encoders may be after this path, the matches are not believed on their own: the whole map
-        also = None if wheels is None or believed is None or beside(believed, wheels) else wheels
+        also = None if wheels is None or believed is None else wheels
         far = far or also is not None and beyond_bound(m, believed, also, path)
 
-        def about():
-            return m.look(believed, scans, path, commit=False, also=also)
+        def about(place=believed, also=also):
+            return m.look(place, scans, path, commit=False, also=also)
 
         near = None
         if got is not None:
@@ -686,11 +681,16 @@ class GotoClient:
             if on_map is not None:
                 res, others = on_map.result, list(on_map.rivals)
                 rec.pop("reason", None)
-                if near is None and believed is not None and not any(
-                        n == "map" and st == "accepted" for n, st, *_ in rec["map_tried"]):
-                    near = await self.off_loop(about)  # the search said nothing: what is about the two places at least
-                # what the look about the belief held against it stays, found by the search or not (Codex loc r5 P1-2)
-                others += [q for q in map(tuple, near.stats.get("rivals") or ()) if not self.ruled_out(q)] if near else []
+                # what is about the encoders' place and the belief's speaks against it, found by the search or not (Codex
+                # loc r5 P1-2; r6 P1-2: a wrong repeat the search had alone, the truth about the encoders): the look
+                # there, and one from the place found where the scans do not hold at the belief (it then sought no others)
+                if near is None and believed is not None:
+                    near = await self.off_loop(about)
+                seen = [near] if near is not None else []
+                if near is not None and near.reason not in ("ok", "bound", "ambiguous"):
+                    seen.append(await self.off_loop(lambda: about(res.rear, wheels if wheels is not None else believed)))
+                others += [q for r in seen if r is not None for q in map(tuple, r.stats.get("rivals") or ())
+                           if not self.ruled_out(q)]
         if res is not None and res.status == "accepted" and self.rivals:
             # the same scans from where the truck would be if it had begun at the other place: one they no longer fit,
             # or come together with this one, is settled

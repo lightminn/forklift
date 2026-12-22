@@ -921,6 +921,10 @@ int main(int argc, char **argv)
     }
     const char *load = arg_str(argc, argv, "--wheel-load");
     if (load) {
+        if (wheel_friction) {
+            fprintf(stderr, "--wheel-load and --wheel-friction are two models of the drive wheels: give one\n");
+            return 2;
+        }
         double v[6];
         int n = -1;
         bool ok = sscanf(load, "%lf:%lf:%lf:%lf:%lf:%lf%n", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &n) == 6 && n > 0 &&

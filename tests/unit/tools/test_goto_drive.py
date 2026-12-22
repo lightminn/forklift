@@ -3,6 +3,7 @@ drive_map/1 file's checks. The client end to end is tests/integration/test_goto_
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import time
@@ -824,6 +825,54 @@ def test_no_way_through_a_look_leaves_the_wrong_repeat_alone(monkeypatch, wheels
     assert look((0.0, 0.0, 0.0), whole=True, everywhere=searched is None) == "accepted"
     rec = c.report["goto"]["looks"][-1]
     assert rec["map"] == ("ok" if searched else "timeout")
+    assert c.last_fix["ambiguous"] and any(abs(b.last[0] - true) < 0.05 for b in c.rivals), rec
+
+
+def test_a_belief_a_centimetre_off_the_encoders_is_held_to_their_bound_too():
+    """Codex loc r6 P1-1: 9 mm apart they were one place to search about, and the truth, 0.545 m from the encoders and
+    0.554 m from the belief, was past the bound of 0.55."""
+    c, look, true = _repeated_client("waves", (0.845, 0.0, 0.0), (0.854, 0.0, 0.0), 4.0)
+    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
+    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+
+
+def test_a_belief_beside_the_encoders_is_searched_about_along_and_turned_at_once():
+    """Codex loc r7 P1-2: far posts and their copy 0.50 m on and 9 deg round; belief and encoders 5 mm apart by the
+    copy. No start along or turned alone found the truth."""
+    from room_sim import FOOTPRINT, MOUNT
+    from test_standing_match import _Points
+
+    from forklift_core.survey.standing_match import StandingMatchConfig
+
+    ring = np.arange(0, 6.28, 0.1)
+    live = np.vstack([np.column_stack((x + 0.08 * np.cos(ring), y + 0.08 * np.sin(ring)))
+                      for x in (-9, -7, -5, 5, 7, 9) for y in (-1.5, 1.5)])
+    k, s = math.cos(math.radians(9)), math.sin(math.radians(9))
+    m = _Points(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M,
+                                                      max_iterations=80))
+    m._add(np.vstack((live, live @ np.array([[k, s], [-s, k]]) + [0.5, 0.0])))
+    m.live = live
+    c, look = _bays_client()
+    c.matcher, c.ensure_matcher, c.localized = m, lambda: m, True
+    turn = math.radians(9)
+    c.belief.corr, c.belief.restarts, c.belief.path_m, c.stood_at = (0.5, 0.0, turn), 0, 8.18, ((0.495, 0.0, turn), 0)
+    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
+    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+
+
+@pytest.mark.parametrize("belief", [
+    (1.00, 0.0, 0.0), (1.70, 0.0, 0.0),  # 1.70: two repeats off
+    (1.00, 0.0, 0.8)])  # its own scans fit nothing there: that look sought no others
+def test_a_wrong_repeat_the_map_search_finds_alone_is_not_the_only_place(belief):
+    """Codex loc r6 P1-2: the map free about the next repeat alone, so the search offers no other; it was taken, with
+    the truth 0.23 m from the encoders."""
+    c, look, true = _repeated_client("waves", (0.53, 0.0, 0.0), belief, 4.5)
+    d, x = np.array(c.dmap.data), np.arange(c.dmap.data.shape[1]) * 0.02 - 11.0
+    d[(d != 100) & (np.abs(x - 1.0) > 0.2)[None, :]] = -1
+    c.dmap = dataclasses.replace(c.dmap, data=d)
+    assert look((0.0, 0.0, 0.0), whole=True, everywhere=True) == "accepted"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["map"] == "ok" and any(n == "map" and st == "accepted" for n, st, *_ in rec["map_tried"]), rec
     assert c.last_fix["ambiguous"] and any(abs(b.last[0] - true) < 0.05 for b in c.rivals), rec
 
 
@@ -1696,7 +1745,7 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
         return fn()
 
     c.ensure_matcher, c.stand_scans, c.off_loop = fit, stand, off_loop
-    assert asyncio.run(gd.GotoClient.look(c, "start")) == "refused"
+    assert asyncio.run(gd.GotoClient.look(c, "start", whole=False)) == "refused"
     rec = c.report["goto"]["looks"][0]
     assert (rec["fit_s"], rec["match_s"]) == (5.0, 0.3)
 

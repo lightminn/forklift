@@ -368,7 +368,11 @@ class StandingMatcher:
                        for q in places[1:] for dx, dy in ring for f in (0.0, -0.5, 0.5, -1.0, 1.0)]
             for start in starts:
                 o = solve(start)
-                if (o.accepted or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
+                # with ``also`` even a place good enough to be taken has to fit about as well (the truck's room,
+                # 2026-12-22: places 0.26-0.6 m off held 0.61-0.66 of the points against 0.87-0.91 at the truth, and
+                # the operator was asked)
+                worse = also is not None and o.inlier_fraction < cfg.rival_share * m.inlier_fraction
+                if (o.accepted and not worse or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
                     rivals.append(o.pose)
         stats = {"points": int(len(live)), "reference": int(len(self.reference)),
                  "inlier_fraction": round(m.inlier_fraction, 4), "median_residual_m": round(m.median_residual_m, 5),
