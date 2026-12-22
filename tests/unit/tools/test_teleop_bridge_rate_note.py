@@ -12,7 +12,7 @@ def _notes(verdict: str, *, state=object()) -> list[str]:
     rate.verdict = verdict
     fake = SimpleNamespace(_started_ns=0, _last_rx_ns=0, core=SimpleNamespace(rate=rate, watch=None),
                            host=SimpleNamespace(state=state), start_notes=[], display_off={}, site_note=None,
-                           degrade=False, explore_unseen_shown=False, no_lidar_notes=lambda: [], profile=None)
+                           degrade=False, explore_unseen_shown=False, survey_by_hand=False, no_lidar_notes=lambda: [], profile=None)
     return tb.Bridge.notes(fake, 1_000_000)
 
 
