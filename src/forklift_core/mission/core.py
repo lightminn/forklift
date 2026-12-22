@@ -9081,9 +9081,10 @@ class MissionCore:
         trace = [] if (diag and self.real_transport_core()) else None
         ask = limit_fn if trace is None else self._traced_limit(limit_fn, trace)
         possible = set(motion) | ({direction} if direction is not None else set())
-        stood_ = (direction is not None and len(speed.directions) == 2 and speed.bound_mps > 0.0
-                  and self.from_stand is not None and self._limit_applies(measured_kw)
-                  and bool(self.from_stand(direction)))
+        # told of every asked way, used or not: its track follows the direction driven (Codex round 2 P2: a reverse it was
+        # not told of counted as a forward start's rolling back and used up its allowance)
+        stood_ = direction is not None and self.from_stand is not None and bool(self.from_stand(direction))
+        stood_ = (stood_ and len(speed.directions) == 2 and speed.bound_mps > 0.0 and self._limit_applies(measured_kw))
         if stood_:
             acts_ = self._output_motion().get(-direction, 0.0)  # what a command or an output may still do that way
             motion = {d_: (v_ if d_ == direction else acts_) for d_, v_ in motion.items() if d_ == direction or acts_ > 0.0}

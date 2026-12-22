@@ -213,3 +213,26 @@ def test_with_both_ways_refused_no_reverse_goes_out_where_the_permission_does_no
     k = len(r.transport.sent)
     r.tick(80)
     assert r.core.ms.phase == phase and not moving_back(r, k)
+
+
+@pytest.mark.parametrize("core", [{}, TRANSPORT_CORE])
+def test_the_ways_driven_before_do_not_count_against_the_next_start(core):
+    """Codex round 2 P2: the reverse legs before it (some where the asked way's limit is not applied) leave the return's
+    forward start its whole allowance -- the way behind refused, it starts."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, direction_evidence=False, core_options=core)
+    r.live_legs = {"return_home": lambda rear: CuspPath(float(rear[0]), float(rear[0]) + 0.6, 0.0, 1)}
+    r.start()
+    r.submit()
+    for _ in range(8000):
+        r.tick()
+        if r.core.ms.phase == "settle":
+            break
+    assert r.core.ms.phase == "settle"
+    r.core.obstacle["layer"].limit = lambda t, *a, direction, **k: (0.15, "ok") if direction > 0 else (0.0, "occupied")
+    x0 = r.loop.odom_pose[0]
+    for _ in range(400):
+        r.tick()
+        if r.loop.odom_pose[0] - x0 > 0.1:
+            break
+    assert r.core.ms.phase == "return_home" and r.loop.odom_pose[0] - x0 > 0.1
+    assert max(r.loop.from_stand.used.values()) + r.loop.from_stand.back_m < 0.001
