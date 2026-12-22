@@ -22,7 +22,8 @@ NEAR_TIP_M = 0.13  # and stands once more here to look (nearer, the camera loses
 NEAR_BAND_M = 0.05  # within this past NEAR_TIP_M it is that stand
 GAP_GO_M, GAP_NEAR_M = 0.015, 0.020  # m beside the blades a straight way in leaves: to start from the stand; to go on in
 GAP_WATCH_M = 0.015  # on the way in: under this 5 cm on, it is left
-BACK_WORSE_M = 0.005  # backing out: this much less room than the way in had, and it stands for a person
+BACK_WORSE_M = 0.020  # backing out: this much less room than the way in had, and it stands for a person. The counts alone
+# lose up to 14 mm there as the wheels take up their play (12-21, 12-22 records); 5 mm stood for that half the time
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
 ROUNDS = 5  # drives to the stand at most, and ways in left
@@ -129,8 +130,8 @@ class WayIn:
 
 class WayOut:
     """The watch while backing out of a way in that was left: True where the blades from here to 5 cm on, as far as they
-    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least (or nothing says what that
-    was, the blades in)."""
+    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least, or none at all (or nothing says
+    what that was, the blades in)."""
 
     def __init__(self, shape: Shape, least: float | None):
         self.shape, self.least, self.yaw0 = shape, least, None
@@ -141,7 +142,7 @@ class WayOut:
         k = _wrap(p[2] - self.yaw0) / rolled_m if rolled_m > 0.10 else 0.0  # per metre backed
         rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
         room = min((r for r in rooms if r is not None), default=None)
-        return room is not None and (self.least is None or room < self.least - BACK_WORSE_M)
+        return room is not None and (self.least is None or room < max(self.least - BACK_WORSE_M, 0.0))
 
 
 @dataclass

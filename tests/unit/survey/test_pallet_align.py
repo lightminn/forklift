@@ -117,6 +117,27 @@ def test_backing_out_stands_where_it_would_have_less_room_than_the_way_in_had():
     assert stood is not None and S.room(stood) > 0.0
 
 
+@pytest.mark.parametrize("least", [0.010, 0.015, 0.020])
+def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(least):
+    y = next(y / 10000 for y in range(450) if S.room(at(-0.10, y=y / 10000)) <= least)
+    watch, i = pa.WayOut(S, least), 0
+    assert not watch.step(at(-0.10, y=y), 0.0)
+    while not watch.step(at(-0.10 + i * 1e-4, y=y + i * 1e-4), i * 1e-4):
+        i += 1
+    assert S.room(at(-0.10 + i * 1e-4, y=y + i * 1e-4)) > -0.0002
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_one_wheel_taking_up_its_play_as_it_backs_out_is_no_closing_gap(first):
+    """The truck of 12-22: one wheel counts up to 7 mm before the other does (0.8 deg), and then it rolls straight."""
+    p, least = at(-0.10, y=0.0), S.room(at(-0.10))
+    watch = pa.WayOut(S, least)
+    lag = [(0.0, -0.001), (-0.001, 0.0)][first]
+    for i in range(300):
+        assert not watch.step(p, i * 0.001), (i, S.room(p))
+        p = pa.carried(p, *(lag if i < 7 else (-0.001, -0.001)), 0.53)
+
+
 @pytest.mark.parametrize("sure", [True, False])
 def test_the_plan_ends_straight_before_the_face_and_clear_of_the_pallet(sure):
     got = pa.plan_to_stand((-(1.5 + S.axle_lens), 0.12, math.radians(6)), sure, Bounds(-4.2, 0.8, -1.5, 1.5), FP, 0.45)

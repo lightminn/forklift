@@ -100,6 +100,21 @@ def test_the_distance_cap_counts_what_was_driven_since_the_state(run):
         drive.limits()
 
 
+def test_a_stop_is_not_over_the_cap_for_what_no_count_says_it_went(run):
+    """12-22: the way into the pallet stood at 36.1 cm of 37.2, 1.1 cm of commands since the last count: no failure."""
+    c, drive = run
+    drive.started, drive.cmd, drive.v, c.m, drive.moved, drive.blind = True, 0.05, 0.05, [0.99, 0.99], [0.99, 0.99], [0.02, 0.02]
+    asyncio.run(drive.halt(0.0, 0.05))
+    assert set(c.sent) == {0.0}  # but nothing more is driven
+
+
+def test_a_stop_over_the_cap_by_its_counts_is_a_failure(run):
+    c, drive = run
+    drive.cmd, drive.v, c.m = 0.05, 0.05, [1.01, 1.01]
+    with pytest.raises(s.End, match="거리 상한"):
+        asyncio.run(drive.halt(0.0, 0.05))
+
+
 def test_an_old_state_ends_a_rolling_run_whatever_the_pose_source(run):
     c, drive = run
     drive.cmd, c.age = 0.15, 0.4
