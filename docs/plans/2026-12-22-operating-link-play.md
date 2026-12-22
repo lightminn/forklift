@@ -127,7 +127,10 @@ console's session has the bridge's fix; the core gets its own test and change.
   through the table (motor about +3.2 deg from 0), as it steers the motor to 0 today: watched on PR 4's HIL.
 - Codex on PR 1's code, r2 (2026-12-22): no new P1 or P2.
 - Codex on PR 2a's code, r1 (2026-12-22): three P2, all taken -- the wait's axis watch would have stopped a normal start
-  (straight asked from about 0 deg sends the motor over the play, past the watch's 1.15 deg on the first DRIVE's STATE): with
-  the table every wait hands its watch over first, as a steered leg's does; a table with an infinite point passed and only
-  failed near it; no test failed when the path was not handed on. Two of the P3s taken (what a warned entry is said to apply,
-  what a frame's record is compared with).
+  (straight asked from about 0 deg sends the motor over the play, past the watch's 1.15 deg on the first DRIVE's STATE); a
+  table with an infinite point passed and only failed near it; no test failed when the path was not handed on. Two of the
+  P3s taken (what a warned entry is said to apply, what a frame's record is compared with).
+- r2: the first answer to the watch, a frame of zero wheels that ends it before the move, was wrong three ways -- a wait on
+  every other tick never drove (reproduced), a lift stage was not covered, and B/C's first move could lose its proof. In
+  its place, with the table, the watch takes what the DRIVEs written since the hold asked of the motor as no move of its
+  own, and still stops the truck 0.02 rad past that; nothing is sent that was not sent before.
