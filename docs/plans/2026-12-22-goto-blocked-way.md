@@ -58,7 +58,7 @@ first; more than six holds at different places end a goal that might have gone o
   forward stalls and the first leg of the three older failures, nothing for the cut reverses.
 - HIL: 0.42, 0.50 and 0.60 m facing back, five runs each, before and after, with the time; 0.33-0.39 m with the
   reverse start's fix; the goto HIL as it is.
-- Replay gate (29 records): the planner is the mission's too.
+- Replay gate (29 records): the planner is the mission's too. 646ae7323: 29 of 29 the same (ws1 31407).
 
 Measured on the HIL (UBAI 1165788-1165792 and 1165834, 646ae7323; before: the same tree with af0190708's client). The gap
 is the corner's distance ahead of the outline less how far forward the truck stood when it was asked.
