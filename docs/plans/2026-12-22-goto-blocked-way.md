@@ -66,7 +66,7 @@ is the corner's distance ahead of the outline less how far forward the truck sto
 | real gap | after | before | legs |
 |---|---|---|---|
 | 0.12-0.24 m | 0 of 5 | not run | backing asked each time, held each time |
-| 0.26-0.40 m | 17 of 17, 114-131 s | not run | the first leg backs off and is driven: no bar used |
+| 0.26-0.40 m | 22 of 22, 114-131 s | not run | the first leg backs off and is driven: no bar used |
 | 0.43-0.59 m | 10 of 10, 160-197 s | 0 of 10 | forward held 5 s, the bar, then backing |
 
 Two more runs (1165788, about 0.10-0.11 m by the wheels) hold no goal record: the goal was taken and the page closed 0.4 s
