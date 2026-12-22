@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from forklift_core.live.goto_session import GotoSession
+from forklift_core.live.goto_session import GotoSession, _fix
 from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
 EPOCH = 7
@@ -376,3 +376,10 @@ def test_a_truck_found_away_from_the_shown_place_can_be_shown_again():
     assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")["reason"] == "place_pending"
     report(send, "accepted", taken="p2")
     assert s.view()["ready"] and send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")["t"] == "ack"
+
+
+def test_a_fix_matched_on_the_way_says_so():
+    ok = {"look_id": "m1", "status": "accepted", "corr": [0, 0, 0], "restarts": 0, "driven_m": 1.0, "stamp_s": 2.0,
+          "ambiguous": False}
+    assert "moving" not in _fix(ok) and _fix({**ok, "moving": True})["moving"] is True
+    assert "moving" not in _fix({**ok, "moving": "yes"})

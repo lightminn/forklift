@@ -63,7 +63,7 @@ FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information"
 def _fix(v) -> dict | None:
     """A goto_status ``fix`` (plan (a) 2.4): {look_id, status accepted|refused, corr [x, y, yaw], restarts, driven_m,
     stamp_s (the look's wheel state), ambiguous (it holds at another place of the map too) -- accepted only}; None when malformed. ``stats``, the match's own numbers, is
-    kept for the record (the real truck's looks gather there; nothing decides on it)."""
+    kept for the record (the real truck's looks gather there; nothing decides on it). ``moving``: matched on the way."""
     if not isinstance(v, dict) or not (isinstance(v.get("look_id"), str) and 0 < len(v["look_id"]) <= 32):
         return None
     stats = v.get("stats")
@@ -76,7 +76,8 @@ def _fix(v) -> dict | None:
             or not (rs is None or _finite(rs)) or not isinstance(v.get("ambiguous"), bool)):
         return None
     return {"look_id": v["look_id"], "status": "accepted", "corr": corr, "restarts": rs, "driven_m": float(dm),
-            "stamp_s": float(st), "ambiguous": v["ambiguous"], "stats": stats}
+            "stamp_s": float(st), "ambiguous": v["ambiguous"], "stats": stats,
+            **({"moving": True} if v.get("moving") is True else {})}
 
 
 @dataclass

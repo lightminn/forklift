@@ -701,7 +701,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "look_again"):
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "look_again", "live_stood"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
@@ -805,8 +805,10 @@ def test_a_refused_look_is_taken_again_from_the_same_stand(answers, said, asked,
     """goto_run2, 2026-12-22: one refused look ended a goal. A stand looks up to LOOK_TRIES times and counts once."""
     import asyncio
 
-    c = _look_client(answers)
+    c, told = _look_client(answers), []
+    c.live_stood = told.append
     assert asyncio.run(gd.GotoClient.look_again(c, "goal")) == said
+    assert told == [answers[min(i, len(answers) - 1)] for i in range(asked)]  # each to the matching on the way
     assert (c.asked, c.refused_row) == (asked, row)
 
 
@@ -913,3 +915,165 @@ def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truc
     rec = _go(c, 0.8)
     assert rec["end"] == "failed" and not c.localized
     assert order.index(("localize", False)) < order.index("lease_release")
+
+
+class _Live:
+    """The matcher of the drive's corrections stood in for: answers as told, one second of path between them."""
+
+    def __init__(self, answers, every_m=0.2):
+        self.answers, self.every, self.next, self.off, self.rows = list(answers), every_m, 0.2, None, []
+        self.trail, self.calls = type("T", (), {"add": staticmethod(lambda *a: None)}), []
+
+    def stood(self, *a):
+        self.calls.append("stood")
+
+    def drop(self):
+        self.calls.append("drop")
+
+    matcher = type("M", (), {"ready": True})
+
+    def step(self, now, corr, restarts, scans):
+        if not self.answers or self.driven() < self.next:
+            return None
+        self.next += self.every
+        return self.answers.pop(0)(corr, self.driven())
+
+
+def _taken(corr, driven):
+    return {"corr": corr, "rear": (driven - 0.04 + corr[0], corr[1], corr[2]), "driven_m": driven - 0.04, "stamp_s": 1.0,
+            "stats": {"points": 300}}
+
+
+def _live_client(monkeypatch, answers, look_m):
+    import types
+
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.live, c.live_told, c.live_n, c.live_path = _Live(answers), False, 0, 0.0
+    c.live.driven = lambda: at["driven"]
+    c.live_step = types.MethodType(gd.GotoClient.live_step, c)
+    c.live_stood, c.fix_heard = types.MethodType(gd.GotoClient.live_stood, c), gd.GotoClient.fix_heard
+    c.p.scans, c.args.look_m, told, c.deaf = [], look_m, [], 0
+
+    async def status(gid, phase, **f):
+        told.append(f.get("fix"))
+        if f.get("fix") and c.deaf:
+            c.deaf -= 1
+            return {"t": "reject", "reason": "busy"} if c.deaf % 2 else None
+        return {"t": "ack"}
+
+    c.status = status
+    return c, at, told
+
+
+def test_a_drive_that_is_corrected_on_its_way_does_not_stop_to_look(monkeypatch):
+    """The user, 2026-12-22: correct the place while driving, not standing. Without: a stand every --look-m."""
+    c, at, told = _live_client(monkeypatch, [_taken] * 30, 0.5)
+    rec = _go(c, 3.0)
+    assert rec["end"] == "arrived" and at["starts"] == 1 and [leg["end"] for leg in rec["legs"]] == ["at_goal"]
+    fixes = [f for f in told if f]
+    assert len(fixes) >= 13 and all(f["moving"] and f["corr"] == [0.0, 0.0, 0.0] for f in fixes)
+    assert len({f["look_id"] for f in fixes}) == len(fixes)
+    c, at, _told = _live_client(monkeypatch, [], 0.5)
+    rec = _go(c, 3.0)
+    assert rec["end"] == "arrived" and at["starts"] >= 6
+
+
+def test_a_drive_stands_again_once_no_match_is_taken_for_a_leg(monkeypatch):
+    c, at, _told = _live_client(monkeypatch, [_taken] * 5, 0.5)
+    rec = _go(c, 3.0)
+    assert rec["end"] == "arrived" and rec["legs"][0]["end"] == "look"
+    assert c.live.calls[0] == "stood" and c.live.calls.count("drop") >= len(rec["legs"])
+
+
+def test_a_large_correction_ends_the_leg_with_a_look(monkeypatch):
+    c, at, told = _live_client(monkeypatch, [lambda *a: {"look": "large_correction"}], 9.0)
+    rec = _go(c, 1.0)
+    assert [leg["end"] for leg in rec["legs"]] == ["look", "at_goal"] and rec["end"] == "arrived"
+
+
+def test_no_correction_on_the_way_while_two_places_fit(monkeypatch):
+    c, at, told = _live_client(monkeypatch, [_taken] * 30, 9.0)
+    c.rivals = [object()]
+    assert gd.GotoClient.live_step(c, c.state()) is None and len(c.live.answers) == 30
+
+
+def test_a_correction_the_bridge_did_not_take_is_sent_until_it_has_it(monkeypatch):
+    """Codex r2 P1-3: the client drove on 5 cm corrected and the map's walls stayed where they were."""
+    c, at, told = _live_client(monkeypatch, [_taken], 9.0)
+    c.deaf = 3
+    assert _go(c, 3.0)["end"] == "arrived"
+    ids = [f["look_id"] for f in told if f]
+    assert ids == ["m1"] * 4
+
+
+def test_a_correction_away_from_the_goal_is_no_way_driven_past_it(monkeypatch):
+    """Codex r2 P2-5: 6 cm before the goal, 2 cm back on the map: the truck is not past it."""
+    def back(corr, driven):
+        return {**_taken(corr, driven), "corr": (corr[0] - 0.02, corr[1], corr[2])}
+
+    c, at, told = _live_client(monkeypatch, [back], 9.0)
+    c.live.next = 0.94
+    rec = _go(c, 1.0)
+    assert [leg["end"] for leg in rec["legs"]] == ["at_goal"] and at["x"] >= 1.0  # on to it, by the corrected place
+
+
+def test_the_turn_since_a_correction_is_counted_from_its_scan(monkeypatch):
+    """Codex r2 P2-6: from its answer, a turn driven meanwhile was not in the 35 deg."""
+    c, at, told = _live_client(monkeypatch, [lambda corr, d: {**_taken(corr, d), "rear": (d, 0.0, math.radians(-20.0))}],
+                               9.0)
+    c.args.look_deg = 15.0  # the truck faces 0: 20 deg from where the scan was taken
+    rec = _go(c, 1.0)
+    assert rec["legs"][0]["end"] == "look"
+
+
+def test_a_stand_counts_for_the_next_goal_with_the_switch_off_too(monkeypatch, tmp_path):
+    c, at, told = _live_client(monkeypatch, [_taken] * 9, 9.0)
+    c.args.here = tmp_path / "goto_here.json"
+    c.belief.track(c.state())
+    monkeypatch.setattr(gd, "keep_here", lambda *a: None)
+    (tmp_path / gd.LIVE_OFF).touch()
+    rec = _go(c, 1.0)
+    assert rec["live_fix"] is False and not any(told) and "stood" in c.live.calls
+    assert len(c.live.answers) == 9
+
+
+def test_the_matching_begins_with_the_look_that_was_before_it(monkeypatch):
+    """Codex r3 P2: the first look came before the process; with the goal's own look refused no match was asked for."""
+    from types import SimpleNamespace
+
+    from forklift_core.survey import live_fix
+
+    made = SimpleNamespace(ready=True)
+    monkeypatch.setattr(live_fix, "MatchApart", lambda *a: made)
+    b = gd.Belief()
+    b.set((1.0, 0.0, 0.0), _state(0.0, 0.0, 0.0, driven=0.3))
+    c = SimpleNamespace(live=None, args=SimpleNamespace(live_fix=True), belief=b, report={"goto": {}},
+                        matcher=SimpleNamespace(fp=None, mount=None, cfg=None, reference=None))
+    c.live_stood = lambda st: gd.GotoClient.live_stood(c, st)
+    gd.GotoClient.start_live(c)
+    assert c.live._look == (b.corr, b.restarts, 0.3)
+
+
+def test_a_place_gone_too_far_is_put_back_before_the_look(monkeypatch):
+    """Codex r6 P1, r7 P2: the standing look is matched from the encoders' place, and refused, the truck drives on from
+    it, on the budget the standing look left."""
+    def aside(corr, driven):
+        return {**_taken(corr, driven), "corr": (0.0, 0.03, 0.0)}
+
+    c, at, told = _live_client(monkeypatch, [aside, lambda corr, d: {"look": "far_from_look", "back": (0.0, 0.0, 0.0)}],
+                               9.0)
+    seen, look = [], c.look_again
+
+    async def looked(where):
+        n = len(seen)
+        seen.append((c.belief.corr, c.live_path))
+        return "refused" if n == 1 else await look(where)  # the look at the start, this one, the arrival's
+
+    c.look_again = looked
+    began, step = [], c.live_step
+    c.live_step = lambda s: (began.append((len(seen), c.belief.corr, c.live_path)), step(s))[1]
+    rec = _go(c, 3.0)
+    assert [leg["end"] for leg in rec["legs"]] == ["look", "at_goal"] and rec["end"] == "arrived"
+    assert any(corr == (0.0, 0.03, 0.0) and path > 0.0 for n, corr, path in began if n == 1)  # the correction driven by
+    assert seen[1] == ((0.0, 0.0, 0.0), 0.0)
+    assert next((corr, path) for n, corr, path in began if n == 2) == ((0.0, 0.0, 0.0), 0.0)
