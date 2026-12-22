@@ -734,15 +734,25 @@ def test_the_matching_begins_with_the_look_that_was_before_it(monkeypatch):
 
 
 def test_a_place_gone_too_far_is_put_back_before_the_look(monkeypatch):
-    """Codex r6 P1: the standing look is matched from the encoders' place, and drives on from it when refused."""
-    c, at, told = _live_client(monkeypatch, [_taken, lambda corr, d: {"look": "far_from_look", "back": (0.0, 0.0, 0.0)}],
+    """Codex r6 P1, r7 P2: the standing look is matched from the encoders' place, and refused, the truck drives on from
+    it, on the budget the standing look left."""
+    def aside(corr, driven):
+        return {**_taken(corr, driven), "corr": (0.0, 0.03, 0.0)}
+
+    c, at, told = _live_client(monkeypatch, [aside, lambda corr, d: {"look": "far_from_look", "back": (0.0, 0.0, 0.0)}],
                                9.0)
     seen, look = [], c.look_again
 
     async def looked(where):
-        seen.append(c.belief.corr)
-        return await look(where)
+        n = len(seen)
+        seen.append((c.belief.corr, c.live_path))
+        return "refused" if n == 1 else await look(where)  # the look at the start, this one, the arrival's
 
     c.look_again = looked
+    began, step = [], c.live_step
+    c.live_step = lambda s: (began.append((len(seen), c.belief.corr, c.live_path)), step(s))[1]
     rec = _go(c, 3.0)
-    assert rec["legs"][0]["end"] == "look" and (0.0, 0.0, 0.0) in seen
+    assert [leg["end"] for leg in rec["legs"]] == ["look", "at_goal"] and rec["end"] == "arrived"
+    assert any(corr == (0.0, 0.03, 0.0) and path > 0.0 for n, corr, path in began if n == 1)  # the correction driven by
+    assert seen[1] == ((0.0, 0.0, 0.0), 0.0)
+    assert next((corr, path) for n, corr, path in began if n == 2) == ((0.0, 0.0, 0.0), 0.0)

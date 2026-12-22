@@ -608,7 +608,9 @@ class GotoClient:
             self.live_told = True
             self.report["goto"]["warnings"].append({"warning": "live_fix_off", "t": time.time(), "why": live.off})
         if got is not None and got.get("back") is not None:
-            b.corr = tuple(got["back"])  # the standing look at once tells the bridge, accepted or refused
+            # the matches since the standing look are given up, and with them their part of the LOST_M budget: as if
+            # none had been taken. The look at once tells the bridge, accepted or refused
+            b.corr, self.live_path = tuple(got["back"]), 0.0
         if got is None or "corr" not in got:
             return got
         b.corr, b.fix_driven = got["corr"], got["driven_m"]

@@ -189,6 +189,7 @@ class LiveFix:
             except (OSError, EOFError):
                 self._end("process_ended")
         if said is None and self._strayed(corr, restarts):
+            self._since = self._look[2]  # the matches since are given up, and their distance with them
             return {"look": "far_from_look", "back": self._look[0]}
         return said
 

@@ -181,7 +181,9 @@ def test_a_look_refused_there_leaves_the_truck_at_the_encoders_place():
     d.m.say = None
     d.fix.drop()  # refused: the leg over, no new look
     d.said.clear()
-    d.run(20.0)
+    d.run(2.0)
+    assert d.m.asked[-1][1] == pytest.approx(d.wheel()[4], abs=0.45)  # allowed for the whole way since that look
+    d.run(18.0)
     assert d.said == [] and d.corr == ZERO
 
 
