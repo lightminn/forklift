@@ -1035,6 +1035,7 @@ class TeleopBridge:
         self.mt = MtTracker(parts.config) if self.degrade else None
         # a wheel that falls behind while the goto client drives open loop gets a little more duty
         # (docs/plans/2026-12-23-wheel-stall-assist.md)
+        self._asked_mps = 0.0  # this cycle's request before the slew
         self.assist = None if not self.degrade else WheelAssist(
             kff=self.kff, radius_m=params.radius_m, counts_per_rev=params.counts_per_rev,
             duty_sign=parts.config.duty_sign)
@@ -1613,39 +1614,43 @@ class TeleopBridge:
                 "direction_evidence": list(self.parts.direction_evidence),
                 "raw_zero": {"steering": kth_raw_zero(self.samples, 0), "lift": kth_raw_zero(self.samples, 1)}}
 
-    def _wheel_held(self, rec: dict, for_s: float = 0.0) -> bool:
+    def _wheel_held(self, rec: dict, reading: EncoderReading, for_s: float = 0.0) -> bool:
         """While the goto client drives open loop: a wheel stands under its duty with a held-up motor's current --
-        not an encoder that does not read (that wheel turns, and draws a turning motor's)."""
-        if not self.strict or self.assist is None:
+        not an encoder that does not read (that wheel turns, and draws a turning motor's), nor states that stopped
+        coming or a wheel the board reports a fault of."""
+        if not self.strict or self.assist is None or reading.reason in FRESHNESS_REASONS:
             return False
-        held = [i for i in self.assist.stalled() if self.assist.stood_s(i) >= for_s - 1e-9]
-        if held:
-            rec["wheel_stalled"] = {"wheels": ["LR"[i] for i in held], **(self.assist.view() or {})}
-        return bool(held)
+        held = [i for i in self.assist.stalled() if self.assist.stood_s(i) >= for_s - 1e-9 and not self.mt.w[i].diag]
+        if any(w.diag for w in self.mt.w) or not held:
+            return False
+        rec["wheel_stalled"] = {"wheels": ["LR"[i] for i in held], **(self.assist.view() or {})}
+        return True
 
     def _assisted(self, now_ns: int, drive, rec: dict):
-        """(the DRIVE with the slow wheels' added duty, the axle speed that much duty stands for): within this
-        cycle's permit and the duty cap, so the board never gets more than a command they allow would give it."""
+        """(the DRIVE with the slow wheels' added duty, the axle speed it may come to): each wheel within its own rate at
+        this cycle's permitted speed, were nothing to hold it any more, and the duty cap. The speed is what the send gate
+        and the residual check hold against a permit that falls afterwards."""
         speed = float(drive.speed_mps)
-        if self.assist is None or not self.strict or not speed:
+        if self.assist is None or not self.strict or not speed or self._asked_mps * speed <= 0.0:
             if self.assist is not None:
-                self.assist.reset()
+                self.assist.reset()  # by hand, standing, or on the way to a stop or the other way
             return drive, speed
-        rates = drive.wheel_rates_rad_s
-        top = max(abs(float(w)) for w in rates)
-        ceiling = self._wheel_cap(1 if speed > 0 else -1, self.kin.held_curvature(drive.steering_rad) or 0.0)
-        lim = self._teleop_cap_mps(1 if speed > 0 else -1)
+        rates = tuple(float(w) for w in drive.wheel_rates_rad_s)
+        d = 1 if speed > 0 else -1
+        lim = self._teleop_cap_mps(d)
         if self._perm_lim is not None:
             lim = min(lim, self._perm_lim)
-        fastest = top * lim / abs(speed)  # the outer wheel at the permitted speed on this turn
-        ceiling = min(ceiling, fastest, self.assist.free_ceiling(fastest))
-        out = self.assist.step(now_ns, rates, ceiling)
+        cap = self._wheel_cap(d, self.kin.held_curvature(drive.steering_rad) or 0.0)
+        permitted = [abs(w) * lim / abs(speed) for w in rates]
+        out = self.assist.step(now_ns, rates, [min(cap, w, self.assist.free_ceiling(w)) for w in permitted],
+                               easing=abs(self._asked_mps) < abs(speed) - 0.005)
         view = self.assist.view()
         if view is not None:
-            rec["wheel_assist"] = view
-        if out == tuple(float(w) for w in rates):
+            rec["wheel_assist"] = {**view, "lim_mps": round(lim, 4)}
+        more = [max(abs(o), self.assist.free_rate(o)) / abs(w) for o, w in zip(out, rates, strict=True) if o != w]
+        if not more:
             return drive, speed
-        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, max(abs(w) for w in out) / top)
+        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, *more)
 
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""
@@ -1772,9 +1777,9 @@ class TeleopBridge:
         st_now = self.host.state
         mcu_stopping = st_now is not None and st_now.mode == Mode.STOPPING
         if was_driving and not reading.speed.valid and not self._unmeasured(reading) and not mcu_stopping:
-            self._stop(now_ns, "wheel_stalled" if self._wheel_held(rec) else "speed_invalid", rec)
+            self._stop(now_ns, "wheel_stalled" if self._wheel_held(rec, reading) else "speed_invalid", rec)
             self._urgent = True
-        elif was_driving and self.strict and self._wheel_held(rec, self.parts.config.goto_still_s) and not mcu_stopping:
+        elif was_driving and self.strict and self._wheel_held(rec, reading, self.parts.config.goto_still_s) and not mcu_stopping:
             # no way made for the still-wheel time though the counts tremble (their every change restarts the MT's)
             self._stop(now_ns, "wheel_stalled", rec)
             self._urgent = True
@@ -2190,6 +2195,7 @@ class TeleopBridge:
                   and (reading.speed.valid or self._unmeasured(reading))
                   and (not self.strict or self._strict_measured(reading)))
         requested = a.drive.target(a.teleop, loaded=out.policy.loaded)[0] if a.teleop is not None else 0.0
+        self._asked_mps = float(requested)
         perm = getattr(out, "permit", None)
         if perm is not None and math.isfinite(float(perm[0])):
             self._perm_lim = max(0.0, float(perm[0]))
@@ -2552,7 +2558,7 @@ class TeleopBridge:
             # ones made before it were dropped); a STATE that has received it shows a duty decided under the latch
             wait["seq"] = int(self.host.last_queued_seq)
         if speed != 0.0:
-            self.last_cmd = (speed, expires)  # a nonzero DRIVE may act until its expiry, whatever follows it
+            self.last_cmd = (reach, expires)  # a nonzero DRIVE may act until its expiry, whatever follows it
             if self.escape is not None:
                 rec.setdefault("escape", {})["expires_ns"] = expires
         return speed

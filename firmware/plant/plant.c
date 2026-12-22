@@ -101,9 +101,10 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
     }
     double mean = (p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0;
     for (int i = 0; i < 2; i++) {
-        double by = p->wheel_load ? p->wheel_rad_s[i] : mean; /* under load a wheel may stand while the other turns */
-        double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0) ? by * (i == 0 ? 1.0 - split : 1.0 + split)
-                                                                       : p->wheel_rad_s[i];
+        /* under load a wheel may stand while the other turns: then each its own */
+        bool own = p->wheel_load && (p->wheel_rad_s[0] == 0.0 || p->wheel_rad_s[1] == 0.0);
+        double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0 && !own) ? mean * (i == 0 ? 1.0 - split : 1.0 + split)
+                                                                               : p->wheel_rad_s[i];
         p->wheel_counts[i] += roll * dt * p->counts_per_rev[i] / TWO_PI;
     }
     double steer_duty = applied(out, DRIVE_CH_M);
