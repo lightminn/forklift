@@ -2371,6 +2371,11 @@ class RealLoop:
         """10b-2 (plan "B path-following stop"): the outline through the full stop at the larger of the possible
         motion's bound and this frame's speed, over the whole mechanical steering range (the interval seeded at
         ARM), against the range rectangle and the confirmed area; no pose: refused."""
+        motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
+        return self._b_sweep_at(max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]]))
+
+    def _b_sweep_at(self, v: float) -> str | None:
+        """``_b_sweep_refusal`` at the speed ``v`` from where the truck is now."""
         from forklift_core.planning import b_approach as ba
         from forklift_core.planning.geometry import Pose2D, Rectangle
 
@@ -2378,8 +2383,6 @@ class RealLoop:
         rear = self._rear_now
         if rear is None or "hull" not in b or "area" not in b:
             return "b_sweep_bound"
-        motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
-        v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
         # 3b-1 (Codex design round 2 P1-2): once a stop replan was taken, the confirmed area alone -- the preview's grown
         # area was confirmed for the first path only
         area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
@@ -8468,12 +8471,17 @@ class RealLoop:
         """The DRIVE's speed while the wheels are not both turning yet: at least the start's, within the permission's
         own limit of this tick and the approved cap. A supervised mission's own 0.06 m/s (``_speed_cap``) does not hold
         it (lead 2026-12-22, for the start alone): held there, one wheel rolled up to 75 mm before the other turned.
-        C's insertion keeps it: the write check judges the forks' fit at the speed the truck may still have, and the
-        piece after a 0.09 m/s one was refused inside the pallet (``insert_yaw_bound``, Codex 2026-12-22 P1)."""
+        It does where the write check judges the room at the speed the truck may still have, and would refuse the
+        pieces after a 0.09 m/s one (Codex 2026-12-22, two P1): in C's insertion (``insert_yaw_bound`` inside the
+        pallet), and in B while the sweep at the start's speed and its reading's width does not fit from here
+        (``b_sweep_bound``: a relook's way back from B's stand)."""
         tracker = self.core.trackers.get(self.core.ms.phase)
         left = getattr(tracker, "leg_remaining_m", None)
-        cap = self._speed_cap() if self.core.mission_kind == "C" and self.core.ms.phase == "insert" \
-            else self.max_speed_mps
+        cap, kind = self.max_speed_mps, self.core.mission_kind
+        if (kind == "C" and self.core.ms.phase == "insert") or (
+                kind == "B" and self.frozen is not None and self.frozen.kind == "B" and self._b_sweep_at(
+                    self.wheel_start.cfg.start_mps + self.B_PREVIEW_SPEED_SLACK_MPS) is not None):
+            cap = self._speed_cap()
         limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
         if limit is not None and limit[0] == self._t(now_ns):
             cap = min(cap, float(limit[1]))

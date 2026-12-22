@@ -207,3 +207,43 @@ def test_the_stall_windows_are_told_to_wait_while_the_wheels_start():
     for _ in range(200):
         r.tick()
     assert any(h for v, h, s in seen if v and s) and not any(h for v, h, s in seen if v and not s)
+
+
+def test_a_relooks_way_back_from_bs_stand_starts_slower_and_is_made():
+    """Codex 2026-12-22 P1: at B's stand the sweep fits the supervised speed only; a start at 0.09 m/s there left a
+    later piece of the 0.10 m back refused (``b_sweep_bound``). B's own start, far from the pallet, keeps 0.09."""
+    from test_real_loop_b_mission import b_registered, b_rig, confirm, ended, run_until
+    from test_real_loop_c_observe import c_grid
+    from test_real_loop_c_relook import relook_through
+    from test_real_loop_recognition import PID, submit_
+
+    from real_loop_rig import Plan
+
+    r = b_rig(rig_kw={"real_layer": True, "core_options": {"real_c_relook": True}})
+    loop = r.loop
+    loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    r.mcu.__class__ = StickyMcu
+    r.mcu.stick(StickyWheel(0.045), StickyWheel(0.095))
+    delay = loop.delay_bound.delay_s
+    loop.delay_bound.delay_s = lambda smp: None if (d := delay(smp)) is None else max(0.028, d)  # the truck's 27.8 ms
+    reg = b_registered(r)
+    r.plan = Plan(approach_to=loop._b_inputs_for(PID)["stand"][0])  # noqa: SLF001 -- the stand the loop itself asks for
+    r.got = []
+    loop.events = r.got.append
+    confirm(r, reg)
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: loop.recognition.handoff is not None)
+
+    def starts(rows):
+        return [abs(x["speed_mps"]) for x in rows if x["t"] == "frame_queued" and x.get("wheel_start")]
+
+    assert max(starts(r.got)) == pytest.approx(0.09)
+    seen = len(r.got)
+    r.face0 = [float(v) for v in loop.recognition.handoff["b_face_base"]]
+    loop.recognition.s.n_c = 3
+    loop.c_grid = (c_grid(), 0.25)
+    end = relook_through(r, [False, True])
+    assert end["state"] == "read" and end["steps"] == [pytest.approx(-0.10)], end
+    back = [abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive"]
+    assert max(back) <= 0.06 + 1e-9, back
