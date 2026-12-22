@@ -942,7 +942,9 @@ class Bridge:
                     self.core.lift_lower_board = multiturn_board(self.usb_product)  # lift L2a-2: L1 lowering's board
                     self.core.lift_open_board = open_press_board(self.usb_product)  # lift by drive time: R1 and L1
                 if self.record is not None:
-                    self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
+                    # the serial binds a record to its board (tools/attended_stop_check.py)
+                    self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product,
+                                         "serial": e.detail.get("serial")})
             # an arming whose zero was never seen: the host's own timeout, or the board's expiry first (STOPPING
             # before ZERO_SEEN, round 3 P2-5)
             armed_timeout = e.kind == "authorization_revoked" and (e.detail.get("reason") == "arm_timeout"

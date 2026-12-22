@@ -206,7 +206,22 @@ function recordWhy(line) {
   const tail = String(line ?? "").split(":").slice(3).join(":");
   return tail === "unset" ? "기록 없음" : tail ? `어긋남: ${tail}` : "";
 }
+// lead 2026-12-22 (--attended): what the try with a person beside the truck goes on without, and what stands in for it
+const cm = (e) => Number.isFinite(Number(e?.distance_m ?? NaN)) ? `${(Number(e.distance_m) * 100).toFixed(1)} cm` : "거리 기록 없음";
+const ATTENDED_TEXT = {
+  "record:s5_safety": (w) => `안전 정지 시험은 오늘의 정지 확인으로 대신함(콘솔 ${cm(w.stop_check?.console_stop)} · USB 뽑기 ${cm(w.stop_check?.link_cut)} · 전원 끄기 확인)`,
+  "record:iwdg_evidence": () => "보드 감시 타이머 시험 기록 없음 · 다음 굽기 때 확인",
+  "record:fault_detection": () => "고장 감지 시험 기록 없음 · 이상하면 STOP",
+  "record:lift": () => "승강 시험 기록 없음 · 첫 승강 때 포크와 차를 지켜보세요",
+  "record:stop_model": () => "정지 거리 시험 기록 없음 · 설정한 값 사용",
+  "layer:permission.stop_model.latency_s": () => "정지 지연 미측정 · 설정한 값 사용",
+  "layer:permission.stop_model.decel_mps2": () => "감속도 미측정 · 설정한 값 사용",
+  "lidar:first_beam_err_s": () => "라이다 시각 오차는 가정한 값 사용",
+};
+const attendedText = (w) => (w.attended ? ATTENDED_TEXT[`${w.file}:${w.key}`]?.(w) : undefined);
 function warnedText(w) {
+  const attended = attendedText(w);
+  if (attended) return `${attended} — 경고 후 진행`;
   // user decision 2026-12-12: the lift test is not repeated per pallet -- another pallet's test runs warned
   if (w.file === "record" && w.key === "lift" && w.tested_pallet !== undefined) {
     return `승강 시험은 다른 팔레트로 함(시험 ${w.tested_pallet} · 이번 ${w.pallet ?? "—"}) — 경고 후 진행`;
@@ -244,7 +259,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
   // refusal bundle 2 (plan 2.2): an item the run goes on with on nominal values -- one row per key, not passed
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
-      text: w.file === "record" ? `경고 — ${w.precondition} ${warnedText(w)}`
+      text: w.file === "record" || attendedText(w) ? `경고 — ${w.precondition} ${warnedText(w)}`
         : (w.file === "board" && w.key === "vehicle_calibration") || w.key === "steering_control.play_compensation" ? `경고 — ${w.precondition} ${warnedText(w)}`
         : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }

@@ -246,3 +246,93 @@ def test_other_refusals_stay(site, tmp_path):
     refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path), now=NOW)
     assert refused == ["precondition:C1:board:bad_build_seen", "precondition:C3:fault_detection:status",
                        "precondition:C13:layer:decel_mps2:invalid"]
+
+
+# --- the run and the tools --------------------------------------------------------------------------------------------
+def _run_prep(f, monkeypatch, **paths):
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run
+
+    monkeypatch.setattr(rp, "gather", lambda **kw: f)
+    monkeypatch.setattr(real_run.time, "time", lambda: NOW)
+    names = ("preconditions", "lidar_config", "imu_config", "settings", "s10a", "layer", "budget", "vehicle", "watch",
+             "lift_timed")
+    prep = SimpleNamespace(paths=SimpleNamespace(**{n: None for n in names}, **{"attended": None, "stop_check": None,
+                                                                                **paths}),
+                           geometry=SimpleNamespace(inserted_offset_m=f.inserted_offset_m),
+                           vehicle=SimpleNamespace(calibration_id=f.vehicle_calibration_id), hashes={},
+                           operator_load=None, lift=None, lift_inputs=None)
+    return real_run.real_preconditions(prep, None, None), prep
+
+
+def test_the_run_goes_on_warned_with_the_option_and_refuses_without(site, tmp_path, monkeypatch):
+    f = undone(site)
+    lines = set(rp.operating_preconditions(f))
+    refused, prep = _run_prep(f, monkeypatch)
+    assert lines <= set(refused) and not any("attended" in w for w in prep.precondition_warnings)
+    refused, prep = _run_prep(f, monkeypatch, attended=DECISION, stop_check=day(tmp_path))
+    assert not lines & set(refused)
+    assert {w["line"] for w in prep.precondition_warnings if w.get("attended")} == lines
+    refused, _ = _run_prep(f, monkeypatch, attended=DECISION)
+    assert lines & set(refused) == set() and "precondition:C2:s5_safety:stop_check:missing" in refused
+
+
+@pytest.fixture
+def tool():
+    sys.path.insert(0, str(REPO / "tools"))
+    import real_autonomy
+
+    return real_autonomy
+
+
+OPERATING = ["--run", "--client", "real", "--device", "/dev/null", "--scan-socket", "x", "--site-record", "x",
+             "--bundle-root", "x", "--out-dir", "never-made"]
+
+
+@pytest.mark.parametrize("extra, why", [
+    (["--attended", "me", "--stop-check", "CHECK"], "attended_decision"),
+    (["--attended", DECISION], "attended_needs_stop_check"), (["--stop-check", "CHECK"], "stop_check_needs_attended"),
+    (["--attended", DECISION, "--stop-check", "none.json"], "input_missing:stop_check"),
+    (["--attended", DECISION, "--stop-check", "CHECK"], None), ([], None)])
+def test_the_arguments_are_judged_before_the_board_opens(tool, tmp_path, extra, why):
+    check_ = str(day(tmp_path))
+    args = tool.build_parser().parse_args(OPERATING + [check_ if x == "CHECK" else x for x in extra])
+    got = [r for r in tool.real_run_refused(args) if "attended" in r or "stop_check" in r]
+    assert got == ([] if why is None else [why])
+
+
+def test_an_attended_run_makes_one_mission(tool, tmp_path):
+    for extra, one in (([], False), (["--one-mission"], True),
+                       (["--attended", DECISION, "--stop-check", str(day(tmp_path))], True)):
+        paths = tool.run_paths(tool.build_parser().parse_args(OPERATING + extra))
+        assert paths.one_mission is one and paths.attended == (DECISION if "--attended" in extra else None)
+
+
+def test_the_precheck_says_what_the_attended_run_goes_on_with(tool, site, tmp_path, monkeypatch):
+    f = undone(site)
+    lines = rp.operating_preconditions(f)
+    args = tool.build_parser().parse_args(OPERATING + ["--precheck", "--attended", DECISION, "--stop-check",
+                                                       str(day(tmp_path))])
+    monkeypatch.setattr(tool.time, "time", lambda: NOW)
+    refused, warned = tool.attended_or_all(args, f, lines)
+    assert refused == [] and sorted(w["line"] for w in warned) == sorted(lines)
+    assert tool.attended_or_all(tool.build_parser().parse_args(OPERATING), f, lines) == (lines, [])
+
+
+def test_the_check_tool_reads_the_records_and_writes_the_days_file(tmp_path, capsys):
+    sys.path.insert(0, str(REPO / "tools"))
+    import attended_stop_check as asc
+
+    files = []
+    for i, d in enumerate(whole_day()):
+        files.append(tmp_path / f"r{i}.jsonl")
+        files[-1].write_text("".join(json.dumps(r) + "\n" for r in d.rows) + ('{"t": "sta' if i == 0 else ""))
+    out = tmp_path / "check.json"
+    assert asc.main([*map(str, files), "--out", str(out)]) == 2  # nobody said the wheels stood at the power cut
+    assert json.loads(out.read_text())["items"]["power_cut"][0]["why"] == "not_seen_stopped"
+    assert asc.main([*map(str, files), "--out", str(out), "--power-cut-stopped"]) == 0
+    got = json.loads(out.read_text())
+    assert got["pass"] and got["records"][0]["sha256"] and got["schema"] == st.SCHEMA
+    text = capsys.readouterr().out
+    assert "콘솔 정지" in text and "통과" in text and "전원" in text
