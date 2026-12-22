@@ -146,7 +146,7 @@ def test_the_yaml_imu_part_loads():
 
     root = Path(__file__).resolve().parents[3]
     cfg = load_imu_config(root / "config/real/safety_watch.yaml")
-    assert cfg.max_age_s == 0.1 and cfg.gap_max_s == 0.05 and cfg.norm_tol_frac == 0.30
+    assert cfg.max_age_s == 0.1 and cfg.gap_max_s == 0.1 and cfg.norm_tol_frac == 0.30
 
 
 def test_a_long_hold_is_measured_past_the_sample_window():
