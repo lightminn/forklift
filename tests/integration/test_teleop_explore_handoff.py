@@ -13,11 +13,13 @@ run's evidence file (rt_evidence)."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,8 @@ sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 from test_teleop_bridge import LIDAR, CastFeed, bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+
+from test_goto_drive_hil import STEER_START_RAD, STIFF, Truth, _touched  # noqa: E402
 
 import rt_evidence  # noqa: E402 -- a spoiled attempt's line in the run's evidence file
 
@@ -38,6 +42,16 @@ ZONE = (-1.0, 7.0, -2.5, 2.5)
 ROOM = (-1.5, 7.5, -3.0, 3.0)
 BLOCKS = [(5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9)]
 T = 0.2  # wall thickness
+PLAY = os.environ.get("EXPLORE_PLAY", "after")  # after | before | rigid
+
+
+class TruthCast(CastFeed):
+    def __init__(self, boxes, truth):
+        super().__init__(boxes)
+        self.truth = truth
+
+    def where(self):
+        return self.truth.now()
 
 
 def _room():
@@ -59,17 +73,31 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     from forklift_core.mcu_link.messages import FaultFlag, Mode
 
     base.mkdir(parents=True)
-    feed = CastFeed(_room())
+    # the world is the model's own plant (its axis log), not the bridge's odometry: an odometry off the wheels' turn sees
+    # the walls where the truck is (Codex explore-steer-link r1 P2-4)
+    truth = Truth(base / "axis.log", 0.66)
+    feed = TruthCast(_room(), truth)
     permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, by_hand=True)
     feed.permit = permit
     site = base / "site_record.yaml"
     site.write_text((REPO / "config" / "real" / "site" / "line_site_record_explore.template.yaml").read_text()
                     .replace("site: FILL", "site: hil").replace('date: "FILL"', 'date: "2026-12-12"'))
-    survey = SurveyRecorder.open(base, "hil", site_record=site, header={"tool": "teleop_bridge.py"},
+    from forklift_core.plant import steer_link
+
+    head = {"tool": "teleop_bridge.py", **({"steer_link": steer_link.load(use="loose").spec()} if PLAY == "after" else {})}
+    survey = SurveyRecorder.open(base, "hil", site_record=site, header=head,
                                  state_row=tb.state_row)
     # the arbiter routes the survey requests from its construction; the marks by the hand-driven survey's rule, as the CLI
-    r = run(scan_permit=permit, survey=survey, survey_advisory=True)
+    # the truck of 2026-12-22: the steering link's play and a motor held by its friction, the bridge reading the table as
+    # the CLI's --survey-explore does (PLAY=before: the drive as it was, for the comparison)
+    # (rigid: no play, given so that the axis log has the wheel's own angle, which Truth reads)
+    loose = ["--steer-play", "0:0"] if PLAY == "rigid" else [
+        "--steer-link", steer_link.load(use="loose").model_arg(), "--steer-friction",
+                                          STIFF, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
+    r = run(*loose, "--axis-log", str(base / "axis.log"), scan_permit=permit, survey=survey, survey_advisory=True)
+    if PLAY == "after":
+        assert tb.goto_permit_link(None, permit, r.b.vehicle, r.b.core, explore=True)
     r.b.survey_explore = True  # as the CLI's --survey-explore: the zone of the record the survey copied
     r.b.survey_zone = [float(v) for v in load_site_record(survey.folder / "site_record.yaml").zone]
     store = MediaStore()
@@ -117,6 +145,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
 
     cycler, explorer, page, out, page_out = threading.Thread(target=loop, daemon=True), None, None, b"", b""
     try:
+        threading.Thread(target=truth.run, daemon=True).start()
         cycler.start()
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]))
         explorer = subprocess.Popen(probe_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -145,12 +174,14 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
         server.stop()
         media.stop()
         survey.close(time.monotonic_ns())
+        truth.stop.set()
     assert explorer.returncode == 0 and report_path.is_file(), (explorer.returncode, out[-3000:])
     assert page.returncode == 0 and page_path.is_file(), (page.returncode, page_out[-3000:])
     gaps = [((b - a) / 1e6, d / 1e6) for (a, _), (b, d) in zip(timing[:-1], timing[1:], strict=True)]
     worst = sorted(gaps, reverse=True)[:5]
     return {"r": r, "permit": permit, "rules": rules, "report": json.loads(report_path.read_text()),
-            "page": json.loads(page_path.read_text()), "mcu_stops": mcu_stops,
+            "page": json.loads(page_path.read_text()), "mcu_stops": mcu_stops, "truth": truth.now(),
+            "touched": _touched(truth.track(), _room() + bscan_t.WALLS), "record": survey.folder / "survey.jsonl",
             "timing": {"cycles": len(timing), "over_40ms": sum(1 for g, _ in gaps if g > 40.0),
                        "worst_gap_and_cycle_ms": [(round(g, 1), round(d, 1)) for g, d in worst],
                        "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)}}
@@ -176,6 +207,24 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     r, permit, report, page_report, mcu_stops = a["r"], a["permit"], a["report"], a["page"], a["mcu_stops"]
     answers = {k: (page_report.get(k) or {}).get("t") for k in ("start", "M1", "M2", "M3", "release")}
     explore_ = report.get("explore") or {}
+    if os.environ.get("EXPLORE_PLAY_OUT"):  # one line for the before / after comparison
+        # a block row starts or changes a block: its length to the next cycle that drove
+        held, since = Counter(), None
+        for x in r.recs:
+            if since is not None and ((x.get("applied") or {}).get("speed_mps") or 0.0) != 0.0:
+                held[since[1]] += (x["now_ns"] - since[0]) / 1e9
+                since = None
+            if since is None and x.get("permit_block"):
+                b = x["permit_block"]
+                since = (x["now_ns"], f"{b.get('blocked')}:{b.get('direction')}")
+        with open(os.environ["EXPLORE_PLAY_OUT"], "a") as f:
+            f.write(json.dumps({"play": PLAY, "end": explore_.get("end"), "cycles": len(r.recs), "truth_end": a["truth"],
+                                "touched": a["touched"], "odom_end": permit.pose, "held_s": dict(held),
+                                "blocks": sum(1 for x in r.recs if x.get("permit_block")),
+                                "session_s": (r.recs[-1]["now_ns"] - r.recs[0]["now_ns"]) / 1e9,
+                                "legs": [(g["kind"], g.get("end"), g.get("outcome")) for g in explore_.get("legs", [])],
+                                "warnings": sorted({w["warning"] for w in explore_.get("warnings", [])}),
+                                "mcu_stops": mcu_stops}, default=str) + "\n")
     assert set(answers.values()) == {"ack"}, (answers, {k: page_report.get(k) for k in answers},
                                               explore_.get("end"), (page_report.get("events") or [])[-8:])
     rep = report["explore"]
@@ -187,14 +236,24 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     # the field sheet's command, so the real default: the standing-look match (lead decision 2026-12-13)
     assert rep["handoff"] and rep["pose_frame"] == "match" and rep["start_t"]["restarts"] is not None
     assert rep["lidar_mount"] == [LIDAR.mount[0], LIDAR.mount[1], LIDAR.mount[3]]
-    assert rep["planner_curvature_inv_m"] == pytest.approx(tb.planner_curvature(r.b.vehicle))
+    if PLAY == "after":  # what the wheels behind the link surely reach, the bridge's table
+        assert rep["planner_curvature_inv_m"] < tb.planner_curvature(r.b.vehicle) and rep["steer_table"]["label"]
+    else:
+        assert rep["planner_curvature_inv_m"] == pytest.approx(tb.planner_curvature(r.b.vehicle))
     gotos = [leg for leg in rep["legs"] if leg["kind"] == "goto"]
     assert gotos and rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived", (
         rep["end"], rep.get("summary"), rep.get("events", [])[-10:], rep.get("handover_site"))
     assert rep["paused"]["t"] == "ack" and rep["lease_release"]["t"] == "ack"
-    x, y, _ = permit.pose
-    home = rep["start_t"]["pose"]
-    assert ((x - home[0]) ** 2 + (y - home[1]) ** 2) ** 0.5 <= 0.4
+    x, y, _ = a["truth"]  # the start T is the plant's origin
+    assert math.hypot(x, y) <= 0.4, (a["truth"], permit.pose)
+    assert a["touched"] is None, a["touched"]
+    if PLAY == "after":  # the map build turns the record's odometry on the table the bridge drove with
+        from forklift_core.live.survey_build import odom_params, read_track
+        from forklift_core.live.survey_scans import iter_rows
+
+        track = read_track(iter_rows(a["record"]), vehicle=r.b.vehicle, params=odom_params(r.b.vehicle))
+        yaw = math.remainder(track.entries[-1][2][2] - track.entries[0][2][2], 2 * math.pi)
+        assert abs(math.remainder(yaw - permit.pose[2], 2 * math.pi)) <= 0.03, (yaw, permit.pose)
     assert r.b.arbiter.lease is None  # handed back: the operator takes it to end the survey
     assert r.nonzero()  # the wheels were driven (DRIVEs to the model)
     # the permit asked on what the LiDAR saw alone while the explorer drove, and only then (lead 2026-12-22)

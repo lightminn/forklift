@@ -424,13 +424,13 @@ def _releases(let_go, config) -> list:
 BODY = (-0.17, 1.29, -0.36, 0.36)  # tail to fork tips, the half width (rear-axle frame)
 
 
-def _touched(path) -> tuple | None:
+def _touched(path, walls=None) -> tuple | None:
     """The first (pose, box) where the body's rectangle meets one of the room's walls or blocks (separating axes)."""
     p = np.array([q for _, q in path])
     c, s = np.cos(p[:, 2]), np.sin(p[:, 2])
     bx, by = np.array([BODY[0], BODY[1], BODY[1], BODY[0]]), np.array([BODY[2], BODY[2], BODY[3], BODY[3]])
     px, py = p[:, :1] + np.outer(c, bx) - np.outer(s, by), p[:, 1:2] + np.outer(s, bx) + np.outer(c, by)
-    for x0, x1, y0, y1 in boxes():
+    for x0, x1, y0, y1 in boxes() if walls is None else walls:
         dx, dy = np.array([x0, x1, x1, x0]) - p[:, :1], np.array([y0, y0, y1, y1]) - p[:, 1:2]
         lon, lat = dx * c[:, None] + dy * s[:, None], -dx * s[:, None] + dy * c[:, None]
         hit = np.ones(len(p), dtype=bool)
@@ -525,6 +525,8 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
     why = {"page": {k: page.get(k) for k in ("ready", "set", "snap", "release", "handed", "statuses", "view")},
            "permit": a.get("permit", [])[-40:], "goals": goals, "looks": looks[-6:], "events": a["goto_events"],
            "mcu": a["mcu_stops"], "timing": a["timing"], "slow": a["slow"][-200:],
+           "stops": [{k: rec[k] for k in ("now_ns", "stop", "disarm") if k in rec} for rec in a["r"].recs
+                     if rec.get("stop") or rec.get("disarm")][-20:],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     (tmp_path / "path.json").write_text(json.dumps(a["truth_path"], default=str))

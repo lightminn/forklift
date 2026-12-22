@@ -14,8 +14,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 from room_sim import FOOTPRINT, MOUNT, Room, run  # noqa: E402
 from test_explore import ROOMS, factory, zone_of  # noqa: E402
 
+from forklift_core.sensors import bench_lidar  # noqa: E402
 from forklift_core.survey.explore import ExploreConfig  # noqa: E402
 from forklift_core.survey.standing_match import (  # noqa: E402
+    StandingMatchConfig,
     StandingMatcher,
     compose,
     correction_of,
@@ -87,8 +89,8 @@ class _Points(StandingMatcher):
 
     live = None
 
-    def rear_points(self, scans):
-        return self.live
+    def _points(self, scans):
+        return self.live, np.zeros(len(self.live))
 
 
 def _periodic():
@@ -338,3 +340,82 @@ def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
     refused = sum(s == "refused" for *_, s in looks)
     assert refused <= 1, refused
     assert math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= 0.1
+
+
+WIDE = Room(-1.5, 12.5, -6.0, 6.0, boxes=[(3.0, 3.8, -4.0, -3.2), (4.2, 5.0, 3.0, 3.8), (8.5, 9.2, -2.4, -1.6)])
+
+
+def scans_720(rear):
+    """The truck's own beam count: half a degree apart, 9 cm at 10 m."""
+    return [WIDE.scan(rear, beams=720, range_max=16.0)[1:] for _ in range(3)]
+
+
+def test_a_far_wall_counts_by_the_distance_across_it():
+    """The lab1 survey (2026-12-22): 6 m on, two thirds of the points had no reference point within 5 cm although the
+    pose was right -- the beams stand 9 cm apart on a wall 10 m away."""
+    share = {}
+    for by_wall in (False, True):
+        m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=by_wall))
+        m.look((0.0, 0.0, 0.0), scans_720((0.0, 0.0, 0.0)), 0.0)
+        res = m.look((3.05, 0.04, 0.01), scans_720((3.0, 0.0, 0.0)), 3.0, commit=False)
+        share[by_wall] = res.stats["inlier_fraction"]
+    assert res.status == "accepted" and math.dist(res.rear[:2], (3.0, 0.0)) < 0.02
+    assert share[True] > share[False] + 0.05
+
+
+def test_counting_by_wall_still_refuses_a_wall_that_is_not_there():
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
+    m.look((0.0, 0.0, 0.0), scans_720((0.0, 0.0, 0.0)), 0.0)
+    other = Room(-1.5, 9.0, -3.5, 7.5, boxes=[(5.0, 6.5, -1.0, 0.5)])
+    res = m.look((3.0, 0.0, 0.0), [other.scan((3.0, 0.0, 0.0), beams=720, range_max=16.0)[1:] for _ in range(3)], 3.0)
+    assert res.status == "refused"
+
+
+def test_a_preset_map_is_counted_as_before():
+    """The goto's reference is a map's wall cells: no beams, so nothing along the wall is granted."""
+    pts = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0)).rear_points(scans_720((0.0, 0.0, 0.0)))
+    out = []
+    for by_wall in (False, True):
+        m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=by_wall))
+        m.preset(pts)
+        out.append(m.look((1.0, 0.0, 0.0), scans_720((1.0, 0.0, 0.0)), 1.0, commit=False).stats["inlier_fraction"])
+    assert out[0] == out[1]
+
+
+@pytest.mark.parametrize("wall, tooth, true, believed, first, every", [
+    ((3.6, 3.7), (3.0, 3.6), 4.0, 3.6, -5.76, .48),  # the true place 0.64 on the walls, short of information
+    ((2.8, 2.9), (2.0, 2.8), 4.5, 4.1, -5.76, .48),  # the true place 0.59, the wrong one 0.63
+    ((2.8, 2.9), (2.0, 2.8), 4.5, 4.1, -6.6, .55),  # the true place 0.58 and never settled: it goes round in 0.3 mm
+])
+def test_a_repeat_of_the_room_is_refused_although_the_true_place_is_not_taken_itself(wall, tooth, true, believed,
+                                                                                     first, every):
+    """Teeth all along one side: counted by wall the look agreed on a place about 0.55 m off from every start, and the
+    true one was no rival because it was just not good enough to be taken (Codex explore-handover-match r1-r3)."""
+    teeth = [(-22, 22, -10.1, -10), (-22, 22, *wall)] + [(x, x + .05, *tooth) for x in np.arange(first, 22, every)]
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
+
+    def looked(at):
+        r = np.asarray(bench_lidar.scan(at, teeth, beams=720, rmax=16.0)[1], dtype=np.float32)
+        return [(r, -math.pi, 2 * math.pi / 720)] * 3
+
+    m.look((0.0, 0.0, 0.0), looked((0.0, 0.0, 0.0)), 0.0)
+    res = m.look((believed, 0.0, 0.0), looked((true, 0.0, 0.0)), believed)
+    assert res.status == "refused" and res.reason == "ambiguous", (res.reason, res.rear)
+
+
+def test_the_distance_along_a_wall_leaves_the_distance_across_it_out():
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(count_by_wall=True))
+    wall = np.column_stack((np.arange(0.0, 6.0, 0.2), np.full(30, 2.0)))
+    m._add(wall, np.full(30, 0.09))
+    off = wall[3:-3] + (0.085, 0.045)  # 8.5 cm along, 4.5 cm across: 9.6 cm away
+    assert m._share_by_wall(off, (0.0, 0.0, 0.0), None, None) == 1.0
+    assert m._share_by_wall(wall[3:-3] + (0.095, 0.045), (0.0, 0.0, 0.0), None, None) == 0.0
+    assert m._share_by_wall(np.zeros((0, 2)), (0.0, 0.0, 0.0), None, None) == 0.0
+
+
+def test_a_coarser_scan_that_adds_no_point_grants_no_more_along_the_wall():
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
+    fine = scans_720((0.0, 0.0, 0.0))[0]
+    coarse = (np.asarray(fine[0])[::2], fine[1], 2 * fine[2])
+    a, b = (m.look((0.0, 0.0, 0.0), [fine, fine, x], 0.0, commit=False) for x in (fine, coarse))
+    assert np.array_equal(a.points, b.points) and np.array_equal(a.along, b.along)
