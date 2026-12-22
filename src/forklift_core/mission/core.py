@@ -8577,8 +8577,8 @@ class MissionCore:
         another condition than the gate holds and the standstill is not yet confirmed -- the loop holds the wheels at
         zero until it is, so no first DRIVE of a new direction or load inherits the old setting (Codex PR-1b r1 P2)."""
         play = getattr(self.kinematics, "play", None)
-        if play is None or requested_speed == 0.0:
-            return False
+        if play is None or requested_speed == 0.0 or getattr(play, "everywhere", False):
+            return False  # the measured table (``link_play``) knows no segment: nothing to wait for
         direction, loaded = (1 if requested_speed > 0 else -1), bool(self.hooks.loaded())
         standing = getattr(self.hooks, "play_standing", None)
         if standing is None or not standing():
@@ -8592,7 +8592,11 @@ class MissionCore:
     def _real_play_applies(self) -> bool:
         """Path following outside the pocket check (D4) -- and, where the docking follows the SLAM to its end, its
         straight and the insert too: steered there through the bare play, an exact entry still left the tips 24 mm off
-        (docs/plans/2026-12-17-insert-follow-slam.md)."""
+        (docs/plans/2026-12-17-insert-follow-slam.md). The measured table: everywhere but a scene replan's standing
+        presteer (docs/plans/2026-12-22-operating-link-play.md)."""
+        if getattr(getattr(self.kinematics, "play", None), "everywhere", False):
+            replan = getattr(self, "scene_replan", None)
+            return not (replan is not None and replan.active())
         follows = self.ms.phase in ("approach", "insert") and self.docking_follows_slam()
         if not self._steer_play_applies(insert=follows):
             return False

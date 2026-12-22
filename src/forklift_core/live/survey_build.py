@@ -5,7 +5,8 @@ Each record is read twice, one line at a time (a ten-minute survey is about 150 
 (``read_track``), then its scans (``SurveyInputs.sends``), so the scans are never all in memory.
 
 - **Odometry**: every STATE through ``RealOdometry`` (``real_run``'s gap) and the loop's own ``odometry_step`` /
-  ``odom_entry`` (``RUN_STATE_DELAY_S``, the same bound as the real run) -- a history the whole record long, so a scan's
+  ``odom_entry`` (``RUN_STATE_DELAY_S``, the same bound as the real run), on the steering table the record's header names
+  (``steer_link``; the motor's angle without one) -- a history the whole record long, so a scan's
   ``pick_odom`` never waits. The STATEs after ``survey_end`` (``after_end``) are kept apart: they judge the end still
   only (2.1), never place a scan.
 - **Breaks**: a step that lost continuity (a new boot, an encoder cut, an MCU-clock gap, a steering reading off the
@@ -54,6 +55,7 @@ from forklift_core.localization.slam_real_scan import (
 from forklift_core.localization.start_reloc import base_from_rear
 from forklift_core.plant.real_vehicle import RealOdometry
 from forklift_core.plant.record_rows import sample_from_row
+from forklift_core.plant.steer_link import LinkOdometry, from_spec
 
 STILL_POS_M = 0.01  # plan 2.2-4
 STILL_YAW_RAD = math.radians(0.5)
@@ -106,14 +108,20 @@ class OdomSteps:
     continuous)`` -> the loop-format history entry (``odom_history.odom_entry``) with the continuity applied."""
 
     def __init__(self, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_S) -> None:
+        self.play = None  # the loose steering link's wheel (``use_link``), else the motor's angle
         self.odo = RealOdometry(vehicle, max_gap_s=ODOM_MAX_GAP_S)
         self.params, self.state_delay_s = params, float(state_delay_s)
         self._prev = self._key = None
         self._has = False
 
+    def use_link(self, link) -> None:
+        """The steering table the bridge drove the survey with (its header's ``steer_link``): this odometry turns on the
+        same wheel (plan 2026-12-22-explore-steer-link)."""
+        self.play = LinkOdometry(link, self.odo.cfg.steering)
+
     def advance(self, sample, conn):
         k = (conn, int(sample.state.boot_id))
-        step = odometry_step(self.odo, sample.state)
+        step = odometry_step(self.odo, sample.state, self.play)
         # a step that only re-references (after a cut or a steering reading off the map) did not measure the
         # motion since the STATE before it: not continuous either (Codex C2a re-review 5 P2)
         continuous = not step.continuity_broken and step.reason != "rereference"
@@ -129,7 +137,9 @@ class OdomSteps:
     def entry(self, state, step, hi_s: float, delay_b, continuous: bool):
         entry, self._prev = odom_entry(state, step, hi_s=hi_s, delay_b=delay_b, state_delay_s=self.state_delay_s,
                                        prev=self._prev, has_history=self._has, params=self.params,
-                                       v_scan_mps=math.inf, kappa_max=1.0)
+                                       v_scan_mps=math.inf, kappa_max=1.0,
+                                       steering_rad=None if self.play is None
+                                       else self.play.odometry_angle(float(state.steering_rad)))
         self._has = True
         return entry if continuous else (*entry[:3], False, *entry[4:])
 
@@ -141,9 +151,12 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
     marks, entries, after, events = [], [], [], []
     for row in rows:
         t = row.get("t")
-        if t == "header" and row.get("link_clock") == LINK_CLOCK:
-            # delay_bound_s converted from the RAW clock (hostclock, v3): the budget is stated for the RAW bound
-            steps.state_delay_s = mono_budget_s(state_delay_s)
+        if t == "header":
+            if row.get("link_clock") == LINK_CLOCK:
+                # delay_bound_s converted from the RAW clock (hostclock, v3): the budget is stated for the RAW bound
+                steps.state_delay_s = mono_budget_s(state_delay_s)
+            if row.get("steer_link") is not None:
+                steps.use_link(from_spec(row["steer_link"]))
         elif t == "survey_start":
             if start is not None:
                 raise ValueError("the record has two survey_start rows")
