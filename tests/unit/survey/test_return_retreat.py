@@ -18,7 +18,14 @@ from survey_tour import TourDriver  # noqa: E402
 from test_explore import FOOTPRINT, PLANNER, _fake_plan  # noqa: E402
 
 from forklift_core.planning.hybrid_astar import PlanResult  # noqa: E402
-from forklift_core.survey.explore import FREE, OCCUPIED, ExploreConfig, Explorer, from_site, to_site  # noqa: E402
+from forklift_core.survey.explore import (  # noqa: E402
+    FREE,
+    OCCUPIED,
+    ExploreConfig,
+    Explorer,
+    from_site,
+    to_site,
+)
 
 ZONE = (-3.0, 8.0, -4.0, 4.0)
 NO_PATH = PlanResult(False, "no_path", np.zeros((0, 3)), np.zeros(0, np.int8), np.zeros(0), 0.0, 1)
