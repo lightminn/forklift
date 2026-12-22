@@ -254,6 +254,30 @@ def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, c
     assert sum(s for _, s in presses) == pytest.approx(t.floor_delay_s + cm / 100 / t.up_mps, abs=0.03)
 
 
+@pytest.mark.parametrize("cut", [1, 3])
+def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut):
+    did = []
+
+    async def run_lift(c, st, way, seconds):
+        did.append("press")
+        if did.count("press") <= cut:
+            raise pg.s.NotBegun("누름이 시작되지 않음: release_first")
+        c.press = (0, 0, seconds)
+
+    async def neutral(_s):
+        did.append("let go")
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(go.c, "neutral", neutral, raising=False)
+    go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
+    if cut == 3:
+        with pytest.raises(pg.End, match="시작되지"):
+            asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    else:
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    assert did == ["press", "let go"] * min(cut, 2) + ["press"]
+
+
 def test_a_lift_that_cannot_be_is_said_before_anything_moves(tmp_path):
     (tmp_path / "live.jpg").write_text("x")
     a = SimpleNamespace(repo=str(REPO), looks=tmp_path, until="lift", lift_cm=22.0)

@@ -134,13 +134,18 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
     monkeypatch.setattr(d, "KEPT_S", 0.1)
     drive.started, c.m, drive.moved, drive.trim = True, [0.5, 0.5], [0.5, 0.5], 0.03
     drive.expect, drive.last_s, drive.cmd = 0.0, 0.5, d.V
-    drive.blind = [0.04, 0.04]  # commanded without a count before it: not forgotten
     c.applied = 0.0
     ticks(drive, 5)
-    assert c.sent == [0.0] * 5 and drive.kept == 1 and min(drive.blind) >= 0.04
+    assert c.sent == [0.0] * 5 and drive.kept == 1
     ticks(drive, 60)  # the permit still closed after the wait: asked, never more
-    assert 0.0 < max(c.sent) <= d.KEPT_ASK and drive.kept == 1 and max(drive.blind) < 0.07
-    drive.blind, c.sent[:] = [0.0, 0.0], []
+    assert 0.0 < max(c.sent) <= d.KEPT_ASK and drive.kept == 1
+    c.applied = 0.01
+    ticks(drive, 20)
+    assert max(c.sent) > d.KEPT_ASK
+    c.applied, c.sent[:] = 0.0, []  # closed again before the wheels turned
+    ticks(drive, 40)
+    assert max(c.sent) <= d.KEPT_ASK and drive.trim <= 0.0
+    c.sent.clear()
     c.applied = 0.01
     ticks(drive, 12)
     again = [v for v in c.sent if v > 0.0]
@@ -152,6 +157,21 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
     drive.started, drive.cmd = True, d.V
     with pytest.raises(s.End, match="브리지가"):
         ticks(drive, 1)
+
+
+@pytest.mark.parametrize("before, more", [(0.0, 0.10), (0.04, 0.0)])
+def test_a_wheel_that_stood_before_the_bridges_stop_gets_no_new_allowance(run, monkeypatch, before, more):
+    c, drive = run
+    monkeypatch.setattr(d, "KEPT_S", 0.05)
+    monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
+    drive.started, c.m, drive.moved, drive.blind = True, [0.5, 0.5], [0.5, 0.5], [before, before]
+    drive.expect, drive.last_s, drive.cmd, c.applied = 0.0, 0.5, d.V, 0.0
+    ticks(drive, 8)
+    assert drive.owed is (before > 0.0) and not drive.started
+    c.applied = 0.1
+    with pytest.raises(s.End, match="카운트가 안 늘음") as e:
+        ticks(drive, 900)
+    assert (float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) > 0.10) is (more > 0.0)
 
 
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):

@@ -160,8 +160,9 @@ class Drive:
         self.last_s = 0.0
         self.t0 = None
         self.cmd = 0.0
-        # the bridge's own stops, when the run goes on after the newest, and whether the bridge has yet to send again
-        self.kept, self.kept_until, self.asking = 0, 0.0, False
+        # the bridge's own stops, when the run goes on after the newest, whether it is starting again after one, and
+        # whether a wheel already stood under the drive before it
+        self.kept, self.kept_until, self.again_from, self.owed = 0, 0.0, False, False
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
@@ -225,7 +226,8 @@ class Drive:
         sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
         if want > 0.0 and self.started and self.cmd > 0.0 and not sends:
             why = (c.state.get("why") or {}).get("text")
-            self.kept, self.kept_until, self.asking = self.kept + 1, now + KEPT_S, True
+            self.kept, self.kept_until, self.again_from = self.kept + 1, now + KEPT_S, True
+            self.owed = max(self.blind) > 0.02
             c.put("kept", n=self.kept, why=why)
             if self.kept > KEPT_MAX:
                 raise End(f"브리지가 {self.kept}번째 세움: {why}")
@@ -234,18 +236,19 @@ class Drive:
             want, self.v, blind = 0.0, 0.0, self.blind
             self.again()
             self.blind = blind  # a wheel that did not count before the stop is still to count
-        self.asking = self.asking and (now < self.kept_until or not sends)
         for w, x in enumerate(c.travel()):
             self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
                 self.moved[w], self.blind[w] = x, 0.0
         self.sent_at = now
-        self.started = self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
+        started, self.started = self.started, self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
+        if self.started and not started:
+            self.again_from = self.owed = False
         blind = max(self.blind)
         bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
         rolling = want >= V  # else the crawl
         if want > 0.0:
-            if blind > (BLIND_START_M if not self.started else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
+            if blind > (BLIND_START_M if not self.started and not self.owed else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
                 raise End(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
                 raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
@@ -262,7 +265,7 @@ class Drive:
                 self.trim = max(TRIM_LO, min(TRIM_HI, self.trim))
             else:
                 self.trim *= max(0.0, 1.0 - dv / (self.v + dv))  # it goes with the wanted speed
-            if self.asking:
+            if self.again_from and not sends:  # not taken up yet, or stopped again on the way up
                 self.v, self.trim = min(self.v, KEPT_ASK), min(self.trim, 0.0)
             cmd = max(0.0, min(cmd_max, self.v + self.trim))
         self.cmd = cmd

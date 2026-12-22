@@ -424,7 +424,15 @@ async def raise_forks(c, st, a, go):
     c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
     while left > 0.02:
         one = round(min(PRESS_S, left), 2)
-        await s.run_lift(c, st, "up", one)
+        for n in range(3):
+            try:
+                await s.run_lift(c, st, "up", one)
+                break
+            except s.NotBegun as why:  # a stop of the bridge's own right at the press; one cut short is not repeated
+                if n == 2:
+                    raise
+                say(f"  {why} — 놓았다가 다시 누릅니다")
+                await c.neutral(0.5)
         if c.press[2] < one - 0.1:
             raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s")
         left -= one
