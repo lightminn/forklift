@@ -235,8 +235,8 @@ def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
     """(nx, ny) bool: the UNKNOWN cells near the truck that a wall of the survey map lies on (points in the cell closer
     than half a map cell: at any turn between the grids no wall cell falls between them). What the LiDAR sees there now
     is its own; a map cell whose centre is under the outline where the truck stands is the position's error, and so is
-    a cell of the grid the outline's side runs through. At the ends the map's cell alone is judged: a cell of the grid
-    the tips just reach into may hold a wall still ahead of them (Codex truck r2-r4)."""
+    a cell of the grid within the outline or that its side runs through. At the ends (a cell's length) the map's cell
+    alone is judged: a cell of the grid the tips just reach into may hold a wall ahead of them (Codex truck r2-r5)."""
     out = np.zeros(snapshot.state.shape, dtype=bool)
     res, mr = float(snapshot.resolution_m), float(dmap.resolution_m)
     tx, ty, tt = t_map_layer
@@ -280,7 +280,7 @@ def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
     touch = res / 2 * (abs(math.cos(yaw)) + abs(math.sin(yaw)))
     for fp, lat, lon in parts_of(footprint):
         on &= ~((u - lon >= -fp.rear_m + res) & (u - lon <= fp.front_m - res)
-                & (np.abs(np.abs(v - lat) - fp.half_width_m) <= touch))
+                & (np.abs(v - lat) <= fp.half_width_m + touch))
     out[i[on], j[on]] = True
     return out
 

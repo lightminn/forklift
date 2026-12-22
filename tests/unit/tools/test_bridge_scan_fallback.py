@@ -712,6 +712,7 @@ def test_a_one_cell_pillar_is_found_at_any_turn_between_the_grids():
     (0.05, (1.265, 0.15), 0.036, False),
     (0.05, (0.85, 0.40), 0.0, True),  # r4: 4 cm beside the outline, in no cell it runs through -- a turn reaches it
     (0.05, (0.85, 0.35), 0.0, False),  # the cell the side runs through
+    (0.05, (0.85, 0.34), 0.0, False),  # r5: over the cell the side runs through and the one within the outline
 ])
 def test_a_map_wall_at_the_outline_is_judged_where_the_map_draws_it(res, cell, axle, kept):
     """Codex truck r2 P1-2, r3 P1-1 and P2-1, r4 P1."""
