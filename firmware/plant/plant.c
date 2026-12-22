@@ -38,6 +38,7 @@ void plant_init(plant *p, const drive_config *c)
     p->steer_fric[0] = p->steer_fric[1] = 0.0;
     p->steer_fric_roll = 1.0;
     p->wheel_break[0] = p->wheel_break[1] = p->wheel_drag = 0.0;
+    p->wheel_stands_rad_s = PLANT_WHEEL_STANDS_RAD_S;
     p->link_n[0] = p->link_n[1] = 0;
     p->link_track_m = p->link_wheelbase_m = p->link_enc_k_bias = 0.0;
     p->lift_m = start_in(&c->lift);
@@ -68,7 +69,7 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
     for (int i = 0; i < 2; i++) {
         double duty = applied(out, i);
         if (p->wheel_break[i] > 0.0) {
-            if (fabs(duty) < p->wheel_break[i] && fabs(p->wheel_rad_s[i]) < PLANT_WHEEL_STANDS_RAD_S) {
+            if (fabs(duty) < p->wheel_break[i] && fabs(p->wheel_rad_s[i]) < p->wheel_stands_rad_s) {
                 p->wheel_rad_s[i] = 0.0;
                 continue;
             }

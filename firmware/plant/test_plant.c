@@ -136,6 +136,32 @@ static void wheel_friction_holds_a_standing_wheel(void)
     }
 }
 
+/* The truck's wheels stop dead from a slow roll with duty left under their break (2026-12-23 record): a wheel slower than
+   wheel_stands_rad_s stands, one over it rolls on, and duty over the break starts it all the same. */
+static void a_slow_wheel_stands_with_duty_left(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    CHECK(p.wheel_stands_rad_s == PLANT_WHEEL_STANDS_RAD_S);
+    p.wheel_break[0] = p.wheel_break[1] = 0.06;
+    p.wheel_drag = 0.03;
+    p.wheel_stands_rad_s = p.wheel_full_rad_s * 0.015;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    const struct {
+        float duty;
+        double speed;
+    } cases[] = {{0.07f, 0.04}, {0.05f, 0.02}, {0.04f, 0.0}, {0.05f, 0.0}, {0.07f, 0.04}};
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        out.duty[0] = out.duty[1] = cases[k].duty;
+        for (int i = 0; i < 1000; i++) {
+            plant_step(&p, &out, 1e-3);
+        }
+        CHECK(fabs(p.wheel_rad_s[0] - p.wheel_full_rad_s * cases[k].speed) < 1e-3);
+    }
+}
+
 /* Dry friction in the steering drive: duty inside it moves nothing, each way its own, less of it while rolling. */
 static void steer_friction_holds_the_motor(void)
 {
@@ -302,6 +328,7 @@ int main(void)
     a_reversed_wheel_turns_against_its_output();
     steer_and_lift_integrate();
     wheel_friction_holds_a_standing_wheel();
+    a_slow_wheel_stands_with_duty_left();
     steer_friction_holds_the_motor();
     steer_play_dead_band();
     steer_link_branches_and_rolling();
