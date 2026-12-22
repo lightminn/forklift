@@ -57,7 +57,15 @@ STOP_TEXT: dict[str, str] = {
     "clock_rate": "보드 시계 비율이 벗어남",
     "port_refused": "명령 변환 거부",
     "port_dropped": "명령을 보내지 못함",
+    "port_blocked": "보드로 나가는 길이 막혀 명령을 보내지 못함",
     "video_brake_stale_video": "영상이 늦어 정지",
+    "video_brake_link": "영상이 늦어 감속하던 중 보드 연결이 끊김",
+    "video_brake_generation": "영상이 늦어 감속하던 중 보드가 다시 시작하거나 무장이 바뀜",
+    "video_brake_fault": "영상이 늦어 감속하던 중 보드 결함",
+    "video_brake_stop": "영상이 늦어 감속하던 중 정지",
+    "video_brake_arbiter": "영상이 늦어 감속하던 중 운전 모드가 바뀜",
+    "video_brake_mode": "영상이 늦어 감속하던 중 보드 상태가 바뀜",
+    "video_brake_timeout": "영상이 늦어 감속했지만 제때 멈추지 못함",
     "escape": "벽 앞 탈출 보조 정지",
     "stop": "STOP 버튼",
     "expired": "조종 명령 만료(통신 지연)",
@@ -68,6 +76,27 @@ STOP_TEXT: dict[str, str] = {
     "no_feedback": "차량 상태가 끊김",
     "not_stopped": "멈춤 확인 실패",
     "fault_clear": "결함 지우기 — 보드 재시작 뒤 새로 무장",
+    # drive to a spot (goto_session)
+    "goto_watch_lost": "이동을 누른 화면의 감시 신호가 끊김",
+    "goto_page_gone": "이동을 누른 화면의 연결이 끊김",
+    "goto_client_gone": "이동 클라이언트가 끊김",
+    # the safety watch (safety_watch.yaml)
+    "watch_imu_gap": "기울기 센서 값이 끊김",
+    "watch_imu_stale": "기울기 센서 값이 늦음",
+    "watch_imu_moved": "기울기 센서 자세가 바뀜",
+    "watch_tilt": "차가 기울어짐",
+    "watch_current": "모터 전류가 한계를 넘음",
+    "watch_wheel": "바퀴가 명령한 속도로 돌지 않음",
+}
+
+# who pressed STOP ("stop:<source>")
+STOP_SOURCE: dict[str, str] = {
+    "console": "화면",
+    "key": "키보드",
+    "gamepad": "게임패드",
+    "goto_cancel": "이동 취소",
+    "goto_state_lost": "이동 중 차량 상태가 끊겨 스스로 누름",
+    "bench": "벤치 화면",
 }
 
 # what became of a CLEAR_FAULTS: the bridge's own outcomes, then the board's refusals (contract 3.2)
@@ -163,7 +192,8 @@ def stop_text(reason: str) -> str:
         return STOP_TEXT[reason]
     head = reason.split(":", 1)[0]
     if head in STOP_TEXT:
-        return f"{STOP_TEXT[head]}({reason.split(':', 1)[1]})"
+        detail = reason.split(":", 1)[1]
+        return f"{STOP_TEXT[head]}({STOP_SOURCE.get(detail, detail) if head == 'stop' else detail})"
     return reason
 
 
