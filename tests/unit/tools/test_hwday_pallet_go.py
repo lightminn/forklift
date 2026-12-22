@@ -284,6 +284,15 @@ def test_a_press_that_never_began_is_pressed_again(go, tmp_path, monkeypatch, cu
     assert did.count("press") == presses and "press press" not in " ".join(did)
 
 
+@pytest.mark.parametrize("hole, want", [((), False), (range(40, 70), None), (range(0, 30), None), (range(75, 101), None)])
+def test_only_a_whole_record_says_the_lift_was_not_driven(tmp_path, hole, want):
+    (tmp_path / "run").mkdir()
+    now = pg.time.monotonic_ns()
+    rows = [{"t": "state", "host_ns": now - (100 - i) * 10_000_000, "duty_e4": [0] * 4} for i in range(101) if i not in hole]
+    (tmp_path / "run" / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
+    assert pg.lift_driven(SimpleNamespace(runs_dir=str(tmp_path)), now - 1_000_000_000) is want
+
+
 def test_a_lift_that_cannot_be_is_said_before_anything_moves(tmp_path):
     (tmp_path / "live.jpg").write_text("x")
     a = SimpleNamespace(repo=str(REPO), looks=tmp_path, until="lift", lift_cm=22.0)

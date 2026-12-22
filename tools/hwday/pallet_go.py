@@ -414,11 +414,18 @@ class Go:
         return do[1]
 
 
+RECORD_GAP_S = 0.2  # the record is written as it comes; its end trails by a cycle or two
+
+
 def lift_driven(a, since_ns):
-    """Whether the board drove the lift since then, by the console's own record; None: the record does not say."""
-    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
-    rows = s.press_rows(found[0], since_ns, time.monotonic_ns()) if found else []
-    return any(m["duty_e4"][3] for m in rows) if rows else None
+    """Whether the board drove the lift since then, by the console's own record; None: the record does not say -- none,
+    or not the whole of that time (100 rows a second come; RECORD_GAP_S without one is a hole)."""
+    found, now = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime), time.monotonic_ns()
+    rows = s.press_rows(found[0], since_ns, now) if found else []
+    if any(m["duty_e4"][3] for m in rows):
+        return True
+    at = [since_ns, *(m["host_ns"] for m in rows), now]
+    return None if not rows or max(b - a for a, b in zip(at, at[1:], strict=False)) > RECORD_GAP_S * 1e9 else False
 
 
 async def raise_forks(c, st, a, go):
