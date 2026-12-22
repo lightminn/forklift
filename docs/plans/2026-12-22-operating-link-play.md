@@ -1,0 +1,128 @@
+# The measured steering play in the full autonomous run (2026-12-22)
+
+The bridge, the goto and the autonomous survey steer through the measured play table (`config/real/steer_link.yaml`).
+The full autonomous run (`real_run` / `real_loop`) still takes the motor's angle for the wheels': about half the asked
+left curvature. This plan puts the table there. The play is not repaired (user, 2026-12-22); it is compensated.
+
+Basis: two independent designs judged and joined by the lead's worker, then Codex's adversarial review of the result.
+The design file is kept locally (`data/jetson_check/2026-12-22/`); what is decided stands here.
+
+## Decided (lead, 2026-12-22)
+
+| | |
+|---|---|
+| last straight, first run | follows the SLAM through the table; a held motor angle is PR 6, after the HIL and the first record |
+| curvature limits | planner, travel and preview 0.300 (`reach_curvature` at 30 deg; 0.252 tried first), tracker 0.3616 |
+| motor angle | new targets within +-30 deg for now |
+| PR 6 after three failed tries | warns and follows the SLAM |
+
+No missing accuracy or evidence stops a start: it is warned and recorded. The basic stops stay as they are.
+
+## What the table gives
+
+| motor | up 1/m | down 1/m | with 15 % and 1 deg |
+|---:|---:|---:|---|
+| -30 deg | -0.643 | -0.634 | -0.787 .. -0.501 |
+| -9 deg | -0.215 | -0.090 | -0.275 .. -0.050 |
+| +28.2 deg | +0.362 | +0.362 | +0.278 .. +0.448 |
+| +30 deg | +0.388 | +0.388 | +0.300 .. +0.478 |
+
+0.3616 is asked at +28.2 deg or -16.5 / -19.9 deg, so +-30 deg does not cut it. A truck weaker than the table gives
+0.278 there: the tracker works that off as path error, `SteerPush` cannot (it only closes the motor's own error).
+
+## The pull requests
+
+**1. The model; no existing entry turns it on.** `plant/link_play.py` `LinkPlay` in the place of `RealKinematics.play`.
+
+- It **holds** a `LinkOdometry`; it does not inherit from it: that class keeps the wheel's angle in an attribute named
+  `wheel`, and the kinematics call `play.wheel(q)` (Codex P1-1).
+- One state. `motor_target`, `command_wheel` and `wheel_range` read it and change nothing. `undo` takes the last q back
+  with the wheel.
+- Outside: steering-map angles in rad, + left. Inside: the table's wheel angles, `tan(w) / L`, as the goto, the survey
+  and the MCU model read them. The table file's numbers are not converted again.
+- Before the first reading the middle of the band at the q asked about, not at 0. After a gap the wheel is kept and
+  `side_known` is false until the motor has turned past the band; the control goes on, the permit's width reads it.
+- `contact_known`, which the callers read as "use the estimate", is always true: else the first reading at -9 deg would give
+  the permit and the wheel speeds the motor's -0.241 1/m for the table's -0.152 (Codex r2 P1-A). The fixed model's
+  standing presteer and settling in do nothing here.
+- Past +30.9 and -31.5 deg the end slopes cross (at +35.7 deg, where the motor has been, by 0.04 deg; at -35 by 0.7). The
+  shared `SteerLink.step` then takes the down branch, inside the table's own uncertainty: it is left as it is, so that the
+  goto, the survey and the bridge do not change (Codex impl r1).
+- `wheel_range` gives every wheel the history allows, so a standing steer is not called done on the estimate alone.
+- An angle outside the steering map, or not finite, is invalid as today: never a straight wheel (P1-4). Its own test: an
+  unreadable angle asked through the table comes out invalid, not 0 (lead, 2026-12-22).
+- `core._real_play_applies`: true for a table (`getattr(play, "everywhere", False)`) except during a scene replan, which
+  the real loop does not reach. `core.real_play_gate`: false for a table before it reads `segment` or `condition`.
+  `real_loop._presteer_would_trip` skips `comp` for a table only.
+- Replay gate once (29 x 0 expected): the calls and requests with the play off.
+
+**2a. Assembly and record.** `--steer-link PATH` (none by default), read once, hashed, in the header; the limits; the table
+before `play_compensation` when both are given, with a warning. Each cycle records q, the wheel's estimate, `side_known`,
+the asked curvature, the motor target before and after the push, and what was sent with its number and time: today's
+record holds no steering angle beside the counts, so the first run could not be worked out again. Without a table no new
+key. Three places refuse or misread a table today (Codex r2): `real_autonomy` wants the four curvature limits equal
+(`curvature_caps_differ`; with a table: the three planning limits equal, the tracker's not below them), `real_run` reads
+`play.comp`, and `planning_margin_ratio` would try 0.269 first where 0.252 is meant (0.84 with a table). An operating run is not replayed from its record; the header is for the reading.
+
+**2b. What the first A run shares with B and C** (moved up from 5):
+
+- The permit's one arc stays; its outline width comes from how far `wheel_curvature_band` reaches from the estimate at
+  the worst motor angle, not from 15 % at full lock. By the existing rule `(s^2/2 + R s) dk` that is 31 mm from the middle
+  of the band (worst at -30 deg; 26 at -9) and 39 mm with the side unknown (at -9), against the file's 10 and the design's 18.
+  These are the empty truck at 0.15 m/s within +-30 deg; with the HIL's load 37 and 46, and at 0.18 m/s 46 and 54 with the
+  side unknown (Codex r2 P1-B). So the width is worked out for the speed the permit is asked at, the outline it is asked
+  with and the measured angle's whole range, not fixed at one number. Wider, warned,
+  never refused. If narrow places cost too much on the HIL, the width of the cycle's own angle is the next step.
+- The yaw and speed bounds of the scan placement: the real yaw limit is 0.081 rad/s at 0.15 m/s and the strong side of the
+  band gives 0.079 at -19.9 deg before the encoders' own error. How often scans are dropped is counted on the HIL.
+- `turn_bound` is given a motor angle by the bridge and a wheel angle by `odom_history`: the table is applied once.
+
+**3a. Standing until the motor is there** (on `fix/operating-low-speed-start`). Over 6 deg off: stand, 3 s by its own
+clock (`SteerPush.as_is` never comes over 6 deg and starts again when the target moves), then go with a warning, not
+again for the same target. Today the request is made
+after `follow()`, so the stand is handed from the tick before and this tick's stall is taken back, each with a test
+(Codex r2). Decided before `follow()` judges the stall, wheels and `command_speed` 0, the lift held.
+
+**3b. The push, sent.** Once a cycle, after every `_redrive`, on `RealDrive.steering_rad` alone; wheel speeds and
+curvature keep the unpushed angle, and the sent and the slewed angle are kept apart. No new push on the `hand` frame, a
+steering hold, an invalid reading or while the axis watch is handed over: the watch trips at 1.15 deg (P1-3). A hold keeps
+an angle past 30 deg as it is; the +-30 deg cut is for new targets. The axis watch and its limit do not change.
+
+**4. HIL.** The MCU model with its `--steer-link`, friction with and without, the table 15 % weak and strong and 1 deg off.
+The scans and the forks'
+error come from a pose integrated from the MCU model's own wheel, as `tests/integration/mock_day/world.py` does: today's HIL
+draws the scans from the loop's odometry, so a wrong estimate would move the world with it (Codex r2 P1-D). The run counts only when `docking_follows_slam()` was active in the last straight. Judged: fork side error at the insert,
+standing time, share in creep, dropped scans, watch trips, reversals per metre, and the cycles the permit holds with the
+wider outline against today's, counted for the aisle and for the last straight before the pallet (lead, 2026-12-22). The model's wheels share one speed and its
+current is 0, so the per-wheel stall and current tests stay separate. The launcher line for the truck comes after this.
+
+**5. B and C bounds from the table.** `_b_stop_model` assumes the old AUTO angle range (0.589 against the table's 0.787 1/m
+at -30 deg); `_c_envelope` needs the sent angle in `Frame.steering`. Before any B or C mission.
+
+**6. The held straight**, off by default.
+
+## Tests the first run needs
+
+First reading at -9 deg, a gap, an old state and a change of side; a start at +35.7 deg back into +-30; +-0.3616 with a
+weak and a strong table; the motor 5 deg short (it drives, but creep makes 0.06 m/s 0.015: the time counts), over 6 deg
+short, and closing slowly for 3 s; a push left when a snapshot wait or the `hand` frame begins; scans placed with and
+without the table; the permit's width loaded and empty.
+
+## Beside this plan
+
+In front of an obstacle a standing truck's reverse start can be held by the forward permit, because the encoders' speed
+bound allows both directions. The goto's stalls on the HIL, with either table, look like this; the reason is being recorded. `MissionCore._direction_limits` has the same
+rule, so the operating run can meet it where the obstacle is in the forward stop arc (not where only the path ends). The
+console's session has the bridge's fix; the core gets its own test and change.
+
+## Review
+
+- Codex, adversarial (2026-12-22): four P1 and the P2s above, all taken except one half of P1-4: `finalize` was read as
+  keeping the speed when the curvature is unknown, but it returns 0 (`kinematics.py`, the `k is None` branch). The table's
+  numbers, the name clash and the 26 and 39 mm were worked out again here before they were taken (the worst from the middle is 31).
+- Codex r2 (2026-12-22): PR 1 may start, with `contact_known` settled as above; three P1 and two P2 for PRs 2a, 2b, 3a and 4,
+  written into them. It agreed on `finalize`.
+- Codex on PR 1's code, r1 (2026-12-22): two P2, both taken (`wheel_range`; the change to the shared step taken back), one
+  P3 (an old invalid reading's undo). It also notes that a lift without an explicit hold steers the wheels to straight
+  through the table (motor about +3.2 deg from 0), as it steers the motor to 0 today: watched on PR 4's HIL.
+- Codex on PR 1's code, r2 (2026-12-22): no new P1 or P2.

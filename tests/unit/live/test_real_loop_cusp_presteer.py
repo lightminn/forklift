@@ -5,6 +5,7 @@ until the wheel is within the threshold of the tracker's current target or 10 s 
 leg then goes on as today). The rig's fake MCU sets its steering to each DRIVE's at once, so a cusp's steering error is
 put in by the measured angle at the leg switch."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,9 @@ from test_real_loop_stop_replan import ENDED, ON, drives_since, run_until, warni
 
 from forklift_core.live import real_cusp
 from forklift_core.mcu_link.messages import Drive
+from forklift_core.plant import steer_link
+from forklift_core.plant.kinematics import RealKinematics
+from forklift_core.plant.real_vehicle import load_real_vehicle
 
 PRESTEER = {"real_cusp_presteer": True}
 Q_OFF = 0.4  # the measured steering at the cusp, the new leg's target straight (0)
@@ -324,6 +328,19 @@ def test_a_short_wait_on_the_steered_leg_with_the_steering_kept_rolls_on_as_befo
     k = len(r.transport.sent)
     r.tick()
     assert moving(drives_since(r, k))
+
+
+def test_the_trip_check_reads_the_measured_tables_motor_target():
+    """docs/plans/2026-12-22-operating-link-play.md 1: no settle-in to follow, no ``comp`` to read."""
+    r = cusp_rig(PRESTEER)
+    vehicle = load_real_vehicle(Path(__file__).resolve().parents[3] / "config/real/vehicle.yaml")
+    kin = r.loop.kin = RealKinematics(vehicle, link=steer_link.load(use="loose"))
+    kin.play.measured(0.0)
+    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001
+    motor = kin.play.motor_target(vehicle.steering.angle(0.1), 0.0)
+    for q0, trips in ((motor, False), (motor - 0.03, True)):
+        r.loop._axis = {"h0": 0.0, "q0": q0, "end_pending": False}  # noqa: SLF001
+        assert r.loop._presteer_would_trip(0.1) is trips  # noqa: SLF001
 
 
 def test_the_trip_check_follows_the_play_settle_in_outside_the_auto_angles():
