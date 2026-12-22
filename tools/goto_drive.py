@@ -811,7 +811,8 @@ class GotoClient:
         look_path0 = self.belief.path_m
         last_leg_end, warning = None, None
         live = getattr(self, "live", None) if live_wanted(self.args) else None
-        rec.update(live_fix=live is not None, live_ready=live is not None and live.off is None and live.matcher.ready, began_s=time.monotonic(), stands=0)
+        rec.update(live_fix=live is not None,
+                   live_ready=live is not None and live.off is None and live.matcher.ready, began_s=time.monotonic(), stands=0)
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
             st = await self.look_again("goal")

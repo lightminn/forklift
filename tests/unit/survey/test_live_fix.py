@@ -144,17 +144,19 @@ def test_a_large_correction_that_does_not_come_again_is_forgotten():
     assert [r["taken"] for r in d.fix.rows] == ["waits", "yes", "waits", "waits", "yes"]
 
 
-@pytest.mark.parametrize(("pull", "silent"), [((0.0, 0.02, math.radians(0.4)), False),
-                                              ((0.0, 0.02, math.radians(0.4)), True)])
-def test_matches_that_pull_the_same_way_stand_the_truck_where_a_look_can_still_bring_it_back(pull, silent):
+@pytest.mark.parametrize("then", ["matches", "silent", "dead"])
+def test_matches_that_pull_the_same_way_stand_the_truck_where_a_look_can_still_bring_it_back(then):
     """Codex r1-r3: 0.04 m to the same side a second was followed 0.58 m off in 6 m, and on without an end; with 0.4 deg
     too the place went on out by itself, 0.84 m by the next stand."""
-    d = Drive(pull)
+    d = Drive((0.0, 0.02, math.radians(0.4)))
     while not (d.said and "look" in d.said[-1]):
         d.run(0.05)
         assert d.t < 300.0
-        if silent and any(r["taken"] == "far_from_look" for r in d.fix.rows):
-            d.m.say = None  # and no match after the first one refused (Codex r4: 0.69 m by the 2.5 m stand)
+        if any(r["taken"] == "far_from_look" for r in d.fix.rows):  # Codex r4, r5: 0.69 m by the 2.5 m stand
+            if then == "silent":
+                d.m.say = None
+            elif then == "dead":
+                d.m.poll = _gone
     assert d.said[-1] == {"look": "far_from_look"}
     b, w = StandingMatchConfig(), d.wheel()
     d_m, d_rad = lf.apart(compose(d.corr, w[:3]), w[:3])  # the encoders' place, the truth here
@@ -166,6 +168,42 @@ def test_matches_that_pull_the_same_way_stand_the_truck_where_a_look_can_still_b
 def test_matches_that_pull_the_place_alone_the_same_way_are_not_followed_past_the_limit(pull):
     d = Drive((0.0, pull, 0.0)).run(120.0)
     assert 0.3 < d.corr[1] <= lf.FAR_M and not any("look" in g for g in d.said)
+
+
+def _gone():
+    raise EOFError
+
+
+def test_a_refused_look_at_that_place_does_not_stand_the_truck_again_before_it_drove_on():
+    """Codex r5 P2: the next leg ended where it began, and three such stands were lost."""
+    d = Drive((0.0, 0.02, math.radians(0.4)))
+    while not (d.said and "look" in d.said[-1]):
+        d.run(0.05)
+    at, d.m.say = d.wheel()[4], None
+    d.fix.drop()  # refused: the leg over, no new look
+    d.said.clear()
+    d.run(0.5)
+    assert d.said == []
+    while not d.said:
+        d.run(0.05)
+    assert d.said == [{"look": "far_from_look"}] and d.wheel()[4] - at >= lf.FAR_AGAIN_M
+
+
+def test_a_correction_the_truck_does_not_drive_by_is_not_recorded_as_taken():
+    """Codex r5 P2: 0.47 m and 6 deg off, a match at 0.499 m answered 0.8 s late: over the limit by then."""
+    d = Drive()
+    d.t = 125.0
+    d.corr = (0.0 + 5.0 - 5.0 * math.cos(math.radians(6.0)), 0.47 - 5.0 * math.sin(math.radians(6.0)), math.radians(6.0))
+    d.fix.trail = lf.WheelTrail()
+    d.fix._look = (ZERO, 0, 0.0)
+    d.m.say, before = None, d.fix._since
+    d.run(0.95)
+    d.m.say = lambda b: (b[0], 0.499, math.radians(6.0))
+    kept = d.corr
+    d.run(0.05)
+    assert [r["taken"] for r in d.fix.rows] == ["far_from_look"] and d.fix.rows[0]["late_s"] >= 0.7
+    assert d.fix.rows[0]["from_look_m"] < lf.FAR_M  # the match itself was within it
+    assert d.corr == kept and d.fix._since == before and not any("corr" in g for g in d.said)
 
 
 def test_matches_far_from_the_look_do_not_stand_the_truck_by_themselves():
