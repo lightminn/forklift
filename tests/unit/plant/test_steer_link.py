@@ -18,7 +18,7 @@ STOOD = [(-0.44, -0.63), (0.26, -0.66), (9.05, 3.72), (-8.70, -4.70), (8.79, 3.5
 
 
 def test_the_file_loads_and_keeps_up_below_down_over_the_mechanism():
-    link = sl.load()
+    link = sl.load(use="loose")
     for q in np.radians(np.linspace(-30.3, 30.3, 121)):
         assert link.branch(0, q) <= link.branch(1, q) + 1e-12
     assert link.measured_q["up"] == pytest.approx((math.radians(-9.20), math.radians(15.29)))
@@ -30,20 +30,20 @@ def test_the_file_loads_and_keeps_up_below_down_over_the_mechanism():
 def test_each_approached_roll_lies_on_its_branch(kth, side, wheel):
     """Within 0.9 deg: two rolls at the same approach were averaged into one point, and those pairs differ by up to
     1.5 deg (-9.58/-9.26 and -8.88/-7.75)."""
-    link = sl.load()
+    link = sl.load(use="loose")
     got = math.degrees(link.branch(0 if side == "below" else 1, math.radians(kth)))
     assert got == pytest.approx(wheel, abs=0.9)
 
 
 @pytest.mark.parametrize("kth,wheel", STOOD)
 def test_each_stood_roll_lies_between_the_branches(kth, wheel):
-    link = sl.load()
+    link = sl.load(use="loose")
     q = math.radians(kth)
     assert math.degrees(link.branch(0, q)) - 0.3 <= wheel <= math.degrees(link.branch(1, q)) + 0.3
 
 
 def test_the_operator_holds_inside_the_band_and_follows_the_branch_outside():
-    link = sl.load()
+    link = sl.load(use="loose")
     w = link.branch(1, 0.0)
     assert link.step(w, math.radians(1.0)) == w  # up 1 deg from straight: inside the band, the wheel stays
     w = link.step(w, math.radians(12.0))
@@ -52,7 +52,7 @@ def test_the_operator_holds_inside_the_band_and_follows_the_branch_outside():
 
 
 def test_model_arg_is_the_mcu_models_two_tables_in_rad():
-    link = sl.load()
+    link = sl.load(use="loose")
     up, down = link.model_arg().split("/")
     pts = [tuple(map(float, p.split(":"))) for p in up.split(",")]
     assert len(pts) == len(link.up) and pts[0] == pytest.approx(tuple(link.up[0]), abs=1e-6)
@@ -92,7 +92,7 @@ def test_a_crossing_between_any_samples_refuses():
 
 
 def test_reach_curvature_is_the_weaker_side_shrunk_by_the_uncertainty():
-    link = sl.load()
+    link = sl.load(use="loose")
     q = math.radians(15.0)
     left = link.branch(0, q)  # 6.3 deg on the up branch: the weaker side
     want = math.tan(left * 0.85 - math.radians(1.0)) / 0.66
@@ -101,7 +101,7 @@ def test_reach_curvature_is_the_weaker_side_shrunk_by_the_uncertainty():
 
 
 def test_inverse_gives_the_motor_angle_back_on_each_branch():
-    link = sl.load()
+    link = sl.load(use="loose")
     for b, pts in ((0, link.up), (1, link.down)):
         for q in np.radians([-20.0, -9.0, 0.0, 9.0, 14.0, 25.0]):
             assert sl.inverse(pts, link.branch(b, q)) == pytest.approx(q, abs=1e-9)
@@ -111,7 +111,7 @@ def test_inverse_gives_the_motor_angle_back_on_each_branch():
 def test_the_client_steer_holds_inside_the_band_and_takes_the_branch_it_turns_on():
     """Drive-to-spot D3: the client's own wheel estimate on the measured motor angle; a wanted curvature above it is
     reached on the up branch, below it on the down branch; one already held keeps the motor where it is."""
-    link = sl.load()
+    link = sl.load(use="loose")
     c = sl.ClientSteer(link, wheelbase_m=0.66, q_max_rad=math.radians(30.0))
     c.observe(0.0)
     w0 = c.wheel
@@ -131,7 +131,7 @@ def test_the_client_steer_holds_inside_the_band_and_takes_the_branch_it_turns_on
 def test_the_wheel_band_covers_both_branches_and_the_uncertainty():
     """Codex BC r1 P1-4: the strict permit's arcs cover the wheels both branches allow at q, widened by the table's
     uncertainty -- at 15.29 deg the band holds 0.172-0.191 1/m (both branches) and more, well under the motor's."""
-    link = sl.load()
+    link = sl.load(use="loose")
     q = math.radians(15.29)
     lo, hi = sl.wheel_curvature_band(link, q, 0.66)
     for b in (0, 1):
@@ -143,9 +143,10 @@ def test_the_wheel_band_covers_both_branches_and_the_uncertainty():
 def test_one_line_turns_the_table_to_a_rigid_link(tmp_path):
     """After the repair ``use: rigid``: straight on is motor 0 from either side and the wheel is the motor's angle."""
     text = sl.DEFAULT_PATH.read_text()
-    assert text.count("\nuse: loose") == 1 and sl.load().label == "수리 전 12-21"
+    line = next(ln for ln in text.splitlines() if ln.startswith("use:"))  # whichever is in use now
+    assert sl.load(use="loose").label == "수리 전 12-21"
     p = tmp_path / "steer_link.yaml"
-    p.write_text(text.replace("\nuse: loose", "\nuse: rigid"))
+    p.write_text(text.replace(line, "use: rigid"))
     link = sl.load(p)
     assert link.label == "유격 없음" and sl.load(p, use="loose").label == "수리 전 12-21"
     for start in (-5.3, 0.0, 8.0):
@@ -154,6 +155,6 @@ def test_one_line_turns_the_table_to_a_rigid_link(tmp_path):
         assert c.motor_for(0.0) == pytest.approx(0.0, abs=1e-9)
         assert c.motor_for(0.3) == pytest.approx(math.atan(0.3 * 0.66))
         assert not c.estimate_only(math.radians(20.0))
-    p.write_text(text.replace("\nuse: loose", "\nuse: fixed"))
+    p.write_text(text.replace(line, "use: fixed"))
     with pytest.raises(ValueError):
         sl.load(p)

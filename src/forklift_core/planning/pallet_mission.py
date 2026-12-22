@@ -40,6 +40,7 @@ from .hybrid_astar import (
     first_step_free,
     obstacle_heuristic_field,
     plan_hybrid_astar,
+    reconnect,
 )
 
 DEFAULT_TRANSPORT_CLEARANCE_M = 0.10
@@ -244,6 +245,24 @@ def _search(
     closed = []  # configs whose queue closed (no_path), budget aside
 
     attempts_config = []
+    # the last search's nodes for the denser intervals after it: (its config, its nodes, its result, the intervals tried)
+    kept = None
+
+    def again(attempt_config, extra):
+        """The search, or its answer off the kept nodes where only the interval differs (``hybrid_astar.reconnect``)."""
+        nonlocal kept
+        if kept is not None and kept[1] and attempt_config.shot_cap_m is None and replace(
+                attempt_config, analytic_expansion_interval=kept[0].analytic_expansion_interval) == kept[0]:
+            result = reconnect(kept[1], kept[2], kept[3], goal, obstacles, footprint, bounds, attempt_config, **extra)
+            kept[3].append(attempt_config.analytic_expansion_interval)
+            return result
+        first = kept is None or len(kept[1]) == 1  # 1: a boxed start, searched again at a finer collision step
+        trail = [] if first else None
+        result = plan_hybrid_astar(start, goal, obstacles, footprint, bounds, attempt_config, **extra,
+                                   **({"trail": trail} if first else {}))
+        if first and trail and result.status in _RETRIED_STATUSES:
+            kept = (attempt_config, trail, result, [attempt_config.analytic_expansion_interval])
+        return result
 
     def attempt(attempt_config, own_deadline=None):
         attempts_config.append(attempt_config)
@@ -253,9 +272,7 @@ def _search(
             extra["deadline"] = own_deadline
         elif deadline is not None:
             extra["deadline"] = deadline
-        result = plan_hybrid_astar(
-            start, goal, obstacles, footprint, bounds, attempt_config, **extra
-        )
+        result = again(attempt_config, extra)
         attempts.append(
             (
                 attempt_config.analytic_expansion_interval,
@@ -2207,6 +2224,7 @@ def plan_transport(
     return_start_backoff_boxed: bool = False,
     transport_travel_config: PlannerConfig | None = None,
     stage_occupancy: dict | None = None,
+    legs_of: MissionPlan | None = None,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
 
@@ -2248,6 +2266,9 @@ def plan_transport(
     lifted target's returns only): keys from STAGE_GRID_KEYS -- "approach" (the
     search), "approach_straight", "insert", "extract", "later" (transport,
     withdraw, return). None, or a missing key, keeps that stage's grid as above.
+    legs_of: a plan of the same call but for geometry.alignment_straight_m, whose
+    legs after the approach are taken as they are: that straight ends where the
+    approach does and enters none of them, so only the approach is planned.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
@@ -2336,6 +2357,8 @@ def plan_transport(
     if not approach_tail.success:
         return _failed("approach", approach_tail)
     approach = _append_straight(approach, approach_tail)
+    if legs_of is not None:
+        return replace(legs_of, approach=approach)
     # On a grid (priority-5 D3) the marks are already swollen by the placement
     # error, so the docking straights keep the approach's clearance instead of
     # adding the full one on top (L3c seed 4: a prop 0.5 m beside the insert

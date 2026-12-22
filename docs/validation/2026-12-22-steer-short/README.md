@@ -7,7 +7,7 @@
 - The goto client drove only within 1° (three gates: `leg_state`, the tour driver's 0.05 1/m, `SteerSettle`), so it would
   not have started. `forklift_core/plant/steer_push.py` asks past the angle by what is missing (at most 6°), takes that
   back once the wheels roll, and after 3 s without movement lets the leg drive as the motor stands, up to 6° off.
-- `rolling.py`, the same logs with the wheels rolling (54 stretches of a steady command): 0° ended within 1.2° each time,
+- `rolling.py`, the same logs with the wheels rolling (55 stretches of a steady command): 0° ended within 1.2° each time,
   also from 3.3° short; ±9° mostly within 0.7°; the worst after 5 s and more were 2.4–2.8° off, after 1–2 s 3.7°.
 - Not known: whether the truck's motor follows a push while standing. The hardware-day tools pushed while rolling.
 
