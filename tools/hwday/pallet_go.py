@@ -68,7 +68,11 @@ class Leg(ir.Drive):
         self.go, self.steer_at, self.amps, self.apart = go, steer_at, go.amps, 0.20
         self.watch, self.closing, self.was, self.went = None, False, None, 0.0
         self.roll_out, self.stopping = ROLL_OUT_M, False
-        self.broke, self.touching = 0.0, 0  # m/s: the most asked until the wheels first turned; pushes made at the pallet
+        self.fresh()
+        self.touching = 0  # pushes made at the pallet
+
+    def fresh(self):
+        self.begun, self.broke = False, 0.0  # the wheels have turned; m/s: the most asked until they first did
 
     def begin(self):
         super().begin()
@@ -90,16 +94,17 @@ class Leg(ir.Drive):
         self.c.check()
         self.stopping = want <= 0.0
         self.see(self.c.q())  # before the command: nothing more is driven on what the watch refuses
-        if self.at_pallet() == "in" and (self.loose or self.pushes):  # on into it: never more than it took to start
+        if self.at_pallet() == "in" and self.begun:  # on into it: never more than it took to start
             cmd_max = min(d.CMD_MAX if cmd_max is None else cmd_max, max(self.broke, d.V))
         s_m = await super().tick(0.0 if self.closing else want, deg, cmd_max)
-        if not self.started and not self.pushes:
+        self.begun = self.begun or self.loose  # a start after the bridge's own stop is held to the first one's too
+        if not self.begun:
             self.broke = max(self.broke, self.cmd)
         return s_m
 
     def at_pallet(self):
-        """"in": going on with the tips within TOUCH_M of the face or past it; "out": coming back with the blades in; None."""
-        tip = self.go.shape.tip(self.go.pose)
+        """"in": going on with a tip within TOUCH_M of the face or past it; "out": coming back with a blade in; None."""
+        tip = self.go.shape.nearer_tip(self.go.pose)
         return "in" if self.way > 0 and tip < TOUCH_M else "out" if self.way < 0 and tip < 0.0 else None
 
     def may_push(self):
@@ -108,8 +113,7 @@ class Leg(ir.Drive):
         if at is None:
             return super().may_push()
         if at == "out":
-            self.go.out_pushes += 1
-            return self.go.out_pushes <= 1
+            return pushed_out(self.go.a) <= 1
         self.touching += 1
         return self.touching <= 1
 
@@ -118,6 +122,7 @@ class Leg(ir.Drive):
         if at == "in":
             return Stood(why)
         if at == "out":  # nothing here tells whether the pallet comes along
+            pushed_out(self.go.a, over=True)
             return End(f"포크를 빼는 중 다시 밀어도 바퀴가 섬 — 팔레트가 딸려 오는지, 걸린 것이 있는지 사람이 봅니다 ({why})")
         return super().stands(why)
 
@@ -139,6 +144,21 @@ class Leg(ir.Drive):
         speed comes down at ACC and the real one with it, in the same time also where it is not the wanted one."""
         v = abs(self.c.speed())
         return v * (time.monotonic() - self.c.made_at()) + v * self.v / (2 * d.ACC)
+
+
+def pushed_out(a, *, over=False):
+    """One more push on this way out of the pallet: how many now, those before a restart by itself included
+    (pallet_round.py begins each stage without any). ``over``: that way out has ended."""
+    path = a.looks / "out_pushes.json"
+    if over:
+        path.unlink(missing_ok=True)
+        return 0
+    try:
+        n = int(json.loads(path.read_text()))
+    except (OSError, ValueError, TypeError):
+        n = 0
+    path.write_text(str(n + 1))
+    return n + 1
 
 
 def shape_of(look, pa):
@@ -392,7 +412,6 @@ class Go:
         self.looked_at = c.counts()  # where the last look was taken
         self.amps = ir.Amps(Path(a.runs_dir))
         self.hold_cmd = None  # deg: the command the steering stands on
-        self.out_pushes = 0  # on this way out of the pallet
 
     # ---------------------------------------------------------------- what is measured
     def see(self, q):
@@ -501,7 +520,7 @@ class Go:
     async def back_out(self):
         """Straight back to the stand; the steering that jumped (3.3 deg in 0.15 s on the truck, 2026-12-22) is brought back
         standing and it goes on, so often, unless the room beside the blades closes."""
-        x1, self.out_pushes = -(self.pa.STAND_TIP_M + self.shape.axle_tip), 0
+        x1 = -(self.pa.STAND_TIP_M + self.shape.axle_tip)
         for _ in range(JUMPS + 1):
             at = self.hold_cmd
             if abs(math.degrees(self.c.q()) - at) > ir.STEER_ROLL * 0.6:
@@ -511,7 +530,10 @@ class Go:
             how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, self.pa.WayOut(self.shape, self.watch.least))
             if how != "steer" or self.shape.tip(self.pose) > 0.0:
                 break
-        return how == "arrived" or how != "closing" and self.shape.tip(self.pose) > 0.0
+        out = how == "arrived" or how != "closing" and self.shape.tip(self.pose) > 0.0
+        if out:
+            pushed_out(self.a, over=True)
+        return out
 
     async def shift(self, m):
         x0, leg = self.pose[0], None
@@ -520,7 +542,8 @@ class Go:
         leg = Leg(self, f"다시 보려고 {m:+.2f} m", abs(m))
         cmd, q = await leg.aimed(0.0)
         leg.steer_at = q
-        await self.roll(leg, cmd, 1 if m > 0.0 else -1, lambda p, on: abs(p[0] - x0) + on >= abs(m))
+        if await self.roll(leg, cmd, 1 if m > 0.0 else -1, lambda p, on: abs(p[0] - x0) + on >= abs(m)) == "stood":
+            await self.shift(-self.pa.BACK_M)
 
     async def follow(self, plan):
         from forklift_core.plant.steer_push import SteerPush
@@ -549,6 +572,7 @@ class Go:
                     else:
                         leg.way, leg.loose = way, False
                         leg.again()
+                        leg.fresh()
                 cmd = math.degrees(push.step(now, motor, q, want != 0.0 or abs(v) > 0.02))
                 await leg.tick(abs(want), max(-Q_MAX_DEG, min(Q_MAX_DEG, cmd)))
             await leg.halt(math.degrees(q), 0.5)

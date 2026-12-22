@@ -118,6 +118,7 @@ def go_on(path, r, a, run=child):
             r["done"].append(stage)
             keep(path, r)
             break
+        (a.looks / "out_pushes.json").unlink(missing_ok=True)  # pallet_go.pushed_out: a new call, somebody has looked
         while True:
             r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where the drive to it found it on the map
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]

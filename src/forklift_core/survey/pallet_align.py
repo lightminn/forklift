@@ -61,6 +61,10 @@ class Shape:
         """The tips' mean to the face (negative: behind it)."""
         return -(p[0] + self.axle_tip * math.cos(p[2]))
 
+    def nearer_tip(self, p) -> float:
+        """The nearer blade's tip to the face (negative: behind it)."""
+        return self.tip(p) - max(-at * math.sin(p[2]) for at in self.blades_at)
+
     def lens(self, p) -> float:
         return -(p[0] + self.axle_lens * math.cos(p[2]))
 
@@ -224,6 +228,8 @@ class Loop:
         return self.shape.way_in_gap(p) >= (self.gap_near if goal < 0.0 and self.near else self.gap_go)
 
     def drove(self, how: str):
+        if how == "stood":  # at the pallet: off it before it is looked at anew
+            return "shift", -BACK_M
         if not how.startswith("no_path"):
             return ("look",)
         self.no_paths += 1
@@ -236,14 +242,14 @@ class Loop:
         if how in ("play", "moved") or goal > 0.0 and how in ("over", "steer"):
             self.outs += 1
             return ("end", "play" if how == "play" else "rounds") if self.outs > self.rounds else ("look",)
-        if how == "closing" or how == "stood" and goal > 0.0:
+        if how in ("closing", "stood"):  # stood: however deep, a blade may touch
             self.outs += 1
             return ("back",)
         if goal > 0.0:
             return ("look",)
         if p[0] + self.shape.axle_tip >= self.shape.insert - SHORT_M:
             return "end", "in"  # however the leg ended: the forks are as deep as they were to go
-        if how in ("over", "steer", "stood"):
+        if how in ("over", "steer"):
             self.outs += 1
             return ("back",)
         return "end", f"short:{how}"

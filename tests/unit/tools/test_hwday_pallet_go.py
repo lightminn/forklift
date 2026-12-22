@@ -763,17 +763,8 @@ class Rolling(pg.d.Client):
     (-0.27, -1, 0.05, 9.0, "person", 0.22),
 ])
 def test_wheels_that_stand_at_the_pallet_are_not_pushed_into_it(go, monkeypatch, tip, way, at, need, ends, most):
-    monkeypatch.setattr(pg.d, "SEND_S", 0.01)
-    monkeypatch.setattr(pg.d, "ACC", 0.5)
-    monkeypatch.setattr(pg.d, "BLIND_START_M", 0.15)
-    monkeypatch.setattr(pg.d, "BLIND_ROLL_M", 0.05)
-    monkeypatch.setattr(pg.d, "V", 0.10)
-    monkeypatch.setattr(pg.d, "CMD_MAX", 0.22)
-    c = go.c = Rolling(at, need, 0.05 if need < 1.0 else 9.0)
-    go.pose, go.last, go.st = (-(tip + go.shape.axle_tip), 0.0, 0.0), c.counts(), SimpleNamespace(ratio=lambda deg: 0.0)
-    leg = pg.Leg(go, "x", 0.40)
-    x1 = go.pose[0] + way * 0.38
-    monkeypatch.setattr(leg, "bend", lambda: 0.0)
+    leg = rolling(go, monkeypatch, tip, way, at, need, 0.05 if need < 1.0 else 9.0)
+    c, x1 = go.c, go.pose[0] + way * 0.38
 
     def run():
         return asyncio.run(go.roll(leg, 0.0, way, (lambda p, on: p[0] + on >= x1) if way > 0 else lambda p, on: p[0] - on <= x1))
@@ -790,7 +781,54 @@ def test_wheels_that_stand_at_the_pallet_are_not_pushed_into_it(go, monkeypatch,
         assert abs(c.x) <= at + 0.003
 
 
-@pytest.mark.parametrize("goal, tip", [(0.13, 0.17), (-0.275, -0.08)])
+def rolling(go, monkeypatch, tip, way, at, need, length=9.0, yaw=0.0):
+    for k, v in {"SEND_S": 0.01, "ACC": 0.5, "BLIND_START_M": 0.15, "BLIND_ROLL_M": 0.05, "V": 0.10, "CMD_MAX": 0.22}.items():
+        monkeypatch.setattr(pg.d, k, v)
+    go.c = Rolling(at, need, length)
+    go.pose, go.last, go.st = (-(tip + go.shape.axle_tip), 0.0, yaw), go.c.counts(), SimpleNamespace(ratio=lambda deg: 0.0)
+    leg = pg.Leg(go, "x", 0.40)
+    leg.bend, leg.way = lambda: 0.0, way
+    return leg
+
+
+def test_a_way_out_begun_again_by_itself_has_no_new_push(go, monkeypatch):
+    """The push used, then the program ended by a late state: pallet_round.py begins the way out again."""
+    for n in (0, 1):
+        leg = rolling(go, monkeypatch, -0.27, -1, 0.05, 9.0)
+        assert leg.may_push() is (n == 0)
+    leg.stands("x")  # a person's from here
+    assert rolling(go, monkeypatch, -0.27, -1, 0.05, 9.0).may_push()
+
+
+@pytest.mark.parametrize("way, tip, at", [(-1, 0.004, "out"), (-1, 0.02, None), (1, 0.205, "in"), (1, 0.22, None)])
+def test_the_nearer_blade_says_whether_it_is_at_the_pallet(go, monkeypatch, way, tip, at):
+    leg = rolling(go, monkeypatch, 0.0, way, 9.0, 0.0)
+    for yaw in (math.radians(5.0), -math.radians(5.0)):
+        go.pose = (-tip - go.shape.axle_tip * math.cos(yaw), 0.0, yaw)
+        assert leg.at_pallet() == at
+
+
+def test_a_start_after_the_bridges_own_stop_is_held_to_the_first_starts_push(go, monkeypatch):
+    leg = rolling(go, monkeypatch, 0.13, 1, 0.08, 9.0)
+
+    async def drive():
+        leg.begin()
+        while go.c.x < 0.075:
+            await leg.tick(pg.d.V, 0.0)
+        leg.again()  # as drive_run does for a stop the bridge made
+        go.c.sent.clear()
+        with pytest.raises(pg.Stood):
+            while True:
+                await leg.tick(pg.d.V, 0.0)
+    asyncio.run(drive())
+    assert max(v for _, v in go.c.sent) <= max(leg.broke, pg.d.V) + 1e-9 < 0.12
+
+
+def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):
+    assert go.loop.drove("stood") == ("shift", -go.pa.BACK_M)
+
+
+@pytest.mark.parametrize("goal, tip", [(0.13, 0.17), (-0.275, -0.08), (-0.275, -0.23)])
 def test_a_way_in_that_stood_is_left_and_looked_at_anew(go, goal, tip):
     assert go.loop.went_in("stood", (-(tip + go.shape.axle_tip), 0.0, 0.0), goal) == ("back",) and go.loop.outs == 1
     assert go.loop.backed(True) == ("look",)
