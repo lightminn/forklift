@@ -487,17 +487,29 @@ def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monke
     no reverse ever went out (stalled)."""
     x = NOSE_M + gap_m
     monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, (x, x + 0.4, -1.0, -0.40)])
+    from forklift_core.live import real_teleop as rt
+
+    judge, let_go = rt.output_direction_check, []
+
+    def judged(limit_fn, speed, requested_mps, output_mps, commanded_mps, *, from_stand=False):
+        out, why = judge(limit_fn, speed, requested_mps, output_mps, commanded_mps, from_stand=from_stand)
+        if from_stand and out < 0.0 and len(speed.directions) > 1:
+            let_go.append((round(limit_fn(1, speed.bound_mps)[0], 4), round(speed.bound_mps, 4)))  # what the way ahead allows
+        return out, why
+
+    monkeypatch.setattr(rt, "output_direction_check", judged)
     a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), real=True, view="round")
     recs = a["r"].recs
     cuts = [rec["direction_cut"] for rec in recs if rec.get("direction_cut")]
-    first = next((i for i, rec in enumerate(recs) if ((rec.get("applied") or {}).get("speed_mps") or 0.0) < 0.0), None)
+    held = [q for q in let_go if q[0] < q[1]]  # reverse sent where the way ahead would have cut it
     told = {"gap_m": gap_m, "ended": (a["page"].get("view") or {}).get("ended"), "cuts": len(cuts),
-            "from_stand": sum(bool(rec.get("from_stand")) for rec in recs), "truth": a["truth"], "timing": a["timing"],
+            "let_go": len(let_go), "held_before": len(held), "examples": held[:3], "truth": a["truth"], "timing": a["timing"],
             "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None}
     print(json.dumps(told, default=str))
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
     assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
-    assert first is not None, told
+    assert not cuts and let_go, told
+    assert held or gap_m > 0.40, told
     assert _touched(a["truth_path"]) is None, told
     assert told["ended"] and told["ended"]["end"] == "arrived", told
     target = a["page"]["snap"]["pose"]

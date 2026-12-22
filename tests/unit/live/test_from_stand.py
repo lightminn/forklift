@@ -10,6 +10,7 @@ from test_teleop_bridge_cycle import PARAMS, VEH
 from test_teleop_bridge_degrade import DegradeMcu, armed, drig
 
 from forklift_core.live import real_teleop as rt
+from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.safety.truth_access import SafetySpeed
 
 BACK = {"speed_ratio": -1.0, "curvature_ratio": 0.0}
@@ -65,53 +66,85 @@ def test_a_reading_or_a_command_the_other_way_is_asked_whatever_the_stand():
 
 
 # --- the counts' track --------------------------------------------------------------------------------------------
-def sample(left_m, right_m, boot=7):
-    return SimpleNamespace(state=SimpleNamespace(boot_id=boot, wheel_count_left=int(left_m * COUNTS_PER_M),
-                                                 wheel_count_right=int(right_m * COUNTS_PER_M)))
+class Wheels:
+    """``FromStand`` fed STATEs 10 ms apart, the wheels at given places (m)."""
 
+    def __init__(self):
+        self.f, self.t_us, self.st = rt.FromStand(PARAMS), 0, None
+        self.to(0.0)
 
-def feed(t, d, *moves, standing=False, gen=1, commanded=0.0, boot=7):
-    out = None
-    for m in moves:
-        out = t.ok(d, new_samples=[sample(*(m if isinstance(m, tuple) else (m, m)), boot=boot)], rx=0,
-                   standing=standing, arm_gen=gen, commanded_mps=commanded)
-    return out
+    def to(self, *moves, boot=7, step_us=10_000, faults=0):
+        for m in moves:
+            left, right = m if isinstance(m, tuple) else (m, m)
+            self.t_us += step_us
+            self.st = SimpleNamespace(boot_id=boot, mcu_time_us=self.t_us, fault_flags=FaultFlag(faults),
+                                      wheel_count_left=int(left * COUNTS_PER_M), wheel_count_right=int(right * COUNTS_PER_M))
+            self.f.observe(self.st)
+        return self
+
+    def ok(self, d=-1, standing=False, gen=1, commanded=0.0):
+        return self.f.ok(d, newest=self.st, standing=standing, arm_gen=gen, commanded_mps=commanded)
 
 
 def test_it_begins_only_at_a_stand_and_follows_the_wheels_the_asked_way():
-    t = rt.FromStand(PARAMS)
-    assert not feed(t, -1, 0.0)
-    assert feed(t, -1, 0.0, standing=True)
-    assert feed(t, -1, -0.002, -0.01, -0.0095, -0.2, commanded=-0.05)
+    w = Wheels()
+    assert not w.ok()
+    assert w.ok(standing=True)
+    assert w.to(-0.002, -0.01, -0.0095, -0.2).ok(commanded=-0.05)
 
 
 @pytest.mark.parametrize("move", [0.0015, (0.0015, -0.02), (-0.02, 0.0015)])
 def test_a_wheel_turning_back_ends_it_until_the_next_stand(move):
-    t = rt.FromStand(PARAMS)
-    feed(t, -1, 0.0, standing=True)
-    assert not feed(t, -1, move, commanded=-0.05)
-    assert not feed(t, -1, -0.03)  # back the asked way: still not known to have stood
-    assert feed(t, -1, -0.03, standing=True)
+    w = Wheels()
+    w.ok(standing=True)
+    assert not w.to(move).ok(commanded=-0.05)
+    assert not w.to(-0.03).ok()  # back the asked way: still not known to have stood
+    assert w.ok(standing=True)
 
 
-def test_repeated_backs_add_up_to_the_total():
-    t = rt.FromStand(PARAMS)
-    x, starts = 0.0, 0
-    while feed(t, -1, x, standing=True):
+def test_a_back_between_two_cycles_that_do_not_drive_is_seen():
+    """Codex: with the output 0 (the steering settles) for over 64 STATEs, a best place gone from the kept ones."""
+    w = Wheels()
+    w.ok(standing=True)
+    w.to(*[-0.0001 * i for i in range(40)], *[-0.004 + 0.0001 * i for i in range(24)], *[-0.0016 + 1e-5 * i for i in range(70)])
+    assert not w.ok()
+
+
+@pytest.mark.parametrize("kw", [{"step_us": int(PARAMS.dt_max_s * 1e6) + 1000}, {"faults": FaultFlag.ENCODER_JUMP_L}])
+def test_a_gap_or_an_encoder_fault_ends_it_until_the_next_stand(kw):
+    w = Wheels()
+    w.ok(standing=True)
+    assert not w.to(-0.001, **kw).ok()
+    assert w.ok(standing=True)
+
+
+@pytest.mark.parametrize("between", ["stays", "returns", "forward_asked", "by_hand"])
+def test_the_backs_add_up_to_the_total_over_one_arming(between):
+    w, x, starts = Wheels(), 0.0, 0
+    while w.ok(standing=True):
         starts += 1
-        x += 0.0015
-        assert not feed(t, -1, x)
         assert starts < 20
-    assert 6 <= starts <= 7 and x <= rt.START_BACK_TOTAL_M + 0.002
-    assert feed(t, -1, x, standing=True, gen=2)  # a new arming starts over
+        assert not w.to(x + 0.002).ok()
+        if between == "returns":
+            w.to(x)
+        else:
+            x += 0.002
+        if between == "forward_asked":
+            w.ok(1, standing=True)
+        if between == "by_hand":
+            w.f.end()
+    assert starts == 5 or starts == 6, starts
+    assert w.ok(standing=True, gen=2)  # the next arming starts over
 
 
-def test_another_direction_boot_or_command_starts_over():
-    for kw in ({"d": 1}, {"boot": 8}, {"gen": 2}, {"commanded": 0.05}):
-        t = rt.FromStand(PARAMS)
-        feed(t, -1, 0.0, standing=True)
-        d = kw.pop("d", -1)
-        assert not feed(t, d, 0.0, **kw), kw
+def test_another_direction_boot_arming_or_command_starts_over():
+    for change in ("direction", "boot", "arming", "command"):
+        w = Wheels()
+        w.ok(standing=True)
+        if change == "boot":
+            w.to(0.0, boot=8)
+        assert not w.ok(d=1 if change == "direction" else -1, gen=2 if change == "arming" else 1,
+                        commanded=0.05 if change == "command" else 0.0), change
 
 
 # --- the bridge's cycle ------------------------------------------------------------------------------------------
@@ -122,7 +155,7 @@ def test_a_goto_backs_off_the_corner_and_keeps_going(ahead):
     n = len(r.recs)
     drive(r, 100, BACK)
     assert not [x for x in r.recs[n:] if x.get("direction_cut")], r.recs[-1]
-    assert max(c - z for c, z in zip(r.mcu.counts, r.zero)) < -0.02 * COUNTS_PER_M
+    assert max(c - z for c, z in zip(r.mcu.counts, r.zero, strict=True)) < -0.02 * COUNTS_PER_M
 
 
 def test_rolling_forward_the_corner_ahead_still_holds_a_reverse():
@@ -152,10 +185,22 @@ def test_by_hand_nothing_changes():
     r = goto_rig()
     for _ in range(40):
         r.cycle(teleop=BACK)
-    assert not any(x.get("from_stand") for x in r.recs) and r.bridge.from_stand.track is None
+    assert not any(x.get("from_stand") for x in r.recs) and r.bridge.from_stand.d is None
 
 
 def test_forward_with_something_behind_starts_too():
     r = goto_rig(blocked=-1)
     drive(r, 120, FWD)
-    assert min(c - z for c, z in zip(r.mcu.counts, r.zero)) > 0.02 * COUNTS_PER_M
+    assert min(c - z for c, z in zip(r.mcu.counts, r.zero, strict=True)) > 0.02 * COUNTS_PER_M
+
+
+def test_a_reversal_asked_before_the_next_state_is_no_crash():
+    """Codex: the total used up, the truck standing, the other way asked in a cycle no new STATE came in."""
+    r = goto_rig()
+    drive(r, 40, BACK)
+    r.bridge.from_stand.used[-1] = 1.0
+    drive(r, 40, STAND)
+    r.bridge.strict = True
+    st = r.bridge.samples[-1].state
+    assert r.bridge.from_stand.ok(1, newest=st, standing=True, arm_gen=r.arbiter.arm_gen, commanded_mps=0.0)
+    assert not r.bridge.from_stand.ok(-1, newest=st, standing=True, arm_gen=r.arbiter.arm_gen, commanded_mps=0.0)

@@ -584,59 +584,64 @@ def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: 
 
 
 START_BACK_M = 0.001  # a wheel this far back from its best progress since the stand: it is not turning the asked way
-START_BACK_TOTAL_M = 0.01  # such backs together over the starts of one direction and arming: past it both ways are asked
+START_BACK_TOTAL_M = 0.01  # such backs together, one direction over one arming: past it both ways are asked
 
 
 class FromStand:
     """Whether the truck stands, or has turned only the asked way since it stood -- by the wheels' counts, which tell a
     direction the speed reading's error width (0.017-0.044 m/s about 0) cannot. The command's sign alone proves nothing
-    (docs/design/2026-11-12-standing-direction-rule.md 3: a wheel's PI may turn it back), so every STATE is watched: a
-    wheel over ``START_BACK_M`` back from its best progress ends it, until the next stand. What those backs came to is
-    added up, so repeated starts end at ``START_BACK_TOTAL_M``. It begins only at a measured stand with nothing nonzero
-    in effect, and it is one direction's, one boot's and one arming's."""
+    (docs/design/2026-11-12-standing-direction-rule.md 3: a wheel's PI may turn it back), so every STATE is followed as
+    it arrives, whether or not the cycle drives: a wheel over ``START_BACK_M`` back from its best progress, a gap or
+    an encoder fault ends it until the next stand. The farthest back of each stretch is added up per direction, kept
+    over direction changes and stands until the next arming, and ends it at ``START_BACK_TOTAL_M``. It begins only at a
+    measured stand with nothing nonzero in effect. In m at the motor-side encoders: the gearbox's play is in it."""
 
     def __init__(self, p: EncoderSpeedParams) -> None:
         self.p = p
-        self.track: dict | None = None
+        self.d: int | None = None  # the direction followed
+        self.key: tuple | None = None  # (boot, arming) the totals are of
+        self.used = {1: 0.0, -1: 0.0}
+        self.good, self.back_m, self.last = False, 0.0, None
+        self.prog, self.best = [0, 0], [0, 0]
 
-    def reset(self) -> None:
-        self.track = None
+    def end(self) -> None:
+        if self.d is not None:
+            self.used[self.d] += self.back_m
+        self.d, self.good, self.back_m = None, False, 0.0
 
-    def ok(self, d: int, *, new_samples: Sequence[Sample], rx: int, standing: bool, arm_gen: int,
-           commanded_mps: float) -> bool:
-        """``new_samples``: the STATEs received since ``track["rx"]`` (all kept ones with no track); ``rx``: the receive
-        number of the newest; ``standing``: a measured stand with nothing nonzero in effect or on its way."""
-        if not new_samples and self.track is None:
-            return False
-        t = self.track
-        if t is not None and (t["d"] != d or t["arm_gen"] != arm_gen or commanded_mps * d < 0.0
-                              or any(s.state.boot_id != t["boot"] for s in new_samples)):
-            t = self.track = None
-        if t is None:
-            if not standing:
-                return False
-            st = new_samples[-1].state
-            self.track = {"d": d, "boot": st.boot_id, "arm_gen": arm_gen, "rx": rx, "good": True, "backs_m": 0.0,
-                          "last": (st.wheel_count_left, st.wheel_count_right), "prog": [0, 0], "best": [0, 0]}
-            return True
-        for smp in new_samples:
-            c = (smp.state.wheel_count_left, smp.state.wheel_count_right)
-            for w in (0, 1):
-                t["prog"][w] += wheel_count_delta(c[w], t["last"][w]) * d
-                t["best"][w] = max(t["best"][w], t["prog"][w])
-            t["last"] = c
-            if self._back_m(t) > START_BACK_M:
-                t["good"] = False
-        t["rx"] = rx
-        if standing and not t["good"]:
-            t["backs_m"] += self._back_m(t)
-            t["prog"], t["best"] = [0, 0], [0, 0]
-            t["good"] = t["backs_m"] <= START_BACK_TOTAL_M
-        return t["good"]
+    def observe(self, st) -> None:
+        """Every STATE taken, in order."""
+        if self.d is None:
+            return
+        if st.boot_id != self.last.boot_id:
+            self.end()
+            return
+        gap_s = (st.mcu_time_us - self.last.mcu_time_us) / 1e6
+        if gap_s > self.p.dt_max_s or st.fault_flags & _SPEED_BITS:
+            self.good = False
+        pairs = ((st.wheel_count_left, self.last.wheel_count_left), (st.wheel_count_right, self.last.wheel_count_right))
+        for w, (now, was) in enumerate(pairs):
+            self.prog[w] += wheel_count_delta(now, was) * self.d
+            self.best[w] = max(self.best[w], self.prog[w])
+            back = (self.best[w] - self.prog[w]) * 2.0 * math.pi * self.p.radius_m[w] / self.p.counts_per_rev[w]
+            self.back_m = max(self.back_m, back)
+        self.last = st
+        if self.back_m > START_BACK_M:
+            self.good = False
 
-    def _back_m(self, t: dict) -> float:
-        return max((t["best"][w] - t["prog"][w]) * 2.0 * math.pi * self.p.radius_m[w] / self.p.counts_per_rev[w]
-                   for w in (0, 1))
+    def ok(self, d: int, *, newest, standing: bool, arm_gen: int, commanded_mps: float) -> bool:
+        """``newest``: the newest STATE taken; ``standing``: a measured stand with nothing nonzero in effect or on its
+        way."""
+        if self.key != (newest.boot_id, arm_gen):
+            self.end()
+            self.key, self.used = (newest.boot_id, arm_gen), {1: 0.0, -1: 0.0}
+        if self.d is not None and (d != self.d or commanded_mps * d < 0.0):
+            self.end()
+        if standing and not self.good:
+            self.end()
+            self.d, self.good, self.last = d, True, newest
+            self.prog, self.best = [0, 0], [0, 0]
+        return self.good and self.used[d] + self.back_m <= START_BACK_TOTAL_M
 
 
 # ------------------------------------------------------------------------------------------------ the cap (design 3)
@@ -1118,6 +1123,7 @@ class TeleopBridge:
                                      else self.delays.base_drift)
         self.samples.append(sample)
         self.rx_count += 1
+        self.from_stand.observe(st)
         if self.mt is not None:
             self._board_duty(st)
             self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
@@ -2114,7 +2120,7 @@ class TeleopBridge:
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
         if not self.strict:
-            self.from_stand.reset()  # another hand drove since: the next goto starts at its own stand
+            self.from_stand.end()  # another hand drives: the next goto starts at its own stand
         self._perm_arcs = None
         self._speed_valid = bool(reading.speed.valid)
         if self.escape is not None and self._escape_lost(now_ns, rec):
@@ -2509,11 +2515,9 @@ class TeleopBridge:
         approved escape is the way out (design 4) or an obstacle is only shown (DEGRADE by hand)."""
         if not self.strict or requested == 0.0 or not reading.speed.valid or not self.samples:
             return False
-        t = self.from_stand.track
         standing = (commanded == 0.0 and counts_still(self.samples, self.params)
                     and not self.port.older_nonzero_may_act(now_ns))
-        return self.from_stand.ok(1 if requested > 0 else -1, standing=standing, rx=self.rx_count,
-                                  new_samples=self.samples if t is None else self._since(t["rx"]),
+        return self.from_stand.ok(1 if requested > 0 else -1, newest=self.samples[-1].state, standing=standing,
                                   arm_gen=self.arbiter.arm_gen, commanded_mps=commanded)
 
     def _since(self, rx: int) -> list:
