@@ -145,6 +145,22 @@ def test_the_hold_is_the_reference_again_after_a_state_that_names_the_drive_befo
     assert w.state(hold, 0.0) is None and w.state(hold, -0.008) == "steer"
 
 
+def test_a_drive_that_keeps_the_steering_ends_what_the_one_before_asked(monkeypatch):
+    """Codex 2a r8 P2: two holds lost around it; the motor back at 0 then creeps under it, and a hold is written there."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    drive = w.write("drive", 0.020, 0.1)
+    w.state(drive, 0.0)
+    w.write("hold", 0.0)  # lost
+    w.state(drive, 0.0)
+    hand = w.write("drive", 0.0, asks=False)
+    w.state(hand, 0.0)
+    w.write("hold", 0.0)  # lost
+    assert w.state(hand, 0.004) is None and w.state(hand, 0.008) is None
+    hold = w.write("hold", 0.008)
+    assert w.state(hold, 0.012) is None and w.state(hold, 0.024) == "steer"
+
+
 def test_a_drive_the_mcu_had_not_confirmed_as_the_wait_began_excuses_nothing(monkeypatch):
     """Codex 2a r6 P2-1: written, lost on the way; the first STATE still names the one before it."""
     w = watch(monkeypatch)

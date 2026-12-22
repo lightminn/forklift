@@ -149,6 +149,7 @@ console's session has the bridge's fix; the core gets its own test and change.
   change: the hand-over has to end the watch before the standing steer may begin.
 - r7: one P2, taken: a DRIVE that keeps the steering used up what the DRIVEs before let the motor do, and the hold taken
   after it was not the reference again.
+- r8: one P2 on that, taken: only the DRIVE confirmed before the wait keeps it open, not one taken during the watch.
 - Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
   lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
   motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.
