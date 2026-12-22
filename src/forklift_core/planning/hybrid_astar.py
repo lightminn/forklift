@@ -648,6 +648,7 @@ def plan_hybrid_astar(
     occupancy=None,
     deadline=None,
     obstacle_field=None,
+    trail=None,
 ) -> PlanResult:
     """Plan bounded, collision-checked forward/reverse motion in a static map.
 
@@ -659,6 +660,7 @@ def plan_hybrid_astar(
     built for this goal, obstacles, footprint, bounds, occupancy and the config's
     resolution and clearance (obstacle_heuristic_field) -- several searches to one
     goal share it (pallet_mission's return turnaround); the result is the same.
+    trail optionally takes every expanded node in order, for ``reconnect``.
 
     Invalid colliding endpoints return invalid_start/invalid_goal. Exhaustion
     returns no_path or expansion_limit; neither proves physical infeasibility.
@@ -734,6 +736,8 @@ def plan_hybrid_astar(
             counts[1] += 1
             continue
         expanded += 1
+        if trail is not None:
+            trail.append((node, tuple(counts)))
         if expanded == 1 or expanded % config.analytic_expansion_interval == 0:
             cap_length = (
                 None if config.shot_cap_m is None
@@ -839,3 +843,28 @@ def plan_hybrid_astar(
                     (cost2 + config.heuristic_weight * heuristic(child.pose), next(serial), child),
                 )
     return fallback("expansion_limit" if queue else "no_path")
+
+
+def reconnect(trail, failed: PlanResult, tried, goal, obstacles, footprint, bounds, config, *, occupancy=None,
+              deadline=None) -> PlanResult:
+    """``plan_hybrid_astar``'s answer for a ``config`` that differs from a failed search's in its
+    ``analytic_expansion_interval`` alone, off that search's own nodes: the interval says at which nodes the goal is
+    tried, not which are opened. ``trail``: that search's; ``failed``: its result; ``tried``: the intervals whose turns
+    missed already. Without ``shot_cap_m`` only (a capped shot may end a search early)."""
+    if config.shot_cap_m is not None:
+        raise ValueError("a search with shot_cap_m opens other nodes at another interval")
+    checker = make_checker(obstacles, footprint, bounds, occupancy)
+    goal_pose = (goal.x_m, goal.y_m, _wrap(goal.yaw_rad))
+    every = config.analytic_expansion_interval
+    for i in range(every, len(trail) + 1, every):
+        node, counts = trail[i - 1]
+        if deadline is not None and time.monotonic() > deadline:
+            determinism.timed_out("hybrid_astar")
+            return _failure("timeout", i - 1, counts)
+        if i == 1 or any(i % n == 0 for n in tried):
+            continue
+        connector, _, _, _ = _connection(node.pose, goal_pose, node.direction, checker, config, None,
+                                         leg=node.leg if config.short_cusp_arc_m > 0 else None)
+        if connector is not None:
+            return _result(node, connector, i, config, counts)
+    return failed

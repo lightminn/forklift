@@ -43,7 +43,9 @@ CLOSE_BOUNDS, CLOSE_TEST_M = Bounds(-1.5, 6.0, -2.5, 2.5), (0.6, 0.4)
 DOWN = -math.pi / 2
 PLACES = {"easy": ((3.6, 0.0, 0.0), (4.0, -1.5, DOWN)),
           "edge": ((5.4, -1.7, 0.0), (4.0, -1.5, DOWN)),
-          "close": (None, (4.0, -1.5, DOWN))}  # its pallet stands by its size: the front CLOSE_FRONT_M before the tips
+          # its pallet stands by its size: the front CLOSE_FRONT_M before the tips. The heading as the site file gives it:
+          # at -pi/2 itself, 4e-6 rad off, the carry is found two searches earlier
+          "close": (None, (4.0, -1.5, -1.5708))}
 CLOSE_FRONT_M = 0.25
 
 
