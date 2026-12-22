@@ -27,7 +27,7 @@ class Watch:
     def __init__(self, r):
         self.r, self.seq, self.loop = r, 100, r.loop
         self.loop.book.frames, self.loop.book.confirmed, self.loop._axis = [], None, None  # noqa: SLF001
-        self.loop._axis_trip = self.loop._axis_kept = None  # noqa: SLF001
+        self.loop._axis_trip = self.loop._stand = None  # noqa: SLF001
         self.last = (0.0,)
 
     def write(self, kind, q, speed=0.0, asks=True):
@@ -295,43 +295,115 @@ def test_a_wait_left_over_the_play_drives_on_and_is_not_stopped(monkeypatch, alt
     assert len(frames) >= 5 and max(abs(m.steering_rad) for m in frames) > rl.WAIT_STEER_MOVE_RAD
 
 
-# --- waits and standing DRIVEs in turn (Codex 2a r6 P1): with and without the table -----------------------------------
+# --- the whole stand (Codex 2a r6 P1 and the fix's r1), with and without the table ---------------------------------------
+def standing_drive(w, q, with_table):
+    """The backoff's hand-over: wheels 0 at the angle written last. Only the table's book tells it keeps the steering."""
+    return w.write("drive", q, asks=not with_table)
+
+
 @pytest.mark.parametrize("with_table", (True, False))
-def test_a_creeping_motor_is_stopped_over_waits_and_standing_drives_in_turn(monkeypatch, with_table):
+@pytest.mark.parametrize("way", (1, -1))
+def test_a_creeping_motor_is_stopped_over_waits_and_standing_drives_in_turn(monkeypatch, with_table, way):
     """Two STATEs name each: every standing DRIVE ends the watch, and the next hold began it anew where the motor was."""
     w = watch(monkeypatch, with_table)
-    q = last = 0.0
+    q = 0.0
     trip = w.state(w.write("hold", 0.0), 0.0)
     for k in range(40):
-        seq = w.write("drive", last, asks=False) if k % 2 == 0 else w.write("hold", q)
-        last = q if k % 2 else last
+        seq = standing_drive(w, w.last[0], with_table) if k % 2 == 0 else w.write("hold", q)
         for _ in range(2):
-            q += 0.002
+            q += 0.002 * way
             trip = trip or w.state(seq, q)
         if trip:
             break
-    assert trip == "steer" and 0.020 < q < 0.030
+    assert trip == "steer" and 0.020 < abs(q) < 0.030
 
 
 @pytest.mark.parametrize("with_table", (True, False))
-@pytest.mark.parametrize("speed, steering", ((0.1, 0.0), (0.0, 0.030)))
-def test_a_drive_that_rolls_or_turns_the_steering_begins_the_next_wait_anew(monkeypatch, with_table, speed, steering):
+def test_a_motor_turning_away_from_what_standing_drives_ask_is_stopped(monkeypatch, with_table):
+    """A lift's DRIVEs ask straight, the motor goes the other way: asking excuses the way asked, not the other."""
+    w = watch(monkeypatch, with_table)
+    q = -0.008
+    trip = w.state(w.write("hold", q), q)
+    for k in range(40):
+        seq = w.write("drive", min(0.0, w.last[0] + 0.020)) if k % 2 == 0 else w.write("hold", q)
+        for _ in range(2):
+            q -= 0.002
+            trip = trip or w.state(seq, q)
+        if trip:
+            break
+    assert trip == "steer" and -0.038 < q < -0.028
+
+
+@pytest.mark.parametrize("with_table", (True, False))
+def test_a_motor_creeping_back_from_where_the_stand_steered_it_is_stopped(monkeypatch, with_table):
+    """Counted from where the motor was as the last turn was asked (0.18), one step before 0.2."""
     w = watch(monkeypatch, with_table)
     w.state(w.write("hold", 0.0), 0.0)
-    keep = w.write("drive", 0.0, asks=False)
-    assert w.state(keep, 0.0) is None and w.state(keep, 0.0) is None and w.loop._axis is None  # noqa: SLF001
-    drive = w.write("drive", steering, speed)
-    assert w.state(drive, 0.030) is None
-    hold = w.write("hold", 0.030)
-    assert w.state(hold, 0.030) is None and w.state(hold, 0.045) is None and w.state(hold, 0.055) == "steer"
+    q = 0.0
+    for _ in range(2):
+        w.state(standing_drive(w, 0.0, with_table), 0.0)
+    for k in range(1, 11):  # turned to 0.2 standing
+        q = 0.020 * k
+        assert w.state(w.write("drive", q), q) is None
+    trip = None
+    for k in range(40):
+        seq = standing_drive(w, w.last[0], with_table) if k % 2 else w.write("hold", q)
+        for _ in range(2):
+            q -= 0.002
+            trip = trip or w.state(seq, q)
+        if trip:
+            break
+    assert trip == "steer" and 0.150 < q < 0.160
 
 
-def test_the_loop_itself_drops_the_reference_as_the_truck_drives():
+def test_a_motor_that_went_where_it_was_asked_is_not_stopped_at_the_next_wait(monkeypatch):
+    """The drive before the wait still turns it over two holds, then it rests through the hand-over and a hold."""
+    w = watch(monkeypatch)
+    before = w.write("drive", 0.060, 0.1)
+    w.state(before, 0.0)
+    w.write("hold", 0.010)
+    for q in (0.018, 0.026, 0.034):
+        assert w.state(before, q) is None
+    assert w.state(w.write("hold", 0.034), 0.034) is None
+    hand = standing_drive(w, 0.034, True)
+    assert w.state(hand, 0.034) is None and w.state(hand, 0.034) is None and w.loop._axis is None  # noqa: SLF001
+    assert w.state(w.write("hold", 0.034), 0.034) is None
+
+
+@pytest.mark.parametrize("with_table", (True, False))
+def test_a_reverse_asked_after_the_settling_of_the_wait_is_not_stopped(monkeypatch, with_table):
+    """0.030 settling to 0.016 in the wait, the hand-over, a hold in place of the first DRIVE, then straight asked."""
+    w = watch(monkeypatch, with_table)
+    w.state(w.write("hold", 0.030), 0.030)
+    assert w.state(w.write("hold", 0.016), 0.016) is None
+    hand = standing_drive(w, 0.016, with_table)
+    assert w.state(hand, 0.016) is None and w.state(hand, 0.016) is None
+    assert w.state(w.write("hold", 0.016), 0.016) is None
+    assert w.state(w.write("drive", 0.0, -0.1), 0.008) is None
+
+
+@pytest.mark.parametrize("with_table", (True, False))
+def test_a_rolling_drive_begins_the_next_wait_anew(monkeypatch, with_table):
+    """Written during the watch or after it."""
+    for during in (True, False):
+        w = watch(monkeypatch, with_table)
+        w.state(w.write("hold", 0.0), 0.0)
+        if not during:
+            keep = standing_drive(w, 0.0, with_table)
+            assert w.state(keep, 0.0) is None and w.state(keep, 0.0) is None and w.loop._axis is None  # noqa: SLF001
+        drive = w.write("drive", 0.0, 0.1)
+        assert w.state(drive, 0.015) is None and w.state(drive, 0.015) is None
+        assert w.loop._axis is None and w.loop._stand is None  # noqa: SLF001
+        assert w.state(w.write("hold", 0.030), 0.030) is None
+        monkeypatch.undo()
+
+
+def test_the_loop_itself_keeps_the_stand_until_the_truck_drives():
     r = holding(driving())
-    r.loop._axis_kept = {"q0": 0.0}  # noqa: SLF001 -- as a standing DRIVE's end would leave it
+    assert r.loop._stand is not None  # noqa: SLF001
     r.loop.evidence = r._ev0  # noqa: SLF001
     for _ in range(40):
         r.tick(1)
         if r.loop._axis is None:  # noqa: SLF001
             break
-    assert r.loop._axis is None and r.loop._axis_kept is None  # noqa: SLF001
+    assert r.loop._axis is None and r.loop._stand is None  # noqa: SLF001

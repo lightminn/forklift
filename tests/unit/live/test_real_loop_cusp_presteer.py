@@ -40,6 +40,7 @@ def to_leg_switch(r, q=Q_OFF):
     r.mcu.q = q
     if r.loop._axis is not None:  # noqa: SLF001
         r.loop._axis["q0"] = q  # noqa: SLF001
+        r.loop._stand.update(lo=q, hi=q, q=q)  # noqa: SLF001
     return r.loop._t(r.now)  # noqa: SLF001
 
 
