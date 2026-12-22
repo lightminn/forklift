@@ -470,6 +470,23 @@ def test_a_cancel_that_came_while_the_instance_was_stopped_is_taken_before_the_n
     assert len(io.started) == 2 and not core.closed
 
 
+def test_a_late_map_of_the_stopped_instance_is_not_the_next_ones():
+    """Codex round 2: a callback that waited for the lock while its instance was stopped."""
+    io, core = loading_seed()
+    io.ns += int((LOAD_S + 0.1) * 1e9)
+    core.tick()
+    assert not core.wants_map(2)
+    core.on_map(2, GRID)
+    core.tick()
+    assert len(io.started) == 3 and core.k == 3
+    core.on_instance_ready(3)
+    core.tick()
+    assert core.cur["phase"] == "loading"  # no scan before its own map
+    core.on_map(3, GRID)
+    core.tick()
+    assert core.cur["phase"] == "bootstrap"
+
+
 def test_a_deadline_passed_while_the_instance_was_stopped_starts_no_other():
     io, core = loading_seed(deadline_ms=4_000)
     io.ns += int((LOAD_S + 0.1) * 1e9)

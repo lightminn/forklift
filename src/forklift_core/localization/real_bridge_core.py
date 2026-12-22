@@ -302,7 +302,7 @@ class BridgeCore:
         if self._expired(cur):
             return
         self.k += 1
-        cur.update(phase="starting", loads=cur["loads"] + 1)
+        cur.update(phase="starting", loads=cur["loads"] + 1, map=None)
         self.io.start_instance(self.k, cur["pose"])
 
     def _stop(self) -> bool:
@@ -384,13 +384,14 @@ class BridgeCore:
 
     def wants_map(self, k: int) -> bool:
         """Instance ``k``'s map is still to be adopted (the node drops its map subscription once it is not)."""
-        return not self.closed and k == self.k and self.cur is not None and self.cur["map"] is None
+        return (not self.closed and k == self.k and self.cur is not None and self.cur["map"] is None
+                and self.cur["phase"] in ("starting", "loading"))  # not a stopped instance's: ``k`` is still its number
 
     def on_map(self, k: int, grid: slam_map.Grid) -> None:
-        if self.closed or k != self.k or self.cur is None:
+        if not self.wants_map(k):
             self.counts["late_maps"] += 1
             return
-        if self.cur["map"] is None and grid.occupied().any():
+        if grid.occupied().any():
             self.cur["map"] = grid  # no scan is in before it (``_loading``)
             if self.cur["phase"] == "loading":
                 self._loading()
