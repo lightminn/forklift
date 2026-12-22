@@ -14,8 +14,9 @@ current:
   # H 8.0 (user 2026-12-21): the lift motor ran straight off the battery before; its stall read 4.2 A at duty 0.5.
   # L, R 6.0 (user 2026-12-22, was 3.8): full left lock forward at 0.2 m/s read 4.3-4.9 A on the outer wheel for over a
   # second and stopped a survey three times. Between 3.8 and 6.0 A nothing here stops the truck any more: in the teleop
-  # bridge (survey, explorer, goto) watch_wheel only warns, and is not judged in DEGRADE. A drive that gets nowhere ends
-  # by its client's stall time (goto 30 s, explorer 60 s), a person's by the person; the board's own limit is 10 A.
+  # bridge (survey, explorer, goto) watch_wheel only warns, and is not judged in DEGRADE. A leg that gets
+  # nowhere is ended by its client (goto after 30 s, explorer 20 s) and may be planned again, a person's by the person;
+  # the board's own limit is 10 A.
   limit_a: [6.0, 6.0, null, 8.0]
   hold_s: 0.5
   provenance: {source: rated_power_80pct_assumption, measured: false, until: S3}
