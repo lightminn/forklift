@@ -155,9 +155,9 @@ def test_explicit_planner_config_is_preserved(monkeypatch, observation_scenario)
     received = []
     real_plan = pallet_mission.plan_hybrid_astar
 
-    def capture(*args):
+    def capture(*args, **kw):
         received.append(args[-1])
-        return real_plan(*args)
+        return real_plan(*args, **kw)
 
     monkeypatch.setattr(pallet_mission, "plan_hybrid_astar", capture)
     config = PlannerConfig(primitive_length_m=0.5, clearance_m=0.12, max_expansions=321)
@@ -967,9 +967,9 @@ def test_a_search_that_succeeds_at_eight_is_not_retried(monkeypatch):
     received = []
     real_plan = pallet_mission.plan_hybrid_astar
 
-    def capture(*args):
+    def capture(*args, **kw):
         received.append(args[-1].analytic_expansion_interval)
-        return real_plan(*args)
+        return real_plan(*args, **kw)
 
     monkeypatch.setattr(pallet_mission, "plan_hybrid_astar", capture)
     scenario = make_scenario(0, G2_CATALOGUE, 4)
@@ -999,7 +999,7 @@ def test_the_fallback_changes_nothing_when_eight_succeeds(monkeypatch, seed):
 def test_a_failure_other_than_search_exhaustion_is_not_retried(monkeypatch):
     received = []
 
-    def invalid(*args):
+    def invalid(*args, **kw):
         received.append(args[-1].analytic_expansion_interval)
         return pallet_mission.PlanResult(
             False,

@@ -331,6 +331,20 @@ def test_the_rounded_easier_move_keeps_the_far_side_clear_too():
     assert pc.easier_move(drop, geometry=GEOMETRY, bounds=bounds, occupancy=grid) is None
 
 
+def test_the_longer_straight_plans_the_approach_alone_on_the_screen_too(monkeypatch):
+    from types import SimpleNamespace
+
+    from forklift_core.planning.pallet_mission import LADDER_STOPPED, MissionPlan
+
+    leg, asked = SimpleNamespace(poses=np.zeros((2, 3)), directions=np.array([1, -1])), []
+    first = MissionPlan(False, f"transport:{LADDER_STOPPED}", approach=leg)
+    monkeypatch.setattr(pc, "plan_transport", lambda *a, **k: asked.append(k["legs_of"]) or first)
+    monkeypatch.setattr(pc, "reverse_within_end", lambda approach, lead: True)
+    pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK, home=TRUCK,
+             scene={**_judge_scene(), "lead_m": 1.7, "retry_straight_m": 1.71})
+    assert len(asked) >= 2 and asked[0] is None and asked[1] is first
+
+
 def test_a_stopped_transport_search_still_judges_its_approach_and_a_pallets_refusal_stands(monkeypatch):
     """Codex PR-1027 round 2 P2-1 / P2-2: the stop keeps the approach for too_close, and a pallet put down earlier that
     takes the way is still told as such."""

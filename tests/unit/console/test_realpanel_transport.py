@@ -138,4 +138,4 @@ console.log(JSON.stringify([rows(null), rows({on: "planning_grid", since_s: 12.4
     none, grid, plan = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
     assert none == []
     assert grid == ["출발 준비 중 12 s · 현재 위치 보정으로 만든 장애물 지도를 기다립니다"]
-    assert plan == ["출발 준비 중 31 s · 경로 계산이 끝나 채택되기를 기다립니다 · 위치 보정이 바뀌어 버린 계획 3건"]
+    assert plan == ["출발 준비 중 31 s · 경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다 · 위치 보정이 바뀌어 버린 계획 3건"]
