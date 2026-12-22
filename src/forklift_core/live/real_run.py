@@ -619,6 +619,9 @@ class RunPaths:
     full_transport: bool = False
     # map placement D8: an operating run goes on to the next pallet unless it is told to end after its first transport
     one_mission: bool = False
+    # lead 2026-12-22 (``--attended``): the decision the attended first tries run under, and the day's stop check
+    attended: str | None = None
+    stop_check: Path | None = None
     # PR-c1 C5 (Cx2-P2-2): the synthetic HIL run keeps the layer file's inside-body value (HIL only)
     layer_file_inside_free: bool = False
     # B3 (docs/plans/2026-12-11-real-insert-depth-observe.md): the insert-depth check observed (off | observe), a run
@@ -2026,7 +2029,9 @@ def real_preconditions(prep, host, transport) -> list:
         changed_calib = False
     facts.vehicle_calibration_id = prep.vehicle.calibration_id
     prep.lift_by_time = facts.lift_by_time
-    out = rp.operating_preconditions(facts)
+    out, attended = rp.operating_preconditions(facts), []
+    if getattr(p, "attended", None) is not None:
+        out, attended = rp.attended_split(facts, out, p.attended, p.stop_check, now=time.time())
     c11_lift = ((facts.record or {}).get("items") or {}).get("lift")
     if prep.lift_inputs is not None:
         prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=not facts.lift_by_time)
@@ -2042,7 +2047,7 @@ def real_preconditions(prep, host, transport) -> list:
                               "pick_surface_m": float(prep.lift.plan.pick_m),
                               **({"drop_surface_m": float(prep.lift.plan.drop_m)} if prep.lift.plan.drop_m > 0.0 else {})}
     prep.precondition_warnings = [{**w, "applied": applied_value(prep, w["file"], w["key"])}
-                                  for w in rp.operating_warnings(facts)]
+                                  for w in rp.operating_warnings(facts) + attended]
     if changed_calib:
         out.append("precondition:files_changed:vehicle_calibration")
     # the judgement's bytes are the ones the run loaded (Codex unlock U1 review P1-2)

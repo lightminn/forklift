@@ -139,6 +139,26 @@ def _resolve_or_refuse(args) -> str | None:
     return why
 
 
+def attended_or_all(args, facts, reasons) -> tuple:
+    """``(refused, warned)``: every reason refused, or split by ``--attended`` (``real_preconditions.attended_split``)."""
+    from forklift_core.live import real_preconditions as rp
+
+    if args.attended is None:
+        return reasons, []
+    return rp.attended_split(facts, reasons, args.attended, args.stop_check, now=time.time())
+
+
+def attended_refused(args) -> list:
+    """``--attended`` and ``--stop-check`` go together, under a decision this code knows."""
+    from forklift_core.live import real_preconditions as rp
+
+    if args.attended is None:
+        return [] if args.stop_check is None else ["stop_check_needs_attended"]
+    if args.attended not in rp.ATTENDED_DECISIONS:
+        return ["attended_decision"]
+    return ["attended_needs_stop_check"] if args.stop_check is None else []
+
+
 def run_real_precheck(args) -> int:
     """U1's real path (plan 2.1, 2.4): open, read the identity and the first STATE, judge, print, close. The transport
     is never granted and nothing is written to the board."""
@@ -173,6 +193,7 @@ def run_real_precheck(args) -> int:
         return 2
     bad = _inputs_refused({k: v for k, v in real_inputs(args).items() if k not in ("site_record", "registry")})
     bad += _vehicle_files_refused(args.vehicle) if not bad else []
+    bad += attended_refused(args)
     if bad:  # a FIFO would block the judgement's read with the device lock held (Codex U3e-1 impl round 2 P2-3)
         record["refused"] = bad
         _write(record, None)
@@ -211,14 +232,14 @@ def run_real_precheck(args) -> int:
                               settings_path=args.settings, s10a_path=args.s10a or REPO / "config/real/s10a.yaml",
                               layer_path=args.layer, budget_path=args.budget, vehicle_path=args.vehicle,
                               watch_path=args.watch, board=board, lift_timed_path=args.lift_timed)
-            record["refused"] = rp.operating_preconditions(facts)
+            record["refused"], attended = attended_or_all(args, facts, rp.operating_preconditions(facts))
             # 17-a (Codex impl r1 P2-4): a raised pick's plan and C11 carry proof, as the operating run judges them
             record["refused"] += rr.precheck_lift_refusal(
                 args.s10a or REPO / "config/real/s10a.yaml", args.settings, args.vehicle,
                 ((facts.record or {}).get("items") or {}).get("lift"), by_time=facts.lift_by_time)
             # refusal bundle 2 (plan 1.5 #11): what an operating run would go on with on nominal values; the exit
             # code is the refusals' alone
-            record["warnings"] = rp.operating_warnings(facts)
+            record["warnings"] = rp.operating_warnings(facts) + attended
             record["imu_qualified"] = rp.imu_qualified(facts)
         except rp.GATHER_ERRORS as err:
             record["refused"] = [f"precondition:facts_unreadable:{type(err).__name__}:{err}"]
@@ -271,7 +292,7 @@ def real_inputs(args) -> dict:
             "watch": args.watch, "layer": args.layer, "budget": args.budget, "lidar_config": args.lidar_config,
             "imu_config": args.imu_config,
             "preconditions": args.preconditions, "site_record": args.site_record, "registry": args.registry,
-            **_owner_inputs(args)}
+            "stop_check": args.stop_check, **_owner_inputs(args)}
 
 
 def _owner_inputs(args) -> dict:
@@ -302,7 +323,7 @@ def real_run_refused(args) -> list:
         out.append("duration_s")  # PR-c2 C10: omitted is an hour (real_run.session_duration)
     if args.out_dir is not None and os.path.lexists(args.out_dir):
         out.append("out_dir_exists")  # a run's record is never written over an earlier one
-    out += _inputs_refused(real_inputs(args))
+    out += _inputs_refused(real_inputs(args)) + attended_refused(args)
     if args.vehicle is not None and not any(r.endswith(":vehicle") for r in out):
         out += _vehicle_files_refused(args.vehicle)
     if args.host not in LOOPBACK and not args.console_lan:
@@ -682,6 +703,26 @@ def _current_site(prep, end, stop=None, deadline=None) -> int | None:
     return 2
 
 
+def run_paths(args):
+    """The operating run's files and options, as its preparation takes them."""
+    from forklift_core.live import real_run as rr
+
+    return rr.RunPaths(s10a=real_inputs(args)["s10a"], settings=args.settings, vehicle=args.vehicle, watch=args.watch,
+                       layer=args.layer, budget=args.budget, hil=False,
+                       lidar_config=args.lidar_config, imu_config=args.imu_config, preconditions=args.preconditions,
+                       site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
+                       imu_owner=args.imu_device is not None, depth=args.depth_config,
+                       camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
+                       # an attended first try is one transport (lead 2026-12-22)
+                       one_mission=args.one_mission or args.attended is not None,
+                       attended=args.attended, stop_check=args.stop_check,
+                       insert_depth_check=args.insert_depth_check,
+                       insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
+                       swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer,
+                       c_relook=args.c_relook,
+                       insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
+
+
 def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory, owner_factory) -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
@@ -691,19 +732,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     from forklift_core.mcu_link.build_policy import Client
 
     # step 3: the preparation (the operating paths: the site record, the registry, the bundle root)
-    inputs = real_inputs(args)
-    paths = rr.RunPaths(s10a=inputs["s10a"], settings=args.settings, vehicle=args.vehicle, watch=args.watch,
-                        layer=args.layer, budget=args.budget, hil=False,
-                        lidar_config=args.lidar_config, imu_config=args.imu_config, preconditions=args.preconditions,
-                        site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
-                        imu_owner=args.imu_device is not None, depth=args.depth_config,
-                        camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
-                        one_mission=args.one_mission,
-                        insert_depth_check=args.insert_depth_check,
-                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
-                        swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer,
-                        c_relook=args.c_relook,
-                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
+    paths = run_paths(args)
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -727,6 +756,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "duration_s": None if args.duration_s is None
                                                            else float(args.duration_s),
                                                            "transport_mode": resolved_mode(args),
+                                                           "attended": args.attended,
                                                            "console_lan": bool(args.console_lan),
                                                            "slam_bridge": "launch" if _launches(args)
                                                            else "given",
@@ -1899,6 +1929,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--one-mission", action="store_true",
                     help="--run --client real: end after the first completed transport (an unattended run); without it "
                          "the console takes the next pallet until --duration-s or a signal")
+    ap.add_argument("--attended", metavar="DECISION",
+                    help="--run --client real: a try with a person beside the truck and STOP in reach -- the "
+                         "preconditions that only say not measured or not recorded are warned instead of refused, one "
+                         "transport, with the day's --stop-check (lead-2026-12-22-attended)")
+    ap.add_argument("--stop-check", type=Path,
+                    help="with --attended: the day's file from tools/attended_stop_check.py")
     ap.add_argument("--insert-depth-check", choices=("off", "observe"), default="off",
                     help="--run: the insert-depth check observed on each insertion (B3, records and warnings only; "
                          "its files under --out-dir/insert_depth); a run argument so that no hashed file changes")
@@ -2002,6 +2038,11 @@ def main(argv=None) -> int:
         return 2
     if args.recovery_state is not None and not (args.run and args.hil and args.client != "real"):
         _write({"run": False, "refused": ["recovery_state_hil_only"], "opened": []}, None)
+        return 2
+    if (args.attended is not None or args.stop_check is not None) and not (
+            args.run and args.client == "real" and not args.hil and args.replay is None):
+        # no other branch reads them: a HIL, replay or dry run would drop them without a word (Codex attended r1 P2)
+        _write({"run": False, "refused": ["attended_only_on_the_operating_run"], "opened": []}, None)
         return 2
     if getattr(args, "record_recognition", False) and not (args.run and args.client == "real" and not args.precheck
                                                             and not args.hil and args.replay is None):

@@ -127,3 +127,23 @@ def test_the_lift_test_on_another_pallet_reads_as_a_warning_naming_both(tmp_path
     assert row["cls"] == "warn" and "다른 팔레트" in row["text"] and "P-A" in row["text"] and "P-B" in row["text"]
     (w,) = warn
     assert "다른 팔레트" in w["text"] and "P-A" in w["text"] and "P-B" in w["text"]
+
+
+def test_the_attended_tries_warnings_say_what_was_not_measured(tmp_path):
+    """lead 2026-12-22 (``--attended``): each says what is missing and what the person watches in its place."""
+    D = "lead-2026-12-22-attended"
+    w = [{"precondition": c, "file": f, "key": k, "attended": D, "line": f"precondition:{c}:{k}:unset", **x} for c, f, k, x in (
+        ("C2", "record", "s5_safety", {"stop_check": {"console_stop": {"distance_m": 0.034, "speed_mps": 0.13},
+                                                      "command_loss": {"distance_m": 0.041}, "power_cut": {"distance_m": None}}}),
+        ("C2", "record", "iwdg_evidence", {}), ("C3", "record", "fault_detection", {}), ("C11", "record", "lift", {}),
+        ("C13", "record", "stop_model", {}), ("C13", "layer", "permission.stop_model.latency_s", {}),
+        ("C13", "layer", "permission.stop_model.decel_mps2", {}), ("C5", "lidar", "first_beam_err_s", {}))]
+    script = tmp_path / "a.mjs"
+    script.write_text(f'''import * as P from "file://{ROOT / "console/web/js/realpanel.js"}";
+console.log(JSON.stringify(P.preconditionRows({{preconditions: {{passed: [], runtime: [], warned: {json.dumps(w)}}}}})));''')
+    rows = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    text = [r["text"] for r in rows]
+    assert len(text) == 8 and all(t.startswith("경고 — C") for t in text)
+    assert not any("undefined" in t or "공칭값" in t or "_" in t for t in text), text
+    assert "3.4 cm" in text[0] and "4.1 cm" in text[0]
+    assert "첫 승강" in text[3] and "포크" in text[3]

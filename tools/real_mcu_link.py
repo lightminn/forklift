@@ -829,7 +829,8 @@ class ReconnectingLink:
                 self.openings += 1
                 if self.claim is None:
                     product = self.product_reader(self.link.fd)
-                events.append(HostEvent("connected", {"path": self.path, "product": product}))
+                events.append(HostEvent("connected", {"path": self.path, "product": product,
+                                                      "serial": usb_serial_of_fd(self.link.fd)}))
                 events += host.link_identity(product)
             except DeviceBusy as busy:
                 if not self.ever_connected:
