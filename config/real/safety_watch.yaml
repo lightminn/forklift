@@ -10,9 +10,11 @@ current:
   # assumed to settle within the hold.
   # M null (lead 2026-12-08): the steering is driven into its mechanical ends on purpose (steering map +-45 deg past
   # the +-30.3 deg ends, PI out_max 1.0), so its stall there is expected; only the firmware's 10 A OVERCURRENT_M
-  # FAULT watches it. L, R stay.
+  # FAULT watches it.
   # H 8.0 (user 2026-12-21): the lift motor ran straight off the battery before; its stall read 4.2 A at duty 0.5.
-  limit_a: [3.8, 3.8, null, 8.0]
+  # L, R 6.0 (user 2026-12-22, was 3.8): full left lock forward at 0.2 m/s read 4.3-4.9 A on the outer wheel for over a
+  # second and stopped a survey three times. A wheel that stands under its command stays watch_wheel's.
+  limit_a: [6.0, 6.0, null, 8.0]
   hold_s: 0.5
   provenance: {source: rated_power_80pct_assumption, measured: false, until: S3}
 
