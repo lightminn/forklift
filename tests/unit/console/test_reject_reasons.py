@@ -56,6 +56,7 @@ FLOWS = {
     # drive to a spot: the goto session's request hands each kind to its own judge
     ("src/forklift_core/live/goto_session.py", "self._status(msg)"): ("direct", None, [("src/forklift_core/live/goto_session.py", frozenset({"_status"}))]),
     ("src/forklift_core/live/goto_session.py", "self._set(msg, now_mono, client_id, arbiter)"): ("direct", None, [("src/forklift_core/live/goto_session.py", frozenset({"_set"}))]),
+    ("src/forklift_core/live/goto_session.py", "self._place(msg, now_mono, arbiter)"): ("direct", None, [("src/forklift_core/live/goto_session.py", frozenset({"_place"}))]),
     ("src/forklift_core/live/goto_session.py", "self._localize(msg)"): ("direct", None, [("src/forklift_core/live/goto_session.py", frozenset({"_localize"}))]),
     ("tools/teleop_bridge.py", "self.survey.request(kind, now_ns, mark=msg.get('mark'))"): (
         "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"request"}))]),

@@ -452,6 +452,9 @@ class ScanPermit:
         self._short = [0.0, 0.0]  # m each wheel rolled less than the other and the steering explain
         self._count_prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the STATE before, _count_step's
         self._fast_us: list = [None, None]  # ... each wheel's last start or stop too fast for the axle
+        # (STATE time, what it added to _short; None: begun anew): what a fix matched on the way had not seen
+        self._short_log: deque = deque(maxlen=400)
+        self._short_add: list | None = None
         self._short_top = 0.0  # the most one wheel rolled past the other since the fix (its heading is that uncertain)
         self._counts_lost = False  # this STATE's: a wheel's counts stood, or came back, at speed
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
@@ -590,6 +593,7 @@ class ScanPermit:
         elif self._counts_lost:
             self.fb_void = "counts_lost"
             self._fb_void_s = t
+        self._short_log.append((t, self._short_add))
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
@@ -801,6 +805,7 @@ class ScanPermit:
         dt = 0.0 if prev is None or prev[0] != s.boot_id else (now[1] - prev[1]) / 1e6
         if dt <= 0.0:
             self._stand, self._short, self._fast_us = [None, None], [0.0, 0.0], [None, None]
+            self._short_add = None
             return False
         dc = [wheel_count_delta(now[2][w], prev[2][w]) for w in (0, 1)]
         roll = [dc[w] * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w]
@@ -809,15 +814,17 @@ class ScanPermit:
         if len(self.used_wheels) == 2:
             half = self.vehicle.track_m / 2.0
             band = self._curvature_band(s)
+            self._short_add = [0.0, 0.0]
             for w, side in ((0, -1.0), (1, 1.0)):
                 least = min((1.0 + side * k * half) / (1.0 - side * k * half) for k in band)
                 other = roll[1 - w]
-                self._short[w] = max(0.0, self._short[w] + least * abs(other) - math.copysign(1.0, other) * roll[w])
+                self._short_add[w] = least * abs(other) - math.copysign(1.0, other) * roll[w]
+                self._short[w] = max(0.0, self._short[w] + self._short_add[w])
             self._short_top = max(self._short_top, *self._short)
             if max(self._short) > SHORT_ROLL_M:
                 lost, self._short = True, [0.0, 0.0]
         else:
-            self._short = [0.0, 0.0]
+            self._short, self._short_add = [0.0, 0.0], None
         if self.unseen_shown:
             # only the survey's walls rest on the fix here, no FREE does. Both wheels breaking loose together after a
             # stand look the same as counts gone (goto_run5 and 6, 2026-12-22: the walls off for a leg each), so a goto
@@ -1163,7 +1170,10 @@ class ScanPermit:
     def put_fix(self, fix: dict | None) -> None:
         """The goto client's newest look as a fix ({look_id, status, corr, restarts, driven_m, stamp_s}): an accepted
         one frames the map and clears a coast it was taken after, a refused one turns FREE off until the next accepted
-        one."""
+        one. One matched on the way (``moving``) keeps what a wheel lost since its scan, and an older one is nothing."""
+        moving = fix is not None and fix.get("moving") is True
+        if moving and self.fb_corr is not None and float(fix["stamp_s"]) < float(self.fb_corr["stamp_s"]):
+            return
         self.fb_fix = fix
         if fix is not None and fix.get("status") == "accepted" and fix.get("corr") is not None:
             if self.fb_corr is not None and float(fix["stamp_s"]) < float(self.fb_corr["stamp_s"]):
@@ -1172,7 +1182,13 @@ class ScanPermit:
             self.fb_corr = fix
             if float(fix["stamp_s"]) > self._fb_void_s:
                 self.fb_void = None
-            self._short, self._short_top = [0.0, 0.0], 0.0  # the look was taken standing: what came before is in it
+            self._short, self._short_top = [0.0, 0.0], 0.0  # what came before the look is in it
+            for t, add in self._short_log if moving else ():
+                if t > float(fix["stamp_s"]):  # ... and what came after the scan is not
+                    self._short = [0.0, 0.0] if add is None else [max(0.0, a + b) for a, b in zip(self._short, add)]
+                    self._short_top = max(self._short_top, *self._short)
+                    if max(self._short) > SHORT_ROLL_M:
+                        self._short = [0.0, 0.0]
         self._fb_step()  # this cycle's answers are the new fix's, never the last one's (Codex impl r1 P2-5)
 
     def _fb_free_off(self, w, fix) -> str | None:

@@ -23,6 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
+from goto_drive import wheel_of  # noqa: E402
 from live_console_probe import Probe  # noqa: E402
 
 MARKS = {"media": [], "stream": []}  # when each media message came and each teleop went (monotonic)
@@ -55,6 +56,9 @@ async def teleop_stream(p, rep: dict) -> None:
         await asyncio.sleep(TELEOP_PERIOD_S)
 
 
+BACK_AT_M = 0.08  # m on the rear encoders from the start: a whole nudge ends at 0.055-0.062
+
+
 async def nudge(p) -> dict:
     """Forward then back a little under the operator's lease, then PAUSED: the wheels are seen turning."""
     got = {"teleop": await p.request("mode_request", to="TELEOP")}
@@ -70,10 +74,19 @@ async def nudge(p) -> dict:
         for _ in range(30):  # 1.5 s each way at 20 Hz
             await p.teleop(ratio, 0.0, True)
             await asyncio.sleep(0.05)
+    # a reverse cut for part of its 1.5 s (state_delay_over_budget, layer_pending on a slow node) left the truck 0.13-0.31 m
+    # ahead of where it began, too near what the case put before it: back until about where the other runs end, 6 s at most
+    for _ in range(120):
+        w = wheel_of(p.state or {})
+        if w is None or w[0] <= BACK_AT_M:
+            break
+        await p.teleop(-0.3, 0.0, True)
+        await asyncio.sleep(0.05)
     for _ in range(30):
         await p.teleop(0.0, 0.0, True)
         await asyncio.sleep(0.05)
     got["paused"] = await p.request("mode_request", to="PAUSED")
+    got["left_at"] = wheel_of(p.state or {})
     got["wheels_ok"] = ((p.state or {}).get("goto") or {}).get("wheels_ok")
     return got
 

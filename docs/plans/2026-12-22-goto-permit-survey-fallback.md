@@ -427,3 +427,30 @@ does not really drive that far in it.
 **The memory's cost does not grow as it fills** (laptop, p50 / p99 ms): adding a snapshot 0.36 / 0.43 empty and
 0.36 / 0.39 with 248,000 marks after 2,000 scans over 40 m; reading its window 0.055 / 0.07 both. It is a fixed array;
 the adding runs in the layer worker, the reading in the cycle.
+
+## After the first real drives (2026-12-22, goto_run1-6)
+
+**Unseen floor no longer holds a goto** (`unseen_blocks: false` in `config/real/goto_permit_fallback.yaml`; the lead's
+decision from the user's: the survey found the place free, a person watches beside the truck with STOP). The truck stops
+for what the LiDAR sees or saw before (`perception.seen_obstacles`) and, while the look's fix holds, for the survey map's
+walls on cells the LiDAR does not see. Everything above about opening the band's cells on the map applies only with
+`unseen_blocks: true`, which stays as it was and is still tested.
+
+What the drives showed, and what changed:
+
+| on the truck | change |
+|---|---|
+| looks refused in a wide room (8 m of range: too few points) | a goto looks at 14 m, near starts within 0.06 m; the survey's own setting stays at 8 m |
+| a look took over 30 s | the map is fitted once; compiled nearest-point search (`localization/near_numba.py`) |
+| commands of 0.04-0.06 m/s stood the truck | a command to move is at least 0.09 m/s |
+| one refused look ended a goal | up to three looks from one stand |
+| runs 5 and 6: `counts_lost` at a start, both wheels breaking loose together | a goto past unseen floor is judged by one wheel falling short of the other alone |
+| run 5: five scans refused as `turning_fast`, then no evidence | scans are placed at any motion in such a goto |
+| both encoders still for 0.5 s at a slow start taken for a fault | 1.5 s while a goto drives, 0.5 s by hand as before |
+| a map wall drawn under the truck held it | cells of the map under the outline, or crossed by its side, do not hold; ahead of the tips they do |
+
+Replayed on the records of runs 1, 2, 3, 5 and 6: no refusal while going in 4637 permit answers. The replay carries the scans of the
+last look, so an obstacle first seen while driving is not tested by it.
+
+**A limit the lead accepted** (2026-12-22): both rear encoders stopping together for less than 1.5 s while the truck rolls
+are not noticed during a goto.

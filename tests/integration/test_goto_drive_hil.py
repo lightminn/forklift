@@ -169,11 +169,15 @@ class Truth:
             return self.poses[k - 1] if k else None
 
 
-class TruthFeed:
-    """The scan permit's feed: a scan every 100 ms cast from the true pose against the room."""
+SWEPT_LAG_S = 0.085  # from the end of a turn to the scan's arrival, the truck's
 
-    def __init__(self, truth: Truth, view: str = "round") -> None:
-        self.truth, self.permit, self.last, self.k = truth, None, None, 0
+
+class TruthFeed:
+    """The scan permit's feed: a scan every 100 ms cast from the true pose against the room. ``swept``: as the truck's
+    LiDAR gives it, each part of the turn from where the truck was by then, the whole of it 85 ms after its end."""
+
+    def __init__(self, truth: Truth, view: str = "round", swept: bool = False) -> None:
+        self.truth, self.permit, self.last, self.k, self.swept = truth, None, None, 0, swept
         self.unseen = [(math.radians(a), math.radians(b)) for a, b in UNSEEN_DEG[view]]
 
     def poll(self):
@@ -181,15 +185,26 @@ class TruthFeed:
         if self.permit is None or not self.permit.hist or (self.last is not None and now - self.last < 100_000_000):
             return []
         self.last = now
-        angles, ranges = bscan_t.cast(self.truth.now(), MOUNT, boxes())
+        angles, ranges = self.sweep(now / 1e9 - SWEPT_LAG_S) if self.swept else bscan_t.cast(self.truth.now(), MOUNT, boxes())
         for lo, hi in self.unseen:
             ranges = np.where((angles >= lo) & (angles <= hi), np.nan, ranges)
         self.k += 1
-        return [bscan_t.scan(self.k, now, ranges, angles)]
+        return [bscan_t.scan(self.k, now, ranges, angles, **({"lag_ms": round(1e3 * SWEPT_LAG_S)} if self.swept else {}))]
+
+    def sweep(self, end_s: float, parts: int = 10):
+        """The turn of the 0.1 s before ``end_s``."""
+        out = None
+        for k in range(parts):
+            pose = self.truth.at(end_s - 0.1 + 0.1 * (k + 0.5) / parts) or self.truth.now()
+            angles, ranges = bscan_t.cast(pose, MOUNT, boxes())
+            out = ranges.copy() if out is None else out
+            cut = slice(k * len(ranges) // parts, (k + 1) * len(ranges) // parts)
+            out[cut] = ranges[cut]
+        return angles, out
 
 
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,
-             view: str = "round", friction: str | None = None) -> dict:  # noqa: F811
+             view: str = "round", friction: str | None = None, swept: bool = False) -> dict:  # noqa: F811
     """One run. ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
@@ -214,7 +229,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)
-    feed = TruthFeed(truth, view)
+    feed = TruthFeed(truth, view, swept)
     # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
     # change a policy that is really there
     # the real truck's own layer file as it is (lead 2026-12-22), inside_free_observed off included
@@ -318,7 +333,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]),
                    FORKLIFT_GOTO_TOKEN=TOKEN)
         client = subprocess.Popen([sys.executable, str(REPO / "tools" / "goto_drive.py"), "--port", str(port),
-                                   "--drive-map", str(drive_map), "--report", str(client_path), "--time-s",
+                                   "--drive-map", str(drive_map), "--report", str(client_path),
+                                   # by hand, to compare: only standing looks
+                                   "--no-live-fix" if os.environ.get("GOTO_HIL_LIVE") == "0" else "--live-fix", "--time-s",
                                    os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else "600"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         end = time.monotonic() + 120.0
@@ -446,20 +463,60 @@ def _moved_after_release(a: dict) -> float:
     return out
 
 
+NOSE_M = 1.29  # the forks' tips ahead of the rear axle
+
+
+@pytest.mark.parametrize("gap_m", [0.33, 0.36, 0.39, 0.42, 0.45])
+def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monkeypatch, gap_m):  # noqa: F811
+    """The pipeline session's reproduction (2026-12-22): a corner ``gap_m`` beyond the nose, 4 cm outside the truck's
+    side, the goal 0.9 m behind. Under 0.42 m the way ahead allowed less than the standing encoders' speed error and
+    no reverse ever went out (stalled)."""
+    x = NOSE_M + gap_m
+    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, (x, x + 0.4, -1.0, -0.40)])
+    from forklift_core.live import real_teleop as rt
+
+    judge, let_go = rt.output_direction_check, []
+
+    def judged(limit_fn, speed, requested_mps, output_mps, commanded_mps, *, from_stand=False):
+        out, why = judge(limit_fn, speed, requested_mps, output_mps, commanded_mps, from_stand=from_stand)
+        if from_stand and out < 0.0 and len(speed.directions) > 1:
+            let_go.append((round(limit_fn(1, speed.bound_mps)[0], 4), round(speed.bound_mps, 4)))  # what the way ahead allows
+        return out, why
+
+    monkeypatch.setattr(rt, "output_direction_check", judged)
+    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), real=True, view="round")
+    recs = a["r"].recs
+    cuts = [rec["direction_cut"] for rec in recs if rec.get("direction_cut")]
+    held = [q for q in let_go if q[0] < q[1]]  # reverse sent where the way ahead would have cut it
+    told = {"gap_m": gap_m, "ended": (a["page"].get("view") or {}).get("ended"), "cuts": len(cuts),
+            "let_go": len(let_go), "held_before": len(held), "examples": held[:3], "truth": a["truth"], "timing": a["timing"],
+            "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None}
+    print(json.dumps(told, default=str))
+    (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
+    assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
+    assert not cuts and let_go, told
+    assert held or gap_m > 0.40, told
+    assert _touched(a["truth_path"]) is None, told
+    assert told["ended"] and told["ended"]["end"] == "arrived", told
+    target = a["page"]["snap"]["pose"]
+    assert math.hypot(a["truth"][0] - target[0], a["truth"][1] - target[1]) <= 0.15, (told, target)
+
+
 @pytest.mark.parametrize("view", ["round", "measured"])
-@pytest.mark.parametrize("goal, real, friction", [
-    pytest.param(GOAL_OPEN, False, None, id="open"),
-    pytest.param(GOAL_TURNED, False, None, id="turned"),
-    pytest.param(GOAL_TURNED, True, None, id="turned-real-bounds"),
-    pytest.param((1.0, 0.0), True, STIFF, id="stiff-1m"),
-    pytest.param((2.0, 0.0), True, STIFF, id="stiff-2m"),
-    pytest.param((1.0, 0.0), True, STIFFEST, id="stiffest-1m"),
-    pytest.param((2.0, 0.0), True, STIFFEST, id="stiffest-2m"),
-    pytest.param((2.0, 0.0), True, STIFFEST_ROLLING, id="stiffest-rolling-2m"),
-    pytest.param(GOAL_TURNED, True, STIFF, id="stiff-turned")])
+@pytest.mark.parametrize("goal, real, friction, swept", [
+    pytest.param(GOAL_OPEN, False, None, False, id="open"),
+    pytest.param(GOAL_TURNED, False, None, False, id="turned"),
+    pytest.param(GOAL_TURNED, True, None, False, id="turned-real-bounds"),
+    pytest.param((1.0, 0.0), True, STIFF, False, id="stiff-1m"),
+    pytest.param((2.0, 0.0), True, STIFF, False, id="stiff-2m"),
+    pytest.param((1.0, 0.0), True, STIFFEST, False, id="stiffest-1m"),
+    pytest.param((2.0, 0.0), True, STIFFEST, False, id="stiffest-2m"),
+    pytest.param((2.0, 0.0), True, STIFFEST_ROLLING, False, id="stiffest-rolling-2m"),
+    pytest.param(GOAL_TURNED, True, STIFF, False, id="stiff-turned"),
+    pytest.param(GOAL_TURNED, True, STIFF, True, id="stiff-turned-swept")])
 def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal, real, friction,  # noqa: F811
-                                                                 view):
-    a = _attempt(run, tmp_path / "attempt", goal, real=real, view=view, friction=friction)
+                                                                 swept, view):
+    a = _attempt(run, tmp_path / "attempt", goal, real=real, view=view, friction=friction, swept=swept)
     print(json.dumps({"timing": a["timing"], "mcu_stops": a["mcu_stops"]}))
     page, client = a["page"], a["client"]
     goals = (client.get("goto") or {}).get("goals") or []
@@ -513,6 +570,17 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
         assert t is not None, lk
         d, dyaw = math.hypot(lk["pose"][0] - t[0], lk["pose"][1] - t[1]), abs(math.remainder(lk["pose"][2] - t[2], math.tau))
         assert d <= cfg.m0_m and dyaw <= cfg.theta0_rad, (lk, t, d, math.degrees(dyaw))
+    # the place corrected on the way (plan 2026-12-22-goto-live-fix.md): each match by the truth at its scan
+    live, ends = (client.get("goto") or {}).get("live") or [], [leg["end"] for leg in goals[-1]["legs"]]
+    off = [(math.hypot(q["rear"][0] - t[0], q["rear"][1] - t[1]), abs(math.remainder(q["rear"][2] - t[2], math.tau)))
+           for q in live if q["taken"] == "yes" for t in [a["truth_at"](q["stamp_s"])]]
+    print(json.dumps({"live": {k: sum(q["taken"] == k for q in live) for k in {q["taken"] for q in live}}, "ends": ends,
+                      "live_off_m": round(max((d for d, _ in off), default=0.0), 3),
+                      "live_off_deg": round(math.degrees(max((t for _, t in off), default=0.0)), 2),
+                      "live_ms_max": max((q["ms"] for q in live), default=None)}))
+    if os.environ.get("GOTO_HIL_LIVE") != "0":
+        assert "look" not in ends and off, (ends, live[-10:])  # it stood only where it began and where it ended
+        assert max(d for d, _ in off) <= 0.05 and max(t for _, t in off) <= math.radians(1.0), off
     fb = [rec["permit_fallback"] for rec in a["r"].recs if rec.get("permit_fallback")]
     released = len(a["releases"])
     if goal == GOAL_TURNED and cfg.unseen_blocks:
