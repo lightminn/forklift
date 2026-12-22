@@ -288,14 +288,14 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
     def then(k):
         async def go():
             p = await page(k.port, "person")
-            stood = None  # where the truck was when the pallet was up
+            up = None  # since when, and where, the truck stands with the pallet up
             while k.p.poll() is None and not picked:
                 await asyncio.sleep(0.1)
                 g = p.state or {}
                 at = ((g.get("goto") or {}).get("localize") or {}).get("candidates") or ()
                 if "lift" not in stages(k):
                     continue
-                stood = stood or k.truth.now()
+                up = up or (time.monotonic(), k.truth.now())
                 if not at or (g.get("lease") or {}).get("holder") is not None:
                     continue
                 await asyncio.sleep(3.0)  # a person looks first
@@ -306,14 +306,16 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
                 best = min(at, key=lambda c: math.hypot(c[0] - x, c[1] - y) + abs(math.remainder(c[2] - w, 2 * math.pi)))
                 said = await p.request("goto_place", place_id="person-1", pose=list(best), choose=True)
                 picked.append({"of": len(at), "off_m": math.hypot(best[0] - x, best[1] - y), "said": said.get("t"), "why": said.get("reason"),
-                               "driven_m": math.hypot(x - stood[0], y - stood[1]), "done": list(stages(k))})
+                               "up": up, "at": time.monotonic(), "done": list(stages(k))})
                 await p.request("lease_release")
             await p.ws.close()
         asyncio.run(go())
     a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
     print("PICKED", json.dumps(picked), flush=True)
     assert len(picked) == 1 and picked[0]["said"] == "ack" and picked[0]["of"] >= 2 and picked[0]["off_m"] < 0.15, picked
-    assert picked[0]["done"][-1] == "lift" and picked[0]["driven_m"] < 0.02, picked  # nothing drove before it was picked
+    (since, (x, y, _)), until = picked[0]["up"], picked[0]["at"]
+    way = [math.hypot(q[0] - x, q[1] - y) for t, q in a["truth_path"] if since <= t <= until]
+    assert picked[0]["done"][-1] == "lift" and way and max(way) < 0.02, (picked, max(way, default=None))  # nothing drove before the pick
     judge(a, cam, ev)
 
 
