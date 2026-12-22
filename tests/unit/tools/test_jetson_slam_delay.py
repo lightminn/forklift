@@ -30,8 +30,8 @@ def rig(tmp_path):
          '#!/bin/bash\necho "ARGS $*"; echo "TREE $FORKLIFT_TREE"\n[ -n "$NO_RESULT" ] && exit 3\n'
          'while [ "$1" != --out ]; do shift; done; mkdir -p "$2"; echo "{}" > "$2/slam_delay.json"; exit ${RC:-0}\n')
 
-    def run(*args, **env):
-        done = subprocess.run(["bash", str(hw / "jetson_slam_delay.sh"), *args], capture_output=True, text=True, timeout=30,
+    def run(*args, trace=(), **env):
+        done = subprocess.run(["bash", *trace, str(hw / "jetson_slam_delay.sh"), *args], capture_output=True, text=True, timeout=30,
                               env={**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "HW_DAY": "d",
                                    "JETSON_SSH_PASS": "x", **env})
         return done.returncode, done.stdout + done.stderr
@@ -68,3 +68,23 @@ def test_a_run_that_failed_is_not_done(rig, env):
 def test_a_wrong_argument_runs_nothing(rig, args):
     rc, text = rig(*args)
     assert rc == 2 and "ARGS" not in text, text
+
+
+def test_a_cut_made_on_the_laptop_is_sent_and_played(rig, tmp_path):
+    import gzip
+
+    cut = tmp_path / "cut.jsonl.gz"
+    cut.write_bytes(gzip.compress(b'{"t": "header"}\n'))
+    rc, text = rig("alone", CUT=str(cut))
+    sent = list(rig.home.glob("slam_delay/*/record.jsonl"))
+    assert rc == 0 and len(sent) == 1 and sent[0].read_text() == '{"t": "header"}\n', text
+    assert f"--record {sent[0]}" in text
+    rc, text = rig("alone", CUT=str(tmp_path / "none"))
+    assert rc == 2 and "ARGS" not in text
+
+
+def test_a_traced_shell_leaves_no_password_in_the_log(rig):
+    rc, text = rig("alone", trace=("-x",), JETSON_SSH_PASS="s3cret")
+    assert rc == 0 and "s3cret" not in text, text
+    logs = "".join(p.read_text() for p in rig.out.glob("slam_delay_alone_*/log.txt"))
+    assert logs and "s3cret" not in logs

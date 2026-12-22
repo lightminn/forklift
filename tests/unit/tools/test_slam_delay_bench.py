@@ -1,5 +1,7 @@
 """tools/hwday/slam_delay_bench.py: the figures from the SLAM source's own events."""
 
+import gzip
+import json
 import sys
 from pathlib import Path
 
@@ -18,18 +20,21 @@ def scan(i, *, flo, offer, sent, back, why=None, phase="ready"):
     return row, {(0, 7, i): offer * MS}
 
 
-def figures(*scans, end):
+def rows(*scans):
     events, offered = [], {}
     for row, at in scans:
         events += row
         offered.update(at)
-    return sdb.summarize(events, offered, late_s=0.25, max_age_s=0.5, end_ns=end * MS)
+    return events, offered
+
+
+def figures(*scans):
+    return sdb.summarize(*rows(*scans), late_s=0.25)
 
 
 def test_an_answers_delay_is_split_and_the_late_ones_are_counted():
     out = figures(scan(1, flo=0, offer=120, sent=120, back=200),
-                  scan(2, flo=100, offer=220, sent=260, back=390, why="late"),
-                  end=400)
+                  scan(2, flo=100, offer=220, sent=260, back=390, why="late"))
     assert (out["answers"], out["late"], out["late_share"]) == (2, 1, 0.5)
     assert out["slam"]["max_ms"] == 130.0 and out["first_beam_to_offer"]["max_ms"] == 120.0
     assert out["wait_for_the_last_answer"]["max_ms"] == 40.0 and out["first_beam_to_answer"]["max_ms"] == 290.0
@@ -38,20 +43,75 @@ def test_an_answers_delay_is_split_and_the_late_ones_are_counted():
 
 def test_the_start_checks_scans_are_left_out():
     out = figures(scan(1, flo=0, offer=100, sent=100, back=900, phase="scans"),
-                  scan(2, flo=900, offer=1000, sent=1000, back=1050),
-                  end=1100)
+                  scan(2, flo=900, offer=1000, sent=1000, back=1050))
     assert out["answers"] == 1 and out["first_beam_to_answer"]["max_ms"] == 150.0
+
+
+def test_an_answer_that_never_came_is_counted():
+    (sent, _reply), at = scan(2, flo=100, offer=220, sent=260, back=0)
+    out = figures(scan(1, flo=0, offer=120, sent=120, back=200), ([sent], at))
+    assert (out["answers"], out["unanswered"]) == (1, 1)
+
+
+def standing(*scans, ticks, boundary=None):
+    """The events arriving by their time on the loop's ticks (ms)."""
+    events = sorted(rows(*scans)[0], key=lambda e: e.get("received_ns", e.get("ns")))
+    stand = sdb.Standing(0.5)
+    for t in ticks:
+        if t == boundary:
+            stand.boundary()
+        stand.tick(t * MS, [e for e in events if e.get("received_ns", e.get("ns")) <= t * MS])
+    return stand
 
 
 def test_the_truck_stands_while_its_newest_used_answer_is_too_old():
     """Used at 200 (first beam 0) and 1000 (first beam 800); the late one between them does not count: over 0.5 s old
-    from 500 to 1000."""
-    out = figures(scan(1, flo=0, offer=100, sent=100, back=200),
-                  scan(2, flo=300, offer=400, sent=400, back=600, why="late"),
-                  scan(3, flo=800, offer=900, sent=900, back=1000), end=1200)
-    assert out["standing_s"] == pytest.approx(0.48, abs=0.021) and out["judged_s"] == pytest.approx(1.0, abs=0.03)
+    from 520 to 980."""
+    out = standing(scan(1, flo=0, offer=100, sent=100, back=200),
+                   scan(2, flo=300, offer=400, sent=400, back=600, why="late"),
+                   scan(3, flo=800, offer=900, sent=900, back=1000), ticks=range(0, 1201, 20)).figures()
+    assert out["standing_s"] == 0.48 and out["judged_s"] == 1.0 and out["standing_share"] == pytest.approx(24 / 51, abs=1e-3)
+
+
+def test_only_the_loops_own_ticks_are_judged():
+    # answers at 201 and 504 ms: at 500 the first is not over the limit yet, at 520 the second is there
+    out = standing(scan(1, flo=0, offer=100, sent=100, back=201), scan(2, flo=301, offer=400, sent=400, back=504),
+                   ticks=range(200, 601, 20)).figures()
+    assert out["standing_s"] == 0.0 and out["judged_s"] > 0.3
+
+
+def test_a_source_boundary_takes_the_last_answers_word_away():
+    stand = standing(scan(1, flo=0, offer=100, sent=100, back=200), ticks=range(200, 401, 20), boundary=300)
+    assert stand.n == 5 and stand.figures()["boundaries"] == 1  # 200 to 280
 
 
 def test_no_answer_gives_no_share():
-    out = sdb.summarize([], {}, late_s=0.25, max_age_s=0.5, end_ns=0)
-    assert out["answers"] == 0 and out["late_share"] is None and out["standing_share"] is None
+    out = sdb.summarize([], {}, late_s=0.25)
+    assert out["answers"] == 0 and out["late_share"] is None and sdb.Standing(0.5).figures()["standing_share"] is None
+
+
+def test_the_cut_ends_the_record_at_its_seconds(tmp_path):
+    src, out = tmp_path / "survey.jsonl", tmp_path / "cut.jsonl.gz"
+    whole = [{"t": "header"}, {"t": "state", "host_recv_ns": 0}, {"t": "survey_start", "host_ns": 1_000 * MS},
+             {"t": "state", "host_recv_ns": 1_500 * MS}, {"t": "survey_scan", "host_recv_ns": 2_900 * MS},
+             {"t": "state", "host_recv_ns": 3_100 * MS}, {"t": "survey_end", "host_ns": 9_000 * MS}, {"t": "footer"}]
+    src.write_text("".join(json.dumps(x) + "\n" for x in whole))
+    assert sdb.main(["--cut", str(src), str(out), "--seconds", "1"]) == 0  # and 1 s more
+    got = [json.loads(x) for x in gzip.decompress(out.read_bytes()).splitlines()]
+    assert got == [*whole[:5], {"t": "survey_end", "host_ns": 3_000 * MS}]
+    sdb.main(["--cut", str(src), str(out), "--seconds", "60"])  # longer than the record: its own end
+    got = [json.loads(x) for x in gzip.decompress(out.read_bytes()).splitlines()]
+    assert got == whole[:7]
+
+
+def test_what_was_measured_so_far_is_on_the_disk_and_the_screen(tmp_path, capsys):
+    kept = sdb.Kept(tmp_path, every_s=0.0)
+    events, offered = rows(scan(1, flo=0, offer=120, sent=120, back=200))
+
+    def so_far():
+        return {"record_s": 1.0, **sdb.summarize(events, offered, late_s=0.25), **sdb.Standing(0.5).figures()}
+    kept.tick(events, so_far)
+    kept.tick(events, so_far)
+    assert json.loads((tmp_path / "slam_delay.partial.json").read_text())["answers"] == 1
+    assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 2  # each once
+    assert capsys.readouterr().out.count("SOFAR {") == 2
