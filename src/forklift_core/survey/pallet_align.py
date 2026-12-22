@@ -231,18 +231,19 @@ class Loop:
 
     def went_in(self, how: str, p, goal: float):
         """``how``: arrived, closing (the watch), play (the play not pushed out before it), moved (the truck did while the
-        steering was set), over (its way used up), steer (the steering left its angle), or what stopped it."""
+        steering was set), over (its way used up), steer (the steering left its angle), stood (the wheels do not turn any
+        more: a blade may touch), or what stopped it."""
         if how in ("play", "moved") or goal > 0.0 and how in ("over", "steer"):
             self.outs += 1
             return ("end", "play" if how == "play" else "rounds") if self.outs > self.rounds else ("look",)
-        if how == "closing":
+        if how == "closing" or how == "stood" and goal > 0.0:
             self.outs += 1
             return ("back",)
         if goal > 0.0:
             return ("look",)
         if p[0] + self.shape.axle_tip >= self.shape.insert - SHORT_M:
             return "end", "in"  # however the leg ended: the forks are as deep as they were to go
-        if how in ("over", "steer"):
+        if how in ("over", "steer", "stood"):
             self.outs += 1
             return ("back",)
         return "end", f"short:{how}"

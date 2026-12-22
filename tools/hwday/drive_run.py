@@ -171,6 +171,16 @@ class Client(s.Client):
 class Drive:
     push_on = 0  # so often, without PUSH_ON_M between them, such a start is made; the script's that watches the currents
 
+    def may_push(self):
+        """Whether wheels that stand under the drive are started again as from a stand."""
+        if self.rolled - self.pushed_at > PUSH_ON_M:
+            self.pushes = 0
+        return self.pushes < self.push_on
+
+    def stands(self, why):
+        """The end for wheels that stand and are not pushed any more."""
+        return Again(why)
+
     def __init__(self, c, st, name, *, mean_cap, side_cap, time_cap):
         self.c, self.st, self.name = c, st, name
         self.mean_cap, self.side_cap, self.time_cap = mean_cap, side_cap, time_cap
@@ -282,16 +292,14 @@ class Drive:
         rolling = want >= V  # else the crawl
         if want > 0.0 and self.started and rolling and blind > BLIND_ROLL_M and min(self.blind) > 0.02:
             # both wheels stand under the drive: more friction than this little duty turns (the truck, 2026-12-22)
-            if self.rolled - self.pushed_at > PUSH_ON_M:
-                self.pushes = 0
-            if self.pushes < self.push_on:
+            if self.may_push():
                 self.pushes, self.pushed_at = self.pushes + 1, self.rolled
                 self.again()
                 blind = 0.0
                 c.put("push", n=self.pushes, rolled_m=self.rolled)
         if want > 0.0:
             if blind > (BLIND_START_M if not self.started and not self.owed else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
-                raise Again(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
+                raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
                 raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
         elif bad or blind > BLIND_STOP_M:

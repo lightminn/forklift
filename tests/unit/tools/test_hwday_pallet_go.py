@@ -716,3 +716,81 @@ def test_forks_with_no_word_of_being_in_a_pallet_are_not_raised(go, monkeypatch)
     monkeypatch.setattr(pg, "Go", lambda *_: go)
     with pytest.raises(pg.End, match="기록이 없음"):
         asyncio.run(pg.run(go.c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), go.a))
+
+
+# ---------------------------------------------------------------- wheels that stand at the pallet
+class Rolling(pg.d.Client):
+    """Wheels that follow the command, but for a stretch of the way (m, forward) where they take ``need`` m/s of it."""
+
+    def __init__(self, at, need, length=9.0):
+        super().__init__(None, None)
+        self.at, self.need, self.length, self.x, self.v, self.sent = at, need, length, 0.0, 0.0, []
+        self.base, self.m_per_count, self.track = [0, 0], [1e-4, 1e-4], 0.53
+
+    @property
+    def state(self):
+        now = pg.time.monotonic()
+        return {"parts": {"mt": {"wheels": [{"count": round(self.x / 1e-4), "state": "ok", "reason": None}] * 2}}, "applied": {"speed_mps": None},
+                "steering_rad": [0.0], "limits": {}, "pose": {"source": "slam", "age_s": 0.0, "odom": {"stamp_s": now}}}
+
+    @state.setter
+    def state(self, _):
+        pass
+
+    state_at = property(lambda self: pg.time.monotonic(), lambda self, _: None)
+
+    def check(self):
+        pass
+
+    def q(self):
+        return 0.0
+
+    def put(self, *a, **k):
+        pass
+
+    async def teleop(self, ratio, *, live, lift=0, speed=0.0):
+        self.sent.append((self.x, speed))
+        gone = abs(self.x)
+        if not self.at <= gone < self.at + self.length or abs(speed) > self.need:
+            self.x += speed * pg.d.SEND_S
+
+
+@pytest.mark.parametrize("tip, way, at, need, ends, most", [
+    (0.60, 1, 0.10, 0.13, "arrived", 0.22),  # far from it: pushed on, as from a stand
+    (0.13, 1, 0.08, 9.0, "stood", 0.101),  # going in: what the start took once more, then out of it
+    (0.35, 1, 0.20, 9.0, "stood", 0.11),  # the leg began farther off: 0.106 broke it loose
+    (-0.27, -1, 0.05, 0.13, "arrived", 0.22),  # on the way out: once more
+    (-0.27, -1, 0.05, 9.0, "person", 0.22),
+])
+def test_wheels_that_stand_at_the_pallet_are_not_pushed_into_it(go, monkeypatch, tip, way, at, need, ends, most):
+    monkeypatch.setattr(pg.d, "SEND_S", 0.01)
+    monkeypatch.setattr(pg.d, "ACC", 0.5)
+    monkeypatch.setattr(pg.d, "BLIND_START_M", 0.15)
+    monkeypatch.setattr(pg.d, "BLIND_ROLL_M", 0.05)
+    monkeypatch.setattr(pg.d, "V", 0.10)
+    monkeypatch.setattr(pg.d, "CMD_MAX", 0.22)
+    c = go.c = Rolling(at, need, 0.05 if need < 1.0 else 9.0)
+    go.pose, go.last, go.st = (-(tip + go.shape.axle_tip), 0.0, 0.0), c.counts(), SimpleNamespace(ratio=lambda deg: 0.0)
+    leg = pg.Leg(go, "x", 0.40)
+    x1 = go.pose[0] + way * 0.38
+    monkeypatch.setattr(leg, "bend", lambda: 0.0)
+
+    def run():
+        return asyncio.run(go.roll(leg, 0.0, way, (lambda p, on: p[0] + on >= x1) if way > 0 else lambda p, on: p[0] - on <= x1))
+
+    if ends == "person":
+        with pytest.raises(pg.End, match="사람이 봅니다") as e:
+            run()
+        assert not isinstance(e.value, pg.d.Again)
+    else:
+        assert run() == ends
+    held = [abs(v) for x, v in c.sent if abs(x) >= at - 1e-3]
+    assert max(held) <= most
+    if need > 1.0:
+        assert abs(c.x) <= at + 0.003
+
+
+@pytest.mark.parametrize("goal, tip", [(0.13, 0.17), (-0.275, -0.08)])
+def test_a_way_in_that_stood_is_left_and_looked_at_anew(go, goal, tip):
+    assert go.loop.went_in("stood", (-(tip + go.shape.axle_tip), 0.0, 0.0), goal) == ("back",) and go.loop.outs == 1
+    assert go.loop.backed(True) == ("look",)

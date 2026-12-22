@@ -53,6 +53,8 @@ void plant_init(plant *p, const drive_config *c)
     p->wheel_load = false;
     p->wheel_run[0] = p->wheel_run[1] = p->wheel_extra[0] = p->wheel_extra[1] = 0.0;
     p->load_at = p->load_len = p->wheel_travel = p->wheel_amps[0] = p->wheel_amps[1] = 0.0;
+    p->wall_duty = p->wall_at = p->wheel_roll = 0.0;
+    p->wall_dir = 0;
     p->amps_to_raw = (double)c->ipropi_ohm / (double)c->ipropi_gain / (double)c->adc_vref_v * (double)c->adc_full_scale;
     p->enc_flip = -1;
     p->enc_frozen = -1;
@@ -71,6 +73,9 @@ static void loaded_wheel(plant *p, int i, double duty, double dt)
 {
     bool in = p->wheel_travel >= p->load_at && p->wheel_travel < p->load_at + p->load_len;
     double hold = p->wheel_run[i] + (in ? p->wheel_extra[i] : 0.0), w = p->wheel_rad_s[i];
+    if (p->wall_dir * duty > 0.0 && (p->wheel_roll - p->wall_at) * p->wall_dir >= 0.0) {
+        hold += p->wall_duty;
+    }
     if (w == 0.0) {
         if (fabs(duty) > hold * PLANT_WHEEL_STATIC) {
             w = copysign(fabs(duty) - hold, duty) / PLANT_WHEEL_BACK_DUTY / PLANT_WHEEL_TAU_S * dt;
@@ -83,11 +88,22 @@ static void loaded_wheel(plant *p, int i, double duty, double dt)
     p->wheel_amps[i] = fabs(duty) > 0.0 ? fabs(duty - PLANT_WHEEL_BACK_DUTY * w) * PLANT_WHEEL_A_PER_DUTY : 0.0;
 }
 
+void plant_meet_wall(plant *p)
+{
+    double w = p->wheel_rad_s[0] + p->wheel_rad_s[1];
+    p->wall_dir = w > 0.0 ? 1 : w < 0.0 ? -1 : 0;
+    p->wall_at = p->wheel_roll;
+}
+
 void plant_step(plant *p, const drive_outputs *out, double dt)
 {
     if (p->wheel_load) {
         for (int i = 0; i < 2; i++) {
             loaded_wheel(p, i, applied(out, i) * (double)p->wheel_wiring[i], dt);
+        }
+        p->wheel_roll += (p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0 * dt;
+        if ((p->wheel_roll - p->wall_at) * p->wall_dir < -0.4) {
+            p->wall_dir = 0;
         }
         p->wheel_travel += fabs(p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0 * dt;
     }

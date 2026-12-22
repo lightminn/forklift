@@ -50,7 +50,12 @@ ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending the
 # the truck's own front is still 5.6 cm off the face
 ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
 PUSHES = 6  # the wheels stand under the drive: pushed as from a stand, up to the current's own limit (insert_run.AMPS)
+TOUCH_M = 0.20  # the tips nearer the face than this, going on: wheels that stand may stand because a blade touches
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
+
+
+class Stood(d.Again):
+    """The wheels stand with the tips at the pallet: not pushed on, out and looked at anew."""
 
 
 class Leg(ir.Drive):
@@ -63,6 +68,7 @@ class Leg(ir.Drive):
         self.go, self.steer_at, self.amps, self.apart = go, steer_at, go.amps, 0.20
         self.watch, self.closing, self.was, self.went = None, False, None, 0.0
         self.roll_out, self.stopping = ROLL_OUT_M, False
+        self.broke, self.touching = 0.0, 0  # m/s: the most asked until the wheels first turned; pushes made at the pallet
 
     def begin(self):
         super().begin()
@@ -84,7 +90,36 @@ class Leg(ir.Drive):
         self.c.check()
         self.stopping = want <= 0.0
         self.see(self.c.q())  # before the command: nothing more is driven on what the watch refuses
-        return await super().tick(0.0 if self.closing else want, deg, cmd_max)
+        if self.at_pallet() == "in" and (self.loose or self.pushes):  # on into it: never more than it took to start
+            cmd_max = min(d.CMD_MAX if cmd_max is None else cmd_max, max(self.broke, d.V))
+        s_m = await super().tick(0.0 if self.closing else want, deg, cmd_max)
+        if not self.started and not self.pushes:
+            self.broke = max(self.broke, self.cmd)
+        return s_m
+
+    def at_pallet(self):
+        """"in": going on with the tips within TOUCH_M of the face or past it; "out": coming back with the blades in; None."""
+        tip = self.go.shape.tip(self.go.pose)
+        return "in" if self.way > 0 and tip < TOUCH_M else "out" if self.way < 0 and tip < 0.0 else None
+
+    def may_push(self):
+        """At the pallet once a leg on the way in, once on the whole way out."""
+        at = self.at_pallet()
+        if at is None:
+            return super().may_push()
+        if at == "out":
+            self.go.out_pushes += 1
+            return self.go.out_pushes <= 1
+        self.touching += 1
+        return self.touching <= 1
+
+    def stands(self, why):
+        at = self.at_pallet()
+        if at == "in":
+            return Stood(why)
+        if at == "out":  # nothing here tells whether the pallet comes along
+            return End(f"포크를 빼는 중 다시 밀어도 바퀴가 섬 — 팔레트가 딸려 오는지, 걸린 것이 있는지 사람이 봅니다 ({why})")
+        return super().stands(why)
 
     def give_up(self, why):
         """The leg ends here for ``why`` and only stands: nothing more is driven, so neither its way nor its steering ends the
@@ -94,7 +129,7 @@ class Leg(ir.Drive):
         self.steer_at = self.aim = None
         self.c.put("gave_up", name=self.name, why=str(why), went_m=self.went)
         say(f"  {why} — 서서 다시 봅니다")
-        return "over" if isinstance(why, d.Over) else "steer"
+        return "over" if isinstance(why, d.Over) else "stood" if isinstance(why, Stood) else "steer"
 
     def bend(self):
         return self.go.steer.curvature()
@@ -357,6 +392,7 @@ class Go:
         self.looked_at = c.counts()  # where the last look was taken
         self.amps = ir.Amps(Path(a.runs_dir))
         self.hold_cmd = None  # deg: the command the steering stands on
+        self.out_pushes = 0  # on this way out of the pallet
 
     # ---------------------------------------------------------------- what is measured
     def see(self, q):
@@ -427,7 +463,7 @@ class Go:
                     how = "closing"
                     break
             await leg.halt(cmd, 0.8)
-        except (d.Over, d.Off) as why:
+        except (d.Over, d.Off, Stood) as why:
             how = leg.give_up(why)
             await leg.halt(cmd, 0.8)
         if leg.closing and way < 0 or watch is not None and way > 0 and watch.closed():
@@ -465,7 +501,7 @@ class Go:
     async def back_out(self):
         """Straight back to the stand; the steering that jumped (3.3 deg in 0.15 s on the truck, 2026-12-22) is brought back
         standing and it goes on, so often, unless the room beside the blades closes."""
-        x1 = -(self.pa.STAND_TIP_M + self.shape.axle_tip)
+        x1, self.out_pushes = -(self.pa.STAND_TIP_M + self.shape.axle_tip), 0
         for _ in range(JUMPS + 1):
             at = self.hold_cmd
             if abs(math.degrees(self.c.q()) - at) > ir.STEER_ROLL * 0.6:
@@ -516,7 +552,7 @@ class Go:
                 cmd = math.degrees(push.step(now, motor, q, want != 0.0 or abs(v) > 0.02))
                 await leg.tick(abs(want), max(-Q_MAX_DEG, min(Q_MAX_DEG, cmd)))
             await leg.halt(math.degrees(q), 0.5)
-        except (d.Over, d.Off) as why:
+        except (d.Over, d.Off, Stood) as why:
             how = leg.give_up(why)
             await leg.halt(math.degrees(q), 0.5)
         c.put("followed", how=how, pose=self.pose, q_rad=c.q(), push_top_deg=math.degrees(push.top))
@@ -567,7 +603,7 @@ class Go:
                 say(f"  {how}: 포크 끝이 앞면 {'앞' if self.shape.tip(self.pose) > 0 else '뒤'} {abs(self.shape.tip(self.pose)) * 100:.1f} cm")
                 do = loop.went_in(how, self.pose, goal)
             else:
-                say("틈이 좁아져 물러납니다", big=True)
+                say("물러나 다시 봅니다", big=True)
                 do = loop.backed(await self.back_out())
         return do[1]
 

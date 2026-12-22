@@ -52,6 +52,10 @@ typedef struct {
        travel (rad). A wheel standing starts only over PLANT_WHEEL_STATIC x that; the motor's current is read by the ADC */
     bool wheel_load;
     double wheel_run[2], wheel_extra[2], load_at, load_len, wheel_travel, wheel_amps[2], amps_to_raw;
+    /* a block one of the forks met (host model only, under wheel_load): from wall_at on (rad of the wheels' mean signed
+       travel) wall_duty more in the direction wall_dir they went when it was met; gone once they are 0.4 rad back from it */
+    double wall_duty, wall_at, wheel_roll;
+    int wall_dir; /* 0: none */
     int enc_flip; /* wheel whose counts run against its motion, -1 none */
     int enc_frozen; /* wheel whose counts never move (no encoder fitted), -1 none */
     uint8_t regs[DRIVE_CH_COUNT][PLANT_DRV_REGS];
@@ -82,6 +86,8 @@ double plant_link_branch(const plant *p, int b, double q);
 void plant_init(plant *p, const drive_config *c);
 
 /* Advance by dt seconds under the outputs the core computed (DRVOFF high = no drive). */
+/* A block is met now, by wheels that turn (wall_duty). */
+void plant_meet_wall(plant *p);
 void plant_step(plant *p, const drive_outputs *out, double dt);
 
 /* The inputs a board would read now: encoder counters, KTH frames, ADC (zero current), nFAULT. */

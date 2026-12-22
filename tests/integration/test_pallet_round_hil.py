@@ -59,7 +59,7 @@ ROUNDS = {
 }
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=()):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
@@ -104,7 +104,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
             a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
-                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}"))
+                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *more))
         finally:
             if "cam" in kept:
                 kept["cam"].ends.set()
@@ -178,6 +178,57 @@ def test_a_steering_that_jumps_with_the_blades_in_the_pallet(run, tmp_path, deg)
     a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, seed=5, jump_deg=deg)
     assert ev["kit"].at is not None and len(ev["kit"].at) == 2, ev
     judge(a, cam, ev)
+
+
+WALL = ("--wheel-wall", "0.06")  # duty more than the friction the block takes: over what a start took, under what 4 A gives
+ROLLS = "0.044:0.0204:0:0:0:0"  # STALL's friction without its heavier stretch
+
+
+def meets(k):
+    subprocess.run(["pkill", "-USR2", "-f", f"mcu_model.*{k.base}"], check=False)
+    k.at = (time.monotonic(), k.truth.now())
+
+
+def pushed_m(a, k, s=20.0):
+    """m the true pose went on from where the block was met, the way it went then, in the ``s`` after."""
+    (x, y, w), path = k.at[1], [q for t, q in a["truth_path"] if k.at[0] <= t <= k.at[0] + s]
+    on_ = [(q[0] - x) * math.cos(w) + (q[1] - y) * math.sin(w) for q in path]
+    return max(on_), min(on_)
+
+
+@pytest.mark.slow
+def test_a_block_met_on_the_way_in_is_not_pushed(run, tmp_path):  # noqa: F811
+    """8 cm in the wheels stand against something: no more than the start's duty, out, a new look, and in again."""
+    def then(k):
+        while k.p.poll() is None and k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)) > -0.08:
+            time.sleep(0.01)
+        meets(k)
+    a, cam, ev = round_(run, tmp_path, (*ROUNDS["0"][:3], ROLLS, "turned"), then=then, seed=8, more=WALL)
+    on_, back = pushed_m(a, ev["kit"])
+    print("PUSHED", json.dumps({"on_m": on_, "back_m": back}), flush=True)
+    assert on_ < 0.015 and back < -0.05, (on_, back)
+    assert "물러나 다시 봅니다" in a["page"]["out"]
+    judge(a, cam, ev)
+
+
+@pytest.mark.slow
+def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  # noqa: F811
+    """5 cm out of the pallet set down something holds: pushed once, then it stands and says so; nothing begins it again."""
+    def then(k):
+        tip = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0))  # noqa: E731
+        while k.p.poll() is None and "carry" not in json.loads((k.looks / "round.json").read_text() or "{}").get("done", ()):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        deep = tip()
+        while k.p.poll() is None and tip() < deep + 0.05:
+            time.sleep(0.01)
+        meets(k)
+    a, _, ev = round_(run, tmp_path, (*ROUNDS["0"][:3], ROLLS, "turned"), then=then, seed=9, more=("--wheel-wall", "0.3"))
+    on_, back = pushed_m(a, ev["kit"])
+    print("PUSHED", json.dumps({"on_m": on_, "back_m": back}), flush=True)
+    assert a["page"]["code"] == 1 and ev["done"][-1] == "carry" and ev["tries"][-1][2] == 1, ev
+    assert ev["tries"][-2][0] == "carry" and back > -0.02, (ev, back)  # one try only
+    assert "사람이 봅니다" in a["page"]["out"] and ev["touched"] is None, ev
 
 
 def press_stop(k, when, *, clear_s=None):

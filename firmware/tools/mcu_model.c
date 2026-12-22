@@ -98,6 +98,8 @@
    --wheel-load FL:FR:EL:ER:AT:LEN: the drive wheels under friction (plant.h wheel_load): FL, FR the duty it takes from a
    turning left / right wheel, EL, ER more of it from AT to AT + LEN of the wheels' mean travel (rad, both ways added);
    the ADC then reads the two motors' currents.
+   --wheel-wall D (with --wheel-load): on SIGUSR2 a fork meets a block: D more duty to go on the way the wheels turn then
+   (0 < D < 1), none to go back; it is gone 0.4 rad back.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
@@ -170,6 +172,7 @@ typedef struct {
 static board B;
 static volatile sig_atomic_t stop_requested;
 static volatile sig_atomic_t push_requested; /* 6a-2b: SIGUSR1 -- push the plant's axes once (a test injection) */
+static volatile sig_atomic_t wall_requested; /* SIGUSR2: --wheel-wall */
 static double push_lift_m, push_steer_rad;   /* --axis-push-lift-m / --axis-push-steer-rad */
 static double push_lift_left; /* lift L2a-1: the multi-turn lift's push still to apply */
 
@@ -183,6 +186,12 @@ static void on_push(int sig)
 {
     (void)sig;
     push_requested = 1;
+}
+
+static void on_wall(int sig)
+{
+    (void)sig;
+    wall_requested = 1;
 }
 
 static uint64_t mono_ns(void)
@@ -923,6 +932,16 @@ int main(int argc, char **argv)
         B.p.load_at = v[4];
         B.p.load_len = v[5];
     }
+    const char *wall = arg_str(argc, argv, "--wheel-wall");
+    if (wall) {
+        char *end = NULL;
+        B.p.wall_duty = strtod(wall, &end);
+        if (end == wall || *end != '\0' || !(B.p.wall_duty > 0.0 && B.p.wall_duty < 1.0) || !load) {
+            fprintf(stderr, "--wheel-wall D: a duty 0 < D < 1, with --wheel-load\n");
+            return 2;
+        }
+        signal(SIGUSR2, on_wall);
+    }
     const char *play = arg_str(argc, argv, "--steer-play");
     if (play == NULL && argc > 1 && strcmp(argv[argc - 1], "--steer-play") == 0) {
         fprintf(stderr, "--steer-play UP:DOWN[:W0]: no value\n"); /* Codex PR-2b r2 P2: not silently no play */
@@ -1097,6 +1116,10 @@ int main(int argc, char **argv)
         }
         step_plant((double)(B.now_ns - prev) / 1e9);
         bool pushed_now = false;
+        if (wall_requested) {
+            wall_requested = 0;
+            plant_meet_wall(&B.p);
+        }
         if (push_requested) {
             /* 6a-2b (design 2 (가)): an external push of the plant's axes, as a hand or a load would -- the core sees
                it only through its sensors, the next STATE */
