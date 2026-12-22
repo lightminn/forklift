@@ -160,6 +160,10 @@ console's session has the bridge's fix; the core gets its own test and change.
   (for 3b) and ten P2, all taken above, P2-9 as something to count. P2-5 was the wheels' start's own, fixed in #1088: a
   tracker's residual 1e-17 m/s at a leg's end was raised to 0.09 m/s of the old leg's way.
 - Codex on 3a's design, second look (2026-12-22): P2-11 and P2-12, both taken above; the rest agreed.
+- Codex on 3a's code (2026-12-22): five P2. Taken: a motor that breaks loose after the last DRIVE's reading; the roll counted
+  from where it stood last; a start the blocked escape owns gets no stand of the table's; the approach's clocks told before
+  `follow` reads them. Not taken, pinned by a test: the watch lets a motor that backs away between DRIVEs and waits go
+  0.04 rad instead of 0.02, once -- a wait is held at the angle read, and going back to it is what was asked.
 - Codex r2 (2026-12-22): PR 1 may start, with `contact_known` settled as above; three P1 and two P2 for PRs 2a, 2b, 3a and 4,
   written into them. It agreed on `finalize`.
 - Codex on PR 1's code, r1 (2026-12-22): two P2, both taken (`wheel_range`; the change to the shared step taken back), one

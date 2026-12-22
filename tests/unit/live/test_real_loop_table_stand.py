@@ -186,8 +186,11 @@ def test_ten_seconds_in_all_until_the_wheels_roll(monkeypatch):
         stood += r.loop._t(r.now) - since  # noqa: SLF001
     assert installs == 4 and stood == pytest.approx(12.0) and ends(r)[-1]["status"] == "timeout"
     x, y, yaw = r.loop.odom_pose
-    r.loop.odom_pose = (x + 0.02, y, yaw)
-    assert judged(r, 0.3 if installs % 2 == 0 else -0.3) is not None
+    last = 0.3 if installs % 2 == 0 else -0.3
+    r.loop.odom_pose = (x + 0.009, y, yaw)
+    assert judged(r, last) is None
+    r.loop.odom_pose = (x + 0.011, y, yaw)
+    assert judged(r, last) is not None
 
 
 def test_a_motor_on_target_is_the_end_only_at_a_request(monkeypatch):
@@ -235,3 +238,91 @@ def test_the_insert_does_not_stand(monkeypatch):
     put(r, 0.4)
     run_until(r, lambda rec: r.core.ms.phase != "insert" or r.core.commands.status in ENDED)
     assert not [w for w in warnings(r, "cusp_presteer") if w["phase"] == "insert"]
+
+
+def test_the_way_rolled_counts_from_where_it_stood(monkeypatch):
+    """Codex 3a impl r1 P2-2: the account began 9 mm before the stop, and 2 mm after it gave a new 10 s."""
+    r = quiet(monkeypatch)
+    x, y, yaw = r.loop.odom_pose
+    judged(r, 0.0)
+    r.loop.odom_pose = (x + 0.009, y, yaw)
+    assert judged(r, 0.3)[0] == "steer"
+    r.now += int(10.1e9)
+    assert judged(r, 0.3) is None and ends(r)[-1]["why"] == "time"
+    r.loop.odom_pose = (x + 0.011, y, yaw)
+    assert judged(r, 0.3) is None and r.core.backoff_steer is None
+
+
+def test_a_motor_that_breaks_loose_after_the_last_drive_is_waited_for(monkeypatch):
+    """Codex 3a impl r1 P2-1: every DRIVE of the three seconds was written before the motor moved."""
+    r = quiet(monkeypatch)
+    assert judged(r, 0.3)[0] == "steer"
+    st, q = r.core.backoff_steer, r.loop._measured_steering()  # noqa: SLF001
+    st["seqs"].append(7)
+    for _ in range(st["turned"].maxlen):
+        r.loop._table_stand_written(7)  # noqa: SLF001
+    r.loop._measured_steering = lambda: q + 0.01  # noqa: SLF001
+    assert judged(r, 0.3)[0] == "steer"
+    for _ in range(st["turned"].maxlen):
+        r.loop._table_stand_written(7)  # noqa: SLF001
+    assert judged(r, 0.3) is None and ends(r)[-1]["why"] == "motor_still"
+
+
+def test_a_start_the_blocked_escape_owns_gets_no_stand_of_the_tables(monkeypatch):
+    """Codex 3a impl r1 P2-3: its stage ran out, and the next tick's request stood for 10 s more."""
+    r = quiet(monkeypatch)
+    tr = r.core.trackers["transport"]
+    r.core.backoff_steer = {"kind": "blocked", "phase": "transport", "tracker": id(tr), "count": 1, "noted": [],
+                            "mission_id": r.core.commands.mission_id, "since_s": r.loop._t(r.now) - 60.0,  # noqa: SLF001
+                            "kappa_inv_m": 0.3}
+    judged(r, 0.3)
+    assert r.core.backoff_steer is None  # its own limit
+    assert judged(r, 0.3) is None and r.core.backoff_steer is None
+    x, y, yaw = r.loop.odom_pose
+    r.loop.odom_pose = (x + 0.02, y, yaw)
+    assert judged(r, 0.3)[0] == "steer"
+
+
+def test_the_approachs_clock_is_told_before_it_is_read(monkeypatch):
+    """Codex 3a impl r1 P2-5: the tick's own 20 ms of the stand were counted, enough to end the approach at its limit."""
+    table(monkeypatch)
+    r = rig.Rig(frames=True, operator="confirm_all", full_transport=True)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "approach" and r.core.trackers.get("approach") is not None)
+    put(r, 0.4)
+    motor(r, monkeypatch, lambda q, want: q + max(-0.01, min(0.01, want - q)))
+    run_until(r, lambda rec: r.core.backoff_steer is not None)
+    follow, read = r.core.follow, []
+    since = r.core.backoff_steer["since_s"]
+
+    def seen(t, *a, **kw):
+        if r.core.backoff_steer is not None:
+            read.append(r.core.docking_elapsed(since, t))
+        return follow(t, *a, **kw)
+
+    monkeypatch.setattr(r.core, "follow", seen)
+    run_until(r, lambda rec: r.core.backoff_steer is None)
+    assert len(read) > 10 and max(read) == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("every", (2, 3))
+def test_steering_between_waits_is_no_move_of_the_axis_own(monkeypatch, every):
+    """The stand's DRIVEs and a snapshot's waits in turn, the motor on its way: the watch stops nothing, and it ends."""
+    table(monkeypatch)
+    r = cusp_rig()
+    on_the_new_leg(r)
+    motor(r, monkeypatch, lambda q, want: q + max(-0.01, min(0.01, want - q)))
+    stage, n = r.loop._backoff_steer, [0]  # noqa: SLF001
+
+    def between(t, v, held):
+        out = stage(t, v, held)
+        if out is not None and out[0] == "steer":
+            n[0] += 1
+            if n[0] % every == 0:
+                return "stop", out[1]
+        return out
+
+    monkeypatch.setattr(r.loop, "_backoff_steer", between)
+    until_moving(r)
+    assert statuses(r)[:2] == ["install", "steered"] and n[0] > 40

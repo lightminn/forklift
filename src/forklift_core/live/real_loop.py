@@ -6514,6 +6514,8 @@ class RealLoop:
             if (monitor_ is not None and cusp_st_ is not None and cusp_st_.get("kind") == "cusp"
                     and cusp_st_.get("outcome") is None):
                 monitor_.note_stand()  # docs/plans/2026-12-19-cusp-presteer.md 6: the stand is not a stall
+            if cusp_st_ is not None and "ledger" in cusp_st_ and cusp_st_["phase"] == ms.phase == "approach":
+                core.note_steer_stand(cusp_st_["since_s"], t)  # before ``follow`` reads its clocks (Codex 3a impl r1)
             if monitor_ is not None and hasattr(monitor_, "note_request"):
                 # PR-b 4+0 (Codex PR-b rounds 16-17): the stall window's input -- the confirmed applied speed (zero
                 # while this tick's obstacle side or a readiness wait holds) and the raw odometry travel
@@ -7441,11 +7443,12 @@ class RealLoop:
         return float(play.motor_target(float(target_q), float(q))) - float(q)
 
     def _stand_ledger(self, key, tracker) -> dict:
-        """What this leg stood and steered since the wheels last rolled."""
-        led, at = getattr(self, "_stand_led", None), self.odom_pose
+        """What this leg stood and steered since the wheels last rolled; ``at``: where it stood last (None: not yet)."""
+        led, now_ = getattr(self, "_stand_led", None), self.odom_pose
+        at = None if led is None else led["at"]
         if led is None or led["key"] != key or led["tracker"] is not tracker \
-                or math.hypot(at[0] - led["at"][0], at[1] - led["at"][1]) > self.TABLE_ROLLED_M:
-            led = self._stand_led = {"key": key, "tracker": tracker, "at": at, "used_s": 0.0, "over": False}
+                or (at is not None and math.hypot(now_[0] - at[0], now_[1] - at[1]) > self.TABLE_ROLLED_M):
+            led = self._stand_led = {"key": key, "tracker": tracker, "at": None, "used_s": 0.0, "over": False}
         return led
 
     def _table_judge(self, t: float, key, tracker, curvature: float) -> None:
@@ -7475,20 +7478,24 @@ class RealLoop:
         hand-over: the wait's watch knows what the DRIVEs ask of the motor (2a)."""
         core, kappa, led = self.core, float(st["kappa_inv_m"]), st["ledger"]
         elapsed = float(core.commands.work_elapsed(st["since_s"], t))
-        err, turned = self._motor_error(kappa), st["turned"]
-        if st["phase"] == "approach":
-            core.note_steer_stand(st["since_s"], t)
+        err, turned, q = self._motor_error(kappa), st["turned"], self._measured_steering()
+        if turned and q is not None and math.isfinite(q):
+            turned[-1] = (min(turned[-1][0], q), max(turned[-1][1], q))  # what the motor did since that DRIVE
         end = why = None
         if elapsed > float(st["max_s"]):
             end, why = "timeout", "time"
         elif st["asked_t"] == float(t) and err is not None and abs(err) <= st["done_rad"]:
             end = "steered"
-        elif len(turned) == turned.maxlen and max(turned) - min(turned) < self.TABLE_STILL_RAD:
+        elif len(turned) == turned.maxlen \
+                and max(x[1] for x in turned) - min(x[0] for x in turned) < self.TABLE_STILL_RAD:
             end, why = "timeout", "motor_still"
         if end is not None:
             core.backoff_steer_note(t, end, error_rad=err, elapsed_s=elapsed, **({} if why is None else {"why": why}))
             led["used_s"] += elapsed
             led["over"] = end == "timeout"
+            led["at"] = self.odom_pose
+            if st["phase"] == "approach":
+                core.note_steer_stand(st["since_s"], t)
             self._presteer_after = {"tracker": st["tracker_ref"], "leg": int(st["leg"]), "mission": st["mission_id"],
                                     "stage_s": float(st["since_s"])}  # the record's: the leg's first move after it
             core.backoff_steer = None
@@ -7503,7 +7510,7 @@ class RealLoop:
         """A DRIVE went out: one of the stage's own steering ones notes where the motor is."""
         st, q = self.core.backoff_steer, self._measured_steering()
         if st is not None and int(seq) in st.get("seqs", ()) and q is not None and math.isfinite(q):
-            st["turned"].append(float(q))
+            st["turned"].append((float(q), float(q)))
 
     def _presteer_would_trip(self, curvature: float) -> bool:
         """Codex r9 P2: the steered leg's hand-over only where this tick's steering would move the wait's watch past
@@ -7591,6 +7598,8 @@ class RealLoop:
             if st.get("kind") != "cusp":
                 if st.get("tracker") == id(tracker):
                     self._cusp_judged[key] = tracker  # the blocked stage owns this leg's start (plan r1 P2-6)
+                    if table_:  # ... until the wheels have rolled
+                        self._stand_ledger(key, tracker).update(over=True, at=self.odom_pose)
             elif valid and st.get("outcome") is None:
                 st["kappa_inv_m"] = float(curvature)  # plan r1 P2-5: the target follows the tracker
                 if "ledger" in st:
