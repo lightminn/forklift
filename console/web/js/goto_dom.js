@@ -216,7 +216,8 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
 
   return { pointer, render, top: () => card().top, drawing: () => {
     const d = gotoDrawing(g(), pick());
-    return d && { ...d, pallet: mapShown() ? palletDrawing(palletDrawn()) : null }; // map coordinates: on that map only
+    const pallet = palletDrawn();
+    return d && { ...d, pallet: mapShown() ? palletDrawing(pallet) : null }; // map coordinates: on that map only
   }, visible: () => Boolean(g()),
            pose: () => gotoPose(g()) };
 }

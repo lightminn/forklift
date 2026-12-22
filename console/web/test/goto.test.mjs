@@ -450,13 +450,15 @@ test("the map moved on the page during the drag (a warning of the truck's above 
 });
 
 test("another map under a held finger: the pallet dragged on the first is not drawn on it, nor marked when let go", async () => {
-  await page(({ els, m, ui, click }) => {
+  await page(({ els, m, ui, click, shown }) => {
     click("goto-markmode");
     ui.pointer.down({ x: 200, y: 150 }, W, H);
     ui.pointer.move({ x: 260, y: 150 }, W, H);
     assert.ok(ui.drawing().pallet.box);
     m.session.state = { goto: view({ map_id: "other" }) };
+    shown.map = false; // its picture not here yet
     assert.equal(ui.drawing().pallet, null);
+    shown.map = true;
     m.session.state = { goto: view() }; // and back: the press stays lost
     assert.equal(ui.drawing().pallet, null);
     assert.equal(ui.pointer.up({ x: 260, y: 150 }, W, H, { cancelled: false }), true); // still the mark's own press: no click on the map
