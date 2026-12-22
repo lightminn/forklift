@@ -54,6 +54,7 @@ STATE_STALE_S = 0.25  # Codex BC r1 P1-6: no new state this long -- zero, never 
 LOOK_RANGE_M = 14.0  # a wide room's walls: at 8 m the looks of 2026-12-22 were refused for want of points
 LOOK_AGREE_M = 0.06  # the matcher's near starts agree this well (lead 2026-12-22; at 14 m 3 cm apart was refused)
 FREE_SAVES_M, FREE_BUDGET_S = 0.5, 2.0  # a way without the heading asked is told when this much shorter
+CUSP_RELEASE_S = 1.0  # standing at a gear change its tracker would not take: the next leg begins (goto_2355: 3.3 s)
 LOOK_TRIES = 3  # looks from one stand before it counts as refused
 # with no goal, a match this often: while the operator drives, and while the truck stands (it may be carried)
 HAND_MOVING_S, HAND_STANDING_S = 1.0, 2.0
@@ -1083,6 +1084,7 @@ class GotoClient:
 
         from forklift_core.planning.geometry import Pose2D
         from forklift_core.planning.hybrid_astar import plan_hybrid_astar
+        from forklift_core.survey.link_drive import LOOKAHEAD_M
 
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
@@ -1154,8 +1156,10 @@ class GotoClient:
             limits = s.get("limits") or {}
             driver = TourDriver(np.asarray(plan.poses), np.asarray(plan.directions),
                                 np.asarray(plan.curvatures_inv_m), forward_mps=float(limits.get("forward_mps", 0.5)),
+                                cusp_release_s=CUSP_RELEASE_S,
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
-                                cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None)
+                                cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None,
+                                lookahead_m=LOOKAHEAD_M)
             driver.start(time.monotonic())
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
             restarts0 = self.belief.restarts

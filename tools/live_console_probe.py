@@ -2387,7 +2387,7 @@ async def explore_scenario(p: Probe, args):
             # it too, and plans what the wheels surely reach
             from forklift_core.plant import steer_link
             from forklift_core.plant.real_vehicle import load_real_vehicle
-            from forklift_core.survey.link_drive import LinkDrive
+            from forklift_core.survey.link_drive import LOOKAHEAD_M, LinkDrive
 
             link_ = steer_link.load()
             steer = LinkDrive(link_, load_real_vehicle(
@@ -2752,7 +2752,8 @@ async def explore_scenario(p: Probe, args):
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)),
                                 kappa=float(limits.get("curvature_inv_m", 0.36)) if steer is None else steer.track_k,
                                 cruise_mps=args.tour_cruise_mps,
-                                stall_s=args.tour_stall_s, pacing_wait_s=args.tour_pacing_wait_s, waypoints=[])
+                                stall_s=args.tour_stall_s, pacing_wait_s=args.tour_pacing_wait_s, waypoints=[],
+                                **({} if steer is None else {"lookahead_m": LOOKAHEAD_M}))
             driver.start(time.monotonic())
             if steer is not None:
                 steer.leg()
