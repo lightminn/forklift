@@ -36,7 +36,7 @@ class PartsConfig:
     duty_sign: tuple[int, int] = (1, 1)  # the wheels' duty_sign, read from the same source as the firmware's
     mt_installed: tuple[bool, bool] = (True, True)
     duty_min: float = 0.05  # (a): a duty at least this strong turns a free wheel
-    still_s: float = 0.5  # (a), (c)
+    still_s: float = 1.5  # (a), (c): friction at a small duty holds a good truck past 0.5 s (goto_run5, 2026-12-22)
     # (b) the other wheel rolled this far, by one sign of the duties, while this one counted nothing. 15000 is about
     # 29 mm at the wheel (0.127 m, gear ratio 100). On the truck a good wheel stood while the other rolled 2.5 mm at most
     # over the 83 m of loops and the gotos of 2026-12-21/22 (backlash, friction at small duties); the former 200 counts in 0.3 s (0.4 mm)

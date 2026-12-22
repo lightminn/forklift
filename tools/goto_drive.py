@@ -55,7 +55,7 @@ STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle withi
 LOOK_RANGE_M = 14.0  # a wide room's walls: at 8 m the looks of 2026-12-22 were refused for want of points
 LOOK_AGREE_M = 0.06  # the matcher's near starts agree this well (lead 2026-12-22; at 14 m 3 cm apart was refused)
 LOOK_TRIES = 3  # looks from one stand before it counts as refused
-MIN_ROLL_MPS = 0.08  # a command to move is never slower: at 0.04-0.06 the truck stuck short of a gear change (goto_run3)
+MIN_ROLL_MPS = 0.09  # a command to move is never slower: at 0.04-0.06 the truck stuck (goto_run3, 5); 0.09 arrived (run 6)
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
 GOAL_STANDS_MAX = 3  # this many stands at the goal that the look then puts outside the promise -- give it back too
 TURN_SHARE = 0.9  # of the scan placement's yaw rate the client's turns stay under (plan D6)
@@ -517,7 +517,7 @@ class GotoClient:
             st = await self.look(where)
             if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
                 return st
-        self.refused_row = min(self.refused_row, row + 1)
+        self.refused_row = row + 1
         return st
 
     async def send_fix(self, gid) -> bool:

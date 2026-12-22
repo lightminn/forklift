@@ -231,7 +231,8 @@ WALL_REACH_M = 2.5  # round the rear axle: past the outline's front corner (1.34
 
 
 def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
-    """(nx, ny) bool: the UNKNOWN cells near the truck whose centre lies on a wall of the survey map. What the LiDAR
+    """(nx, ny) bool: the UNKNOWN cells near the truck that a wall of the survey map lies on (its
+    centre or four points a third of a cell out: at any turn between the grids no wall cell falls between them). What the LiDAR
     sees there now is its own; a wall drawn under the outline where the truck stands is the position's error."""
     out = np.zeros(snapshot.state.shape, dtype=bool)
     res = float(snapshot.resolution_m)
@@ -246,10 +247,14 @@ def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
     c, s = math.cos(tt), math.sin(tt)
     d = np.asarray(dmap.data)
     mr = float(dmap.resolution_m)
-    col = np.floor((tx + x * c - y * s - float(dmap.origin[0])) / mr).astype(int)
-    row = np.floor((ty + x * s + y * c - float(dmap.origin[1])) / mr).astype(int)
-    on = (col >= 0) & (row >= 0) & (col < d.shape[1]) & (row < d.shape[0])
-    on[on] = d[row[on], col[on]] >= OCCUPIED_MIN
+    on = np.zeros(len(x), dtype=bool)
+    for ox, oy in ((0, 0), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+        u, v = x + ox * res / 3, y + oy * res / 3
+        col = np.floor((tx + u * c - v * s - float(dmap.origin[0])) / mr).astype(int)
+        row = np.floor((ty + u * s + v * c - float(dmap.origin[1])) / mr).astype(int)
+        at = (col >= 0) & (row >= 0) & (col < d.shape[1]) & (row < d.shape[0])
+        at[at] = d[row[at], col[at]] >= OCCUPIED_MIN
+        on |= at
     out[i[on], j[on]] = True
     if on.any():
         under, _ = shape_cells(snapshot, pose, footprint, 0.0)

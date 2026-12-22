@@ -520,7 +520,7 @@ def _look_client(answers, **kw):
     async def look(where):
         st = answers[min(c.asked, len(answers) - 1)]
         c.asked += 1
-        c.refused_row = 0 if st == "accepted" else c.refused_row + 1
+        c.refused_row = 0 if st == "accepted" else c.refused_row + (st == "refused")  # as GotoClient.look
         return st
 
     c.look = look
@@ -531,6 +531,7 @@ def _look_client(answers, **kw):
     (["refused", "accepted"], "accepted", 2, 0),
     (["no_scans", "refused", "accepted"], "accepted", 3, 0),
     (["refused"], "refused", gd.LOOK_TRIES, 1),
+    (["no_scans"], "no_scans", gd.LOOK_TRIES, 1),
 ])
 def test_a_refused_look_is_taken_again_from_the_same_stand(answers, said, asked, row):
     """goto_run2, 2026-12-22: one refused look ended a goal. A stand looks up to LOOK_TRIES times and counts once."""
@@ -546,17 +547,17 @@ def test_the_goto_looks_as_far_as_the_room_and_fits_the_map_once(monkeypatch):
 
     import numpy as np
 
-    from forklift_core.localization import scan_match
     from forklift_core.planning.geometry import Footprint
-    from forklift_core.survey import standing_match
+    from forklift_core.survey.standing_match import StandingMatcher
 
     x = np.arange(0.0, 6.0, 0.05)
     walls = np.vstack((np.column_stack((x, 0 * x)), np.column_stack((0 * x, x))))
     made = []
-    monkeypatch.setattr(standing_match, "_normals", lambda ref: made.append(1) or scan_match._normals(ref))
+    fit = StandingMatcher.fit
+    monkeypatch.setattr(StandingMatcher, "fit", lambda self: made.append(1) or fit(self))
     c = SimpleNamespace(matcher=None, footprint=Footprint(1.29, 0.17, 0.36), mount=lambda: None,
                         dmap=SimpleNamespace(wall_points=lambda: walls))
     m = gd.GotoClient.ensure_matcher(c)
     assert m.cfg.range_max_m == 14.0 and len(made) == 1  # before the first look
-    m._fitted()
+    assert m._fitted()[0] is m._fitted()[0]
     assert gd.GotoClient.ensure_matcher(c) is m and len(made) == 1

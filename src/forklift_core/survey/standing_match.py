@@ -76,6 +76,15 @@ class LookMatch:
     driven_m: float = 0.0
 
 
+def _compiled():
+    """The compiled search (the Jetson has numba and no scipy), or None without a working numba."""
+    try:
+        from forklift_core.localization import near_numba
+    except Exception:  # noqa: BLE001 -- numba missing or not loadable here: scipy's tree, else the plain search
+        return None
+    return near_numba
+
+
 class StandingMatcher:
     def __init__(self, footprint: Footprint, mount: tuple, config: StandingMatchConfig | None = None):
         self.fp = footprint
@@ -136,7 +145,10 @@ class StandingMatcher:
         """(normals, nearest) of the reference, computed once per reference: a look solves up to 17 times against it, and
         each solve computed the normals again (a look took over 30 s on the Jetson, 2026-12-22)."""
         if self._fit is None or self._fit[0] is not self.reference:
-            self._fit = (self.reference, _normals(self.reference), self._nearest())
+            near = _compiled()
+            self._fit = ((self.reference, _normals(self.reference), self._nearest()) if near is None else
+                         (self.reference, near.normals(self.reference),
+                          near.nearest(self.reference, self.cfg.max_correspondence_m)))
         return self._fit[1:]
 
     def _nearest(self):

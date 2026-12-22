@@ -12,8 +12,9 @@ unseen_blocks: false
 # survey's scans left the cells beside the forks unknown, and 3 of its 6 stands without a start. 0.15: at 0.10 a cell
 # 3 mm past the band held a turned start on the HIL, and fewer of the survey's moving moments start (plan 2.6).
 band_m: 0.15
-# No cell is freed this far past the last accepted look (the client looks about every 1 m of path).
-path_max_m: 1.5
+# No cell is freed, and no map wall holds the truck, this far past the last accepted look: the client's look spacing
+# (2.5 m) and its stop.
+path_max_m: 2.6
 # A cell the LiDAR saw OCCUPIED -- while a person drove too -- is not freed for this much driving after it was last
 # seen. An estimate on the long side: the encoder curvature bias below (0.028 1/m) puts a mark 0.35 m aside after 5 m
 # (b s^2 / 2), the truck's half width, so past it a mark no longer says which side of the truck the object is on. From

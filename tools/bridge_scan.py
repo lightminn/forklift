@@ -593,7 +593,8 @@ class ScanPermit:
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
-            self._odom_run += 1
+            # a coast keeps the odometry's frame: what was seen in it stays (Codex truck r1 P1-1)
+            self._odom_run += bool(step.continuity_broken)
             self._new_layer()
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
         # both wheels trusted at both ends only -- the steering's validity does not enter it
@@ -731,7 +732,10 @@ class ScanPermit:
         if on:
             if getattr(self, "_policy_saved", None) is None:
                 self._policy_saved = (self.advisory_only, self.place_any_motion)
-            self.advisory_only, self.place_any_motion = False, False
+            # a goto that unseen cells do not hold places its scans at any speed and turn: a mark a few cm aside holds
+            # better than none, and five scans dropped in one turn stopped the truck (goto_run5, 2026-12-22)
+            self.advisory_only = False
+            self.place_any_motion = self.fb_cfg is not None and not self.fb_cfg.unseen_blocks
             self._new_layer()
         elif getattr(self, "_policy_saved", None) is not None:
             self.advisory_only, self.place_any_motion = self._policy_saved
@@ -814,6 +818,11 @@ class ScanPermit:
                 lost, self._short = True, [0.0, 0.0]
         else:
             self._short = [0.0, 0.0]
+        if self.unseen_shown:
+            # only the survey's walls rest on the fix here, no FREE does. Both wheels breaking loose together after a
+            # stand look the same as counts gone (goto_run5 and 6, 2026-12-22: the walls off for a leg each), so a goto
+            # is judged by the distance one wheel falls short of the other alone
+            return lost
         fast = [False, False]
         for w in (0, 1):
             was, self._speed[w] = self._speed[w], abs(roll[w]) / dt

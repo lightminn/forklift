@@ -674,3 +674,51 @@ def test_a_missed_count_does_not_throw_a_gotos_scans_away():
     s = w.permit.status()
     assert not s["hold"] and w.permit.restarts == restarts
     assert s["scans_used"] - used >= 15 and not s["dropped"].get("hold")
+
+
+def test_what_was_seen_stays_through_a_coast():
+    """Codex truck r1 P1-1: a stop whose last STATE counts nothing under a duty holds the scans and ends in a coast; the
+    odometry goes on in its frame, so the obstacle it saw still holds the goto that follows."""
+    w = goto_world(DWorld, cfg=SHOWN, boxes=[BOX_AHEAD])
+    w.permit.set_strict(False)
+    w.dstep(1, duty=(200, 200))
+    assert w.permit.hold
+    w.permit.set_strict(True)
+    w.override = lambda a, r: np.where(np.abs(a) < 0.52, np.nan, far_unseen(a, r))  # its returns drop out
+    w.dstep(90)
+    assert not w.permit.hold and w.ask(1) == (0.0, "occupied")
+
+
+def test_a_one_cell_pillar_is_found_at_any_turn_between_the_grids():
+    """Codex truck r1 P1-3: at 45 degrees no centre of the permit's grid may lie on a one-cell pillar of the map."""
+    w = shown_world(override=lambda a, r: np.full_like(np.asarray(r, float), np.nan))
+    snap, fp = w.permit.snapshot, w.permit.layer.footprints(False)[0]
+    data = np.zeros((320, 320), dtype=np.int8)
+    data[166, 196] = 100  # centre (1.825, 0.325)
+    dmap = replace(survey(), data=data)
+    for deg in range(0, 91, 5):
+        for dx in (0.0, 0.0125, 0.025, 0.0375):
+            a = math.radians(deg)
+            got = pf.map_walls(snap, (0.0, 0.0, 0.0), fp, dmap, (dx, dx / 2, a))
+            assert got.any(), (deg, dx)
+
+
+def test_both_wheels_breaking_loose_together_keep_a_gotos_fix():
+    """goto_run5 and 6, 2026-12-22: friction holds the truck under a growing duty, then both wheels jump to 0.1 m/s
+    within a STATE or two. That is a start, not counts gone: the survey's walls go on holding."""
+    w = goto_world(DWorld, cfg=SHOWN)
+    w.permit.put_fix(fix(w.permit))
+    w.dstep(30, duty=(400, 400))
+    w.dstep(1, speed=0.03, duty=(900, 900))
+    w.dstep(10, speed=0.12, duty=(1000, 1000))
+    assert w.permit.fallback_view()["off"] is None
+
+
+def test_a_gotos_scans_are_placed_in_any_turn_and_the_sessions_own_rule_comes_back():
+    """goto_run5, 2026-12-22: five scans refused as turning_fast left the grid without evidence, and the truck stopped."""
+    w = goto_world(cfg=SHOWN, advisory=False)
+    assert w.permit.place_any_motion and not w.permit.advisory_only
+    w.permit.set_strict(False)
+    assert not w.permit.place_any_motion
+    strict = goto_world(advisory=True)
+    assert not strict.permit.place_any_motion
