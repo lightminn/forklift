@@ -43,7 +43,8 @@ CLOSE_BOUNDS, CLOSE_TEST_M = Bounds(-1.5, 6.0, -2.5, 2.5), (0.6, 0.4)
 DOWN = -math.pi / 2
 PLACES = {"easy": ((3.6, 0.0, 0.0), (4.0, -1.5, DOWN)),
           "edge": ((5.4, -1.7, 0.0), (4.0, -1.5, DOWN)),
-          "close": ((1.84, 0.0, 0.0), (4.0, -1.5, DOWN))}
+          "close": (None, (4.0, -1.5, DOWN))}  # its pallet stands by its size: the front CLOSE_FRONT_M before the tips
+CLOSE_FRONT_M = 0.25
 
 
 def plan(pallet, drop, geometry, occupancy, cap, margin):
@@ -65,8 +66,9 @@ def empty_grid(bounds):
     return OccupancyGrid(bounds.x_min_m, bounds.y_min_m, 0.05, np.zeros(shape, bool))
 
 
-def close(pallet, drop, geometry, cap, margin):
+def close(drop, geometry, cap, margin):
     """The run's plan job for a start this close: ``plan_transport`` and, inside the lead, the approach once more."""
+    pallet = (geometry.axle_to_fork_tip_m + CLOSE_FRONT_M + geometry.pallet_depth_m / 2, 0.0, 0.0)
     start, lead = Pose2D(0.0, 0.0, 0.0), geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
     world = TransportScenario(0, start, PalletSite(*pallet), PalletSite(*drop), (), CLOSE_BOUNDS)
     config = make_transport_planner_config(curvature_limit_inv_m=cap, margin_ratio=margin)
@@ -95,7 +97,7 @@ def main(argv=None) -> int:
         if name == "close":
             for size in ((DEPTH_M, WIDTH_M), CLOSE_TEST_M):
                 sized = rr.mission_geometry(chassis_model_path(vehicle_yaml).parent / "forklift.urdf", *size)
-                rows.append({"place": name, "pallet_m": size, "margin_ratio": share, **close(*PLACES[name], sized, cap, share)})
+                rows.append({"place": name, "pallet_m": size, "margin_ratio": share, **close(PLACES[name][1], sized, cap, share)})
                 print(json.dumps(rows[-1]), flush=True)
             continue
         for margin in (None, share):  # no room; the run's own

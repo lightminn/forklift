@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -35,5 +37,8 @@ def test_the_close_start_is_answered_as_the_run_answers_it(tmp_path, monkeypatch
     rows = json.loads(out.read_text())["rows"]
     assert [r["pallet_m"] for r in rows] == [[0.295, 0.455], [0.6, 0.4]] and len(asked) == 2
     assert all(r["found"] and r["approach_again"] and r["place"] == "close" for r in rows)
+    for _, p in asked:  # the front 25 cm before the fork tips, whatever the pallet's size
+        g, site = p["kwargs"]["geometry"], p["args"][0].pickup
+        assert site.x_m - g.pallet_depth_m / 2 - g.axle_to_fork_tip_m == pytest.approx(0.25)
     name, payload = asked[1]
     assert name == "plan_transport" and payload["lead_retry"]["straight_m"] > payload["lead_retry"]["lead_m"] > payload["kwargs"]["geometry"].alignment_straight_m
