@@ -98,7 +98,7 @@ def test_the_way_in_is_left_before_a_blade_is_there():
         if watch.step(p, i * 0.001):
             left = p
             break
-        p = pa.carried(p, 0.001 - 0.00002, 0.001 + 0.00002, 0.30)  # bending 0.13 per metre
+        p = pa.carried(p, 0.001 - 0.00001, 0.001 + 0.00001, 0.30)  # bending 0.07 per metre (2.5 deg of the wheel)
     assert left is not None and S.room(left) > pa.GAP_WATCH_M and watch.least >= S.room(left)
     straight = pa.WayIn(S)
     assert not any(straight.step(at(0.13 - i * 0.01), i * 0.01) for i in range(41))
