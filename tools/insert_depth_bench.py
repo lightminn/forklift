@@ -3,10 +3,10 @@
 end scan pair (``p0``, ``end``: 1600 ranges each, ``odom``: the odometry's travel along the axis) measured with
 ``measure_insertion`` under the run's range noise, one draw per seed.
 
-    insert_depth_bench.py FIXTURE.npz [--draws N] [--json OUT] [--time-limit-s S] [--block-scipy]
+    insert_depth_bench.py FIXTURE.npz [--draws N] [--json OUT] [--time-limit-s S] [--block-scipy] [--block-numba]
     insert_depth_bench.py FIXTURE.npz --write-reference      the draws' results beside the fixture (.reference.json)
 
-Written: the neighbour search that ran (scipy's k-d tree or the brute force) and scipy's version or import error, the
+Written: the neighbour search that ran (scipy's k-d ``tree``, the compiled ``numba`` search or the ``brute`` force) and scipy's version or import error, the
 first call's wall time with its imports, and per draw the wall and process time, the verdict, reason and matched
 travel, whether the time limit was reached (a result, not a failure), and whether it differs from the reference
 (verdict, reason, or the matched travel by more than 0.1 mm). Exit 0 when every draw ran.
@@ -53,11 +53,14 @@ def main(argv=None) -> int:
     ap.add_argument("--draws", type=int, default=5)
     ap.add_argument("--json", type=Path)
     ap.add_argument("--time-limit-s", type=float, default=None)
-    ap.add_argument("--block-scipy", action="store_true", help="measure as without scipy (the brute force)")
+    ap.add_argument("--block-scipy", action="store_true", help="measure as without scipy (the Jetson)")
+    ap.add_argument("--block-numba", action="store_true", help="and without numba: with --block-scipy the brute force")
     ap.add_argument("--write-reference", action="store_true")
     a = ap.parse_args(argv)
     if a.block_scipy:
         sys.modules["scipy"] = None  # every scipy import raises ImportError
+    if a.block_numba:
+        sys.modules["numba"] = None
     # cold, as the truck's first check in a process: nothing of scipy imported or built before the first timed check
     # (Codex impl review 1 P2); the search path is read from what that check imported
     started = time.monotonic()
@@ -88,7 +91,7 @@ def main(argv=None) -> int:
         rows.append(row)
         print(f"seed {seed}: {m.verdict} {m.reason} matched {m.matched_m} wall {wall:.3f} s cpu {cpu:.3f} s"
               + (" DIFFERS from the reference" if row["differs"] else ""))
-    search = "tree" if sys.modules.get("scipy.spatial") is not None else "brute"
+    search = d.search_name()
     scipy_info = {"version": None, "error": None}
     try:
         import scipy  # noqa: PLC0415 -- after the draws: recorded, not warmed

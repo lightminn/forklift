@@ -248,20 +248,21 @@ def rerun(npz) -> dict:
 
 
 def warm() -> dict:
-    """The worker's warm-up: the check's and scipy's imports and one small match."""
+    """The worker's warm-up: the check's imports and one small match -- scipy's tree where it is installed, else the
+    compiled search (the Jetson has no scipy, and asking for it by name here left the check off for every run)."""
     import sys
 
     started = time.monotonic()
-    import scipy.spatial  # noqa: F401 -- the k-d tree the matcher uses
-
-    from forklift_core.localization.insert_depth import measure_insertion
+    from forklift_core.localization.insert_depth import measure_insertion, search_name
 
     room = np.concatenate([np.stack([np.full(60, 3.0), np.linspace(-1.5, 1.5, 60)], 1),
                            np.stack([np.linspace(-1, 3, 80), np.full(80, 1.5)], 1),
                            np.stack([np.linspace(-1, 3, 80), np.full(80, -1.5)], 1),
                            np.stack([np.full(20, 1.0), np.linspace(-1.5, -0.9, 20)], 1)])
     measure_insertion(room, room - np.array([0.1, 0.0]), 0.1)
-    return {"scipy": str(Path(sys.modules["scipy.spatial"].__file__).parent), "s": time.monotonic() - started}
+    tree = sys.modules.get("scipy.spatial")
+    return {"search": search_name(), "scipy": None if tree is None else str(Path(tree.__file__).parent),
+            "s": time.monotonic() - started}
 
 
 def _timed(fn, job):

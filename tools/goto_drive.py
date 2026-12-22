@@ -410,6 +410,11 @@ class GotoClient:
                                                                max_iterations=80))
             self.matcher.preset(self.dmap.wall_points())
             self.matcher.fit()
+            self.report["goto"]["search"] = self.matcher.search
+            if self.matcher.search == "brute":  # neither numba nor scipy works here: half a minute a look on the Jetson
+                self.report["goto"]["warnings"].append({"warning": "slow_search"})
+                print("goto_drive: no compiled nearest search here (numba): a look takes half a minute",
+                      file=sys.stderr, flush=True)
         return self.matcher
 
     def seeds_now(self, s) -> list:
@@ -480,6 +485,7 @@ class GotoClient:
             again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
             others = others + ([tuple(q) for q in at_] if again is None else
                                [q for q in map(self.G.fits_at, again) if q is not None])
+        rec["match_s"] = round(time.monotonic() - rec["wall"], 2)  # the matching alone: the truck stands through it
         moved = wheel_of(self.state())
         w = wheel_of(at)
         if (res is not None and res.status == "accepted" and moved is not None and w is not None
@@ -955,9 +961,11 @@ def main(argv=None) -> int:
     import teleop_site_map
     from live_console_probe import Probe
 
+    from forklift_core import kernels
     from forklift_core.plant import steer_link as sl
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
+    kernels.prefer_fast()  # each grid's distance table: the reference's cells, 4 times faster
     dmap, seeds, _meta = load_drive_map(args.drive_map, teleop_site_map.rear_offset_from(args.vehicle))
     if args.here is not None:
         seeds = here_seed(args.here, dmap.map_id) + seeds

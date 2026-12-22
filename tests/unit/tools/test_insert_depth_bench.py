@@ -29,8 +29,15 @@ def test_the_draws_are_timed_and_match_the_fixtures_reference(tmp_path):
     assert r["time_limit_s"] == 15.0 and r["fixture_sha256"]
 
 
-def test_without_scipy_it_says_brute_force(tmp_path):
-    p, r = bench(tmp_path, "--block-scipy", "--draws", "1")
+def test_without_scipy_the_compiled_search_gives_the_references_draws(tmp_path):
+    p, r = bench(tmp_path, "--block-scipy")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert r["search"] == "numba" and r["scipy"]["version"] is None and r["scipy"]["error"]
+    assert [d["differs"] for d in r["draws"]] == [False, False]
+
+
+def test_without_numba_either_it_says_brute_force(tmp_path):
+    p, r = bench(tmp_path, "--block-scipy", "--block-numba", "--draws", "1")
     assert p.returncode == 0, p.stdout + p.stderr
     assert r["search"] == "brute" and r["scipy"]["version"] is None and r["scipy"]["error"]
 

@@ -15,6 +15,8 @@ run() { local what="$1"; shift; if "$@" >> "$log" 2>&1; then say "OK    $what"; 
 run "repo -> ~/forklift ($(cd "$HW_REPO" && git rev-parse --short HEAD))" jsync
 run "venv .[real,console,perf] up to date (needs internet)" \
   jssh 'cd ~/forklift && .venv/bin/python -m pip install -q -e ".[real,console,perf]" && .venv/bin/python -c "import forklift_core"'
+run "the fast searches work without the packages it has not (and are compiled)" \
+  jssh 'cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/hwday/runtime_env_check.py'
 run "D435i: pyrealsense2 from the source build still imports" \
   jssh 'cd ~/forklift && .venv/bin/python -c "import pyrealsense2; print(pyrealsense2.__file__)"'
 img="$(python3 "$HW_REPO/tools/scan_image.py" configured --arch arm64)" || img="(lidar.yaml scan_image unreadable)"

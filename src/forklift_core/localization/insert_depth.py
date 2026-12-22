@@ -78,20 +78,50 @@ MIN_INLIER_FRACTION = 0.6  # match_scans' own acceptance bounds, applied to a se
 MAX_MEDIAN_RESIDUAL_M = 0.03
 
 
+SEARCH_REACH_M = 0.3  # the compiled search's square: match_scans' max_correspondence_m
+
+
+def _compiled():
+    """The compiled search (the Jetson has numba and no scipy), or None without a working numba."""
+    try:
+        from forklift_core.localization import near_numba  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 -- numba missing or not loadable here
+        return None
+    return near_numba
+
+
+def search_name() -> str:
+    """The neighbour search a check here runs: ``tree`` (scipy), ``numba`` or ``brute`` -- 8-12 s a check on the
+    Jetson with ``brute`` (2026-12-22), for the records and the environment check."""
+    try:
+        from scipy.spatial import cKDTree  # noqa: F401, PLC0415
+    except ImportError:
+        return "brute" if _compiled() is None else "numba"
+    return "tree"
+
+
 def _reference(points):
     """A reference scan with its normals and a nearest-neighbour query, built once for the many matches against it
     (insert depth cost, lead 2026-12-11: the brute-force search and the normals recomputed in each of 48 matches took
     8.8 of 9.0 s). Each reference -- a P0 leave-out too -- has its own normals (Codex B2c review P2: the full scan's
     kept a left-out face's pull on its neighbours): its k = 6 nearest by a k-d tree, the brute force's covariance and
-    eigenvector. Without scipy, the brute force as before (Codex B2c review P2: not a declared dependency)."""
+    eigenvector. Without scipy (Codex B2c review P2: not a declared dependency; the Jetson has none) the compiled search,
+    which finds the same neighbours; without numba either, the brute force."""
     points = np.asarray(points, float).reshape(-1, 2)
     try:
         from scipy.spatial import cKDTree  # noqa: PLC0415 -- the real truck's low layer has it as well
     except ImportError:
-        return points, _normals(points), None
-    tree = cKDTree(points)
+        near = _compiled()
+        if near is None or not len(points):
+            return points, _normals(points), None
+        query, neighbours = near.nearest(points, SEARCH_REACH_M, far=True), near.neighbours
+    else:
+        query = cKDTree(points).query
+
+        def neighbours(pts, k):
+            return query(pts, k=k)
     if len(points) >= 7:
-        dist, ids = tree.query(points, k=7)
+        dist, ids = neighbours(points, 7)
         ids = ids[:, :6]
         # a tie between the sixth and seventh neighbours (the A2M12 driver quantises ranges to 0.25 mm): that row's
         # six as the full sort picks them, so its normal is the brute force's (Codex B2c review 2-3 P2)
@@ -102,7 +132,7 @@ def _reference(points):
         normals = np.linalg.eigh(np.einsum("nki,nkj->nij", q, q))[1][:, :, 0]
     else:
         normals = _normals(points)
-    return points, normals, tree.query
+    return points, normals, query
 
 
 def _match(ref, end, guess, inlier_m):

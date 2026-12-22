@@ -45,7 +45,8 @@ CCUNIT=forklift-ccost
 WAIT_MIN="${COST_WAIT_MIN:-60}"
 SOURCES=(tools/insert_depth_bench.py tools/slam_cost_table.py tools/slam_remap_drive.py tools/slam_cost_summary.py
          tools/slam_cost_container.sh deploy/slurm/slam_cost_replay.sbatch
-         src/forklift_core/localization/insert_depth.py src/forklift_core/localization/slam_link.py
+         src/forklift_core/localization/insert_depth.py src/forklift_core/localization/near_numba.py
+         src/forklift_core/localization/slam_link.py
          ros2/src/forklift_ros/forklift_ros/isaac_slam_bridge.py
          ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml
          tests/fixtures/insert_depth/b2a_s3_s40.npz tests/fixtures/insert_depth/b2a_s3_s40.reference.json

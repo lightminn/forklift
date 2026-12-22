@@ -2870,7 +2870,7 @@ LOOP_MODULES = (
     "forklift_core.control.restart_confirm", "forklift_core.control.start_release", "forklift_core.control.stop_sweep",
     "forklift_core.live.c_region", "forklift_core.live.insert_depth_real", "forklift_core.live.inside_free_gate",
     "forklift_core.live.real_cusp", "forklift_core.live.real_layer", "forklift_core.live.real_recognition", "forklift_core.live.recognition_worker",
-    "forklift_core.localization.insert_depth", "forklift_core.mission.occupied_dumps",
+    "forklift_core.localization.insert_depth", "forklift_core.localization.near_numba", "forklift_core.mission.occupied_dumps",
     "forklift_core.perception.blade_way", "forklift_core.perception.bundled_decision",
     "forklift_core.perception.bundled_pallet", "forklift_core.perception.floor_refit",
     "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",

@@ -556,8 +556,25 @@ def test_the_goto_looks_as_far_as_the_room_and_fits_the_map_once(monkeypatch):
     fit = StandingMatcher.fit
     monkeypatch.setattr(StandingMatcher, "fit", lambda self: made.append(1) or fit(self))
     c = SimpleNamespace(matcher=None, footprint=Footprint(1.29, 0.17, 0.36), mount=lambda: None,
-                        dmap=SimpleNamespace(wall_points=lambda: walls))
+                        dmap=SimpleNamespace(wall_points=lambda: walls), report={"goto": {"warnings": []}})
     m = gd.GotoClient.ensure_matcher(c)
+    assert c.report["goto"]["search"] in ("numba", "tree") and not c.report["goto"]["warnings"]
     assert m.cfg.range_max_m == 14.0 and len(made) == 1  # before the first look
     assert m._fitted()[0] is m._fitted()[0]
     assert gd.GotoClient.ensure_matcher(c) is m and len(made) == 1
+
+
+def test_a_goto_on_the_plain_search_says_so(monkeypatch, capsys):
+    """The Jetson of 2026-12-22 looked for half a minute and the report said nothing of why. It warns; it drives."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.survey.standing_match import StandingMatcher
+
+    monkeypatch.setattr(StandingMatcher, "search", property(lambda self: "brute"))
+    c = SimpleNamespace(matcher=None, footprint=Footprint(1.29, 0.17, 0.36), mount=lambda: None,
+                        dmap=SimpleNamespace(wall_points=lambda: np.zeros((0, 2))), report={"goto": {"warnings": []}})
+    assert gd.GotoClient.ensure_matcher(c) is c.matcher
+    assert c.report["goto"]["warnings"] == [{"warning": "slow_search"}] and "numba" in capsys.readouterr().err

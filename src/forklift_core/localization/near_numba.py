@@ -3,7 +3,8 @@
 The Jetson has numba and no scipy: there every solve compared each scan point with each of the drive map's ~3,300 wall
 points, and one standing look took over 30 s. The reference is binned once in squares of ``reach`` a side; a query reads
 the 3 x 3 squares round it, so what lies within ``reach`` is found exactly and anything farther reads as inf -- the
-matcher takes no pair past its ``max_correspondence_m`` anyway.
+matcher takes no pair past its ``max_correspondence_m`` anyway. ``far=True`` finds those too, by reading every
+reference point for them alone (the insert-depth check asks which point each one belongs to, however far).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from numba import njit
 
 
 @njit(cache=True, fastmath=False)
-def _query(q, ref, order, start, nx, ny, x0, y0, reach, dist, index):
+def _query(q, ref, order, start, nx, ny, x0, y0, reach, far, dist, index):
     for k in range(q.shape[0]):
         x, y = q[k, 0], q[k, 1]
         best, at = np.inf, 0
@@ -30,13 +31,20 @@ def _query(q, ref, order, start, nx, ny, x0, y0, reach, dist, index):
                             if d < best:
                                 best, at = d, r
         d = np.sqrt(best)
-        dist[k] = d if d <= reach else np.inf
+        if not d <= reach and far and np.isfinite(x) and np.isfinite(y):
+            for r in range(ref.shape[0]):
+                e = (x - ref[r, 0]) ** 2 + (y - ref[r, 1]) ** 2
+                if e < best:
+                    best, at = e, r
+            d = np.sqrt(best)
+        dist[k] = d if d <= reach or far else np.inf
         index[k] = at
 
 
 @njit(cache=True, fastmath=False)
-def _knn(ref, k, out):
-    """The ``k`` nearest reference points of each reference point (itself among them), nearest first."""
+def _knn(ref, k, out, dist):
+    """The ``k`` nearest reference points of each reference point (itself among them), nearest first, and their squared
+    distances."""
     for a in range(ref.shape[0]):
         best = np.full(k, np.inf)
         for b in range(ref.shape[0]):
@@ -47,10 +55,12 @@ def _knn(ref, k, out):
                     best[i], out[a, i] = best[i - 1], out[a, i - 1]
                     i -= 1
                 best[i], out[a, i] = d, b
+        dist[a] = best
 
 
-def nearest(reference, reach: float):
-    """``query(points) -> (distances, indices)`` as ``cKDTree.query``; a point with nothing within ``reach`` is inf."""
+def nearest(reference, reach: float, *, far: bool = False):
+    """``query(points) -> (distances, indices)`` as ``cKDTree.query``; a point with nothing within ``reach`` is inf,
+    or with ``far`` its nearest however far."""
     ref = np.ascontiguousarray(reference, dtype=np.float64)
     reach = float(reach)
     x0, y0 = ref.min(0)
@@ -63,16 +73,31 @@ def nearest(reference, reach: float):
     def query(points):
         q = np.ascontiguousarray(points, dtype=np.float64)
         dist, index = np.empty(len(q)), np.empty(len(q), dtype=np.int64)
-        _query(q, ref, order, start, nx, ny, x0, y0, reach, dist, index)
+        _query(q, ref, order, start, nx, ny, x0, y0, reach, far, dist, index)
         return dist, index
 
     return query
 
 
+def neighbours(reference, k: int):
+    """``(distances, indices)`` of each reference point's ``k`` nearest, as ``cKDTree.query(reference, k=k)``."""
+    ref = np.ascontiguousarray(reference, dtype=np.float64)
+    ids, dist = np.zeros((len(ref), k), dtype=np.int64), np.empty((len(ref), k))
+    _knn(ref, k, ids, dist)
+    return np.sqrt(dist), ids
+
+
 def normals(reference, k: int = 6) -> np.ndarray:
     """``scan_match._normals`` with the neighbours found by the compiled search."""
     ref = np.ascontiguousarray(reference, dtype=np.float64)
-    ids = np.zeros((len(ref), k), dtype=np.int64)
-    _knn(ref, k, ids)
+    ids = neighbours(ref, k)[1]
     q = ref[ids] - ref[ids].mean(1, keepdims=True)
     return np.linalg.eigh(q.transpose(0, 2, 1) @ q)[1][:, :, 0]
+
+
+def warm_up() -> None:
+    """Compile (or load from the on-disk cache) both kernels now, on a few points: a caller with a truck standing does
+    it before the first look."""
+    pts = np.arange(16.0).reshape(8, 2)
+    normals(pts)
+    nearest(pts, 1.0)(pts)

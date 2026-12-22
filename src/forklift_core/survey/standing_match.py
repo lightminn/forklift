@@ -137,9 +137,24 @@ class StandingMatcher:
             self.reference = np.vstack((self.reference, points[keep]))
 
     def fit(self) -> None:
-        """The reference's fit made now, before the first look."""
+        """The reference's fit made now, before the first look, with the compiled search's own first run."""
+        near = _compiled()
+        if near is not None:
+            near.warm_up()
         if len(self.reference) >= 10:
             self._fitted()
+
+    @property
+    def search(self) -> str:
+        """The nearest-point search the looks run here: ``numba``, ``tree`` (scipy) or ``brute`` -- half a minute a
+        look on the Jetson, unnoticed until the truck stood waiting (2026-12-22)."""
+        if _compiled() is not None:
+            return "numba"
+        try:
+            import scipy.spatial  # noqa: F401, PLC0415
+        except ImportError:
+            return "brute"
+        return "tree"
 
     def _fitted(self) -> tuple:
         """(normals, nearest) of the reference, computed once per reference: a look solves up to 17 times against it, and

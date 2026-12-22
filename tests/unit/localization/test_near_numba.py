@@ -39,3 +39,21 @@ def test_a_match_is_the_same_either_way():
     fast = scan_match.match_scans(ref, live, normals=near_numba.normals(ref), nearest=near_numba.nearest(ref, 0.3))
     assert slow.accepted and (fast.reason, fast.iterations) == (slow.reason, slow.iterations)
     assert np.allclose(fast.pose, slow.pose, atol=1e-9)
+
+
+def test_with_far_a_point_out_of_reach_has_its_nearest_too():
+    ref = room()
+    q = np.vstack((np.random.default_rng(2).uniform(-9, 9, (1000, 2)), [[np.nan, 0.0], [1e9, 0.0]]))
+    d, j = near_numba.nearest(ref, 0.3, far=True)(q)
+    j0, d0 = scan_match._nearest(ref, q[:-2])
+    assert (d0 > 0.3).sum() > 100
+    assert np.allclose(d[:-2], d0, rtol=0, atol=1e-12) and np.allclose(ref[j[:-2]], ref[j0])
+    assert np.isinf(d[-2]) and d[-1] > 9e8
+
+
+def test_the_neighbours_are_the_trees():
+    spatial = pytest.importorskip("scipy.spatial")
+    ref = room()
+    d, j = near_numba.neighbours(ref, 7)
+    d0, j0 = spatial.cKDTree(ref).query(ref, k=7)
+    assert np.array_equal(j, j0) and np.allclose(d, d0, rtol=0, atol=1e-12)
