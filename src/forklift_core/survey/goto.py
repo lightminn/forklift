@@ -163,24 +163,14 @@ def _arrival_heading(field: np.ndarray, dmap: DriveMap, x: float, y: float) -> f
 
 
 def easy_heading(start: tuple, x: float, y: float, k_max: float) -> float | None:
-    """The heading the truck reaches (x, y) with in one go: along the circle that leaves its own heading, or, that one
-    tighter than ``k_max``, along the tightest and straight on; reversing to a spot behind it. None: beside it, inside
-    the tightest circle."""
+    """The heading the truck reaches (x, y) with in one go: along the circle that leaves its own heading, reversing to a
+    spot behind it. None: that circle is tighter than ``k_max`` (the spot lies inside the tightest one, beside it)."""
     c, s = math.cos(start[2]), math.sin(start[2])
     dx, dy = c * (x - start[0]) + s * (y - start[1]), c * (y - start[1]) - s * (x - start[0])
-    d, back = math.hypot(dx, dy), dx < 0
-    if d < 1e-6 or k_max <= 0:
+    d2 = dx * dx + dy * dy
+    if d2 < 1e-12 or 2.0 * abs(dy) > k_max * d2:
         return None
-    dx, side, dy = abs(dx), math.copysign(1.0, dy), abs(dy)
-    if 2.0 * dy <= k_max * d * d:
-        turn = 2.0 * math.atan2(dy, dx)
-    else:
-        r = 1.0 / k_max
-        far = math.hypot(dx, r - dy)
-        if far <= r:
-            return None
-        turn = math.atan2(dy - r, dx) + math.asin(r / far)
-    return start[2] + (-1.0 if back else 1.0) * side * turn
+    return start[2] + 2.0 * math.atan(dy / dx)
 
 
 def gear_changes(plan) -> int:
@@ -242,8 +232,10 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     tried, timed_out, any_timeout, done = 0, False, False, []
     best, best_cost, best_ring = None, math.inf, None
     for ring, _, _, pose in cands:
-        if tried >= max_plans or (best is not None and (tried >= SNAP_COMPARE or ring != best_ring)):
+        if tried >= (max_plans if best is None else min(max_plans, SNAP_COMPARE)):
             break
+        if best is not None and ring != best_ring:
+            continue  # as far from the click, not nearer nor farther; the rings come mixed (the route weighs too)
         # one plan per neighbourhood: a pose the search could not close on has neighbours it cannot either (three
         # poses 0.1 m apart east of a block each spent the whole budget)
         if any(math.hypot(pose[0] - p[0], pose[1] - p[1]) < SNAP_SPACING_M

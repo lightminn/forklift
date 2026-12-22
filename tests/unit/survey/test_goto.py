@@ -329,21 +329,14 @@ def test_a_plain_click_straight_ahead_or_behind_is_driven_straight(yaw, ahead):
     assert goto.gear_changes(s.plan) == 0 and s.plan.length_m == pytest.approx(abs(ahead), abs=0.02)
 
 
-@pytest.mark.parametrize(("x", "y"), [(3.0, 0.4), (3.0, -0.4), (2.0, 1.2), (3.0, 2.0), (-3.0, 0.4), (-2.0, -1.2)])
-def test_the_easy_heading_is_the_one_a_turn_and_a_straight_arrive_with(x, y):
-    k, yaw = 0.5, math.radians(20.0)
+@pytest.mark.parametrize(("x", "y"), [(3.0, 0.4), (3.0, -0.4), (2.0, 1.0), (-3.0, 0.4), (-2.0, -1.0)])
+def test_the_easy_heading_is_the_one_an_arc_arrives_with(x, y):
+    yaw = math.radians(20.0)
     c, s = math.cos(yaw), math.sin(yaw)
-    h = goto.easy_heading((1.0, -1.0, yaw), 1.0 + c * x - s * y, -1.0 + s * x + c * y, k)
-    back = -1.0 if x < 0 else 1.0
-    turn = back * math.copysign(1.0, y) * (h - yaw)  # how far the wheels turn it
-    arc = 2.0 * abs(y) <= k * (x * x + y * y)
-    r = (x * x + y * y) / (2.0 * abs(y)) if arc else 1.0 / k
-    end = (r * math.sin(turn), r * (1.0 - math.cos(turn)))
-    left = (abs(x) - end[0], abs(y) - end[1])  # and on straight by the heading it has then
-    assert 0.0 < turn < math.pi
-    assert left[0] * math.sin(turn) == pytest.approx(left[1] * math.cos(turn), abs=1e-9)
-    assert left[0] * math.cos(turn) + left[1] * math.sin(turn) == pytest.approx(0.0, abs=1e-9) if arc else \
-        left[0] * math.cos(turn) + left[1] * math.sin(turn) > 0.0
+    h = goto.easy_heading((1.0, -1.0, yaw), 1.0 + c * x - s * y, -1.0 + s * x + c * y, 0.5)
+    k = 2.0 * y / (x * x + y * y)  # the circle through both, the truck's own heading its tangent
+    assert (math.sin(h - yaw) / k, (1.0 - math.cos(h - yaw)) / k) == pytest.approx((x, y), abs=1e-9)
+    assert abs(h - yaw) < math.pi / 2
 
 
 def test_a_spot_inside_the_tightest_circle_has_no_easy_heading():
@@ -367,3 +360,12 @@ def test_of_the_paths_that_change_gears_the_shortest_is_taken_and_a_dragged_head
     lengths = iter([9.0, 4.0])
     s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 1.0), 0.3, plan=plan)
     assert s.plan.length_m == 9.0 and len(seen) == 1 and s.pose[2] == pytest.approx(0.3)
+
+
+def test_the_other_paths_of_the_same_ring_are_compared_past_a_farther_ring():
+    """Codex 2026-12-22: the rings come 0.5, 0.6, 0.6, 0.5 m; 11.0 m with two gear changes was taken over 5.8 m."""
+    from dataclasses import replace
+
+    planner = replace(PLANNER, curvature_limit_inv_m=0.38, yaw_resolution_rad=math.radians(5.0))
+    s = goto.snap_goal(room(), FP, planner, (0.0, 0.0, math.radians(150.0)), (4.0, 2.95), None)
+    assert s.moved_m == pytest.approx(0.5, abs=0.01) and s.plan.length_m < 7.0 and goto.gear_changes(s.plan) == 0
