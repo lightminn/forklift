@@ -203,9 +203,10 @@ class TruthFeed:
         return angles, out
 
 
-def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,
-             view: str = "round", friction: str | None = None, swept: bool = False) -> dict:  # noqa: F811
-    """One run. ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
+def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
+             view: str = "round", friction: str | None = None, swept: bool = False,
+             yaw: float | None = None) -> dict:
+    """One run. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
     (or ``browser/stop`` appears)."""
@@ -357,7 +358,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             page_path.write_text(json.dumps({"browser": True}))
         else:
             page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
-                                     str(page_path), str(goal[0]), str(goal[1]), "none"],
+                                     str(page_path), str(goal[0]), str(goal[1]), "none" if yaw is None else str(yaw)],
                                     env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
@@ -569,6 +570,30 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
                       "moved_after_release_m": round(_moved_after_release(a), 3),
                       "fallback_ms_p50": a["fallback_ms"][len(a["fallback_ms"]) // 2] if a["fallback_ms"] else None,
                       "fallback_ms_max": a["fallback_ms"][-1] if a["fallback_ms"] else None, **a["timing"]}))
+
+
+@pytest.mark.parametrize("gap", [0.50])
+def test_a_way_the_permit_held_is_left_out_of_the_next_plan(run, tmp_path, monkeypatch, gap):  # noqa: F811
+    """docs/plans/2026-12-22-goto-blocked-way.md: a corner ``gap`` ahead of the nose and beside it, the goal 1 m behind facing
+    back. The plan passes the corner, the permit does not let it; it was planned the same way three times (UBAI
+    1165627: 0.50 m failed, 0.60 m took 285 s)."""
+    corner = (1.29 + gap, 1.69 + gap, -1.0, -0.40)
+    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, corner])
+    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), yaw=math.pi)
+    goal = a["client"]["goto"]["goals"][-1]
+    legs = [{k: leg.get(k) for k in ("end", "blocked_way", "progress_m", "length_m")} for leg in goal["legs"]]
+    why = {"end": goal["end"], "reason": goal["reason"], "legs": legs, "s": goal["ended_s"] - goal["began_s"], "truth": a["truth"]}
+    print(json.dumps(why))
+    (tmp_path / "why.json").write_text(json.dumps({**why, "goal": goal, "timing": a["timing"]}, default=str))
+    (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
+    assert goal["end"] == "arrived" and not a["mcu_stops"], why
+    assert _touched(a["truth_path"]) is None
+    x, y, yaw = a["truth"]
+    assert math.hypot(x + 0.9, y) <= 0.15 and abs(math.remainder(yaw - math.pi, math.tau)) <= math.radians(8.0), why
+    held = [leg["blocked_way"] for leg in legs if leg["blocked_way"]]
+    for k, b in enumerate(held):  # never held twice at one place the same way
+        assert not any(b[3] == o[3] and math.hypot(b[0] - o[0], b[1] - o[1]) <= 0.15 for o in held[:k]), held
+
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811

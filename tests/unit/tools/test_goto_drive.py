@@ -1102,3 +1102,140 @@ def test_a_place_gone_too_far_is_put_back_before_the_look(monkeypatch):
     assert any(corr == (0.0, 0.03, 0.0) and path > 0.0 for n, corr, path in began if n == 1)  # the correction driven by
     assert seen[1] == ((0.0, 0.0, 0.0), 0.0)
     assert next((corr, path) for n, corr, path in began if n == 2) == ((0.0, 0.0, 0.0), 0.0)
+
+
+# docs/plans/2026-12-22-goto-blocked-way.md: the permit kept 0.22 m from a corner the plan passed at 0.10 m, and three plans in a
+# row drove at it (UBAI 1165627)
+def _stall(direction, why="occupied", **f):
+    return {"event": "stalled", "permit": {"limit_mps": 0.0, **f, "direction": direction, "blocked": why}}
+
+
+def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
+    ahead, back = {"intent": 0.7}, {"intent": -0.8}
+    assert gd.blocked_way([_stall(1)], ahead) == 1 and gd.blocked_way([_stall(-1)], back) == -1
+    # the forward side's word on a leg that asked to back, or no word on the way: nothing was learnt of the way back
+    assert gd.blocked_way([_stall(1)], back) is None and gd.blocked_way([_stall(None, "ok")], back) is None
+    assert gd.blocked_way([_stall(-1, "unknown")], back) is None  # unseen behind keeps its own rule
+    assert gd.blocked_way([_stall(-1, map_cells=3)], back) is None
+    assert gd.blocked_way([_stall(1, limit_mps=0.019)], ahead) == 1  # too slow to start the truck (0.39 m)
+    assert gd.blocked_way([_stall(1, limit_mps=0.12)], ahead) is None  # it could have gone: held by something else
+    assert gd.blocked_way([{"event": "permit_blocked", "permit": {"direction": 1, "blocked": "occupied"}}], ahead) is None
+    assert gd.blocked_way([], ahead) is None and gd.blocked_way([_stall(1)], None) is None
+
+
+def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=0.0):
+    """``_drive_client`` on a truck whose way ahead the permit holds (until the ``open_after``-th leg) after ``creep`` m;
+    ``c.plans``: each search's bars, its way ahead unless a bar is there."""
+    from types import SimpleNamespace
+
+    import survey_tour
+
+    from forklift_core.planning import hybrid_astar
+
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.planner, c.plans, c.costs, c.legs = hybrid_astar.PlannerConfig(), [], [], []
+
+    def plan(start, goal, obstacles, footprint, bounds, config, *, barred=(), **k):
+        c.plans.append(barred), c.costs.append(config.reverse_penalty)
+        if barred and no_way_with_bars:
+            return SimpleNamespace(success=False, status="no_path")
+        way = -1 if barred else 1
+        x = np.linspace(start.x_m, goal.x_m, 20)
+        return SimpleNamespace(success=True, status="ok", length_m=1.0, directions=np.full(20, way),
+                               poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
+
+    class Driver:
+        def __init__(self, poses, directions, *a, **k):
+            self.steer_tolerance, self.steer_settle_rad = 0.05, 0.01
+            self.best, self.events, self.rearm_request, self.arm_gen = 0.0, [], False, None
+            self.way, self.n = int(directions[0]), 0
+            c.legs.append(self.way)
+            self.shut = self.way == 1 and (open_after is None or len(c.legs) <= open_after)
+
+        def start(self, now):
+            pass
+
+        def step(self, now, s):
+            self.n += 1
+            if self.shut and self.n > 3:
+                self.best, at["x"] = creep, at["x"] + creep
+                self.events.append(_stall(1))
+                return (0.0, 0.0), "stalled"
+            return (0.5, 0.0), None
+
+    async def teleop(speed, curvature, deadman):
+        if speed and not c.shut_now():
+            at["x"], at["driven"] = at["x"] + 0.04, at["driven"] + 0.04
+
+    c.shut_now = lambda: bool(c.legs) and c.legs[-1] == 1 and (open_after is None or len(c.legs) <= open_after)
+    c.p.teleop = teleop
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", plan)
+    monkeypatch.setattr(survey_tour, "TourDriver", Driver)
+    return c
+
+
+def test_a_blocked_way_is_left_out_of_the_goals_next_plans(monkeypatch):
+    c = _blocked_client(monkeypatch)
+    rec = _go(c, 0.8)
+    assert c.legs == [1, -1] and rec["end"] == "arrived"
+    assert c.plans[0] == () and [b[3] for b in c.plans[1]] == [1]
+    assert rec["legs"][0]["blocked_way"] == list(c.plans[1][0])
+
+
+def test_with_no_way_left_the_blocks_are_forgotten_and_it_is_planned_once_more(monkeypatch):
+    """Lead 2026-12-22: a person who walked on is no wall for the rest of the goal."""
+    c = _blocked_client(monkeypatch, open_after=1, no_way_with_bars=True)
+    rec = _go(c, 0.8)
+    assert c.legs == [1, 1] and rec["end"] == "arrived"
+    assert [len(b) for b in c.plans] == [0, 1, 0]
+
+
+def test_a_way_blocked_again_and_again_ends_the_goal_with_its_own_reason(monkeypatch):
+    """Each leg got 0.2 m on, so none counted as a leg without progress: the blocked legs have a limit of their own."""
+    c = _blocked_client(monkeypatch, no_way_with_bars=True, creep=0.2)
+    rec = _go(c, 9.0)
+    assert c.legs == [1] * gd.BLOCKED_LEGS_MAX and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+
+
+def test_three_blocked_legs_without_progress_say_the_way_is_blocked(monkeypatch):
+    c = _blocked_client(monkeypatch, no_way_with_bars=True)
+    rec = _go(c, 0.8)
+    assert c.legs == [1] * gd.LEG_FAILS_MAX and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+
+
+def test_the_bar_stands_where_the_next_look_puts_the_truck(monkeypatch):
+    """Codex design r1 P2-3: the leg believed it stopped elsewhere, and a plan from the corrected pose was past the bar."""
+    c = _blocked_client(monkeypatch)
+    look, n = c.look, []
+
+    async def moved(where):
+        got = await look(where)
+        n.append(1)
+        if len(n) == 2:
+            c.lead_m = -0.12  # what this look finds out: 0.12 m further on
+            c.belief.set((c.truth[-1] + 0.12, 0.0, 0.0), c.state())
+        return got
+
+    c.look = moved
+    _go(c, 0.8)
+    assert c.plans[1][0][0] == pytest.approx(0.12, abs=0.01)
+
+
+def test_unseen_backing_and_a_blocked_way_keep_their_own_rules(monkeypatch):
+    """Codex design r1 P2-2: a bar in the planner's settings had put out the rule for backing on unseen cells."""
+    import survey_tour
+
+    c = _blocked_client(monkeypatch)
+    driver = survey_tour.TourDriver
+
+    class Unseen(driver):
+        def step(self, now, s):
+            if self.way == -1 and len(c.legs) == 2:
+                self.events.append(_stall(-1, "unknown"))
+                return (0.0, 0.0), "stalled"
+            return super().step(now, s)
+
+    monkeypatch.setattr(survey_tour, "TourDriver", Unseen)
+    rec = _go(c, 0.8)
+    assert rec["end"] == "arrived" and [len(b) for b in c.plans] == [0, 1, 1]
+    assert c.costs[1] < gd.REVERSE_AVOID_PENALTY == c.costs[2]

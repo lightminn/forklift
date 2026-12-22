@@ -107,6 +107,29 @@ def arrival(pose, target, has_heading: bool, last_leg_end) -> tuple | None:
 REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refused on unseen cells (vs 1.3)
 
 
+BLOCKED_LEGS_MAX = 6  # this many legs of one goal the permit held to a stand: the truck is given back (30 s each)
+BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not start the truck (the bridge asks at 0.051)
+
+
+def blocked_way(events, command) -> int | None:
+    """The gear (1 or -1) a stalled leg was held in by something seen in its way, for the next plans to leave out
+    (docs/plans/2026-12-22-goto-blocked-way.md: the permit keeps more room than the plan, and the plan came back to the same way);
+    None for anything else -- the other way's word (the permit of a cycle is its strictest answer, whichever way), a
+    permit that would have let it go, a backing block on unseen cells (``backing_refused_unseen``). ``command``: the
+    leg's last (``last_command``)."""
+    intent = (command or {}).get("intent") or 0.0
+    for e in reversed(events or []):
+        if e.get("event") != "stalled":
+            continue
+        pm, way = e.get("permit") or {}, 1 if intent > 0 else -1
+        limit = pm.get("limit_mps")
+        if (intent and pm.get("direction") == way and pm.get("blocked") == "occupied" and limit is not None
+                and limit < BLOCKED_LIMIT_MPS and not (way == -1 and pm.get("map_cells"))):
+            return way
+        return None
+    return None
+
+
 def backing_refused_unseen(events) -> bool:
     """Whether a stalled leg was held reversing into cells the live scan never saw (the strict permit's "unknown"
     behind the truck, no fresh scan evidence there; 2026-12-22 HIL: the final correction planned in reverse,
@@ -968,6 +991,7 @@ class GotoClient:
         rec.update(live_fix=live is not None,
                    live_ready=live is not None and live.off is None and live.matcher.ready, began_s=time.monotonic(), stands=0)
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
+        bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
         while end is None and p.closed_code is None:
             st = await self.look_again("goal")
             told = await self.send_fix(gid)
@@ -994,14 +1018,19 @@ class GotoClient:
             if pose is None:
                 end, reason = "failed", "no_belief"
                 break
-            plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
-                Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, planner, occupancy=self.grid,
-                deadline=time.monotonic() + self.args.plan_s))
-            if (plan is None or not plan.success) and planner is not self.planner:
-                # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1)
-                plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
-                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=self.grid,
-                    deadline=time.monotonic() + self.args.plan_s))
+            if way is not None:  # at the pose this look gives, not the one the leg believed it stopped at
+                bars.append((*(float(v) for v in pose), way))
+                rec["legs"][-1]["blocked_way"], way = list(bars[-1]), None
+            # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1). No way round what
+            # blocked it: forgotten and planned once more -- it may have been a person (lead 2026-12-22)
+            costs = (planner,) if planner is self.planner else (planner, self.planner)
+            for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in costs]:
+                plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost: plan_hybrid_astar(
+                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, cost, occupancy=self.grid,
+                    deadline=time.monotonic() + self.args.plan_s, barred=left_out))
+                if plan is not None and plan.success:
+                    bars = list(left_out)
+                    break
             if plan is None or not plan.success:
                 end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"
                 break
@@ -1137,6 +1166,8 @@ class GotoClient:
                                 "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty})
             if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
+            way = blocked_way(driver.events, held) if leg_end == "stalled" else None
+            blocked_legs += way is not None
             last_leg_end = leg_end
             rec["stands"] += 1
             if live is not None:
@@ -1158,8 +1189,10 @@ class GotoClient:
             if leg_end == "left_teleop":  # a STOP or a lost lease before any fail count (Codex E r4 P2-4)
                 end, reason = "stopped", leg_end
                 break
-            if fails >= LEG_FAILS_MAX or goal_stands >= GOAL_STANDS_MAX:
+            if fails >= LEG_FAILS_MAX or goal_stands >= GOAL_STANDS_MAX or blocked_legs >= BLOCKED_LEGS_MAX:
                 end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end)
+                if (end, reason) == ("failed", "stalled") and way is not None:
+                    reason = "way_blocked"
                 break
             bp = self.belief.pose(self.state())
             # the truck stays drawn where the client believes it while it stands and looks (Codex E r4 P2-5)
