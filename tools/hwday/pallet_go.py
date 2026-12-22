@@ -106,10 +106,17 @@ def marked(a, shape):
             [x + mid * math.cos(w), y + mid * math.sin(w), w, shape.depth, shape.width])
 
 
+async def ready(c, a):
+    """What a run is sure to need, before the lease: nothing has moved yet."""
+    camera_on(a)
+    if a.until == "lift":
+        lift_table(a)
+
+
 async def goto(c, a):
     """The console page's own order (tests/integration/goto_page.py): the lease, the goal with the pallet to go round, the
     truck handed to goto_drive.py and watched until that goal ends. Only an arrival goes on, and the lease is then taken
-    on the generation it ended with (main_async): whoever came between, or a STOP, ends it there."""
+    on the generation the bridge ended it with (main_async): whoever came between, or a STOP, ends it there."""
     from forklift_core.survey import pallet_align as pa
 
     def view():
@@ -123,9 +130,7 @@ async def goto(c, a):
                 raise End(why())
             await asyncio.sleep(0.05)
 
-    camera_on(a)
-    if a.until == "lift":
-        lift_table(a)
+    await ready(c, a)
     if c.state["mode"] == "STOPPED":
         raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
     if not view().get("map_id"):
@@ -176,7 +181,8 @@ async def goto(c, a):
                 said = st.get("phase")
                 say(f"  이동: {said} (남은 거리 {st.get('remaining_m')})")
             await asyncio.sleep(0.05)
-        ended, c.first_gen = view()["ended"], c.state["control_gen"]
+        ended = view()["ended"]
+        c.first_gen = ended["control_gen"]
     finally:
         watcher.cancel()
     c.put("goto_ended", ended=ended, control_gen=c.first_gen)
@@ -468,7 +474,7 @@ def main():
     if not 2.0 <= a.lift_cm <= 22.0:
         ap.error("--lift-cm takes 2 to 22")
     a.until = a.until or {"align": "in", "go": "lift"}[a.kind]
-    d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "go" else None, Q_MAX_DEG
+    d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "go" else ready, Q_MAX_DEG
     a.setup = pl.setup(Path(a.repo))
     a.looks.mkdir(parents=True, exist_ok=True)
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)

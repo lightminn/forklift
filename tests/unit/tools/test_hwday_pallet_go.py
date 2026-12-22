@@ -171,8 +171,8 @@ class Console:
             g["snap"] = {"goal_id": f["goal_id"], "pose": pose, "reason": "no_path", "confirm": pose is not None and max(self.snap_by) > 0.3}
             g["ended"] = {"goal_id": "another", "end": "arrived"}
         if kind == "lease_release":
-            self.state["control_gen"] = 12  # the goto client's own arming and its way out
-            g["ended"] = {"goal_id": self.asked[1][1]["goal_id"], "end": self.end, "reason": None, "error_m": 0.04}
+            self.state["control_gen"] = 14  # another screen took the lease and gave it back before this state was read
+            g["ended"] = {"goal_id": self.asked[1][1]["goal_id"], "end": self.end, "reason": None, "error_m": 0.04, "control_gen": 12}
         return {"lease_id": "l", "control_gen": self.state["control_gen"]}
 
 
@@ -191,7 +191,8 @@ def test_the_drive_over_the_map_goes_round_the_pallet_and_ends_before_it(tmp_pat
     assert f["goal"] == pytest.approx([4.0, 1.0 - 1.5 - shape.axle_lens]) and f["yaw"] == pytest.approx(math.pi / 2)
     assert f["avoid"][0] == pytest.approx([4.0, 1.0 + shape.depth / 2, math.pi / 2, shape.depth, shape.width])
     assert a.start == pytest.approx((-(1.5 + shape.axle_lens), 0.0, 0.0), abs=1e-9)
-    # nothing held, and the lease that follows is judged on the generation the goal ended with
+    # nothing held, and the lease that follows is judged on the generation the goal ended with, not the state's: whoever
+    # came between is found (Codex r1 P1)
     assert c.lease is None and c.gen is None and c.first_gen == 12
 
 
@@ -251,3 +252,10 @@ def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, c
     asyncio.run(run)
     assert {w for w, _ in presses} == {"up"} and max(s for _, s in presses) <= 2.5
     assert sum(s for _, s in presses) == pytest.approx(t.floor_delay_s + cm / 100 / t.up_mps, abs=0.03)
+
+
+def test_a_lift_that_cannot_be_is_said_before_anything_moves(tmp_path):
+    (tmp_path / "live.jpg").write_text("x")
+    a = SimpleNamespace(repo=str(REPO), looks=tmp_path, until="lift", lift_cm=22.0)
+    with pytest.raises(pg.End, match="승강 끝"):
+        asyncio.run(pg.ready(None, a))

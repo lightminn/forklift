@@ -1,4 +1,4 @@
-"""tools/hwday/pallet_go.py go: from across the room to the forks in the pallet, on test_goto_drive_hil.py's bridge, map, goto
+"""tools/hwday/pallet_go.py go: from across the room to the forks in the pallet and up, on test_goto_drive_hil.py's bridge, map, goto
 client and true pose. The pallet is where the LiDAR does not see it; the camera is a stand-in on the true pose. And ended
 (Ctrl+C) on the way: the truck stops there, and nothing arms it again."""
 
@@ -22,8 +22,9 @@ from test_goto_drive_hil import (  # noqa: F401
     _touched,
     mcu_model,
     run,
+    tb,
 )
-from test_pallet_go_hil import Camera
+from test_pallet_go_hil import Camera, lifted_6cm
 
 FACE = (5.4, 0.3, 0.0)  # the pallet's: the goal about 3 m ahead of the start, 0.3 m aside
 
@@ -96,11 +97,13 @@ def go(run, base, *, until, stop_at=None, friction=None):  # noqa: F811
 
 
 @pytest.mark.parametrize("friction", [None, STIFF], ids=["free", "stiff"])  # stiff: the motor stands short, as the truck's
-def test_from_across_the_room_to_the_forks_in_the_pallet(run, tmp_path, friction):  # noqa: F811
-    a, cam = go(run, tmp_path, until="in", friction=friction)
+def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, monkeypatch, friction):  # noqa: F811
+    monkeypatch.setattr(tb, "open_press_board", lambda product: True)
+    a, cam = go(run, tmp_path, until="lift", friction=friction)
     assert a["page"]["code"] == 0, a["page"]["out"]
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02) and cam.worst > 0.0
     assert _touched(a["truth_path"]) is None
+    lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
     goal = [e for e in a["goto_events"] if e["event"] == "goal"][0]
     assert goal["avoid"][0][:2] == pytest.approx([FACE[0] + cam.shape.depth / 2, FACE[1]])
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)]  # the strict permit for the drive over the map only
