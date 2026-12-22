@@ -137,6 +137,9 @@ def main(argv=None) -> int:
 
     kernels = teleop_bridge.start_kernels()
     print(f"kernels {kernels.get('mode')} (warm-up {kernels.get('warm_up_s')} s)")
+    import permit_install_bench  # noqa: F401  -- before the freeze, as the bridge has its modules by then
+
+    teleop_bridge.freeze_startup()  # without it a full collection falls inside a cycle here, not in the bridge
     worst = 0.0
     for kind in ("off", "on"):
         for name, r in run(kind, args.cycles).items():

@@ -260,9 +260,13 @@ a line, three runs):
 The lead's target is a longest cycle within 10 ms on the laptop: two of the three runs meet it, the third has one
 cycle at 12.1 ms (the same run with the fallback off: 15.9). Reduced by: the survey read through running sums instead
 of a loop over the cells (2-4 ms before), the installs' checks over arrays (22 arcs 9.8 -> 3.6 ms). Nothing was moved to
-a worker or spread over cycles, so no answer is ever late. Not measured on the Jetson, which is slower: the same command
-is in the truck-day order sheet, before the first goto, with `enabled: false` as the way out if it says OVER (the third
-longest cycle of a second past 25 ms: three gaps over 40 ms in a second are what stops the truck).
+a worker or spread over cycles, so no answer is ever late. On the Jetson
+(2026-12-22, commit 564f89b54, three runs, no motor and no port): with the map on and 11 arcs p50 4.5-4.7, p99
+16.2-16.5, longest 16.7-19.4 ms; the third longest cycle of a second 16.1-16.2 ms against the limit of 25. With the map
+off the first run of each had one cycle of 59.5-59.8 ms. The likely cause is a full garbage collection: the bridge
+freezes the start-up's objects before its first cycle (`freeze_startup`) and this script did not (one full collection is
+29 ms on the laptop, the first permit answer 1.5 ms). The script freezes now; the next truck day's run shows whether
+that was it.
 
 **Round 2** (Codex, 2 P1 + 5 P2), all taken:
 
@@ -335,7 +339,7 @@ off. (On the survey record the two gave the same starts, by the earlier script.)
 - the steering link is the loose model of `config/real/steer_link.yaml`, not the truck's play;
 - two of the three goals run on the model's look bounds, `turned-real-bounds` on the truck's;
 - the scan clock is not the link's RAW one, and the wheel acceleration is the permit's default;
-- the bridge and the client run on the laptop's or ws1's CPU: no number here is the Jetson's.
+- the bridge and the client run on the laptop's or ws1's CPU (the permit's cost on the Jetson: above).
 
 One earlier laptop round had three COMMAND_TIMEOUT stops with cycles of 60-80 ms while Codex's reproductions ran on the
 same laptop. It is not counted; on ws1 the same would stop the merge.
