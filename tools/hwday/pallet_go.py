@@ -5,6 +5,7 @@ insert_run.py's wheel-current watch. What to do next and every gate are ``survey
 
   pallet_go.py go --pallet X Y YAW     drive to 1.5 m before it (goto_drive.py, planned round it), look, align, go in, lift.
                                        X Y: the middle of its front face on the map (m); YAW: the way the forks go in (deg)
+  pallet_go.py go --ahead M            the same, the pallet M m straight ahead of the fork tips, square, as the truck stands now
   pallet_go.py align                   the same from where the truck stands, about 1.5 m before it, without the lift
   ... --until far|stand|near|in|lift   far: the first look; stand: where the way in would start; near: 13 cm before the
                                        face, that look passed; lift: --lift-cm (6) up by drive time
@@ -37,6 +38,7 @@ SURE_LENS_M = 0.70  # a sure read farther off than this is not gone in on
 ASK_S = 45.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
+AHEAD_M = (1.5, 6.0)  # go --ahead: nearer, there is nothing to drive over the map
 BEFORE_M = 1.5  # the lens before the face where the drive over the map ends
 SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
@@ -144,6 +146,11 @@ async def goto(c, a):
     await until(lambda g: g.get("ready"), 20.0, lambda: "이동 준비가 안 됨: " + (
         "바퀴가 아직 안 굴렀음 — 화면에서 앞뒤로 조금 굴린 뒤 다시" if view().get("wheels_ok") is False else f"위치 {view().get('localize')}"))
     shape = shape_of(a.setup, pa)
+    if getattr(a, "ahead", None) is not None:
+        x, y, w = view()["localize"]["pose"]
+        far = shape.axle_tip + a.ahead
+        a.pallet = [x + far * math.cos(w), y + far * math.sin(w), math.degrees(w)]
+        say(f"차는 지도 ({x:.2f}, {y:.2f}) {a.pallet[2]:.0f}°, 팔레트 앞면은 그 앞 --pallet {a.pallet[0]:.2f} {a.pallet[1]:.2f} {a.pallet[2]:.0f}")
     goal, box = marked(a, shape)
     gid = f"{s.ME}-{time.time():.0f}"
     r = await c.must("lease_request")
@@ -463,6 +470,8 @@ def plan(a):
     what = {"far": "먼 보기까지", "stand": "앞 28 cm 자리까지", "near": "앞 13 cm 까지", "in": "넣기까지", "lift": f"넣고 {a.lift_cm:.0f} cm 들기까지"}[a.until]
     if a.kind == "align":
         return f"팔레트에 맞춰 {what}", 0.0
+    if a.pallet is None:
+        return f"포크 끝 앞 {a.ahead:.1f} m 의 팔레트로 가서 맞춰 {what}", 0.0
     (x, y, _), _ = marked(a, shape_of(a.setup, pa))
     return f"지도 ({x:.2f}, {y:.2f}) 로 가서 팔레트에 맞춰 {what}", 0.0
 
@@ -490,6 +499,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("kind", choices=("align", "go"))
     ap.add_argument("--pallet", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="go: the face's middle on the map (m), the way in (deg)")
+    ap.add_argument("--ahead", type=float, metavar="M", help="go: instead, the face this far straight ahead of the fork tips (m)")
     ap.add_argument("--until", choices=("far", "stand", "near", "in", "lift"), help="align: in; go: lift")
     ap.add_argument("--lift-cm", type=float, default=6.0, help="how high the forks go up, from the floor")
     ap.add_argument("--dry-run", action="store_true")
@@ -500,8 +510,10 @@ def main():
     ap.add_argument("--runs-dir", default=os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
     ap.add_argument("--log-dir", default=str(Path.home() / "hwday_logs"))
     a = ap.parse_args()
-    if (a.kind == "go") != (a.pallet is not None) or a.pallet and not all(map(math.isfinite, a.pallet)):
-        ap.error("go takes --pallet X Y YAW, align none")
+    if (a.pallet is not None) + (a.ahead is not None) != (a.kind == "go") or a.pallet and not all(map(math.isfinite, a.pallet)):
+        ap.error("go takes --pallet X Y YAW or --ahead M, align neither")
+    if a.ahead is not None and not AHEAD_M[0] <= a.ahead <= AHEAD_M[1]:
+        ap.error(f"--ahead takes {AHEAD_M[0]} to {AHEAD_M[1]} m")
     if a.kind == "go" and a.rearm:
         ap.error("go never clears a STOP: clear it on the console first")
     if not 2.0 <= a.lift_cm <= 22.0:

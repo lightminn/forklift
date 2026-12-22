@@ -231,6 +231,22 @@ def test_the_drive_over_the_map_starts_with_the_camera_on_only(tmp_path):
     assert not c.asked
 
 
+def test_a_pallet_straight_ahead_is_marked_from_where_the_truck_stands(tmp_path):
+    c = Console(localize={"status": "accepted", "pose": [1.0, -0.5, math.pi / 2]})
+    a = there(tmp_path, c, pallet=None, ahead=3.0)
+    assert a.pallet == pytest.approx([1.0, -0.5 + 1.29 + 3.0, 90.0], abs=0.005)
+    assert c.asked[1][1]["goal"] == pytest.approx([1.0, a.pallet[1] - 1.5 - 0.959], abs=0.005)
+    assert "3.0 m" in pg.plan(SimpleNamespace(kind="go", pallet=None, ahead=3.0, until="near", lift_cm=6.0))[0]
+
+
+@pytest.mark.parametrize("argv", [["go"], ["go", "--ahead", "0.5"], ["go", "--ahead", "nan"], ["align", "--ahead", "3"],
+                                  ["go", "--ahead", "3", "--pallet", "1", "2", "3"]])
+def test_what_names_no_one_pallet_is_refused(monkeypatch, argv):
+    monkeypatch.setattr(pg.sys, "argv", ["pallet_go.py", *argv])
+    with pytest.raises(SystemExit):
+        pg.main()
+
+
 @pytest.mark.parametrize("deep,cm,held,said", [(0.27, 6.0, 1.0, None), (0.22, 6.0, 1.0, "들지 않음"), (0.27, 6.0, 0.5, "먼저 끊김"),
                                                 (0.27, 18.0, 1.0, None), (0.27, 22.0, 1.0, "승강 끝")])
 def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, cm, held, said):
