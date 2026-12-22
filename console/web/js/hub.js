@@ -95,6 +95,24 @@ function said(x) {
   return Array.isArray(x?.why) && x.why.length ? x.why.join(" · ") : lastLine(x?.tail);
 }
 
+// A console whose main loop stopped turning (its page still answers): neither STOP nor disarm reaches the board; the
+// board stops by itself when its commands run out. null: not stuck.
+export const STUCK_KO = "차 프로그램이 멈춤";
+export function stuckText(st) {
+  const s = st?.child?.stuck ?? null;
+  if (!s) return null;
+  const age = Number.isFinite(s.age_s) ? ` (${Math.round(s.age_s)}초째)` : "";
+  return `${STUCK_KO}${age} · STOP 이 안 들을 수 있음 · 차가 움직이면 전원 스위치로 끄세요`;
+}
+
+// The console the hub ended by force and started again: said until a mode is chosen.
+export function restartText(r) {
+  const d = new Date(r.at * 1000);
+  return `차 프로그램이 멈춰서 ${d.getHours()}시 ${d.getMinutes()}분에 다시 켰음`
+    + (r.survey_lost ? " · 조사 기록이 끝맺지 못해 지도를 만들 수 없음 · 조사를 처음부터 다시 하세요"
+                     : " · 차가 섰는지 보고 권한과 무장을 다시 잡으세요");
+}
+
 // The bar, the top row and the one action from a hub_status; null when it is not the hub's status.
 // ``live`` false: the /hub/api socket closed and the new one has not sent its first status yet -- every control is
 // held, since a request now would carry the old screen's epoch (a restarted hub counts from 0 again; Codex PR-2 r1 P2-3).
@@ -116,7 +134,9 @@ export function hubView(st, { clientId = null, live = true } = {}) {
                                           disabled: blocked !== null || running(mode),
                                           title: blocked ?? (running(mode) ? "실행 중" : "") }));
   let line;
-  if (switching && switching.step === "reaping") {
+  if (switching && switching.why === "stuck") {
+    line = `멈춘 ${ko(switching.from)} 프로그램을 끄고 다시 켜는 중`;
+  } else if (switching && switching.step === "reaping") {
     line = `${ko(switching.from)} 콘솔이 종료됨 · 남은 프로세스 정리 중`;
   } else if (switching) {
     line = `모드 바꾸는 중 · ${switching.from && switching.from !== "off" ? `${ko(switching.from)} 닫는 중(정지 확인) → ` : ""}`
@@ -137,7 +157,10 @@ export function hubView(st, { clientId = null, live = true } = {}) {
   let action2 = null;
   const f = st.failed ?? null;
   const ex = st.last_exit ?? null;
-  if (fl) {
+  const stuck = stuckText(st);
+  if (stuck) {
+    why = { tone: "bad", text: stuck };
+  } else if (fl) {
     ({ why, action, action2 } = fl);
   } else if (f) {
     const parts = [`모드 전환 실패 (${STEP_KO[f.step] ?? f.step}): ${f.reason ?? ko(f.mode)}`];
@@ -152,6 +175,7 @@ export function hubView(st, { clientId = null, live = true } = {}) {
     if (endedLate && unconfirmed(ex)) parts.push(unconfirmed(ex));
     // the stop this switch could not confirm stays beside its failure (Codex PR-2 r1 P2-2)
     if (st.last_stop?.warning) parts.push(st.last_stop.warning);
+    if (f.step === "restart_limit") parts.push("전원 스위치로 끄세요");
     why = { tone: "bad", text: parts.join(" · ") };
     if (f.step === "restart_limit" || (endedLate && !st.previous_mode)) {
       // the variant kept (Codex E r2 P2-9)
@@ -166,6 +190,8 @@ export function hubView(st, { clientId = null, live = true } = {}) {
             text: `${ko(ex.mode)} 콘솔이 ${done ? "끝남" : "종료됨"} (exit ${ex.code})${text ? `: ${text}` : ""}`
                   + (stop ? ` · ${stop}` : "") };
     action = { kind: "mode", to: st.mode, label: "다시 켜기", teleop: variant }; // the variant kept (Codex E r1 P2-6)
+  } else if (!switching && st.stuck_restart) {
+    why = { tone: st.stuck_restart.survey_lost ? "bad" : "wait", text: restartText(st.stuck_restart) };
   } else if (!switching && st.last_stop && st.last_stop.warning) {
     why = { tone: "wait", text: `${st.last_stop.warning} · 새 모드는 정지 확인 뒤에 움직입니다` };
   }

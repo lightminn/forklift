@@ -20,6 +20,10 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
   the hub's; "revert" starts the previous mode through the same hand-over.
 - **A child that ends by itself.** teleop and bench start again after 3 s, at most 10 times in 120 s (as their units
   did); operating never (an operating run's end is its result).
+- **A child that is stuck** (teleop: its loop has not turned for 3 s though its page answers). Shown at once
+  (``child.stuck``); 2 s later its main thread's stack goes to the log (SIGUSR1), it is ended (SIGTERM, 3 s, SIGKILL) and the
+  same mode starts again behind its hand-over gate, inside the same restart limit. A mode switch asked meanwhile ends
+  it as fast.
 - ``GET /hub/status`` answers the hub's state as JSON. The WebSocket ``/hub/api`` pushes it on every change and takes
   ``{"t":"mode","to":...,"epoch":N,"client_id":...}`` and ``{"t":"revert","epoch":N,...}``. A switch needs the current
   epoch (an older one is refused) and the lease holder's client id, or no lease held (Codex plan r1 P2-4). The mode
@@ -82,6 +86,14 @@ START_LIMIT_S = 60.0  # listening within this, or the switch is reported failed 
 LOCK_WAIT_S = 10.0  # after the child's group ended, the board's lock must be free within this
 RESTART_DELAY_S, RESTART_BURST, RESTART_WINDOW_S = 3.0, 10, 120.0  # as the units: RestartSec, StartLimit*
 RESTARTS = ("teleop", "bench")  # operating never starts again by itself
+# a console whose main loop stopped turning while its page still answers (2026-12-22: the truck's teleop console waited
+# on its own lock; no STOP, no disarm and no SIGTERM reached it). Its server answers GET /api/v1/alive with the loop's
+# age; the longest gap in 80 000 cycles of that day's records was 47 ms
+ALIVE_PATH = "/api/v1/alive"
+STUCK_POLL_S, STUCK_AGE_S = 1.0, 3.0
+STUCK_SILENT_S = 5.0  # a server that answered before and says nothing for this long is stuck too
+STUCK_KILL_S = 2.0  # stuck this long after it was seen: ended and started again
+STUCK_STOP_S = 3.0  # a stuck console's time to answer SIGTERM, in place of the mode's stop limit
 TAIL_LINES = 30
 MEDIA_KEEP = 4  # frames a media relay holds for a slow browser; older ones are dropped
 HUB_STATUS, HUB_API = "/hub/status", "/hub/api"
@@ -124,6 +136,9 @@ class Child:
         self.tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
         self.code: int | None = None
         self.verdict_text = ""
+        self.stuck: dict | None = None  # {"since", "age_s", "why"} while its main loop does not turn
+        self.stacks = False  # it writes its main thread's stack on SIGUSR1
+        self.board: dict | None = None  # the last board state its loop took in, by its own word
         self.survey_folder: str | None = None  # the folder a survey child records into (its start line; PR-E)
 
     def read_verdict(self) -> dict | None:
@@ -219,7 +234,8 @@ class Hub:
                  stop_limits: dict | None = None, start_limit_s: float = START_LIMIT_S,
                  lock_wait_s: float = LOCK_WAIT_S, restart_delay_s: float = RESTART_DELAY_S,
                  flash: FlashConfig | None = None, surveys: hub_survey.SurveyConfig | None = None,
-                 read_bundle=None) -> None:
+                 read_bundle=None, stuck_poll_s: float = STUCK_POLL_S) -> None:
+        self.stuck_poll_s = stuck_poll_s
         self.runners = {m: list(a) for m, a in runners.items() if a}
         self.device, self.child_port, self.web_root, self.origins = device, child_port, web_root, origins
         self.default_mode = default_mode
@@ -234,6 +250,7 @@ class Hub:
         self.failed: dict | None = None
         self.last_exit: dict | None = None
         self.last_stop: dict | None = None
+        self.stuck_restart: dict | None = None  # the last forced restart of a stuck console, until a mode is chosen
         self.lease_holder: str | None = None
         # each page's lease id, from the backend's ack on that page's own connection (keyed by its hello's client id)
         self.lease_ids: dict[str, str] = {}
@@ -266,9 +283,9 @@ class Hub:
             "t": "hub_status", "mode": self.mode, "default_mode": self.default_mode, "epoch": self.epoch,
             "modes": [m for m in MODES if m in self.runners], "previous_mode": self.previous_mode,
             "child": None if c is None else {"mode": c.mode, "pid": c.pid, "port": c.port, "since": c.since,
-                                             "listening": c.listening, "stopping": c.stopping},
+                                             "listening": c.listening, "stopping": c.stopping, "stuck": c.stuck},
             "switching": self.switching, "failed": self.failed, "last_exit": self.last_exit,
-            "last_stop": self.last_stop, "lease_holder": self.lease_holder,
+            "last_stop": self.last_stop, "stuck_restart": self.stuck_restart, "lease_holder": self.lease_holder,
             "flash": None if self.store is None else {"job": None if self.job is None else self.job.public(),
                                                       "dfu_seen": self.dfu_seen},
             "teleop_variant": self.variant, "previous_variant": self.previous_variant,
@@ -325,6 +342,7 @@ class Hub:
         log(f"{mode} started, pid {c.pid}, port {c.port}")
         self._spawn(self._pump_output(c))
         self._spawn(self._watch(c))
+        self._spawn(self._watch_loop(c))
         return c
 
     async def _pump_output(self, c: Child) -> None:
@@ -435,27 +453,116 @@ class Hub:
             self.changed()
         await finish(c.proc)
         if c.mode in RESTARTS:
-            now = time.monotonic()
-            while self.restarts and now - self.restarts[0] > RESTART_WINDOW_S:
-                self.restarts.popleft()
-            if len(self.restarts) >= RESTART_BURST:
-                self.failed = {"step": "restart_limit", "mode": c.mode, "code": code, "tail": list(c.tail)[-8:],
-                               "reason": f"{RESTART_BURST} restarts in {int(RESTART_WINDOW_S)} s"}
-                self.changed()
+            if not self._restart_allowed(c, code):
                 return
-            self.restarts.append(now)
             await asyncio.sleep(self.restart_delay_s)
             async with self._lock:
                 if self.child is None and self.mode == c.mode and not self._closing and self.job is None:
                     await self._bring_up(c.mode, previous=self.previous_mode)
 
+    def _restart_allowed(self, c: Child, code) -> bool:
+        """One more start by itself, inside the limit; past it the failure is shown."""
+        now = time.monotonic()
+        while self.restarts and now - self.restarts[0] > RESTART_WINDOW_S:
+            self.restarts.popleft()
+        if len(self.restarts) >= RESTART_BURST:
+            self.failed = {"step": "restart_limit", "mode": c.mode, "code": code, "tail": list(c.tail)[-8:],
+                           "reason": f"{RESTART_BURST} restarts in {int(RESTART_WINDOW_S)} s"}
+            self.changed()
+            return False
+        self.restarts.append(now)
+        return True
+
+    async def _watch_loop(self, c: Child) -> None:
+        """The child's own word on its main loop, every STUCK_POLL_S. A child that never gives one (bench, operating,
+        a loop not started or already closing) is never judged."""
+        heard: float | None = None  # when it last said its loop's age
+        since: float | None = None
+        while self.child in (None, c) and c.proc.returncode is None and not c.stopping and not self._closing:
+            await asyncio.sleep(self.stuck_poll_s)
+            if not c.listening or c.stopping:
+                continue
+            r = await self._http_get(c.port, ALIVE_PATH, timeout_s=1.0)
+            now = time.monotonic()
+            said = None
+            if r is not None:
+                with contextlib.suppress(ValueError, AttributeError):
+                    said = json.loads(r.body)
+                    c.stacks, c.board = said.get("stacks") is True, said.get("board")
+            age = said.get("loop_age_s") if isinstance(said, dict) else None
+            if isinstance(age, (int, float)):
+                heard, why = now, "loop"
+                stuck = age > STUCK_AGE_S
+            elif r is not None:
+                heard, stuck, why = None, False, None  # it answers and has no loop to judge
+            else:
+                stuck, why = heard is not None and now - heard > STUCK_SILENT_S, "silent"
+                age = None if heard is None else now - heard
+            if c.stopping or self.child is not c:
+                continue
+            if not stuck:
+                if c.stuck is not None:
+                    log(f"{c.mode}'s loop turns again")
+                    c.stuck, since = None, None
+                    self.changed()
+                continue
+            if c.stuck is None:
+                since = now
+                log(f"{c.mode} is stuck ({why}, {age:.1f} s): pid {c.pid}")
+            c.stuck = {"since": time.time() - float(age), "age_s": round(float(age), 1), "why": why}
+            self.changed()
+            if c.mode in RESTARTS and now - since >= STUCK_KILL_S and not self._lock.locked():
+                await self._replace_stuck(c)
+                return
+
+    async def _replace_stuck(self, c: Child) -> None:
+        """A stuck console ended by force and the same mode started again; the new one arms nothing by itself."""
+        async with self._lock:
+            if self.child is not c or c.stuck is None or c.stopping or self._closing or self.job is not None:
+                return
+            self.switching = {"from": c.mode, "to": c.mode, "step": "stopping", "why": "stuck"}
+            self.changed()
+            self._close_relays(1012, "console stuck")
+            self.last_stop = await self._stop_child(c)
+            self.child = None
+            self.lease_holder = None
+            self.lease_ids.clear()
+            # a survey record without its [조사 끝] is never built (survey_complete): said, so it is driven again
+            lost = (self.variant or {}).get("kind") == "survey" and not (
+                c.survey_folder and self.builder is not None and await self.builder.complete(c.survey_folder))
+            self.stuck_restart = {"mode": c.mode, "stopped_at": c.stuck["since"], "at": time.time(), "survey_lost": lost}
+            if self._closing or not self._restart_allowed(c, c.proc.returncode):
+                self.switching = None
+                self.changed()
+                return
+            await self._bring_up(c.mode, previous=self.previous_mode)
+
+    async def _end_stuck(self, c: Child) -> bool:
+        """The stuck child's stacks to the log, then SIGTERM and soon SIGKILL to it alone: what it leaves (the SLAM
+        bridge and its container) is then stopped in its own order. True when it had to be killed."""
+        log(f"{c.mode} ended by force: pid {c.pid}, its loop stopped at "
+            f"{time.strftime('%F %T', time.localtime(c.stuck['since']))} ({c.stuck['why']}), last board state "
+            f"{json.dumps(c.board)}")
+        if c.stacks and c.proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                c.proc.send_signal(signal.SIGUSR1)
+            await asyncio.sleep(0.5)  # its lines, through _pump_output
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            c.proc.send_signal(signal.SIGTERM)
+        if await exited(c.proc, STUCK_STOP_S):
+            return False
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            c.proc.kill()
+        await exited(c.proc, 5.0)
+        return True
+
     async def _stop_child(self, c: Child) -> dict:
         """SIGTERM to the child alone (its close DISARMs and ends its own children), its group waited for up to the
         mode's limit, then SIGKILL to the group. Returns the stop record with the closing verdict."""
         c.stopping = True
+        killed = await self._end_stuck(c) if c.stuck is not None else False
         limit = self.stop_limits.get(c.mode, 15.0)
         end = time.monotonic() + limit
-        killed = False
         with contextlib.suppress(ProcessLookupError, PermissionError):
             if c.proc.returncode is None:
                 c.proc.send_signal(signal.SIGTERM)  # the child alone: its own close ends its children in order
@@ -481,7 +588,7 @@ class Hub:
         stop = {"mode": c.mode, "code": code, "killed": killed, "verdict": verdict,
                 "confirmed": bool(verdict and verdict.get("stop") == "confirmed" and not killed)}
         if not stop["confirmed"]:
-            why = "killed after the stop limit" if killed else (
+            why = "멈춘 프로그램을 강제로 끔" if killed and c.stuck is not None else "killed after the stop limit" if killed else (
                 "no closing verdict" if verdict is None else f"{verdict.get('reason')}")
             stop["warning"] = f"이전 모드의 정지 확인 없음: {why}"
         return stop
@@ -600,7 +707,7 @@ class Hub:
             old = self.child
             frm = self.mode
             self.switching = {"from": frm, "to": to, "step": "stopping" if old is not None else "lock", "why": why}
-            self.failed = None
+            self.failed, self.stuck_restart = None, None
             self.changed()
             if old is not None:
                 self._close_relays(1012, "mode switch")
