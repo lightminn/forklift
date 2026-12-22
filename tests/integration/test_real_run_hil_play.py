@@ -88,7 +88,7 @@ def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
     ends = base.events(rows, "end")
     rt_evidence.run_end(f"play_{name}", ends[-1] if ends else {"reason": "no end row"}, rows, out)
     assert not forced, "the run did not end by itself"
-    axis = [line.split() for line in (out / "axis.log").read_text().splitlines()]
+    axis = rt_evidence.axis_lines(out / "axis.log")
     trace = [line.split() for line in (out / "hil_truth.log").read_text().splitlines()]
     return base.end_of(rows), rows, axis, code, trace
 

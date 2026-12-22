@@ -6,6 +6,8 @@ encoder is synthetic: real MT is not fitted, every result here is 'MT signal unv
 import sys
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tests" / "integration"))
@@ -25,7 +27,13 @@ def test_an_l_distance_in_counts_stops_at_its_counts_and_rests_unchanged(rig):  
     assert res["distance"]["result"] == "reached" and res["distance"]["stop_counts"] == 2000, res
     assert res["verdict"]["run_cleanup"]["ok"], res
     assert res["bench_set"]["source"] == 2 and res["source"] == "mt", res
-    assert res["units"]["motor_cpr"] == 4096 and res["units"]["measured"] is False, res
+    # the wheel's units and whether they are measured are config/real/vehicle.yaml's own words for that side: measured
+    # since 2026-12-21, when the user fixed the gear ratio at 100 (a taped run and the wheel's size). It says nothing of
+    # the model's encoder, so the run is an unverified signal all the same
+    left = yaml.safe_load((REPO / "config" / "real" / "vehicle.yaml").read_text())["wheel_counts"]["left"]
+    assert left["provenance"] == {"source": "user_confirmed_2026-12-21", "measured": True, "until": "none"}
+    assert (res["units"]["motor_cpr"], res["units"]["gear_ratio"], res["units"]["measured"]) == (
+        left["motor_counts_per_rev"], left["gear_ratio"], left["provenance"]["measured"]), res
     assert "mt_signal_unverified" in res["advisories"] and res["range_mark"] == "not_applicable"
     assert res["rest"]["result"] == "unchanged_at_100hz", res["rest"]  # 1.0 s window; never "settled" for MT
     rows = record_rows(res)
