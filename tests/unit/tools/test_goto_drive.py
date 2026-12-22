@@ -88,7 +88,7 @@ def _client(state):
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     link = sl.load()
-    c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None, push=gd.SteerPush(),
+    c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
     c.state = lambda: state
@@ -158,7 +158,8 @@ def test_the_steering_settles_on_a_moving_command_and_again_after_a_direction_ch
     assert not st.allow(0.0, d(0.0))  # the standing first command reached: not settled
     assert not st.allow(0.05, d(2.92))  # the tracking target 2.9 deg away: no speed
     assert st.allow(0.05, d(0.8)) and st.allow(0.05, d(2.5))  # settled, then held within 3 deg
-    assert not st.allow(0.05, d(3.5))
+    assert st.allow(0.05, d(5.5)) and not st.allow(0.05, d(6.5))  # rolling it comes back; stopped beyond 6 deg
+    assert not st.allow(0.05, d(4.0)) and st.allow(0.05, d(2.9))  # and then goes on within 3
     assert not st.allow(-0.05, d(2.0))  # reverse: settle again
     assert st.allow(-0.05, d(0.5))
 
