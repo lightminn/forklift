@@ -56,7 +56,8 @@ K_STEER_DEG = 3.0
 # A sweep: the command runs ahead of the measured angle's place by SWEEP_LEAD_DEG, at the end of a leg up to BIAS_MAX_DEG
 # past it. The wheels then turn much less than the motor says (the loose link), so they may disagree with it more.
 SWEEP_LEAD_DEG, SWEEP_MOST_M, SWEEP_APART_M, SWEEP_STUCK_M = 2.0, 3.8, 0.45, 1.2
-STAND_PAST_DEG, STAND_M = 6.0, 0.5  # past the aim first (the play is about 3 deg of the motor); then the way rolled
+STAND_PAST_DEG, STAND_M = 6.0, 0.5  # past the aim first; then the way rolled
+STAND_BACK_DEG = 4.0  # the way back to the aim at least: the play about 0 takes 2.0 to 2.6 deg of the motor (12-21, 12-22)
 S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
 # How far the wheels may be driven (command x time) while no count moves: to break a stand loose and in the crawl, and
 # once the run is at its speed. Judged before each command; then the run ends.
@@ -311,7 +312,7 @@ class Drive:
 
     async def aimed(self, deg, *, tol=0.7, wait_s=10.0):
         """The standing steering to ``deg``, pushed past it by what the motor stops short (steer_push, as goto does);
-        returns the measured angle (deg), commanded as it stands from here on."""
+        returns the angle (deg) it stood at, which stays the command from here on, and the one it stands at 1 s later."""
         from forklift_core.plant.steer_push import SteerPush
 
         c, push, q0, t0 = self.c, SteerPush(), math.degrees(self.c.q()), time.monotonic()
@@ -340,7 +341,7 @@ class Drive:
               push_deg=math.degrees(push.top), took_s=now - t0)
         say(f"  선 채로 {q0:+.1f}° → {deg:+.1f}°: 섬 {held:+.1f}° (지나친 끝 {low:+.1f}…{high:+.1f}°, 더 준 최대 "
             f"{math.degrees(push.top):.1f}°, {now - t0:.1f} s)")
-        return held
+        return q, held
 
     async def sweep(self, to, way, per_m):
         """One leg: rolls along ``way`` while the steering turns to ``to`` deg, ``per_m`` deg a metre; ends once the measured
@@ -370,7 +371,7 @@ class Drive:
         gone, short = abs(mean() - at), (to - math.degrees(c.q())) * turn
         c.put("sweep_end", to_deg=to, way=way, q_rad=c.q(), cmd_deg=cmd, gone_m=gone, travel=c.travel())
         say(f"  {gone:.2f} m 굴림, 조향 {math.degrees(c.q()):+.1f}° · 출발점에서 {mean():+.2f} m")
-        if short > max(5.0, 0.5 * abs(to - q0)):  # the next leg would only roll on with a steering that does not turn
+        if short >= max(4.0, 0.5 * abs(to - q0)):  # the next leg would only roll on with a steering that does not turn
             raise End(f"조향이 {to:+.0f}° 까지 안 감: {math.degrees(c.q()):+.1f}° (명령 {cmd:+.1f}°)")
         return gone, cmd
 
@@ -490,19 +491,21 @@ async def run_stand(c, d, a):
         await d.aimed(12.0 if a.number == 1 else -12.0)
     elif a.number == 0:
         await d.aimed(0.0)
-    past = await d.aimed(a.aim + STAND_PAST_DEG)
+    _, past = await d.aimed(a.aim + STAND_PAST_DEG)
     if past < a.aim + STAND_PAST_DEG - 2.5:
         raise End(f"조향이 왼쪽으로 덜 감({past:+.1f}°) — 왼쪽에서 다가온 것이 아니므로 굴리지 않습니다")
-    q = await d.aimed(a.aim)
+    cmd, q = await d.aimed(a.aim)
     if abs(q - a.aim) > 2.5:
         raise End(f"조향이 {a.aim:+.1f}° 근처에 안 섬: {q:+.1f}°")
+    if past - q < STAND_BACK_DEG:
+        raise End(f"왼쪽 {past:+.1f}° 에서 {q:+.1f}° 까지 {past - q:.1f}° 만 돌아옴 — 유격을 다 밀지 못했으므로 굴리지 않습니다")
     if a.number == 0:
         return
-    c.put("stand", number=a.number, aim_deg=a.aim, held_deg=q)
+    c.put("stand", number=a.number, aim_deg=a.aim, cmd_deg=cmd, held_deg=q)
     d.begin()
     await countdown_hold(c)
     at = c.travel()
-    await d.roll(q, q, 1, metres=STAND_M)
+    await d.roll(cmd, cmd, 1, metres=STAND_M)  # the very command it stands on
     left, right = (b - o for b, o in zip(c.travel(), at, strict=True))
     turned, gone = (right - left) / c.track, (left + right) / 2.0
     c.put("stand_end", left_m=left, right_m=right, turned_deg=math.degrees(turned))

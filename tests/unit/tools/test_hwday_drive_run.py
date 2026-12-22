@@ -324,10 +324,10 @@ def test_a_standing_steering_that_stops_short_is_pushed_there_and_kept_where_it_
 
     monkeypatch.setattr(c, "teleop", teleop)
     t0 = time.monotonic()
-    past = asyncio.run(drive.aimed(6.9))
-    held = asyncio.run(drive.aimed(0.9))
+    _, past = asyncio.run(drive.aimed(6.9))
+    cmd, held = asyncio.run(drive.aimed(0.9))
     assert time.monotonic() - t0 < 12.0  # each ends once it stands there, not at its 10 s
-    assert abs(past - 6.9) <= 0.7 and abs(held - 0.9) <= 0.7 and cmds[-1] == pytest.approx(held, abs=1e-6)
+    assert abs(past - 6.9) <= 0.7 and abs(held - 0.9) <= 0.7 and cmds[-1] == pytest.approx(cmd, abs=1e-6)
 
 
 @pytest.mark.parametrize("number,rolls", [(0, False), (2, True)])
@@ -337,7 +337,7 @@ def test_stand_always_comes_from_the_left_and_rolls_half_a_metre(run, monkeypatc
 
     async def aimed(deg):
         went.append(deg)
-        return deg
+        return deg, deg - 0.4  # sprung back a little since: the command stays the one it stood on
 
     async def roll(deg, cmd, way, *, metres):
         rolled.append((deg, cmd, way, metres))
@@ -354,16 +354,18 @@ def test_stand_always_comes_from_the_left_and_rolls_half_a_metre(run, monkeypatc
     assert rolled == ([(0.9, 0.9, 1, 0.5)] if rolls else [])
 
 
-def test_stand_does_not_roll_when_the_steering_never_went_left(run, monkeypatch):
+@pytest.mark.parametrize("left,at,why", [(2.0, 0.9, "덜 감"), (4.5, 3.3, "만 돌아옴"), (6.9, -2.0, "안 섬")])
+def test_stand_does_not_roll_when_the_steering_did_not_come_from_the_left_through_the_play(run, monkeypatch, left, at, why):
     c, drive = run
 
     async def aimed(deg):
-        return min(deg, 2.0)
+        q = left if deg > 5.0 else at
+        return q, q
 
     async def nothing(*a):
         pass
 
     monkeypatch.setattr(drive, "aimed", aimed)
     monkeypatch.setattr(d, "still", nothing)
-    with pytest.raises(d.End, match="덜 감"):
+    with pytest.raises(d.End, match=why):
         asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=1, aim=0.9, still=0.0)))
