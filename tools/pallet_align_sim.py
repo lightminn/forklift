@@ -68,6 +68,7 @@ READ_VIEW = math.tan(math.radians(25.0))  # the whole 0.455 m face inside the de
 V, V_BACK = 0.10, 0.10  # m/s, insert_run.py's
 BRAKE = 0.135  # m/s2 on the straight legs: the 2026-12-21 way in rolled 36-39 mm on after its stop from 0.10 m/s
 LEARN_M = 0.10  # m of still rolls the table's straight angle weighs as much as (its 1 deg against the walk below)
+FAR_PAD_M = 0.15  # m the pallet is planned larger by on every side after a far look (its scatter: 4 cm, 4 deg and worse)
 ALIGN_CAP_K = 0.5  # 1/m, the plan's curvature at most (a repaired link)
 
 
@@ -197,6 +198,7 @@ class Run:
         self.k = min(ALIGN_CAP_K, self.truck.achievable_k())
         self.push, self.stick, self.dir, self.v_cmd = SteerPush(), 0.0, 0, 0.0
         self.q0 = sl.inverse(self.truck.link.down, 0.0)  # the table's own straight from the left, until a roll says
+        self.seen_from = math.inf  # m, the lens to the face at the last look that read
         self.still_m = 0.0  # of still rolls learned from
         self.t = self.driven = self.back = 0.0
         self.worst: float | None = None
@@ -270,6 +272,7 @@ class Run:
         p_read = 0.95 if lens <= NEAR_LENS_M else c.mid_read if lens < FAR_LENS_M else c.far_read
         ok = self.rng.random() < p_read and READ_M[0] <= lens <= READ_M[1] and abs(p.yaw) <= READ_YAW and abs(side) <= min(c.read_side, READ_VIEW * lens)
         if ok:
+            self.seen_from = lens
             near = lens <= NEAR_LENS_M
             sy, sx, sw = (0.003, 0.003, 0.3) if near else (c.far_m, c.far_m, c.far_deg)
             # the look measures the pallet from the lens: its yaw error turns the truck about the face's centre
@@ -319,9 +322,10 @@ class Run:
                             primitive_length_m=0.3, obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
                             yaw_resolution_rad=math.radians(5.0))
         stand = -(STAND_TIP_M + AXLE_TIP)
-        why = "no_path"
+        why, pad = "no_path", FAR_PAD_M if self.seen_from > NEAR_LENS_M else 0.0
+        pallet = [Rectangle(DEPTH / 2, 0.0, DEPTH + 2 * pad, WIDTH + 2 * pad, 0.0)]
         for straight in self.c.straights:
-            plan = plan_hybrid_astar(Pose2D(*self.truck.believed), Pose2D(stand - straight, 0.0, 0.0), self.pallet,
+            plan = plan_hybrid_astar(Pose2D(*self.truck.believed), Pose2D(stand - straight, 0.0, 0.0), pallet,
                                      gl.FOOTPRINT, self.bounds, cfg, deadline=time.monotonic() + 20.0)
             if not plan.success:
                 why = f"no_path:{plan.status}"
