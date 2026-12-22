@@ -65,7 +65,10 @@ leg() {  # $1 the name, the rest the command
   tell "$name: $([ "$rc" = 0 ] && echo 끝남 || echo 실패) · $(grep -E '간 거리|중단' "$OUT/leg" | tail -1 | sed 's/^ *//') · $(grep '^\[.*기록 ' "$OUT/leg" | tail -1 | sed 's/.*기록 //')"
   [ "$rc" = 0 ] || end "$name 이(가) 안 됨"
   grep -q '정리: disarm ack, lease_release ack' "$OUT/leg" || end "무장 해제나 조종권 반납이 확인되지 않음: 콘솔에서 보세요"
-  gen="$(console "$(grep '^\[.*기록 ' "$OUT/leg" | tail -1 | sed 's/.*기록 //')")" || end "$name 뒤 STOP 이나 모드 변경이 있었거나 콘솔에 안 붙음"
+  local kept
+  kept="$(grep '^\[.*기록 ' "$OUT/leg" | tail -1 | sed 's/.*기록 //')"
+  [ -s "$kept" ] || end "$name 의 기록 파일을 못 찾음"
+  gen="$(console "$kept")" || end "$name 뒤 STOP 이나 모드 변경이 있었거나 콘솔에 안 붙음"
 }
 console() {  # the console's control generation, standing idle: a STOP, or one cleared since, makes it another. $1: the log
   # of the leg just ended, whose hand-back it must follow with nothing between (PAUSED's generation, one more for the lease)
