@@ -11,6 +11,7 @@ back to a plain search, 26-40 s a look with the truck waiting, and nothing here 
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import re
 import sys
@@ -19,6 +20,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
+# the Jetson has numba (``.[perf]``); a computer with only ``.[dev]`` cannot stand in for it here
+needs_numba = pytest.mark.skipif(importlib.util.find_spec("numba") is None, reason="numba (.[perf]) is not installed")
 sys.path.insert(0, str(REPO / "tests/fixtures"))
 
 import jetson_env  # noqa: E402
@@ -48,6 +51,20 @@ WITHOUT = {
 # on the truck starts one; the truck's modules take these two pose helpers from the same file and nothing else
 POSE_HELPERS = {"base_from_rear", "rear_from_base"}
 RELOCALIZATION = {"global_match", "local_match", "relocalization_samples", "start_reloc", "twin_check", "pose_check"}
+
+# the files the programs load by path and not by import: {file that loads: what it loads}. The check scripts of past
+# validations tools/recognition_rejudge.py runs on a development computer are not followed
+BY_PATH = {
+    "sim/isaac/perception_adapter.py": ("tools/scene_rig.py",),
+    "src/forklift_core/live/real_depth.py": ("sim/isaac/pocket_check.py", "sim/isaac/insertion_geometry.py"),
+    "src/forklift_core/live/real_run.py": ("sim/isaac/insertion_geometry.py",),
+    "src/forklift_core/live/real_site.py": ("tools/slam_bundle_registry.py",),
+    "tools/bridge_scan.py": ("sim/isaac/obstacle_layer.py",),
+    "tools/bundled_pallet_model.py": ("sim/isaac/insertion_geometry.py",),
+    "tools/diagnose_detection.py": ("sim/isaac/perception_adapter.py", "sim/isaac/g2_records.py"),
+    "tools/hwday/permit_install_bench.py": ("tools/bridge_scan.py",),
+    "tools/recognition_rejudge.py": (),
+}
 
 ROOTS = (REPO / "src", REPO / "tools", REPO / "tools/hwday", REPO)
 
@@ -87,6 +104,7 @@ def _reached(programs) -> tuple:
         if path in files:
             continue
         files.add(path)
+        todo += [REPO / f for f in BY_PATH.get(str(path.relative_to(REPO)), ())]
         for module, names in _imports(path):
             top = module.partition(".")[0]
             here = [f for f in (_find(module), *(_find(f"{module}.{n}") for n in names)) if f is not None]
@@ -126,16 +144,46 @@ def test_a_package_the_jetson_lacks_is_written_down_with_what_happens(reached):
         "these: say in WITHOUT what the truck does without them")
 
 
+def test_a_file_loaded_by_its_path_is_followed_too(reached):
+    """The teleop bridge loads the obstacle layer so: an import there is the truck's as well."""
+    loads = {str(p.relative_to(REPO)) for p in reached[0]
+             if any(isinstance(n, ast.Attribute) and n.attr == "spec_from_file_location"
+                    for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))))}
+    assert loads == set(BY_PATH), "say in BY_PATH which files it loads"
+    for loader, files in BY_PATH.items():
+        for f in files:
+            assert Path(f).stem in (REPO / loader).read_text(encoding="utf-8"), (loader, f)
+
+
+def _relocalizing(path) -> set:
+    """The names ``path`` takes of the start relocalization, but for the two pose helpers."""
+    return {name for module, names in _imports(path) for name in (names or (module.rpartition(".")[2],))
+            if name in RELOCALIZATION
+            or module.rpartition(".")[2] in RELOCALIZATION and not (
+                module.endswith(".start_reloc") and name in POSE_HELPERS)}
+
+
+@pytest.mark.parametrize("line,found", [
+    ("from forklift_core.localization.start_reloc import base_from_rear, rear_from_base", set()),
+    ("from forklift_core.localization import start_reloc", {"start_reloc"}),
+    ("import forklift_core.localization.start_reloc as r", {"start_reloc"}),
+    ("from forklift_core.localization.start_reloc import StartRelocalizer", {"StartRelocalizer"}),
+    ("from forklift_core.localization import scan_match, global_match", {"global_match"}),
+])
+def test_a_relocalization_is_seen_however_it_is_imported(tmp_path, line, found):
+    p = tmp_path / "m.py"
+    p.write_text(f"def f():\n    {line}\n")
+    assert _relocalizing(p) == found
+
+
 def test_the_truck_starts_no_relocalization(reached):
     """It asks for scipy outright: on the Jetson its first map would end it."""
     package = REPO / "src/forklift_core/localization"
     simulation = {REPO / "tools/global_match_eval.py", REPO / "tools/f1_place_eval.py"}
     taken = {(str(path.relative_to(REPO)), name)
              for path in reached[0] if path.parent != package and path not in simulation
-             for module, names in _imports(path) for name in (module.rpartition(".")[2], *names)
-             if module.rpartition(".")[2] in RELOCALIZATION or name in RELOCALIZATION}
-    helpers = {(f, n) for f, n in taken if n in POSE_HELPERS or n == "start_reloc"}
-    assert taken == helpers, f"{sorted(taken - helpers)}: needs a distance transform the Jetson has"
+             for name in _relocalizing(path)}
+    assert not taken, f"{sorted(taken)}: needs a distance transform the Jetson has"
 
 
 def test_the_compiled_kernels_ask_numba_for_nothing_of_scipys():
@@ -152,11 +200,12 @@ def test_the_compiled_kernels_ask_numba_for_nothing_of_scipys():
                 assert not bad, f"{path.name}:{getattr(n, 'lineno', '?')} {fn.name}"
 
 
+@needs_numba
 def test_the_programs_and_all_they_are_made_of_import_on_the_jetson(reached):
     """Each module the programs reach, in one process: an import at a module's top is one the Jetson can serve."""
     apart = {REPO / f for f, p in reached[1] if p in jetson_env.APART}  # inside functions, or the import below says so
     assert apart
-    names = []
+    names, by_path = [], []
     for path in sorted(reached[0]):
         rel = path.relative_to(REPO)
         parts = rel.with_suffix("").parts
@@ -164,10 +213,20 @@ def test_the_programs_and_all_they_are_made_of_import_on_the_jetson(reached):
             names.append(".".join(p for p in parts[1:] if p != "__init__"))
         elif parts[0] == "tools" and len(parts) == 2 or parts[:2] == ("tools", "hwday"):
             names.append(parts[-1])
-    assert len(names) > 100
+        elif parts[:2] == ("sim", "isaac"):
+            by_path.append(str(path))
+    assert len(names) > 100 and any(p.endswith("obstacle_layer.py") for p in by_path)
     out = jetson_env.run(
-        "import importlib\n"
+        "import importlib.util\n"
         "bad = []\n"
+        "def load(path):\n"
+        "    name = os.path.basename(path)[:-3]\n"
+        "    spec = importlib.util.spec_from_file_location(name, path)\n"
+        "    sys.modules[name] = module = importlib.util.module_from_spec(spec)\n"
+        "    spec.loader.exec_module(module)\n"
+        f"for path in {by_path!r}:\n"
+        "    try:\n        load(path)\n"
+        "    except Exception as exc:\n        bad.append(f'{path}: {type(exc).__name__}: {exc}')\n"
         f"for name in {names!r}:\n"
         "    try:\n        importlib.import_module(name)\n"
         "    except Exception as exc:\n        bad.append(f'{name}: {type(exc).__name__}: {exc}')\n"
@@ -238,6 +297,7 @@ print(json.dumps({"walls": len(m.reference), "points": res.stats["points"], "sta
 MAX_PAIRS = 5_000_000
 
 
+@needs_numba
 def test_a_standing_look_does_not_search_plainly_on_the_jetson():
     r = json.loads(jetson_env.run(LOOK).splitlines()[-1])
     assert r["walls"] > 2500 and r["points"] > 700  # the size it happened at
@@ -267,6 +327,7 @@ print(insert_depth.search_name(), pairs[0])
 '''
 
 
+@needs_numba
 def test_the_insert_check_does_not_search_plainly_on_the_jetson():
     """8-12 s a check there (compute cost, 2026-12-22), against the 0.2 s it was built at with scipy's tree -- and the
     reference's draws were made with that tree."""
@@ -274,6 +335,7 @@ def test_the_insert_check_does_not_search_plainly_on_the_jetson():
     assert search == "numba" and int(pairs) <= MAX_PAIRS
 
 
+@needs_numba
 def test_the_insert_checks_worker_gets_ready_on_the_jetson():
     """Its warm-up asked for scipy by name: on the Jetson every ``observe`` run had the check off from the start."""
     out = json.loads(jetson_env.run(
@@ -306,7 +368,8 @@ def test_a_click_makes_the_maps_table_once_however_many_spots_it_tries(monkeypat
     assert len(made) == 1
 
 
-@pytest.mark.parametrize("without,expected", [((), "numba"), (("numba", "llvmlite"), "numpy")])
+@pytest.mark.parametrize("without,expected", [pytest.param((), "numba", marks=needs_numba),
+                                              (("numba", "llvmlite"), "numpy")])
 def test_the_goto_client_and_the_explorers_process_take_the_fast_kernels(without, expected):
     out = jetson_env.run(
         "import argparse, os\n"

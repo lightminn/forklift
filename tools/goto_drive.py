@@ -458,9 +458,13 @@ class GotoClient:
             rec["status"] = "no_mount"  # the bridge's state names the LiDAR mount (its scan permit's)
             self.report["goto"]["looks"].append(rec)
             return "no_mount"
+        fits = self.matcher is None
         m = await self.off_loop(self.ensure_matcher)  # the first builds the map's fit: seconds on the Jetson
         if m is None:
             return "no_scans"  # the session closed meanwhile
+        matching = time.monotonic()
+        if fits:
+            rec["fit_s"] = round(matching - rec["wall"], 2)
         self.belief.track(at)
         path = self.belief.path_m
         believed = self.belief.pose(at)
@@ -485,7 +489,7 @@ class GotoClient:
             again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
             others = others + ([tuple(q) for q in at_] if again is None else
                                [q for q in map(self.G.fits_at, again) if q is not None])
-        rec["match_s"] = round(time.monotonic() - rec["wall"], 2)  # the matching alone: the truck stands through it
+        rec["match_s"] = round(time.monotonic() - matching, 2)  # the matching alone: the truck stands through it
         moved = wheel_of(self.state())
         w = wheel_of(at)
         if (res is not None and res.status == "accepted" and moved is not None and w is not None
@@ -576,8 +580,12 @@ class GotoClient:
 
     async def run(self):
         p = self.p
+        from forklift_core.survey import standing_match
+
         p.relock = False
         p.scans = collections.deque(maxlen=64)
+        # compiled while the session opens (seconds after a new source); a first look that comes sooner waits for it
+        self.search_ready = asyncio.get_running_loop().run_in_executor(None, standing_match.prepare)
         await p.open()
         await p.open_media()
         await p.until(lambda s: True, 10, label="first_state")

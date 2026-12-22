@@ -6,8 +6,8 @@ truck's own Python after its setup or a sync:
     PYTHONPATH=src .venv/bin/python tools/hwday/runtime_env_check.py
 
 Prints the packages' versions, the search the standing look and the insert-depth check run on, and the seconds one of
-each takes. It compiles the numba kernels on its way (their cache is dropped when a sync writes the sources again), so
-the first look of the day does not. Exit 1 when a path is on its slow form; nothing moves and no device is opened.
+each takes. It compiles the numba kernels on its way (a kernel is compiled again once its source file's time or size
+changed, as a sync of a new version makes it), so the first look of the day does not. Exit 1 when a path is on its slow form; nothing moves and no device is opened.
 """
 
 from __future__ import annotations
@@ -36,12 +36,9 @@ def versions() -> dict:
 
 
 def look_seconds() -> tuple:
-    """(search, seconds of the reference's fit, seconds of one look) in a made-up room of about 3,000 wall points."""
+    """(search, seconds of its compile and the reference's fit, seconds of one look) in a made-up room of about 3,000 wall points."""
     from forklift_core.planning.geometry import Footprint
-    from forklift_core.survey.standing_match import (
-        StandingMatchConfig,
-        StandingMatcher,
-    )
+    from forklift_core.survey.standing_match import StandingMatchConfig, StandingMatcher, prepare
 
     half_x, half_y = 7.0, 5.0
     x, y = np.arange(-half_x, half_x, 0.05), np.arange(-half_y, half_y, 0.05)
@@ -54,6 +51,7 @@ def look_seconds() -> tuple:
     m = StandingMatcher(Footprint(1.29, 0.17, 0.36), (0.0, 0.0, 0.0), StandingMatchConfig(range_max_m=14.0,
                                                                                          agree_m=0.06))
     start = time.monotonic()
+    prepare()
     m.preset(walls)
     m.fit()
     fitted = time.monotonic()
@@ -78,7 +76,7 @@ def main() -> int:
     if mode != "numba":
         slow.append("kernels")
     search, fit_s, look_s = look_seconds()
-    print(f"standing look: {search}, the map's fit {fit_s:.2f} s, one look {look_s:.2f} s")
+    print(f"standing look: {search}, its compile and the map's fit {fit_s:.2f} s, one look {look_s:.2f} s")
     if search == "brute":
         slow.append("standing look")
     check = warm()

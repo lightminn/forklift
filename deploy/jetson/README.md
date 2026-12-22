@@ -41,7 +41,7 @@ Facts to check first, on the Jetson:
   `.[real,console,perf]`: numpy, PyYAML, websockets, Pillow and numba. **There is no scipy, OpenCV or matplotlib**;
   pyrealsense2 and CuPy come by scripts of their own. `PYTHONPATH=src .venv/bin/python
   tools/hwday/runtime_env_check.py` says whether the searches the truck waits for run on their fast form there, and
-  compiles the kernels (a sync drops their cache). On a development computer
+  compiles the kernels (again only for a source file whose time or size a sync changed). On a development computer
   `tests/unit/test_jetson_runtime_env.py` runs the truck's programs without the packages the Jetson lacks: a new
   import, or a slow form without it, fails there.
 - The ARM64 scan image is loaded locally (`docker image inspect "$(python3 tools/scan_image.py configured --arch
