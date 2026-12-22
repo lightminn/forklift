@@ -5,6 +5,7 @@ import dataclasses
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,14 +13,17 @@ import pytest
 from forklift_core import kernels
 from forklift_core.control.drive_permission import DrivePermission, arc_poses, in_shape
 from forklift_core.live import real_run as rr
+from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.perception.obstacle_grid import OCCUPIED
 from forklift_core.plant import steer_link as sl
+from forklift_core.plant.link_play import LinkPlay
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plant"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "control"))
 from test_drive_permission import BODY, CONFIG, FOOT, STRAIGHT, set_cell, snapshot  # noqa: E402
 from test_real_layer import ask, layer, wall  # noqa: E402
+from test_real_play_loop import CFG  # noqa: E402
 from test_real_run import InlineJobs, RealChannels, base_prep  # noqa: E402,F401
 from test_real_run_play import _assemble  # noqa: E402
 from test_real_run_steer_link import _linked  # noqa: E402
@@ -28,11 +32,11 @@ R = math.hypot(FOOT.front_m, FOOT.half_width_m)
 NARROW = dataclasses.replace(CONFIG, envelope_offset_m=0.0)
 
 
-def _swept(cell_xy, k, slack, cap=0.15):
+def _swept(cell_xy, k, slack, cap=0.15, direction=1):
     """Whether any arc within ``slack`` of ``k`` puts the outline on the point inside the stop."""
     length = CONFIG.stopping.distance_m(cap)
     for dk in np.linspace(-slack, slack, 9):
-        poses, _ = arc_poses((0.0, 0.0, 0.0), k + dk, 1, length, 0.01)
+        poses, _ = arc_poses((0.0, 0.0, 0.0), k + dk, direction, length, 0.01)
         if any(in_shape(*cell_xy, tuple(p), FOOT) for p in poses):
             return True
     return False
@@ -62,6 +66,45 @@ def test_the_stop_arc_covers_every_arc_within_the_slack(mode):
             assert perm.check_arc(snap, (0, 0, 0), k, 1, FOOT, BODY, 0.15,
                                   curvature_slack_inv_m=slack).blocked == "occupied", (k, x, y)
     assert hit > 3  # the slack found cells the bare arc passes
+
+
+def test_a_reverse_stop_arc_covers_the_slack_too():
+    """Backing, the nose swings: the cells beside it."""
+    slack, hit = 0.15, 0
+    for k in np.arange(-0.3, 0.31, 0.1):
+        for x, y in ((x, y) for x in (1.025, 1.125, 1.225) for y in (-0.425, -0.375, 0.375, 0.425)):
+            if not _swept((x, y - math.copysign(0.025, y)), k, slack, direction=-1):
+                continue
+            snap = snapshot()
+            set_cell(snap, x, y, OCCUPIED)
+            perm = DrivePermission(NARROW)
+            hit += perm.check_arc(snap, (0, 0, 0), k, -1, FOOT, BODY, 0.15).blocked is None
+            assert perm.check_arc(snap, (0, 0, 0), k, -1, FOOT, BODY, 0.15,
+                                  curvature_slack_inv_m=slack).blocked == "occupied", (k, x, y)
+    assert hit > 1
+
+
+def test_a_wheel_pushed_across_the_play_is_inside_the_speed_allowed():
+    """Codex 2b r1 P1's case: the motor held at -9 deg, the estimate -0.090 1/m on the branch it came down on; pushed to
+    the other branch the nose's corner enters the cell within the stop of 0.12 m/s."""
+    play = LinkPlay(sl.load(), CFG.steering)
+    for q in range(0, -10, -1):
+        play.measured(math.radians(q))
+    q = math.radians(-9.0)
+    k = CFG.steering.curvature(play.wheel(q))
+    stop = dataclasses.replace(CONFIG.stopping, latency_s=0.50, decel_mps2=0.5)
+    snap = snapshot()
+    set_cell(snap, 1.370, -0.4302, OCCUPIED)
+
+    def allowed(slack):
+        perm = DrivePermission(dataclasses.replace(CONFIG, stopping=stop, envelope_offset_m=0.01, step_m=0.02))
+        perm.update(snap, STRAIGHT, FOOT, BODY, current_pose=(0.0, 0.0, 0.0))
+        return perm.allowed_speed(0.05, {"low": 0.05}, current_pose=(0.0, 0.0, 0.0), curvature_inv_m=k, direction=1,
+                                  footprint=FOOT, own_footprint=BODY, speed_cap_mps=0.12,
+                                  curvature_slack_inv_m=slack)[0]
+
+    low, high = play.curvature_band(q)
+    assert allowed(0.0401) > 0.10 and allowed(max(high - k, k - low)) < 0.03  # 0.0401: the one branch's
 
 
 def test_the_slack_widens_nothing_where_the_truck_stands():
@@ -120,8 +163,13 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     prep = _linked(base_prep)
     run, events = _assemble(prep)
     play, lay = prep.kin.play, run.loop.real_layer
-    q = run.loop._measured_steering()
-    assert lay.wheel_band() == play.curvature_band(math.nan if q is None else q)
+    assert lay.wheel_band() == play.curvature_band(math.nan)  # nothing read yet: any angle
+    run.loop.host = SimpleNamespace(state=SimpleNamespace(steering_rad=math.radians(12.5), fault_flags=0))
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5))
+    run.loop.steering_command = np.array([math.radians(14.2)])  # still being turned to (Codex 2b r1 P2)
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(14.2))
+    run.loop.host.state.fault_flags = int(FaultFlag.STEER_SENSOR_INVALID)
+    assert lay.wheel_band() == play.curvature_band(math.nan)
     assert run.loop.kappa_max == pytest.approx(play.curvature_max(0.3616)) and run.loop.kappa_max > 0.5
     row, = [e for e in events if e.get("t") == "steer_link"]
     assert row["scan_curvature_inv_m"] == pytest.approx(run.loop.kappa_max)
@@ -138,12 +186,9 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
 def test_a_strong_trucks_scans_are_placed_at_the_operating_speed():
     """docs/plans 2b: at AUTO's range and a table 15 % and 1 deg strong the old bound refused every scan from 0.115 m/s
     on; with the table's they are placed up to the operating 0.12 m/s."""
-    from test_real_play_loop import CFG, _yaw_oks
+    from test_real_play_loop import _yaw_oks
 
-    link = sl.load()
-    from forklift_core.plant.link_play import LinkPlay
-
-    p = LinkPlay(link, CFG.steering)
+    p = LinkPlay(sl.load(), CFG.steering)
     strong = p.curvature_max(0.3616)
     est = CFG.steering.angle(0.3616)
     args = dict(dt=0.01, n=50, steering_rad=est, curvature=strong)

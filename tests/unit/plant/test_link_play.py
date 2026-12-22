@@ -175,21 +175,26 @@ def test_the_kinematics_take_the_table_only_when_given():
 
 
 # --- how far the wheels may really be from the estimate (2b) ----------------------------------------------------------
-def _band_of(*wheels):
-    """The curvatures of these table wheel angles, 15 % and 1 deg either way."""
-    ks = [math.tan(w * g + o) / MAP.wheelbase_m for w in wheels for g in (0.85, 1.15) for o in (-rad(1.0), rad(1.0))]
-    return pytest.approx((min(ks), max(ks)))
-
-
-def test_the_curvature_band_is_the_whole_play_until_the_side_is_known():
-    p = play(-9.0)
-    assert p.curvature_band(rad(-9.0)) == pytest.approx(sl.wheel_curvature_band(LINK, rad(-9.0), MAP.wheelbase_m))
-    for q in range(-8, 13):
+def test_the_curvature_band_is_the_whole_play_whatever_the_history():
+    """Codex 2b r1 P1: the side is known from the motor's way, but the floor may push the standing wheel across the play
+    with the motor held: -9 deg reached from above estimates -0.090 1/m, the other branch is -0.215."""
+    p = play(0.0)
+    for q in range(-1, -10, -1):
         p.measured(rad(q))
     assert p.side_known
-    assert p.curvature_band(rad(12.0)) == _band_of(LINK.branch(0, rad(12.0)))
-    p.lost()
-    assert p.curvature_band(rad(12.0)) == pytest.approx(sl.wheel_curvature_band(LINK, rad(12.0), MAP.wheelbase_m))
+    lo, hi = p.curvature_band(rad(-9.0))
+    assert (lo, hi) == pytest.approx(sl.wheel_curvature_band(LINK, rad(-9.0), MAP.wheelbase_m))
+    for b in (0, 1):
+        assert lo < math.tan(LINK.branch(b, rad(-9.0))) / MAP.wheelbase_m < hi
+
+
+def test_the_curvature_band_spans_the_angles_the_motor_may_be_at():
+    """Codex 2b r1 P2: measured +12.5 deg with +14.2 still being turned to."""
+    p, L = play(12.5), MAP.wheelbase_m
+    lo, hi = p.curvature_band(rad(12.5), rad(14.2))
+    assert lo == pytest.approx(sl.wheel_curvature_band(LINK, rad(12.5), L)[0])
+    assert hi == pytest.approx(sl.wheel_curvature_band(LINK, rad(14.2), L)[1])
+    assert p.curvature_band(rad(12.5), math.nan) == pytest.approx(p.curvature_band(math.nan))
 
 
 def test_an_angle_not_read_may_be_any_the_motor_is_sent_to():

@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 
 from forklift_core.plant.steer_link import (
-    ClientSteer, LinkOdometry, SteerLink, inverse, middle, wheel_curvature_band, wheels_curvature_band,
+    ClientSteer, LinkOdometry, SteerLink, inverse, middle, wheel_curvature_band,
 )
 
 Q_MAX_RAD = math.radians(30.0)  # new motor targets at most (lead 2026-12-22): the mechanism ends at +-30.3 deg
@@ -81,16 +81,15 @@ class LinkPlay:
         lo, hi = sorted(self._mapped(w) for w in ends)
         return lo, hi
 
-    def curvature_band(self, q: float) -> tuple[float, float]:
-        """The curvatures the wheels may really hold at q: every wheel the history allows, by the table's uncertainty
-        either way (the permit's stop arc, 2b). An angle not read: any the motor is sent to."""
-        q, base = float(q), float(self.steering.wheelbase_m)
-        if not self.valid(q):
-            ends = [wheel_curvature_band(self.link, e, base) for e in (-self.q_max, self.q_max)]
-            return min(b[0] for b in ends), max(b[1] for b in ends)
-        if self._reach is None:
-            return wheel_curvature_band(self.link, q, base)
-        return wheels_curvature_band((self.link.step(w, q) for w in self._reach), base)
+    def curvature_band(self, *angles: float) -> tuple[float, float]:
+        """The curvatures the wheels may really hold with the motor at any of ``angles`` or between them (the permit's
+        stop arc, 2b): both branches, by the table's uncertainty either way. The history is not asked: the floor may push
+        a standing wheel across the play with the motor held (Codex 2b r1 P1). One not read: any the motor is sent to."""
+        qs = [float(q) for q in angles]
+        if not qs or not all(self.valid(q) for q in qs):
+            qs = [-self.q_max, self.q_max]
+        bands = [wheel_curvature_band(self.link, q, float(self.steering.wheelbase_m)) for q in qs]
+        return min(b[0] for b in bands), max(b[1] for b in bands)
 
     def slack_max(self) -> float:
         """The farthest the wheels' curvature may be from the estimate's at any motor target, the side not known (the
