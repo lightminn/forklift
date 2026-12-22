@@ -9,7 +9,7 @@ import math
 import pytest
 
 from forklift_core.live import real_autonomy as ra
-from forklift_core.live.wheel_start import RUNNING, WheelStart
+from forklift_core.live.wheel_start import RUNNING, STARTING, WheelStart
 from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
 
@@ -288,3 +288,45 @@ def test_a_restart_near_bs_stand_is_not_cut_by_its_own_command():
         if ended(r):
             break
     assert held and r.core.commands.end_reason == "approach_only_done" and cut == 0, (r.core.commands.end_reason, cut)
+
+
+def test_the_tick_that_goes_over_to_the_next_leg_starts_nothing_the_old_way(monkeypatch):
+    """A tracker's slew to a leg's end can leave 8.7e-18 m/s of the old leg's way on the tick that goes over to the next
+    one (0.06 m/s down at 0.3 m/s^2). The way left is the next leg's by then: with a wheel standing in the last
+    millimetres (a start again; turning wheels raise nothing) it was sent as 0.09 m/s, backwards."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from test_real_loop_cusp_presteer import cusp_rig
+    from test_real_loop_stop_replan import ENDED, drives_since, run_until
+
+    r = cusp_rig(xc=1.4, x1=1.9)
+    ws = r.loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    follow, command, over, asked = r.core.follow, ws.command, [], []
+
+    def followed(*a, **kw):
+        tr = r.core.trackers.get("transport") if r.core.ms.phase == "transport" else None
+        leg = None if tr is None else tr.leg_index
+        out = follow(*a, **kw)
+        if tr is not None and tr.leg_index == 1 and leg == 0:
+            assert abs(out.tracking.speed_mps) < 1e-12
+            over.append(len(r.transport.sent))
+            assert ws.phase == RUNNING and ws.sign == -1
+            ws.phase = STARTING  # stood 0.3 s at a slow speed before the end
+            out = SimpleNamespace(**{**vars(out), "tracking": replace(out.tracking, speed_mps=-8.7e-18)})
+        return out
+
+    def seen(speed, **kw):
+        asked.append((len(over), ws.phase, speed, command(speed, **kw)))
+        return asked[-1][-1]
+
+    monkeypatch.setattr(r.core, "follow", followed)
+    monkeypatch.setattr(ws, "command", seen)
+    run_until(r, lambda rec: bool(over) or r.core.commands.status in ENDED)
+    assert over
+    k = over[0]
+    run_until(r, lambda rec: any(m.left_wheel_rad_s > 0.0 for m in drives_since(r, k)) or r.core.commands.status in ENDED)
+    after = [m.left_wheel_rad_s for m in drives_since(r, k)]
+    assert after[-1] > 0.0 and min(after) > -1e-6, after
+    first = next(a for a in asked if a[0])
+    assert abs(first[2]) < 1e-12 and first[1] == STARTING, first  # the residual got as far as the start

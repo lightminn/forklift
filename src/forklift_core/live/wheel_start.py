@@ -59,6 +59,11 @@ class StartConfig:
     end_decel_mps2: float = 0.3  # ... and before it no more than stops there at this
 
 
+# Less is no request: a tracker's slew to a leg's end can leave 1e-17 m/s of the old leg's way on the tick it goes over to
+# the next leg, whose whole length is then the way left (Codex 2026-12-22 on the standing steer's plan, P2-5).
+LEAST_ASKED_MPS = 1e-6
+
+
 def _sign(x: float) -> int:
     return (x > 0.0) - (x < 0.0)
 
@@ -216,7 +221,7 @@ class WheelStart:
         """The speed to send for ``speed_mps``: at least the start's while the wheels are not both turning that way.
         ``left_m``: the way left on this leg (None: no leg, nothing raised); ``cap_mps``: the most allowed now."""
         s = _sign(float(speed_mps))
-        if s == 0 or left_m is None or (self.phase == RUNNING and s == self.sign):
+        if abs(speed_mps) < LEAST_ASKED_MPS or left_m is None or (self.phase == RUNNING and s == self.sign):
             return speed_mps
         c = self.cfg
         least = min(c.start_mps, float(cap_mps),
