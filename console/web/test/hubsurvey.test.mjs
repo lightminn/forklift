@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { hubReplyText, hubRequest, hubView, surveyFlow } from "../js/hub.js";
 import { surveyCard, surveyRequest } from "../js/survey.js";
 
@@ -104,4 +105,10 @@ test("a restart after the restart limit keeps the variant too (Codex E r2 P2-9)"
   const v = hubView(st({ teleop_variant: { kind: "drive" }, child: null,
                          failed: { step: "restart_limit", mode: "teleop", code: 1, tail: [] } }), { clientId: "me" });
   assert.deepEqual(v.action.teleop, { kind: "drive" });
+});
+
+test("a button keeps its own ink in a coloured banner (the 2026-12-22 map card: dark on dark)", () => {
+  const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+  assert.match(css, /^\.btn \{[^}]*background: var\(--panel-2\); color: var\(--fg\);/m);
+  assert.match(css, /^\.why-banner \.hint \{ color: inherit;/m);
 });
