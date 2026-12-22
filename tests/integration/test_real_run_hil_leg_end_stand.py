@@ -65,5 +65,6 @@ def judge(rows, code) -> None:
     print("LEG_END_STAND", held, mine)
     assert len(mine) == 1 and (mine[0]["decision"], mine[0]["why"]) == ("released", None), mine
     assert WINDOW_M < mine[0]["remaining_m"] <= CUSP_M, mine
-    again = [s for s in results[-1].get("stop_replans", []) if stop["time_s"] <= s["time_s"] <= mine[0]["t"] + 2.0]
+    again = [s for k in ("stop_replans", "blocked_replans") for s in results[-1].get(k, [])
+             if stop["time_s"] <= s["time_s"] <= mine[0]["t"] + 2.0]
     assert not again, again
