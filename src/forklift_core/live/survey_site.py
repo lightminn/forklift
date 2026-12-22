@@ -91,6 +91,9 @@ def site_fit(graph: dict, tape: dict) -> dict:
     """The transform ``site ← graph`` on the marks' positions, and whether the start was placed within the operating
     start tolerance (the transform's own size)."""
     keys = _marks(graph, tape)
+    if not keys:  # a survey without marks: nothing taped to fit to, the map stays on the start as driven (a warning)
+        return {"transform": [0.0, 0.0, 0.0], "residual_m": {}, "why": "no_marks",
+                "limits": {"position_m": PLACE_TOL_M, "yaw_rad": PLACE_TOL_RAD}, "ok": False}
     t = fit_rigid_xy([graph[k] for k in keys], [tape[k] for k in keys])
     residual = {k: round(_error(compose(t, graph[k]), tape[k])[0], 6) for k in keys}
     ok = math.hypot(t[0], t[1]) <= PLACE_TOL_M and abs(t[2]) <= PLACE_TOL_RAD
@@ -127,6 +130,9 @@ def start_check(graph_start, tape_start) -> dict:
 
 
 def _verdict(method: str, points: dict) -> dict:
+    if not points:  # no marks: unchecked, never passed
+        return {"method": method, "points": 0, "marks": {}, "why": "no_marks",
+                "limits": {"position_m": CHECK_TOL_M, "yaw_rad": CHECK_TOL_RAD}, "ok": False}
     worst = max(points, key=lambda k: (points[k]["position_m"], points[k]["yaw_rad"]))
     pos = max(p["position_m"] for p in points.values())
     yaw = max(p["yaw_rad"] for p in points.values())

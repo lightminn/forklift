@@ -127,6 +127,50 @@ def test_a_repeat_within_the_bound_is_refused_as_ambiguous(off):
     assert out.rear == (0.3 + off, 0.0, 0.0) and m.counts["accepted"] == 0
 
 
+@pytest.mark.parametrize("wheels", [0.50, 0.53])
+def test_a_second_place_is_not_taken_where_the_first_holds_the_scans_too(wheels):
+    # Codex #1094 r1 P1: walls of a 0.70 m period, the truck at 0.30, the drive to spot's matches gone to the next
+    # repeat (1.00) and put back 0.5 m from the encoders' place. The look from the encoders' place is refused (at 0.50
+    # ambiguous, at 0.53 few_inliers); from the matches' place alone the wrong repeat was the only one within the bound
+    ref = np.vstack((_square_wave(1.5, 1, 0.70), _square_wave(-1.5, -1, 0.70)))
+    m = _Points(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, agree_m=0.06, max_iterations=80))
+    m._add(ref)
+    m.live = ref[np.abs(ref[:, 0] - 0.3) < 3.0] - [0.3, 0.0]
+    there = (wheels + 0.5, 0.0, 0.05)
+    assert m.look((wheels, 0.0, 0.0), [], 4.5, commit=False).status == "refused"
+    assert m.look(there, [], 4.5, commit=False).rear[0] == pytest.approx(1.0, abs=0.01)  # alone: 0.70 m off, taken
+    out = m.look(there, [], 4.5, also=(wheels, 0.0, 0.0), commit=False)
+    assert out.status == "refused" and out.reason == "ambiguous", (out.reason, out.stats)
+
+
+def test_a_second_place_is_not_taken_where_the_first_is_off_in_place_and_heading_together():
+    # Codex #1094 r2 P1: posts 1.05 m apart, only the far ones seen, the encoders 0.55 m and 9.2 deg out at once -- no
+    # start moved along or turned alone found the truth, and the matches' place 1.05 m off was taken
+    ring = np.arange(0, 6.28, 0.1)
+    ref = np.vstack([np.column_stack((k * 1.05 + 0.07 * np.cos(ring), y + 0.07 * np.sin(ring)))
+                     for k in range(-10, 11) for y in (-1.5, 1.5)])
+    m = _Points(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, agree_m=0.06, max_iterations=80))
+    m._add(ref)
+    m.live = ref[(np.abs(ref[:, 0]) < 8 * 1.05) & (np.abs(ref[:, 0]) > 4.5)]
+    wheels, there = (0.5498, 0.0, 0.16), (1.05, 0.0, 0.025)
+    assert m.look(there, [], 4.5, commit=False).status == "accepted"  # alone
+    out = m.look(there, [], 4.5, also=wheels, commit=False)
+    assert out.status == "refused" and out.reason == "ambiguous", (out.reason, out.stats)
+    assert any(abs(r[0]) < 0.02 for r in out.stats["rivals"])
+
+
+@pytest.mark.parametrize("off", [(0.55, 0.0, 0.166), (-0.35, 0.42, -0.166), (0.0, -0.55, 0.166)])
+def test_a_second_place_is_taken_where_only_it_holds_the_scans(off):
+    # the truck, 2026-12-22: the encoders 0.55 m and 9.5 deg out after 8 m, the matches right
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0)), 0.0)
+    true = (3.8, 0.1, 0.05)
+    wheels = tuple(a + b for a, b in zip(true, off, strict=True))
+    out = m.look((3.86, 0.06, 0.07), scans_at(REAL_ROOM, true), 8.0, also=wheels, commit=False)
+    assert out.status == "accepted", (out.reason, out.stats)
+    assert math.hypot(out.rear[0] - true[0], out.rear[1] - true[1]) < 0.02
+
+
 def test_a_repeat_at_45_degrees_within_the_bound_is_refused_too():
     # Codex PR-4c r3 P2-5: the same walls turned 45 degrees, believed 0.40 m off along them -- axis-only starts at the
     # bound found no rival and took the lock 0.45 m from the truth; the diagonal starts find the truth within it

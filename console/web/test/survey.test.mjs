@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { START_WAIT_S, STILL_HINT, surveyCard, surveyRequest } from "../js/survey.js";
+import { explorerLine, START_WAIT_S, STILL_HINT, surveyCard, surveyRequest } from "../js/survey.js";
 
 const view = (over = {}) => ({ state: "ready", folder: "office_s1", file: "survey.jsonl", marks: 0, marked: [],
   mark_ids: ["M1", "M2", "M3"], scans: 0, scan_rx_error: null, dropped: 0, write_errors: 0, record: null, ...over });
@@ -67,6 +67,9 @@ test("the autonomous survey's [자동 탐사]: in its place before the end, enab
   const early = surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2"] }), { hasLease: true });
   assert.deepEqual(early.buttons.map((b) => b.kind), ["survey_mark", "survey_mark", "survey_mark", "explore_handoff", "survey_end"]);
   assert.equal(early.buttons[3].enabled, false);
+  // no mark at all: the survey starts at the T (the marks only measure the map against the tape)
+  assert.equal(surveyCard(view({ state: "started", explore: true, marked: [] }), { hasLease: true }).buttons[3].enabled, true);
+  assert.equal(early.buttons[3].enabled, false);
   const ready = surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2", "M3"] }), { hasLease: true });
   assert.equal(ready.buttons[3].enabled, true);
   assert.equal(ready.buttons[3].label, "자동 탐사");
@@ -97,4 +100,53 @@ test("an autonomous survey that does not match its looks says so; one that does 
   assert.match(card("odom").problems[0], /정합 없이/);
   assert.deepEqual(card("match").problems, []);
   assert.deepEqual(card(null).problems, []);
+});
+
+const explorer = (over = {}) => ({ state: "waiting", end: null, code: null, handed_back: null, holds_start: false,
+  late: false, ...over });
+const auto = (state, x, over = {}) => surveyCard(view({ state, explore: true, explorer: explorer(x), ...over }), { hasLease: true });
+
+test("an explorer this console started: [조사 시작] waits until it is attached, a minute at most", () => {
+  const starting = auto("ready", { state: "starting", holds_start: true });
+  assert.equal(starting.buttons[0].enabled, false);
+  assert.match(starting.explorer.text, /준비 중/);
+  const late = auto("ready", { state: "starting", late: true });
+  assert.equal(late.buttons[0].enabled, true);
+  assert.match(late.explorer.text, /손으로 조사/);
+  const ready = auto("ready", { state: "attached" });
+  assert.equal(ready.buttons[0].enabled, true);
+  assert.equal(ready.explorer.text, "자동 탐사 준비됨 · 시작 T 에 세우고 [조사 시작]");
+  assert.equal(surveyCard(view({ explore: true }), { hasLease: true }).explorer, null); // one run from a terminal
+});
+
+test("[자동 탐사] needs the explorer waiting for the truck", () => {
+  const all = { marked: ["M1", "M2", "M3"] };
+  assert.equal(auto("started", {}, all).buttons[3].enabled, true);
+  assert.equal(auto("started", { state: "attached" }, all).buttons[3].enabled, false);
+  assert.equal(auto("started", { state: "ended", end: "no_start_pose" }, all).buttons[3].enabled, false);
+  assert.match(auto("started", { state: "driving" }, all).explorer.text, /멈추려면 STOP/);
+});
+
+test("why the explorer ended, in the operator's words, with what to do next", () => {
+  const end = (e, over = {}, sv = {}) => explorerLine(view({ state: "started", explorer: explorer({ state: "ended", end: e, ...over }), ...sv }));
+  const home = { explore_end: { uncertain: false } };
+  const done = end("complete", { handed_back: true }, home);
+  assert.equal(done.cls, "ok");
+  assert.equal(done.text, "자동 탐사 끝 · 시작 T 로 돌아왔습니다 · 조종 권한을 잡고 시작 T 에 맞춘 뒤 2 초 멈췄다가 [조사 끝]");
+  const unsure = end("complete", { handed_back: true }, { explore_end: { uncertain: true } });
+  assert.equal(unsure.cls, "warn");
+  assert.doesNotMatch(unsure.text, /돌아왔습니다/); // the position line says to look
+  const untold = end("complete", { handed_back: true }); // its lease ran out: its word on the position never came
+  assert.equal(untold.cls, "warn");
+  assert.doesNotMatch(untold.text, /돌아왔습니다/);
+  assert.match(untold.text, /시작 T 와 맞는지 눈으로 확인하세요/);
+  assert.match(end("partial").text, /다 보지는 못함/);
+  assert.match(end("partial", { handed_back: false }).text, /확인하지 못했습니다/);
+  assert.match(end("drive:left_teleop").text, /^자동 탐사가 멈췄습니다: 조종이 끊김\(STOP/);
+  assert.match(end("return_failed").text, /돌아오는 길을 찾지 못함.*\[조사 끝\]$/);
+  assert.match(end("exited", { code: 1 }).text, /도중에 꺼짐 \(exit 1\)/);
+  assert.match(end("some_new_end").text, /some_new_end/);
+  assert.match(end("not_started", {}, { state: "ready" }).text, /\[조사 모드\]/);
+  assert.equal(end("survey_ended_before_handoff", {}, { state: "ended" }).text, "자동 탐사 없이 조사를 끝냈습니다");
+  assert.equal(end("complete", {}, { state: "ended", ...home }).text, "자동 탐사 끝 · 시작 T 로 돌아왔습니다");
 });

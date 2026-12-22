@@ -4,9 +4,11 @@ Two teleop variants and one background build, all from the console's buttons; th
 ``current_site.json`` are never touched.
 
 - **Variants** of the teleop mode (not new modes): ``{"kind": "survey", "name": N}`` starts the teleop console with
-  ``--survey N --site-record R --survey-socket S --bundle-root ROOT`` (the hub's own settings: one site), ``{"kind":
-  "drive"}`` with ``--drive-map ROOT/drive_map.json --bundle-root ROOT``. The arguments go to the child as one JSON
-  list in ``CONSOLE_HUB_TELEOP_ARGS`` (no word splitting); a plain teleop request has none.
+  ``--survey N --site-record R --survey-socket S --bundle-root ROOT`` (the hub's own settings: one site), and with
+  ``"explore": true`` also ``--survey-explore --start-explorer`` (the bridge starts the explorer beside itself and ends
+  it with the mode; the hand part to M3 stays); ``{"kind": "drive"}`` with ``--drive-map ROOT/drive_map.json
+  --bundle-root ROOT``. The arguments go to the child as one JSON list in ``CONSOLE_HUB_TELEOP_ARGS`` (no word
+  splitting); a plain teleop request has none.
 - **The build** of a survey folder the bridge closed cleanly (its ``.ok``: [조사 끝] and the end's stop -- a SIGTERM
   closes a survey unfinished, so the folder is checked *before* the hub stops the console): ``real_survey_build.py
   all FOLDER --site-layout L`` in its own process group, its progress (stderr) tailed, its last stdout JSON line
@@ -132,7 +134,8 @@ def variant_args(cfg: SurveyConfig | None, variant) -> tuple[list | None, str | 
         if (why := cfg.survey_problem()) is not None:
             return None, why
         return ["--survey", name, "--site-record", str(Path(cfg.site_record).resolve()), "--survey-socket",
-                str(cfg.survey_socket), "--bundle-root", root], None
+                str(cfg.survey_socket), "--bundle-root", root,
+                *(["--survey-explore", "--start-explorer"] if variant.get("explore") is True else [])], None
     if variant.get("kind") == "drive":
         if (why := drive_map_problem(cfg)) is not None:
             return None, why
@@ -145,7 +148,8 @@ def clean_variant(variant) -> dict | None:
     if not isinstance(variant, dict):
         return None
     if variant.get("kind") == "survey":
-        return {"kind": "survey", "name": variant.get("name")}
+        return {"kind": "survey", "name": variant.get("name"),
+                **({"explore": True} if variant.get("explore") is True else {})}
     if variant.get("kind") == "drive":
         return {"kind": "drive"}
     return None
