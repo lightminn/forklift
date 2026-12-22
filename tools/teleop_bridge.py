@@ -1945,7 +1945,7 @@ def site_map_loader(args, map_start, surveying: bool, store, media):
         return None
     if args.map_bundle is not None:
         argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start,
-                                           drive_map=args.drive_map)
+                                           drive_map=getattr(args, "drive_map", None))
     elif args.bundle_root:
         argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, bundle_root=args.bundle_root)
     else:

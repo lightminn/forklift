@@ -52,11 +52,7 @@ def make_build(root: Path, name: str = "room_s1", k: int = 1, *, rep: dict | Non
     (folder / f"b{k}" / "final" / "build_report.json").write_bytes(final_raw)
     r = report() if rep is None else rep
     if erased is not None:
-        raw = json.dumps({"kind": "survey_mask/1", "build": k, "res": 0.05, "zone": list(ZONE),
-                          "dilated": {f"c{n}": [list(c) for c in cells] for n, cells in enumerate(erased)},
-                          "empty": not any(erased)}).encode()
-        (folder / f"b{k}" / "mask.json").write_bytes(raw)
-        r["erase"]["evidence"]["mask_sha256"] = hashlib.sha256(raw).hexdigest()
+        write_mask(folder, k, r, erased)
     r.setdefault("final_build_sha256", hashlib.sha256(final_raw).hexdigest())
     (folder / f"site_survey_b{k}.json").write_text(json.dumps(r, indent=1))
     if bundle:
@@ -64,6 +60,16 @@ def make_build(root: Path, name: str = "room_s1", k: int = 1, *, rep: dict | Non
         b.mkdir(exist_ok=True)
         (b / "manifest.json").write_text(json.dumps({"map_id": r.get("map_id", MAP)}))
     return folder
+
+
+def write_mask(folder: Path, k: int, rep: dict, erased) -> None:
+    """``b<k>/mask.json`` with the site cells ``erased`` of each chain, bound by the report ``rep``."""
+    raw = json.dumps({"kind": "survey_mask/1", "build": k, "res": 0.05, "zone": list(rep["zone"]),
+                      "dilated": {f"c{n}": [list(c) for c in cells] for n, cells in enumerate(erased)},
+                      "empty": not any(erased)}).encode()
+    (Path(folder) / f"b{k}").mkdir(exist_ok=True)
+    (Path(folder) / f"b{k}" / "mask.json").write_bytes(raw)
+    rep["erase"]["evidence"]["mask_sha256"] = hashlib.sha256(raw).hexdigest()
 
 
 def read_bundle(folder):
@@ -74,9 +80,12 @@ def read_bundle(folder):
         raise ValueError(f"bundle_file_missing:{type(err).__name__}") from err
 
 
-def bind(meta: dict, folder: Path) -> dict:
+def bind(meta: dict, folder: Path, erased=None) -> dict:
     """``meta`` (a drive_map/1 written by a test; its map id a 64-hex id) bound to a judgement-2 report whose checks
     passed, with its map id, zone and start, as the hub binds a real one (no end: none is bound)."""
-    raw = json.dumps(report(map_id=meta["map_id"], zone=meta["zone"], start_pose=meta["start_pose"])).encode()
+    rep = report(map_id=meta["map_id"], zone=meta["zone"], start_pose=meta["start_pose"])
+    if erased is not None:  # with its mask: the whole map to drive on (drive_map_file.drive_area)
+        write_mask(folder, 1, rep, erased)
+    raw = json.dumps(rep).encode()
     (Path(folder) / "site_survey_b1.json").write_bytes(raw)
     return {**meta, "report": "site_survey_b1.json", "report_sha256": hashlib.sha256(raw).hexdigest()}
