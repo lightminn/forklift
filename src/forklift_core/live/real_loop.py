@@ -8467,6 +8467,12 @@ class RealLoop:
         permit.drove(now_ns)
         rec.seqs.append(r.seq)
 
+    # a start keeps this share of the permission's limit: the limit falls as the truck nears what it stops for, and a
+    # start sent at the whole of it was over it at the next tick (``residual_over_allowed``) -- cut and begun again
+    # until the wheel that turns had gone ahead (Codex 2026-12-22 P1; over 36 restarts in B's last 9 cm, model: 9 -> 8
+    # ended early, 12 at the supervised 0.06; docs/validation/2026-12-22-low-speed-start/README.md)
+    START_CAP_SHARE = 0.85
+
     def _start_speed(self, now_ns: int, speed: float) -> float:
         """The DRIVE's speed while the wheels are not both turning yet: at least the start's, within the permission's
         own limit of this tick and the approved cap. A supervised mission's own 0.06 m/s (``_speed_cap``) does not hold
@@ -8484,7 +8490,7 @@ class RealLoop:
             cap = self._speed_cap()
         limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
         if limit is not None and limit[0] == self._t(now_ns):
-            cap = min(cap, float(limit[1]))
+            cap = min(cap, self.START_CAP_SHARE * float(limit[1]))
         return self.wheel_start.command(speed, left_m=None if left is None else float(left()), cap_mps=cap)
 
     def _redrive(self, speed: float, drive, steer):

@@ -503,7 +503,7 @@ def test_the_start_inside_the_insert_keeps_the_supervised_speed_and_the_mission_
     assert r.core.ms.phase == "lift", r.core.commands.end_reason
     drives = [(p, e) for p, e in rows if e["t"] == "frame_queued" and e["purpose"] == "drive"]
     assert max(abs(e["speed_mps"]) for p, e in drives if p == "insert") <= 0.06 + 1e-9
-    assert max(abs(e["speed_mps"]) for p, e in drives if p != "insert" and e.get("wheel_start")) == pytest.approx(0.09)
+    assert max(abs(e["speed_mps"]) for p, e in drives if p != "insert" and e.get("wheel_start")) > 0.06
 
 
 def test_a_fit_lost_inside_the_insert_refuses_the_next_piece_and_ends_with_the_field_recovery(c_open):

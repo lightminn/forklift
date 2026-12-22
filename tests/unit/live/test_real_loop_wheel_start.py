@@ -247,3 +247,44 @@ def test_a_relooks_way_back_from_bs_stand_starts_slower_and_is_made():
     assert end["state"] == "read" and end["steps"] == [pytest.approx(-0.10)], end
     back = [abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive"]
     assert max(back) <= 0.06 + 1e-9, back
+
+
+def test_a_restart_near_bs_stand_is_not_cut_by_its_own_command():
+    """Codex 2026-12-22 P1: held 45 mm before the stand and let go, a start at the whole of the permission's falling
+    limit was over it at the next tick (``residual_over_allowed``) and begun again until the watch read a dead wheel."""
+    import dataclasses
+
+    from test_real_loop_b_mission import b_registered, b_rig, confirm, ended
+    from test_real_loop_recognition import PID, submit_
+
+    from real_loop_rig import Plan
+
+    r = b_rig(rig_kw={"real_layer": True})
+    loop = r.loop
+    loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    seen, revision, rear = r.ranges.rows[PID]  # 0.14 m farther than the rig's: room for a way to the stand
+    r.ranges.rows[PID] = (dataclasses.replace(seen, x=seen.x + 0.14), revision, rear)
+    r.reads.ahead += 0.14
+    r.mcu.__class__ = StickyMcu
+    r.mcu.stick(StickyWheel(0.06), StickyWheel(0.076))  # the recorded two
+    reg = b_registered(r)
+    stand = loop._b_inputs_for(PID)["stand"][0]  # noqa: SLF001
+    r.plan = Plan(approach_to=stand)
+    limit, held = r.layer.limit, []
+
+    def blocked_a_while(t, **kw):
+        if not held and stand - loop.odom_pose[0] <= 0.045:
+            held.append(t)
+        return (0.0, "blocked") if held and t - held[0] < 0.6 else limit(t, **kw)
+
+    r.layer.limit = blocked_a_while
+    confirm(r, reg)
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
+    cut = 0
+    for _ in range(3000):
+        rec = r.tick()
+        assert rec.branch != "emergency", rec
+        cut += bool(held) and "residual_over_allowed" in str(r.core.last_permission)
+        if ended(r):
+            break
+    assert held and r.core.commands.end_reason == "approach_only_done" and cut == 0, (r.core.commands.end_reason, cut)
