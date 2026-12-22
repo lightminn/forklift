@@ -37,17 +37,27 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools"))
 
+from forklift_core.plant.steer_push import SteerPush  # noqa: E402
+
 TOKEN_ENV = "FORKLIFT_GOTO_TOKEN"
 ARRIVE_BELIEF_M, ARRIVE_BELIEF_RAD = 0.10, math.radians(6.0)  # PR-A: stop inside these for the 0.15 m / 8 deg promise
 PROMISE_M, PROMISE_RAD = 0.15, math.radians(8.0)  # the promise itself: a truck held short inside it has arrived, warned
-LOST_M = 3.0  # plan D1: no accepted look over this much path hands the truck back
+LOST_M = 5.0  # no accepted look over this much path hands the truck back: two legs of --look-m (plan D1: 3.0)
 LOOK_STAND_S = 0.5  # standing this long (three new states) before a look's scans count
 STATUS_EVERY_S = 0.5
-STEER_DRIVE_RAD = math.radians(3.0)  # Codex BC r2 P2-5: the motor this far from the angle sent -- no speed
+STEER_DRIVE_RAD = math.radians(3.0)  # Codex BC r2 P2-5: a leg stopped for its steering goes on within this
+# and stops for it beyond this: rolling, the truck's motor comes to its angle (steer_push.py), standing it may not, so
+# standing up at 3 deg only kept it off (a stop and a start every 0.5 s on a straight in the model)
+STEER_STOP_RAD = math.radians(6.0)
 STATE_LOST_S = 10.0  # Codex BC r2 P2-6: no new state this long ends the goal (the tour driver's own stale limit)
 STATE_STALE_S = 0.25  # Codex BC r1 P1-6: no new state this long -- zero, never the last command on a fresh tick
 STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle within this of the one sent is settled
+LOOK_RANGE_M = 14.0  # a wide room's walls: at 8 m the looks of 2026-12-22 were refused for want of points
+LOOK_AGREE_M = 0.06  # the matcher's near starts agree this well (lead 2026-12-22; at 14 m 3 cm apart was refused)
+LOOK_TRIES = 3  # looks from one stand before it counts as refused
+MIN_ROLL_MPS = 0.09  # a command to move is never slower: at 0.04-0.06 the truck stuck (goto_run3, 5); 0.09 arrived (run 6)
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
+GOAL_STANDS_MAX = 3  # this many stands at the goal that the look then puts outside the promise -- give it back too
 TURN_SHARE = 0.9  # of the scan placement's yaw rate the client's turns stay under (plan D6)
 
 
@@ -69,9 +79,11 @@ def wheel_of(s):
     return float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"]), w.get("restarts"), float(w.get("driven_m") or 0.0)
 
 
-SHORT_ENDS = ("stalled", "arrived")  # the leg ends that mean "could not get closer": held by the permit, or its plan
-# driven to the end -- never a device or control loss (steer_timeout, feedback_missing, disarmed, left_teleop, ...),
+FIX_ACK_S = 10.0  # a look's fix the bridge has not taken for this long ends the goal
+# the leg ends that mean "could not get closer": held by the permit, its plan driven to the end, or its nearest to the
+# goal passed -- never a device or control loss (steer_timeout, feedback_missing, disarmed, left_teleop, ...),
 # which a short arrival would hide (Codex E r4 P2-4)
+SHORT_ENDS = ("stalled", "arrived", "at_goal")
 
 
 def arrival(pose, target, has_heading: bool, last_leg_end) -> tuple | None:
@@ -95,33 +107,69 @@ REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refus
 
 def backing_refused_unseen(events) -> bool:
     """Whether a stalled leg was held reversing into cells the live scan never saw (the strict permit's "unknown"
-    behind the truck: the 180 deg LiDAR does not see there; 2026-12-22 HIL: the final correction planned in reverse,
+    behind the truck, no fresh scan evidence there; 2026-12-22 HIL: the final correction planned in reverse,
     refused every time 0.10 m behind the outline, the truck left 0.18-0.24 m off)."""
     for e in reversed(events or []):
         if e.get("event") != "stalled":
             continue
         pm = e.get("permit") or {}  # the permit as it held at the stall itself (Codex E r5 P2-2), not the first block
-        return pm.get("direction") == -1 and pm.get("blocked") == "unknown"
+        # a backing block on cells the survey fallback made OCCUPIED reads as unseen too (plan (a) 2.3, Codex r3 P2-1)
+        return pm.get("direction") == -1 and (pm.get("blocked") == "unknown"
+                                              or (pm.get("blocked") == "occupied" and bool(pm.get("map_cells"))))
     return False
+
+
+def keep_here(client, s) -> None:
+    """Where the truck is now, kept beside the drive map once a second while it moves: the next session of the same map
+    tries it first, so a restart does not ask for the truck back at the survey's start (truck day 2026-12-22)."""
+    path, now = getattr(getattr(client, "args", None), "here", None), time.monotonic()
+    if path is None or not client.localized or now < getattr(client, "_here_next", 0.0):
+        return
+    pose, was = client.belief.pose(s), getattr(client, "_here_was", None)
+    if pose is None or (was is not None and math.hypot(pose[0] - was[0], pose[1] - was[1]) < 0.01
+                        and abs(math.remainder(pose[2] - was[2], 2 * math.pi)) < 0.005):
+        return
+    client._here_next, client._here_was = now + 1.0, tuple(pose)
+    try:
+        tmp = Path(path).with_suffix(".tmp")
+        tmp.write_text(json.dumps({"map_id": client.dmap.map_id, "rear": [round(float(v), 4) for v in pose],
+                                   "wall": time.time()}), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        client.report["goto"].setdefault("here_error", str(exc))  # the drive goes on
+
+
+def here_seed(path, map_id) -> list:
+    """[("here", rear axle)] of the last session on this map (``keep_here``), or nothing. A file without a map id was
+    written by hand for the map in use."""
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        rear = tuple(float(v) for v in d["rear"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    good = len(rear) == 3 and all(map(math.isfinite, rear)) and d.get("map_id", map_id) == map_id
+    return [("here", rear)] if good else []
 
 
 class SteerSettle:
     """A leg's steering before any speed (plan D3): the measured motor angle within 1 deg of the one sent, judged only
     on commands that ask to move -- the tour driver's standing commands (a new leg's first, its old curvature; Codex
-    E r4 P2-3) settle nothing -- then held within 3 deg while driving; a change of direction settles again."""
+    E r4 P2-3) settle nothing -- then stopped beyond 6 deg until back within 3; a change of direction settles again. A
+    motor that comes no nearer standing (``as_is``) goes from where it stands."""
 
     def __init__(self) -> None:
-        self.settled, self.sign = False, 0
+        self.settled, self.sign, self.going = False, 0, False
 
-    def allow(self, intent: float, off: float) -> bool:
+    def allow(self, intent: float, off: float, as_is: bool = False) -> bool:
         """Whether the speed may go out: ``intent`` the driver's asked speed (signed), ``off`` the motor's distance
-        from the angle sent (rad)."""
+        from the angle wanted (rad), ``as_is`` it moves no nearer and is near enough (steer_push.py)."""
         if intent != 0.0:
             sign = 1 if intent > 0 else -1
             if sign != self.sign:
-                self.sign, self.settled = sign, False
-            self.settled = self.settled or off <= STEER_REACHED_RAD
-        return self.settled and off <= STEER_DRIVE_RAD
+                self.sign, self.settled, self.going = sign, False, False
+            self.settled = self.settled or as_is or off <= STEER_REACHED_RAD
+        self.going = self.settled and (as_is or off <= (STEER_STOP_RAD if self.going else STEER_DRIVE_RAD))
+        return self.going
 
 
 class Belief:
@@ -152,6 +200,7 @@ class Belief:
         if w is None:
             return False
         self.corr, self.restarts = compose(tuple(rear_map), invert(w[:3])), w[3]
+        self.fix_driven = w[4]  # the encoders' own path at the look (the bridge's fix, plan (a) 2.4)
         return True
 
     def pose(self, s):
@@ -232,10 +281,14 @@ class GotoClient:
         self.steer = ClientSteer(link, wheelbase_m=base, q_max_rad=q_max)
         self.grid, self.bounds = dmap.grid(), dmap.bounds()
         self.belief = Belief()
+        self.rivals: list = []  # Beliefs at the other places of the map the looks so far hold at too
         self.matcher = None
         self.refused_row = 0
         self.localized = False
-        self.q_sent: float | None = None  # the motor angle last asked (plan D3: settled when the measured one is there)
+        # the motor angle last wanted (plan D3: settled when the measured one is there); what is sent goes past it by
+        # ``push``'s addition, never judged against
+        self.q_sent: float | None = None
+        self.push, self.going = SteerPush(), False  # going: the last command asked for speed
         self.snapped = {}  # goal_id -> the snap sent
         self.status_task = None  # the last progress report (sent off the leg loop, Codex BC r1 P2-15)
         self.save = None  # main's report writer
@@ -349,11 +402,14 @@ class GotoClient:
 
     def ensure_matcher(self):
         if self.matcher is None:
-            from forklift_core.survey.standing_match import StandingMatcher
+            from forklift_core.survey.standing_match import StandingMatchConfig, StandingMatcher
 
             m = self.mount()
-            self.matcher = StandingMatcher(self.footprint, m if m is not None else (0.0, 0.0, 0.0))
+            self.matcher = StandingMatcher(self.footprint, m if m is not None else (0.0, 0.0, 0.0),
+                                           StandingMatchConfig(range_max_m=LOOK_RANGE_M, agree_m=LOOK_AGREE_M,
+                                                               max_iterations=80))
             self.matcher.preset(self.dmap.wall_points())
+            self.matcher.fit()
         return self.matcher
 
     def seeds_now(self, s) -> list:
@@ -369,12 +425,26 @@ class GotoClient:
         return ([(name, compose(tuple(pose), tuple(w[:3]))) for name, pose in self.seeds]
                 + [(f"{name}_as_surveyed", tuple(pose)) for name, pose in self.seeds])
 
+    def track(self, s) -> None:
+        self.belief.track(s)
+        keep_here(self, s)
+        for b in self.rivals:
+            b.pose(s)  # its last place kept, should the encoders restart
+
     async def look(self, where: str):
         """One standing look. Before the first accepted one, from the seeds (D8); after, from the belief. Returns
         the match's status ("accepted" / "refused" / "no_scans")."""
         scans, at = await self.stand_scans()
+        self.looks_n = getattr(self, "looks_n", 0) + 1
         rec = {"wall": time.monotonic(), "where": where, "scans": len(scans), "wheel": wheel_of(at),
-               "stamps": getattr(self, "_last_stamps", None)}
+               "stamps": getattr(self, "_last_stamps", None), "look_id": f"k{self.looks_n}"}
+        # the bridge's fix for this look (plan (a) 2.4): refused until the match is accepted below
+        self.last_fix = {"look_id": rec["look_id"], "status": "refused", "corr": None, "restarts": None,
+                         "driven_m": None, "stamp_s": None, "ambiguous": None}
+        # the look's own scans (mm; 0: nothing), kept in the report: tools/look_scatter.py matches them one by one, so
+        # the real truck's repeatability gathers from its goto drives without any extra measurement
+        rec["scans_mm"] = [[[int(round(v * 1e3)) if math.isfinite(v) else 0 for v in r], a0, da]
+                           for r, a0, da, _rel in scans]
         if not scans:
             rec["status"] = "no_scans"
             self.report["goto"]["looks"].append(rec)
@@ -383,7 +453,9 @@ class GotoClient:
             rec["status"] = "no_mount"  # the bridge's state names the LiDAR mount (its scan permit's)
             self.report["goto"]["looks"].append(rec)
             return "no_mount"
-        m = self.ensure_matcher()
+        m = await self.off_loop(self.ensure_matcher)  # the first builds the map's fit: seconds on the Jetson
+        if m is None:
+            return "no_scans"  # the session closed meanwhile
         self.belief.track(at)
         path = self.belief.path_m
         believed = self.belief.pose(at)
@@ -393,12 +465,21 @@ class GotoClient:
             seeds = (self.seeds_now(at) if not self.localized or self.belief.last is None
                      else [("last", self.belief.last)])
             got = await self.off_loop(lambda: self.G.localize(m, seeds, scans=scans, driven_m=path, commit=False))
+            others = [] if got is None else got.rivals
             tried = [] if got is None else [(n, r.status, r.reason) for n, r in got.tried]
             rec.update(seed=None if got is None else got.seed, tried=tried)
             res = None if got is None else got.result
         else:
             res = await self.off_loop(lambda: m.look(believed, scans, path, commit=False))
             rec["believed"] = [round(v, 4) for v in believed]
+            others = []
+        if res is not None and res.status == "accepted" and self.rivals:
+            # the same scans from where the truck would be if it had begun at the other place: one they no longer fit,
+            # or come together with this one, is settled
+            at_ = [r.pose(at) or r.last for r in self.rivals]
+            again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
+            others = others + ([tuple(q) for q in at_] if again is None else
+                               [q for q in map(self.G.fits_at, again) if q is not None])
         moved = wheel_of(self.state())
         w = wheel_of(at)
         if (res is not None and res.status == "accepted" and moved is not None and w is not None
@@ -406,12 +487,61 @@ class GotoClient:
             m.commit(res)  # only a look whose truck stood still is the matcher's new reference (Codex BC r1/r2)
             self.belief.set(res.rear, at)
             self.localized, self.refused_row = True, 0
+            self.rivals = []
+            for q in others:
+                if not any(self.G.same_place(q, r) for r in [res.rear, *(b.last for b in self.rivals)]):
+                    b = Belief()
+                    b.set(q, at)
+                    b.pose(at)
+                    self.rivals.append(b)
+            rec["also_at"] = [[round(v, 3) for v in b.last] for b in self.rivals]
             rec.update(status="accepted", pose=[round(v, 4) for v in res.rear], **res.stats)
+            self.last_fix = {"look_id": rec["look_id"], "status": "accepted",
+                             "corr": [float(v) for v in self.belief.corr], "restarts": self.belief.restarts,
+                             "driven_m": float(self.belief.fix_driven),
+                             "stamp_s": (at.get("odom_wheel") or {}).get("stamp_s"),
+                             "ambiguous": bool(self.rivals),
+                             "stats": {k: v for k, v in res.stats.items()
+                                       if isinstance(v, (int, float)) and math.isfinite(v)}}
         else:
             self.refused_row += 1
             rec.update(status="refused", reason=None if res is None else res.reason)
         self.report["goto"]["looks"].append(rec)
         return rec["status"]
+
+    async def look_again(self, where: str) -> str:
+        """A look, and up to LOOK_TRIES - 1 more from the same stand while none is accepted: one refusal does not give a
+        goal up (lead 2026-12-22). The stand counts once in ``refused_row``."""
+        row = self.refused_row
+        for _ in range(LOOK_TRIES):
+            st = await self.look(where)
+            if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
+                return st
+        self.refused_row = row + 1
+        return st
+
+    async def send_fix(self, gid) -> bool:
+        """The look just taken, to the bridge's strict permit (plan (a) 2.4), before the next drive command: an
+        accepted fix frames the survey fallback, any other turns its FREE off until the next accepted one. Sent again
+        until the bridge has it (a busy bridge keeps the older fix, and the next leg would drive on that: Codex impl
+        r1 P1-1), standing meanwhile. Only an ack in FIX_ACK_S counts (r2 P2-1, P2-2: an ``invalid`` may have left the
+        older fix, and a late ack is late); False otherwise, or with the truck taken back."""
+        fx = self.last_fix
+        end = time.monotonic() + FIX_ACK_S
+        while self.p.closed_code is None:
+            s = self.state()
+            bp = self.belief.pose(s)
+            rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx,
+                                    timeout=max(0.05, min(5.0, end - time.monotonic())))
+            if isinstance(rep, dict) and rep.get("t") == "ack":
+                return time.monotonic() <= end
+            self.report["goto"]["fix_unacked"] = self.report["goto"].get("fix_unacked", 0) + 1
+            if time.monotonic() >= end or (rep or {}).get("reason") in (
+                    "invalid", "no_goto_lease", "no_lease", "stale_lease"):
+                return False
+            await self.hold_zero()
+            await asyncio.sleep(0.1)
+        return False
 
     # ------------------------------------------------------------------ the observer part
     async def report_localize(self, snap=None):
@@ -448,7 +578,7 @@ class GotoClient:
         next_look = 0.0
         while p.closed_code is None:
             s = self.state()
-            self.belief.track(s)  # the path is counted while the operator drives too (the matcher's budget)
+            self.track(s)  # the path is counted while the operator drives too (the matcher's budget)
             g = s.get("goto") or {}
             if not self.localized or self.belief.pose(s) is None:
                 if self.standing(s) and time.monotonic() >= next_look:
@@ -483,16 +613,18 @@ class GotoClient:
         """``(end, reason, warning)`` once LEG_FAILS_MAX legs in a row got nowhere: arrived short only on a fresh
         standing look inside the promise, never on the encoders' dead reckoning alone (Codex E r4 P1-1: wheels that
         slipped report a path the truck did not make); else failed with the last leg's end."""
-        st = await self.look("goal")
+        st = await self.look_again("goal")
         s = self.state()
         if not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
             return "stopped", "left_teleop", None
         if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
             return "failed", "lost", None  # the main loop's own loss rule (Codex E r5 P2-3)
         got = arrival(self.belief.pose(s), target, has_heading, leg_end) if st == "accepted" else None
+        if got is not None and self.rivals:
+            return "failed", "place_ambiguous", None
         if got is not None:
             return got[0], None, got[1]
-        return "failed", str(leg_end), None
+        return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
@@ -514,7 +646,7 @@ class GotoClient:
         # the wheel the estimate says (Codex BC r1 P2-13); nothing sent yet in this leg is not settled either (r2
         # P2-5); the tour driver then waits, steering
         reached = (k is not None and self.q_sent is not None
-                   and (not q or abs(float(sum(q) / len(q)) - self.q_sent) <= STEER_REACHED_RAD))
+                   and (not q or self.push.as_is or abs(float(sum(q) / len(q)) - self.q_sent) <= STEER_REACHED_RAD))
         out["applied"] = {**(s.get("applied") or {}), "curvature_inv_m": k if reached else math.inf}
         return out
 
@@ -543,9 +675,17 @@ class GotoClient:
         self.status_task = asyncio.ensure_future(self.status(gid, phase, **f))
 
     def motor_ratio(self, k_wheel: float) -> float:
+        """The curvature ratio to send for a wheel curvature: the motor angle the link needs for it (``q_sent``), past it
+        by what the motor is short (steer_push.py)."""
+        s, most = self.state(), self.steer.q_max
         q = self.steer.motor_for(k_wheel)
         self.q_sent = q
-        km = self.vehicle.steering.curvature(q)
+        now = s.get("steering_rad")
+        if s.get("armed") is False:
+            self.push.restart()  # nothing sent moves the motor
+        q = self.push.step(time.monotonic(), q, float(sum(now) / len(now)) if now else None,
+                           self.going or abs(s.get("rear_axle_speed_mps") or 0.0) > 0.02)
+        km = self.vehicle.steering.curvature(max(-most, min(most, q)))
         lim = float((self.state().get("limits") or {}).get("curvature_inv_m") or 1.0)
         return max(-1.0, min(1.0, (km or 0.0) / lim))
 
@@ -587,18 +727,27 @@ class GotoClient:
         why = await self.enter()
         end, reason = (None, None) if why is None else ("failed", why)
         last_status = 0.0
-        fails = 0
+        fails = goal_stands = 0
         look_path0 = self.belief.path_m
         last_leg_end, warning = None, None
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
-            st = await self.look("goal")
+            st = await self.look_again("goal")
+            told = await self.send_fix(gid)
             s = self.state()
             if last_leg_end is not None and not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
                 end, reason = "stopped", "left_teleop"
                 break
+            if not told:  # no leg is driven on a look the bridge's permit does not know
+                end, reason = "failed", "fix_not_sent"
+                break
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
+            if got is not None and self.rivals:
+                # the same scans fit another place too: at one of them this is not the goal (Codex impl r3 P2-1: an
+                # arrival said 4 m from it)
+                end, reason = "failed", "place_ambiguous"
+                break
             if got is not None:
                 end, warning = got
                 break
@@ -628,7 +777,10 @@ class GotoClient:
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
             restarts0 = self.belief.restarts
             seq_seen, seq_at = None, time.monotonic()
+            held, passing = None, self.G.GoalPass(target, has_heading)
             self.q_sent, sent, settle = None, None, SteerSettle()  # this leg's steering settles on its own target
+            self.push, self.going, short = SteerPush(), False, False
+            waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
@@ -640,8 +792,9 @@ class GotoClient:
                     break
                 elif time.monotonic() - seq_at > STATE_STALE_S:
                     await p.teleop(0.0, 0.0, True)  # no new state: zero on the fresh tick (Codex BC r1 P1-6)
+                    self.push.restart()
                     continue
-                self.belief.track(s)
+                self.track(s)
                 if not self.in_control(s):
                     leg_end = "left_teleop"
                     break
@@ -649,6 +802,18 @@ class GotoClient:
                     leg_end = "encoders_restarted"
                     break
                 ls = self.leg_state(s)
+                # a motor that moves no further: its wheel's curvature is not the path's, and waiting changes nothing
+                # -- the tracker works the difference off as it drives (its pose is the belief's, off the encoders)
+                as_is = self.push.as_is
+                driver.steer_tolerance, driver.steer_settle_rad = (math.inf, math.inf) if as_is else waits
+                q = s.get("steering_rad")
+                if as_is and q and not short:
+                    short = True
+                    self.report["goto"]["warnings"].append({
+                        "warning": "steer_short", "t": time.time(), "goal_id": gid, "leg": len(rec["legs"]),
+                        "wanted_deg": round(math.degrees(self.q_sent), 2),
+                        "stood_deg": round(math.degrees(sum(q) / len(q)), 2),
+                        "push_deg": round(math.degrees(self.push.push), 2)})
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done
@@ -659,6 +824,9 @@ class GotoClient:
                                        or abs(math.remainder(bp[2] - yaw0, 2 * math.pi)) >= math.radians(
                                            self.args.look_deg)):
                     leg_end = "look"
+                    break
+                if bp is not None and passing.step(bp):
+                    leg_end = "at_goal"  # stand and look here; the look judges the arrival
                     break
                 v = s.get("rear_axle_speed_mps") or 0.0
                 if self.belief.path_m - self._accepted_path() + v * v / 0.6 + 0.02 >= LOST_M:
@@ -681,27 +849,37 @@ class GotoClient:
                     mr = self.motor_ratio(kr * self.track_k)
                     cap = self.turn_cap_mps(kr * self.track_k)
                     fwd = float(limits.get("forward_mps", 0.5) if sr >= 0 else limits.get("reverse_mps", 0.25))
+                    if sr != 0.0 and fwd > 0:
+                        sr = math.copysign(min(1.0, max(abs(sr), MIN_ROLL_MPS / fwd)), sr)
                     if cap is not None and fwd > 0:
                         sr = math.copysign(min(abs(sr), cap / fwd), sr)  # turns slow down with the scan placement
                     q = s.get("steering_rad")
                     off = abs(float(sum(q) / len(q)) - self.q_sent) if q else 0.0
-                    if not settle.allow(intent, off):
+                    if not settle.allow(intent, off, self.push.as_is):
                         sr = 0.0
+                    held = {"intent": round(intent, 3), "kappa": round(kr * self.track_k, 3), "sent": round(sr, 3),
+                            "turn_cap_mps": None if cap is None else round(cap, 3), "steer_off_rad": round(off, 4),
+                            "steer_settled": settle.settled, "steer_push_rad": round(self.push.push, 4),
+                            "steer_short": short}  # why a leg stood, read from its record
+                    self.going = sr != 0.0
                     await p.teleop(sr, mr, True)
                 if time.monotonic() - last_status >= STATUS_EVERY_S and bp is not None:
                     last_status = time.monotonic()
                     rem = math.hypot(bp[0] - target[0], bp[1] - target[1])
                     q = s.get("steering_rad")
-                    warn = ("steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
+                    warn = ("steer_short" if short else "steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
                     self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn)
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
-                                "events": driver.events[-6:], "reverse_penalty": planner.reverse_penalty})
+                                "events": driver.events[-6:], "last_command": held,
+                                "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty})
             if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
             last_leg_end = leg_end
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
-            fails = 0 if leg_end == "look" or driver.best > 0.10 else fails + 1
+            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + 1
+            # a stand at the goal the look then puts elsewhere is driven on from, but not for ever (lead 2026-12-22)
+            goal_stands += leg_end == "at_goal"
             if leg_end == "state_stale":
                 # no state for STATE_LOST_S: nothing confirms the truck stands -- a STOP at once, then the truck is
                 # given back without waiting on standing (Codex BC r3 P2-3)
@@ -714,7 +892,7 @@ class GotoClient:
             if leg_end == "left_teleop":  # a STOP or a lost lease before any fail count (Codex E r4 P2-4)
                 end, reason = "stopped", leg_end
                 break
-            if fails >= LEG_FAILS_MAX:
+            if fails >= LEG_FAILS_MAX or goal_stands >= GOAL_STANDS_MAX:
                 end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end)
                 break
             bp = self.belief.pose(self.state())
@@ -758,6 +936,8 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--drive-map", type=Path, required=True)
     ap.add_argument("--report", type=Path, required=True)
+    ap.add_argument("--here", type=Path, default=None,
+                    help="where the last session on this map left the truck: tried first, and kept up to date")
     ap.add_argument("--vehicle", type=Path, default=REPO / "config" / "real" / "vehicle.yaml")
     ap.add_argument("--steer-link", type=Path, default=REPO / "config" / "real" / "steer_link.yaml")
     ap.add_argument("--q-max-deg", type=float, default=30.0,
@@ -765,8 +945,8 @@ def main(argv=None) -> int:
     ap.add_argument("--footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36), metavar=("FRONT", "REAR", "HALF"))
     ap.add_argument("--clearance-m", type=float, default=0.10)
     ap.add_argument("--cruise-mps", type=float, default=0.20)
-    ap.add_argument("--look-m", type=float, default=1.0)
-    ap.add_argument("--look-deg", type=float, default=15.0)
+    ap.add_argument("--look-m", type=float, default=2.5)
+    ap.add_argument("--look-deg", type=float, default=35.0)
     ap.add_argument("--plan-s", type=float, default=8.0)
     ap.add_argument("--stall-s", type=float, default=30.0)
     ap.add_argument("--time-s", type=float, default=None, help="end after this many wall seconds (tests)")
@@ -781,6 +961,8 @@ def main(argv=None) -> int:
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     dmap, seeds, _meta = load_drive_map(args.drive_map, teleop_site_map.rear_offset_from(args.vehicle))
+    if args.here is not None:
+        seeds = here_seed(args.here, dmap.map_id) + seeds
     report: dict = {"tool": "goto_drive.py", "map_id": dmap.map_id}
     p = Probe(args.port, report)
     p.client_id = f"goto-{os.getpid()}"

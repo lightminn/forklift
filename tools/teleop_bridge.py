@@ -432,6 +432,13 @@ class Bridge:
             a_.goto_watch = goto.watch
             # read when asked: the core is made below (Codex BC r1 P1-5: no handover before both MTs are measured)
             goto.wheels_ok = lambda: not self.core.degrade or self.core.mt.measured()
+            if scan_permit is not None and hasattr(scan_permit, "fb_lease_ok"):
+                # plan (a) 2: the survey fallback judges only while the goto client holds the lease, read at each
+                # permit call (not the last _goto_step's flag)
+                scan_permit.fb_lease_ok = lambda: (a_.lease is not None and a_.lease_handoff == "goto"
+                                                   and goto.taker_ok(a_.lease.client_id, a_))
+        self._fb_fix_sent = None  # plan (a): the session's fix last handed to the permit
+        self._fb_seen_view = None  # ... and the fallback's counts last written to the record
         if survey is not None:
             self.arbiter.survey_request = self._survey_request
         if self.degrade:
@@ -643,14 +650,26 @@ class Bridge:
         if strict != self.goto_strict:
             self.goto_strict = strict
             self.core.strict = strict
+            if getattr(self.core, "mt", None) is not None:
+                self.core.mt.goto = strict
             self.core.limit_mps = min(self.overspeed_mps, self.strict_overspeed_mps) if strict else self.overspeed_mps
             lim = self.strict_limits if strict else self.limits
             self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
             self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
             if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
                 self.scan_permit.set_strict(strict)
+                self._fb_fix_sent = None  # a new goto: the current fix is handed over again below
             if self.record is not None:
                 self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict})
+                fbs = getattr(self.scan_permit, "fallback_settings", None)
+                if strict and fbs is not None and fbs() is not None:  # plan (a): the bounds and where they come from
+                    self.record.put_row({"t": "goto_permit_fallback", "host_ns": now_ns, **fbs()})
+        fx = self.goto.fix if self.goto_strict else None
+        if fx is not self._fb_fix_sent and self.scan_permit is not None and hasattr(self.scan_permit, "put_fix"):
+            self._fb_fix_sent = fx
+            self.scan_permit.put_fix(fx)  # plan (a) 2.4: the goto client's newest look
+            if self.record is not None and fx is not None:
+                self.record.put_row({"t": "goto_fix", "host_ns": now_ns, **fx})
         for e in self.goto.events[self._goto_ev:]:
             if self.record is not None:
                 self.record.put_row({"t": "goto", "host_ns": now_ns, **e})
@@ -797,6 +816,20 @@ class Bridge:
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
+            fbv = self.scan_permit.fallback_view() if hasattr(self.scan_permit, "fallback_view") else None
+            if fbv != self._fb_seen_view:
+                self._fb_seen_view = fbv
+                rec["permit_fallback"] = fbv  # plan (a) 2.7: once per change
+            if self.goto_strict and hasattr(self.scan_permit, "note_held"):
+                rd = self.core.reading
+                self.scan_permit.note_held(now_ns, float((rec.get("applied") or {}).get("speed_mps") or 0.0),
+                                           rd.speed.bound_mps if rd is not None and rd.speed.valid else 0.0,
+                                           asked=bool((self.arbiter.teleop or {}).get("speed_ratio")))
+            aged = getattr(self.scan_permit, "fb_aged", None)
+            while aged:  # a remembered obstacle past the 5 m limit beside a freed cell: one row (lead 2026-12-22)
+                row = aged.pop(0)
+                if self.record is not None:
+                    self.record.put_row({"t": "goto_memory_aged", "host_ns": now_ns, **row})
         if self._clear_pending:
             self._clear_now(now_ns, rec)
         self._note_why(rec)
@@ -856,6 +889,13 @@ class Bridge:
             msg["escape"] = self.core.escape_view()
             if self.goto is not None:
                 msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict}
+                link = getattr(self.scan_permit, "steer_link", None)
+                if link is not None:
+                    msg["goto"]["steer_table"] = link.label  # the page says it: a repaired truck on the loose table
+                if self.scan_permit is not None and hasattr(self.scan_permit, "fallback_view"):
+                    msg["goto"]["permit_fallback"] = self.scan_permit.fallback_view()
+                    if self.goto_strict and hasattr(self.scan_permit, "held_view"):
+                        msg["goto"]["held"] = self.scan_permit.held_view()  # which side keeps it from starting
             if self.survey is not None:
                 msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
                 if self.survey_explore:
@@ -1158,7 +1198,7 @@ class Bridge:
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
         notes += self.start_notes
-        if self.explore_unseen_shown:
+        if self.explore_unseen_shown or (self.goto_strict and getattr(self.scan_permit, "unseen_shown", False)):
             notes.append(EXPLORE_UNSEEN_NOTE)
         elif self.survey_by_hand:
             notes.append(HAND_SURVEY_NOTE)
@@ -1819,6 +1859,26 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
     return True
 
 
+def goto_permit_fallback(drive_meta, scan_permit, *, real: bool, path=None, dmap=None) -> bool:
+    """Drive to a spot (a) (docs/plans/2026-12-22-goto-permit-survey-fallback.md): with a drive map only, the strict
+    permit's survey fallback -- the settings (config/real/goto_permit_fallback.yaml: the real truck's look bounds or
+    the model's) and the drive map's grid. True when it was set."""
+    if drive_meta is None or scan_permit is None or not hasattr(scan_permit, "set_fallback"):
+        return False
+    from forklift_core.survey import permit_fallback as pf
+
+    cfg = pf.load_config(path or REPO / "config" / "real" / "goto_permit_fallback.yaml", real=real)
+    if dmap is None:
+        import teleop_site_map
+
+        from forklift_core.survey.goto import DriveMap
+
+        map_id, data, origin, res = teleop_site_map.read_bundle(drive_meta["bundle"], drive_meta["map_id"])
+        dmap = DriveMap(data, tuple(origin), float(res), tuple(drive_meta["zone"]), map_id)
+    scan_permit.set_fallback(cfg, dmap)
+    return True
+
+
 def start_goto_child(args, port: int, token: str, record):
     """Drive-to-spot plan D5: the goto client on this console's port, known by ``token`` (its environment, never its
     command line); its report beside the record (or in the working folder)."""
@@ -1826,6 +1886,7 @@ def start_goto_child(args, port: int, token: str, record):
 
     out = (Path(args.record).resolve().parent if args.record else Path.cwd()) / "goto_drive.json"
     argv = [sys.executable, str(GOTO_DRIVE), "--port", str(int(port)), "--drive-map", str(args.drive_map),
+            "--here", str(Path(args.drive_map).resolve().parent / "goto_here.json"),
             "--report", str(out), "--vehicle", str(VEHICLE_YAML)]
     child = subprocess.Popen(argv, env={**os.environ, "FORKLIFT_GOTO_TOKEN": token}, stdin=subprocess.DEVNULL)
     if record is not None:
@@ -2219,6 +2280,7 @@ def _main(argv, stop_asked: dict) -> int:
                         goto=None if drive_meta is None else GotoSession(
                             map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core)
+        goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:
             # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the

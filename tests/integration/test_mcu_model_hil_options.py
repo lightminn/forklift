@@ -381,6 +381,24 @@ def test_a_bad_steer_link_refuses_the_start(mcu_model, bad):
     assert r.returncode == 2 and "--steer-link" in r.stderr
 
 
+def test_steer_friction_starts_where_told_and_refuses_bad_values(mcu_model, tmp_path):
+    """--steer-start-rad puts the motor there, --steer-friction is taken beside a link (what it holds: test_plant.c)."""
+    log = tmp_path / "axis.log"
+    m = Model(mcu_model, "--steer-link", LINK, "--steer-friction", "0.41:0.22:0.25", "--steer-start-rad", "-0.09",
+              "--axis-log", log)
+    try:
+        m.states(0.2)
+    finally:
+        m.close()
+    first = log.read_text().splitlines()[0].split()
+    assert float(first[4]) == pytest.approx(-0.09, abs=1e-6)
+    assert float(first[9]) == pytest.approx(_interp(LINK.split("/")[1], -0.09), abs=1e-6)  # on the down branch there
+    for bad in (["--steer-friction", "0.4"], ["--steer-friction", "0.4:1.0"], ["--steer-friction", "0.4:0.2:x"],
+                ["--steer-start-rad", "9"]):
+        got = subprocess.run([str(mcu_model), "--link", "/dev/null", *bad], capture_output=True, text=True, timeout=5)
+        assert got.returncode == 2 and bad[0] in got.stderr
+
+
 def test_steer_link_and_steer_play_refuse_together(mcu_model):
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-link", LINK, "--steer-play", "0.04:0.03"],
                        capture_output=True, text=True, timeout=10)

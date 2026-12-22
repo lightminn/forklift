@@ -1,0 +1,46 @@
+# Drive to a spot (a): the strict permit's survey-map fallback for the band beside the truck the LiDAR cannot see
+# (docs/plans/2026-12-22-goto-permit-survey-fallback.md 2). Read by tools/teleop_bridge.py only for a drive-map
+# session while the goto client holds the lease. Its own file: the obstacle-layer file is hashed by survey bundles.
+enabled: true
+# What the LiDAR has not seen does not hold the truck while the goto client drives (lead 2026-12-22, from the user: the
+# survey already found the place free; a person watches beside the truck with STOP). It stops for what the LiDAR sees or
+# saw before (perception.seen_obstacles, as the autonomous survey) and, while the look's fix holds, for the survey map's
+# walls. true: the strict permit -- every unseen cell holds it, and only the band's cells below are opened on the map.
+unseen_blocks: false
+# The outline the permit checks (fork tips 1.29, rear 0.17, half width 0.36) grown by this, cells overlapping it
+# (per-axis growth: a cell centre up to band_m + 0.025 from a side). Round the body alone (front 0.94) the 2026-12-21
+# survey's scans left the cells beside the forks unknown, and 3 of its 6 stands without a start. 0.15: at 0.10 a cell
+# 3 mm past the band held a turned start on the HIL, and fewer of the survey's moving moments start (plan 2.6).
+band_m: 0.15
+# No cell is freed, and no map wall holds the truck, this far past the last accepted look: the client's look spacing
+# (2.5 m) and its stop.
+path_max_m: 2.6
+# A cell the LiDAR saw OCCUPIED -- while a person drove too -- is not freed for this much driving after it was last
+# seen. An estimate on the long side: the encoder curvature bias below (0.028 1/m) puts a mark 0.35 m aside after 5 m
+# (b s^2 / 2), the truck's half width, so past it a mark no longer says which side of the truck the object is on. From
+# leaving the LiDAR's view to lying in the band behind the body takes about 1.2 m of driving.
+memory_path_m: 5.0
+# The error margin per cell: m0 + theta0 (s + r) + b s^2/2 + b s r (s: path since the last accepted look, r: rear
+# axle to the cell's farthest corner). The survey must be free over the cell grown by the margin, so a larger bound
+# asks for more free survey, never less. A cell whose margin passes margin_max_m is not freed.
+# `measured: false` = an estimate: the fallback runs all the same (lead decision 2026-12-22, the user's principle that
+# accuracy not yet measured warns and records, never refuses); the console says so and the record carries these values.
+bounds:
+  model:  # the mock plant and the HIL (a synthetic device)
+    m0_m: {value: 0.05, measured: false, source: "goto HIL: |truth - belief| position at accepted looks (simulation)"}
+    theta0_deg: {value: 1.5, measured: false, source: "goto HIL: |truth - belief| heading at accepted looks (simulation)"}
+    bias_inv_m: {value: 0.028, measured: false, source: "docs/plans/2026-12-22-drive-to-spot.md: encoder minus gyro, 2026-12-21 rolls, at most 1.6 deg/m"}
+    # the client's look spacing (1.0 m + 0.1 m to stop) at the band's farthest corner (r 1.59): 0.187
+    margin_max_m: 0.19
+  real:
+    # Basis (tools/look_scatter.py on the 2026-12-21 practice survey, 6 stands, 64 looks of 3 scans, all accepted):
+    # looks of one stand within 0.029 m / 0.25 deg of their mean; the stands' means within 0.063 m / 0.24 deg of the
+    # survey graph's own pose carried by the encoders. The map was built from the same scans, so a common bias does
+    # not show: rounded up from 0.063 + the 0.0155 of that same stand (0.0785 m), and for the heading 0.5 deg plus
+    # 1.5 deg for what this data cannot see (the LiDAR's 180 deg mounting, taped by eye). Not a measurement against
+    # an independent reference.
+    m0_m: {value: 0.08, measured: false, source: "look_scatter 2026-12-21: scatter 0.029 m, offset to the survey graph 0.063 m, rounded up"}
+    theta0_deg: {value: 2.0, measured: false, source: "look_scatter 2026-12-21: 0.25 + 0.24 deg, plus 1.5 deg for the mounting angle"}
+    bias_inv_m: {value: 0.028, measured: true, source: "docs/plans/2026-12-22-drive-to-spot.md: encoder minus gyro, 2026-12-21 rolls, at most 1.6 deg/m"}
+    # Covers the client's whole look spacing (1.0 m + 0.1 m to stop) at the band's farthest corner (r 1.59: 0.240).
+    margin_max_m: 0.24

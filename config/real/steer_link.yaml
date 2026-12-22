@@ -4,6 +4,10 @@
 # is where the wheel sits once the motor has turned up (toward +, left) to q, down once it has turned down to q.
 # Wheel angles are the gyro yaw rate's curvature taken back through config/real/vehicle.yaml steering_map (the same
 # unit the mock day's truth world feeds steering.curvature). Linear between points and along the end segments beyond.
+# After the repair change this one line to rigid (the wheel turns with the motor, no play; the page says which is in use):
+# on a repaired truck the loose table asks about 3 deg of motor angle for straight on, and the truck leaves its line.
+use: loose  # loose (the table below) | rigid
+label: 수리 전 12-21  # the loose table's name on the page
 unit: deg
 up:    [[-9.20, -8.50], [-0.53, -1.96], [9.00, 3.20], [15.29, 6.49]]
 down:  [[-15.03, -9.63], [-8.79, -3.76], [0.08, -0.42], [8.92, 3.99], [15.21, 7.16]]

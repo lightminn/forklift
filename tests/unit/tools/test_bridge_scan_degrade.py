@@ -47,6 +47,8 @@ class DWorld(World):
             self.permit.on_state(Sample(self.host, st), delay_s=0.03, parts=self.parts)
             if scans and (self.host - T0) % (100 * MS) == 0:
                 angles, ranges = cast((self.pose_x, 0.0, 0.0), self.mount, WALLS + self.boxes)
+                if self.override is not None:
+                    ranges = self.override(angles, ranges)
                 self.feed.queue.append(scan(self.k, self.host, ranges, angles))
                 self.k += 1
             self.permit.poll(self.host)
@@ -474,7 +476,7 @@ def test_with_the_link_the_odometry_turns_on_the_wheel_the_table_holds():
 
     w = DWorld()
     p = w.permit
-    link = sl.load()
+    link = sl.load(use="loose")
     p.set_link(link, 0.66)
     curv = p.odo.cfg.steering.curvature
 

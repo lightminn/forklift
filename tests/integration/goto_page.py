@@ -138,6 +138,7 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
         ended_at = time.monotonic()
         # the load through the goto itself (Codex E r4 P2-6): counts and the longest silence between the handover and
         # the end, and both tasks still running at the end (a task that died early fails the run)
+        rep["during_s"] = ended_at - handed_at
         for k in ("media", "stream"):
             ts = [handed_at] + [t for t in MARKS[k] if handed_at <= t <= ended_at] + [ended_at]
             rep[f"{k}_during"] = len(ts) - 2
@@ -146,6 +147,12 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
         rep["task_errors"] = [repr(t.exception()) for t in tasks if t.done() and not t.cancelled() and t.exception()]
         rep["rejects"] = sorted({s_.get("reject") for s_ in p.states if s_.get("reject")})
         watcher.cancel()
+        # the screen takes the truck back (goto.js gotoActions reclaim), and the truck is watched standing meanwhile
+        rep["ended_mono"] = ended_at
+        rep["reclaim"] = await p.request("lease_request")
+        await asyncio.sleep(1.5)
+        if (rep["reclaim"] or {}).get("lease_id"):
+            await p.request("lease_release")
         return 0
     finally:
         for t in tasks:
