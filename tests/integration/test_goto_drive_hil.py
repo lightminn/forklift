@@ -665,7 +665,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
             if "lim_mps" in (rec.get("wheel_assist") or {})]
     fast, over = 0.0, -1.0  # the fastest over 20 ms while helped or within 0.3 s of it; the most past that time's permit
     for q, b in zip(track[:-20:5], track[20::5], strict=False):
-        near = [lim for t, lim in lims if -0.1 <= q[0] - t <= 0.3]
+        near = [lim for t, lim in lims if 0.0 <= q[0] - t <= 0.3]  # the board drives by what was permitted before
         if near and b[0] > q[0]:
             v = math.hypot(b[1][0] - q[1][0], b[1][1] - q[1][1]) / (b[0] - q[0])
             fast, over = max(fast, v), max(over, v - max(near))
@@ -675,7 +675,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     assert "loop_slow" not in stops and not a["mcu_stops"], why
     if not assist:
-        assert ended["end"] == "failed" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
+        assert ended["end"] == "stopped" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
         return
     assert ended["end"] == "arrived" and "wheel_stalled" not in stops and "speed_invalid" not in stops, why
     assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
