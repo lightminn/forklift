@@ -232,42 +232,51 @@ WALL_REACH_M = 2.5  # round the rear axle: past the outline's front corner (1.34
 
 
 def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
-    """(nx, ny) bool: the UNKNOWN cells near the truck that a wall of the survey map lies on (points
-    in the cell closer than half a map cell: at any turn between the grids no wall cell falls between them). What the LiDAR
-    sees there now is its own; a wall drawn under the outline where the truck stands is the position's error."""
+    """(nx, ny) bool: the UNKNOWN cells near the truck that a wall of the survey map lies on (points in the cell closer
+    than half a map cell: at any turn between the grids no wall cell falls between them). What the LiDAR sees there now
+    is its own; a map cell whose centre is under the outline where the truck stands, or that shares a cell of the grid
+    with the outline's side, is the position's error. Judged on the map's cell, not the grid's: one the tips just reach
+    into may hold a wall still ahead of them (Codex truck r2-r3)."""
     out = np.zeros(snapshot.state.shape, dtype=bool)
-    res = float(snapshot.resolution_m)
+    res, mr = float(snapshot.resolution_m), float(dmap.resolution_m)
+    tx, ty, tt = t_map_layer
+    c, s = math.cos(tt), math.sin(tt)
+    ox, oy = float(dmap.origin[0]), float(dmap.origin[1])
+    px, py, yaw = pose[0], pose[1], pose[2]
+    # the map's walls round the truck, those under it left out
+    d = np.asarray(dmap.data)
+    reach = WALL_REACH_M + res + mr
+    c0, r0 = (max(0, int(math.floor((v - reach) / mr))) for v in (tx + px * c - py * s - ox, ty + px * s + py * c - oy))
+    n = int(math.ceil(2 * reach / mr)) + 1
+    wall = d[r0:r0 + n, c0:c0 + n] >= OCCUPIED_MIN
+    r, k = np.nonzero(wall)
+    if not len(r):
+        return out
+    mx, my = ox + (c0 + k + 0.5) * mr - tx, oy + (r0 + r + 0.5) * mr - ty
+    dx, dy = mx * c + my * s - px, my * c - mx * s - py
+    u, v = dx * math.cos(yaw) + dy * math.sin(yaw), dy * math.cos(yaw) - dx * math.sin(yaw)
+    side = (res + mr / 2) * (abs(math.cos(yaw)) + abs(math.sin(yaw)))
+    for fp, lat, lon in parts_of(footprint):
+        under = (u - lon >= -fp.rear_m) & (u - lon <= fp.front_m) & (np.abs(v - lat) <= fp.half_width_m + side)
+        wall[r[under], k[under]] = False
     i0, j0 = (max(0, int(math.floor((p - WALL_REACH_M - o) / res)))
-              for p, o in ((pose[0], snapshot.origin_x_m), (pose[1], snapshot.origin_y_m)))
+              for p, o in ((px, snapshot.origin_x_m), (py, snapshot.origin_y_m)))
     n = int(math.ceil(2 * WALL_REACH_M / res)) + 1
     i, j = np.nonzero(snapshot.state[i0:i0 + n, j0:j0 + n] == UNKNOWN)
     i, j = i + i0, j + j0
     x = snapshot.origin_x_m + (i + 0.5) * res
     y = snapshot.origin_y_m + (j + 0.5) * res
-    tx, ty, tt = t_map_layer
-    c, s = math.cos(tt), math.sin(tt)
-    d = np.asarray(dmap.data)
-    mr = float(dmap.resolution_m)
     on = np.zeros(len(x), dtype=bool)
-    k = math.ceil(2 * res / mr) + 1
-    at_ = [((n + 0.5) / k - 0.5) * res for n in range(k)]
-    for ox, oy in itertools.product(at_, at_):
-        u, v = x + ox, y + oy
-        col = np.floor((tx + u * c - v * s - float(dmap.origin[0])) / mr).astype(int)
-        row = np.floor((ty + u * s + v * c - float(dmap.origin[1])) / mr).astype(int)
-        at = (col >= 0) & (row >= 0) & (col < d.shape[1]) & (row < d.shape[0])
-        at[at] = d[row[at], col[at]] >= OCCUPIED_MIN
+    per = math.ceil(2 * res / mr) + 1
+    off = [((q + 0.5) / per - 0.5) * res for q in range(per)]
+    for ex, ey in itertools.product(off, off):
+        gx, gy = x + ex, y + ey
+        col = np.floor((tx + gx * c - gy * s - ox) / mr).astype(int) - c0
+        row = np.floor((ty + gx * s + gy * c - oy) / mr).astype(int) - r0
+        at = (col >= 0) & (row >= 0) & (col < wall.shape[1]) & (row < wall.shape[0])
+        at[at] = wall[row[at], col[at]]
         on |= at
     out[i[on], j[on]] = True
-    if on.any():
-        # a cell the outline touches at its side is under it; at its ends only by the centre -- a cell the tips just
-        # reach into may hold a wall still ahead of them (Codex truck r2 P1-2)
-        touch = res / 2 * (abs(math.cos(pose[2])) + abs(math.sin(pose[2])))
-        dx, dy = x - pose[0], y - pose[1]
-        u, v = dx * math.cos(pose[2]) + dy * math.sin(pose[2]), dy * math.cos(pose[2]) - dx * math.sin(pose[2])
-        for fp, lat, lon in parts_of(footprint):
-            under = (u - lon >= -fp.rear_m) & (u - lon <= fp.front_m) & (np.abs(v - lat) <= fp.half_width_m + touch)
-            out[i[under], j[under]] = False
     return out
 
 

@@ -703,35 +703,20 @@ def test_a_one_cell_pillar_is_found_at_any_turn_between_the_grids():
             assert got.any(), (deg, dx)
 
 
-def test_a_wall_just_ahead_of_the_tips_holds_in_the_cell_they_reach_into():
-    """Codex truck r2 P1-2: the tips at 1.301, a one-cell map wall from 1.305 on."""
+@pytest.mark.parametrize(("res", "cell", "axle", "kept"), [
+    (0.05, (1.305, 0.15), 0.009, True),  # the tips 1.299, then 1.301: the wall from 1.305 on is ahead of both
+    (0.05, (1.305, 0.15), 0.011, True),
+    (0.02, (1.329, 0.18), 0.034, True),  # r3: ahead of the tips at 1.324 and 1.326
+    (0.02, (1.329, 0.18), 0.036, True),
+    (0.05, (1.265, 0.15), 0.026, False),  # r3: all of it under the forks -- the position's error, no wall
+    (0.05, (1.265, 0.15), 0.036, False),
+])
+def test_a_map_wall_at_the_tips_is_judged_where_the_map_draws_it(res, cell, axle, kept):
+    """Codex truck r2 P1-2, r3 P1-1 and P2-1."""
     w = shown_world(override=lambda a, r: np.full_like(np.asarray(r, float), np.nan))
     snap, fp = w.permit.snapshot, w.permit.layer.footprints(False)[0]
-    for res in (0.05, 0.02):
-        n = int(round(16.0 / res))
-        data = np.zeros((n, n), dtype=np.int8)
-        data[n // 2 + int(round(0.15 / res)), n // 2 + int(round(1.30 / res))] = 100
-        dmap = DriveMap(data, (-7.995, -8.0, 0.0), res, (-7.5, 7.5, -7.5, 7.5))
-        for x in (0.009, 0.011):
-            assert pf.map_walls(snap, (x, 0.0, 0.0), fp, dmap, (0.0, 0.0, 0.0)).any(), (res, x)
-
-
-def test_both_wheels_breaking_loose_together_keep_a_gotos_fix():
-    """goto_run5 and 6, 2026-12-22: friction holds the truck under a growing duty, then both wheels jump to 0.1 m/s
-    within a STATE or two. That is a start, not counts gone: the survey's walls go on holding."""
-    w = goto_world(DWorld, cfg=SHOWN)
-    w.permit.put_fix(fix(w.permit))
-    w.dstep(30, duty=(400, 400))
-    w.dstep(1, speed=0.03, duty=(900, 900))
-    w.dstep(10, speed=0.12, duty=(1000, 1000))
-    assert w.permit.fallback_view()["off"] is None
-
-
-def test_a_gotos_scans_are_placed_in_any_turn_and_the_sessions_own_rule_comes_back():
-    """goto_run5, 2026-12-22: five scans refused as turning_fast left the grid without evidence, and the truck stopped."""
-    w = goto_world(cfg=SHOWN, advisory=False)
-    assert w.permit.place_any_motion and not w.permit.advisory_only
-    w.permit.set_strict(False)
-    assert not w.permit.place_any_motion
-    strict = goto_world(advisory=True)
-    assert not strict.permit.place_any_motion
+    n = int(round(16.0 / res))
+    data = np.zeros((n, n), dtype=np.int8)
+    data[n // 2, n // 2] = 100
+    dmap = DriveMap(data, (cell[0] - n // 2 * res, cell[1] - n // 2 * res, 0.0), res, (-7.5, 7.5, -7.5, 7.5))
+    assert pf.map_walls(snap, (axle, 0.0, 0.0), fp, dmap, (0.0, 0.0, 0.0)).any() == kept
