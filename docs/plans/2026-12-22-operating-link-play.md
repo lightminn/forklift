@@ -152,6 +152,8 @@ console's session has the bridge's fix; the core gets its own test and change.
   a DRIVE confirmed by two STATEs ends the watch and the next hold starts it anew where the motor then is, so waits and
   hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Left to its own
   change: the hand-over has to end the watch before the standing steer may begin.
+- r7: one P2, taken: a DRIVE that keeps the steering used up what the DRIVEs before let the motor do, and the hold taken
+  after it was not the reference again.
 - Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
   lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
   motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.

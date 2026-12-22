@@ -4610,7 +4610,7 @@ class RealLoop:
             aim = float(named.steering[0])
             a["reach"] = (min(aim, *a.get("reach", (at,))), max(aim, *a.get("reach", (at,))))
         elif named is not None and named.kind in ("drive", *HOLDING_KINDS) and "reach" in a:
-            lo, hi = a.pop("reach")
+            lo, hi = a["reach"] if named.kind == "drive" else a.pop("reach")  # only a hold taken closes it
             aim = min(max(float(named.steering[0]), lo), hi)
         lo, hi = min(at, aim, *before), max(at, aim, *before)
         a["at"], a["aim"] = min(max(float(state.steering_rad), lo), hi), aim
