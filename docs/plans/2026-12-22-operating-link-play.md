@@ -82,11 +82,21 @@ key. Three places refuse or misread a table today (Codex r2): `real_autonomy` wa
   band gives 0.079 at -19.9 deg before the encoders' own error. How often scans are dropped is counted on the HIL.
 - `turn_bound` is given a motor angle by the bridge and a wheel angle by `odom_history`: the table is applied once.
 
-**3a. Standing until the motor is there** (on `fix/operating-low-speed-start`). Over 6 deg off: stand, 3 s by its own
-clock (`SteerPush.as_is` never comes over 6 deg and starts again when the target moves), then go with a warning, not
-again for the same target. Today the request is made
-after `follow()`, so the stand is handed from the tick before and this tick's stall is taken back, each with a test
-(Codex r2). Decided before `follow()` judges the stall, wheels and `command_speed` 0, the lift held.
+**3a. Standing until the motor is there.** Not a new stage: the standing steer the loop already has for a leg's start
+(`_cusp_presteer_judge` / `_backoff_steer`, docs/plans/2026-12-19-cusp-presteer.md) does what this needs -- the stop
+confirmed, the wait's watch handed over, zero-wheel DRIVEs toward the target with the lift held, the stand told to the
+stall monitor before `follow()` (`note_stand`), the target following the tracker, a warning and the drive after its limit,
+once per leg. So nothing of a stall is taken back afterwards. With the table given it is on by itself, whatever
+`--cusp-presteer` says; without the table nothing changes. What differs with the table:
+
+- **Phases**: `approach` too (the first path's start after a wait at another angle), beside `transport` and `return_home`.
+  Not the insert: there the wheels go straight and a stand between the pocket's sides is judged on PR 4's HIL first.
+- **When it stands**: the motor more than 6 deg from its own target (`motor_target(angle(curvature), q)`), not the wheel's
+  range from the wheel's angle: the side unknown would make every leg stand. Under 6 deg the leg drives, at the creep.
+- **When it is done**: the motor within `creep_threshold_rad` (0.05) of that target.
+- **How long**: until the motor has come no nearer by 0.5 deg for 3 s, at most the stage's 10 s: a snapshot's waits slow
+  the steering to 0.06 rad/s, and 3 s from the start would cut a good swing. Then the warning, and the leg drives.
+- Once per leg, as the stage is: a wait inside a leg keeps the angle it had. A replanned path is a new leg.
 
 **3b. The push, sent.** Once a cycle, after every `_redrive`, on `RealDrive.steering_rad` alone; wheel speeds and
 curvature keep the unpushed angle, and the sent and the slewed angle are kept apart. No new push on the `hand` frame, a
