@@ -252,7 +252,7 @@ def test_rx_takes_the_largest_residual_for_the_bound(tmp_path):
 def lidar_copy(tmp_path):
     p = tmp_path / "lidar.yaml"
     text = (REPO / "config" / "real" / "lidar.yaml").read_text(encoding="utf-8")
-    p.write_text(re.sub(r"(?m)^(  (?:first_beam_err_s|basis|decision_id|basis_doc|applies_to): ).*$", r"\\1null", text), encoding="utf-8")
+    p.write_text(re.sub(r"(?m)^(  (?:first_beam_err_s|basis|decision_id|basis_doc|applies_to): ).*$", r"\1null", text), encoding="utf-8")
     return p  # with no bound written yet
 
 

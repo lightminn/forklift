@@ -76,7 +76,7 @@ def test_the_shipped_configs_are_refused_for_want_of_a_bound(inputs, tmp_path):
     assert not any(r.startswith("replay_needs_bound:") and r.endswith(":mount") for r in got), got  # by tape, 2026-12-21
     assert not any(r.startswith("replay_needs_bound:") and r.endswith(":timing") for r in got), got  # 2026-12-22
     before = tmp_path / "lidar.yaml"  # as shipped before the tape and the bound
-    text = re.sub(r"(?m)^(  (?:first_beam_err_s|basis|decision_id|basis_doc|applies_to): ).*$", r"\\1null", 
+    text = re.sub(r"(?m)^(  (?:first_beam_err_s|basis|decision_id|basis_doc|applies_to): ).*$", r"\1null",
                   (REPO / "config/real/lidar.yaml").read_text(encoding="utf-8"))
     before.write_text(text.replace("  measured: true\n", "  measured: false\n"), encoding="utf-8")
     got = reasons(inputs, lidar_config=before, imu_config=REPO / "config/real/imu.yaml")
