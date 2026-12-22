@@ -150,18 +150,34 @@ export const REASON_TEXT = {
   // the drive's end
   lost: "가는 중 위치를 잃었습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
   no_belief: "위치 추정이 끊겼습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
-  teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다",
-  arm_refused: "차가 무장을 받지 않았습니다",
+  teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다 · 정지 상태면 재무장한 뒤 다시 [이동]",
+  arm_refused: "차가 무장을 받지 않았습니다 · 위쪽의 무장 대기 이유를 확인하고 다시 [이동]",
   fix_not_sent: "차에 위치 맞춤 결과를 전하지 못해 멈췄습니다 · 다시 [이동]을 눌러 보세요",
   goal_missed: "목표에 섰다가 다시 확인한 위치가 세 번 모두 목표와 달라 멈췄습니다 · 남은 거리를 확인하세요",
   place_ambiguous: "지도에 비슷한 자리가 또 있어 도착인지 확인하지 못했습니다 · 차가 선 자리를 직접 확인하세요",
-  left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다",
-  goto_watch_lost: "이 화면의 감시 신호가 끊겨 멈췄습니다",
-  place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 갈 곳을 다시 찍어 [이동]",
-  goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다",
+  left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다 · 다시 가려면 [이동]",
+  goto_watch_lost: "[이동]을 누른 화면의 감시 신호가 끊겨 멈췄습니다 · 그 화면을 앞에 띄우고 재무장한 뒤 다시 [이동]",
+  place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 다시 [이동]",
+  // a leg's end (goto_drive.py, survey_tour.py's TourDriver)
+  stalled: "한동안 나아가지 못해 멈췄습니다 · 차 앞뒤를 막은 것이 있으면 치우고 다시 [이동]",
+  steer_timeout: "조향이 목표 각도까지 돌지 않았습니다 · 바퀴가 걸렸는지 보고 다시 [이동]",
+  stop_timeout: "방향을 바꾸려는데 차가 멈춘 것으로 확인되지 않았습니다 · 차가 선 뒤 다시 [이동]",
+  not_standing: "차가 멈춘 것으로 확인되지 않아 끝냈습니다 · 차가 선 뒤 다시 [이동]",
+  state_stale: "차량 상태가 끊겨 멈췄습니다 · 연결을 확인하고 다시 [이동]",
+  feedback_missing: "속도나 조향 측정이 오지 않아 멈췄습니다 · 센서 표시를 확인하고 다시 [이동]",
+  disarmed: "가는 중 무장이 풀렸고 다시 걸리지 않았습니다 · 위쪽의 정지 이유를 확인하고 다시 [이동]",
+  teleop_not_entered: "차가 원격 운전 모드로 들어가지 않았습니다 · 재무장한 뒤 다시 [이동]",
+  tracker_failed: "계획한 길에서 벗어나 멈췄습니다 · 다시 [이동]을 누르면 선 자리에서 새로 계획합니다",
+  goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다 · 재무장한 뒤 다시 [이동]",
   goto_client_gone: "이동 클라이언트가 끊겨 넘기지 못했습니다 · 콘솔을 다시 시작하세요",
 };
-export const reasonText = (code) => (code ? REASON_TEXT[code] ?? String(code) : null);
+export const reasonText = (code) => (code ? REASON_TEXT[code] ?? REASON_TEXT[String(code).split(":")[0]]
+  ?? `모르는 이유로 멈춰 있습니다(${code}) · 차와 주변을 확인하세요` : null);
+// Why a goal ended: the client's own codes, else the bridge's stop in its words (stop_why.py) and what to do then.
+export const endText = (ended) => (!ended?.reason ? null
+  : ended.why && !REASON_TEXT[ended.reason] ? `${ended.why} · 차와 주변을 보고 재무장한 뒤 다시 [이동]` : reasonText(ended.reason));
+// ends after which the truck's place is looked for anew
+const LOST_ENDS = ["lost", "no_belief", "not_standing", "state_stale", "encoders_restarted"];
 export const WARNING_TEXT = {
   steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
   steer_estimate: "조향이 15° 를 넘었습니다 · 그 밖은 측정 밖 추정 구간입니다",
@@ -196,7 +212,12 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
       chip = [end === "arrived" ? (short ? "warn" : "ok") : "crit", short ? "약속 안에 도착" : END_TEXT[end] ?? String(end)];
       if (short) warning = WARNING_TEXT.short;
       if (end === "arrived") lines.push(Number.isFinite(ended.error_m) ? `도착 · 위치 추정으로 ${fmtM(ended.error_m)} 남음` : "도착");
-      else top = reasonText(ended.reason) ?? END_TEXT[end] ?? String(end);
+      else top = endText(ended) ?? END_TEXT[end] ?? String(end);
+      if (g.ready && LOST_ENDS.includes(ended.reason)) { // looked for again since, and found
+        chip = ["ok", "위치 다시 잡힘"];
+        lines.push(`지난 이동: ${top}`);
+        top = null;
+      }
     }
     // the wheels first: until both MTs turned once no speed is measured and the truck cannot be seen standing
     if (g.wheels_ok === false) top ??= reasonText("wheels_unobserved");
@@ -212,7 +233,9 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     warning ??= place?.warning ?? null;
     if (g.ready) {
       if (!ended) chip = ["ok", "위치 잡힘"];
-      lines.push(pick ? "찍은 곳으로 갈 수 있으면 [이동]" : "지도에서 갈 곳을 누르세요 · 끌면 도착 방향");
+      lines.push(!pick ? "지도에서 갈 곳을 누르세요 · 끌면 도착 방향"
+        : ended && ended.end !== "arrived" ? "찍은 곳이 남아 있습니다 · 다시 가려면 [이동], 바꾸려면 지도에서 다른 곳을 누르세요"
+          : "찍은 곳으로 갈 수 있으면 [이동]");
     }
     // undecided: the press is taken and answered with what is missing
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(((g.ready && mode !== "show") || mode === "choose") && pick && hasLease && !pending) });
@@ -226,6 +249,9 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   }
   const snap = g.snap && g.snap.goal_id === goal.goal_id ? g.snap : null;
   const st = g.status ?? null;
+  if (snap?.pose && Number.isFinite(snap.length_m)) {
+    lines.push(`길 ${fmtM(snap.length_m)}${Number.isFinite(snap.free_m) ? ` · 방향 없이 가면 ${fmtM(snap.free_m)}(끌지 않고 누르기)` : ""}`);
+  }
   if (place?.top) {
     chip = ["warn", mode === "choose" ? "차 자리 고르기" : "차 위치 모름"];
     top = place.top;
@@ -290,6 +316,12 @@ export function pickOpen(g) {
   if (!goal) return Boolean(g);
   const snap = g.snap && g.snap.goal_id === goal.goal_id ? g.snap : null;
   return !goal.handed && Boolean(snap) && !snap.pose;
+}
+
+// The spot of a goal this page sent that ended short of it, to be picked again: last {goalId, pick} or null.
+export function pickAgain(g, last) {
+  const ended = g?.ended ?? null;
+  return !g?.goal && last && ended?.goal_id === last.goalId && ended.end !== "arrived" ? last.pick : null;
 }
 
 // A picked spot is good only for the session and map it was picked on (Codex E r2 P1-3): {epoch, mapId} now.

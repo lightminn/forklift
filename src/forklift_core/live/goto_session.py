@@ -23,6 +23,8 @@ import hmac
 import math
 from dataclasses import dataclass
 
+from forklift_core.live import stop_why
+
 WATCH_LOST_S = 1.0  # plan D5: the pressing page's goto_watch older than this stops the truck
 SNAP_CONFIRM_M = 0.5  # plan D4: a goal moved farther than this needs a second press
 PATH_POINTS_MAX = 400  # the client's path in the state, at most this many points
@@ -251,7 +253,9 @@ class GotoSession:
                          "moved_m": float(moved) if _finite(moved) else None,
                          "reason": snap.get("reason") if isinstance(snap.get("reason"), str) else None,
                          "confirm": bool(_finite(moved) and float(moved) > SNAP_CONFIRM_M),
-                         "path": self._path(snap.get("path"))}
+                         "path": self._path(snap.get("path")),
+                         # the way's length, and what it would be with no heading asked (a dragged one only)
+                         **{k: float(snap[k]) if _finite(snap.get(k)) else None for k in ("length_m", "free_m")}}
             if self.goal.confirmed and self.goal.confirmed_pose != self.snap["pose"]:
                 self.goal.confirmed, self.goal.confirmed_pose = False, None  # another spot: press again (r2 P1-2)
         return None, {}
@@ -328,7 +332,8 @@ class GotoSession:
 
     def _end(self, now_mono, how, why) -> None:
         g = self.goal
-        self.ended = {"goal_id": g.goal_id, "end": how, "reason": why,
+        words = None if how != "stopped" or not why else stop_why.stop_text(why)
+        self.ended = {"goal_id": g.goal_id, "end": how, "reason": why, "why": None if words == why else words,
                       "error_m": (self.status or {}).get("error_m"),
                       "warning": (self.status or {}).get("warning")}  # "short": arrived inside the promise, held short
         self.events.append({"t": now_mono, "event": "goal_end", **self.ended})

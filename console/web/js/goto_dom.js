@@ -2,14 +2,14 @@
 // map, the page's own steps (release, watch, take back) and the drawing. The decisions are goto.js's. Shown only
 // while the bridge's state carries `goto` (a --drive-map session).
 import { worldToScreen } from "./mapview.js";
-import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, MIDDLE_M, newGoalId, pickFromGesture, pickOpen, pickValid, placeDeniable, placeFromGesture, placeMode, placeNumbers, TRUCK, WATCH_MS } from "./goto.js";
+import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, MIDDLE_M, newGoalId, pickAgain, pickFromGesture, pickOpen, pickValid, placeDeniable, placeFromGesture, placeMode, placeNumbers, TRUCK, WATCH_MS } from "./goto.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 // mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
 export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
-  const s = { pick: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null,
+  const s = { pick: null, last: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null,
     shown: null, noneRight: false, askedGo: false }; // the truck's place: being dragged, "not where it is drawn", [이동] came first
   const g = () => gotoOf(m.session.state);
   const epoch = () => m.session.generations?.session_epoch ?? null;
@@ -17,6 +17,8 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   const sent = () => (s.sent && s.sentEpoch === epoch() ? s.sent : null);
   // a spot picked on another session, another map or the odometry frame is dropped (Codex E r2 P1-3)
   const pick = () => {
+    const again = pickAgain(g(), s.last);
+    if (again) [s.pick, s.last] = [s.pick ?? again, null]; // ended short of it: one press goes there again
     if (s.pick && !pickValid(s.pick, { epoch: epoch(), mapId: g()?.map_id ?? null, mapShown: mapShown() })) s.pick = null;
     return s.pick;
   };
@@ -43,6 +45,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     req("goto_set", { goal_id: goalId, goal: p.xy, yaw: p.yaw }).then((r) => {
       if (r?.t === "ack") {
         [s.sent, s.sentEpoch, s.done, s.pick] = [goalId, epoch(), {}, null];
+        s.last = { goalId, pick: p };
         log("이동 목표를 보냈습니다 · 갈 자리를 찾는 중");
       }
     }).finally(() => { s.pending = false; });

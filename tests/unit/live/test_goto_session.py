@@ -122,12 +122,13 @@ def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_ph
     assert a.lease is None
     s.step(0.3, a)
     assert s.goal is None and s.ended["end"] == "stopped"
+    assert (s.ended["reason"], s.ended["why"]) == ("stop:console", "STOP 버튼(화면)")  # the page shows the words
     a2, s2, send2 = setup()
     handed(a2, s2, send2)
     send2("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.06)
     send2("child", "lease_release", 0.5)
     s2.step(0.5, a2)
-    assert s2.goal is None and s2.ended == {"goal_id": "g1", "end": "arrived", "reason": None, "error_m": 0.06,
+    assert s2.goal is None and s2.ended == {"goal_id": "g1", "end": "arrived", "reason": None, "why": None, "error_m": 0.06,
                                             "warning": None}
 
 

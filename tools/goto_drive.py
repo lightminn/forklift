@@ -54,6 +54,7 @@ STATE_STALE_S = 0.25  # Codex BC r1 P1-6: no new state this long -- zero, never 
 STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle within this of the one sent is settled
 LOOK_RANGE_M = 14.0  # a wide room's walls: at 8 m the looks of 2026-12-22 were refused for want of points
 LOOK_AGREE_M = 0.06  # the matcher's near starts agree this well (lead 2026-12-22; at 14 m 3 cm apart was refused)
+FREE_SAVES_M, FREE_BUDGET_S = 0.5, 2.0  # a way without the heading asked is told when this much shorter
 LOOK_TRIES = 3  # looks from one stand before it counts as refused
 MIN_ROLL_MPS = 0.09  # a command to move is never slower: at 0.04-0.06 the truck stuck (goto_run3, 5); 0.09 arrived (run 6)
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
@@ -692,8 +693,17 @@ class GotoClient:
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
+        length = None if sn.plan is None else float(sn.plan.length_m)
+        free = None
+        if yaw is not None and length is not None and length > math.dist(pose[:2], sn.pose[:2]) + FREE_SAVES_M:
+            # the heading asked costs a detour: what the same spot is without one, for the page to say
+            got = await self.off_loop(lambda: self.G.snap_goal(self.dmap, self.footprint, self.planner, pose, tuple(xy),
+                                                               None, clearance_m=self.planner.clearance_m,
+                                                               budget_s=FREE_BUDGET_S))
+            if got is not None and got.plan is not None and got.plan.length_m <= length - FREE_SAVES_M:
+                free = float(got.plan.length_m)
         return {"goal_id": goal["goal_id"], "pose": None if sn.pose is None else [float(v) for v in sn.pose],
-                "moved_m": float(sn.moved_m), "reason": sn.reason, "path": path}
+                "moved_m": float(sn.moved_m), "reason": sn.reason, "path": path, "length_m": length, "free_m": free}
 
     async def run(self):
         p = self.p
@@ -1045,6 +1055,8 @@ class GotoClient:
         await self.status(gid, "arrived" if end == "arrived" else "failed" if end == "failed" else "stopped",
                           reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose),
                           warning=warning)
+        if not self.localized:
+            await self.report_localize()  # before the goal ends on the page: it must not read as found meanwhile
         if p.closed_code is None and p.lease_id is not None:
             await p.request("lease_release")
 

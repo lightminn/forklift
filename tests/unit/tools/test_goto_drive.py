@@ -857,3 +857,57 @@ def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
 
     c.state, c.p.teleop = state, teleop
     assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
+
+
+@pytest.mark.parametrize("yaw, asked_m, free_m, said", [
+    (0.0, 12.4, 4.6, 4.6),   # the heading asked costs a detour: both lengths
+    (0.0, 12.4, 12.2, None),  # hardly shorter without it
+    (0.0, 12.4, None, None),  # none found without it in the time
+    (0.0, 3.2, 1.0, None),    # about straight there: not looked for
+    (None, 12.4, 4.6, None),  # a plain click asked for no heading
+])
+def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, asked_m, free_m, said):
+    """User's page note 2026-12-22: the card says how long the way is, and what it would be with no heading asked."""
+    import asyncio
+    from types import SimpleNamespace
+
+    asked = []
+
+    def snap_goal(dmap, fp, planner, pose, xy, heading, **k):
+        asked.append(heading)
+        length = asked_m if len(asked) == 1 else free_m
+        plan = None if length is None else SimpleNamespace(length_m=length, poses=np.zeros((5, 3)))
+        return SimpleNamespace(pose=None if plan is None else (*xy, 0.0), moved_m=0.0, reason=None, plan=plan)
+
+    c = _client(_state(0.0, 0.0, 0.0))
+    c.belief.set((0.0, 0.0, 0.0), c.state())
+    c.dmap, c.footprint, c.planner, c.G = None, None, SimpleNamespace(clearance_m=0.1), SimpleNamespace(snap_goal=snap_goal)
+
+    async def off_loop(fn):
+        return fn()
+
+    c.off_loop = off_loop
+    snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw}))
+    assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
+    assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 else [yaw])
+
+
+def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truck_back(monkeypatch):
+    """The page must not read the last good place as 'found again' in the moment the goal ends."""
+    c, _ = _drive_client(monkeypatch, [0.0])
+    order = []
+
+    async def look(where):
+        return "refused"
+
+    async def report_localize(snap=None):
+        order.append(("localize", c.localized))
+
+    async def request(what, *a, **k):
+        order.append(what)
+        return {"t": "ack"}
+
+    c.look, c.report_localize, c.p.request = look, report_localize, request
+    rec = _go(c, 0.8)
+    assert rec["end"] == "failed" and not c.localized
+    assert order.index(("localize", False)) < order.index("lease_release")

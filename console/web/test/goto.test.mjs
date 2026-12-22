@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, placeMode, placeNumbers, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
+import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickAgain, pickFromGesture, pickOpen, pickValid, placeMode, placeNumbers, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -88,10 +88,10 @@ test("the end: arrived with the remaining distance, a stop with its reason on to
   assert.match(ok.lines[0], /7 cm/);
   const stop = gotoCard(view({ ended: { goal_id: "g1", end: "stopped", reason: "goto_watch_lost", error_m: null } }));
   assert.equal(stop.top, reasonText("goto_watch_lost"));
-  const failed = gotoCard(view({ ended: { goal_id: "g1", end: "failed", reason: "lost", error_m: null } }));
+  const failed = gotoCard(view({ ready: false, ended: { goal_id: "g1", end: "failed", reason: "lost", error_m: null } }));
   assert.equal(failed.chip[0], "crit");
   assert.equal(failed.top, reasonText("lost"));
-  assert.equal(reasonText("something_new"), "something_new"); // an unknown code is shown as it is
+  assert.match(reasonText("something_new"), /모르는 이유.*something_new/); // an unknown code stays readable
 });
 
 test("the page's own steps: release once allowed, watch while live, take the lease back after its goal ended", () => {
@@ -376,4 +376,43 @@ test("the press on the map: a drag sends the truck's place, a press on a drawn o
   } finally {
     [globalThis.document, globalThis.setInterval] = [doc, timer];
   }
+});
+
+test("a goal that ended short of its spot leaves the spot picked, once and for the page that sent it", () => {
+  const last = { goalId: "g1", pick: { xy: [3.6, -1.2], yaw: 0.5 } };
+  const at = (end, over = {}) => view({ ended: { goal_id: "g1", end, reason: "stalled", error_m: null }, ...over });
+  assert.equal(pickAgain(at("failed"), last), last.pick);
+  assert.equal(pickAgain(at("stopped"), last), last.pick);
+  assert.equal(pickAgain(at("arrived"), last), null);
+  assert.equal(pickAgain(at("failed"), null), null); // another page's goal, or taken back already
+  assert.equal(pickAgain(at("failed"), { ...last, goalId: "g0" }), null);
+  assert.equal(pickAgain(at("failed", { goal: goal({ goal_id: "g2" }) }), last), null); // a new goal goes
+  const c = gotoCard(at("failed"), { hasLease: true, pick: last.pick });
+  assert.deepEqual(kinds(c), [["go", true]]); // one press
+  assert.ok(c.lines.some((l) => l.startsWith("찍은 곳이 남아 있습니다")));
+});
+
+test("a lost truck found again says so and keeps why the last goal ended; another end keeps its reason on top", () => {
+  const lost = (over) => gotoCard(view({ ended: { goal_id: "g1", end: "failed", reason: "lost", error_m: null }, ...over }));
+  assert.equal(lost({ ready: false }).chip[1], "멈춤");
+  assert.equal(lost({}).chip[1], "위치 다시 잡힘");
+  assert.equal(lost({}).top, null);
+  assert.ok(lost({}).lines.includes(`지난 이동: ${reasonText("lost")}`));
+  const stalled = gotoCard(view({ ended: { goal_id: "g1", end: "failed", reason: "stalled", error_m: null } }));
+  assert.deepEqual([stalled.chip[1], stalled.top], ["멈춤", reasonText("stalled")]);
+});
+
+test("the bridge's stop reads in its words with what to do, an unknown code in a sentence that keeps it", () => {
+  const top = (reason, why = null) => gotoCard(view({ ended: { goal_id: "g1", end: "stopped", reason, why, error_m: null } })).top;
+  assert.equal(top("speed_invalid", "속도 측정 무효"), "속도 측정 무효 · 차와 주변을 보고 재무장한 뒤 다시 [이동]");
+  assert.equal(top("goto_watch_lost", "이동을 누른 화면의 감시 신호가 끊김"), reasonText("goto_watch_lost"));
+  assert.equal(top("tracker_failed:off_path"), reasonText("tracker_failed"));
+  assert.match(top("brand_new"), /모르는 이유로 .*brand_new.*확인하세요/);
+});
+
+test("the card says how long the way is, and how short without the heading asked", () => {
+  const lines = (over) => gotoCard(view({ goal: goal({ handed: true }), snap: snap(over) }), { hasLease: false, sent: "g1" }).lines;
+  assert.ok(lines({ length_m: 12.4, free_m: 4.59 }).includes("길 12.40 m · 방향 없이 가면 4.59 m(끌지 않고 누르기)"));
+  assert.ok(lines({ length_m: 3.5, free_m: null }).includes("길 3.50 m"));
+  assert.ok(!lines({}).some((l) => l.startsWith("길 "))); // an older client
 });
