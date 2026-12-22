@@ -14,9 +14,9 @@ import subprocess
 import sys
 import threading
 import time
-
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import rt_evidence
 import test_goto_drive_hil as hil
@@ -59,6 +59,27 @@ ROUNDS = {
     "0-stall": ((2.9, -0.5, 0.0), (0.1, -0.1, 5.0), -BEND, STALL, "beside"),
     "20-left-stall": ((2.9, 0.9, 20.0), (0.0, 0.0, -10.0), BEND, STALL, "turned"),
 }
+
+
+def loaded_room(path, faces, shape):
+    """(m, the pose) the least true room to the walls and blocks from raised to carried: the body's rectangle, its front the
+    pallet's far side. Told, not judged. None: never carried."""
+    if len(faces) < 3:
+        return None
+    p = np.array([q for t, q in path if faces[1][0] <= t < faces[2][0]], float)
+    x0, x1, y0, y1 = hil.BODY[0], max(hil.BODY[1], shape.axle_tip - shape.insert + shape.depth), *hil.BODY[2:]
+    c, s = np.cos(p[:, 2])[:, None], np.sin(p[:, 2])[:, None]
+
+    def far(x, y, a0, a1, b0, b1):
+        return np.hypot(np.maximum(np.maximum(a0 - x, x - a1), 0.0), np.maximum(np.maximum(b0 - y, y - b1), 0.0)).min(axis=1)
+
+    bx, by = np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1])
+    px, py, room = p[:, :1] + bx * c - by * s, p[:, 1:2] + bx * s + by * c, np.full(len(p), np.inf)
+    for a0, a1, b0, b1 in hil.boxes():  # apart, two rectangles are nearest at a corner of one of them
+        dx, dy = np.array([a0, a1, a1, a0]) - p[:, :1], np.array([b0, b0, b1, b1]) - p[:, 1:2]
+        room = np.minimum(room, np.minimum(far(px, py, a0, a1, b0, b1), far(dx * c + dy * s, dy * c - dx * s, x0, x1, y0, y1)))
+    k = int(np.argmin(room))
+    return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
 def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM):  # noqa: F811
@@ -110,12 +131,13 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         finally:
             if "cam" in kept:
                 kept["cam"].ends.set()
-        touched = _touched(a["truth_path"])
-    cam, state = kept["cam"], json.loads((looks / "round.json").read_text())
+        touched, cam = _touched(a["truth_path"]), kept["cam"]
+        room_loaded = loaded_room(a["truth_path"], cam.faces, cam.shape)
+    state = json.loads((looks / "round.json").read_text())
     hit, last = struck(a["truth_path"], cam.faces, cam.shape), cam.faces[-1][1]
     put = None if len(cam.faces) < 3 else seen_from(goes, last)
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
-    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away,
+    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "room_loaded": room_loaded,
                 "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x]}
     rt_evidence._line({"pallet_round": a["page"]["code"]}, evidence)
     print(a["page"]["out"])
