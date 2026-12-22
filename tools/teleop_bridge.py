@@ -656,11 +656,14 @@ class Bridge:
             lim = self.strict_limits if strict else self.limits
             self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
             self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
+            outline = self.goto.outline() if strict else None
             if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
+                if hasattr(self.scan_permit, "set_outline"):
+                    self.scan_permit.set_outline(outline)  # a carried pallet is part of the truck while the client drives
                 self.scan_permit.set_strict(strict)
                 self._fb_fix_sent = None  # a new goto: the current fix is handed over again below
             if self.record is not None:
-                self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict})
+                self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict, "outline": outline})
                 fbs = getattr(self.scan_permit, "fallback_settings", None)
                 if strict and fbs is not None and fbs() is not None:  # plan (a): the bounds and where they come from
                     self.record.put_row({"t": "goto_permit_fallback", "host_ns": now_ns, **fbs()})

@@ -1,0 +1,130 @@
+"""tools/hwday/pallet_put.py on the mock truck: lowered and backed out of through the console hub, the lift wired and as fast
+as the truck's (lift_timed.yaml: reverse, 6.3 cm/s up and 7.1 cm/s down at duty 0.6) with a floor that holds the motor; and
+the loaded drive over the map to the drop place, on test_goto_drive_hil.py's bridge, map and goto client.
+
+Not on it: the pallet itself. The mock's forks carry nothing, so neither a slower or faster loaded lowering nor a pallet that
+sticks to the blades is seen here."""
+
+import asyncio
+import json
+import math
+import os
+import subprocess
+import sys
+
+import pytest
+from test_console_hub_hil import (  # noqa: F401
+    REPO,
+    Page,
+    ch,
+    connect,
+    free_port,
+    mcu_model,
+    serve,
+    until,
+)
+from test_goto_drive_hil import _attempt, _touched, run  # noqa: F401
+from test_pallet_go_map_hil import rolled_a_little
+
+CHILD = [sys.executable, str(REPO / "tests" / "integration" / "hub_teleop_lift_child.py")]
+UP, DOWN = 0.06258 * 0.15 / 0.6, 0.07051 * 0.06 / 0.6  # m/s at the model's duties 0.15 and 0.06
+HELD_A = 4.0  # over timed_lift.HELD_MA, under the model board's 5 A
+
+
+def on_the_hub(model, tmp_path, held_a, *args):
+    """The forks up by one second's press, then pallet_put.py ``args``: (its exit code, its text, the wheels' mean way in m,
+    the H rows of the record after it began)."""
+    from forklift_core.plant import steer_link as sl
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    runs, looks = tmp_path / "runs" / "one", tmp_path / "looks"
+    for p in (runs, looks, tmp_path / "state"):
+        p.mkdir(parents=True)
+    (tmp_path / "mcu").write_text("")
+    env = dict(os.environ, HUB_MCU_MODEL=str(model), HUB_RECORD=str(runs / "teleop.jsonl"), FORKLIFT_STATE_DIR=str(tmp_path / "state"),
+               HUB_LIFT_OPEN=f"{UP:.6f}:{DOWN:.6f}:0:{held_a}",
+               HUB_MODEL_ARGS=f"--lift-wired-reverse 1 --steer-link {sl.load(use='loose').model_arg()}")
+    car = load_real_vehicle(REPO / "config/real/vehicle.yaml")
+    k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
+
+    async def go():
+        hub = ch.Hub({"teleop": CHILD}, device=str(tmp_path / "mcu"), child_port=free_port(), web_root=None,
+                     origins=frozenset(), env=env)
+        server = await serve(hub.handler, "127.0.0.1", 0, process_request=hub.process_request, compression=None)
+        port = server.sockets[0].getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        hub.origins = frozenset({origin})
+
+        async def script(name, *more):
+            p = await asyncio.create_subprocess_exec(
+                sys.executable, str(REPO / "tools" / "hwday" / name), *more, "--port", str(port), "--repo", str(REPO), "--runs-dir",
+                str(tmp_path / "runs"), "--log-dir", str(tmp_path / "logs"), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            return (await p.communicate())[0].decode(), p.returncode
+
+        reader = None
+        try:
+            ok, why = await hub.switch("teleop")
+            assert ok, (why, hub.failed)
+            async with connect(f"ws://127.0.0.1:{port}/api/v1/control", origin=origin, max_size=None) as ws:
+                page = Page(ws, "person")
+                reader = asyncio.create_task(page.read())
+                await ws.send(json.dumps({"t": "hello", "api": "console/1", "client_id": "person"}))
+                await until(lambda: page.state is not None and (page.state.get("parts") or {}).get("mt"), 30, "no state")
+                counts = lambda: [w["count"] for w in page.state["parts"]["mt"]["wheels"]]  # noqa: E731
+                text, code = await script("steer_lift_run.py", "lift", "up", "1")
+                assert code == 0, text
+                was, size = counts(), (runs / "teleop.jsonl").stat().st_size
+                text, code = await script("pallet_put.py", *args, "--looks", str(looks))
+                await asyncio.sleep(1.0)
+                assert not page.state["armed"] and page.state["lease"]["holder"] is None
+                return code, text, sum((n - o) * m for n, o, m in zip(counts(), was, k, strict=True)) / 2.0, size
+        finally:
+            if reader is not None:
+                reader.cancel()
+            await hub.shutdown()
+            server.close()
+            await server.wait_closed()
+
+    code, text, gone, size = asyncio.run(asyncio.wait_for(go(), 240))
+    print(text, gone)
+    rows = [json.loads(x) for x in (runs / "teleop.jsonl").read_bytes()[size:].split(b"\n") if b'"t": "state"' in x and x.endswith(b"}")]
+    return code, text, gone, [r for r in rows if r["duty_e4"][3] != 0]
+
+
+def test_the_forks_go_down_to_the_floor_and_straight_out(mcu_model, tmp_path):  # noqa: F811
+    code, text, gone, lift = on_the_hub(mcu_model, tmp_path, HELD_A, "down", "--lift-cm", "6")
+    assert code == 0 and "바닥에 닿음" in text, text
+    assert gone == pytest.approx(-(0.275 + 0.45), abs=0.06)
+    took = (lift[-1]["mcu_time_us"] - lift[0]["mcu_time_us"]) / 1e6
+    assert 0.6 < took < 1.6  # ended by the floor, not by the time's margins (1.69 s)
+    assert len({r["duty_e4"][3] > 0 for r in lift}) == 1  # one way only
+
+
+def test_a_floor_never_felt_leaves_the_truck_where_it_is_until_a_person_says_out(mcu_model, tmp_path):  # noqa: F811
+    code, text, gone, _ = on_the_hub(mcu_model, tmp_path / "a", 0.0, "down")
+    assert code == 1 and "바닥에 닿은 전류가 안 보임" in text and "pallet_put.py out" in text and abs(gone) < 0.02, text
+    code, text, gone, lift = on_the_hub(mcu_model, tmp_path / "b", 0.0, "out")
+    assert code == 0 and gone == pytest.approx(-(0.275 + 0.45), abs=0.06) and not lift, text
+
+
+def test_the_loaded_truck_drives_to_the_drop_place_on_the_loaded_outline(run, tmp_path):  # noqa: F811
+    """The face at (4.0, 0.0): the rear axle about 3 m ahead of the start."""
+    base, looks = tmp_path, tmp_path / "looks"
+
+    def drive(port, truth):
+        asyncio.run(rolled_a_little(port))
+        return subprocess.Popen([sys.executable, str(REPO / "tools/hwday/pallet_put.py"), "put", "--at", "4.0", "0.0", "0", "--until", "there",
+                                 "--port", str(port), "--repo", str(REPO), "--looks", str(looks), "--runs-dir", str(base / "a" / "runs"),
+                                 "--log-dir", str(base / "logs")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    a = _attempt(run, base / "a", drive=drive)
+    print(a["page"]["out"], a["truth"], json.dumps(a["timing"]))
+    assert a["page"]["code"] == 0 and "놓을 자리에 도착" in a["page"]["out"], a["page"]["out"]
+    goal = [e for e in a["goto_events"] if e["event"] == "goal"][0]
+    assert goal["outline"] == pytest.approx([1.35, 0.17, 0.36], abs=0.005) and goal["avoid"] == []
+    x, y, yaw = a["truth"]
+    assert math.hypot(x - (4.0 - 1.015), y) < 0.25 and abs(yaw) < math.radians(15)
+    assert _touched(a["truth_path"]) is None
+    assert a["strict"][:3] == [(False, True), (True, False), (False, True)]  # the strict permit for the drive only
+    assert a["r"].b.scan_permit.outline is None  # the truck's own again afterwards
+    assert a["r"].b.arbiter.lease is None and not a["r"].b.arbiter.armed

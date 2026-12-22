@@ -1,5 +1,5 @@
 """hub_teleop_child.py with the truck's board of 2026-12-21: the lift's sensor invalid, the open-loop press allowed (its
-map from ``--lift-open``)."""
+map from ``--lift-open``, ``HUB_LIFT_OPEN`` when it is given)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _bridge(self, *a, **k):
 
 
 if __name__ == "__main__":
-    child.Model = lambda exe: _model(exe, "--kth-invalid-at-ms", "H:500", "--lift-open", "0.02:0.02",
+    child.Model = lambda exe: _model(exe, "--kth-invalid-at-ms", "H:500", "--lift-open", os.environ.get("HUB_LIFT_OPEN", "0.02:0.02"),
                                      *os.environ.get("HUB_MODEL_ARGS", "").split())
     tb.open_press_board = lambda product: True
     tb.Bridge.__init__ = _bridge

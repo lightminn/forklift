@@ -11,7 +11,7 @@
                     [--outputs-locked 1]
                     [--encoder-sign-flip 0|1] [--encoder-frozen 0|1] [--encoder-test-thresholds 1]
                     [--stop-grace-ms N] [--lift-turns STEP:GAP]
-                    [--lift-open UP:DOWN[:DELAY_MS]]
+                    [--lift-open UP:DOWN[:DELAY_MS[:HELD_A]]] [--lift-wired-reverse 1]
    --link-fd N: an inherited open fd instead of a path (the rehearsal bench passes the pty master).
    --fault-at-ms: nFAULT L goes low then and stays low until the core sends CLR_FLT.
    --silent-at-ms: from then the model neither reads nor writes the link (host silence detection
@@ -56,7 +56,9 @@
   |duty| x 3 A off the floor (STALL in A per unit duty).
   --lift-open UP:DOWN[:DELAY_MS] (the lift by drive time, docs/plans/2026-12-17-lift-by-drive-time.md 4): the forks' own
   speeds in m/s at a raise of 0.15 and a lowering of 0.06 duty, in proportion to the duty, from DELAY_MS after the
-  motor starts; they stop on the floor (the start height).
+  motor starts; they stop on the floor (the start height), where a lowering's H current reads HELD_A (0 by default;
+  the truck 2026-12-21 at duty 0.6: 5.4 A). --lift-wired-reverse 1: the motor wired the other way, as lift_timed.yaml's
+  reverse: a raising duty lowers them.
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
@@ -154,6 +156,8 @@ typedef struct {
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
     bool soft_on;          /* --lift-soft-floor */
     double open_up, open_down, open_delay_ms, open_on_ms, open_floor; /* --lift-open; open_up 0: off */
+    double open_held_a;    /* --lift-open: the H current of a lowering that stands on the floor */
+    bool open_reverse, open_held; /* --lift-wired-reverse; standing on the floor under a lowering duty now */
     bool steer_play;       /* --steer-play: the axis log's 10th field is the plant's wheel */
     double soft_floor_m, soft_m, soft_stall; /* the floor (lift m), the softness (m), A per unit duty at full press */
     double soft_creep;     /* the share of the travel the plastic never takes away */
@@ -223,6 +227,10 @@ static void hal_read(void *ctx, drive_inputs *in)
                                                                   ? 0.0 : (double)B.applied.duty[DRIVE_CH_H]);
         double a = d * (3.0 + (B.soft_stall - 3.0) * (1.0 - exp(-x / B.soft_m)));
         double raw = a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* make_config's IPROPI gain, resistor and ADC */
+        in->adc_raw[DRIVE_CH_H] = (uint16_t)fmin(65535.0, raw);
+    }
+    if (B.open_held && B.open_held_a > 0.0) {
+        double raw = B.open_held_a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* as above */
         in->adc_raw[DRIVE_CH_H] = (uint16_t)fmin(65535.0, raw);
     }
     long t = elapsed_ms();
@@ -382,13 +390,14 @@ static void step_plant(double dt)
     plant_step(&B.p, &B.applied, dt);
     if (B.open_up > 0.0) {
         double d = B.p.lift_m - lift0; /* the plant's own step: which way, and how hard */
-        double duty = d / (PLANT_LIFT_M_S_PER_DUTY * dt);
+        double duty = (B.open_reverse ? -d : d) / (PLANT_LIFT_M_S_PER_DUTY * dt);
         B.open_on_ms = d != 0.0 ? B.open_on_ms + dt * 1000.0 : 0.0;
         B.p.lift_m = lift0;
         if (B.open_on_ms > B.open_delay_ms) {
             B.p.lift_m += (duty > 0.0 ? duty / 0.15 * B.open_up : duty / 0.06 * B.open_down) * dt;
         }
         B.p.lift_m = fmax(B.open_floor, B.p.lift_m);
+        B.open_held = duty < 0.0 && B.p.lift_m <= B.open_floor;
     }
     if (B.soft_on && B.p.lift_m < lift0 && B.p.lift_m < B.soft_floor_m) {
         /* going down into the plastic: only exp(-x/SOFT) of this step's travel */
@@ -1025,15 +1034,18 @@ int main(int argc, char **argv)
     B.t0_ns = B.now_ns = mono_ns();
     const char *open = arg_str(argc, argv, "--lift-open");
     if (open) {
-        double up, down, delay = 0.0;
-        if (sscanf(open, "%lf:%lf:%lf", &up, &down, &delay) < 2 || !(up > 0.0) || !(down > 0.0) || !(delay >= 0.0)) {
-            fprintf(stderr, "--lift-open UP:DOWN[:DELAY_MS]: m/s > 0, ms >= 0\n");
+        double up, down, delay = 0.0, held = 0.0;
+        if (sscanf(open, "%lf:%lf:%lf:%lf", &up, &down, &delay, &held) < 2 || !(up > 0.0) || !(down > 0.0) || !(delay >= 0.0) ||
+            !(held >= 0.0)) {
+            fprintf(stderr, "--lift-open UP:DOWN[:DELAY_MS[:HELD_A]]: m/s > 0, ms >= 0, A >= 0\n");
             return 2;
         }
         B.open_up = up;
         B.open_down = down;
         B.open_delay_ms = delay;
         B.open_floor = B.p.lift_m;
+        B.open_held_a = held;
+        B.open_reverse = arg_str(argc, argv, "--lift-wired-reverse") != NULL;
     }
     if (!fw_app_init(&app, &HAL, &cfg, 10, boot_id, DRIVE_RESET_POWER)) {
         fprintf(stderr, "fw_app_init refused the configuration\n");

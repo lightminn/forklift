@@ -303,3 +303,16 @@ def test_a_goal_carries_the_boxes_to_go_round_and_a_malformed_one_is_refused():
     assert s.view()["goal"]["avoid"] == [box]
     assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
     assert s.view()["goal"]["avoid"] == []  # the next goal's own, none
+
+
+def test_a_goal_carries_the_loaded_trucks_outline_and_its_way_back_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    for bad in (dict(outline=[1.35, 0.17]), dict(outline=[1.35, 0.17, 0.0]), dict(outline=[2.5, 0.17, 0.36]), dict(outline=[1.35, None, 0.36]),
+                dict(outline="x"), dict(back_m=-0.1), dict(back_m=2.5), dict(back_m=None), dict(back_m="1")):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", **bad)["reason"] == "invalid", bad
+    assert s.outline() is None
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", outline=[1.35, 0.17, 0.36], back_m=0.75)["t"] == "ack"
+    assert s.outline() == s.view()["goal"]["outline"] == [1.35, 0.17, 0.36] and s.view()["goal"]["back_m"] == 0.75
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.outline() is None and s.view()["goal"]["back_m"] == 0.0  # the next goal's own: the empty truck

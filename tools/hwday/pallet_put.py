@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Hardware day: the pallet on the forks put down at a place marked on the survey map, the assignment's last step (plan
+docs/plans/2026-12-22-pallet-put.md), on pallet_go.py's drive over the map, steer_lift_run.py's lift press and Go's way out.
+
+  pallet_put.py put --at X Y YAW     drive there with the pallet up, lower it by drive time, straight back out of it.
+                                     X Y: where the middle of its front face is to stand on the map (m); YAW: the way the
+                                     forks point (deg) -- what pallet_go.py go --pallet takes to pick it up there again
+  pallet_put.py down                 lower and back out where the truck stands
+  pallet_put.py out                  only back out, once somebody has seen the forks down on the floor
+  ... --until there|down|out         there: the drive ended; down: the forks on the floor; out: clear of the pallet
+  ... --lift-cm CM                   how high the forks are now (6, pallet_go.py's)
+  ... --dry-run                      the console's state and the plan's numbers only
+
+The console as for pallet_go.py go; no camera is needed. Neither the LiDAR nor the camera sees a low thing where the pallet
+comes down or on the way back: somebody watches with STOP (Esc). Whatever goes wrong ends it there, told in one line, and
+the forks are not moved again. Exit 0: it ended where --until says."""
+import argparse
+import asyncio
+import contextlib
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import drive_run as d  # noqa: E402
+import insert_run as ir  # noqa: E402 -- sets the leg's speeds on drive_run
+import pallet_go as pg  # noqa: E402
+import pallet_look as pl  # noqa: E402
+import steer_lift_run as s  # noqa: E402
+from drive_run import End, say  # noqa: E402
+
+REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
+CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
+BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
+ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
+OUT_AGAIN = "pallet_put.py out"
+
+
+def shape(a):
+    from forklift_core.survey import pallet_align as pa
+
+    return pg.shape_of(a.setup, pa)
+
+
+def outline(sh):
+    """[front, rear, half width] (m, from the rear axle) of the truck with the pallet up: the deck as shallow on the blades
+    as raise_forks lets it up. To the sides it stays inside the truck's own; what lies on it is taken to stay on the deck."""
+    return [round(sh.axle_tip + sh.depth - (sh.insert - pg.IN_M), 3), REAR_M, HALF_M]
+
+
+def standing(at, sh):
+    """The rear axle's map pose with the pallet's face at ``at`` (x, y, deg) and the blades in it."""
+    w, back = math.radians(at[2]), sh.axle_tip - sh.insert
+    return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
+
+
+async def goto(c, a):
+    """pallet_go.goto to the drop place: no camera, no pallet to go round (it is on the forks), the loaded outline and the
+    way back out for the planner, the permit and the spot; a spot moved so far that the page would ask is not taken."""
+    sh = shape(a)
+    if a.until != "there":
+        pg.lift_table(a)
+    a.pallet, must = a.at, c.must
+
+    async def loaded(kind, **f):
+        if kind == "goto_set":
+            if f.get("confirm"):
+                raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
+            f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
+        return await must(kind, **f)
+
+    mine = {"camera_on": lambda a: None, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf),
+            "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
+    was = {k: getattr(pg, k) for k in mine}
+    x, y, w = standing(a.at, sh)
+    say(f"놓을 곳: 팔레트 앞면이 지도 ({a.at[0]:.2f}, {a.at[1]:.2f}) {a.at[2]:.0f}°, 뒷바퀴 축은 ({x:.2f}, {y:.2f}). 길을 찾습니다", big=True)
+    c.must = loaded
+    try:
+        for k, v in mine.items():
+            setattr(pg, k, v)
+        await pg.goto(c, a)
+    finally:
+        c.must = must
+        for k, v in was.items():
+            setattr(pg, k, v)
+    g = c.state["goto"]
+    x, y, w = g["snap"]["pose"]
+    ahead, off = sh.axle_tip - sh.insert, math.dist((x, y), standing(a.at, sh)[:2])
+    a.placed = [round(x + ahead * math.cos(w), 3), round(y + ahead * math.sin(w), 3), round(math.degrees(w), 1)]
+    say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남", big=True)
+
+
+class Landed(Exception):
+    """The forks stand on something: the press ends."""
+
+
+class Floor:
+    """The lowering as the board's own STATE rows in the console's record tell it (the console's press has no floor stop):
+    ``landed`` once the H current stayed as high as a held motor's, timed_lift.py's rule, and the height counted to then."""
+
+    def __init__(self, runs, table, duty_sign, height_m, volts):
+        from forklift_core.live import timed_lift as tl
+        from forklift_core.plant import lift_timed as lt
+
+        found = sorted(runs.glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
+        self.f = open(found[0], "rb") if found else None
+        if self.f:
+            self.f.seek(0, os.SEEK_END)
+        self.tl, self.lt, self.volts, self.rest, self.rows, self.top_ma = tl, lt, volts, b"", 0, 0
+        self.est = lt.LiftTimedEstimator(table, duty_sign=duty_sign)
+        self.est.set_height(height_m)
+        self.landed, self.last, self.since = False, None, None
+
+    def close(self):
+        if self.f:
+            self.f.close()
+
+    def read(self):
+        *whole, self.rest = (self.rest + (self.f.read() if self.f else b"")).split(b"\n")
+        for raw in whole:
+            if b'"t": "state"' not in raw or self.landed:
+                continue
+            try:
+                self.row(json.loads(raw))
+            except ValueError:
+                continue
+
+    def row(self, m):
+        h, now = self.lt.H_CHANNEL, (m["boot_id"], m["mcu_time_us"])
+        self.est.feed(SimpleNamespace(**m), loaded=True, volts=self.volts)
+        ma, self.rows = abs(m["current_ma"][h]), self.rows + 1
+        on = m["duty_e4"][h] != 0 and "CURRENT_SENSE_INVALID" not in m["fault_flags"]
+        self.top_ma = max(self.top_ma, ma if on else 0)
+        whole = self.last is not None and self.last[0] == now[0] and 0 <= now[1] - self.last[1] <= self.lt.REPORT_GAP_US
+        self.since = None if not on or ma < self.tl.HELD_MA else self.since if whole and self.since is not None else now[1]
+        self.last = now
+        self.landed = self.since is not None and now[1] - self.since >= self.tl.HELD_US
+
+    def short_m(self):
+        """How far above the floor it stands by the count, the count's own error off it; 0: the floor."""
+        over = self.est.height_m - self.est.error_m
+        return self.est.height_m if over > self.tl.SHORT_OF_FLOOR_M else 0.0
+
+
+@contextlib.contextmanager
+def held(c, floor):
+    """The steering kept on its command all through the lowering -- let go it springs back, and the way out would not be
+    straight -- and the press ended where the forks stand."""
+    teleop, check = c.teleop, c.check
+
+    async def still(_, *, live, **f):
+        await teleop(c.hold, live=True, **f)
+
+    def watched():
+        check()
+        floor.read()
+        if floor.landed:
+            raise Landed
+
+    c.teleop, c.check = still, watched
+    try:
+        yield
+    finally:
+        c.teleop, c.check = teleop, check
+
+
+async def lower(c, st, a):
+    """Down by drive time until the floor holds the motor. Every other end is the person's: the forks are left as they are."""
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    t, high = pg.lift_table(a), a.lift_cm / 100.0
+    volts, lift = (c.state.get("battery") or {}).get("v"), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
+    floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
+    left = whole = t.lower_s(high, loaded=True, volts=volts)
+    c.put("lower", height_m=high, press_s=whole, volts=volts)
+    cut = None
+    try:
+        with held(c, floor):
+            while left > 0.02 and cut is None:
+                one = round(min(pg.PRESS_S, left), 2)
+                await s.run_lift(c, st, "down", one)
+                cut = c.press[2] if c.press[2] < one - 0.1 else None
+                left -= one
+    except Landed:
+        pass
+    finally:
+        floor.close()
+    c.put("lowered", landed=floor.landed, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
+          rows=floor.rows, top_ma=floor.top_ma, press=c.press)
+    look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼세요"
+    if not floor.landed:
+        raise End(f"내리기가 {cut:.2f} s 만에 끊김 — {look}" if cut is not None else
+                  f"{whole:.1f} s 내렸지만 바닥에 닿은 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
+    if floor.short_m() > 0.0:
+        raise End(f"바닥보다 약 {floor.short_m() * 100:.0f} cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. {look}")
+    say(f"바닥에 닿음 (세어 온 높이 {floor.est.height_m * 100:.1f} cm, 전류 {floor.top_ma / 1000:.1f} A)", big=True)
+
+
+async def withdraw(c, go):
+    """Straight back with the steering where it stands: out of the pallet as Go backs out, and on until a turn is clear of it."""
+    sh = go.shape
+    go.see(c.q())
+    # where the pick left the blades is known no better than its own gap watch: that much room less than a centred blade's
+    go.pose, go.watch.least = (sh.insert - sh.axle_tip, 0.0, 0.0), sh.side_room - ASIDE_M + go.pa.BACK_WORSE_M
+    say("포크를 곧게 뺍니다", big=True)
+    if not await go.back_out():
+        raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
+    x1 = -(CLEAR_TIP_M + sh.axle_tip)
+    leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
+    await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1)
+
+
+def plan(a):
+    what = {"there": "놓을 자리까지", "down": "내리기까지", "out": "내리고 빼기까지"}[a.until]
+    if a.kind != "put":
+        return ("포크만 곧게 빼기" if a.kind == "out" else f"지금 자리에 {what}"), 0.0
+    sh = shape(a)
+    x, y, _ = standing(a.at, sh)
+    return f"지도 ({x:.2f}, {y:.2f}) 로 싣고 가서 {what} (실은 외곽: 뒷바퀴 축에서 앞 {outline(sh)[0]:.2f} m)", 0.0
+
+
+async def run(c, st, a):
+    if a.until == "there":
+        c.put("result", end="there", placed=None)
+        return
+    a.wheelbase_m = float(st.map.wheelbase_m)
+    d.BLIND_START_M = ir.BLIND_START
+    go = pg.Go(c, st, a)
+    c.put("run", name=plan(a)[0])
+    say(f"{plan(a)[0]}. 팔레트 밑과 차 뒤 {BACK_M + REAR_M:.1f} m 를 비워 두세요. 카메라도 라이다도 낮은 물건을 못 봅니다")
+
+    def moved():
+        (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "put"}))
+
+    moved()
+    try:
+        go.hold_cmd = await go.straight()  # before the lowering: the truck may shift a little as the wheel turns
+        if go.hold_cmd is None:
+            raise End("조향 유격을 못 밀어 곧게 뺄 수 없음 — " + ("포크는 그대로 둡니다" if a.kind == "out" else "내리지 않았습니다"))
+        if a.kind != "out":
+            await lower(c, st, a)
+        if a.until == "out":
+            await withdraw(c, go)
+    finally:
+        moved()
+    placed = getattr(a, "placed", None)
+    c.put("result", end=a.until, placed=placed, pose=go.pose)
+    if placed is not None:
+        say(f"놓은 팔레트의 앞면: 지도 {placed[0]:.2f} {placed[1]:.2f} {placed[2]:.0f}° (다시 집을 때 --pallet). 라이다와 지도에는 안 보이니 다음 이동은 피해 가게 하세요")
+
+
+def parsed(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("kind", choices=("put", "down", "out"))
+    ap.add_argument("--at", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="put: the face's middle on the map (m), the forks' way (deg)")
+    ap.add_argument("--until", choices=("there", "down", "out"), default="out")
+    ap.add_argument("--lift-cm", type=float, default=6.0, help="how high the forks are now, from the floor")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--rearm", action="store_true")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--repo", default=str(pl.REPO))
+    ap.add_argument("--looks", type=Path, default=pl.LOOKS)
+    ap.add_argument("--runs-dir", default=os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
+    ap.add_argument("--log-dir", default=str(Path.home() / "hwday_logs"))
+    a = ap.parse_args(argv)
+    if (a.kind == "put") != (a.at is not None) or a.at and not all(map(math.isfinite, a.at)):
+        ap.error("put takes --at X Y YAW, down and out none")
+    if a.kind == "put" and a.rearm:
+        ap.error("put never clears a STOP: clear it on the console first")
+    if a.until == "there" and a.kind != "put" or a.until == "down" and a.kind == "out":
+        ap.error(f"{a.kind} does not end at {a.until}")
+    if not 2.0 <= a.lift_cm <= 22.0:
+        ap.error("--lift-cm takes 2 to 22")
+    return a
+
+
+def main():
+    a = parsed()
+    d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "put" else None, pg.Q_MAX_DEG
+    a.setup = pl.setup(Path(a.repo))
+    a.looks.mkdir(parents=True, exist_ok=True)
+    Path(a.log_dir).mkdir(parents=True, exist_ok=True)
+    path = Path(a.log_dir) / f"{time.strftime('%Y%m%d_%H%M%S')}_pallet_put_{os.getpid()}.jsonl"
+
+    async def go():
+        task = asyncio.current_task()
+        for sig in (d.signal.SIGINT, d.signal.SIGTERM, d.signal.SIGHUP):
+            asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
+        with open(path, "x", encoding="utf-8", buffering=1) as log:
+            return await d.main_async(a, log)
+
+    try:
+        code = asyncio.run(go())
+    except asyncio.CancelledError:
+        say("중단: Ctrl+C 또는 종료 신호", big=True)
+        code = 130
+    except Exception as exc:  # noqa: BLE001
+        say(f"중단: {type(exc).__name__}: {exc}", big=True)
+        code = 1
+    say(f"기록 {path}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
