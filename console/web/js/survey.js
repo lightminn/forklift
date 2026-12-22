@@ -56,6 +56,13 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   if (dropped) problems.push(`버린 줄 ${dropped}`);
   if (errors) problems.push(`쓰기 오류 ${errors}`);
   if (rxError) problems.push(`스캔 수신 오류 ${rxError}`);
+  // the autonomous survey ended without knowing where the truck stands (its last looks were refused): "home" is only
+  // the odometry's word, so the operator looks at the T
+  if (survey.explore_end?.uncertain === true) {
+    const path = survey.explore_end.path_since_match_m;
+    const since = Number.isFinite(path) ? ` (마지막 확인 뒤 ${path.toFixed(1)} m 이동)` : "";
+    problems.push(`위치 불확실${since} · 차가 시작 T 에 섰는지 눈으로 확인하고 맞추세요`);
+  }
   let result = null;
   if (state === "ended") {
     const complete = survey.record?.complete === true;
