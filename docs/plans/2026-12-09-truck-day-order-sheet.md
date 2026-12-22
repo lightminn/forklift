@@ -30,7 +30,7 @@
 |---|---|---|---|
 | 1 | BOOT0 를 누른 채 차 전원을 넣고 Jetson 을 찾는다 | `HW_DAY=<날짜> bash tools/hwday/jetson_find.sh` | `ssh OK` |
 | 2 | 동기 | `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` | `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 도 진행) |
-| 3 | 만들어 둔 이미지가 아직 맞는지 본다 | `git diff --quiet 058c95572 HEAD -- firmware config/real/vehicle.yaml && echo IMAGE_OK` | `IMAGE_OK`. 안 나오면 총괄이 이미지를 새로 만들고, 4·6 의 폴더와 ID 도 새 것을 쓴다 |
+| 3 | 만들어 둔 이미지가 아직 맞는지 본다 | `bash tools/hwday/image_ok.sh 058c95572` | `IMAGE_OK`. 바뀐 파일 이름이 나오면 총괄이 이미지를 새로 만들고, 4·6 의 폴더와 ID 도 새 것을 쓴다 |
 | 4 | 굽기(콘솔을 스스로 끈다) | `bash data/jetson_check/2026-12-21/fw_058c95572/after_boot.sh $(head -1 data/jetson_check/<날짜>/host.txt)` | `vehicle.yaml is this image's` 와 `VERIFY_OK`(leave 종료 74 는 정상) |
 | 5 | 허브 재설치와 콘솔 시작 | `HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | 표 3 행·7 행 `PASS` |
 | 6 | 보드의 보정 ID | 콘솔에서 무장 한 번 뒤 Jetson: 「쓰는 법」의 `R=…`·`P=…` 두 줄을 치고 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `0xad0ea53`(`hex()` 가 맨 앞 0 을 뺀다) |
