@@ -330,9 +330,11 @@ class Drive:
             elif gone - moved_at > SWEEP_STUCK_M:
                 raise End(f"{SWEEP_STUCK_M:.1f} m 구르는 동안 조향이 {q:+.1f}° 에서 안 움직임 (명령 {cmd:+.1f}°)")
         await self.halt(cmd, 1.0)
-        gone = abs(mean() - at)
+        gone, short = abs(mean() - at), (to - math.degrees(c.q())) * turn
         c.put("sweep_end", to_deg=to, way=way, q_rad=c.q(), cmd_deg=cmd, gone_m=gone, travel=c.travel())
         say(f"  {gone:.2f} m 굴림, 조향 {math.degrees(c.q()):+.1f}° · 출발점에서 {mean():+.2f} m")
+        if short > max(5.0, 0.5 * abs(to - q0)):  # the next leg would only roll on with a steering that does not turn
+            raise End(f"조향이 {to:+.0f}° 까지 안 감: {math.degrees(c.q()):+.1f}° (명령 {cmd:+.1f}°)")
         return gone, cmd
 
     async def halt(self, cmd, seconds):
@@ -432,7 +434,6 @@ async def run_s8(c, d, a):
 
 async def run_sweep(c, st, d, a):
     end = a.number if a.down else -a.number
-    d.time_cap = a.legs * (d.mean_cap / V * 1.5 + 8.0) + 20.0
     c.put("sweep", amplitude_deg=a.number, legs=a.legs, per_m=a.per_m, down=a.down)
     await still(c, a.still)
     await st.go(end, max(2.0, abs(end - math.degrees(c.q())) / 7.0), f"선 채로 {end:+.0f}°", hold_s=0.7)
@@ -517,7 +518,8 @@ async def run(c, st, a):
     name, far = plan(a)
     n, way = a.number, -1 if a.kind in ("back", "curveback") else 1
     # the pre-steer stands: 7 deg/s, held 0.7 s
-    d = Drive(c, st, name, mean_cap=far + 0.20, side_cap=far * 1.10 + 0.35, time_cap=far / V * 1.5 + CRAWL_S + 10.0 + (30.0 + a.read_s if a.kind == "s8" else 0.0))
+    d = Drive(c, st, name, mean_cap=far + 0.20, side_cap=far * 1.10 + 0.35, time_cap=(a.legs * (far / V * 1.5 + 8.0) + 20.0 if a.kind == "sweep" else
+                                                                             far / V * 1.5 + CRAWL_S + 10.0 + (30.0 + a.read_s if a.kind == "s8" else 0.0)))
     c.put("run", name=name, mean_cap=d.mean_cap, side_cap=d.side_cap, time_cap=d.time_cap)
     say(f"{name}: 최대 {d.mean_cap:.2f} m, {d.time_cap:.0f} s, {V} m/s {'후진' if way < 0 else '전진'}")
     if a.kind == "k":

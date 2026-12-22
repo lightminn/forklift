@@ -59,7 +59,7 @@ def samples(st, imu, m_per_count, track_m, t0=-math.inf, t1=math.inf):
         edges = np.arange(SKIP_M, s[-1], STEP_M)
         ix = [a + int(np.searchsorted(s, e)) for e in edges]
         for i, j in zip(ix, ix[1:], strict=False):
-            if not t0 <= st.t_ns[i] / 1e9 <= t1 or j <= i:
+            if not t0 <= st.t_ns[i] / 1e9 <= t1 or j <= i or st.enc_bad is not None and np.any(st.enc_bad[i:j + 1]):
                 continue
             y = gyro_yaw.yaw_change(imu.gyro_t_ns, imu.gyro, bias, up, st.t_ns[i], st.t_ns[j], gap_s=0.1)
             ds = (st.count_l[j] - st.count_l[i]) * m_per_count
@@ -262,9 +262,13 @@ def main(argv=None) -> int:
     print("wheel, going down" + "".join(f"{v:+8.2f}" for v in down))
     print("width            " + "".join(f"{v:8.2f}" for v in down - up))
     print(f"model rms {rms(miss):.2f} deg (rolling lag {lag:.2f} m); one ratio and one width: {rms(miss1):.2f} deg")
-    back = np.array([r["way"] < 0 for r in rows])
-    if back.any() and (~back).any():
-        print(f"backward against forward: {np.mean(-miss[back]) - np.mean(-miss[~back]):+.2f} deg")
+    # backward against forward on one side: only where both sides were rolled both ways (sweep with and without --down)
+    on = {(w, sd): [-e for r, e, i in zip(rows, miss, at, strict=True) if r["way"] == w and sides[i] == sd] for w in (1, -1) for sd in (1, -1)}
+    if min(len(v) for v in on.values()) >= 5:
+        for sd, name in ((1, "right"), (-1, "left")):
+            print(f"backward - forward, motor from the {name}: {np.mean(on[-1, sd]) - np.mean(on[1, sd]):+.2f} deg")
+    else:
+        print("backward against forward: not separable (each side was rolled one way only: add sweep --down)")
     picture(a.folder / "loop.png", rows, x, up, down, f"{a.folder.name}: model rms {rms(miss):.2f} deg, repeat "
             + ("-" if pooled is None else f"{pooled:.2f} deg"))
     (a.folder / "loop.json").write_text(json.dumps({

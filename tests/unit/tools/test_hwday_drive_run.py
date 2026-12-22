@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -285,3 +286,25 @@ def test_a_curve_moves_its_command_until_the_measured_angle_is_back(run, monkeyp
     asyncio.run(drive.roll(9.0, 9.0, 1, seconds=0.05, held=True))
     assert sent[0] == 9.0 and (sent[1] - 9.0) * miss < 0
     assert max(abs(x - 9.0) for x in sent) == pytest.approx(d.BIAS_MAX_DEG)
+
+
+@pytest.mark.parametrize("turns", [True, False])
+def test_a_sweep_whose_steering_does_not_turn_ends_the_run(run, monkeypatch, turns):
+    """Codex loop r1 P1: with 25 deg a metre the leg's distance ended it before the stuck rule, and the next leg rolled on."""
+    c, drive = run
+    drive.mean_cap, drive.side_cap = 4.0, 4.5
+    at = {"q": math.radians(-5.0)}
+    monkeypatch.setattr(c, "q", lambda: at["q"])
+
+    async def teleop(ratio, *, live, lift=0, speed=0.0):
+        c.m = [m + speed * d.SEND_S * 4 for m in c.m]
+        if turns:
+            at["q"] += max(-0.02, min(0.02, math.radians(ratio * 23.0) - at["q"]))
+
+    monkeypatch.setattr(c, "teleop", teleop)
+    if turns:
+        gone, _ = asyncio.run(drive.sweep(5.0, 1, 25.0))
+        assert gone < 1.0 and math.degrees(at["q"]) > 4.0
+    else:
+        with pytest.raises(d.End, match="까지 안 감|안 움직임"):
+            asyncio.run(drive.sweep(5.0, 1, 25.0))
