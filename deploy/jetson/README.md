@@ -65,6 +65,10 @@ systemctl --user enable --now forklift-scan
 Check: `cat $XDG_RUNTIME_DIR/forklift/service_status.json` says `running` with `seen: ["raw", "sdk"]`;
 `journalctl --user -u forklift-scan -n 30` shows the launcher's `scan run <id>` line.
 
+The service makes the socket folder with mode 0700, whatever the service's umask (0002 on the Jetson): the operating
+run's SLAM launcher puts its socket there too and refuses a folder the group or others can write to
+(`slam_launch:runtime_dir`). A folder that is there already loses only that write.
+
 Settings for the start script go in `~/.config/forklift-station/env` (`KEY=value`, read by bash): `SCAN_REPO`,
 `SCAN_PY`. Machine facts stay in `station.yaml`; neither file is tracked.
 

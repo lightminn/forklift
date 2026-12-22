@@ -25,6 +25,7 @@ import os
 import platform
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -153,6 +154,16 @@ def scan_dir_of(station: dict) -> Path:
     return Path(station.get("scan_dir") or Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "forklift")
 
 
+def make_scan_dir(d: Path) -> None:
+    """The socket folder, this account's alone: the SLAM launcher puts its own socket here and refuses a folder others can
+    write to (real_slam_launch ``runtime_dir``). Not by the umask -- the Jetson's user services have 0002. One that is
+    there already keeps its mode but for the group's and others' write. The scan container runs as this account's uid."""
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = d.stat()
+    if st.st_uid == os.getuid() and st.st_mode & 0o022:
+        d.chmod(stat.S_IMODE(st.st_mode) & ~0o022)
+
+
 class Service:
     def __init__(self, args) -> None:
         self.args = args
@@ -224,7 +235,7 @@ class Service:
         return rc
 
     def run(self) -> int:
-        self.scan_dir.mkdir(parents=True, exist_ok=True)
+        make_scan_dir(self.scan_dir)
         self._clear()  # may fail while docker is not up yet; repeated just before the launch
         reason, code = "signal", 0
         try:

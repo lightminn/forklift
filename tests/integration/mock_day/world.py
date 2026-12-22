@@ -40,7 +40,9 @@ for p in ("src", "tools", "tests/integration", "tests/fixtures/replay", "ros2/sr
 import real_scan_adapter as ra  # noqa: E402
 import logins  # noqa: E402
 import rehearsal_bench  # noqa: E402
+import scan_service  # noqa: E402
 
+from forklift_core.live import real_slam_launch  # noqa: E402
 from forklift_core.plant.real_vehicle import (  # noqa: E402
     advance_arc,
     load_real_vehicle,
@@ -343,7 +345,10 @@ def main() -> int:
     args = ap.parse_args()
     logins.install()  # the bench's own check of its new pty
     args.out.mkdir(parents=True, exist_ok=True)
-    args.scan_dir.mkdir(parents=True, exist_ok=True)
+    # the scan service's part: it is up before anything else and makes the folder the SLAM launcher puts its socket in
+    # (/run/user/<uid>/forklift whatever $XDG_RUNTIME_DIR says), under the truck's umask (mock_*.sbatch)
+    for d in (args.scan_dir, real_slam_launch.sock_root()):
+        scan_service.make_scan_dir(d)
     fifo = args.out / "axis.fifo"
     os.mkfifo(fifo)
     base = None

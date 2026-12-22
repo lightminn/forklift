@@ -16,6 +16,7 @@
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
 # judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
 set -u
+umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
 J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
 HERE=$ROOT/tests/integration/mock_day
@@ -50,7 +51,7 @@ DAY_KIND=$(run "$HERE/day_kind.py" "$J/home/maps") || { echo "DIR has no registr
   echo "MOCK_KIND=$MOCK_KIND, but DIR's pallet is registered as '${DAY_KIND:-default}'"; exit 2; }
 export MOCK_KIND=$DAY_KIND
 W=$J/$WN
-mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR/forklift"
+mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR"
 mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
 pids=()
 finish() {
