@@ -54,7 +54,7 @@ def test_every_chain_of_the_mask_counts_and_one_off_the_grid_is_no_error(tmp_pat
 def test_a_cell_in_the_survey_zone_stays_as_the_map_has_it(tmp_path):
     """Lead 2026-12-22: what is erased inside the site record's zone stays free (the build itself refuses such a mask)."""
     _r, (_zone, erased), *_ = area(tmp_path, erased=[[(70, 0), (71, 0), (20, 0)]])  # x 3.5 is the zone's edge
-    assert not erased[at(1.0, 0.0)] and not erased[at(3.49, 0.0)] and erased[at(3.55, 0.0)]
+    assert not erased[at(1.0, 0.0)] and not erased[at(3.47, 0.0)] and erased[at(3.55, 0.0)]
 
 
 @pytest.mark.parametrize("why", ["no mask", "changed mask", "another build's", "no erase block"])

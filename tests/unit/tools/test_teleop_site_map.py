@@ -95,7 +95,7 @@ def test_the_drive_map_s_erased_places_reach_the_page_and_the_client(tmp_path):
     dmap, _seeds, meta = gd.load_drive_map(path, REAR)
     assert dmap.zone == pytest.approx((-3.0, 9.0, -4.0, 4.0)) and meta["zone"] == fx.ZONE
     assert dmap.erased.any() and dmap.erased[80, 180]
-    site = sm.load_in_child(sm.child_argv(vehicle=REPO / "config/vehicles/dls08_measured.yaml",
+    site = sm.load_in_child(sm.child_argv(vehicle=REPO / "config" / "real" / "vehicle.yaml",
                                           check_folder=tmp_path / "room_s1b1", check_start=fx.START, drive_map=path))
     px = sm.decode_png(site.png)[::-1]
     dotted = (px == sm.PIXEL_ERASED).all(axis=2)
