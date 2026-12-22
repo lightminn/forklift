@@ -221,6 +221,7 @@ class Arbiter:
         # what the explorer said of its position when it gave the lease back (``explore_end`` on its lease_release):
         # shown on the survey card until the next handover, decides nothing
         self.explore_end: dict | None = None
+        self.explore_pose: str | None = None  # how the explorer that took the handover places the truck (match / odom)
         self.handoff_from: tuple | None = None  # (client, connection) that handed it over: it alone takes it back
         # the handover the lease was taken on, or None: "explore", or "goto" (drive to a spot, plan D5: its commands'
         # shorter age). And the bridge's hooks for the drive to a spot -- goto_request(kind, msg, now, client_id) ->
@@ -780,6 +781,8 @@ class Arbiter:
         self.reserved = None
         self.handoff = None
         self.lease_handoff = "goto" if goto else "explore" if msg.get("handoff") == "explore" else None
+        if self.lease_handoff == "explore":
+            self.explore_pose = msg.get("explore_pose") if msg.get("explore_pose") in ("match", "odom") else None
         self.lease = Lease(client_id, self._token(), now_mono)
         self.events.append({"t": now_mono, "event": "lease", "client_id": client_id})
         return self._reply("lease_request", request_id, lease_id=self.lease.lease_id,
@@ -796,7 +799,7 @@ class Arbiter:
         explorer = self.lease_handoff == "explore"
         self._lose_lease(now_mono, "lease_released", reserve=False)
         if msg.get("handoff") == "explore":
-            self.handoff, self.explore_end = "explore", None
+            self.handoff, self.explore_end, self.explore_pose = "explore", None, None
         elif goto:
             self.handoff = "goto"
             self.handoff_from = (client_id, self.conns.get(client_id))  # that connection, not a new one of its id

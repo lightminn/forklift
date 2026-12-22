@@ -383,6 +383,15 @@ same laptop. It is not counted; on ws1 the same would stop the merge.
 | P2-3 the replay's oldest STATE was already stale on the bridge's clock, and the permit was asked 20 ms earlier | the RAW clock's budget, the longest wait still read, both asked at that time |
 | P2-4 the replay held the rear axle against the zone | the whole outline, as the goto client does |
 
+**Round 8** (Codex on 19ad98424, 1 P1, no P2; the lead's standard for it: only what makes the truck hit something or
+unable to move). Closed with it.
+
+| finding | outcome |
+|---|---|
+| P1-1 both rear encoders counting short by the same share, all the time (half: 1.48 m backed is read as 0.74 m), leave the wheels in proportion: nothing notices, and backing where the LiDAR has no return the map's free cells can lead onto a surveyed post | a limit accepted by the lead (2026-12-22), on the premise that a person watches the real truck drive: two separate sensors have to fail alike, no record shows it, and a look every 1 m places the truck again. A wrong gear ratio or wheel radius looks the same: the first 1 m on the truck is taped, and over 0.15 m off it goes no further |
+| P3 the start replay picks the link's branch by the sign of the target curvature, the client by the way the motor has to turn | noted, not changed |
+| P3 the replay's `stands_with_a_start` counts a stand that starts at one steering one way; the table of section 2 is "at every steering, both ways" | noted, not changed: the table was counted from the cases themselves |
+
 The numbers under the count rule, from the truck's records of 2026-12-21 (five files, 380,000 STATEs): a stand under duty
 began under 0.02 m/s and came back under 0.005 m/s; in the survey and the S8 drive one wheel never fell 8 mm short, once
 fires on a brisk start and five times where the wheels stood under duty past 0.55 s. In the two steering tests (48 m,
@@ -399,6 +408,18 @@ rule and was not checked; it has not come back at 0.15.
 **A `loop_slow` stop, once, cause not established** (laptop, 2026-12-22: three gaps over 40 ms, longest 48.1 ms). The
 check behind `released` cost 3 ms a cycle then and was moved out of the cycle; no stop came since, which does not show
 that it was the cause.
+
+**Two laptop HIL stops on 295af32c4 were the laptop's load** (2026-12-22: `turned-measured` ended `speed_invalid` with a
+57.6 ms cycle, `turned-real-bounds-round` on COMMAND_TIMEOUT with 77.4 ms). The two cases, before (8151a74c4) and after
+(295af32c4):
+
+| | 8151a74c4 | 295af32c4 |
+|---|---|---|
+| quiet | 2 of 2 arrive, longest cycle 19.5-39.7 ms | 4 of 4 arrive, 14.0-21.1 ms |
+| the same load on both (12 busy processes, 0.7 s of every 5) | 1 of 4 arrives, 46-60 ms | 1 of 4 arrives, 52-67 ms |
+
+What ran at the two moments was other sessions' whole-tree searches; that they were the cause is their times
+overlapping, no more. Too few runs to tell a small difference between the commits.
 
 **What the tests do not do**: the test that a mark is forgotten after 5 m raises the driven distance only; the truck
 does not really drive that far in it.

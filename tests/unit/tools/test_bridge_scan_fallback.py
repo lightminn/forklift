@@ -486,6 +486,9 @@ def test_a_lost_lease_uses_the_source_snapshot():
     a.permit.fb_lease_ok = lambda: False
     assert a.ask(-1) == b.ask(-1) == (0.0, "unknown")
     a.permit.fb_lease_ok = lambda: True
+    a.permit.explorer = True  # never both in one session; if they were, the goto's grid is taken first
+    assert a.permit._grid_for_answer()[0] is a.permit.fb_snap
+    a.permit.explorer = False
     assert a.ask(-1)[0] > 0.0
 
 
