@@ -614,15 +614,13 @@ class GotoClient:
         path = self.belief.path_m
         believed = self.belief.pose(at)
         got = await self.look_shown(m, scans, at, path, rec) if self.shown is not None else None
-        far = everywhere or getattr(self, "doubt", None) == FAR
+        far = everywhere or getattr(self, "doubt", None) == FAR or (believed is None and self.localized)  # restarted
         if got is not None:
             res, others = got.result, got.rivals
-        elif believed is None and not (far and self.localized):
-            # before the first accepted look the survey's seeds (D8); after an encoder restart the last belief (the
-            # truck stood or crept since -- the matcher's bound says how far it may be)
-            seeds = (self.seeds_now(at) if not self.localized or self.belief.last is None
-                     else [("last", self.belief.last)])
-            if (self.not_here or self.shown is not None) and not self.localized and self.belief.last is not None:
+        elif believed is None and not self.localized:
+            # before the first accepted look the survey's seeds (D8)
+            seeds = self.seeds_now(at)
+            if (self.not_here or self.shown is not None) and self.belief.last is not None:
                 seeds = [("last", self.belief.last), *seeds]  # chosen by the operator, or believed before they showed
             got = await self.off_loop(lambda: self.G.localize(m, seeds, scans=scans, driven_m=path, commit=False,
                                                               barred=self.ruled_out))
@@ -1081,7 +1079,7 @@ class GotoClient:
                 # lost and found at more than one place: the operator says which, before the truck goes on
                 end, reason = "failed", "place_ambiguous"
                 break
-            if self.lost(st):
+            if self.lost(st) or (st != "accepted" and not rec["legs"]):  # none sets out from a place not seen
                 end, reason = "failed", "lost"
                 break
             if pose is None:

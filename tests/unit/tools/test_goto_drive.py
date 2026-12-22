@@ -404,6 +404,8 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
     assert "candidates" not in c.said and c.said["pose"][:2] == pytest.approx([0.3, 4.0], abs=0.05)
     assert c.said["taken"] == "p1"
     c.seeds_now = lambda s: [("start", (0.3, 0.0, 0.0))]
+    # the whole map is asked after a restart: the other bay turned round fits too, ruled out here as well
+    c.not_here.append(gd.compose((1.7, 0.0, math.pi), gd.invert(c.belief.last)))
     for localized in (True, False):  # a restart alone, then after a lost goal too: the survey's start is asked again
         c.localized = localized
         assert look((0.3, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1 + (not localized))) == "accepted"
@@ -774,6 +776,28 @@ def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_en
                         in_control=lambda s: True, state=lambda: {})
     d.look_again = types.MethodType(gd.GotoClient.look_again, d)
     assert asyncio.run(d.look_again("goal", everywhere=True)) == "accepted" and asked == [True, True]
+
+
+def test_no_goal_sets_out_from_a_place_not_seen(monkeypatch):
+    """Codex loc r3 P1-1: three looks with no scans, and it drove off from where it had been."""
+    c, _ = _drive_client(monkeypatch, [0.0])
+
+    async def none(where, whole=True, everywhere=False):
+        return "no_scans"
+
+    c.look = none
+    rec = _go(c, 1.0)
+    assert (rec["end"], rec["reason"], rec["legs"]) == ("failed", "lost", [])
+
+
+def test_encoders_restarted_on_the_way_ask_the_whole_map_unasked():
+    """Codex loc r3 P1-2: a leg ended by the restart; the look after it is no goal's first."""
+    c, look = _bays_client()
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals = []
+    look((0.0, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1))
+    q = c.report["goto"]["looks"][-1]
+    assert q["map"] == "ok" and "last" in {n for n, *_ in q["map_tried"]}
 
 
 def test_a_doubt_no_look_settles_ends_the_goal():

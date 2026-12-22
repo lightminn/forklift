@@ -752,7 +752,7 @@ def _arrived_by_the_truth(a: dict, tmp_path) -> dict:
     return got
 
 
-@pytest.mark.parametrize("turned_more", [0.022, -0.022])
+@pytest.mark.parametrize("turned_more", [0.03, -0.03])
 def test_wheels_that_say_another_way_do_not_lose_the_truck(run, tmp_path, monkeypatch, turned_more):  # noqa: F811
     """2026-12-22 on the truck: after 8.2 m the wheels' place was 0.55 m and 9.3 deg off, every match on the way within
     0.1 m of the walls was thrown away for being that far from it, and the goal ended lost. The boxes beside the way are
