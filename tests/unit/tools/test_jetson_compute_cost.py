@@ -1,11 +1,14 @@
 """tools/hwday/jetson_compute_cost.sh (docs/plans/2026-12-11-jetson-compute-cost.md): refusals before any Jetson
 contact, and the replay's 0.8 SETS line giving PR-2's mapping parameters."""
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -227,4 +230,68 @@ def test_the_loop_timing_is_the_last_step_and_an_unfinished_mission_is_a_result(
         steps = [x for x in st.splitlines() if x.startswith("step ")]
         assert steps[-1] == "step mock_ops" and line in st and state.read_text().strip() == "active", st
         assert (d / "args").read_text().split() == [str(d / "forklift"), str(d / "ccost/in/day.tar"), str(d / "ccost/S")]
-    assert "--exclude=./mock" in SCRIPT.read_text()  # the copied tree and the run's record stay on the Jetson
+    assert "--exclude=./mock " in SCRIPT.read_text()  # the copied tree and the run's record stay on the Jetson
+
+
+def test_mock_runs_only_the_operating_half(tmp_path):
+    # 2026-12-22: a look at the operating run's start took the five to six minutes of the measurements before it
+    job, env, calls, state = job_env(tmp_path)
+    tool_ = tmp_path / "forklift/tools/hwday/mock_timing.sh"
+    tool_.parent.mkdir(parents=True)
+    tool_.write_text("echo ran\nexit 0\n")
+    subprocess.run(["bash", str(job)], env={**env, "STEPS": "mock"}, capture_output=True, timeout=120,
+                   stdin=subprocess.DEVNULL)
+    st = (tmp_path / "ccost/S/status").read_text()
+    assert [x for x in st.splitlines() if x.startswith("step")] == ["steps mock", "step mock_ops"], st
+    assert "JOB_EXIT 0" in st and state.read_text().strip() == "active"
+
+
+def test_close_runs_only_the_close_starts_plan(tmp_path):
+    job, env, calls, state = job_env(tmp_path)
+    subprocess.run(["bash", str(job)], env={**env, "STEPS": "close"}, capture_output=True, timeout=120,
+                   stdin=subprocess.DEVNULL)
+    st = (tmp_path / "ccost/S/status").read_text()
+    assert [x for x in st.splitlines() if x.startswith("step")] == ["steps close", "step plan_close"], st
+    assert "JOB_EXIT" in st and state.read_text().strip() == "active"
+
+
+@pytest.mark.parametrize("measured, ok", [('{"rows": [{"s": 1}]}', True), ('{"rows": []}', False),
+                                          ('{"rows": [{}]}', False), ('{"rows": [{"s": null}]}', False),
+                                          ('{"rows": [{"s": NaN}]}', False), ("", False)])
+def test_a_close_run_without_its_times_is_no_success(tmp_path, measured, ok):
+    # Codex 2026-12-22 P2: its only result was missing with a warning alone
+    text = SCRIPT.read_text()
+    body = text[text.index("collect() {"):text.index("\n}\n", text.index("collect() {")) + 3]
+    body = body.replace("/home/light/anaconda3/bin/python", sys.executable)  # the laptop's; the tests' own elsewhere
+    run, far = tmp_path / "run", tmp_path / "ccost/S"
+    run.mkdir(), far.mkdir(parents=True)
+    (far / "status").write_text("steps close\nstep plan_close\nJOB_EXIT 0\n")
+    if measured:
+        (far / "plan_time.json").write_text(measured)
+    script = f'jssh() {{ HOME={tmp_path} bash -c "$1"; }}\nRUN={run}; log={run}/log.txt\n{body}\ncollect S && echo GOOD'
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "PYTHONOPTIMIZE": "1"}).stdout  # an assert is no check there
+    assert ("GOOD" in out) == ok, out
+
+
+@pytest.mark.parametrize("mode", ["mock", "close"])
+def test_a_short_run_is_refused_as_run_is(tmp_path, mode):
+    p = tool(tmp_path, mode)
+    assert p.returncode == 2 and "run prep first" in p.stdout
+
+
+def test_the_slam_start_is_read_from_the_bridges_events(tmp_path):
+    ev = tmp_path / "run_1/slam/bridge/events.json"
+    ev.parent.mkdir(parents=True)
+    ev.write_text(json.dumps({"events": [
+        {"event": "node_up", "k": 1, "t_s": 0.41},
+        {"event": "lifecycle", "k": 1, "transition": "configure", "ok": True, "text": "configured", "t_s": 1.2},
+        {"event": "stop", "k": 1}], "failures": [{"id": 1, "k": 1, "why": "x"}]}))
+    out = subprocess.run([sys.executable, str(ROOT / "tools/hwday/slam_start.py"), str(tmp_path)], capture_output=True,
+                         text=True)
+    assert out.returncode == 0, out.stderr
+    assert "node_up 0.41 s" in out.stdout and "configure 1.2 s" in out.stdout and "failed: x" in out.stdout
+    (tmp_path / "e").mkdir()
+    out = subprocess.run([sys.executable, str(ROOT / "tools/hwday/slam_start.py"), str(tmp_path / "e")],
+                         capture_output=True, text=True)
+    assert out.returncode == 0 and "no SLAM bridge record" in out.stdout

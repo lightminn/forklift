@@ -16,6 +16,7 @@ from forklift_core.mcu_link.messages import Drive, FaultFlag, Mode
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
+import rt_evidence  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 from test_teleop_bridge import run, tb  # noqa: E402,F401 -- the end-to-end harness and its fixture
 
@@ -33,12 +34,7 @@ def wheel_peak(r, since=0):
 
 def axis_wheels(path):
     """The model plant's own wheel rates (rad/s) per tick from --axis-log."""
-    out = []
-    for line in Path(path).read_text().splitlines():
-        f = line.split()
-        if len(f) >= 7:
-            out.append((float(f[5]), float(f[6])))
-    return out
+    return [(float(f[5]), float(f[6])) for f in rt_evidence.axis_lines(path)]
 
 
 def test_no_kth_and_frozen_encoders_arm_drive_both_ways_and_stop(run, tmp_path):
@@ -144,10 +140,10 @@ def test_an_obstacle_ahead_right_after_the_degrade_arm_gives_no_forward_duty(run
     """P2-6 (plan 3.3 (a)), through the real scan permit (scans cast from its own odometry, the layer built across
     the ARM): the wheels never turned since the boot (both MTs unobserved), a box ahead -- the first forward requests
     after the DEGRADE ARM move nothing, on the layer's judgement (not an unjudgeable reason); the arming stays."""
-    from test_teleop_bridge import CastFeed, bscan_t
+    from test_teleop_bridge import LIDAR, CastFeed, bscan_t
 
     feed = CastFeed([bscan_t.BOX_AHEAD])
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+    permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True)
     feed.permit = permit
     r = run(scan_permit=permit, degrade=True)
@@ -164,10 +160,10 @@ def test_an_obstacle_ahead_right_after_the_degrade_arm_gives_no_forward_duty(run
 def test_with_the_advisory_the_same_box_is_shown_and_the_wheels_turn(run):
     """User 2026-12-08 (the person's judgement first in DEGRADE teleop): the same box through the real scan permit is
     a judged obstacle shown on the top line, and the forward requests get the operator's cap."""
-    from test_teleop_bridge import CastFeed, bscan_t
+    from test_teleop_bridge import LIDAR, CastFeed, bscan_t
 
     feed = CastFeed([bscan_t.BOX_AHEAD])
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+    permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True)
     feed.permit = permit
     r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
@@ -350,11 +346,11 @@ def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
     the command cap the vehicle's and places every covered scan; its table is drawn at 0.3 so the display shows the
     free floor, and whatever it leaves unknown is advisory -- the wheels turn on an empty floor. A judging permit
     (A') draws it at 0.3 too and caps the commands under it."""
-    from test_teleop_bridge import CastFeed, bscan_t
+    from test_teleop_bridge import LIDAR, CastFeed, bscan_t
 
     feed = CastFeed([])
     vmax = rt.vehicle_max_axle_mps(bscan_t.VEH)  # what the CLI gives a DEGRADE permit (no teleop speed cap)
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+    permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=vmax, degrade=True, advisory_only=True)
     feed.permit = permit
     assert permit.timing["v_table_mps"] == 0.3 and vmax == pytest.approx(1.016)  # 8 rad/s x 0.127 m
@@ -371,7 +367,7 @@ def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
     why = r.b.core.permit_view()["reason"]
     assert why is None or why.startswith("advisory:"), (why, permit.status())
     assert permit.snapshot is not None and int((permit.snapshot.state == 1).sum()) > 0  # FREE cells to show
-    judging = bscan_t.bs.ScanPermit(CastFeed([]), mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG,
+    judging = bscan_t.bs.ScanPermit(CastFeed([]), mount=LIDAR.mount, config_path=bscan_t.CONFIG,
                                     vehicle=bscan_t.VEH, v_max_mps=0.5)
     assert judging.timing["v_table_mps"] == 0.3 and judging.command_cap_mps() < 0.3
 

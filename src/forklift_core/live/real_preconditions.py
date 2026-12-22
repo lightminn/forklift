@@ -109,6 +109,9 @@ NOMINAL_WARN = frozenset([("vehicle", k) for k in ("wheel_counts.left", "wheel_c
 # and the C13 values (stop model, latency budget; the watch thresholds are NOMINAL_WARN since 2026-12-12)
 WARN_ITEMS = ("scan_load", "scan_coverage", "s10_speed", "start_taped", "firmware_build", "jetson_load")
 WARN_LIMITS = ("precondition:C9:",)
+# decisions for the attended first tries only (a person beside the truck with STOP): what they put into a config is no
+# basis for ordinary operation -- lidar.yaml's 13 ms first-beam bound, an assumption measured again before it
+ATTENDED_DECISIONS = ("lead-2026-12-22-attended",)
 SHAPE_WARNINGS = "_warned_shapes"  # load_record's key: a warned item whose shape was wrong (name -> item_shape / binds_shape)
 # the board's lift rate limit when no firmware_build record gives it (firmware/boards/weact_h743/src/board_config.c
 # ``c.lift_rate_max``; a test keeps the two equal): C11's board limit stays a refusal while the build record is a warning
@@ -629,6 +632,8 @@ def _c5_scan(f: Facts) -> list:
         out.append("precondition:C5:lidar:applies_to")
     if t.get("basis") is not None and not _inside_repo(f, t.get("basis_doc")):
         out.append("precondition:C5:lidar:basis_doc")
+    if str(t.get("decision_id")).strip() in ATTENDED_DECISIONS:
+        out.append("precondition:C5:lidar:attended_only")
     # refusal bundle 2: an unmeasured mount is ``operating_warnings``'s (the nominal mount the layer already uses)
     return out
 

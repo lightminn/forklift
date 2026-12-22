@@ -75,13 +75,13 @@ def test_no_callback_is_unsupported():
     assert req(a, "survey_start", lease_id, "S1", 0.1, seq=1)["reason"] == "unsupported"
 
 
-def explorer_lease(a):
+def explorer_lease(a, **fields):
     """The page's lease handed over with [자동 탐사] and taken by the explorer."""
     page = tokened_lease(a)
     assert req(a, "lease_release", page, "S1", 0.1, seq=1, handoff="explore")["t"] == "ack"
     a.connect("explorer", 0.2, conn_id="c2")
     return a.handle("explorer", {"t": "lease_request", "request_id": "E1", "session_epoch": EPOCH,
-                                 "handoff": "explore"}, 0.2, conn_id="c2")["lease_id"]
+                                 "handoff": "explore", **fields}, 0.2, conn_id="c2")["lease_id"]
 
 
 def explorer_release(a, lease_id, said, **fields):
@@ -124,3 +124,16 @@ def test_a_path_that_is_no_number_is_left_out_of_the_note(path):
     said = {"uncertain": True, "path_since_match_m": path}
     assert explorer_release(a, explorer_lease(a), said)["t"] == "ack"
     assert a.explore_end == {"uncertain": True, "path_since_match_m": None}
+
+
+@pytest.mark.parametrize("told, kept", [("odom", "odom"), ("match", "match"), ("", None), ({"x": 1}, None), (None, None)])
+def test_how_the_explorer_places_the_truck_is_kept_from_its_lease_until_the_next_handover(told, kept):
+    a, _ = survey()
+    assert explorer_release(a, explorer_lease(a, explore_pose=told), None)["t"] == "ack" and a.explore_pose == kept
+    a.connect("page2", 0.5)
+    ask = {"t": "lease_request", "request_id": "P1", "session_epoch": EPOCH, "explore_pose": "odom"}
+    page = a.handle("page2", ask, 0.5)["lease_id"]
+    assert a.explore_pose == kept  # a plain lease says nothing of it
+    a.handle("page2", {"t": "lease_release", "request_id": "P2", "session_epoch": EPOCH, "lease_id": page,
+                       "control_gen": a.control_gen, "handoff": "explore"}, 0.6)
+    assert a.explore_pose is None

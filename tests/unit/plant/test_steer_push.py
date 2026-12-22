@@ -9,7 +9,7 @@ import pytest
 from forklift_core.plant.steer_push import AS_IS_RAD, MOST_RAD, SteerPush
 
 REPO = Path(__file__).resolve().parents[3]
-MOVES = [r for r in csv.DictReader(open(REPO / "docs/validation/2026-12-22-steer-short/standing_moves.csv"))]
+MOVES = list(csv.DictReader((REPO / "docs/validation/2026-12-22-steer-short/standing_moves.csv").read_text().splitlines()))
 DT, RATE = 0.05, math.radians(20.0)
 
 
