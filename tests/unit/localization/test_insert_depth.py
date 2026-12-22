@@ -296,19 +296,30 @@ def test_each_reference_has_its_own_normals_as_the_brute_force_gives():
         assert np.allclose(np.abs((mine * brute).sum(1)), 1.0, atol=1e-6)
 
 
-def test_without_scipy_the_check_falls_back_to_the_brute_force(monkeypatch):
+@pytest.mark.parametrize("missing,search", [(("scipy",), "numba"), (("scipy", "numba"), "brute")])
+def test_without_scipy_the_check_measures_the_same(monkeypatch, missing, search):
     """Codex B2c review P2: scipy is not a declared dependency (the Jetson's extras); without it the check measured
-    nothing (error -> unmeasured). It falls back to the brute-force search, slower but the same."""
+    nothing (error -> unmeasured). It takes the compiled search (8-12 s a check on the Jetson before, 2026-12-22), and
+    without numba either the brute force, slower but the same."""
     import builtins
+
+    from forklift_core.localization import insert_depth
 
     real_import = builtins.__import__
 
-    def no_scipy(name, *a, **k):
-        if name.startswith("scipy"):
+    if "numba" not in missing:
+        pytest.importorskip("numba")
+        from forklift_core.localization import near_numba  # noqa: F401 -- loaded: only scipy is asked for below
+
+    def without(name, *a, **k):
+        if name.partition(".")[0] in missing:
             raise ModuleNotFoundError(name)
         return real_import(name, *a, **k)
 
-    monkeypatch.setattr(builtins, "__import__", no_scipy)
+    monkeypatch.setattr(builtins, "__import__", without)
+    if "numba" in missing:
+        monkeypatch.setattr(insert_depth, "_compiled", lambda: None)  # it may be loaded here already
+    assert insert_depth.search_name() == search
     m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40)
     assert m.verdict == "measured" and m.matched_m == pytest.approx(0.40, abs=0.005)
 

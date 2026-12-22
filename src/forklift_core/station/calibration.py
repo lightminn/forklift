@@ -55,6 +55,12 @@ class LevelResult:
 def level_reference(samples, *, deck_level_deg: float, level_tol_deg: float) -> LevelResult:
     if not abs(deck_level_deg) <= DECK_LEVEL_MAX_DEG:
         raise CalibrationRefused("deck_not_level", f"{deck_level_deg} deg > {DECK_LEVEL_MAX_DEG}")
+    return stand_level(samples, level_tol_deg=level_tol_deg)
+
+
+def stand_level(samples, *, level_tol_deg: float) -> LevelResult:
+    """The mean gravity direction of a stand's accelerometer samples (``imu-level`` after its deck check, and
+    ``imu-stand``): refused when the magnitude is not gravity's or the directions spread."""
     a = np.asarray(samples, float)
     if a.ndim != 2 or a.shape[1] != 3 or len(a) == 0 or not np.all(np.isfinite(a)):
         raise CalibrationRefused("accel_samples", f"shape {a.shape}")

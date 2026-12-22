@@ -93,6 +93,10 @@
    RIGHT down; x ROLL, 0..1, default 1, while the wheels roll). The motor then stops short of its command by
    friction / kp, as the truck's did standing on 2026-12-21; the steering loop takes the real board's gain (kp 5,
    whole duty) with it, so the shortfall is the board's.
+   --wheel-friction LEFT:RIGHT[:DRAG]: the drive wheels' dry friction in duty (0 < each < 1): a standing wheel turns only
+   from its own duty on (the truck's: 0.04-0.08, docs/validation/2026-12-22-low-speed-start/README.md), a turning one
+   loses DRAG of it (0..the lesser of the two, default 0.03). The wheel PI takes the real board's gains and duty slew
+   with it, so a start takes as long as the board's.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
@@ -849,7 +853,29 @@ int main(int argc, char **argv)
         }
         cfg.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
     }
+    const char *wheel_friction = arg_str(argc, argv, "--wheel-friction");
+    double wfric[3] = {0.0, 0.0, 0.03};
+    if (wheel_friction) {
+        int n = -1, n3 = -1;
+        bool whole = sscanf(wheel_friction, "%lf:%lf%n", &wfric[0], &wfric[1], &n) == 2 && n > 0 &&
+                     (wheel_friction[n] == '\0' || (sscanf(wheel_friction + n, ":%lf%n", &wfric[2], &n3) == 1 && n3 > 0 &&
+                                                    wheel_friction[n + n3] == '\0'));
+        if (!whole || !(wfric[0] > 0.0 && wfric[0] < 1.0) || !(wfric[1] > 0.0 && wfric[1] < 1.0) ||
+            !(wfric[2] >= 0.0 && wfric[2] <= fmin(wfric[0], wfric[1]))) {
+            fprintf(stderr, "--wheel-friction LEFT:RIGHT[:DRAG]: duties 0 < each < 1, 0 <= DRAG <= both\n");
+            return 2;
+        }
+        cfg.wheel_pi.kp = 0.02f; /* boards/weact_h743 board_config, its duty slew too */
+        cfg.wheel_pi.ki = 0.1f;
+        cfg.wheel_pi.out_max = 0.3f;
+        cfg.wheel_duty_slew_per_s = 2.0f;
+    }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
+    if (wheel_friction) {
+        B.p.wheel_break[0] = wfric[0];
+        B.p.wheel_break[1] = wfric[1];
+        B.p.wheel_drag = wfric[2];
+    }
 #if defined(FW_CORE_LIFT_MULTITURN) && FW_LIFT_MULTITURN
     if (B.p.lift_mt) {
         /* the plant's physical polarity is the measured one, whatever sign a commission build commands with (the

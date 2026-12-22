@@ -510,11 +510,11 @@ def test_a_profile_read_failing_after_the_start_is_recorded_and_stopped(model, t
 
 
 def test_the_profile_row_says_whether_the_opened_rate_fits_the_watch(model, tmp_path, monkeypatch, capsys):
-    """40 Hz opened: 25 ms period + 30 ms bound > the watch's 50 ms gap limit."""
-    code, out = _imu_cli(model, tmp_path, monkeypatch, FakeImuDevice(accel_hz=40))
+    """12 Hz opened: 83 ms period + 30 ms bound > the watch's 100 ms gap limit."""
+    code, out = _imu_cli(model, tmp_path, monkeypatch, FakeImuDevice(accel_hz=12))
     assert code == 0, capsys.readouterr().out
     prof = [json.loads(x) for x in out.read_text().splitlines() if '"imu_profile"' in x][0]
-    assert prof["fits_watch"] == {"gap_max_s": 0.05, "accel_hz": 40, "interval_bound_s": 0.03, "ok": False}
+    assert prof["fits_watch"] == {"gap_max_s": 0.1, "accel_hz": 12, "interval_bound_s": 0.03, "ok": False}
 
 
 def test_every_sample_handed_over_while_stopping_is_recorded(model, tmp_path, monkeypatch, capsys):
@@ -1127,7 +1127,7 @@ def test_the_imu_through_the_owner_is_recorded_with_the_capture_it_was_taken_on(
     from forklift_core.sensors.imu_source import load_imu_source_config
 
     assert seen["cam"] == load_camera_owner() and seen["depth_cfg"] == load_depth_config()
-    assert seen["imu_cfg"] == load_imu_source_config() and seen["gap"] == 0.05
+    assert seen["imu_cfg"] == load_imu_source_config() and seen["gap"] == 0.1
     rows = [json.loads(x) for x in out.read_text().splitlines()]
     head = rows[0]["imu"]["owner"]
     assert head["device"] == "d435i" and head["colour"] is False
