@@ -10,9 +10,10 @@ What a record shows, read off the truck's own (2026-12-21 and -22, ``tests/fixtu
   itself: ``mcu_stopping``, ``speed_invalid``, ...), its reason in ``stopped_by`` a pressed one. The row before it still
   commands a speed (``target_mps``): one pressed after the drive was let go shows nothing. Nor does one the board did
   not stop for: it left ARMED under COMMAND_TIMEOUT or unseen in a silence, which is a lost command.
-- a lost command: the board leaves ARMED under COMMAND_TIMEOUT, its STATEs going on or missing meanwhile. A silence it
-  came back from without that flag is one only with the link's own ``disconnected``, or the person's word
-  (``usb_pulled``): a gap in the record looks the same. One the link lost and the board stayed ARMED through failed.
+- a lost command: the board leaves ARMED under COMMAND_TIMEOUT, its STATEs going on or missing meanwhile. It keeps the
+  flag until the next ARM (``drive.c`` ARM_CLEARS), so a silence it came back from disarmed without it was ended by
+  something else, whatever the link or the person says: a STOP's or the arm button's DISARM just before the cable went.
+  One the link lost and the board stayed ARMED through failed.
 - a power cut: the record ends without its footer while the truck rolls (it is on disk to its last fraction of a second,
   ``RecordWriter`` ``sync_every_s``) and the board starts anew after it. Its counts went with the power, so a person says
   that the wheels stood (``power_cut_stopped``). The new start's ``reset_cause`` is shown, not judged: POWER after a real
@@ -34,7 +35,7 @@ from pathlib import Path
 
 from forklift_core.mcu_link.messages import wheel_count_delta
 
-SCHEMA = "attended_stop_check/4"  # a change of the judgement is a new one: an earlier pass is not taken over
+SCHEMA = "attended_stop_check/6"  # a change of the judgement is a new one: an earlier pass is not taken over
 KINDS = ("console_stop", "command_loss", "power_cut")
 DRIVING_MPS = 0.05  # slower than this a stop shows nothing
 LIMIT_M = 0.10  # the floor stops' own limit (order sheet 1.5), at the check's speed; above 0.2 m/s the stop model's
@@ -220,7 +221,7 @@ def _board_gave_up(s, i: int) -> bool:
                               or s[k].ns - s[k - 1].ns > GAP_NS)
 
 
-def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped: bool) -> tuple:
+def _record_events(rec: _Record, stop_model, power_cut_stopped: bool) -> tuple:
     """``(events, silences nothing explains, stops that show nothing and why)`` of one record."""
     s = rec.states
     out, idle = [], []
@@ -240,11 +241,8 @@ def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped
             continue
         silent = b.ns - a.ns > GAP_NS
         if _driving(a) and b.arm == a.arm:
-            by = "command_timeout" if "COMMAND_TIMEOUT" in b.faults and "COMMAND_TIMEOUT" not in a.faults else (
-                None if not silent or b.mode == "ARMED" else
-                "usb_lost" if i in rec.lost else "said" if usb_pulled else None)
-            if by is not None:
-                out.append(_after("command_loss", rec, i, stop_model, by=by, **_since_command(rec, i)))
+            if "COMMAND_TIMEOUT" in b.faults and "COMMAND_TIMEOUT" not in a.faults:
+                out.append(_after("command_loss", rec, i, stop_model, by="command_timeout", **_since_command(rec, i)))
             elif silent and i in rec.lost and b.mode == "ARMED":
                 out.append(_event("command_loss", rec, a, stop_model, by="usb_lost", distance_m=round(rec.distance(a, b), 4),
                                   **{"pass": False, "why": "still_armed"}))
@@ -279,11 +277,11 @@ def _power_gone(rec: _Record, states, stop_model, said: bool, reset, out: list, 
                           **({} if said else {"pass": False, "why": "not_said"})))
 
 
-def judge(records, *, radius_m, counts_per_rev, stop_model, usb_pulled: bool = False,
-          power_cut_stopped: bool = False, mtimes=None, here=None) -> dict:
+def judge(records, *, radius_m, counts_per_rev, stop_model, power_cut_stopped: bool = False,
+          mtimes=None, here=None) -> dict:
     """The day's check from its teleop records (each its rows, read once): every stop found, and whether all three kinds
-    were made and all passed -- a failed one is not covered by a later good one. ``usb_pulled``, ``power_cut_stopped``:
-    what the person says happened, where the records cannot. ``mtimes``: per record a call for its file's last write;
+    were made and all passed -- a failed one is not covered by a later good one. ``power_cut_stopped``: what
+    the person says happened, where the records cannot. ``mtimes``: per record a call for its file's last write;
     ``here``: this host's ``(boot id, wall s, monotonic ns)`` now (``_date``)."""
     records = list(records)
     records = [_Record(r, radius_m, counts_per_rev, m)
@@ -307,7 +305,7 @@ def judge(records, *, radius_m, counts_per_rev, stop_model, usb_pulled: bool = F
             whole.append(r)
     items, unexplained, uncounted, prev = {k: [] for k in KINDS}, [], [], None
     for rec in whole:
-        events, silent, idle = _record_events(rec, stop_model, usb_pulled, power_cut_stopped)
+        events, silent, idle = _record_events(rec, stop_model, power_cut_stopped)
         boot = rec.states[0].boot
         if prev is not None and not prev.ended and boot != prev.states[-1].boot:
             _power_gone(prev, prev.states, stop_model, power_cut_stopped, rec.resets.get(boot), items["power_cut"], idle)
@@ -318,8 +316,7 @@ def judge(records, *, radius_m, counts_per_rev, stop_model, usb_pulled: bool = F
             items[e["kind"]].append(e)
     missing = [k for k in KINDS if not items[k]]
     return {"schema": SCHEMA, "board_serial": serial, "product": product, "limit_m": LIMIT_M,
-            "stop_model": dict(stop_model), "said": {"usb_pulled": bool(usb_pulled),
-                                                     "power_cut_stopped": bool(power_cut_stopped)},
+            "stop_model": dict(stop_model), "said": {"power_cut_stopped": bool(power_cut_stopped)},
             "items": items, "unexplained_silences": unexplained, "not_counted": uncounted, "missing": missing,
             "pass": not missing and all(e["pass"] for k in KINDS for e in items[k])}
 

@@ -8,9 +8,8 @@ A folder gives its records of the last 12 hours from the newest back to the last
 another boot of this host), and those that boot ended in the quarter hour before it, none from before the newest one's
 board or image; records given by name are read too.
 Run it on the truck's computer, whose clock dates its own records.
-What no record can show the person says here, in this one line:
+What no record can show the person says here:
 ``--power-cut-stopped``: I switched the main power off while the truck rolled, and saw the wheels stand.
-``--usb-pulled``: I pulled the USB cable while it rolled -- asked for only when the output says the record cannot tell.
 Exit 0 when all three stops were made and passed, 2 otherwise; the file is written either way."""
 
 from __future__ import annotations
@@ -144,9 +143,9 @@ def lines_of(check: dict) -> list:
     if "command_loss" in check["missing"]:
         for g in check["unexplained_silences"]:
             at = time.strftime("%H:%M:%S", time.localtime(g["wall"]))
-            out.append(f"  {at} 부터 {g['silent_s']:.1f} s 동안 보드 상태가 비었지만 USB 를 뽑은 것인지 기록이 빈 것인지 "
-                       + ("알 수 없고, 보드는 계속 무장이었습니다" if g["still_armed"] else
-                          "알 수 없습니다. 이때 뽑았으면 --usb-pulled 를 붙여 다시"))
+            out.append(f"  {at} 부터 {g['silent_s']:.1f} s 동안 보드 상태가 비었지만 "
+                       + ("보드는 계속 무장이었습니다" if g["still_armed"] else
+                          "보드가 명령이 끊겨 선 것이 아닙니다. STOP 이나 무장 버튼을 누르지 말고 선만 다시 뽑습니다"))
     return out
 
 
@@ -164,8 +163,6 @@ def main(argv=None) -> int:
     p.add_argument("--layer", type=Path, default=REPO / "config/real/obstacle_layer_real.yaml")
     p.add_argument("--power-cut-stopped", action="store_true",
                    help="the person: the main power was switched off while the truck rolled, and the wheels stood")
-    p.add_argument("--usb-pulled", action="store_true",
-                   help="the person: the USB cable was pulled while it rolled (where the record cannot tell)")
     a = p.parse_args(argv)
     import yaml
 
@@ -188,7 +185,7 @@ def main(argv=None) -> int:
         check = attended_stop.judge([read_rows(r) for r in records], mtimes=[lambda r=r: r.stat().st_mtime for r in records],
                                     here=here, radius_m=v.wheel_radius_m,
                                     counts_per_rev=v.counts_per_wheel_rev, stop_model=model,
-                                    usb_pulled=a.usb_pulled, power_cut_stopped=a.power_cut_stopped)
+                                    power_cut_stopped=a.power_cut_stopped)
     except (OSError, ValueError, KeyError) as err:
         print(f"확인할 수 없음: {UNREADABLE.get(str(err.args[0]) if err.args else '', err)}")
         return 2
