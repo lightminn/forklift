@@ -572,6 +572,17 @@ def test_each_mark_is_matched_by_the_id_its_press_named(tmp_path, settings):
         rsb.graph_points({k: v for k, v in forced.items() if k != "mark_3"}, settings.rear_offset_m, keys=tuple(tape))
 
 
+def test_a_survey_without_marks_builds_with_its_start_as_driven(tmp_path, settings):
+    """An autonomous survey from the start T (2026-12-22): no press, so nothing taped to fit to -- not a problem of the
+    record; the fit keeps the start and is not ok, a warning in the report. Some of the marks stay refused."""
+    folder = _survey(tmp_path, settings, buttons={"mark_1": None, "mark_2": None, "mark_3": None})
+    assert rsb.check_site(folder) == []
+    rc, fit = _fit(tmp_path, folder, settings, _first_report(folder, settings, (0.0, 0.0, 0.0)))
+    assert fit["problems"] == [] and not fit["ok"] and fit["why"] == "no_marks" and fit["marks"] == {}
+    assert fit["origin_rear"] == pytest.approx([0.0, 0.0, 0.0])
+    assert rsb.usable_fit(fit, (0.0, 0.0, 0.0))
+
+
 def test_the_fit_gives_the_start_for_the_second_mapping(tmp_path, settings):
     """Plan 2.2-6: a start set down 2 deg and 3 cm off -- the fit on the three marks returns that placement, ok within
     the operating start tolerance, and it is the rear-axle origin the second mapping starts the odometry from. The fit

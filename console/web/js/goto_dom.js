@@ -188,7 +188,8 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     }
     const modeButton = $("goto-pickmode");
     modeButton.setAttribute("aria-pressed", String(s.picking));
-    modeButton.textContent = !s.picking ? "지도 옮기기" : mode() === "show" ? "차 자리 찍기 (차 앞쪽으로 끌기)" : "찍기 (끌면 방향)";
+    modeButton.textContent = !s.picking ? "지금 끌면 지도가 움직임 · 누르면 찍기로"
+      : mode() === "show" ? "지금 끌면 차 자리 찍기 · 누르면 지도 옮기기로" : "지금 끌면 목표 찍기 · 누르면 지도 옮기기로";
     modeButton.hidden = !pickOpen(g()) && !mode();
   }
 

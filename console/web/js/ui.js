@@ -587,6 +587,10 @@ function renderSurvey(m, st) {
       + `${b.enabled ? "" : " disabled"}>${esc(b.label)}</button>`).join("");
   }
   $("survey-counts").textContent = card.counts;
+  const explorer = $("survey-explorer");
+  explorer.hidden = !card.explorer;
+  explorer.className = `notice ${card.explorer?.cls ?? ""}`;
+  explorer.textContent = card.explorer?.text ?? "";
   const lease = $("survey-lease");
   lease.hidden = !card.lease || card.buttons.length === 0;
   lease.textContent = card.lease ?? "";

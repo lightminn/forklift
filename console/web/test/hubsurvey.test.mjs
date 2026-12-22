@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { hubReplyText, hubRequest, hubView, surveyFlow } from "../js/hub.js";
+import { hubReplyText, hubRequest, hubView, surveyFlow, surveyVariant } from "../js/hub.js";
 import { surveyCard, surveyRequest } from "../js/survey.js";
 
 // drive to a spot PR-E (docs/plans/2026-12-22-drive-to-spot.md D7): the hub's survey -> map -> drive flow on the page
@@ -73,6 +73,13 @@ test("the running teleop variant is not the plain teleop: the plain mode can be 
   const ended = hubView(st({ teleop_variant: { kind: "drive" }, child: null,
                              last_exit: { mode: "teleop", code: 1, tail: ["x"] } }), { clientId: "me" });
   assert.deepEqual(ended.action.teleop, { kind: "drive" });
+});
+
+test("[조사 모드] with 자동 탐사: the hub is asked for the explorer too, and the bar says it", () => {
+  assert.deepEqual(surveyVariant(" room ", false), { kind: "survey", name: "room" });
+  const auto = surveyVariant("room", true);
+  assert.deepEqual(auto, { kind: "survey", name: "room", explore: true });
+  assert.equal(hubView(st({ teleop_variant: auto }), { clientId: "me" }).line, "원격조종 실행 중 · 조사 room (자동 탐사)");
 });
 
 test("the requests carry the variant and the folder", () => {

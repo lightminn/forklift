@@ -130,6 +130,7 @@ if ss -ltn | grep -q ":$PORT \|:$((PORT + 1)) "; then echo "port $PORT is taken"
 bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
 for _ in $(seq 90); do grep -q '{"survey": ' "$J/log/hub.log" && ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { echo "the hub did not stay up"; cat "$J/log/hub.log"; exit 1; }
+# the field sheet's explorer but for its path: 30 m, not the truck's 80, for the job's time limit
 (
   PYTHONPATH=$PP "$MOCK_DAY_PY" tools/live_console_probe.py --port "$PORT" --scenario explore --explore-handoff \
     --explore-inset-per-m 0.05 --explore-inset-max-m 0.6 --explore-path-m 30 --report "$W/explore.json" \

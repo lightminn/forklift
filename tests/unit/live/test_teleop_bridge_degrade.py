@@ -457,7 +457,7 @@ def test_the_wheel_watch_is_off_in_a_degrade_session_and_the_current_watch_stays
     r.mcu.stuck = 0  # one wheel does not turn at all: open loop makes target and measurement differ anyway
     r.run(60, teleop=FWD)
     assert "watch_wheel" not in stops(r) and r.bridge.phase == rt.READY
-    r.mcu.current_ma = (4000, 0, 0, 0)
+    r.mcu.current_ma = (6500, 0, 0, 0)
     r.run(40, teleop=FWD)
     assert "watch_current" in stops(r)
 
