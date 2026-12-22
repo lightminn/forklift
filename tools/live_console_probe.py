@@ -1849,6 +1849,19 @@ async def tour_scenario(p: Probe, args):
 T_REFERENCE_TRIES = 3
 
 
+def leg_outcome(leg_end, off_m: float, best_m: float, *, blocked_retreat: bool = False) -> str:
+    """What the explorer is told of a leg that ended ``leg_end``, ``off_m`` from its goal after ``best_m`` of it. A leg the
+    tracker gave up within 0.3 m of its goal arrived -- but not a retreat the permit held on occupied cells
+    (``blocked_retreat``): a retreat is short, and as an arrival what stopped it would not go into the next plan."""
+    gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
+    return ("look" if leg_end == "look_stop"
+            else "arrived" if leg_end == "arrived" or (gave_up and off_m <= 0.3 and not blocked_retreat)
+            # the map moved under the leg, or the path cap stopped it: no cluster failure
+            else "interrupted" if leg_end in ("correction", "path_budget")
+            else "interrupted" if gave_up and best_m >= 0.3
+            else "stalled" if gave_up else str(leg_end))
+
+
 def prefix_driven_m(poses, here, fallback_m: float) -> float:
     """How far along a backoff's straight ``poses`` the truck stands at ``here`` (a state placed in the plan's frame),
     after the stand's look: the farthest progress read while driving keeps what a later correction took back, and the
@@ -2648,12 +2661,8 @@ async def explore_scenario(p: Probe, args):
             # a leg stopped before it moved 0.3 m (a permit or a stall holding it) is a failure of that cluster, so the
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
-            outcome = ("look" if leg_end == "look_stop"
-                       else "arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
-                       # the map moved under the leg, or the path cap stopped it: no cluster failure
-                       else "interrupted" if leg_end in ("correction", "path_budget")
-                       else "interrupted" if gave_up and float(driver.best) >= 0.3
-                       else "stalled" if gave_up else str(leg_end))
+            outcome = leg_outcome(leg_end, off, float(driver.best),
+                                  blocked_retreat=stop_block is not None and bool((ex.pending or {}).get("retreat")))
             need_ = (ex.pending or {}).get("prefix_need_m")
             if (outcome == "arrived" and need_ is not None
                     and prefix_driven_m(d.plan.poses, here, float(driver.best)) < float(need_) - 0.02):
@@ -2662,7 +2671,7 @@ async def explore_scenario(p: Probe, args):
                 outcome = "stalled"
             rep["legs"][-1]["goal_off_m"] = off
             rep["legs"][-1]["outcome"] = outcome
-            ex.report(outcome)
+            ex.report(outcome, float(driver.best))
             if gave_up and outcome != "arrived" and stop_block is not None:
                 # the driver gave the leg up while the drive permit held it on occupied cells (PR-4d, plan 6.7 "재발 시
                 # 적용안"): the occupied region the permit grew round them goes into the next plans as a temporary

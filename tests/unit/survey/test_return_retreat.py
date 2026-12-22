@@ -144,15 +144,84 @@ def test_the_permit_stops_a_retreat_the_estimate_is_wrong_about(monkeypatch, box
     x = drive(ex, arc(20))[0]  # the estimate: 1.0 m from the start
     d = ex.decide((x, 0.0, 0.0), 0.0, 1.0)
     assert d.kind == "return" and d.plan.length_m > 0.9 and (np.asarray(d.plan.directions) == -1).all()
-    came, held = 0.0, 0
-    while came < d.plan.length_m and held < 100:  # two seconds held is a stop (one scan's unseen cell is not)
+    came, held, whys = 0.0, 0, []
+    for _ in range(3000):  # a minute
+        if came >= d.plan.length_m or held >= 100:  # two seconds held is a stop (one scan's unseen cell is not)
+            break
         lim, why = w.ask(-1)
         held = held + 1 if lim <= 0.0 else 0
+        whys = [*whys, str(why)] if held else []
         v = min(0.13, lim)
         w.step(1, speed=-v)
         came += v * 0.02
     rear_end = w.pose_x - FOOTPRINT.rear_m
     if box is None:
-        assert held == 0 and came >= d.plan.length_m, why
+        assert held == 0 and came >= d.plan.length_m, whys
     else:
+        # held by the box itself (its cells read occupied, the ones behind it unseen), with room left before it
         assert held == 100 and rear_end > box[1] + 0.05, (came, rear_end, why)
+        assert any("occupied" in r for r in whys) and all("occupied" in r or "unknown" in r for r in whys), set(whys)
+
+
+def test_a_retreat_stays_in_the_planners_bounds(monkeypatch):
+    # the match moved the truck 0.24 m toward the zone's edge: the way back, moved with it, leaves the inset at a point
+    # the zone itself still holds -- the permit does not know the zone
+    ex = explorer(monkeypatch, [NO_PATH], zone_inset_m=0.3)
+    way = [(x, 0.0, 0.0) for x in np.arange(6.5, 3.4, -0.05)]  # backed in from the far end: the way back leads there
+    here = drive(ex, way[:20])
+    moved = (here[0] + 0.24, 0.0, 0.0)
+    d = ex.decide(moved, 0.0, 2.0)
+    bound = ex.search_bounds(moved).x_max_m
+    assert bound < ZONE[1]
+    ends = [] if d.plan is None else [q[0] + FOOTPRINT.front_m for q in d.plan.poses]
+    assert d.kind == "wait" or max(ends) <= bound + 1e-6
+    assert ends == [] or max(ends) > bound - 0.1  # as far as the bounds go, no shorter
+
+
+def test_the_ways_length_going_up_and_down_costs_only_the_ups(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(v) for v in (12.0, 14.0, 13.0, 12.5, 9.0, 9.0)])
+    tries = []
+    for k in range(5):
+        assert ex.decide((4.0, 0.0, 0.0), float(k), 0.0).kind == "return"
+        ex.report("look")
+        tries.append(ex.return_tries)
+    assert tries == [0, 1, 1, 1, 1]
+    ex = explorer(monkeypatch, [_fake_plan(12.0 + 2.0 * (k % 2)) for k in range(40)])
+    for k in range(40):  # swinging for ever ends
+        if ex.decide((4.0, 0.0, 0.0), float(k), 0.0).kind == "done":
+            break
+        ex.report("look")
+    assert ex.end == "return_failed" and k <= 2 * ex.cfg.return_attempts
+
+
+def test_what_is_left_is_counted_from_where_the_leg_stopped(monkeypatch):
+    # 12 m, 3 m of it driven: 9 m left. The next plan is 11 m long and 3 m of it driven: 8 m, nearer
+    ex = explorer(monkeypatch, [_fake_plan(12.0), _fake_plan(11.0), _fake_plan(11.0)])
+    for left in (9.0, 8.0):
+        ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+        ex.report("look", 3.0)
+        assert ex.return_tries == 0 and ex.return_cut_m == left
+
+
+def test_the_last_stretch_under_a_step_is_no_correction(monkeypatch):
+    # 0.306 m driven, the newest trail point 4.6 cm back: the trail stays where it was, all of the way counts
+    ex = explorer(monkeypatch, [NO_PATH])
+    here = drive(ex, [(x, 0.0, 0.0) for x in (2.0, 2.052, 2.104, 2.156, 2.208, 2.260, 2.306)])
+    d = ex.decide(here, 0.0, 0.3)
+    assert ex.trail[0][0] == pytest.approx(2.0) and d.kind == "return" and d.plan.length_m == pytest.approx(0.306)
+
+
+def test_a_look_gain_of_nothing_is_refused():
+    with pytest.raises(ValueError, match="return_look_gain_m"):
+        Explorer(ZONE, (0.0, 0.0, 0.0), FOOTPRINT, PLANNER, ExploreConfig(return_look_gain_m=0.0))
+
+
+def test_a_retreat_the_permit_held_near_its_goal_is_no_arrival():
+    from live_console_probe import leg_outcome
+
+    for leg_end in ("replan", "tracker_failed:stall"):
+        assert leg_outcome(leg_end, 0.29, 0.06) == "arrived"  # as every other leg
+        assert leg_outcome(leg_end, 0.29, 0.06, blocked_retreat=True) == "stalled"
+        assert leg_outcome(leg_end, 0.29, 0.70, blocked_retreat=True) == "interrupted"
+    assert leg_outcome("arrived", 0.05, 1.0, blocked_retreat=True) == "arrived"
+    assert leg_outcome("look_stop", 2.0, 1.0) == "look" and leg_outcome("correction", 2.0, 0.0) == "interrupted"

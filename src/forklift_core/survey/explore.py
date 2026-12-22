@@ -329,6 +329,8 @@ class Explorer:
     def __init__(self, zone: tuple, start_rear: tuple, footprint: Footprint, planner: PlannerConfig,
                  config: ExploreConfig | None = None, home_rear: tuple | None = None):
         self.cfg = config or ExploreConfig()
+        if not self.cfg.return_look_gain_m > 0.0:
+            raise ValueError("return_look_gain_m must be > 0: a way home no shorter would be no attempt for ever")
         self.map = ExploreMap(zone, self.cfg)
         self.start = tuple(float(v) for v in start_rear)  # the handover pose (M3 on the real truck)
         self.home = self.start if home_rear is None else tuple(float(v) for v in home_rear)  # the start T
@@ -349,6 +351,7 @@ class Explorer:
         self.return_cut_m = math.inf  # the way home left when the last look stop cut a return leg
         self.return_retreats = 0
         self.trail: list = []  # the poses driven as the truck believes them, TRAIL_STEP_M apart, the newest last
+        self.trail_at: tuple | None = None  # where the truck last was, up to a step past the trail's newest
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
         # the permit's region round a stalled leg (PR-4d): in force from the next decision until the leg planned with
         # it ends (look stops and the backoff leg are steps of that leg), dropped by a decision that drives nothing
@@ -399,9 +402,10 @@ class Explorer:
         with): the way a return found by no plan backs out along. While it backs along it, the way behind is taken off
         the trail instead -- the next retreat goes on from there, not forward over this one."""
         q, t = tuple(float(v) for v in rear), self.trail
+        self.trail_at = q
         if self.pending is not None and self.pending.get("retreat"):
-            while len(t) > 1 and math.dist(q[:2], t[-2][:2]) <= math.dist(q[:2], t[-1][:2]):
-                t.pop()
+            while len(t) > 1 and math.dist(q[:2], t[-2][:2]) <= math.dist(t[-1][:2], t[-2][:2]):
+                t.pop()  # at it or past it: what stays is behind the truck
             return
         if t and math.dist(q[:2], t[-1][:2]) < TRAIL_STEP_M:
             return
@@ -511,8 +515,8 @@ class Explorer:
         if self.trail:
             # the trail hung on the pose believed now: the stand's match may have moved it, and what was driven keeps
             # the shape the odometry gave it
-            last = self.trail[-1]
-            self.trail = [from_site(to_site(q, last), tuple(rear)) for q in self.trail]
+            last, self.trail_at = self.trail_at, tuple(float(v) for v in rear)
+            self.trail = [from_site(to_site(q, last), self.trail_at) for q in self.trail]
         states = self.map.states()
         if self.mode == "explore" and (now_s >= self.cfg.time_budget_s or driven_m >= self.cfg.path_budget_m):
             self._event("budget", now_s=now_s, driven_m=driven_m)
@@ -697,16 +701,18 @@ class Explorer:
         """The way just driven, backwards, from ``rear``: up to ``return_retreat_m`` of it, as far as the outline keeps
         off what the map holds occupied (a cell not seen is no obstacle here: the truck came through it, and the permit
         judges the leg on live scans) and off the permit's region. None when that is under ``return_retreat_min_m`` or
-        the retreats are used up."""
+        the retreats are used up. In the planner's bounds, as every leg: the permit knows no zone edge."""
         cfg = self.cfg
-        if self.return_retreats >= cfg.return_retreats or len(self.trail) < 2:
+        if self.return_retreats >= cfg.return_retreats or not self.trail:
             return None
         grid = OccupancyGrid(self.map.x0, self.map.y0, cfg.resolution_m, (states == OCCUPIED) | self.map.soft)
-        checker = make_checker(self._held_now, self.footprint, Bounds(*self.map.zone), grid)
+        checker = make_checker(self._held_now, self.footprint, self.search_bounds(rear), grid)
         way, gears, total = [tuple(rear)], [], 0.0
-        for q in reversed(self.trail[:-1]):
+        for q in reversed(self.trail):
             p = way[-1]
             step = math.dist(p[:2], q[:2])
+            if step < 0.01:
+                continue
             if total + step > cfg.return_retreat_m + 1e-6 or not checker.free(q, 0.0):
                 break
             along = (q[0] - p[0]) * math.cos(p[2]) + (q[1] - p[1]) * math.sin(p[2])
@@ -732,9 +738,10 @@ class Explorer:
         kappa[0] = kappa[1]
         return PlanResult(True, "retreat", poses, gears, kappa, total, 0)
 
-    def report(self, outcome: str) -> None:
+    def report(self, outcome: str, driven_m: float = 0.0) -> None:
         """Close the last drive: ``arrived`` or a stall/permit stop reason (standing scans already observed); ``look``
-        is a leg cut short on purpose to look and match (PR-4c) -- neither a cluster's failure nor a return attempt."""
+        is a leg cut short on purpose to look and match (PR-4c) -- neither a cluster's failure nor a return attempt.
+        ``driven_m``: how far along the leg's plan the truck came."""
         p, self.pending = self.pending, None
         if not (outcome == "look" or (p is not None and p.get("prefix") and outcome == "arrived")):
             self._drop_region(f"leg:{outcome}")  # the leg planned round the region ended (PR-4d)
@@ -755,11 +762,13 @@ class Explorer:
         if outcome == "look" and p is not None and p["kind"] == "return":
             # the standing-look match's stop on the way home (PR-4c): the truck drove part of the return and stopped
             # to look -- a step home, not a failed attempt, as long as the way left is shorter than at the last one;
-            # the next decision plans the rest from the matched pose
+            # the next decision plans the rest from the matched pose. A stop farther off than the last costs its
+            # attempt and is what the next is held to, so a way that swings between two lengths still ends
             self.return_look_stops += 1
-            if p.get("left_m", math.inf) <= self.return_cut_m - self.cfg.return_look_gain_m:
+            left_m = float(p.get("left_m", math.inf)) - float(driven_m)
+            if left_m <= self.return_cut_m - self.cfg.return_look_gain_m:
                 self.return_tries = max(0, self.return_tries - 1)
-            self.return_cut_m = min(self.return_cut_m, p.get("left_m", math.inf))
+            self.return_cut_m = left_m
             self._event("look_stop", kind="return", stops=self.return_look_stops)
             return
         if p is None or p["kind"] != "goto":

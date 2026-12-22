@@ -163,7 +163,7 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
         true = tp[-1]
         look()
         legs += 1 if seg > 0 else 0
-        ex.report("look" if cut else "arrived")
+        ex.report("look" if cut else "arrived", seg)
     return ex, path, legs
 
 
