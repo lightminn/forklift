@@ -315,3 +315,17 @@ def test_the_30_s_are_the_stages_from_its_beginning():
     held(core, [(5.0 + 5 * k, 9.0 + 5 * k) for k in range(7)])  # 28 s, 32 in all
     with pytest.raises(Failed, match="SLAM position too old"):
         core.lift_and_timers(39.1, 0.01)
+
+
+def test_the_ramps_own_time_is_not_counted_while_held():
+    """Codex r2 P2-4: 4 s of the first 4.5 held is no ramp yet, so the reach time begins later."""
+    core, hooks, _ = make(lift=0.005)
+    core.ms.phase_started = 0.0
+    for k in range(42):
+        core.lift_stale_tick(k / 10, k < 40)
+    core.lift_and_timers(5.0, 0.01)
+    assert core._operator["motion_since"] is None  # 1 s to move so far
+    core.lift_and_timers(8.6, 0.01)
+    core.lift_and_timers(18.5, 0.01)
+    with pytest.raises(Failed, match="Lift did not reach its position"):
+        core.lift_and_timers(18.7, 0.01)

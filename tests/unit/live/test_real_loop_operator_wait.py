@@ -169,6 +169,27 @@ def test_the_raise_after_a_wait_is_not_counted_while_the_slam_holds_it():
     assert "operator_wait_lift_not_restored" in [w["kind"] for w in r.loop.warnings]
 
 
+def test_a_raise_held_again_keeps_only_the_time_it_could_move():
+    """Codex 2026-12-23 r2 P2-2: the time so far is read before the wait's own span covers it."""
+    r = carrying()
+    cut(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    seconds(r, 0.5)
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    seconds(r, 1.0)
+    r.slam.auto = False
+    run_until(r, lambda rec: r.loop._stale_wait is not None, 60)  # noqa: SLF001
+    seconds(r, 3.0)
+    r.slam.auto = True
+    run_until(r, lambda rec: r.loop._stale_wait is None, 60)  # noqa: SLF001
+    seconds(r, 1.0)
+    cut(r)
+    assert 1.5 < r.loop._lift_back["raised_s"] < 3.0  # noqa: SLF001
+
+
 def test_forks_going_down_in_the_lowering_are_no_warning():
     r = at("lower")
     cut(r)
