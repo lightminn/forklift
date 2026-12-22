@@ -422,6 +422,7 @@ export const REJECT = {
   goto_not_ready: "아직 넘길 수 없습니다 · 조종권은 그대로입니다",
   stale_snap: "화면에 보인 옮긴 자리가 바뀌었습니다 · 새 자리를 보고 다시 누르세요",
   wrong_map: "다른 지도의 이동 클라이언트입니다",
+  wrong_area: "이동 클라이언트가 읽은 이동 구역이 다릅니다 · [이동 모드]를 다시 누르세요",
   // the real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): the teleop bridge's recorder refusals
   survey_ended: "조사가 이미 끝났습니다 · 새 조사는 다리를 다시 띄워 시작하세요",
   explorer_attaching: "자동 탐사 준비 중입니다 · 준비되면 [조사 시작] 을 누르세요",

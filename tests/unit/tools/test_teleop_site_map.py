@@ -102,6 +102,37 @@ def test_the_drive_map_s_erased_places_reach_the_page_and_the_client(tmp_path):
     assert dotted.any() and not (dotted & ~dmap.erased).any()
 
 
+def test_the_page_s_map_is_of_the_bridge_s_drive_area_or_none(tmp_path):
+    """Codex area r1 P2: the mask gone after the bridge read it -- the picture would show another area."""
+    sys.path.insert(0, str(REPO / "tests/unit/survey"))
+    import drive_map_fixture as fx
+    import goto_drive as gd
+    import teleop_bridge as tb
+
+    from forklift_core.survey import drive_map_file as dmf
+
+    map_id = _bundle(tmp_path / "room_s1b1", np.zeros((160, 240), np.int8), (-3.0, -4.0, 0.0))
+    folder = fx.make_build(tmp_path, rep=fx.report(map_id), bundle=False, erased=[[(120, 0), (121, 0)]])
+    path = tmp_path / dmf.FILE
+    dmf.write_drive_map(dmf.judge_build(folder, 1, sm.read_bundle), path)
+    dmap = gd.load_drive_map(path, REAR)[0]
+    args = SimpleNamespace(no_site_map=False, map_bundle=str(tmp_path / "room_s1b1"), bundle_root=None,
+                           drive_map=str(path), drive_area=dmap.area_id)
+
+    def shown():
+        store, sites = MediaStore(), []
+        loader = tb.site_map_loader(args, fx.START, False, store, SimpleNamespace(attach_site=lambda s, _o: sites.append(s)))
+        loader.start()
+        loader.join(60.0)
+        return sites, loader.refused
+
+    sites, refused = shown()
+    assert len(sites) == 1 and refused is None
+    (folder / "b1" / "mask.json").unlink()
+    assert gd.load_drive_map(path, REAR)[0].area_id != dmap.area_id
+    assert shown() == ([], "drive_area")
+
+
 # ---------------------------------------------------------------------------------------------------- bundle
 def test_a_check_bundle_loads_with_its_label_start_and_declaration(tmp_path):
     map_id = _bundle(tmp_path / "b")

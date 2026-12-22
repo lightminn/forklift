@@ -81,6 +81,54 @@ def test_without_the_builds_own_mask_it_is_the_survey_zone_with_a_warning(tmp_pa
     assert dmf.drive_area(meta, tmp_path / dmf.FILE, DATA, ORIGIN, RES) == (tuple(fx.ZONE), None)
 
 
+def test_a_cell_the_build_emptied_past_its_mask_is_blocked(tmp_path):
+    """Codex area r1 P1: the beams are chosen with the mask's chain and mapped with the final graph, and a supplement
+    clears what no mask names -- the erase check's own cells of the final grid say where."""
+    out, inside = at(7.02, 2.01), at(1.0, 0.0)
+    r, (_zone, erased), *_ = area(tmp_path, erased=[BLOB], removed=[out, inside])
+    assert erased[out] and erased[at(6.0, 0.0)] and erased.sum() == 1 + area_of_blob(tmp_path)
+    assert not erased[inside]  # the survey zone stays as the map has it
+    assert r["warnings"] == []
+
+
+def area_of_blob(tmp_path):
+    return area(tmp_path / "blob", erased=[BLOB])[1][1].sum()
+
+
+@pytest.mark.parametrize("removed", [None, [("a", 1)]])
+def test_a_build_that_does_not_say_what_it_emptied_has_its_mask_grown_and_the_whole_map_with_a_warning(tmp_path, removed):
+    r, (zone, erased), *_ = area(tmp_path, erased=[BLOB], removed=removed)
+    assert r["drivable"] and [w["what"] for w in r["warnings"]] == [dmf.AREA_MARGIN]
+    assert zone == pytest.approx((-3.02, 8.98, -4.01, 3.99))
+    assert erased[at(5.8, 0.0)] and erased[at(6.0, 0.2)] and not erased[at(5.7, 0.0)]  # 0.10 m more each way
+
+
+def test_a_build_from_before_with_nothing_masked_has_nothing_to_grow(tmp_path):
+    r, (zone, erased), *_ = area(tmp_path, removed=None)
+    assert r["warnings"] == [] and zone[1] == pytest.approx(8.98) and not erased.any()
+
+
+def test_where_a_supplement_of_a_build_from_before_could_clear_is_blocked(tmp_path):
+    """The main map's suspects and their neighbours, and what the supplement cleared besides, are in its report."""
+    rep = fx.report()
+    x, y = ORIGIN[0] + 200 * RES, ORIGIN[1] + 120 * RES  # a Karto cell's centre: cell (120, 200)
+    rep["erase"].update(suspects_before=[{"cells": [[x, y]]}], supplement_cleared_other=[[x, y - 1.0]])
+    _r, (_zone, erased), *_ = area(tmp_path, rep=rep, removed=None)
+    assert erased[119:122, 199:202].all() and erased[100, 200] and not erased[110, 200]
+
+
+def test_the_area_has_one_id_and_any_other_area_another(tmp_path):
+    _r, (zone, erased), *_ = area(tmp_path, erased=[BLOB])
+    m = goto.DriveMap(DATA, ORIGIN, RES, zone, fx.MAP, erased)
+    assert m.area_id == dmf.area_id(fx.MAP, zone, erased) == goto.DriveMap(DATA, ORIGIN, RES, zone, fx.MAP, erased).area_id
+    more = erased.copy()
+    more[0, 0] = True
+    others = [goto.DriveMap(DATA, ORIGIN, RES, tuple(fx.ZONE), fx.MAP), goto.DriveMap(DATA, ORIGIN, RES, zone, fx.MAP),
+              goto.DriveMap(DATA, ORIGIN, RES, zone, fx.MAP, more), goto.DriveMap(DATA, ORIGIN, RES, zone, "b", erased),
+              goto.DriveMap(DATA, ORIGIN, RES, zone, fx.MAP, np.zeros_like(erased))]
+    assert len({m.area_id, *(o.area_id for o in others)}) == 6
+
+
 def _dmap(tmp_path, blob=BLOB):
     _r, (zone, erased), *_ = area(tmp_path, erased=[blob])
     return goto.DriveMap(DATA, ORIGIN, RES, zone, fx.MAP, erased)

@@ -41,9 +41,11 @@ def report(map_id: str = MAP, **over) -> dict:
 
 
 def make_build(root: Path, name: str = "room_s1", k: int = 1, *, rep: dict | None = None, end=END,
-               end_problems=None, bundle: bool = True, erased=((),)) -> Path:
+               end_problems=None, bundle: bool = True, erased=((),), removed=()) -> Path:
     """The survey folder ``root/name`` with build ``k`` done; returns the folder. ``erased``: the (i, j) site cells
-    the build's mask took out, a list for each of its chains (none by default), None for a build that left no mask."""
+    the build's mask took out, a list for each of its chains (none by default), None for a build that left no mask.
+    ``removed``: the (row, col) cells of the final grid the erase check found emptied, None for a build from before it
+    wrote them."""
     folder = root / name
     (folder / f"b{k}" / "final").mkdir(parents=True, exist_ok=True)
     final = {"bundle_written": True, "drive": {"end_problems": end_problems or []},
@@ -52,7 +54,7 @@ def make_build(root: Path, name: str = "room_s1", k: int = 1, *, rep: dict | Non
     (folder / f"b{k}" / "final" / "build_report.json").write_bytes(final_raw)
     r = report() if rep is None else rep
     if erased is not None:
-        write_mask(folder, k, r, erased)
+        write_mask(folder, k, r, erased, removed)
     r.setdefault("final_build_sha256", hashlib.sha256(final_raw).hexdigest())
     (folder / f"site_survey_b{k}.json").write_text(json.dumps(r, indent=1))
     if bundle:
@@ -62,14 +64,17 @@ def make_build(root: Path, name: str = "room_s1", k: int = 1, *, rep: dict | Non
     return folder
 
 
-def write_mask(folder: Path, k: int, rep: dict, erased) -> None:
-    """``b<k>/mask.json`` with the site cells ``erased`` of each chain, bound by the report ``rep``."""
+def write_mask(folder: Path, k: int, rep: dict, erased, removed=()) -> None:
+    """``b<k>/mask.json`` with the site cells ``erased`` of each chain, bound by the report ``rep``, and what the
+    erase check says was emptied (``make_build``'s ``removed``)."""
     raw = json.dumps({"kind": "survey_mask/1", "build": k, "res": 0.05, "zone": list(rep["zone"]),
                       "dilated": {f"c{n}": [list(c) for c in cells] for n, cells in enumerate(erased)},
                       "empty": not any(erased)}).encode()
     (Path(folder) / f"b{k}").mkdir(exist_ok=True)
     (Path(folder) / f"b{k}" / "mask.json").write_bytes(raw)
     rep["erase"]["evidence"]["mask_sha256"] = hashlib.sha256(raw).hexdigest()
+    if removed is not None:
+        rep["erase"]["removed"] = [list(c) for c in removed]
 
 
 def read_bundle(folder):

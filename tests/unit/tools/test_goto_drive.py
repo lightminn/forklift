@@ -390,6 +390,7 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
     assert [p[1] for p in c.said["candidates"]] == pytest.approx([0.0, 4.0], abs=0.05)
     from forklift_core.live.goto_session import GotoSession
 
+    assert c.said["map_id"] == "s" and c.said["area_id"] == c.dmap.area_id  # what the bridge holds against its own
     bridge = GotoSession(map_id="s", zone=(-2, 4, -1.8, 5.8), child_token="t")
     assert bridge._localize(json.loads(json.dumps(c.said))) == (None, {})  # as it reads the client's report
     assert bridge.undecided() and bridge.view()["localize"]["look"]["status"] == "accepted"

@@ -236,17 +236,21 @@ def _site_map(map_id, data, origin, res, *, registration_id, start_pose, label, 
                    png=encode_png(data, erased), label=label, source=source)
 
 
-def load_check(folder, start_pose, drive_map=None) -> SiteMap:
+def load_check(folder, start_pose, drive_map=None, area=None) -> SiteMap:
     """A bundle named for a format/display check (``--map-bundle`` / ``--map-start``): not the site's map.
-    ``drive_map``: the drive_map/1 file it came from (drive to a spot), whose erased places are drawn."""
+    ``drive_map``: the drive_map/1 file it came from (drive to a spot), whose erased places are drawn;
+    ``area``: the bridge's own ``DriveMap.area_id`` of it -- a picture of another area is refused."""
     map_id, data, origin, res = read_bundle(folder)
     erased = None
     if drive_map is not None:
-        from forklift_core.survey.drive_map_file import drive_area
+        from forklift_core.survey.drive_map_file import area_id, drive_area
 
         meta = json.loads(Path(drive_map).read_text(encoding="utf-8"))
+        zone = ()
         if meta.get("map_id") == map_id:
-            erased = drive_area(meta, drive_map, data, origin, res)[1]
+            zone, erased = drive_area(meta, drive_map, data, origin, res)
+        if area is not None and area_id(map_id, zone, erased) != area:
+            raise SiteMapRefused("drive_area")
     return _site_map(map_id, data, origin, res, registration_id=None, start_pose=start_pose, label=LABEL_CHECK,
                      source="check", erased=erased)
 
@@ -376,13 +380,15 @@ CHILD_TIMEOUT_S = 120.0
 REPO = Path(__file__).resolve().parents[1]
 
 
-def child_argv(*, vehicle, bundle_root=None, check_folder=None, check_start=None, drive_map=None) -> list:
+def child_argv(*, vehicle, bundle_root=None, check_folder=None, check_start=None, drive_map=None,
+               drive_area=None) -> list:
     """The child's arguments, each ``--name=value`` in one word: a start like ``-1.75,0,0`` is never read as an option
     (Codex impl r4 P2-1)."""
     argv = [f"--vehicle={vehicle}"]
     if check_folder is not None:
         return argv + [f"--check={check_folder}", "--start=" + ",".join(repr(float(v)) for v in check_start),
-                       *([] if drive_map is None else [f"--drive-map={drive_map}"])]
+                       *([] if drive_map is None else [f"--drive-map={drive_map}"]),
+                       *([] if drive_area is None else [f"--drive-area={drive_area}"])]
     return argv + [f"--site={bundle_root}"]
 
 
@@ -472,10 +478,11 @@ def main(argv=None) -> int:
     ap.add_argument("--check")
     ap.add_argument("--start")
     ap.add_argument("--drive-map")
+    ap.add_argument("--drive-area")
     args = ap.parse_args(argv)
     try:
         if args.check is not None:
-            site = load_check(args.check, [float(v) for v in str(args.start).split(",")], args.drive_map)
+            site = load_check(args.check, [float(v) for v in str(args.start).split(",")], args.drive_map, args.drive_area)
         else:
             site = load_site(args.site)
         offset = rear_offset_from(args.vehicle)

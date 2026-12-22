@@ -786,7 +786,7 @@ class GotoClient:
         s = self.state()
         pose = self.belief.pose(s)
         st = "none" if not self.localized else "accepted" if pose is not None else "lost"
-        fields = {"map_id": self.dmap.map_id, "status": st, "pose": None if pose is None else [float(v) for v in pose],
+        fields = {"map_id": self.dmap.map_id, "area_id": self.dmap.area_id, "status": st, "pose": None if pose is None else [float(v) for v in pose],
                   "in_zone": bool(pose is not None and self.in_zone(pose)),
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
         fields["look"], fields["taken"] = self.last_look(), self.place_id
@@ -1253,7 +1253,7 @@ def main(argv=None) -> int:
     dmap, seeds, _meta = load_drive_map(args.drive_map, teleop_site_map.rear_offset_from(args.vehicle))
     if args.here is not None:
         seeds = here_seed(args.here, dmap.map_id) + seeds
-    report: dict = {"tool": "goto_drive.py", "map_id": dmap.map_id}
+    report: dict = {"tool": "goto_drive.py", "map_id": dmap.map_id, "area_id": dmap.area_id}
     p = Probe(args.port, report)
     p.client_id = f"goto-{os.getpid()}"
     client = GotoClient(p, args, dmap, seeds, sl.load(args.steer_link), load_real_vehicle(args.vehicle))

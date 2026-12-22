@@ -425,3 +425,20 @@ test("a map with erased places says what the dots are, before a drive and where 
   assert.ok(!dots(gotoCard(view({ erased: 0 }), { hasLease: true })));
   assert.ok(!dots(gotoCard(view(), { hasLease: true }))); // an older bridge
 });
+
+test("without the record of what was erased the page says the zone is all there is", () => {
+  const zoned = (c) => c.lines.some((l) => l.includes("현장 기록의 구역 안에서만"));
+  assert.ok(zoned(gotoCard(view({ erased: null }), { hasLease: true })));
+  assert.ok(!zoned(gotoCard(view({ erased: 0 }), { hasLease: true })));
+  assert.ok(!zoned(gotoCard(view(), { hasLease: true }))); // an older bridge
+});
+
+test("a client that read another map or drive area: why nothing can start and what to do, no buttons", () => {
+  for (const refused of ["wrong_map", "wrong_area"]) {
+    const c = gotoCard(view({ child: false, ready: false, localize: null, refused }), { hasLease: true, pick: { xy: [1, 1], yaw: null } });
+    assert.equal(c.chip[0], "crit");
+    assert.match(c.top, /이동 모드.*다시/);
+    assert.deepEqual(c.buttons, []);
+  }
+  assert.ok(gotoCard(view({ refused: null }), { hasLease: true }).buttons.length > 0);
+});

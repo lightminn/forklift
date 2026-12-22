@@ -21,6 +21,7 @@ from forklift_core.planning.hybrid_astar import (
     PlanResult,
     plan_hybrid_astar,
 )
+from forklift_core.survey.drive_map_file import area_id
 
 OCCUPIED_MIN = 50  # a bundle cell at or above this is a wall (the grid holds -1 unknown, 0..100)
 ARRIVE_M = 0.15  # plan D4: the arrival tolerance
@@ -76,6 +77,11 @@ class DriveMap:
         rows, cols = np.nonzero(np.asarray(self.data) >= OCCUPIED_MIN)
         r = float(self.resolution_m)
         return np.column_stack((self.origin[0] + (cols + 0.5) * r, self.origin[1] + (rows + 0.5) * r))
+
+    @property
+    def area_id(self) -> str:
+        """The map, its zone and its erased cells as one id (``drive_map_file.area_id``)."""
+        return area_id(self.map_id, self.zone, self.erased)
 
     def grid(self) -> OccupancyGrid:
         """The planner's cells: walls, unknown, erased and everything outside the zone blocked (plan D4: the planner's

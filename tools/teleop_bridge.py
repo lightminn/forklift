@@ -1945,7 +1945,8 @@ def site_map_loader(args, map_start, surveying: bool, store, media):
         return None
     if args.map_bundle is not None:
         argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start,
-                                           drive_map=getattr(args, "drive_map", None))
+                                           drive_map=getattr(args, "drive_map", None),
+                                           drive_area=getattr(args, "drive_area", None))
     elif args.bundle_root:
         argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, bundle_root=args.bundle_root)
     else:
@@ -2071,6 +2072,7 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
         args.map_bundle = drive_meta["bundle"]
         args.map_start = ",".join(repr(v) for v in drive_meta["start_pose"])
+        args.drive_area = drive_dmap.area_id  # what the page's picture must be of (its loader reads the files again)
     if (args.map_bundle is None) != (args.map_start is None):
         print("--map-bundle and --map-start go together", file=sys.stderr)
         return 2
@@ -2322,7 +2324,8 @@ def _main(argv, stop_asked: dict) -> int:
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None,
                         goto=None if drive_meta is None else GotoSession(
                             map_id=drive_meta["map_id"], zone=drive_dmap.zone, child_token=goto_token,
-                            erased=0 if drive_dmap.erased is None else int(drive_dmap.erased.sum())))
+                            erased=None if drive_dmap.erased is None else int(drive_dmap.erased.sum()),
+                            area_id=drive_dmap.area_id))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None, dmap=drive_dmap)

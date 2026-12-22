@@ -240,7 +240,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     permit = bscan_t.bs.ScanPermit(feed, mount=MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
     feed.permit = permit
-    goto = GotoSession(map_id=map_id, zone=dmap.zone, child_token=TOKEN)
+    goto = GotoSession(map_id=map_id, zone=dmap.zone, child_token=TOKEN, area_id=dmap.area_id)
     stuck = [] if friction is None else ["--steer-friction", friction, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
     r = run("--steer-link", link.model_arg(), *stuck, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
@@ -257,7 +257,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
         import teleop_bridge
 
         loader = teleop_bridge.site_map_loader(
-            SimpleNamespace(no_site_map=False, map_bundle=str(base / "bundle"), bundle_root=None, drive_map=str(drive_map)),
+            SimpleNamespace(no_site_map=False, map_bundle=str(base / "bundle"), bundle_root=None, drive_map=str(drive_map),
+                            drive_area=dmap.area_id),
             base_from_rear((0.0, 0.0, 0.0), off), False, store, media)
         loader.start()
     server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True),
@@ -513,15 +514,16 @@ def test_a_goal_past_the_site_records_zone_and_beside_an_erased_place(run, tmp_p
     """docs/plans/2026-12-22-drive-area-whole-map.md: the record's zone ends 1.6 m ahead, the click is 3 m ahead, and
     the build erased something where its fork tips would stand (nothing is there now: the LiDAR sees free floor)."""
     gone = [(i, j) for i in range(84, 89) for j in range(-2, 3)]  # 4.2-4.4 m ahead, 0.25 m wide
+    place = (4.175, 4.425, -0.125, 0.125)
     a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, real=True, zone=(-1.5, 1.6, -1.0, 1.0), erased=[gone])
     ended, snap = (a["page"].get("view") or {}).get("ended"), a["page"]["snap"]
     told = {"ended": ended, "snap": snap, "truth": a["truth"], "timing": a["timing"]}
     print(json.dumps(told, default=str))
     assert not a["mcu_stops"] and not [rec["stop"] for rec in a["r"].recs if rec.get("stop")], told
-    assert snap["pose"][0] > 1.6 and _touched([(0.0, snap["pose"])], [(4.175, 4.425, -0.125, 0.125)]) is None, told
+    assert snap["pose"][0] > 1.6 and _touched([(0.0, snap["pose"])], [place]) is None, told
     assert ended and ended["end"] == "arrived", told
     assert math.hypot(a["truth"][0] - snap["pose"][0], a["truth"][1] - snap["pose"][1]) <= 0.15, told
-    assert _touched(a["truth_path"]) is None, told
+    assert _touched(a["truth_path"], [*boxes(), place]) is None, told  # nor on the way there
 
 
 @pytest.mark.parametrize("view", ["round", "measured"])

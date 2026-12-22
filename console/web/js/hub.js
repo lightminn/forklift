@@ -263,7 +263,8 @@ const FIX_KO = { rebuild: "다시 만들기", resurvey: "다시 조사", restore
 const WARN_KO = { fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "현장 검사 벗어남",
                   l4_failed: "시작 위치 확인(L4) 실패", l4_unjudged: "시작 위치 확인(L4) 판정 없음",
                   erase_not_passed: "사람 지우기 검사 미통과",
-                  drive_area_zone_only: "지운 물건의 기록이 없어 현장 기록의 구역 안에서만 이동" };
+                  drive_area_zone_only: "지운 물건의 기록이 없어 현장 기록의 구역 안에서만 이동",
+                  drive_area_margin: "지운 자리를 정확히 몰라 둘레 10 cm 더 막음 · 지도를 다시 만들면 정확해짐" };
 
 function variantText(v) {
   if (!v) return "";
