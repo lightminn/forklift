@@ -1,6 +1,7 @@
 import json,sys,collections as c
 r=[json.loads(l[5:]) for l in open(sys.argv[1]) if l.startswith('CASE ')]
-q=lambda v,p: sorted(v)[min(len(v)-1,int(p*len(v)))] if v else None
+import statistics
+q=lambda v,p: None if not v else statistics.median(v) if p==.5 else sorted(v)[min(len(v)-1,int(p*len(v)))]
 for m in ('rigid','before','after'):
     x=[a for a in r if a['mode']==m]
     if not x: continue
