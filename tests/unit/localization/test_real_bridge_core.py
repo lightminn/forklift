@@ -13,6 +13,7 @@ from forklift_core.localization import real_bridge_core, slam_link, slam_map
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization.real_bridge_core import (
     EDGE_MIN_NORMAL_EIG,
+    LOAD_S,
     RESEND_S,
     WARMUP_S,
     BridgeCore,
@@ -93,6 +94,8 @@ def bootstrap(core, io, k, pose_given, pose_true=None, *, with_map=True, map_gri
     """Seven start scans of the scene at ``pose_true``; slam_toolbox answers 1, 5, 6, 7 at ``pose_given``.
     ``scan_of(sid, stamp_ns)``: the scans instead of ``GRID``'s at ``pose_true``."""
     pose_true = pose_given if pose_true is None else pose_true
+    if with_map:
+        core.on_map(k, map_grid)  # slam_toolbox shows the graph it read as soon as it is active, before any scan
     core.on_instance_ready(k)
     for i in range(1, 8):
         io.ns += 50 * MS
@@ -100,8 +103,6 @@ def bootstrap(core, io, k, pose_given, pose_true=None, *, with_map=True, map_gri
         core.on_frame(rl.RealScan(scan, io.ns))
         if i in (1, 5, 6, 7):
             core.on_pose(k, io.ns, pose_given)
-            if i == 1 and with_map:
-                core.on_map(k, map_grid)
         else:
             io.ns += int(WARMUP_S * 1e9)
             core.tick()
@@ -380,35 +381,149 @@ def test_endpoints_further_out_or_past_the_other_edges_are_not_walls(walls, far)
     assert io.states()[-1] == (1, "not_localized") and not core.closed
 
 
-def test_a_map_after_the_last_pose_is_waited_for_within_the_deadline():
-    """Codex 7c-1a round 1 P2-1: the 7th /pose before the /map -- the check waits for it."""
+def started(deadline_ms=21_000):
     io = IO()
     core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
-    core.on_frame(hello())
-    bootstrap(core, io, 1, A, with_map=False)
-    assert io.states()[-1] == (1, "ready_for_scans") and not core.closed
-    io.ns += 50 * MS
+    core.on_frame(hello(deadline_ms=deadline_ms))
+    return io, core
+
+
+def wait(core, io, seconds):
+    for _ in range(int(round(seconds / 0.05))):
+        io.ns += 50 * MS
+        core.tick()
+
+
+def test_no_scan_goes_in_before_the_loaded_graph_was_seen():
+    """slam_toolbox shows a /map before any scan only of a graph it read (ws1 31873): the scans wait for it."""
+    io, core = started()
+    core.on_instance_ready(1)
+    assert io.states() == [(1, "seeding")] and core.wants_map(1)
+    wait(core, io, LOAD_S - 0.5)
+    assert io.states() == [(1, "seeding")] and io.stopped == []
     core.on_map(1, GRID)
-    assert io.states()[-1] == (1, "ready")
+    assert io.states()[-1] == (1, "ready_for_scans") and not core.wants_map(1)
 
 
-def test_no_map_by_the_deadline_is_no_end_state():
-    io = IO()
-    core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
-    core.on_frame(hello(deadline_ms=3_000))
-    bootstrap(core, io, 1, A, with_map=False)
-    io.ns = 3_001 * MS
+def test_a_graph_not_loaded_is_loaded_once_more_and_then_goes_on():
+    io, core = started()
+    core.on_instance_ready(1)
+    wait(core, io, LOAD_S + 0.1)
+    assert io.stopped == [1] and io.started == [(1, A), (2, A)] and not core.closed
+    core.on_map(1, GRID)  # the first instance's: nothing
+    assert core.wants_map(2)
+    bootstrap(core, io, 2, A)
+    assert io.states() == [(1, "seeding"), (1, "ready_for_scans"), (1, "ready")]
+    assert core.failures[-1]["k"] == 1 and slam_map.NOT_LOADED in core.failures[-1]["why"]
+
+
+def test_a_graph_not_loaded_twice_is_a_fault():
+    io, core = started()
+    core.on_instance_ready(1)
+    wait(core, io, LOAD_S + 0.1)
+    core.on_instance_ready(2)
+    wait(core, io, LOAD_S + 0.1)
+    assert core.closed and io.states()[-1] == (1, "fault") and len(io.started) == 2
+    assert io.frames[-1].reason.startswith(slam_map.NOT_LOADED) and "0.000" in io.frames[-1].reason
+
+
+def test_an_empty_map_is_no_loaded_graph():
+    io, core = started()
+    core.on_map(1, slam_map.Grid(np.zeros((100, 100), np.int8), (0.0, 0.0, 0.0), RES))
+    core.on_instance_ready(1)
+    assert io.states() == [(1, "seeding")]
+    wait(core, io, LOAD_S + 0.1)
+    assert io.stopped == [1]
+
+
+def test_a_retry_that_does_not_stop_is_a_fault_and_a_cancel_voids_a_loading_seed():
+    io, core = started()
+    io.stop_ok = False
+    core.on_instance_ready(1)
+    wait(core, io, LOAD_S + 0.1)
+    assert core.closed and "stopped" in io.frames[-1].reason
+    io, core = ready_core()
+    core.on_frame(rl.Seed(5, 2, B, (0.0, 0.0, 0.0), 1, io.ns + 20_000 * MS))
+    core.on_instance_ready(2)
+    core.on_frame(rl.Cancel(5, "boot_changed"))
+    assert io.states()[-1] == (5, "void")
+    wait(core, io, 2 * LOAD_S)
+    assert not core.closed and len(io.started) == 2
+
+
+def loading_seed(deadline_ms=20_000):
+    io, core = ready_core()
+    core.on_frame(rl.Seed(5, 2, B, (0.0, 0.0, 0.0), 1, io.ns + deadline_ms * MS))
+    core.on_instance_ready(2)
+    return io, core
+
+
+def test_a_cancel_that_came_while_the_instance_was_stopped_is_taken_before_the_next_one_starts():
+    """Codex: stopping takes up to a few seconds; a cancel read only after another start waits for two stops."""
+    io, core = loading_seed()
+    io.ns += int((LOAD_S + 0.1) * 1e9)
     core.tick()
-    core.on_map(1, GRID)
-    assert io.states()[-1] == (1, "ready_for_scans") and core.cur["phase"] == "expired"
+    assert io.stopped == [1, 2] and len(io.started) == 2
+    core.on_frame(rl.Cancel(5, "deadline"))  # the socket is read before the next tick
+    assert io.states()[-1] == (5, "void") and io.stopped == [1, 2]
+    core.tick()
+    assert len(io.started) == 2 and not core.closed
 
 
-def test_a_thin_map_is_a_fault():
-    io = IO()
-    core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
-    core.on_frame(hello())
-    bootstrap(core, io, 1, A, map_grid=slam_map.Grid(np.zeros((100, 100), np.int8), (0.0, 0.0, 0.0), RES))
-    assert io.states()[-1][1] == "fault" and "NOT_LOADED" in io.frames[-1].reason.upper()
+def test_a_late_map_of_the_stopped_instance_is_not_the_next_ones():
+    """Codex round 2: a callback that waited for the lock while its instance was stopped."""
+    io, core = loading_seed()
+    io.ns += int((LOAD_S + 0.1) * 1e9)
+    core.tick()
+    assert not core.wants_map(2)
+    core.on_map(2, GRID)
+    core.tick()
+    assert len(io.started) == 3 and core.k == 3
+    core.on_instance_ready(3)
+    core.tick()
+    assert core.cur["phase"] == "loading"  # no scan before its own map
+    core.on_map(3, GRID)
+    core.tick()
+    assert core.cur["phase"] == "bootstrap"
+
+
+def test_a_deadline_passed_while_the_instance_was_stopped_starts_no_other():
+    io, core = loading_seed(deadline_ms=4_000)
+    io.ns += int((LOAD_S + 0.1) * 1e9)
+    core.tick()
+    io.ns += 1_000 * MS
+    core.tick()
+    assert len(io.started) == 2 and core.cur["phase"] == "expired" and not core.closed
+    core.on_frame(rl.Cancel(5, "deadline"))
+    assert io.states()[-1] == (5, "void")
+
+
+def test_a_seed_between_the_two_loads_is_a_protocol_fault():
+    io, core = loading_seed()
+    io.ns += int((LOAD_S + 0.1) * 1e9)
+    core.tick()
+    core.on_frame(rl.Seed(6, 3, A, (0.0, 0.0, 0.0), 1, io.ns + 20_000 * MS))
+    assert core.closed
+
+
+def test_no_load_is_tried_again_past_the_deadline():
+    io, core = started(deadline_ms=2_000)
+    core.on_instance_ready(1)
+    wait(core, io, LOAD_S + 0.1)
+    assert core.cur["phase"] == "expired" and len(io.started) == 1 and io.states() == [(1, "seeding")]
+
+
+def test_a_loaded_graph_that_shows_less_of_the_survey_goes_on_and_says_how_much():
+    data = GRID.data.copy()
+    data[0, :40] = 0
+    thin = slam_map.Grid(data, GRID.origin, RES)
+    io, core = started()
+    bootstrap(core, io, 1, A, map_grid=thin)
+    share = slam_map.map_coverage(GRID, thin)
+    assert io.states()[-1] == (1, "ready") and share < slam_map.MAP_LOADED_MIN
+    assert f"{share:.3f}" in io.frames[-1].reason
+    io, core = ready_core()
+    assert next(f for f in io.frames if isinstance(f, rl.State) and f.kind == "ready").reason is None
 
 
 def test_no_end_state_past_the_deadline():
@@ -470,6 +585,7 @@ def test_a_cancel_with_a_scan_in_flight_voids_the_seed_and_late_messages_change_
     """Start scan 5 sent, cancelled before its /pose: void, the slot free, the late /pose only counted."""
     io, core = ready_core()
     core.on_frame(rl.Seed(5, 2, B, (0.0, 0.0, 0.0), 1, io.ns + 20_000 * MS))
+    core.on_map(2, GRID)
     core.on_instance_ready(2)
     for i in range(1, 6):
         io.ns += 50 * MS
@@ -572,6 +688,7 @@ def test_a_start_scan_is_never_sent_twice():
     io = IO()
     core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
     core.on_frame(hello())
+    core.on_map(1, GRID)
     core.on_instance_ready(1)
     stamp = unanswered(core, io, sid=1)
     assert io.published == [(1, 1, stamp)]
@@ -610,13 +727,13 @@ def test_the_deadline_is_read_again_after_the_map_check(monkeypatch):
     io = IO()
     core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
     core.on_frame(hello())
-    real = core_mod.slam_map.map_coverage
+    real = core_mod.slam_map.localized
 
-    def slow(a, b):
+    def slow(*a):
         io.ns = core.cur["deadline_ns"] + MS
-        return real(a, b)
+        return real(*a)
 
-    monkeypatch.setattr(core_mod.slam_map, "map_coverage", slow)
+    monkeypatch.setattr(core_mod.slam_map, "localized", slow)
     bootstrap(core, io, 1, A)
     assert io.states()[-1] == (1, "ready_for_scans") and core.cur["phase"] == "expired"
 
@@ -624,6 +741,7 @@ def test_the_deadline_is_read_again_after_the_map_check(monkeypatch):
 def test_a_seed_after_an_expired_start_check_is_refused_but_its_cancel_voids_it():
     io, core = ready_core()
     core.on_frame(rl.Seed(5, 2, B, (0.0, 0.0, 0.0), 1, io.ns + 2_000 * MS))
+    core.on_map(2, GRID)
     core.on_instance_ready(2)
     io.ns += 3_000 * MS
     for i in range(1, 8):
@@ -631,8 +749,6 @@ def test_a_seed_after_an_expired_start_check_is_refused_but_its_cancel_voids_it(
         core.on_frame(rl.RealScan(scan_at(200 + i, B, io.ns), io.ns))
         if i in (1, 5, 6, 7):
             core.on_pose(2, io.ns, B)
-            if i == 1:
-                core.on_map(2, GRID)
         else:
             io.ns += int(WARMUP_S * 1e9)
             core.tick()

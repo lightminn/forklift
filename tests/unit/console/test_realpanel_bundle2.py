@@ -35,6 +35,8 @@ out.warn = P.runWarningRows(st({warnings: [
    line: "precondition:C9:s10_speed:unset"},
   {kind: "precondition_unmeasured", precondition: "C5", file: "record", key: "scan_coverage",
    line: "precondition:C5:scan_coverage:map_id"}]}));
+out.map = P.runWarningRows(st({warnings: [{kind: "slam_map_differs",
+  detail: "slam_map_differs: the loaded map shows 0.938 of the survey's occupied cells"}]}));
 out.later = P.runWarningRows(st({warnings: [{kind: "case_a_path", reasons: ["case_a:approach_reverse"], max_off_m: 0.05,
   reverse_m: 1.2, reverse_after_m: 0.72, starts_after_s: 5.0}]}));
 out.play = P.runWarningRows(st({warnings: [{kind: "precondition_unmeasured", precondition: "C12", file: "vehicle",
@@ -67,6 +69,7 @@ def test_the_bundle2_texts(tmp_path):
     assert play[0].endswith("바퀴 유격 보상 미측정 — 임시 값 0.045 rad 사용 · 장애물 여유 3 cm 로 넓힘")
     assert "유격 보상 없이 계속 들어갑니다" in play[1]
     assert out["playRow"][0]["text"] == "경고 — C12 바퀴 유격 보상 미측정 — 임시 값 0.045 rad 사용 · 장애물 여유 3 cm 로 넓힘"
+    assert out["map"][0]["text"] == "불러온 지도에 저장한 지도의 벽이 93.8 % 보임 · 계속 진행"
     w = out["warn"]
     assert [r["key"] for r in w] == ["case_a_path", "case_a_path", "case_a_placement:P-1", "case_a_placement:P-2",
                                      "start_off_tape", "start_off_mission", "not_at_plan_start",

@@ -583,6 +583,10 @@ const WARN_TEXT = {
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
   start_off_mission: (w) => `${w.case} 출발 자세에서 ${(Number(w.start_m) * 100).toFixed(1)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남 (허용 ${(Number(w.tol_m) * 100).toFixed(0)} cm·${Number(w.tol_deg).toFixed(1)}°) · 계속 진행`,
+  slam_map_differs: (w) => {
+    const share = /shows ([0-9.]+) of/.exec(String(w.detail ?? ""))?.[1];
+    return `불러온 지도에 저장한 지도의 벽이 ${share ? `${(Number(share) * 100).toFixed(1)} % 보임` : "일부만 보임"} · 계속 진행`;
+  },
   not_at_plan_start: () => "계획 뒤 차가 움직임 — 다시 제출",
   precondition_unmeasured: (w) => warnedText(w),
   lift_timed_unreadable: () => "승강 속도표(lift_timed.yaml)를 읽지 못했습니다 · 엔코더가 없으면 포크를 올리지 못합니다",

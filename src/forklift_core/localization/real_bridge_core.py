@@ -18,11 +18,16 @@ Rules (design 6.1, 2):
   this bridge's ``laser_xyz_yaw`` (``slam_real_link.laser_matches``, else ``fault``), and then every ``ready`` of the
   session carries ``laser_checked`` (plan 2.3, unlock U2b);
 - every start (``hello``) and ``seed`` starts a new instance ``k``; ``state(id, seeding)`` then, once the instance is
-  ready, ``state(id, ready_for_scans)``; the start check is the existing L4 -- seven start scans, a ``/pose`` expected
-  for 1, 5, 6 and 7 (slam_toolbox drops 2-4 in a new process), the ``/map`` covering the survey's occupied cells and
-  scans 5-7 on the walls near the start pose -- ending in ``ready``, ``not_localized`` (only an L4 match failure) or
-  ``fault`` (no map loaded, a lifecycle failure, a protocol violation); no end state is sent past the frame's
-  ``deadline_ns`` (the executor judges it);
+  ready and has shown the graph it read, ``state(id, ready_for_scans)``; the start check is the existing L4 -- seven
+  start scans, a ``/pose`` expected for 1, 5, 6 and 7 (slam_toolbox drops 2-4 in a new process), scans 5-7 on the walls
+  near the start pose -- ending in ``ready``, ``not_localized`` (only an L4 match failure) or ``fault`` (no map loaded,
+  a lifecycle failure, a protocol violation); no end state is sent past the frame's ``deadline_ns`` (the executor
+  judges it);
+- the graph is loaded when a ``/map`` with walls comes before any scan: slam_toolbox goes on with an empty graph when it
+  could not read the file, and then shows no map at all until a scan is in (ws1 31873: 9 of 9 each way). The share of
+  the survey's walls on it decides nothing (a map drawn from nothing holds 67-78 % after a dozen scans on the move; a
+  loaded one with the first scans in it once 93.8 %): under ``MAP_LOADED_MIN`` it goes on the ``ready`` as its reason,
+  a warning. No such map within ``LOAD_S``: the instance is started once more, then ``fault``;
 - one scan in flight; a ``/pose`` for the scan in flight answers it (``processed``); a start scan that expects none is
   answered ``skipped`` after ``WARMUP_S``; a ``/pose`` of the current instance for any other stamp is a protocol
   violation (``fault``); messages of an earlier instance change nothing;
@@ -46,6 +51,9 @@ from forklift_core.localization.slam_pose import compose, invert
 STARTUP_SCANS = 7
 EXPECT = (1, 5, 6, 7)
 CHECK = (5, 6, 7)  # the bootstrap scans the localization check reads (L4)
+MAP_DIFFERS = "slam_map_differs"  # a ready's reason: a warning, nothing is refused
+LOADS = 2  # the instances one start or seed may use to load the graph
+LOAD_S = 3.0  # how long an active instance may take to show the graph it read (a /map before any scan; one a second)
 WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is answered skipped
 RESEND_S = 0.5  # a scan of a localized instance still without its /pose is sent once more after this
 
@@ -241,8 +249,8 @@ class BridgeCore:
         if self.session is None:
             return self.fault("protocol: a frame before hello")
         if isinstance(obj, rl.Seed):
-            if self.cur is not None and self.cur["phase"] in ("starting", "bootstrap", "awaiting_map", "expired",
-                                                                "failed"):
+            if self.cur is not None and self.cur["phase"] in ("starting", "loading", "stopped", "bootstrap",
+                                                                "expired", "failed"):
                 # a start check still running or past its deadline with no end state: the executor ends it first
                 # (a cancel to void, or its own deadline fault)
                 return self.fault("protocol: a seed while another start has no end state")
@@ -266,17 +274,44 @@ class BridgeCore:
     def _begin(self, ident: int, kind: str, pose, deadline_ns: int) -> None:
         self.k += 1
         self.cur = {"id": int(ident), "kind": kind, "phase": "starting", "pose": tuple(pose),
-                    "deadline_ns": int(deadline_ns), "sent": 0, "first_processed": False, "map": None,
+                    "deadline_ns": int(deadline_ns), "sent": 0, "loads": 1, "active_ns": None,
+                    "stopped_k": None, "map": None,
                     "fractions": [], "poses": []}
         self._state(ident, "seeding")
         self.io.start_instance(self.k, tuple(pose))
 
+    def _loading(self) -> None:
+        """The instance is active: scans once the graph it read was seen; not within ``LOAD_S``: once more, then a
+        fault."""
+        cur = self.cur
+        if cur["map"] is not None:
+            cur["phase"] = "bootstrap"
+            return self._state(cur["id"], "ready_for_scans")
+        if int(self.io.now_ns()) - cur["active_ns"] < LOAD_S * 1e9 or self._expired(cur):
+            return
+        why = (f"{slam_map.NOT_LOADED}: no /map before the first scan within {LOAD_S:g} s "
+               f"(0.000 of the survey's occupied cells), load {cur['loads']} of {LOADS}")
+        if cur["loads"] >= LOADS:
+            return self.fault(why)
+        self.failures.append({"id": cur["id"], "k": self.k, "why": why})
+        if self._stop():
+            cur["phase"] = "stopped"  # the next one on the next tick: a cancel that came meanwhile is read first
+
+    def _load_again(self) -> None:
+        cur = self.cur
+        if self._expired(cur):
+            return
+        self.k += 1
+        cur.update(phase="starting", loads=cur["loads"] + 1, map=None)
+        self.io.start_instance(self.k, cur["pose"])
+
     def _stop(self) -> bool:
-        """Stop the current instance (if any); a stop that did not complete is a fault."""
-        if self.k and self.cur is not None:
+        """Stop the current instance (if any still runs); a stop that did not complete is a fault."""
+        if self.k and self.cur is not None and self.cur["stopped_k"] != self.k:
             if not self.io.stop_instance(self.k):
                 self.fault(f"instance {self.k} could not be stopped and reaped")
                 return False
+            self.cur["stopped_k"] = self.k
         return True
 
     def _scan(self, rs: rl.RealScan) -> None:
@@ -304,8 +339,8 @@ class BridgeCore:
     def on_instance_ready(self, k: int) -> None:
         if self.closed or k != self.k or self.cur is None or self.cur["phase"] != "starting":
             return
-        self.cur["phase"] = "bootstrap"
-        self._state(self.cur["id"], "ready_for_scans")
+        self.cur.update(phase="loading", active_ns=int(self.io.now_ns()))
+        self._loading()
 
     def on_instance_failed(self, k: int, why: str) -> None:
         """A bring-up failure is no end state of its own: the start waits in ``failed`` (its reason kept in
@@ -336,7 +371,6 @@ class BridgeCore:
         cur = self.cur
         self.awaited = None
         if cur["phase"] == "bootstrap":
-            cur["first_processed"] = True
             if aw["index"] in CHECK:
                 x, y, _z, yaw = self.laser
                 laser_pose = compose(pose, (x, y, yaw))
@@ -350,26 +384,28 @@ class BridgeCore:
 
     def wants_map(self, k: int) -> bool:
         """Instance ``k``'s map is still to be adopted (the node drops its map subscription once it is not)."""
-        return not self.closed and k == self.k and self.cur is not None and self.cur["map"] is None
+        return (not self.closed and k == self.k and self.cur is not None and self.cur["map"] is None
+                and self.cur["phase"] in ("starting", "loading"))  # not a stopped instance's: ``k`` is still its number
 
     def on_map(self, k: int, grid: slam_map.Grid) -> None:
-        if self.closed or k != self.k or self.cur is None:
+        if not self.wants_map(k):
             self.counts["late_maps"] += 1
             return
-        if self.cur["first_processed"] and self.cur["map"] is None:
-            self.cur["map"] = grid  # the first map after the first processed scan (L3)
-            if self.cur["phase"] == "awaiting_map":
-                self._start_check()
+        if grid.occupied().any():
+            self.cur["map"] = grid  # no scan is in before it (``_loading``)
+            if self.cur["phase"] == "loading":
+                self._loading()
 
     def tick(self) -> None:
         """A start scan that expects no /pose is answered skipped after WARMUP_S; a localized instance's scan with no
-        /pose after RESEND_S is published once more; a start check still waiting for its
-        map past the deadline ends with no end state."""
+        /pose after RESEND_S is published once more; a loading instance is looked at."""
         if self.closed:
             return
         cur = self.cur
-        if cur is not None and cur["phase"] == "awaiting_map" and int(self.io.now_ns()) > cur["deadline_ns"]:
-            cur["phase"] = "expired"
+        if cur is not None and cur["phase"] == "loading":
+            return self._loading()
+        if cur is not None and cur["phase"] == "stopped":
+            return self._load_again()
         aw = self.awaited
         if aw is None:
             return
@@ -395,25 +431,22 @@ class BridgeCore:
         cur = self.cur
         if self._expired(cur):
             return
-        if cur["map"] is None:
-            cur["phase"] = "awaiting_map"  # the map may come after the last /pose: wait for it within the deadline
-            return
         coverage = slam_map.map_coverage(self.bundle.grid, cur["map"])
         localized = slam_map.localized(cur["fractions"], cur["poses"], cur["pose"])
         if self._expired(cur):  # read again after the computation, right before an end state goes out
             return
-        if not coverage >= slam_map.MAP_LOADED_MIN:
-            return self.fault(f"{slam_map.NOT_LOADED}: the /map shows {coverage:.3f} of the survey's occupied cells")
         if not localized:
             cur["phase"] = "not_localized"
             return self._state(cur["id"], "not_localized",
                                f"{slam_map.NOT_LOCALIZED}: endpoint fractions "
                                f"{[round(f, 3) for f in cur['fractions']]}")
         cur["phase"] = "ready"
-        self._state(cur["id"], "ready")
+        self._state(cur["id"], "ready", None if coverage >= slam_map.MAP_LOADED_MIN else
+                    f"{MAP_DIFFERS}: the loaded map shows {coverage:.3f} of the survey's occupied cells")
 
 
 __all__ = ["BridgeCore", "CHECK", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "EDGE_SURFACE_DEG",
-           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "RESEND_S", "STARTUP_SCANS", "WARMUP_S", "karto_cells", "karto_edge_band",
+           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "LOADS", "LOAD_S", "MAP_DIFFERS",
+           "RESEND_S", "STARTUP_SCANS", "WARMUP_S", "karto_cells", "karto_edge_band",
            "matched_wall_normal_eig", "scan_surface_normal",
            "start_check_fraction"]
