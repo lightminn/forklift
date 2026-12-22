@@ -110,7 +110,7 @@ class FootprintCollisionChecker:
         nonfinite pose is invalid and raises ValueError.
         """
         x, y, yaw = pose
-        if not all(isfinite(v) for v in (x, y, yaw, margin_m)) or margin_m < 0:
+        if not (isfinite(x) and isfinite(y) and isfinite(yaw) and isfinite(margin_m)) or margin_m < 0:
             raise ValueError("pose and margin must be finite; margin nonnegative")
         c, s = cos(yaw), sin(yaw)
         fp = self.footprint
