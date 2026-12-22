@@ -110,7 +110,7 @@ export function restartText(r) {
   const d = new Date(r.at * 1000);
   return `차 프로그램이 멈춰서 ${d.getHours()}시 ${d.getMinutes()}분에 다시 켰음`
     + (r.survey_lost ? " · 조사 기록이 끝맺지 못해 지도를 만들 수 없음 · 조사를 처음부터 다시 하세요"
-                     : " · 권한과 무장을 다시 잡으세요");
+                     : " · 차가 섰는지 보고 권한과 무장을 다시 잡으세요");
 }
 
 // The bar, the top row and the one action from a hub_status; null when it is not the hub's status.
