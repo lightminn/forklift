@@ -40,9 +40,9 @@ export const REASONS = {
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
   // lead 2026-12-23: a wheel that did not turn is told as that, not as a lost position (the board cannot tell it from a
   // stopped encoder)
-  "real:odometry_break:wheel_stuck": "바퀴가 안 돌아가 끝냈습니다(바퀴가 걸렸거나 바퀴 엔코더가 멈춤 · 뒤의 l 은 왼쪽, r 은 오른쪽) · 바퀴 둘레를 살핀 뒤 위치를 다시 확인하고 정지를 푼 다음 [시작]을 누르면 됩니다",
-  "real:watch:watch_wheel": "바퀴가 명령대로 돌지 않아 끝냈습니다 · 바퀴 둘레를 살핀 뒤 정지를 풀고 [시작]을 누르면 됩니다",
-  "real:odometry_break": "바퀴 읽기가 끊겨 지금 위치를 믿을 수 없어 끝냈습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다",
+  "real:odometry_break:wheel_stuck": "바퀴가 안 돌아가 끝냈습니다(바퀴가 걸렸거나 바퀴 엔코더가 멈춤 · 뒤의 l 은 왼쪽, r 은 오른쪽) · 바퀴 둘레를 살핀 뒤 위치를 다시 확인하고 정지를 푼 다음 [시작]을 누르면 됩니다 · 포크가 팔레트에 들어가 있거나 짐이 있으면 [시작] 대신 현장 복구를 따르세요",
+  "real:watch:watch_wheel": "바퀴가 명령대로 돌지 않아 끝냈습니다 · 바퀴 둘레를 살핀 뒤 정지를 풀고 [시작]을 누르면 됩니다 · 포크가 팔레트에 들어가 있거나 짐이 있으면 [시작] 대신 현장 복구를 따르세요",
+  "real:odometry_break": "바퀴 읽기가 끊겨 지금 위치를 믿을 수 없어 끝냈습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다 · 포크가 팔레트에 들어가 있거나 짐이 있으면 [시작] 대신 현장 복구를 따르세요",
   "real:prepare:odometry_break": "출발 준비 중에 바퀴 읽기가 끊겨 지금 위치를 믿을 수 없습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다",
   "real:exception:RealRequireFailed:obstacle_no_progress in insert: blocked": "앞이 1분 동안 막혀 포크를 넣다가 끝냈습니다 · 포크가 팔레트에 걸쳐 있는지 먼저 보세요",
   "real:exception:RealRequireFailed:obstacle_no_progress in approach: blocked": "앞이 1분 동안 막혀 끝냈습니다 · 치운 뒤 정지를 풀고 [시작]을 누르면 됩니다",
