@@ -777,11 +777,13 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     assert not any((look.get("skipped") or {}).get("used_before") for look in rep["looks"][-3:])
 
 
-@pytest.mark.xfail(strict=True, reason="at 1 m looks the way home from the stand by the crate is found by no plan: the "
-                                       "return backs along the way just driven in the next change")
 def test_the_crate_room_comes_home_at_the_default_look_spacing(monkeypatch):
     room, v = _explore(monkeypatch, "explore_crate", explore_pose="match")
-    assert v.report["explore"]["end"] == "complete"
+    rep = v.report["explore"]
+    # the stand by the crate has no plan home: it backs along the way it came and goes home from there
+    # (partial: from that stand no cluster left has a plan either, and they are parked before the way home is asked for)
+    names = [e["event"] for e in rep["events"]]
+    assert rep["end"] == "partial" and names[-1] == "home" and "return_retreat" in names, (rep["end"], names[-6:])
 
 
 def test_the_permit_region_is_kept_relative_to_the_truck_and_placed_at_the_pose_believed_later():

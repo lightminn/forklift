@@ -16,6 +16,7 @@ from forklift_core.mcu_link.messages import Drive, FaultFlag, Mode
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
+import rt_evidence  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 from test_teleop_bridge import run, tb  # noqa: E402,F401 -- the end-to-end harness and its fixture
 
@@ -33,12 +34,7 @@ def wheel_peak(r, since=0):
 
 def axis_wheels(path):
     """The model plant's own wheel rates (rad/s) per tick from --axis-log."""
-    out = []
-    for line in Path(path).read_text().splitlines():
-        f = line.split()
-        if len(f) >= 7:
-            out.append((float(f[5]), float(f[6])))
-    return out
+    return [(float(f[5]), float(f[6])) for f in rt_evidence.axis_lines(path)]
 
 
 def test_no_kth_and_frozen_encoders_arm_drive_both_ways_and_stop(run, tmp_path):
