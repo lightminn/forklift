@@ -113,6 +113,10 @@ def main() -> int:
         import fake_d435i_owner
 
         owner_factory = fake_d435i_owner.factory(cfg["fake_owner"])
+        if cfg["fake_owner"].get("reads") is not None:
+            import fake_recognition
+
+            fake_recognition.install(cfg["fake_owner"]["reads"])
     try:
         return tool.run_real(args, transport_factory=factory, owner_factory=owner_factory)
     finally:
