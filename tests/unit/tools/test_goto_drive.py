@@ -88,7 +88,7 @@ def _client(state):
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     link = sl.load()
-    c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None,
+    c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None, push=gd.SteerPush(),
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
     c.state = lambda: state
@@ -342,10 +342,12 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
     assert look((0.0, 4.0, 0.0))["ambiguous"] is False and c.rivals == []
 
 
-def _drive_client(monkeypatch, errors):
+def _drive_client(monkeypatch, errors, motor=None):
     """``GotoClient.drive`` on a truck that does as it is told, 4 cm a command: planner and tour driver stand-ins, the
     legs' own loop, the belief and the arrival the real ones. ``errors``: how far ahead of the truth the belief runs
-    from each look to the next (the last one again and again), found out by that next look."""
+    from each look to the next (the last one again and again), found out by that next look.
+    ``motor`` (start deg, short deg): the real tour driver, and a steering motor that stops this far short of what it
+    is sent (a quarter of it on rolling wheels), the truck's of 2026-12-21."""
     import types
     from types import SimpleNamespace
 
@@ -354,15 +356,18 @@ def _drive_client(monkeypatch, errors):
     from forklift_core.planning import hybrid_astar
     from forklift_core.survey import goto as G
 
-    at = {"x": 0.0, "driven": 0.0, "seq": 0, "starts": 0, "moving": False}
+    at = {"x": 0.0, "driven": 0.0, "seq": 0, "starts": 0, "moving": False, "v": 0.0,
+          "q": math.radians(motor[0]) if motor else 0.0}
 
     def state():
         at["seq"] += 1
         return {**_state(at["x"], 0.0, 0.0, driven=at["driven"]), "state_seq": at["seq"], "mode": "TELEOP",
-                "lease": {"holder": "c"}, "limits": {}, "steering_rad": [c.q_sent or 0.0], "rear_axle_speed_mps": 0.0}
+                "lease": {"holder": "c"}, "limits": {}, "steering_rad": [c.q_sent or 0.0 if motor is None else at["q"]],
+                "rear_axle_speed_mps": at["v"], "drive_allowed": True, "arm_generation": 1}
 
     class Driver:
         def __init__(self, *a, **k):
+            self.steer_tolerance = 0.05
             self.best, self.events, self.rearm_request, self.arm_gen = 1.0, [], False, None
 
         def start(self, now):
@@ -376,12 +381,20 @@ def _drive_client(monkeypatch, errors):
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
                                poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
 
-    monkeypatch.setattr(survey_tour, "TourDriver", Driver)
+    if motor is None:
+        monkeypatch.setattr(survey_tour, "TourDriver", Driver)
     monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", plan)
     c = _client(None)
     c.state = state
 
     async def teleop(speed, curvature, deadman):
+        if motor is not None:
+            at["v"] = speed * 0.5
+            e = c.vehicle.steering.angle(curvature) - at["q"]
+            short = math.radians(motor[1]) * (0.25 if speed else 1.0)
+            at["q"] += math.copysign(min(max(abs(e) - short, 0.0), math.radians(1.0)), e)
+            at["x"], at["driven"] = at["x"] + at["v"] * 0.05, at["driven"] + at["v"] * 0.05
+            return
         moving = speed != 0.0
         at["starts"] += moving and not at["moving"]
         at["moving"] = moving
@@ -416,7 +429,7 @@ def _drive_client(monkeypatch, errors):
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
     c.G, c.planner, c.track_k, c.grid, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None, None
-    c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": []}}, 0, True, None
+    c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
     for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async"):
@@ -460,3 +473,16 @@ def test_an_arrival_that_fits_another_place_too_is_not_said(monkeypatch):
     c.rivals = [SimpleNamespace(pose=lambda s: None)]
     rec = _go(c, 0.8)
     assert (rec["end"], rec["reason"]) == ("failed", "place_ambiguous")
+
+
+@pytest.mark.parametrize(("start", "short", "warned"), [(-5.3, 4.07, False), (-5.3, 5.36, False), (9.0, 2.2, False),
+                                                        (-2.0, 60.0, True)])
+def test_a_motor_that_stops_short_of_its_command_does_not_keep_the_truck_standing(monkeypatch, start, short, warned):
+    """The truck's motor stood 1.1-5.4 deg off its command, 0 deg too (2026-12-21): the command goes past the angle by
+    what is missing and the leg drives; one that moves no further is driven as it stands, with a warning."""
+    c, at = _drive_client(monkeypatch, [0.0], motor=(start, short))
+    g = _go(c, 0.5)
+    assert g["end"] == "arrived", g
+    assert at["x"] == pytest.approx(0.5, abs=0.15)
+    said = [w for w in c.report["goto"]["warnings"] if w["warning"] == "steer_short"]
+    assert bool(said) == warned and all(w["stood_deg"] == start for w in said)
