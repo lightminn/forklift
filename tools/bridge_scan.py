@@ -121,12 +121,12 @@ def run_jobs(jobs, seen=None) -> LayerResult | None:
     seen = None if run is None else seen
     t0 = time.perf_counter()
     n = 0
-    first, before, newest = None, None, None  # the oldest scan no refresh has read yet; the last job and scan put in
+    first, before = None, None  # the oldest scan no refresh has read yet; the last job put in
 
     def refresh(job, now_s):
         job.layer.refresh(now_s, (0.0, 0.0, 0.0), 0, current_pose=job.pose, path_ahead=np.array([job.pose]),
                           loaded=False, direction=0)
-        return None if seen is None else seen.take(run, job.layer.snapshot, newest)
+        return None if seen is None else seen.take(run, job.layer.snapshot)
 
     def read_before(job):
         """Refresh what is put in, at a time its layer still has it, when ``job``'s own refresh would come too late."""
@@ -145,7 +145,9 @@ def run_jobs(jobs, seen=None) -> LayerResult | None:
             read_before(j)
             j.layer.grid.add_scan(sc)
             j.layer.last_scan_s[SENSOR] = float(sc.stamp_s)
-            first, before, newest = sc.stamp_s if first is None else first, j, sc
+            first, before = sc.stamp_s if first is None else first, j
+            if seen is not None:
+                seen.look(run, sc)
             n += j.generation == gen
     last = jobs[-1]
     read_before(last)

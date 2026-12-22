@@ -91,27 +91,78 @@ def test_the_floor_a_person_walked_over_is_given_back_once_looked_through():
     assert w.ask(1)[0] >= 0.13
 
 
-def test_an_obstacle_hidden_by_a_nearer_one_is_not_looked_through():
+def looks(rows, n=720, *, off=0.0):
+    """Whether a seen post's cells are still kept after ``rows`` of ``(stamp, range all round, the truck's own)``."""
+    from dataclasses import replace
+
+    from forklift_core.perception.obstacle_grid import ObstacleScan
     from forklift_core.perception.seen_obstacles import SeenObstacles
 
     snap = world([(2.0, 2.3, -0.2, 0.2)]).permit.snapshot
-    empty = np.zeros_like(snap.state)
-    from dataclasses import replace
+    angles = np.linspace(-np.pi, np.pi, n, endpoint=False) + off
+    seen = SeenObstacles()
+    assert seen.take(1, snap).any()
+    for stamp, ranges, own in rows:
+        seen.look(1, ObstacleScan(stamp, "s", (0.0, 0.0, 0.0), (0.21, 0.0, 0.0), angles, np.full(n, ranges),
+                                  np.full(n, own)))
+    return bool(seen.take(1, replace(snap, state=np.zeros_like(snap.state))).any())
 
-    angles = np.linspace(-np.pi, np.pi, 720, endpoint=False)
+
+NOTHING, WALL = np.nan, 5.0
+
+
+def test_a_kept_obstacle_is_given_back_only_after_three_seconds_of_looking_through_it():
+    def every(ranges, own=False, k=range(35)):
+        return [(0.1 * i, ranges, own) for i in k]
+
+    assert looks(every(NOTHING, k=range(28)))
+    assert not looks(every(NOTHING)) and not looks(every(WALL))
+    assert looks(every(0.5)) and looks(every(NOTHING, own=True))  # something nearer, the truck's own body
+    # seen again now and then, one look in ten: the count begins again
+    assert looks([(0.1 * i, 0.5 if i % 10 == 0 else NOTHING, False) for i in range(60)])
+
+
+def test_a_silent_spell_is_no_look():
+    assert looks([(0.1 * i, NOTHING, False) for i in range(5)] + [(3.7, NOTHING, False)])
+
+
+def test_the_answer_does_not_hang_on_how_the_worker_batches():
+    # Codex: a nearer thing cuts every other look; two scans a refresh read only the open one
+    held = Held()
+    w = t.World([t.BOX_AHEAD], by_hand=True, worker=held)
+    w.permit.set_explorer(True)
+    w.step(35)
+    held.run()
+    k = [0]
+
+    def every_other(angles, ranges):
+        k[0] += 1
+        return np.where(np.abs(angles) < 0.52, 0.6 if k[0] % 2 else np.nan, ranges)
+
+    w.boxes, w.override = [], every_other
+    for _ in range(25):
+        w.step(10)
+        held.run()
+    w.override = front_unseen
+    w.step(25)
+    held.run()
+    w.step(1, scans=False)
+    assert w.permit._kept[t_cell(w, 1.7, 0.0)]  # noqa: SLF001
+
+
+def test_a_cell_no_beam_crosses_is_not_looked_through():
     from forklift_core.perception.obstacle_grid import ObstacleScan
+    from forklift_core.perception.seen_obstacles import _looks
 
-    def look(stamp, ranges, hit=False):
-        return ObstacleScan(stamp, "s", (0.0, 0.0, 0.0), (0.21, 0.0, 0.0), angles, np.full(720, ranges),
-                            np.full(720, hit))
-
-    for ranges, hit, gone in ((np.nan, False, True), (0.5, False, False), (np.nan, True, False), (5.0, False, True)):
-        seen = SeenObstacles()
-        first = seen.take(1, snap, look(0.0, np.nan))
-        assert first.any()
-        for k in range(1, 45):
-            kept = seen.take(1, replace(snap, state=empty), look(0.1 * k, ranges, hit))
-        assert kept.any() != gone, (ranges, hit)
+    angles = np.linspace(-np.pi, np.pi, 397, endpoint=False)
+    scan = ObstacleScan(0.0, "s", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), angles, np.full(397, np.nan),
+                        np.zeros(397, dtype=bool))
+    cells = np.stack(np.meshgrid(np.arange(60, 100), np.arange(-20, 20)), axis=-1).reshape(-1, 2)
+    through, _ = _looks(scan, cells, 0.05)
+    c = (cells + 0.5) * 0.05
+    along = c[:, None, 0] * np.cos(angles) + c[:, None, 1] * np.sin(angles)
+    beside = np.abs(c[:, None, 1] * np.cos(angles) - c[:, None, 0] * np.sin(angles))
+    assert np.array_equal(through, ((along > 0) & (beside <= 0.025)).any(axis=1)) and through.any() and not through.all()
 
 
 def test_a_kept_obstacle_stays_where_it_is_while_the_truck_drives_on():
