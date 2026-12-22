@@ -3,6 +3,7 @@ place -- read by the launcher through tools/scan_image.py, switched on the hardw
 (``scan_image.py set-scan-mode Standard``), validated by the LiDAR loader against its scan_modes row."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +25,9 @@ def _raw():
 
 # the switch's starting point on the hardware day: the shipped file with its one scan_mode line on Sensitivity (the
 # shipped file runs Standard since 2026-12-07, after the Jetson check's Ultra answer)
-SENS = LIDAR.read_bytes().replace(b"\nscan_mode: Standard\n", b"\nscan_mode: Sensitivity\n")
+# with no timing bound: the one the shipped file has since 2026-12-22 is for Standard and would hold the switch
+SENS = re.sub(rb"(?m)^(  (?:first_beam_err_s|basis|decision_id|basis_doc|applies_to): ).*$", rb"\\1null", 
+              LIDAR.read_bytes().replace(b"\nscan_mode: Standard\n", b"\nscan_mode: Sensitivity\n"))
 
 
 def _copy(tmp_path):
@@ -173,7 +176,7 @@ def test_the_switch_is_refused_while_a_bound_is_written(tmp_path):
         si.set_scan_mode("Standard", p)
     assert si.scan_mode(p) == "Sensitivity"
     assert si.set_scan_mode("Sensitivity", p) is False  # the same mode: nothing to refuse
-    assert not si.timing_bound_written(LIDAR)  # the shipped file: no bound yet, the switch is open
+    assert si.timing_bound_written(LIDAR)  # the shipped file: a bound for Standard, the switch is held
     (tmp_path / "q").mkdir()
     q = _copy(tmp_path / "q")
     q.write_text(q.read_text().replace("  applies_to: null", "  applies_to:\n    image_id: x"))
