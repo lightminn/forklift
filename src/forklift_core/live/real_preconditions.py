@@ -112,6 +112,19 @@ WARN_LIMITS = ("precondition:C9:",)
 # decisions for the attended first tries only (a person beside the truck with STOP): what they put into a config is no
 # basis for ordinary operation -- lidar.yaml's 13 ms first-beam bound, an assumption measured again before it
 ATTENDED_DECISIONS = ("lead-2026-12-22-attended",)
+# ``--attended`` (lead 2026-12-22): the refusals that only say "not measured" or "not recorded", which such a try goes
+# on with as recorded warnings -- each reason by its whole text, so a value that is wrong or a record that failed stays
+# a refusal. s5_safety's is one only with the day's own stop check (attended_stop)
+ATTENDED_WARNS = {
+    "precondition:C5:lidar:attended_only": ("lidar", "first_beam_err_s"),
+    "precondition:C2:iwdg_evidence:unset": ("record", "iwdg_evidence"),
+    "precondition:C3:fault_detection:unset": ("record", "fault_detection"),
+    "precondition:C11:lift:unset": ("record", "lift"),
+    "precondition:C13:stop_model:unset": ("record", "stop_model"),
+    "precondition:C13:layer:permission.stop_model.latency_s:unmeasured": ("layer", "permission.stop_model.latency_s"),
+    "precondition:C13:layer:permission.stop_model.decel_mps2:unmeasured": ("layer", "permission.stop_model.decel_mps2"),
+}
+ATTENDED_S5 = "precondition:C2:s5_safety:unset"
 SHAPE_WARNINGS = "_warned_shapes"  # load_record's key: a warned item whose shape was wrong (name -> item_shape / binds_shape)
 # the board's lift rate limit when no firmware_build record gives it (firmware/boards/weact_h743/src/board_config.c
 # ``c.lift_rate_max``; a test keeps the two equal): C11's board limit stays a refusal while the build record is a warning
@@ -909,6 +922,34 @@ def operating_preconditions(f: Facts) -> list:
     return out
 
 
-__all__ = ["BOARD_LIFT_RATE_MAX_MPS", "Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "WARN_ITEMS",
-           "image_commit", "lift_pallet_warning", "record_warnings", "RECORD_YAML", "SCHEMA",
+def attended_split(f: Facts, reasons, decision: str, stop_check, *, now: float) -> tuple:
+    """``(refusals, warnings)`` of ``operating_preconditions``' ``reasons`` for a try with a person beside the truck
+    (``--attended <decision>``): ``ATTENDED_WARNS`` and, with the day's stop check made and passed on this board and
+    image, C2's s5_safety. An unknown decision opens nothing."""
+    from forklift_core.live import attended_stop
+
+    if decision not in ATTENDED_DECISIONS:
+        return [*reasons, "precondition:attended:decision"], []
+    refused, warned = [], []
+    for r in reasons:
+        extra = {}
+        if r == ATTENDED_S5:
+            why, check = attended_stop.refusal(stop_check, f.board, now)
+            if why is not None:
+                refused.append(f"precondition:C2:s5_safety:stop_check:{why}")
+                continue
+            file, key = "record", "s5_safety"
+            extra = {"stop_check": {k: check["items"][k][-1] for k in attended_stop.KINDS}}
+        elif r in ATTENDED_WARNS:
+            file, key = ATTENDED_WARNS[r]
+        else:
+            refused.append(r)
+            continue
+        warned.append({"precondition": r.split(":")[1], "file": file, "key": key, "line": r, "reasons": [r],
+                       "attended": decision, **extra})
+    return refused, warned
+
+
+__all__ = ["ATTENDED_DECISIONS", "BOARD_LIFT_RATE_MAX_MPS", "Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "WARN_ITEMS",
+           "attended_split", "image_commit", "lift_pallet_warning", "record_warnings", "RECORD_YAML", "SCHEMA",
            "STOP_FILES", "calibration_mismatch", "gather", "imu_qualified", "load_record", "operating_preconditions", "operating_warnings"]
