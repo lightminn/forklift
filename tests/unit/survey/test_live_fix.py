@@ -161,7 +161,9 @@ def test_matches_that_pull_the_same_way_stand_the_truck_for_the_whole_map(pull, 
             if pull[2] == 0.0:
                 return  # nothing pulls it any further
     far, turn = lf.apart(compose(d.corr, d.wheel()[:3]), d.wheel()[:3])
-    assert d.said[-1] == {"look": lf.FAR} and (far > lf.FAR_M or turn > lf.FAR_RAD)
+    assert d.said[-1] == {"look": lf.FAR}
+    if then == "matches":  # the match that would take it there is never driven by, nor told (Codex loc r1 P1-3)
+        assert far <= lf.FAR_M and turn <= lf.FAR_RAD
     assert far <= lf.FAR_M + 0.06 and turn <= lf.FAR_RAD + math.radians(0.5)  # and it went no further than that
 
 

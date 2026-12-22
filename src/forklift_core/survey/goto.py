@@ -459,10 +459,23 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
     each the whole map offers, every one held to the same: the matcher's own acceptance round it. Of the accepted the
     one most points fit is held -- but the first named that fits about as well (SHOWN_AS_GOOD) keeps its place, a
     clearly better one alone moves the truck --, and the others that fit about as well are rivals, for the operator to
-    say. Places the matcher brings together are one. Nothing committed; ``barred`` as ``localize``."""
+    say. Places the matcher brings together are one. A match that ran past its bound is asked once more from where it
+    came to; one refused all the same with its scans fitting there (``fits_at``) is never held but is a rival (Codex loc
+    r1 P1-2: the truck's own place dropped so, the wrong one was left alone). Nothing committed; ``barred`` as
+    ``localize``."""
     status, found = search.places(matcher.rear_points(scans), cancel)
-    seeds = [(n, tuple(float(v) for v in p)) for n, p in named] + [("map", p) for p in found]
-    tried = [(n, matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False)) for n, p in seeds]
+
+    def look(p):
+        return matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False)
+
+    tried, ends = [], []  # every match, for the record; the last of each place asked
+    for n, p in [(n, tuple(float(v) for v in p)) for n, p in named] + [("map", p) for p in found]:
+        r = look(p)
+        tried.append((n, r))
+        if r.status == "refused" and r.reason == "bound":
+            r = look(fits_at(r))
+            tried.append(("map", r))
+        ends.append(r)
     ok = [(n, r) for n, r in tried if r.status == "accepted" and not (barred is not None and barred(r.rear))]
     if not ok:
         return Localized(None, None, tried), status
@@ -471,9 +484,12 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
     name, best = next(((n, r) for n, r in good if n != "map"),
                       max(good, key=lambda nr: nr[1].stats["inlier_fraction"]))
     rivals = []
-    for _n, r in good:
-        if not any(same_place(r.rear, p) for p in [best.rear, *rivals]):
-            rivals.append(tuple(float(v) for v in r.rear))
+    for r in ends:
+        at = fits_at(r)
+        if at is None or (barred is not None and barred(at)) or r.stats.get("inlier_fraction", 1.0) < SHOWN_AS_GOOD * most:
+            continue
+        if not any(same_place(at, p) for p in [best.rear, *rivals]):
+            rivals.append(at)
     return Localized(name, replace(best, driven_m=float(driven_m)), tried, rivals), status
 
 

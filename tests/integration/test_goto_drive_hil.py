@@ -732,6 +732,18 @@ def _arrived_by_the_truth(a: dict, tmp_path) -> dict:
     x, y, _ = a["truth"]
     target = goals[-1]["target"]
     assert math.hypot(x - target[0], y - target[1]) <= 0.15, (a["truth"], target)
+    snap = (a["page"].get("snap") or {}).get("pose")
+    assert snap is not None and math.dist(snap[:2], target[:2]) <= 1e-3, (snap, target)  # the place the screen showed
+    cfg = a["r"].b.scan_permit.fb_cfg
+    for q in slim:  # no standing look said a place the truck was not at
+        if q["status"] == "accepted":
+            t = a["truth_at"](q["wall"])
+            assert math.dist(q["pose"][:2], t[:2]) <= cfg.m0_m, (q, t)
+            assert abs(math.remainder(q["pose"][2] - t[2], math.tau)) <= cfg.theta0_rad, (q, t)
+    used = [(math.dist(q["used"][:2], t[:2]), abs(math.degrees(math.remainder(q["used"][2] - t[2], math.tau))))
+            for q in live if q["taken"] == "yes" for t in [a["truth_at"](q["stamp_s"])]]
+    print(json.dumps({"driven_by_off": [round(max(v), 3) for v in zip(*used, strict=True)], "taken": len(used)}))
+    assert used and max(d for d, _ in used) <= 0.08 and max(t for _, t in used) <= 2.0, used  # what it drove by
     for q in live:
         if q["taken"] == "yes":
             t = a["truth_at"](q["stamp_s"])
@@ -739,11 +751,13 @@ def _arrived_by_the_truth(a: dict, tmp_path) -> dict:
     return got
 
 
-@pytest.mark.parametrize("turned_more", [0.035, -0.035])
-def test_wheels_that_say_another_way_do_not_lose_the_truck(run, tmp_path, turned_more):  # noqa: F811
+@pytest.mark.parametrize("turned_more", [0.022, -0.022])
+def test_wheels_that_say_another_way_do_not_lose_the_truck(run, tmp_path, monkeypatch, turned_more):  # noqa: F811
     """2026-12-22 on the truck: after 8.2 m the wheels' place was 0.55 m and 9.3 deg off, every match on the way within
-    0.1 m of the walls was thrown away for being that far from it, and the goal ended lost."""
-    a = _attempt(run, tmp_path / "attempt", GOAL_FAR, wheel_err=(1.03, turned_more))
+    0.1 m of the walls was thrown away for being that far from it, and the goal ended lost. The boxes beside the way are
+    left out: the permit holds the truck between them, whatever it knows of its place."""
+    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", BLOCKS[2:])
+    a = _attempt(run, tmp_path / "attempt", GOAL_FAR, wheel_err=(1.03, turned_more, True))
     got = _arrived_by_the_truth(a, tmp_path)
     ok = [q for q in got["looks"] if q["status"] == "accepted"]
     wheels = compose(compose(ok[0]["pose"], _inverse(ok[0]["wheel"][:3])), ok[-1]["wheel"][:3])

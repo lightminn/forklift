@@ -194,8 +194,8 @@ class LiveFix:
                     self._ask(now, corr, restarts, scans, every_s)
             except (OSError, EOFError):
                 self._end("process_ended")
-        if said is None and self._strayed(corr, restarts):
-            return {"look": FAR}
+        if (said is None or "corr" in said) and self._strayed(said["corr"] if said else corr, restarts):
+            return {"look": FAR}  # a correction that takes it there is not driven by, nor told, before the look
         return said
 
     def _strayed(self, corr, restarts) -> bool:
@@ -267,7 +267,8 @@ class LiveFix:
         half = (here[0] + GAIN * (rear[0] - here[0]), here[1] + GAIN * (rear[1] - here[1]),
                 here[2] + GAIN * math.remainder(rear[2] - here[2], 2 * math.pi))
         new, self._big = compose(half, _inv(w[:3])), None
-        row["taken"], self._since, self.misses = "yes", w[4], 0
+        row.update(taken="yes", used=[round(float(v), 4) for v in half])
+        self._since, self.misses = w[4], 0
         return {"corr": new, "rear": half, "driven_m": w[4], "stamp_s": stamp, "stats": stats}
 
     def close(self) -> None:
