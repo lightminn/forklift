@@ -31,7 +31,7 @@ from forklift_core.plant import steer_yaw as sy  # noqa: E402
 from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
 from forklift_core.sensors import gyro_yaw  # noqa: E402
 
-WHEELBASE_M = 0.66
+WHEELBASE_M, AXLE_TIP_M = 0.66, 1.29  # the rear axle to the front wheels' and to the fork tips (pallet_look.setup)
 STEP_M, SKIP_M = 0.12, 0.30  # a sample's way; left out after a stand (the tyre and the drive come round first)
 KNOTS = (-15.0, -9.0, 0.0, 9.0, 15.0)  # deg of the motor
 SETTLED_DEG = 6.0  # deg the motor has gone one way: past the play, the wheel is on that side
@@ -160,6 +160,56 @@ def table_points(x, y, span):
     return [[float(v), float(_at(x, y, v))] for v in qs]
 
 
+def say_rolls(rows):
+    print("time s    rolled m  motor deg  wheel deg (gyro)  turned deg (gyro)  by the counts  fork tips aside mm (+ left)")
+    for r in rows:
+        print(f"{r['t']:9.1f}  {r['gone_m']:+7.3f}  {r['motor']:+8.2f}  {r['wheel']:+12.2f}  {r['turned_deg']:+16.2f}  {r['counts_deg']:+13.2f}  "
+              f"{1000 * r['tips_aside_m']:+14.0f}")
+
+
+def rolls(record, st, imu, m, track_m, least_m=0.2):
+    """Every roll one way of ``least_m`` and more, from stand to stand, by the gyro: [{t, gone_m, motor, wheel, turned_deg,
+    tips_aside_m (the fork tips' way to the left), counts_deg (the turn the two wheels' counts give)}]."""
+    v = sy.left_speed(st, m)
+    windows = []
+    for w in sy.still_windows(st, v):
+        try:
+            sy.bias_and_up(imu, [w])
+        except ValueError:
+            continue
+        windows.append(w)
+    bias, up = sy.bias_and_up(imu, windows)
+    tr, cr = [], []
+    with open(record, encoding="utf-8") as f:
+        for line in f:
+            if '"wheel_count_right"' in line:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("host_ns") is not None:
+                    tr.append(r["host_ns"])
+                    cr.append(r["wheel_count_right"])
+    right = np.interp(st.t_ns.astype(float), np.array(tr, float), np.array(cr, float))
+    out = []
+    for i0, i1 in sy._runs(np.abs(v) > 0.0):
+        a, b = max(i0 - 1, 0), min(i1, len(v) - 1)
+        left, r = (st.count_l[a:b + 1] - st.count_l[a]) * m, (right[a:b + 1] - right[a]) * m
+        gone = (left + r) / 2.0
+        if abs(gone[-1]) < least_m:
+            continue
+        at = np.unique(np.linspace(0, b - a, 25).astype(int))
+        yaw = [0.0] + [gyro_yaw.yaw_change(imu.gyro_t_ns, imu.gyro, bias, up, st.t_ns[a], st.t_ns[a + int(k)], gap_s=0.1) for k in at[1:]]
+        if any(x is None for x in yaw):
+            continue
+        yaw, gone = np.array(yaw), gone[at]
+        y = float(np.sum(np.diff(gone) * np.sin((yaw[1:] + yaw[:-1]) / 2.0)))
+        out.append({"t": float(st.t_ns[a]) / 1e9, "gone_m": float(gone[-1]), "motor": float(np.degrees(np.mean(st.q[a:b + 1]))),
+                    "wheel": math.degrees(math.atan(yaw[-1] / gone[-1] * WHEELBASE_M)), "turned_deg": math.degrees(yaw[-1]),
+                    "tips_aside_m": y + AXLE_TIP_M * math.sin(yaw[-1]), "counts_deg": math.degrees((r[-1] - left[-1]) / track_m)})
+    return out
+
+
 def joined(tracks):
     """Records one after another as one track: the wheel comes into the next as if the motor had turned straight there."""
     rows, qs, rolls, ats, n, way = [], [], [], [], 0, 0.0
@@ -259,6 +309,7 @@ def main(argv=None) -> int:
     ap.add_argument("folder", type=Path)
     ap.add_argument("more", nargs="*", type=Path, help="further records of the same steering, taken into one fit; the pictures and "
                     "loop.json go to the first")
+    ap.add_argument("--rolls", action="store_true", help="only each roll as a whole (drive_run.py stand, back)")
     ap.add_argument("--from", dest="t0", type=float, default=-math.inf, help="s of the Jetson's clock")
     ap.add_argument("--to", dest="t1", type=float, default=math.inf)
     a = ap.parse_args(argv)
@@ -272,11 +323,16 @@ def main(argv=None) -> int:
             return 2
         st, imu = sy.load_state(src), sy.load_imu(folder / "imu.jsonl")
         sy.check_together(st, imu)
+        if a.rolls:
+            say_rolls([r for r in rolls(src, st, imu, m, car.track_m) if a.t0 <= r["t"] <= a.t1])
+            continue
         one = samples(st, imu, m, car.track_m, a.t0, a.t1)
         if len(one) < 20:
             print(f"{folder}: only {len(one)} samples of {STEP_M} m: roll more")
             return 1
         tracks.append((one, *history(st, None, m, [r["i"] for r in one])))
+    if a.rolls:
+        return 0
     rows, q, roll, at = joined(tracks)
     print(f"{len(rows)} samples over {rows[-1]['s']:.1f} m, motor {min(r['q'] for r in rows):+.1f} .. {max(r['q'] for r in rows):+.1f} deg, "
           f"{np.median([r['v'] for r in rows]):.2f} m/s")
