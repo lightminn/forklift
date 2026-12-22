@@ -13,8 +13,11 @@ import signal
 import traceback
 
 
+LIMIT_S = 180.0  # far past a decision: a few plans of 2 s each, the way home 10 s, a slow computer four times that
+
+
 class Lost(RuntimeError):
-    """The process ended without an answer."""
+    """No answer will come from the process."""
 
 
 def _serve(conn) -> None:
@@ -28,13 +31,17 @@ def _serve(conn) -> None:
         except EOFError:  # the client is gone
             return
         try:
-            conn.send((ex.decide(*asked), vars(ex), None))
+            answer = (ex.decide(*asked), vars(ex), None)
         except Exception:  # noqa: BLE001 -- told to the client, whose call it is
-            conn.send((None, None, traceback.format_exc()))
+            answer = (None, None, traceback.format_exc())
+        try:
+            conn.send(answer)
+        except OSError:
+            return
 
 
 class DecideApart:
-    """One question at a time: ``ask``, then ``poll`` until it is not None."""
+    """``decide`` waits for the answer: call it from a thread (waiting holds no lock of the interpreter)."""
 
     def __init__(self):
         spawn = multiprocessing.get_context("spawn")  # a fork of a process with threads may hold their locks for good
@@ -42,39 +49,31 @@ class DecideApart:
         self.process = spawn.Process(target=_serve, args=(theirs,), daemon=True)
         self.process.start()
         theirs.close()
-        self._ready, self._ask, self._ex = False, None, None
+        self._ready = False
 
-    def ask(self, ex, *args) -> None:
-        self._ex, self._ask = ex, (ex, args)
-
-    def poll(self):
-        """The decision, with the explorer brought to what the decision left (its ``events`` stay the same list); None
-        while it is not there. ``Lost``: no answer will come, the explorer is as it was asked."""
+    def decide(self, ex, *args, limit_s: float = LIMIT_S):
+        """``ex.decide(*args)``, with ``ex`` brought to what the decision left (its ``events`` stay the same list).
+        ``Lost``: the process ended or said nothing for ``limit_s`` (it is ended then), ``ex`` is as it was."""
         try:
             if not self._ready:
-                if not self._conn.poll():
-                    if not self.process.is_alive():
-                        raise Lost("the deciding process ended")
-                    return None
-                self._ready = self._conn.recv() == "ready"
-            if self._ask is not None:
-                self._conn.send(self._ask)
-                self._ask = None
-            if not self._conn.poll():
-                if not self.process.is_alive():
-                    raise Lost("the deciding process ended")
-                return None
-            decision, left, error = self._conn.recv()
+                self._ready = self._hear(limit_s) == "ready"
+            self._conn.send((ex, args))
+            decision, left, error = self._hear(limit_s)
         except (EOFError, OSError) as exc:
             raise Lost(f"the deciding process ended ({type(exc).__name__})") from exc
         if error is not None:
             raise RuntimeError(f"Explorer.decide failed in its process:\n{error}")
-        events = self._ex.events
+        events = ex.events
         events[:] = left["events"]
-        vars(self._ex).update({**left, "events": events})
+        vars(ex).update({**left, "events": events})
         return decision
 
+    def _hear(self, limit_s: float):
+        if not self._conn.poll(limit_s):
+            self.close()
+            raise Lost(f"the deciding process said nothing for {limit_s:g} s")
+        return self._conn.recv()
+
     def close(self) -> None:
-        self.process.kill()
+        self.process.kill()  # a decide waiting in a thread ends with it (``Lost``)
         self.process.join(timeout=2.0)
-        self._conn.close()

@@ -2501,27 +2501,22 @@ async def explore_scenario(p: Probe, args):
 
     async def decide(rear, elapsed, driven):
         # in its own process: in a thread here it held this loop, and with it the lease, up to 0.5 s at a time
-        if apart is not None and apart.process.is_alive():
-            apart.ask(ex, rear, elapsed, driven)
+        async def held_at_zero(fn):
+            job = asyncio.get_running_loop().run_in_executor(None, fn)
+            while not job.done() and p.closed_code is None:
+                await p.teleop(0.0, 0.0, True)
+                await asyncio.sleep(0.05)
+            return job.result() if job.done() else None
+
+        if apart.process.is_alive():
             try:
-                while p.closed_code is None:
-                    got = apart.poll()
-                    if got is not None:
-                        return got
-                    await p.teleop(0.0, 0.0, True)
-                    await asyncio.sleep(0.05)
-                return None
+                return await held_at_zero(lambda: apart.decide(ex, rear, elapsed, driven))
             except Lost as exc:
                 rep["warnings"].append({"warning": "decide_process_lost", "reason": str(exc)})
                 print(f"probe: {exc}: the planning goes on in this process and may lose the lease on a slow computer",
                       file=sys.stderr, flush=True)
-        job = asyncio.get_running_loop().run_in_executor(None, lambda: ex.decide(rear, elapsed, driven))
-        while not job.done() and p.closed_code is None:
-            await p.teleop(0.0, 0.0, True)
-            await asyncio.sleep(0.05)
-        return job.result() if job.done() else None
+        return await held_at_zero(lambda: ex.decide(rear, elapsed, driven))
 
-    apart = None
     if end is None:
         apart = DecideApart()
         t0, driven, blind_since = time.monotonic(), 0.0, None

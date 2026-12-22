@@ -209,13 +209,10 @@ class InlineApart:
     process = SimpleNamespace(is_alive=lambda: True)
     lost = False
 
-    def ask(self, ex, *args):
-        self.decide = lambda: ex.decide(*args)
-
-    def poll(self):
+    def decide(self, ex, *args):
         if self.lost:
             raise decide_apart.Lost("the deciding process ended")
-        return self.decide()
+        return ex.decide(*args)
 
     def close(self):
         pass
