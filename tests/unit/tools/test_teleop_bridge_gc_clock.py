@@ -26,9 +26,20 @@ def bridge():
 
 
 def ends(work, wait_s=5.0) -> bool:
-    t = threading.Thread(target=work, daemon=True)
+    """Whether ``work`` came to its end in time; what it raised is raised here (Codex r1 P2)."""
+    raised = []
+
+    def run():
+        try:
+            work()
+        except BaseException as e:  # noqa: BLE001
+            raised.append(e)
+
+    t = threading.Thread(target=run, daemon=True)
     t.start()
     t.join(wait_s)
+    if raised:
+        raise raised[0]
     return not t.is_alive()
 
 
