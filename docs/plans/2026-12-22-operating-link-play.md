@@ -158,6 +158,10 @@ console's session has the bridge's fix; the core gets its own test and change.
   after it was not the reference again.
 - r8 and r9: one P2 each on that, both taken: the frames written before the wait's first hold keep it open, confirmed by
   then or not, and one written during the watch does not.
+- Left as it is (r10, which counts it a P2; this record does not): the wait's first hold lost, and the motor creeping by
+  itself after a DRIVE that keeps the steering, written before the wait, was taken: the stop comes at 0.028 rad instead of
+  0.020 in its example. It still comes. Closing the range at that DRIVE would stop a normal wait whose hold was written
+  before the DRIVE was taken (r9's case the other way round).
 - Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
   lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
   motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.
