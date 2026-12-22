@@ -29,11 +29,11 @@ class Watch:
         self.loop.book.frames, self.loop.book.confirmed, self.loop._axis = [], None, None  # noqa: SLF001
         self.loop._axis_trip = None  # noqa: SLF001
 
-    def write(self, kind, q, speed=0.0):
+    def write(self, kind, q, speed=0.0, asks=True):
         self.seq += 1
         st = self.r.mcu.state()
         f = Frame(self.seq, st.boot_id, st.arm_gen, 1 << 62, speed, 0.0, (q,), float(self.r.mcu.lift), True, kind,
-                  written_ns=self.r.now)
+                  written_ns=self.r.now, asks_steer=asks)
         self.loop.book.queued(f)
         if kind == "hold":
             self.loop._axis_start(f)  # noqa: SLF001
@@ -109,6 +109,42 @@ def test_a_motor_still_turning_to_the_last_drive_as_the_wait_begins_is_not_stopp
     hold = w.write("hold", 0.010)
     assert w.state(drive, 0.045) is None and w.state(hold, 0.048) is None and w.state(hold, 0.012) is None
     assert w.state(hold, 0.033) == "steer"
+
+
+def test_a_first_state_that_already_names_the_hold_is_not_stopped(monkeypatch):
+    """Codex 2a r5 P2: the STATEs between lost, the drive before the wait turned the motor on until the hold came."""
+    w = watch(monkeypatch)
+    w.state(w.write("drive", 0.400, 0.1), 0.180)
+    hold = w.write("hold", 0.180)
+    assert w.state(hold, 0.202) is None and w.state(hold, 0.190) is None and w.state(hold, 0.202) is None
+    assert w.state(hold, 0.213) == "steer"
+
+
+def test_a_drive_that_keeps_the_steering_takes_over_no_move_between_waits(monkeypatch):
+    """Codex 2a r5 P1: a wait and a standing DRIVE that holds the steering in turn, the motor creeping by itself."""
+    w = watch(monkeypatch)
+    q, last, trip = 0.0, 0.0, None
+    w.state(w.write("hold", 0.0), 0.0)
+    for k in range(10):
+        seq = w.write("drive", last, asks=False) if k % 2 == 0 else w.write("hold", q)
+        last = q if k % 2 else last
+        q += 0.004
+        trip = w.state(seq, q)
+        if trip:
+            break
+    assert trip == "steer" and 0.020 < q < 0.030
+
+
+def test_the_loops_drives_say_whether_they_steer(monkeypatch):
+    """Followed: asked; held by the obstacle's stop with the wheels at zero: not."""
+    table(monkeypatch)
+    r = driving()
+    frame = lambda: next(f for f in (*r.loop.book.frames[::-1], r.loop.book.confirmed) if f and f.kind == "drive")  # noqa: E731
+    r.tick(3)
+    assert frame().speed_mps != 0.0 and frame().asks_steer
+    monkeypatch.setattr(r.core, "_real_play_target", lambda t, p, target, *a: setattr(r.core, "steer_asked", None) or target)
+    r.tick(3)
+    assert not frame().asks_steer
 
 
 def test_a_wait_again_does_not_take_over_a_move_the_other_way(monkeypatch):

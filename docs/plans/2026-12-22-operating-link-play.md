@@ -138,6 +138,10 @@ console's session has the bridge's fix; the core gets its own test and change.
   open through the next wait; a next hold took over a move the other way; an earlier DRIVE's angle stayed for the next one.
   As built, the motor may be from where it had come to, to what the frame the STATE names asks, closing behind it, 0.02 rad
   past either end stops the truck; a hold after a DRIVE asks its own angle only as far as that DRIVE let the motor go.
+- r5: one P1, one P2, both taken. A DRIVE of zero wheels that keeps the steering (the backoff's hand-over) carried the last
+  hold's reading as if it asked it, so a wait and such a DRIVE in turn followed a creeping motor: a frame now says whether
+  its tick steered, and one that did not counts as a hold. And with the STATEs lost as the wait begins, the first one names
+  the hold while the motor was still on its way to the last DRIVE's angle: the DRIVEs acting then count until that STATE.
 - Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
   lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
   motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.
