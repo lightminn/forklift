@@ -147,6 +147,17 @@ def test_a_retreat_stalled_before_the_first_point_goes_on_backwards(monkeypatch,
     assert d.kind == "return" and (np.asarray(d.plan.directions) == -1).all()
 
 
+def test_a_retreat_that_ran_past_its_end_goes_on_backwards(monkeypatch):
+    ex = explorer(monkeypatch, [NO_PATH])
+    here = drive(ex, [(x, 0.0, 0.0) for x in np.arange(2.0, 4.41, 0.06)])
+    d = ex.decide(here, 0.0, 2.4)
+    stood = (float(d.plan.poses[-1][0]) - 0.03, 0.0, 0.0)  # within the tracker's tolerance
+    ex.drove(stood, len(d.plan.poses) - 2)
+    ex.report("arrived")
+    d = ex.decide(stood, 1.0, 3.4)
+    assert d.kind == "return" and (np.asarray(d.plan.directions) == -1).all()
+
+
 def test_how_far_a_leg_came_is_read_from_where_the_truck_stands():
     from live_console_probe import leg_driven_m
 

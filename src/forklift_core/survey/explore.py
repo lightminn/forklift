@@ -411,12 +411,14 @@ class Explorer:
             # abeam of the next point or beyond it: the braking after the tracker's last word
             way, gears, left = self.pending["way"], self.pending["gears"], self.pending["left"]
             k = max(self.pending["at"], min(int(segment or 0), len(gears) - 1))
-            while k + 1 < len(gears) and gears[k + 1] == gears[k]:
+            passed = False  # the way's end: no gear to wait for
+            while not passed and (k + 1 == len(gears) or gears[k + 1] == gears[k]):
                 a, b = way[k], way[k + 1]
                 if (b[0] - q[0]) * (b[0] - a[0]) + (b[1] - q[1]) * (b[1] - a[1]) > 0.01 * math.dist(a[:2], b[:2]):
                     break
-                k += 1
-            del t[max(1, left[k + 1] + 1):]  # the point it drives at is the newest left
+                passed = k + 1 == len(gears)
+                k += not passed
+            del t[max(1, left[k + 1] + (not passed)):]  # the point it drives at is the newest left
             self.pending["at"] = k
             return
         if t and math.dist(q[:2], t[-1][:2]) < TRAIL_STEP_M:
