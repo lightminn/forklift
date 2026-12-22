@@ -517,8 +517,6 @@ class RealLoop:
         # instant, absolute deadline) and this tick's choice of a closed pose read
         self._stale_wait: dict | None = None
         self._stale_read = False
-        self._lift_asked: dict[int, float] = {}  # seq -> the lift target of such a frame, not written yet
-        self._lift_on = self._lift_went = False  # the lift goes on in this tick's SLAM wait; its frame took it
         self._steer_wanted: float | None = None  # this tick's path curvature, once the tracker gave it
         self._processed_rx_ns: int | None = None  # the receipt bound of the newest processed reply passed this epoch
         self._stale_tick_ns: int | None = None  # the tick a wait ended in: that tick's collection still sees it open
@@ -4625,11 +4623,6 @@ class RealLoop:
                         "h0": self._axis["h0"], "q0": self._axis["q0"]})
         else:
             self._axis["end_pending"] = False
-        asked = self._lift_asked.pop(int(frame.seq) & 0xFFFF, None)
-        if asked is not None and asked > self._axis["h0"]:
-            # a wait frame that takes the lift on: its rise is counted from what was asked
-            self._axis["h0"] = asked
-            self._emit({"t": "axis_lift", "ns": int(self.clock()), "span": self._axis["seq"], "h0": asked})
         own = (frame.boot_id, frame.arm_gen)
         if self._stand is None or self._stand["own"] != own:
             self._stand = {"own": own, **self._axis_from(frame)}
@@ -4936,8 +4929,10 @@ class RealLoop:
             self._motion_hold_tick(t, rec, written_)
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
-        # the ticks that held the lift too (a wait first met at the send included)
-        core.lift_stale_tick(t, bool(self._stale_read or self._stale_wait is not None) and not self._lift_went)
+        held_ = bool(self._stale_read or self._stale_wait is not None)  # a wait first met at the send too
+        core.lift_stale_tick(t, held_)
+        if self._lift_back is not None:
+            self._lift_back["held"] = held_
         rec.phase, rec.permit = core.ms.phase, permit.state
         rec.steer = self._steer_row(t)
         self.records.append(rec)
@@ -6634,13 +6629,6 @@ class RealLoop:
         ramp_hold = layer_stop is not None or self._stale_read or self._rate_hold is not None \
             or self._start_retry is not None or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
-        self._lift_on = (self._stale_read and ready_wait == "wait:slam_stale" and ms.phase in self.LIFT_ON_STALE
-                         and layer_stop is None and self._rate_hold is None and self._start_retry is None
-                         and not paused_ and not plan_wait_ and permit.state in (ra.READY, ra.DRIVING)
-                         and self._wheels_stand())
-        self._lift_went = False
-        if self._lift_on:
-            core.lift_on_while_stale(TICK_S)
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
         if (ms.phase == "insert" and stepped_ and not self._insert_moving and self._raised_insert_lift_off()
@@ -8460,10 +8448,20 @@ class RealLoop:
             # the truck may stand for a late map already: the height of that wait's first tick, whichever wait opens
             height = late[1] if late is not None and since is not None and late[0] == since else self._measured_lift()
             self._lift_back = {"height_m": height, "sank_m": 0.0, "since": None, "key": float(t),
-                               "raised_s": 0.0}
+                               "raised_s": 0.0, "slam_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
+            self._lift_back_clock(self._lift_back, t)
             self._clock_without(self._lift_back["since"], t, now_ns)
             self._lift_back.update(sank_m=0.0, key=float(t), since=None)  # one limit for one height, however often held
+
+    @staticmethod
+    def _lift_back_clock(back: dict, t: float) -> float:
+        """The raise's time since the last tick, on its own clock or, when that tick held the lift for the SLAM
+        (``held``, set after its output), on the SLAM's -- each with the limit of the stages' own."""
+        step = t - max(back.get("t", 0.0), back["since"])
+        back["t"] = float(t)
+        back["slam_s" if back.get("held") else "raised_s"] += step
+        return step
 
     def _lift_back_begin(self, t: float) -> None:
         """At the resume: the raise of forks that sank begins, or is not needed (or not this stage's)."""
@@ -8505,7 +8503,7 @@ class RealLoop:
         if (goal - float(lift) > core.LIFT_REACH_M and self._withdraw_lift_low != float(core.ms.phase_started)
                 and core.commands.status == "running" and self._ready(now_ns, "drive") is None and self._wheels_stand()):
             self._lift_back = {"height_m": goal, "sank_m": goal - float(lift), "since": float(t), "key": float(t),
-                               "raised_s": 0.0}
+                               "raised_s": 0.0, "slam_s": 0.0}
             return True
         return False
 
@@ -8534,16 +8532,11 @@ class RealLoop:
             return False
         lift = self._measured_lift()
         reached = lift is not None and back["height_m"] - float(lift) <= self.core.LIFT_REACH_M
-        step = t - max(back.get("t", 0.0), back["since"])
+        step = self._lift_back_clock(back, t)
         if self.core.withdraw_guard is not None:  # the guard's own limit does not count the raise
             self.core.withdraw_guard["since"] += step
-        back["t"] = float(t)
-        # as the stages' own limits: the time since the last tick was the raise's, or the SLAM's that held it
-        clock = "slam_s" if back.get("held") else "raised_s"
-        back[clock] = back.get(clock, 0.0) + step
-        back["held"] = bool(self._stale_read)
         if (not reached and back["raised_s"] < self.core.LIFT_REACH_LIMIT_S
-                and back.get("slam_s", 0.0) <= self.core.LIFT_STALE_LIMIT_S):
+                and back["slam_s"] <= self.core.LIFT_STALE_LIMIT_S):
             self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:
@@ -8606,15 +8599,12 @@ class RealLoop:
         if requested_speed * before > 0.0 and v * before > 0.0 and self.speed.valid and self._hold_sample()[0] is not None:
             self.core.state["command_speed"] = math.copysign(min(abs(v), abs(before)), before)
 
-    LIFT_ON_STALE = ("lift", "lower")  # the stages whose lift goes on in a wait for the SLAM: wheels 0 all along
-
     def _wait_frame(self, now_ns: int, rec: TickRecord | None) -> None:
         self._mark_stop()  # 5d (7.1 6)
         if self.core.ms.phase == "raise_pick":
             self._raise_reset = True  # 17-a (Codex impl r1 P2-2): a wait at the send restarts the wheel stand
         port = self.port
-        lift_on = self._lift_on and rec is not None and rec.reason == "wait:slam_stale"
-        if self._lift_before is not None and not lift_on:
+        if self._lift_before is not None:
             # the output holds: this tick's lift ramp step is undone, whichever stage chose the wait (round 7 P2-2)
             self.core.ms.lift_command = self._lift_before
         if self._wait_frames_tick >= 1:
@@ -8634,8 +8624,6 @@ class RealLoop:
                 self._skip_hold(now_ns, rec, why)
             return
         q, lift, acq = sample
-        if lift_on:
-            lift = float(self.core.ms.lift_command)  # lead 2026-12-23: the wheels stand, the forks go on
         self._wait_frames_tick += 1
         first = self.waiting is None
         if first:
@@ -8656,9 +8644,6 @@ class RealLoop:
         self._book(now_ns, r.seq, 0.0, 0.0, (q,), lift, False, "hold", steer=(q,))
         self._hold_why = None
         self._hold_acq[int(r.seq) & 0xFFFF] = acq
-        if lift_on:
-            self._lift_went = True
-            self._lift_asked[int(r.seq) & 0xFFFF] = lift
         if self._cusp_wait is not None:
             self._cusp_wait["seqs"].add(int(r.seq) & 0xFFFF)  # PR-a 3: a zero frame of the cusp stand
         if rec is not None:
@@ -8781,7 +8766,6 @@ class RealLoop:
             self._binding.pop(old, None)
             self._steer_of.pop(old, None)
             self._hold_acq.pop(old, None)
-            self._lift_asked.pop(old, None)
             self._frame_mission.pop(old, None)
             self._frame_motion.pop(old, None)
         queued = {"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
