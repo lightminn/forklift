@@ -62,7 +62,7 @@ def test_the_run_assembles_on_the_table_and_records_it(base_prep):
     prep = _linked(base_prep)
     run, events = _assemble(prep)
     rows = [e for e in events if e.get("t") == "steer_link"]
-    assert len(rows) == 1 and rows[0]["table"] == prep.kin.play.link.spec() and rows[0]["warnings"] == []
+    assert len(rows) == 1 and rows[0]["table"] == prep.kin.play.link.spec() and rows[0]["warnings"] == ["permit_wider"]
     assert rows[0]["curvature_inv_m"] == {"plan": prep.cap, "tracker": prep.settings["tracker_curvature_inv_m"]}
     assert not [e for e in events if e.get("t") == "play_compensation"]
     assert run.loop.kin.play is prep.kin.play
@@ -71,7 +71,7 @@ def test_the_run_assembles_on_the_table_and_records_it(base_prep):
 def test_the_table_comes_before_the_fixed_entry_with_a_warning(base_prep):
     _, events = _assemble(_linked(base_prep, play_compensation=entry()))
     row, = [e for e in events if e.get("t") == "steer_link"]
-    assert row["warnings"] == ["play_compensation_ignored"]
+    assert row["warnings"] == ["permit_wider", "play_compensation_ignored"]
     assert not [e for e in events if e.get("t") == "play_compensation"]
 
 
