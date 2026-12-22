@@ -2029,21 +2029,29 @@ class MissionCore:
         self.transition("withdraw", t)
         return False
 
+    def _stage_lift_goal(self, raised_) -> float:
+        """Where the stage takes the lift, before its own gates."""
+        phase = self.ms.phase
+        if raised_ is None:
+            return self.settings["lift_target_m"] if phase in ("lift", "extract", "transport") else 0.0
+        if phase == "lower" and self.lower_nudge is not None:
+            return self.lower_nudge["goal_m"]
+        return self._raised_lift_target(raised_, phase)
+
+    def lift_on_while_stale(self, dt: float) -> None:
+        """One step of the lift's or the lowering's ramp and nothing else: the wheels stand and the SLAM answer is late
+        (lead 2026-12-23). The verdicts and the next stage wait for a fresh pose."""
+        self.lift_goal_m = float(self._stage_lift_goal(self._raised_plan()))
+        step = float(self.settings["lift_rate_mps"]) * dt
+        self.ms.lift_command += min(max(self.lift_goal_m - self.ms.lift_command, -step), step)
+
     def lift_and_timers(self, t: float, dt: float) -> bool:
         """The lift target's ramp and the timed transitions (lift, lower, settle, home settle). True ends the
         mission loop."""
         ms, state, settings, hooks, transition = self.ms, self.state, self.settings, self.hooks, self.transition
         raised_ = self._raised_plan()
-        if raised_ is None:
-            desired_lift = (
-                settings["lift_target_m"]
-                if ms.phase in ["lift", "extract", "transport"]
-                else 0.0
-            )
-        else:
-            desired_lift = self._raised_lift_target(raised_, ms.phase)
-            if ms.phase == "lower" and self.lower_nudge is not None:
-                desired_lift = self.lower_nudge["goal_m"]
+        desired_lift = self._stage_lift_goal(raised_)
+        if raised_ is not None:
             if ms.phase == "raise_pick" and not (state.get("raise_pick") or {}).get("open"):
                 desired_lift = ms.lift_command  # plan 2.3: the lift moves only while the stand window is open
             if ms.phase == "settle" and self._raised_settle_on():
