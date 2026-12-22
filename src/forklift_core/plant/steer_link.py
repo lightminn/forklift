@@ -47,8 +47,10 @@ class SteerLink:
         return _interp(self.up if b == 0 else self.down, float(q))
 
     def step(self, wheel: float, q: float) -> float:
-        """The wheel after the motor moved to q from where it held ``wheel``."""
-        return min(max(float(wheel), self.branch(0, q)), self.branch(1, q))
+        """The wheel after the motor moved to q from where it held ``wheel`` (past the mechanism's ends the branches'
+        slopes may cross: between them still)."""
+        lo, hi = sorted((self.branch(0, q), self.branch(1, q)))
+        return min(max(float(wheel), lo), hi)
 
     def spec(self) -> dict:
         """The table itself, for a record's header (``from_spec`` reads it back)."""

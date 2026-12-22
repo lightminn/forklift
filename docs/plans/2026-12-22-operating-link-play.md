@@ -42,6 +42,9 @@ No missing accuracy or evidence stops a start: it is warned and recorded. The ba
   and the MCU model read them. The table file's numbers are not converted again.
 - Before the first reading the middle of the band at the q asked about, not at 0. After a gap the wheel is kept and
   `side_known` is false until the motor has turned past the band; the control goes on, the permit's width reads it.
+- `contact_known`, which the callers read as "use the estimate", is always true: else the first reading at -9 deg would give
+  the permit and the wheel speeds the motor's -0.241 1/m for the table's -0.152 (Codex r2 P1-A). The fixed model's
+  standing presteer and settling in do nothing here.
 - Past +30.9 and -31.5 deg the end slopes cross (at +35.7 deg up is 17.30, down 17.27; the motor has been there). The band is then
   taken in order, low to high, and the reading counts as an estimate.
 - An angle outside the steering map, or not finite, is invalid as today: never a straight wheel (P1-4). Its own test: an
@@ -55,13 +58,18 @@ No missing accuracy or evidence stops a start: it is warned and recorded. The ba
 before `play_compensation` when both are given, with a warning. Each cycle records q, the wheel's estimate, `side_known`,
 the asked curvature, the motor target before and after the push, and what was sent with its number and time: today's
 record holds no steering angle beside the counts, so the first run could not be worked out again. Without a table no new
-key. An operating run is not replayed from its record; the header is for the reading.
+key. Three places refuse or misread a table today (Codex r2): `real_autonomy` wants the four curvature limits equal
+(`curvature_caps_differ`; with a table: the three planning limits equal, the tracker's not below them), `real_run` reads
+`play.comp`, and `planning_margin_ratio` would try 0.269 first where 0.252 is meant (0.84 with a table). An operating run is not replayed from its record; the header is for the reading.
 
 **2b. What the first A run shares with B and C** (moved up from 5):
 
 - The permit's one arc stays; its outline width comes from how far `wheel_curvature_band` reaches from the estimate at
   the worst motor angle, not from 15 % at full lock. By the existing rule `(s^2/2 + R s) dk` that is 31 mm from the middle
-  of the band (worst at -30 deg; 26 at -9) and 39 mm with the side unknown (at -9), against the file's 10 and the design's 18. Wider, warned,
+  of the band (worst at -30 deg; 26 at -9) and 39 mm with the side unknown (at -9), against the file's 10 and the design's 18.
+  These are the empty truck at 0.15 m/s within +-30 deg; with the HIL's load 37 and 46, and at 0.18 m/s 46 and 54 with the
+  side unknown (Codex r2 P1-B). So the width is worked out for the speed the permit is asked at, the outline it is asked
+  with and the measured angle's whole range, not fixed at one number. Wider, warned,
   never refused. If narrow places cost too much on the HIL, the width of the cycle's own angle is the next step.
 - The yaw and speed bounds of the scan placement: the real yaw limit is 0.081 rad/s at 0.15 m/s and the strong side of the
   band gives 0.079 at -19.9 deg before the encoders' own error. How often scans are dropped is counted on the HIL.
@@ -69,7 +77,9 @@ key. An operating run is not replayed from its record; the header is for the rea
 
 **3a. Standing until the motor is there** (on `fix/operating-low-speed-start`). Over 6 deg off: stand, 3 s by its own
 clock (`SteerPush.as_is` never comes over 6 deg and starts again when the target moves), then go with a warning, not
-again for the same target. Decided before `follow()` judges the stall, wheels and `command_speed` 0, the lift held.
+again for the same target. Today the request is made
+after `follow()`, so the stand is handed from the tick before and this tick's stall is taken back, each with a test
+(Codex r2). Decided before `follow()` judges the stall, wheels and `command_speed` 0, the lift held.
 
 **3b. The push, sent.** Once a cycle, after every `_redrive`, on `RealDrive.steering_rad` alone; wheel speeds and
 curvature keep the unpushed angle, and the sent and the slewed angle are kept apart. No new push on the `hand` frame, a
@@ -77,7 +87,9 @@ steering hold, an invalid reading or while the axis watch is handed over: the wa
 an angle past 30 deg as it is; the +-30 deg cut is for new targets. The axis watch and its limit do not change.
 
 **4. HIL.** The MCU model with its `--steer-link`, friction with and without, the table 15 % weak and strong and 1 deg off.
-The run counts only when `docking_follows_slam()` was active in the last straight. Judged: fork side error at the insert,
+The scans and the forks'
+error come from a pose integrated from the MCU model's own wheel, as `tests/integration/mock_day/world.py` does: today's HIL
+draws the scans from the loop's odometry, so a wrong estimate would move the world with it (Codex r2 P1-D). The run counts only when `docking_follows_slam()` was active in the last straight. Judged: fork side error at the insert,
 standing time, share in creep, dropped scans, watch trips, reversals per metre, and the cycles the permit holds with the
 wider outline against today's, counted for the aisle and for the last straight before the pallet (lead, 2026-12-22). The model's wheels share one speed and its
 current is 0, so the per-wheel stall and current tests stay separate. The launcher line for the truck comes after this.
@@ -106,3 +118,5 @@ console's session has the bridge's fix; the core gets its own test and change.
 - Codex, adversarial (2026-12-22): four P1 and the P2s above, all taken except one half of P1-4: `finalize` was read as
   keeping the speed when the curvature is unknown, but it returns 0 (`kinematics.py`, the `k is None` branch). The table's
   numbers, the name clash and the 26 and 39 mm were worked out again here before they were taken (the worst from the middle is 31).
+- Codex r2 (2026-12-22): PR 1 may start, with `contact_known` settled as above; three P1 and two P2 for PRs 2a, 2b, 3a and 4,
+  written into them. It agreed on `finalize`.

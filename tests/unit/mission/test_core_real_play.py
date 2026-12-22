@@ -10,7 +10,9 @@ import pytest
 
 from forklift_core.mission.core import MissionCore
 from forklift_core.mission.state import MissionState
+from forklift_core.plant import steer_link
 from forklift_core.plant.kinematics import RealKinematics
+from forklift_core.plant.link_play import LinkPlay
 from forklift_core.plant.real_play import RealPlayModel, play_for_vehicle
 from forklift_core.plant.real_vehicle import load_real_vehicle
 
@@ -350,3 +352,39 @@ def test_the_backoff_standing_steer_presteers_an_unknown_contact():
     kin2.play.measured(-0.04)
     _, steer2 = assemble(core2, speed=0.0, curvature=0.0, kappa=0.0)
     assert float(steer2[0]) == pytest.approx(kin2.cfg.steering.angle(0.0))
+
+
+# --- the measured table in its place (docs/plans/2026-12-22-operating-link-play.md 1) -----------------------------------
+def make_table(q=0.0, **kw):
+    core, kin = make(known=False, steering=q, **kw)
+    kin.play = LinkPlay(steer_link.load(use="loose"), kin.cfg.steering)
+    kin.play.measured(q)
+    return core, kin
+
+
+@pytest.mark.parametrize("phase", ["transport", "approach", "insert", "extract", "withdraw"])
+def test_the_table_steers_every_phase_at_once(phase):
+    core, kin = make_table(phase=phase, pocket_check=True)
+    out, steer = assemble(core)
+    assert kin.cfg.steering.curvature(kin.play.command_wheel(steer[0])) == pytest.approx(0.3, abs=0.01)
+    assert steer[0] > kin.cfg.steering.angle(0.3) + 0.1  # well past the bare angle
+    assert core.warns == []
+
+
+def test_the_table_never_waits_at_the_gate():
+    core, _ = make_table()
+    core.meas["standing"] = False
+    assert core.real_play_gate(10.0, 0.2) is False and core.real_play_gate(10.0, -0.2) is False
+
+
+@pytest.mark.parametrize("q", [0.1, 0.623])  # +35.7 deg too: past the new targets' 30 deg
+def test_a_hold_keeps_the_steering_through_the_table(q):
+    core, _ = make_table(q=q)
+    _, steer = assemble(core, holds=(False, True, False, False, False))
+    assert steer[0] == pytest.approx(q)  # the command as it was
+
+
+def test_a_scene_replan_steers_without_the_table():
+    core, kin = make_table()
+    core.scene_replan = SimpleNamespace(active=lambda: True)
+    assert core._real_play_applies() is False  # noqa: SLF001
