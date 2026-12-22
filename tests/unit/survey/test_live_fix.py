@@ -65,8 +65,8 @@ class Drive:
         self.fix, self.t, self.corr, self.off = lf.LiveFix(self.m), 100.0, ZERO, off
         self.m.say = lambda b: compose(b, self.off)
         self.said = []
-        self.fix.trail.add(self.t, self.wheel())
         self.fix.stood(ZERO, 0, 0.0)
+        self.fix.trail.add(self.t, self.wheel())
 
     def wheel(self, t=None):
         d = 0.2 * ((self.t if t is None else t) - 100.0)
@@ -144,11 +144,45 @@ def test_a_large_correction_that_does_not_come_again_is_forgotten():
     assert [r["taken"] for r in d.fix.rows] == ["waits", "yes", "waits", "waits", "yes"]
 
 
-def test_matches_that_pull_the_same_way_each_time_are_not_followed_away_from_the_look():
-    """Review 2026-12-22: 0.08 m to the same side a second would be 0.4 m a metre."""
-    d = Drive((0.0, 0.08, 0.0)).run(30.0)
-    far, driven = d.corr[1], 0.2 * 30.0
-    assert far <= 0.15 + 0.10 * driven and "far_from_look" in {r["taken"] for r in d.fix.rows}
+@pytest.mark.parametrize("pull", [0.04, 0.08])
+def test_matches_that_pull_the_same_way_each_time_stay_within_what_a_standing_look_brings_back(pull):
+    """Review 2026-12-22: 0.04 m to the same side a second was followed 0.58 m off in 6 m, and on without an end."""
+    d = Drive((0.0, pull, 0.0)).run(120.0)
+    b = StandingMatchConfig()
+    assert d.corr[1] <= b.bound_max_m and "far_from_look" in {r["taken"] for r in d.fix.rows}
+    # the look at the goal, 24 m on: the encoders' place is within the bound it has by then
+    assert d.corr[1] <= min(b.bound_max_m, b.bound_m + b.bound_per_m * 0.2 * 120.0)
+
+
+def test_a_scan_of_before_the_stand_is_not_asked_about_after_it():
+    """Codex r2 P2-4: the client was corrected by it and the bridge, which drops an older one, was not."""
+    d = Drive((0.0, 0.05, 0.0)).run(0.05)
+    old, asked = d.t, len(d.m.asked)
+    d.fix.stood(ZERO, 0, d.wheel()[4])
+    for _ in range(60):
+        d.t += 0.05
+        d.fix.trail.add(d.t, d.wheel())
+        assert d.fix.step(d.t, ZERO, 0, [(old - 0.06, lambda: (np.full(100, 3.0), 0.0, 0.06))]) is None
+    assert len(d.m.asked) == asked
+
+
+def test_an_answer_too_late_between_two_large_ones_makes_them_no_two_in_a_row():
+    d = Drive()
+    d.m.say = lambda b: (b[0], 0.12, 0.0)
+    d.run(0.2)
+    say, d.m.say = d.m.say, None
+    d.run(4.2)
+    d.m.say = say
+    d.run(0.15)
+    assert [r["taken"] for r in d.fix.rows] == ["waits", "late", "waits"] and d.said == []
+
+
+def test_a_process_that_is_never_ready_is_said_so():
+    d = Drive()
+    d.m.ready = False
+    d.fix.idle(100.0)
+    d.fix.idle(100.0 + lf.READY_S + 1.0)
+    assert d.fix.off == "not_ready" and d.m.closed
 
 
 def test_a_refused_match_leaves_the_place_and_the_path_since_grows():

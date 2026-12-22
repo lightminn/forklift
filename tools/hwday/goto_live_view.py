@@ -50,7 +50,7 @@ def lines(report: dict, gaps: list) -> list[str]:
         rows = [r for r in g.get("live") or [] if t0 <= r["stamp_s"] <= t1]
         took = [r for r in rows if r["taken"] == "yes"]
         ms = [r["ms"] for r in rows]
-        text = (f"{n}. 달리며 보정 {'켬' if goal.get('live_fix') else '끔'} | {goal.get('end')}"
+        text = (f"{n}. 달리며 보정 {'끔' if not goal.get('live_fix') else '켬' if goal.get('live_ready') else '켬(출발 때 아직 준비 전)'} | {goal.get('end')}"
                 f"{'' if goal.get('reason') is None else '(' + str(goal['reason']) + ')'} {t1 - t0:.0f} s, 중간에 선 횟수 "
                 f"{max(0, int(goal.get('stands') or 0) - 1)}")
         if goal.get("belief_error_m") is not None:

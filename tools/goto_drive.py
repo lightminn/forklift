@@ -572,6 +572,23 @@ class GotoClient:
         self.live = LiveFix(MatchApart(m.fp, m.mount, m.cfg, m.reference))
         self.report["goto"]["live"] = self.live.rows
 
+    def live_stood(self, status: str) -> None:
+        """A standing look's answer, whether the goal is corrected on its way or not: the next one may be."""
+        live = getattr(self, "live", None)
+        if live is None:
+            return
+        if status == "accepted":
+            live.stood(self.belief.corr, self.belief.restarts, self.belief.fix_driven)
+        else:
+            live.drop()
+
+    @staticmethod
+    def fix_heard(task) -> bool:
+        if task.cancelled() or task.exception() is not None:
+            return False
+        rep = task.result()
+        return isinstance(rep, dict) and rep.get("t") == "ack"
+
     def live_step(self, s) -> dict | None:
         """One command's part of it: the belief corrected by an answer taken (with the ``fix`` for the bridge), or
         ``look``: stand and look."""
@@ -592,11 +609,9 @@ class GotoClient:
             return got
         b.corr, b.fix_driven = got["corr"], got["driven_m"]
         self.live_path = b.path_m - max(0.0, w[4] - got["driven_m"])
-        # a standing look's bound grows with the path since the last one: as after one leg, not the whole way
-        self.matcher.driven_at_accept = max(self.matcher.driven_at_accept, self.live_path - self.args.look_m)
         self.live_n += 1
         stats = {k: v for k, v in got["stats"].items() if isinstance(v, (int, float)) and math.isfinite(v)}
-        return {"fix": {"look_id": f"m{self.live_n}", "status": "accepted", "corr": [float(v) for v in b.corr],
+        return {"yaw": got["rear"][2], "fix": {"look_id": f"m{self.live_n}", "status": "accepted", "corr": [float(v) for v in b.corr],
                         "restarts": b.restarts, "driven_m": float(got["driven_m"]), "stamp_s": float(got["stamp_s"]),
                         "ambiguous": False, "moving": True, "stats": stats}}
 
@@ -640,10 +655,13 @@ class GotoClient:
             if not self.localized or self.belief.pose(s) is None:
                 if self.standing(s) and time.monotonic() >= next_look:
                     st = await self.look("start")
+                    self.live_stood(st)
                     await self.report_localize()
                     next_look = time.monotonic() + (1.0 if st == "accepted" else 2.0)
             elif self.live is None:
                 self.start_live()
+            else:
+                self.live.idle(time.monotonic())
             goal = g.get("goal")
             if goal and self.localized and goal["goal_id"] not in self.snapped and self.standing(s):
                 snap = await self.snap_for(goal)
@@ -791,7 +809,7 @@ class GotoClient:
         look_path0 = self.belief.path_m
         last_leg_end, warning = None, None
         live = getattr(self, "live", None) if live_wanted(self.args) else None
-        rec.update(live_fix=live is not None, began_s=time.monotonic(), stands=0)
+        rec.update(live_fix=live is not None, live_ready=live is not None and live.off is None and live.matcher.ready, began_s=time.monotonic(), stands=0)
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
             st = await self.look_again("goal")
@@ -803,11 +821,7 @@ class GotoClient:
             if not told:  # no leg is driven on a look the bridge's permit does not know
                 end, reason = "failed", "fix_not_sent"
                 break
-            if live is not None:
-                if st == "accepted":
-                    live.stood(self.belief.corr, self.belief.restarts, self.belief.fix_driven)
-                else:
-                    live.drop()
+            self.live_stood(st)
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
             if got is not None and self.rivals:
@@ -844,12 +858,15 @@ class GotoClient:
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
             restarts0 = self.belief.restarts
             seq_seen, seq_at = None, time.monotonic()
+            seq_was = seq_at
             held, passing = None, self.G.GoalPass(target, has_heading)
             self.q_sent, sent, settle = None, None, SteerSettle()  # this leg's steering settles on its own target
             self.push, self.going, short = SteerPush(), False, False
             waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
-            fix_out = None  # a correction taken on the way, not told to the bridge yet
+            # a correction taken on the way the bridge has not acknowledged; the one in the report out; the last one tried
+            fix_out = fix_sent = fix_tried = None
+            fix_at = 0.0
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
                 s = self.state()
@@ -869,10 +886,17 @@ class GotoClient:
                 if wheel_of(s) is None or wheel_of(s)[3] != restarts0:
                     leg_end = "encoders_restarted"
                     break
-                now_fix = self.live_step(s) if live is not None else None
+                # with a new state only: the tour driver answers no other, and the two must see one place
+                was = self.belief.pose(s)
+                now_fix = self.live_step(s) if live is not None and seq_at > seq_was else None
+                seq_was = seq_at
                 if now_fix is not None and "fix" in now_fix:
                     fix_out = now_fix["fix"]
-                    path0, yaw0 = max(path0, self.live_path), self.belief.pose(s)[2]
+                    path0, yaw0 = max(path0, self.live_path), now_fix["yaw"]  # from the scan on, not from its answer
+                    if math.isfinite(passing.best_m):  # the correction is no way driven past the goal
+                        x, y, _ = self.belief.pose(s)
+                        passing.best_m += math.hypot(x - target[0], y - target[1]) - math.hypot(
+                            was[0] - target[0], was[1] - target[1])
                 elif now_fix is not None:
                     leg_end = "look"
                     break
@@ -938,14 +962,20 @@ class GotoClient:
                             "steer_short": short}  # why a leg stood, read from its record
                     self.going = sr != 0.0
                     await p.teleop(sr, mr, True)
-                if (fix_out is not None or time.monotonic() - last_status >= STATUS_EVERY_S) and bp is not None:
+                if fix_sent is not None and self.status_task.done():
+                    # the bridge draws the map's walls by it: sent again until it has it, or a newer one is taken
+                    if fix_sent is fix_out and self.fix_heard(self.status_task):
+                        fix_out = None
+                    fix_sent, fix_at = None, time.monotonic()
+                if bp is not None and (time.monotonic() - last_status >= STATUS_EVERY_S or (
+                        fix_out is not None and (fix_out is not fix_tried or time.monotonic() - fix_at >= 0.2))):
                     last_status = time.monotonic()
                     rem = math.hypot(bp[0] - target[0], bp[1] - target[1])
                     q = s.get("steering_rad")
                     warn = ("steer_short" if short else "steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
                     fix = {} if fix_out is None else {"fix": fix_out}
                     if self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn, **fix):
-                        fix_out = None
+                        fix_sent = fix_tried = fix_out
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
                                 "events": driver.events[-6:], "last_command": held,
                                 "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty})

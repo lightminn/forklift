@@ -502,6 +502,21 @@ def test_a_fix_matched_on_the_way_keeps_what_a_wheel_lost_after_its_scan():
     assert max(p._short) == 0.0
 
 
+def test_what_a_wheel_lost_after_the_scan_is_summed_anew_not_subtracted():
+    """Codex r2 P1-2: 20 mm at the scan, 0 between, 18 mm at the answer: 18 mm, not 0."""
+    w = goto_world()
+    p = w.permit
+    at_scan = moving(p)
+    t = at_scan["stamp_s"]
+    p._short_log.clear()
+    p._short_log.extend([(t, [0.020, 0.0]), (t + 0.1, [-0.025, 0.0]), (t + 0.2, [0.018, 0.0]), (t + 0.3, [-0.004, 0.0])])
+    p._short, p._short_top = [0.014, 0.0], 0.020
+    p.put_fix(at_scan)
+    assert p._short == pytest.approx([0.014, 0.0]) and p._short_top == pytest.approx(0.018)
+    p.put_fix({**at_scan, "look_id": "m2", "stamp_s": t + 0.25})  # the next one, over the same log
+    assert p._short == [0.0, 0.0] and p._short_top == 0.0
+
+
 def test_an_older_match_on_the_way_is_as_if_it_had_not_come():
     w = goto_world()
     old = moving(w.permit)

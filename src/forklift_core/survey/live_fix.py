@@ -22,6 +22,7 @@ EVERY_S = 1.0
 SCAN_S = 0.1  # one turn of the LiDAR; its middle beam is half of it after the first
 ANSWER_S = 3.0  # an answer later than this is not taken
 DEAD_S = 15.0  # and none for this long ends the matching (the client stands and looks as before)
+READY_S = 60.0  # nor is it waited for longer than this to be built
 GAP_S = 0.3  # encoder states further apart than this do not say where the truck was between them
 STEP_M, STEP_RAD = 0.10, math.radians(3.0)  # a correction up to this is driven on with; the survey drives' were <= 0.05
 SAME_M, SAME_RAD = 0.05, math.radians(1.5)  # a larger one is believed when the next match says the same
@@ -134,6 +135,7 @@ class LiveFix:
         self._big = None  # a large correction the next match may repeat: map <- encoders
         self._next = 0.0
         self._last_stamp = -math.inf
+        self._born = None  # the first step or idle turn
 
     def stood(self, corr, restarts, driven_m) -> None:
         """An accepted standing look: what the matches on the way are held against."""
@@ -141,9 +143,27 @@ class LiveFix:
         self._look, self._since = (tuple(corr), restarts, float(driven_m)), float(driven_m)
 
     def drop(self) -> None:
-        """The leg is over, or a standing look says where the truck is: no answer still out counts."""
+        """The leg is over, or a standing look says where the truck is: no answer still out counts, and no scan of
+        before (its place is in no trail any more)."""
         self._gen += 1
-        self._big = None
+        self._big, self.trail = None, WheelTrail()
+
+    def idle(self, now: float) -> None:
+        """No leg is driven: the process is heard all the same (built, or ended)."""
+        if self.off is None:
+            try:
+                if self.matcher.poll() is not None:
+                    self._out = None
+                self._watch(now)
+            except (OSError, EOFError):
+                self._end("process_ended")
+
+    def _watch(self, now: float) -> None:
+        self._born = now if self._born is None else self._born
+        if not self.matcher.ready and now - self._born > READY_S:
+            self._end("not_ready")
+        elif self._out is not None and now - self._out[1] > DEAD_S:
+            self._end("no_answer")
 
     def _end(self, why: str) -> None:
         self.off = why
@@ -152,15 +172,14 @@ class LiveFix:
     def step(self, now: float, corr, restarts, scans) -> dict | None:
         """``corr`` the client's map <- encoders, ``scans`` [(stamp_s of the first beam, () -> (ranges, angle_min,
         angle_increment) or None)], oldest first. None, {"look": why} (stand and look), or {"corr", "driven_m",
-        "stamp_s", "stats"}: the corrected map <- encoders and the scan it is of."""
+        "stamp_s", "rear", "stats"}: the corrected map <- encoders, and the scan it is of with the rear axle then."""
         if self.off is not None:
             return None
         try:
             got = self.matcher.poll()
             said = None if got is None else self._answer(now, got, corr, restarts)
-            if self._out is not None and now - self._out[1] > DEAD_S:
-                self._end("no_answer")
-            elif self._out is None and self.matcher.ready and now >= self._next:
+            self._watch(now)
+            if self.off is None and self._out is None and self.matcher.ready and now >= self._next:
                 self._ask(now, corr, restarts, scans)
         except (OSError, EOFError):
             self._end("process_ended")
@@ -198,7 +217,7 @@ class LiveFix:
             row["taken"] = "leg_over"
             return None
         if now - asked > ANSWER_S:
-            row["taken"] = "late"
+            row["taken"], self._big = "late", None
             return None
         if not accepted:
             self._big = None
@@ -207,11 +226,13 @@ class LiveFix:
         off, turn = apart(rear, here)
         row.update(shift_m=round(off, 4), turn_deg=round(math.degrees(turn), 3))
         # the matches together are held to what the encoders may have drifted since the truck last stood and looked:
-        # a wall pattern that pulls the same way each time is not followed (review 2026-12-22)
+        # a wall pattern that pulls the same way each time is not followed for ever (review 2026-12-22). The next
+        # standing look is held to the same distance, so it can say the truck is where the encoders had it
         d = max(0.0, w[4] - self._look[2])
         far, far_turn = apart(rear, compose(self._look[0], w[:3]))
         row.update(from_look_m=round(far, 4), from_look_deg=round(math.degrees(far_turn), 3), path_m=round(d, 3))
-        if far > _BOUND.bound_m + _BOUND.bound_per_m * d or far_turn > _BOUND.bound_rad + _BOUND.bound_rad_per_m * d:
+        if (far > min(_BOUND.bound_max_m, _BOUND.bound_m + _BOUND.bound_per_m * d)
+                or far_turn > min(_BOUND.bound_max_rad, _BOUND.bound_rad + _BOUND.bound_rad_per_m * d)):
             row["taken"], self._big = "far_from_look", None
             return None
         new = compose(rear, _inv(w[:3]))
@@ -227,7 +248,7 @@ class LiveFix:
         half = (here[0] + GAIN * (rear[0] - here[0]), here[1] + GAIN * (rear[1] - here[1]),
                 here[2] + GAIN * math.remainder(rear[2] - here[2], 2 * math.pi))
         row["taken"] = "yes"
-        return {"corr": compose(half, _inv(w[:3])), "driven_m": w[4], "stamp_s": stamp, "stats": stats}
+        return {"corr": compose(half, _inv(w[:3])), "rear": half, "driven_m": w[4], "stamp_s": stamp, "stats": stats}
 
     def close(self) -> None:
         self.matcher.close()
