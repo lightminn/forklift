@@ -46,6 +46,9 @@ export const REASON_TEXT = {
   no_belief: "위치 추정이 끊겼습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
   teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다",
   arm_refused: "차가 무장을 받지 않았습니다",
+  fix_not_sent: "차에 위치 맞춤 결과를 전하지 못해 멈췄습니다 · 다시 [이동]을 눌러 보세요",
+  goal_missed: "목표에 섰다가 다시 확인한 위치가 세 번 모두 목표와 달라 멈췄습니다 · 남은 거리를 확인하세요",
+  place_ambiguous: "지도에 비슷한 자리가 또 있어 도착인지 확인하지 못했습니다 · 차가 선 자리를 직접 확인하세요",
   left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다",
   goto_watch_lost: "이 화면의 감시 신호가 끊겨 멈췄습니다",
   goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다",
@@ -53,6 +56,7 @@ export const REASON_TEXT = {
 };
 export const reasonText = (code) => (code ? REASON_TEXT[code] ?? String(code) : null);
 export const WARNING_TEXT = {
+  steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
   steer_estimate: "조향이 15° 를 넘었습니다 · 그 밖은 측정 밖 추정 구간입니다",
   // the client could not get closer, the truck already within 15 cm / 8° of the spot by its own pose
   short: "더 다가가지 못하고 15 cm 안에서 멈췄습니다 · 남은 거리를 확인하세요",
@@ -102,6 +106,13 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
     if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
+    // a standing truck starts one way only when the other way is open for a little too: say which side is in the way
+    if (g.held) top = `${g.held.side === "behind" ? "뒤쪽" : "앞쪽"}이 막혀 출발하지 못하고 있습니다 · ${g.held.blocked === "occupied" ? "장애물" : "비었는지 모르는 칸"}`;
+    // plan (a): cells beside the truck with no fresh scan evidence, judged on the survey map instead
+    const fb = g.permit_fallback ?? null;
+    if (fb && fb.free > 0) warning ??= `지금 라이다 값이 없는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
+    // the look holds at another place of the map too: the survey's free cells are not used until one is left
+    else if (fb?.off === "ambiguous") warning ??= "지도에 비슷한 자리가 또 있어 지도 값을 쓰지 않습니다 · 목표 앞에서 멈출 수 있습니다";
     if (!mine) lines.push("다른 화면이 보낸 이동입니다");
   } else if (!snap) {
     chip = ["", "갈 자리 찾는 중"];

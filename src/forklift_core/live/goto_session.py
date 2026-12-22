@@ -37,6 +37,31 @@ def _pose(v, n=3):
     return None
 
 
+REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
+               "stamp_s": None, "ambiguous": None}
+FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information", "shift_m", "turn_rad",
+             "path_since_accept_m", "spread_m", "spread_rad")
+
+
+def _fix(v) -> dict | None:
+    """A goto_status ``fix`` (plan (a) 2.4): {look_id, status accepted|refused, corr [x, y, yaw], restarts, driven_m,
+    stamp_s (the look's wheel state), ambiguous (it holds at another place of the map too) -- accepted only}; None when malformed. ``stats``, the match's own numbers, is
+    kept for the record (the real truck's looks gather there; nothing decides on it)."""
+    if not isinstance(v, dict) or not (isinstance(v.get("look_id"), str) and 0 < len(v["look_id"]) <= 32):
+        return None
+    stats = v.get("stats")
+    stats = {k: stats[k] for k in FIX_STATS if _finite(stats.get(k))} if isinstance(stats, dict) else {}
+    if v.get("status") == "refused":
+        return {**REFUSED_FIX, "look_id": v["look_id"], "stats": stats}
+    corr, rs, dm = _pose(v.get("corr")), v.get("restarts"), v.get("driven_m")
+    st = v.get("stamp_s")
+    if (v.get("status") != "accepted" or corr is None or not _finite(dm) or not _finite(st)
+            or not (rs is None or _finite(rs)) or not isinstance(v.get("ambiguous"), bool)):
+        return None
+    return {"look_id": v["look_id"], "status": "accepted", "corr": corr, "restarts": rs, "driven_m": float(dm),
+            "stamp_s": float(st), "ambiguous": v["ambiguous"], "stats": stats}
+
+
 @dataclass
 class Goal:
     goal_id: str
@@ -64,6 +89,7 @@ class GotoSession:
         self.goal: Goal | None = None
         self.status: dict | None = None
         self.ended: dict | None = None  # the last goal's end (why), shown until the next goal
+        self.fix: dict | None = None  # the goto client's newest look as a fix (plan (a) 2.4), its goal's only
         self.events: list[dict] = []
         # the bridge's: both wheel encoders measured (a DEGRADE session's MTs seen turning); the strict permit gives the
         # client no speed without them, so the truck is not handed over before (Codex BC r1 P1-5)
@@ -143,7 +169,7 @@ class GotoSession:
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn,
                          stops_at_set=arbiter.stops, watch_mono=now_mono)
-        self.snap, self.status, self.ended = None, None, None
+        self.snap, self.status, self.ended, self.fix = None, None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw})
         return None, {"goto": self.view()}
 
@@ -185,6 +211,13 @@ class GotoSession:
                        "path": self._path(msg.get("path")), "pose": _pose(msg.get("pose")),
                        "error_m": float(msg["error_m"]) if _finite(msg.get("error_m")) else None,
                        "warning": msg.get("warning") if isinstance(msg.get("warning"), str) else None}
+        if "fix" in msg:
+            fx = _fix(msg.get("fix"))
+            if fx is None:
+                # a fix the bridge cannot read leaves the fallback's FREE off, as a refused look (plan (a) 3)
+                self.fix = {**REFUSED_FIX, "goal_id": self.goal.goal_id}
+                return "invalid", {}
+            self.fix = {**fx, "goal_id": self.goal.goal_id}
         return None, {}
 
     def watch(self, client_id: str, msg: dict, now_mono: float) -> None:

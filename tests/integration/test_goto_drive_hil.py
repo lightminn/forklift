@@ -8,11 +8,12 @@ its goto_watch going.
 The world is the model's own plant: its axis log (wheel rates and the wheel's own angle at every 1 ms tick) integrated
 on tan(wheel) / wheelbase, the scans cast from that true pose -- never from anything the bridge or the client
 computes. What it proves: the handover, the strict permit while the client drives, the standing looks on the frozen
-map, the steering through the link's table and the arrival within 0.15 m of the snapped goal by the truth. A run the
-harness's wall clock spoiled is retried once (rt_evidence), as the explore handover's."""
+map, the steering through the link's table and the arrival within 0.15 m of the snapped goal by the truth. No run is
+tried again: a loop_slow stop or an MCU fault stop is a failure (lead 2026-12-22); the cycles over 40 ms are recorded."""
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import io
 import json
@@ -32,10 +33,16 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
-from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
-from test_teleop_bridge import bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+from test_bringup_tool import (
+    mcu_model,  # noqa: E402,F401 -- the module-scoped model build
+)
+from test_teleop_bridge import (  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+    bscan_t,
+    cli_loop,
+    run,
+    tb,
+)
 
-import rt_evidence  # noqa: E402
 sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
 import drive_map_fixture as fx  # noqa: E402
 
@@ -43,14 +50,18 @@ TOKEN = "hil-goto-token-0123456789abcdef"  # this test's own; the bridge makes a
 RES = 0.05
 # blocks beside the way and about the room (rear-axle frame of the start): the room alone is a box
 BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), (0.8, 1.2, -4.0, -3.3)]
-# plain clicks (the heading the easiest one). OPEN: straight ahead of the start, driven forward the whole way, so no
-# correction ever has to back into cells the forward LiDAR never saw. TURNED: a turned approach whose last 0.1-0.3 m
-# the strict permit refuses on the never-seen band beside and behind the body (ws1 30919: 0.17 m off; a goal at
-# (3.0, 0.4) overshot and held backing too) -- kept as the known failure the strict permit's survey-map fallback
-# (PR (a)) must make pass
+# plain clicks (the heading the easiest one). OPEN: straight ahead of the start. TURNED: a turned approach whose last
+# 0.1-0.3 m the strict permit refused on cells beside and behind the body nothing had cleared (ws1 30919: 0.17 m off),
+# which the strict permit's survey-map fallback (PR (a)) opens
 GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
-UNSEEN_BAND = "차체 옆 unknown 띠, (a) 에서 해소: the strict permit refuses the last 0.1-0.3 m on never-seen cells at the truck's own outline"
+# the real truck's LiDAR, its place by config/real/lidar.yaml. It looks all round (yaw_deg 180 there is how it is
+# mounted, no limit of its view). "measured": the directions it returned little from in the 2026-12-21 practice survey
+# (2462 scans, truck frame, 5 deg bins: straight behind 0-13 % of the beams in most, front left 22-65 %; the lead's
+# limits joined with the bins' own) give nothing at all, so the cells there stay unknown. They are places with
+# no return, not the truck hiding them: they move as the truck does; only -165..-160 deg stayed empty at every place
+MOUNT = (*yaml.safe_load((REPO / "config" / "real" / "lidar.yaml").read_text())["mount"]["xyz"], 0.0)
+UNSEEN_DEG = {"round": (), "measured": ((155.0, 180.0), (-180.0, -150.0), (30.0, 65.0))}
 ZONE = [-4.0, 6.0, -4.0, 4.0]  # x0, x1, y0, y1
 
 
@@ -104,6 +115,8 @@ class Truth:
         self.pose, self.last, self.off = (0.0, 0.0, 0.0), None, 0
         self.lock, self.stop = threading.Lock(), threading.Event()
         self.rows = 0
+        # (host monotonic s of the tick, pose), each tick: the looks and the moves are scored against it (plan (a) 3)
+        self.times, self.poses = [], []
 
     def run(self) -> None:
         from forklift_core.plant.real_vehicle import advance_arc
@@ -129,32 +142,49 @@ class Truth:
                         self.pose = advance_arc(*self.pose, v * (t_us - self.last) * 1e-6, math.tan(wheel) / self.base)
                     self.last = t_us
                     self.rows += 1
+                    self.times.append(int(f_[7]) / 1e9)  # the tick's own CLOCK_MONOTONIC (Codex impl r2 P2-4)
+                    self.poses.append(self.pose)
             time.sleep(0.005)
 
     def now(self):
         with self.lock:
             return self.pose
 
+    def track(self) -> list:
+        """(host monotonic s, true pose) of every tick."""
+        with self.lock:
+            return list(zip(self.times, self.poses, strict=True))
+
+    def at(self, t_s: float):
+        """The true pose at host monotonic ``t_s`` (the last tick at or before it)."""
+        with self.lock:
+            k = bisect.bisect_right(self.times, t_s)
+            return self.poses[k - 1] if k else None
+
 
 class TruthFeed:
     """The scan permit's feed: a scan every 100 ms cast from the true pose against the room."""
 
-    def __init__(self, truth: Truth) -> None:
+    def __init__(self, truth: Truth, view: str = "round") -> None:
         self.truth, self.permit, self.last, self.k = truth, None, None, 0
+        self.unseen = [(math.radians(a), math.radians(b)) for a, b in UNSEEN_DEG[view]]
 
     def poll(self):
         now = time.monotonic_ns()
         if self.permit is None or not self.permit.hist or (self.last is not None and now - self.last < 100_000_000):
             return []
         self.last = now
-        angles, ranges = bscan_t.cast(self.truth.now(), bscan_t.MOUNT, boxes())
+        angles, ranges = bscan_t.cast(self.truth.now(), MOUNT, boxes())
+        for lo, hi in self.unseen:
+            ranges = np.where((angles >= lo) & (angles <= hi), np.nan, ranges)
         self.k += 1
         return [bscan_t.scan(self.k, now, ranges, angles)]
 
 
-def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None) -> dict:  # noqa: F811
-    """One run. ``browser``: the demo (PR-F) -- the console page itself is served (console/web) with the drive map
-    shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
+def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,
+             view: str = "round") -> dict:  # noqa: F811
+    """One run. ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
+    demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
     (or ``browser/stop`` appears)."""
     import teleop_media
@@ -177,25 +207,21 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None) -> di
     link = sl.load()
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)
-    feed = TruthFeed(truth)
+    feed = TruthFeed(truth, view)
     # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
     # change a policy that is really there
-    # the layer as the synthetic HIL runs it (config/real/obstacle_layer_real.yaml's own note): a cell wholly inside
-    # the body at a scan's pose is FREE on the beams. Off in the operating file until the 4b pre-activation check --
-    # with it off the strict permit's arcs (widened by the link's band, Codex BC r1 P1-4) hold on "unknown" in the
-    # band the outline withheld at the forks and the last approach stalls (HIL 2026-12-22, three legs at 0 m): the
-    # real truck's goto needs 4b as the operating loop does
-    layer = yaml.safe_load(bscan_t.CONFIG.read_text(encoding="utf-8"))
-    layer["grid"]["inside_free_observed"] = True
-    config = base / "obstacle_layer_hil.yaml"
-    config.write_text(yaml.safe_dump(layer, sort_keys=False), encoding="utf-8")
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=config, vehicle=bscan_t.VEH,
+    # the real truck's own layer file as it is (lead 2026-12-22), inside_free_observed off included
+    permit = bscan_t.bs.ScanPermit(feed, mount=MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
     feed.permit = permit
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
     r = run("--steer-link", link.model_arg(), "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
+    # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
+    assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real)
+    permit.fb_asked = []
+    let_go = []  # the questions the survey let go in the direction their cycle then drove
     store = MediaStore()
     media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
     r.b.attach_media(media)
@@ -211,6 +237,20 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None) -> di
                         web_root=None if browser is None else REPO / "console" / "web")
     port = server.start()
     stop, mcu_stops, timing, strict_seen, permit_seen = threading.Event(), [], [], [], []
+    slow = []  # the cycles over 20 ms and what took it
+    trail = []  # what the permit judged on and answered while the client drove, each change: read when a run fails
+    # every STATE the host took, not only the one each cycle ends on (Codex impl r2 P2-5): a fault stop is a move into
+    # STOPPING or FAULT with a fault set
+    took, last_mode = r.b.host._on_state_cb, [None]
+
+    def on_state(st, rx):
+        if st.mode != last_mode[0] and st.mode in (Mode.STOPPING, Mode.FAULT) and int(st.fault_flags):
+            mcu_stops.append({"mode": Mode(st.mode).name, "ns": rx,
+                              "faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)]})
+        last_mode[0] = st.mode
+        took(st, rx)
+
+    r.b.host._on_state_cb = on_state
     client_path, page_path = base / "goto_drive.json", base / "page.json"
     cycle = r.b.cycle
 
@@ -231,17 +271,29 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None) -> di
     def recorded(now_ns):
         t0 = time.monotonic_ns()
         rec = cycle(now_ns)
-        timing.append((now_ns, time.monotonic_ns() - t0))
+        spent = time.monotonic_ns() - t0
+        timing.append((now_ns, spent))
+        if spent > 20e6 or (rec.get("cycle_gap_ms") or 0.0) > 40.0:
+            slow.append({"ns": now_ns, "ms": round(spent / 1e6, 1), "gap_ms": rec.get("cycle_gap_ms"),
+                         "stage_ms": rec.get("stage_ms"), "scan": rec.get("scan"),
+                         "fb_ms": permit.fb_ms[-1] if permit.fb_ms else None})
+        asked, permit.fb_asked = permit.fb_asked, []
+        v = (rec.get("applied") or {}).get("speed_mps") or 0.0
+        let_go.extend(q for q in asked if q[1] * v > 0.0)
         now = (r.b.core.strict, r.b.scan_permit.advisory_only)
         if not strict_seen or strict_seen[-1] != now:
             strict_seen.append(now)  # each policy change: before, while the client drives, after
         if strict_seen[-1][0] and (not permit_seen or now_ns - permit_seen[-1]["ns"] > 1_000_000_000):
             # the scans the strict permit placed and dropped, by reason, each second while the client drove
             permit_seen.append({"ns": now_ns, **r.b.scan_permit.status()})
-        st = r.b.host.state
-        if st is not None and st.mode == Mode.STOPPING and not mcu_stops:
-            mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
-                              "gap_ms": rec.get("cycle_gap_ms")})
+        if strict_seen[-1][0]:
+            p = r.b.scan_permit
+            row = {"fb": p.fallback_view(), "hold": p.hold, "cmd": (rec.get("applied") or {}).get("speed_mps"),
+                   "ask": {d: (round(lim, 3), why, None if b is None else {k: b.get(k) for k in (
+                       "blocked", "check", "cells_xy_m", "map_cells")}) for d, (_, lim, b) in p.answers.items()
+                       for why in [None if b is None else b.get("reason")]}}
+            if not trail or {k: v for k, v in trail[-1].items() if k not in ("ns", "pose")} != row:
+                trail.append({"ns": now_ns, "pose": [round(v, 4) for v in p.pose], **row})
         r.recs.append(rec)
         return rec
 
@@ -313,43 +365,113 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None) -> di
     assert page_path.is_file(), page_out[-3000:]
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
-            "truth": final_truth, "truth_rows": truth.rows, "mcu_stops": mcu_stops, "strict": strict_seen,
+            "truth": final_truth, "truth_rows": truth.rows, "truth_at": truth.at, "truth_path": truth.track(),
+            "mcu_stops": mcu_stops,
+            "strict": strict_seen,
             "permit": permit_seen,
-            "goto_events": list(goto.events), "client_out": out[-3000:],
-            "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)},
+            "trail": trail, "goto_events": list(goto.events), "client_out": out[-3000:],
+            "releases": _releases(let_go, permit.layer.permission.config), "fallback_ms": sorted(permit.fb_ms),
+            "timing": {"cycles": len(timing), "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1),
+                       **_gaps(r.recs)},
+            "slow": slow,
             "gc": gc_runs}
 
 
-def _stalled(a: dict) -> bool:
-    s = a["mcu_stops"]
-    late = bool(s) and s[0]["faults"] == ["COMMAND_TIMEOUT"] and (s[0]["gap_ms"] or 0.0) >= 40.0
-    return late or any(rec.get("stop") == "loop_slow" for rec in a["r"].recs)
+def _gaps(recs) -> dict:
+    """The cycle gaps over 40 ms, a number to read beside the run (never judged: lead 2026-12-22)."""
+    g = [float(rec["cycle_gap_ms"]) for rec in recs if rec.get("cycle_gap_ms") is not None]
+    return {"gaps_over_40ms": sum(v > 40.0 for v in g), "longest_gap_ms": round(max(g, default=0.0), 1)}
 
 
-@pytest.mark.parametrize("goal", [
-    pytest.param(GOAL_OPEN, id="open"),
-    pytest.param(GOAL_TURNED, id="turned", marks=pytest.mark.xfail(strict=False, reason=UNSEEN_BAND)),
-])
-def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal):  # noqa: F811
-    for k in range(2):
-        a = _attempt(run, tmp_path / f"attempt{k}", goal)
-        if not _stalled(a):
-            break
-        rt_evidence.retry("goto_drive_stall", final=k == 1, mcu_stop=a["mcu_stops"][:1], timing=a["timing"])
+def _releases(let_go, config) -> list:
+    """(cycle ns, +1 / -1) of each cycle that drove on the survey's FREE alone: the source snapshot, asked the same
+    question anew, holds it on ``unknown`` (plan (a) 3)."""
+    out = {}
+    for ns, sign, src, last_s, args in let_go:
+        b = bscan_t.bs.BundlePermit(config)
+        limit, _ = b.limit(src, "source", ns / 1e9, last_s, **args)
+        if limit <= 0.0 and b.last_block is not None and b.last_block.get("blocked") == "unknown":
+            out[(ns, sign)] = True
+    return sorted(out)
+
+
+BODY = (-0.17, 1.29, -0.36, 0.36)  # tail to fork tips, the half width (rear-axle frame)
+
+
+def _touched(path) -> tuple | None:
+    """The first (pose, box) where the body's rectangle meets one of the room's walls or blocks (separating axes)."""
+    p = np.array([q for _, q in path])
+    c, s = np.cos(p[:, 2]), np.sin(p[:, 2])
+    bx, by = np.array([BODY[0], BODY[1], BODY[1], BODY[0]]), np.array([BODY[2], BODY[2], BODY[3], BODY[3]])
+    px, py = p[:, :1] + np.outer(c, bx) - np.outer(s, by), p[:, 1:2] + np.outer(s, bx) + np.outer(c, by)
+    for x0, x1, y0, y1 in boxes():
+        dx, dy = np.array([x0, x1, x1, x0]) - p[:, :1], np.array([y0, y0, y1, y1]) - p[:, 1:2]
+        lon, lat = dx * c[:, None] + dy * s[:, None], -dx * s[:, None] + dy * c[:, None]
+        hit = np.ones(len(p), dtype=bool)
+        for q, lo, hi in ((px, x0, x1), (py, y0, y1), (lon, BODY[0], BODY[1]), (lat, BODY[2], BODY[3])):
+            hit &= (q.max(axis=1) >= lo) & (q.min(axis=1) <= hi)  # an edge met is a touch
+        if hit.any():
+            return tuple(p[int(np.argmax(hit))]), (x0, x1, y0, y1)
+    return None
+
+
+def _moved_from(path, t_s: float) -> tuple:
+    """(m the true pose went from where it was at ``t_s``, s it was watched for)."""
+    after = [(t, q) for t, q in path if t >= t_s]
+    x, y, _ = after[0][1]
+    return max(math.hypot(q[0] - x, q[1] - y) for _, q in after), after[-1][0] - after[0][0]
+
+
+def _moved_after_release(a: dict) -> float:
+    """Metres the true pose moved the released way, over each run of released cycles (0.3 s after its last)."""
+    runs = []
+    for ns, sign in a["releases"]:
+        t = ns / 1e9
+        if runs and runs[-1][2] == sign and t - runs[-1][1] <= 0.3:
+            runs[-1][1] = t
+        else:
+            runs.append([t, t, sign])
+    out = 0.0
+    for t0, t1, sign in runs:
+        p, q = a["truth_at"](t0), a["truth_at"](t1 + 0.3)
+        out += max(0.0, sign * ((q[0] - p[0]) * math.cos(p[2]) + (q[1] - p[1]) * math.sin(p[2])))
+    return out
+
+
+@pytest.mark.parametrize("view", ["round", "measured"])
+@pytest.mark.parametrize("goal, real", [pytest.param(GOAL_OPEN, False, id="open"),
+                                        pytest.param(GOAL_TURNED, False, id="turned"),
+                                        pytest.param(GOAL_TURNED, True, id="turned-real-bounds")])
+def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal, real, view):  # noqa: F811
+    a = _attempt(run, tmp_path / "attempt", goal, real=real, view=view)
+    print(json.dumps({"timing": a["timing"], "mcu_stops": a["mcu_stops"]}))
     page, client = a["page"], a["client"]
     goals = (client.get("goto") or {}).get("goals") or []
     looks = (client.get("goto") or {}).get("looks") or []
     why = {"page": {k: page.get(k) for k in ("ready", "set", "snap", "release", "handed", "statuses", "view")},
            "permit": a.get("permit", [])[-40:], "goals": goals, "looks": looks[-6:], "events": a["goto_events"],
-           "mcu": a["mcu_stops"],
+           "mcu": a["mcu_stops"], "timing": a["timing"], "slow": a["slow"][-200:],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
+    (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
+    assert not [rec["stop"] for rec in a["r"].recs if rec.get("stop") == "loop_slow"], (a["timing"], a["slow"][-12:])
+    assert not a["mcu_stops"], (a["mcu_stops"], a["timing"])
     assert page.get("ready") and page["snap"].get("pose") is not None, why
     assert page["release"]["t"] == "ack" and page.get("handed"), why
-    assert page.get("ended_seen") and page["view"]["ended"]["end"] == "arrived", why
+    # the body (forks 1.29 m ahead, tail 0.17, half width 0.36) over the true path: nothing of the room touched
+    assert _touched(a["truth_path"]) is None, (_touched(a["truth_path"]), a["truth"])
+    assert page.get("ended_seen"), why
+    ended = page["view"]["ended"]
+    assert ended["end"] == "arrived", why  # in both views (lead 2026-12-22)
+    # it stands from the end the screen saw on, and the screen took the truck back
+    moved, watched = _moved_from(a["truth_path"], page["ended_mono"])
+    assert moved < 0.002 and watched >= 1.0, (moved, watched)
+    assert page["reclaim"].get("lease_id"), page["reclaim"]
     # the strict permit while the client drove (plan D6), the operator's own advisory before and after
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)], a["strict"]
     assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None
+    # the screen's truck again: the survey fallback is gone with the strict switch (plan (a) 3)
+    assert a["r"].b.scan_permit.fallback_view() is None and a["r"].b.scan_permit.fb_snap is None
     # arrived by the truth: the snapped goal within the promise (0.15 m), the heading free (a plain click); a truck
     # held short inside the promise by its own pose ends "arrived" with the warning "short" and the distance it
     # reports (ws1 job 30905) -- that distance must then be the truth's within the localization's 0.05 m
@@ -363,6 +485,22 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
         assert reported <= 0.15 and abs(err - reported) <= 0.05, (err, reported, a["truth"], target, goals)
         assert page["view"]["ended"].get("warning") == "short"
     assert a["r"].nonzero()
+    # plan (a): every accepted look within the bounds the fallback's margin is built on (this run's), by the truth
+    cfg = a["r"].b.scan_permit.fb_cfg
+    for lk in looks:
+        if lk.get("status") != "accepted":
+            continue
+        t = a["truth_at"](lk["wall"])
+        assert t is not None, lk
+        d, dyaw = math.hypot(lk["pose"][0] - t[0], lk["pose"][1] - t[1]), abs(math.remainder(lk["pose"][2] - t[2], math.tau))
+        assert d <= cfg.m0_m and dyaw <= cfg.theta0_rad, (lk, t, d, math.degrees(dyaw))
+    fb = [rec["permit_fallback"] for rec in a["r"].recs if rec.get("permit_fallback")]
+    released = len(a["releases"])
+    if goal == GOAL_TURNED:
+        # the final approach the never-seen band held (PR-D/E's xfail) goes through on the survey's FREE: cycles whose
+        # applied speed the source snapshot would have held on "unknown", and the truck really moved that way
+        assert released > 0, fb[-5:]
+        assert _moved_after_release(a) > 0.02, a["releases"][-20:]
     # the page loaded the bridge as the browser does: its media read the whole run, a teleop stream refused
     # through the goto (stale lease) -- and the truck still got there
     load = {k: page.get(k) for k in ("media_during", "media_max_gap_s", "stream_during", "stream_max_gap_s",
@@ -377,8 +515,11 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
     # (protocol.js leaseId null), so this stream is more than the page's load, never less
     print(json.dumps({"truth_error_m": round(err, 3), "media_during": page.get("media_during"),
                       "stream_during": page.get("stream_during"), "warning": goals[-1].get("warning"), "looks": len(looks),
-                      "legs": len(goals[-1]["legs"]),
-                      "belief_error_m": goals[-1].get("belief_error_m")}))
+                      "legs": len(goals[-1]["legs"]), "belief_error_m": goals[-1].get("belief_error_m"),
+                      "fallback": fb[-1] if fb else None, "released": released,
+                      "moved_after_release_m": round(_moved_after_release(a), 3),
+                      "fallback_ms_p50": a["fallback_ms"][len(a["fallback_ms"]) // 2] if a["fallback_ms"] else None,
+                      "fallback_ms_max": a["fallback_ms"][-1] if a["fallback_ms"] else None, **a["timing"]}))
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811

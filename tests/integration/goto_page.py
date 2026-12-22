@@ -146,6 +146,12 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
         rep["task_errors"] = [repr(t.exception()) for t in tasks if t.done() and not t.cancelled() and t.exception()]
         rep["rejects"] = sorted({s_.get("reject") for s_ in p.states if s_.get("reject")})
         watcher.cancel()
+        # the screen takes the truck back (goto.js gotoActions reclaim), and the truck is watched standing meanwhile
+        rep["ended_mono"] = ended_at
+        rep["reclaim"] = await p.request("lease_request")
+        await asyncio.sleep(1.5)
+        if (rep["reclaim"] or {}).get("lease_id"):
+            await p.request("lease_release")
         return 0
     finally:
         for t in tasks:
