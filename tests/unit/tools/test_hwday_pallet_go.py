@@ -254,12 +254,18 @@ def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, c
     assert sum(s for _, s in presses) == pytest.approx(t.floor_delay_s + cm / 100 / t.up_mps, abs=0.03)
 
 
-@pytest.mark.parametrize("cut", [1, 3])
-def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut):
+@pytest.mark.parametrize("cut, duty, presses", [(1, 0, 2), (3, 0, 3), (1, 6000, 1), (1, None, 1)])
+def test_a_press_that_never_began_is_pressed_again(go, tmp_path, monkeypatch, cut, duty, presses):
+    """Only where the board's own record says that the lift was not driven."""
     did = []
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "teleop.jsonl").write_text("")
 
     async def run_lift(c, st, way, seconds):
         did.append("press")
+        if duty is not None:
+            row = {"t": "state", "host_ns": pg.time.monotonic_ns(), "duty_e4": [0, 0, 0, duty]}
+            (tmp_path / "run" / "teleop.jsonl").write_text(pg.json.dumps(row) + "\n")
         if did.count("press") <= cut:
             raise pg.s.NotBegun("누름이 시작되지 않음: release_first")
         c.press = (0, 0, seconds)
@@ -270,12 +276,12 @@ def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut):
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
     monkeypatch.setattr(go.c, "neutral", neutral, raising=False)
     go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
-    if cut == 3:
+    if presses > cut:
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    else:
         with pytest.raises(pg.End, match="시작되지"):
             asyncio.run(pg.raise_forks(go.c, None, go.a, go))
-    else:
-        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
-    assert did == ["press", "let go"] * min(cut, 2) + ["press"]
+    assert did.count("press") == presses and "press press" not in " ".join(did)
 
 
 def test_a_lift_that_cannot_be_is_said_before_anything_moves(tmp_path):

@@ -38,12 +38,13 @@ class Camera:
         self.pa, self.shape, self.looks, self.page = pa, pa.Shape(), looks, page
         self.pose, self.last, self.track = start, None, float(car.track_m)
         self.k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
-        self.rear_x, self.asked, self.worst = -pl.setup(REPO)["rear_x"], [], None
+        self.rear_x, self.asked, self.worst, self.deepest = -pl.setup(REPO)["rear_x"], [], None, 0.0
 
     def follow(self):
         now = [w["count"] for w in self.page.state["parts"]["mt"]["wheels"]]
         if self.last is not None and now != self.last:
             self.pose = self.pa.carried(self.pose, *((n - o) * k for n, o, k in zip(now, self.last, self.k, strict=True)), self.track)
+            self.deepest = max(self.deepest, -self.shape.tip(self.pose))
             room = self.shape.room(self.pose)
             if room is not None and abs(self.pose[1]) < 0.3:
                 self.worst = room if self.worst is None else min(self.worst, room)
@@ -136,5 +137,6 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     print(text, cam.asked, cam.pose, cam.worst)
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
+    assert cam.deepest <= 0.29
     lifted_6cm(runs / "teleop.jsonl")
     assert cam.worst > 0.0 and cam.asked[0][0] > 1.4 and cam.asked[-1][0] < 0.52

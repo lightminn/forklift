@@ -223,6 +223,10 @@ class Drive:
                 self.aim_ok = now
             elif now - self.aim_ok > 0.5:
                 raise End(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
+        for w, x in enumerate(c.travel()):
+            self.blind[w] += self.cmd * (now - self.sent_at)
+            if abs(x - self.moved[w]) > 0.004:
+                self.moved[w], self.blind[w] = x, 0.0
         sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
         if want > 0.0 and self.started and self.cmd > 0.0 and not sends:
             why = (c.state.get("why") or {}).get("text")
@@ -236,10 +240,6 @@ class Drive:
             want, self.v, blind = 0.0, 0.0, self.blind
             self.again()
             self.blind = blind  # a wheel that did not count before the stop is still to count
-        for w, x in enumerate(c.travel()):
-            self.blind[w] += self.cmd * (now - self.sent_at)
-            if abs(x - self.moved[w]) > 0.004:
-                self.moved[w], self.blind[w] = x, 0.0
         self.sent_at = now
         started, self.started = self.started, self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
         if self.started and not started:

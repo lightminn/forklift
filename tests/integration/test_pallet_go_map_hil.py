@@ -42,6 +42,7 @@ class MapCamera(Camera):
         cw, sw = math.cos(FACE[2]), math.sin(FACE[2])
         dx, dy = x - FACE[0], y - FACE[1]
         self.pose = (dx * cw + dy * sw, dy * cw - dx * sw, math.remainder(w - FACE[2], 2 * math.pi))
+        self.deepest = max(self.deepest, -self.shape.tip(self.pose))
         room = self.shape.room(self.pose)
         if room is not None:
             self.worst = room if self.worst is None else min(self.worst, room)
@@ -131,6 +132,7 @@ def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, m
         for _, at in clock.at:  # each of the two was met by the run's own stop
             assert any(0 < k - at < 0.7e9 for k in kept), (clock.at, kept)
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02) and cam.worst > 0.0
+    assert cam.deepest <= 0.29
     assert _touched(a["truth_path"]) is None
     lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
     goal = [e for e in a["goto_events"] if e["event"] == "goal"][0]

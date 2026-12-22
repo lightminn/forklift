@@ -159,13 +159,14 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
         ticks(drive, 1)
 
 
-@pytest.mark.parametrize("before, more", [(0.0, 0.10), (0.04, 0.0)])
+@pytest.mark.parametrize("before, more", [(0.0, 0.10), (0.04, 0.0), (0.0199, 0.0)])  # the last: with the newest command
 def test_a_wheel_that_stood_before_the_bridges_stop_gets_no_new_allowance(run, monkeypatch, before, more):
     c, drive = run
     monkeypatch.setattr(d, "KEPT_S", 0.05)
     monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
     drive.started, c.m, drive.moved, drive.blind = True, [0.5, 0.5], [0.5, 0.5], [before, before]
     drive.expect, drive.last_s, drive.cmd, c.applied = 0.0, 0.5, d.V, 0.0
+    drive.sent_at -= 0.05  # its last command's time, not yet added up
     ticks(drive, 8)
     assert drive.owed is (before > 0.0) and not drive.started
     c.applied = 0.1

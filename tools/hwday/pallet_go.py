@@ -414,6 +414,13 @@ class Go:
         return do[1]
 
 
+def lift_driven(a, since_ns):
+    """Whether the board drove the lift since then, by the console's own record; None: the record does not say."""
+    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
+    rows = s.press_rows(found[0], since_ns, time.monotonic_ns()) if found else []
+    return any(m["duty_e4"][3] for m in rows) if rows else None
+
+
 async def raise_forks(c, st, a, go):
     """D9: by drive time, off the floor, only with the forks as deep as they were to go."""
     deep = -go.shape.tip(go.pose)
@@ -425,14 +432,15 @@ async def raise_forks(c, st, a, go):
     while left > 0.02:
         one = round(min(PRESS_S, left), 2)
         for n in range(3):
+            since = time.monotonic_ns()
             try:
                 await s.run_lift(c, st, "up", one)
                 break
             except s.NotBegun as why:  # a stop of the bridge's own right at the press; one cut short is not repeated
-                if n == 2:
+                await c.neutral(0.5)
+                if n == 2 or lift_driven(a, since) is not False:
                     raise
                 say(f"  {why} — 놓았다가 다시 누릅니다")
-                await c.neutral(0.5)
         if c.press[2] < one - 0.1:
             raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s")
         left -= one
