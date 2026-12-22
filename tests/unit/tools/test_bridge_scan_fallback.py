@@ -48,7 +48,7 @@ def goto_world(cls=World, walls=(), cfg=CFG, advisory=None, **kw):
         w.permit.mask = [(math.radians(a), math.radians(b)) for a, b in REAR_MASK]
     if advisory is not None:
         w.permit.advisory_only = w.permit.place_any_motion = advisory
-    w.permit.set_link(steer_link.load(), VEH.steering.wheelbase_m)  # as the bridge does with a drive map
+    w.permit.set_link(steer_link.load(use="loose"), VEH.steering.wheelbase_m)  # as the bridge does with a drive map
     w.permit.set_fallback(cfg, survey(walls))
     w.step(5) if cls is World else w.dstep(5)
     w.permit.set_strict(True)

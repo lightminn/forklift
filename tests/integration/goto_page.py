@@ -138,6 +138,7 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
         ended_at = time.monotonic()
         # the load through the goto itself (Codex E r4 P2-6): counts and the longest silence between the handover and
         # the end, and both tasks still running at the end (a task that died early fails the run)
+        rep["during_s"] = ended_at - handed_at
         for k in ("media", "stream"):
             ts = [handed_at] + [t for t in MARKS[k] if handed_at <= t <= ended_at] + [ended_at]
             rep[f"{k}_during"] = len(ts) - 2

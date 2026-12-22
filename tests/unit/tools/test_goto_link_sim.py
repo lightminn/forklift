@@ -17,7 +17,7 @@ from forklift_core.plant import steer_link as sl  # noqa: E402
 
 
 def test_sensor_odometry_is_lost_and_encoder_odometry_arrives():
-    link = sl.load()
+    link = sl.load(use="loose")
     lost = gs.run_case(gs.CASES["sensor_rigid"], 0, link)
     assert lost[0]["end"] == "lost" and lost[0]["rejects"] == 3
     got = gs.run_case(gs.CASES["wheel_inverse_q30_yaw5_link-"], 0, link)
@@ -28,7 +28,7 @@ def test_sensor_odometry_is_lost_and_encoder_odometry_arrives():
 
 
 def test_the_inverse_steers_the_wheel_to_the_wanted_curvature_from_either_side():
-    link = sl.load()
+    link = sl.load(use="loose")
     t = gs.Truck(link, gs.CASES["wheel_inverse"], 0.0, 0.0, 0.0)
     want = 0.12
     for _ in range(400):
