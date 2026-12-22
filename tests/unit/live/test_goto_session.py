@@ -291,3 +291,15 @@ def test_the_status_carries_the_looks_fix_for_the_permit_and_a_new_goal_drops_it
         assert s.fix["status"] == "refused" and s.fix["corr"] is None  # unreadable: FREE off, as a refused look
     assert s._status({**st, "fix": ok}) == (None, {})
     assert s._status(st) == (None, {}) and s.fix["look_id"] == "k3"  # a status without a fix keeps it
+
+
+def test_a_goal_carries_the_boxes_to_go_round_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    box = [3.0, 0.5, 0.1, 0.295, 0.455]
+    for bad in ([box] * 5, [[1.0, 2.0]], [[3.0, 0.5, 0.1, 0.0, 0.4]], [[3.0, 0.5, 0.1, 9.0, 0.4]], [[3.0, None, 0.1, 0.3, 0.4]], "x", {}):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=bad)["reason"] == "invalid", bad
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=[box])["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == [box]
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == []  # the next goal's own, none

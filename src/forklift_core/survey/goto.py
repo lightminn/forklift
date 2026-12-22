@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -32,6 +32,7 @@ SNAP_BUDGET_S = 8.0  # all candidates' planning together (Codex r2 P2; 5 s in th
 SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
+AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
 # exhausts itself (a goal 1 mm inside it took 18,944 expansions, 20 s, and no path)
 
@@ -78,6 +79,20 @@ class DriveMap:
         x0, x1, y0, y1 = (float(v) for v in self.zone)
         outside = (cy[:, None] < y0) | (cy[:, None] > y1) | (cx[None, :] < x0) | (cx[None, :] > x1)
         return OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
+
+    def avoiding(self, boxes, pad_m: float) -> DriveMap:
+        """This map with ``boxes`` ([x, y, yaw, length, width], map frame) blocked too, larger by ``pad_m`` on every side:
+        what the LiDAR does not see and the survey does not hold (a pallet on the floor), for the plans alone."""
+        if not boxes:
+            return self
+        d, r = np.array(self.data), float(self.resolution_m)
+        cx = self.origin[0] + (np.arange(d.shape[1]) + 0.5) * r
+        cy = self.origin[1] + (np.arange(d.shape[0])[:, None] + 0.5) * r
+        for x, y, yaw, length, width in boxes:
+            c, s = math.cos(yaw), math.sin(yaw)
+            u, v = (cx - x) * c + (cy - y) * s, (cy - y) * c - (cx - x) * s
+            d[(np.abs(u) <= length / 2 + pad_m + r / 2) & (np.abs(v) <= width / 2 + pad_m + r / 2)] = 100
+        return replace(self, data=d)
 
     def bounds(self) -> Bounds:
         x0, x1, y0, y1 = (float(v) for v in self.zone)

@@ -317,3 +317,30 @@ def test_a_drive_maps_cells_are_its_own_and_do_not_change():
     assert m.data[5, 5] == 0
     with pytest.raises(ValueError):
         m.data[5, 5] = 100
+
+
+PALLET = [3.0, 0.0, math.radians(20.0), 0.295, 0.455]
+
+
+def test_a_box_to_avoid_is_blocked_with_its_pad_for_the_plans_and_stays_no_wall():
+    m = room()
+    near = m.avoiding([PALLET], goto.AVOID_PAD_M)
+    g, was = near.grid(), m.grid()
+    i = lambda x, y: (int((x - g.origin_x_m) / RES), int((y - g.origin_y_m) / RES))  # noqa: E731
+    c, s = math.cos(PALLET[2]), math.sin(PALLET[2])
+    at = lambda u, v: i(3.0 + u * c - v * s, u * s + v * c)  # noqa: E731 -- in the box's own frame
+    assert g.occupied[at(0.0, 0.0)] and g.occupied[at(0.38, 0.0)] and g.occupied[at(0.0, -0.46)]
+    assert not g.occupied[at(0.50, 0.0)] and not g.occupied[at(0.0, 0.60)]
+    assert not was.occupied[at(0.0, 0.0)] and len(m.wall_points()) < len(near.wall_points())  # the survey's stay its own
+    assert m.avoiding([], goto.AVOID_PAD_M) is m
+
+
+def test_the_way_goes_round_a_box_and_a_click_on_it_moves_off_it():
+    m = room().avoiding([PALLET], goto.AVOID_PAD_M)
+    s = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (5.5, 0.0), None)
+    assert s.pose is not None and s.plan is not None
+    checker = goto.make_checker((), FP, m.bounds(), m.grid())
+    assert all(checker.free(tuple(p[:3]), 0.0) for p in s.plan.poses)
+    assert max(abs(p[1]) for p in s.plan.poses) > 0.3  # straight on goes over it
+    on = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 0.0), 0.0)
+    assert on.reason == "moved" and checker.free(on.pose, 0.0)
