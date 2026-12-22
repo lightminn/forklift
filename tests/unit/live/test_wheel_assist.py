@@ -212,6 +212,10 @@ def test_one_wheel_helped_in_a_turn_keeps_the_axle_under_the_permit():
     rates, permitted = (0.0765 / R, 0.1275 / R), (0.09 / R, 0.15 / R)
     most = a.ceilings(rates, permitted, 9.0)
     assert (a.free_rate(max(most[0], rates[0])) + a.free_rate(rates[1])) / 2 * R <= 0.12 + 1e-9
+    # Codex r3 P2-1: nor over the permit by the gate's own count, a wheel's target or its free speed, whichever is more
+    rates, permitted = (0.0675 / R, 0.1125 / R), (0.0765 / R, 0.1275 / R)
+    most = [max(m, w) for m, w in zip(a.ceilings(rates, permitted, 9.0), rates, strict=True)]
+    assert sum(max(m, a.free_rate(m)) for m in most) / 2 * R <= 0.102 + 1e-9
     assert a.ceilings((0.09 / R,) * 2, (0.12 / R,) * 2, 9.0) == [pytest.approx(a.free_ceiling(0.12 / R))] * 2
 
 

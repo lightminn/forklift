@@ -186,7 +186,8 @@ class WheelAssist:
         rate; less by as much as the other's own command would already turn that one past its (the axle's speed is
         the two's mean); and never over ``cap_rad_s``."""
         over = [max(0.0, self.free_rate(w) - abs(p)) for w, p in zip(rates, permitted, strict=True)]
-        return [min(float(cap_rad_s), abs(p), self.free_ceiling(abs(p) - over[1 - i])) for i, p in enumerate(permitted)]
+        left = [abs(p) - over[1 - i] for i, p in enumerate(permitted)]
+        return [min(float(cap_rad_s), p, self.free_ceiling(p)) for p in left]
 
     def free_ceiling(self, rate_rad_s: float) -> float:
         """The wheel target whose duty would turn a wheel nothing holds at ``rate_rad_s`` (open loop turns a light wheel
