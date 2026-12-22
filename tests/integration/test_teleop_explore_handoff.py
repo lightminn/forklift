@@ -91,10 +91,13 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     def recorded(now_ns):
         # each cycle's record and its own length kept, and the MCU model's fault flags if it goes STOPPING
         t0 = time.monotonic_ns()
+        before = r.b.arbiter.lease is not None and r.b.arbiter.lease_handoff == "explore"
         rec = cycle(now_ns)
         timing.append((now_ns, time.monotonic_ns() - t0))
-        lease = r.b.arbiter.lease_handoff if r.b.arbiter.lease is not None else None
-        rules.add((lease == "explore", r.b.explore_unseen_shown and permit.explorer and not permit.place_any_motion))
+        after = r.b.arbiter.lease is not None and r.b.arbiter.lease_handoff == "explore"
+        if before == after:  # a lease taken or given up inside this cycle is the next one's
+            rules.add((after, r.b.explore_unseen_shown, permit.explorer, permit.place_any_motion,
+                       r.b.core.survey_advisory))
         st = r.b.host.state
         if st is not None and st.mode == Mode.STOPPING and not mcu_stops:
             mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
@@ -194,6 +197,5 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     assert ((x - home[0]) ** 2 + (y - home[1]) ** 2) ** 0.5 <= 0.4
     assert r.b.arbiter.lease is None  # handed back: the operator takes it to end the survey
     assert r.nonzero()  # the wheels were driven (DRIVEs to the model)
-    # the permit asked on what the LiDAR saw alone while the explorer drove, and only then (lead 2026-12-22); a lease
-    # taken or given up within a cycle is the next cycle's
-    assert (True, True) in a["rules"] and (False, False) in a["rules"] and not r.b.explore_unseen_shown
+    # the permit asked on what the LiDAR saw alone while the explorer drove, and only then (lead 2026-12-22)
+    assert a["rules"] == {(True, True, True, False, False), (False, False, False, True, True)}

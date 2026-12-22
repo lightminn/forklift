@@ -154,7 +154,7 @@ class Console:
 
 class Run:
     def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), profile=None, scan_permit=None,
-                 degrade=False, obstacle_advisory=False, survey=None, goto=None):
+                 degrade=False, obstacle_advisory=False, survey=None, goto=None, survey_advisory=False):
         self.model = Model(exe, *extra)
         self.dev = PtyDevice(self.model.master)
         # the operating rate guard (D5 3.11, rho 0.001): the model MCU runs on the host's monotonic clock, so its rate
@@ -164,7 +164,7 @@ class Run:
         self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile,
                            rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade, survey=survey,
                            # the harness keeps plan 2.6's obstacle stop unless a test asks for the 2026-12-08 advisory
-                           obstacle_advisory=obstacle_advisory, goto=goto)
+                           obstacle_advisory=obstacle_advisory, goto=goto, survey_advisory=survey_advisory)
         # this harness is not real time: on a loaded CI node its own cycles can run late three times in a second and
         # stop the armed truck as loop_slow (D5 3.12) -- a test artefact; loop_slow has its own unit tests
         self.b.core.loop_slow_count = HARNESS_LOOP_SLOW_OFF

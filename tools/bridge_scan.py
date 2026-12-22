@@ -296,6 +296,7 @@ class ScanPermit:
         self.explorer = False
         self._hand_any_motion = self.place_any_motion
         self._explorer_view: tuple = (None, None)  # (snapshot, its seen-only copy)
+        self._occupied_seen = None  # the cells seen occupied while the explorer drives, until seen free
         v_tab = min(self.v_max, V_TABLE_MPS)
         self.timing = {"dt_s": dt, "d_e_m": v_tab * dt, "d_psi_rad": v_tab * kappa * dt,
                        "v_max_mps": self.v_max, "v_table_mps": v_tab, "kappa_max_inv_m": kappa,
@@ -390,6 +391,7 @@ class ScanPermit:
         self.generation += 1
         # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
+        self._occupied_seen = None
         if hasattr(self, "_pending"):
             self._pending.clear()
             self._late = False
@@ -633,22 +635,35 @@ class ScanPermit:
         """The autonomous survey's explorer takes (or gives back) the wheel (lead 2026-12-22, a person watching beside
         the truck with STOP): what the LiDAR has not seen does not hold it -- far walls return nothing, and on the
         truck that held it at 0 both ways at every standing place of 2026-12-21. A cell seen occupied stops it as
-        before, unseen floor before it or not, and so does a silent scan. The hand-driven part's scans were placed at
-        any motion: the layer starts anew, nothing is driven on before a fresh scan."""
+        before, unseen floor before it or not, and it goes on doing so when its returns drop out, until its floor is
+        seen free (the layer forgets a cell 0.35 s after its last beam); so does a silent scan. The hand-driven part's
+        scans were placed at any motion: the layer starts anew, nothing is driven on before a fresh scan, and what
+        that part's last grid (the stand at the last mark) held occupied is kept."""
         on = bool(on)
         if on == self.explorer:
             return
+        last = self.snapshot
         self.explorer = on
         self.place_any_motion = False if on else self._hand_any_motion
         self._new_layer()
+        self._occupied_seen = last.state == OCCUPIED if on and last is not None else None
+
+    def _remember(self, snap) -> None:
+        """A new grid's occupied cells added to the ones seen before, its free ones taken off (an odometry break
+        starts a new layer, and the pose with it: ``_new_layer`` forgets them)."""
+        occ = snap.state == OCCUPIED
+        kept = self._occupied_seen
+        self._occupied_seen = occ if kept is None or kept.shape != occ.shape else (kept & (snap.state != FREE)) | occ
 
     def _seen_only(self, snap):
-        """``snap`` with every cell not occupied read as free floor just seen; the console's grid stays as it is. A
-        silent scan is ``health``'s and the permit's sensor age's to stop on, not these stamps'."""
+        """``snap`` as the explorer is held by it: the cells seen occupied and not seen free since are occupied, the
+        rest is floor -- what was never seen without an age, what was seen free with its own, so an old grid closes
+        by its evidence as before. The console's grid stays as it is."""
         if self._explorer_view[0] is not snap:
-            state = np.where(snap.state == OCCUPIED, OCCUPIED, FREE).astype(snap.state.dtype)
-            self._explorer_view = (snap, replace(snap, state=state,
-                                                 free_stamp=np.full(snap.free_stamp.shape, np.inf)))
+            kept = snap.state == OCCUPIED if self._occupied_seen is None else self._occupied_seen
+            self._explorer_view = (snap, replace(
+                snap, state=np.where(kept, OCCUPIED, FREE).astype(snap.state.dtype),
+                free_stamp=np.where(snap.state == FREE, snap.free_stamp, np.inf)))
         return self._explorer_view[1]
 
     def command_cap_mps(self) -> float:
@@ -806,6 +821,8 @@ class ScanPermit:
         # it made the permit flicker between results on the Jetson)
         self._late = self._read_ns() - r.input_ns > self.layer_budget_s * 1e9
         self.snapshot, self.snap_last_s, self.snap_input_ns = r.snapshot, dict(r.last_scan_s), r.input_ns
+        if self.explorer:
+            self._remember(r.snapshot)
         while self._pending and self._pending[0] <= r.input_ns:
             self._pending.popleft()
 
@@ -818,6 +835,12 @@ class ScanPermit:
         self.answers[int(direction)] = (self.now_ns, float(out[0]), block)
         return out
 
+    def _grid_for_answer(self) -> tuple:
+        """``(grid, key)``: the grid this cycle's answers are given on and the bundle's cache key of it, chosen together
+        (an answer kept from one grid is never given for another)."""
+        snap = self._seen_only(self.snapshot) if self.explorer else self.snapshot
+        return snap, (id(snap), float(snap.stamp_s), self.generation)
+
     def _answer(self, curvatures, direction, check_speed) -> tuple:
         if getattr(self.feed, "synthetic_frames", 0) and not self.allow_synthetic:
             return (0.0, "synthetic_scan"), None  # a rehearsal sender's frames never open a real bridge (arrival-day D6)
@@ -826,8 +849,9 @@ class ScanPermit:
         why = self.health()
         if why is not None:
             return (0.0, why), None
-        snap = self.snapshot if not self.explorer else self._seen_only(self.snapshot)
-        key = (id(snap), float(snap.stamp_s), self.generation)
+        if self.explorer and not self.snapshot.scans_used:
+            return (0.0, "no_scan_in_grid"), None  # every scan of it was too old when it was made: nothing seen
+        snap, key = self._grid_for_answer()
         fp, own = self.layer.footprints(False, direction)
         out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, pose=self.pose,
                                 curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,

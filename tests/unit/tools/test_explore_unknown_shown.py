@@ -63,6 +63,56 @@ def test_a_silent_scan_still_stops_it():
     assert lim == 0.0 and why.startswith("sensor_silent")
 
 
+def front_unseen(angles, ranges):
+    """Nothing comes back from the 60 degrees ahead; the walls beside and behind still do."""
+    return np.where(np.abs(angles) < 0.52, np.nan, ranges)
+
+
+def test_an_obstacle_seen_once_stops_it_until_its_floor_is_seen_free():
+    # the layer forgets a cell 0.35 s after its last beam: an obstacle whose returns drop out is not unseen floor
+    w = world([t.BOX_AHEAD], override=None)
+    assert w.ask(1) == (0.0, "occupied")
+    w.override = front_unseen
+    w.step(40)
+    assert w.ask(1) == (0.0, "occupied")
+    w.boxes, w.override = [], None  # taken away, and its floor seen
+    w.step(40)
+    assert w.ask(1)[0] >= 0.13
+
+
+def test_an_obstacle_seen_before_the_hand_over_is_kept_through_it():
+    w = world([t.BOX_AHEAD], explorer=False, override=None)
+    w.permit.set_explorer(True)
+    w.override = front_unseen
+    w.step(35)
+    assert w.ask(1) == (0.0, "occupied")
+
+
+def test_floor_seen_too_long_ago_holds_it_as_before():
+    # the last grid's own evidence ages: the floor ahead last seen a scan before the newest one, then no scan more
+    # (Codex's sequence): the drive ends at the evidence's age, before the sensor's
+    w = world(override=None)
+    w.step(-((w.host - t.T0) // (20 * t.MS)) % 5)  # to a scan's own step
+    w.override = front_unseen
+    w.step(5)
+    assert w.ask(1)[0] > 0.0
+    whys = []
+    for _ in range(30):
+        w.step(1, scans=False)
+        whys.append(w.ask(1)[1])
+    first = next(x for x in whys if x != "ok")
+    assert first == "evidence_stale" and any(x.startswith("sensor_silent") for x in whys)
+
+
+def test_a_grid_with_no_scan_in_it_holds_it():
+    from dataclasses import replace
+
+    w = world()
+    w.permit.snapshot = replace(w.permit.snapshot, scans_used=0, newest_scan_s={},
+                                state=np.zeros_like(w.permit.snapshot.state))
+    assert w.ask(1) == (0.0, "no_scan_in_grid")
+
+
 def test_the_hand_overs_drop_what_the_other_policy_placed():
     w = world(explorer=False)
     assert w.permit.place_any_motion
@@ -131,6 +181,15 @@ def test_the_notes_say_which_rule_holds():
     assert tb.HAND_SURVEY_NOTE in b.notes(0) and tb.EXPLORE_UNSEEN_NOTE not in b.notes(0)
     b.explore_unseen_shown = True
     assert tb.EXPLORE_UNSEEN_NOTE in b.notes(0) and tb.HAND_SURVEY_NOTE not in b.notes(0)
+
+
+def test_a_drive_profile_is_refused_in_an_exploring_survey(capsys, tmp_path):
+    import teleop_bridge as tb
+
+    rc = tb.main(["--device", "/dev/null", "--survey", str(tmp_path), "--survey-explore", "--scan-socket", "/tmp/none",
+                  "--profile", "x.yaml", "--site-record", "s.yaml", "--survey-socket", "/tmp/none2",
+                  "--bundle-root", str(tmp_path)])
+    assert rc == 2 and "--survey-explore takes no --profile" in capsys.readouterr().err
 
 
 def test_the_cli_gives_an_exploring_survey_the_hand_rule_until_the_hand_over():

@@ -2006,6 +2006,11 @@ def _main(argv, stop_asked: dict) -> int:
         print("--survey-explore needs --survey and the scan permit (--scan-socket): the explorer drives on its scans",
               file=sys.stderr)
         return 2
+    if args.survey_explore and args.profile:
+        # the profile rewrites the commands' ratios: the explorer's held zeros would drive (Codex 2026-12-22, as
+        # --drive-map's)
+        print("--survey-explore takes no --profile", file=sys.stderr)
+        return 2
     surveying = args.survey is not None or args.survey_supplement is not None
     if surveying and drive_meta is not None:
         print("--drive-map is not a survey drive", file=sys.stderr)
