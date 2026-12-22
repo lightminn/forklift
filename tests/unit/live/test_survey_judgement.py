@@ -286,3 +286,15 @@ def test_the_check_warning_carries_the_figures_that_raised_it():
     r["site_check"]["direct"].update(position_max_m=0.12)
     _, warnings = judge(r)
     assert warnings[0]["position_max_m"] == 0.12
+
+
+def test_a_survey_without_marks_is_a_warning_and_half_a_block_still_none():
+    """An autonomous survey from the start T presses no mark (2026-12-22): unchecked, told as a warning."""
+    r = report(ok=False, reasons=["fit_not_ok", "site_check_not_ok"])
+    r["fit"].update(ok=False, transform=[0.0, 0.0, 0.0])
+    none = {"ok": False, "points": 0, "marks": {}, "why": "no_marks", "limits": {"position_m": 0.10, "yaw_rad": 0.0524}}
+    r["site_check"].update(position_max_m=None, yaw_max_rad=None, loo=dict(none), direct=dict(none))
+    refusals, warnings = judge(r)
+    assert refusals == [] and whats(warnings) == ["fit_not_ok", "site_check_not_ok"]
+    del r["site_check"]["direct"]["why"]
+    assert "report_unreadable" in whats(judge(r)[0])

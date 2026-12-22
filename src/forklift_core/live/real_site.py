@@ -177,19 +177,30 @@ def _fit_form(fit: dict) -> bool:
             and all(_num(v) is not None for v in t) and _pos(lim.get("position_m")) and _pos(lim.get("yaw_rad")))
 
 
+def _no_marks(chk: dict) -> bool:
+    """A survey without marks (an autonomous one from the start T): neither check has a figure, neither passed."""
+    return (chk.get("position_max_m") is None and chk.get("yaw_max_rad") is None
+            and all(b.get("why") == "no_marks" and b.get("ok") is False and type(b.get("points")) is int
+                    and b["points"] == 0 and "position_max_m" not in b and "yaw_max_rad" not in b
+                    for b in (_sub(chk, "loo"), _sub(chk, "direct"))))
+
+
 def _check_form(chk: dict) -> bool:
     """A site check made on its fit (no problems): the leave-one-out and direct checks and the start check, each with
     its verdict and figures, and the limits (Codex code round 1 P1-1: a block missing one is no verdict to warn with)."""
     loo, direct, start = _sub(chk, "loo"), _sub(chk, "direct"), _sub(chk, "start")
     lim, slim = _sub(chk, "limits"), _sub(start, "limits")
-    return (all(isinstance(b.get("ok"), bool) and _nonneg(b.get("position_max_m")) and _nonneg(b.get("yaw_max_rad"))
-                for b in (loo, direct))
-            and isinstance(start.get("ok"), bool) and _nonneg(start.get("position_m")) and _nonneg(start.get("yaw_rad"))
+    placed = (isinstance(start.get("ok"), bool) and _nonneg(start.get("position_m")) and _nonneg(start.get("yaw_rad"))
+              and all(_pos(d.get(k)) for d in (lim, slim) for k in ("position_m", "yaw_rad")))
+    if _no_marks(chk):
+        return placed
+    return (placed
+            and all(isinstance(b.get("ok"), bool) and _nonneg(b.get("position_max_m")) and _nonneg(b.get("yaw_max_rad"))
+                    for b in (loo, direct))
             and _nonneg(chk.get("position_max_m")) and _nonneg(chk.get("yaw_max_rad"))
             # the summary the row keeps is the worst of the two checks, as the build writes it (Codex code round 2 P2)
             and chk["position_max_m"] == max(loo["position_max_m"], direct["position_max_m"])
-            and chk["yaw_max_rad"] == max(loo["yaw_max_rad"], direct["yaw_max_rad"])
-            and all(_pos(d.get(k)) for d in (lim, slim) for k in ("position_m", "yaw_rad")))
+            and chk["yaw_max_rad"] == max(loo["yaw_max_rad"], direct["yaw_max_rad"]))
 
 
 def _check_failed(chk: dict) -> bool:
