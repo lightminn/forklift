@@ -45,8 +45,10 @@ No missing accuracy or evidence stops a start: it is warned and recorded. The ba
 - `contact_known`, which the callers read as "use the estimate", is always true: else the first reading at -9 deg would give
   the permit and the wheel speeds the motor's -0.241 1/m for the table's -0.152 (Codex r2 P1-A). The fixed model's
   standing presteer and settling in do nothing here.
-- Past +30.9 and -31.5 deg the end slopes cross (at +35.7 deg up is 17.30, down 17.27; the motor has been there). The band is then
-  taken in order, low to high, and the reading counts as an estimate.
+- Past +30.9 and -31.5 deg the end slopes cross (at +35.7 deg, where the motor has been, by 0.04 deg; at -35 by 0.7). The
+  shared `SteerLink.step` then takes the down branch, inside the table's own uncertainty: it is left as it is, so that the
+  goto, the survey and the bridge do not change (Codex impl r1).
+- `wheel_range` gives every wheel the history allows, so a standing steer is not called done on the estimate alone.
 - An angle outside the steering map, or not finite, is invalid as today: never a straight wheel (P1-4). Its own test: an
   unreadable angle asked through the table comes out invalid, not 0 (lead, 2026-12-22).
 - `core._real_play_applies`: true for a table (`getattr(play, "everywhere", False)`) except during a scene replan, which
@@ -120,3 +122,6 @@ console's session has the bridge's fix; the core gets its own test and change.
   numbers, the name clash and the 26 and 39 mm were worked out again here before they were taken (the worst from the middle is 31).
 - Codex r2 (2026-12-22): PR 1 may start, with `contact_known` settled as above; three P1 and two P2 for PRs 2a, 2b, 3a and 4,
   written into them. It agreed on `finalize`.
+- Codex on PR 1's code, r1 (2026-12-22): two P2, both taken (`wheel_range`; the change to the shared step taken back), one
+  P3 (an old invalid reading's undo). It also notes that a lift without an explicit hold steers the wheels to straight
+  through the table (motor about +3.2 deg from 0), as it steers the motor to 0 today: watched on PR 4's HIL.

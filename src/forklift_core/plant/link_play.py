@@ -37,7 +37,7 @@ class LinkPlay:
 
     def lost(self) -> None:
         self._odo.lost()
-        self._reach_before = self._reach = None
+        self._reach_before, self._reach = self._reach, None
 
     def undo(self) -> None:
         self._odo.undo()
@@ -55,19 +55,29 @@ class LinkPlay:
         """The estimate carried to the motor angle q; nothing kept."""
         return middle(self.link, q) if self._odo.wheel is None else self.link.step(self._odo.wheel, q)
 
+    def _mapped(self, wheel: float) -> float:
+        a = self.steering.angle(math.tan(wheel) / float(self.steering.wheelbase_m))
+        return math.nan if a is None else float(a)
+
     def wheel(self, q: float) -> float:
         """NaN for an angle no steering has: no curvature, never a straight wheel."""
         q = float(q)
-        if not self.valid(q):
-            return math.nan
-        a = self.steering.angle(math.tan(self._table_wheel(q)) / float(self.steering.wheelbase_m))
-        return math.nan if a is None else float(a)
+        return self._mapped(self._table_wheel(q)) if self.valid(q) else math.nan
 
     command_wheel = wheel  # the wheel a motor command holds
 
     def wheel_range(self, q: float) -> tuple[float, float]:
-        w = self.wheel(q)
-        return w, w
+        """Every wheel the history allows at q, not only the estimate: a standing steer is done when all of them are
+        there (Codex impl r1 P2)."""
+        q = float(q)
+        if not self.valid(q):
+            return math.nan, math.nan
+        if self._reach is None:
+            ends = self.link.branch(0, q), self.link.branch(1, q)
+        else:
+            ends = tuple(self.link.step(w, q) for w in self._reach)
+        lo, hi = sorted(self._mapped(w) for w in ends)
+        return lo, hi
 
     # --- command -----------------------------------------------------------------------------------------------------
     def motor_target(self, target: float, q: float) -> float:

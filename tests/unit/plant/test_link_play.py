@@ -55,6 +55,19 @@ def test_the_side_is_known_once_the_motor_has_turned_past_the_band():
         mapped(LINK.step(LINK.branch(0, rad(12.0)), rad(11.5))))
 
 
+def test_the_wheel_range_is_every_wheel_the_history_allows():
+    """The standing steer ends when all of them are within its tolerance (Codex impl r1 P2): first reading 0 deg, asked
+    straight -- the estimate is within 0.02 rad, the lower end is not."""
+    lo, hi = play(0.0).wheel_range(0.0)
+    assert (lo, hi) == pytest.approx((mapped(LINK.branch(0, 0.0)), mapped(LINK.branch(1, 0.0))))
+    assert lo < -0.02 < play(0.0).wheel(0.0)
+    p = play(*range(-9, 13))
+    assert p.wheel_range(rad(12.0)) == pytest.approx((p.wheel(rad(12.0)),) * 2)
+    p.lost()
+    assert p.wheel_range(rad(-9.0)) == pytest.approx((mapped(LINK.branch(0, rad(-9.0))), mapped(LINK.branch(1, rad(-9.0)))))
+    assert all(math.isnan(w) for w in p.wheel_range(math.nan))
+
+
 def test_a_gap_keeps_the_wheel_and_forgets_the_side():
     p = play(*range(-9, 13))
     before = p.wheel(rad(12.0))
@@ -67,6 +80,9 @@ def test_undo_takes_back_the_reading_with_the_wheel_and_the_side():
     p = play(*range(-9, 13))
     before = p.wheel(rad(12.0))
     p.measured(rad(-12.0))
+    p.undo()
+    assert p.wheel(rad(12.0)) == pytest.approx(before) and p.side_known
+    p.lost()  # an old STATE without its steering
     p.undo()
     assert p.wheel(rad(12.0)) == pytest.approx(before) and p.side_known
     p = play(-9.0)
@@ -99,7 +115,7 @@ def test_new_targets_stay_within_30_degrees():
 
 @pytest.mark.parametrize("q", [35.7, -35.0])
 def test_past_the_crossing_of_the_branches_the_wheel_stays_between_them(q):
-    """Past +30.9 / -31.5 deg the end slopes cross; the motor has been at +35.7 (goto_run5)."""
+    """Past +30.9 / -31.5 deg the end slopes cross (0.04 deg apart at +35.7, where goto_run5's motor went; 0.7 at -35)."""
     lo, hi = sorted((LINK.branch(0, rad(q)), LINK.branch(1, rad(q))))
     for start in (-30.0, 30.0):
         assert mapped(lo) - 1e-9 <= play(start, q).wheel(rad(q)) <= mapped(hi) + 1e-9
