@@ -186,6 +186,7 @@ export const REASONS = {
   "Pallet was not lifted": "팔레트를 들지 못했습니다",
   "Pallet did not settle onto destination floor": "팔레트가 목적지 바닥에 놓이지 않았습니다",
   "Fork did not lower": "포크가 내려가지 않았습니다",
+  "SLAM position too old: the lift was held for it": "SLAM 위치가 오래되어 포크를 세워 둔 시간이 한도를 넘었습니다",
   "Lift did not reach its position": "포크가 목표 높이에 닿지 않았습니다",
   "Forks are not out (operator)": "운용자가 포크가 빠지지 않았다고 확인했습니다",
   // raised drop (docs/plans/2026-12-17-raised-drop.md 4): the overhang question answered no, the withdrawn question never asked

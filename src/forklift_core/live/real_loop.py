@@ -4931,6 +4931,10 @@ class RealLoop:
             self._motion_hold_tick(t, rec, written_)
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
+        held_ = bool(self._stale_read or self._stale_wait is not None)  # a wait first met at the send too
+        core.lift_stale_tick(t, held_)
+        if self._lift_back is not None:
+            self._lift_back["held"] = held_
         rec.phase, rec.permit = core.ms.phase, permit.state
         rec.steer = self._steer_row(t)
         self.records.append(rec)
@@ -6008,7 +6012,9 @@ class RealLoop:
         core's ``real_cusp_release_rad``) is put to the core once, ``CUSP_RELEASE_STAND_S`` into that measured stand
         (``core.real_cusp_ready``); the core decides on its next tick's tracking. Released: the warning marked
         ``continued`` and the next leg; refused: the stand runs on to the end as before. Each stop's warning has its
-        own key (Codex round 1 P3)."""
+        own key (Codex round 1 P3). A ``no_progress`` stand in transport / return_home is asked the same way
+        (``real_cusp_stand_release``): the core lets the next leg start where the truck stands once that leg passes its
+        checks from there, over the next ticks."""
         monitor = self.core.hooks.cusp_monitor()
         # 3b-1 (Codex impl r1 P2-2): a B off-path stop, once held, stays the one stop until its new tracker
         stop = self._b_off_stop or getattr(monitor, "stop", None)
@@ -6023,7 +6029,7 @@ class RealLoop:
                 released_now = row["decision"] == "released"
                 if released_now:
                     self.warn(t, "cusp_off_tolerance", {
-                        "phase": row["phase"], "leg": row["leg"], "reason": "cusp_pending", "failure": None,
+                        "phase": row["phase"], "leg": row["leg"], "reason": row.get("reason", "cusp_pending"), "failure": None,
                         "remaining_m": row["remaining_m"], "position_error_m": row["decided_position_error_m"],
                         "yaw_error_rad": row["decided_yaw_error_rad"], "continued": True,
                         "stop_yaw_error_rad": row["stop_yaw_error_rad"]}, key=w["key"])
@@ -6050,11 +6056,14 @@ class RealLoop:
             w["since_ns"] = None
         elif w["since_ns"] is None:
             w["since_ns"] = max(int(w["sent_ns"]), int(stand))
-        if (stop["reason"] == "cusp_pending" and not w.get("asked") and w["since_ns"] is not None
+        askable_ = (getattr(self.core.options, "real_cusp_release_rad", None) is not None
+                    if stop["reason"] == "cusp_pending" else
+                    stop["reason"] == "no_progress" and stop["phase"] in self.core.STOP_REPLAN_PHASES
+                    and getattr(self.core.options, "real_cusp_stand_release", False))
+        if (askable_ and not w.get("asked") and w["since_ns"] is not None
                 and not w.get("replanning")
                 and not self._cusp_obstacle
-                and now_ns - max(w["since_ns"], w.get("obstacle_ns") or 0) >= self.CUSP_RELEASE_STAND_S * 1e9
-                and getattr(self.core.options, "real_cusp_release_rad", None) is not None):
+                and now_ns - max(w["since_ns"], w.get("obstacle_ns") or 0) >= self.CUSP_RELEASE_STAND_S * 1e9):
             w["asked"], w["ask_stand_ns"] = True, self.stand_since_ns
             self.core.real_cusp_ready = {"stop": dict(stop), "tracker": id(self.core.trackers.get(stop["phase"]))}
         if w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9:
@@ -8446,11 +8455,20 @@ class RealLoop:
             # the truck may stand for a late map already: the height of that wait's first tick, whichever wait opens
             height = late[1] if late is not None and since is not None and late[0] == since else self._measured_lift()
             self._lift_back = {"height_m": height, "sank_m": 0.0, "since": None, "key": float(t),
-                               "raised_s": 0.0}
+                               "raised_s": 0.0, "slam_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
+            self._lift_back_clock(self._lift_back, t)
             self._clock_without(self._lift_back["since"], t, now_ns)
-            self._lift_back.update(sank_m=0.0, key=float(t), raised_s=self._lift_back["raised_s"] + t - self._lift_back["since"],
-                                   since=None)  # one limit for one height, however often it is held again
+            self._lift_back.update(sank_m=0.0, key=float(t), since=None)  # one limit for one height, however often held
+
+    @staticmethod
+    def _lift_back_clock(back: dict, t: float) -> float:
+        """The raise's time since the last tick, on its own clock or, when that tick held the lift for the SLAM
+        (``held``, set after its output), on the SLAM's -- each with the limit of the stages' own."""
+        step = t - max(back.get("t", 0.0), back["since"])
+        back["t"] = float(t)
+        back["slam_s" if back.get("held") else "raised_s"] += step
+        return step
 
     def _lift_back_begin(self, t: float) -> None:
         """At the resume: the raise of forks that sank begins, or is not needed (or not this stage's)."""
@@ -8492,7 +8510,7 @@ class RealLoop:
         if (goal - float(lift) > core.LIFT_REACH_M and self._withdraw_lift_low != float(core.ms.phase_started)
                 and core.commands.status == "running" and self._ready(now_ns, "drive") is None and self._wheels_stand()):
             self._lift_back = {"height_m": goal, "sank_m": goal - float(lift), "since": float(t), "key": float(t),
-                               "raised_s": 0.0}
+                               "raised_s": 0.0, "slam_s": 0.0}
             return True
         return False
 
@@ -8521,10 +8539,11 @@ class RealLoop:
             return False
         lift = self._measured_lift()
         reached = lift is not None and back["height_m"] - float(lift) <= self.core.LIFT_REACH_M
+        step = self._lift_back_clock(back, t)
         if self.core.withdraw_guard is not None:  # the guard's own limit does not count the raise
-            self.core.withdraw_guard["since"] += t - max(back.get("t", 0.0), back["since"])
-        back["t"] = float(t)
-        if not reached and back["raised_s"] + t - back["since"] < self.core.LIFT_REACH_LIMIT_S:
+            self.core.withdraw_guard["since"] += step
+        if (not reached and back["raised_s"] < self.core.LIFT_REACH_LIMIT_S
+                and back["slam_s"] <= self.core.LIFT_STALE_LIMIT_S):
             self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:

@@ -145,6 +145,76 @@ def test_forks_that_stay_down_are_told_and_the_mission_goes_on():
     assert "operator_wait_lift_not_restored" in [w["kind"] for w in r.loop.warnings]
 
 
+def test_the_raise_after_a_wait_is_not_counted_while_the_slam_holds_it():
+    """Codex 2026-12-23 r1 P2-5: the holds for a fresh SLAM pose are no time to raise."""
+    r = carrying()
+    cut(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    seconds(r, 0.5)
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    seconds(r, 1.0)
+    for _ in range(2):
+        r.slam.auto = False
+        run_until(r, lambda rec: r.loop._stale_wait is not None, 60)  # noqa: SLF001
+        seconds(r, 3.0)
+        r.slam.auto = True
+        run_until(r, lambda rec: r.loop._stale_wait is None, 60)  # noqa: SLF001
+        seconds(r, 1.0)
+    seconds(r, 4.0)  # over 12 s on the clock, about 7 s to move
+    assert "operator_wait_lift_not_restored" not in [w["kind"] for w in r.loop.warnings]
+    seconds(r, 5.0)
+    assert "operator_wait_lift_not_restored" in [w["kind"] for w in r.loop.warnings]
+
+
+def test_a_raise_held_again_keeps_only_the_time_it_could_move():
+    """Codex 2026-12-23 r2 P2-2: the time so far is read before the wait's own span covers it."""
+    r = carrying()
+    cut(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    seconds(r, 0.5)
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    seconds(r, 1.0)
+    r.slam.auto = False
+    run_until(r, lambda rec: r.loop._stale_wait is not None, 60)  # noqa: SLF001
+    seconds(r, 3.0)
+    r.slam.auto = True
+    run_until(r, lambda rec: r.loop._stale_wait is None, 60)  # noqa: SLF001
+    seconds(r, 1.0)
+    cut(r)
+    assert 1.5 < r.loop._lift_back["raised_s"] < 3.0  # noqa: SLF001
+
+
+def test_the_raises_clocks_take_every_tick_once():
+    """Codex 2026-12-23 r4: a wait first met at the send held that tick; the tick a new wait closes the raise in is
+    counted too."""
+    r = carrying()
+    cut(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    seconds(r, 0.5)
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.loop._lift_back is not None and r.loop._lift_back["since"] is not None, 60)  # noqa: SLF001
+    lift = r.loop._lift_back  # noqa: SLF001
+    seconds(r, 1.0)
+    ready, t1, moved = r.loop._ready, r.loop._t(r.now), lift["raised_s"]  # noqa: SLF001
+    r.loop._ready = lambda now, stage, **k: (r.loop._stale_wait_note(now) or "wait:slam_stale") if stage == "drive" \
+        else ready(now, stage, **k)  # noqa: SLF001 -- late at this tick's send alone
+    r.tick()
+    r.loop._ready = ready  # noqa: SLF001
+    r.tick(5)
+    assert 0.0 < lift["slam_s"] < 0.06  # until the next answer
+    cut(r)
+    assert lift["since"] is None
+    assert lift["raised_s"] - moved + lift["slam_s"] == pytest.approx(r.loop._t(r.now) - t1, abs=1e-6)  # noqa: SLF001
+
+
 def test_forks_going_down_in_the_lowering_are_no_warning():
     r = at("lower")
     cut(r)

@@ -480,11 +480,12 @@ class MissionCommands:
         if self.waits and self.waits[-1][1] is None:
             self.waits[-1][1] = float(t)
 
-    def work_elapsed(self, since: float, now: float) -> float:
-        """``now - since`` without the pauses (and waits) inside that interval; exactly ``now - since`` before any."""
-        if self.waits:
+    def work_elapsed(self, since: float, now: float, also=()) -> float:
+        """``now - since`` without the pauses (and waits) inside that interval; exactly ``now - since`` before any.
+        ``also``: other (start, end) spans that are no work for this caller."""
+        if self.waits or also:
             # The union of pauses and waits (a wait may fall inside a pause), clipped to [since, now].
-            spans = sorted([(start, now if end is None else end) for start, end in self.pauses + self.waits])
+            spans = sorted([(start, now if end is None else end) for start, end in [*self.pauses, *self.waits, *also]])
             stopped, reach = 0.0, since
             for start, end in spans:
                 lo, hi = max(start, reach), min(end, now)
