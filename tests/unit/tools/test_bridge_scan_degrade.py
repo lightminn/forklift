@@ -47,6 +47,8 @@ class DWorld(World):
             self.permit.on_state(Sample(self.host, st), delay_s=0.03, parts=self.parts)
             if scans and (self.host - T0) % (100 * MS) == 0:
                 angles, ranges = cast((self.pose_x, 0.0, 0.0), self.mount, WALLS + self.boxes)
+                if self.override is not None:
+                    ranges = self.override(angles, ranges)
                 self.feed.queue.append(scan(self.k, self.host, ranges, angles))
                 self.k += 1
             self.permit.poll(self.host)

@@ -194,7 +194,10 @@ def resample_path(poses: np.ndarray, step_m: float, limit_m: float):
         targets = np.append(targets, total)
     x = np.interp(targets, s, xy[:, 0])
     y = np.interp(targets, s, xy[:, 1])
-    yaw = np.interp(targets, s, np.unwrap(poses[:, 2]))
+    turn = poses[:, 2]
+    if not (np.abs(np.diff(turn)) < np.pi).all():  # else np.unwrap adds zeros, at a third of the resampling's time
+        turn = np.unwrap(turn)
+    yaw = np.interp(targets, s, turn + 0.0)
     return np.column_stack((x, y, yaw)), targets, float(s[-1])
 
 
@@ -518,8 +521,10 @@ class DrivePermission:
         first was, so that only an occupied cell blocks -- the part of a sample inside the grid is
         still checked, every FREE cell met counts in the evidence age, and verified_m stops at the
         first unknown or edge."""
-        checks = self._checks(samples, arc, footprint)
         mode = kernels.mode()
+        # the numba walk takes the same checks as arrays: finding them one by one took most of an arc's time
+        checks = self._checks_flat(samples, arc, footprint) if mode == "numba" else \
+            self._checks(samples, arc, footprint)
         walk = self._walk_reference if mode == "reference" else self._walk_numba if mode == "numba" else \
             self._walk_batched
         return walk(snapshot, checks, arc, footprint, own_cells, full_path_m=full_path_m, direction=direction,
@@ -539,6 +544,38 @@ class DrivePermission:
             mid = np.array([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, a[2] + dyaw / 2])
             checks.append((mid, float(arc[i]), motion / 2))
         return checks
+
+    @staticmethod
+    def _checks_flat(samples, arc, footprint) -> tuple:
+        """(poses (n, 3), arc lengths, pads): ``_checks`` by the same expressions over arrays, bit for bit."""
+        radius = max(float(np.hypot(abs(lon) + max(fp.front_m, fp.rear_m), abs(lat) + fp.half_width_m))
+                     for fp, lat, lon in parts_of(footprint))
+        p = np.asarray(samples, dtype=float)
+        a, b = p[:-1], p[1:]
+        turn = b[:, 2] - a[:, 2]
+        dyaw = np.arctan2(np.sin(turn), np.cos(turn))
+        motion = np.hypot(b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]) + radius * np.abs(dyaw)
+        poses = np.empty_like(p)
+        poses[0] = p[0]
+        poses[1:, 0] = (a[:, 0] + b[:, 0]) / 2
+        poses[1:, 1] = (a[:, 1] + b[:, 1]) / 2
+        poses[1:, 2] = a[:, 2] + dyaw / 2
+        pads = np.zeros(len(p))
+        pads[1:] = motion / 2
+        return poses, np.array(arc, dtype=float), pads
+
+    def _margins_flat(self, svals, pads, extra_margin_m: float, extra_ramp_m):
+        """``_margin`` of every check, by the same rounding."""
+        cfg = self.config
+        given = (cfg.envelope_offset_m, cfg.envelope_ramp_m, extra_margin_m, extra_ramp_m or 0.0)
+        if not all(isinstance(v, (int, float)) and v == v for v in given):  # a NaN or a narrower float: one by one
+            return np.array([self._margin(s, pad, extra_margin_m, extra_ramp_m)
+                             for s, pad in zip(svals.tolist(), pads.tolist(), strict=True)], dtype=float)
+        ramp = np.minimum(1.0, svals / cfg.envelope_ramp_m) if cfg.envelope_ramp_m > 0 else 1.0
+        margins = cfg.envelope_offset_m * ramp + pads
+        if extra_margin_m:
+            margins = margins + extra_margin_m * (np.minimum(1.0, svals / extra_ramp_m) if extra_ramp_m else 1.0)
+        return margins
 
     def _margin(self, s: float, pad: float, extra_margin_m: float, extra_ramp_m) -> float:
         cfg = self.config
@@ -637,12 +674,11 @@ class DrivePermission:
         p_front, p_rear, p_hw, p_lat, p_lon = (np.array([v[n] for v in [(fp.front_m, fp.rear_m, fp.half_width_m,
                                                                            lat, lon) for fp, lat, lon in parts]],
                                                         dtype=float) for n in range(5))
-        xs = np.array([float(pose[0]) for pose, _, _ in checks])
-        ys = np.array([float(pose[1]) for pose, _, _ in checks])
-        cs = np.array([cos(pose[2]) for pose, _, _ in checks])
-        ss = np.array([sin(pose[2]) for pose, _, _ in checks])
-        svals = np.array([s for _, s, _ in checks], dtype=float)
-        margins = np.array([self._margin(s, pad, extra_margin_m, extra_ramp_m) for _, s, pad in checks])
+        poses, svals, pads = checks  # _checks_flat's
+        xs, ys = poses[:, 0].copy(), poses[:, 1].copy()
+        yaws = poses[:, 2].tolist()
+        cs, ss = np.array([cos(v) for v in yaws]), np.array([sin(v) for v in yaws])
+        margins = self._margins_flat(svals, pads, extra_margin_m, extra_ramp_m)
         nx, ny = snapshot.state.shape
         if own_cells is None:  # the own outline found here (check_arc and check_path leave it to the kernel)
             oi0, oj0, whole_box, pid_box, pts, pstart, pcount, has_own = own_lookup_cached(snapshot, own_pose,
@@ -667,6 +703,7 @@ class DrivePermission:
         if code == nb.NEEDS_REFERENCE:
             if own_cells is None:
                 own_cells = self._own_cells(snapshot, own_pose, own_footprint)
+            checks = [(q, s, pad) for q, s, pad in zip(poses, svals.tolist(), pads.tolist(), strict=True)]
             return self._walk_reference(snapshot, checks, arc, footprint, own_cells, full_path_m=full_path_m,
                                         direction=direction, own_pose=own_pose, own_footprint=own_footprint,
                                         extra_margin_m=extra_margin_m, extra_ramp_m=extra_ramp_m,

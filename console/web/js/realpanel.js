@@ -684,7 +684,7 @@ export function runWarningRows(status) {
   if (le) rows.push({ key: "lift_estimate", cls: "note", text: le });
   const p = status.prepare_wait;
   if (p) {
-    const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산이 끝나 채택되기를 기다립니다";
+    const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다";
     const dropped = p.dropped > 0 ? ` · 위치 보정이 바뀌어 버린 계획 ${p.dropped}건` : "";
     rows.push({ key: "prepare_wait", cls: "note", text: `출발 준비 중 ${Math.round(Number(p.since_s))} s · ${what}${dropped}` });
   }

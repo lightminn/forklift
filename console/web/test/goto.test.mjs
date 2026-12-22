@@ -189,3 +189,47 @@ test("the page's manual teleop stops only while the goto client drives the hande
   assert.equal(gotoDriving({ goal: { goal_id: "g", handed: true } }), true);
   assert.equal(gotoDriving({ goal: null, ended: { goal_id: "g", end: "arrived" } }), false); // ended: back to the page
 });
+
+test("a truck kept standing says which side is in the way", () => {
+  const base = { goal: goal({ handed: true }), snap: snap(), status: { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null } };
+  assert.equal(gotoCard(view({ ...base, held: null }), { sent: "g1" }).top, null);
+  assert.match(gotoCard(view({ ...base, held: { side: "behind", blocked: "unknown" } }), { sent: "g1" }).top, /^뒤쪽이 막혀 출발하지 못.*모르는 칸/);
+  assert.match(gotoCard(view({ ...base, held: { side: "ahead", blocked: "occupied" } }), { sent: "g1" }).top, /^앞쪽이 막혀 .*장애물/);
+});
+
+test("the survey fallback's cells show as a warning while the truck drives", () => {
+  const st = { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null };
+  const base = { goal: goal({ handed: true }), snap: snap(), status: st };
+  assert.equal(gotoCard(view(base), { sent: "g1" }).warning, null);
+  const off = gotoCard(view({ ...base, permit_fallback: { free: 0, occupied: 3, refused: 0, off: "look_refused" } }), { sent: "g1" });
+  assert.equal(off.warning, null);
+  const on = gotoCard(view({ ...base, permit_fallback: { free: 12, occupied: 0, refused: 0, off: null } }), { sent: "g1" });
+  assert.match(on.warning, /12칸을 지도 값으로/);
+  assert.doesNotMatch(on.warning, /추정값/);
+  const est = gotoCard(view({ ...base, permit_fallback: { free: 12, estimated: true, off: null } }), { sent: "g1" });
+  assert.match(est.warning, /맞춤 오차는 추정값/); // the look's error bounds not measured: said, not refused
+  const two = gotoCard(view({ ...base, permit_fallback: { free: 0, off: "ambiguous" } }), { sent: "g1" });
+  assert.match(two.warning, /비슷한 자리/);
+  const both = gotoCard(view({ ...base, status: { ...st, warning: "short" }, permit_fallback: { free: 12 } }), { sent: "g1" });
+  assert.equal(both.warning, WARNING_TEXT.short); // the arrival's own warning first
+});
+
+test("the card says which steering table is in use, and a motor driven as it stands", () => {
+  for (const v of [view({ steer_table: "수리 전 12-21" }), view({ steer_table: "수리 전 12-21", goal: goal({ handed: true }) })]) {
+    assert.ok(gotoCard(v).lines.includes("조향 표: 수리 전 12-21"));
+  }
+  assert.ok(!gotoCard(view()).lines.some((l) => l.startsWith("조향 표")));
+  assert.equal(gotoCard(view({ goal: goal({ handed: true }), status: { goal_id: "g1", phase: "driving", warning: "steer_short" } })).warning,
+    WARNING_TEXT.steer_short);
+});
+
+test("a goto that unseen floor does not hold says so all the time it drives, and warns while the look is gone", () => {
+  const base = { goal: goal({ handed: true }), snap: snap(), status: { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null } };
+  const note = "라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요";
+  const on = gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: false, off: null } }), { sent: "g1" });
+  assert.ok(on.lines.includes(note) && on.warning === null);
+  const off = gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: false, off: "look_refused" } }), { sent: "g1" });
+  assert.ok(off.lines.includes(note));
+  assert.match(off.warning, /지도의 벽으로는 서지 않습니다/);
+  assert.ok(!gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: true, off: null } }), { sent: "g1" }).lines.includes(note));
+});

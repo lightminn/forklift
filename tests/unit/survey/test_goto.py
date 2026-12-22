@@ -2,6 +2,7 @@
 arrival and the rear encoders' odometry."""
 
 import math
+import types
 
 import numpy as np
 import pytest
@@ -123,7 +124,7 @@ def test_the_goto_planner_plans_on_the_sure_reach_with_five_degree_bins():
 
 
 def test_localize_tries_the_seeds_in_order_and_names_the_one_that_held():
-    """Plan D8: the survey's end pose first, then its start (rear axle); the first the matcher accepts wins."""
+    """Plan D8: the seeds in order; the first the matcher accepts wins, one accepted elsewhere is its rival."""
     calls = []
 
     class M:
@@ -144,7 +145,36 @@ def test_localize_tries_the_seeds_in_order_and_names_the_one_that_held():
     # the client commits itself, once it checked the truck stood still meanwhile (Codex BC r2 P1-8)
     calls.clear()
     held = goto.localize(M(), [("start", (2.0, 0.0, 0.0))], scans=[1], driven_m=0.0, commit=False)
-    assert held.seed == "start" and calls == [(2.0, 0.0, 0.0)]
+    assert held.seed == "start" and calls == [(2.0, 0.0, 0.0)] and held.rivals == []
+
+
+def test_localize_names_the_other_places_the_same_scans_are_accepted_at():
+    """Codex impl r2 P1-1: two alike places both held and the first was taken for the truth."""
+    class M:
+        def look(self, believed, scans, driven, commit=True):
+            return type("R", (), {"status": "accepted", "reason": None, "rear": tuple(believed), "stats": {}})()
+
+    seeds = [("start", (0.0, 0.0, 0.0)), ("end", (0.0, 4.0, 0.0)), ("start_as_surveyed", (0.05, 0.0, 0.01)),
+             ("end_as_surveyed", (0.0, 4.05, 0.0))]
+    got = goto.localize(M(), seeds, scans=[1], driven_m=0.0, commit=False)
+    assert got.seed == "start" and got.rivals == [(0.0, 4.0, 0.0)]
+
+
+def test_a_place_the_scans_fit_past_the_bound_is_still_a_rival():
+    """Codex impl r3 P1-2: the true place, refused 0.04 deg past the matcher's bound, was dropped and the wrong one
+    stood alone. One that comes to the held place itself, or does not fit, is none."""
+    def res(status, reason, rear, corr=(0.0, 0.0, 0.0)):
+        return type("R", (), {"status": status, "reason": reason, "rear": rear, "correction": corr, "stats": {}})()
+
+    class M:
+        def look(self, believed, scans, driven, commit=True):
+            return {0.0: res("accepted", "ok", believed), 4.0: res("refused", "bound", believed, (0.0, 0.0, 0.0357)),
+                    0.6: res("refused", "bound", believed, (0.0, -0.6, 0.0)),
+                    9.0: res("refused", "too_few_inliers", believed)}[believed[1]]
+
+    for order in ((0.0, 4.0, 0.6, 9.0), (4.0, 9.0, 0.6, 0.0)):  # before or after the one that holds
+        got = goto.localize(M(), [(str(y), (0.0, y, 0.0)) for y in order], scans=[1], driven_m=0.0, commit=False)
+        assert got.seed == "0.0" and got.rivals == [(0.0, 4.0, 0.0357)], order
 
 
 def test_a_survey_map_localizes_the_truck_from_the_seed_near_it():
@@ -254,3 +284,36 @@ def test_one_candidate_timing_out_says_timeout_even_with_budget_left():
     s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), 0.0, budget_s=8.0, plan=plan,
                        clock=lambda: 0.0)
     assert s.pose is None and s.reason == "timeout" and len(calls) > 1
+
+
+def test_a_leg_ends_at_its_nearest_to_the_goal():
+    """HIL 2026-12-22 [turned]: over the goal, then on along the rest of the path."""
+    goal = (3.6, -1.2, -0.785)
+    p = goto.GoalPass(goal, False)
+    assert [p.step((x, -1.2, 0.5)) for x in (3.45, 3.52, 3.57, 3.59)] == [False, False, False, True]  # over it
+    p = goto.GoalPass(goal, False)
+    aside = [p.step((x, -1.13, 0.5)) for x in (3.55, 3.60, 3.604, 3.65)]  # 7 cm aside: once it goes away again
+    assert aside == [False, False, False, True]
+    p = goto.GoalPass(goal, False)
+    assert [p.step((x, -1.102, 0.5)) for x in (3.57, 3.60, 3.64)] == [False, False, True]  # 9.8 cm aside
+    p = goto.GoalPass(goal, True)
+    assert not p.step((3.6, -1.2, 0.0)) and p.step((3.6, -1.2, -0.75))  # a heading given: reached with it only
+
+
+def test_scans_with_too_little_in_view_do_not_prove_a_place_wrong():
+    """Codex impl r4 P1-2: the true place's match fell just short of the information asked (49.94 of 50), was dropped,
+    and the wrong place's free cells let the truck back towards a post."""
+    def res(reason):
+        return types.SimpleNamespace(status="refused", reason=reason, rear=(1.0, 2.0, 0.0), correction=(0.01, 0.0, 0.0))
+    assert goto.fits_at(res("degenerate")) == pytest.approx((1.01, 2.0, 0.0))
+    assert goto.fits_at(res("few_inliers")) is None and goto.fits_at(res("large_residual")) is None
+
+
+def test_a_drive_maps_cells_are_its_own_and_do_not_change():
+    """Codex impl r4 P2-2: sums read from the map once stayed when its cells were changed."""
+    cells = np.zeros((40, 40), dtype=np.int8)
+    m = goto.DriveMap(cells, (0.0, 0.0, 0.0), 0.05, (0.1, 1.9, 0.1, 1.9))
+    cells[5, 5] = 100
+    assert m.data[5, 5] == 0
+    with pytest.raises(ValueError):
+        m.data[5, 5] = 100
