@@ -55,7 +55,8 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     const p = pick();
     if (!v || !p || s.pending || !pickOpen(v)) return;
     if (mode() === "choose") { // which of the places first; the picked spot is kept for the next [이동]
-      s.askedGo = true;
+      if (k.on) dropPress();
+      [s.askedGo, k.on, s.picking] = [true, false, true]; // the next press chooses: not a pallet's, not the map's moving
       log("지도에 표시된 자리 가운데 차가 실제로 있는 곳을 먼저 누르세요", "warn");
       return;
     }
@@ -89,6 +90,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   // what a press means changes: the one under way is dropped -- nothing sent, picked or marked, and still no click on the map
   const dropPress = () => {
     s.dropped = Boolean(s.press || k.press || s.dropped);
+    if (s.press && !s.press.what) s.pick = s.press.was; // the spot picked before this drag
     [s.press, s.shown, k.press] = [null, null, null];
   };
   $("goto-buttons").addEventListener("click", (e) => {
@@ -209,7 +211,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
       if (place.down(at, w, h)) return true;
       if (!picking()) return false;
       // the session and map the press began on: a gesture that outlives them is cancelled (Codex E r3 P2-6)
-      s.press = { ...at, epoch: epoch(), mapId: g()?.map_id ?? null };
+      s.press = { ...at, epoch: epoch(), mapId: g()?.map_id ?? null, was: s.pick };
       return true;
     },
     move(at, w, h) {

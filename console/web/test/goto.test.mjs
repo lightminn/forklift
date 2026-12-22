@@ -730,3 +730,38 @@ test("a press under way when the map's presses change their meaning is dropped, 
     assert.deepEqual([sentReqs.length, ui.drawing().pallet], [0, null]);
   });
 });
+
+test("[이동] with two places while marking: the next press chooses the truck's place, and no pallet", async () => {
+  await page(async ({ els, m, ui, drag, click, sentReqs }) => {
+    drag([300, 150], [300, 100]);
+    m.session.state = { goto: two() };
+    click("goto-markmode");
+    click("goto-buttons", { dataset: { goto: "go" } });
+    assert.equal(sentReqs.length, 0);
+    assert.equal(els["goto-markmode"].attrs["aria-pressed"], "false");
+    assert.match(ui.top(), /^아직 출발하지 않았습니다/);
+    drag([210, 150], [210, 150]);
+    assert.deepEqual([sentReqs[0][0], sentReqs[0][1].choose], ["goto_place", true]);
+    assert.equal(ui.drawing().pallet, null);
+  });
+});
+
+test("a goal's drag dropped by the mode leaves the spot picked before it, or none", async () => {
+  await page(({ ui, drag, click, els }) => {
+    const half = () => {
+      ui.pointer.down({ x: 250, y: 120 }, W, H);
+      ui.pointer.move({ x: 280, y: 120 }, W, H);
+      click("goto-markmode");
+      ui.pointer.up({ x: 290, y: 120 }, W, H, { cancelled: false });
+      ui.render();
+    };
+    half();
+    assert.equal(ui.drawing().pick, null);
+    click("goto-pickmode");
+    drag([300, 150], [300, 100]);
+    const before = structuredClone(ui.drawing().pick);
+    half();
+    assert.deepEqual(ui.drawing().pick, before);
+    assert.equal(els["goto-mark-args"].textContent, "");
+  });
+});
