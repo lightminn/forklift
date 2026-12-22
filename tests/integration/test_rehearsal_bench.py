@@ -86,7 +86,7 @@ def test_only_a_login_that_came_after_the_model_is_left_out(bench, monkeypatch, 
     for name, fake in (("fds", fds), ("comm", comm), ("uid", uid)):
         monkeypatch.setattr(model_peer.SystemProc, name, fake)
     try:
-        assert model_peer.model_peer_refusal(record["pts"], record, sleep=lambda s: None) == refusal
+        assert model_peer.model_peer_refusal(record["pts"], record) == refusal
     finally:
         late.kill()
         late.wait(timeout=5)
