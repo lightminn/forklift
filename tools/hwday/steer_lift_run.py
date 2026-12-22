@@ -418,16 +418,17 @@ def press_cut(rec, since_ns, way="up"):
                     continue  # the first, cut line or the one being written
                 (rows if m.get("t") == "state" else cycles).append(m)
     rows = [m for m in rows if m["host_ns"] >= since_ns - 100_000_000]
-    cycles = [m["lift"] for m in cycles if m["now_ns"] >= since_ns]
-    on = [m["mode"] in ("raise", "lower") for m in cycles]  # the motor's way: this truck's goes up on "lower"
-    first = next((i for i, m in enumerate(cycles) if on[i] and m["dir"] == d), None)
-    after = None if first is None else next((m for m, o in zip(cycles[first:], on[first:], strict=True) if not o), None)
-    if after is None or not rows or rows[0]["host_ns"] > since_ns or rows[-1]["duty_e4"][3] or any(
+    cycles = [m for m in cycles if m["now_ns"] >= since_ns]
+    on = [m["lift"]["mode"] in ("raise", "lower") for m in cycles]  # the motor's way: this truck's goes up on "lower"
+    first = next((i for i, m in enumerate(cycles) if on[i] and m["lift"]["dir"] == d), None)
+    end = None if first is None else next((i for i in range(first, len(on)) if not on[i]), None)
+    # the cycle right after the last that drove it: a row that is missing between them would hold the reason
+    if end is None or cycles[end]["now_ns"] - cycles[end - 1]["now_ns"] > (cycles[end]["cycle_gap_ms"] + 5.0) * 1e6 or not rows or rows[0]["host_ns"] > since_ns or rows[-1]["duty_e4"][3] or any(
             m["boot_id"] != o["boot_id"] or (m["state_slot"] - o["state_slot"]) % 65536 != 1
             for o, m in zip(rows, rows[1:], strict=False)):
         return None
     drove = sum((m["mcu_time_us"] - o["mcu_time_us"]) % 2**32 for o, m in zip(rows, rows[1:], strict=False) if o["duty_e4"][3])
-    return after["lower_why"], drove / 1e6
+    return cycles[end]["lift"]["lower_why"], drove / 1e6
 
 
 def press_report(a, began_ns, ended_ns, held_s):

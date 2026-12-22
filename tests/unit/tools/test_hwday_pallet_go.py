@@ -322,18 +322,18 @@ def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go
     assert sum(up) == pytest.approx(asked[0], abs=0.02) and len(asked) == cuts + 1
 
 
-@pytest.mark.parametrize("hole, last, want", [((), "keep", ("state_delay_over_budget", 0.19)), ((60,), "keep", None),
-                                              (range(0, 20), "keep", None), ((), "lower", None)])
-def test_what_cut_a_press_and_how_long_it_drove_are_the_bridges_and_the_boards(tmp_path, hole, last, want):
-    """The first reason, not the later ones; not without every state, nor while the bridge still raises."""
+@pytest.mark.parametrize("hole, last, lost, want", [((), "keep", None, ("state_delay_over_budget", 0.19)), ((60,), "keep", None, None),
+                                                    (range(0, 20), "keep", None, None), ((), "lower", None, None), ((), "keep", 21, None)])
+def test_what_cut_a_press_and_how_long_it_drove_are_the_bridges_and_the_boards(tmp_path, hole, last, lost, want):
+    """The first reason, not the later ones; not without every state or the cycle that ended it, nor while the bridge still raises."""
     t0 = 5_000_000_000
     rows = [{"t": "state", "boot_id": 7, "state_slot": (65500 + i) % 65536, "host_ns": t0 + i * 10_000_000,
              "mcu_time_us": (2**32 - 300_000 + i * 10_000) % 2**32, "duty_e4": [0, 0, 0, 6000 if 25 <= i < 44 else 0]}
             for i in range(101) if i not in hole]
     why = {21: "state_delay_over_budget"}
-    rows += [{"now_ns": t0 + i * 20_000_000, "lift": {"mode": "lower" if 11 <= i < 21 else last if i >= 21 else "keep", "dir": 1,
+    rows += [{"now_ns": t0 + i * 20_000_000, "cycle_gap_ms": 20.0, "lift": {"mode": "lower" if 11 <= i < 21 else last if i >= 21 else "keep", "dir": 1,
                                                       "lower_why": None if 11 <= i < 21 else why.get(i, "release_first")}}
-             for i in range(50)]
+             for i in range(50) if i != lost]
     (tmp_path / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
     got = pg.s.press_cut(tmp_path / "teleop.jsonl", t0 + 150_000_000)
     assert got == (want if want is None else (want[0], pytest.approx(want[1])))

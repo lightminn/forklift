@@ -149,7 +149,8 @@ class Eye(Camera):
         if face is None:
             return
         self.pose = seen_from(face, self.truth.now())
-        self.deepest = max(self.deepest, -self.shape.tip(self.pose))
+        if abs(self.pose[1] + self.shape.axle_tip * math.sin(self.pose[2])) < 0.3:  # before the pallet, not past its side
+            self.deepest = max(self.deepest, -self.shape.tip(self.pose))
         room = self.shape.room(self.pose)
         if room is not None and abs(self.pose[1]) < 0.3:
             self.worst = room if self.worst is None else min(self.worst, room)
@@ -619,12 +620,14 @@ def test_stop_while_the_forks_go_up(run, tmp_path):  # noqa: F811
     """The lift's drive is off with the STOP and stays off, short of the time 6 cm take; the truck stands where it was."""
     a, cam, job = go(run, tmp_path, until="lift", friction=STIFF, then=lambda job: press_stop(job, lambda: forks_going_up(job)))
     judge(a, cam, job, "out", why=f"{STOPPED}|승강이 먼저 끊김")
+    out = a["page"]["out"]
     assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED"
     rows = [json.loads(x) for x in (tmp_path / "a" / "runs" / "one" / "teleop.jsonl").read_text().splitlines() if '"t": "state"' in x]
     lift = [(m["host_ns"] / 1e9, m["duty_e4"][3]) for m in rows]
     on = [t for t, duty in lift if duty]
     assert on and on[0] < job.asked - 0.2 and on[-1] < job.at + 0.3 and on[-1] - on[0] < 1.0, (on[:1], on[-1:], job.asked, job.at)
-    assert all(duty for t, duty in lift if on[0] <= t <= job.asked), lift  # it was going up until the STOP was asked for
+    off = [round(t - on[0], 3) for t, duty in lift if on[0] <= t <= job.asked and not duty]
+    assert not off, (off, round(job.asked - on[0], 3), out)  # it was going up until the STOP was asked for
     assert lift[-1][0] > on[-1] + 0.5  # and watched for that long after
     assert _moved_from(a["truth_path"], job.at)[0] < 0.01
 
