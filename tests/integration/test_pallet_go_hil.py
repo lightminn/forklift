@@ -74,8 +74,8 @@ class Camera:
             await asyncio.sleep(0.01)
 
 
-def lifted_6cm(record):
-    """What the board itself drove the lift with: one way, up by the file's sign, for 6 cm's time in all, and then off."""
+def lifted_10cm(record):
+    """What the board itself drove the lift with: one way, up by the file's sign, for the default 10 cm's time in all, and then off."""
     from forklift_core.plant.lift_timed import load_lift_timed
 
     rows = [json.loads(x) for x in record.read_text().splitlines() if '"t": "state"' in x]
@@ -84,7 +84,7 @@ def lifted_6cm(record):
     assert all((duty < 0) is t.reverse for _, duty in lift if duty) and rows[-1]["duty_e4"][3] == 0
     # in pieces where the bridge's late state cut the press: what it drove in all
     on = sum(b - a for (a, x), (b, y) in zip(lift[:-1], lift[1:], strict=True) if x and y)
-    assert on == pytest.approx(t.floor_delay_s + 0.06 / t.up_mps, abs=0.15)
+    assert on == pytest.approx(t.floor_delay_s + 0.10 / t.up_mps, abs=0.15)
 
 
 @pytest.mark.parametrize("start, late", [((1.50, 0.12, 6.0), None), ((0.50, 0.0, 0.0), "0.4")], ids=["left", "raise-cut-once"])
@@ -140,6 +140,6 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
     assert cam.deepest <= 0.30
-    lifted_6cm(runs / "teleop.jsonl")
+    lifted_10cm(runs / "teleop.jsonl")
     assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1 and cam.asked[-1][0] < 0.52
     assert late is None or "남은 시간을 이어 누릅니다" in text

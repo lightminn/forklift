@@ -45,7 +45,7 @@ from test_goto_drive_hil import (  # noqa: F401
     mcu_model,
     run,
 )
-from test_pallet_go_hil import Camera, lifted_6cm
+from test_pallet_go_hil import Camera, lifted_10cm
 
 FACE = (5.4, 0.3, 0.0)  # the pallet's: the goal about 3 m ahead of the start, 0.3 m aside
 BACK_M = 1.5 + 0.959  # the rear axle before the marked face where the drive over the map ends
@@ -434,7 +434,7 @@ def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, m
         for _, at in clock.at:  # each of the two was met by the run's own stop
             assert any(0 < k - at < 0.7e9 for k in kept), (clock.at, kept)
     assert cam.worst > 0.0
-    lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
+    lifted_10cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
     goal = [e for e in a["goto_events"] if e["event"] == "goal"][0]
     assert goal["avoid"][0][:2] == pytest.approx([FACE[0] + cam.shape.depth / 2, FACE[1]])
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)]  # the strict permit for the drive over the map only
@@ -471,7 +471,7 @@ def test_lift(run, tmp_path, goal):  # noqa: F811
     lift runs the other way round (lift_timed.yaml reverse), the model's does not. How long the board drove it is."""
     a, cam, job = go(run, tmp_path, until="lift", face=before(goal), friction=STIFF)
     judge(a, cam, job, "in")
-    lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
+    lifted_10cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
 
 
 # ----------------------------------------------------------------------------------------------- the mark is not the pallet
