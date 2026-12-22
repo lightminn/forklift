@@ -211,6 +211,15 @@ class Belief:
         return self.last
 
 
+LIVE_OFF = "goto_live_fix_off"  # this file beside the drive map: the next goals stand to look, as --no-live-fix
+
+
+def live_wanted(args) -> bool:
+    """Whether a goal is corrected on its way, read as it begins: switched without starting the console again."""
+    here = getattr(args, "here", None)
+    return getattr(args, "live_fix", True) and not (here is not None and (Path(here).parent / LIVE_OFF).exists())
+
+
 def read_drive_map(path) -> dict:
     """``drive_map/1`` JSON (the hub writes it, plan D7): ``bundle`` (the survey bundle folder, relative to the file or
     absolute), ``map_id``, ``zone`` [x0, x1, y0, y1] (the site record's order) and ``start_pose`` (map <- base_link, the build report's)
@@ -781,7 +790,8 @@ class GotoClient:
         fails = goal_stands = 0
         look_path0 = self.belief.path_m
         last_leg_end, warning = None, None
-        live = getattr(self, "live", None)
+        live = getattr(self, "live", None) if live_wanted(self.args) else None
+        rec.update(live_fix=live is not None, began_s=time.monotonic(), stands=0)
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
             st = await self.look_again("goal")
@@ -942,6 +952,7 @@ class GotoClient:
             if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
             last_leg_end = leg_end
+            rec["stands"] += 1
             if live is not None:
                 live.drop()  # an answer still out is of a leg that is over
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
@@ -973,6 +984,7 @@ class GotoClient:
         s = self.state()
         pose = self.belief.pose(s)
         rec["end"], rec["reason"], rec["warning"] = end or "closed", reason, warning
+        rec["ended_s"] = time.monotonic()
         rec["belief_error_m"] = None if pose is None else math.hypot(pose[0] - target[0], pose[1] - target[1])
         rec["look_path_m"] = self.belief.path_m - look_path0
         if reason != "state_stale":
