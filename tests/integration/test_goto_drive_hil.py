@@ -477,6 +477,33 @@ def _moved_after_release(a: dict) -> float:
     return out
 
 
+NOSE_M = 1.29  # the forks' tips ahead of the rear axle
+
+
+@pytest.mark.parametrize("gap_m", [0.33, 0.36, 0.39, 0.42, 0.45])
+def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monkeypatch, gap_m):  # noqa: F811
+    """The pipeline session's reproduction (2026-12-22): a corner ``gap_m`` beyond the nose, 4 cm outside the truck's
+    side, the goal 0.9 m behind. Under 0.42 m the way ahead allowed less than the standing encoders' speed error and
+    no reverse ever went out (stalled)."""
+    x = NOSE_M + gap_m
+    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, (x, x + 0.4, -1.0, -0.40)])
+    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), real=True, view="round")
+    recs = a["r"].recs
+    cuts = [rec["direction_cut"] for rec in recs if rec.get("direction_cut")]
+    first = next((i for i, rec in enumerate(recs) if ((rec.get("applied") or {}).get("speed_mps") or 0.0) < 0.0), None)
+    told = {"gap_m": gap_m, "ended": (a["page"].get("view") or {}).get("ended"), "cuts": len(cuts),
+            "from_stand": sum(bool(rec.get("from_stand")) for rec in recs), "truth": a["truth"], "timing": a["timing"],
+            "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None}
+    print(json.dumps(told, default=str))
+    (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
+    assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
+    assert first is not None, told
+    assert _touched(a["truth_path"]) is None, told
+    assert told["ended"] and told["ended"]["end"] == "arrived", told
+    target = a["page"]["snap"]["pose"]
+    assert math.hypot(a["truth"][0] - target[0], a["truth"][1] - target[1]) <= 0.15, (told, target)
+
+
 @pytest.mark.parametrize("view", ["round", "measured"])
 @pytest.mark.parametrize("goal, real, friction, swept", [
     pytest.param(GOAL_OPEN, False, None, False, id="open"),
