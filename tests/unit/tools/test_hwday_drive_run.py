@@ -127,21 +127,28 @@ def test_counts_that_stop_while_rolling_end_it_before_a_tenth_of_a_metre_more(ru
     assert max(c.sent) <= d.V + 0.02  # no push upwards while blind
 
 
-def test_a_short_stop_of_the_bridges_own_is_no_blocked_wheel(run, monkeypatch):
-    """The bridge keeps the speed at 0 (its permit): nothing is driven, so no metre of it goes blind; for a second."""
+def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monkeypatch):
+    """The bridge sends 0 (its permit) to a rolling truck: the run asks for 0 too, waits, and starts as from a stand --
+    neither a blocked wheel nor a push gathered while it stood; and not for ever."""
     c, drive = run
-    drive.started, c.m, drive.moved = True, [0.5, 0.5], [0.5, 0.5]
-    drive.expect, drive.last_s = 0.0, 0.5
-    monkeypatch.setattr(d, "KEPT_S", 0.5)
+    monkeypatch.setattr(d, "KEPT_S", 0.1)
+    drive.started, c.m, drive.moved, drive.trim = True, [0.5, 0.5], [0.5, 0.5], 0.03
+    drive.expect, drive.last_s, drive.cmd = 0.0, 0.5, d.V
     c.applied = 0.0
-    ticks(drive, 25)
-    assert max(drive.blind) == 0.0 and drive.kept > 0.2
+    ticks(drive, 5)
+    assert c.sent == [0.0] * 5 and drive.kept == 1
     c.applied = 0.1
-    ticks(drive, 1)
-    assert drive.kept == 0.0 and max(drive.blind) > 0.0  # driven again: the wheels are to count
-    c.applied = 0.0
+    ticks(drive, 12)
+    again = [v for v in c.sent if v > 0.0]
+    assert not drive.started and again[0] < 0.01 and again == sorted(again) and drive.kept == 1
+    assert max(drive.blind) < 0.02  # and the start's own allowance
+    for _ in range(d.KEPT_MAX - 1):
+        drive.started, drive.cmd, c.applied = True, d.V, 0.0
+        ticks(drive, 1)
+        drive.kept_until = 0.0
+    drive.started, drive.cmd = True, d.V
     with pytest.raises(s.End, match="브리지가"):
-        ticks(drive, 400)
+        ticks(drive, 1)
 
 
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):

@@ -20,6 +20,7 @@ from test_goto_drive_hil import (  # noqa: F401
     STIFF,
     _attempt,
     _touched,
+    bscan_t,
     mcu_model,
     run,
     tb,
@@ -34,7 +35,7 @@ class MapCamera(Camera):
 
     def __init__(self, looks, truth):
         super().__init__(looks, None, None)
-        self.truth, self.ends = truth, threading.Event()
+        self.truth, self.ends, self.late = truth, threading.Event(), None
 
     def follow(self):
         x, y, w = self.truth.now()
@@ -48,6 +49,8 @@ class MapCamera(Camera):
     def loop(self):
         while not self.ends.wait(0.02):
             self.follow()
+            if self.late is not None:
+                self.late(self)
             (self.looks / "live.jpg").write_text("x")
             if (self.looks / "ask.json").exists():
                 self.answer()
@@ -64,12 +67,13 @@ async def rolled_a_little(port):
     await p.ws.close()
 
 
-def go(run, base, *, until, stop_at=None, friction=None):  # noqa: F811
+def go(run, base, *, until, stop_at=None, friction=None, late=None):  # noqa: F811
     looks, cams = base / "looks", []
     looks.mkdir(parents=True)
 
     def drive(port, truth):
         cam = MapCamera(looks, truth)
+        cam.late = late
         cams.append(cam)
         threading.Thread(target=cam.loop, daemon=True).start()
         end = time.monotonic() + 5.0
@@ -96,11 +100,32 @@ def go(run, base, *, until, stop_at=None, friction=None):  # noqa: F811
     return a, cams[0]
 
 
-@pytest.mark.parametrize("friction", [None, STIFF], ids=["free", "stiff"])  # stiff: the motor stands short, as the truck's
-def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, monkeypatch, friction):  # noqa: F811
+class LateClock:
+    """The bridge's delay bound over its budget for half a second, as it came by itself in runs of 2026-12-22: the permit
+    closes and the odometry stands. Once on the way to the pallet and once with the tips 10 cm in its pockets."""
+
+    def __init__(self, monkeypatch):
+        self.until, self.at = 0.0, []
+        budget = property(lambda p: 0.0 if time.monotonic() < self.until else p.__dict__["_budget"],
+                          lambda p, v: p.__dict__.__setitem__("_budget", v))
+        monkeypatch.setattr(bscan_t.bs.ScanPermit, "state_delay_s", budget, raising=False)
+
+    def __call__(self, cam):
+        tip = cam.shape.tip(cam.pose)
+        if len(self.at) < 2 and tip < (0.60, -0.10)[len(self.at)]:
+            self.until = time.monotonic() + 0.5
+            self.at.append(tip)
+
+
+@pytest.mark.parametrize(("friction", "late"), [(None, False), (STIFF, False), (STIFF, True)],
+                         ids=["free", "stiff", "stiff-late"])  # stiff: the motor stands short, as the truck's
+def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, monkeypatch, friction, late):  # noqa: F811
     monkeypatch.setattr(tb, "open_press_board", lambda product: True)
-    a, cam = go(run, tmp_path, until="lift", friction=friction)
+    clock = LateClock(monkeypatch) if late else None
+    a, cam = go(run, tmp_path, until="lift", friction=friction, late=clock)
     assert a["page"]["code"] == 0, a["page"]["out"]
+    if late:
+        assert len(clock.at) == 2 and a["page"]["out"].count("브리지가 차를 세움") >= 2, (clock.at, a["page"]["out"])
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02) and cam.worst > 0.0
     assert _touched(a["truth_path"]) is None
     lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
