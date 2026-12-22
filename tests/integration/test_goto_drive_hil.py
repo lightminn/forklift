@@ -467,6 +467,8 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
     why = {"page": {k: page.get(k) for k in ("ready", "set", "snap", "release", "handed", "statuses", "view")},
            "permit": a.get("permit", [])[-40:], "goals": goals, "looks": looks[-6:], "events": a["goto_events"],
            "mcu": a["mcu_stops"], "timing": a["timing"], "slow": a["slow"][-200:],
+           "stops": [{k: rec[k] for k in ("now_ns", "stop", "disarm") if k in rec} for rec in a["r"].recs
+                     if rec.get("stop") or rec.get("disarm")][-20:],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     (tmp_path / "path.json").write_text(json.dumps(a["truth_path"], default=str))
@@ -520,12 +522,15 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
         assert _moved_after_release(a) > 0.02, a["releases"][-20:]
     # the page loaded the bridge as the browser does: its media read the whole run, a teleop stream refused
     # through the goto (stale lease) -- and the truck still got there
-    load = {k: page.get(k) for k in ("media_during", "media_max_gap_s", "stream_during", "stream_max_gap_s",
+    load = {k: page.get(k) for k in ("during_s", "media_during", "media_max_gap_s", "stream_during", "stream_max_gap_s",
                                      "tasks_alive", "task_errors", "rejects")}
     # scan 10 Hz + grid 1 Hz without a gap over 2 s, the 33 ms stream without one over 1 s, through the whole goto
-    # (no RGB source in this harness: the camera subscription is asked, its frames are not sent)
-    assert page.get("media_during", 0) >= 50 and page.get("media_max_gap_s", 99) <= 2.0, load
-    assert page.get("stream_during", 0) >= 300 and page.get("stream_max_gap_s", 99) <= 1.0, load
+    # (no RGB source in this harness: the camera subscription is asked, its frames are not sent); by the second, not by a
+    # count: a 1 m goto is over in 9 s, 265 of a flawless stream's messages (ws1 job 31234, 300 asked for)
+    during = page.get("during_s", 0.0)
+    assert during >= 3.0, load
+    assert page.get("media_during", 0) >= 8.0 * during and page.get("media_max_gap_s", 99) <= 2.0, load
+    assert page.get("stream_during", 0) >= 25.0 * during and page.get("stream_max_gap_s", 99) <= 1.0, load
     assert page.get("tasks_alive") == [True, True] and not page.get("task_errors"), load
     # no 'stale_lease' check: after the release the stream's lease_id is None, which the link drops as malformed
     # before the arbiter (validate.problem) -- the real page sends no teleop at all once its lease is gone
