@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from forklift_core.live.goto_session import GotoSession
+from forklift_core.live.goto_session import GotoSession, _fix
 from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
 EPOCH = 7
@@ -291,3 +291,10 @@ def test_the_status_carries_the_looks_fix_for_the_permit_and_a_new_goal_drops_it
         assert s.fix["status"] == "refused" and s.fix["corr"] is None  # unreadable: FREE off, as a refused look
     assert s._status({**st, "fix": ok}) == (None, {})
     assert s._status(st) == (None, {}) and s.fix["look_id"] == "k3"  # a status without a fix keeps it
+
+
+def test_a_fix_matched_on_the_way_says_so():
+    ok = {"look_id": "m1", "status": "accepted", "corr": [0, 0, 0], "restarts": 0, "driven_m": 1.0, "stamp_s": 2.0,
+          "ambiguous": False}
+    assert "moving" not in _fix(ok) and _fix({**ok, "moving": True})["moving"] is True
+    assert "moving" not in _fix({**ok, "moving": "yes"})

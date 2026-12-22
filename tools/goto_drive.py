@@ -292,6 +292,8 @@ class GotoClient:
         self.snapped = {}  # goal_id -> the snap sent
         self.status_task = None  # the last progress report (sent off the leg loop, Codex BC r1 P2-15)
         self.save = None  # main's report writer
+        self.live, self.live_told, self.live_n = None, False, 0  # the place corrected while driving
+        self.live_path = 0.0  # the path at the last match taken on the way
         self.report = p.report
         self.report.update(goto={"planner_curvature_inv_m": self.planner.curvature_limit_inv_m,
                                  "track_curvature_inv_m": self.track_k, "q_max_deg": args.q_max_deg,
@@ -335,11 +337,24 @@ class GotoClient:
         return await self.p.request(kind, child_token=self.token, **fields)
 
     # ------------------------------------------------------------------ looks
+    def read_scan(self, head, body):
+        """(ranges, angle_min, angle_increment) of a scan message without the truck's own beams, None under 50."""
+        import numpy as np
+
+        r = np.frombuffer(body, dtype="<f4").astype(float)
+        m = self.mask()
+        if m:
+            a = float(head["angle_min_rad"]) + float(head["angle_increment_rad"]) * np.arange(r.size)
+            a = np.arctan2(np.sin(a), np.cos(a))
+            for lo, hi in m:
+                r[(a >= lo) & (a <= hi)] = np.nan
+        if int((np.isfinite(r) & (r >= 0.15)).sum()) < 50:
+            return None
+        return r, float(head["angle_min_rad"]), float(head["angle_increment_rad"])
+
     async def stand_scans(self, limit=3, wait_s=3.0):
         """Plan D2: the scans taken while the truck stands -- standing for LOOK_STAND_S over three new states, then the
         scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
-        import numpy as np
-
         p = self.p
         since, seqs, stamp, w0, upto = None, set(), None, None, None
         stop_by = time.monotonic() + 10.0
@@ -378,16 +393,10 @@ class GotoClient:
                         or upto is None or float(head["stamp_s"]) > float(upto):
                     continue
                 seen.add(key)
-                r = np.frombuffer(body, dtype="<f4").astype(float)
-                m = self.mask()
-                if m:
-                    a = float(head["angle_min_rad"]) + float(head["angle_increment_rad"]) * np.arange(r.size)
-                    a = np.arctan2(np.sin(a), np.cos(a))
-                    for lo, hi in m:
-                        r[(a >= lo) & (a <= hi)] = np.nan
-                if int((np.isfinite(r) & (r >= 0.15)).sum()) < 50:
+                got = self.read_scan(head, body)
+                if got is None:
                     continue
-                out.append((r, float(head["angle_min_rad"]), float(head["angle_increment_rad"]), (0.0, 0.0, 0.0)))
+                out.append((*got, (0.0, 0.0, 0.0)))
                 self._last_stamps = (float(stamp), float(head["stamp_s"]))
                 if len(out) >= limit:
                     break
@@ -543,6 +552,45 @@ class GotoClient:
             await asyncio.sleep(0.1)
         return False
 
+    # ------------------------------------------------------------------ the place corrected while driving
+    def start_live(self) -> None:
+        """The matching process, once the truck knows where it is (plan 2026-12-22-goto-live-fix.md)."""
+        if self.live is not None or not self.args.live_fix or self.matcher is None:
+            return
+        from forklift_core.survey.live_fix import LiveFix, MatchApart
+
+        m = self.matcher
+        self.live = LiveFix(MatchApart(m.fp, m.mount, m.cfg, m.reference))
+        self.report["goto"]["live"] = self.live.rows
+
+    def live_step(self, s) -> dict | None:
+        """One command's part of it: the belief corrected by an answer taken (with the ``fix`` for the bridge), or
+        ``look``: stand and look."""
+        live, b = getattr(self, "live", None), self.belief
+        w = wheel_of(s)
+        if live is None or w is None or b.corr is None:
+            return None
+        live.trail.add((s.get("odom_wheel") or {}).get("stamp_s"), w)
+        if self.rivals:
+            return None  # which of two places it is only a stand tells
+        got = live.step(time.monotonic(), b.corr, b.restarts,
+                        [(h["stamp_s"], lambda h=h, y=y: self.read_scan(h, y)) for _t, h, y in list(self.p.scans)
+                         if h.get("stamp_s") is not None])
+        if live.off is not None and not self.live_told:
+            self.live_told = True
+            self.report["goto"]["warnings"].append({"warning": "live_fix_off", "t": time.time(), "why": live.off})
+        if got is None or "corr" not in got:
+            return got
+        b.corr, b.fix_driven = got["corr"], got["driven_m"]
+        self.live_path = b.path_m - max(0.0, w[4] - got["driven_m"])
+        # a standing look's bound grows with the path since the last one: as after one leg, not the whole way
+        self.matcher.driven_at_accept = max(self.matcher.driven_at_accept, self.live_path - self.args.look_m)
+        self.live_n += 1
+        stats = {k: v for k, v in got["stats"].items() if isinstance(v, (int, float)) and math.isfinite(v)}
+        return {"fix": {"look_id": f"m{self.live_n}", "status": "accepted", "corr": [float(v) for v in b.corr],
+                        "restarts": b.restarts, "driven_m": float(got["driven_m"]), "stamp_s": float(got["stamp_s"]),
+                        "ambiguous": False, "moving": True, "stats": stats}}
+
     # ------------------------------------------------------------------ the observer part
     async def report_localize(self, snap=None):
         s = self.state()
@@ -585,6 +633,8 @@ class GotoClient:
                     st = await self.look("start")
                     await self.report_localize()
                     next_look = time.monotonic() + (1.0 if st == "accepted" else 2.0)
+            elif self.live is None:
+                self.start_live()
             goal = g.get("goal")
             if goal and self.localized and goal["goal_id"] not in self.snapped and self.standing(s):
                 snap = await self.snap_for(goal)
@@ -668,11 +718,12 @@ class GotoClient:
             return None
         return max(0.0, TURN_SHARE * float(t["yaw_rate_max_rad_s"]) / k - float(t["lag_mps"]))
 
-    def report_async(self, gid, phase, **f):
+    def report_async(self, gid, phase, **f) -> bool:
         """A progress report off the leg loop: the commands keep their 0.3 s life while it is answered (P2-15)."""
         if self.status_task is not None and not self.status_task.done():
-            return  # the previous one still out: this one is skipped (the next comes in 0.5 s)
+            return False  # the previous one still out: this one is skipped (the next comes in 0.5 s)
         self.status_task = asyncio.ensure_future(self.status(gid, phase, **f))
+        return True
 
     def motor_ratio(self, k_wheel: float) -> float:
         """The curvature ratio to send for a wheel curvature: the motor angle the link needs for it (``q_sent``), past it
@@ -730,6 +781,7 @@ class GotoClient:
         fails = goal_stands = 0
         look_path0 = self.belief.path_m
         last_leg_end, warning = None, None
+        live = getattr(self, "live", None)
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         while end is None and p.closed_code is None:
             st = await self.look_again("goal")
@@ -741,6 +793,11 @@ class GotoClient:
             if not told:  # no leg is driven on a look the bridge's permit does not know
                 end, reason = "failed", "fix_not_sent"
                 break
+            if live is not None:
+                if st == "accepted":
+                    live.stood(self.belief.corr, self.belief.restarts, self.belief.fix_driven)
+                else:
+                    live.drop()
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
             if got is not None and self.rivals:
@@ -782,6 +839,7 @@ class GotoClient:
             self.push, self.going, short = SteerPush(), False, False
             waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
+            fix_out = None  # a correction taken on the way, not told to the bridge yet
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
                 s = self.state()
@@ -800,6 +858,13 @@ class GotoClient:
                     break
                 if wheel_of(s) is None or wheel_of(s)[3] != restarts0:
                     leg_end = "encoders_restarted"
+                    break
+                now_fix = self.live_step(s) if live is not None else None
+                if now_fix is not None and "fix" in now_fix:
+                    fix_out = now_fix["fix"]
+                    path0, yaw0 = max(path0, self.live_path), self.belief.pose(s)[2]
+                elif now_fix is not None:
+                    leg_end = "look"
                     break
                 ls = self.leg_state(s)
                 # a motor that moves no further: its wheel's curvature is not the path's, and waiting changes nothing
@@ -863,18 +928,22 @@ class GotoClient:
                             "steer_short": short}  # why a leg stood, read from its record
                     self.going = sr != 0.0
                     await p.teleop(sr, mr, True)
-                if time.monotonic() - last_status >= STATUS_EVERY_S and bp is not None:
+                if (fix_out is not None or time.monotonic() - last_status >= STATUS_EVERY_S) and bp is not None:
                     last_status = time.monotonic()
                     rem = math.hypot(bp[0] - target[0], bp[1] - target[1])
                     q = s.get("steering_rad")
                     warn = ("steer_short" if short else "steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
-                    self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn)
+                    fix = {} if fix_out is None else {"fix": fix_out}
+                    if self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn, **fix):
+                        fix_out = None
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
                                 "events": driver.events[-6:], "last_command": held,
                                 "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty})
             if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
             last_leg_end = leg_end
+            if live is not None:
+                live.drop()  # an answer still out is of a leg that is over
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
             fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + 1
@@ -918,7 +987,7 @@ class GotoClient:
 
     def _accepted_path(self):
         m = self.matcher
-        return 0.0 if m is None else float(m.driven_at_accept)
+        return 0.0 if m is None else max(float(m.driven_at_accept), self.live_path)
 
     async def hold_standing(self, limit_s):
         stop_by = time.monotonic() + limit_s
@@ -947,6 +1016,8 @@ def main(argv=None) -> int:
     ap.add_argument("--cruise-mps", type=float, default=0.20)
     ap.add_argument("--look-m", type=float, default=2.5)
     ap.add_argument("--look-deg", type=float, default=35.0)
+    ap.add_argument("--live-fix", action=argparse.BooleanOptionalAction, default=True,
+                    help="correct the place once a second while driving; off: only standing looks, every --look-m")
     ap.add_argument("--plan-s", type=float, default=8.0)
     ap.add_argument("--stall-s", type=float, default=30.0)
     ap.add_argument("--time-s", type=float, default=None, help="end after this many wall seconds (tests)")
@@ -993,6 +1064,8 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         report["end"] = "terminated"
     finally:
+        if client.live is not None:
+            client.live.close()
         save()
     return 0
 

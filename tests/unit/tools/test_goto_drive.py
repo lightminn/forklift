@@ -592,3 +592,77 @@ def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
 
     c.state, c.p.teleop = state, teleop
     assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
+
+
+class _Live:
+    """The matcher of the drive's corrections stood in for: answers as told, one second of path between them."""
+
+    def __init__(self, answers, every_m=0.2):
+        self.answers, self.every, self.next, self.off, self.rows = list(answers), every_m, 0.2, None, []
+        self.trail, self.calls = type("T", (), {"add": staticmethod(lambda *a: None)}), []
+
+    def stood(self, *a):
+        self.calls.append("stood")
+
+    def drop(self):
+        self.calls.append("drop")
+
+    def step(self, now, corr, restarts, scans):
+        if not self.answers or self.driven() < self.next:
+            return None
+        self.next += self.every
+        return self.answers.pop(0)(corr, self.driven())
+
+
+def _taken(corr, driven):
+    return {"corr": corr, "driven_m": driven - 0.04, "stamp_s": 1.0, "stats": {"points": 300}}
+
+
+def _live_client(monkeypatch, answers, look_m):
+    import types
+
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.live, c.live_told, c.live_n, c.live_path = _Live(answers), False, 0, 0.0
+    c.live.driven = lambda: at["driven"]
+    c.live_step = types.MethodType(gd.GotoClient.live_step, c)
+    c.matcher, c.p.scans, c.args.look_m, told = type("M", (), {"driven_at_accept": 0.0})(), [], look_m, []
+
+    async def status(gid, phase, **f):
+        told.append(f.get("fix"))
+        return {"t": "ack"}
+
+    c.status = status
+    return c, at, told
+
+
+def test_a_drive_that_is_corrected_on_its_way_does_not_stop_to_look(monkeypatch):
+    """The user, 2026-12-22: correct the place while driving, not standing. Without: a stand every --look-m."""
+    c, at, told = _live_client(monkeypatch, [_taken] * 30, 0.5)
+    rec = _go(c, 3.0)
+    assert rec["end"] == "arrived" and at["starts"] == 1 and [leg["end"] for leg in rec["legs"]] == ["at_goal"]
+    fixes = [f for f in told if f]
+    assert len(fixes) >= 13 and all(f["moving"] and f["corr"] == [0.0, 0.0, 0.0] for f in fixes)
+    assert len({f["look_id"] for f in fixes}) == len(fixes)
+    assert c.matcher.driven_at_accept == pytest.approx(c.live_path - 0.5)  # a standing look's bound: one leg's path
+    c, at, _told = _live_client(monkeypatch, [], 0.5)
+    rec = _go(c, 3.0)
+    assert rec["end"] == "arrived" and at["starts"] >= 6
+
+
+def test_a_drive_stands_again_once_no_match_is_taken_for_a_leg(monkeypatch):
+    c, at, _told = _live_client(monkeypatch, [_taken] * 5, 0.5)
+    rec = _go(c, 3.0)
+    assert rec["end"] == "arrived" and rec["legs"][0]["end"] == "look"
+    assert c.live.calls[0] == "stood" and c.live.calls.count("drop") >= len(rec["legs"])
+
+
+def test_a_large_correction_ends_the_leg_with_a_look(monkeypatch):
+    c, at, told = _live_client(monkeypatch, [lambda *a: {"look": "large_correction"}], 9.0)
+    rec = _go(c, 1.0)
+    assert [leg["end"] for leg in rec["legs"]] == ["look", "at_goal"] and rec["end"] == "arrived"
+
+
+def test_no_correction_on_the_way_while_two_places_fit(monkeypatch):
+    c, at, told = _live_client(monkeypatch, [_taken] * 30, 9.0)
+    c.rivals = [object()]
+    assert gd.GotoClient.live_step(c, c.state()) is None and len(c.live.answers) == 30
