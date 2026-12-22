@@ -54,11 +54,18 @@ def scan(n=8, first=None, step=None, ranges=None, synthetic=False, recv=10**12, 
                        producer_gen=producer)
 
 
-def test_the_shipped_config_keeps_every_scan_diagnostic():
+def test_the_shipped_bound_holds_only_for_the_source_it_names():
+    # the lead's assumption, never written as measured (docs/validation/2026-12-22-a2m12-first-beam-bound.md)
     c = lc.load_lidar_config(REPO / "config" / "real" / "lidar.yaml")
-    assert c.first_beam_err_s is None and c.mount_measured and c.timing_basis is None and not c.bound_usable
+    assert c.first_beam_err_s == 0.013 and c.timing_basis == "engineering" and c.mount_measured and c.bound_usable
+    assert (REPO / c.timing_doc).is_file() and c.timing_decision
     assert c.limit_m == pytest.approx(0.10 / math.sin(math.radians(1.0)))
-    assert lc.to_layer_scan(scan(first=5 * 10**9), c, 0) == (None, "no_time_bound")
+    assert lc.to_layer_scan(scan(first=5 * 10**9), c, 0) == (None, "source_mismatch")
+    a = dict(c.applies_to)
+    own = {"run": "r", "start": "s", "image_id": a["image_id"], "usb": a["usb"], "host": a["host"],
+           "sdk_info": {k: a[k] for k in ("ans_type", "sample_period_us", "baudrate")}}
+    out, why = lc.to_layer_scan(scan(first=5 * 10**9, src=own), c, 0)
+    assert why is None and out.first_s == pytest.approx(5.0 - 0.013)
 
 
 def test_no_acquisition_time_is_diagnostic():
@@ -332,7 +339,8 @@ def _write_cfg(tmp_path, **timing):
 
     raw = yaml.safe_load((REPO / "config" / "real" / "lidar.yaml").read_text(encoding="utf-8"))
     raw["scan_mode"] = "Sensitivity"  # FACTS are the Ultra capsule's (0x84): the copy runs the mode they were taken in
-    raw["timing"].update(timing)
+    raw["timing"].update({**dict.fromkeys(("first_beam_err_s", "basis", "decision_id", "basis_doc", "applies_to")),
+                          **timing})  # from no bound at all, whatever the shipped file holds
     raw["timing"] = {k: v for k, v in raw["timing"].items() if v != "DROP"}
     p = tmp_path / "lidar.yaml"
     p.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -340,7 +348,7 @@ def _write_cfg(tmp_path, **timing):
 
 
 @pytest.mark.parametrize("timing,ok", [
-    ({}, True),                                                              # shipped: no bound, no basis
+    ({}, True),                                                              # no bound, no basis
     ({"first_beam_err_s": 0.004}, False),                                    # a bound without its basis
     ({"basis": "measured"}, False),                                          # a basis without a bound
     ({"basis": "guess", "first_beam_err_s": 0.004, "applies_to": FACTS}, False),
