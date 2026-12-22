@@ -77,11 +77,12 @@ def _test_death(name: str) -> None:
         os._exit(9)
 
 
-def _mission_plan(pm, args, kwargs: dict) -> tuple:
+def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
     """(plan, its trace, None): ``plan_transport`` -- and where it plans nothing on grids that carry their ``near``
-    ones, once more on those; a plan from them comes with the first failure (plan 2026-12-17-far-growth-replan)."""
+    ones, once more on those; a plan from them comes with the first failure (plan 2026-12-17-far-growth-replan).
+    ``legs_of``: ``plan_transport``'s, a plan on the grids of ``kwargs`` (the near ones are planned whole)."""
     kwargs = dict(kwargs)
-    result = pm.plan_transport(*args, **kwargs)
+    result = pm.plan_transport(*args, **kwargs, **({} if legs_of is None else {"legs_of": legs_of}))
     near = None if getattr(result, "success", True) else near_kwargs(kwargs)
     if near is not None:
         if kwargs.get("trace") is not None:
@@ -97,7 +98,10 @@ def lead_retry(pm, payload: dict, first, trace, near_from=None) -> dict:
     plan whose last reverse ends within ``lead_m`` of the approach's end is planned once more with the final straight
     ``straight_m`` long, so that the reverse is done before the stand for the pocket (mock day 2026-12-17). Taken only
     when that clears the lead; else the first plan stays the answer, for the adoption to refuse. ``near_from``: the
-    failure before ``first`` came from the near grid (``_mission_plan``)."""
+    failure before ``first`` came from the near grid (``_mission_plan``). The straight enters no leg after the approach,
+    so the second try plans the approach alone and keeps the first plan's other legs (28.9 + 33.1 s whole on a laptop
+    for a start 25 cm before the pallet, 2026-12-22) -- unless the first plan's grid failed at the approach itself:
+    with the longer one that grid may do, so it is planned whole."""
     from forklift_core.planning.path_compare import reverse_within_end
 
     def answer_(result, trace_, from_):
@@ -110,7 +114,15 @@ def lead_retry(pm, payload: dict, first, trace, near_from=None) -> dict:
     kwargs["geometry"] = dataclasses.replace(kwargs["geometry"], alignment_straight_m=float(ask["straight_m"]))
     if trace is not None:
         kwargs["trace"] = []
-    second, trace_, from_ = _mission_plan(pm, payload["args"], kwargs)
+    if near_from is not None and str(near_from).startswith("approach"):
+        second, trace_, from_ = _mission_plan(pm, payload["args"], kwargs)
+    else:
+        if near_from is not None:  # a later leg failed on the first grids: it would again
+            kwargs = near_kwargs(kwargs)
+        second, trace_, from_ = _mission_plan(pm, payload["args"], kwargs, legs_of=first)
+        if trace_ is not None and second.success and from_ is None:
+            trace_ = [*trace_, *(row for row in trace or () if not str(row.get("stage")).startswith("approach"))]
+        from_ = near_from if from_ is None else from_
     taken = bool(second.success) and not reverse_within_end(second.approach, ask["lead_m"])
     if taken:
         answer = answer_(second, trace_, from_)

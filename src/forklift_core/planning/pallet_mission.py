@@ -2207,6 +2207,7 @@ def plan_transport(
     return_start_backoff_boxed: bool = False,
     transport_travel_config: PlannerConfig | None = None,
     stage_occupancy: dict | None = None,
+    legs_of: MissionPlan | None = None,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
 
@@ -2248,6 +2249,9 @@ def plan_transport(
     lifted target's returns only): keys from STAGE_GRID_KEYS -- "approach" (the
     search), "approach_straight", "insert", "extract", "later" (transport,
     withdraw, return). None, or a missing key, keeps that stage's grid as above.
+    legs_of: a plan of the same call but for geometry.alignment_straight_m, whose
+    legs after the approach are taken as they are: that straight ends where the
+    approach does and enters none of them, so only the approach is planned.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
@@ -2336,6 +2340,8 @@ def plan_transport(
     if not approach_tail.success:
         return _failed("approach", approach_tail)
     approach = _append_straight(approach, approach_tail)
+    if legs_of is not None:
+        return replace(legs_of, approach=approach)
     # On a grid (priority-5 D3) the marks are already swollen by the placement
     # error, so the docking straights keep the approach's clearance instead of
     # adding the full one on top (L3c seed 4: a prop 0.5 m beside the insert
