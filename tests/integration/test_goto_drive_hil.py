@@ -203,9 +203,10 @@ class TruthFeed:
         return angles, out
 
 
-def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,
-             view: str = "round", friction: str | None = None, swept: bool = False) -> dict:  # noqa: F811
-    """One run. ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
+def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
+             view: str = "round", friction: str | None = None, swept: bool = False,
+             yaw: float | None = None) -> dict:
+    """One run. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
     (or ``browser/stop`` appears)."""
@@ -357,7 +358,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             page_path.write_text(json.dumps({"browser": True}))
         else:
             page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
-                                     str(page_path), str(goal[0]), str(goal[1]), "none"],
+                                     str(page_path), str(goal[0]), str(goal[1]), "none" if yaw is None else str(yaw)],
                                     env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
@@ -490,12 +491,15 @@ def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monke
     held = [q for q in let_go if q[0] < q[1]]  # reverse sent where the way ahead would have cut it
     told = {"gap_m": gap_m, "ended": (a["page"].get("view") or {}).get("ended"), "cuts": len(cuts),
             "let_go": len(let_go), "held_before": len(held), "examples": held[:3], "truth": a["truth"], "timing": a["timing"],
-            "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None}
+            "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None,
+            "nudge": {k: (a["page"].get("nudge") or {}).get(k) for k in ("rests", "left_at")}}
     print(json.dumps(told, default=str))
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
     assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
     assert not cuts and let_go, told
-    assert held or gap_m > 0.40, told
+    # up to 0.36 m every run from the usual rest was one the old rule refused; at 0.39 and 0.42 m it depends on which grid
+    # cell the corner falls in (the way ahead's answer steps 0 / 0.019 / 0.053 m/s): these only show the start and arrival
+    assert held or gap_m > 0.37, told
     assert _touched(a["truth_path"]) is None, told
     assert told["ended"] and told["ended"]["end"] == "arrived", told
     target = a["page"]["snap"]["pose"]
@@ -610,6 +614,35 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
                       "moved_after_release_m": round(_moved_after_release(a), 3),
                       "fallback_ms_p50": a["fallback_ms"][len(a["fallback_ms"]) // 2] if a["fallback_ms"] else None,
                       "fallback_ms_max": a["fallback_ms"][-1] if a["fallback_ms"] else None, **a["timing"]}))
+
+
+@pytest.mark.parametrize("gap", [0.50])
+def test_a_way_the_permit_held_is_left_out_of_the_next_plan(run, tmp_path, monkeypatch, gap):  # noqa: F811
+    """docs/plans/2026-12-22-goto-blocked-way.md: a corner ``gap`` ahead of the nose and beside it, the goal 1 m behind facing
+    back. The plan passes the corner, the permit does not let it; it was planned the same way three times (UBAI
+    1165627: 0.50 m failed, 0.60 m took 285 s)."""
+    corner = (1.29 + gap, 1.69 + gap, -1.0, -0.40)
+    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, corner])
+    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), yaw=math.pi)
+    goals = a["client"]["goto"]["goals"]
+    if not goals:
+        (tmp_path / "why.json").write_text(json.dumps({"end": None, "client_out": str(a["client_out"]), "page": a["page"],
+                                                       "client": a["client"], "events": a["goto_events"]}, default=str))
+    assert goals, (a["client_out"], a["goto_events"])
+    goal = goals[-1]
+    legs = [{k: leg.get(k) for k in ("end", "gear", "blocked_way", "progress_m", "length_m")} for leg in goal["legs"]]
+    why = {"end": goal["end"], "reason": goal["reason"], "legs": legs, "s": goal["ended_s"] - goal["began_s"], "truth": a["truth"],
+           "start": a["trail"][0]["pose"] if a["trail"] else None}  # the truck may stand up to 0.14 m on when it is asked
+    print(json.dumps(why))
+    (tmp_path / "why.json").write_text(json.dumps({**why, "goal": goal, "timing": a["timing"]}, default=str))
+    (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
+    assert goal["end"] == "arrived" and not a["mcu_stops"], why
+    assert _touched(a["truth_path"]) is None
+    x, y, yaw = a["truth"]
+    assert math.hypot(x + 0.9, y) <= 0.15 and abs(math.remainder(yaw - math.pi, math.tau)) <= math.radians(8.0), why
+    # it was held ahead, and the next leg began the other way: without either this run said nothing of the change
+    assert legs[0]["blocked_way"] and legs[0]["blocked_way"][3] == 1 and legs[1]["gear"] == -1, why
+
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
