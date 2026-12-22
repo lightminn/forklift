@@ -164,6 +164,7 @@ class Drive:
         # the bridge's own stops, when the run goes on after the newest, whether it is starting again after one, and
         # whether a wheel already stood under the drive before it
         self.kept, self.kept_at, self.kept_until, self.again_from, self.owed = 0, 0.0, 0.0, False, False
+        self.roll_out = 0.0  # m past the caps a stop under way may still roll without the run failing for it
         self.rolled = 0.0  # m rolled either way, both wheels' mean
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
@@ -202,7 +203,7 @@ class Drive:
         mean, side = mean + sum(more) / 2.0, max(abs(left) + more[0], abs(right) + more[1])
         if stopping and (mean > self.mean_cap or side > self.side_cap):
             self.v = self.trim = 0.0  # nothing more is driven; whether it went too far is the counts'
-            mean, side = gone, max(abs(left), abs(right))
+            mean, side = gone - self.roll_out, max(abs(left), abs(right)) - self.roll_out
         if mean > self.mean_cap or side > self.side_cap:
             raise End(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
         if time.monotonic() - self.t0 > self.time_cap:

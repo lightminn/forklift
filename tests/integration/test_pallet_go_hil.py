@@ -139,7 +139,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     print(text, cam.asked, cam.pose, cam.worst)
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
-    assert cam.deepest <= 0.29
+    assert cam.deepest <= 0.30
     lifted_6cm(runs / "teleop.jsonl")
     assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1 and cam.asked[-1][0] < 0.52
     assert late is None or "남은 시간을 이어 누릅니다" in text

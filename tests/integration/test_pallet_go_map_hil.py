@@ -393,7 +393,7 @@ def judge(a, cam, job, end, *, why=GIVEN_UP):
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
     if ends == "in":
         assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.025), cam.pose  # truly, behind the face
-        assert cam.deepest <= 0.29, cam.deepest
+        assert cam.deepest <= 0.30, cam.deepest
         assert cam.shape.room(cam.pose) > 0.0 and not a["mcu_stops"], (cam.pose, a["mcu_stops"])
     else:
         assert re.search(rf"중단: .*(?:{why})", out), out

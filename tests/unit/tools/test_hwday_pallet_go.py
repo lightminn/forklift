@@ -84,6 +84,29 @@ def test_forward_and_back_add_up_to_the_cap(leg):
         leg.see(0.0)
 
 
+@pytest.mark.parametrize("over, ends", [(0.0006, False), (0.015, False), (0.025, True)])
+def test_a_stop_that_rolls_a_little_past_the_cap_is_no_failure(leg, monkeypatch, over, ends):
+    """The mock of 2026-12-22: 0.6 mm past 29.0 cm with nothing driven any more, the forks in."""
+    monkeypatch.setattr(leg.c, "check", lambda: None, raising=False)
+
+    async def tick(self, want, deg, cmd_max=None):
+        self.limits(stopping=want <= 0.0)
+
+    monkeypatch.setattr(pg.ir.Drive, "tick", tick)
+    monkeypatch.setattr(leg.c, "made_at", pg.time.monotonic, raising=False)
+    monkeypatch.setattr(leg.c, "speed", lambda: 0.0, raising=False)
+    monkeypatch.setattr(leg.c, "track", 0.53, raising=False)
+    monkeypatch.setattr(leg, "bend", lambda: 0.0)
+    leg.t0, leg.rolled[:] = pg.time.monotonic(), [leg.mean_cap + over] * 2
+    if ends:
+        with pytest.raises(pg.End, match="거리 상한"):
+            asyncio.run(leg.tick(0.0, 0.0))
+        return
+    asyncio.run(leg.tick(0.0, 0.0))
+    with pytest.raises(pg.End, match="거리 상한"):  # and still not while it drives
+        asyncio.run(leg.tick(0.1, 0.0))
+
+
 def test_nothing_is_driven_on_what_the_watch_refuses(leg, monkeypatch):
     """The very command it refuses at goes out as a stop, and the refusal stays once the blades are clear of it."""
     asked, says = [], [False, True, False, False]

@@ -42,6 +42,8 @@ AHEAD_M = (1.5, 6.0)  # go --ahead: nearer, there is nothing to drive over the m
 BEFORE_M = 1.5  # the lens before the face where the drive over the map ends
 SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
+ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
+# the truck's own front is still 5.6 cm off the face
 PRESS_S, IN_M = 2.5, 0.04  # one press of the lift at most; the forks this near their depth before they go up
 
 
@@ -53,6 +55,7 @@ class Leg(ir.Drive):
         super().__init__(go.c, go.st, name, mean_cap=far + over, side_cap=far + side, time_cap=LEG_S)
         self.go, self.steer_at, self.amps, self.apart = go, steer_at, go.amps, 0.20
         self.watch, self.closing, self.was, self.went = None, False, None, 0.0
+        self.roll_out, self.stopping = ROLL_OUT_M, False
 
     def begin(self):
         super().begin()
@@ -65,13 +68,14 @@ class Leg(ir.Drive):
         now = self.c.travel()
         self.went += sum(abs(a - b) for a, b in zip(now, self.was, strict=True)) / 2.0
         self.was = now
-        if self.went > self.mean_cap:
+        if self.went > self.mean_cap + (self.roll_out if self.stopping else 0.0):
             raise End(f"거리 상한: 앞뒤로 모두 {self.went:.2f} m (상한 {self.mean_cap:.2f})")
         if self.watch is not None:
             self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0) or self.closing
 
     async def tick(self, want, deg, cmd_max=None):
         self.c.check()
+        self.stopping = want <= 0.0
         self.see(self.c.q())  # before the command: nothing more is driven on what the watch refuses
         return await super().tick(0.0 if self.closing else want, deg, cmd_max)
 
