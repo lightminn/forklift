@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -121,7 +122,7 @@ class Truth:
         self.r = load_real_vehicle(tb.VEHICLE_YAML).wheel_radius_m
         self.pose, self.last, self.off = (0.0, 0.0, 0.0), None, 0
         self.lock, self.stop = threading.Lock(), threading.Event()
-        self.rows = 0
+        self.rows, self.bend = 0, 0.0
         # (host monotonic s of the tick, pose), each tick: the looks and the moves are scored against it (plan (a) 3)
         self.times, self.poses = [], []
 
@@ -146,7 +147,7 @@ class Truth:
                     t_us, wl, wr, wheel = int(f_[0]), float(f_[5]), float(f_[6]), float(f_[9])
                     v = (wl * self.r[0] + wr * self.r[1]) / 2
                     if self.last is not None:
-                        self.pose = advance_arc(*self.pose, v * (t_us - self.last) * 1e-6, math.tan(wheel) / self.base)
+                        self.pose = advance_arc(*self.pose, v * (t_us - self.last) * 1e-6, math.tan(wheel) / self.base + self.bend)
                     self.last = t_us
                     self.rows += 1
                     self.times.append(int(f_[7]) / 1e9)  # the tick's own CLOCK_MONOTONIC (Codex impl r2 P2-4)
@@ -205,8 +206,12 @@ class TruthFeed:
 
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
              view: str = "round", friction: str | None = None, swept: bool = False,
-             yaw: float | None = None, drive=None) -> dict:
-    """One run. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
+             yaw: float | None = None, drive=None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
+             bend: float = 0.0, lift: tuple = ("--lift-open", "0.02:0.02"), time_s: float = 600.0) -> dict:
+    """One run. ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
+    duty of a wheel that falls behind. ``bend``: 1/m the truck turns more to the left than its wheels and its steering say (the
+    real one was 0.55 m and 9.3 deg off after 8 m, 2026-12-22: 0.0203). ``lift``: ``drive``'s model's; ``time_s``: how long it may take.
+    ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
     (or ``browser/stop`` appears). ``drive``: another program in goto_page.py's place, ``drive(port, truth)`` its Popen
@@ -231,6 +236,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)
+    truth.bend = bend
     feed = TruthFeed(truth, view, swept)
     # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
     # change a policy that is really there
@@ -240,11 +246,14 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     feed.permit = permit
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
     stuck = [] if friction is None else ["--steer-friction", friction, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
+    stuck += [] if load is None else ["--wheel-load", load]
     # the truck's board of 2026-12-21 for ``drive``: the lift's sensor invalid, the open-loop press allowed
-    press = [] if drive is None else ["--kth-invalid-at-ms", "H:500", "--lift-open", "0.02:0.02"]
+    press = [] if drive is None else ["--kth-invalid-at-ms", "H:500", *lift]
     r = run("--steer-link", link.model_arg(), *stuck, *press, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
+    if not assist:
+        r.b.core.assist.cfg = replace(r.b.core.assist.cfg, max_duty=0.0)
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
     assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real)
     if drive is not None:
@@ -343,8 +352,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
         client = subprocess.Popen([sys.executable, str(REPO / "tools" / "goto_drive.py"), "--port", str(port),
                                    "--drive-map", str(drive_map), "--report", str(client_path),
                                    # by hand, to compare: only standing looks
+                                   *([] if cruise_mps is None else ["--cruise-mps", str(cruise_mps)]),
                                    "--no-live-fix" if os.environ.get("GOTO_HIL_LIVE") == "0" else "--live-fix", "--time-s",
-                                   os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else "600"],
+                                   os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else f"{time_s:.0f}"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         end = time.monotonic() + 120.0
         while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
@@ -369,7 +379,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                                     env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
-                page_out, _ = page.communicate(timeout=600.0)
+                page_out, _ = page.communicate(timeout=time_s)
             except subprocess.TimeoutExpired:
                 page.kill()
                 page_out, _ = page.communicate()
@@ -627,6 +637,34 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
                       "moved_after_release_m": round(_moved_after_release(a), 3),
                       "fallback_ms_p50": a["fallback_ms"][len(a["fallback_ms"]) // 2] if a["fallback_ms"] else None,
                       "fallback_ms_max": a["fallback_ms"][-1] if a["fallback_ms"] else None, **a["timing"]}))
+
+
+# the truck's wheels (2026-12-22): the friction each turns against, and from 8 rad (1 m) on, over 0.4 rad of the way,
+# as much more as stood them after the steering jumped; at the duty of 0.1 m/s they stand there
+STALL = "0.044:0.0204:0.040:0.066:8.0:0.4"
+
+
+@pytest.mark.parametrize("assist", [False, True])
+def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tmp_path, assist):  # noqa: F811
+    """The stall of teleop_20261222_235505 (docs/plans/2026-12-23-wheel-stall-assist.md): without the assist the drive
+    ends there and says the wheels do not turn; with it the truck gets to its goal, no faster than the permit let it."""
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, load=STALL, cruise_mps=0.1, assist=assist)
+    recs, ended = a["r"].recs, a["page"]["view"]["ended"]
+    stops = [rec["stop"] for rec in recs if rec.get("stop")]
+    helped = [rec["wheel_assist"] for rec in recs if rec.get("wheel_assist")]
+    track = a["truth_path"]
+    fast = max((math.hypot(b[1][0] - q[1][0], b[1][1] - q[1][1]) / (b[0] - q[0])
+                for q, b in zip(track[:-50:10], track[50::10], strict=False) if b[0] > q[0]), default=0.0)
+    why = {"stops": stops, "ended": ended, "helped": helped[-3:], "most_duty": max((max(h["duty"]) for h in helped), default=0.0),
+           "fastest_mps": round(fast, 3), "lim_mps": max((h.get("lim_mps", 0.0) for h in helped), default=None), "truth": a["truth"], "timing": a["timing"], "mcu": a["mcu_stops"]}
+    print(json.dumps(why, default=str))
+    (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
+    assert "loop_slow" not in stops and not a["mcu_stops"], why
+    if not assist:
+        assert ended["end"] == "failed" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
+        return
+    assert ended["end"] == "arrived" and "wheel_stalled" not in stops and "speed_invalid" not in stops, why
+    assert why["most_duty"] > 0.0 and fast <= why["lim_mps"] + 0.005, why
 
 
 @pytest.mark.parametrize("gap", [0.50])

@@ -43,7 +43,7 @@ BEFORE_M = 1.5  # the lens before the face where the drive over the map ends
 SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
 # ends of the drive over the map that no STOP, no current and no lost place caused: gone on from where the truck stands
-GOTO_AGAIN, GOTO_TRIES = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent"), 2
+GOTO_AGAIN, GOTO_TRIES = ("goal_missed", "wheel_stalled", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent"), 2
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
 # the truck's own front is still 5.6 cm off the face

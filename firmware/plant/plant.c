@@ -50,6 +50,10 @@ void plant_init(plant *p, const drive_config *c)
         p->lift_m0 = 0.0;
     }
 #endif
+    p->wheel_load = false;
+    p->wheel_run[0] = p->wheel_run[1] = p->wheel_extra[0] = p->wheel_extra[1] = 0.0;
+    p->load_at = p->load_len = p->wheel_travel = p->wheel_amps[0] = p->wheel_amps[1] = 0.0;
+    p->amps_to_raw = (double)c->ipropi_ohm / (double)c->ipropi_gain / (double)c->adc_vref_v * (double)c->adc_full_scale;
     p->enc_flip = -1;
     p->enc_frozen = -1;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
@@ -62,9 +66,32 @@ static double applied(const drive_outputs *out, int ch)
     return out->drvoff[ch] ? 0.0 : (double)out->duty[ch];
 }
 
+/* One wheel under load: friction only takes, never drives -- a wheel it would turn back stands. */
+static void loaded_wheel(plant *p, int i, double duty, double dt)
+{
+    bool in = p->wheel_travel >= p->load_at && p->wheel_travel < p->load_at + p->load_len;
+    double hold = p->wheel_run[i] + (in ? p->wheel_extra[i] : 0.0), w = p->wheel_rad_s[i];
+    if (w == 0.0) {
+        if (fabs(duty) > hold * PLANT_WHEEL_STATIC) {
+            w = copysign(fabs(duty) - hold, duty) / PLANT_WHEEL_BACK_DUTY / PLANT_WHEEL_TAU_S * dt;
+        }
+    } else {
+        double next = w + ((duty - copysign(hold, w)) / PLANT_WHEEL_BACK_DUTY - w) / PLANT_WHEEL_TAU_S * dt;
+        w = next * w <= 0.0 ? 0.0 : next;
+    }
+    p->wheel_rad_s[i] = w;
+    p->wheel_amps[i] = fabs(duty) > 0.0 ? fabs(duty - PLANT_WHEEL_BACK_DUTY * w) * PLANT_WHEEL_A_PER_DUTY : 0.0;
+}
+
 void plant_step(plant *p, const drive_outputs *out, double dt)
 {
-    for (int i = 0; i < 2; i++) {
+    if (p->wheel_load) {
+        for (int i = 0; i < 2; i++) {
+            loaded_wheel(p, i, applied(out, i) * (double)p->wheel_wiring[i], dt);
+        }
+        p->wheel_travel += fabs(p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0 * dt;
+    }
+    for (int i = 0; i < 2 && !p->wheel_load; i++) {
         double target = p->wheel_full_rad_s * applied(out, i) * (double)p->wheel_wiring[i];
         p->wheel_rad_s[i] += (target - p->wheel_rad_s[i]) / PLANT_WHEEL_TAU_S * dt;
     }
@@ -74,8 +101,10 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
     }
     double mean = (p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0;
     for (int i = 0; i < 2; i++) {
-        double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0) ? mean * (i == 0 ? 1.0 - split : 1.0 + split)
-                                                                       : p->wheel_rad_s[i];
+        /* under load a wheel may stand while the other turns: then each its own */
+        bool own = p->wheel_load && (p->wheel_rad_s[0] == 0.0 || p->wheel_rad_s[1] == 0.0);
+        double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0 && !own) ? mean * (i == 0 ? 1.0 - split : 1.0 + split)
+                                                                               : p->wheel_rad_s[i];
         p->wheel_counts[i] += roll * dt * p->counts_per_rev[i] / TWO_PI;
     }
     double steer_duty = applied(out, DRIVE_CH_M);
@@ -140,7 +169,10 @@ void plant_inputs(const plant *p, drive_inputs *in)
     in->abs_fresh[0] = in->abs_fresh[1] = true;
     in->abs_time_us[0] = in->abs_time_us[1] = in->now_us; /* acquired in this tick */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
-        in->adc_raw[ch] = 0; /* no current */
+        in->adc_raw[ch] = 0; /* no current, but the loaded wheels' */
+        if (p->wheel_load && ch < 2) {
+            in->adc_raw[ch] = (uint32_t)fmin(65535.0, p->wheel_amps[ch] * p->amps_to_raw);
+        }
         in->nfault_low[ch] = p->nfault_low[ch];
     }
     in->adc_fresh = true;
