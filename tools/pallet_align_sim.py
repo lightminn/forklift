@@ -39,7 +39,12 @@ from forklift_core.control.path_tracking import (  # noqa: E402
     RearAxlePathTracker,
     TrackerConfig,
 )
-from forklift_core.planning.geometry import Bounds, Pose2D, Rectangle  # noqa: E402
+from forklift_core.planning.geometry import (  # noqa: E402
+    Bounds,
+    FootprintCollisionChecker,
+    Pose2D,
+    Rectangle,
+)
 from forklift_core.planning.hybrid_astar import (  # noqa: E402
     PlannerConfig,
     plan_hybrid_astar,
@@ -180,6 +185,7 @@ class Run:
         x0 = -(case.lens0 + AXLE_LENS)
         self.bounds = Bounds(x0 - case.back_room - 0.17, DEPTH + 0.5, -case.side_room, case.side_room)
         self.pallet = [Rectangle(DEPTH / 2, 0.0, DEPTH, WIDTH, 0.0)]
+        self.beside = FootprintCollisionChecker(self.pallet, gl.FOOTPRINT, Bounds(-20.0, 20.0, -20.0, 20.0))
         self.k = min(ALIGN_CAP_K, self.truck.achievable_k())
         self.push, self.stick, self.dir, self.v_cmd = SteerPush(), 0.0, 0, 0.0
         self.q0 = sl.inverse(self.truck.link.down, 0.0)  # the table's own straight from the left, until a roll says
@@ -205,7 +211,8 @@ class Run:
         self.driven += abs(self.truck.v) * gl.DT
         self.back += max(0.0, -self.truck.v) * gl.DT
         room = tip_gap(self.truck.x, self.truck.y, self.truck.yaw)
-        if room is not None:
+        # past the face's line beside the pallet is no way in: only where the truck's outline is over the pallet
+        if room is not None and not self.beside.free((self.truck.x, self.truck.y, self.truck.yaw)):
             self.worst = room if self.worst is None else min(self.worst, room)
 
     def touched(self):
