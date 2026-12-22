@@ -111,7 +111,12 @@ class StandingMatcher:
         rear-axle frame: finite, within the range limits, outside the truck's grown footprint. ``rel`` (x, y, yaw), if
         given, is the rear axle the scan was taken at in the stand's rear frame (its own odometry origin: the scans of
         one stand differ by up to 2 cm / 0.01 rad, 8 cm at 8 m -- Codex r2 P2-6)."""
-        cfg, out = self.cfg, []
+        return self._points(scans)[0]
+
+    def _points(self, scans) -> tuple[np.ndarray, np.ndarray]:
+        """:meth:`rear_points`, and how far along a wall square to its beam each point speaks for the wall:
+        ``beam_gaps`` of its own scan's beams at its range."""
+        cfg, out, along = self.cfg, [], []
         mx, my, myaw = self.mount
         for scan in scans:
             ranges, a0, da = scan[:3]
@@ -124,24 +129,23 @@ class StandingMatcher:
             body = (px <= fp.front_m + g) & (px >= -fp.rear_m - g) & (np.abs(py) <= fp.half_width_m + g)
             pts = np.column_stack((px[~body], py[~body]))
             out.append(pts if rel is None else transform_points(pts, tuple(float(v) for v in rel)))
-        return np.concatenate(out) if out else np.zeros((0, 2))
+            along.append(cfg.beam_gaps * abs(float(da)) * r[ok][~body])
+        return (np.concatenate(out), np.concatenate(along)) if out else (np.zeros((0, 2)), np.zeros(0))
+
+    def _first(self, points: np.ndarray) -> np.ndarray:
+        """The index of one point per ``thin_m`` cell (the first)."""
+        keys = np.floor(points / self.cfg.thin_m).astype(np.int64).reshape(-1, 2)
+        return np.sort(np.unique(keys, axis=0, return_index=True)[1])
 
     def _thin(self, points: np.ndarray) -> np.ndarray:
         """One point per ``thin_m`` cell (the first): the live look at the reference's density, so the scans of one
         stand put together do not count their information several times (Codex r1 P2-1)."""
-        if not len(points):
-            return points
-        keys = np.floor(points / self.cfg.thin_m).astype(np.int64)
-        _, first = np.unique(keys, axis=0, return_index=True)
-        return points[np.sort(first)]
-
-    def _beams_apart(self, points: np.ndarray, scans) -> np.ndarray:
-        """How far along a wall square to the beam the next beams fall, ``beam_gaps`` of them, at each point."""
-        step = max((abs(float(s[2])) for s in scans), default=0.0)
-        return self.cfg.beam_gaps * step * np.hypot(points[:, 0] - self.mount[0], points[:, 1] - self.mount[1])
+        return points[self._first(points)] if len(points) else points
 
     def _share_by_wall(self, live: np.ndarray, pose: tuple, normals, nearest) -> float:
         """The share of a look's points on the reference's surfaces (``count_by_wall``)."""
+        if not len(live):
+            return 0.0
         ref, moved, cfg = self.reference, transform_points(live, pose), self.cfg
         if normals is None:
             normals = _normals(ref)
@@ -153,7 +157,8 @@ class StandingMatcher:
             d, j = nearest(moved)
             d, j = np.asarray(d), np.minimum(np.asarray(j), len(ref) - 1)
         across = np.abs(((moved - ref[j]) * normals[j]).sum(1))
-        return float(((d < cfg.inlier_m) | ((across < cfg.inlier_m) & (d < self._along[j]))).mean())
+        beside = np.sqrt(np.maximum(0.0, d * d - across * across))
+        return float(((d < cfg.inlier_m) | ((across < cfg.inlier_m) & (beside <= self._along[j]))).mean())
 
     def _add(self, points: np.ndarray, along: np.ndarray | None = None) -> None:
         keys = np.floor(points / self.cfg.thin_m).astype(np.int64)
@@ -244,8 +249,9 @@ class StandingMatcher:
         return res
 
     def _look(self, believed_rear: tuple, scans, driven_m: float) -> LookMatch:
-        live = self._thin(self.rear_points(scans))
-        along = self._beams_apart(live, scans)
+        live, along = self._points(scans)
+        first = self._first(live) if len(live) else np.zeros(0, dtype=int)
+        live, along = live[first], along[first]
         believed = tuple(float(v) for v in believed_rear)
         if not len(self.reference):
             if len(live) < 10:
@@ -303,7 +309,11 @@ class StandingMatcher:
             for dx, dy, dth in edges:
                 start = (believed[0] + dx, believed[1] + dy, believed[2] + dth)
                 o = solve(start)
-                if (o.accepted and within(o.pose)
+                # counted by wall, a place as well on the walls but short of information speaks against it too: in a
+                # repeated room the true one was such a place, and the wrong one stood alone (Codex P1, 0.52 m off)
+                also = o.accepted or (cfg.count_by_wall and o.reason == "degenerate"
+                                      and o.inlier_fraction >= cfg.min_inlier_fraction)
+                if (also and within(o.pose)
                         and (math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]) > cfg.agree_m
                              or abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)):
                     rivals.append(o.pose)

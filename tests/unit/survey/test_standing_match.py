@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from room_sim import FOOTPRINT, MOUNT, Room, run  # noqa: E402
 from test_explore import ROOMS, factory, zone_of  # noqa: E402
 
+from forklift_core.sensors import bench_lidar  # noqa: E402
 from forklift_core.survey.explore import ExploreConfig  # noqa: E402
 from forklift_core.survey.standing_match import (  # noqa: E402
     StandingMatchConfig,
@@ -88,8 +89,8 @@ class _Points(StandingMatcher):
 
     live = None
 
-    def rear_points(self, scans):
-        return self.live
+    def _points(self, scans):
+        return self.live, np.zeros(len(self.live))
 
 
 def _periodic():
@@ -379,3 +380,37 @@ def test_a_preset_map_is_counted_as_before():
         m.preset(pts)
         out.append(m.look((1.0, 0.0, 0.0), scans_720((1.0, 0.0, 0.0)), 1.0, commit=False).stats["inlier_fraction"])
     assert out[0] == out[1]
+
+
+def test_a_repeat_of_the_room_is_refused_when_the_true_place_only_lacks_information():
+    """Teeth every 0.48 m along one side: counted by wall the look agreed on a place 0.52 m off from every start, and
+    the true one, 0.64 of its points on the walls, was no rival because it fell just short of the information wanted
+    (Codex explore-handover-match r1 P1)."""
+    teeth = [(-22, 22, -10.1, -10), (-22, 22, 3.6, 3.7)] + [(x, x + .05, 3, 3.6) for x in np.arange(-5.76, 22, .48)]
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
+
+    def looked(at):
+        r = np.asarray(bench_lidar.scan(at, teeth, beams=720, rmax=16.0)[1], dtype=np.float32)
+        return [(r, -math.pi, 2 * math.pi / 720)] * 3
+
+    m.look((0.0, 0.0, 0.0), looked((0.0, 0.0, 0.0)), 0.0)
+    res = m.look((3.6, 0.0, 0.0), looked((4.0, 0.0, 0.0)), 3.6)
+    assert res.status == "refused" and res.reason == "ambiguous", (res.reason, res.rear)
+
+
+def test_the_distance_along_a_wall_leaves_the_distance_across_it_out():
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(count_by_wall=True))
+    wall = np.column_stack((np.arange(0.0, 6.0, 0.2), np.full(30, 2.0)))
+    m._add(wall, np.full(30, 0.09))
+    off = wall[3:-3] + (0.085, 0.045)  # 8.5 cm along, 4.5 cm across: 9.6 cm away
+    assert m._share_by_wall(off, (0.0, 0.0, 0.0), None, None) == 1.0
+    assert m._share_by_wall(wall[3:-3] + (0.095, 0.045), (0.0, 0.0, 0.0), None, None) == 0.0
+    assert m._share_by_wall(np.zeros((0, 2)), (0.0, 0.0, 0.0), None, None) == 0.0
+
+
+def test_a_coarser_scan_that_adds_no_point_grants_no_more_along_the_wall():
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
+    fine = scans_720((0.0, 0.0, 0.0))[0]
+    coarse = (np.asarray(fine[0])[::2], fine[1], 2 * fine[2])
+    a, b = (m.look((0.0, 0.0, 0.0), [fine, fine, x], 0.0, commit=False) for x in (fine, coarse))
+    assert np.array_equal(a.points, b.points) and np.array_equal(a.along, b.along)
