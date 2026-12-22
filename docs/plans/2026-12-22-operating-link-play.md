@@ -132,5 +132,9 @@ console's session has the bridge's fix; the core gets its own test and change.
   P3s taken (what a warned entry is said to apply, what a frame's record is compared with).
 - r2: the first answer to the watch, a frame of zero wheels that ends it before the move, was wrong three ways -- a wait on
   every other tick never drove (reproduced), a lift stage was not covered, and B/C's first move could lose its proof. In
-  its place, with the table, the watch takes what the DRIVEs written since the hold asked of the motor as no move of its
-  own, and still stops the truck 0.02 rad past that; nothing is sent that was not sent before.
+  its place, with the table, the watch takes what a DRIVE asked of the motor as no move of its own; nothing is sent that
+  was not sent before.
+- r3: two P1 on that, both taken: counted when written it excused a move under a hold still acting, and it stayed open
+  through the next wait. It counts from the STATE that names the DRIVE, and a hold taken after one is watched from its own
+  angle, the rest closing as the motor comes back. What is left: a move of the axis' own in the one 10 ms before the STATE
+  that first names the DRIVE is judged against the DRIVE's angle.
