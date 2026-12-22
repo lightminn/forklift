@@ -495,3 +495,27 @@ def test_an_encoder_read_that_failed_once_is_begun_again_the_others_are_not(monk
     with pytest.raises(s.End) as e:
         c.check()
     assert getattr(e.value, "code", 1) == code
+
+
+@pytest.mark.parametrize("push_on, need, through", [(0, 0.13, False), (6, 0.13, True), (6, 9.0, False)])
+def test_wheels_that_stand_under_the_drive_are_pushed_as_from_a_stand(run, monkeypatch, push_on, need, through):
+    """The truck, 2026-12-22: from 0.20 m on for 5 cm they need the duty of ``need`` m/s to turn, 0.10 is asked."""
+    monkeypatch.setattr(d, "V", 0.10)
+    monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
+    monkeypatch.setattr(d, "BLIND_START_M", 0.15)
+    c, drive = run
+    drive.v, drive.push_on, top = 0.10, push_on, []
+
+    def step():
+        v = c.sent[-1] if c.sent else 0.0
+        top.append(v)
+        if not 0.20 <= c.m[0] < 0.25 or v > need:
+            c.m = [x + v * 0.01 for x in c.m]
+
+    if through:
+        ticks(drive, 700, want=0.10, step=step)
+        assert c.m[0] > 0.4 and drive.pushes <= push_on
+    else:
+        with pytest.raises(d.Again, match="카운트가 안 늘음"):
+            ticks(drive, 4000, want=0.10, step=step)
+    assert max(top) <= 0.10 + d.TRIM_HI + 1e-9

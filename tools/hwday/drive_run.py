@@ -66,6 +66,7 @@ ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 
 # The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
 # this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
 KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
+PUSH_ON_M = 0.10  # m rolled since the last start for wheels that stood under the drive: counted anew
 KEPT_ON_M = 0.10  # m rolled since the last such stop, back and forth alike: counted anew
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
@@ -168,6 +169,8 @@ class Client(s.Client):
 
 
 class Drive:
+    push_on = 0  # so often, without PUSH_ON_M between them, such a start is made; the script's that watches the currents
+
     def __init__(self, c, st, name, *, mean_cap, side_cap, time_cap):
         self.c, self.st, self.name = c, st, name
         self.mean_cap, self.side_cap, self.time_cap = mean_cap, side_cap, time_cap
@@ -183,6 +186,7 @@ class Drive:
         self.zero = None  # state_at of the first state that shows the speed sent as 0 while one is asked
         self.roll_out = 0.0  # m past the caps a stop under way may still roll without the run failing for it
         self.rolled = 0.0  # m rolled either way, both wheels' mean
+        self.pushes, self.pushed_at = 0, 0.0  # starts as from a stand for wheels that came to stand under the drive
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
@@ -276,6 +280,15 @@ class Drive:
         blind = max(self.blind)
         bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
         rolling = want >= V  # else the crawl
+        if want > 0.0 and self.started and rolling and blind > BLIND_ROLL_M and min(self.blind) > 0.02:
+            # both wheels stand under the drive: more friction than this little duty turns (the truck, 2026-12-22)
+            if self.rolled - self.pushed_at > PUSH_ON_M:
+                self.pushes = 0
+            if self.pushes < self.push_on:
+                self.pushes, self.pushed_at = self.pushes + 1, self.rolled
+                self.again()
+                blind = 0.0
+                c.put("push", n=self.pushes, rolled_m=self.rolled)
         if want > 0.0:
             if blind > (BLIND_START_M if not self.started and not self.owed else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
                 raise Again(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")

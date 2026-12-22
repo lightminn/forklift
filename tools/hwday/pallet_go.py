@@ -49,6 +49,7 @@ MISSED = True  # one that ended within SPOT is good enough to look from (pallet_
 ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
 # the truck's own front is still 5.6 cm off the face
 ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
+PUSHES = 6  # the wheels stand under the drive: pushed as from a stand, up to the current's own limit (insert_run.AMPS)
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
 
@@ -57,6 +58,7 @@ class Leg(ir.Drive):
     back added up, is held to the cap; the wheels' difference is judged by the loose link's estimate."""
 
     def __init__(self, go, name, far, *, over=0.05, steer_at=0.0, side=0.08):
+        self.push_on = PUSHES
         super().__init__(go.c, go.st, name, mean_cap=far + over, side_cap=far + side, time_cap=LEG_S)
         self.go, self.steer_at, self.amps, self.apart = go, steer_at, go.amps, 0.20
         self.watch, self.closing, self.was, self.went = None, False, None, 0.0
