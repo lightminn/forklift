@@ -596,8 +596,8 @@ class TourDriver:
     - The tracker's dt is the wall time between states times the declared factor, held to a physics step .. 0.15 s
       (states carry no sim time).
     - A gear cusp the tracker holds short of its tolerance (the teleop curvature slew leaves the axle off it) is
-      released after ``release_s`` standing at the leg's end; the last leg likewise ends ``arrived`` within
-      ``goal_slack_m``. Both are recorded.
+      released after ``release_s`` standing at the leg's end (``cusp_release_s``, when given); the last leg likewise
+      ends ``arrived`` within ``goal_slack_m`` after ``release_s``. Both are recorded.
     - No progress for ``replan_stall_s`` of drivable time replans from where the truck is (while replans are left);
       no progress for ``stall_s`` fails the tour (time with teleop forbidden for pacing counts apart,
       up to ``pacing_wait_s`` in a row); no new state for ``stale_s`` fails it; so does a mode that leaves TELEOP. A
@@ -627,7 +627,8 @@ class TourDriver:
 
     def __init__(self, poses, directions, curvatures, *, forward_mps=0.5, reverse_mps=0.25, kappa=0.36,
                  cruise_mps=0.30, stall_s=60.0, pacing_wait_s=900.0, stale_s=10.0, enter_s=20.0, release_s=3.0,
-                 goal_slack_m=0.3, waypoints=None, max_replans=24, max_cross_track_m=0.5, steer_tolerance=0.05,
+                 cusp_release_s=None, goal_slack_m=0.3, waypoints=None, max_replans=24, max_cross_track_m=0.5,
+                 steer_tolerance=0.05,
                  steer_wait_s=20.0, steer_settle_rad=0.01, stop_wait_s=30.0, replan_stall_s=20.0, max_rearms=5,
                  rearm_wait_s=30.0, rearm_retry_s=1.0, driven_spacing_m=0.25, lookahead_m=0.28):
         self.forward, self.reverse, self.kappa = float(forward_mps), float(reverse_mps), float(kappa)
@@ -654,6 +655,7 @@ class TourDriver:
         self._set_path(poses, directions, curvatures)
         self.stall_s, self.pacing_wait_s, self.stale_s = stall_s, pacing_wait_s, stale_s
         self.enter_s, self.release_s, self.goal_slack_m = enter_s, release_s, goal_slack_m
+        self.cusp_release_s = release_s if cusp_release_s is None else float(cusp_release_s)
         self.events: list = []
         self.started_wall = self.last_seq = self.last_state_wall = self.last_feedback_wall = None
         self.departed = False
@@ -852,8 +854,9 @@ class TourDriver:
         self.stand_since = (self.stand_since or now) if standing else None
         at_leg_end = tracker.leg_remaining_m() <= tracker.leg_end_window_m()  # release_cusp's own condition
         handled = False
-        if standing and at_leg_end and now - self.stand_since >= self.release_s:
-            if tracker.leg_end_index == self.last_index:
+        last = tracker.leg_end_index == self.last_index
+        if standing and at_leg_end and now - self.stand_since >= (self.release_s if last else self.cusp_release_s):
+            if last:
                 if cmd.position_error_m <= self.goal_slack_m:
                     self._event(now, "arrived_slack", position_error_m=cmd.position_error_m, yaw_error_rad=cmd.yaw_error_rad)
                     return (0.0, 0.0), "arrived"
