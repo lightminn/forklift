@@ -187,9 +187,10 @@ class RealKinematics:
         q = float(_vec(steering_command, 1, "steering_command")[0])
         return RealDrive(0.0, 0.0, (q,), (0.0, 0.0), False)
 
-    def finalize(self, drive: RealDrive, steering_command) -> RealDrive:
+    def finalize(self, drive: RealDrive, steering_command, wheel_curvature: float | None = None) -> RealDrive:
         """The wheels on the curvature the slewed q holds (speed kept, inside the wheel limit). An unknown q
-        brakes both wheels to zero without a curvature (design D1)."""
+        brakes both wheels to zero without a curvature (design D1). ``wheel_curvature``: the wheels on this one instead
+        (teleop's ``steer_link.WheelSplit``); the steering stays the command's."""
         q = float(_vec(steering_command, 1, "steering_command")[0])
         k = self.cfg.steering.curvature(q)
         play = self.play
@@ -202,6 +203,9 @@ class RealKinematics:
                 k = self.cfg.steering.curvature(w)
         if k is None:
             return RealDrive(0.0, drive.curvature_inv_m, (q,), (0.0, 0.0), drive.speed_limited)
+        if wheel_curvature is not None:
+            lo, hi = self.cfg.steering.curvature_range
+            k = min(max(float(wheel_curvature), lo), hi)
         out = rear_drive_command(drive.speed_mps, k, self.cfg)
         assert not isinstance(out, DriveRefusal)  # k is the map's own value
         return RealDrive(out.speed_mps, out.curvature_inv_m, (q,), (out.left_wheel_rad_s, out.right_wheel_rad_s),
