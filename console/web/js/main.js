@@ -1026,8 +1026,13 @@ mapCv.addEventListener("pointerdown", (e) => {
     /* pointer already gone */
   }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  press = pointers.size === 1 ? { x: e.clientX, y: e.clientY, moved: false } : null;
-  if (press && m.view.fitted) {
+  // the right or middle button, or Shift, always drags the map, whatever a plain drag does now (picking a spot, placing)
+  const pan = pointers.size === 1 && (e.button === 1 || e.button === 2 || e.shiftKey);
+  if (e.button === 1) e.preventDefault(); // no autoscroll
+  press = pointers.size === 1 ? { x: e.clientX, y: e.clientY, moved: pan, pan } : null;
+  if (pan) {
+    /* no item, spot or pallet is taken by it */
+  } else if (press && m.view.fitted) {
     const { rc, w, h } = mapSize();
     press.placing = m.placement.pointer.down({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h);
     // drive to a spot (plan 2026-12-22 D9): in a drive-map session a press picks the spot, a drag its heading
@@ -1038,7 +1043,7 @@ mapCv.addEventListener("pointerdown", (e) => {
   }
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
-    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) };
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   }
 });
 mapCv.addEventListener("pointermove", (e) => {
@@ -1052,7 +1057,7 @@ mapCv.addEventListener("pointermove", (e) => {
     return;
   }
   pointers.set(e.pointerId, cur);
-  if (pointers.size === 1 && m.placeMode && press) {
+  if (pointers.size === 1 && m.placeMode && press && !press.pan) {
     // F1: in place mode a drag sets the placed pose's heading instead of panning (drawn as it goes)
     const { rc, w, h } = mapSize();
     const pose = placeFromDrag(m.view, w, h, { x: press.x - rc.left, y: press.y - rc.top },
@@ -1066,9 +1071,11 @@ mapCv.addEventListener("pointermove", (e) => {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
     const { rc, w, h } = mapSize();
+    const [x, y] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
     m.view.follow = false; // a zoom anchored at the fingers cannot also follow the truck
-    zoomAt(m.view, w, h, (a.x + b.x) / 2 - rc.left, (a.y + b.y) / 2 - rc.top, d / Math.max(1, pinch.d));
-    pinch.d = d;
+    panBy(m.view, x - pinch.x, y - pinch.y); // both fingers moved together drag the map
+    zoomAt(m.view, w, h, x - rc.left, y - rc.top, d / Math.max(1, pinch.d));
+    pinch = { d, x, y };
   }
   $("map-follow").setAttribute("aria-pressed", String(m.view.follow));
 });
@@ -1076,7 +1083,7 @@ function endPointer(e) {
   if (!pointers.has(e.pointerId)) return;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinch = null;
-  if (press && pointers.size === 0) {
+  if (press && !press.pan && pointers.size === 0) {
     const { rc, w, h } = mapSize();
     const at = { x: e.clientX - rc.left, y: e.clientY - rc.top };
     const how = { click: !press.moved, cancelled: e.type !== "pointerup" };
@@ -1098,6 +1105,7 @@ function endPointer(e) {
   if (pointers.size === 0) press = null;
 }
 for (const t of ["pointerup", "pointercancel"]) mapCv.addEventListener(t, endPointer);
+mapCv.addEventListener("contextmenu", (e) => e.preventDefault()); // the right button drags the map
 mapCv.addEventListener(
   "wheel",
   (e) => {

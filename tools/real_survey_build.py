@@ -599,10 +599,11 @@ def check_site(folder: Path) -> list:
 def tape_points(record, mark_ids: dict) -> dict:
     """The fit's tape side (rear axle): the site record's start, and for each ``mark_<k>`` the site record's mark its
     press named (Codex C2c review 1 P2: the operator names the mark at the press, so the visiting order is free).
-    ValueError unless the presses name each of the record's marks once."""
+    ValueError unless the presses name each of the record's marks once, or none was pressed (an autonomous survey from
+    the start T: the start alone, so the fit and the site check say ``no_marks`` and warn)."""
     by_id = {m.id: tuple(float(v) for v in m.pose) for m in record.marks}
     named = list(mark_ids.values())
-    if sorted(named, key=str) != sorted(by_id) or len(set(named)) != len(named):
+    if named and (sorted(named, key=str) != sorted(by_id) or len(set(named)) != len(named)):
         raise ValueError(f"the presses name {named}, not each of the site record's marks {sorted(by_id)} once")
     out = {survey_site.START: tuple(float(v) for v in record.start_rear)}
     for key in sorted(mark_ids, key=lambda k: int(k.split("_")[1])):

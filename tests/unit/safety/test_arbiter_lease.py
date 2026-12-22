@@ -182,3 +182,40 @@ def test_the_explorers_request_is_judged_at_the_grant_not_where_it_read_the_hand
     reply = a.handle("probe", msg, 0.4)
     assert (reply["t"], reply["reason"]) == ("reject", "no_handoff") and a.lease is None
     assert lease(a, "probe", 0.5, "P2")  # an ordinary request: the old rules
+
+
+def test_a_stop_takes_the_truck_from_the_explorer_at_once_and_ends_a_pending_handover():
+    """Codex hub-explore merge r1 P2: only the goto lease went with a STOP. The explorer kept its own (its echoes renew
+    it) until the match or the stand it waited on was over, and one that had not asked yet took the truck after the
+    STOP -- the operator was refused all that time."""
+    a = arbiter()
+    lid = lease(a, "page")
+    leased(a, "page", lid, "lease_release", "R1", 0.1, handoff="explore")
+    a.handle("page", {"t": "stop", "request_id": "S1", "source": "console"}, 0.2)
+    a.connect("probe", 0.3)
+    ask = {"t": "lease_request", "session_epoch": EPOCH, "handoff": "explore"}
+    assert a.handle("probe", {**ask, "request_id": "P1"}, 0.3)["reason"] == "no_handoff" and a.lease is None
+    # pressed while stopped: nothing is handed over, the page keeps the truck
+    lid = lease(a, "page", 0.4, "L2")
+    reply = leased(a, "page", lid, "lease_release", "R2", 0.5, handoff="explore")
+    assert (reply["t"], reply["reason"]) == ("reject", "stopped_locked")
+    assert a.lease.client_id == "page" and a.handoff is None
+    assert leased(a, "page", lid, "lease_release", "R3", 0.6)["t"] == "ack"  # a plain one as ever
+    # rearmed and pressed again: the explorer has it, and a STOP gives it back with no reserve
+    a = arbiter()
+    leased(a, "page", lease(a, "page"), "lease_release", "R1", 0.1, handoff="explore")
+    a.connect("probe", 0.2)
+    lid = a.handle("probe", {**ask, "request_id": "P1"}, 0.2)["lease_id"]
+    assert a.lease_handoff == "explore"
+    a.handle("page", {"t": "stop", "request_id": "S1", "source": "console"}, 0.3)
+    assert a.mode == "STOPPED" and a.lease is None and a.lease_handoff is None and a.reserved is None
+    assert leased(a, "probe", lid, "mode_request", "P2", 0.3, to="PAUSED")["reason"] == "no_lease"
+    assert leased(a, "probe", lid, "lease_release", "P3", 0.3)["reason"] == "no_lease"
+    lease(a, "page", 0.4, "L2")
+
+
+def test_a_stop_leaves_the_operators_own_lease():
+    a = arbiter()
+    lease(a, "page")
+    a.handle("page", {"t": "stop", "request_id": "S1", "source": "console"}, 0.2)
+    assert a.lease.client_id == "page"

@@ -42,8 +42,8 @@ def test_config_values_carry_provenance_and_are_provisional():
     raw = yaml.safe_load((REPO / "config" / "real" / "safety_watch.yaml").read_text())
     for part in ("current", "wheel", "tilt"):
         assert raw[part]["provenance"]["measured"] is False and raw[part]["provenance"]["until"]
-    # 3.8 A (user 2026-12-08); the steering M not watched here (null: its 10 A firmware FAULT only); the lift H 8.0 (user 2026-12-21)
-    assert CFG.current_limit_a == (3.8, 3.8, math.inf, 8.0) and CFG.current_hold_s == 0.5
+    # L, R 6.0 A (user 2026-12-22); the steering M not watched here (null: its 10 A firmware FAULT only); the lift H 8.0 (user 2026-12-21)
+    assert CFG.current_limit_a == (6.0, 6.0, math.inf, 8.0) and CFG.current_hold_s == 0.5
 
 
 def test_normal_driving_never_trips():
@@ -54,15 +54,15 @@ def test_normal_driving_never_trips():
 
 def test_a_current_held_over_the_limit_trips_after_the_hold_only():
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    first, _ = run(w, 0.45, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
+    first, _ = run(w, 0.45, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert first is None
-    first, _ = run(w, 0.1, t0=0.45, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
+    first, _ = run(w, 0.1, t0=0.45, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert first is not None and first[0] == "watch_current"
 
 
 def test_a_short_start_current_does_not_trip():
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    first, t = run(w, 0.3, **base(currents_a=(4.5, 4.5, 0.2, 0.0)))  # start-up spike shorter than the hold
+    first, t = run(w, 0.3, **base(currents_a=(7.0, 7.0, 0.2, 0.0)))  # start-up spike shorter than the hold
     first2, _ = run(w, 2.0, t0=t, **base())
     assert first is None and first2 is None
 
@@ -81,7 +81,7 @@ def test_the_steering_held_at_its_end_never_trips_the_watch():
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
     first, t = run(w, 2.0, **base(currents_a=(0.5, 0.5, 9.5, 0.0)))
     assert first is None
-    first, _ = run(w, 0.6, t0=t, **base(currents_a=(4.0, 0.5, 9.5, 0.0)))
+    first, _ = run(w, 0.6, t0=t, **base(currents_a=(6.5, 0.5, 9.5, 0.0)))
     assert first[0] == "watch_current"
 
 
@@ -141,9 +141,9 @@ def test_the_accel_lag_of_a_ramp_does_not_trip():
 
 def test_disarm_clears_the_holds():
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    run(w, 0.4, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
-    w.step(0.41, **base(armed=False, currents_a=(4.0, 0.5, 0.2, 0.0)))
-    first, _ = run(w, 0.4, t0=0.41, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
+    run(w, 0.4, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
+    w.step(0.41, **base(armed=False, currents_a=(6.5, 0.5, 0.2, 0.0)))
+    first, _ = run(w, 0.4, t0=0.41, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert first is None  # the hold starts again after the arm
 
 
@@ -155,23 +155,23 @@ def test_not_armed_never_trips():
 
 def test_a_stale_link_clears_and_a_repeated_state_does_not_accumulate():
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    run(w, 0.4, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
-    w.step(0.41, **base(fresh=False, currents_a=(4.0, 0.5, 0.2, 0.0)))  # the link went stale: cleared
-    first, _ = run(w, 0.4, t0=0.41, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
+    run(w, 0.4, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
+    w.step(0.41, **base(fresh=False, currents_a=(6.5, 0.5, 0.2, 0.0)))  # the link went stale: cleared
+    first, _ = run(w, 0.4, t0=0.41, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert first is None
     w2 = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    w2.step(0.01, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
-    first, _ = run(w2, 1.0, t0=0.01, **base(new_state=False, currents_a=(4.0, 0.5, 0.2, 0.0)))
+    w2.step(0.01, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
+    first, _ = run(w2, 1.0, t0=0.01, **base(new_state=False, currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert first is None  # no new STATE: nothing judged, no hold reached
 
 
 def test_a_trip_is_counted_and_the_hold_restarts():
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    first, t = run(w, 0.6, **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
+    first, t = run(w, 0.6, **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert first[0] == "watch_current" and w.counts == {"watch_current": 1}
-    res = w.step(round(t + 0.01, 9), **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
+    res = w.step(round(t + 0.01, 9), **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert res.trip is None  # not every cycle after the trip
-    run(w, 0.6, t0=round(t + 0.01, 9), **base(currents_a=(4.0, 0.5, 0.2, 0.0)))
+    run(w, 0.6, t0=round(t + 0.01, 9), **base(currents_a=(6.5, 0.5, 0.2, 0.0)))
     assert w.counts["watch_current"] == 2
 
 
@@ -238,7 +238,7 @@ def test_a_short_tilt_does_not_trip_and_a_stale_imu_does():
 def test_a_gap_between_states_restarts_the_hold():
     """High current, then no STATE for 0.6 s, then one more: the gap is not counted as held (Codex P2)."""
     w = rw.SafetyWatch(CFG, wheel_radius_m=R)
-    hot = base(currents_a=(4.0, 0.5, 0.2, 0.0))
+    hot = base(currents_a=(6.5, 0.5, 0.2, 0.0))
     first, t = run(w, 0.1, **hot)
     first2, t = run(w, 0.6, t0=t, **{**hot, "new_state": False})
     res = w.step(round(t + 0.01, 9), **hot)
