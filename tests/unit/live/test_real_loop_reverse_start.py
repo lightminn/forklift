@@ -5,6 +5,7 @@ in reverse until ``obstacle_no_progress`` after 60 s. ``FromStand`` (PR #1078) o
 0.54 s from 0.22 m on, none at 0.20 m) are the pipeline session's."""
 
 import math
+from unittest import mock
 
 import pytest
 
@@ -63,6 +64,7 @@ def test_a_leg_that_begins_in_reverse_starts_beside_a_corner_ahead(gap):
 def test_the_asked_ways_own_permit_still_holds_it(gap):
     r = reverse_first(gap)
     assert started(r) is None and back_m(r, 0.0) == pytest.approx(0.0, abs=1e-6)
+    assert r.tick().reason == "hold:occupied"  # and says why, as before
 
 
 def test_without_the_loops_word_both_ways_are_asked_as_before():
@@ -116,16 +118,16 @@ def test_wheels_that_turn_ahead_after_a_reverse_start_bring_the_other_way_back()
 BOTH = SafetySpeed(0.0, 0.017, (1, -1))
 
 
-def ask(r, speed, word=True, state=(), direction=-1, applies=True):
+def ask(r, speed, word=True, state=(), direction=-1, applies=True, back=0.151):
     asked = []
 
     def limit(d_, v_, **kw):
         asked.append((d_, round(float(v_), 3)))
-        return (0.0, "occupied") if d_ > 0 else (0.151, "ok")
+        return (0.0, "occupied") if d_ > 0 else (back, "ok" if back else "unknown")
     r.core.state.update({"command_speed": 0.0, "outstanding_motion": {}, **dict(state)})
     r.core.from_stand = lambda d_: word
-    r.core._limit_applies = lambda measured_kw: applies  # noqa: SLF001
-    out = r.core._direction_limits(limit, speed, direction, 0.1)  # noqa: SLF001
+    with mock.patch.object(MissionCore, "_limit_applies", lambda self, measured_kw: applies):
+        out = r.core._direction_limits(limit, speed, direction, 0.1)  # noqa: SLF001
     return out, [q for q in asked if q[0] != direction]
 
 
@@ -146,9 +148,10 @@ def test_a_command_or_an_output_the_other_way_is_still_asked_at_its_own_speed(co
     assert (allowed, why, hold) == (0.0, "occupied", True) and other == [(1, asked)]
 
 
-def test_the_other_way_alone_no_word_no_asked_way_or_a_limit_that_reaches_no_output_is_as_before(core_rig):
+def test_the_other_way_alone_no_word_no_asked_way_a_refused_one_or_an_unapplied_limit_is_as_before(core_rig):
     for args in ({"speed": SafetySpeed(0.05, 0.07, (1,))}, {"speed": BOTH, "word": False},
-                 {"speed": BOTH, "direction": None}, {"speed": BOTH, "applies": False}):
+                 {"speed": BOTH, "direction": None}, {"speed": BOTH, "applies": False},
+                 {"speed": BOTH, "back": 0.0}):
         out, _ = ask(core_rig, **args)
         assert out[0] == 0.0 and out[2]
 
