@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import collections
+import contextlib
 import dataclasses
 import json
 import math
