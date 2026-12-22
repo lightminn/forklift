@@ -155,7 +155,10 @@ class Go:
         leg.begin()
         leg.way, leg.watch = way, watch
         # what it still rolls: since the state the pose is from (0.1 s apart), then the stop's own way
-        while not arrived(self.pose, abs(c.speed()) * (time.monotonic() - c.made_at()) + c.speed() ** 2 / (2 * d.ACC)):
+        while True:
+            leg.see(c.q())  # the pose of the very state whose age is reckoned with
+            if arrived(self.pose, abs(c.speed()) * (time.monotonic() - c.made_at()) + c.speed() ** 2 / (2 * d.ACC)):
+                break
             await leg.tick(d.V, cmd)
             if leg.closing:
                 how = "closing"
