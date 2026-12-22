@@ -124,6 +124,23 @@ def held_way(permit, command) -> int | None:
     return way if held else None
 
 
+class HeldStand:
+    """Whether a leg has stood held for ``hold_s`` without a break: the way opening, or the truck moving on however slowly
+    under the permit (its encoders, over ``MOVED_M``), begins it again."""
+
+    MOVED_M = 0.01
+
+    def __init__(self, hold_s: float):
+        self.hold_s, self._since, self._path = hold_s, None, 0.0
+
+    def over(self, now: float, held: bool, path_m: float) -> bool:
+        if not held:
+            self._since = None
+        elif self._since is None or abs(path_m - self._path) > self.MOVED_M:
+            self._since, self._path = now, path_m
+        return self._since is not None and now - self._since >= self.hold_s
+
+
 def blocked_way(events, command) -> int | None:
     """The gear (1 or -1) a stalled leg was held in by something seen in its way, for the next plans to leave out
     (docs/plans/2026-12-22-goto-blocked-way.md: the permit keeps more room than the plan, and the plan came back to the same way);
@@ -1057,7 +1074,7 @@ class GotoClient:
             self.push, self.going, short = SteerPush(), False, False
             waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
-            held_at, early = None, False  # since when the permit holds this leg's way; ended for it before --stall-s
+            stood, early = HeldStand(BLOCKED_STALL_S), False  # early: ended for what holds its way before --stall-s
             # a correction taken on the way the bridge has not acknowledged; the one in the report out; the last one tried
             fix_out = fix_sent = fix_tried = None
             fix_at = 0.0
@@ -1108,15 +1125,13 @@ class GotoClient:
                         "wanted_deg": round(math.degrees(self.q_sent), 2),
                         "stood_deg": round(math.degrees(sum(q) / len(q)), 2),
                         "push_deg": round(math.degrees(self.push.push), 2)})
-                if waits_out or held_way(s.get("permit"), held) is None or abs(s.get("rear_axle_speed_mps") or 0.0) > 0.01:
-                    held_at = None
-                elif held_at is None:
-                    held_at = time.monotonic()
-                early = held_at is not None and time.monotonic() - held_at >= BLOCKED_STALL_S
+                early = stood.over(time.monotonic(), not waits_out and held_way(s.get("permit"), held) is not None,
+                                   self.belief.path_m)
                 driver.stall_s = 0.0 if early else self.args.stall_s
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done
+                    early = early and done == "stalled" and driver.drivable_idle <= self.args.stall_s  # its own time too
                     break
                 bp = self.belief.pose(s)
                 since = self.belief.path_m - path0
@@ -1194,7 +1209,7 @@ class GotoClient:
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
             # (one ended early for what blocks it is no such try: its way may be driven again, for as long as before)
-            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not (early and leg_end == "stalled"))
+            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not early)
             # a stand at the goal the look then puts elsewhere is driven on from, but not for ever (lead 2026-12-22)
             goal_stands += leg_end == "at_goal"
             if leg_end == "state_stale":
