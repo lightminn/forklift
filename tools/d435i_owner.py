@@ -26,13 +26,22 @@ import time
 import numpy as np
 from depth_device import RealSenseDepthSource, add_note
 
-from forklift_core.sensors.camera_owner_cfg import color_bound_ns, depth_bound_ns, profile_sha256
+from forklift_core.sensors.camera_owner_cfg import (
+    color_bound_ns,
+    depth_bound_ns,
+    profile_sha256,
+)
 from forklift_core.sensors.depth_cfg import mount_record as depth_mount_record
-from forklift_core.sensors.device_lock import CameraLockRefused, DeviceLock, in_container
+from forklift_core.sensors.device_lock import (
+    CameraLockRefused,
+    DeviceLock,
+    in_container,
+)
 from forklift_core.sensors.frame_ring import FrameRing
 from forklift_core.sensors.stationary import StationaryCollector, StationaryRefused
 
 STREAMS = ("accel", "depth")
+ACCEL_HEAD = 64  # the first accel samples kept (0.3 s at 200 Hz)
 
 
 class D435iOwner:
@@ -75,6 +84,10 @@ class D435iOwner:
         self._received = {s: {"frames": 0, "last_t1_ns": None} for s in ("depth", "color")}
         # #27: each stream's first arrival (one dict store per stream, from its SDK thread), for the start's wait
         self._first: dict = {}
+        # the first accel samples as received, (host_ns, dev_us, ts_ms, domain, xyz), and when the motion module was
+        # opened (``motion_open_ns``): how old a sample can be at most (imu-stand)
+        self.accel_head: list = []
+        self.src.now_ns = now_ns
         self._running = False
         self.depth_scale: float | None = None
         # teleop console (b): a display's colour tap, set before the start -- called last in the colour callback with
@@ -87,6 +100,11 @@ class D435iOwner:
     @property
     def serial(self) -> str:
         return str(self.src.dev.get_info(self.src.rs.camera_info.serial_number))
+
+    @property
+    def motion_open_ns(self) -> int | None:
+        """The host time the motion module's open was called at (None before the start)."""
+        return self.src.open_call_ns
 
     @property
     def depth_intrinsics(self) -> dict | None:
@@ -108,6 +126,8 @@ class D435iOwner:
         if stream not in self._first:
             self._first[stream] = self._now_or_none()
         if stream == "a":
+            if len(self.accel_head) < ACCEL_HEAD:
+                self.accel_head.append((self._now_or_none(), dev_us, ts_ms, dom, tuple(float(v) for v in xyz)))
             self._route("accel", ts_ms / 1000.0, tuple(float(v) for v in xyz), str(dom))
         if self._lost_flag is not None:
             return

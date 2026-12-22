@@ -370,6 +370,7 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
 
     fx = look((0.0, 4.0, 0.0))
     assert fx["ambiguous"] is True and len(c.rivals) == 1
+    assert c.report["goto"]["looks"][0]["match_s"] >= 0 and "fit_s" not in c.report["goto"]["looks"][0]
     assert look((0.0, 4.0, 0.0))["ambiguous"] is True  # still both: still said
     # the other place no longer holds the scans: a wall there the truck does not see
     was = m.look
@@ -875,8 +876,9 @@ def test_the_goto_looks_as_far_as_the_room_and_fits_the_map_once(monkeypatch):
     fit = StandingMatcher.fit
     monkeypatch.setattr(StandingMatcher, "fit", lambda self: made.append(1) or fit(self))
     c = SimpleNamespace(matcher=None, footprint=Footprint(1.29, 0.17, 0.36), mount=lambda: None,
-                        dmap=SimpleNamespace(wall_points=lambda: walls))
+                        dmap=SimpleNamespace(wall_points=lambda: walls), report={"goto": {"warnings": []}})
     m = gd.GotoClient.ensure_matcher(c)
+    assert c.report["goto"]["search"] in ("numba", "tree") and not c.report["goto"]["warnings"]
     assert m.cfg.range_max_m == 14.0 and len(made) == 1  # before the first look
     assert m._fitted()[0] is m._fitted()[0]
     assert gd.GotoClient.ensure_matcher(c) is m and len(made) == 1
@@ -1441,3 +1443,50 @@ def test_a_stand_the_client_itself_kept_says_nothing_of_the_way(monkeypatch):
     c.state, c.shut_now = held_state, lambda: False
     rec = _go(c, 0.8)
     assert rec["legs"][0]["end"] == "stalled" and rec["legs"][0]["blocked_way"] is None and c.plans[1] == ()
+
+
+def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
+    """The map's fit (and a compiler's seconds, after a new source) come once; read as the match's own time they said
+    the search was slow (review of test/jetson-runtime-env)."""
+    import asyncio
+    import time
+
+    at = _state(0.0, 0.0, 0.0)
+    c = _client(at)
+    c.G, c.matcher, c.rivals, c.localized, c.refused_row = None, None, [], True, 0
+    c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
+    c.belief.set((0.0, 0.0, 0.0), at)
+    clock = [100.0]
+    monkeypatch.setattr(gd, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]), "time": time.time}))
+
+    def fit():
+        clock[0] += 5.0
+        c.matcher = type("M", (), {"look": lambda self, *a, **k: clock.__setitem__(0, clock[0] + 0.3)})()
+        return c.matcher
+
+    async def stand():
+        return [([1.0], 0.0, 0.1, (0.0, 0.0, 0.0))], at
+
+    async def off_loop(fn):
+        return fn()
+
+    c.ensure_matcher, c.stand_scans, c.off_loop = fit, stand, off_loop
+    assert asyncio.run(gd.GotoClient.look(c, "start")) == "refused"
+    rec = c.report["goto"]["looks"][0]
+    assert (rec["fit_s"], rec["match_s"]) == (5.0, 0.3)
+
+
+def test_a_goto_on_the_plain_search_says_so(monkeypatch, capsys):
+    """The Jetson of 2026-12-22 looked for half a minute and the report said nothing of why. It warns; it drives."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.survey.standing_match import StandingMatcher
+
+    monkeypatch.setattr(StandingMatcher, "search", property(lambda self: "brute"))
+    c = SimpleNamespace(matcher=None, footprint=Footprint(1.29, 0.17, 0.36), mount=lambda: None,
+                        dmap=SimpleNamespace(wall_points=lambda: np.zeros((0, 2))), report={"goto": {"warnings": []}})
+    assert gd.GotoClient.ensure_matcher(c) is c.matcher
+    assert c.report["goto"]["warnings"] == [{"warning": "slow_search"}] and "numba" in capsys.readouterr().err

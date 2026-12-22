@@ -356,7 +356,8 @@ export const REJECT = {
   "frame:": "스캔 프레임이 자격을 잃었습니다",
   // U3c (Codex round 2): the truck moved after the six lines were ticked
   still_changed: "확인한 뒤 차가 움직였습니다 · 서 있는 지금 여섯 항목을 다시 확인하세요",
-  "imu:unqualified": "IMU 가 검증되지 않았습니다 · imu 우회를 켜야 제출·무장할 수 있습니다(우회 중에는 기울기 감시 꺼짐)",
+  // docs/validation/2026-12-22-imu-standing-tilt.md: the stand rewrites safety_watch.yaml, which the stop test's record binds
+  "imu:unqualified": "IMU 기울기 기준이 없거나 카메라 연결이 바뀌었습니다 · 정지 시험을 기록하기 전이면 운영을 끄고 평평한 바닥에서 tools/real_calibrate.py imu-stand(약 10 초)를 돌리세요 · 이미 기록했거나 안 되면 imu 우회를 켜세요(우회 중에는 기울기 감시 꺼짐)",
   // U3b-1: the operating run's case A and run time
   run_time_short: "남은 실행 시간이 모자랍니다",
   "case_a:": "승인된 배치·경로(사례 A)가 아닙니다",

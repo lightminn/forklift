@@ -2034,6 +2034,22 @@ async def explore_scenario(p: Probe, args):
         rep["warnings"].append({"warning": "no_matching", "pose": explore_pose})
         print("probe: this survey does not match its looks (--explore-pose odom): the truck cannot tell when its "
               "position is wrong -- watch it, and check it against the start T by eye", file=sys.stderr, flush=True)
+    if explore_pose == "match":
+        from forklift_core.survey import standing_match
+
+        def search_told(job):
+            """Which search the looks run on, in the report: the plain one is half a minute a look on the Jetson."""
+            if job.cancelled():
+                return
+            rep["match_search"] = f"failed: {job.exception()!r}" if job.exception() else job.result()
+            if rep["match_search"] == "brute":
+                rep["warnings"].append({"warning": "slow_search"})
+                print("probe: no compiled nearest search here (numba): a look takes half a minute", file=sys.stderr,
+                      flush=True)
+
+        # compiled while the session opens, off this loop; a look that comes sooner waits for it in its own thread
+        search_ready = asyncio.get_running_loop().run_in_executor(None, standing_match.prepare)
+        search_ready.add_done_callback(search_told)
     odom_path = [0.0, None]  # the odometry path summed from the states (Isaac's state has no driven_m)
 
     def track_odom(s):

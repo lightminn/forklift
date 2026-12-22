@@ -28,6 +28,18 @@ jsudo() {
   printf '%s\n' "$JETSON_SUDO_PASS" | SSHPASS="$JETSON_SSH_PASS" sshpass -e ssh "${JOPTS[@]}" "$JHOST" \
     "sudo -S -p '' sh -c 'exec </dev/null; $1'"
 }
+# jspeed: whether the Jetson's Python runs the searches the truck waits for on their fast form (runtime_env_check.py).
+# Slow ones (its exit 3) are a warning -- the truck still drives; anything else is a failed part. Uses the caller's
+# say, log and fails.
+jspeed() {
+  local what="the fast searches work without the packages it has not (and are compiled)" rc=0
+  jssh 'cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/hwday/runtime_env_check.py' >> "$log" 2>&1 || rc=$?
+  case $rc in
+    0) say "OK    $what";;
+    3) say "WARN  slow searches, a look or a check may take half a minute (see $log)";;
+    *) say "FAIL  $what (see $log)"; fails+=("$what");;
+  esac
+}
 # the arm64 scan image's readiness and load (jload_scan_image), shared by jetson_prep.sh and jetson_a2m12.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_image.sh"
 # jsync: the repo's tracked files to ~/forklift on the Jetson, refusing to overwrite a config/real measurement the

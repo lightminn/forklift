@@ -42,15 +42,20 @@ imu:
   limit_deg: 8.0             # as `tilt:`; the test floor is flat concrete
   hold_s: 0.3
   max_age_s: 0.1             # the newest valid sample older than this: watch_imu_stale
-  gap_max_s: 0.05            # two valid samples further apart (10 x the D435i's 200 Hz accel period): watch_imu_gap
+  # two valid samples further apart, delay bound included (next receipt - (this receipt - bound)): watch_imu_gap. 0.05
+  # stopped a sound IMU: the 2026-12-22 driving record has receipts up to 27 ms apart, 18 gap stops in 21 min at a
+  # 30 ms bound and 659 at 40 ms; none at 0.1 (docs/validation/2026-12-22-imu-standing-tilt.md, with what it costs: a
+  # lean of 0.3 to 0.42 s that ends by itself can pass when samples are missing at both its ends)
+  gap_max_s: 0.1
   baseline_min: 10           # valid samples in the stand the baseline is the mean of
   baseline_spread_deg: 2.0   # every baseline sample within this of the mean direction
   baseline_wait_s: 0.5       # a stand shorter than this may still be gathering its baseline (the ARM waits)
   norm_tol_frac: 0.30        # | |a| - 9.81 | over 0.30 x 9.81 m/s^2: not a valid sample (a fraction, not m/s^2)
-  level_ref: [0.0, 0.0, 1.0] # gravity in the IMU frame on the level floor: placeholder until the D435i mount is
-                             # measured (S7) -- the camera is pitched, so the real value is not straight down
+  level_ref: [0.0, 0.0, 1.0] # gravity in the IMU frame on the level floor: placeholder until imu-stand (or
+                             # imu-level) measures it -- tools/real_calibrate.py
   level_tol_deg: 5.0         # the stand's baseline within this of level_ref, or the ARM is refused (imu_not_level)
   # the device and mount level_ref was measured on: depth.yaml mount.record's serial and sha12 when imu-level ran
-  # (tools/real_calibrate.py); a remount (a new mount.record) leaves it stale until imu-level is run again
+  # (tools/real_calibrate.py); a remount (a new mount.record) leaves it stale until imu-level is run again.
+  # imu-stand with no camera mount measured writes mount_record: unmeasured; it stands until camera-mount measures one
   level_ref_for: {serial: null, mount_record: null}
   provenance: {source: d435i_accel_200hz_and_flat_floor_assumption, measured: false, until: S8}

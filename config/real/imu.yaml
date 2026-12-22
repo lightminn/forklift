@@ -1,6 +1,8 @@
 # The real D435i accelerometer as the IMU watch's source (docs/design/2026-11-25-real-sources-pr7.md 5, 7b).
-# Read by sensors/imu_source.py and the observe run's --imu. Every timing value is provisional until bench item 2
-# measures the transport delay: measured: false keeps the source diagnostic (no operating source can be built).
+# Read by sensors/imu_source.py and the observe run's --imu. The transport delay is not measured: without a basis below
+# the source is diagnostic (no operating source can be built). For the tilt watch the short way is
+#   python tools/real_calibrate.py imu-stand     (about 10 s standing on the level floor; fills in timing and
+#                                                 safety_watch.yaml imu.level_ref)
 schema: imu_source/1
 stream:
   # the motion module is opened directly (2026-11-14 design 2) with both streams; the watch reads accel only. Not
@@ -8,20 +10,22 @@ stream:
   accel_hz: 200
   gyro_hz: 200
 timing:
-  # a sample was taken in [host receipt - delay_bound_s, host receipt]: null until bench item 2 measures it. An
-  # armed watch needs delay_bound_s + one accel period <= safety_watch imu.gap_max_s (0.05 s): the next sample's end
-  # minus the previous one's start is its gap -- at 200 Hz at most 45 ms (fits_watch; the observe run records it
-  # against the profile actually opened). Uneven receipt widens the gap further
+  # a sample was taken in [host receipt - delay_bound_s, host receipt]: null until a basis below. An armed watch needs
+  # delay_bound_s + one accel period <= 0.05 s -- at 200 Hz at most 45 ms (fits_watch; real_run
+  # IMU_APPROVAL_GAP_BUDGET_S; the observe run records it against the profile actually opened). Uneven receipt widens
+  # the gap between two samples further: safety_watch.yaml imu.gap_max_s
   delay_bound_s: null
   measured: false
   provisional_delay_bound_s: 0.03  # observe-run diagnostics only: the intervals recorded until the bound is measured
+  # `basis: stand`: imu-stand wrote it -- the bound a tilt watch tolerates, checked on a stand of this very capture;
+  # decision_id is that measurement's record (docs/validation/2026-12-22-imu-standing-tilt.md). Otherwise
   # an approval other than a measurement (design 2.3, 5b-2b): `basis: engineering` only by a lead's exception
   # decision (decision_id, basis_doc) for one owner capture (applies_to: {profile_sha256}), with delay_bound_s set and
   # measured false; null until then. The operating run's C7 also checks the opened owner's fingerprint against it
   basis: null
   decision_id: null
   basis_doc: null
-  applies_to: null
+  applies_to: {profile_sha256: null}
 generation:
   # a new producer generation (never joined to the old one by the watch, design 5) on: no accel sample received for
   # receive_gap_s (the same device clock goes on); a new device clock -- the device lost, its time going back more
