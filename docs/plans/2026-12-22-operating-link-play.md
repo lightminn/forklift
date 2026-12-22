@@ -134,7 +134,10 @@ console's session has the bridge's fix; the core gets its own test and change.
   every other tick never drove (reproduced), a lift stage was not covered, and B/C's first move could lose its proof. In
   its place, with the table, the watch takes what a DRIVE asked of the motor as no move of its own; nothing is sent that
   was not sent before.
-- r3: two P1 on that, both taken: counted when written it excused a move under a hold still acting, and it stayed open
-  through the next wait. It counts from the STATE that names the DRIVE, and a hold taken after one is watched from its own
-  angle, the rest closing as the motor comes back. What is left: a move of the axis' own in the one 10 ms before the STATE
-  that first names the DRIVE is judged against the DRIVE's angle.
+- r3 and r4: two P1 each on that, all taken: counted when written it excused a move under a hold still acting; it stayed
+  open through the next wait; a next hold took over a move the other way; an earlier DRIVE's angle stayed for the next one.
+  As built, the motor may be from where it had come to, to what the frame the STATE names asks, closing behind it, 0.02 rad
+  past either end stops the truck; a hold after a DRIVE asks its own angle only as far as that DRIVE let the motor go.
+- Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
+  lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
+  motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.

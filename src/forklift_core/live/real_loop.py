@@ -4570,25 +4570,25 @@ class RealLoop:
     def _axis_span(self, state) -> tuple[float, float]:
         """The motor angles this STATE may show without a move of the axis' own; the hold's one angle but with the measured
         play table: there, going into or out of a wait, the same wheels may ask the motor over the play, more than the
-        watch's tolerance. Only what a DRIVE asked while STATEs named it counts -- never one written that the MCU has not
-        taken. A hold taken after such a DRIVE is watched from its own angle, and what the DRIVE left open closes as the
-        motor comes back (docs/plans/2026-12-22-operating-link-play.md 2a, Codex r1-r3)."""
+        watch's tolerance. Then: from where the motor had come to, to what the frame the STATE names asks (the one before
+        too on the STATE that names it first) -- never one the MCU has not taken -- closing behind the motor. A hold
+        asks its own angle only after a DRIVE, and only as far as the DRIVEs since the last hold let the motor go; holds
+        alone keep the first angle (docs/plans/2026-12-22-operating-link-play.md 2a, Codex r1-r4)."""
         a = self._axis
         if self._link_play() is None:
             return a["q0"], a["q0"]
-        lo, hi = a.get("span", (a["q0"], a["q0"]))
+        at, aim, before = a.get("at", a["q0"]), a.get("aim", a["q0"]), a.get("aim", a["q0"])
         seq, own = int(state.last_rx_seq) & 0xFFFF, (state.boot_id, state.arm_gen)
         named = next((f for f in (self.book.confirmed, *self.book.frames) if f is not None and f.seq == seq
                       and f.written_ns is not None and (f.boot_id, f.arm_gen) == own), None)
         if named is not None and named.kind == "drive":
-            lo, hi = min(lo, float(named.steering[0])), max(hi, float(named.steering[0]))
-            a["drove"], a["held"] = True, False
-        elif named is not None and named.kind in HOLDING_KINDS and a.pop("drove", False):
-            a["q0"], a["held"] = float(named.steering[0]), True
-        if a.get("held") and math.isfinite(state.steering_rad):
-            q, q0 = float(state.steering_rad), a["q0"]
-            lo, hi = min(q0, max(lo, min(q, q0))), max(q0, min(hi, max(q, q0)))
-        a["span"] = (lo, hi)
+            aim = float(named.steering[0])
+            a["reach"] = (min(aim, *a.get("reach", (at,))), max(aim, *a.get("reach", (at,))))
+        elif named is not None and named.kind in HOLDING_KINDS and "reach" in a:
+            lo, hi = a.pop("reach")
+            aim = min(max(float(named.steering[0]), lo), hi)
+        lo, hi = min(at, aim, before), max(at, aim, before)
+        a["at"], a["aim"] = min(max(float(state.steering_rad), lo), hi), aim
         return lo, hi
 
     def _axis_judge(self, state) -> None:

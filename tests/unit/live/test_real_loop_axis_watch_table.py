@@ -111,6 +111,35 @@ def test_a_motor_still_turning_to_the_last_drive_as_the_wait_begins_is_not_stopp
     assert w.state(hold, 0.033) == "steer"
 
 
+def test_a_wait_again_does_not_take_over_a_move_the_other_way(monkeypatch):
+    """Codex 2a r4 P1-1: the DRIVE asked down, the motor went up inside the tolerance; the next hold is written there."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    assert w.state(w.write("drive", -0.020, 0.1), 0.012) is None
+    hold = w.write("hold", 0.012)
+    assert w.state(hold, 0.015) is None and w.state(hold, 0.025) == "steer"
+
+
+def test_an_earlier_drives_angle_is_not_kept_for_the_next_one(monkeypatch):
+    """Codex 2a r4 P1-2: a hold lost between two DRIVEs taken, one asking up and one down."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    up = w.write("drive", 0.020, 0.1)
+    assert w.state(up, 0.0) is None
+    w.write("hold", 0.0)  # never taken
+    assert w.state(up, 0.0) is None
+    assert w.state(w.write("drive", -0.020, 0.1), 0.0) is None
+    assert w.state(w.seq, 0.025) == "steer"
+
+
+def test_a_motor_going_back_from_a_drives_angle_is_a_move_of_its_own(monkeypatch):
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    drive = w.write("drive", 0.060, 0.1)
+    w.write("hold", 0.0)  # keeps the watch on, not taken yet
+    assert w.state(drive, 0.030) is None and w.state(drive, 0.055) is None and w.state(drive, 0.030) == "steer"
+
+
 def test_holds_alone_keep_the_first_angle(monkeypatch):
     w = watch(monkeypatch)
     for q in (0.0, 0.008, 0.016):
