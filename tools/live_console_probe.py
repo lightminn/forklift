@@ -2230,8 +2230,9 @@ async def explore_scenario(p: Probe, args):
         here["used"] |= {x[0] for x in scans_}
         here["tries"] += 1
         before = hand["job"] if hand["job"] is not None and not hand["job"].done() else None
+        here["path"] = path_now()
         here["job"] = hand["job"] = asyncio.get_running_loop().create_task(
-            match_hand(before, here, scans_, path_now()))
+            match_hand(before, here, scans_, here["path"]))
 
     async def wait_handoff():
         end_ = await watch_handoff()
@@ -2438,19 +2439,14 @@ async def explore_scenario(p: Probe, args):
             and hand["placed"] is hand["stand"] and restarts_of(p.state) == start_restarts):
         t_ref[0] = "placed"  # matched at this very stand, while the operator still held the truck
 
-    def placed_at(stand_):
-        """Still at the stand the drive's own look placed: what is seen from here is placed too, whatever the
-        handover's looks say."""
-        return t_ref[0] == "placed" and not off_stand(stand_, hand["placed"]["odom"])
-
-    def keep_placed():
-        """The stand the drive's look placed ends with the first motion seen or the first leg, back at the same odometry
-        or not (Codex r3, r4 P2). Before a leg the handover must then meet the start T after all, as from a stand
-        never matched; after one its look is one like any other."""
-        o_ = odom_of(p.state)
-        if t_ref[0] == "placed" and (rep["legs"] or not (p.state and p.standing(p.state)) or o_ is None
-                                     or off_stand(o_, hand["placed"]["odom"])):
+    def still_placed():
+        """Still at the stand the drive's own look placed: what is seen from here is placed too, whatever the handover's
+        looks say. The path driven says it, whenever it was driven and back at the same odometry or not (Codex r3-r5
+        P2). Off it before a leg, the handover must meet the start T after all, as from a stand never matched; after
+        one its look is one like any other."""
+        if t_ref[0] == "placed" and (rep["legs"] or path_now() - hand["placed"]["path"] > 0.02):
             t_ref[0] = "met" if rep["legs"] else "pending"
+        return t_ref[0] == "placed"
 
     async def look():
         # plan 6.2 (Codex PR-2a rounds 1-2): standing confirmed for 0.5 s (none within 10 s: no scans), then up to three
@@ -2465,7 +2461,6 @@ async def explore_scenario(p: Probe, args):
         while time.monotonic() < stop_by and p.closed_code is None:
             await p.teleop(0.0, 0.0, True)
             path_now()
-            keep_placed()
             if p.state and p.standing(p.state) and odom_of(p.state) is not None and pose_of(p.state) is not None:
                 if still_since is None:
                     still_since, seqs = time.monotonic(), set()
@@ -2492,7 +2487,6 @@ async def explore_scenario(p: Probe, args):
                 await p.teleop(0.0, 0.0, True)
                 if steer is not None:
                     steer.observe(p.state)
-                keep_placed()
                 if not (p.state and p.standing(p.state)):
                     still = False
                     break
@@ -2552,7 +2546,6 @@ async def explore_scenario(p: Probe, args):
                 await p.teleop(0.0, 0.0, True)
                 if steer is not None:
                     steer.observe(p.state)
-                keep_placed()
                 await asyncio.sleep(0.05)
             res = job.result() if job.done() else None
             o_now = odom_of(p.state)
@@ -2570,6 +2563,7 @@ async def explore_scenario(p: Probe, args):
                 rep["match_discarded"] = rep.get("match_discarded", 0) + 1
                 still = False
             else:
+                placed_here = still_placed()
                 if (res.status == "refused" and t_ref[0] == "pending"
                         and matcher().counts["refused"] + 1 >= T_REFERENCE_TRIES):
                     # the start T's reference never met at the handover (Codex PR-4c r2 P2-5, r3 P2-1): after this
@@ -2583,13 +2577,13 @@ async def explore_scenario(p: Probe, args):
                 if res.status == "accepted":
                     corr[0] = correction_of(from_site(res.rear, start_t), stand)
                     stand_pose = compose_(corr[0], stand)
-                    if t_ref[0] == "pending" or placed_at(stand):
+                    if t_ref[0] == "pending" or placed_here:
                         # M3 placed against the start T: the never-seen cells under the truck at the handover are
                         # taken where the match put it (Codex r2 P2-5)
                         ex.move_start(res.rear)
                 if res.status != "refused":
                     t_ref[0] = "met" if t_ref[0] is not None else None
-                free = res.status != "refused" or placed_at(stand)
+                free = res.status != "refused" or placed_here
                 match_rec = {"status": res.status, "reason": res.reason, "stamp_s": stand_stamp,
                              "believed_site": [round(v, 4) for v in believed],
                              "site": [round(v, 4) for v in to_site(stand_pose, start_t)],

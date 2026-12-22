@@ -1039,11 +1039,12 @@ def test_a_truck_already_matched_at_m3_explores_although_the_handovers_own_looks
     assert any(w["warning"] == "match_refused" for w in rep["warnings"])
 
 
-@pytest.mark.parametrize("back", [False, True])
-def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tries(monkeypatch, back):
+@pytest.mark.parametrize("back, when", [(False, 11.0), (True, 11.0), (True, 10.3)])
+def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tries(monkeypatch, back, when):
     """Codex r3 P2: 3 cm on from the stand the drive's look placed, nothing places what is seen here; refused looks took
     no scan and were no refusal of the start T's reference either, so the truck stood there for the whole budget.
-    ``back`` (r4 P2): 3 cm on and back while the first look gathers its scans is not that stand either."""
+    ``back`` (r4, r5 P2): 3 cm on and back while the first look gathers its scans, or before TELEOP is entered, is not
+    that stand either."""
     from forklift_core.survey import standing_match
 
     real, made = standing_match.StandingMatcher.look, []
@@ -1057,18 +1058,16 @@ def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tri
 
         def step(self, m):
             self.true, self.odom_rel = compose(self.true, (m, 0.0, 0.0)), compose(self.odom_rel, (m, 0.0, 0.0))
+            self.driven += abs(m)
 
         def advance(self, dt):
             super().advance(dt)
-            if self.holder == "explorer" and self.clock.t > 11.0 and not self.crept:
+            if self.holder == "explorer" and self.clock.t > when and not self.crept:
                 self.crept = True
                 self.step(0.03)
-                if back:  # seen moving once, then where it was
-                    self.v = 0.05
-                self._publish()
                 if back:
-                    self.v = 0.0
                     self.step(-0.03)
+                self._publish()
 
     def look(self, believed, scans, driven_m, commit=True):
         res = real(self, believed, scans, driven_m, commit=commit)
