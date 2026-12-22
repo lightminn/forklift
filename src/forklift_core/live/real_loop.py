@@ -4580,6 +4580,8 @@ class RealLoop:
         if self._axis is None:
             self._axis = {"h0": float(frame.lift_m), "q0": float(frame.steering[0]), "end_pending": False,
                           "seq": int(frame.seq) & 0xFFFF,
+                          "before": {f.seq for f in (self.book.confirmed, *self.book.frames)
+                                     if f is not None and f.seq != frame.seq},
                           "acting": [float(f.steering[0]) for f in (self.book.confirmed,)
                                      if f is not None and f.kind == "drive"]}
             # 6a-2b (design 2 (가)): the span the HIL judge reads, from the frame's own sample
@@ -4610,7 +4612,8 @@ class RealLoop:
             aim = float(named.steering[0])
             a["reach"] = (min(aim, *a.get("reach", (at,))), max(aim, *a.get("reach", (at,))))
         elif named is not None and named.kind in ("drive", *HOLDING_KINDS) and "reach" in a:
-            lo, hi = a["reach"] if named.kind == "drive" else a.pop("reach")  # only a hold taken closes it
+            # a frame written before the wait's first hold: that hold is not taken yet
+            lo, hi = a["reach"] if named.seq in a.get("before", ()) else a.pop("reach")
             aim = min(max(float(named.steering[0]), lo), hi)
         lo, hi = min(at, aim, *before), max(at, aim, *before)
         a["at"], a["aim"] = min(max(float(state.steering_rad), lo), hi), aim
