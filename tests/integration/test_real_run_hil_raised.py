@@ -26,6 +26,7 @@ pytest.importorskip("websockets")
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
+import rt_evidence  # noqa: E402
 from test_real_run_hil import Runner, events, explained, mcu_model, start_s10  # noqa: E402,F401
 from test_real_run_hil_transport import (  # noqa: E402
     FULL_DURATION_S, args_for, closed_record, record_status, session, stage_of_frames, transport_story)
@@ -66,7 +67,8 @@ def answer_all(c, run, state, timeout_s):
         if op is not None and op["serial"] not in seen:
             seen.add(op["serial"])
             try:
-                r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+                r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                          verdict=rt_evidence.looked_at(run.out / "axis.log", op))
             except AssertionError:
                 if run.proc.poll() is not None:
                     return asked

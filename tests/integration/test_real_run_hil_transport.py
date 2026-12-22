@@ -179,9 +179,10 @@ def args_for(state: Path) -> list:
 
 
 def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
-    """Every operator request answered ``confirm`` until the runner process ends by itself (``mission_done`` through
-    the closing -- whose ticks publish no status, so the console's LATCHED may never be seen; Codex round 23 P2) or
-    the permit latches; the kinds answered. A mission that ended without ever driving fails at once."""
+    """Every operator request answered as the model's forks stand (``rt_evidence.looked_at``) until the runner process
+    ends by itself (``mission_done`` through the closing -- whose ticks publish no status, so the console's LATCHED may
+    never be seen; Codex round 23 P2) or the permit latches; the kinds answered. A mission that ended without ever
+    driving fails at once."""
     answered, seen = [], set()
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
@@ -195,7 +196,8 @@ def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
         if op is not None and op["serial"] not in seen:
             seen.add(op["serial"])
             try:
-                r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+                r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                          verdict=rt_evidence.looked_at(run.out / "axis.log", op))
             except AssertionError:
                 if run.proc.poll() is not None:
                     return answered  # the run ended while asking

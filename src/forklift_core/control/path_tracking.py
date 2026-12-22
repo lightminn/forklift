@@ -408,20 +408,21 @@ class RearAxlePathTracker:
             return tolerance
         return min(cfg.cusp_brake_window_m, tolerance)
 
-    def release_cusp(self, stopped: bool) -> bool:
+    def release_cusp(self, stopped: bool, within_m: float | None = None) -> bool:
         """Start the next leg from the measured pose at a cusp the tracker would not accept.
 
         Only when the current leg ends at a cusp, its remaining length is within the leg end's
         brake window, the tracker has neither failed nor arrived, and ``stopped`` (the caller's
         stop decision with a zero command applied). The leg switch is update()'s own; the
-        requested-speed slew restarts from zero. Returns whether it released.
+        requested-speed slew restarts from zero. ``within_m``: the caller's own bound on the remaining
+        length in place of the window (a real truck standing just before it). Returns whether it released.
         """
         if (
             not stopped
             or self._failed
             or self._arrived
             or self._leg_ends[self._leg] == len(self._poses) - 1
-            or self.leg_remaining_m() > self.leg_end_window_m()
+            or self.leg_remaining_m() > (self.leg_end_window_m() if within_m is None else within_m)
         ):
             return False
         self._advance_leg("release")

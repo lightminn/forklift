@@ -58,6 +58,31 @@ def axis_lines(path: Path) -> list[list[str]]:
     return rows
 
 
+OFF_SURFACE_M = 0.012  # the model's forks this far over the floor or the support: the bundled pallet is off it
+
+
+def looked_at(axis: Path, op: dict) -> str:
+    """The person's answer from where the model's forks really are, never the run's own count: a pallet that is not off
+    what it was picked from (``lifted``), or not down on what it is put on (``settled``; HIL 1166799: the forks 12 cm up,
+    answered yes), is a ``reject``. Any other question is a ``confirm``. ``axis``: the log of the model that runs now."""
+    if op["kind"] not in ("lifted", "settled"):
+        return "confirm"
+    asked, end = time.monotonic_ns(), time.monotonic() + 5.0
+    while True:
+        with open(axis, "rb") as f:
+            first = f.readline().split()
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4096))
+            last = f.read().split(b"\n")[-2].split()  # the last whole line
+        if int(last[7]) >= asked:  # its own host clock: the model writes its rows in blocks
+            break
+        assert time.monotonic() < end, f"the model's axis log stands still at {last}"
+        time.sleep(0.02)
+    surface = float(op.get("pick_surface_m" if op["kind"] == "lifted" else "drop_surface_m") or 0.0)
+    off = float(last[3]) - float(first[3]) > surface + OFF_SURFACE_M
+    return "confirm" if off == (op["kind"] == "lifted") else "reject"
+
+
 def retry(kind: str, *, final: bool, **fields) -> None:
     """One spoiled attempt. ``final`` marks the last allowed attempt (no retry follows it: the test then fails), so a
     run's retries are the lines with ``final`` false. Call it outside a timed window: the write takes time."""

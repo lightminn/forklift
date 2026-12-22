@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -1850,6 +1851,9 @@ T_REFERENCE_TRIES = 3
 EXPLORE_MATCH_RANGE_M = 14.0  # how far the survey's standing looks match (the map still marks to 8 m)
 HAND_LOOK_EVERY_M = 0.5  # the operator's drive to M3: a stand this far from the last matched one is matched too
 HAND_LOOK_TRIES = 3  # looks from one of those stands
+# the start T's look: three scans draw a wide room's far walls too thinly to match against (the truck, 2026-12-22 auto1:
+# M1-M3 all refused on a reference of three, taken on one of ten); the 2 s stand holds about 24
+START_LOOK_SCANS = 15
 
 
 def leg_outcome(leg_end, off_m: float, best_m: float, *, blocked_retreat: bool = False) -> str:
@@ -1931,6 +1935,16 @@ def place_rel(rel, rear) -> list:
     c, s_ = math.cos(rear[2]), math.sin(rear[2])
     return [(rear[0] + u * c - v * s_, rear[1] + u * s_ + v * c, length, width, rear[2] + yaw)
             for u, v, length, width, yaw in rel]
+
+
+def explorer_status(args, state: str, **fields) -> None:
+    """One JSON line of how far the explorer is, for the bridge that started it (tools/explorer_child.py); nothing
+    without ``--status-fd``, and a bridge that is gone stops nothing here."""
+    fd = getattr(args, "status_fd", None)
+    if fd is None:
+        return
+    with contextlib.suppress(OSError):
+        os.write(fd, (json.dumps({"explorer": state, **fields}) + "\n").encode())
 
 
 async def explore_scenario(p: Probe, args):
@@ -2166,7 +2180,12 @@ async def explore_scenario(p: Probe, args):
             if not (isinstance(z, list) and len(z) == 4 and z[0] < z[1] and z[2] < z[3]):
                 return None, None, "survey_without_zone"  # the site record's zone is the explorer's (r1 P1-2)
             if sv.get("state") == "ready":
+                if not seen_ready:
+                    explorer_status(args, "attached")
                 seen_ready = True
+                for kept in (getattr(p, "states", None), getattr(p, "frames", None)):
+                    if kept:
+                        del kept[:-600]  # started with the console it may wait here for hours
             elif sv.get("state") == "started":
                 if not seen_ready:
                     return None, None, "survey_started_before_explorer"
@@ -2258,7 +2277,7 @@ async def explore_scenario(p: Probe, args):
         return end_
 
     async def watch_handoff():
-        """Plan 6.3-2: every mark in, the lease given up by the page ([자동 탐사]) and the truck standing -- then the
+        """Plan 6.3-2: every mark in or none, the lease given up by the page ([자동 탐사]) and the truck standing -- then the
         lease is the explorer's. The survey ended meanwhile, or the time is up: no handover."""
         stop_by = time.monotonic() + args.explore_handoff_wait_s
         while p.closed_code is None and time.monotonic() < stop_by:
@@ -2272,7 +2291,9 @@ async def explore_scenario(p: Probe, args):
             free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
             # the drive's looks are answered before the lease is asked: the handover's place rests on them
             matching = hand["job"] is not None and not hand["job"].done()
-            if ids and set(ids) <= set(sv.get("marked") or []) and free and not matching and p.standing(p.state):
+            # the marks only measure the map against the tape: all of them, or none (the survey then starts at the T)
+            marked_ = set(sv.get("marked") or [])
+            if (not marked_ or set(ids) <= marked_) and free and not matching and p.standing(p.state):
                 # the arbiter checks the handover again at the grant (r2 P1): this state may be stale by then
                 lease_ = await p.request("lease_request", handoff="explore", explore_pose=explore_pose)
                 if lease_ is not None and lease_.get("t") == "ack":
@@ -2313,7 +2334,7 @@ async def explore_scenario(p: Probe, args):
                 # the standing-look match's first reference at the start T itself, from the scans the observer took
                 # while the truck stood there (Codex PR-4c plan r1 P2-5: a reference begun at M3 would keep the T -> M3
                 # drift in the whole map, the zone and the way home); none, and M3 begins it (a warning)
-                t_scans = stand_scans(start_t, start_window[0])
+                t_scans = stand_scans(start_t, start_window[0], limit=START_LOOK_SCANS)
                 res = matcher().look((0.0, 0.0, 0.0), [x[1:] for x in t_scans], path_now()) if t_scans else None
                 rep["t_reference"] = None if res is None else {
                     "scans": [x[0] for x in t_scans], "status": res.status, "reason": res.reason, **res.stats}
@@ -2321,7 +2342,10 @@ async def explore_scenario(p: Probe, args):
                     rep["t_reference"] = None
                     rep["warnings"].append({"warning": "no_t_reference", "at": "start_t",
                                             "reason": "no_scans" if res is None else res.reason})
+            explorer_status(args, "waiting")
             end = await wait_handoff()
+            if end is None:
+                explorer_status(args, "driving")
         limits = (p.state or {}).get("limits") or {}
     else:
         odoms, until = [], time.monotonic() + 2.0
@@ -2420,6 +2444,10 @@ async def explore_scenario(p: Probe, args):
         rep["teleop"] = entered
         if not entered or entered.get("t") != "ack":
             end = "teleop_refused"
+            if handoff and p.closed_code is not None:
+                end = "closed"
+            elif handoff and (entered or {}).get("reason") in ("stopped_locked", "no_lease"):
+                end = "left_teleop"  # a STOP, or the lease taken back, before it could start
         else:
             arm = await p.request("arm")
             p.arm_gen = (arm or {}).get("arm_gen", 0)
@@ -2449,6 +2477,12 @@ async def explore_scenario(p: Probe, args):
             return True
         holder, mine = (s.get("lease") or {}).get("holder"), getattr(p, "client_id", None)
         return holder is not None and (mine is None or holder == mine)
+
+    def taken_back():
+        """The real survey's STOP, or its lease gone: the explorer is through and gives the truck back at once. (The
+        sim's explorer asks for a lost lease again and drives on.)"""
+        return handoff and not in_control(p.state)
+
     # the start T's reference: pending until a look at the handover meets it (or it is given up there)
     t_ref = ["pending" if (rep.get("t_reference") or {}).get("status") == "first" else None]
     if (t_ref[0] == "pending" and "handover_site" in rep and hand["placed"] is not None
@@ -2631,6 +2665,8 @@ async def explore_scenario(p: Probe, args):
                              "origin_off": [round(v, 4) for v in origin_off] if skipped["origin"] else None,
                              "stamp_s": stand_stamp, "site": None if stand_pose is None or not still
                              else [round(v, 4) for v in to_site(stand_pose, start_t)], "match": match_rec})
+        if halt[0] is None and taken_back():
+            halt[0] = "left_teleop"
         # a refused look's scans count no evidence toward min_scans, but they were taken: the explorer decides on
         return counted if free else len(used)
 
@@ -2638,11 +2674,21 @@ async def explore_scenario(p: Probe, args):
         # in its own process: in a thread here it held this loop, and with it the lease, up to 0.5 s at a time
         async def held_at_zero(fn):
             job = asyncio.get_running_loop().run_in_executor(None, fn)
-            while not job.done() and p.closed_code is None:
-                await p.teleop(0.0, 0.0, True)
-                if steer is not None:
-                    steer.observe(p.state)
-                await asyncio.sleep(0.05)
+            try:
+                while not job.done() and p.closed_code is None:
+                    await p.teleop(0.0, 0.0, True)
+                    if steer is not None:
+                        steer.observe(p.state)
+                    await asyncio.sleep(0.05)
+                    if taken_back():  # nobody waits for this plan any more
+                        if apart.process.is_alive():
+                            apart.close()  # its thread ends (Lost) with the process
+                            with contextlib.suppress(Exception):
+                                await job
+                        return None  # (planning in this process: its thread runs out by itself, its answer dropped)
+            except BaseException:  # SIGTERM too: the loop's end waits for the thread, the thread for this process
+                apart.close()
+                raise
             return job.result() if job.done() else None
 
         if apart.process.is_alive():
@@ -2652,6 +2698,8 @@ async def explore_scenario(p: Probe, args):
                 rep["warnings"].append({"warning": "decide_process_lost", "reason": str(exc)})
                 print(f"probe: {exc}: the planning goes on in this process and may lose the lease on a slow computer",
                       file=sys.stderr, flush=True)
+                if taken_back():
+                    return None
         return await held_at_zero(lambda: ex.decide(rear, elapsed, driven))
 
     if end is None:
@@ -2685,11 +2733,14 @@ async def explore_scenario(p: Probe, args):
                 end = "no_odometry_pose"
                 break
             d = await decide(rear, time.monotonic() - t0, driven)
-            if d is None:
+            if d is None and p.closed_code is not None:
                 end = "closed"
                 break
             if restarted(p.state):  # the odometry restarted while it decided: its answer is on the old origin (r2)
                 end = "odometry_restart"
+                break
+            if d is None or taken_back():
+                end = "left_teleop"
                 break
             if d.kind == "done":
                 break
@@ -2763,6 +2814,9 @@ async def explore_scenario(p: Probe, args):
                 if restarted(p.state):
                     leg_end = "odometry_restart"
                     break
+                if not driver.departed and taken_back():
+                    leg_end = "left_teleop"  # the driver waits for TELEOP before it departs: a STOP then is no wait
+                    break
                 track_odom(p.state)
                 believes(p.state)
                 if (permit_region_rel(p.state, (0.0, 0.0, 0.0)) and driver.replan_request is None
@@ -2829,6 +2883,8 @@ async def explore_scenario(p: Probe, args):
                     p.arm_gen, driver.arm_gen = driver.arm_gen, None
                 if command is not None:
                     await p.teleop(*(command if steer is None else steer.command(p.state, *command, time.monotonic())), True)
+            if leg_end is None:
+                leg_end = "closed"  # the loop ends by itself only with the connection
             # the permit's hold the leg stopped on (PR-4d): its last state on occupied cells, within the stall's last
             # seconds -- an older block that cleared before an unrelated tracker failure is not it (r1 P2-2)
             stop_block = held_block[0] if held_block[0] is not None and time.monotonic() - held_block[0][0] <= max(
@@ -2895,6 +2951,8 @@ async def explore_scenario(p: Probe, args):
                                                          "held": ex.hold_region(place_rel(region, then_), now_)}
         rep["summary"] = ex.summary()
         apart.close()
+        if end is None and ex.end is None:
+            end = "closed"
     rep["end"] = end or ex.end
     if explore_pose == "match" and (not handoff or p.lease_id is not None or "handover_site" in rep):
         # the truck may say it is home by its odometry alone: told on this terminal, in the report and on the page's
@@ -2918,6 +2976,11 @@ async def explore_scenario(p: Probe, args):
         # plan 6.3-3: the operator takes the truck back ([조종 권한]), checks the T and presses [조사 끝]
         rep["lease_release"] = await p.request("lease_release", **({"explore_end": rep["position"]}
                                                                     if "position" in rep else {}))
+    # the lease alone says who has the truck: a STOP refuses the PAUSED (stopped_locked), and a lease that ran out is not
+    # the explorer's to give back
+    let_go = rep.get("lease_release") or {}
+    explorer_status(args, "ended", end=str(rep["end"]), **({} if not (handoff and p.lease_id is not None) else {
+        "handed_back": let_go.get("t") == "ack" or let_go.get("reason") == "no_lease"}))
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")
         p.report["session_end"] = await p.request_until_standing("session_end")
@@ -3803,6 +3866,8 @@ def main():
                          "gave it up ([자동 탐사]) and given back at the end; the operator ends the survey")
     ap.add_argument("--explore-handoff-wait-s", type=float, default=3600.0,
                     help="--explore-handoff: the longest wait for the start and for the handover (wall s)")
+    ap.add_argument("--status-fd", type=int, default=None,
+                    help="explore scenario: how far it is, one JSON line a step on this fd (tools/explorer_child.py)")
     ap.add_argument("--explore-inset-per-m", type=float, default=0.0,
                     help="the odometry guard: the zone inset grown per metre driven (PR-4b; 0 = off)")
     ap.add_argument("--explore-inset-max-m", type=float, default=0.3,

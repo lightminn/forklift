@@ -130,6 +130,7 @@ KNOWN = {
         "layer_latency_exceeded",  # the layer latency budget's watchdog held over its limit (plan 2026-11-11)
         # sim-to-real 4d-2b-1: the real truck's lift/lower motion stage and its operator's rejects
         "Lift did not reach its position", "Pallet was not lifted (operator)",
+        "SLAM position too old: the lift was held for it",  # lead 2026-12-23
         "Pallet did not settle onto destination floor (operator)",
         "The truck did not stand after the withdraw",  # the real raised drop
         "The pallet is not over its support (operator)",

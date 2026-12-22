@@ -171,6 +171,9 @@ class Layer:
     def watchdog(self, now):
         return None
 
+    def next_leg_blocked(self, way, **k):
+        return None
+
 
 class FreshMcu(FakeMcu):
     """The shared fake MCU, with the firmware's COMMAND_FRESH (a DRIVE's validity not yet run out while armed) and a
@@ -641,7 +644,10 @@ class Rig:
             # the full transport (transport plan PR-a): the operator confirms each request as it comes
             if not self.asked or self.asked[-1] != (request["kind"], request["serial"]):
                 self.asked.append((request["kind"], request["serial"]))
-            return request["serial"], "confirm"
+            # they look at the forks, not at the estimate: a pallet still off the floor is not put down
+            floor = float(request.get("drop_surface_m") or request.get("pick_surface_m") or 0.0) + 0.012
+            wrong = {"settled": self.mcu.lift > floor, "lifted": self.mcu.lift <= floor}.get(request["kind"], False)
+            return request["serial"], "reject" if wrong else "confirm"
         return self.answers.pop(0) if self.answers else None
 
     # --- driving --------------------------------------------------------------------------------------------------

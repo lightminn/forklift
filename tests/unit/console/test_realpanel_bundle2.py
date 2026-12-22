@@ -147,3 +147,18 @@ console.log(JSON.stringify(P.preconditionRows({{preconditions: {{passed: [], run
     assert not any("undefined" in t or "공칭값" in t or "_" in t for t in text), text
     assert "3.4 cm" in text[0] and "4.1 cm" in text[0]
     assert "첫 승강" in text[3] and "포크" in text[3]
+
+
+def test_a_lowering_that_ended_early_says_how_far_is_left_and_asks_once_more(tmp_path):
+    """lead 2026-12-23 (HIL 1166799): the count had 13 cm left when the settled question came."""
+    def st(kind="settled", h=0.1327, **req):
+        return {"operator_request": {"kind": kind, "serial": 2, **req}, "lift_estimate": None if h is None else {"height_m": h}}
+
+    cases = [st(), st(h=0.02), st(h=0.0), st(h=None), st("withdrawn"), st(h=0.15, drop_surface_m=0.13)]
+    script = tmp_path / "s.mjs"
+    script.write_text(f'''import * as P from "file://{ROOT / "console/web/js/realpanel.js"}";
+console.log(JSON.stringify({json.dumps(cases)}.map((s) => [P.requestText(s), P.askAgainText(s)])));''')
+    got = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    assert [("추정" in t, a is not None) for t, a in got] == [
+        (True, True), (True, False), (False, False), (False, False), (False, False), (True, False)], got
+    assert "추정 13 cm 남음" in got[0][0] and "13 cm" in got[0][1] and "추정 2 cm 남음" in got[5][0]

@@ -488,7 +488,27 @@ const REQUEST_TEXT = {
   withdrawn: "포크가 팔레트에서 완전히 빠졌는지 확인",
   overhang: "팔레트가 받침 밖으로 나갑니다 · 그대로 내려도 되는지 확인",
 };
+// A lift without its encoder that ended its lowering early (HIL 1166799): how far above the put-down surface the count
+// still has the forks while ``settled`` is asked; null with an encoder or for another question.
+export function settledLeft(status) {
+  const req = status?.operator_request;
+  const h = status?.lift_estimate?.height_m;
+  if (req?.kind !== "settled" || !Number.isFinite(h)) return null;
+  return h - (Number(req.drop_surface_m) || 0);
+}
+export const LEFT_ASK_AGAIN_M = 0.03; // lead 2026-12-23: over this a first "confirm" asks once more, never refuses
+export function askAgainText(status) {
+  const left = settledLeft(status);
+  return left !== null && left > LEFT_ASK_AGAIN_M
+    ? `아직 약 ${Math.round(left * 100)} cm 떠 있는 것으로 셉니다 · 포크와 팔레트를 다시 보고, 다 내려왔으면 확인을 한 번 더 누르세요` : null;
+}
+
 export function requestText(status) {
+  const left = settledLeft(status);
+  return requestLine(status) + (left !== null && left >= 0.01 ? ` · 추정 ${Math.round(left * 100)} cm 남음` : "");
+}
+
+function requestLine(status) {
   const req = status && status.operator_request;
   if (!req || !req.kind) return "";
   const text = REQUEST_TEXT[req.kind];

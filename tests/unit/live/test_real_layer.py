@@ -895,3 +895,19 @@ def test_the_layer_gathers_the_valid_share_at_acceptance_and_summarises_on_reque
     assert s["accepted"] == 5 and s["sparse"] == 5 and s["refused"] == {"empty_scan": 1}
     assert s["longest_sparse"]["scans"] == 3 and s["below_min_share"] == 1.0
     assert s["fraction"]["p50"] == rl.slam_fraction(wall(1.0, valid=sparse))
+
+
+def test_a_next_leg_from_a_stand_is_asked_without_touching_the_permission():
+    lay = layer()
+    way = np.column_stack((np.linspace(0.0, 1.0, 51), np.zeros(51), np.zeros(51)))
+    how = dict(current_pose=(0.0, 0.0, 0.0), direction=1, loaded=False, speed_mps=0.15)
+    assert lay.next_leg_blocked(way, **how) == "no_snapshot"
+    for k in range(3):  # a wall 1.2 m ahead
+        lay.add_scan(wall(1.0 + 0.1 * k, x=1.2), 1.0 + 0.1 * k)
+        ask(lay, 1.05 + 0.1 * k)
+        lay.worker.step()
+        lay.install_ready(1.12 + 0.1 * k)
+    before = lay.permission.path_check
+    assert lay.next_leg_blocked(way, **how) == "occupied"
+    assert lay.next_leg_blocked(way[:11], **how) in (None, "unknown")  # 0.2 m on: clear of the wall
+    assert lay.permission.path_check is before
