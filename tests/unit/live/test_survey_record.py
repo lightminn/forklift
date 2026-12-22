@@ -689,3 +689,21 @@ def test_a_failure_after_the_record_opened_gives_back_the_survey_socket(tmp_path
     monkeypatch.undo()
     assert not sock_path.exists() and sr.holder(sock_path) is None
     assert sinks and all(s.closed for s in sinks)
+
+
+@pytest.mark.parametrize("ended", (False, True))
+def test_a_record_whose_console_was_killed_is_not_complete(tmp_path, site, ended):
+    """The console hub ends a stuck console by force: no close, no footer, no ``.ok`` -- never built into a map, with
+    [조사 끝] pressed or not."""
+    rec = _open(tmp_path, site)
+    rec.request("survey_start", 1)
+    rec.put_state(Sample(2, None), read_ns=None, conn=1, delay_bound_s=0.0)
+    if ended:
+        rec.request("survey_end", 3)
+    copy = tmp_path / "killed"
+    copy.mkdir()
+    for f in rec.folder.iterdir():  # what a SIGKILL leaves on disk
+        if f.is_file():
+            (copy / f.name).write_bytes(f.read_bytes())
+    assert sv.survey_complete(copy / "survey.jsonl") is None
+    rec.close(9)

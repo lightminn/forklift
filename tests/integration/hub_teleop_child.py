@@ -16,7 +16,31 @@ import teleop_bridge as tb  # noqa: E402
 from test_teleop_bridge import Model, PtyDevice  # noqa: E402
 
 
+def hang_once(flag: Path, after_s: float) -> None:
+    """The main loop stops for good ``after_s`` after its first cycle, waiting for a lock its own thread holds (the truck,
+    2026-12-22 23:13) -- in the first child only: ``flag`` is written."""
+    import threading
+    import time
+
+    if flag.exists():
+        return
+    cycle, first = tb.Bridge.cycle, []
+
+    def stuck(self, now_ns):
+        first.append(now_ns) if not first else None
+        if now_ns - first[0] > after_s * 1e9:
+            flag.write_text(str(time.time()))
+            lock = threading.Lock()
+            lock.acquire()
+            lock.acquire()
+        return cycle(self, now_ns)
+
+    tb.Bridge.cycle = stuck
+
+
 def main() -> int:
+    if os.environ.get("HUB_HANG_FLAG"):
+        hang_once(Path(os.environ["HUB_HANG_FLAG"]), 3.0)
     model = Model(Path(os.environ["HUB_MCU_MODEL"]))
     try:
         dev = PtyDevice(model.master)

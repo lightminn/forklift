@@ -380,3 +380,23 @@ def test_a_report_with_an_infinite_zone_is_refused_and_published_without_it(tmp_
     r = dmf.judge_build(folder, 1, fx.read_bundle)
     assert not r["drivable"] and "zone_unreadable" in [x["what"] for x in r["refusals"]] and r["zone"] is None
     json.dumps(r, allow_nan=False)
+
+
+def test_a_survey_console_that_stuck_says_its_record_is_lost(tmp_path, monkeypatch):
+    for name, v in (("STUCK_AGE_S", 0.3), ("STUCK_KILL_S", 0.1), ("STUCK_STOP_S", 0.5)):
+        monkeypatch.setattr(ch, name, v)
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle, stuck_poll_s=0.1,
+                       env={"FAKE_SURVEY_RECORD": str(cfg.bundle_root / "room_s1" / "survey.jsonl"),
+                            "FAKE_CHILD": "loop=1.0"}) as r:
+            survey_folder(cfg, ended=False)
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            r.set_child("loop")
+            await until(lambda: r.hub.stuck_restart is not None)
+            assert r.hub.stuck_restart["survey_lost"] is True
+            await until(lambda: r.hub.child is not None and r.hub.child.listening)
+            assert (await wait_args(r.hub))[:2] == ["--survey", "room"]  # the same mode again
+
+    run(go())

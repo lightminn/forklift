@@ -514,3 +514,91 @@ def test_a_switch_away_from_a_child_already_gone_terms_its_group(tmp_path):
             stop = await r.hub._stop_child(c)
             assert time.monotonic() - t0 < 5.0 and not stop["killed"] and not ch.group_alive(c.pid)
     run(go())
+
+
+# --- a child whose main loop stopped turning (2026-12-22, the truck) ---------------------------------------------------
+
+async def until(cond, timeout_s=20.0, what="timed out"):
+    end = time.monotonic() + timeout_s
+    while not cond():
+        assert time.monotonic() < end, what
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("opts", ("loop=0.5,ignore_term", "loop,silent=1"))
+def test_a_stuck_console_is_shown_ended_and_started_again(tmp_path, monkeypatch, capfd, opts):
+    monkeypatch.setattr(ch, "STUCK_AGE_S", 0.6)
+    monkeypatch.setattr(ch, "STUCK_SILENT_S", 1.0)
+    monkeypatch.setattr(ch, "STUCK_KILL_S", 0.5)
+    monkeypatch.setattr(ch, "STUCK_STOP_S", 0.5)
+
+    async def go():
+        async with Rig(tmp_path, stuck_poll_s=0.1) as r:
+            r.set_child(opts)
+            assert (await r.hub.switch("teleop"))[0]
+            pid = r.hub.child.pid
+            r.set_child("loop")
+            await until(lambda: r.hub.child is not None and r.hub.child.stuck is not None)
+            seen = r.hub.status()["child"]
+            assert seen["pid"] == pid and seen["stuck"]["age_s"] > 0.5
+            await until(lambda: r.hub.child is not None and r.hub.child.pid != pid and r.hub.child.listening)
+            st = r.hub.status()
+            assert st["last_stop"]["killed"] and "강제로 끔" in st["last_stop"]["warning"]
+            assert st["stuck_restart"]["mode"] == "teleop" and not st["stuck_restart"]["survey_lost"]
+            await asyncio.sleep(1.5)
+            assert r.hub.child.stuck is None and r.hub.status()["child"]["pid"] == st["child"]["pid"]
+            assert (await r.hub.switch("bench"))[0]  # a mode chosen: the notice goes
+            assert r.hub.status()["stuck_restart"] is None
+    run(go())
+    out = capfd.readouterr().out
+    assert "fake_hub_child.py" in out and '{"mode": "ARMED"}' in out  # the stacks and the last board state
+
+
+def test_a_loop_that_turns_again_in_time_is_left_alone_and_one_without_a_word_is_never_judged(tmp_path, monkeypatch):
+    monkeypatch.setattr(ch, "STUCK_AGE_S", 0.3)
+    monkeypatch.setattr(ch, "STUCK_KILL_S", 5.0)
+
+    async def go():
+        async with Rig(tmp_path, stuck_poll_s=0.1) as r:
+            r.set_child("loop=0.5,loop_back=1.5")
+            assert (await r.hub.switch("teleop"))[0]
+            pid = r.hub.child.pid
+            await until(lambda: r.hub.child.stuck is not None)
+            await until(lambda: r.hub.child.stuck is None)
+            await asyncio.sleep(0.5)
+            assert r.hub.child.pid == pid and r.hub.stuck_restart is None
+            r.set_child("")
+            assert (await r.hub.switch("bench"))[0]
+            await asyncio.sleep(1.0)
+            assert r.hub.child.stuck is None and r.hub.child.proc.returncode is None
+    run(go())
+
+
+def test_a_switch_away_from_a_stuck_console_does_not_wait_for_the_modes_stop_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(ch, "STUCK_AGE_S", 0.3)
+    monkeypatch.setattr(ch, "STUCK_KILL_S", 60.0)
+    monkeypatch.setattr(ch, "STUCK_STOP_S", 0.5)
+
+    async def go():
+        async with Rig(tmp_path, stuck_poll_s=0.1, stop_limits={m: 30.0 for m in ch.MODES}) as r:
+            r.set_child("loop=0.3,ignore_term")
+            assert (await r.hub.switch("teleop"))[0]
+            await until(lambda: r.hub.child.stuck is not None)
+            r.set_child("")
+            t0 = time.monotonic()
+            assert (await r.hub.switch("bench"))[0]
+            assert time.monotonic() - t0 < 10.0 and r.hub.last_stop["killed"]
+    run(go())
+
+
+def test_consoles_that_stick_again_and_again_end_at_the_restart_limit(tmp_path, monkeypatch):
+    for name, v in (("STUCK_AGE_S", 0.2), ("STUCK_KILL_S", 0.1), ("STUCK_STOP_S", 0.2), ("RESTART_BURST", 2)):
+        monkeypatch.setattr(ch, name, v)
+
+    async def go():
+        async with Rig(tmp_path, stuck_poll_s=0.05) as r:
+            r.set_child("loop=0.2")
+            assert (await r.hub.switch("teleop"))[0]
+            await until(lambda: (r.hub.failed or {}).get("step") == "restart_limit", 40)
+            assert r.hub.child is None and r.hub.switching is None
+    run(go())
