@@ -119,7 +119,8 @@ class Site:
     """A valid temporary operating site (plan 6.1): configs measured, lidar.yaml first, the survey and registry bound
     to it, the S10 precondition record bound to the board this test gives."""
 
-    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True, bounds=None):
+    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True, bounds=None,
+                 pallet=None, pallet_size=(0.6, 0.4)):
         self.root = root
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
@@ -149,8 +150,9 @@ class Site:
         bundles.mkdir()
         folder, self.map_id = _bundle(bundles)
         s10a = yaml.safe_load((REAL / "s10a.yaml").read_text())
-        s10a.update(map_id=self.map_id, check_pallet_pose=PALLET, start_rear=[0.0, 0.0, 0.0])
-        s10a["pallet"].update(depth_m=0.6, width_m=0.4, surface_m=0.0)
+        self.pallet = list(PALLET if pallet is None else pallet)
+        s10a.update(map_id=self.map_id, check_pallet_pose=self.pallet, start_rear=[0.0, 0.0, 0.0])
+        s10a["pallet"].update(depth_m=float(pallet_size[0]), width_m=float(pallet_size[1]), surface_m=0.0)
         s10a["destination"].update(surface_m=0.0)
         if bounds is not None:
             s10a["bounds"] = list(bounds)
@@ -226,7 +228,7 @@ class Site:
             "port_review": {},
             "scan_load": {"lidar_sha256": f.lidar_sha256, "scan_image": mr.FACTS["image_id"]},
             "scan_coverage": {"lidar_sha256": f.lidar_sha256, "start_rear": list(f.s10a.start_rear),
-                              "check_pallet_pose": list(f.s10a.check_pallet_pose or PALLET), "corridor_half_width_m": 0.10,
+                              "check_pallet_pose": list(f.s10a.check_pallet_pose or self.pallet), "corridor_half_width_m": 0.10,
                               "map_id": f.s10a.map_id, "inserted_offset_m": f.inserted_offset_m},
             "s10_speed": {"approved_max_speed_mps": 0.15, "tested_speed_mps": 0.15, "approved_cases": ["A"]},
             "start_taped": {"start_rear": list(f.s10a.start_rear)},
@@ -274,21 +276,26 @@ class ScanProducer(threading.Thread):
     corridor at 10 Hz on the run's datagram socket, a new scan id and first-sample time each revolution. ``cut()``
     stops sending (the run sees a receive gap). Bundle 5a: the next ``sparse_next`` frames carry four beams in five as
     no return (NaN); ``mode`` "empty" makes every beam NaN; the next ``long_next`` frames span 0.2 s (longer than
-    lidar.yaml's 0.12 s period, a defect of that frame alone). ``last_valid_ns``: the newest frame sent not empty;
+    lidar.yaml's 0.12 s period, a defect of that frame alone). ``behind_m``: something flat that far behind the LiDAR
+    (its 0 deg points to the rear, lidar.yaml), 20 degrees to each side. ``behind_unseen``: no return from the 60
+    degrees to each side of straight behind (``ranges`` "nr1", the operating driver's: +inf; without it: NaN). ``last_valid_ns``: the newest frame sent not empty;
     ``first_empty_ns``: the first frame sent empty."""
 
-    def __init__(self, path, *, n=800, range_m=8.0, hz=10.0):
+    def __init__(self, path, *, n=800, range_m=8.0, hz=10.0, ranges=None):
         super().__init__(daemon=True)
         ra = mr._adapter()  # noqa: SLF001 -- the record maker's import of the ROS adapter module
         self.ra, self.path, self.n, self.range_m, self.period = ra, str(path), n, float(range_m), 1.0 / hz
         self.stream = ra.SdkStream(RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
         self.start_id = "fedcba9876543210"
         self.stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": self.start_id,
-                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")}}))
+                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")},
+                                        **({} if ranges is None else {"ranges": ranges})}))
+        self.no_return = np.inf if ranges == "nr1" else np.nan
         self._halt, self._cut = threading.Event(), threading.Event()
         self.sent, self.cut_ns = 0, None
         self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None
         self.first_empty_ns = None
+        self.behind_m, self.behind_unseen = None, False
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
     def cut(self):
@@ -306,6 +313,12 @@ class ScanProducer(threading.Thread):
             r[:] = np.nan
         elif self.sparse_next > 0:
             r[np.arange(self.n) % 5 != 0] = np.nan
+        if self.behind_m is not None and not empty_:
+            a = -math.pi + 2 * math.pi / self.n * np.arange(self.n)
+            near = np.abs(a) <= math.radians(20.0)
+            r[near] = float(self.behind_m) / np.cos(a[near])
+        if self.behind_unseen and not empty_:
+            r[np.abs(-math.pi + 2 * math.pi / self.n * np.arange(self.n)) <= math.radians(60.0)] = self.no_return
         return list(r)
 
     def run(self):
@@ -360,7 +373,7 @@ class Operating:
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
                  product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
-                 recovery_state=None, raised_drop=False):
+                 recovery_state=None, raised_drop=False, scan_ranges=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.logs = rt_evidence.memory_folder(tmp_path)  # in memory while it runs; close() brings them to tmp_path
@@ -374,7 +387,7 @@ class Operating:
         self._slave = slave
         self.bridge = FakeBridge(tmp_path / "slam.sock", map_id=site.map_id, laser=site.laser)
         self.bridge.start()
-        self.scan = ScanProducer(tmp_path / "scan.sock")
+        self.scan = ScanProducer(tmp_path / "scan.sock", ranges=scan_ranges)
         self.scan.start()
         cfg = tmp_path / "child.json"
         cfg.write_text(json.dumps({"argv": site.argv(self.slave_name, self.out, duration_s, tmp_path / "scan.sock",
