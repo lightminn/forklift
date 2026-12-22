@@ -127,7 +127,7 @@ class _Record:
                     and s[k].arm != before.arm), len(s))
         for k in range(i, end):
             for j in range(k + 1, end):
-                if self.distance(s[k], s[j]) > STAND_M:
+                if self.distance(s[k], s[j]) > STAND_M or s[j].ns - s[j - 1].ns > GAP_NS:  # nobody saw it stand in a gap
                     break
                 if s[j].ns - s[k].ns >= STAND_NS:
                     return k
@@ -166,9 +166,13 @@ def _rolled(states) -> _State | None:
     return None
 
 
+def _model(v: float, stop_model) -> float:
+    return v * float(stop_model["latency_s"]) + v * v / (2 * float(stop_model["decel_mps2"]))
+
+
 def _event(kind, rec: _Record, before: _State, stop_model, **kw) -> dict:
     v = before.v
-    model = v * float(stop_model["latency_s"]) + v * v / (2 * float(stop_model["decel_mps2"]))
+    model = _model(v, stop_model)
     d = kw.get("distance_m")
     return {"kind": kind, "host_ns": before.ns, "wall": rec.wall(before.ns), "speed_mps": round(v, 4),
             "distance_m": None, "time_s": None, "model_m": round(model, 4),
@@ -180,12 +184,15 @@ def _after(kind, rec: _Record, i: int, stop_model, **kw) -> dict:
     for the seconds after."""
     s, before = rec.states, rec.states[i - 1]
     k = rec.stand(i, before)
+    # driven faster than the check asks (a real one: 0.44 m/s), the distance grows with it: held to the stop model,
+    # which passes 10 cm at 0.2 m/s
+    limit = max(LIMIT_M, _model(before.v, stop_model))
     if k is None:
         far = max((rec.distance(before, x) for x in s[i:] if x.boot == before.boot), default=None)
         return _event(kind, rec, before, stop_model, **{**kw, "distance_m": None if far is None else round(far, 4),
-                                                        "pass": False, "why": "not_stopped"})
+                                                        "pass": False, "why": "too_far" if (far or 0.0) > limit else "not_stopped"})
     d = max(rec.distance(before, x) for x in s[i:k + 1])  # the farthest it went, not where it rolled back to
-    seen = "time_s" if s[i].ns - before.ns <= GAP_NS or k > i else "time_at_most_s"  # it stood somewhere in the gap
+    seen = "time_s" if s[k].ns - s[k - 1].ns <= GAP_NS else "time_at_most_s"  # it stood somewhere in the gap
     out = _event(kind, rec, before, stop_model, **{seen: round((s[k].ns - before.ns) / 1e9, 3), **kw,
                                                    "distance_m": round(d, 4)})
     for x in s[k:]:
@@ -193,9 +200,7 @@ def _after(kind, rec: _Record, i: int, stop_model, **kw) -> dict:
             break
         if rec.distance(s[k], x) > MOVED_AGAIN_M:
             return {**out, "pass": False, "why": "moved_again"}
-    # driven faster than the check asks (a real one: 0.44 m/s), the distance grows with it: held to the stop model,
-    # which passes 10 cm at 0.2 m/s
-    return {**out, "pass": False, "why": "too_far"} if d > max(LIMIT_M, out["model_m"]) else out
+    return {**out, "pass": False, "why": "too_far"} if d > limit else out
 
 
 def _since_command(rec: _Record, i: int) -> dict:
@@ -214,6 +219,15 @@ def _board_gave_up(s, i: int) -> bool:
     k = next((k for k in range(i, len(s)) if s[k].mode != "ARMED" or s[k].boot != s[i - 1].boot), None)
     return k is not None and ("COMMAND_TIMEOUT" in s[k].faults and "COMMAND_TIMEOUT" not in s[i - 1].faults
                               or s[k].ns - s[k - 1].ns > GAP_NS)
+
+
+def _still_armed(s, i: int) -> bool:
+    """Whether the board was still in the same arming after the silence before ``i``, by its first STATE since (one it
+    had sent before the link went, by its own clock, says nothing)."""
+    a = s[i - 1]
+    x = next((x for x in s[i:] if a.mcu_us is None or x.mcu_us is None or x.boot != a.boot
+              or (x.mcu_us - a.mcu_us) * 1000 > GAP_NS), None)
+    return x is not None and x.mode == "ARMED" and (x.boot, x.arm) == (a.boot, a.arm)
 
 
 def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped: bool) -> tuple:
@@ -241,8 +255,7 @@ def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped
                 "usb_lost" if i in rec.lost else "said" if usb_pulled else None)
             if by is not None:
                 out.append(_after("command_loss", rec, i, stop_model, by=by, **_since_command(rec, i)))
-            elif silent and i in rec.lost and (a.mcu_us is None or b.mcu_us is None
-                                               or (b.mcu_us - a.mcu_us) * 1000 > GAP_NS):  # not one sent before the pull
+            elif silent and i in rec.lost and _still_armed(s, i):
                 out.append(_event("command_loss", rec, a, stop_model, by="usb_lost", distance_m=round(rec.distance(a, b), 4),
                                   **{"pass": False, "why": "still_armed"}))
             elif silent:
@@ -254,11 +267,9 @@ def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped
             if low and _driving(a) and all(x.battery is not None and x.battery < BATTERY_LOST * best
                                            for x in s[i:] if x.boot == b.boot and x.ns - b.ns <= GAP_NS):
                 e = _after("power_cut", rec, i, stop_model, said_stopped=bool(power_cut_stopped))
-                # the board's own power went too before it could be seen to stand: judged by its new boot (_power_gone)
-                gone = e["why"] == "not_stopped" and e["distance_m"] <= max(LIMIT_M, e["model_m"]) and not any(
-                    x.boot == b.boot and x.ns - b.ns > ROLLED_NS for x in s[i:])
-                if not gone:
-                    out.append(e if power_cut_stopped or not e["pass"] else {**e, "pass": False, "why": "not_said"})
+                if e["why"] == "not_stopped" and not any(x.boot == b.boot and x.ns - b.ns > ROLLED_NS for x in s[i:]):
+                    e["counts_end_at_boot"] = b.boot  # its own power going too would tell why: _power_gone then judges it
+                out.append(e if power_cut_stopped or not e["pass"] else {**e, "pass": False, "why": "not_said"})
                 best = None
             elif not low:
                 best = max(best or 0, b.battery)
@@ -272,6 +283,8 @@ def _power_gone(rec: _Record, states, stop_model, said: bool, reset, out: list, 
     if before is None:
         idle.append({"kind": "power_cut", "why": "stood", "wall": rec.wall(states[-1].ns)})
     else:
+        # the same cut by the battery's reading, its counts gone with the board before it was seen to stand
+        out[:] = [e for e in out if e.get("counts_end_at_boot", before) != before.boot]
         out.append(_event("power_cut", rec, before, stop_model, said_stopped=bool(said), reset_cause=reset,
                           **({} if said else {"pass": False, "why": "not_said"})))
 
@@ -307,7 +320,7 @@ def judge(records, *, radius_m, counts_per_rev, stop_model, usb_pulled: bool = F
         events, silent, idle = _record_events(rec, stop_model, usb_pulled, power_cut_stopped)
         boot = rec.states[0].boot
         if prev is not None and not prev.ended and boot != prev.states[-1].boot:
-            _power_gone(prev, prev.states, stop_model, power_cut_stopped, rec.resets.get(boot), events, idle)
+            _power_gone(prev, prev.states, stop_model, power_cut_stopped, rec.resets.get(boot), items["power_cut"], idle)
         prev = rec
         unexplained += silent
         uncounted += idle

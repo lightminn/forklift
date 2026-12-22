@@ -200,9 +200,11 @@ def test_one_stop_is_not_both_the_consoles_and_the_lost_commands(silent):
     assert [g["why"] for g in out["not_counted"]] == ["board_gave_up"]
 
 
-@pytest.mark.parametrize("sent_us, failed", [(6_000_000, True), (None, True), (10_000, False)])
-def test_a_board_that_stayed_armed_with_the_cable_out_failed(sent_us, failed):
-    """Codex attended r3 P1: a later good loss does not cover it. A STATE the board sent before the pull says nothing."""
+@pytest.mark.parametrize("sent_us, then_armed, failed", [(6_000_000, False, True), (None, False, True),
+                                                         (10_000, False, False), (10_000, True, True)])
+def test_a_board_that_stayed_armed_with_the_cable_out_failed(sent_us, then_armed, failed):
+    """Codex attended r3, r4 P1: a later good loss does not cover it. A STATE the board sent before the pull says
+    nothing, and the one after it is judged."""
     rows = usb_pull()
     i = max(k for k, r in enumerate(rows) if is_state(r) and k < len(rows) - 60)
     back = next(k for k, r in enumerate(rows) if k > i and is_state(r))
@@ -210,6 +212,11 @@ def test_a_board_that_stayed_armed_with_the_cable_out_failed(sent_us, failed):
         if sent_us is not None:
             r["mcu_time_us"] = us
     rows[back].update(mode="ARMED", fault_flags=[])
+    if then_armed:
+        rows[back + 1].update(mode="ARMED", fault_flags=[])
+    if sent_us is not None:
+        assert is_state(rows[back + 1])
+        rows[back + 1]["mcu_time_us"] = 7_000_000
     out = judge(rows + shifted(body(usb_pull()), 40.0, arm=1), power_cut_stopped=True)
     whys = [e["why"] for e in out["items"]["command_loss"]]
     assert ("still_armed" in whys) is failed and None in whys
@@ -346,6 +353,41 @@ def test_a_battery_reading_gone_just_before_the_board_is_one_power_cut(low):
     first = [({**r, "battery_adc": 1000} if k in last else r) for k, r in enumerate(first)]
     out = judge(first, second, power_cut_stopped=True)
     assert out["pass"] and len(out["items"]["power_cut"]) == 1
+
+
+def falls_and_ends(way_counts=0):
+    """0.127 m/s, the battery's reading gone and the board's last STATE 0.1 s later, ``way_counts`` on."""
+    rows = power_cut()
+    rows = [({**r, "wheel_rate_left_rad_s": 1.0, "wheel_rate_right_rad_s": 1.0} if is_state(r) else r) for r in rows]
+    last = next(r for r in reversed(rows) if is_state(r))
+    return rows + [{**last, "host_ns": last["host_ns"] + k * S // 20, "battery_adc": 1000,
+                    "wheel_count_left": last["wheel_count_left"] + k * way_counts // 2} for k in (1, 2)]
+
+
+def test_a_battery_fall_no_new_boot_explains_stays_a_failure():
+    """Codex attended r4 P1: the console closed while the truck still rolled; the good cut before does not cover it."""
+    first, second = whole_day()
+    again = shifted(body(falls_and_ends()), 2100.0, arm=5, boot_id=7)
+    out = judge(first, [*second, *again, FOOTER], power_cut_stopped=True)
+    assert [e["why"] for e in out["items"]["power_cut"]] == [None, "not_stopped"] and out["pass"] is False
+
+
+@pytest.mark.parametrize("counts, whys", [(51_300, [None]), (51_350, ["too_far", None])])
+def test_the_limit_is_held_to_the_way_itself_and_not_its_rounding(counts, whys):
+    """Codex attended r4 P2: 51,350 counts are 10.004 cm."""
+    first = falls_and_ends(counts)
+    out = judge(first, after_power(first), power_cut_stopped=True)
+    assert [e["why"] for e in out["items"]["power_cut"]] == whys
+
+
+def test_a_gap_is_no_standing():
+    """Codex attended r4 P1: the console ended in the braking and began 6 s later; the truck was moving still."""
+    rows = console_stop()
+    i = next(k for k, r in enumerate(rows) if is_state(r) and r["mode"] == "STOPPING")
+    after = [r for r in rows[i:] if is_state(r)]  # the first counts after the gap are the last before it
+    out = judge(rows[:i + 1] + shifted(after, 6.0))
+    (e,) = out["items"]["console_stop"]
+    assert e["distance_m"] == pytest.approx(0.141, abs=0.002) and e["time_s"] > 6  # where it was seen to stand
 
 
 def stretched(rows, by, slow=1.0):
