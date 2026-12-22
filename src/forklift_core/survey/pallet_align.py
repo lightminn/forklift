@@ -187,10 +187,10 @@ class Loop:
         """``p``: the pose after the look (carried on from the last one when not read); ``sure``: the near reader's."""
         if not read:
             lens = self.shape.lens(p)
-            if lens > FAR_LENS_M and not self.assumed and self.nearer < 6:  # more: it does not get nearer
+            if lens > FAR_LENS_M and not self.assumed:
                 self.nearer += 1
                 self.said = f"the lens {lens:.2f} m off: farther than it is read from"
-                return "shift", min(FAR_STEP_M, lens - FAR_TO_M)
+                return ("shift", min(FAR_STEP_M, lens - FAR_TO_M)) if self.nearer <= 6 else ("end", "not_read")  # it does not get nearer
             self.missed += 1
             self.said = f"not read {self.missed} times on end, the lens {lens:.2f} m off"
             if self.missed > (6 if self.read else 4):

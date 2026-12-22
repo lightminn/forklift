@@ -236,6 +236,7 @@ async def goto(c, a, tries=0):
         far = shape.axle_tip + a.ahead
         a.pallet = [x + far * math.cos(w), y + far * math.sin(w), math.degrees(w)]
         a.ahead = None  # begun again from elsewhere, it is still that pallet
+        (a.looks / "pallet.json").write_text(json.dumps({"at": time.time(), "pallet": a.pallet}))  # for the round's later stages
         say(f"차는 지도 ({x:.2f}, {y:.2f}) {a.pallet[2]:.0f}°, 팔레트 앞면은 그 앞 --pallet {a.pallet[0]:.2f} {a.pallet[1]:.2f} {a.pallet[2]:.0f}")
     goal, box = marked(a, shape)
     gid = f"{s.ME}-{time.time():.0f}"
@@ -303,7 +304,7 @@ async def goto(c, a, tries=0):
     why = f"{ended.get('end')} {ended.get('reason') or ''}".strip()
     if ended.get("end") == "stopped":
         say(f"이동이 멈춤: {ended.get('why') or ended.get('reason') or ''}", big=True)
-        stood = False
+        stood = c.state["mode"] == "STOPPED"
         for _ in range(20):  # the state that says STOPPED may come after the one that says the goal ended
             await asyncio.sleep(0.05)
             stood = stood or c.state["mode"] == "STOPPED"
@@ -585,8 +586,9 @@ def lift_drove(a, since_ns, until_ns):
     """s the board drove the lift between the two, by the newest record; None: it does not say (this machine began again, the
     record was not kept, or it is older than the two minutes read)."""
     found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
-    rows = s.press_rows(found[0], since_ns - 100_000_000, min(until_ns, time.monotonic_ns())) if found else []
-    if not rows or rows[0]["host_ns"] > since_ns or any(m["boot_id"] != o["boot_id"] or (m["state_slot"] - o["state_slot"]) % 65536 != 1
+    until_ns = min(until_ns, time.monotonic_ns())
+    rows = s.press_rows(found[0], since_ns - 100_000_000, until_ns) if found else []
+    if not rows or rows[0]["host_ns"] > since_ns or rows[-1]["host_ns"] < until_ns - 300_000_000 or rows[-1]["duty_e4"][3] or any(m["boot_id"] != o["boot_id"] or (m["state_slot"] - o["state_slot"]) % 65536 != 1
                                                         for o, m in zip(rows, rows[1:], strict=False)):
         return None
     return sum((m["mcu_time_us"] - o["mcu_time_us"]) % 2**32 for o, m in zip(rows, rows[1:], strict=False) if o["duty_e4"][3]) / 1e6
@@ -687,7 +689,7 @@ async def raise_forks(c, st, a, go):
         one = round(min(PRESS_S, left), 2)
         for n in range(3):
             since, c.press = time.monotonic_ns(), None
-            note(a, left_s=left, press=[since, since + int((one + s.PRESS_LATE_S + 1.0) * 1e9)])
+            note(a, left_s=left, press=[since, since + int((3.0 + one + s.PRESS_LATE_S + 1.0) * 1e9)])
             try:
                 await s.run_lift(c, st, "up", one)
                 break

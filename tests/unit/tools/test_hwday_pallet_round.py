@@ -102,6 +102,20 @@ def test_a_put_down_that_was_done_is_not_done_again(rig):
     assert call("next") == 0 and did == [] and json.loads((at / "round.json").read_text())["done"][-1] == "down"
 
 
+def test_a_pallet_straight_ahead_is_kept_where_it_was_on_the_map(rig):
+    call, did, codes, at = rig
+    codes[:] = [1]
+    assert call("start", "--ahead", "3", "--drop", "2", "-1", "-90") == 1
+    assert short(did) == ["pallet_go.py go --ahead 3 --then 2.000 -1.000 -90.000 --until there"]
+    assert call("next", "--pause") == 0 and "--ahead 3" in short(did)[0]  # nothing had been told of it yet
+    (at / "pallet.json").write_text(json.dumps({"pallet": [4.0, 1.0, 90.0]}))
+    assert call("next", "--from", "goto") == 0 and call("next", "--from", "goto") == 0
+    assert "--pallet 4.000 1.000 90.000" in short(did)[0]
+    for wrong in (("start", "--drop", "1", "2", "3"), ("start", "--ahead", "3", "--pallet", "1", "2", "3", "--drop", "1", "2", "3"), ("next", "--ahead", "3")):
+        with pytest.raises(SystemExit):
+            call(*wrong)
+
+
 def test_from_a_stage_somebody_names(rig):
     call, did, _, _ = rig
     call(*START)

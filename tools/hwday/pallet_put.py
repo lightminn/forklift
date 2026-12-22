@@ -234,7 +234,7 @@ async def lower(c, st, a):
         pass
     finally:
         floor.close()
-        pg.note(a, height_m=floor.held_m, down=floor.landed and floor.short_m() == 0.0, left_s=None)
+        pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0, left_s=None)
     c.put("lowered", landed=floor.landed, blind=floor.blind, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
           rows=floor.rows, top_ma=floor.top_ma, press=c.press)
     look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
@@ -261,6 +261,8 @@ async def withdraw(c, go):
     sh = go.shape
     go.watch.least = go.room0  # what the pick left beside the blades; centred where nothing says
     say("포크를 곧게 뺍니다", big=True)
+    here = lambda: dict(pose=list(go.pose), counts=go.c.counts(), boot=pg.boot(go.a), down=True, leaving=True)  # noqa: E731
+    pg.note(go.a, **here())  # should this program be killed on the way
     try:
         if not await go.back_out():
             raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
@@ -274,7 +276,7 @@ async def withdraw(c, go):
         if sh.tip(go.pose) < CLEAR_TIP_M - 0.05:
             raise d.Again(f"포크는 다 빠졌지만 돌 자리까지 못 물러남({how}, 포크 끝이 앞면 앞 {sh.tip(go.pose) * 100:.0f} cm)")
     except BaseException:  # a STOP too: where it stands now and that the forks are down, for the next out
-        pg.note(go.a, pose=list(go.pose), counts=None, down=True)
+        pg.note(go.a, **here())
         raise
     pg.note(go.a, pose=None, down=True, out=True)  # kept, so that a round broken off right here does not do it again
 
@@ -303,7 +305,9 @@ async def run(c, st, a):
 
     moved()
     try:
-        kept = pg.on_forks(a)
+        kept, m = pg.on_forks(a), pg.noted(a)
+        if kept and m.get("leaving"):  # begun to come out of the pallet standing on the floor: the wheels tell how far
+            kept = pg.since(a, c, go.pa, m) or kept
         if kept is None:
             say("집을 때의 옆 틈 기록이 없어 포크가 구멍 가운데 있다고 봅니다 — 빼는 동안 포크 옆을 더 가까이 보세요")
         inside(go, kept)

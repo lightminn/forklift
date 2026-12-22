@@ -43,7 +43,8 @@ def command(stage, r, on_forks):
     """The script and its arguments for ``stage`` of the round ``r``."""
     go, put, high = "pallet_go.py", "pallet_put.py", f"{r['lift_cm']:g}"
     if stage == "goto":
-        return [go, "go", "--pallet", *(f"{v:.3f}" for v in r["pallet"]), "--then", *(f"{v:.3f}" for v in r["drop"]), "--until", "there"]
+        where = ["--pallet", *(f"{v:.3f}" for v in r["pallet"])] if r["pallet"] else ["--ahead", f"{r['ahead']:g}"]
+        return [go, "go", *where, "--then", *(f"{v:.3f}" for v in r["drop"]), "--until", "there"]
     if stage in ("far", "near", "in"):
         return [go, "align", "--go-on", "--until", stage]
     if stage == "lift":
@@ -76,7 +77,7 @@ def keep(path, r):
 def show(r):
     done = [x for x in stages(r) if x in r["done"]]
     left = [x for x in stages(r) if x not in r["done"]]
-    print(f"팔레트 {r['pallet']} → 놓을 곳 {r['drop']}, {r['lift_cm']:g} cm 들기" + (", 단계마다 멈춤" if r["pause"] else ""))
+    print(f"팔레트 {r['pallet'] or '포크 끝 앞 %g m' % r['ahead']} → 놓을 곳 {r['drop']}, {r['lift_cm']:g} cm 들기" + (", 단계마다 멈춤" if r["pause"] else ""))
     print(f"  끝난 단계: {' '.join(done) or '-'} · 다음: {left[0] + ' (' + SAID[left[0]] + ')' if left else '없음(다 끝남)'}")
     for t in r["tries"][-8:]:
         print(f"  {t['stage']:6s} {t['s']:6.0f} s  {'됨' if t['code'] == 0 else '안 됨(' + str(t['code']) + ')'}")
@@ -121,11 +122,12 @@ def go_on(path, r, a, run=child):
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
             print(f"\n=== {stage}: {SAID[stage]} ===", flush=True)
             if not console_there(a.port):
-                print("콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, 화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 "
-                      "이어 가기: pallet_round.py next", flush=True)
+                roll = "화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 " if stage in ("goto", "carry") else "차는 움직이지 말고 "
+                print(f"콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, {roll}이어 가기: pallet_round.py next", flush=True)
                 return 1
             t0 = time.time()
             code = run(cmd)
+            r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where it was on the map
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
             keep(path, r)
             if code != AGAIN_CODE or tries >= AGAIN:
@@ -152,6 +154,7 @@ def parsed(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("kind", choices=("start", "next", "show"))
     ap.add_argument("--pallet", nargs=3, type=float, metavar=("X", "Y", "YAW"))
+    ap.add_argument("--ahead", type=float, metavar="M", help="start: instead, the face this far straight ahead of the fork tips (m)")
     ap.add_argument("--drop", nargs=3, type=float, metavar=("X", "Y", "YAW"))
     ap.add_argument("--lift-cm", type=float, default=10.0)
     ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
@@ -162,11 +165,11 @@ def parsed(argv=None):
     ap.add_argument("--runs-dir", default=os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
     ap.add_argument("--log-dir", default=str(Path.home() / "hwday_logs"))
     a = ap.parse_args(argv)
-    if a.kind == "start" and (a.pallet is None or a.drop is None):
-        ap.error("start takes --pallet X Y YAW and --drop X Y YAW")
-    if a.kind != "start" and a.pallet is not None or a.kind != "next" and a.stage:
+    if a.kind == "start" and ((a.pallet is None) == (a.ahead is None) or a.drop is None):
+        ap.error("start takes --pallet X Y YAW or --ahead M, and --drop X Y YAW")
+    if a.kind != "start" and (a.pallet is not None or a.ahead is not None) or a.kind != "next" and a.stage:
         ap.error("--pallet goes with start, --from with next")
-    if not all(map(math.isfinite, [*(a.pallet or ()), *(a.drop or ())])) or not 2.0 <= a.lift_cm <= 22.0:
+    if not all(map(math.isfinite, [*(a.pallet or ()), *(a.drop or ()), a.ahead or 0.0])) or not 2.0 <= a.lift_cm <= 22.0:
         ap.error("finite places and --lift-cm 2 to 22")
     return a
 
@@ -176,9 +179,9 @@ def main(argv=None, run=child):
     a.looks.mkdir(parents=True, exist_ok=True)
     path = a.looks / "round.json"
     if a.kind == "start":
-        for old in ("on_forks.json", "where.json"):
+        for old in ("on_forks.json", "where.json", "pallet.json"):
             (a.looks / old).unlink(missing_ok=True)
-        r = {"at": time.time(), "pallet": a.pallet, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "done": [], "tries": []}
+        r = {"at": time.time(), "pallet": a.pallet, "ahead": a.ahead, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "done": [], "tries": []}
     else:
         r = read(path)
         if not r:

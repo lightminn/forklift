@@ -471,7 +471,7 @@ def test_a_stop_cleared_at_once_goes_on_all_the_same(tmp_path, no_wait, monkeypa
 
     async def sleep(_s):
         n.append(1)
-        if c.stopped and len(n) > 3:
+        if c.stopped and len(n) > 0:
             c.stopped = c.other = False
             c.state.update(mode="PAUSED", lease={"holder": None}, control_gen=21)
     monkeypatch.setattr(pg.asyncio, "sleep", sleep)
@@ -500,6 +500,7 @@ def test_a_pallet_straight_ahead_stays_where_it_was_marked_after_a_stop(tmp_path
     there(tmp_path, c, pallet=None, ahead=3.0)
     sets = [f for k, f in c.asked if k == "goto_set"]
     assert len(sets) == 2 and sets[0]["goal"] == sets[1]["goal"]
+    assert json.loads((tmp_path / "pallet.json").read_text())["pallet"][0] == pytest.approx(4.29)
 
 
 def test_a_stop_nobody_clears_moves_nothing_and_ends(tmp_path, no_wait, monkeypatch):
@@ -706,6 +707,8 @@ def test_how_long_the_board_drove_the_lift_in_a_press_nobody_saw_end(tmp_path, h
     a = SimpleNamespace(runs_dir=str(tmp_path))
     assert pg.lift_drove(a, 10_100_000_000, 10_900_000_000) == want
     assert pg.lift_drove(a, 9_000_000_000, 10_900_000_000) is None  # from before what the record holds
+    assert pg.lift_drove(a, 10_100_000_000, 10_500_000_000) is None  # driven still at its end
+    assert pg.lift_drove(a, 10_100_000_000, 11_900_000_000) is None  # and it ends before the time asked for
 
 
 def test_forks_with_no_word_of_being_in_a_pallet_are_not_raised(go, monkeypatch):

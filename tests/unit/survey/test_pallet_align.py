@@ -92,7 +92,7 @@ def test_a_truck_that_does_not_get_nearer_is_not_sent_on_for_ever():
     loop, p, did = pa.Loop(), (-(1.9 + pa.BUNDLED.axle_lens), 0.0, 0.0), []
     while (do := loop.looked(False, p, False))[0] != "end" and len(did) < 60:
         did.append(do)
-    assert do == ("end", "not_read") and len(did) < 20
+    assert do == ("end", "not_read") and len(did) == 6
 
 
 def test_a_place_only_assumed_is_never_driven_on_by():

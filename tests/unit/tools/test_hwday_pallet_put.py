@@ -242,6 +242,14 @@ def test_a_way_down_the_current_was_not_told_in_is_no_floor(tmp_path):
         assert floor.landed and (floor.short_m() > 0.0) == bool(untold)
 
 
+def test_a_lowering_broken_off_keeps_what_was_not_told_too(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, faults=["CURRENT_SENSE_INVALID"])
+    lift.stop_at = 0.5
+    with pytest.raises(pp.End, match="멈춤"):
+        lowered(monkeypatch, lift)
+    assert pp.pg.noted(SimpleNamespace(looks=tmp_path))["height_m"] == pytest.approx(0.06, abs=0.001)
+
+
 def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):
     from forklift_core.plant.lift_timed import load_lift_timed
 
@@ -377,6 +385,18 @@ def test_a_lowering_that_failed_is_not_backed_out_of(rig):
     with pytest.raises(pp.End, match="바닥"):
         rig.run()
     assert rig.did == ["straight", "lower"]
+
+
+def test_a_way_out_the_program_was_killed_on_goes_on_from_where_the_wheels_say(rig, monkeypatch):
+    at = [1000, 1000]
+    rig.c.counts = lambda: list(at)
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 7)
+    x = 0.27 - pp.shape(rig.a).axle_tip
+    pp.pg.note(rig.a, pose=[x, 0.0, 0.0], counts=[1000, 1000], boot=7, down=True, leaving=True)
+    at[:] = [-4000, -4000]  # 0.50 m back since
+    rig.a.kind = "out"
+    rig.run()
+    assert rig.began == pytest.approx((x - 0.50, 0.0, 0.0))
 
 
 def test_a_way_out_that_never_got_clear_is_begun_again(rig, monkeypatch):
