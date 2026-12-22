@@ -414,18 +414,16 @@ class Go:
         return do[1]
 
 
-RECORD_GAP_S = 0.2  # the record is written as it comes; its end trails by a cycle or two
-
-
-def lift_driven(a, since_ns):
-    """Whether the board drove the lift since then, by the console's own record; None: the record does not say -- none,
-    or not the whole of that time (100 rows a second come; RECORD_GAP_S without one is a hole)."""
-    found, now = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime), time.monotonic_ns()
-    rows = s.press_rows(found[0], since_ns, now) if found else []
-    if any(m["duty_e4"][3] for m in rows):
+def lift_driven(a, since_ns, until_ns):
+    """Whether the board drove the lift between the two, by the console's own record; None: the record does not say --
+    none, or not every one of the board's numbered states (one per 10 ms) from before the first to after the second."""
+    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
+    rows = s.press_rows(found[0], since_ns - 100_000_000, time.monotonic_ns()) if found else []
+    if any(m["duty_e4"][3] for m in rows if m["host_ns"] >= since_ns):
         return True
-    at = [since_ns, *(m["host_ns"] for m in rows), now]
-    return None if not rows or max(b - a for a, b in zip(at, at[1:], strict=False)) > RECORD_GAP_S * 1e9 else False
+    whole = rows and rows[0]["host_ns"] <= since_ns and rows[-1]["host_ns"] >= until_ns and all(
+        m["boot_id"] == o["boot_id"] and (m["state_slot"] - o["state_slot"]) % 65536 == 1 for o, m in zip(rows, rows[1:], strict=False))
+    return False if whole else None
 
 
 async def raise_forks(c, st, a, go):
@@ -444,8 +442,9 @@ async def raise_forks(c, st, a, go):
                 await s.run_lift(c, st, "up", one)
                 break
             except s.NotBegun as why:  # a stop of the bridge's own right at the press; one cut short is not repeated
+                let_go = time.monotonic_ns() + 100_000_000  # and time for the release to reach the board
                 await c.neutral(0.5)
-                if n == 2 or lift_driven(a, since) is not False:
+                if n == 2 or lift_driven(a, since, let_go) is not False:
                     raise
                 say(f"  {why} — 놓았다가 다시 누릅니다")
         if c.press[2] < one - 0.1:

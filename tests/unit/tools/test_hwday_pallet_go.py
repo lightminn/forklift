@@ -254,18 +254,13 @@ def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, c
     assert sum(s for _, s in presses) == pytest.approx(t.floor_delay_s + cm / 100 / t.up_mps, abs=0.03)
 
 
-@pytest.mark.parametrize("cut, duty, presses", [(1, 0, 2), (3, 0, 3), (1, 6000, 1), (1, None, 1)])
-def test_a_press_that_never_began_is_pressed_again(go, tmp_path, monkeypatch, cut, duty, presses):
+@pytest.mark.parametrize("cut, driven, presses", [(1, False, 2), (3, False, 3), (1, True, 1), (1, None, 1)])
+def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut, driven, presses):
     """Only where the board's own record says that the lift was not driven."""
     did = []
-    (tmp_path / "run").mkdir()
-    (tmp_path / "run" / "teleop.jsonl").write_text("")
 
     async def run_lift(c, st, way, seconds):
         did.append("press")
-        if duty is not None:
-            row = {"t": "state", "host_ns": pg.time.monotonic_ns(), "duty_e4": [0, 0, 0, duty]}
-            (tmp_path / "run" / "teleop.jsonl").write_text(pg.json.dumps(row) + "\n")
         if did.count("press") <= cut:
             raise pg.s.NotBegun("누름이 시작되지 않음: release_first")
         c.press = (0, 0, seconds)
@@ -274,6 +269,7 @@ def test_a_press_that_never_began_is_pressed_again(go, tmp_path, monkeypatch, cu
         did.append("let go")
 
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(pg, "lift_driven", lambda a, since, until: driven)
     monkeypatch.setattr(go.c, "neutral", neutral, raising=False)
     go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
     if presses > cut:
@@ -284,13 +280,15 @@ def test_a_press_that_never_began_is_pressed_again(go, tmp_path, monkeypatch, cu
     assert did.count("press") == presses and "press press" not in " ".join(did)
 
 
-@pytest.mark.parametrize("hole, want", [((), False), (range(40, 70), None), (range(0, 30), None), (range(75, 101), None)])
-def test_only_a_whole_record_says_the_lift_was_not_driven(tmp_path, hole, want):
+@pytest.mark.parametrize("hole, duty, want", [
+    ((), 0, False), ((60,), 0, None), (range(0, 30), 0, None), (range(75, 101), 0, None), (range(0, 101), 0, None), ((), 6000, True)])
+def test_only_a_record_without_one_state_missing_says_the_lift_was_not_driven(tmp_path, hole, duty, want):
     (tmp_path / "run").mkdir()
     now = pg.time.monotonic_ns()
-    rows = [{"t": "state", "host_ns": now - (100 - i) * 10_000_000, "duty_e4": [0] * 4} for i in range(101) if i not in hole]
+    rows = [{"t": "state", "boot_id": 7, "state_slot": (65500 + i) % 65536, "host_ns": now - (100 - i) * 10_000_000,
+             "duty_e4": [0, 0, 0, duty if i == 50 else 0]} for i in range(101) if i not in hole]
     (tmp_path / "run" / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
-    assert pg.lift_driven(SimpleNamespace(runs_dir=str(tmp_path)), now - 1_000_000_000) is want
+    assert pg.lift_driven(SimpleNamespace(runs_dir=str(tmp_path)), now - 900_000_000, now - 200_000_000) is want
 
 
 def test_a_lift_that_cannot_be_is_said_before_anything_moves(tmp_path):
