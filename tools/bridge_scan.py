@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,7 +27,7 @@ import numpy as np
 from forklift_core.hostclock import mono_budget_s
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, Mode, wheel_count_delta
-from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
+from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, AgeErrorTable, ObstacleScan
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
 from forklift_core.safety.teleop_drive import BundlePermit
@@ -292,6 +292,10 @@ class ScanPermit:
         # a survey driven by hand: the grid is shown only there too, so a scan is placed at any speed or turn (else a
         # full-lock turn's refused scans end in sensor_silent and a stop); the command cap stays the table's
         self.place_any_motion = self.advisory_only or bool(by_hand)
+        # the autonomous survey's explorer drives (``set_explorer``): the permit is asked on what the LiDAR saw alone
+        self.explorer = False
+        self._hand_any_motion = self.place_any_motion
+        self._explorer_view: tuple = (None, None)  # (snapshot, its seen-only copy)
         v_tab = min(self.v_max, V_TABLE_MPS)
         self.timing = {"dt_s": dt, "d_e_m": v_tab * dt, "d_psi_rad": v_tab * kappa * dt,
                        "v_max_mps": self.v_max, "v_table_mps": v_tab, "kappa_max_inv_m": kappa,
@@ -625,6 +629,28 @@ class ScanPermit:
             self.advisory_only, self.place_any_motion = self._policy_saved
             self._policy_saved = None
 
+    def set_explorer(self, on: bool) -> None:
+        """The autonomous survey's explorer takes (or gives back) the wheel (lead 2026-12-22, a person watching beside
+        the truck with STOP): what the LiDAR has not seen does not hold it -- far walls return nothing, and on the
+        truck that held it at 0 both ways at every standing place of 2026-12-21. A cell seen occupied stops it as
+        before, unseen floor before it or not, and so does a silent scan. The hand-driven part's scans were placed at
+        any motion: the layer starts anew, nothing is driven on before a fresh scan."""
+        on = bool(on)
+        if on == self.explorer:
+            return
+        self.explorer = on
+        self.place_any_motion = False if on else self._hand_any_motion
+        self._new_layer()
+
+    def _seen_only(self, snap):
+        """``snap`` with every cell not occupied read as free floor just seen; the console's grid stays as it is. A
+        silent scan is ``health``'s and the permit's sensor age's to stop on, not these stamps'."""
+        if self._explorer_view[0] is not snap:
+            state = np.where(snap.state == OCCUPIED, OCCUPIED, FREE).astype(snap.state.dtype)
+            self._explorer_view = (snap, replace(snap, state=state,
+                                                 free_stamp=np.full(snap.free_stamp.shape, np.inf)))
+        return self._explorer_view[1]
+
     def command_cap_mps(self) -> float:
         """The teleop command cap a judging permit keeps the scans placed under: the table's speed less the gate's
         acceleration allowance (A' 2026-12-09); v_max when only advisory (the commands are the person's)."""
@@ -800,7 +826,7 @@ class ScanPermit:
         why = self.health()
         if why is not None:
             return (0.0, why), None
-        snap = self.snapshot
+        snap = self.snapshot if not self.explorer else self._seen_only(self.snapshot)
         key = (id(snap), float(snap.stamp_s), self.generation)
         fp, own = self.layer.footprints(False, direction)
         out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, pose=self.pose,

@@ -56,6 +56,8 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   if (dropped) problems.push(`버린 줄 ${dropped}`);
   if (errors) problems.push(`쓰기 오류 ${errors}`);
   if (rxError) problems.push(`스캔 수신 오류 ${rxError}`);
+  // the explorer drives: what the LiDAR has not seen does not hold the truck (tools/teleop_bridge.py's words)
+  if (survey.explore_unseen_shown === true) problems.push("라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요");
   // the autonomous survey ended without knowing where the truck stands (its last looks were refused): "home" is only
   // the odometry's word, so the operator looks at the T
   if (survey.explore_end?.uncertain === true) {
