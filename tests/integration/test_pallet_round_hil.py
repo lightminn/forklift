@@ -146,6 +146,21 @@ def test_round(run, tmp_path, name):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
 
 
+# what is to be driven first on the truck, from other places and with other noise: (round, its goal moved by m, m, deg, seed).
+# The tips stand 2.0 to 4.2 m before the face at the start
+AGAIN = {"0-2m": ("0-near", (0.0, -0.4, 3.0), 11), "0-3m": ("0", (-1.0, 0.3, -4.0), 12), "0-4m": ("0", (0.1, 0.2, 2.0), 13),
+         "30-a": ("30-right", (-0.3, 0.2, 3.0), 21), "30-b": ("30-right", (0.1, 0.1, -3.0), 22), "30-c": ("30-left", (-0.2, 0.2, -2.0), 23),
+         "stall-a": ("0-stall", (-0.9, 0.2, 3.0), 31), "stall-b": ("0-stall", (-0.4, -0.2, -3.0), 32), "stall-c": ("0-stall", (0.1, 0.3, 2.0), 33)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", AGAIN)
+def test_round_again(run, tmp_path, name):  # noqa: F811
+    of, by, seed = AGAIN[name]
+    goal, *rest = ROUNDS[of]
+    judge(*round_(run, tmp_path, (tuple(g + d for g, d in zip(goal, by, strict=True)), *rest), seed=seed))
+
+
 @pytest.mark.slow
 def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
     """The wheels' friction as different as on 2026-12-22 and nothing that holds them to each other (1.8 cm between them at a
@@ -278,7 +293,7 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     assert sum(n for n, *_ in did) == 1, did
     assert a["page"]["code"] == 1 and ev["done"][-1] == "carry" and ev["tries"][-1][2] == 1, ev
     assert ev["tries"][-2][0] == "carry" and back > -0.02, (ev, back)  # one try only
-    ended = [x for x in ev["why"] if "다시 밀어도 바퀴가 섬" in x or "바퀴 전류" in x]
+    ended = [x for x in ev["why"] if re.search(r"다시 밀어도 바퀴가 섬|바퀴 전류 [\d.]+ A 가 [\d.]+ s 넘게 이어짐", x)]
     assert len(ev["why"]) == len(ended) == 1 and ev["touched"] is None, ev
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
