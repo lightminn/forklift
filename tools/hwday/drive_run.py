@@ -262,7 +262,8 @@ class Drive:
         sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
         cut = want > 0.0 and self.started and self.cmd > 0.0 and not sends
         for w, x in enumerate(c.travel()):
-            self.blind[w] += 0.0 if cut else self.cmd * (now - self.sent_at)  # what the bridge kept back drove nothing
+            if not (cut and self.zero is not None):  # 0 sent at both ends of this time: nothing was driven in it
+                self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
                 self.rolled += abs(x - self.moved[w]) / 2.0
                 self.moved[w], self.blind[w] = x, 0.0

@@ -209,14 +209,29 @@ def test_the_start_after_the_bridges_own_stop_is_a_start_and_ends_on_a_wheel_tha
     assert least < float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) < most
 
 
-def test_what_the_bridge_did_not_send_is_not_counted_as_driven(run, monkeypatch):
+def test_only_a_time_with_nothing_sent_at_both_ends_is_not_counted_as_driven(run):
+    """One state that shows 0 says nothing of the time before it: a permit that flickers hides no way driven (Codex)."""
     c, drive = run
-    monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
-    drive.started, c.m, drive.moved, drive.blind = True, [0.5, 0.5], [0.5, 0.5], [0.045, 0.045]
-    drive.expect, drive.last_s, drive.cmd, c.applied = 0.0, 0.5, d.V, 0.0
-    drive.sent_at -= 0.1  # 1.5 cm at this speed
-    ticks(drive, 1)
-    assert max(drive.blind) == pytest.approx(0.045)
+    drive.started, c.m, drive.moved = True, [0.5, 0.5], [0.5, 0.5]
+    drive.expect, drive.last_s = 0.0, 0.5
+
+    def tick(applied):
+        drive.cmd, c.applied, before = d.V, applied, max(drive.blind)
+        drive.sent_at = time.monotonic() - 0.05
+        ticks(drive, 1)
+        return max(drive.blind) - before
+
+    c.applied = 0.0
+    assert tick(0.0) == pytest.approx(0.05 * d.V, abs=1e-3)  # sent up to some time in it
+    assert tick(0.1) == pytest.approx(0.05 * d.V, abs=1e-3)
+    assert tick(0.0) == pytest.approx(0.05 * d.V, abs=1e-3) and drive.kept == 0
+    drive.zero = c.state_at + 60.0  # the same state still, by its time: not yet a second one
+    monkey = type(c).state_at
+    try:
+        type(c).state_at = property(lambda _: drive.zero, lambda *_: None)
+        assert tick(0.0) == 0.0 and drive.kept == 0
+    finally:
+        type(c).state_at = monkey
 
 
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):
