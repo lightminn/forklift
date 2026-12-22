@@ -288,20 +288,32 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
     def then(k):
         async def go():
             p = await page(k.port, "person")
-            while k.p.poll() is None:
-                at = ((p.state.get("goto") or {}).get("localize") or {}).get("candidates") or ()
-                if at:
-                    x, y, w = k.truth.now()
-                    best = min(at, key=lambda c: math.hypot(c[0] - x, c[1] - y) + abs(math.remainder(c[2] - w, 2 * math.pi)))
-                    r = await p.request("goto_place", place_id=f"person-{len(picked)}", pose=list(best), choose=True)
-                    picked.append((len(at), [round(best[0] - x, 3), round(best[1] - y, 3)], r.get("t"), r.get("reason"), len(stages(k))))
-                    await asyncio.sleep(2.0)
-                await asyncio.sleep(0.2)
+            stood = None  # where the truck was when the pallet was up
+            while k.p.poll() is None and not picked:
+                await asyncio.sleep(0.1)
+                g = p.state or {}
+                at = ((g.get("goto") or {}).get("localize") or {}).get("candidates") or ()
+                if "lift" not in stages(k):
+                    continue
+                stood = stood or k.truth.now()
+                if not at or (g.get("lease") or {}).get("holder") is not None:
+                    continue
+                await asyncio.sleep(3.0)  # a person looks first
+                r = await p.request("lease_request")
+                if r.get("t") != "ack":
+                    continue
+                p.lease_id, (x, y, w) = r["lease_id"], k.truth.now()
+                best = min(at, key=lambda c: math.hypot(c[0] - x, c[1] - y) + abs(math.remainder(c[2] - w, 2 * math.pi)))
+                said = await p.request("goto_place", place_id="person-1", pose=list(best), choose=True)
+                picked.append({"of": len(at), "off_m": math.hypot(best[0] - x, best[1] - y), "said": said.get("t"), "why": said.get("reason"),
+                               "driven_m": math.hypot(x - stood[0], y - stood[1]), "done": list(stages(k))})
+                await p.request("lease_release")
             await p.ws.close()
         asyncio.run(go())
     a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
-    print("PICKED", picked, flush=True)
-    assert any(t == "ack" and done >= 3 for *_, t, _why, done in picked), picked  # before the carry
+    print("PICKED", json.dumps(picked), flush=True)
+    assert len(picked) == 1 and picked[0]["said"] == "ack" and picked[0]["of"] >= 2 and picked[0]["off_m"] < 0.15, picked
+    assert picked[0]["done"][-1] == "lift" and picked[0]["driven_m"] < 0.02, picked  # nothing drove before it was picked
     judge(a, cam, ev)
 
 
