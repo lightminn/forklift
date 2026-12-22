@@ -18,7 +18,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.spatial import cKDTree
 
 from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
 
@@ -92,8 +91,18 @@ def _near_a_return(scan, cells, res) -> np.ndarray:
     if not hit.any():
         return np.zeros(len(cells), dtype=bool)
     a = np.asarray(scan.angles_rad)[hit] + yaw
-    tree = cKDTree(np.column_stack((x + r[hit] * np.cos(a), y + r[hit] * np.sin(a))))
-    return np.isfinite(tree.query((cells + 0.5) * res, distance_upper_bound=MARK_M)[0])
+    at = np.unique(np.floor(np.column_stack((x + r[hit] * np.cos(a), y + r[hit] * np.sin(a))) / res).astype(int), axis=0)
+    n = int(math.ceil(MARK_M / res))
+    disc = np.argwhere(np.hypot(*np.mgrid[-n:n + 1, -n:n + 1]) * res <= MARK_M + 1e-9) - n
+    corner = at.min(axis=0) - n
+    drawn = np.zeros(at.max(axis=0) + n + 1 - corner, dtype=bool)
+    i, j = (at[:, None] + disc - corner).reshape(-1, 2).T
+    drawn[i, j] = True
+    i, j = (cells - corner).T
+    inside = (i >= 0) & (j >= 0) & (i < drawn.shape[0]) & (j < drawn.shape[1])
+    near = np.zeros(len(cells), dtype=bool)
+    near[inside] = drawn[i[inside], j[inside]]
+    return near
 
 
 def _looks(scan, cells, res) -> tuple:

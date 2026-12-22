@@ -138,7 +138,8 @@ def test_the_whole_mark_round_an_obstacle_stays_as_long_as_it_is_seen_and_three_
 
 
 def test_the_same_scans_give_the_same_answer_however_the_worker_takes_them():
-    # Codex: the box seen, 3.2 s of nothing, one nearer thing, 0.5 s of nothing -- one scan a grid or three
+    # Codex: the box seen, 3.2 s of nothing (given back), one thing right before the scanner that marks no cell of the
+    # box, 0.5 s of nothing -- one scan a grid, three or four
     answers = []
     for batch in (5, 15, 20):
         held = Held()
@@ -150,7 +151,7 @@ def test_the_same_scans_give_the_same_answer_however_the_worker_takes_them():
 
         def sees(angles, ranges, k=k):
             k[0] += 1
-            return np.where(np.abs(angles) < 0.52, 0.6 if k[0] == 33 else np.nan, ranges)
+            return np.where(np.abs(angles) < 0.52, 0.15 if k[0] == 33 else np.nan, ranges)
 
         w.boxes, w.override = [], sees
         for n in range(190):
@@ -160,7 +161,7 @@ def test_the_same_scans_give_the_same_answer_however_the_worker_takes_them():
         held.run()
         w.step(1, scans=False)
         answers.append(bool(w.permit._kept[t_cell(w, 1.7, 0.0)]))  # noqa: SLF001
-    assert len(set(answers)) == 1, answers
+    assert answers == [False] * 3
 
 
 def test_a_silent_spell_is_no_look():
