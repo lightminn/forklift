@@ -126,8 +126,10 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
     # what the board itself drove the lift with: one way, up by the file's sign, for 6 cm's time, and then off
     rows = [json.loads(x) for x in (runs / "teleop.jsonl").read_text().splitlines() if '"t": "state"' in x]
-    on = [(r["host_ns"] / 1e9, r["duty_e4"][3]) for r in rows if r["duty_e4"][3]]
+    lift = [(r["host_ns"] / 1e9, r["duty_e4"][3]) for r in rows]
+    at = [i for i, (_, duty) in enumerate(lift) if duty]
+    on = lift[at[0]:at[-1] + 1]  # without a break: a 0 between fails the direction below
     t = load_lift_timed(REPO / "config/real/lift_timed.yaml")
-    assert on and all((duty < 0) is t.reverse for _, duty in on) and rows[-1]["duty_e4"][3] == 0
+    assert all(duty and (duty < 0) is t.reverse for _, duty in on) and rows[-1]["duty_e4"][3] == 0
     assert on[-1][0] - on[0][0] == pytest.approx(t.floor_delay_s + 0.06 / t.up_mps, abs=0.15)
     assert cam.worst > 0.0 and cam.asked[0][0] > 1.4 and cam.asked[-1][0] < 0.52
