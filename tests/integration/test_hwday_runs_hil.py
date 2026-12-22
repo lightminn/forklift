@@ -8,6 +8,7 @@ import json
 import os
 import sys
 
+import pytest
 from test_console_hub_hil import (  # noqa: F401
     REPO,
     Page,
@@ -93,9 +94,11 @@ def test_a_press_a_roll_and_a_foreign_stop_while_rolling(mcu_model, tmp_path):  
     asyncio.run(asyncio.wait_for(go(), 240))
 
 
-def test_the_steering_is_swept_forward_and_back_through_a_loose_link(mcu_model, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("args", [("sweep", "9", "--legs", "2", "--per-m", "12"), ("stand", "2")], ids=["sweep", "stand"])
+def test_the_steering_is_swept_and_stood_through_a_loose_link(mcu_model, tmp_path, args):  # noqa: F811
     """drive_run.py sweep on the model MCU with the 2026-12-21 play: each leg turns the motor from one end to the other
-    while it rolls, the truck ends near where it began, and tools/hwday/steer_loop.py's track has both ways."""
+    while it rolls, the truck ends near where it began, and tools/hwday/steer_loop.py's track has both ways. ``stand``:
+    set standing from the left, then half a metre at that angle."""
     from forklift_core.plant import steer_link as sl
 
     runs = tmp_path / "runs" / "one"
@@ -115,8 +118,7 @@ def test_the_steering_is_swept_forward_and_back_through_a_loose_link(mcu_model, 
             ok, why = await hub.switch("teleop")
             assert ok, (why, hub.failed)
             p = await asyncio.create_subprocess_exec(
-                sys.executable, str(REPO / "tools/hwday/drive_run.py"), "sweep", "9", "--legs", "2", "--per-m", "12",
-                "--still", "0.5", "--port", str(port), "--repo", str(REPO), "--log-dir", str(tmp_path / "logs"),
+                sys.executable, str(REPO / "tools/hwday/drive_run.py"), *args, "--still", "0.5", "--port", str(port), "--repo", str(REPO), "--log-dir", str(tmp_path / "logs"),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             return p, (await p.communicate())[0].decode()
         finally:
@@ -126,7 +128,11 @@ def test_the_steering_is_swept_forward_and_back_through_a_loose_link(mcu_model, 
 
     p, text = asyncio.run(asyncio.wait_for(go(), 200))
     assert p.returncode == 0, text
-    log = [json.loads(x) for x in next((tmp_path / "logs").glob("*_sweep_*.jsonl")).read_text().splitlines()]
+    log = [json.loads(x) for x in next((tmp_path / "logs").glob("*.jsonl")).read_text().splitlines()]
+    if args[0] == "stand":
+        end = next(r for r in log if "stand_end" in r.values())
+        assert abs(end["left_m"] - 0.5) < 0.08 and abs(end["turned_deg"]) < 1.0, end
+        return
     ends = [r for r in log if "sweep_end" in r.values()]
     assert len(ends) == 2, text
     assert abs(ends[0]["q_rad"] - 0.157) < 0.05 and abs(ends[1]["q_rad"] + 0.157) < 0.05, ends

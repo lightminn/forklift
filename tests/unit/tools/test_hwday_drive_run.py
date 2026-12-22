@@ -308,3 +308,62 @@ def test_a_sweep_whose_steering_does_not_turn_ends_the_run(run, monkeypatch, tur
     else:
         with pytest.raises(d.End, match="까지 안 감|안 움직임"):
             asyncio.run(drive.sweep(5.0, 1, 25.0))
+
+
+def test_a_standing_steering_that_stops_short_is_pushed_there_and_kept_where_it_stands(run, monkeypatch):
+    """A motor that stops 3 deg short of its command, standing: pushed to the angle; then the command is that angle."""
+    c, drive = run
+    at, cmds = {"q": 0.0}, []
+    monkeypatch.setattr(c, "q", lambda: math.radians(at["q"]))
+
+    async def teleop(ratio, *, live, lift=0, speed=0.0):
+        assert speed == 0.0
+        cmds.append(ratio * 23.0)
+        e = cmds[-1] - at["q"]
+        at["q"] += math.copysign(max(0.0, min(0.5, abs(e) - 3.0)), e)
+
+    monkeypatch.setattr(c, "teleop", teleop)
+    t0 = time.monotonic()
+    past = asyncio.run(drive.aimed(6.9))
+    held = asyncio.run(drive.aimed(0.9))
+    assert time.monotonic() - t0 < 12.0  # each ends once it stands there, not at its 10 s
+    assert abs(past - 6.9) <= 0.7 and abs(held - 0.9) <= 0.7 and cmds[-1] == pytest.approx(held, abs=1e-6)
+
+
+@pytest.mark.parametrize("number,rolls", [(0, False), (2, True)])
+def test_stand_always_comes_from_the_left_and_rolls_half_a_metre(run, monkeypatch, number, rolls):
+    c, drive = run
+    went, rolled = [], []
+
+    async def aimed(deg):
+        went.append(deg)
+        return deg
+
+    async def roll(deg, cmd, way, *, metres):
+        rolled.append((deg, cmd, way, metres))
+
+    async def nothing(*a):
+        pass
+
+    monkeypatch.setattr(drive, "aimed", aimed)
+    monkeypatch.setattr(drive, "roll", roll)
+    monkeypatch.setattr(d, "still", nothing)
+    monkeypatch.setattr(d, "countdown_hold", nothing)
+    asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=number, aim=0.9, still=0.0)))
+    assert went[-2:] == [6.9, 0.9] and went[0] == (-12.0 if number else 0.0)
+    assert rolled == ([(0.9, 0.9, 1, 0.5)] if rolls else [])
+
+
+def test_stand_does_not_roll_when_the_steering_never_went_left(run, monkeypatch):
+    c, drive = run
+
+    async def aimed(deg):
+        return min(deg, 2.0)
+
+    async def nothing(*a):
+        pass
+
+    monkeypatch.setattr(drive, "aimed", aimed)
+    monkeypatch.setattr(d, "still", nothing)
+    with pytest.raises(d.End, match="덜 감"):
+        asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=1, aim=0.9, still=0.0)))
