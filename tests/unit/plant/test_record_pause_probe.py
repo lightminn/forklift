@@ -227,3 +227,12 @@ def test_a_stop_inside_either_sample_leaves_the_shares_unknown():
         row = p.drain()[-1]
         assert row["read_ms"] == pytest.approx(late)
         assert row["cpu_ms"] is row["wait_ms"] is row["process_cpu_ms"] is None
+
+
+def test_the_clocks_can_be_turned_off(monkeypatch):
+    monkeypatch.setenv(rs.SCHED_ENV, "off")
+    p = rs.PauseProbe()
+    p.loop_start(0)
+    p.loop_tick(10_000_000)
+    p.loop_tick(80_000_000)
+    assert p.drain() == [{"t": "pause", "kind": "loop_gap", "host_ns": 10_000_000, "ms": 70.0}]

@@ -20,6 +20,7 @@ SLOW_WRITE_MS = 20.0
 SLOW_GC_MS = 5.0
 LOOP_GAP_MS = 30.0
 SCHED_READ_MS = 2.0  # a clock sample taken longer than this after its cycle's start says nothing of a gap
+SCHED_ENV = "FORKLIFT_LOOP_GAP_CLOCKS"  # "off": no clock is read each cycle, a gap's row has its length alone
 
 
 class SchedClock:
@@ -68,7 +69,7 @@ class PauseProbe:
     process's too); the rest it slept -- the cycle's own sleep, I/O, a lock or the interpreter's, which the row cannot
     tell apart. ``process_cpu_ms`` past ``cpu_ms`` is what the process's other threads ran meanwhile, no proof that it
     waited for them. All three are None when either end's sample came late (``read_ms`` past SCHED_READ_MS: a stop inside
-    the reading falls to one side or the other). No lock: a deque's
+    the reading falls to one side or the other); SCHED_ENV turns them off. No lock: a deque's
     append and popleft are atomic, and a collection may run its callback in the middle of a drain on the same
     thread (Codex pause-probe r1 P1: a lock there deadlocks the control loop). A bounded queue: an undrained probe
     never grows."""
@@ -78,7 +79,7 @@ class PauseProbe:
         self._gc_start: int | None = None
         self._gc_installed = False
         self._loop_last: int | None = None
-        self._sched = SchedClock()
+        self._sched = None if os.environ.get(SCHED_ENV) == "off" else SchedClock()
         self._sched_last: tuple | None = None  # (the sample, ms from its cycle's start to its end)
 
     def install_gc(self) -> None:
@@ -113,13 +114,15 @@ class PauseProbe:
         if last is not None and (now - last) / 1e6 >= LOOP_GAP_MS:
             self.note("loop_gap", last, (now - last) / 1e6, self._shares(was, self._sched_last))
 
-    def _sample(self, start_ns: int) -> tuple:
+    def _sample(self, start_ns: int) -> tuple | None:
+        if self._sched is None:
+            return None
         got = self._sched.read()
         return got, (got[3] - start_ns) / 1e6
 
     @staticmethod
     def _shares(was, is_) -> dict:
-        if was is None:
+        if was is None or is_ is None:
             return {}
         late = max(was[1], is_[1], key=abs)
         known = abs(late) <= SCHED_READ_MS
