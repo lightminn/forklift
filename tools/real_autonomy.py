@@ -718,7 +718,7 @@ def run_paths(args):
                        attended=args.attended, stop_check=args.stop_check,
                        insert_depth_check=args.insert_depth_check,
                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
-                       swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer,
+                       swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer, wheel_start=args.wheel_start,
                        c_relook=args.c_relook,
                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
 
@@ -1552,6 +1552,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
                         swing_creep=getattr(args, "swing_creep", "on"),
                         cusp_presteer=getattr(args, "cusp_presteer", "off"),
+                        wheel_start=getattr(args, "wheel_start", "on"),
                         lift_timed=getattr(args, "lift_timed", rr.RunPaths.lift_timed),
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
@@ -1921,6 +1922,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run: in transport and return_home, a new leg whose steering is more than the creep "
                          "threshold away stands and steers first, at most 10 s, then goes on with a warning "
                          "(docs/plans/2026-12-19-cusp-presteer.md; off by default)")
+    ap.add_argument("--wheel-start", choices=("on", "off"), default="on",
+                    help="--run: from a stand the drive asks 0.09 m/s (0.06 in a supervised mission) until both wheels "
+                         "turn, and the wheel watch and the stall windows count from there "
+                         "(docs/validation/2026-12-22-low-speed-start/README.md; on by default, off as before)")
     ap.add_argument("--c-relook", choices=("on", "off"), default="off",
                     help="--run --client real: a C observation that did not read the pallet is made once more from the "
                          "same stand, then after up to two straight moves the truck makes itself (0.10 m, then 0.20 m the "

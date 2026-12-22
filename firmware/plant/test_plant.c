@@ -110,6 +110,32 @@ static void steer_and_lift_integrate(void)
     CHECK(fabs(p.lift_m - (0.0223 + 0.5 * PLANT_LIFT_M_S_PER_DUTY * 0.5)) < 1e-6);
 }
 
+/* Dry friction in the drive wheels: each stands until its own duty, then runs on what the drag leaves, and stands again. */
+static void wheel_friction_holds_a_standing_wheel(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    p.wheel_break[0] = 0.06;
+    p.wheel_break[1] = 0.10;
+    p.wheel_drag = 0.03;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    const struct {
+        float duty;
+        double left, right;
+    } cases[] = {{0.05f, 0.0, 0.0}, {0.08f, 0.05, 0.0}, {0.12f, 0.09, 0.09}, {0.05f, 0.02, 0.02},
+                 {0.02f, 0.0, 0.0}, {0.05f, 0.0, 0.0},  {-0.08f, -0.05, 0.0}};
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        out.duty[0] = out.duty[1] = cases[k].duty;
+        for (int i = 0; i < 1000; i++) {
+            plant_step(&p, &out, 1e-3);
+        }
+        CHECK(fabs(p.wheel_rad_s[0] - p.wheel_full_rad_s * cases[k].left) < 1e-3);
+        CHECK(fabs(p.wheel_rad_s[1] - p.wheel_full_rad_s * cases[k].right) < 1e-3);
+    }
+}
+
 /* Dry friction in the steering drive: duty inside it moves nothing, each way its own, less of it while rolling. */
 static void steer_friction_holds_the_motor(void)
 {
@@ -275,6 +301,7 @@ int main(void)
     wheels_follow_duty();
     a_reversed_wheel_turns_against_its_output();
     steer_and_lift_integrate();
+    wheel_friction_holds_a_standing_wheel();
     steer_friction_holds_the_motor();
     steer_play_dead_band();
     steer_link_branches_and_rolling();

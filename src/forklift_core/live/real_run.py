@@ -637,6 +637,9 @@ class RunPaths:
     # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg stands and steers before it drives off when
     # the steering is more than the creep threshold away (on | off; off by default, lead 2026-12-19)
     cusp_presteer: str = "off"
+    # docs/validation/2026-12-22-low-speed-start/README.md: the wheels' start on the real truck (on | off): its least
+    # speed until both turn, the wheel watch and the stall windows from then
+    wheel_start: str = "on"
     # docs/design/2026-12-22-c-relook-mission-path.md: a C observation not read is looked at again from the same stand,
     # then after up to two straight moves the loop makes itself, confirmed with the B start (on | off; off by default)
     c_relook: str = "off"
@@ -2583,6 +2586,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
         wire_timed_lift(loop, prep, sources)
+        if getattr(prep.paths, "wheel_start", "on") == "on":
+            from forklift_core.live.wheel_start import WheelStart
+
+            loop.wheel_start = WheelStart(wheel_radius_m=params.radius_m, counts_per_rev=params.counts_per_rev)
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
         core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
         loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
@@ -3278,6 +3285,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
+            "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
