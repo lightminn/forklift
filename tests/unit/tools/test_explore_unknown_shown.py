@@ -127,6 +127,42 @@ def test_given_back_is_given_back_whatever_the_next_scan_of_the_batch_sees():
     assert not looks([(0.1 * i, NOTHING, False) for i in range(35)] + [(3.5, 0.5, False)])
 
 
+def test_the_whole_mark_round_an_obstacle_stays_as_long_as_it_is_seen_and_three_seconds_on():
+    # the grid draws a return wider than it is: the ring's own beams go past the box, seen all the while
+    w = world([t.BOX_AHEAD], override=None)
+    w.step(200)
+    ring = (w.permit.snapshot.state == OCCUPIED).sum()
+    w.override = front_unseen
+    w.step(100)
+    assert w.permit._kept.sum() >= 0.9 * ring  # noqa: SLF001
+
+
+def test_the_same_scans_give_the_same_answer_however_the_worker_takes_them():
+    # Codex: the box seen, 3.2 s of nothing, one nearer thing, 0.5 s of nothing -- one scan a grid or three
+    answers = []
+    for batch in (5, 15, 20):
+        held = Held()
+        w = t.World([t.BOX_AHEAD], by_hand=True, worker=held)
+        w.permit.set_explorer(True)
+        w.step(35)
+        held.run()
+        k = [0]
+
+        def sees(angles, ranges, k=k):
+            k[0] += 1
+            return np.where(np.abs(angles) < 0.52, 0.6 if k[0] == 33 else np.nan, ranges)
+
+        w.boxes, w.override = [], sees
+        for n in range(190):
+            w.step(1)
+            if (n + 1) % batch == 0:
+                held.run()
+        held.run()
+        w.step(1, scans=False)
+        answers.append(bool(w.permit._kept[t_cell(w, 1.7, 0.0)]))  # noqa: SLF001
+    assert len(set(answers)) == 1, answers
+
+
 def test_a_silent_spell_is_no_look():
     assert looks([(0.1 * i, NOTHING, False) for i in range(5)] + [(3.7, NOTHING, False)])
 
@@ -204,7 +240,8 @@ class Held(t.bs.InlineLayer):
 
     def run(self):
         jobs, self.jobs = self.jobs, []
-        self._result = t.bs.run_jobs(jobs, self._seen)
+        if jobs:
+            self._result = t.bs.run_jobs(jobs, self._seen)
 
 
 def test_an_obstacle_seen_just_before_the_hand_over_is_kept_though_its_grid_was_never_made():

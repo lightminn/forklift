@@ -6,7 +6,8 @@ here, in the odometry's frame (the grid's window moves with the truck), until
 
 - their floor is seen free, or
 - the LiDAR has looked through them for ``QUIET_S`` on end and nothing came back from there nor from anything before
-  them: judged on every scan; a look cut short, or none for ``LOOK_GAP_S``, begins the count again. In
+  them: judged on every scan; a look cut short, a return within ``MARK_M`` of the cell (the obstacle it marks is
+  still seen: the grid draws one that much wider), or no look for ``LOOK_GAP_S``, begins the count again. In
   the room the rule was made for the far walls return nothing, so the floor a person walked over beside the truck is
   never seen free: without this their trail would hold the truck for good.
 
@@ -17,10 +18,12 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
 
 QUIET_S = 3.0
+MARK_M = 0.40  # past the grid's widest mark round a return (about 0.3 m)
 LOOK_GAP_S = 0.35  # a sparse scan's beams miss a small cell now and then
 
 
@@ -44,7 +47,8 @@ class SeenObstacles:
         fresh = ~(scan.stamp_s - self._last <= LOOK_GAP_S)  # nan: fresh
         self._since = np.where(through, np.where(fresh, scan.stamp_s, self._since), self._since)
         self._last = np.where(through, scan.stamp_s, self._last)
-        self._since[cut] = self._last[cut] = np.nan
+        begin = cut | _near_a_return(scan, self._cells, self._res)
+        self._since[begin] = self._last[begin] = np.nan
         # given back here, not at the grid: what the next scan of the same batch sees must not change it
         held = ~(self._last - self._since >= QUIET_S)  # nan: held
         self._cells, self._since, self._last = self._cells[held], self._since[held], self._last[held]
@@ -63,25 +67,41 @@ class SeenObstacles:
         i, j = at[inside].T
         kept[i, j] = True
         since[i, j], last[i, j] = self._since[inside], self._last[inside]
-        occupied = snap.state == OCCUPIED
-        kept = kept & (snap.state != FREE) | occupied
-        since[occupied] = np.nan
+        # an occupied cell's count goes on: the grid holds it 0.35 s past its last beam, and how often the worker makes
+        # a grid must not move the count (``look`` alone does)
+        kept = kept & (snap.state != FREE) | (snap.state == OCCUPIED)
         i, j = np.nonzero(kept)
         out = np.full(int((~inside).sum()), np.nan)
         self._cells = np.concatenate((self._cells[~inside], np.column_stack((i, j)) + origin))
         self._since = np.concatenate((out, since[i, j]))
-        self._last = np.concatenate((out, np.where(np.isnan(since[i, j]), np.nan, last[i, j])))
+        self._last = np.concatenate((out, last[i, j]))
         return kept
+
+
+def _sensor(scan) -> tuple:
+    x, y, yaw = scan.odom_rear
+    mx, my, myaw = scan.laser_in_rear
+    return x + mx * math.cos(yaw) - my * math.sin(yaw), y + mx * math.sin(yaw) + my * math.cos(yaw), yaw + myaw
+
+
+def _near_a_return(scan, cells, res) -> np.ndarray:
+    """Per cell: whether something other than the truck came back from within ``MARK_M`` of it."""
+    x, y, yaw = _sensor(scan)
+    r = np.asarray(scan.ranges_m, dtype=float)
+    hit = np.isfinite(r) & ~np.asarray(scan.self_hit)
+    if not hit.any():
+        return np.zeros(len(cells), dtype=bool)
+    a = np.asarray(scan.angles_rad)[hit] + yaw
+    tree = cKDTree(np.column_stack((x + r[hit] * np.cos(a), y + r[hit] * np.sin(a))))
+    return np.isfinite(tree.query((cells + 0.5) * res, distance_upper_bound=MARK_M)[0])
 
 
 def _looks(scan, cells, res) -> tuple:
     """Per odometry-frame cell, on the beams of ``scan`` that cross its inscribed circle: whether there is one and all
     went on past the cell within their reach with nothing coming back before its far side; and whether one was the
     truck's own or came back before that."""
-    x, y, yaw = scan.odom_rear
-    mx, my, myaw = scan.laser_in_rear
-    dx = (cells[:, 0] + 0.5) * res - (x + mx * math.cos(yaw) - my * math.sin(yaw))
-    dy = (cells[:, 1] + 0.5) * res - (y + mx * math.sin(yaw) + my * math.cos(yaw))
+    x, y, yaw = _sensor(scan)
+    dx, dy = (cells[:, 0] + 0.5) * res - x, (cells[:, 1] + 0.5) * res - y
     far = np.hypot(dx, dy)
     beams = np.mod(scan.angles_rad, 2 * math.pi)
     if not len(beams):
@@ -94,7 +114,7 @@ def _looks(scan, cells, res) -> tuple:
     turn = 2 * math.pi
     circle = np.concatenate((beams[order] - turn, beams[order], beams[order] + turn))
     half = np.arcsin(np.minimum(1.0, res / 2 / np.maximum(far, 1e-9)))
-    want = np.mod(np.arctan2(dy, dx) - yaw - myaw, turn)
+    want = np.mod(np.arctan2(dy, dx) - yaw, turn)
     lo, hi = np.searchsorted(circle, want - half), np.searchsorted(circle, want + half, side="right")
     crossed = hi > lo
     beyond = far + res / 2
