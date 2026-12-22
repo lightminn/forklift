@@ -10,7 +10,7 @@ from forklift_core.plant import record_sync as rs
 
 def test_loop_gaps_and_notes_drain_as_rows_and_the_queue_is_bounded():
     p = rs.PauseProbe(maxlen=3)
-    reads = iter([(0, 0, 0), (1_000_000, 0, 1_000_000), (4_000_000, 50_000_000, 6_000_000)])
+    reads = iter([(0, 0, 0, 0), (10_000_000, 1_000_000, 0, 1_000_000), (80_000_000, 4_000_000, 50_000_000, 6_000_000)])
     p._sched.read = lambda: next(reads)
     p.loop_start(0)
     p.loop_tick(10_000_000)  # 10 ms: no pause
@@ -18,7 +18,7 @@ def test_loop_gaps_and_notes_drain_as_rows_and_the_queue_is_bounded():
     p.note("fsync", 5, 25.0)
     rows = p.drain()
     assert rows == [{"t": "pause", "kind": "loop_gap", "host_ns": 10_000_000, "ms": 70.0,
-                     "cpu_ms": 3.0, "wait_ms": 50.0, "process_cpu_ms": 5.0},
+                     "sched_ms": 70.0, "cpu_ms": 3.0, "wait_ms": 50.0, "process_cpu_ms": 5.0},
                     {"t": "pause", "kind": "fsync", "host_ns": 5, "ms": 25.0}]
     assert p.drain() == []
     for i in range(10):
@@ -149,14 +149,15 @@ def test_a_gap_another_process_took_the_cpu_for_is_a_wait():
 
     import pytest
 
-    if rs.SchedClock().read()[1] is None:
+    if rs.SchedClock().read()[2] is None:
         pytest.skip("this kernel does not tell the run-queue wait")
     before = os.sched_getaffinity(0)
     cpu = min(before)
     kids = []
     try:
         os.sched_setaffinity(0, {cpu})
-        kids = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(3)]
+        for _ in range(3):
+            kids.append(subprocess.Popen([sys.executable, "-c", "while True: pass"]))
         time.sleep(0.3)
 
         def busy():
@@ -173,9 +174,38 @@ def test_a_gap_another_process_took_the_cpu_for_is_a_wait():
     assert row["wait_ms"] > 25 and row["cpu_ms"] < 0.8 * row["ms"], row
 
 
-def test_a_kernel_without_the_wait_says_none(monkeypatch):
+def test_a_kernel_without_the_wait_says_none():
     c = rs.SchedClock()
     c.read()
-    monkeypatch.setattr(rs.os, "pread", lambda *a: b"0 0 0\n")
-    cpu, wait, proc = c.read()
-    assert wait is None and cpu > 0 and proc > 0
+
+    def zeros(fd, buf, n, off):
+        buf.value = b"0 0 0\n"
+        return 6
+    c._pread = zeros
+    now, cpu, wait, proc = c.read()
+    assert wait is None and now > 0 and cpu > 0 and proc > 0
+
+
+def test_the_read_never_hands_the_interpreter_to_a_busy_thread():
+    """Codex loop-gap r1 P2-1: os.pread gave the lock away, and the loop waited behind the busy thread at each cycle."""
+    import threading
+
+    c, on = rs.SchedClock(), True
+
+    def spin():
+        while on:
+            pass
+
+    t = threading.Thread(target=spin)
+    t.start()
+    took = []
+    try:
+        for _ in range(150):
+            time.sleep(0.001)
+            t0 = time.perf_counter()
+            c.read()
+            took.append((time.perf_counter() - t0) * 1e3)
+    finally:
+        on = False
+        t.join()
+    assert sorted(took)[len(took) * 9 // 10] < 1.0, sorted(took)[-20:]  # os.pread: about 5 ms, the switch interval
