@@ -87,15 +87,20 @@ class TimedLift:
         if d is not None and d["ended"]:
             moved = self.est.moved_m
             d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
-                     ended=False, cut=False, spent_us=0)
+                     ended=False, cut_us=None, spent_us=0)
             d["cap_us"] = self._cap_us(d)
 
     def let_go(self) -> None:
         """This tick's frame holds the axes for the loop's own reasons (a late map, a slow tick, the wheels): a press it
         ends is not one the board ended, and the time until the next :meth:`step` is not the drive's."""
         d = self._drive
-        if d is not None and not d["ended"]:
-            d["held"], d["cut"] = True, d["cut"] or d["phase"] == "press"
+        if d is None or d["ended"]:
+            return
+        d["held"] = True
+        if d["phase"] == "press" and d["ran"]:
+            d["cut_us"] = d["at_us"]
+        elif d["phase"] == "press":  # not begun on the board (its first frame refused): asked for afresh, soft start and all
+            d.update(phase="release", since_us=d["at_us"], presses=d["presses"] - 1)
 
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
         """Every STATE, in order."""
@@ -156,7 +161,7 @@ class TimedLift:
         self.short = False
         d = {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
-             "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut": False,
+             "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
              "spent_us": 0, "at_us": now_us}
         d["cap_us"] = self._cap_us(d)
         return d
@@ -169,11 +174,11 @@ class TimedLift:
 
     def _track(self, d: dict, state) -> None:
         """One STATE of the drive under way."""
+        now, on = int(state.mcu_time_us), int(state.duty_e4[H_CHANNEL]) != 0
+        last, d["at_us"] = d.get("at_us", now), now
         if d["ended"]:
             return
-        now, on = int(state.mcu_time_us), int(state.duty_e4[H_CHANNEL]) != 0
-        d["spent_us"] += 0 if d["held"] else max(0, now - d["at_us"])
-        d["at_us"] = now
+        d["spent_us"] += 0 if d["held"] else max(0, now - last)
         if d["phase"] == "press" and d["way"] < 0 and self._held(d, state, on):
             d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
             self.short = d["goal"] > 0.0 or self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M
@@ -181,8 +186,10 @@ class TimedLift:
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)
             elif (d["ran"] and not on) or now - d["since_us"] >= PRESS_US:
-                # the board ended it, or a hold of the loop's went between: that one is not counted
-                d.update(phase="release", since_us=now, presses=d["presses"] - d["cut"], cut=False)
+                # the board ended it, or a hold of the loop's just before: that one is not counted. A hold the motor ran
+                # through (no frame got out) excuses no later end
+                ours = d["cut_us"] is not None and now - d["cut_us"] <= RELEASE_US
+                d.update(phase="release", since_us=now, presses=d["presses"] - ours, cut_us=None)
             d["ran"] = d["ran"] or on
         if d["phase"] in ("release", "off"):
             if on:
@@ -225,7 +232,7 @@ class TimedLift:
         if d["phase"] == "release":
             if int(state.duty_e4[H_CHANNEL]) != 0 or now - d["since_us"] < RELEASE_US:
                 return None
-            d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1, cut=False, held_us=None,
+            d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1, cut_us=None, held_us=None,
                      seen_us=None)
         return self.press.frame(d["way"], (now - d["since_us"]) * 1e-6)
 

@@ -384,3 +384,53 @@ def test_presses_cut_too_short_to_move_the_forks_end_by_the_time_the_height_need
     need_s = (0.05 * 1.4 + 0.5 * 0.03) / 0.03
     assert t.short and b.h == 0.05 and need_s < took < t.limit_s() * 18 / 8 + 1.0
     assert t.limit_s() < 6 * need_s
+
+
+def test_a_press_the_board_ends_after_a_wait_it_outlived_is_counted():
+    """Codex 2026-12-23 r1 P1: a press refused at its first byte, sent late, then ended by the board each time."""
+    b = Board(cut_after_s=0.3)
+    t = lift(b)
+    move(t, b, 0.10)
+    before, asked, frame = b.presses, 0, None
+    for i in range(4000):
+        if i % 2 == 0:
+            frame = t.step(0.0, b.state(), -1)
+            asked = asked + 1 if frame else 0
+            if asked == 1:  # its first byte is refused: a hold goes instead
+                t.let_go()
+                frame = None
+        t.observe(b.tick(frame), loaded=False)
+        if t.done(0.0, -1):
+            break
+    assert t.short and b.presses - before <= t._drive["max"]  # noqa: SLF001
+
+
+def test_a_hold_the_motor_ran_through_does_not_excuse_a_later_end():
+    b = Board(cut_after_s=0.6)
+    t = lift(b)
+    move(t, b, 0.10)
+    before, on = b.presses, 0
+    for i in range(6000):
+        frame = t.step(0.0, b.state(), -1)
+        on = on + 1 if frame else 0
+        if on == 20:
+            t.let_go()  # no frame got out (skip_hold): the last one is still good and the motor runs on
+        t.observe(b.tick(frame), loaded=False)
+        if t.done(0.0, -1):
+            break
+    assert t.short and b.presses - before == t._drive["max"]  # noqa: SLF001
+
+
+def test_the_wait_before_going_on_takes_nothing_off_the_time_left():
+    """Codex 2026-12-23 r1 P2: nine seconds between the early end and ``again`` spent the next try's time."""
+    b = Board(cut_after_s=0.3)
+    t = lift(b)
+    move(t, b, 0.10)
+    move(t, b, 0.0)
+    assert t.short
+    for _ in range(3000):
+        t.observe(b.tick(None), loaded=False)
+    b.cut_after_s, before = None, b.presses
+    t.again()
+    move(t, b, 0.0)
+    assert b.presses > before and b.h == 0.0 and not t.short

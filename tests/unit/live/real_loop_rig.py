@@ -642,8 +642,9 @@ class Rig:
             if not self.asked or self.asked[-1] != (request["kind"], request["serial"]):
                 self.asked.append((request["kind"], request["serial"]))
             # they look at the forks, not at the estimate: a pallet still off the floor is not put down
-            up = request["kind"] == "settled" and self.mcu.lift > float(request.get("drop_surface_m") or 0.0) + 0.012
-            return request["serial"], "reject" if up else "confirm"
+            floor = float(request.get("drop_surface_m") or request.get("pick_surface_m") or 0.0) + 0.012
+            wrong = {"settled": self.mcu.lift > floor, "lifted": self.mcu.lift <= floor}.get(request["kind"], False)
+            return request["serial"], "reject" if wrong else "confirm"
         return self.answers.pop(0) if self.answers else None
 
     # --- driving --------------------------------------------------------------------------------------------------

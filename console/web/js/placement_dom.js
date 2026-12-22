@@ -167,6 +167,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         s.sure = JSON.stringify(key);
         return say(again);
       }
+      if (again) say("");
       return ask("operator_answer", { kind: key.kind, serial: key.serial, verdict: name });
     }
     return undefined;

@@ -4515,6 +4515,7 @@ class RealLoop:
         stage = (core.state.get("raise_pick") or {}) if phase == "raise_pick" else \
             (core.state.get("raised_settle") or {}) if phase == "settle" and core._raised_plan() is not None else None
         if stage is not None and not stage.get("open"):
+            tl.let_go()
             return None
         way = core.lower_way if phase == "lower" else TIMED_LIFT_WAY.get(phase)
         if way is None:

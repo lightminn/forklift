@@ -151,6 +151,27 @@ def test_a_lowering_cut_by_late_maps_goes_on_to_the_floor(monkeypatch):
                and b.phase == "lower") > 5, "too few waits to have cut the presses the old count allowed"
 
 
+def test_a_raise_whose_stand_closes_holds_its_press_too(monkeypatch):
+    """Codex 2026-12-23 r1 P2: the raise's and the settle's own stand ends the press as any wait does."""
+    r = rig(monkeypatch)
+    r.submit()
+    while not (r.loop.timed_lift._drive or {}).get("ran"):  # noqa: SLF001
+        r.tick()
+    d = r.loop.timed_lift._drive  # noqa: SLF001
+    r.core.ms.phase = "raise_pick"
+    for open_, held in ((True, False), (False, True)):
+        d["held"] = False
+        r.core.state["raise_pick"] = {"open": open_}
+        r.loop._timed_lift_frame(r.loop._t(r.now))  # noqa: SLF001
+        assert (d["held"], d["cut_us"] is not None) == (held, held)
+
+
+def test_forks_that_never_rose_are_not_called_lifted(monkeypatch):
+    r = rig(monkeypatch, up=0.0)
+    seen = run(r)
+    assert ("lifted" in [k for k, _ in r.asked]) and not any(p in ("extract", "transport") for p, _, _ in seen)
+
+
 def lose(r, phase, height):
     """The mission to ``phase``, then the encoder gone with ``height`` as its last reading."""
     r.submit()
