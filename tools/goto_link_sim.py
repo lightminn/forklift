@@ -23,11 +23,20 @@ wheel angle as if the link were rigid. A run ends ``arrived`` when a final accep
 result: no scans are cast, the match is a bound and a noise, the planner sees exact walls.
 
     python tools/goto_link_sim.py --out OUT.jsonl [--seeds 3] [--case NAME ...]
+
+``--follow`` instead drives fixed paths with the client's own chain: the
+tour driver, ``survey.link_drive`` and the bridge's slews, a steering motor as sticky and slow as the truck's of
+2026-12-22 (goto_2355: it breaks away 1.5-4.5 deg off, turns 14 deg/s and stops short), jumping 3 deg by itself now and
+then, encoders that miss a turn of ``BEND_INV_M`` (0.55-0.65 m and 9.3 deg over 8 m) and a place corrected about once a
+second, 1-3 cm off, half of it taken (``survey.live_fix``). No permit but its speed cap, no scans, no plan after the first.
+
+    python tools/goto_link_sim.py --follow --out OUT.jsonl [--seeds 12] [--route NAME ...] [--lookahead 0.28 0.6 ...]
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import sys
@@ -340,14 +349,276 @@ def run_case(case: Case, seed: int, link: sl.SteerLink) -> list:
     return out
 
 
+# ---------------------------------------------------------------------------------------------- --follow
+BEND_INV_M = 0.0203  # what the encoders do not tell: 9.3 deg over 8 m (goto_2355)
+MOTOR_RAD_S = math.radians(14.0)  # goto_2355, steering_rad against the applied angle: median 13, p75 18
+BREAKAWAY_DEG, STOPS_ROLLING_DEG, STOPS_STANDING_DEG = (1.5, 4.5), 0.7, (1.0, 3.0)  # the same record's errors at rest
+JUMP_RAD, JUMP_EVERY_S = math.radians(3.0), 20.0  # -15.9 -> -19.2 deg by itself, the duty unchanged (MCU 6843.05 s)
+FIX_EVERY_S, FIX_LATE_S, FIX_GAIN = 1.085, 0.15, 0.5  # the record's period; live_fix.GAIN
+FIX_OFF_M, FIX_OFF_DEG = (0.01, 0.03), 0.25
+# (gain, deg) of the truth's link against the client's table: none; weaker to the left, as goto_2355 was (its forward arc
+# at 0.252 1/m ran 0.40 m wide with the steering at its most); stronger
+LINK_ERRORS = ((0.0, 0.0), (-0.10, -0.7), (0.10, 0.7))
+STATE_LATE_S, CLIENT_S = 0.04, 0.05
+BRIDGE_CAP_MPS = 0.268  # the permit's whole way of goto_2355
+CURVATURE_SLEW, ACCEL_MPS2, DECEL_MPS2 = 0.5, 0.8, 1.5  # teleop_drive / teleop_bridge.yaml / obstacle_layer.yaml
+MAP_CURVATURE = 1.5152  # the steering map's largest: the teleop curvature ratio's 1
+TURN_VIEW = {"yaw_rate_max_rad_s": 0.10848, "lag_mps": 0.064, "kappa_map_inv_m": MAP_CURVATURE}  # goto_2355's
+TURNS = {"none": None,  # a goto: its scans are placed at any turn
+         "backlash": {**TURN_VIEW, "margin_rad": 0.117 + 0.05},  # goto_2355: the play once more on top of the table
+         "table": {**TURN_VIEW, "margin_rad": sl.OFFSET_UNCERTAINTY_RAD + 0.05, "gain": sl.GAIN_UNCERTAINTY}}  # the survey
+
+
+@dataclass(frozen=True)
+class Route:
+    """A path to follow: ``segs`` (gear, curvature, metres) from the origin, or ``around`` (goal, boxes): planned by the
+    goto's planner between them, the nearest wall measured. ``cells``: (n, 2) wall cells of 5 cm (a real map's)."""
+
+    name: str
+    segs: tuple = ()
+    around: tuple = ()
+    cells: object = None
+    start: tuple = (0.0, 0.0, 0.0)
+
+
+K = 0.252  # the plan's curvature limit on the truck's table
+ROUTES = {r.name: r for r in [
+    Route("straight_6m", ((1, 0.0, 6.0),)),
+    Route("straight_6m_reverse", ((-1, 0.0, 6.0),)),
+    Route("arc_left_5m", ((1, K, 5.0),)),
+    Route("arc_right_5m", ((1, -K, 5.0),)),
+    Route("s_6m", ((1, K, 2.0), (1, -K, 2.0), (1, 0.0, 2.0))),
+    Route("corner_wall", around=((4.7, 5.6, math.pi / 2), ((-2.0, 3.05, 1.6, 7.0), (5.6, 6.0, -2.0, 7.0)))),
+    Route("corner_tight", around=((3.0, 3.2, math.pi / 2), ((-2.0, 1.95, 0.85, 3.6), (3.65, 4.2, -2.0, 6.0)))),  # gear changes
+    Route("gear_change", ((1, K, 2.5), (-1, -K, 2.5))),
+    Route("record_18m", ((-1, K, 3.59), (-1, -K, 5.68), (1, K, 8.81))),  # goto_2355's plan, replanned on its map
+]}
+
+
+def route_path(route: Route, link: sl.SteerLink, ds: float = 0.06) -> tuple:
+    """(poses, directions, curvatures) of a route."""
+    if route.around:
+        from forklift_core.survey.goto import goto_planner
+
+        goal, boxes = route.around
+        cfg, _ = goto_planner(link, math.radians(30.0), wheelbase_m=WHEELBASE_M)
+        rects = [Rectangle((a + b) / 2, (c + d) / 2, b - a, d - c, 0.0) for a, b, c, d in boxes]
+        plan = plan_hybrid_astar(Pose2D(*route.start), Pose2D(*goal), rects, FOOTPRINT, Bounds(-3.0, 9.0, -3.0, 9.0), cfg)
+        if not plan.success:
+            raise ValueError(f"{route.name}: {plan.status}")
+        return np.asarray(plan.poses), np.asarray(plan.directions), np.asarray(plan.curvatures_inv_m)
+    poses, ks, dirs = [route.start], [], []
+    for gear, k, length in route.segs:
+        n = int(round(length / ds))
+        for _ in range(n):
+            x, y, yaw = poses[-1]
+            step = gear * length / n
+            poses.append((x + step * math.cos(yaw + step * k / 2), y + step * math.sin(yaw + step * k / 2), yaw + step * k))
+            ks.append(k)
+            dirs.append(gear)
+    return np.array(poses), np.array([dirs[0], *dirs]), np.array([ks[0], *ks])
+
+
+def wall_gap_m(pose, boxes=(), cells=None) -> float:
+    """The nearest wall to the body (negative: touched): axis-aligned ``boxes`` (x0, x1, y0, y1), 5 cm ``cells``."""
+    x, y, yaw = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    f, r, h = FOOTPRINT.front_m, FOOTPRINT.rear_m, FOOTPRINT.half_width_m
+
+    def from_body(px, py):
+        lon, lat = (px - x) * c + (py - y) * s, -(px - x) * s + (py - y) * c
+        dx, dy = np.maximum(lon - f, -r - lon), np.abs(lat) - h
+        return np.where((dx < 0) & (dy < 0), np.maximum(dx, dy), np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)))
+
+    out = math.inf
+    if cells is not None and len(cells):
+        out = float(from_body(cells[:, 0], cells[:, 1]).min()) - 0.025
+    lon, lat = np.array([f, f, -r, -r]), np.array([h, -h, -h, h])
+    cx, cy = x + lon * c - lat * s, y + lon * s + lat * c
+    for x0, x1, y0, y1 in boxes:
+        dx, dy = np.maximum(x0 - cx, cx - x1), np.maximum(y0 - cy, cy - y1)
+        inside = (dx < 0) & (dy < 0)
+        far = np.where(inside, np.maximum(dx, dy), np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)))
+        out = min(out, float(far.min()), float(from_body(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1])).min()))
+        # crossed without a corner of either inside the other: no axis parts them
+        bx, by = np.array([x0, x0, x1, x1]) - x, np.array([y0, y1, y0, y1]) - y
+        lon_b, lat_b = bx * c + by * s, -bx * s + by * c
+        if cx.min() < x1 and cx.max() > x0 and cy.min() < y1 and cy.max() > y0 and lon_b.min() < f and lon_b.max() > -r \
+                and lat_b.min() < h and lat_b.max() > -h:
+            out = min(out, -1e-3)
+    return out
+
+
+class StickyMotor:
+    """The steering motor: it breaks away ``BREAKAWAY_DEG`` off its command, turns at ``MOTOR_RAD_S`` and stops short."""
+
+    def __init__(self, rng, q: float = 0.0) -> None:
+        self.rng, self.q, self.turning = rng, q, False
+        self._draw()
+
+    def _draw(self) -> None:
+        self.start = math.radians(self.rng.uniform(*BREAKAWAY_DEG))
+        self.stop = math.radians(self.rng.uniform(*STOPS_STANDING_DEG))
+
+    def step(self, command: float, rolling: bool, dt: float) -> float:
+        off = command - self.q
+        if not self.turning and abs(off) > self.start:
+            self.turning = True
+        if self.turning:
+            self.q += math.copysign(min(MOTOR_RAD_S * dt, abs(off)), off)
+            if abs(command - self.q) <= (math.radians(STOPS_ROLLING_DEG) if rolling else self.stop):
+                self.turning = False
+                self._draw()
+        return self.q
+
+
+def follow(route: Route, seed: int, link: sl.SteerLink, *, driver_args: dict, turn: dict | None, cruise_mps: float = 0.2,
+           limit_s: float = 600.0) -> dict:
+    """One drive along ``route``; ``driver_args``: the tour driver's, ``turn``: the bridge's ``scan_turn`` (None: no cap).
+    The truth's link by the seed: LINK_ERRORS."""
+    sys.path.insert(0, str(REPO / "tools"))
+    from goto_drive import arrival, compose, invert
+    from survey_tour import TourDriver
+
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+    from forklift_core.survey.goto import GoalPass
+    from forklift_core.survey.link_drive import LinkDrive
+
+    rng = np.random.default_rng(1000 + seed)
+    truth_link = perturbed(link, *LINK_ERRORS[seed % 3])
+    bend = BEND_INV_M * (1 if seed % 2 else -1)
+    poses, dirs, ks = route_path(route, link)
+    steering = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml").steering
+    drive = LinkDrive(link, steering)
+    driver = TourDriver(poses, dirs, ks, forward_mps=0.5, reverse_mps=0.25, kappa=drive.track_k, cruise_mps=cruise_mps,
+                        stall_s=30.0, waypoints=None, **driver_args)
+    driver.start(0.0)
+    target = tuple(float(v) for v in poses[-1])
+    passing = GoalPass(target, True)
+    waits = driver.steer_tolerance, driver.steer_settle_rad
+    x = tuple(float(v) for v in poses[0])
+    motor = StickyMotor(rng)
+    wheel, v, wheels, dt = sl.middle(truth_link, 0.0), 0.0, x, 0.01
+    corr = compose(compose(x, (rng.normal(0, 0.01), rng.normal(0, 0.01), math.radians(rng.normal(0, 0.25)))), invert(wheels))
+    late, fixes, told = [], [], (0.0, 0.0)  # states and place answers on their way; the last command
+    kappa = applied = 0.0
+    next_fix, next_client, next_jump = FIX_EVERY_S, 0.0, rng.uniform(5.0, JUMP_EVERY_S)
+    rec = {"route": route.name, "seed": seed, "waits": 0, "stand_s": 0.0, "slow_s": 0.0, "driven_m": 0.0, "end": None, "flips": 0}
+    offs, gap, stood, side, n = [], math.inf, 0.0, 0, 0
+    boxes = route.around[1] if route.around else ()
+    shifts = []
+    while n * dt < limit_s if rec["end"] is None else abs(v) > 0.002:  # judged where it stands, braked
+        t = n * dt
+        if rec["end"] is not None:
+            command = (0.0, command[1])
+        elif t >= next_client:
+            next_client += CLIENT_S
+            while len(late) > 1 and late[1][0] <= t - STATE_LATE_S:
+                late.pop(0)
+            q, v_seen, w_seen = late[0][1:] if late else (motor.q, v, wheels)
+            if fixes and fixes[0][0] <= t:
+                corr = fixes.pop(0)[1](corr)
+            pose = compose(corr, w_seen)
+            state = {"state_seq": n, "mode": "TELEOP", "armed": True, "rear_axle_speed_mps": v_seen, "steering_rad": [q, q],
+                     "applied": {"speed_mps": applied, "curvature_inv_m": kappa}, "scan_turn": turn,
+                     "limits": {"forward_mps": 0.5, "reverse_mps": 0.25, "curvature_inv_m": MAP_CURVATURE},
+                     "pose": {"x_m": pose[0], "y_m": pose[1], "yaw_rad": pose[2]}}
+            driver.steer_tolerance, driver.steer_settle_rad = (math.inf,) * 2 if drive.as_is else waits
+            new, done = driver.step(t, drive.seen(state))
+            if done is not None:
+                rec["end"] = done
+            elif passing.step(pose):
+                rec["end"] = "at_goal"
+            told = new if new is not None else told
+            command = drive.command(state, *(told if rec["end"] is None else (0.0, told[1])), t)
+        kappa += max(-CURVATURE_SLEW * dt, min(CURVATURE_SLEW * dt, command[1] * MAP_CURVATURE - kappa))
+        want = command[0] * (0.5 if command[0] >= 0 else 0.25)
+        want = max(-BRIDGE_CAP_MPS, min(BRIDGE_CAP_MPS, want))
+        rate = (DECEL_MPS2 if abs(want) < abs(applied) else ACCEL_MPS2) * dt
+        applied += max(-rate, min(rate, want - applied))
+        v += max(-0.6 * dt, min(0.6 * dt, applied - v))
+        if t >= next_jump and abs(v) > 0.05:
+            motor.q += JUMP_RAD * rng.choice((-1.0, 1.0))
+            next_jump = t + rng.uniform(0.5, 1.5) * JUMP_EVERY_S
+        wheel = truth_link.step(wheel, motor.step(steering.angle(kappa), abs(v) > 0.02, dt))
+        k = math.tan(wheel) / WHEELBASE_M
+        ds = v * dt
+        x = compose(x, (ds, 0.5 * k * ds * ds, k * ds))
+        wheels = compose(wheels, (ds, 0.5 * (k + bend) * ds * ds, (k + bend) * ds))
+        rec["driven_m"] += abs(ds)
+        n += 1
+        if n % 2 == 0:
+            late.append((n * dt, motor.q, v, wheels))
+        if n * dt >= next_fix:
+            next_fix += FIX_EVERY_S
+            off, way = rng.uniform(*FIX_OFF_M), rng.uniform(-math.pi, math.pi)
+            seen = (x[0] + off * math.cos(way), x[1] + off * math.sin(way), x[2] + math.radians(rng.normal(0, FIX_OFF_DEG)))
+
+            def taken(old, seen=seen, at=wheels):
+                now = compose(old, at)
+                shifts.append(math.hypot(seen[0] - now[0], seen[1] - now[1]))
+                half = (now[0] + FIX_GAIN * (seen[0] - now[0]), now[1] + FIX_GAIN * (seen[1] - now[1]),
+                        now[2] + FIX_GAIN * wrap(seen[2] - now[2]))
+                return compose(half, invert(at))
+
+            fixes.append((n * dt + FIX_LATE_S, taken))
+        if abs(v) < 0.02:
+            rec["stand_s"] += dt
+            stood += dt
+        else:
+            rec["waits"] += stood >= 0.3
+            stood = 0.0
+            rec["slow_s"] += dt * (abs(v) < 0.12)
+        s = 1 if kappa > 0.1 else -1 if kappa < -0.1 else side
+        rec["flips"] += bool(side) and s != side
+        side = s
+        if n % 5 == 0:
+            offs.append(_aside(poses, x))
+            if boxes or route.cells is not None:
+                gap = min(gap, wall_gap_m(x, boxes, route.cells))
+    off, dyaw = math.hypot(x[0] - target[0], x[1] - target[1]), abs(math.degrees(wrap(x[2] - target[2])))
+    look = (x[0] + rng.normal(0, 0.01), x[1] + rng.normal(0, 0.01), x[2] + math.radians(rng.normal(0, 0.25)))
+    rec.update(end=rec["end"] or "time", total_s=round(n * dt, 1), stand_s=round(rec["stand_s"], 1), slow_s=round(rec["slow_s"], 1),
+               aside_p95_m=round(float(np.percentile(offs, 95)), 4), aside_max_m=round(max(offs), 4),
+               wall_m=None if math.isinf(gap) else round(gap, 4), end_off_m=round(off, 3), end_off_deg=round(dyaw, 1),
+               arrived=arrival(look, target, True, rec["end"]) is not None, shift_p50_m=round(float(np.median(shifts or [0.0])), 4),
+               released=sum(e["event"] == "cusp_released" for e in driver.events), driven_m=round(rec["driven_m"], 2))
+    return rec
+
+
+def _aside(poses, x) -> float:
+    """The distance to the path's nearest segment."""
+    a, d = poses[:-1, :2], np.diff(poses[:, :2], axis=0)
+    p = np.asarray(x[:2]) - a
+    f = np.clip((p * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    return float(np.hypot(*(p - f[:, None] * d).T).min())
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--case", action="append", choices=sorted(CASES))
     ap.add_argument("--link", type=Path, default=sl.DEFAULT_PATH)
+    ap.add_argument("--follow", action="store_true", help="fixed paths with the client's own chain (see above)")
+    ap.add_argument("--route", action="append", choices=sorted(ROUTES))
+    ap.add_argument("--lookahead", type=float, nargs="+", default=[0.28])
+    ap.add_argument("--turn-cap", nargs="+", choices=sorted(TURNS), default=["backlash"])
+    ap.add_argument("--cusp-release-s", type=float, nargs="+", default=[3.0])
+    ap.add_argument("--cruise-mps", type=float, default=0.2)
+    ap.add_argument("--first-seed", type=int, default=0)
     a = ap.parse_args(argv)
     link = sl.load(a.link)
+    if a.follow:
+        with a.out.open("w") as f:
+            for name, ahead, cap, wait, seed in itertools.product(
+                    a.route or list(ROUTES), a.lookahead, a.turn_cap, a.cusp_release_s,
+                    range(a.first_seed, a.first_seed + a.seeds)):
+                r = follow(ROUTES[name], seed, link, turn=TURNS[cap], cruise_mps=a.cruise_mps,
+                           driver_args={"lookahead_m": ahead, **({} if wait == 3.0 else {"cusp_release_s": wait})})
+                f.write(json.dumps({**r, "lookahead_m": ahead, "turn_cap": cap, "cusp_release_s": wait}) + "\n")
+                f.flush()
+        return 0
     names = a.case or list(CASES)
     with a.out.open("w") as f:
         for name in names:

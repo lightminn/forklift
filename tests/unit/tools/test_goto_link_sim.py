@@ -37,3 +37,23 @@ def test_the_inverse_steers_the_wheel_to_the_wanted_curvature_from_either_side()
     for _ in range(400):  # from the other side: back down to straight
         t.step(0.0, t.motor_for(0.0))
     assert abs(math.tan(t.wheel) / gs.WHEELBASE_M) < 0.01
+
+
+def test_followed_from_farther_ahead_the_straight_is_driven_with_few_waits():
+    """The model of goto_2355: 0.28 m ahead every correction of the place turns the wheels through the play and the truck
+    stands for it; the goto's lookahead drives the same straight as close to its line."""
+    from forklift_core.survey.link_drive import LOOKAHEAD_M
+
+    link = sl.load()
+    old, new = (gs.follow(gs.ROUTES["straight_6m"], 0, link, turn=None, driver_args={"lookahead_m": a})
+                for a in (0.28, LOOKAHEAD_M))
+    assert old["arrived"] and new["arrived"]
+    assert new["stand_s"] < 0.35 * old["stand_s"] and new["aside_max_m"] < old["aside_max_m"] + 0.01
+
+
+def test_the_wall_gap_is_the_bodys():
+    box = ((1.5, 2.0, -1.0, 1.0),)
+    assert gs.wall_gap_m((0.0, 0.0, 0.0), box) == pytest.approx(1.5 - 1.29)
+    assert gs.wall_gap_m((0.0, 0.0, math.pi), box) == pytest.approx(1.5 - 0.17)
+    assert gs.wall_gap_m((0.4, 0.0, 0.0), box) < 0.0
+    assert gs.wall_gap_m((0.0, 0.0, 0.0), ((0.5, 0.6, -1.0, 1.0),)) < 0.0  # a thin wall across it, no corner inside

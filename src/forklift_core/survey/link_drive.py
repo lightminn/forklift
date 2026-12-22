@@ -19,6 +19,9 @@ STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle withi
 TURN_SHARE = 0.9  # of the scan placement's yaw rate the client's turns stay under (plan D6)
 Q_MAX_RAD = math.radians(30.0)  # the motor angle asked at most: the mechanism ends at +-30.3 deg
 MIN_ROLL_MPS = 0.09  # a command to move is never slower: at 0.04-0.06 the truck stuck (goto_run3, 5); 0.09 arrived (run 6)
+# how far ahead on its path the tracker aims. At 0.28 m a correction of the place by 2 cm asks a turn past what the
+# wheels reach, and the way back through the play is a stand (goto_2355, 2026-12-22: 54 s in 36 waits over 18 m)
+LOOKAHEAD_M = 0.70
 PLAN_SHARE = 0.84  # the plan's share of the sure-reach curvature; the tracker keeps the rest (PR-A, Codex A r3)
 
 

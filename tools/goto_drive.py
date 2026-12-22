@@ -952,6 +952,7 @@ class GotoClient:
 
         from forklift_core.planning.geometry import Pose2D
         from forklift_core.planning.hybrid_astar import plan_hybrid_astar
+        from forklift_core.survey.link_drive import LOOKAHEAD_M
 
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
@@ -1018,7 +1019,8 @@ class GotoClient:
             driver = TourDriver(np.asarray(plan.poses), np.asarray(plan.directions),
                                 np.asarray(plan.curvatures_inv_m), forward_mps=float(limits.get("forward_mps", 0.5)),
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
-                                cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None)
+                                cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None,
+                                lookahead_m=LOOKAHEAD_M)
             driver.start(time.monotonic())
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
             restarts0 = self.belief.restarts
