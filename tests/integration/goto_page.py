@@ -56,7 +56,16 @@ async def teleop_stream(p, rep: dict) -> None:
         await asyncio.sleep(TELEOP_PERIOD_S)
 
 
-BACK_AT_M = 0.08  # m on the rear encoders from the start: a whole nudge ends at 0.055-0.062
+REST_M, NEAR_M, COAST_M = 0.058, 0.012, 0.02  # m on the rear encoders: a whole nudge rests 0.055-0.062 ahead
+
+
+async def rest(p):
+    """1.5 s of zeros, then the first rear encoder's place (m)."""
+    for _ in range(30):
+        await p.teleop(0.0, 0.0, True)
+        await asyncio.sleep(0.05)
+    w = wheel_of(p.state or {})
+    return None if w is None else w[0]
 
 
 async def nudge(p) -> dict:
@@ -74,17 +83,22 @@ async def nudge(p) -> dict:
         for _ in range(30):  # 1.5 s each way at 20 Hz
             await p.teleop(ratio, 0.0, True)
             await asyncio.sleep(0.05)
-    # a reverse cut for part of its 1.5 s (state_delay_over_budget, layer_pending on a slow node) left the truck 0.13-0.31 m
-    # ahead of where it began, too near what the case put before it: back until about where the other runs end, 6 s at most
-    for _ in range(120):
-        w = wheel_of(p.state or {})
-        if w is None or w[0] <= BACK_AT_M:
+    got["rests"] = [await rest(p)]
+    # a way cut for part of its 1.5 s (state_delay_over_budget, layer_pending on a slow node) leaves the truck elsewhere --
+    # 0.13-0.31 m ahead seen --, too near or too far from what the case put before it: back to where a whole nudge
+    # rests, judged standing (a reading taken rolling sent whole nudges farther back too)
+    for _ in range(4):
+        w = got["rests"][-1]
+        if w is None or abs(w - REST_M) <= NEAR_M:
             break
-        await p.teleop(-0.3, 0.0, True)
-        await asyncio.sleep(0.05)
-    for _ in range(30):
-        await p.teleop(0.0, 0.0, True)
-        await asyncio.sleep(0.05)
+        d = 1 if w < REST_M else -1
+        for _ in range(100):  # 5 s at most
+            w = (wheel_of(p.state or {}) or [None])[0]
+            if w is None or (REST_M - w) * d <= COAST_M:
+                break
+            await p.teleop(0.1 * d, 0.0, True)
+            await asyncio.sleep(0.05)
+        got["rests"].append(await rest(p))
     got["paused"] = await p.request("mode_request", to="PAUSED")
     got["left_at"] = wheel_of(p.state or {})
     got["wheels_ok"] = ((p.state or {}).get("goto") or {}).get("wheels_ok")
