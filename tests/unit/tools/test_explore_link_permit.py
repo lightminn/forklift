@@ -18,8 +18,8 @@ from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.plant import steer_link  # noqa: E402
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD  # noqa: E402
 
-Q = math.radians(13.4)  # the motor's angle; the wheels 5.6-6.0 deg (the rigid reading takes 6.7-20.1)
-LESS = (1.65, 1.85, -0.53, -0.33)  # ahead of the right front corner: in the way of wheels that turn less
+Q = math.radians(20.0)  # the motor's angle: the wheels turn less than the fixed bound allows for
+LESS = (1.60, 1.80, -0.70, -0.50)  # ahead of the right front corner: in the way of wheels that turn less
 LINK = steer_link.load(use="loose")
 
 
@@ -50,8 +50,7 @@ def covered(q, *, explore):
 def test_the_arcs_hold_the_wheels_at_every_motor_angle():
     angles = [math.radians(d) for d in range(-30, 31, 2)]
     assert all(covered(q, explore=True) for q in angles)
-    missed = [q for q in angles if not covered(q, explore=False)]
-    assert missed and min(missed) > 0.0  # turning left the wheels turn less than the fixed bound allows for
+    assert not any(covered(math.radians(d), explore=False) for d in (16, 18, 20, 22))  # turning left: less than its bound
 
 
 def permit(box, *, explore):

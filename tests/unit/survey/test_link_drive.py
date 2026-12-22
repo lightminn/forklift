@@ -86,3 +86,38 @@ def test_a_turn_slows_to_where_a_scan_is_still_placed():
     speed, _ = d.command(there, 0.5, 1.0, now=0.1)
     assert speed * LIMITS["forward_mps"] == pytest.approx(0.9 * 0.05 / d.track_k, rel=0.05)
     assert d.command(state(math.degrees(d.q_sent)), 0.5, 1.0, now=0.2)[0] == 0.5
+
+
+def test_a_stand_after_a_lost_state_settles_within_3_degrees_again():
+    # Codex r1: the stop left the rolling's 6 deg open, and the truck went off 4.5 deg short
+    d = drive()
+    d.seen(state(0.0))
+    d.command(state(0.0), 0.5, 0.5, now=0.0)
+    there = state(math.degrees(d.q_sent))
+    d.seen(there)
+    assert d.command(there, 0.5, 0.5, now=0.1)[0] == 0.5
+    d.stop()
+    short = state(math.degrees(d.q_sent) - 4.5)
+    d.seen(short)
+    assert d.command(short, 0.5, 0.5, now=0.7)[0] == 0.0
+
+
+def test_the_wheel_an_odometry_turns_on_is_the_bridges():
+    """``LinkOdometry`` (the map build) and the bridge's permit run one play operator: the same steering at every STATE."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    from types import SimpleNamespace
+
+    import bridge_scan as bs
+
+    link = sl.from_spec(sl.load(use="loose").spec())
+    permit = SimpleNamespace(steer_link=sl.load(use="loose"), _link_base=STEER.wheelbase_m, _link_wheel=None,
+                             odo=SimpleNamespace(cfg=SimpleNamespace(steering=STEER)))
+    odo = sl.LinkOdometry(link, STEER)
+    for deg in (0.0, 5.0, 13.4, 9.0, -2.0, -16.0, -10.0, 3.0):
+        q = math.radians(deg)
+        odo.measured(q)
+        want, permit._link_wheel = bs.ScanPermit._through_link(permit, q)
+        assert odo.odometry_angle(q) == pytest.approx(want)
+    assert not odo.valid(math.nan) and math.isnan(odo.odometry_angle(math.nan))

@@ -2196,6 +2196,11 @@ def _main(argv, stop_asked: dict) -> int:
                 # the chassis geometry the survey drove with (rear axle offset): registration compares it with the
                 # URDF it reads (Codex code review P2: parameters.yaml's hash does not cover the URDF)
                 "chassis_urdf": _file_identity(chassis_model_path(VEHICLE_YAML).parent / "forklift.urdf")}
+        if args.survey_explore:
+            # the table this session's odometry turns on: the map build runs the same one over the record
+            from forklift_core.plant import steer_link
+
+            head["steer_link"] = steer_link.load().spec()
         try:
             if args.survey is not None:
                 survey = SurveyRecorder.open(args.bundle_root, args.survey, site_record=args.site_record,

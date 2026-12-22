@@ -388,12 +388,15 @@ class CastFeed:
         self.boxes, self.permit, self.last, self.k = boxes, None, None, 0
         self.rng = np.random.default_rng(1)
 
+    def where(self):
+        return self.permit.pose
+
     def poll(self):
         now = time.monotonic_ns()
         if self.permit is None or not self.permit.hist or (self.last is not None and now - self.last < 100_000_000):
             return []
         self.last = now
-        angles, ranges = bench_lidar.scan(self.permit.pose, bscan_t.WALLS + self.boxes, LIDAR,
+        angles, ranges = bench_lidar.scan(self.where(), bscan_t.WALLS + self.boxes, LIDAR,
                                           view=bench_lidar.bench_view(), rng=self.rng)
         self.k += 1
         return [bscan_t.scan(self.k, now, ranges, angles)]

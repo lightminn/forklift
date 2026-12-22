@@ -422,3 +422,25 @@ def test_a_scan_with_other_range_limits_than_the_first_sent_is_dropped(tmp_path,
     sends = list(inp.sends())
     assert {s.scan.range_max_m for s in sends} == {sends[0].scan.range_max_m}
     assert inp.counts["format_changed"] > 0
+
+
+def test_the_tracks_odometry_turns_on_the_table_its_header_names(tmp_path, env):
+    """Plan 2026-12-22-explore-steer-link: the bridge drove on the steering table's wheel; built on the motor's angle the
+    same record turned more than twice as far (Codex r1)."""
+    from forklift_core.live.survey_scans import iter_rows
+    from forklift_core.plant import steer_link as sl
+
+    q = math.radians(13.4)
+    link, steering = sl.load(use="loose"), env["vehicle"].steering
+
+    def per_m(header):
+        rec = ms.write_survey(tmp_path / f"{len(header)}.jsonl", header=header,
+                              state_edit=lambda k, t, row: row.update(steering_rad=q))
+        track = sb.read_track(iter_rows(rec["path"]), vehicle=env["vehicle"], params=env["params"])
+        poses = [e[2] for e in track.entries]
+        out = max(range(len(poses)), key=lambda i: abs(poses[i][2]))
+        return poses[out][2] / sum(math.dist(a[:2], b[:2]) for a, b in pairwise(poses[:out + 1]))
+
+    assert per_m({}) == pytest.approx(steering.curvature(q), rel=0.02)
+    assert per_m({"steer_link": link.spec()}) == pytest.approx(
+        math.tan(sl.middle(link, q)) / steering.wheelbase_m, rel=0.02)

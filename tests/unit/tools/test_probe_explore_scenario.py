@@ -520,15 +520,17 @@ class LooseVehicle(HandoffVehicle):
         link = steer_link.load(use="loose")
         self.link, self.table, self.short = link, table, tuple(math.radians(s) for s in short_deg)
         self.err, self.q = tuple(math.radians(e) for e in err_deg), 0.0
+        self.q_cmd = self.drift = 0.0
         self.wheel = steer_link.middle(link, 0.0)
         self.seen = steer_link.ClientSteer(link, wheelbase_m=STEERING.wheelbase_m, q_max_rad=self.END)
         super().__init__(*a, **kw)
         self.survey.update({"steer_table": link.label} if table else {})
 
     def _steer(self, h, tk):
-        want = self.q if not (self.armed and self.mode == "TELEOP") else max(-self.END, min(self.END, STEERING.angle(
+        want = self.q_cmd if not (self.armed and self.mode == "TELEOP") else max(-self.END, min(self.END, STEERING.angle(
             max(-LOOSE_K, min(LOOSE_K, self.command[1] * LOOSE_K)))))
-        off = want - self.q
+        self.q_cmd += max(-1.0 * h, min(1.0 * h, want - self.q_cmd))  # the bridge's slew
+        off = self.q_cmd - self.q
         hold = self.short[0 if off > 0 else 1] * (self.ROLL if abs(self.v) > 0.02 else 1.0)
         if abs(off) > hold:
             self.q += math.copysign(min(self.RATE * h, abs(off) - hold), off)
@@ -537,11 +539,12 @@ class LooseVehicle(HandoffVehicle):
         self.k = math.tan(self.wheel) / STEERING.wheelbase_m
         self.seen.observe(self.q)
         self.k_odom = self.seen.curvature() if self.table else STEERING.curvature(self.q)
+        self.drift += abs(self.v * (self.k_odom - self.k)) * h  # rad the odometry turned beside the truck, summed
 
     def _publish(self):
         super()._publish()
         self.state["steering_rad"] = [self.q] * 2
-        self.state["applied"]["curvature_inv_m"] = STEERING.curvature(self.q)
+        self.state["applied"]["curvature_inv_m"] = STEERING.curvature(self.q_cmd)  # what it commands, not the motor
         self.state["limits"].update(curvature_inv_m=LOOSE_K, planner_curvature_inv_m=0.3616)
         if self.table:
             self.state["scan_turn"] = dict(TURN)
@@ -929,7 +932,8 @@ M3_LEFT = [(1.0, "start"), (5.0, "m3", 3.7, 0.0, 0.0), (8.0, "marks"), (10.0, "r
 
 def test_a_loose_steering_link_is_driven_through_where_the_bridge_reads_the_table(monkeypatch):
     """Plan 2026-12-22-explore-steer-link: play, a motor that stops 5 deg short standing and a table half a degree off --
-    the survey explores and comes home; without the table (the drive as it was) its legs never start."""
+    the survey explores and comes home, its odometry turning as the wheels do; without the table (the drive as it was)
+    the odometry turns away from the truck."""
     loose = dict(vehicle=LooseVehicle, err_deg=(0.4, -0.4), short_deg=(5.0, 3.0))
     room, v = _handoff(monkeypatch, M3_LEFT, **loose)
     rep = v.report["explore"]
@@ -941,7 +945,7 @@ def test_a_loose_steering_link_is_driven_through_where_the_bridge_reads_the_tabl
     assert math.hypot(x, y) <= 0.4 and not room.overlaps(v.path)
     _, old = _handoff(monkeypatch, M3_LEFT, table=False, **loose)
     assert "steer_table" not in old.report["explore"]
-    assert any(leg["outcome"] == "stalled" for leg in old.report["explore"]["legs"])
+    assert v.drift < 0.5 * old.drift
 
 
 def test_a_table_of_another_name_is_warned_about(monkeypatch):

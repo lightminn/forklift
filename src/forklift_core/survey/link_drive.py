@@ -126,7 +126,7 @@ class LinkDrive:
 
     def stop(self) -> None:
         """A zero sent past ``command`` (a stale state)."""
-        self.going = False
+        self.going = self.settle.going = False
         self.push.restart()
 
     def command(self, state, speed_ratio: float, curvature_ratio: float, now: float) -> tuple[float, float]:

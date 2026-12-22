@@ -2031,6 +2031,8 @@ async def explore_scenario(p: Probe, args):
         from the states -- the latest taken in first, so a stand's braking is in before a match reads the path (Codex
         PR-4c r2 P2-2)."""
         s = s if s is not None else p.state
+        if steer is not None:
+            steer.observe(p.state)  # the play's side is the motor's whole history, the stands' too
         v = odom_driven_of(s)
         if v is not None:
             return v
@@ -2328,8 +2330,6 @@ async def explore_scenario(p: Probe, args):
         while time.monotonic() < stop_by and p.closed_code is None:
             await p.teleop(0.0, 0.0, True)
             path_now()  # the braking's path in the sum as it happens (Codex PR-4c r2 P2-2)
-            if steer is not None:
-                steer.observe(p.state)  # the play's side is the motor's whole history
             if p.state and p.standing(p.state):
                 return True
             await asyncio.sleep(0.05)
@@ -2390,6 +2390,7 @@ async def explore_scenario(p: Probe, args):
             after = time.monotonic()
             while time.monotonic() < after + 3.0 and len(picked) < 3 and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
+                path_now()
                 if not (p.state and p.standing(p.state)):
                     still = False
                     break
@@ -2447,6 +2448,7 @@ async def explore_scenario(p: Probe, args):
                 None, lambda: matcher().look(believed, scans_, path_, commit=False))
             while not job.done() and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
+                path_now()
                 await asyncio.sleep(0.05)
             res = job.result() if job.done() else None
             o_now = odom_of(p.state)
@@ -2524,6 +2526,7 @@ async def explore_scenario(p: Probe, args):
             job = asyncio.get_running_loop().run_in_executor(None, fn)
             while not job.done() and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
+                path_now()
                 await asyncio.sleep(0.05)
             return job.result() if job.done() else None
 
