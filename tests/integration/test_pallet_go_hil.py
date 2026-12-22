@@ -1,5 +1,5 @@
 """tools/hwday/pallet_go.py on the real console bridge and the model MCU with the measured loose steering link: from 1.5 m
-before the pallet, off to the side and turned, to the forks in it. The camera is a stand-in that answers each look with where
+before the pallet, off to the side and turned, to the forks in it and up. The camera is a stand-in that answers each look with where
 the truck truly is (its wheels' counts carried from the start), roughly from afar, as pallet_look.py does."""
 
 import asyncio
@@ -105,7 +105,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
                 cam = Camera(looks, page, (-(lens + 0.959), y, math.radians(deg)))
                 tasks.append(asyncio.create_task(cam.run()))
                 p = await asyncio.create_subprocess_exec(
-                    sys.executable, str(REPO / "tools/hwday/pallet_go.py"), "align", "--port", str(port), "--repo", str(REPO),
+                    sys.executable, str(REPO / "tools/hwday/pallet_go.py"), "align", "--until", "lift", "--port", str(port), "--repo", str(REPO),
                     "--looks", str(looks), "--runs-dir", str(tmp_path / "runs"), "--log-dir", str(tmp_path / "logs"),
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
                 text = (await p.communicate())[0].decode()
@@ -123,4 +123,5 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     print(text, cam.asked, cam.pose, cam.worst)
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
+    assert "올림 1.28 s 누름" in text and "놓음: 1.2" in text
     assert cam.worst > 0.0 and cam.asked[0][0] > 1.4 and cam.asked[-1][0] < 0.52

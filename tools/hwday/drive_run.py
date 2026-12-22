@@ -138,7 +138,7 @@ class Client(s.Client):
         await self.send({"t": "teleop", "session_epoch": self.epoch, "lease_id": self.lease, "control_gen": self.gen,
                          "arm_gen": self.arm_gen, "seq": self.seq, "echo": self.echo(), "mode": "direct",
                          "deadman": bool(live), "speed_ratio": ratio, "curvature_ratio": float(curvature_ratio),
-                         "lift_dir": 0, "drive_input_released": ratio == 0.0, "lift_input_released": True})
+                         "lift_dir": int(lift), "drive_input_released": ratio == 0.0, "lift_input_released": lift == 0})
 
 
 class Drive:
@@ -732,6 +732,9 @@ async def to_the_end(coro):
         raise asyncio.CancelledError
 
 
+before = None  # another script's: what it does before this run takes the lease and arms (it leaves c.first_gen to go on from)
+
+
 async def main_async(a, log):
     sys.path.insert(0, str(Path(a.repo) / "src"))
     from forklift_core.plant.real_vehicle import load_real_vehicle
@@ -762,6 +765,8 @@ async def main_async(a, log):
                 raise End("바퀴 엔코더 둘 다 읽혀야 함(거리 상한)")
             if "unobserved" in states:
                 say("  이 세션에서 바퀴가 아직 안 굴렀음: 카운트가 안 늘면 곧 끝냅니다")
+            if before is not None:
+                await before(c, a)
             holder = (c.state.get("lease") or {}).get("holder")
             if holder is not None:
                 raise End(f"조종권을 {holder} 가 쥐고 있음 — 콘솔 화면에서 조종권을 반납한 뒤 다시 실행")
