@@ -84,11 +84,19 @@ def test_forward_and_back_add_up_to_the_cap(leg):
         leg.see(0.0)
 
 
-def test_the_watch_runs_at_every_command_the_stops_too(leg):
-    seen = []
-    leg.watch = SimpleNamespace(step=lambda p, m: seen.append(m) or True)
-    leg.see(0.0)
-    assert seen == [0.0] and leg.closing
+def test_nothing_is_driven_on_what_the_watch_refuses(leg, monkeypatch):
+    """The very command it refuses at goes out as a stop, and the refusal stays once the blades are clear of it."""
+    asked, says = [], [False, True, False, False]
+
+    async def tick(self, want, deg, cmd_max=None):
+        asked.append(want)
+
+    monkeypatch.setattr(pg.ir.Drive, "tick", tick)
+    leg.go.c.check = lambda: None
+    leg.watch = SimpleNamespace(step=lambda p, m: says.pop(0))
+    for _ in range(4):
+        asyncio.run(leg.tick(0.1, 0.0))
+    assert asked == [0.1, 0.0, 0.0, 0.0] and leg.closing
 
 
 @pytest.mark.parametrize("left,ok", [(7.2, True), (3.2, False)])

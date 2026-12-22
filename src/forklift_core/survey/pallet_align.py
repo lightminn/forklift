@@ -186,8 +186,9 @@ class Loop:
         return ("drive",)
 
     def still_go(self, p, goal: float) -> bool:
-        """The steering is set, the truck about to go in to ``goal``: whether the look's gate still holds where it stands."""
-        return self.shape.way_in_gap(p) >= (self.gap_near if self.shape.tip(p) <= NEAR_TIP_M + NEAR_BAND_M else self.gap_go)
+        """The steering is set, the truck about to go in to ``goal``: whether the gate of that way in still holds
+        where it stands."""
+        return self.shape.way_in_gap(p) >= (self.gap_near if goal < 0.0 and self.near else self.gap_go)
 
     def drove(self, how: str):
         return ("end", how) if how.startswith("no_path") else ("look",)

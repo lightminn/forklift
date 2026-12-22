@@ -59,7 +59,12 @@ class Leg(ir.Drive):
         if self.went > self.mean_cap:
             raise End(f"거리 상한: 앞뒤로 모두 {self.went:.2f} m (상한 {self.mean_cap:.2f})")
         if self.watch is not None:
-            self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0)
+            self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0) or self.closing
+
+    async def tick(self, want, deg, cmd_max=None):
+        self.c.check()
+        self.see(self.c.q())  # before the command: nothing more is driven on what the watch refuses
+        return await super().tick(0.0 if self.closing else want, deg, cmd_max)
 
     def bend(self):
         return self.go.steer.curvature()

@@ -152,6 +152,8 @@ def test_the_gate_holds_again_once_the_steering_is_set():
     assert loop.still_go(at(0.28), 0.13) and loop.still_go(at(0.13), -0.275)
     near = next(at(0.13, y=y / 1000) for y in range(100) if pa.GAP_GO_M < S.way_in_gap(at(0.13, y=y / 1000)) < pa.GAP_NEAR_M)
     assert not loop.still_go(near, -0.275)
+    back = at(pa.NEAR_TIP_M + pa.NEAR_BAND_M + 0.002, y=near[1])  # rolled back out of the near stand's band by 2 mm
+    assert loop.still_go(back, 0.13) and not loop.still_go(back, -0.275)
     assert loop.went_in("moved", near, -0.275) == ("look",) and loop.outs == 1
 
 
