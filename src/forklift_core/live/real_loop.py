@@ -647,6 +647,7 @@ class RealLoop:
         self.clock = clock or time.monotonic_ns
         self._console_disarm = False
         self._odom_broken = False  # a continuity break among this tick's STATEs
+        self._wheel_stuck = 0  # the board's ENCODER_STUCK bits in this tick's breaks
         # PR 7 design 6.1, 2 (7c-1b-2a): raised at every odometry break, reboot and device loss, never lowered -- the
         # real SLAM source compares it with a seed's own, since a break clears the history it would otherwise read
         self.odom_gen = 0
@@ -3595,6 +3596,7 @@ class RealLoop:
             self.odom_travel += math.hypot(self.odom_pose[0] - before[0], self.odom_pose[1] - before[1])
         if step.continuity_broken:
             self._odom_broken = True  # sticky for the tick: a later good sample does not mend this tick's break
+            self._wheel_stuck |= int(state.fault_flags) & int(FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R)
             self.odom_gen += 1
             self._odom_good = False
             self._end_still()
@@ -5079,7 +5081,7 @@ class RealLoop:
         core, permit, host = self.core, self.permit, self.host
         if core.slam is not None:
             core.slam["stop_now"] = False  # nothing this tick stands before the stand is judged again (receive may fail)
-        self._odom_broken = False
+        self._odom_broken, self._wheel_stuck = False, 0
         core.state.pop("motion_hold", None)  # a hold is this tick's only (round 3 P2-2)
         self._apply_bypass(now_ns)  # 5c-1: the session's bypass for every judgement of this tick
         try:
@@ -5135,8 +5137,13 @@ class RealLoop:
             self._emergency(now_ns, stuck)
             return
         if self._odom_broken and permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING):
-            rec.branch, rec.reason = "emergency", "odometry_break"  # S10-A does not drive across a broken odometry
-            self._emergency(now_ns, "odometry_break")
+            # S10-A does not drive across a broken odometry; a wheel that did not turn under its duty (or whose encoder
+            # stopped: the board cannot tell them apart) is named in the end (lead 2026-12-23)
+            side = "".join(n for n, bit in (("l", FaultFlag.ENCODER_STUCK_L), ("r", FaultFlag.ENCODER_STUCK_R))
+                           if self._wheel_stuck & int(bit))
+            rec.branch = "emergency"
+            rec.reason = "odometry_break" + (f":wheel_stuck_{side}" if side else "")
+            self._emergency(now_ns, rec.reason)
             return
         host.tick(now_ns)
         self._bind_permit(now_ns)
