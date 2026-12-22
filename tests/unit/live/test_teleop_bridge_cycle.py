@@ -907,7 +907,7 @@ def test_the_watch_never_trips_in_normal_teleop_with_turns_and_reversal():
 def test_a_held_overcurrent_stops_disarms_and_is_counted():
     r = armed_rig(watch=_watch())
     r.run(10, teleop={"speed_ratio": 1.0})
-    r.mcu.current_ma = (4000, 500, 200, 0)
+    r.mcu.current_ma = (6500, 500, 200, 0)
     short = r.run(20, teleop={"speed_ratio": 1.0})  # 0.4 s: under the hold
     assert short.get("stop") is None and "watch_current" in short["watch"]["pending"]
     for _ in range(10):
@@ -946,7 +946,7 @@ def test_a_stuck_wheel_with_a_held_overcurrent_still_stops_on_the_current_watch(
     r = armed_rig(watch=_watch())
     r.mcu.stuck = 0
     r.run(10, teleop={"speed_ratio": 1.0})
-    r.mcu.current_ma = (4000, 500, 200, 0)
+    r.mcu.current_ma = (6500, 500, 200, 0)
     for _ in range(60):
         rec = r.cycle(teleop={"speed_ratio": 1.0})
         if rec.get("stop"):
@@ -969,7 +969,7 @@ def test_an_invalid_current_sense_state_earlier_in_the_cycle_still_resets_the_ho
     from forklift_core.mcu_link.messages import FaultFlag
     r = armed_rig(watch=_watch())
     r.run(10, teleop={"speed_ratio": 1.0})
-    r.mcu.current_ma = (4000, 500, 200, 0)
+    r.mcu.current_ma = (6500, 500, 200, 0)
     invalid = SimpleNamespace(fault_flags=int(FaultFlag.CURRENT_SENSE_INVALID))
     for _ in range(60):  # 1.2 s, over twice the hold
         r.bridge.note_state(invalid)

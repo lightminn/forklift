@@ -1,0 +1,157 @@
+"""The autonomous survey's explorer beside the teleop bridge (``teleop_bridge.py --survey-explore --start-explorer``).
+
+The bridge starts ``live_console_probe.py --scenario explore --explore-handoff`` with the field sheet's arguments
+(docs/plans/2026-12-03-real-survey-field-sheet.md 4b) as its own child, as a drive session starts ``goto_drive.py``:
+the console hub's survey mode with [자동 탐사] needs no second terminal. The child stays in the bridge's process group
+(the hub's stop reaches it) and ends with the bridge.
+
+What the child says comes over a pipe (``--status-fd``), one JSON line a step: ``attached`` (it saw the survey before
+its start), ``waiting`` (the start T is fixed; it waits for the handover), ``driving`` (it has the lease), ``ended``
+with why. ``poll`` never blocks: it runs in the bridge's 20 ms cycle.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PROBE = Path(__file__).resolve().parent / "live_console_probe.py"
+# [조사 시작] waits for the explorer (attached later it cannot fix the start T); past this the survey goes on by hand
+ATTACH_LIMIT_S = 60.0
+WAIT_S = 28800  # for the start and for the handover: a recording session's length (TELEOP_ROTATE_S)
+STATES = ("starting", "attached", "waiting", "driving", "ended")
+LINE_MAX = 4096
+
+
+def report_path(record, survey_folder) -> Path:
+    """Beside the session's record and named by it; without one beside the survey folder, never in it (the build reads
+    that one). A name no file has yet: the explorer writes over what it finds."""
+    if record:
+        record = Path(record).resolve()
+        folder, name = record.parent, record.stem
+    else:
+        survey_folder = Path(survey_folder).resolve()
+        folder, name = survey_folder.parent, survey_folder.name
+    path, k = folder / f"{name}_explore.json", 1
+    while path.exists():
+        k += 1
+        path = folder / f"{name}_explore_{k}.json"
+    return path
+
+
+def explorer_argv(port: int, report: Path) -> list[str]:
+    """The field sheet's command (4b, 4-1).
+
+    80 m: this room's survey simulated over its whole floor (2026-12-22) knew 66-82 % of the zone at 30 m (2 seeds),
+    84-85 % at 80 m and 85-88 % at 150 m (3 each). A small zone ends before it, as complete.
+    """
+    return [sys.executable, str(PROBE), "--port", str(int(port)), "--scenario", "explore", "--explore-handoff",
+            "--explore-inset-per-m", "0.05", "--explore-inset-max-m", "0.6", "--explore-path-m", "80",
+            "--explore-handoff-wait-s", str(WAIT_S), "--report", str(report)]
+
+
+class ExplorerChild:
+    def __init__(self, argv: list[str], *, report: Path | None = None, record=None, clock=time.monotonic_ns,
+                 attach_limit_s: float = ATTACH_LIMIT_S) -> None:
+        self.argv, self.report, self.record, self.clock = list(argv), report, record, clock
+        self.attach_limit_ns = int(attach_limit_s * 1e9)
+        self.state, self.end, self.code = "starting", None, None
+        self.handed_back: bool | None = None  # the explorer no longer holds the lease, by the console's answer
+        self.late = False  # not attached within the limit: [조사 시작] no longer waits for it
+        self.proc = None
+        self._fd = -1
+        self._buf = b""
+        self._since_ns = 0
+
+    def start(self) -> None:
+        """A child that cannot be started is an ended one: the survey goes on by hand."""
+        self._since_ns = self.clock()
+        r, w = os.pipe()
+        os.set_blocking(r, False)
+        self._fd = r
+        try:
+            self.proc = subprocess.Popen([*self.argv, "--status-fd", str(w)], stdin=subprocess.DEVNULL, pass_fds=(w,))
+        except OSError as exc:
+            print(f"teleop_bridge: the explorer did not start: {exc}", file=sys.stderr, flush=True)
+            self._ended("not_started")
+        finally:
+            os.close(w)
+        if self.proc is not None:
+            self._row(pid=self.proc.pid, report=None if self.report is None else str(self.report))
+
+    @property
+    def holds_start(self) -> bool:
+        return self.state == "starting" and not self.late
+
+    def poll(self, now_ns: int) -> None:
+        """What the child said since the last cycle, and whether it still runs."""
+        if self._fd >= 0:
+            code = None if self.proc is None else self.proc.poll()  # before the read: its last lines are in the pipe
+            self._read()
+            if code is not None:
+                self._close_fd()
+                self.code = code
+                if self.state != "ended":
+                    self._ended("exited")
+        if self.holds_start and now_ns - self._since_ns > self.attach_limit_ns:
+            self.late = True
+            self._row(late=True)
+
+    def view(self) -> dict:
+        """The survey card's (state.survey.explorer)."""
+        return {"state": self.state, "end": self.end, "code": self.code, "handed_back": self.handed_back,
+                "holds_start": self.holds_start, "late": self.late}
+
+    def stop(self, wait_s: float = 5.0) -> None:
+        """With the bridge: asked first (its report is still written), killed after ``wait_s``."""
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(wait_s)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        if self._fd >= 0:
+            self._read()
+            self._close_fd()
+            self.code = None if self.proc is None else self.proc.returncode
+            if self.state != "ended":
+                self._ended("console_closed")
+
+    def _read(self) -> None:
+        with contextlib.suppress(OSError):  # BlockingIOError: nothing more now
+            while chunk := os.read(self._fd, 65536):
+                self._buf += chunk
+        *lines, self._buf = self._buf.split(b"\n")
+        self._buf = self._buf[-LINE_MAX:]
+        for raw in lines:
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict) or msg.get("explorer") not in STATES or self.state == "ended":
+                continue
+            if msg["explorer"] == "ended":
+                self.handed_back = msg.get("handed_back") if isinstance(msg.get("handed_back"), bool) else None
+                self._ended(str(msg.get("end")))
+            elif msg["explorer"] != self.state:
+                self.state = msg["explorer"]
+                self._row()
+
+    def _ended(self, end: str) -> None:
+        self.state, self.end = "ended", end
+        self._row(end=end, code=self.code, handed_back=self.handed_back)
+
+    def _row(self, **fields) -> None:
+        if self.record is not None:
+            self.record.put_row({"t": "explorer", "host_ns": self.clock(), "state": self.state, **fields})
+
+    def _close_fd(self) -> None:
+        with contextlib.suppress(OSError):
+            os.close(self._fd)
+        self._fd = -1

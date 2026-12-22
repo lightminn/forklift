@@ -266,7 +266,12 @@ const WARN_KO = { fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "
 
 function variantText(v) {
   if (!v) return "";
-  return v.kind === "survey" ? ` · 조사 ${v.name ?? ""}` : v.kind === "drive" ? " · 지도에서 이동" : "";
+  return v.kind === "survey" ? ` · 조사 ${v.name ?? ""}${v.explore === true ? " (자동 탐사)" : ""}` : v.kind === "drive" ? " · 지도에서 이동" : "";
+}
+
+// [조사 모드]'s request: with 자동 탐사 the hub's survey bridge starts the explorer too (hub_survey.variant_args).
+export function surveyVariant(name, explore = false) {
+  return { kind: "survey", name: String(name ?? "").trim(), ...(explore ? { explore: true } : {}) };
 }
 
 const signed = (x) => (x < 0 ? `−${Math.abs(x).toFixed(2)}` : x.toFixed(2));

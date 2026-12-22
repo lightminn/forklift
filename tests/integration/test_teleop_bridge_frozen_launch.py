@@ -80,14 +80,15 @@ def test_the_boot_unit_and_the_hub_both_start_the_bridge_through_the_one_script(
     assert '--child "teleop=$scripts/forklift-teleop/teleop_console_run.sh"' in hub
 
 
-@pytest.mark.parametrize("launch", ["boot", "hub", "hub_survey", "hub_drive"])
+@pytest.mark.parametrize("launch", ["boot", "hub", "hub_survey", "hub_explore", "hub_drive"])
 def test_every_console_launch_runs_the_bridge_loop_frozen(tmp_path, monkeypatch, launch):
     hub_r, hub_w = os.pipe()
     try:
         env = {} if launch == "boot" else {"CONSOLE_HUB_ARGS": f"--handover-gate --hub-fd {hub_w}"}
-        if launch in ("hub_survey", "hub_drive"):
+        if launch in ("hub_survey", "hub_explore", "hub_drive"):
             cfg = _survey_config(tmp_path)
-            variant = {"kind": "survey", "name": "room"} if launch == "hub_survey" else {"kind": "drive"}
+            variant = {"hub_survey": {"kind": "survey", "name": "room"}, "hub_drive": {"kind": "drive"},
+                       "hub_explore": {"kind": "survey", "name": "room", "explore": True}}[launch]
             extra, why = hub_survey.variant_args(cfg, variant)
             assert why is None, why
             env["CONSOLE_HUB_TELEOP_ARGS"] = json.dumps(extra)
@@ -95,16 +96,26 @@ def test_every_console_launch_runs_the_bridge_loop_frozen(tmp_path, monkeypatch,
         assert argv[0] == "tools/teleop_bridge.py"  # the CLI as a script: its main, nothing else
         if launch == "hub_drive":
             assert "--drive-map" in argv
-        if launch == "hub_survey":
+        if launch in ("hub_survey", "hub_explore"):
             assert "--survey" in argv
+        if launch == "hub_explore":  # the bridge starts the explorer beside itself and ends it with the session
+            assert argv[argv.index("--survey-explore") + 1] == "--start-explorer"
         args = argv[1:]
         args[args.index("--port") + 1] = "0"
-        seen = []
+        seen, explorers, ports = [], [], []
+        import explorer_child
+
+        def argv_of(port, report):  # a stand-in that waits: the real one is test_explorer_child.py's
+            ports.append(port)
+            return [sys.executable, "-c", "import time; time.sleep(60)"]
+
+        monkeypatch.setattr(explorer_child, "explorer_argv", argv_of)
         real_freeze, real_run = tb.freeze_startup, tb.run
         monkeypatch.setattr(tb, "freeze_startup", lambda: (seen.append("freeze"), real_freeze())[1])
 
         def probe(bridge, **kw):
             seen.append(("run", kw.get("keep_frozen"), gc.get_freeze_count() > 0))
+            explorers.append((bridge.explorer, None if bridge.explorer is None else bridge.explorer.proc.poll()))
             return real_run(bridge, **kw)
 
         monkeypatch.setattr(tb, "run", probe)
@@ -114,6 +125,12 @@ def test_every_console_launch_runs_the_bridge_loop_frozen(tmp_path, monkeypatch,
             gc.unfreeze()  # the tests after this one in the process collect as usual
         assert code == 0
         assert seen == ["freeze", ("run", True, True)]
+        ((explorer, code_then),) = explorers
+        if launch == "hub_explore":  # started before the loop on the console's own port, ended with the session
+            assert explorer is not None and code_then is None and ports and ports[0] > 0
+            assert explorer.proc.returncode is not None and explorer.end == "console_closed"
+        else:
+            assert explorer is None and not ports
     finally:
         os.close(hub_r)
         os.close(hub_w)

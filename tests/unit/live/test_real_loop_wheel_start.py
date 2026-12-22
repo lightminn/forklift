@@ -119,7 +119,7 @@ def test_a_dead_wheel_is_still_the_emergency(dead):
     r = rig(StickyWheel(0.06), StickyWheel(0.06, **dead), speed_cap=0.06)
     rec = run(r, lifting(r))
     # at the start's 0.09 the board's own ENCODER_STUCK comes first, and that flag breaks the odometry too
-    assert rec.branch == "emergency" and rec.reason in ("watch:watch_wheel", "odometry_break"), rec
+    assert rec.branch == "emergency" and rec.reason in ("watch:watch_wheel", "odometry_break:wheel_stuck_r"), rec
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
     (row,) = [x for x in r.rows if x["t"] == "wheel_dead"]
     assert row["wheel"] == 1 and row["bypassed"] is False and row["other_m"] < 0.05
