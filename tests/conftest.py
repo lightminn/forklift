@@ -72,6 +72,19 @@ def pytest_collection_modifyitems(config, items):
     if left:
         config.hook.pytest_deselected(items=left)
         items[:] = [i for i in items if i not in left]
+        _tell_left_out(left)
+
+
+def _tell_left_out(left):
+    """One line of the run's evidence for each file with slow tests left out; a worker's is every worker's."""
+    import json
+    import os
+    from collections import Counter
+
+    if os.environ.get(_LOOP_ENV):
+        with open(os.environ[_LOOP_ENV], "a", encoding="utf-8") as f:
+            for path, n in sorted(Counter(i.nodeid.split("::")[0] for i in left).items()):
+                f.write(json.dumps({"slow_not_run": n, "ask_for_them": f"pytest {path}"}) + "\n")
 
 
 def pytest_configure(config):
@@ -115,8 +128,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     if not path or hasattr(config, "workerinput") or not Path(path).exists():
         return
     lines = [x for x in Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
+    slow = [x for x in dict.fromkeys(lines) if x.startswith('{"slow_not_run"')]
+    if slow:
+        terminalreporter.section("slow tests NOT run (each file's docstring has its parts)")
+        for line in slow:
+            terminalreporter.write_line("SLOW_NOT_RUN " + line)
+    lines = [x for x in lines if x not in slow]
     if lines:
-        terminalreporter.section("realtime harness evidence (teleop to_ready; retries, tests/integration/rt_evidence.py)")
+        terminalreporter.section("realtime harness evidence (teleop to_ready; retries, runs' ends, tests/integration/rt_evidence.py)")
         for line in lines:
             terminalreporter.write_line("LOOP_EVIDENCE " + line)
 

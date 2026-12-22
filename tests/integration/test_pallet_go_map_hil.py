@@ -4,8 +4,14 @@ truck's). The pallet is where the LiDAR does not see it; the camera is a stand-i
 
 One test, one whole run (3-6 minutes). What must be true at the end is ``judge``'s: ``in``, the forks as deep as they are
 to go; or stopped, with the reason told; and in both nothing touched -- the room, and the pallet where it then stood
-(``struck``: the body against the deck, the blades against what is beside the openings). The runs marked ``slow`` are left
-out of a run of all tests (tests/conftest.py): name this file, with -k and a test's name, for each part.
+(``struck``: the body against the deck, the blades against what is beside the openings). How each run ended is a line of
+the summary (LOOP_EVIDENCE, ``pallet_go``), a passed one's too: an ``either`` that always ends ``out`` is to be seen there.
+
+The runs marked ``slow`` are left out of a run of all tests (tests/conftest.py). For them name this file alone, a part a
+job, each well under an hour: pytest tests/integration/test_pallet_go_map_hil.py -k PART, PART one of
+  test_places | 'test_marks and not edge' | 'edge or test_wheel or test_backs' | 'test_cameras or test_lift'
+  'test_stop or test_lease' | 'test_looks or test_pallet_moved' | 'test_scans or test_steering or test_from_across or test_ended'
+After a change of pallet_go.py, pallet_align.py, pallet_look.py, drive_run.py or the goto client: all of them.
 
 The model knows no contact: a pallet struck is found in the true path afterwards, it does not stop the truck here."""
 
@@ -23,7 +29,9 @@ import time
 
 import numpy as np
 import pytest
+import rt_evidence
 import test_goto_drive_hil as hil
+from goto_link_sim import perturbed
 from goto_page import Probe, nudge
 from test_goto_drive_hil import (  # noqa: F401
     REPO,
@@ -199,6 +207,7 @@ class Job:
     def __init__(self, port, truth, cam, feed, proc, logs):
         self.port, self.truth, self.cam, self.feed, self.proc, self.logs = port, truth, cam, feed, proc, logs
         self.at = self.got = self.failed = None  # when the thing was done, what came of it, what went wrong here
+        self.least = math.inf  # the tips before the face, at the deepest, while ``backing_out`` looked
         self._off, self._rest, self._rows = 0, b"", []
 
     def rows(self):
@@ -212,9 +221,12 @@ class Job:
             self._rows += [m for m in map(json.loads, whole) if m["e"] not in ("tick", "state")]
         return self._rows
 
+    def did(self):
+        """Each step's kind so far, the one under way the last."""
+        return [m["what"][0] for m in self.rows() if m["e"] == "do"]
+
     def doing(self, what):
-        do = [m["what"] for m in self.rows() if m["e"] == "do"]
-        return bool(do) and do[-1][0] == what
+        return self.did()[-1:] == [what]
 
     def until(self, ok, wait_s=560.0):
         end = time.monotonic() + wait_s
@@ -285,9 +297,17 @@ def take_the_lease(job, keep):
 
 
 # ------------------------------------------------------------------------------------------------------------- the run
-def go(run, base, *, until, face=FACE, mark=None, friction=None, view="round", real=False, stop_at=None, then=None, **eye):  # noqa: F811
-    """One run of ``pallet_go.py go`` to the pallet at ``face``, marked at ``mark`` (None: right). ``then(job)``: what else
-    happens. Returns (_attempt's, the camera, the job)."""
+def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, view="round", real=False, stop_at=None, then=None,  # noqa: F811
+       **eye):
+    """One run of ``pallet_go.py go`` to the pallet at ``face``, marked at ``mark`` (None: right). ``wheel_deg``: the
+    model's front wheel stands this far left of the table every client steers by. ``then(job)``: what else happens.
+    Returns (_attempt's, the camera, the job)."""
+    def off_the_table(*args, **kw):
+        from forklift_core.plant import steer_link as sl
+
+        k = args.index("--steer-link") + 1
+        return run(*args[:k], perturbed(sl.load(use="loose"), 0.0, wheel_deg).model_arg(), *args[k + 1:], **kw)
+
     looks, jobs = base / "looks", []
     looks.mkdir(parents=True)
     mark, feeds = face if mark is None else mark, []
@@ -332,7 +352,7 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, view="round", r
         mp.setattr(hil, "TruthFeed", Feed)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=friction, view=view, real=real)
+            a = _attempt(off_the_table if wheel_deg else run, base / "a", drive=drive, friction=friction, view=view, real=real)
         finally:
             for job in jobs:
                 job.cam.ends.set()
@@ -350,6 +370,8 @@ def judge(a, cam, job, end, *, why=GIVEN_UP):
     """``end``: in; out (stopped by one of its reasons ``why``, a pattern); either. Nothing touched in any; the truck
     disarmed, the lease given back. Returns how it ended."""
     out, ends = a["page"]["out"], {0: "in", 1: "out"}.get(a["page"]["code"])
+    rt_evidence._line({"pallet_go": ends}, {"asked": end, "why": re.findall(r"중단: (.*)", out)[-1:], "steps": " ".join(job.did()),
+                                            "truth": a["truth"], "touched": a["room"] or a["struck"]})
     assert job.failed is None, (job.failed, out)
     assert a["room"] is None and a["struck"] is None, (a["room"], a["struck"], out)
     assert ends == end or end == "either" and ends is not None, out
@@ -410,9 +432,11 @@ def test_lift(run, tmp_path, goal):  # noqa: F811
 # ----------------------------------------------------------------------------------------------- the mark is not the pallet
 # (m beyond, m to the left, deg) of the mark from the pallet's face as it stands
 MARKS = {"beyond": (0.3, 0.0, 0.0), "short": (-0.3, 0.0, 0.0), "left": (0.0, 0.3, 0.0), "right": (0.0, -0.3, 0.0),
-         "15-left": (0.0, 0.0, 15.0), "15-right": (0.0, 0.0, -15.0), "right-15-right": (0.0, -0.3, -15.0)}
-# both to the same side: the truck then stands 0.94 m aside, its outline within 10 cm of the floor's edge (1.5 m)
-MARKS_FAR = {"right-15-left": (0.0, -0.3, 15.0), "left-15-right": (0.0, 0.3, -15.0)}
+         "15-left": (0.0, 0.0, 15.0), "15-right": (0.0, 0.0, -15.0), "right-15-right": (0.0, -0.3, -15.0),
+         "left-15-right-edge": (0.0, 0.3, -15.0)}
+# both to the same side: the truck then stands 0.94 m aside, its outline within 10 cm of the floor's edge (1.5 m). To the
+# left the first look here errs back onto the floor, to the right (EDGE) off it
+EDGE = (0.0, -0.3, 15.0)
 
 
 @pytest.mark.slow
@@ -424,12 +448,13 @@ def test_marks(run, tmp_path, err):  # noqa: F811
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("err", MARKS_FAR.values(), ids=MARKS_FAR)
-def test_marks_at_the_floors_edge(run, tmp_path, err):  # noqa: F811
-    """In, or left with ``no_path``: a first look or an arrival a little farther aside puts the start off the floor the
-    plan keeps to, and one plan refused ends the run (pallet_align.Loop.drove)."""
-    a, cam, job = go(run, tmp_path, until="in", mark=off(FACE, *err), friction=STIFF)
-    judge(a, cam, job, "either", why="끝: no_path")
+def test_mark_at_the_floors_edge(run, tmp_path):  # noqa: F811
+    """It should go in, and does not yet: the truck stands on the floor, but the first look's 4 cm and 3 deg put the plan's
+    start off it, and one plan refused ends the run (``no_path:invalid_start``, pallet_align.Loop.drove). An open shortfall:
+    xfailed on that end alone, whatever it touches or any other end fails, and it passes once it goes in."""
+    a, cam, job = go(run, tmp_path, until="in", mark=off(FACE, *EDGE), friction=STIFF)
+    if judge(a, cam, job, "either", why="끝: no_path") == "out":
+        pytest.xfail("marked 0.3 m aside and 15 deg to the same side: ended with no_path after one look")
 
 
 # ------------------------------------------------------------------------------------------ the camera and the steering
@@ -459,6 +484,39 @@ def test_steering_that_stands_farther_short(run, tmp_path, friction):  # noqa: F
     judge(*go(run, tmp_path, until="in", friction=friction), "either")
 
 
+# the front wheel off the table, deg to the left (pallet_align_sim.py's kinematics with this camera, 6 seeds each: -1 in
+# all; +1 in 5 with up to 3 ways in left, 1 out of rounds; -1.5 and +1.5 every way in left)
+WHEELS = {"1-right": (-1.0, "in"), "1-left": (1.0, "either")}
+BENT = {"1.5-left": 1.5, "1.5-right": -1.5}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("deg, end", WHEELS.values(), ids=WHEELS)
+def test_wheel_off_the_table(run, tmp_path, deg, end):  # noqa: F811
+    """Nothing touched, whether it goes in or gives up: the plan (2026-12-22, 1.4) has the first touches at 1 deg."""
+    judge(*go(run, tmp_path, until="in", friction=STIFF, wheel_deg=deg), end, why="정한 횟수 안에 못 맞춤|사람이 봅니다")
+
+
+def again_after_the_way_out(job):
+    did = job.did()
+    return "back" in did and did[-1] in ("in", "drive") and did.index("back") < len(did) - 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("deg", BENT.values(), ids=BENT)
+def test_backs_out_before_it_touches_and_tries_again(run, tmp_path, deg):  # noqa: F811
+    """The way in left on the watch, backed out of to the stand, looked at anew and tried again. A STOP ends it then: all its
+    rounds would take 10 minutes."""
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=deg, then=lambda job: press_stop(job, lambda: again_after_the_way_out(job)))
+    judge(a, cam, job, "out", why=STOPPED)
+    rolled = [m for m in job.rows() if m["e"] == "rolled"]
+    k = [m["name"] for m in rolled].index("물러나기")
+    inside, back = rolled[k - 1], rolled[k]
+    assert inside["how"] == "closing" and cam.shape.tip(inside["pose"]) < 0.0, inside
+    assert back["how"] == "arrived" and cam.shape.tip(back["pose"]) == pytest.approx(0.28, abs=0.03), back
+    assert cam.worst > 0.0
+
+
 # ---------------------------------------------------------------------------------------------------------- STOP, the lease
 def on_the_map(job):
     return job.truth.now()[0] > 1.0
@@ -477,6 +535,18 @@ def forks_in(job):
     return job.doing("in") and job.cam.shape.tip(job.cam.pose) < -0.05
 
 
+def backing_out(job):
+    """3 cm back from the deepest, the blades still in the pallet or at it."""
+    tip = job.cam.shape.tip(job.cam.pose)
+    job.least = min(job.least, tip)
+    return job.doing("back") and tip > job.least + 0.03
+
+
+def forks_going_up(job):
+    began = [m["mono_ns"] / 1e9 for m in job.rows() if m["e"] == "press_begin"]
+    return bool(began) and time.monotonic() > began[0] + 0.4  # of 1.3 s
+
+
 STOPS = {"on-the-map": (on_the_map, "이동이 도착으로 끝나지 않음"), "at-the-look": (at_the_look, STOPPED),
          "to-the-stand": (to_the_stand, STOPPED), "forks-in": (forks_in, STOPPED)}
 
@@ -491,6 +561,29 @@ def test_stop(run, tmp_path, when, why):  # noqa: F811
     moved, still = _moved_from(a["truth_path"], job.at)[0], _moved_from(a["truth_path"], job.at + 0.8)[0]
     assert moved < 0.15 and still < 0.01, (moved, still)  # the stop's own way: 3.7 cm from 0.10 m/s on the truck
     assert cam.shape.tip(cam.pose) > (-cam.shape.insert + 0.05 if when is forks_in else 0.0)
+
+
+@pytest.mark.slow
+def test_stop_while_it_backs_out(run, tmp_path):  # noqa: F811
+    """Stopped there; it neither goes on out nor in again."""
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=1.5, then=lambda job: press_stop(job, lambda: backing_out(job)))
+    judge(a, cam, job, "out", why=STOPPED)
+    assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED" and job.doing("back")
+    assert _moved_from(a["truth_path"], job.at)[0] < 0.15 and _moved_from(a["truth_path"], job.at + 0.8)[0] < 0.01
+    assert cam.shape.tip(cam.pose) > job.least + 0.02
+
+
+@pytest.mark.slow
+def test_stop_while_the_forks_go_up(run, tmp_path):  # noqa: F811
+    """The lift's drive is off with the STOP and stays off, short of the time 6 cm take; the truck stands where it was."""
+    a, cam, job = go(run, tmp_path, until="lift", friction=STIFF, then=lambda job: press_stop(job, lambda: forks_going_up(job)))
+    judge(a, cam, job, "out", why=f"{STOPPED}|승강이 먼저 끊김")
+    assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED"
+    rows = [json.loads(x) for x in (tmp_path / "a" / "runs" / "one" / "teleop.jsonl").read_text().splitlines() if '"t": "state"' in x]
+    on = [m["host_ns"] / 1e9 for m in rows if m["duty_e4"][3]]
+    assert on and on[0] < job.at and on[-1] < job.at + 0.3 and on[-1] - on[0] < 1.0, (on[:1], on[-1:], job.at)
+    assert rows[-1]["host_ns"] / 1e9 > on[-1] + 0.5  # watched for that long after
+    assert _moved_from(a["truth_path"], job.at)[0] < 0.01
 
 
 LEASE = "쥐고 있음|lease_request 거부|조종권을 받는 사이 STOP 이나 모드 변경"
@@ -606,7 +699,7 @@ def test_scans_gone_for_good(run, tmp_path):  # noqa: F811
 
 # ------------------------------------------------------------------------------- the cases themselves, without the model
 ALL = {**{f"place-{k}": (before(g), before(g)) for k, g in PLACES.items()},
-       **{f"mark-{k}": (FACE, off(FACE, *e)) for k, e in {"right": (0.0, 0.0, 0.0), **MARKS, **MARKS_FAR}.items()}}
+       **{f"mark-{k}": (FACE, off(FACE, *e)) for k, e in {"right-there": (0.0, 0.0, 0.0), **MARKS, "edge": EDGE}.items()}}
 
 
 @pytest.mark.parametrize("face, mark", ALL.values(), ids=ALL)
