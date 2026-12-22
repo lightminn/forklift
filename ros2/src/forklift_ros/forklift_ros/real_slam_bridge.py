@@ -23,7 +23,6 @@ import os
 import select
 import socket
 import struct
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -31,6 +30,7 @@ from pathlib import Path
 import numpy as np
 import rclpy
 import yaml
+from ament_index_python.packages import get_package_prefix
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
 from lifecycle_msgs.msg import Transition
@@ -110,8 +110,7 @@ class RealSlamBridge(Node):
         self.tf_static_pub = self.create_publisher(TFMessage, "/tf_static", LATCHED)
         self.scan_pubs: dict = {}
         self.subs: dict = {}
-        exe = Path(subprocess.run(["ros2", "pkg", "prefix", "slam_toolbox"], capture_output=True, text=True)
-                   .stdout.strip()) / "lib/slam_toolbox/localization_slam_toolbox_node"
+        exe = Path(get_package_prefix("slam_toolbox")) / "lib/slam_toolbox/localization_slam_toolbox_node"
         self.instances = SlamInstances(
             lambda k, pose: [str(exe), "--ros-args", "--params-file", str(self._params(k, pose)),
                              "-r", f"__ns:=/slam_{k}"],
@@ -243,8 +242,11 @@ class RealSlamBridge(Node):
             time.sleep(0.02)
         self.events.append({"event": "node_up", "k": k, "t_s": round(time.monotonic() - began, 3)})
         for transition in ("configure", "activate"):  # configure reads the saved map
-            ok, text = lifecycle_drive.reach(change, lambda: box["state"].call_async(GetState.Request()), transition,
-                                             cancelled=cancel.is_set, limit_s=LIFECYCLE_S)
+            try:
+                ok, text = lifecycle_drive.reach(change, lambda: box["state"].call_async(GetState.Request()), transition,
+                                                 cancelled=cancel.is_set, limit_s=LIFECYCLE_S)
+            except Exception as exc:  # noqa: BLE001 -- the request could not be sent: said, not a silent 20 s
+                ok, text = False, f"{type(exc).__name__}: {exc}"
             if ok is None:
                 return
             self.events.append({"event": "lifecycle", "k": k, "transition": transition, "ok": ok, "text": text,

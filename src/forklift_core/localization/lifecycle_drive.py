@@ -14,7 +14,7 @@ UNCONFIGURED, INACTIVE, ACTIVE = 1, 2, 3  # lifecycle_msgs/State PRIMARY_STATE_*
 TRANSITIONS = {"configure": 1, "activate": 3}  # lifecycle_msgs/Transition TRANSITION_*
 GOAL = {"configure": INACTIVE, "activate": ACTIVE}
 DONE = {"configure": "configured", "activate": "activated"}
-STATE_ASK_S = 1.0  # a change unanswered this long: its state is asked too (an answer can be lost at a client's start)
+STATE_ASK_S = 1.0  # a change unanswered this long: its state is asked too, and again this often while that is unanswered
 POLL_S = 0.01
 
 
@@ -41,6 +41,10 @@ def reach(ask_change, ask_state, transition: str, *, cancelled, limit_s: float, 
                 return True, f"{DONE[transition]} (its answer lost, read from the state)"
         if now - t0 >= limit_s:
             return False, f"no answer in {limit_s:g} s"
-        if state is None and now - asked >= STATE_ASK_S:
-            state, asked = ask_state(), now
+        if now - asked >= STATE_ASK_S:
+            asked = now
+            try:
+                state = ask_state()
+            except Exception:  # noqa: BLE001 -- only a second look: the change's own answer still counts
+                state = None
         sleep(POLL_S)

@@ -79,3 +79,22 @@ def test_a_cancel_ends_the_wait_and_a_change_not_yet_asked_is_not():
     n = Node()
     n.change = lambda transition: None  # the caller's own check under its lock: the stop came first
     assert n.reach("configure") == (None, "cancelled")
+
+
+def test_a_lost_state_answer_is_asked_again():
+    n, asked = Node(mute=True), []
+    get = n.get
+    lost = NS(done=lambda: False, result=lambda: None)
+    n.get = lambda: asked.append(n.now) or (lost if len(asked) < 3 else get())
+    ok, _ = n.reach("configure")
+    assert ok and len(asked) == 3 and n.changes == ["configure"] and n.now < 5.0
+
+
+def test_a_state_ask_that_raises_leaves_the_change_alone():
+    n = Node(takes_s=2.5)
+
+    def get():
+        raise RuntimeError("failed to send request")
+
+    n.get = get
+    assert n.reach("configure") == (True, "configured") and n.changes == ["configure"]
