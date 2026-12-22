@@ -796,6 +796,8 @@ class Arbiter:
             # plan D5: a goto handover the goal does not allow (no goal, no client, a STOP since) keeps the lease
             # where it is -- never a plain release that opens the truck to anyone (Codex BC r3 P1-1)
             return self._reply("lease_release", request_id, "goto_not_ready")
+        if msg.get("handoff") == "explore" and self.mode == "STOPPED":
+            return self._reply("lease_release", request_id, "stopped_locked")  # as the goto's: rearmed first
         explorer = self.lease_handoff == "explore"
         self._lose_lease(now_mono, "lease_released", reserve=False)
         if msg.get("handoff") == "explore":
@@ -942,17 +944,17 @@ class Arbiter:
         (Codex M-b plan review P1)."""
         self.stops += 1
         self.operator_wait, self.stopped_for = None, reason
-        if self.handoff == "goto":
-            self.handoff = None  # plan D5: a STOP ends a pending goto handover
-        goto_lease = self.lease is not None and self.lease_handoff == "goto"
+        self.handoff = None  # a STOP ends a pending handover, the goto client's (plan D5) and the explorer's
+        taker = self.lease_handoff if self.lease is not None else None
         if self.mode == "STOPPED":
             self._disarm(now_mono, reason)
             self._boundary(now_mono, reason)
         else:
             self._set_mode("STOPPED", now_mono, reason)
-        if goto_lease:
-            # ... and the goto client's lease goes: it cannot re-arm, the page takes the truck back (no reserve)
-            self._lose_lease(now_mono, f"goto_stopped:{reason}", reserve=False)
+        if taker is not None:
+            # ... and the goto client's or the explorer's lease goes: it cannot re-arm, the page takes the truck back (no
+            # reserve). An explorer kept its own while a match or a stand went on (Codex hub-explore merge r1 P2)
+            self._lose_lease(now_mono, f"{taker}_stopped:{reason}", reserve=False)
 
     def _pose_view(self) -> dict | None:
         if self._pose_end is not None:

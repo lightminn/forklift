@@ -418,7 +418,8 @@ class HandoffVehicle(FakeVehicle):
     every mark in, (t, "release") the page gives up the lease with [자동 탐사] (the arbiter's handoff "explore"),
     (t, "drop") the lease freed otherwise (a plain release, a dropped page), (t, "restart") the odometry's history
     begins again, (t, "lose", s) no odometry pose for s seconds (the bridge's history cleared), (t, "stop") the STOP
-    (the mode locked, the lease kept; "moving" after it: once the truck drives), (t, "expire") the explorer's lease run out, (t, "close") the connection gone.
+    (the mode locked, the explorer's lease or its handover gone; "moving" after it: once the truck drives), (t, "rearm")
+    the operator's after one, the truck his again, (t, "expire") the explorer's lease run out, (t, "close") the connection gone.
     The state's pose is
     the odometry's (no map pose in a real survey) with its restart count and the path it drove; the survey gives the
     site record's zone; the LiDAR mount comes from the bridge."""
@@ -490,6 +491,8 @@ class HandoffVehicle(FakeVehicle):
                     self.restarts += 1  # as the bridge: every break of its history counts (bridge_scan.py)
                 elif kind == "stop":
                     self.stop()
+                elif kind == "rearm":
+                    self.holder, self.mode = "page", "PAUSED"
                 elif kind == "expire":
                     self.holder, self.mode, self.armed = None, "PAUSED", False
                 elif kind == "close":
@@ -498,6 +501,7 @@ class HandoffVehicle(FakeVehicle):
 
     def stop(self):
         self.mode, self.armed, self.stopped_at = "STOPPED", False, self.clock.t
+        self.holder, self.handoff = None if self.holder == "explorer" else self.holder, None  # the arbiter's (stop)
 
     async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
         self.timed.append((self.clock.t, float(speed), float(curvature)))
@@ -513,12 +517,11 @@ class HandoffVehicle(FakeVehicle):
                 return {"t": "reject", "reason": "no_handoff"}  # the arbiter's check at the grant
             self.holder, self.handoff, self.lease_id = "explorer", None, "L"
             return {"t": "ack", "lease_id": "L"}
-        if kind == "mode_request" and self.mode == "STOPPED":
-            return {"t": "reject", "reason": "stopped_locked"}  # the arbiter's: PAUSED and TELEOP alike
-        if kind == "lease_release" and self.holder != "explorer":
-            return {"t": "reject", "reason": "no_lease"}
         if kind == "lease_release":
-            self.released.append(self.clock.t)
+            self.released.append(self.clock.t)  # its end: its own lease, or one a STOP or the clock already took
+        if self.holder != "explorer":
+            return {"t": "reject", "reason": "no_lease"}  # the arbiter's first question to every leased request
+        if kind == "lease_release":
             self.said.append(fields.get("explore_end"))
             self.holder = None
             return {"t": "ack"}
@@ -681,13 +684,22 @@ def _told(monkeypatch, script, **kw):
 
 @pytest.mark.parametrize("vehicle", [HandoffVehicle, LooseVehicle])
 def test_a_stop_during_a_leg_ends_it_and_the_truck_is_handed_back(monkeypatch, vehicle):
-    # after a STOP the arbiter refuses PAUSED (stopped_locked): the lease alone says who has the truck
+    # a STOP takes the lease with it: the explorer's PAUSED and release are refused, and that is the truck given back
     v, last = _told(monkeypatch, [*TO_M3, (18.0, "stop", "moving")], vehicle=vehicle)
     rep = v.report["explore"]
     assert rep["hand_looks"][0]["status"] == "accepted" and ("steer_table" in rep) == (vehicle is LooseVehicle)
-    assert rep["legs"][-1]["end"] == "left_teleop" and rep["paused"]["reason"] == "stopped_locked"
+    assert rep["legs"][-1]["end"] == "left_teleop" and rep["paused"]["reason"] == "no_lease"
     assert last == {"explorer": "ended", "end": "drive:left_teleop", "handed_back": True}
     assert v.released and v.released[-1] - v.stopped_at < 2.0
+
+
+def test_a_stop_before_the_explorer_took_the_truck_ends_the_handover_and_a_second_press_starts_it(monkeypatch):
+    # [자동 탐사], and a STOP before the explorer asked (a look of the operator's drive still matching): it stays an
+    # observer; rearmed and pressed again, it takes the truck
+    script = [*TO_M3, (10.0, "stop"), (14.0, "rearm"), (16.0, "release")]
+    v, last = _told(monkeypatch, script)
+    assert len(v.lease_requests) == 1 and v.lease_requests[0] >= 16.0
+    assert last["end"] in ("complete", "partial") and v.report["explore"]["legs"] and last["handed_back"] is True
 
 
 def test_a_lost_lease_is_not_the_explorers_to_give_back(monkeypatch):
