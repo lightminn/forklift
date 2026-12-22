@@ -789,7 +789,9 @@ class Bridge:
         return 0 if self.record is None else self.record.write_errors + self.record.dropped
 
     def _gc_cb(self, phase, info) -> None:
-        t = self.clock()
+        # never self.clock: a collection may begin while this very thread is inside PairClock with its lock held, and the
+        # callback would wait for it for ever (2026-12-22, the truck's console froze in a drive; Python 3.12 every time)
+        t = time.monotonic_ns()
         if phase == "start":
             self._gc_t0 = t
         elif self._gc_t0 is not None:

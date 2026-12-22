@@ -83,7 +83,8 @@ class PairClock:
     ``clock()`` reads MONOTONIC, then RAW, and returns the MONOTONIC value; ``raw_of(stamp)`` gives the RAW reading
     taken with that stamp (None for a value this clock did not hand out, or one older than the last ``keep``). RAW is
     read after MONOTONIC, so a receipt stamp's RAW twin is no earlier than its MONOTONIC one, and a write stamp taken
-    before the first byte has both readings before it. Thread-safe (the link's reader and the cycle both stamp)."""
+    before the first byte has both readings before it. Thread-safe (the link's reader and the cycle both stamp), not
+    re-entrant: never called from a gc callback or a signal handler, which may run inside a call on the same thread."""
 
     def __init__(self, *, keep: int = 16384, mono=mono_ns, raw=raw_ns) -> None:
         self.keep = int(keep)
