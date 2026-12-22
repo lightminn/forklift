@@ -435,7 +435,7 @@ def test_the_tracks_odometry_turns_on_the_table_its_header_names(tmp_path, env):
 
     def per_m(header):
         rec = ms.write_survey(tmp_path / f"{len(header)}.jsonl", header=header,
-                              state_edit=lambda k, t, row: row.update(steering_rad=q))
+                              state_edit=lambda k, t, row: {**row, "steering_rad": q})
         track = sb.read_track(iter_rows(rec["path"]), vehicle=env["vehicle"], params=env["params"])
         poses = [e[2] for e in track.entries]
         out = max(range(len(poses)), key=lambda i: abs(poses[i][2]))
