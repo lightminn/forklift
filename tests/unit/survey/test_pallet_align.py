@@ -124,7 +124,7 @@ def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(leas
     assert not watch.step(at(-0.10, y=y), 0.0)
     while not watch.step(at(-0.10 + i * 1e-4, y=y + i * 1e-4), i * 1e-4):
         i += 1
-    assert S.room(at(-0.10 + i * 1e-4, y=y + i * 1e-4)) > -0.0002
+    assert S.room(at(-0.10 + i * 1e-4, y=y + i * 1e-4)) > 0.0025
 
 
 @pytest.mark.parametrize("first", [0, 1])
