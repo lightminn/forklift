@@ -190,9 +190,8 @@ class Drive:
         self.last_s = 0.0
         self.t0 = None
         self.cmd = 0.0
-        # the bridge's own stops, when the run goes on after the newest, whether it is starting again after one, and
-        # whether a wheel already stood under the drive before it
-        self.kept, self.kept_at, self.kept_until, self.again_from, self.owed = 0, 0.0, 0.0, False, False
+        # the bridge's own stops, when the run goes on after the newest, and whether it is starting again after one
+        self.kept, self.kept_at, self.kept_until, self.again_from = 0, 0.0, 0.0, False
         self.zero = None  # state_at of the first state that shows the speed sent as 0 while one is asked
         self.roll_out = 0.0  # m past the caps a stop under way may still roll without the run failing for it
         self.rolled = 0.0  # m rolled either way, both wheels' mean
@@ -274,19 +273,17 @@ class Drive:
             if self.rolled - self.kept_at > KEPT_ON_M:
                 self.kept = 0
             self.kept, self.kept_at, self.kept_until, self.again_from = self.kept + 1, self.rolled, now + KEPT_S, True
-            self.owed = max(self.blind) > 0.02
             c.put("kept", n=self.kept, why=why)
             if self.kept > KEPT_MAX:
                 raise Again(f"나아가지 못하고 브리지가 {self.kept}번째 세움: {why}")
             say(f"  브리지가 차를 세움({why}) — 잠깐 섰다가 이어 갑니다")
         if now < self.kept_until:
-            want, self.v, blind = 0.0, 0.0, self.blind
+            want, self.v = 0.0, 0.0
             self.again()
-            self.blind = blind  # a wheel that did not count before the stop is still to count
         self.sent_at = now
         started, self.started = self.started, self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
         if self.started and not started:
-            self.again_from = self.owed = False
+            self.again_from = False
         blind = max(self.blind)
         bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
         rolling = want >= V  # else the crawl
@@ -301,7 +298,10 @@ class Drive:
         if want > 0.0:
             if self.started and rolling and bad and blind > BLIND_ROLL_M and min(self.blind) <= 0.02:
                 raise End(f"한쪽 바퀴만 카운트가 안 늘음 — 엔코더를 봅니다: {bad}")  # not begun again by itself
-            if blind > (BLIND_START_M if not self.started and not self.owed else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
+            most = BLIND_ROLL_M if rolling else BLIND_CRAWL_M
+            if not self.started:  # after a bridge's stop too, which is counted (KEPT_MAX) only once the wheels turned again
+                most = max(BLIND_START_M, most)  # a start in the crawl is no shorter than the crawl
+            if blind > most:
                 raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
                 raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
