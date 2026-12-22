@@ -1,6 +1,7 @@
 # The real A2M12's one source for its mount, self mask and timing bounds (PR 7 design 4, 7a-1).
 # Read by the observe run's scan conversion and by the teleop bridge when --lidar-mount / --lidar-mask are not given.
-# The mount is measured (2026-12-21). The timing bound is not: timing.basis: null keeps it out of operating use.
+# The mount is measured (2026-12-21). The timing bound is not: it is the lead's assumption for the attended first tries
+# (timing.basis: engineering, 2026-12-22; its basis_doc) and is measured again before ordinary operation.
 mount:
   xyz: [0.21, 0.0, 1.05]   # rear-axle frame, metres -- by tape on the truck, 2026-12-21 (z: the laser above the floor)
   yaw_deg: 180.0           # the A2M12 sits turned round: its 0 deg points to the rear (user, 2026-12-21)
@@ -17,16 +18,16 @@ timing:
   # the SDK sample time's error bound (7a-3, docs/plans/2026-11-26-7a3-sdk-arrival-stamp.md): null until the bench.
   # It applies only to frames stamped at the receive thread's byte arrival (patch 0002) whose source facts equal
   # applies_to (forklift_core.sensors.lidar_cfg.frame_bound); every other frame is diagnostic only.
-  first_beam_err_s: null
+  first_beam_err_s: 0.013
   # what the bound rests on: null (no bound), measured, or engineering -- an engineering bound is the lead's
   # exception decision with its assumptions written down (decision_id, basis_doc); it is never written as measured
-  basis: null
-  decision_id: null
-  basis_doc: null
+  basis: engineering
+  decision_id: "lead-2026-12-22-attended"
+  basis_doc: "docs/validation/2026-12-22-a2m12-first-beam-bound.md"
   # with a basis: exactly image_id (docker image ID), usb (udev vendor:product:serial, or vendor:product:path=<ID_PATH>
   # for a serial-less adapter or a by-path device -- tools/ros2_dev.sh), host, ans_type,
   # sample_period_us, baudrate (the node's scan_sdk_info) -- the source the bound was taken on
-  applies_to: null
+  applies_to: {image_id: "sha256:60f0406286050dab2fefa8d87a01845076fbb3233835853d84315d34c2f8233a", usb: "10c4:ea60:5f37d85767c6e048a0076a64b5fad94d", host: "forklift-jetson", ans_type: 0x81, sample_period_us: 252.0, baudrate: 256000}
 # bundle 5b (docs/plans/2026-12-06-scan-intake-5b-no-return.md, user decision 2026-12-06): a beam the patched driver
 # marks as no return (scan_sdk_info ranges "nr1") is cleared as free up to clear_m from the sensor, only in directions
 # where the mount ring (the layer's minimum range + ring_margin_m) lies inside the chassis model's nominal outline and
