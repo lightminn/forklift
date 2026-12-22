@@ -1,259 +1,306 @@
-case                                         n in touch short rounds unread nopath person | runs that backed out | t med | gap p5 of in
-loose_open_stop20_watch15                    100  99   0   0   0   1   0   0 |  14 | 109 s | 13.1
-loose_open_link+_stop20_watch15              100  96   0   0   1   1   0   2 |  23 | 108 s | 14.4
-loose_open_link-_stop20_watch15              100  85   0   0  14   1   0   0 |  46 | 120 s | 3.1
-loose_table_stop20_watch15                   100  99   0   0   0   1   0   0 |   2 | 108 s | 20.7
-loose_table_link+_stop20_watch15             100  70   2   0  25   2   0   1 |  50 | 130 s | 5.0
-loose_table_link-_stop20_watch15             100  96   0   0   3   1   0   0 |  32 | 112 s | 7.7
-loose_learned_stop20_watch15                 100 100   0   0   0   0   0   0 |   5 | 110 s | 17.9
-loose_learned_link+_stop20_watch15           100  98   0   0   1   0   0   1 |   9 | 106 s | 16.8
-loose_learned_link-_stop20_watch15           100  99   0   0   1   0   0   0 |   7 | 108 s | 17.2
-loose_closed_stop20_watch15                  100  80   0   0  19   1   0   0 |  14 | 142 s | 16.1
-loose_closed_link+_stop20_watch15            100  82   0   0  17   1   0   0 |  14 | 144 s | 11.2
-loose_closed_link-_stop20_watch15            100  88   0   0  11   1   0   0 |  25 | 160 s | 15.1
-loose_held_stop20_watch15                    100  70   0   0  29   1   0   0 |  31 | 148 s | 15.9
-loose_held_link+_stop20_watch15              100  72   0   0  27   1   0   0 |  34 | 154 s | 17.1
-loose_held_link-_stop20_watch15              100  83   0   0  15   2   0   0 |  29 | 161 s | 18.5
-fixed_open_stop20_watch15                    100  96   0   0   3   1   0   0 |  20 | 104 s | 14.1
-fixed_open_link+_stop20_watch15              100  92   0   0   5   1   0   2 |  15 | 96 s | 13.7
-fixed_open_link-_stop20_watch15              100  94   0   0   3   1   0   2 |  20 | 98 s | 10.7
-fixed_table_stop20_watch15                   100  97   0   0   2   1   0   0 |  12 | 102 s | 12.5
-fixed_table_link+_stop20_watch15             100  58   3   0  33   1   0   5 |  72 | 132 s | 5.3
-fixed_table_link-_stop20_watch15             100  98   0   0   1   1   0   0 |  22 | 107 s | 12.5
-fixed_learned_stop20_watch15                 100 100   0   0   0   0   0   0 |  10 | 99 s | 13.6
-fixed_learned_link+_stop20_watch15           100 100   0   0   0   0   0   0 |  12 | 102 s | 12.3
-fixed_learned_link-_stop20_watch15           100 100   0   0   0   0   0   0 |   6 | 95 s | 9.6
-fixed_closed_stop20_watch15                  100  77   0   0  21   1   1   0 |  24 | 135 s | 12.8
-fixed_closed_link+_stop20_watch15            100  78   0   0  18   1   3   0 |  22 | 142 s | 11.3
-fixed_closed_link-_stop20_watch15            100  82   1   0  15   1   0   1 |  27 | 141 s | 13.7
-fixed_held_stop20_watch15                    100  77   0   0  21   1   1   0 |  27 | 136 s | 13.9
-fixed_held_link+_stop20_watch15              100  69   0   0  27   1   3   0 |  27 | 142 s | 13.1
-fixed_held_link-_stop20_watch15              100  82   0   0  17   1   0   0 |  30 | 139 s | 13.2
-loose_open                                   100  99   0   0   0   1   0   0 |   0 | 97 s | 12.2
-loose_open_nonear                            100  99   0   0   0   1   0   0 |   0 | 90 s | 12.1
-loose_open_nonear_watch15                    100  97   0   0   2   1   0   0 |  16 | 91 s | 14.6
-loose_open_stop20                            100  99   0   0   0   1   0   0 |   0 | 104 s | 13.1
-loose_open_watch10                           100  97   0   0   1   1   0   1 |   8 | 97 s | 14.5
-loose_open_stop25_watch15_looks3             100  96   0   0   0   3   0   1 |   7 | 125 s | 19.0
-loose_open_link+                             100  99   0   0   0   1   0   0 |   0 | 96 s | 6.7
-loose_open_link+_nonear                      100  99   0   0   0   1   0   0 |   0 | 87 s | 6.1
-loose_open_link+_nonear_watch15              100  91   0   0   7   1   0   1 |  29 | 93 s | 12.6
-loose_open_link+_stop20                      100  99   0   0   0   1   0   0 |   0 | 97 s | 12.0
-loose_open_link+_watch10                     100  99   0   0   0   1   0   0 |  13 | 97 s | 7.7
-loose_open_link+_stop25_watch15_looks3       100  98   0   0   1   1   0   0 |   9 | 128 s | 15.2
-loose_open_link-                             100  90   9   0   0   1   0   0 |   0 | 96 s | 3.5
-loose_open_link-_nonear                      100  88  11   0   0   1   0   0 |   0 | 87 s | 1.9
-loose_open_link-_nonear_watch15              100  70   0   0  28   1   0   1 |  57 | 99 s | 6.2
-loose_open_link-_stop20                      100  95   2   0   2   1   0   0 |   0 | 103 s | 3.5
-loose_open_link-_watch10                     100  82   2   0  15   1   0   0 |  38 | 104 s | 3.2
-loose_open_link-_stop25_watch15_looks3       100  87   0   0  11   1   0   1 |  29 | 144 s | 9.8
-loose_table                                  100  99   0   0   0   1   0   0 |   0 | 100 s | 13.1
-loose_table_nonear                           100  99   0   0   0   1   0   0 |   0 | 90 s | 13.1
-loose_table_nonear_watch15                   100  99   0   0   0   1   0   0 |  17 | 92 s | 16.4
-loose_table_stop20                           100  99   0   0   0   1   0   0 |   0 | 106 s | 20.7
-loose_table_watch10                          100  99   0   0   0   1   0   0 |   8 | 100 s | 14.0
-loose_table_stop25_watch15_looks3            100  99   0   0   0   1   0   0 |   3 | 128 s | 21.0
-loose_table_link+                            100  80  19   0   0   1   0   0 |   0 | 98 s | 1.9
-loose_table_link+_nonear                     100  75  24   0   0   1   0   0 |   0 | 87 s | 0.4
-loose_table_link+_nonear_watch15             100  60   4   0  34   1   0   1 |  65 | 111 s | 6.4
-loose_table_link+_stop20                     100  89   7   0   2   2   0   0 |   0 | 103 s | 3.8
-loose_table_link+_watch10                    100  72   5   0  20   1   0   2 |  46 | 113 s | 1.1
-loose_table_link+_stop25_watch15_looks3      100  74   1   0  20   1   0   4 |  51 | 156 s | 5.4
-loose_table_link-                            100  94   5   0   0   1   0   0 |   0 | 98 s | 5.5
-loose_table_link-_nonear                     100  94   5   0   0   1   0   0 |   0 | 88 s | 5.7
-loose_table_link-_nonear_watch15             100  81   1   0  17   1   0   0 |  40 | 94 s | 10.1
-loose_table_link-_stop20                     100  97   2   0   0   1   0   0 |   0 | 103 s | 6.6
-loose_table_link-_watch10                    100  94   1   0   3   1   0   1 |  24 | 103 s | 6.7
-loose_table_link-_stop25_watch15_looks3      100  96   0   0   3   1   0   0 |  20 | 138 s | 11.3
-loose_learned                                100  99   1   0   0   0   0   0 |   0 | 94 s | 10.8
-loose_learned_nonear                         100  99   1   0   0   0   0   0 |   0 | 86 s | 10.9
-loose_learned_nonear_watch15                 100  97   1   0   0   0   0   2 |  19 | 92 s | 11.4
-loose_learned_stop20                         100 100   0   0   0   0   0   0 |   0 | 107 s | 17.7
-loose_learned_watch10                        100  99   1   0   0   0   0   0 |   9 | 96 s | 10.8
-loose_learned_stop25_watch15_looks3          100 100   0   0   0   0   0   0 |   4 | 131 s | 19.5
-loose_learned_link+                          100  99   1   0   0   0   0   0 |   0 | 98 s | 10.3
-loose_learned_link+_nonear                   100  99   1   0   0   0   0   0 |   0 | 89 s | 8.6
-loose_learned_link+_nonear_watch15           100  98   1   0   0   0   0   1 |  13 | 95 s | 11.1
-loose_learned_link+_stop20                   100 100   0   0   0   0   0   0 |   0 | 104 s | 16.8
-loose_learned_link+_watch10                  100  99   1   0   0   0   0   0 |   6 | 100 s | 10.3
-loose_learned_link+_stop25_watch15_looks3    100  99   0   0   0   0   0   1 |   2 | 121 s | 19.9
-loose_learned_link-                          100 100   0   0   0   0   0   0 |   0 | 96 s | 16.7
-loose_learned_link-_nonear                   100 100   0   0   0   0   0   0 |   0 | 87 s | 16.9
-loose_learned_link-_nonear_watch15           100 100   0   0   0   0   0   0 |   9 | 91 s | 16.3
-loose_learned_link-_stop20                   100  99   0   0   1   0   0   0 |   0 | 105 s | 17.2
-loose_learned_link-_watch10                  100 100   0   0   0   0   0   0 |   6 | 97 s | 16.7
-loose_learned_link-_stop25_watch15_looks3    100  99   0   0   1   0   0   0 |   1 | 125 s | 22.2
-loose_closed                                 100  91   1   0   7   1   0   0 |   0 | 124 s | 5.0
-loose_closed_nonear                          100  99   0   0   0   1   0   0 |   0 | 89 s | 13.1
-loose_closed_nonear_watch15                  100  97   0   0   1   1   0   1 |  18 | 90 s | 13.3
-loose_closed_stop20                          100  82   0   0  17   1   0   0 |   0 | 134 s | 16.1
-loose_closed_watch10                         100  88   0   0  11   1   0   0 |  22 | 133 s | 8.2
-loose_closed_stop25_watch15_looks3           100  80   0   0  19   1   0   0 |   3 | 171 s | 17.0
-loose_closed_link+                           100  86   9   0   4   1   0   0 |   0 | 136 s | 5.6
-loose_closed_link+_nonear                    100  98   1   0   0   1   0   0 |   0 | 87 s | 5.6
-loose_closed_link+_nonear_watch15            100  92   0   0   6   1   0   1 |  29 | 91 s | 9.5
-loose_closed_link+_stop20                    100  84   1   0  14   1   0   0 |   0 | 136 s | 7.0
-loose_closed_link+_watch10                   100  92   3   0   4   1   0   0 |  19 | 146 s | 8.3
-loose_closed_link+_stop25_watch15_looks3     100  71   0   0  28   1   0   0 |  10 | 194 s | 12.6
-loose_closed_link-                           100  86  10   0   3   1   0   0 |   0 | 124 s | 9.0
-loose_closed_link-_nonear                    100  97   2   0   0   1   0   0 |   0 | 88 s | 3.3
-loose_closed_link-_nonear_watch15            100  88   0   0  11   1   0   0 |  37 | 93 s | 9.8
-loose_closed_link-_stop20                    100  92   2   0   5   1   0   0 |   0 | 148 s | 9.0
-loose_closed_link-_watch10                   100  92   2   0   4   1   0   1 |  26 | 133 s | 6.5
-loose_closed_link-_stop25_watch15_looks3     100  82   0   0  17   1   0   0 |  24 | 198 s | 10.3
-loose_held                                   100  85   7   0   7   1   0   0 |   0 | 124 s | 4.8
-loose_held_nonear                            100  72  27   0   0   1   0   0 |   0 | 90 s | 5.8
-loose_held_nonear_watch15                    100  95   0   0   4   1   0   0 |  54 | 124 s | 19.3
-loose_held_stop20                            100  75   7   0  17   1   0   0 |   0 | 137 s | 2.8
-loose_held_watch10                           100  84   0   0  15   1   0   0 |  30 | 144 s | 9.9
-loose_held_stop25_watch15_looks3             100  78   0   0  21   1   0   0 |  11 | 174 s | 15.2
-loose_held_link+                             100  83  12   0   4   1   0   0 |   0 | 136 s | 4.7
-loose_held_link+_nonear                      100  71  28   0   0   1   0   0 |   0 | 89 s | 2.8
-loose_held_link+_nonear_watch15              100  93   0   0   6   1   0   0 |  60 | 122 s | 16.5
-loose_held_link+_stop20                      100  75  10   0  14   1   0   0 |   0 | 141 s | 4.5
-loose_held_link+_watch10                     100  89   0   0  10   1   0   0 |  28 | 149 s | 13.8
-loose_held_link+_stop25_watch15_looks3       100  67   0   0  32   1   0   0 |  15 | 200 s | 19.0
-loose_held_link-                             100  86  10   0   3   1   0   0 |   0 | 127 s | 4.7
-loose_held_link-_nonear                      100  71  28   0   0   1   0   0 |   0 | 90 s | 2.6
-loose_held_link-_nonear_watch15              100  90   0   0   9   1   0   0 |  58 | 128 s | 18.2
-loose_held_link-_stop20                      100  89   5   0   5   1   0   0 |   0 | 148 s | 4.7
-loose_held_link-_watch10                     100  90   0   0   9   1   0   0 |  26 | 136 s | 9.8
-loose_held_link-_stop25_watch15_looks3       100  89   0   0  10   1   0   0 |   9 | 197 s | 17.9
-loose_wide                                   100  83   0   0   0  17   0   0 |   3 | 112 s | 18.6
-loose_enc_bias+0.005                         100  99   0   0   0   1   0   0 |   5 | 104 s | 21.9
-loose_enc_bias-0.005                         100  99   0   0   0   0   0   1 |   8 | 110 s | 16.3
-loose_enc_bias+0.010                         100  99   0   0   0   1   0   0 |   4 | 102 s | 19.4
-loose_enc_bias-0.010                         100 100   0   0   0   0   0   0 |   3 | 109 s | 16.1
-loose_enc_bias+0.028                         100 100   0   0   0   0   0   0 |   2 | 104 s | 10.8
-loose_enc_bias-0.028                         100  97   3   0   0   0   0   0 |   5 | 117 s | 2.2
-loose_lens1.2                                100  85   0   0   0  15   0   0 |   7 | 109 s | 19.6
-loose_lens1.7                                100 100   0   0   0   0   0   0 |   6 | 107 s | 17.0
-loose_back0.6                                100 100   0   0   0   0   0   0 |   2 | 115 s | 18.1
-loose_side0.8                                100  86   0   0   1   0  12   1 |   3 | 100 s | 20.6
-loose_bias2x                                 100 100   0   0   0   0   0   0 |   4 | 102 s | 13.6
-loose_side_window0.3                         100  84   0   0   1  15   0   0 |   5 | 106 s | 17.2
-loose_far_poor                               100  93   0   0   1   5   1   0 |   5 | 142 s | 17.2
-loose_no_settle                              100  98   0   0   1   1   0   0 |   5 | 114 s | 17.4
-loose_no_push                                100  26   0   0  18  56   0   0 |   9 | 570 s | 13.6
-loose_roll_stick                             100 100   0   0   0   0   0   0 |   7 | 102 s | 18.2
-loose_no_stick                               100 100   0   0   0   0   0   0 |   4 | 95 s | 17.7
-loose_short_straight                         100 100   0   0   0   0   0   0 |   1 | 96 s | 17.4
-loose_enc_walk0.7                            100  88   0   0   4   1   0   7 |  21 | 125 s | 16.6
-loose_enc_walk0                              100 100   0   0   0   0   0   0 |   0 | 99 s | 24.7
-loose_not_before                             100  99   0   0   0   1   0   0 |   5 | 107 s | 15.7
-loose_not_before_link+                       100  98   0   0   0   1   0   1 |  13 | 110 s | 14.0
-loose_rev_flip                               100  97   0   0   0   0   0   3 |  10 | 105 s | 18.4
-fixed_open                                   100  96   2   0   1   1   0   0 |   0 | 87 s | 7.1
-fixed_open_nonear                            100  97   1   0   1   1   0   0 |   0 | 80 s | 7.0
-fixed_open_nonear_watch15                    100  89   0   0   8   1   0   2 |  26 | 85 s | 10.9
-fixed_open_stop20                            100  96   1   0   2   1   0   0 |   0 | 92 s | 11.4
-fixed_open_watch10                           100  92   1   0   5   1   0   1 |  18 | 92 s | 8.0
-fixed_open_stop25_watch15_looks3             100  97   0   0   2   1   0   0 |  13 | 121 s | 14.1
-fixed_open_link+                             100  95   4   0   0   1   0   0 |   0 | 86 s | 4.2
-fixed_open_link+_nonear                      100  95   4   0   0   1   0   0 |   0 | 79 s | 4.5
-fixed_open_link+_nonear_watch15              100  91   0   0   8   1   0   0 |  23 | 82 s | 9.6
-fixed_open_link+_stop20                      100  96   2   0   1   1   0   0 |   0 | 94 s | 8.4
-fixed_open_link+_watch10                     100  95   0   0   3   1   0   1 |  12 | 90 s | 8.2
-fixed_open_link+_stop25_watch15_looks3       100  96   0   0   1   1   0   2 |   7 | 118 s | 18.0
-fixed_open_link-                             100  98   1   0   0   1   0   0 |   0 | 89 s | 5.6
-fixed_open_link-_nonear                      100  94   5   0   0   1   0   0 |   0 | 80 s | 6.2
-fixed_open_link-_nonear_watch15              100  92   0   0   5   1   0   2 |  24 | 84 s | 10.0
-fixed_open_link-_stop20                      100  99   0   0   0   1   0   0 |   0 | 95 s | 9.0
-fixed_open_link-_watch10                     100  96   0   0   2   1   0   1 |  15 | 91 s | 6.6
-fixed_open_link-_stop25_watch15_looks3       100  97   0   0   2   1   0   0 |  16 | 118 s | 13.8
-fixed_table                                  100  97   1   0   1   1   0   0 |   0 | 91 s | 8.5
-fixed_table_nonear                           100  98   0   0   1   1   0   0 |   0 | 82 s | 6.9
-fixed_table_nonear_watch15                   100  94   0   0   5   1   0   0 |  26 | 87 s | 10.7
-fixed_table_stop20                           100  96   1   0   2   1   0   0 |   0 | 96 s | 13.7
-fixed_table_watch10                          100  96   0   0   3   1   0   0 |  12 | 93 s | 10.0
-fixed_table_stop25_watch15_looks3            100  97   0   0   2   1   0   0 |   6 | 120 s | 12.4
-fixed_table_link+                            100  68  31   0   0   1   0   0 |   0 | 95 s | 0.9
-fixed_table_link+_nonear                     100  65  34   0   0   1   0   0 |   0 | 81 s | 1.6
-fixed_table_link+_nonear_watch15             100  40   7   0  50   1   0   2 |  80 | 92 s | 7.7
-fixed_table_link+_stop20                     100  81  17   0   1   1   0   0 |   0 | 102 s | 1.0
-fixed_table_link+_watch10                    100  53   8   0  32   1   0   6 |  67 | 108 s | 3.6
-fixed_table_link+_stop25_watch15_looks3      100  56   1   0  37   1   0   5 |  66 | 167 s | 6.8
-fixed_table_link-                            100  99   0   0   0   1   0   0 |   0 | 92 s | 8.1
-fixed_table_link-_nonear                     100  99   0   0   0   1   0   0 |   0 | 82 s | 4.7
-fixed_table_link-_nonear_watch15             100  93   0   0   5   1   0   1 |  31 | 89 s | 11.4
-fixed_table_link-_stop20                     100  99   0   0   0   1   0   0 |   0 | 98 s | 12.5
-fixed_table_link-_watch10                    100  99   0   0   0   1   0   0 |  15 | 96 s | 8.0
-fixed_table_link-_stop25_watch15_looks3      100  99   0   0   0   1   0   0 |  12 | 121 s | 16.2
-fixed_learned                                100  99   1   0   0   0   0   0 |   0 | 86 s | 8.0
-fixed_learned_nonear                         100  98   2   0   0   0   0   0 |   0 | 77 s | 7.4
-fixed_learned_nonear_watch15                 100  97   1   0   2   0   0   0 |  20 | 88 s | 10.4
-fixed_learned_stop20                         100 100   0   0   0   0   0   0 |   0 | 96 s | 11.3
-fixed_learned_watch10                        100  99   1   0   0   0   0   0 |  12 | 94 s | 10.3
-fixed_learned_stop25_watch15_looks3          100  99   0   0   0   0   0   1 |   6 | 118 s | 15.4
-fixed_learned_link+                          100  99   1   0   0   0   0   0 |   0 | 87 s | 8.6
-fixed_learned_link+_nonear                   100  99   1   0   0   0   0   0 |   0 | 78 s | 6.9
-fixed_learned_link+_nonear_watch15           100  97   1   0   2   0   0   0 |  30 | 88 s | 12.3
-fixed_learned_link+_stop20                   100 100   0   0   0   0   0   0 |   0 | 98 s | 12.3
-fixed_learned_link+_watch10                  100  98   1   0   0   0   0   1 |  16 | 96 s | 11.0
-fixed_learned_link+_stop25_watch15_looks3    100  98   0   0   2   0   0   0 |   5 | 124 s | 16.4
-fixed_learned_link-                          100  99   1   0   0   0   0   0 |   0 | 92 s | 7.5
-fixed_learned_link-_nonear                   100  99   1   0   0   0   0   0 |   0 | 82 s | 6.5
-fixed_learned_link-_nonear_watch15           100  99   0   0   1   0   0   0 |  14 | 84 s | 8.2
-fixed_learned_link-_stop20                   100 100   0   0   0   0   0   0 |   0 | 94 s | 9.6
-fixed_learned_link-_watch10                  100 100   0   0   0   0   0   0 |   4 | 93 s | 8.0
-fixed_learned_link-_stop25_watch15_looks3    100  99   0   0   1   0   0   0 |   5 | 118 s | 13.4
-fixed_closed                                 100  89   4   0   5   1   1   0 |   0 | 123 s | 3.8
-fixed_closed_nonear                          100  97   1   0   1   1   0   0 |   0 | 80 s | 7.1
-fixed_closed_nonear_watch15                  100  91   0   0   8   1   0   0 |  22 | 85 s | 10.4
-fixed_closed_stop20                          100  86   0   0  12   1   1   0 |   0 | 127 s | 7.6
-fixed_closed_watch10                         100  89   2   0   7   1   1   0 |  27 | 135 s | 7.6
-fixed_closed_stop25_watch15_looks3           100  80   0   0  19   1   0   0 |  14 | 165 s | 15.5
-fixed_closed_link+                           100  80  10   0   6   1   3   0 |   0 | 119 s | 4.1
-fixed_closed_link+_nonear                    100  95   4   0   0   1   0   0 |   0 | 79 s | 4.5
-fixed_closed_link+_nonear_watch15            100  91   0   0   8   1   0   0 |  21 | 82 s | 9.6
-fixed_closed_link+_stop20                    100  80   3   0  13   1   3   0 |   0 | 132 s | 5.4
-fixed_closed_link+_watch10                   100  83   1   0  12   1   3   0 |  29 | 135 s | 1.9
-fixed_closed_link+_stop25_watch15_looks3     100  68   0   0  26   1   3   2 |  18 | 168 s | 11.8
-fixed_closed_link-                           100  80  14   0   5   1   0   0 |   0 | 119 s | 8.3
-fixed_closed_link-_nonear                    100  94   5   0   0   1   0   0 |   0 | 81 s | 5.5
-fixed_closed_link-_nonear_watch15            100  90   0   0   7   1   0   2 |  29 | 85 s | 10.7
-fixed_closed_link-_stop20                    100  83   6   0  10   1   0   0 |   0 | 133 s | 5.8
-fixed_closed_link-_watch10                   100  89   1   0   8   1   0   1 |  29 | 128 s | 9.6
-fixed_closed_link-_stop25_watch15_looks3     100  83   0   0  15   1   0   1 |  25 | 170 s | 15.8
-fixed_held                                   100  89   4   0   5   1   1   0 |   0 | 124 s | 3.9
-fixed_held_nonear                            100  70  28   0   1   1   0   0 |   0 | 84 s | 5.2
-fixed_held_nonear_watch15                    100  96   0   0   3   1   0   0 |  53 | 110 s | 16.2
-fixed_held_stop20                            100  82   4   0  12   1   1   0 |   0 | 127 s | 3.9
-fixed_held_watch10                           100  89   0   0   9   1   1   0 |  17 | 132 s | 8.6
-fixed_held_stop25_watch15_looks3             100  78   0   0  21   1   0   0 |  15 | 165 s | 15.5
-fixed_held_link+                             100  86   4   0   6   1   3   0 |   0 | 122 s | 9.6
-fixed_held_link+_nonear                      100  70  29   0   0   1   0   0 |   0 | 86 s | 4.1
-fixed_held_link+_nonear_watch15              100  93   0   0   6   1   0   0 |  66 | 127 s | 15.1
-fixed_held_link+_stop20                      100  81   2   0  13   1   3   0 |   0 | 132 s | 7.7
-fixed_held_link+_watch10                     100  89   0   0   7   1   3   0 |  14 | 131 s | 13.5
-fixed_held_link+_stop25_watch15_looks3       100  65   0   0  31   1   3   0 |  12 | 167 s | 20.4
-fixed_held_link-                             100  93   1   0   5   1   0   0 |   0 | 120 s | 8.2
-fixed_held_link-_nonear                      100  74  25   0   0   1   0   0 |   0 | 85 s | 2.6
-fixed_held_link-_nonear_watch15              100  89   0   0  10   1   0   0 |  63 | 117 s | 16.7
-fixed_held_link-_stop20                      100  88   1   0  10   1   0   0 |   0 | 133 s | 8.3
-fixed_held_link-_watch10                     100  89   0   0  10   1   0   0 |  23 | 134 s | 11.0
-fixed_held_link-_stop25_watch15_looks3       100  84   0   0  15   1   0   0 |  10 | 159 s | 19.6
-fixed_wide                                   100  84   0   0   0  16   0   0 |   8 | 103 s | 16.4
-fixed_enc_bias+0.005                         100 100   0   0   0   0   0   0 |   5 | 95 s | 17.3
-fixed_enc_bias-0.005                         100 100   0   0   0   0   0   0 |   7 | 97 s | 10.1
-fixed_enc_bias+0.010                         100 100   0   0   0   0   0   0 |   8 | 96 s | 16.1
-fixed_enc_bias-0.010                         100 100   0   0   0   0   0   0 |   9 | 99 s | 11.5
-fixed_enc_bias+0.028                         100 100   0   0   0   0   0   0 |   7 | 102 s | 15.8
-fixed_enc_bias-0.028                         100  94   6   0   0   0   0   0 |   5 | 103 s | 1.3
-fixed_lens1.2                                100  87   0   0   0  13   0   0 |   9 | 101 s | 12.8
-fixed_lens1.7                                100  99   0   0   1   0   0   0 |   8 | 97 s | 14.4
-fixed_back0.6                                100 100   0   0   0   0   0   0 |   6 | 97 s | 12.7
-fixed_side0.8                                100  87   0   0   0   0  12   1 |   5 | 96 s | 13.9
-fixed_bias2x                                 100  96   3   0   1   0   0   0 |   7 | 95 s | 11.3
-fixed_side_window0.3                         100  84   0   0   0  16   0   0 |   4 | 94 s | 8.2
-fixed_far_poor                               100  92   0   0   0   6   2   0 |   9 | 123 s | 19.1
-fixed_no_settle                              100  96   0   0   4   0   0   0 |   6 | 106 s | 14.0
-fixed_no_push                                100  16   1   0  43  38   0   2 |  18 | 464 s | 3.5
-fixed_roll_stick                             100 100   0   0   0   0   0   0 |  10 | 97 s | 13.0
-fixed_no_stick                               100 100   0   0   0   0   0   0 |  10 | 96 s | 10.8
-fixed_short_straight                         100  99   0   0   1   0   0   0 |   7 | 88 s | 10.1
-fixed_enc_walk0.7                            100  90   0   0   4   0   0   6 |  25 | 120 s | 17.5
-fixed_enc_walk0                              100 100   0   0   0   0   0   0 |   1 | 92 s | 21.7
-fixed_not_before                             100  99   0   0   0   1   0   0 |   4 | 98 s | 15.6
-fixed_not_before_link+                       100  98   0   0   1   1   0   0 |  22 | 113 s | 13.4
-fixed_rev_flip                               100  98   0   0   1   0   0   1 |   9 | 95 s | 9.6
+tools/pallet_align_sim.py, how each run ended (in: forks to depth without a touch). today*: the truth is the 2026-12-22 sweep's
+table, the client's the 12-21 one, 0.42 deg of repeat; loose*/fixed*: the client's table off by the case, 0.36 deg.
+
+loose_open_stop20_watch15                   100  in 97  not_read 2  person 1
+loose_open_link+_stop20_watch15             100  in 97  not_read 1  person 1  rounds 1
+loose_open_link-_stop20_watch15             100  in 70  person 14  rounds 14  not_read 2
+loose_table_stop20_watch15                  100  in 99  not_read 1
+loose_table_link+_stop20_watch15            100  in 86  rounds 7  person 5  not_read 1  touch 1
+loose_table_link-_stop20_watch15            100  in 98  not_read 1  person 1
+loose_learned_stop20_watch15                100  in 95  not_again 3  tape 2
+loose_learned_link+_stop20_watch15          100  in 92  tape 5  not_again 3
+loose_learned_link-_stop20_watch15          100  in 91  person 3  not_again 3  tape 2  rounds 1
+loose_closed_stop20_watch15                 100  in 82  rounds 16  not_read 1  person 1
+loose_closed_link+_stop20_watch15           100  in 77  rounds 19  not_read 2  person 2
+loose_closed_link-_stop20_watch15           100  in 87  rounds 11  not_read 1  person 1
+loose_held_stop20_watch15                   100  in 74  rounds 25  not_read 1
+loose_held_link+_stop20_watch15             100  in 70  rounds 27  not_read 2  touch 1
+loose_held_link-_stop20_watch15             100  in 89  rounds 10  not_read 1
+fixed_open_stop20_watch15                   100  in 97  not_read 2  touch 1
+fixed_open_link+_stop20_watch15             100  in 94  person 4  not_read 1  rounds 1
+fixed_open_link-_stop20_watch15             100  in 95  person 3  not_read 1  rounds 1
+fixed_table_stop20_watch15                  100  in 98  not_read 2
+fixed_table_link+_stop20_watch15            100  in 63  person 24  rounds 11  not_read 1  touch 1
+fixed_table_link-_stop20_watch15            100  in 99  not_read 1
+fixed_learned_stop20_watch15                100  in 92  not_again 4  tape 2  not_read 2
+fixed_learned_link+_stop20_watch15          100  in 89  not_again 4  tape 3  person 2  not_read 1  rounds 1
+fixed_learned_link-_stop20_watch15          100  in 94  not_again 4  person 1  tape 1
+fixed_closed_stop20_watch15                 100  in 89  rounds 6  person 3  not_read 2
+fixed_closed_link+_stop20_watch15           100  in 72  rounds 22  person 4  no_path:invalid_start 1  not_read 1
+fixed_closed_link-_stop20_watch15           100  in 76  rounds 20  person 3  not_read 1
+fixed_held_stop20_watch15                   100  in 85  rounds 13  not_read 2
+fixed_held_link+_stop20_watch15             100  in 69  rounds 29  no_path:invalid_start 1  not_read 1
+fixed_held_link-_stop20_watch15             100  in 76  rounds 23  not_read 1
+loose_open                                  100  in 97  not_read 2  touch 1
+loose_open_nonear                           100  in 99  not_read 1
+loose_open_nonear_watch15                   100  in 95  person 4  not_read 1
+loose_open_stop20                           100  in 97  not_read 2  touch 1
+loose_open_watch10                          100  in 98  not_read 2
+loose_open_stop25_watch15_looks3            100  in 96  not_read 3  person 1
+loose_open_link+                            100  in 96  touch 3  not_read 1
+loose_open_link+_nonear                     100  in 92  touch 7  not_read 1
+loose_open_link+_nonear_watch15             100  in 90  rounds 4  person 4  touch 1  not_read 1
+loose_open_link+_stop20                     100  in 99  not_read 1
+loose_open_link+_watch10                    100  in 95  not_read 2  person 1  rounds 1  touch 1
+loose_open_link+_stop25_watch15_looks3      100  in 98  not_read 1  rounds 1
+loose_open_link-                            100  in 82  touch 16  not_read 2
+loose_open_link-_nonear                     100  in 83  touch 16  not_read 1
+loose_open_link-_nonear_watch15             100  in 61  rounds 30  person 7  not_read 1  touch 1
+loose_open_link-_stop20                     100  in 90  touch 8  not_read 2
+loose_open_link-_watch10                    100  in 63  person 19  rounds 13  touch 3  not_read 2
+loose_open_link-_stop25_watch15_looks3      100  in 68  person 18  rounds 12  not_read 2
+loose_table                                 100  in 99  not_read 1
+loose_table_nonear                          100  in 99  not_read 1
+loose_table_nonear_watch15                  100  in 98  person 1  not_read 1
+loose_table_stop20                          100  in 99  not_read 1
+loose_table_watch10                         100  in 99  not_read 1
+loose_table_stop25_watch15_looks3           100  in 98  not_read 1  rounds 1
+loose_table_link+                           100  in 78  touch 21  not_read 1
+loose_table_link+_nonear                    100  in 73  touch 26  not_read 1
+loose_table_link+_nonear_watch15            100  in 67  rounds 18  person 11  touch 3  not_read 1
+loose_table_link+_stop20                    100  in 88  touch 10  not_read 1  rounds 1
+loose_table_link+_watch10                   100  in 81  person 10  rounds 6  not_read 2  touch 1
+loose_table_link+_stop25_watch15_looks3     100  in 83  rounds 8  person 7  touch 1  not_read 1
+loose_table_link-                           100  in 96  touch 3  not_read 1
+loose_table_link-_nonear                    100  in 86  touch 13  not_read 1
+loose_table_link-_nonear_watch15            100  in 86  rounds 6  person 6  not_read 1  touch 1
+loose_table_link-_stop20                    100  in 98  not_read 1  touch 1
+loose_table_link-_watch10                   100  in 93  person 4  rounds 2  not_read 1
+loose_table_link-_stop25_watch15_looks3     100  in 96  person 1  not_read 1  rounds 1  touch 1
+loose_learned                               100  in 95  not_again 3  tape 2
+loose_learned_nonear                        100  in 94  not_again 3  tape 2  touch 1
+loose_learned_nonear_watch15                100  in 95  not_again 3  tape 2
+loose_learned_stop20                        100  in 95  not_again 3  tape 2
+loose_learned_watch10                       100  in 94  not_again 3  tape 2  person 1
+loose_learned_stop25_watch15_looks3         100  in 93  not_again 3  tape 2  person 2
+loose_learned_link+                         100  in 91  tape 5  not_again 3  touch 1
+loose_learned_link+_nonear                  100  in 91  tape 5  not_again 3  touch 1
+loose_learned_link+_nonear_watch15          100  in 92  tape 5  not_again 3
+loose_learned_link+_stop20                  100  in 92  tape 5  not_again 3
+loose_learned_link+_watch10                 100  in 90  tape 5  not_again 3  person 2
+loose_learned_link+_stop25_watch15_looks3   100  in 92  tape 5  not_again 3
+loose_learned_link-                         100  in 95  not_again 3  tape 2
+loose_learned_link-_nonear                  100  in 94  not_again 3  tape 2  touch 1
+loose_learned_link-_nonear_watch15          100  in 94  not_again 3  tape 2  person 1
+loose_learned_link-_stop20                  100  in 94  not_again 3  tape 2  rounds 1
+loose_learned_link-_watch10                 100  in 94  not_again 3  tape 2  person 1
+loose_learned_link-_stop25_watch15_looks3   100  in 95  not_again 3  tape 2
+loose_closed                                100  in 91  rounds 5  touch 3  not_read 1
+loose_closed_nonear                         100  in 99  not_read 1
+loose_closed_nonear_watch15                 100  in 99  not_read 1
+loose_closed_stop20                         100  in 84  rounds 15  not_read 1
+loose_closed_watch10                        100  in 91  rounds 6  touch 2  not_read 1
+loose_closed_stop25_watch15_looks3          100  in 87  rounds 11  not_read 1  person 1
+loose_closed_link+                          100  in 88  rounds 6  touch 4  not_read 2
+loose_closed_link+_nonear                   100  in 93  touch 6  not_read 1
+loose_closed_link+_nonear_watch15           100  in 86  rounds 8  person 4  touch 1  not_read 1
+loose_closed_link+_stop20                   100  in 81  rounds 17  not_read 2
+loose_closed_link+_watch10                  100  in 90  rounds 7  not_read 2  touch 1
+loose_closed_link+_stop25_watch15_looks3    100  in 84  rounds 15  not_read 1
+loose_closed_link-                          100  in 85  touch 13  not_read 1  rounds 1
+loose_closed_link-_nonear                   100  in 96  touch 3  not_read 1
+loose_closed_link-_nonear_watch15           100  in 75  rounds 18  person 6  not_read 1
+loose_closed_link-_stop20                   100  in 88  rounds 7  touch 4  not_read 1
+loose_closed_link-_watch10                  100  in 93  rounds 4  not_read 2  touch 1
+loose_closed_link-_stop25_watch15_looks3    100  in 81  rounds 17  not_read 1  person 1
+loose_held                                  100  in 87  touch 7  rounds 5  not_read 1
+loose_held_nonear                           100  in 69  touch 30  not_read 1
+loose_held_nonear_watch15                   100  in 90  rounds 9  not_read 1
+loose_held_stop20                           100  in 80  rounds 15  touch 4  not_read 1
+loose_held_watch10                          100  in 87  rounds 11  touch 1  not_read 1
+loose_held_stop25_watch15_looks3            100  in 82  rounds 17  not_read 1
+loose_held_link+                            100  in 85  touch 7  rounds 6  not_read 2
+loose_held_link+_nonear                     100  in 71  touch 28  not_read 1
+loose_held_link+_nonear_watch15             100  in 90  rounds 9  not_read 1
+loose_held_link+_stop20                     100  in 75  rounds 17  touch 6  not_read 2
+loose_held_link+_watch10                    100  in 85  rounds 13  not_read 2
+loose_held_link+_stop25_watch15_looks3      100  in 85  rounds 14  not_read 1
+loose_held_link-                            100  in 94  touch 4  not_read 1  rounds 1
+loose_held_link-_nonear                     100  in 69  touch 30  not_read 1
+loose_held_link-_nonear_watch15             100  in 93  rounds 6  not_read 1
+loose_held_link-_stop20                     100  in 89  rounds 7  touch 3  not_read 1
+loose_held_link-_watch10                    100  in 97  rounds 2  not_read 1
+loose_held_link-_stop25_watch15_looks3      100  in 88  rounds 11  not_read 1
+loose_wide                                  100  in 76  not_read 16  person 3  not_again 3  tape 2
+loose_enc_bias+0.005                        100  in 95  not_again 3  tape 2
+loose_enc_bias-0.005                        100  in 79  tape 18  not_again 3
+loose_enc_bias+0.010                        100  in 89  tape 8  not_again 3
+loose_enc_bias-0.010                        100  tape 54  in 43  not_again 3
+loose_enc_bias+0.028                        100  tape 96  not_again 3  in 1
+loose_enc_bias-0.028                        100  tape 97  not_again 3
+loose_lens1.2                               100  in 76  not_read 17  not_again 3  tape 2  person 2
+loose_lens1.7                               100  in 93  not_again 3  tape 2  person 1  not_read 1
+loose_back0.6                               100  in 93  not_again 3  tape 2  not_read 1  person 1
+loose_side0.8                               100  in 87  no_path:invalid_start 5  no_path:no_path 3  not_again 3  tape 2
+loose_bias2x                                100  in 94  not_again 3  tape 2  touch 1
+loose_side_window0.3                        100  in 77  not_read 15  not_again 3  tape 2  person 2  rounds 1
+loose_far_poor                              100  in 87  not_read 7  not_again 3  tape 2  no_path:invalid_start 1
+loose_no_settle                             100  in 92  not_again 3  tape 2  not_read 2  touch 1
+loose_no_push                               100  not_read 31  play 23  not_again 21  rounds 15  in 8  touch 1  person 1
+loose_roll_stick                            100  in 94  not_again 3  tape 2  person 1
+loose_no_stick                              100  in 96  not_again 2  person 1  tape 1
+loose_short_straight                        100  in 93  not_again 3  tape 2  person 2
+loose_enc_walk0.7                           100  in 46  not_again 29  tape 15  person 8  rounds 2
+loose_enc_walk0                             100  in 100
+loose_not_before                            100  in 99  not_read 1
+loose_not_before_link+                      100  in 98  not_read 1  rounds 1
+loose_rev_flip                              100  in 94  not_again 3  tape 2  person 1
+fixed_open                                  100  in 95  touch 3  not_read 2
+fixed_open_nonear                           100  in 94  touch 4  not_read 2
+fixed_open_nonear_watch15                   100  in 92  person 3  rounds 2  not_read 2  touch 1
+fixed_open_stop20                           100  in 96  touch 2  not_read 2
+fixed_open_watch10                          100  in 95  touch 2  not_read 2  person 1
+fixed_open_stop25_watch15_looks3            100  in 96  not_read 2  person 1  rounds 1
+fixed_open_link+                            100  in 93  touch 6  not_read 1
+fixed_open_link+_nonear                     100  in 91  touch 8  not_read 1
+fixed_open_link+_nonear_watch15             100  in 82  rounds 10  person 6  not_read 1  touch 1
+fixed_open_link+_stop20                     100  in 99  not_read 1
+fixed_open_link+_watch10                    100  in 91  rounds 3  person 3  touch 2  not_read 1
+fixed_open_link+_stop25_watch15_looks3      100  in 91  rounds 4  person 4  not_read 1
+fixed_open_link-                            100  in 95  touch 4  not_read 1
+fixed_open_link-_nonear                     100  in 91  touch 8  not_read 1
+fixed_open_link-_nonear_watch15             100  in 88  rounds 6  person 4  not_read 1  touch 1
+fixed_open_link-_stop20                     100  in 98  touch 1  not_read 1
+fixed_open_link-_watch10                    100  in 93  person 3  touch 2  not_read 1  rounds 1
+fixed_open_link-_stop25_watch15_looks3      100  in 93  person 4  rounds 2  not_read 1
+fixed_table                                 100  in 97  not_read 2  touch 1
+fixed_table_nonear                          100  in 94  touch 4  not_read 2
+fixed_table_nonear_watch15                  100  in 92  rounds 3  person 2  not_read 2  touch 1
+fixed_table_stop20                          100  in 98  not_read 2
+fixed_table_watch10                         100  in 98  not_read 2
+fixed_table_stop25_watch15_looks3           100  in 95  not_read 2  rounds 2  person 1
+fixed_table_link+                           100  in 74  touch 25  not_read 1
+fixed_table_link+_nonear                    100  in 64  touch 35  not_read 1
+fixed_table_link+_nonear_watch15            100  in 47  rounds 32  person 16  touch 4  not_read 1
+fixed_table_link+_stop20                    100  in 83  touch 15  not_read 1  rounds 1
+fixed_table_link+_watch10                   100  in 54  person 23  rounds 16  touch 6  not_read 1
+fixed_table_link+_stop25_watch15_looks3     100  in 64  person 23  rounds 12  not_read 1
+fixed_table_link-                           100  in 97  touch 2  not_read 1
+fixed_table_link-_nonear                    100  in 94  touch 5  not_read 1
+fixed_table_link-_nonear_watch15            100  in 97  person 1  rounds 1  not_read 1
+fixed_table_link-_stop20                    100  in 99  not_read 1
+fixed_table_link-_watch10                   100  in 97  person 1  not_read 1  touch 1
+fixed_table_link-_stop25_watch15_looks3     100  in 96  rounds 3  not_read 1
+fixed_learned                               100  in 90  not_again 4  tape 2  touch 2  not_read 2
+fixed_learned_nonear                        100  in 90  not_again 4  touch 3  tape 2  not_read 1
+fixed_learned_nonear_watch15                100  in 91  not_again 4  tape 2  not_read 2  touch 1
+fixed_learned_stop20                        100  in 90  not_again 4  tape 2  touch 2  not_read 2
+fixed_learned_watch10                       100  in 91  not_again 4  tape 2  not_read 2  person 1
+fixed_learned_stop25_watch15_looks3         100  in 92  not_again 4  tape 2  not_read 2
+fixed_learned_link+                         100  in 91  not_again 4  tape 3  touch 1  not_read 1
+fixed_learned_link+_nonear                  100  in 91  not_again 4  tape 3  touch 1  not_read 1
+fixed_learned_link+_nonear_watch15          100  in 89  not_again 4  tape 3  person 2  touch 1  not_read 1
+fixed_learned_link+_stop20                  100  in 91  not_again 4  tape 3  not_read 1  rounds 1
+fixed_learned_link+_watch10                 100  in 91  not_again 4  tape 3  touch 1  not_read 1
+fixed_learned_link+_stop25_watch15_looks3   100  in 92  not_again 4  tape 3  not_read 1
+fixed_learned_link-                         100  in 94  not_again 4  touch 1  tape 1
+fixed_learned_link-_nonear                  100  in 93  not_again 4  touch 2  tape 1
+fixed_learned_link-_nonear_watch15          100  in 94  not_again 4  person 1  tape 1
+fixed_learned_link-_stop20                  100  in 95  not_again 4  tape 1
+fixed_learned_link-_watch10                 100  in 94  not_again 4  touch 1  tape 1
+fixed_learned_link-_stop25_watch15_looks3   100  in 94  not_again 4  person 1  tape 1
+fixed_closed                                100  in 91  touch 5  rounds 2  not_read 2
+fixed_closed_nonear                         100  in 94  touch 4  not_read 2
+fixed_closed_nonear_watch15                 100  in 94  person 2  not_read 2  touch 1  rounds 1
+fixed_closed_stop20                         100  in 92  rounds 5  not_read 2  touch 1
+fixed_closed_watch10                        100  in 95  rounds 2  not_read 2  person 1
+fixed_closed_stop25_watch15_looks3          100  in 80  rounds 18  not_read 2
+fixed_closed_link+                          100  in 83  touch 8  rounds 7  no_path:invalid_start 1  not_read 1
+fixed_closed_link+_nonear                   100  in 91  touch 8  not_read 1
+fixed_closed_link+_nonear_watch15           100  in 83  rounds 9  person 6  not_read 1  touch 1
+fixed_closed_link+_stop20                   100  in 75  rounds 17  touch 6  no_path:invalid_start 1  not_read 1
+fixed_closed_link+_watch10                  100  in 86  rounds 11  no_path:invalid_start 1  not_read 1  person 1
+fixed_closed_link+_stop25_watch15_looks3    100  in 81  rounds 14  person 2  no_path:invalid_start 1  touch 1  not_read 1
+fixed_closed_link-                          100  in 81  touch 11  rounds 7  not_read 1
+fixed_closed_link-_nonear                   100  in 91  touch 8  not_read 1
+fixed_closed_link-_nonear_watch15           100  in 88  rounds 6  person 4  not_read 1  touch 1
+fixed_closed_link-_stop20                   100  in 82  rounds 16  touch 1  not_read 1
+fixed_closed_link-_watch10                  100  in 85  rounds 11  person 3  not_read 1
+fixed_closed_link-_stop25_watch15_looks3    100  in 81  rounds 17  person 1  not_read 1
+fixed_held                                  100  in 87  touch 9  rounds 2  not_read 2
+fixed_held_nonear                           100  in 73  touch 25  not_read 2
+fixed_held_nonear_watch15                   100  in 94  rounds 3  not_read 2  touch 1
+fixed_held_stop20                           100  in 85  touch 8  rounds 5  not_read 2
+fixed_held_watch10                          100  in 89  rounds 9  not_read 2
+fixed_held_stop25_watch15_looks3            100  in 78  rounds 20  not_read 2
+fixed_held_link+                            100  in 80  touch 11  rounds 7  no_path:invalid_start 1  not_read 1
+fixed_held_link+_nonear                     100  in 69  touch 30  not_read 1
+fixed_held_link+_nonear_watch15             100  in 94  rounds 5  not_read 1
+fixed_held_link+_stop20                     100  in 71  rounds 17  touch 10  no_path:invalid_start 1  not_read 1
+fixed_held_link+_watch10                    100  in 85  rounds 13  no_path:invalid_start 1  not_read 1
+fixed_held_link+_stop25_watch15_looks3      100  in 80  rounds 17  no_path:invalid_start 1  touch 1  not_read 1
+fixed_held_link-                            100  in 87  rounds 7  touch 5  not_read 1
+fixed_held_link-_nonear                     100  in 73  touch 26  not_read 1
+fixed_held_link-_nonear_watch15             100  in 93  rounds 6  not_read 1
+fixed_held_link-_stop20                     100  in 79  rounds 16  touch 4  not_read 1
+fixed_held_link-_watch10                    100  in 88  rounds 11  not_read 1
+fixed_held_link-_stop25_watch15_looks3      100  in 81  rounds 18  not_read 1
+fixed_wide                                  100  in 80  not_read 14  not_again 4  touch 1  tape 1
+fixed_enc_bias+0.005                        100  in 93  not_again 4  tape 2  person 1
+fixed_enc_bias-0.005                        100  in 82  tape 10  not_again 4  not_read 3  touch 1
+fixed_enc_bias+0.010                        100  in 84  tape 9  not_again 4  person 3
+fixed_enc_bias-0.010                        100  in 54  tape 42  not_again 4
+fixed_enc_bias+0.028                        100  tape 96  not_again 4
+fixed_enc_bias-0.028                        100  tape 96  not_again 4
+fixed_lens1.2                               100  in 78  not_read 17  not_again 4  tape 1
+fixed_lens1.7                               100  in 95  not_again 4  tape 1
+fixed_back0.6                               100  in 95  not_again 4  tape 1
+fixed_side0.8                               100  in 83  no_path:invalid_start 6  no_path:no_path 5  not_again 4  person 1  tape 1
+fixed_bias2x                                100  in 93  not_again 4  touch 1  person 1  tape 1
+fixed_side_window0.3                        100  in 80  not_read 14  not_again 4  person 1  tape 1
+fixed_far_poor                              100  in 86  not_read 6  not_again 4  no_path:invalid_start 2  person 1  tape 1
+fixed_no_settle                             100  in 91  not_again 4  person 2  rounds 2  tape 1
+fixed_no_push                               100  not_again 55  play 15  not_read 11  rounds 8  tape 4  in 4  person 3
+fixed_roll_stick                            100  in 93  not_again 4  not_read 1  tape 1  person 1
+fixed_no_stick                              100  in 93  not_again 5  person 2
+fixed_short_straight                        100  in 93  not_again 4  rounds 1  touch 1  tape 1
+fixed_enc_walk0.7                           100  in 48  not_again 35  tape 10  rounds 4  person 3
+fixed_enc_walk0                             100  in 99  not_again 1
+fixed_not_before                            100  in 99  not_read 1
+fixed_not_before_link+                      100  in 97  person 2  not_read 1
+fixed_rev_flip                              100  in 91  not_again 4  person 3  not_read 1  tape 1
+today_open                                  100  in 97  rounds 2  not_read 1
+today_learned                               100  in 89  not_again 7  not_read 3  tape 1
+today_closed                                100  in 83  rounds 16  not_read 1
+today_held                                  100  in 76  rounds 23  not_read 1
+today_learned_not_before                    100  in 95  not_read 2  person 2  rounds 1
+today_learned_10mm_only                     100  in 89  not_again 7  not_read 2  touch 1  tape 1
+today_table_10mm_only                       100  in 98  touch 1  not_read 1
+today_wide                                  100  in 74  not_read 16  not_again 7  person 2  tape 1
+today_again0                                100  in 95  tape 2  rounds 1  no_path:invalid_start 1  not_read 1
+today_again0.7                              100  in 60  not_again 38  tape 1  person 1
+today_bias2x                                100  in 89  not_again 7  touch 1  tape 1  rounds 1  person 1
+today_side_window0.3                        100  in 74  not_read 18  not_again 7  tape 1
+today_lens1.2                               100  in 77  not_read 15  not_again 7  tape 1
+today_side0.8                               100  in 80  not_again 7  no_path:invalid_start 6  no_path:no_path 4  not_read 2  tape 1
+today_back0.6                               100  in 91  not_again 7  tape 1  not_read 1
+today_far_poor                              100  in 85  not_again 7  not_read 5  no_path:invalid_start 1  tape 1  rounds 1
+today_rev_flip                              100  in 88  not_again 7  person 4  tape 1
+today_enc_walk0.7                           100  in 48  not_again 33  tape 12  rounds 4  person 3
+today_no_push                               100  not_again 30  play 25  not_read 17  in 15  rounds 8  tape 3  person 2
+today_table                                 200  in 196  person 2  not_read 2
+todayt_off-1.5                              200  in 164  person 20  rounds 13  touch 2  not_read 1
+todayt_off-1                                200  in 187  rounds 5  person 5  not_read 2  touch 1
+todayt_off-0.5                              200  in 196  not_read 2  person 2
+todayt_off+0.5                              200  in 188  person 7  rounds 3  not_read 2
+todayt_off+1                                200  in 161  person 20  rounds 16  touch 2  not_read 1
+todayt_off+1.5                              200  in 100  person 61  rounds 34  not_read 3  touch 2
+todayt_again0                               200  in 198  not_read 1  rounds 1
+todayt_again0.7                             200  in 192  person 6  not_read 1  rounds 1
+todayt_again1                               200  in 191  person 8  not_read 1
+todayt_20mm_only                            200  in 197  not_read 2  touch 1
+todayt_watch_only                           200  in 197  not_read 1  person 1  rounds 1
+todayt_wide                                 200  in 161  not_read 37  person 1  rounds 1
+todayt_bias2x                               200  in 192  touch 3  person 3  not_read 2
+todayt_side_window0.3                       200  in 165  not_read 33  person 2
+todayt_lens1.2                              200  in 170  not_read 27  rounds 2  person 1
+todayt_lens1.7                              200  in 195  not_read 4  person 1
+todayt_side0.8                              200  in 172  no_path:invalid_start 17  person 4  no_path:no_path 4  rounds 2  not_read 1
+todayt_back0.6                              200  in 192  not_read 3  no_path:no_path 3  person 2
+todayt_far_poor                             200  in 176  not_read 21  no_path:invalid_start 2  rounds 1
+todayt_rev_flip                             200  in 194  person 4  not_read 2
+todayt_enc_walk0.7                          200  in 171  rounds 15  person 12  not_read 2
+todayt_enc+0.028                            200  in 193  person 5  not_read 1  rounds 1
+todayt_enc-0.028                            200  in 194  person 4  not_read 1  rounds 1
+todayt_roll_stick                           200  in 199  not_read 1
+todayt_no_push                              200  not_read 94  in 48  rounds 45  person 13

@@ -162,6 +162,15 @@ def _grid():
         ("side_window0.3", dict(read_side=0.30)), ("lens1.2", dict(lens0=1.20)), ("side0.8", dict(side_room=0.8)),
         ("back0.6", dict(back_room=0.6)), ("far_poor", dict(far_m=0.08, far_deg=8.0, far_read=0.5)),
         ("rev_flip", dict(rev_flip=True)), ("enc_walk0.7", dict(enc_walk_deg=0.7)), ("no_push", dict(push=False)))]
+    held = replace(day, way_in="table")  # the measured straight angle, nothing learned; off: its wheel is off by so much
+    out += [replace(held, name=f"todayt_{n}", **kw) for n, kw in (
+        *((f"off{o:+g}", dict(offset_deg=o)) for o in (-1.5, -1.0, -0.5, 0.5, 1.0, 1.5)),
+        ("again0", dict(again_deg=0.0)), ("again0.7", dict(again_deg=0.7)), ("again1", dict(again_deg=1.0)),
+        ("20mm_only", dict(watch=None)), ("watch_only", dict(near=False)),
+        ("wide", dict(side0=0.30, yaw0_deg=15.0)), ("bias2x", dict(bias_m=0.010, bias_deg=0.6)), ("side_window0.3", dict(read_side=0.30)),
+        ("lens1.2", dict(lens0=1.20)), ("lens1.7", dict(lens0=1.70)), ("side0.8", dict(side_room=0.8)), ("back0.6", dict(back_room=0.6)),
+        ("far_poor", dict(far_m=0.08, far_deg=8.0, far_read=0.5)), ("rev_flip", dict(rev_flip=True)), ("enc_walk0.7", dict(enc_walk_deg=0.7)),
+        ("enc+0.028", dict(enc=0.028)), ("enc-0.028", dict(enc=-0.028)), ("roll_stick", dict(roll_stick=1.0)), ("no_push", dict(push=False)))]
     return {c.name: c for c in out}
 
 
@@ -407,7 +416,7 @@ class Run:
             return self.follow(np.column_stack((xs, np.zeros((20, 2)))), np.ones(20, int), np.zeros(20), V, watch=True)
         if self.c.way_in in ("learned", "table"):
             self.straight()
-            if self.c.way_in == "learned" and not self.down:
+            if not self.down:
                 return "play"
         else:
             self.steer(0.0 if self.c.way_in == "open" else p.motor_for(0.0))  # inside nothing steers any more
