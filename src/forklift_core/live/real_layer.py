@@ -191,15 +191,18 @@ def inside_free_gate_from(layer: dict, *, counts_per_m: float | None, lidar_sha2
 
 
 # with the measured play table the yaw bound is the strong truck's, and one band from 1.5 to 2.5 m, shrunk for 2.5 m, went
-# over free_r_cap_m whole: nothing past 1.5 m was FREE and a loaded truck (front 1.56 m) never moved (mock day 31888,
-# 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap
-LINKED_RHO_BANDS_M = (1.5, 2.0, 2.25, 2.5, 3.25, 4.0)
+# over free_r_cap_m whole (0.222 m at the operating timing): nothing past 1.5 m was FREE and a loaded truck (front 1.56 m)
+# never moved (mock day 31888, 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap: 0.196 m
+# at 2.0 m; 1.8 m for a layer budget over 0.15 s
+LINKED_RHO_BANDS_M = (1.5, 1.8, 2.0, 2.25, 2.5, 3.25, 4.0)
 
 
 def free_reach_m(grid: GridConfig) -> float:
     """How far from the rear axle the grid can hold FREE at all: the last band edge whose shrink is within the cap."""
-    e, psi = grid.error.at(grid.use_age_s)
-    reach = 0.0
+    bound, reach = grid.error.at(grid.use_age_s), 0.0
+    if bound is None:
+        return 0.0  # past the error table: the grid gives no FREE at all
+    e, psi = bound
     for edge in grid.rho_bands_m:
         if e + 2.0 * edge * math.sin(psi / 2.0) > grid.free_r_cap_m:
             break

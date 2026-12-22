@@ -2,6 +2,7 @@
 (docs/plans/2026-12-22-operating-link-play.md 2b)."""
 
 import dataclasses
+import json
 import math
 import sys
 from pathlib import Path
@@ -9,13 +10,16 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 
 from forklift_core import kernels
 from forklift_core.control.drive_permission import DrivePermission, arc_poses, in_shape
+from forklift_core.hostclock import mono_budget_s
 from forklift_core.live import real_run as rr
 from forklift_core.live.output_book import Frame
+from forklift_core.live.real_layer import LINKED_RHO_BANDS_M, free_reach_m, real_layer_configs
 from forklift_core.mcu_link.messages import FaultFlag
-from forklift_core.perception.obstacle_grid import OCCUPIED, GridConfig
+from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, GridConfig
 from forklift_core.plant import steer_link as sl
 from forklift_core.plant.link_play import LinkPlay
 
@@ -205,31 +209,49 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
         (run.loop.kappa_max - 0.3616) * (2 * 0.1 + run.loop.state_delay_s), rel=1e-3)
 
 
-def test_with_the_table_a_loaded_truck_still_sees_free_ground_past_its_load(base_prep):
+def _operating_grid(prep, play, budget_s=None):
+    """The layer's grid and stop at the operating run's own numbers: the budget file's latency (or ``budget_s``),
+    lidar.yaml's scan period, the converted STATE delay, 1.5 x the registration's 0.15 m/s and the table's yaw bound."""
+    if budget_s is None:
+        budget_s = yaml.safe_load((rr.REPO / "config/real/obstacle_layer.yaml").read_text())["latency_budget"]["seconds"]
+    layer_ = yaml.safe_load((rr.REPO / "config/real/obstacle_layer_real.yaml").read_text())
+    age = json.loads((rr.REPO / layer_["odometry_age"]).read_text())
+    period = float(yaml.safe_load((rr.REPO / "config/real/lidar.yaml").read_text())["timing"]["scan_period_s"])
+    table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
+    hall = SimpleNamespace(x_min_m=-2.0, x_max_m=8.0, y_min_m=-3.5, y_max_m=3.5)
+    grid, perm = real_layer_configs(layer_, error_table=table, budget_s=float(budget_s),
+                                    scan_period_s=period, state_delay_s=mono_budget_s(rr.RUN_STATE_DELAY_S),
+                                    v_scan_mps=1.5 * 0.15, kappa_max_inv_m=play.curvature_max(0.3616), hall=hall)
+    load = prep.geometry.loaded_footprint
+    return grid, math.hypot(load.front_m, load.half_width_m) + perm.stopping.distance_m(0.15)
+
+
+@pytest.mark.parametrize("budget_s", [None, 0.20])  # the file's, and the bridge's: a slower Jetson keeps it
+def test_with_the_table_a_loaded_truck_still_sees_free_ground_past_its_load(base_prep, budget_s):
     """Mock day 31888 (2026-12-23): the table's wider yaw bound put the 1.5-2.5 m band's shrink over the cap, nothing past
     1.5 m of the rear axle was FREE, and a loaded truck (front 1.56 m) held ``unknown`` for ever. The band is split, the
     shrink still each part's own outer edge's and the cap as it was."""
-    speed = 0.15  # the registration's s10a max_speed_mps
-    prep = _linked(base_prep)
-    prep = dataclasses.replace(prep, cfg=dataclasses.replace(prep.cfg, max_speed_mps=speed))
-    run, events = _assemble(prep)
-    lay = run.loop.real_layer
-    grid, stop = lay.grid_config, lay.permission.config.stopping
-    e, psi = grid.error.at(grid.use_age_s)
-    seen = 0.0
-    for edge in grid.rho_bands_m:
-        if e + 2.0 * edge * math.sin(psi / 2.0) > grid.free_r_cap_m:
-            break
-        seen = edge
-    load = prep.geometry.loaded_footprint
-    corner = math.hypot(load.front_m, load.half_width_m)
-    assert seen >= corner + stop.distance_m(speed)
+    grid, need = _operating_grid(base_prep, _linked(base_prep).kin.play, budget_s)
+    assert free_reach_m(grid) == 1.5 < need  # one band: too short
+    split = dataclasses.replace(grid, rho_bands_m=LINKED_RHO_BANDS_M)
+    assert free_reach_m(split) >= need and split.free_r_cap_m == 0.20
+    assert set(grid.rho_bands_m) <= set(LINKED_RHO_BANDS_M)
+
+
+def test_a_use_age_past_the_error_table_has_no_free_reach(base_prep):
+    grid, _ = _operating_grid(base_prep, _linked(base_prep).kin.play)
+    short = AgeErrorTable((0.0, 0.4), (0.0, 0.0), (0.0, 0.0))
+    assert short.at(grid.use_age_s) is None and free_reach_m(dataclasses.replace(grid, error=short)) == 0.0
+
+
+def test_only_a_run_with_the_table_splits_the_band_and_says_its_reach(base_prep):
+    run, events = _assemble(_linked(base_prep))
+    grid = run.loop.real_layer.grid_config
     row, = [r for r in events if r.get("t") == "steer_link"]
-    assert row["free_reach_m"] == seen and "free_reach_short" not in row["warnings"]
-    before = GridConfig.__dataclass_fields__["rho_bands_m"].default
-    assert grid.free_r_cap_m == 0.20 and set(before) <= set(grid.rho_bands_m)
+    assert grid.rho_bands_m == LINKED_RHO_BANDS_M and row["free_reach_m"] == free_reach_m(grid)
+    assert "free_reach_short" not in row["warnings"]
     plain, _ = _assemble(dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs()))
-    assert plain.loop.real_layer.grid_config.rho_bands_m == before
+    assert plain.loop.real_layer.grid_config.rho_bands_m == GridConfig.__dataclass_fields__["rho_bands_m"].default
 
 
 def test_a_strong_trucks_scans_are_placed_at_the_operating_speed():
