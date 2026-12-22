@@ -44,6 +44,9 @@ typedef struct {
     double link_track_m, link_wheelbase_m, link_enc_k_bias; /* + an encoder curvature bias (1/m): the residual the
                                                                rolls showed between encoders and gyro */
     double link_q[2][PLANT_LINK_MAX], link_w[2][PLANT_LINK_MAX];
+    /* the steering drive's dry friction (host model only, 0 = none), duty: [0] holds a motion up (left), [1] down --
+       duty inside it moves nothing, beyond it the rest does; x steer_fric_roll while the wheels roll */
+    double steer_fric[2], steer_fric_roll;
     int enc_flip; /* wheel whose counts run against its motion, -1 none */
     int enc_frozen; /* wheel whose counts never move (no encoder fitted), -1 none */
     uint8_t regs[DRIVE_CH_COUNT][PLANT_DRV_REGS];
@@ -60,6 +63,7 @@ double plant_link_branch(const plant *p, int b, double q);
 
 #define PLANT_WHEEL_TAU_S 0.05
 #define PLANT_STEER_RAD_S_PER_DUTY 1.0
+#define PLANT_ROLL_RAD_S 0.1 /* the wheels' mean speed over this rolls (steer_fric_roll) */
 #define PLANT_LIFT_M_S_PER_DUTY 0.1
 #define PLANT_LIFT_RAW0 2048 /* lift L2a-1: the multi-turn lift's raw angle at the start (clear of 0x0000) */
 
