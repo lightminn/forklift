@@ -125,3 +125,4 @@ console's session has the bridge's fix; the core gets its own test and change.
 - Codex on PR 1's code, r1 (2026-12-22): two P2, both taken (`wheel_range`; the change to the shared step taken back), one
   P3 (an old invalid reading's undo). It also notes that a lift without an explicit hold steers the wheels to straight
   through the table (motor about +3.2 deg from 0), as it steers the motor to 0 today: watched on PR 4's HIL.
+- Codex on PR 1's code, r2 (2026-12-22): no new P1 or P2.
