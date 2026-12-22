@@ -47,7 +47,7 @@ _WHEEL_SPEED_BITS = (FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | Faul
 # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
 # wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
 # applies; the operator's duty cap (2.4) and its range
-DUTY_CAP_DEFAULT = 0.30
+DUTY_CAP_DEFAULT = 0.80  # user 2026-12-21: no duty cap of ours; the current (6 A, 0.5 s) and the times protect
 DUTY_CAP_RANGE = (0.05, 0.80)
 FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
 UNMEASURED = "unmeasured"
@@ -1642,15 +1642,15 @@ class TeleopBridge:
             lim = min(lim, self._perm_lim)
         cap = self._wheel_cap(d, self.kin.held_curvature(drive.steering_rad) or 0.0)
         permitted = [abs(w) * lim / abs(speed) for w in rates]
-        out = self.assist.step(now_ns, rates, [min(cap, w, self.assist.free_ceiling(w)) for w in permitted],
+        out = self.assist.step(now_ns, rates, self.assist.ceilings(rates, permitted, cap),
                                easing=abs(self._asked_mps) < abs(speed) - 0.005)
         view = self.assist.view()
         if view is not None:
             rec["wheel_assist"] = {**view, "lim_mps": round(lim, 4)}
-        more = [max(abs(o), self.assist.free_rate(o)) / abs(w) for o, w in zip(out, rates, strict=True) if o != w]
-        if not more:
+        if out == rates:
             return drive, speed
-        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, *more)
+        free = sum(max(abs(o), self.assist.free_rate(o)) for o in out) / sum(abs(w) for w in rates)
+        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, free)
 
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""
