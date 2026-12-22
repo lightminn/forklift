@@ -190,6 +190,23 @@ def inside_free_gate_from(layer: dict, *, counts_per_m: float | None, lidar_sha2
                           speed_bound_mps=_opt_real(m, "lift_speed_bound_mps"), lidar_sha256=lidar_sha256)
 
 
+# with the measured play table the yaw bound is the strong truck's, and one band from 1.5 to 2.5 m, shrunk for 2.5 m, went
+# over free_r_cap_m whole: nothing past 1.5 m was FREE and a loaded truck (front 1.56 m) never moved (mock day 31888,
+# 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap
+LINKED_RHO_BANDS_M = (1.5, 2.0, 2.25, 2.5, 3.25, 4.0)
+
+
+def free_reach_m(grid: GridConfig) -> float:
+    """How far from the rear axle the grid can hold FREE at all: the last band edge whose shrink is within the cap."""
+    e, psi = grid.error.at(grid.use_age_s)
+    reach = 0.0
+    for edge in grid.rho_bands_m:
+        if e + 2.0 * edge * math.sin(psi / 2.0) > grid.free_r_cap_m:
+            break
+        reach = float(edge)
+    return reach
+
+
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,
                        state_delay_s: float, v_scan_mps: float, kappa_max_inv_m: float, hall) -> tuple:
     """(GridConfig, PermissionConfig) for the real layer (design 1.1-1.2): the age table takes the scan timing

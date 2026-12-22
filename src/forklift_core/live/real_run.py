@@ -2431,7 +2431,13 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         # how much wider the stop arc's outline ends than the layer file's at the speed cap and the worst motor angle,
         # the side the wheels rest on not known: worked out again for every ask (``RealLayer.wheel_band``), warned only
         from forklift_core.control.drive_permission import DrivePermission
+        from forklift_core.live.real_layer import LINKED_RHO_BANDS_M, free_reach_m
 
+        grid_cfg = replace(grid_cfg, rho_bands_m=LINKED_RHO_BANDS_M)
+        load_, reach_ = prep.geometry.loaded_footprint, free_reach_m(grid_cfg)
+        # a loaded truck whose own corner and stop do not fit in it holds ``unknown`` wherever it stands: said at the start
+        short_ = reach_ < math.hypot(load_.front_m, load_.half_width_m) + perm_cfg.stopping.distance_m(
+            float(cfg.max_speed_mps))
         length_ = perm_cfg.stopping.distance_m(float(cfg.max_speed_mps)) + perm_cfg.step_m
         extra_ = {name: DrivePermission.arc_slack(length_, shape, play_.slack_max())[0]
                   for name, shape in (("empty", prep.geometry.unloaded_footprint),
@@ -2439,7 +2445,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         _emit(events, {"t": "steer_link", "table": play_.link.spec(), "motor_max_rad": play_.q_max,
                        "curvature_inv_m": {"plan": prep.cap, "tracker": prep.settings["tracker_curvature_inv_m"]},
                        "scan_curvature_inv_m": kappa, "permit_extra_m": extra_,
-                       "warnings": ["permit_wider"] + (["play_compensation_ignored"]
+                       "free_reach_m": reach_,
+                       "warnings": ["permit_wider"] + (["free_reach_short"] if short_ else []) + (["play_compensation_ignored"]
                                                        if "play_compensation" in vehicle.steering_control else [])})
     elif play_ is not None:
         # the fixed play compensation (plan 2026-12-12-real-play-compensation D1, Codex plan review 6 P1): each side's

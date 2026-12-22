@@ -15,7 +15,7 @@ from forklift_core.control.drive_permission import DrivePermission, arc_poses, i
 from forklift_core.live import real_run as rr
 from forklift_core.live.output_book import Frame
 from forklift_core.mcu_link.messages import FaultFlag
-from forklift_core.perception.obstacle_grid import OCCUPIED
+from forklift_core.perception.obstacle_grid import OCCUPIED, GridConfig
 from forklift_core.plant import steer_link as sl
 from forklift_core.plant.link_play import LinkPlay
 
@@ -203,6 +203,33 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     wide = lay.grid_config.error.yaw_rad[0] - plain.loop.real_layer.grid_config.error.yaw_rad[0]
     assert wide > 0.0 and wide / plain.loop.v_scan_mps == pytest.approx(
         (run.loop.kappa_max - 0.3616) * (2 * 0.1 + run.loop.state_delay_s), rel=1e-3)
+
+
+def test_with_the_table_a_loaded_truck_still_sees_free_ground_past_its_load(base_prep):
+    """Mock day 31888 (2026-12-23): the table's wider yaw bound put the 1.5-2.5 m band's shrink over the cap, nothing past
+    1.5 m of the rear axle was FREE, and a loaded truck (front 1.56 m) held ``unknown`` for ever. The band is split, the
+    shrink still each part's own outer edge's and the cap as it was."""
+    speed = 0.15  # the registration's s10a max_speed_mps
+    prep = _linked(base_prep)
+    prep = dataclasses.replace(prep, cfg=dataclasses.replace(prep.cfg, max_speed_mps=speed))
+    run, events = _assemble(prep)
+    lay = run.loop.real_layer
+    grid, stop = lay.grid_config, lay.permission.config.stopping
+    e, psi = grid.error.at(grid.use_age_s)
+    seen = 0.0
+    for edge in grid.rho_bands_m:
+        if e + 2.0 * edge * math.sin(psi / 2.0) > grid.free_r_cap_m:
+            break
+        seen = edge
+    load = prep.geometry.loaded_footprint
+    corner = math.hypot(load.front_m, load.half_width_m)
+    assert seen >= corner + stop.distance_m(speed)
+    row, = [r for r in events if r.get("t") == "steer_link"]
+    assert row["free_reach_m"] == seen and "free_reach_short" not in row["warnings"]
+    before = GridConfig.__dataclass_fields__["rho_bands_m"].default
+    assert grid.free_r_cap_m == 0.20 and set(before) <= set(grid.rho_bands_m)
+    plain, _ = _assemble(dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs()))
+    assert plain.loop.real_layer.grid_config.rho_bands_m == before
 
 
 def test_a_strong_trucks_scans_are_placed_at_the_operating_speed():
