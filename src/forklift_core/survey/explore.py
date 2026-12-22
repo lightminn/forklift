@@ -398,23 +398,25 @@ class Explorer:
         planning grid's never-seen cells under the truck are taken there (Codex r2 P2-5)."""
         self.start = tuple(float(v) for v in rear)
 
-    def drove(self, rear: tuple) -> None:
+    def drove(self, rear: tuple, segment: int | None = None) -> None:
         """The truck's pose while a leg is driven, as it believes it (the odometry on the correction the leg drives
         with): the way a return found by no plan backs out along. While it backs along it, the way behind is taken off
-        the trail instead -- the next retreat goes on from there, not forward over this one."""
+        the trail instead -- the next retreat goes on from there, not forward over this one. ``segment``: the leg's plan
+        point the tracker last left."""
         q, t = tuple(float(v) for v in rear), self.trail
         self.trail_at = q
         if self.pending is not None and self.pending.get("retreat"):
-            # passed: abeam of it or beyond along the step that leads there (not a distance -- the tracker keeps a few
-            # centimetres beside the way, Codex 2026-12-22 round 2); one the way turns back at, 0.1 m short of it
-            way, gears, left, k = self.pending["way"], self.pending["gears"], self.pending["left"], self.pending["at"]
-            while k < len(way) - 1:
+            # ``segment`` is the tracker's: past a point the way turns back at only when the tracker is (a distance to
+            # it took the way beyond it off before the truck had moved, Codex 2026-12-22 round 3). Within one gear also
+            # abeam of the next point or beyond it: the braking after the tracker's last word
+            way, gears, left = self.pending["way"], self.pending["gears"], self.pending["left"]
+            k = max(self.pending["at"], min(int(segment or 0), len(gears) - 1))
+            while k + 1 < len(gears) and gears[k + 1] == gears[k]:
                 a, b = way[k], way[k + 1]
-                ahead = ((b[0] - q[0]) * (b[0] - a[0]) + (b[1] - q[1]) * (b[1] - a[1])) / math.dist(a[:2], b[:2])
-                if ahead > (0.10 if k + 1 < len(gears) and gears[k + 1] != gears[k] else 0.01):
+                if (b[0] - q[0]) * (b[0] - a[0]) + (b[1] - q[1]) * (b[1] - a[1]) > 0.01 * math.dist(a[:2], b[:2]):
                     break
                 k += 1
-                del t[max(1, left[k]):]
+            del t[max(1, left[k + 1] + 1):]  # the point it drives at is the newest left
             self.pending["at"] = k
             return
         if t and math.dist(q[:2], t[-1][:2]) < TRAIL_STEP_M:

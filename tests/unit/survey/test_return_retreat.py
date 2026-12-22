@@ -113,12 +113,38 @@ def test_a_second_retreat_goes_on_from_where_the_first_ended_beside_the_way(monk
     d = ex.decide(here, 0.0, 3.0)
     beside = [(x - off * math.sin(h) * min(1.0, k / 5), y + off * math.cos(h) * min(1.0, k / 5), h)
               for k, (x, y, h) in enumerate(d.plan.poses)]
-    for q in beside[:-1]:  # and stops a little short of the end
-        ex.drove(q)
+    for k, q in enumerate(beside[:-1]):  # and stops a little short of the end
+        ex.drove(q, max(0, k - 1))
     ex.report("arrived", 0.95)
     d2 = ex.decide(beside[-2], 1.0, 4.0)
     assert d2.kind == "return" and (np.asarray(d2.plan.directions) == -1).all() and d2.plan.length_m > 0.9
     assert math.dist(d2.plan.poses[-1][:2], beside[-2][:2]) > 0.85
+
+
+def test_a_retreat_that_never_moved_leaves_the_way_as_it_was(monkeypatch):
+    # the way ends with a turn-back 6 cm ahead: near it is not past it -- only the tracker's own segment says so
+    ex = explorer(monkeypatch, [NO_PATH])
+    way = [(x, 0.0, 0.0) for x in (1.88, 1.94, 2.0, 2.06, 2.12, 2.18, 2.24, 2.30, 2.24)]
+    here = drive(ex, way)
+    d = ex.decide(here, 0.0, 0.6)
+    assert d.kind == "return" and list(d.plan.directions[:3]) == [1, 1, -1]
+    for _ in range(20):
+        ex.drove(here, 0)
+    ex.report("stalled")
+    d2 = ex.decide(here, 1.0, 0.6)
+    assert d2.kind == "return" and d2.plan.length_m == pytest.approx(d.plan.length_m)
+
+
+@pytest.mark.parametrize("back", (0.005, 0.02, 0.035, 0.055))
+def test_a_retreat_stalled_before_the_first_point_goes_on_backwards(monkeypatch, back):
+    ex = explorer(monkeypatch, [NO_PATH])
+    here = drive(ex, [(x, 0.0, 0.0) for x in np.arange(2.0, 3.21, 0.06)])
+    ex.decide(here, 0.0, 1.2)
+    stood = (here[0] - back, 0.0, 0.0)
+    ex.drove(stood, 0)
+    ex.report("stalled")
+    d = ex.decide((stood[0] + 0.1, 0.02, 0.0), 1.0, 1.2)  # and the match moves it
+    assert d.kind == "return" and (np.asarray(d.plan.directions) == -1).all()
 
 
 def test_how_far_a_leg_came_is_read_from_where_the_truck_stands():
@@ -129,14 +155,17 @@ def test_how_far_a_leg_came_is_read_from_where_the_truck_stands():
     at = lambda s, e=0.05: {"pose": {"x_m": x0 + s * math.cos(h) - e * math.sin(h),  # noqa: E731
                                      "y_m": y0 + s * math.sin(h) + e * math.cos(h), "yaw_rad": h}}
     # the stall watch's own number moves in steps over 5 cm and stops before the braking
-    assert leg_driven_m(plan, at(1.13), 1.0) == pytest.approx(1.13, abs=0.01)
-    assert leg_driven_m(plan, at(0.98), 1.0) == 1.0 and leg_driven_m(plan, None, 1.0) == 1.0
+    k = int(np.searchsorted(np.hypot(*(plan.poses[:, :2] - plan.poses[0, :2]).T), 1.0)) - 1
+    assert leg_driven_m(plan, at(1.13), 1.0, k) == pytest.approx(1.13, abs=0.01)
+    assert leg_driven_m(plan, at(0.98), 1.0, k) == 1.0 and leg_driven_m(plan, None, 1.0, k) == 1.0
+    assert leg_driven_m(plan, at(1.13), 1.0, None) == 1.0  # never started: no segment
     there, back = arc(20), arc(20)[::-1][1:]
     n = len(there) + len(back)
     cusp = PlanResult(True, "ok", np.array(there + back), np.array([1] * 21 + [-1] * 20, np.int8), np.zeros(n), 2.0, 0)
     q = lambda x: {"pose": {"x_m": x, "y_m": 0.0, "yaw_rad": 0.0}}  # noqa: E731
-    assert leg_driven_m(cusp, q(0.7), 0.6) == pytest.approx(0.7, abs=0.01)  # there, not on the way back
-    assert leg_driven_m(cusp, q(0.6), 1.35) == pytest.approx(1.4, abs=0.01)
+    assert leg_driven_m(cusp, q(0.7), 0.6, 11) == pytest.approx(0.7, abs=0.01)  # there, not on the way back
+    assert leg_driven_m(cusp, q(0.96), 0.95, 19) == pytest.approx(0.96, abs=0.01)  # nor when the turn is near
+    assert leg_driven_m(cusp, q(0.6), 1.35, 27) == pytest.approx(1.4, abs=0.01)
 
 
 def test_a_way_back_the_map_has_since_filled_is_not_driven(monkeypatch):

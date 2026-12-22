@@ -1876,25 +1876,26 @@ def prefix_driven_m(poses, here, fallback_m: float) -> float:
     return ((float(pose["x_m"]) - x0) * (x1 - x0) + (float(pose["y_m"]) - y0) * (y1 - y0)) / length
 
 
-def leg_driven_m(plan, state, best_m: float) -> float:
+def leg_driven_m(plan, state, best_m: float, segment: int | None) -> float:
     """How far along ``plan`` the truck stands in ``state`` (placed in the plan's frame, before the stand's look moves
     it): the stall watch's ``best_m`` moves in steps over 5 cm and stops before the braking (Codex, 2026-12-22). Looked
-    for up to half a metre past it, not over a change of direction ahead (the way back lies on the way there); never
-    under ``best_m``, which it is without a pose."""
+    for from ``segment`` on, the plan point the tracker last left, up to half a metre and in its gear only: the way back
+    from a turn lies on the way there. Never under ``best_m``, which it is without a pose or a segment."""
     import numpy as np
 
     pose = (state or {}).get("pose") or {}
-    if pose.get("x_m") is None:
+    if pose.get("x_m") is None or segment is None:
         return float(best_m)
     xy, gears = np.asarray(plan.poses, float)[:, :2], np.asarray(plan.directions)
     s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    first = min(max(int(segment), 0), len(xy) - 2) + 1
     q, near, came = np.array([float(pose["x_m"]), float(pose["y_m"])]), math.inf, float(best_m)
-    for i in range(1, len(xy)):
-        length = s[i] - s[i - 1]
-        if s[i] < best_m or length <= 0.0:
-            continue
-        if s[i - 1] > best_m + 0.5 or (s[i - 1] > best_m + 0.06 and gears[i] != gears[i - 1]):
+    for i in range(first, len(xy)):
+        if gears[i] != gears[first] or s[i - 1] > s[first] + 0.5:
             break
+        length = s[i] - s[i - 1]
+        if length <= 0.0:
+            continue
         u = float(np.clip((q - xy[i - 1]) @ (xy[i] - xy[i - 1]) / length, 0.0, length))
         off = float(np.hypot(*(q - xy[i - 1] - (xy[i] - xy[i - 1]) * u / length)))
         if off < near - 1e-6:
@@ -2553,11 +2554,14 @@ async def explore_scenario(p: Probe, args):
                 x, y, yaw = to_site(compose_(held[0], o), start_t)
                 return {**s, "pose": {**(s.get("pose") or {}), "x_m": x, "y_m": y, "yaw_rad": yaw}}
 
+            def segment_now(driver=driver):
+                return None if driver.last_cmd is None else int(driver.last_cmd.segment_index)
+
             def believes(s):
                 # the way driven, as the leg believes it: what a return found by no plan backs out along
                 q = ((leg_state(s) or {}).get("pose") or {}) if odom_of(s) is not None else {}
                 if q.get("x_m") is not None:
-                    ex.drove((q["x_m"], q["y_m"], q["yaw_rad"]))
+                    ex.drove((q["x_m"], q["y_m"], q["yaw_rad"]), segment_now())
 
             def jumped(s, held=held):
                 # the live pose against the leg's pose under the correction held: a step past 0.15 m or 5 degrees (a
@@ -2663,7 +2667,7 @@ async def explore_scenario(p: Probe, args):
             if not restarted(p.state):
                 believes(p.state)  # the braking too, before the look moves the correction
                 if odom_of(p.state) is not None:
-                    driven_m = leg_driven_m(d.plan, leg_state(p.state), driven_m)
+                    driven_m = leg_driven_m(d.plan, leg_state(p.state), driven_m, segment_now())
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
             now_driven = odom_driven_of(p.state)
             if driven0 is not None and now_driven is not None:
