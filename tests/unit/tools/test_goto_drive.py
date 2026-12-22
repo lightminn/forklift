@@ -648,6 +648,29 @@ def test_the_place_the_matches_drove_by_is_looked_at_where_the_encoders_place_do
     assert c.given_up is None
 
 
+@pytest.mark.parametrize("wheels", [0.50, 0.53])
+def test_the_matches_place_is_not_taken_in_a_repeated_room_that_holds_the_encoders_place_too(wheels):
+    """Codex #1094 r1 P1: walls of a 0.70 m period, the truck at 0.30, the matches gone to the next repeat (1.00) and
+    put back: taken there as the only place, the truck drove on and arrived 0.7 m off."""
+    from room_sim import FOOTPRINT, MOUNT
+    from test_standing_match import _Points, _square_wave
+
+    from forklift_core.survey.standing_match import StandingMatchConfig
+
+    c, look = _bays_client()
+    ref = np.vstack((_square_wave(1.5, 1, 0.70), _square_wave(-1.5, -1, 0.70)))
+    m = _Points(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M,
+                                                      max_iterations=80))
+    m._add(ref)
+    m.live = ref[np.abs(ref[:, 0] - 0.3) < 3.0] - [0.3, 0.0]
+    c.matcher, c.ensure_matcher, c.localized = m, lambda: m, True
+    c.belief.corr, c.belief.restarts, c.belief.path_m = (wheels, 0.0, 0.0), 0, 4.5
+    c.given_up = ((wheels + 0.5, 0.0, 0.05), 0)
+    assert look((0.0, 0.0, 0.0)) == "refused"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["matches_place"] == "ambiguous" and c.belief.pose(c.state())[0] == pytest.approx(wheels)
+
+
 def test_one_of_several_places_is_not_kept_for_the_next_session(tmp_path):
     c, look = _bays_client()
     c.args.here = tmp_path / "goto_here.json"

@@ -273,15 +273,17 @@ class StandingMatcher:
         return {"uncertain": bool(why), "why": why, "last_look": last_status,
                 "path_since_match_m": None if odometry_broken else round(path, 2)}
 
-    def look(self, believed_rear: tuple, scans, driven_m: float, *, commit: bool = True) -> LookMatch:
+    def look(self, believed_rear: tuple, scans, driven_m: float, *, commit: bool = True,
+             also: tuple | None = None) -> LookMatch:
         """One standing look at ``believed_rear`` after ``driven_m`` of odometry path in all; ``commit`` False leaves
-        the matcher as it was until :meth:`commit`."""
-        res = self._look(believed_rear, scans, driven_m)
+        the matcher as it was until :meth:`commit`. ``also``: another place the truck may be at (a rear axle, the same
+        bound about it): a match there that is not this look's own is a rival like one about ``believed_rear``."""
+        res = self._look(believed_rear, scans, driven_m, also)
         if commit:
             self.commit(res)
         return res
 
-    def _look(self, believed_rear: tuple, scans, driven_m: float) -> LookMatch:
+    def _look(self, believed_rear: tuple, scans, driven_m: float, also: tuple | None = None) -> LookMatch:
         live, along = self._points(scans)
         first = self._first(live) if len(live) else np.zeros(0, dtype=int)
         live, along = live[first], along[first]
@@ -341,9 +343,11 @@ class StandingMatcher:
         lim_m = min(cfg.bound_max_m, cfg.bound_m + cfg.bound_per_m * d)
         lim_rad = min(cfg.bound_max_rad, cfg.bound_rad + cfg.bound_rad_per_m * d)
 
+        places = [believed] if also is None else [believed, tuple(float(v) for v in also)]
+
         def within(pose):
-            return (math.hypot(pose[0] - believed[0], pose[1] - believed[1]) <= lim_m
-                    and abs(math.remainder(pose[2] - believed[2], 2 * math.pi)) <= lim_rad)
+            return any(math.hypot(pose[0] - at[0], pose[1] - at[1]) <= lim_m
+                       and abs(math.remainder(pose[2] - at[2], 2 * math.pi)) <= lim_rad for at in places)
 
         rivals = [pose for pose in near if within(pose) and elsewhere(pose)]
         if m.accepted and cfg.rivals and not spread_off(spread, cfg):
@@ -355,8 +359,14 @@ class StandingMatcher:
                     edges.append((lim_m * math.cos(a), lim_m * math.sin(a), 0.0))
             if lim_rad >= 2 * cfg.starts_rad:
                 edges += [(0.0, 0.0, lim_rad), (0.0, 0.0, -lim_rad)]
-            for dx, dy, dth in edges:
-                start = (believed[0] + dx, believed[1] + dy, believed[2] + dth)
+            starts = [(believed[0] + dx, believed[1] + dy, believed[2] + dth) for dx, dy, dth in edges]
+            # nothing about ``also`` was matched yet: from it, the starts by it and half way to the bound too
+            for q in places[1:]:
+                near_ = [(0.0, 0.0, 0.0), *((s * cfg.starts_m, 0.0, 0.0) for s in (-1.0, 1.0)),
+                         *((0.0, s * cfg.starts_m, 0.0) for s in (-1.0, 1.0))]
+                half = [(dx / 2, dy / 2, 0.0) for dx, dy, dth in edges if not dth]
+                starts += [(q[0] + dx, q[1] + dy, q[2] + dth) for dx, dy, dth in (*near_, *half, *edges)]
+            for start in starts:
                 o = solve(start)
                 if (o.accepted or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
                     rivals.append(o.pose)

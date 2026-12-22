@@ -629,10 +629,13 @@ class GotoClient:
             if (res is None or res.status != "accepted") and given is not None and w is not None and given[1] == w[3]:
                 # not at the encoders' place: at the one the matches on the way drove by. 2026-12-22 on the truck the
                 # encoders were 0.55 m and 9.5 deg out after 8 m of turning and backing, the matches within 0.1 m; every
-                # look from the encoders' place was refused, for good. The same standing look decides at either
+                # look from the encoders' place was refused, for good. The same standing look decides at either -- and
+                # refuses it as ambiguous where the scans hold about the encoders' place as well: in a repeated room the
+                # matches may have followed the wrong repeat, 0.7 m off, with the true one there (Codex #1094 r1 P1)
                 there = compose(given[0], w[:3])
                 rec["believed_matches"] = [round(v, 4) for v in there]
-                again = await self.off_loop(lambda: m.look(there, scans, path, commit=False))
+                again = await self.off_loop(lambda: m.look(there, scans, path, commit=False, also=believed))
+                rec["matches_place"] = None if again is None else again.reason
                 if again is not None and again.status == "accepted" and not self.ruled_out(again.rear):
                     res = again
         if res is not None and res.status == "accepted" and self.rivals:
