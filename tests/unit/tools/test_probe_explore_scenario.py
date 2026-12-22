@@ -23,9 +23,15 @@ import explore_scenes  # noqa: E402
 import live_console_probe as lcp  # noqa: E402
 from room_sim import MOUNT, Room, laser_pose  # noqa: E402
 
+from forklift_core.plant import steer_link  # noqa: E402
+from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
 from forklift_core.survey import decide_apart  # noqa: E402
 
 ODOM_AT_START = (5.0, -2.0, 0.7)  # the start's odometry pose: the odometry frame is not the site frame
+STEERING = load_real_vehicle(ROOT / "config" / "real" / "vehicle.yaml").steering
+LOOSE_K = max(abs(k) for k in STEERING.curvatures_inv_m)  # the teleop's limit: the whole steering map
+# the bridge's scan_turn on the real configuration (bridge_scan.turn_view)
+TURN = {"yaw_rate_max_rad_s": 0.1085, "lag_mps": 0.067, "margin_rad": 0.167, "kappa_map_inv_m": 1.5151}
 MAP_OFFSET = (100.0, 100.0)  # the map pose the state carries (truth here, offset): the explorer's by default
 
 
@@ -79,6 +85,7 @@ class FakeVehicle:
         self.in_flight, self.commands, self.moving_ids = [], [], set()
         self.true = (0.0, 0.0, 0.0)  # the site frame is the world frame here (the start at its origin)
         self.v = self.k = 0.0
+        self.k_odom = 0.0  # what the odometry turns on (a loose truck's is not the wheels')
         self.mode, self.armed, self.arm_gen = "PAUSED", False, 0
         self.command = (0.0, 0.0)
         self.report, self.closed_code, self.lease_id, self.epoch = {}, None, None, 1
@@ -129,6 +136,10 @@ class FakeVehicle:
         body = struct.pack(f"<{r.size}f", *[float(v) for v in r])
         self.in_flight.append((self.clock.t + self.scan_delay_s, head, body))
 
+    def _steer(self, h, tk):
+        self.k += max(-0.5 * h, min(0.5 * h, tk - self.k))
+        self.k_odom = self.k
+
     def advance(self, dt):
         n = max(1, int(round(dt * 60)))
         h = dt / n
@@ -137,13 +148,13 @@ class FakeVehicle:
             tv, tk = self.command[0] * cap, self.command[1] * 0.36
             if not (self.armed and self.mode == "TELEOP"):
                 tv, tk = 0.0, self.k
-            self.k += max(-0.5 * h, min(0.5 * h, tk - self.k))
+            self._steer(h, tk)
             self.v += max(-0.8 * h, min(0.8 * h, tv - self.v))
             x, y, yaw = self.true
             self.true = (x + self.v * math.cos(yaw) * h, y + self.v * math.sin(yaw) * h, yaw + self.v * self.k * h)
             ox, oy, oyaw = self.odom_rel
             self.odom_rel = (ox + self.v * math.cos(oyaw) * h, oy + self.v * math.sin(oyaw) * h,
-                             oyaw + (self.v * self.k + self.odom_bias * abs(self.v)) * h)
+                             oyaw + (self.v * self.k_odom + self.odom_bias * abs(self.v)) * h)
             if abs(self.v) > 1e-6:
                 self.path.append(self.true)
             self.clock.t += h
@@ -497,11 +508,56 @@ class HandoffVehicle(FakeVehicle):
 HANDOFF_ROOM = ((5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9))
 
 
+class LooseVehicle(HandoffVehicle):
+    """The truck of 2026-12-22 (plan 2026-12-22-explore-steer-link): the wheels follow the motor through the steering
+    table's play, each branch off by ``err_deg`` (up, down: what a repeat scatters); the motor stops ``short_deg`` (left,
+    right) before its command standing, a third of it rolling; the state says the motor's angle. ``table``: the bridge reads
+    the table -- its odometry turns on the table's wheel and the state names it -- else on the motor's angle."""
+
+    RATE, END, ROLL = 0.5, math.radians(30.3), 1.0 / 3.0
+
+    def __init__(self, *a, table=True, err_deg=(0.0, 0.0), short_deg=(3.0, 3.0), **kw):
+        link = steer_link.load(use="loose")
+        self.link, self.table, self.short = link, table, tuple(math.radians(s) for s in short_deg)
+        self.err, self.q = tuple(math.radians(e) for e in err_deg), 0.0
+        self.q_cmd = self.kappa = self.drift = 0.0
+        self.wheel = steer_link.middle(link, 0.0)
+        self.seen = steer_link.ClientSteer(link, wheelbase_m=STEERING.wheelbase_m, q_max_rad=self.END)
+        super().__init__(*a, **kw)
+        self.survey.update({"steer_table": link.label} if table else {})
+
+    def _steer(self, h, tk):
+        want = self.q_cmd
+        if self.armed and self.mode == "TELEOP":  # the core's 0.5 1/m a second, then the bridge's 1 rad/s
+            k = max(-LOOSE_K, min(LOOSE_K, self.command[1] * LOOSE_K))
+            self.kappa += max(-0.5 * h, min(0.5 * h, k - self.kappa))
+            want = max(-self.END, min(self.END, STEERING.angle(self.kappa)))
+        self.q_cmd += max(-1.0 * h, min(1.0 * h, want - self.q_cmd))  # the bridge's slew
+        off = self.q_cmd - self.q
+        hold = self.short[0 if off > 0 else 1] * (self.ROLL if abs(self.v) > 0.02 else 1.0)
+        if abs(off) > hold:
+            self.q += math.copysign(min(self.RATE * h, abs(off) - hold), off)
+        lo, hi = (self.link.branch(b, self.q) + self.err[b] for b in (0, 1))
+        self.wheel = min(max(self.wheel, min(lo, hi)), max(lo, hi))
+        self.k = math.tan(self.wheel) / STEERING.wheelbase_m
+        self.seen.observe(self.q)
+        self.k_odom = self.seen.curvature() if self.table else STEERING.curvature(self.q)
+        self.drift += abs(self.v * (self.k_odom - self.k)) * h  # rad the odometry turned beside the truck, summed
+
+    def _publish(self):
+        super()._publish()
+        self.state["steering_rad"] = [self.q] * 2
+        self.state["applied"]["curvature_inv_m"] = STEERING.curvature(self.q_cmd)  # what it commands, not the motor
+        self.state["limits"].update(curvature_inv_m=LOOSE_K, planner_curvature_inv_m=0.3616)
+        if self.table:
+            self.state["scan_turn"] = dict(TURN)
+
+
 def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0,
-             explore_pose=None, handoff=True, **kw):
-    room = Room(*explore_scenes.ROOM_SITE, boxes=HANDOFF_ROOM)
+             explore_pose=None, handoff=True, boxes=HANDOFF_ROOM, vehicle=HandoffVehicle, **kw):
+    room = Room(*explore_scenes.ROOM_SITE, boxes=boxes)
     clock = Clock()
-    v = HandoffVehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale, **kw)
+    v = vehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale, **kw)
     monkeypatch.setattr(lcp, "time", SimpleNamespace(monotonic=clock.monotonic))
     orig = asyncio.sleep
 
@@ -872,3 +928,35 @@ def test_a_backoffs_end_is_judged_where_the_truck_stands(sign):
     assert lcp.prefix_driven_m(poses, at(1.24), 1.20) == pytest.approx(1.24)
     assert lcp.prefix_driven_m(poses, at(1.18), 1.22) == pytest.approx(1.18)
     assert lcp.prefix_driven_m(poses, None, 1.20) == 1.20 and lcp.prefix_driven_m(poses, {"pose": {}}, 1.20) == 1.20
+
+
+M3_LEFT = [(1.0, "start"), (5.0, "m3", 3.7, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+
+
+def test_a_loose_steering_link_is_driven_through_where_the_bridge_reads_the_table(monkeypatch):
+    """Plan 2026-12-22-explore-steer-link: play, a motor that stops 5 deg short standing and a table half a degree off --
+    the survey explores and comes home, its odometry turning as the wheels do; without the table (the drive as it was)
+    the odometry turns away from the truck."""
+    loose = dict(vehicle=LooseVehicle, err_deg=(0.4, -0.4), short_deg=(5.0, 3.0))
+    room, v = _handoff(monkeypatch, M3_LEFT, **loose)
+    rep = v.report["explore"]
+    assert rep["end"] in ("complete", "partial"), (rep["end"], rep["events"][-4:])
+    assert rep["steer_table"]["label"] == v.link.label and rep["planner_curvature_inv_m"] < 0.3
+    assert any(leg["kind"] == "goto" and leg["end"] in ("arrived", "look_stop") for leg in rep["legs"])
+    assert max(leg["steer_push_top_deg"] for leg in rep["legs"]) > 2.0
+    x, y, _ = v.true
+    assert math.hypot(x, y) <= 0.4 and not room.overlaps(v.path)
+    _, old = _handoff(monkeypatch, M3_LEFT, table=False, **loose)
+    assert "steer_table" not in old.report["explore"]
+    assert v.drift < 0.5 * old.drift
+
+
+def test_a_table_of_another_name_is_warned_about(monkeypatch):
+    class Renamed(LooseVehicle):
+        def _publish(self):
+            super()._publish()
+            self.state["survey"]["steer_table"] = "another"
+
+    _, v = _handoff(monkeypatch, M3_LEFT, vehicle=Renamed)
+    warned = [w for w in v.report["explore"]["warnings"] if w["warning"] == "steer_table_differs"]
+    assert warned == [{"warning": "steer_table_differs", "bridge": "another", "own": v.link.label}]

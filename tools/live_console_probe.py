@@ -2010,6 +2010,7 @@ async def explore_scenario(p: Probe, args):
 
     pose_of = map_of if explore_pose == "map" else matched_of if explore_pose == "match" else odom_of
     rep["warnings"] = []
+    steer = None  # the drive through the loose steering link's table, where the bridge reads one
     if handoff and explore_pose != "match":
         # chosen on the command line: the odometry's drift is never seen, so home and the walls are only its word -- told
         # here, in the report and on the page's survey card (the lease request carries it)
@@ -2030,6 +2031,8 @@ async def explore_scenario(p: Probe, args):
         from the states -- the latest taken in first, so a stand's braking is in before a match reads the path (Codex
         PR-4c r2 P2-2)."""
         s = s if s is not None else p.state
+        if steer is not None:
+            steer.observe(p.state)  # the play's side is the motor's whole history, the stands' too
         v = odom_driven_of(s)
         if v is not None:
             return v
@@ -2255,6 +2258,22 @@ async def explore_scenario(p: Probe, args):
         # (an explicit --explore-curvature-inv-m first; an older console without the field: its teleop limit)
         kappa_plan = float(next(v for v in (args.explore_curvature_inv_m, limits.get("planner_curvature_inv_m"),
                                             limits.get("curvature_inv_m"), 0.36) if v is not None))
+        table = ((p.state or {}).get("survey") or {}).get("steer_table")
+        if table is not None:
+            # the bridge reads the loose steering link's table (plan 2026-12-22-explore-steer-link): this client steers by
+            # it too, and plans what the wheels surely reach
+            from forklift_core.plant import steer_link
+            from forklift_core.plant.real_vehicle import load_real_vehicle
+            from forklift_core.survey.link_drive import LinkDrive
+
+            link_ = steer_link.load()
+            steer = LinkDrive(link_, load_real_vehicle(
+                Path(__file__).resolve().parents[1] / "config" / "real" / "vehicle.yaml").steering)
+            kappa_plan = min(kappa_plan, steer.plan_k)
+            rep["steer_table"] = {"label": link_.label, "track_curvature_inv_m": steer.track_k}
+            if link_.label != table:
+                rep["warnings"].append({"warning": "steer_table_differs", "bridge": table, "own": link_.label})
+            steer.observe(p.state)
         rep["planner_curvature_inv_m"] = kappa_plan
         # 0.5 m primitives, as the runner's planner: at 0.29 1/m a 0.3 m primitive turns 0.087 rad, half the 10 degree
         # heading bin, and the search could not turn round (CPU explore_crate after a correction: no path home)
@@ -2371,6 +2390,8 @@ async def explore_scenario(p: Probe, args):
             after = time.monotonic()
             while time.monotonic() < after + 3.0 and len(picked) < 3 and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
+                if steer is not None:
+                    steer.observe(p.state)
                 if not (p.state and p.standing(p.state)):
                     still = False
                     break
@@ -2428,6 +2449,8 @@ async def explore_scenario(p: Probe, args):
                 None, lambda: matcher().look(believed, scans_, path_, commit=False))
             while not job.done() and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
+                if steer is not None:
+                    steer.observe(p.state)
                 await asyncio.sleep(0.05)
             res = job.result() if job.done() else None
             o_now = odom_of(p.state)
@@ -2505,6 +2528,8 @@ async def explore_scenario(p: Probe, args):
             job = asyncio.get_running_loop().run_in_executor(None, fn)
             while not job.done() and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
+                if steer is not None:
+                    steer.observe(p.state)
                 await asyncio.sleep(0.05)
             return job.result() if job.done() else None
 
@@ -2562,9 +2587,13 @@ async def explore_scenario(p: Probe, args):
             driver = TourDriver(poses, np.asarray(d.plan.directions), np.asarray(d.plan.curvatures_inv_m),
                                 forward_mps=float(limits.get("forward_mps", 0.5)),
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)),
-                                kappa=float(limits.get("curvature_inv_m", 0.36)), cruise_mps=args.tour_cruise_mps,
+                                kappa=float(limits.get("curvature_inv_m", 0.36)) if steer is None else steer.track_k,
+                                cruise_mps=args.tour_cruise_mps,
                                 stall_s=args.tour_stall_s, pacing_wait_s=args.tour_pacing_wait_s, waypoints=[])
             driver.start(time.monotonic())
+            if steer is not None:
+                steer.leg()
+            steer_waits = driver.steer_tolerance, driver.steer_settle_rad
             leg_end, command = None, None
             held = [correction(p.state)]
 
@@ -2659,7 +2688,12 @@ async def explore_scenario(p: Probe, args):
                 if jumped(p.state):
                     leg_end = "correction"
                     break
-                new, leg_end = driver.step(time.monotonic(), leg_state(p.state))
+                now_state = leg_state(p.state)
+                if steer is not None:
+                    now_state = steer.seen(now_state)
+                    # a motor that moves no further: waiting changes nothing, the tracker works the difference off
+                    driver.steer_tolerance, driver.steer_settle_rad = (math.inf,) * 2 if steer.as_is else steer_waits
+                new, leg_end = driver.step(time.monotonic(), now_state)
                 command = new if new is not None else command
                 if leg_end is None and driver.replan_request is not None:
                     leg_end = "replan"  # the driver stood after a tracker failure or short of the end: the explorer replans
@@ -2670,6 +2704,10 @@ async def explore_scenario(p: Probe, args):
                     seen_seq, seen_at = seq, time.monotonic()
                 elif time.monotonic() - seen_at > 0.5:
                     command = (0.0, 0.0)  # no new state for 0.5 s: zero until one comes (Codex PR-2a round 1 P2-2)
+                    if steer is not None:
+                        steer.stop()
+                        await p.teleop(*command, True)
+                        continue
                 if driver.rearm_request:
                     arm = await p.request("arm")
                     if arm is not None and arm.get("t") == "ack":
@@ -2678,7 +2716,7 @@ async def explore_scenario(p: Probe, args):
                 if driver.arm_gen is not None:
                     p.arm_gen, driver.arm_gen = driver.arm_gen, None
                 if command is not None:
-                    await p.teleop(*command, True)
+                    await p.teleop(*(command if steer is None else steer.command(p.state, *command, time.monotonic())), True)
             # the permit's hold the leg stopped on (PR-4d): its last state on occupied cells, within the stall's last
             # seconds -- an older block that cleared before an unrelated tracker failure is not it (r1 P2-2)
             stop_block = held_block[0] if held_block[0] is not None and time.monotonic() - held_block[0][0] <= max(
@@ -2696,7 +2734,9 @@ async def explore_scenario(p: Probe, args):
             else:
                 driven += moved
             rep["legs"].append({"kind": d.kind, "length_m": float(d.plan.length_m), "end": leg_end,
-                                "progress_m": float(driver.best), "events": driver.events})
+                                "progress_m": float(driver.best), "events": driver.events,
+                                **({} if steer is None or steer.short is None else {"steer_short": steer.short}),
+                                **({} if steer is None else {"steer_push_top_deg": round(math.degrees(steer.push.top), 2)})})
             if p.closed_code is not None or leg_end in ("left_teleop", "state_stale", "teleop_not_entered",
                                                         "odometry_restart"):
                 end = f"drive:{leg_end}"

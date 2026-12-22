@@ -50,6 +50,11 @@ class SteerLink:
         """The wheel after the motor moved to q from where it held ``wheel``."""
         return min(max(float(wheel), self.branch(0, q)), self.branch(1, q))
 
+    def spec(self) -> dict:
+        """The table itself, for a record's header (``from_spec`` reads it back)."""
+        return {"label": self.label, "up_rad": self.up.tolist(), "down_rad": self.down.tolist(),
+                "measured_q_rad": {k: list(v) for k, v in self.measured_q.items()}}
+
     def model_arg(self) -> str:
         """``--steer-link`` for the MCU model: "q:w,.../q:w,..." in rad."""
         return "/".join(",".join(f"{q:.6f}:{w:.6f}" for q, w in b) for b in (self.up, self.down))
@@ -97,6 +102,42 @@ def load(path: Path | str = DEFAULT_PATH, use: str | None = None) -> SteerLink:
     reach = {b: (math.radians(doc["measured_q_deg"][b][0]), math.radians(doc["measured_q_deg"][b][1]))
              for b in ("up", "down")}
     return SteerLink(rad(doc["up"]), rad(doc["down"]), reach, str(doc.get("label", "")))
+
+
+def from_spec(spec: dict) -> SteerLink:
+    return SteerLink(np.asarray(spec["up_rad"], float), np.asarray(spec["down_rad"], float),
+                     {k: tuple(v) for k, v in spec["measured_q_rad"].items()}, str(spec.get("label", "")))
+
+
+class LinkOdometry:
+    """The wheel's angle for an odometry (``odom_history.odometry_step``'s ``play``): the table's play operator run on
+    every measured motor angle, as the bridge's permit runs it (``bridge_scan._through_link``) -- unknown history starts
+    at the middle of the band, and a break in the odometry leaves the wheel where it was within the band."""
+
+    def __init__(self, link: SteerLink, steering) -> None:
+        self.link, self.steering, self.wheel = link, steering, None
+        self._before: float | None = None  # the wheel before the last reading (``undo``)
+
+    def valid(self, q: float) -> bool:
+        return math.isfinite(q) and self.steering.curvature(q) is not None
+
+    def measured(self, q: float) -> None:
+        self._before = self.wheel
+        self.wheel = middle(self.link, q) if self.wheel is None else self.link.step(self.wheel, q)
+
+    def lost(self) -> None:
+        self._before = self.wheel
+
+    def undo(self) -> None:
+        """The last reading was of an old STATE: as if it had not come."""
+        self.wheel = self._before
+
+    def odometry_angle(self, q: float) -> float:
+        """The steering-map angle of the wheel's curvature; an unreadable steering stays as it is."""
+        if not self.valid(q) or self.wheel is None:
+            return q
+        a = self.steering.angle(math.tan(self.wheel) / float(self.steering.wheelbase_m))
+        return math.nan if a is None else float(a)
 
 
 def rigid() -> SteerLink:

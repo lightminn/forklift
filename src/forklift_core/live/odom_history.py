@@ -42,6 +42,8 @@ def odometry_step(odometry, state, play=None):
         angle = play.odometry_angle(q)
     step = odometry.update(int(state.mcu_time_us), int(state.boot_id), int(state.wheel_count_left),
                            int(state.wheel_count_right), angle, encoder_cut=bool(flags & int(ENCODER_CUT)))
+    if hasattr(play, "undo") and step.reason == "time_not_increasing":
+        play.undo()  # an old STATE (a reconnect's) moves the link's wheel no more than the bridge's permit's
     if play is not None and step.continuity_broken:
         play.lost()  # a gap, a new boot, an encoder cut: what the wheel did meanwhile is not known
     return step

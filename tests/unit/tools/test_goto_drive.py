@@ -111,23 +111,27 @@ def test_the_steering_is_settled_only_once_this_legs_angle_was_sent_and_reached(
 def test_the_turn_speed_is_judged_on_the_wheel_as_the_bridge_judges_it():
     """Codex BC r2 P2-7: the bridge places scans on the wheel's angle through the link; the client's cap uses the
     same angle (a motor-angle bound would ask a speed under the truck's start duty)."""
+    from forklift_core.survey.link_drive import TURN_SHARE
+
     turn = {"yaw_rate_max_rad_s": 0.5, "lag_mps": 0.0, "margin_rad": 0.0, "kappa_map_inv_m": 10.0}
     c = _client({"scan_turn": turn})
     c.steer.observe(math.radians(20.7))
     k_wheel = c.steer.curvature()
     cap = gd.GotoClient.turn_cap_mps(c, k_wheel)
     q_eq = c.vehicle.steering.angle(k_wheel)
-    assert cap == pytest.approx(gd.TURN_SHARE * 0.5 / c.vehicle.steering.curvature_bound([q_eq], 0.0))
+    assert cap == pytest.approx(TURN_SHARE * 0.5 / c.vehicle.steering.curvature_bound([q_eq], 0.0))
     motor_k = c.vehicle.steering.curvature(math.radians(20.7))
-    assert cap > gd.TURN_SHARE * 0.5 / motor_k  # the motor angle would have asked less
+    assert cap > TURN_SHARE * 0.5 / motor_k  # the motor angle would have asked less
     assert gd.GotoClient.turn_cap_mps(_client({}), k_wheel) is None
 
 
 def test_a_turn_is_never_slowed_below_the_speed_the_truck_rolls_at_while_the_scans_allow_it():
     """Codex page r2 P2: at 0.3616 1/m the cap was 0.088 m/s, under the 0.09 below which the truck stuck."""
+    from forklift_core.survey.link_drive import MIN_ROLL_MPS
+
     c = _client({"scan_turn": {"yaw_rate_max_rad_s": 0.0612, "lag_mps": 0.064, "margin_rad": 0.0, "kappa_map_inv_m": 0.3616}})
-    assert 0.9 * 0.0612 / 0.3616 - 0.064 < gd.MIN_ROLL_MPS < 0.0612 / 0.3616 - 0.064
-    assert gd.GotoClient.turn_cap_mps(c, 0.3616) == pytest.approx(gd.MIN_ROLL_MPS)
+    assert 0.9 * 0.0612 / 0.3616 - 0.064 < MIN_ROLL_MPS < 0.0612 / 0.3616 - 0.064
+    assert gd.GotoClient.turn_cap_mps(c, 0.3616) == pytest.approx(MIN_ROLL_MPS)
     c.state()["scan_turn"]["lag_mps"] = 0.12  # the scans' own bound is lower: that one
     assert gd.GotoClient.turn_cap_mps(c, 0.3616) == pytest.approx(0.0612 / 0.3616 - 0.12)
 
