@@ -12539,6 +12539,8 @@ class MissionCore:
         the first request's inputs -- ``real_b_stop_replan``, its request kept, the approach installed."""
         return bool(getattr(self.options, "real_b_stop_replan", False) and self.mission_kind == "B"
                     and self.ms.phase == "approach" and self.b_request is not None
+                    # never on C's relook move: off its path, the move ends (design 2026-12-22 c-relook 2.4)
+                    and (self.b_request.get("b") or {}).get("relook_m") is None
                     and "approach" in self.trackers and "approach" in self.paths)
 
     def b_answer_refusal(self, path) -> str | None:
@@ -12579,6 +12581,8 @@ class MissionCore:
         kwargs_ = dict(geometry=self.geometry, target_pickup=target, start_rear=start,
                        pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]),
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
+        if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
+            kwargs_["relook_m"] = float(b["relook_m"])
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
             from forklift_core.planning.other_pallets import OtherPallet
 

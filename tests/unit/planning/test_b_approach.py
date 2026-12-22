@@ -272,3 +272,35 @@ def test_the_planner_ends_on_a_moved_back_stand():
     assert plain.plan.success and moved.plan.success
     a, b = plain.plan.approach.poses[-1], moved.plan.approach.poses[-1]
     assert float(a[0] - b[0]) == pytest.approx(0.05, abs=1e-6) and float(a[1] - b[1]) == pytest.approx(0.0, abs=1e-6)
+
+
+# --- C's relook move (docs/design/2026-12-22-c-relook-mission-path.md 2.4) ---------------------------------------------
+@pytest.mark.parametrize("d", [-0.10, -0.20, 0.10])
+def test_the_relook_move_is_a_straight_from_the_stand_along_its_heading(d):
+    got = _plan(0.80, relook_m=d)
+    plan = got.plan
+    assert plan.success, plan.status
+    poses = np.asarray(plan.approach.poses)
+    start = _start_at(0.80, ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+                                          straight_m=G.alignment_straight_m))
+    assert poses[0] == pytest.approx([start.x_m, start.y_m, 0.0])
+    assert poses[-1] == pytest.approx([start.x_m + d, start.y_m, 0.0])
+    assert np.all(np.asarray(plan.approach.directions) == (1 if d > 0 else -1))
+    assert plan.insert is None and plan.transport is None
+
+
+def test_a_relook_straight_into_the_hull_is_refused_never_searched_round():
+    hull = ba.range_rectangle((PAL.x_m, PAL.y_m, PAL.yaw_rad), 0.15, 15.0, G.pallet_depth_m, G.pallet_width_m,
+                              grow_m=0.6)
+    got = _plan(0.80, relook_m=0.30, pickup_obstacle=hull)
+    assert not got.plan.success and got.plan.status == "approach:straight_collision"
+
+
+def test_a_relook_straight_past_the_bounds_is_refused():
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start = _start_at(0.80, geo)
+    scen = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                             bounds=Bounds(start.x_m - 0.25, 7.0, -3.0, 3.0))  # the back wall 8 cm behind the rear
+    got = ba.plan_approach(scen, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP,
+                           lens_to_fork_tip_m=LENS_TO_TIP, relook_m=-0.20)
+    assert not got.plan.success
