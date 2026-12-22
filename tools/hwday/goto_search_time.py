@@ -64,6 +64,20 @@ def main(argv=None) -> int:
                         "same" if ref is not None and G.same_place(at, ref) else "found" if ref is None else "ELSEWHERE")
         print(f"scans {n} step {step:.0f} deg: median {sorted(took)[len(took) // 2]:.1f} s, longest {max(took):.1f} s; "
               + ", ".join(f"{said.count(k)} {k}" for k in dict.fromkeys(said)))
+    # every other look: about the place driven by and about the encoders' (here 0.2 m aside), no whole map
+    for n in (3, 1):
+        took, said = [], []
+        for q in looks:
+            at = first.get(q["look_id"])
+            if at is None:
+                continue
+            scans = [(np.array([v / 1e3 if v else np.nan for v in r]), a0, da, (0.0, 0.0, 0.0)) for r, a0, da in q["scans_mm"][:n]]
+            t = time.monotonic()
+            said.append(m.look(at, scans, 2.5, commit=False, also=(at[0], at[1] + 0.2, at[2])).status)
+            took.append(time.monotonic() - t)
+        if took:
+            print(f"scans {n}, about the two places: median {sorted(took)[len(took) // 2]:.1f} s, longest {max(took):.1f} s; "
+                  f"{said.count('accepted')} of {len(said)} accepted")
     return 0
 
 
