@@ -731,3 +731,18 @@ def test_the_matching_begins_with_the_look_that_was_before_it(monkeypatch):
     c.live_stood = lambda st: gd.GotoClient.live_stood(c, st)
     gd.GotoClient.start_live(c)
     assert c.live._look == (b.corr, b.restarts, 0.3)
+
+
+def test_a_place_gone_too_far_is_put_back_before_the_look(monkeypatch):
+    """Codex r6 P1: the standing look is matched from the encoders' place, and drives on from it when refused."""
+    c, at, told = _live_client(monkeypatch, [_taken, lambda corr, d: {"look": "far_from_look", "back": (0.0, 0.0, 0.0)}],
+                               9.0)
+    seen, look = [], c.look_again
+
+    async def looked(where):
+        seen.append(c.belief.corr)
+        return await look(where)
+
+    c.look_again = looked
+    rec = _go(c, 3.0)
+    assert rec["legs"][0]["end"] == "look" and (0.0, 0.0, 0.0) in seen

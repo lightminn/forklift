@@ -607,6 +607,8 @@ class GotoClient:
         if live.off is not None and not self.live_told:
             self.live_told = True
             self.report["goto"]["warnings"].append({"warning": "live_fix_off", "t": time.time(), "why": live.off})
+        if got is not None and got.get("back") is not None:
+            b.corr = tuple(got["back"])  # the standing look at once tells the bridge, accepted or refused
         if got is None or "corr" not in got:
             return got
         b.corr, b.fix_driven = got["corr"], got["driven_m"]
