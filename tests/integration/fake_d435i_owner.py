@@ -88,6 +88,10 @@ class FakeOwner:
         self._halt = threading.Event()
         self._thread = None
         self.first_missing: list = []  # #27: see wait_first
+        if cfg.get("reads") is not None:  # c-relook HIL: a frame ring for the recognition feed (fake_recognition.py)
+            from fake_recognition import FakeRing
+
+            self.ring = FakeRing(cfg["mount_record"])
 
     def imu_face(self):
         return FakeFace(self)
