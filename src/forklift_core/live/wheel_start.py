@@ -15,9 +15,10 @@ starts:
 - the wheel watch is not judged while something is asked, nor for ``settle_s`` after it (the speed the wound-up duty
   leaves), and the leg's stall windows wait (``holds_stall``);
 - a wheel is **dead** (it or its encoder) when it has not turned although the board reports it stuck, the other wheel
-  rolled ``other_m`` (of this one's own share on a curve), its own duty was ``dead_duty`` or more for ``dead_s``, or
-  ``start_max_s`` of asking went by; or when it rolled ``against_m`` back, turned before or not. What it let the other
-  wheel roll and its duty's time are kept over the waits between starts the same way, until it turns.
+  rolled ``other_m`` (of this one's own share on a curve), its own duty was ``dead_duty`` or more for ``dead_s`` with no
+  ``creep_m`` gained (after a curve the two wheels' duties push against each other, up to the board's limit, while
+  both creep), or ``start_max_s`` of asking went by; or when it rolled ``against_m`` back, turned before or not. What
+  it let the other wheel roll and its duty's time are kept over the waits between starts the same way, until it turns.
 
 A wheel standing again while a slow speed is asked of it (up to ``slow_mps``, where the wheel watch sees nothing) starts
 over. So does one found standing within ``restart_s`` of asking more again, after a stop or a slow stretch: the wheels
@@ -54,6 +55,7 @@ class StartConfig:
     against_m: float = 0.03  # rolled against the command: more than the 1-2 cm a turning wheel coasts to a stand
     dead_duty: float = 0.15  # twice the greatest duty a recorded wheel needed to start (0.076)
     dead_s: float = 0.3
+    creep_m: float = 0.0001  # this much further than ever this start: it turns, however slowly (0.3 mm/s)
     start_max_s: float = 5.0  # a start asked at more than slow_mps this long without both turning
     end_left_m: float = 0.005  # nothing extra inside the leg's last 5 mm ...
     end_decel_mps2: float = 0.3  # ... and before it no more than stops there at this
@@ -153,12 +155,12 @@ class WheelStart:
         if sign != self.sign:
             self._low = [self._pos[i] * sign for i in (0, 1)]
             self._other_from = list(self._other)
-            self._duty_s = [0.0, 0.0]
+            self._duty_s, self._duty_at = [0.0, 0.0], list(self._low)
         else:
             for i in (0, 1):
                 if self._turned[i] is None:
                     continue  # it never turned since an earlier start this way: that start's evidence goes on
-                self._low[i], self._duty_s[i] = self._pos[i] * sign, 0.0
+                self._low[i], self._duty_s[i], self._duty_at[i] = self._pos[i] * sign, 0.0, self._pos[i] * sign
                 self._other_from[i] = self._adv[i][2]  # the other's roll since this one last advanced
         self.phase, self.sign, self.trip, self._ran = STARTING, sign, None, None
         self._began, self._asked_s = t, 0.0
@@ -173,7 +175,10 @@ class WheelStart:
         found = None
         for i in (0, 1):
             q, duty = self._pos[i] * self.sign, abs(int(state.duty_e4[i])) / 1e4
-            self._low[i] = min(self._low[i], q)  # a wheel still rocking back starts from where it ends
+            if q < self._low[i]:  # a wheel still rocking back starts from where it ends
+                self._low[i] = self._duty_at[i] = q
+            elif q - self._duty_at[i] >= c.creep_m:
+                self._duty_s[i], self._duty_at[i] = 0.0, q  # it goes on: its duty says nothing
             self._high[i] = max(self._high[i], q)
             against = self._high[i] - q >= c.against_m  # one that turned already too: it waits for the other
             if self._turned[i] is not None and not against:

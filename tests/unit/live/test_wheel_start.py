@@ -258,6 +258,29 @@ def stand(ws, t0, seconds, target, duty=(0.0, 0.0), at=(0, 0), faults=0):
     return next((x for x in out if x), None)
 
 
+def creep(ws, mps, seconds, duty, *, sign=-1, moves=(True, True), rock_m=0.0):
+    """Both wheels asked 0.01 m/s and rolling ``mps`` (one that does not move may rock); the first dead wheel."""
+    out = []
+    for k in range(int(round(seconds * 100))):
+        at = [sign * mps * k / 100 if m else rock_m * (k // 10 % 2) for m in moves]
+        out.append((k / 100, ws.step(state(1 + k / 100, *(counts(x / R) for x in at), duty), sign * 0.01)))
+    return next(((t, x) for t, x in out if x), None)
+
+
+@pytest.mark.parametrize("mps", [0.001, 0.0025, 0.005])
+@pytest.mark.parametrize("duty", [(-0.63, 0.31), (-0.3, 0.1), (0.3, -0.16)])
+def test_a_wheel_that_creeps_is_not_dead_whatever_its_duty(mps, duty):
+    """The two wheels of one axle push against each other after a curve (the truck's survey of 2026-12-23: up to 0.28
+    apart); a mock day's run was ended at 2.5 mm/s, 1.8 mm into the 2 mm of a start."""
+    assert creep(start_(), mps, 3.0, duty) is None
+
+
+@pytest.mark.parametrize("rock_m", [0.0, 0.0004])
+def test_a_wheel_that_stands_beside_a_creeping_one_is_still_dead_by_its_duty(rock_m):
+    t, dead = creep(start_(), 0.0025, 3.0, (-0.1, -0.3), moves=(True, False), rock_m=rock_m)
+    assert (dead["wheel"], dead["why"]) == (1, "duty") and t < 1.0, (t, dead)
+
+
 def test_a_wheel_the_board_calls_stuck_is_dead_at_once_and_only_while_it_has_not_turned():
     ws = start_()
     assert stand(ws, 0.0, 0.05, 0.06, faults=int(FaultFlag.ENCODER_STUCK_R))["wheel"] == 1
