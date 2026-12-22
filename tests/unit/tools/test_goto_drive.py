@@ -382,6 +382,7 @@ def _drive_client(monkeypatch, errors, motor=None):
 
     def plan(start, goal, *a, **k):
         c.grids.append(k["occupancy"].occupied)
+        c.outlines.append(a[1] if len(a) > 1 else None)
         x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
                                poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
@@ -435,6 +436,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
     c.G, c.planner, c.track_k, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None
     c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
+    c.outlines = []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
@@ -466,6 +468,15 @@ def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypa
     rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
     assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
+
+
+def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.footprint = Footprint(1.29, 0.17, 0.36)
+    rec = _go(c, 1.0, outline=[1.35, 0.17, 0.36])
+    assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
 def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):

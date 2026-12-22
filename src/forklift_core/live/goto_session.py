@@ -25,6 +25,8 @@ SNAP_CONFIRM_M = 0.5  # plan D4: a goal moved farther than this needs a second p
 PATH_POINTS_MAX = 400  # the client's path in the state, at most this many points
 LOCALIZE_STATUSES = ("none", "accepted", "refused", "lost")
 AVOID_MAX, AVOID_SIDE_M = 4, 3.0  # boxes a goal may name to be planned round, and the longest side of one
+OUTLINE_MAX = (2.0, 1.0, 1.0)  # m: the most a goal may say the loaded truck reaches: ahead, behind, to each side
+BACK_MAX_M = 2.0
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
 
 
@@ -44,6 +46,13 @@ def _boxes(v) -> list | None:
         return []
     got = [_pose(b, 5) for b in v] if isinstance(v, list) and len(v) <= AVOID_MAX else [None]
     return None if any(b is None or not (0.0 < b[3] <= AVOID_SIDE_M and 0.0 < b[4] <= AVOID_SIDE_M) for b in got) else got
+
+
+def _outline(v) -> list | None:
+    """goto_set's ``outline``: [front, rear, half width] from the rear axle (m) of the truck with what it carries; None
+    when malformed."""
+    got = _pose(v, 3)
+    return got if got is not None and all(0.0 < a <= b for a, b in zip(got, OUTLINE_MAX, strict=True)) else None
 
 
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
@@ -79,6 +88,8 @@ class Goal:
     setter: str  # the client id of the page that pressed [이동]
     setter_conn: str | None = None  # ... and its connection: a new connection of that id is not the pressing page
     avoid: list = field(default_factory=list)  # boxes every plan of this goal goes round (a pallet the LiDAR passes over)
+    outline: list | None = None  # the truck's outline with what it carries (the planner's and the permit's); None: empty
+    back_m: float = 0.0  # way straight back the goal's spot keeps free
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
@@ -175,15 +186,17 @@ class GotoSession:
             g.confirmed, g.confirmed_pose, g.watch_mono = True, list(sn["pose"]), now_mono
             return None, {"goto": self.view()}
         avoid = _boxes(msg.get("avoid"))
-        if avoid is None:
+        outline, back = msg.get("outline"), msg.get("back_m", 0.0)
+        if avoid is None or (outline is not None and _outline(outline) is None) or not (_finite(back) and 0.0 <= back <= BACK_MAX_M):
             return "invalid", {}
         if gid in self.used_ids:
             return "goal_id_used", {}
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
-                         stops_at_set=arbiter.stops, watch_mono=now_mono)
+                         outline=None if outline is None else _outline(outline), back_m=float(back), stops_at_set=arbiter.stops, watch_mono=now_mono)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
-        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid})
+        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
+                            "outline": self.goal.outline, "back_m": self.goal.back_m})
         return None, {"goto": self.view()}
 
     def _localize(self, msg):
@@ -281,6 +294,10 @@ class GotoSession:
         """Plan D6: the strict permit while the goto client holds the lease; the operator's own stays advisory."""
         return arbiter.lease_handoff == "goto"
 
+    def outline(self) -> list | None:
+        """The goal's outline of the loaded truck, for the strict permit (None: the empty truck's)."""
+        return None if self.goal is None else self.goal.outline
+
     def view(self, arbiter=None) -> dict:
         """The state's goto card. With the arbiter: the client counts only while connected on its bound connection
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
@@ -289,6 +306,7 @@ class GotoSession:
         return {"map_id": self.map_id, "zone": self.zone, "child": child,
                 "localize": self.localize, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
+                                                 "outline": g.outline, "back_m": g.back_m,
                                                  "confirmed": g.confirmed, "handed": g.handed},
                 "wheels_ok": bool(self.wheels_ok()),
                 "ready": child and self.localize is not None and self.localize.get("status") == "accepted"

@@ -564,8 +564,10 @@ class GotoClient:
         if pose is None:
             return None
         xy, yaw = goal["goal"], goal.get("yaw")
-        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal), self.footprint, self.planner, pose,
-                                                          tuple(xy), yaw, clearance_m=self.planner.clearance_m))
+        # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
+        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal), self.G.grown(self.footprint, goal.get("outline")),
+                                                          self.planner, pose, tuple(xy), yaw, clearance_m=self.planner.clearance_m,
+                                                          back_m=float(goal.get("back_m") or 0.0)))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
@@ -725,8 +727,10 @@ class GotoClient:
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
         has_heading = goal.get("yaw") is not None
-        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [], "legs": [], "end": None}
+        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [],
+               "outline": goal.get("outline"), "legs": [], "end": None}
         grid = self.map_for(goal).grid()  # for the first plan and every one after it
+        footprint = self.G.grown(self.footprint, goal.get("outline"))  # likewise
         self.report["goto"]["goals"].append(rec)
         await self.status(gid, "planning")
         why = await self.enter()
@@ -763,12 +767,12 @@ class GotoClient:
                 end, reason = "failed", "no_belief"
                 break
             plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
-                Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, planner, occupancy=grid,
+                Pose2D(*pose), Pose2D(*target), (), footprint, self.bounds, planner, occupancy=grid,
                 deadline=time.monotonic() + self.args.plan_s))
             if (plan is None or not plan.success) and planner is not self.planner:
                 # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1)
                 plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
-                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=grid,
+                    Pose2D(*pose), Pose2D(*target), (), footprint, self.bounds, self.planner, occupancy=grid,
                     deadline=time.monotonic() + self.args.plan_s))
             if plan is None or not plan.success:
                 end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"
