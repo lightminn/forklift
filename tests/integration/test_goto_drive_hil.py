@@ -653,18 +653,24 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     stops = [rec["stop"] for rec in recs if rec.get("stop")]
     helped = [rec["wheel_assist"] for rec in recs if rec.get("wheel_assist")]
     track = a["truth_path"]
-    fast = max((math.hypot(b[1][0] - q[1][0], b[1][1] - q[1][1]) / (b[0] - q[0])
-                for q, b in zip(track[:-50:10], track[50::10], strict=False) if b[0] > q[0]), default=0.0)
+    lims = [(rec["now_ns"] / 1e9, rec["wheel_assist"]["lim_mps"]) for rec in recs
+            if "lim_mps" in (rec.get("wheel_assist") or {})]
+    fast, over = 0.0, -1.0  # the fastest over 20 ms while helped or within 0.3 s of it; the most past that time's permit
+    for q, b in zip(track[:-20:5], track[20::5], strict=False):
+        near = [lim for t, lim in lims if 0.0 <= q[0] - t <= 0.3]  # the board drives by what was permitted before
+        if near and b[0] > q[0]:
+            v = math.hypot(b[1][0] - q[1][0], b[1][1] - q[1][1]) / (b[0] - q[0])
+            fast, over = max(fast, v), max(over, v - max(near))
     why = {"stops": stops, "ended": ended, "helped": helped[-3:], "most_duty": max((max(h["duty"]) for h in helped), default=0.0),
-           "fastest_mps": round(fast, 3), "lim_mps": max((h.get("lim_mps", 0.0) for h in helped), default=None), "truth": a["truth"], "timing": a["timing"], "mcu": a["mcu_stops"]}
+           "fastest_mps": round(fast, 3), "over_permit_mps": round(over, 3), "lim_mps": lims[-1:], "truth": a["truth"], "timing": a["timing"], "mcu": a["mcu_stops"]}
     print(json.dumps(why, default=str))
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     assert "loop_slow" not in stops and not a["mcu_stops"], why
     if not assist:
-        assert ended["end"] == "failed" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
+        assert ended["end"] == "stopped" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
         return
     assert ended["end"] == "arrived" and "wheel_stalled" not in stops and "speed_invalid" not in stops, why
-    assert why["most_duty"] > 0.0 and fast <= why["lim_mps"] + 0.005, why
+    assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
 
 
 @pytest.mark.parametrize("gap", [0.50])

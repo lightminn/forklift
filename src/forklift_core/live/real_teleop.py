@@ -47,7 +47,7 @@ _WHEEL_SPEED_BITS = (FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | Faul
 # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
 # wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
 # applies; the operator's duty cap (2.4) and its range
-DUTY_CAP_DEFAULT = 0.30
+DUTY_CAP_DEFAULT = 0.80  # user 2026-12-21: no duty cap of ours; the current (6 A, 0.5 s) and the times protect
 DUTY_CAP_RANGE = (0.05, 0.80)
 FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
 UNMEASURED = "unmeasured"
@@ -1626,6 +1626,20 @@ class TeleopBridge:
         rec["wheel_stalled"] = {"wheels": ["LR"[i] for i in held], **(self.assist.view() or {})}
         return True
 
+    def _assist_room(self, curvs, speed: float, q_cmd) -> float:
+        """The speed the obstacle layer lets the truck go at on this cycle's arcs, up to what the most added duty turns
+        a wheel nothing holds at: the layer answers no more than it is asked about, and it was asked about the command
+        alone, which left the wheels nothing (HIL 2026-12-23: 0.007 of duty, the wheels stood)."""
+        raw = self.kin.command(speed, self.kin.held_curvature(q_cmd) or 0.0)
+        if isinstance(raw, DriveRefusal) or not raw.speed_mps:
+            return 0.0
+        top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
+        most = self.assist.free_rate(top + self.assist.cfg.max_duty / self.kff) / top * abs(float(raw.speed_mps))
+        said = self._permit_last
+        lim, _why = self._permit(curvs, 1 if speed > 0 else -1, max(abs(speed), most))
+        self._permit_last = said  # the command's own answer is what the console shows
+        return max(0.0, float(lim))
+
     def _assisted(self, now_ns: int, drive, rec: dict):
         """(the DRIVE with the slow wheels' added duty, the axle speed it may come to): each wheel within its own rate at
         this cycle's permitted speed, were nothing to hold it any more, and the duty cap. The speed is what the send gate
@@ -1642,15 +1656,15 @@ class TeleopBridge:
             lim = min(lim, self._perm_lim)
         cap = self._wheel_cap(d, self.kin.held_curvature(drive.steering_rad) or 0.0)
         permitted = [abs(w) * lim / abs(speed) for w in rates]
-        out = self.assist.step(now_ns, rates, [min(cap, w, self.assist.free_ceiling(w)) for w in permitted],
+        out = self.assist.step(now_ns, rates, self.assist.ceilings(rates, permitted, cap),
                                easing=abs(self._asked_mps) < abs(speed) - 0.005)
         view = self.assist.view()
         if view is not None:
             rec["wheel_assist"] = {**view, "lim_mps": round(lim, 4)}
-        more = [max(abs(o), self.assist.free_rate(o)) / abs(w) for o, w in zip(out, rates, strict=True) if o != w]
-        if not more:
+        if out == rates:
             return drive, speed
-        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, *more)
+        free = sum(max(abs(o), self.assist.free_rate(o)) for o in out) / sum(abs(w) for w in rates)
+        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, free)
 
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""
@@ -2262,6 +2276,8 @@ class TeleopBridge:
                 self._dir_cut = why
             if why is not None:
                 rec["direction_cut"] = why
+            if speed != 0.0 and self.strict and self.assist is not None and self.assist.wants():
+                self._perm_lim = max(self._perm_lim or 0.0, self._assist_room(curvs, speed, q_cmd))
             started = self._offer_or_start(now_ns, reading, rec, limit_fn, requested, out_speed, commanded, why)
             if started:
                 return self._escape_output(now_ns, out, reading, rec, follow=follow, active=active,

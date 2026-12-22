@@ -256,7 +256,7 @@ test("a console whose loop stopped is the top row, over everything else, with th
 test("a forced restart is said with its time, and that a survey's record is lost", () => {
   const at = new Date(2026, 11, 22, 23, 14).getTime() / 1000;
   const plain = hubView(st({ stuck_restart: { mode: "teleop", at, survey_lost: false }, last_stop: { warning: "x" } }));
-  assert.equal(plain.why.text, "차 프로그램이 멈춰서 23시 14분에 다시 켰음 · 권한과 무장을 다시 잡으세요");
+  assert.equal(plain.why.text, "차 프로그램이 멈춰서 23시 14분에 다시 켰음 · 차가 섰는지 보고 권한과 무장을 다시 잡으세요");
   const lost = hubView(st({ stuck_restart: { mode: "teleop", at, survey_lost: true } }));
   assert.equal(lost.why.tone, "bad");
   assert.match(lost.why.text, /조사를 처음부터 다시 하세요$/);
