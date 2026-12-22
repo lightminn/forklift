@@ -228,6 +228,7 @@ class TickRecord:
     elapsed_s: float | None = None  # the tick's own time before its first write
     notes: list = field(default_factory=list)  # 6a: what the tick skipped (wait_frame_skipped:<why>)
     stop_decided_ns: int | None = None  # 6a-2b (design 10.7): when the tick body first decided a stop or a wait
+    steer: dict | None = None  # with the measured play table: this tick's steering (``_steer_row``)
 
 
 class RealSession:
@@ -4493,6 +4494,28 @@ class RealLoop:
         s = self.host.state
         return None if s is None or not math.isfinite(lift_of(self, s)) else float(lift_of(self, s))
 
+    def _link_play(self):
+        """The measured play table's model, or None (docs/plans/2026-12-22-operating-link-play.md)."""
+        play = getattr(self.kin, "play", None)
+        return play if getattr(play, "everywhere", False) else None
+
+    def _steer_row(self, t: float) -> dict | None:
+        """The tick's steering with the table: the newest STATE's motor angle, the wheel's estimate, what the tick asked
+        of the wheels and the motor's target for it (None: held, or another branch than AUTO). What each frame carried
+        is in its ``frame_queued`` row."""
+        play, s = self._link_play(), self.host.state
+        if play is None or s is None:
+            return None
+        num = lambda v: round(float(v), 6) if v is not None and math.isfinite(v) else None  # noqa: E731
+        q, curvature = float(s.steering_rad), self.kin.cfg.steering.curvature
+        wheel = play.wheel(q)
+        asked = getattr(self.core, "steer_asked", None)
+        asked = asked if asked is not None and asked["t"] == t else None
+        return {"mcu_us": int(s.mcu_time_us), "q_rad": num(q), "wheel_rad": num(wheel),
+                "wheel_inv_m": num(curvature(wheel)) if math.isfinite(wheel) else None, "side_known": play.side_known,
+                "asked_inv_m": None if asked is None else num(curvature(asked["target_rad"])),
+                "motor_target_rad": None if asked is None else num(asked["motor_rad"])}
+
     def _measured_steering(self):
         s = self.host.state
         return None if s is None else float(s.steering_rad)
@@ -4537,12 +4560,45 @@ class RealLoop:
         frame written while the end waits cancels the end."""
         if self._axis is None:
             self._axis = {"h0": float(frame.lift_m), "q0": float(frame.steering[0]), "end_pending": False,
-                          "seq": int(frame.seq) & 0xFFFF}
+                          "seq": int(frame.seq) & 0xFFFF,
+                          "before": {f.seq for f in (self.book.confirmed, *self.book.frames)
+                                     if f is not None and f.seq != frame.seq},
+                          "acting": [float(f.steering[0]) for f in (self.book.confirmed,)
+                                     if f is not None and f.kind == "drive"]}
             # 6a-2b (design 2 (가)): the span the HIL judge reads, from the frame's own sample
             self._emit({"t": "axis_watch", "event": "start", "ns": int(self.clock()), "seq": int(frame.seq) & 0xFFFF,
                         "h0": self._axis["h0"], "q0": self._axis["q0"]})
         else:
             self._axis["end_pending"] = False
+
+    def _axis_span(self, state) -> tuple[float, float]:
+        """The motor angles this STATE may show without a move of the axis' own; the hold's one angle but with the measured
+        play table: there, going into or out of a wait, the same wheels may ask the motor over the play, more than the
+        watch's tolerance. Then: from where the motor had come to, to what the frame the STATE names asks (the one before
+        too on the STATE that names it first) -- never one the MCU has not taken -- closing behind the motor. A hold
+        (and a DRIVE that keeps the steering) asks its own angle only after a DRIVE that steers, and only as far as those
+        let the motor go; holds alone keep the first angle. The DRIVE confirmed as the wait began counts until its
+        first STATE (docs/plans/2026-12-22-operating-link-play.md 2a, Codex r1-r6)."""
+        a = self._axis
+        if self._link_play() is None:
+            return a["q0"], a["q0"]
+        at, aim = a.get("at", a["q0"]), a.get("aim", a["q0"])
+        before = [aim, *a.get("acting", ())]
+        if a.pop("acting", None):
+            a["reach"] = (min(at, *before), max(at, *before))
+        seq, own = int(state.last_rx_seq) & 0xFFFF, (state.boot_id, state.arm_gen)
+        named = next((f for f in (self.book.confirmed, *self.book.frames) if f is not None and f.seq == seq
+                      and f.written_ns is not None and (f.boot_id, f.arm_gen) == own), None)
+        if named is not None and named.kind == "drive" and named.asks_steer:
+            aim = float(named.steering[0])
+            a["reach"] = (min(aim, *a.get("reach", (at,))), max(aim, *a.get("reach", (at,))))
+        elif named is not None and named.kind in ("drive", *HOLDING_KINDS) and "reach" in a:
+            # a frame written before the wait's first hold: that hold is not taken yet
+            lo, hi = a["reach"] if named.seq in a.get("before", ()) else a.pop("reach")
+            aim = min(max(float(named.steering[0]), lo), hi)
+        lo, hi = min(at, aim, *before), max(at, aim, *before)
+        a["at"], a["aim"] = min(max(float(state.steering_rad), lo), hi), aim
+        return lo, hi
 
     def _axis_judge(self, state) -> None:
         a = self._axis
@@ -4565,8 +4621,10 @@ class RealLoop:
                     "steer": float(state.steering_rad), "mcu_us": int(state.mcu_time_us), "span": a.get("seq")})
         if math.isfinite(lift_of(self, state)) and float(lift_of(self, state)) - a["h0"] > WAIT_LIFT_RISE_M:
             self._axis_trip = "lift"
-        elif math.isfinite(state.steering_rad) and abs(float(state.steering_rad) - a["q0"]) > WAIT_STEER_MOVE_RAD:
-            self._axis_trip = "steer"
+        elif math.isfinite(state.steering_rad):
+            q, (lo, hi) = float(state.steering_rad), self._axis_span(state)
+            if max(q - hi, lo - q) > WAIT_STEER_MOVE_RAD:
+                self._axis_trip = "steer"
 
     def _axis_end(self, state, rx_ns: int) -> None:
         """The watch ends once the MCU confirmed the exact seq of a normal DRIVE of this boot and arm generation (the
@@ -4792,6 +4850,7 @@ class RealLoop:
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
         rec.phase, rec.permit = core.ms.phase, permit.state
+        rec.steer = self._steer_row(t)
         self.records.append(rec)
         self.record(rec)
         n_results = len(self.session.results)
@@ -8470,6 +8529,8 @@ class RealLoop:
                 and float(speed) != 0.0):
             # Codex r7 P2, r8 P2: the steered leg's moves until one is written (a stage frame's own mark is kept)
             queued["presteer"] = {"leg": af_["leg"], "step": "move", "stage_s": af_["stage_s"]}
+        if self._link_play() is not None:
+            queued.update(steer_rad=round(float(steering[0]), 6), kappa_inv_m=round(float(kappa), 6))
         if kind == "drive" and getattr(self.core, "swing_less_now", False) and float(speed) != 0.0:
             queued["swing_less"] = True  # docs/plans/2026-12-18-swing-creep.md: it sends less for the swing's half
         if kind == "hold":
@@ -8477,9 +8538,13 @@ class RealLoop:
             # layer's own stop from a later one
             queued["why"] = getattr(self, "_hold_why", None)
         self._emit(queued)
+        asks = True
+        if self._link_play() is not None:
+            asked = getattr(self.core, "steer_asked", None)
+            asks = asked is not None and asked["t"] == self._t(now_ns) and asked["moves"]
         self.book.queued(Frame(int(seq) & 0xFFFF, None if s is None else s.boot_id, None if s is None else s.arm_gen,
                                now_ns + int(DRIVE_LIFE_S * 1e9), float(speed), float(kappa), tuple(steering),
-                               float(lift), bool(movable), kind, queued_ns=int(now_ns)))
+                               float(lift), bool(movable), kind, queued_ns=int(now_ns), asks_steer=asks))
 
     def _transmit(self, now_ns: int, *, escalate: bool = True) -> None:
         """Every queued frame through the send boundary (design 2.5 5, 5, 8). The transport calls ``gate(frame, write)``

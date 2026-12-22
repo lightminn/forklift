@@ -93,7 +93,8 @@ The scans and the forks'
 error come from a pose integrated from the MCU model's own wheel, as `tests/integration/mock_day/world.py` does: today's HIL
 draws the scans from the loop's odometry, so a wrong estimate would move the world with it (Codex r2 P1-D). The run counts only when `docking_follows_slam()` was active in the last straight. Judged: fork side error at the insert,
 standing time, share in creep, dropped scans, watch trips, reversals per metre, and the cycles the permit holds with the
-wider outline against today's, counted for the aisle and for the last straight before the pallet (lead, 2026-12-22). The model's wheels share one speed and its
+wider outline against today's, counted for the aisle and for the last straight before the pallet (lead, 2026-12-22), and
+how far the steering really moves during the waits, against the watch's 0.02 rad (lead, 2026-12-22). The model's wheels share one speed and its
 current is 0, so the per-wheel stall and current tests stay separate. The launcher line for the truck comes after this.
 
 **5. B and C bounds from the table.** `_b_stop_model` assumes the old AUTO angle range (0.589 against the table's 0.787 1/m
@@ -126,3 +127,37 @@ console's session has the bridge's fix; the core gets its own test and change.
   P3 (an old invalid reading's undo). It also notes that a lift without an explicit hold steers the wheels to straight
   through the table (motor about +3.2 deg from 0), as it steers the motor to 0 today: watched on PR 4's HIL.
 - Codex on PR 1's code, r2 (2026-12-22): no new P1 or P2.
+- Codex on PR 2a's code, r1 (2026-12-22): three P2, all taken -- the wait's axis watch would have stopped a normal start
+  (straight asked from about 0 deg sends the motor over the play, past the watch's 1.15 deg on the first DRIVE's STATE); a
+  table with an infinite point passed and only failed near it; no test failed when the path was not handed on. Two of the
+  P3s taken (what a warned entry is said to apply, what a frame's record is compared with).
+- r2: the first answer to the watch, a frame of zero wheels that ends it before the move, was wrong three ways -- a wait on
+  every other tick never drove (reproduced), a lift stage was not covered, and B/C's first move could lose its proof. In
+  its place, with the table, the watch takes what a DRIVE asked of the motor as no move of its own; nothing is sent that
+  was not sent before.
+- r3 and r4: two P1 each on that, all taken: counted when written it excused a move under a hold still acting; it stayed
+  open through the next wait; a next hold took over a move the other way; an earlier DRIVE's angle stayed for the next one.
+  As built, the motor may be from where it had come to, to what the frame the STATE names asks, closing behind it, 0.02 rad
+  past either end stops the truck; a hold after a DRIVE asks its own angle only as far as that DRIVE let the motor go.
+- r5: one P1, one P2, both taken. A DRIVE of zero wheels that keeps the steering (the backoff's hand-over) carried the last
+  hold's reading as if it asked it, so a wait and such a DRIVE in turn followed a creeping motor: a frame now says whether
+  its tick steered, and one that did not counts as a hold. And with the STATEs lost as the wait begins, the first one names
+  the hold while the motor was still on its way to the last DRIVE's angle: the DRIVEs acting then count until that STATE.
+- r6: three P2, taken: a DRIVE written but not confirmed as the wait begins excuses nothing; a target the table answers with
+  the reading itself asks nothing; the zero-wheel DRIVE that steers is tested through the loop. Its P1 is not this table's:
+  a DRIVE confirmed by two STATEs ends the watch and the next hold starts it anew where the motor then is, so waits and
+  hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Fixed in 3a
+  (lead, 2026-12-22), which works on the same stage: the hand-over has to end the watch before the standing steer may
+  begin. The fix works without a table too. **It has to be in main before the operation first carries on the truck.** The goto, drive_run and pallet_go drive
+  through the teleop bridge, which has neither this wait nor this watch.
+- r7: one P2, taken: a DRIVE that keeps the steering used up what the DRIVEs before let the motor do, and the hold taken
+  after it was not the reference again.
+- r8 and r9: one P2 each on that, both taken: the frames written before the wait's first hold keep it open, confirmed by
+  then or not, and one written during the watch does not.
+- Left as it is (r10, which counts it a P2; the lead decided on 2026-12-22 to leave it): the wait's first hold lost, and the motor creeping by
+  itself after a DRIVE that keeps the steering, written before the wait, was taken: the stop comes at 0.028 rad instead of
+  0.020 in its example. It still comes. Closing the range at that DRIVE would stop a normal wait whose hold was written
+  before the DRIVE was taken (r9's case the other way round).
+- Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
+  lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
+  motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.
