@@ -109,7 +109,17 @@ class PrefixResult:
 GOAL_STALL_REMAINING_M = 1e-4  # a goal stall is judged only with this little of the leg left
 
 
-def leg_prefix_rollout(
+def leg_prefix_rollout(*args, **kwargs) -> PrefixResult:
+    """``leg_prefix_steps`` run to its result."""
+    steps = leg_prefix_steps(*args, **kwargs)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as done:
+            return done.value
+
+
+def leg_prefix_steps(
     poses,
     directions,
     curvatures,
@@ -120,7 +130,7 @@ def leg_prefix_rollout(
     prefix_m: float,
     dt_s: float = 1.0 / 120.0,
     curvature_response: CurvatureResponse | None = None,
-) -> PrefixResult:
+):
     """Drive leg ``start_leg`` of the whole path from ``start_pose`` on an ideal bicycle, as
     bicycle_rollout does, until it has gone ``prefix_m`` along that leg or the leg ends.
 
@@ -128,6 +138,8 @@ def leg_prefix_rollout(
     leg end is judged with its own cusp or goal tolerances and brake window (a slice would turn
     a cusp into a goal). The time budget is 3 x prefix / cruise + 10 s. The same call from the
     previous leg end's path pose gives the reference run to compare with at equal progress.
+    A generator: it yields after every tracker update, so a control loop spreads it over its ticks,
+    and returns the ``PrefixResult``.
     """
     # A rollout judges with the tracker's own cusp rule, without the caller's hold (fix A).
     tracker = RearAxlePathTracker(poses, directions, curvatures, replace(config, cusp_heading_pending_rad=None))
@@ -187,6 +199,7 @@ def leg_prefix_rollout(
         pose[:2] += speed * dt_s * np.array([cos(heading), sin(heading)])
         pose[2] += change
         visited.append(tuple(float(v) for v in pose))
+        yield
     if status == "timeout" and goal and command.status == "tracking":
         # The final goal missed in position: the whole budget spent inside the goal's brake window, never
         # arriving, farther across the goal than the position tolerance (it may still shrink while the
@@ -206,4 +219,4 @@ def leg_prefix_rollout(
 
 
 __all__ = ["GOAL_STALL_REMAINING_M", "CurvatureResponse", "PrefixResult", "RolloutResult", "bicycle_rollout",
-           "leg_prefix_rollout"]
+           "leg_prefix_rollout", "leg_prefix_steps"]

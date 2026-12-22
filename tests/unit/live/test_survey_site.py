@@ -134,3 +134,11 @@ def test_the_final_start_is_held_to_the_operating_start_tolerance():
     assert ok["limits"] == {"position_m": START_TOL_M, "yaw_rad": START_TOL_RAD}
     assert not ss.start_check((0.0, 0.0, math.radians(5.5)), (0.0, 0.0, 0.0))["ok"]
     assert not ss.start_check((0.11, 0.0, 0.0), (0.0, 0.0, 0.0))["ok"]
+
+
+def test_a_survey_without_marks_is_placed_as_driven_and_never_passes():
+    graph, tape = {ss.START: (0.1, 0.0, 0.01)}, {ss.START: (0.0, 0.0, 0.0)}
+    fit = ss.site_fit(graph, tape)
+    assert fit["transform"] == [0.0, 0.0, 0.0] and fit["ok"] is False and fit["why"] == "no_marks"
+    for check in (ss.mark_check_loo(graph, tape), ss.direct_check(graph, tape)):
+        assert check["ok"] is False and check["points"] == 0

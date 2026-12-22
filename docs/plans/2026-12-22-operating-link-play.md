@@ -121,7 +121,11 @@ curvature keep the unpushed angle, and the sent and the slewed angle are kept ap
 steering hold, an invalid reading or while the axis watch is handed over: the watch trips at 1.15 deg (P1-3). A hold keeps
 an angle past 30 deg as it is; the +-30 deg cut is for new targets. The axis watch and its limit do not change. **The permit is asked with the push in it** (Codex
 on 3a, P1-1): the addition is worked out before the permission without keeping it, `steer_reach()` takes the angle that
-will be sent, and it is kept once, as the DRIVE goes: up to 4 deg are left on the first moving tick (20 deg/s back).
+will be sent, and it is kept once, as the DRIVE goes: up to 4 deg are left on the first moving tick (20 deg/s back). What is short is
+judged on the motor's final target, as the goto does, not on the slewed angle: every wait puts that one back to the angle
+read, so a motor stuck 4 deg short was a new move each time and never pushed (test, 2026-12-22). At most 6 deg, within +-30;
+a new leg begins without; none standing between the pocket's sides. The permit's arc and the wheels' speeds stay the
+table's at the angle read and at the angle without the push; the push only widens what the permit covers (lead, 2026-12-22).
 
 **4. HIL.** The MCU model with its `--steer-link`, friction with and without, the table 15 % weak and strong and 1 deg off.
 The scans and the forks'

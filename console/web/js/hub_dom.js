@@ -3,7 +3,7 @@
 // The bar's state comes from /hub/api, which pushes the status on every change; a closed socket (the hub restarting)
 // is opened again every 2 s.
 
-import { firmwareChoices, handoverText, hubReplyText, hubRequest, hubView, surveyFlow } from "./hub.js";
+import { firmwareChoices, handoverText, hubReplyText, hubRequest, hubView, surveyFlow, surveyVariant } from "./hub.js";
 
 const $ = (id) => document.getElementById(id);
 const RETRY_MS = 2000;
@@ -238,7 +238,7 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
                                                               : openFirmware()));
   $("hub-survey-name").addEventListener("input", drawSurvey);
   $("hub-survey-go").addEventListener("click", () => {
-    send("mode", "teleop", { teleop: { kind: "survey", name: $("hub-survey-name").value.trim() } });
+    send("mode", "teleop", { teleop: surveyVariant($("hub-survey-name").value, $("hub-survey-explore").checked) });
   });
   $("hub-drive-go").addEventListener("click", () => send("mode", "teleop", { teleop: { kind: "drive" } }));
   $("hub-build-drive").addEventListener("click", () => {

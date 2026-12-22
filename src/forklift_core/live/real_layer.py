@@ -475,6 +475,24 @@ class RealLayer:
     def footprints(self, loaded: bool, direction: int = 0) -> tuple:
         return (self.loaded, self.loaded) if loaded else (self.unloaded, self.body)
 
+    def next_leg_blocked(self, way, *, current_pose, direction: int, loaded: bool, speed_mps: float) -> str | None:
+        """Why a leg may not be begun along ``way`` from a stand, on the snapshot the permission uses and leaving the
+        permission as it is; None: it may. Occupied anywhere on the checked length (walking past unknown cells), or
+        unknown nearer than the stop needs at ``speed_mps`` -- the Isaac cusp stall's two sensor checks; what lies
+        farther the permission judges on the way, as on every leg."""
+        if self.snapshot is None:
+            return "no_snapshot"
+        footprint, own = self.footprints(loaded, direction)
+        cfg = self.permission.config
+        near, past = (self.permission.check_path(self.snapshot, way, footprint, own, current_pose=current_pose,
+                                                 direction=direction, unknown_passes=passes)
+                      for passes in (False, True))
+        if past.blocked == "occupied":
+            return "occupied"
+        if near.blocked in ("unknown", "edge") and near.verified_m < cfg.stopping.distance_m(speed_mps) + cfg.step_m:
+            return "unknown"
+        return None
+
     # --- scans -------------------------------------------------------------------------------------------------
     def add_scan(self, scan: RealScan, now_s: float, *, initial_correction=(0.0, 0.0, 0.0), initial_version: int = 0):
         """One scan received: checked, its deadlines registered (from its receipt), and queued for placement -- the

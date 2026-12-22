@@ -85,6 +85,7 @@ PREFIXES = {
     "Pallet was not lifted": MISSION,
     "grid_wait_timeout": MISSION,  # transport plan PR-b 3: the planning grid never came within its limit
     "Pallet did not settle onto destination floor": MISSION, "Fork did not lower": MISSION,
+    "SLAM position too old: the lift was held for it": MISSION,  # held over LIFT_STALE_LIMIT_S in one lift stage
     "Lift did not reach its position": MISSION,  # the real truck's lift/lower motion stage (sim-to-real 4d-2b-1)
     "Forks are not out (operator)": MISSION,  # the real truck's settle confirmation refused (sim-to-real 4d-2b-2)
     "The truck did not stand after the withdraw": MISSION, "The pallet is not over its support (operator)": MISSION,  # a drop on a support
