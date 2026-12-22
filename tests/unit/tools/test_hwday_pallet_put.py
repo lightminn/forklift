@@ -268,7 +268,7 @@ def test_down_and_straight_out_until_a_turn_is_clear_of_it(rig):
     assert json.loads((rig.tmp / "moved.json").read_text())["kind"] == "put"
     sh = rig.go.shape
     inside = lambda y: (sh.insert - sh.axle_tip, y, 0.0)  # noqa: E731
-    assert not rig.watch.step(inside(0.012), 0.0) and rig.watch.step(inside(0.020), 0.0)  # drifting aside in the pocket ends it
+    assert not rig.watch.step(inside(0.018), 0.0) and rig.watch.step(inside(0.022), 0.0)  # drifting aside in the pocket ends it
 
 
 @pytest.mark.parametrize("kind,until,did", [("down", "down", ["straight", "lower"]), ("put", "there", []), ("out", "out", ["straight", "roll", "roll"])])

@@ -243,8 +243,7 @@ def inside(go):
 async def withdraw(c, go):
     """Straight back with the steering where it stands: out of the pallet as Go backs out, and on until a turn is clear of it."""
     sh = go.shape
-    # where the pick left the blades is known no better than its own gap watch: that much room less than a centred blade's
-    go.watch.least = sh.side_room - ASIDE_M + go.pa.BACK_WORSE_M
+    go.watch.least = sh.side_room  # taken as centred, as go.pose is
     say("포크를 곧게 뺍니다", big=True)
     if not await go.back_out():
         raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
