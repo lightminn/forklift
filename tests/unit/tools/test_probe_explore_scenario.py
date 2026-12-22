@@ -23,6 +23,8 @@ import explore_scenes  # noqa: E402
 import live_console_probe as lcp  # noqa: E402
 from room_sim import MOUNT, Room, laser_pose  # noqa: E402
 
+from forklift_core.survey import decide_apart  # noqa: E402
+
 ODOM_AT_START = (5.0, -2.0, 0.7)  # the start's odometry pose: the odometry frame is not the site frame
 MAP_OFFSET = (100.0, 100.0)  # the map pose the state carries (truth here, offset): the explorer's by default
 
@@ -202,6 +204,25 @@ class FakeVehicle:
         return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
 
 
+class InlineApart:
+    """The decision at once in this process (the clock here is a synthetic one); ``lost``: its process has died."""
+    process = SimpleNamespace(is_alive=lambda: True)
+    lost = False
+
+    def decide(self, ex, *args):
+        if self.lost:
+            raise decide_apart.Lost("the deciding process ended")
+        return ex.decide(*args)
+
+    def close(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _decide_here(monkeypatch):
+    monkeypatch.setattr(decide_apart, "DecideApart", InlineApart)
+
+
 def _explore(monkeypatch, scene, explore_pose="map", curvature=None, look_every_m=1.0, **fake):
     room = Room(*explore_scenes.ROOM_SITE, boxes=explore_scenes.BLOCKS_SITE[scene])
     clock = Clock()
@@ -251,6 +272,14 @@ def test_explore_scenario_maps_the_room_and_returns(monkeypatch, scene):
     x, y, yaw = v.true
     assert math.hypot(x, y) <= 0.4 and abs(math.remainder(yaw, 2 * math.pi)) <= 0.25
     assert v.report["session_end"]["t"] == "ack" and v.closed_code == 1000
+
+
+def test_a_lost_deciding_process_is_warned_about_and_the_survey_goes_on(monkeypatch, capsys):
+    monkeypatch.setattr(InlineApart, "lost", True)
+    _room, v = _explore(monkeypatch, "explore_wall")
+    rep = v.report["explore"]
+    assert rep["end"] == "complete" and "decide_process_lost" in {w["warning"] for w in rep["warnings"]}
+    assert "may lose the lease" in capsys.readouterr().err
 
 
 def test_scans_taken_moving_or_arriving_late_are_not_mapped(monkeypatch):
