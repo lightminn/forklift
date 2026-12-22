@@ -187,3 +187,30 @@ def test_signed_zero_stamps_keep_the_references_choice():
     a, *rest = both(arc)
     for b in rest:
         assert differences(a, b, limit=5) == []
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_long_walks_over_floor_with_a_few_obstacles_match_the_reference(seed):
+    """What a goto past unseen floor asks (truck 2026-12-22): floor to the end of the arc, unseen cells with no age, a few
+    occupied, unknown and retained cells met late, an evidence time of zero among them."""
+    rng = np.random.default_rng(500 + seed)
+    state = np.full((160, 160), FREE, dtype=np.uint8)
+    for value, n in ((OCCUPIED, seed % 4), (UNKNOWN, 3 * (seed % 5 == 1)), (RETAINED, 3 * (seed % 5 == 2))):
+        state[rng.integers(0, 160, n), rng.integers(0, 160, n)] = value
+    stamp = np.where(rng.random((160, 160)) < 0.5, np.inf, rng.uniform(0.1, 0.2, (160, 160)))
+    stamp[rng.integers(0, 160, 2), rng.integers(0, 160, 2)] = 0.0 if seed % 7 == 3 else 0.05
+    stamp[(state == OCCUPIED) | (state == UNKNOWN)] = np.nan
+    snap = GridSnapshot(state, stamp, 0.2, (0.0, 0.0, 0.0), 0, 1, {"high": 0.2}, -4.0, -4.0, 0.05)
+    pose = (float(rng.uniform(-1, 1)), float(rng.uniform(-1, 1)), float(rng.uniform(-math.pi, math.pi)))
+    shape = [HULL, LOADED, PARTS][seed % 3]
+    direction = 1 if seed % 2 else -1
+    path, _ = arc_poses(pose, float(rng.uniform(-0.6, 0.6)), direction, 2.0, 0.02)
+    for unknown_passes in (False, True):
+        def walk():
+            return DrivePermission(config(envelope_ramp_m=0.2, step_m=0.02)).check_path(
+                snap, path, shape, BODY if shape is HULL else shape, current_pose=pose, direction=direction,
+                unknown_passes=unknown_passes, lookahead_m=1.8)
+
+        a, *rest = both(walk)
+        for b in rest:
+            assert differences(a, b, limit=5) == []

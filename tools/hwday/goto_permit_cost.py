@@ -13,6 +13,10 @@ obstacles full.
 one cycle's STATE and scan step, substitution and answers together, begun every 20 ms as the loop does (without the rest
 between, a processor kept busy looks faster than it is), the layer refreshed by its own worker thread beside it.
 
+Run it again after any change of the permit's rules, not of its code alone: on 2026-12-22 the Jetson was timed at 12:43,
+unseen cells stopped holding a goto at 15:49 (every arc then walked to its end, 0.4 to 1.6 ms), and the truck stopped by
+``loop_slow`` at 17:46.
+
 The loop stops the truck (``loop_slow``) at three cycles over 40 ms within a second. The last line says OVER when the
 third longest ``on`` cycle of any second passes 25 ms: the other 15 ms are an estimate for the rest of the loop, not
 measured here. Then set ``enabled: false`` in ``config/real/goto_permit_fallback.yaml`` and start the console again:
@@ -38,6 +42,7 @@ for p in (REPO / "tools" / "hwday", REPO / "tools", REPO / "src"):
 CYCLE_S = 0.02
 BUDGET_MS, SECOND = 25.0, 50  # a second is 50 cycles
 SPEED = 0.13
+# both ways are asked: wide is 22 arcs a cycle, the most a cycle of the truck installed was 19 (2026-12-22)
 ARCS = {"narrow": [-0.05, 0.0, 0.05], "wide": [round(-0.45 + 0.05 * k, 2) for k in range(11)]}
 
 
@@ -113,7 +118,7 @@ def run(kind: str, cycles: int) -> dict:
         m.occ_s[far], m.occ_path[far] = 1.0, permit.driven_m
     out = {}
     for name, curvs in ARCS.items():
-        ms, free, limits = [], [], []
+        ms, on_map, walked, limits, per_arc = [], [], [], [], []
         for n in range(cycles):
             if n % 50 == 49:
                 look()
@@ -121,10 +126,15 @@ def run(kind: str, cycles: int) -> dict:
             answers = [permit(curvs, d, SPEED) for d in (1, -1)]
             ms.append((time.perf_counter() - t0) * 1e3)
             limits.append(min(a[0] for a in answers))
-            free.append((permit.fallback_view() or {}).get("free", 0))
+            made = permit.bundle.take_installs()
+            if made is not None:
+                per_arc.append(made["cpu_ms"] / sum(made["arcs"]))
+            view = permit.fallback_view()
+            on_map.append(permit.unseen_shown and view is not None and view["off"] is None)
+            walked += [perm.path_check.verified_m for e in permit.bundle._cache.values() for _, perm in e["perms"]]
         out[name] = {"arcs": len(curvs), "p50": float(np.percentile(ms, 50)), "p99": float(np.percentile(ms, 99)),
                      "max": max(ms), "third": max(sorted(ms[k:k + SECOND])[-3] for k in range(max(1, len(ms) - SECOND))),
-                     "free": int(np.median(free)), "open": float(np.mean(np.array(limits) > 0.0))}
+                     "arc_ms": float(np.median(per_arc)), "on_map": float(np.mean(on_map)), "walked_m": float(np.median(walked)), "open": float(np.mean(np.array(limits) > 0.0))}
     permit.close()
     return out
 
@@ -144,7 +154,7 @@ def main(argv=None) -> int:
     for kind in ("off", "on"):
         for name, r in run(kind, args.cycles).items():
             print(f"{kind:3s} {name:6s} arcs {r['arcs']:2d}  p50 {r['p50']:6.2f} ms  p99 {r['p99']:6.2f}  max "
-                  f"{r['max']:6.2f}  survey cells {r['free']:3d}  let go {100 * r['open']:.0f} %")
+                  f"{r['max']:6.2f}  an arc {r['arc_ms']:.2f}  walked {r['walked_m']:.2f} m  on the map {100 * r['on_map']:.0f} %  let go {100 * r['open']:.0f} %")
             if kind == "on":
                 worst = max(worst, r["third"])
     print(f"GOTO_PERMIT_COST {'OVER' if worst > BUDGET_MS else 'OK'}: third longest cycle of the worst second "
