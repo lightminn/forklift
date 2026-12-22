@@ -250,7 +250,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     if drive is not None:
         (base / "runs" / "one").mkdir(parents=True)
         r.b.core.lift_open_board = True
-        r.b.record = open(base / "runs" / "one" / "teleop.jsonl", "w", buffering=1)
+        record = r.b.record = open(base / "runs" / "one" / "teleop.jsonl", "w", buffering=1)
     permit.fb_asked = []
     let_go = []  # the questions the survey let go in the direction their cycle then drove
     store = MediaStore()
@@ -398,6 +398,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             cycler.join(timeout=5.0)
         server.stop()
         media.stop()
+        if drive is not None:
+            r.b.record = None
+            record.close()
     assert page_path.is_file(), page_out[-3000:]
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
