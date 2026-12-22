@@ -281,6 +281,40 @@ def test_a_wheel_that_stands_beside_a_creeping_one_is_still_dead_by_its_duty(roc
     assert (dead["wheel"], dead["why"]) == (1, "duty") and t < 1.0, (t, dead)
 
 
+@pytest.mark.parametrize("waits", [False, True])
+@pytest.mark.parametrize("left_mps, asked", [(0.012, 0.09), (0.00065, 0.09), (0.0004, 0.04)])
+def test_a_wheel_that_hardly_turns_for_what_is_asked_is_still_dead_by_its_duty(left_mps, asked, waits):
+    """Codex 2026-12-23: 0.65 mm/s of 0.09 m/s is no creep of the truck's; found as before, waits or not."""
+    ws, found, x = start_(), None, [0.0, 0.0]
+    for k in range(300):
+        x = [x[0] + left_mps / 100, x[1] + 0.00065 / 100]
+        dead = ws.step(state(1 + k / 100, *(counts(v / R) for v in x), (0.1, 0.2)),
+                       0.0 if waits and k % 10 >= 8 else asked)
+        found = found or (dead and (k / 100, dead))
+    assert found and found[0] < 1.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
+
+
+def test_a_rock_that_drifts_back_is_no_way_gained():
+    ws, found = start_(), None
+    for k in range(300):
+        dead = ws.step(state(1 + k / 100, -0.0025 * k / 100 / R / (2 * math.pi) * CPR,
+                             (k // 10 % 2) * 140 + k // 20, (-0.1, -0.2)), -0.01)  # its rock ends a count back each time
+        found = found or (dead and (k / 100, dead))
+    assert found and found[0] < 1.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
+
+
+@pytest.mark.parametrize("mps", [0.0015, 0.0025])
+def test_a_creep_cut_by_a_wait_that_rolls_it_back_goes_on(mps):
+    ws, x, out = start_(), 0.0, []
+    for k in range(400):
+        t = k / 100
+        going = t < 0.0015 / mps or t >= 0.0015 / mps + 1.2
+        x += mps / 100 if going else -0.001 / 120
+        n = counts(x / R)
+        out.append(ws.step(state(1 + t, n, n, (0.2, 0.2) if going else (0.0, 0.0)), 0.01 if going else 0.0))
+    assert not any(out), next(o for o in out if o)
+
+
 def test_a_wheel_the_board_calls_stuck_is_dead_at_once_and_only_while_it_has_not_turned():
     ws = start_()
     assert stand(ws, 0.0, 0.05, 0.06, faults=int(FaultFlag.ENCODER_STUCK_R))["wheel"] == 1
