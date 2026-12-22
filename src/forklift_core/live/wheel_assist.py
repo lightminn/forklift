@@ -143,6 +143,10 @@ class WheelAssist:
         """The wheels standing now, held up (their current says so): what a still-wheel stop is told as."""
         return [i for i in (0, 1) if self.stood_s(i) >= self.cfg.slow_s - 1e-9 and self.held(i)]
 
+    def wants(self) -> bool:
+        """A wheel is behind, or has duty added: the permit is asked how fast the truck may go, not only this command."""
+        return any(w.duty > 0.0 or w.slow_since is not None for w in self.w)
+
     def step(self, now_ns: int, rates, ceilings, easing: bool = False) -> tuple[float, float]:
         """``rates``: the command's wheel targets (rad/s, one sign). Returns them with what is added; no wheel's
         magnitude over its own of ``ceilings`` by the addition. ``easing``: the command comes down to a slower one."""

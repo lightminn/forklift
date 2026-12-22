@@ -76,8 +76,8 @@ class LoadedMcu(DegradeMcu):
 
 def goto(mcu, cap_mps=None, assist=True):
     """An armed DEGRADE rig as the bridge has it while the goto client drives."""
-    floor = None if cap_mps is None else (lambda now, d, v, arcs=None: (cap_mps, "ok"))
-    r = drig(mcu=mcu, **({} if floor is None else {"floor": floor}))
+    # as the obstacle layer answers: no more than the speed it is asked about
+    r = drig(mcu=mcu, floor=lambda now, d, v, arcs=None: (abs(v) if cap_mps is None else min(cap_mps, abs(v)), "ok"))
     r.to_teleop()
     r.arm()
     assert r.bridge.phase == rt.READY, r.recs[-1]

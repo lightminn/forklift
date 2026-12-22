@@ -1626,6 +1626,20 @@ class TeleopBridge:
         rec["wheel_stalled"] = {"wheels": ["LR"[i] for i in held], **(self.assist.view() or {})}
         return True
 
+    def _assist_room(self, curvs, speed: float, q_cmd) -> float:
+        """The speed the obstacle layer lets the truck go at on this cycle's arcs, up to what the most added duty turns
+        a wheel nothing holds at: the layer answers no more than it is asked about, and it was asked about the command
+        alone, which left the wheels nothing (HIL 2026-12-23: 0.007 of duty, the wheels stood)."""
+        raw = self.kin.command(speed, self.kin.held_curvature(q_cmd) or 0.0)
+        if isinstance(raw, DriveRefusal) or not raw.speed_mps:
+            return 0.0
+        top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
+        most = self.assist.free_rate(top + self.assist.cfg.max_duty / self.kff) / top * abs(float(raw.speed_mps))
+        said = self._permit_last
+        lim, _why = self._permit(curvs, 1 if speed > 0 else -1, max(abs(speed), most))
+        self._permit_last = said  # the command's own answer is what the console shows
+        return max(0.0, float(lim))
+
     def _assisted(self, now_ns: int, drive, rec: dict):
         """(the DRIVE with the slow wheels' added duty, the axle speed it may come to): each wheel within its own rate at
         this cycle's permitted speed, were nothing to hold it any more, and the duty cap. The speed is what the send gate
@@ -2262,6 +2276,8 @@ class TeleopBridge:
                 self._dir_cut = why
             if why is not None:
                 rec["direction_cut"] = why
+            if speed != 0.0 and self.strict and self.assist is not None and self.assist.wants():
+                self._perm_lim = max(self._perm_lim or 0.0, self._assist_room(curvs, speed, q_cmd))
             started = self._offer_or_start(now_ns, reading, rec, limit_fn, requested, out_speed, commanded, why)
             if started:
                 return self._escape_output(now_ns, out, reading, rec, follow=follow, active=active,
