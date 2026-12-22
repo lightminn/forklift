@@ -163,13 +163,18 @@ def table_points(x, y, span):
 def say_rolls(rows):
     print("time s    rolled m  motor deg  wheel deg (gyro)  turned deg (gyro)  by the counts  fork tips aside mm (+ left)")
     for r in rows:
+        if "why" in r:
+            print(f"{r['t']:9.1f}  {r['gone_m']:+7.3f}  {r['motor']:+8.2f}  left out: {r['why']}")
+            continue
         print(f"{r['t']:9.1f}  {r['gone_m']:+7.3f}  {r['motor']:+8.2f}  {r['wheel']:+12.2f}  {r['turned_deg']:+16.2f}  {r['counts_deg']:+13.2f}  "
               f"{1000 * r['tips_aside_m']:+14.0f}")
 
 
-def rolls(record, st, imu, m, track_m, least_m=0.2):
-    """Every roll one way of ``least_m`` and more, from stand to stand, by the gyro: [{t, gone_m, motor, wheel, turned_deg,
-    tips_aside_m (the fork tips' way to the left), counts_deg (the turn the two wheels' counts give)}]."""
+def rolls(st, right, right_lost, imu, m, track_m, least_m=0.2):
+    """Every roll one way of ``least_m`` and more, from both wheels' stand to both wheels' stand, by the gyro: [{t, gone_m,
+    motor, wheel, turned_deg, tips_aside_m (the fork tips' way to the left), counts_deg (the turn the two wheels' counts
+    give)}]; one with counts lost, a restart or a gyro gap in it is left out, with ``why``. ``right`` / ``right_lost``: the
+    right wheel's count and lost-count flag at ``st``'s rows."""
     v = sy.left_speed(st, m)
     windows = []
     for w in sy.still_windows(st, v):
@@ -179,7 +184,44 @@ def rolls(record, st, imu, m, track_m, least_m=0.2):
             continue
         windows.append(w)
     bias, up = sy.bias_and_up(imu, windows)
-    tr, cr = [], []
+    lost = np.asarray(right_lost, bool) | (False if st.enc_bad is None else st.enc_bad)
+    # rolling: either wheel's count changes within 0.3 s about the row
+    step = np.concatenate([[False], (np.diff(st.count_l) != 0) | (np.diff(right) != 0)])
+    ts, at = st.t_ns / 1e9, np.flatnonzero(step)
+    turning = np.zeros(len(ts), bool)
+    if len(at):
+        k = np.searchsorted(ts[at], ts)
+        turning = np.minimum(np.abs(ts - ts[at[np.clip(k, 0, len(at) - 1)]]), np.abs(ts - ts[at[np.clip(k - 1, 0, len(at) - 1)]])) < 0.3
+    out = []
+    for i0, i1 in sy._runs(turning):
+        a, b = max(i0 - 1, 0), min(i1, len(v) - 1)
+        left, r = (st.count_l[a:b + 1] - st.count_l[a]) * m, (right[a:b + 1] - right[a]) * m
+        gone = (left + r) / 2.0
+        if np.ptp(gone) < least_m:
+            continue
+        row = {"t": float(ts[a]), "gone_m": float(gone[-1]), "motor": float(np.degrees(np.mean(st.q[a:b + 1])))}
+        out.append(row)
+        if lost[a:b + 1].any() or st.boot[a] != st.boot[b]:
+            row["why"] = "counts lost or the board restarted"
+            continue
+        if np.ptp(gone) > abs(gone[-1]) + 0.02:
+            row["why"] = "went both ways without 0.6 s of standing between"
+            continue
+        at_ = np.unique(np.linspace(0, b - a, 25).astype(int))
+        yaw = [0.0] + [gyro_yaw.yaw_change(imu.gyro_t_ns, imu.gyro, bias, up, st.t_ns[a], st.t_ns[a + int(k)], gap_s=0.1) for k in at_[1:]]
+        if any(x is None for x in yaw):
+            row["why"] = "a gap in the gyro"
+            continue
+        yaw, gone = np.array(yaw), gone[at_]
+        y = float(np.sum(np.diff(gone) * np.sin((yaw[1:] + yaw[:-1]) / 2.0)))
+        row.update(wheel=math.degrees(math.atan(yaw[-1] / gone[-1] * WHEELBASE_M)), turned_deg=math.degrees(yaw[-1]),
+                   tips_aside_m=y + AXLE_TIP_M * math.sin(yaw[-1]), counts_deg=math.degrees((r[-1] - left[-1]) / track_m))
+    return out
+
+
+def right_counts(record, st):
+    """The right wheel's count and lost-count flag at ``st``'s rows, from the same record."""
+    t, c, bad = [], [], []
     with open(record, encoding="utf-8") as f:
         for line in f:
             if '"wheel_count_right"' in line:
@@ -188,26 +230,30 @@ def rolls(record, st, imu, m, track_m, least_m=0.2):
                 except ValueError:
                     continue
                 if r.get("host_ns") is not None:
-                    tr.append(r["host_ns"])
-                    cr.append(r["wheel_count_right"])
-    right = np.interp(st.t_ns.astype(float), np.array(tr, float), np.array(cr, float))
-    out = []
-    for i0, i1 in sy._runs(np.abs(v) > 0.0):
-        a, b = max(i0 - 1, 0), min(i1, len(v) - 1)
-        left, r = (st.count_l[a:b + 1] - st.count_l[a]) * m, (right[a:b + 1] - right[a]) * m
-        gone = (left + r) / 2.0
-        if abs(gone[-1]) < least_m:
-            continue
-        at = np.unique(np.linspace(0, b - a, 25).astype(int))
-        yaw = [0.0] + [gyro_yaw.yaw_change(imu.gyro_t_ns, imu.gyro, bias, up, st.t_ns[a], st.t_ns[a + int(k)], gap_s=0.1) for k in at[1:]]
-        if any(x is None for x in yaw):
-            continue
-        yaw, gone = np.array(yaw), gone[at]
-        y = float(np.sum(np.diff(gone) * np.sin((yaw[1:] + yaw[:-1]) / 2.0)))
-        out.append({"t": float(st.t_ns[a]) / 1e9, "gone_m": float(gone[-1]), "motor": float(np.degrees(np.mean(st.q[a:b + 1]))),
-                    "wheel": math.degrees(math.atan(yaw[-1] / gone[-1] * WHEELBASE_M)), "turned_deg": math.degrees(yaw[-1]),
-                    "tips_aside_m": y + AXLE_TIP_M * math.sin(yaw[-1]), "counts_deg": math.degrees((r[-1] - left[-1]) / track_m)})
-    return out
+                    t.append(int(r["host_ns"]))
+                    c.append(int(r["wheel_count_right"]))
+                    bad.append(bool({"ENCODER_JUMP_R", "ENCODER_GAP"} & set(r.get("fault_flags") or ())))
+    o = np.argsort(np.asarray(t), kind="stable")
+    t = np.asarray(t)[o]
+    k = np.clip(np.searchsorted(t, st.t_ns, side="right") - 1, 0, len(t) - 1)
+    return np.asarray(c)[o][k], np.asarray(bad)[o][k]
+
+
+STRAIGHT_OFF_DEG, STRAIGHT_APART_DEG = 0.5, 1.0  # plan B route 4-3: the forward rolls' mean wheel angle off 0, and their spread
+
+
+def verdict(rows, wanted=3) -> str:
+    """Whether the steering set standing goes straight often enough for the forks (drive_run.py stand 1..3): over the last
+    ``wanted`` forward rolls of 0.4-0.7 m, all of them read."""
+    rows = [r for r in rows if 0.4 <= r["gone_m"] <= 0.7][-wanted:]
+    if len(rows) < wanted or any("why" in r for r in rows):
+        return f"no verdict: {sum('why' not in r for r in rows)} of {wanted} forward rolls of 0.4-0.7 m read"
+    w = [r["wheel"] for r in rows]
+    mean, apart = float(np.mean(w)), max(w) - min(w)
+    say = ("not repeatable: no insertion" if apart > STRAIGHT_APART_DEG
+           else "straight: go on to the insertion" if abs(mean) <= STRAIGHT_OFF_DEG
+           else "repeatable, not straight: correct the straight angle once, three more rolls")
+    return f"wheel {', '.join(f'{x:+.2f}' for x in w)} deg: mean {mean:+.2f}, apart {apart:.2f} -> {say}"
 
 
 def joined(tracks):
@@ -315,7 +361,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     car = load_real_vehicle(REPO / "config/real/vehicle.yaml")
     m = 2 * math.pi * car.wheel_radius_m[0] / car.counts_per_wheel_rev[0]
-    tracks = []
+    tracks, whole = [], []
     for folder in (a.folder, *a.more):
         src = next((p for p in (folder / "teleop_cut.jsonl", folder / "teleop.jsonl") if p.exists()), None)
         if src is None or not (folder / "imu.jsonl").exists():
@@ -324,7 +370,7 @@ def main(argv=None) -> int:
         st, imu = sy.load_state(src), sy.load_imu(folder / "imu.jsonl")
         sy.check_together(st, imu)
         if a.rolls:
-            say_rolls([r for r in rolls(src, st, imu, m, car.track_m) if a.t0 <= r["t"] <= a.t1])
+            whole += [r for r in rolls(st, *right_counts(src, st), imu, m, car.track_m) if a.t0 <= r["t"] <= a.t1]
             continue
         one = samples(st, imu, m, car.track_m, a.t0, a.t1)
         if len(one) < 20:
@@ -332,7 +378,9 @@ def main(argv=None) -> int:
             return 1
         tracks.append((one, *history(st, None, m, [r["i"] for r in one])))
     if a.rolls:
-        return 0
+        say_rolls(whole)
+        print(verdict(whole))
+        return 0 if any('why' not in r for r in whole) else 1
     rows, q, roll, at = joined(tracks)
     print(f"{len(rows)} samples over {rows[-1]['s']:.1f} m, motor {min(r['q'] for r in rows):+.1f} .. {max(r['q'] for r in rows):+.1f} deg, "
           f"{np.median([r['v'] for r in rows]):.2f} m/s")
