@@ -417,3 +417,12 @@ test("the card says how long the way is, and how short without the heading asked
   assert.ok(lines({ length_m: 3.5, free_m: null }).includes("길 3.50 m"));
   assert.ok(!lines({}).some((l) => l.startsWith("길 "))); // an older client
 });
+
+test("a place the whole map corrected is said, standing and on the way", () => {
+  const loc = { ...LOC, candidates: [], look: { status: "accepted", place_id: null, held_shown: false, moved_m: null, corrected_m: 0.8 } };
+  assert.ok(gotoCard(view({ localize: loc }), {}).lines.includes("위치를 80 cm 고쳤습니다"));
+  const way = view({ localize: loc, goal: goal({ handed: true }), snap: snap(), status: { phase: "driving", remaining_m: 1 } });
+  assert.ok(gotoCard(way, { sent: "g1" }).lines.includes("위치를 80 cm 고쳤습니다"));
+  const not = { ...loc, look: { ...loc.look, corrected_m: null } };
+  assert.ok(!gotoCard(view({ localize: not }), {}).lines.some((l) => l.includes("고쳤습니다")));
+});

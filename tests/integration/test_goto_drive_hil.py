@@ -119,8 +119,9 @@ class Truth:
     """The model's axis log (a plain file it appends to) integrated on the MCU clock, the wheel's own angle."""
 
     def __init__(self, path: Path, wheelbase_m: float, wheel_err: tuple = (1.0, 0.0)) -> None:
-        """``wheel_err`` (scale, 1/m): what the wheels say of the way is out by this much of its length, and of its
-        curvature: the truck really goes so much further, and turns so much more a metre, than they say."""
+        """``wheel_err`` (scale, 1/m[, True]): what the wheels say of the way is out by this much of its length, and of
+        its curvature: the truck really goes so much further, and turns so much more a metre, than they say -- with
+        True the same way back too, so going back and forth does not take it back."""
         from forklift_core.plant.real_vehicle import load_real_vehicle
 
         self.err = wheel_err
@@ -154,8 +155,9 @@ class Truth:
                     t_us, wl, wr, wheel = int(f_[0]), float(f_[5]), float(f_[6]), float(f_[9])
                     v = (wl * self.r[0] + wr * self.r[1]) / 2
                     if self.last is not None:
+                        more = self.err[1] * (-1.0 if len(self.err) > 2 and v < 0.0 else 1.0)
                         self.pose = advance_arc(*self.pose, self.err[0] * v * (t_us - self.last) * 1e-6,
-                                                math.tan(wheel) / self.base + self.err[1])
+                                                math.tan(wheel) / self.base + more)
                     self.last = t_us
                     self.rows += 1
                     self.times.append(int(f_[7]) / 1e9)  # the tick's own CLOCK_MONOTONIC (Codex impl r2 P2-4)
@@ -220,9 +222,9 @@ class TruthFeed:
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
              view: str = "round", friction: str | None = None, swept: bool = False,
              yaw: float | None = None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
-             wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None) -> dict:
+             wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None) -> dict:
     """One run. ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
-    duty of a wheel that falls behind. ``wheel_err``: ``Truth``'s. ``carried``: once the client knows where the truck is
+    duty of a wheel that falls behind. ``wheel_err``: ``Truth``'s. ``roll_m``: goto_page.py's GOTO_PAGE_ROLL_M. ``carried``: once the client knows where the truck is
     it is put down so far from there, before the page clicks. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
@@ -386,7 +388,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                 truth.carry(carried)
             page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
                                      str(page_path), str(goal[0]), str(goal[1]), "none" if yaw is None else str(yaw)],
-                                    env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
+                                    env={**{k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
+                                         **({} if roll_m is None else {"GOTO_PAGE_ROLL_M": str(roll_m)})},
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
                 page_out, _ = page.communicate(timeout=600.0)
@@ -753,6 +756,22 @@ def test_a_truck_put_down_elsewhere_finds_itself_and_drives(run, tmp_path):  # n
     """2026-12-22: the truck moved by hand, its place was looked for only where it had been."""
     a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, carried=(-1.6, -1.4, 0.9))
     _arrived_by_the_truth(a, tmp_path)
+
+
+def test_a_truck_another_program_moved_back_and_forth_goes_on_from_where_it_is(run, tmp_path):  # noqa: F811
+    """The pallet round (lead 2026-12-23): another program holds the lease and rolls 4-14 m to align and insert, on the
+    wheels' count alone; the carry that follows began from a place 0.1 rad and more out, and could end lost."""
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, wheel_err=(1.03, 0.035, True), roll_m=6.0)
+    got = _arrived_by_the_truth(a, tmp_path)
+    roll = a["page"]["roll"]
+    assert roll["way_m"] >= 6.0, roll
+    began = a["client"]["goto"]["goals"][-1]["began_s"]
+    before = [q for q in got["looks"] if q["wall"] < began]
+    ok = [q for q in before if q["status"] == "accepted"]
+    print(json.dumps({"looks": [(q["where"], q["status"], q.get("reason"), q.get("corrected_m")) for q in got["looks"]]}))
+    assert ok[-1]["where"] == "moved" and ok[-1]["wheel"][4] >= 6.0, ok[-1]  # seen before the goal was planned
+    wheels = compose(compose(ok[0]["pose"], _inverse(ok[0]["wheel"][:3])), ok[-1]["wheel"][:3])
+    assert abs(math.remainder(wheels[2] - ok[-1]["pose"][2], math.tau)) >= math.radians(8.0), wheels  # theirs was out
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811

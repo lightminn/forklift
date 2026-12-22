@@ -58,6 +58,9 @@ LOOK_TRIES = 3  # looks from one stand before it counts as refused
 # with no goal, a match this often: while the operator drives, and while the truck stands (it may be carried)
 HAND_MOVING_S, HAND_STANDING_S = 1.0, 2.0
 DOUBT_S = 5.0  # between the looks for a truck that may not be where it is drawn
+# rolled this far since its last standing look by anyone but a goal (the operator's hands, the pallet round's program,
+# whoever holds the lease), the truck is looked for again where it next stands: the next goal plans from a place seen
+ROLLED_M = 1.0
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
 GOAL_STANDS_MAX = 3  # this many stands at the goal that the look then puts outside the promise -- give it back too
 
@@ -347,7 +350,6 @@ class GotoClient:
         self.search = None  # goto.MapSearch: the whole map asked where the truck is
         self.doubt: str | None = None  # why the place driven by may not be the truck's, until a look is accepted
         self.stood_at = None  # (map <- encoders, restarts) of the last accepted look: the encoders' place
-        self.given_up = None  # (map <- encoders, restarts) of its matches put back, until a look is accepted
         self.live_path = 0.0  # the path at the last match taken on the way
         self.report = p.report
         self.report.update(goto={"planner_curvature_inv_m": self.planner.curvature_limit_inv_m,
@@ -803,8 +805,8 @@ class GotoClient:
         return isinstance(rep, dict) and rep.get("t") == "ack"
 
     def by_hand(self, s) -> None:
-        """No goal is driven: the place is corrected all the same while the operator drives, or carries, the truck, so
-        the next goal begins where it is. ``doubt``: why it may be elsewhere, for the loop to stand and look."""
+        """No goal is driven: the place is corrected all the same while the operator or another program drives, or
+        someone carries, the truck -- whoever holds the lease --, so the next goal begins where it is. ``doubt``: why it may be elsewhere, for the loop to stand and look."""
         live = self.live
         if live is None or live.off is not None or not live_wanted(self.args) or self.rivals:
             if live is not None:
@@ -904,11 +906,13 @@ class GotoClient:
                     self.live_stood(st)
                     await self.report_localize()
                     next_look = time.monotonic() + (1.0 if st == "accepted" else 2.0)
-            elif self.live is None:
-                self.start_live()
             else:
-                self.by_hand(s)
-                if self.doubt is not None and not g.get("goal") and self.standing(s) and time.monotonic() >= next_doubt:
+                if self.live is None:
+                    self.start_live()
+                else:
+                    self.by_hand(s)
+                if ((self.doubt is not None or self.belief.path_m >= ROLLED_M) and not g.get("goal")
+                        and self.standing(s) and time.monotonic() >= next_doubt):
                     self.live_stood(await self.look("moved"))
                     await self.report_localize()
                     next_doubt = time.monotonic() + DOUBT_S
