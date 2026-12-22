@@ -117,6 +117,12 @@ def test_the_cut_ends_the_record_at_its_seconds(tmp_path, monkeypatch):
     other = tmp_path / "other.jsonl"
     other.write_text(json.dumps({"t": "header", "survey": {"name": "another"}}) + "\n")
     assert "another survey" in sdb.cut_refusal(played, other, 1.0)
+    played.write_text("".join(json.dumps(x) + "\n" for x in [*whole[:5], {"t": "survey_end", "host_ns": 3_000 * MS}]))
+    assert "neither" in sdb.cut_refusal(played, src, 1.0)  # an end that is not the survey's and says no seconds
+    src.write_text("".join(json.dumps(x) + "\n" for x in whole[:5]))  # a copy that broke off
+    with pytest.raises(SystemExit, match="breaks off"):
+        sdb.main(["--cut", str(src), str(out), "--seconds", "60"])
+    src.write_text("".join(json.dumps(x) + "\n" for x in whole))
     sdb.main(["--cut", str(src), str(out), "--seconds", "60"])  # longer than the record: its own end
     got = [json.loads(x) for x in gzip.decompress(out.read_bytes()).splitlines()]
     assert got == whole[:7]

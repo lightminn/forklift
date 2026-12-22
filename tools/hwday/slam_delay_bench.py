@@ -107,12 +107,11 @@ def cut(record: Path, out: Path, seconds: float) -> int:
                 dst.write(line)
                 return 0
             if end is not None and at is not None and at > end:
-                break
+                dst.write(json.dumps({"t": "survey_end", "host_ns": end, "cut_s": seconds}) + "\n")
+                return 0
             dst.write(line)
-        if end is None:
-            raise SystemExit("the record has no survey_start")
-        dst.write(json.dumps({"t": "survey_end", "host_ns": end, "cut_s": seconds}) + "\n")
-    return 0
+    raise SystemExit(f"{out} is not to be used: the record " +
+                     ("has no survey_start" if end is None else "breaks off before its end and before the seconds asked"))
 
 
 def cut_refusal(record: Path, whole: Path, seconds: float) -> str | None:
@@ -122,7 +121,11 @@ def cut_refusal(record: Path, whole: Path, seconds: float) -> str | None:
         if json.loads(a.readline()) != json.loads(b.readline()):
             return "the part is of another survey than the folder"
         a.seek(max(0, record.stat().st_size - 4096))
-        last = json.loads(a.read().splitlines()[-1])
+        b.seek(max(0, whole.stat().st_size - 262144))
+        end, tail = a.read().splitlines()[-1], b.read().splitlines()
+    last = json.loads(end)
+    if last.get("cut_s") is None and end not in tail:
+        return "the part ends neither at the survey's own end nor at a cut's"
     if last.get("cut_s") is not None and last["cut_s"] < seconds:
         return f"the part was cut for {last['cut_s']:g} s, {seconds:g} s are asked"
     return None
@@ -223,6 +226,8 @@ def play(inputs, sock, *, map_id, start_rear, settings, seconds: float, kept=Non
         rec = clk()
         if rec >= end_ns and slam._pump != no_more:  # noqa: SLF001 -- what is out is waited for, nothing more is sent
             slam._pump = no_more  # noqa: SLF001
+            if slam.link.retract("scan"):  # not one byte of it went before the end
+                break
         while nxt < len(entries) and entries[nxt][1] <= track.sec(rec):
             history.append(entries[nxt])
             slam.odom_step(entries[nxt])
