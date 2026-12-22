@@ -194,12 +194,12 @@ def main():
     if a.teach:
         ap.error("--teach goes with --ask")
     a.setup = pl.setup(a.repo)
-    os.nice(10)  # the console and the leg go first
+    os.nice(pl.NICE)  # the console and the leg go first
     a.out.mkdir(parents=True, exist_ok=True)
     rec = a.rec / time.strftime("%Y%m%d_%H%M%S")
     rec.mkdir(parents=True)
-    with ProcessPoolExecutor(4, initializer=signal.signal, initargs=(signal.SIGINT, signal.SIG_IGN)) as pool:
-        list(pool.map(math.sqrt, range(4)))  # before the camera's threads
+    with ProcessPoolExecutor(pl.WORKERS, initializer=signal.signal, initargs=(signal.SIGINT, signal.SIG_IGN)) as pool:
+        list(pool.map(math.sqrt, range(pl.WORKERS)))  # before the camera's threads
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # also when a shell started it in the background
             signal.signal(sig, stop)
         pipe, dev, _keep = stream(a)
