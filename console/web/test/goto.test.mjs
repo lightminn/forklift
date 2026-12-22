@@ -310,7 +310,7 @@ test("while a pallet is being marked the goal card asks for no spot", () => {
 async function page(run) {
   const els = {};
   const element = () => ({ dataset: {}, textContent: "", hidden: false, attrs: {}, on: {}, addEventListener(t, f) { this.on[t] = f; },
-    setAttribute(name, v) { this.attrs[name] = v; } });
+    setAttribute(name, v) { this.attrs[name] = v; }, rect: { left: 0, top: 0 }, getBoundingClientRect() { return this.rect; } });
   const [kept, sentReqs, logs] = [globalThis.document, [], []];
   globalThis.document = { getElementById: (id) => (els[id] ??= element()), addEventListener() {} };
   mock.timers.enable({ apis: ["setInterval"] });
@@ -434,6 +434,34 @@ test("the spot pressed stays the spot when the map moves under a held finger", a
     ui.pointer.up({ x: 200, y: 90 }, W, H, { cancelled: false });
     ui.render();
     assert.equal(els["goto-mark-args"].textContent, "--pallet 0.00 0.00 90.0");
+  });
+});
+
+test("the map moved on the page during the drag (a warning of the truck's above it) turns nothing", async () => {
+  await page(({ els, ui, click }) => {
+    click("goto-markmode");
+    ui.pointer.down({ x: 200, y: 150 }, W, H);
+    els.map.rect = { left: 0, top: 30 }; // the map 30 px lower: the finger's spot on it is 30 px higher
+    ui.pointer.move({ x: 230, y: 120 }, W, H);
+    ui.pointer.up({ x: 260, y: 120 }, W, H, { cancelled: false });
+    ui.render();
+    assert.equal(els["goto-mark-args"].textContent, "--pallet 0.00 0.00 0.0");
+  });
+});
+
+test("another map under a held finger: the pallet dragged on the first is not drawn on it, nor marked when let go", async () => {
+  await page(({ els, m, ui, click }) => {
+    click("goto-markmode");
+    ui.pointer.down({ x: 200, y: 150 }, W, H);
+    ui.pointer.move({ x: 260, y: 150 }, W, H);
+    assert.ok(ui.drawing().pallet.box);
+    m.session.state = { goto: view({ map_id: "other" }) };
+    assert.equal(ui.drawing().pallet, null);
+    m.session.state = { goto: view() }; // and back: the press stays lost
+    assert.equal(ui.drawing().pallet, null);
+    assert.equal(ui.pointer.up({ x: 260, y: 150 }, W, H, { cancelled: false }), true); // still the mark's own press: no click on the map
+    ui.render();
+    assert.equal(els["goto-mark-args"].textContent, "");
   });
 });
 

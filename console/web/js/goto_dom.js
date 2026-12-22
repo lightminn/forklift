@@ -10,7 +10,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 // mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
 export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
   const s = { pick: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null };
-  // [팔레트 찍기]: on (the map's presses mark), the press under way {at, xy, mapId, pallet}, the pallet marked {pallet, mapId},
+  // [팔레트 찍기]: on (the map's presses mark), the press under way {from, xy, mapId, pallet, lost}, the pallet marked {pallet, mapId},
   // the last press let go without a drag. The mark stays through goals, STOP and a new session until [팔레트 지우기], a new
   // mark or another map.
   const k = { on: false, press: null, mark: null, short: false };
@@ -31,7 +31,12 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     }
     return k.mark;
   };
-  const palletDrawn = () => (k.press ? k.press.pallet : mark()?.pallet ?? null); // on the map: the one being dragged first
+  // the press under way is good on the map it began on only, checked at every frame too: a held finger sends no event
+  const pressing = () => {
+    if (k.press && (!k.on || k.press.mapId !== mapId() || !mapShown())) k.press.lost = true;
+    return Boolean(k.press && !k.press.lost);
+  };
+  const palletDrawn = () => (pressing() ? k.press.pallet : mark()?.pallet ?? null); // on the map: the one being dragged first
   const card = () => gotoCard(g(), { hasLease: m.session.hasLease, pick: pick(), sent: sent(), pending: s.pending, marking: k.on });
 
   function go() {
@@ -106,24 +111,28 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   // ------------------------------------------------------------ the map: a press picks, a drag sets the heading
   const picking = () => Boolean(g() && s.picking && pickOpen(g()) && mapShown());
   // a pallet's press: kept to the map it began on, taken only when it was dragged; a cancelled one leaves the last mark.
-  // The card stays as it was until it is let go: on a narrow page the map is below the card and would move under the finger.
+  // On a narrow page the map is below the cards and moves when one grows: this one stays as it was until the press is let
+  // go, and the drag is measured on the window, not on the canvas (the truck's own warnings come at any time).
+  const onWindow = ({ x, y }) => {
+    const rc = $("map").getBoundingClientRect();
+    return { x: x + rc.left, y: y + rc.top };
+  };
   const marking = {
     down(at, w, h) {
       const p = pickFromGesture(m.view, w, h, at, at);
       if (!p) return false;
-      k.press = { at, xy: p.xy, mapId: mapId(), pallet: null };
+      k.press = { from: onWindow(at), xy: p.xy, mapId: mapId(), pallet: null, lost: false };
       return true;
     },
     move(at) {
-      if (!k.on || k.press.mapId !== mapId() || !mapShown()) k.press = null;
-      else k.press.pallet = palletFromGesture(k.press.xy, k.press.at, at);
+      if (pressing()) k.press.pallet = palletFromGesture(k.press.xy, k.press.from, onWindow(at));
       return true;
     },
     up(at, { cancelled }) {
       if (at && !cancelled) marking.move(at);
       const p = k.press;
       k.press = null;
-      if (cancelled || !p?.pallet) return true;
+      if (cancelled || p.lost || !p.pallet) return true;
       k.short = p.pallet[2] === null;
       if (!k.short) k.mark = { pallet: p.pallet, mapId: p.mapId };
       return true;

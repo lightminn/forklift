@@ -33,6 +33,6 @@
 
 - **조종권**: `lease_id` 를 싣지 않는다. 화면은 보내기 전에 `lease_release` 를 한다. `pallet_go.py` 가 조종권을 스스로 받기 때문이고, 누가 쥐고 있으면 허브가 `lease_held_by_another` 로 답한다.
 - **허브가 할 일**: 원격조종 모드의 지도 이동(`variant.kind == "drive"`)일 때만 받는다. 모드를 바꾸지 않고 콘솔 자식 옆에 `pallet_go.py go --pallet X Y YAW --until U --lift-cm N --port <허브 포트>` 를 띄운다. 인자는 목록으로 넘긴다(셸 없음). 한 번에 하나이고, 도는 동안 모드 바꾸기·굽기·지도 만들기는 거부한다.
-- **미리 있어야 하는 것**: `pallet_cam.py` 가 떠 있고 콘솔은 `--camera off` 다. 없으면 `pallet_go.py` 가 스스로 끝낸다.
+- **미리 있어야 하는 것**: `pallet_cam.py` 가 떠 있고 콘솔은 `--camera off` 다. `pallet_go.py` 는 `pallet_cam.py` 의 최근 그림(5 s 안)이 없으면 스스로 끝내지만, 콘솔의 `--camera off` 는 확인하지 않는다.
 - **답과 진행**: 답은 `hub_reply{request_id, ok, why}`. 거부 이유는 위의 것과 `not_drive_mode`, `pallet_go_running`, `invalid`. 진행은 `hub_status` 에 `pallet_go: {job_id, state: "running"|"ended", pallet, map_id, until, started, tail, exit}` 로 싣는다. `exit` 0 은 `until` 까지 갔다는 뜻이다.
 - **멈추기**: 차를 세우는 것은 지금처럼 STOP 이다(`pallet_go.py` 는 STOP 을 보면 끝난다). `{"t": "pallet_go_cancel", "job_id": …}` 은 SIGINT 를 보낸다. 화면이 닫히거나 허브 연결이 끊겨도 일은 계속되므로, 옆에서 STOP 을 쥔 사람이 있어야 한다.
