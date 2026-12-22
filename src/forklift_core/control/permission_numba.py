@@ -86,6 +86,78 @@ def _cells(ox, oy, res, nx, ny, x, y, c, s, margin, direction, p_front, p_rear, 
 
 
 @njit(cache=True, nogil=True)
+def _all_free(state, free_stamp, done, ox, oy, res, x, y, c, s, margin, direction, p_front, p_rear, p_hw, p_lat, p_lon,
+              has_own, oi0, oj0, whole_box, pid_box, pts, pstart, pcount, own_pose_given, oldest):
+    """(True, the oldest evidence) when every cell this check adds to the ``done`` ones is FREE, or is the outline's own:
+    ``_cells``' tests and the walk's, a cell once found free or wholly own never looked at again (its stamp is in
+    ``oldest``). (False, ``oldest`` as given) for anything else -- the walk then does the whole check itself."""
+    nx, ny = state.shape
+    half = res / 2
+    lowest = oldest
+    nparts = len(p_front)
+    for p in range(nparts):
+        front = p_front[p] + (margin if direction >= 0 else 0.0)
+        rear = p_rear[p] + (margin if direction <= 0 else 0.0)
+        offset = (front - rear) / 2 + p_lon[p]
+        cx = x + offset * c - p_lat[p] * s
+        cy = y + offset * s + p_lat[p] * c
+        hl = (front + rear) / 2
+        hw = p_hw[p] + margin
+        ex = abs(c) * hl + abs(s) * hw
+        ey = abs(s) * hl + abs(c) * hw
+        i0 = int(math.floor((cx - ex - ox) / res)) - 1
+        i1 = int(math.ceil((cx + ex - ox) / res)) + 1
+        j0 = int(math.floor((cy - ey - oy) / res)) - 1
+        j1 = int(math.ceil((cy + ey - oy) / res)) + 1
+        if i0 < 0 or j0 < 0 or i1 > nx or j1 > ny:
+            return False, oldest  # near the grid's edge
+        proj = half * (abs(c) + abs(s))
+        exh, eyh, hlp, hwp = ex + half, ey + half, hl + proj, hw + proj
+        for i in range(i0, i1):
+            dx = ox + (i + 0.5) * res - cx
+            if not abs(dx) <= exh:
+                continue
+            for j in range(j0, j1):
+                if done[i, j]:
+                    continue
+                dy = oy + (j + 0.5) * res - cy
+                if not ((abs(dy) <= eyh) and (abs(dx * c + dy * s) <= hlp) and (abs(-dx * s + dy * c) <= hwp)):
+                    continue
+                if has_own:
+                    bi, bj = i - oi0, j - oj0
+                    inbox = 0 <= bi < whole_box.shape[0] and 0 <= bj < whole_box.shape[1]
+                    if inbox and whole_box[bi, bj]:
+                        done[i, j] = True
+                        continue
+                    pid = pid_box[bi, bj] if inbox else -1
+                    if pid >= 0 and own_pose_given:
+                        reach = False
+                        for m in range(pstart[pid], pstart[pid] + pcount[pid]):
+                            dxp = pts[m, 0] - x
+                            dyp = pts[m, 1] - y
+                            u = dxp * c + dyp * s
+                            v = -dxp * s + dyp * c
+                            for q in range(nparts):
+                                f = p_front[q] + (margin if direction >= 0 else 0.0)
+                                r = p_rear[q] + (margin if direction <= 0 else 0.0)
+                                w = u - p_lon[q]
+                                if (w >= -r) and (w <= f) and (abs(v - p_lat[q]) <= p_hw[q] + margin):
+                                    reach = True
+                                    break
+                            if reach:
+                                break
+                        if not reach:
+                            continue
+                value = free_stamp[i, j]
+                if state[i, j] != FREE or value == 0.0 or math.isnan(value):
+                    return False, oldest
+                done[i, j] = True
+                if value < lowest:
+                    lowest = value
+    return True, lowest
+
+
+@njit(cache=True, nogil=True)
 def walk(state, free_stamp, ox, oy, res, xs, ys, cs, ss, svals, margins, direction, unknown_passes,
          p_front, p_rear, p_hw, p_lat, p_lon, has_own, oi0, oj0, whole_box, pid_box, pts, pstart, pcount,
          own_pose_given, band):
@@ -95,8 +167,17 @@ def walk(state, free_stamp, ox, oy, res, xs, ys, cs, ss, svals, margins, directi
     first_unknown = np.nan
     blocked_cells = np.empty((0, 2), dtype=np.int64)
     nparts = len(p_front)
+    done = np.zeros((nx, ny), dtype=np.bool_)  # free cells whose stamp is in ``oldest``, and the outline's own
     for k in range(len(xs)):
         x, y, c, s, sv, margin = xs[k], ys[k], cs[k], ss[k], svals[k], margins[k]
+        free, lowest = _all_free(state, free_stamp, done, ox, oy, res, x, y, c, s, margin, direction, p_front, p_rear,
+                                 p_hw, p_lat, p_lon, has_own, oi0, oj0, whole_box, pid_box, pts, pstart, pcount,
+                                 own_pose_given, oldest)
+        oldest = lowest
+        if free:
+            if math.isnan(first_unknown):
+                verified = sv
+            continue
         cells, outside, big = _cells(ox, oy, res, nx, ny, x, y, c, s, margin, direction,
                                      p_front, p_rear, p_hw, p_lat, p_lon)
         if big:

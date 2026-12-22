@@ -317,3 +317,144 @@ def test_a_drive_maps_cells_are_its_own_and_do_not_change():
     assert m.data[5, 5] == 0
     with pytest.raises(ValueError):
         m.data[5, 5] = 100
+
+
+def _look_from(dmap, pose, mount=(0.21, 0.0, 0.0)):
+    """A 720-beam scan of the map's walls from a rear pose, as a look's scans."""
+    walls = dmap.wall_points()
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    lx, ly = pose[0] + c * mount[0], pose[1] + s * mount[0]
+    a = np.arctan2(walls[:, 1] - ly, walls[:, 0] - lx) - pose[2]
+    beam = np.floor(np.remainder(a + math.pi, 2 * math.pi) / (2 * math.pi) * 720).astype(int) % 720
+    r = np.full(720, np.nan)
+    d = np.hypot(walls[:, 0] - lx, walls[:, 1] - ly)
+    for i in np.argsort(-d):
+        r[beam[i]] = d[i]
+    return [(r, -math.pi + math.pi / 720, 2 * math.pi / 720, (0.0, 0.0, 0.0))]
+
+
+def _matcher(dmap):
+    from forklift_core.survey.standing_match import (
+        StandingMatchConfig,
+        StandingMatcher,
+    )
+
+    m = StandingMatcher(FP, (0.21, 0.0, 0.0), StandingMatchConfig(range_max_m=14.0, agree_m=0.06, max_iterations=80))
+    m.preset(dmap.wall_points())
+    return m
+
+
+@pytest.mark.parametrize("off", [(0.0, 0.0, 0.0), (0.7, 0.0, 20.0), (-0.5, 0.6, -20.0), (0.3, -0.8, 12.0)])
+def test_a_place_the_operator_shows_roughly_finds_the_truck_round_it(off):
+    """D8: the press is up to 0.8 m and the drag up to 20 deg off; the look alone from there is refused, the search
+    round it holds at the truck."""
+    dmap = room(wall_at=(2.5, 3.0, 1.0, 1.6))
+    truth, m = (1.0, 0.3, 0.4), _matcher(dmap)
+    scans = _look_from(dmap, truth)
+    shown = (truth[0] + off[0], truth[1] + off[1], truth[2] + math.radians(off[2]))
+    got = goto.localize_shown(m, dmap, shown, scans=scans, driven_m=7.5)
+    assert got.seed == "shown" and got.rivals == []
+    assert math.dist(got.result.rear[:2], truth[:2]) < 0.05 and abs(got.result.rear[2] - truth[2]) < math.radians(1.0)
+    assert m.driven_at_accept == 0.0 and m.counts["accepted"] == 0  # committed by the caller only
+    m.commit(got.result)
+    assert m.driven_at_accept == 7.5  # the path really driven, not the seed's bound
+    if any(off):
+        assert m.look(shown, scans, 0.0, commit=False).status == "refused"
+
+
+def test_a_place_shown_where_the_truck_is_not_holds_nothing():
+    dmap = room(wall_at=(2.5, 3.0, 1.0, 1.6))
+    got = goto.localize_shown(_matcher(dmap), dmap, (5.0, -1.0, 2.0), scans=_look_from(dmap, (1.0, 0.3, 0.4)), driven_m=0.0)
+    assert got.result is None and got.seed is None
+    assert goto.seeds_round(dmap, np.zeros((3, 2)), (0.0, 0.0, 0.0)) == []
+    assert goto.seeds_round(dmap, _matcher(dmap).look_points(_look_from(dmap, (1.0, 0.3, 0.4))), (90.0, 0.0, 0.0)) == []
+
+
+def test_round_a_shown_place_the_best_fit_is_held_and_a_rival_fits_as_well(monkeypatch):
+    from types import SimpleNamespace
+
+    from forklift_core.survey.standing_match import LookMatch
+
+    fits = {0.0: ("accepted", 0.70), 1.0: ("accepted", 1.0), 2.0: ("accepted", 0.95), 3.0: ("refused", 1.0)}
+    m = SimpleNamespace(driven_at_accept=2.0, look_points=lambda scans: None, look=lambda p, scans, d, commit: LookMatch(
+        fits[p[0]][0], "ok", p, (0.0, 0.0, 0.0), {"inlier_fraction": fits[p[0]][1]}))
+    monkeypatch.setattr(goto, "seeds_round", lambda *a: [(x, 0.0, 0.0) for x in fits])
+    def rear(*no):
+        got = goto.localize_shown(m, None, (0.0, 0.0, 0.0), scans=[], driven_m=5.0, barred=lambda p: p[0] in no)
+        assert got.result.driven_m == 5.0
+        return got.result.rear[0], [q[0] for q in got.rivals]
+
+    assert rear() == (1.0, [2.0])
+    assert rear(1.0) == (2.0, [])  # a place the operator denied gives way to another that fits
+    assert rear(1.0, 2.0) == (0.0, [])
+    assert rear(0.0, 1.0, 2.0) == (1.0, [2.0])  # nothing else fits there: the caller says so
+
+
+def test_a_barred_place_is_tried_and_neither_held_nor_a_rival():
+    dmap, truth = room(wall_at=(2.5, 3.0, 1.0, 1.6)), (1.0, 0.3, 0.4)
+    m, scans = _matcher(dmap), _look_from(dmap, truth)
+    got = goto.localize(m, [("a", truth)], scans=scans, driven_m=0.0, commit=False, barred=lambda p: True)
+    assert got.result is None and got.tried[0][1].status == "accepted"
+    assert goto.localize(m, [("a", truth)], scans=scans, driven_m=0.0, commit=False, barred=lambda p: False).seed == "a"
+
+
+@pytest.mark.parametrize("yaw", [0.0, math.radians(3.3), math.radians(-60.0)])
+@pytest.mark.parametrize("ahead", [1.0, 2.0, 3.0, -1.0, -2.0])
+def test_a_plain_click_straight_ahead_or_behind_is_driven_straight(yaw, ahead):
+    """The map's 45 deg headings sent a truck 3.3 deg off them 3.85 m forward and 1.97 m back for a spot 2 m ahead."""
+    s = goto.snap_goal(room(w=12.0, h=12.0), FP, PLANNER, (4.5, 0.0, yaw),
+                       (4.5 + ahead * math.cos(yaw), ahead * math.sin(yaw)), None)
+    assert s.reason == "as_clicked" and s.pose[2] == pytest.approx(yaw, abs=1e-6)
+    assert goto.gear_changes(s.plan) == 0 and s.plan.length_m == pytest.approx(abs(ahead), abs=0.02)
+
+
+@pytest.mark.parametrize(("x", "y"), [(3.0, 0.4), (3.0, -0.4), (2.0, 1.0), (-3.0, 0.4), (-2.0, -1.0)])
+def test_the_easy_heading_is_the_one_an_arc_arrives_with(x, y):
+    yaw = math.radians(20.0)
+    c, s = math.cos(yaw), math.sin(yaw)
+    h = goto.easy_heading((1.0, -1.0, yaw), 1.0 + c * x - s * y, -1.0 + s * x + c * y, 0.5)
+    k = 2.0 * y / (x * x + y * y)  # the circle through both, the truck's own heading its tangent
+    assert (math.sin(h - yaw) / k, (1.0 - math.cos(h - yaw)) / k) == pytest.approx((x, y), abs=1e-9)
+    assert abs(h - yaw) < math.pi / 2
+
+
+def test_a_spot_inside_the_tightest_circle_has_no_easy_heading():
+    assert goto.easy_heading((0.0, 0.0, 0.0), 0.0, 1.0, 0.5) is None
+    assert goto.easy_heading((0.0, 0.0, 0.0), 0.0, 0.0, 0.5) is None
+
+
+def test_of_the_paths_that_change_gears_the_shortest_is_taken_and_a_dragged_heading_stands():
+    from types import SimpleNamespace
+
+    lengths = iter([9.0, 4.0, 6.0, 5.0, 1.0])
+    seen = []
+
+    def plan(a, b, *_args, **_kw):
+        seen.append(b)
+        return SimpleNamespace(success=True, status="success", length_m=next(lengths), directions=(1, 1, -1))
+
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 1.0), None, plan=plan)
+    assert s.plan.length_m == 4.0 and s.tried == len(seen) == goto.SNAP_COMPARE and s.reason == "as_clicked"
+    seen.clear()
+    lengths = iter([9.0, 4.0])
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 1.0), 0.3, plan=plan)
+    assert s.plan.length_m == 9.0 and len(seen) == 1 and s.pose[2] == pytest.approx(0.3)
+
+
+def test_the_other_paths_of_the_same_ring_are_compared_past_a_farther_ring():
+    """Codex 2026-12-22: the rings come 0.5, 0.6, 0.6, 0.5 m; 11.0 m with two gear changes was taken over 5.8 m."""
+    from dataclasses import replace
+
+    planner = replace(PLANNER, curvature_limit_inv_m=0.38, yaw_resolution_rad=math.radians(5.0))
+    s = goto.snap_goal(room(), FP, planner, (0.0, 0.0, math.radians(150.0)), (4.0, 2.95), None)
+    assert s.moved_m == pytest.approx(0.5, abs=0.01) and s.plan.length_m < 7.0 and goto.gear_changes(s.plan) == 0
+
+
+def test_a_click_straight_to_the_side_has_a_heading_too():
+    """Codex 2026-12-22: with the spot exactly beside the truck the arc's formula divided by zero."""
+    for y in (7.0, -7.0):
+        h = goto.easy_heading((3.0, 0.0, 0.0), 3.0, y, 0.3)
+        assert abs(math.cos(h) + 1.0) < 1e-9  # half round the circle: facing the other way
+    back = goto.easy_heading((0.0, 0.0, 0.0), -3.0, 0.3, 0.3)
+    assert math.sin(back) == pytest.approx(math.sin(2.0 * math.atan(-0.1)))  # reversing: as before
+    assert math.cos(back) > 0.9

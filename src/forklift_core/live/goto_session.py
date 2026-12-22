@@ -11,6 +11,9 @@ session keeps what the page and the client tell each other, and decides the few 
 - **the watch**: the page that pressed [이동] sends ``goto_watch`` every 0.25 s; while the truck is handed over (or
   about to be), 1 s without it, or that page's connection gone, is a STOP;
 - **the end**: a STOP ends the goal (the arbiter takes the goto lease away), the client's lease given back ends it;
+- **where the truck is, from the operator** (``goto_place``, plan D8): a place shown on the map while the client has
+  not found the truck, or the choice between the places its look fits; the client works it in and reports. While it
+  names more than one place the truck is not handed over;
 - **strict**: True while the goto client holds the lease -- the bridge's permit policy follows it (plan D6).
 """
 
@@ -20,9 +23,13 @@ import hmac
 import math
 from dataclasses import dataclass
 
+from forklift_core.live import stop_why
+
 WATCH_LOST_S = 1.0  # plan D5: the pressing page's goto_watch older than this stops the truck
 SNAP_CONFIRM_M = 0.5  # plan D4: a goal moved farther than this needs a second press
 PATH_POINTS_MAX = 400  # the client's path in the state, at most this many points
+CANDIDATES_MAX = 8
+CHOICE_M, CHOICE_RAD = 0.3, math.radians(10.0)  # a choice names one of the places the client reported, this near
 LOCALIZE_STATUSES = ("none", "accepted", "refused", "lost")
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
 
@@ -37,6 +44,16 @@ def _pose(v, n=3):
     return None
 
 
+def _look(v) -> dict | None:
+    """The client's last standing look, for the page's words: ``status`` (the look's own), ``reason``, ``place_id`` (the
+    shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there)."""
+    if not isinstance(v, dict) or not isinstance(v.get("status"), str):
+        return None
+    text = {k: v[k] if isinstance(v.get(k), str) else None for k in ("reason", "place_id")}
+    return {"status": v["status"], **text, "held_shown": v.get("held_shown") is True,
+            "moved_m": float(v["moved_m"]) if _finite(v.get("moved_m")) else None}
+
+
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
                "stamp_s": None, "ambiguous": None}
 FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information", "shift_m", "turn_rad",
@@ -46,7 +63,7 @@ FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information"
 def _fix(v) -> dict | None:
     """A goto_status ``fix`` (plan (a) 2.4): {look_id, status accepted|refused, corr [x, y, yaw], restarts, driven_m,
     stamp_s (the look's wheel state), ambiguous (it holds at another place of the map too) -- accepted only}; None when malformed. ``stats``, the match's own numbers, is
-    kept for the record (the real truck's looks gather there; nothing decides on it)."""
+    kept for the record (the real truck's looks gather there; nothing decides on it). ``moving``: matched on the way."""
     if not isinstance(v, dict) or not (isinstance(v.get("look_id"), str) and 0 < len(v["look_id"]) <= 32):
         return None
     stats = v.get("stats")
@@ -59,7 +76,8 @@ def _fix(v) -> dict | None:
             or not (rs is None or _finite(rs)) or not isinstance(v.get("ambiguous"), bool)):
         return None
     return {"look_id": v["look_id"], "status": "accepted", "corr": corr, "restarts": rs, "driven_m": float(dm),
-            "stamp_s": float(st), "ambiguous": v["ambiguous"], "stats": stats}
+            "stamp_s": float(st), "ambiguous": v["ambiguous"], "stats": stats,
+            **({"moving": True} if v.get("moving") is True else {})}
 
 
 @dataclass
@@ -85,6 +103,7 @@ class GotoSession:
         self.child_conn: str | None = None  # ... and its connection (a new connection of that id must show the token)
         self.used_ids: set[str] = set()  # a goal id is used once (a confirm names the goal it confirms, Codex BC r1)
         self.localize: dict | None = None
+        self.place: dict | None = None  # the operator's word on where the truck is, {place_id, pose, choose}, until answered
         self.snap: dict | None = None
         self.goal: Goal | None = None
         self.status: dict | None = None
@@ -121,7 +140,19 @@ class GotoSession:
             return False
         if arbiter is not None and not self.child_here(arbiter):
             return False  # the goto client gone: nobody would take the truck (Codex BC r2 P1-9)
+        if self.undecided() or self.place is not None:
+            return False  # the look fits more than one place, or the operator's word on it is not worked in yet (D8)
         return bool((g.confirmed and g.confirmed_pose == s["pose"]) or not s.get("confirm"))
+
+    def undecided(self) -> bool:
+        return bool((self.localize or {}).get("candidates"))
+
+    def disputed(self) -> bool:
+        """The client found the truck away from where the operator showed it: their word is taken again."""
+        loc = self.localize or {}
+        look = loc.get("look") or {}
+        return (loc.get("status") == "accepted" and look.get("status") == "accepted"
+                and look.get("place_id") is not None and not look["held_shown"])
 
     def child_here(self, arbiter) -> bool:
         return (self.child is not None and self.child in arbiter.clients
@@ -131,6 +162,8 @@ class GotoSession:
     def request(self, kind: str, msg: dict, now_mono: float, client_id: str, arbiter) -> tuple:
         if kind == "goto_set":
             return self._set(msg, now_mono, client_id, arbiter)
+        if kind == "goto_place":
+            return self._place(msg, now_mono, arbiter)
         if not self._is_child(msg):
             return "not_goto_client", {}
         if kind == "goto_localize":
@@ -166,11 +199,42 @@ class GotoSession:
             return None, {"goto": self.view()}
         if gid in self.used_ids:
             return "goal_id_used", {}
+        if self.undecided():
+            return "place_undecided", {}
+        if self.place is not None:
+            return "place_pending", {}
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn,
                          stops_at_set=arbiter.stops, watch_mono=now_mono)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw})
+        return None, {"goto": self.view()}
+
+    def _place(self, msg, now_mono, arbiter):
+        """The operator shows where the truck stands: a place of their own while the client has not found it (or found
+        it elsewhere than they showed, or none of the places it named is right: ``denies`` -- it is not where the
+        client says now), or -- ``choose`` -- one of those places."""
+        pid, pose = msg.get("place_id"), _pose(msg.get("pose"))
+        if not (isinstance(pid, str) and 0 < len(pid) <= 64) or pid in self.used_ids or pose is None:
+            return "invalid", {}
+        if arbiter.lease_handoff == "goto" or arbiter.handoff == "goto":
+            return "goto_running", {}
+        if not self.child_here(arbiter):
+            return "no_goto_client", {}
+        loc, choose = self.localize or {}, msg.get("choose") is True
+        if choose and not any(math.hypot(pose[0] - c[0], pose[1] - c[1]) <= CHOICE_M
+                              and abs(math.remainder(pose[2] - c[2], 2 * math.pi)) <= CHOICE_RAD
+                              for c in loc.get("candidates") or ()):
+            return "stale_place", {}
+        known = loc.get("status") == "accepted"
+        if not choose and known and not self.undecided() and not self.disputed():
+            return "place_known", {}
+        self.used_ids.add(pid)
+        self.place = {"place_id": pid, "pose": pose, "choose": choose, "denies": known and not choose}
+        if self.goal is not None:
+            # asked for from where the truck was thought to be: [이동] again, so no press on the map starts the truck
+            self._end(now_mono, "stopped", "place_changed")
+        self.events.append({"t": now_mono, "event": "place", **self.place})
         return None, {"goto": self.view()}
 
     def _localize(self, msg):
@@ -179,7 +243,10 @@ class GotoSession:
             return "invalid", {}
         self.localize = {"status": st, "pose": _pose(msg.get("pose")), "in_zone": msg.get("in_zone") is True,
                          "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
-                         "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None}
+                         "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None,
+                         "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates"))}
+        if self.place is not None and st == "accepted" and msg.get("taken") == self.place["place_id"]:
+            self.place = None  # answered: the client worked it in and knows where the truck is
         snap = msg.get("snap")
         if isinstance(snap, dict) and self.goal is not None and snap.get("goal_id") == self.goal.goal_id:
             moved = snap.get("moved_m")
@@ -187,10 +254,20 @@ class GotoSession:
                          "moved_m": float(moved) if _finite(moved) else None,
                          "reason": snap.get("reason") if isinstance(snap.get("reason"), str) else None,
                          "confirm": bool(_finite(moved) and float(moved) > SNAP_CONFIRM_M),
-                         "path": self._path(snap.get("path"))}
+                         "path": self._path(snap.get("path")),
+                         # the way's length, and what it would be with no heading asked (a dragged one only)
+                         **{k: float(snap[k]) if _finite(snap.get(k)) else None for k in ("length_m", "free_m")}}
             if self.goal.confirmed and self.goal.confirmed_pose != self.snap["pose"]:
                 self.goal.confirmed, self.goal.confirmed_pose = False, None  # another spot: press again (r2 P1-2)
         return None, {}
+
+    @staticmethod
+    def _candidates(status, v) -> list:
+        """The places an accepted look fits, the client's own first; [] unless there are two at least."""
+        if status != "accepted" or not isinstance(v, list):
+            return []
+        out = [p for p in (_pose(p) for p in v[:CANDIDATES_MAX]) if p is not None]
+        return out if len(out) > 1 else []
 
     @staticmethod
     def _path(v):
@@ -256,7 +333,8 @@ class GotoSession:
 
     def _end(self, now_mono, how, why) -> None:
         g = self.goal
-        self.ended = {"goal_id": g.goal_id, "end": how, "reason": why,
+        words = None if how != "stopped" or not why else stop_why.stop_text(why)
+        self.ended = {"goal_id": g.goal_id, "end": how, "reason": why, "why": None if words == why else words,
                       "error_m": (self.status or {}).get("error_m"),
                       "warning": (self.status or {}).get("warning")}  # "short": arrived inside the promise, held short
         self.events.append({"t": now_mono, "event": "goal_end", **self.ended})
@@ -272,10 +350,11 @@ class GotoSession:
         g = self.goal
         child = self.child is not None if arbiter is None else self.child_here(arbiter)
         return {"map_id": self.map_id, "zone": self.zone, "child": child,
-                "localize": self.localize, "snap": self.snap, "status": self.status, "ended": self.ended,
+                "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw,
                                                  "confirmed": g.confirmed, "handed": g.handed},
                 "wheels_ok": bool(self.wheels_ok()),
                 "ready": child and self.localize is not None and self.localize.get("status") == "accepted"
-                and self.localize.get("in_zone") is True and bool(self.wheels_ok()),
+                and self.localize.get("in_zone") is True and bool(self.wheels_ok()) and not self.undecided()
+                and self.place is None,
                 "handoff_ok": self.handoff_ok(None, arbiter)}

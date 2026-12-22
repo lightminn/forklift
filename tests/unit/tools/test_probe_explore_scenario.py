@@ -211,6 +211,9 @@ class FakeVehicle:
         self.command = (float(speed), float(curvature)) if deadman else (0.0, 0.0)
         self.commands.append((len(self.path), self.command))
 
+    def event(self, kind, **fields):
+        self.report.setdefault("events", []).append({"event": kind, **fields})
+
     def standing(self, s):
         return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
 
@@ -554,7 +557,7 @@ class LooseVehicle(HandoffVehicle):
 
 
 def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0,
-             explore_pose=None, handoff=True, boxes=HANDOFF_ROOM, vehicle=HandoffVehicle, **kw):
+             time_s=1e6, explore_pose=None, handoff=True, boxes=HANDOFF_ROOM, vehicle=HandoffVehicle, **kw):
     room = Room(*explore_scenes.ROOM_SITE, boxes=boxes)
     clock = Clock()
     v = vehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale, **kw)
@@ -571,7 +574,7 @@ def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE
 
     monkeypatch.setattr(lcp.asyncio, "sleep", sleep)
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
-                           explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=path_m, tour_cruise_mps=0.30,
+                           explore_clearance_m=0.10, explore_time_s=time_s, explore_path_m=path_m, tour_cruise_mps=0.30,
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=False, explore_pose=explore_pose,
                            explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=handoff,
                            explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6,
@@ -768,8 +771,11 @@ def test_the_t_reference_takes_the_operators_odometry_error_to_m3_out(monkeypatc
     room, v = _handoff(monkeypatch, script)  # the real truck's default (lead decision 2026-12-13): the match
     rep = v.report["explore"]
     assert rep["pose_frame"] == "match" and rep["t_reference"]["status"] == "first"
+    hand, = rep["hand_looks"]  # M3, while the operator still held the truck: the error is out before the handover
+    assert hand["status"] == "accepted" and hand["shift_m"] == pytest.approx(0.25, abs=0.03)
+    assert math.dist(rep["handover_site"][:2], (4.0, 0.0)) < 0.03
     first = next(look["match"] for look in rep["looks"] if look.get("match"))
-    assert first["status"] == "accepted" and math.hypot(*first["correction"][:2]) == pytest.approx(0.25, abs=0.03)
+    assert first["status"] == "accepted" and math.hypot(*first["correction"][:2]) < 0.03
     assert rep["position"]["uncertain"] is False and v.said[-1] == rep["position"]
     assert rep["end"] in ("complete", "partial"), (rep["end"], rep.get("events", [])[-4:])
     x, y, _ = v.true
@@ -802,7 +808,7 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     def look(self, believed, scans, driven, **kw):
         out = look_(self, believed, scans, driven, **kw)
         calls.append(out.status)
-        if len(calls) == 2:  # the first look at M3 (the T reference was the first call)
+        if vehicle[0].holder == "explorer" and not refs:  # the first look of the handover, the lease the explorer's
             refs.append((self, len(self.reference), self.driven_at_accept))
             vehicle[0].restarts += 1
             vehicle[0]._publish()
@@ -824,7 +830,7 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     assert not any(look_["match"] for look_ in rep["looks"])
     # the dropped answer left the matcher as it was (Codex PR-4c r2 P2-1): its points are not in the reference
     m, n, at = refs[0]
-    assert (len(m.reference), m.driven_at_accept) == (n, at) and m.counts["accepted"] == 0
+    assert (len(m.reference), m.driven_at_accept) == (n, at) and m.counts["accepted"] == 1  # the drive's look at M3
 
 
 def test_a_start_t_reference_m3_never_meets_gives_the_truck_back_at_m3(monkeypatch):
@@ -855,7 +861,7 @@ def test_a_match_finished_after_the_lease_was_lost_is_not_taken(monkeypatch):
     def look(self, believed, scans, driven, **kw):
         out = look_(self, believed, scans, driven, **kw)
         calls.append(out.status)
-        if len(calls) == 2:
+        if vehicle[0].holder == "explorer" and vehicle[0].mode == "TELEOP":  # the handover's own look, not the drive's
             vehicle[0].mode = "PAUSED"
             vehicle[0]._publish()
         return out
@@ -960,3 +966,257 @@ def test_a_table_of_another_name_is_warned_about(monkeypatch):
     _, v = _handoff(monkeypatch, M3_LEFT, vehicle=Renamed)
     warned = [w for w in v.report["explore"]["warnings"] if w["warning"] == "steer_table_differs"]
     assert warned == [{"warning": "steer_table_differs", "bridge": "another", "own": v.link.label}]
+
+
+HAND_ZONE = (-1.5, 13.0, -6.0, 6.0)
+HAND_BOXES = [(3.0, 3.8, -4.0, -3.2), (4.2, 5.0, 3.0, 3.8), (8.5, 9.2, -2.4, -1.6), (2.0, 2.6, 1.6, 2.6)]
+HAND_STANDS = [(2.0, 0.0, 0.0, 2.04, 0.05, 0.01), (4.2, 0.1, 0.1, 4.28, 0.2, 0.13), (6.1, 0.0, 0.0, 6.2, 0.22, 0.04)]
+
+
+def _hand_drive(monkeypatch, stands, stay_s=4.0, **kw):
+    """T, the operator's stands (truth, then what the odometry says), the marks and [자동 탐사] at the last one."""
+    monkeypatch.setattr(explore_scenes, "ROOM_SITE", HAND_ZONE)
+    monkeypatch.setattr(explore_scenes, "ZONE_SITE", HAND_ZONE)
+    monkeypatch.setattr(decide_apart, "DecideApart", InlineApart)
+    kw.setdefault("time_s", 1.0)  # the handover is what is looked at: no exploring, home at once
+    last = 5.0 + stay_s * len(stands)
+    script = [(1.0, "start")] + [(5.0 + stay_s * i, "m3", *s) for i, s in enumerate(stands)]
+    return _handoff(monkeypatch, script + [(last, "marks"), (last + 1.0, "release")], boxes=HAND_BOXES,
+                    explore_pose="match", zone=HAND_ZONE, **kw)[1].report["explore"]
+
+
+def test_the_stands_of_the_operators_drive_carry_the_reference_to_m3(monkeypatch):
+    """lab1, 2026-12-22: M3 stood 6 m from T, most of what it saw was new, and the handover was refused. The stands on
+    the way (the marks are pressed standing) are matched too: 0.24 m of odometry error is gone at the handover."""
+    rep = _hand_drive(monkeypatch, HAND_STANDS)
+    assert [h["status"] for h in rep["hand_looks"]] == ["accepted"] * 3
+    assert math.dist(rep["handover_site"][:2], (6.1, 0.0)) < 0.03
+    assert rep["looks"][0]["match"]["status"] == "accepted" and not [
+        w for w in rep["warnings"] if w["warning"] in ("match_refused", "t_reference_unmatched")]
+
+
+def test_refused_stands_of_the_operators_drive_cost_the_handover_nothing(monkeypatch):
+    rep = _hand_drive(monkeypatch, HAND_STANDS[2:], stay_s=6.0, time_s=1e6)
+    hand = [h["status"] for h in rep["hand_looks"]]
+    assert hand == ["refused"] * lcp.HAND_LOOK_TRIES  # tried again standing, then left
+    # the handover still takes its own tries before it gives the truck back
+    assert rep["end"] == "t_reference_unmatched"
+    assert sum(w["warning"] == "match_refused" for w in rep["warnings"]) >= lcp.T_REFERENCE_TRIES - 1
+
+
+def test_a_truck_already_matched_at_m3_explores_although_the_handovers_own_looks_fail(monkeypatch):
+    """The start T's reference was met at this very stand a moment before: refused looks here are warned, and their
+    scans are the map's first (they are placed by the look taken here). Refused for good, the survey stood at M3 for
+    its whole time budget with an empty map (Codex r2 P2)."""
+    from forklift_core.survey import standing_match
+
+    real, seen, made = standing_match.StandingMatcher.look, [], []
+
+    class V(HandoffVehicle):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+        async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
+            if speed:
+                self.mode = "PAUSED"  # its first leg is all that is looked at
+            await super().teleop(speed, curvature, deadman, mode, lift_dir)
+
+    def look(self, believed, scans, driven_m, commit=True):
+        res = real(self, believed, scans, driven_m, commit=commit)
+        seen.append(res.status)
+        if made[0].holder == "explorer":
+            return standing_match.LookMatch("refused", "not_converged", tuple(believed), (0.0, 0.0, 0.0), {},
+                                            res.points, res.along, float(driven_m))
+        return res
+
+    monkeypatch.setattr(standing_match.StandingMatcher, "look", look)
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0, 4.0, 0.25, math.radians(3.0)), (8.0, "marks"), (10.0, "release")]
+    rep = _handoff(monkeypatch, script, explore_pose="match", vehicle=V, time_s=60.0)[1].report["explore"]
+    assert [h["status"] for h in rep["hand_looks"]] == ["accepted"]
+    assert rep["looks"][0]["match"]["status"] == "refused" and rep["looks"][0]["counted"] > 0
+    assert rep["legs"] and rep["end"] == "drive:left_teleop", rep["end"]
+    assert any(w["warning"] == "match_refused" for w in rep["warnings"])
+
+
+@pytest.mark.parametrize("back, when", [(False, 11.0), (True, 11.0), (True, 10.3)])
+def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tries(monkeypatch, back, when):
+    """Codex r3 P2: 3 cm on from the stand the drive's look placed, nothing places what is seen here; refused looks took
+    no scan and were no refusal of the start T's reference either, so the truck stood there for the whole budget.
+    ``back`` (r4, r5 P2): 3 cm on and back while the first look gathers its scans, or before TELEOP is entered, is not
+    that stand either."""
+    from forklift_core.survey import standing_match
+
+    real, made = standing_match.StandingMatcher.look, []
+
+    class V(HandoffVehicle):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+        crept = False
+
+        def step(self, m):
+            self.true, self.odom_rel = compose(self.true, (m, 0.0, 0.0)), compose(self.odom_rel, (m, 0.0, 0.0))
+            self.driven += abs(m)
+
+        def advance(self, dt):
+            super().advance(dt)
+            if self.holder == "explorer" and self.clock.t > when and not self.crept:
+                self.crept = True
+                self.step(0.03)
+                if back:
+                    self.step(-0.03)
+                self._publish()
+
+    def look(self, believed, scans, driven_m, commit=True):
+        res = real(self, believed, scans, driven_m, commit=commit)
+        if made[0].holder == "explorer":
+            return standing_match.LookMatch("refused", "not_converged", tuple(believed), (0.0, 0.0, 0.0), {},
+                                            res.points, res.along, float(driven_m))
+        return res
+
+    monkeypatch.setattr(standing_match.StandingMatcher, "look", look)
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0, 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    v = _handoff(monkeypatch, script, explore_pose="match", vehicle=V, time_s=120.0)[1]
+    rep = v.report["explore"]
+    assert v.crept and [h["status"] for h in rep["hand_looks"]] == ["accepted"]
+    assert rep["end"] == "t_reference_unmatched" and not rep["legs"], rep["end"]
+    assert len([x for x in rep["looks"] if x["match"]]) == lcp.T_REFERENCE_TRIES
+
+
+def test_a_truck_that_left_the_matched_stand_and_came_back_beside_it_must_be_matched_again(monkeypatch):
+    # Codex r2 P2: back at the same odometry the last accepted stand was taken for this one, 0.12 m off in truth
+    stands = [(2.01, 0.0, 0.0, 2.05, 0.05, 0.01), (2.41, 0.0, 0.0, 2.45, 0.05, 0.01),
+              (2.13, 0.0, 0.0, 2.05, 0.05, 0.01)]
+    moved = []
+    from forklift_core.survey import explore
+
+    real = explore.Explorer.move_start
+    monkeypatch.setattr(explore.Explorer, "move_start", lambda self, rear: (moved.append(rear), real(self, rear))[1])
+    rep = _hand_drive(monkeypatch, stands)
+    assert [h["status"] for h in rep["hand_looks"]] == ["accepted"]
+    assert rep["looks"][0]["match"]["status"] == "accepted"
+    assert len(moved) == 1 and math.dist(moved[0][:2], (2.13, 0.0)) < 0.03
+
+
+class SlowExecutor(InlineExecutor):
+    """The matcher answers ``took_s`` of the bench's time after it was asked, the loop running on meanwhile."""
+
+    def __init__(self, vehicle, took_s):
+        super().__init__()
+        self.vehicle, self.took_s = vehicle, took_s
+
+    def submit(self, fn, /, *args, **kwargs):
+        f, out, v = concurrent.futures.Future(), None, self.vehicle
+        try:
+            out = fn(*args, **kwargs)
+        except RuntimeError as e:
+            out = e
+        if v.holder == "explorer":  # the handover itself as before
+            f.set_result(out)
+        else:
+            v.due.append((v.clock.t + self.took_s, f, out))
+        return f
+
+
+class SlowlyMatched(HandoffVehicle):
+    def __init__(self, *a, **k):
+        self.due = []
+        super().__init__(*a, **k)
+
+    def advance(self, dt):
+        super().advance(dt)
+        for d in [d for d in self.due if d[0] <= self.clock.t]:
+            self.due.remove(d)
+            if isinstance(d[2], Exception):
+                d[1].set_exception(d[2])
+            else:
+                d[1].set_result(d[2])
+
+
+def test_a_match_slower_than_the_stand_still_counts(monkeypatch):
+    """Codex explore-handover-match r1 P2: at 4.2 s a match the truck had driven on, every answer was dropped and M3
+    was matched against T alone again. A look belongs to the odometry it was taken at."""
+    made = []
+
+    class V(SlowlyMatched):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    monkeypatch.setattr(sys.modules[__name__], "InlineExecutor", lambda: SlowExecutor(made[0], 4.2))
+    rep = _hand_drive(monkeypatch, HAND_STANDS, vehicle=V)
+    assert [h["status"] for h in rep["hand_looks"]] == ["accepted"] * 3 and all(h["taken"] for h in rep["hand_looks"])
+    assert math.dist(rep["handover_site"][:2], (6.1, 0.0)) < 0.03
+
+
+def test_a_drives_look_finished_after_the_odometry_began_again_is_not_taken(monkeypatch):
+    from forklift_core.survey import standing_match
+
+    real, seen, made = standing_match.StandingMatcher.look, [], []
+
+    class V(HandoffVehicle):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    def look(self, believed, scans, driven_m, commit=True):
+        res = real(self, believed, scans, driven_m, commit=commit)
+        seen.append((res.status, len(self.reference)))
+        if len(seen) == 2:  # M1
+            made[0].restarts += 1
+            made[0]._publish()
+        return res
+
+    monkeypatch.setattr(standing_match.StandingMatcher, "look", look)
+    rep = _hand_drive(monkeypatch, HAND_STANDS, vehicle=V)
+    assert seen[1][0] == "accepted" and [h["taken"] for h in rep["hand_looks"]] == [False]
+    assert rep["end"] == "odometry_restart" or "restart" in str(rep["end"]), rep["end"]
+
+
+@pytest.mark.parametrize("stands, accepted", [
+    ([HAND_STANDS[0], (2.25, 0.0, 0.0, 2.29, 0.05, 0.01)], 1),  # 0.25 m on: nothing new to see
+    ([HAND_STANDS[0], (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)], 2),  # back at T, far from the last one matched
+])
+@pytest.mark.parametrize("took_s", [0.0, 9.0])
+def test_which_stands_are_matched_does_not_depend_on_how_long_a_match_takes(monkeypatch, stands, accepted, took_s):
+    made = []
+
+    class V(SlowlyMatched):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    monkeypatch.setattr(sys.modules[__name__], "InlineExecutor", lambda: SlowExecutor(made[0], took_s))
+    rep = _hand_drive(monkeypatch, stands, vehicle=V)
+    assert [h["status"] for h in rep["hand_looks"]] == ["accepted"] * accepted
+
+
+def test_a_look_of_the_drive_that_breaks_leaves_the_next_ones_and_is_told(monkeypatch):
+    from forklift_core.survey import standing_match
+
+    real, seen, made = standing_match.StandingMatcher.look, [], []
+
+    class V(SlowlyMatched):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    def look(self, *a, **k):
+        seen.append(1)
+        if len(seen) == 3:  # M2
+            raise RuntimeError("broken")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(standing_match.StandingMatcher, "look", look)
+    monkeypatch.setattr(sys.modules[__name__], "InlineExecutor", lambda: SlowExecutor(made[0], 13.0))
+    rep = _hand_drive(monkeypatch, HAND_STANDS, vehicle=V)
+    assert [h["status"] for h in rep["hand_looks"]] == ["accepted", "failed", "accepted"]
+    assert "broken" in rep["hand_looks"][1]["reason"] and rep["looks"][0]["match"]["status"] == "accepted"
+
+
+def test_a_stand_tried_again_brings_scans_not_used_before(monkeypatch):
+    rep = _hand_drive(monkeypatch, HAND_STANDS[2:], stay_s=6.0, time_s=1e6)
+    ids = [i for h in rep["hand_looks"] for i in h["scan_ids"]]
+    assert len(rep["hand_looks"]) == lcp.HAND_LOOK_TRIES and len(ids) == len(set(ids))
