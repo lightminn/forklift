@@ -2535,6 +2535,10 @@ async def explore_scenario(p: Probe, args):
             scans_ = [(masked_ranges(body, head), float(head["angle_min_rad"]), float(head["angle_increment_rad"]),
                        scan_rel(so, stand, m_)) for _sid, so, head, body in picked]
             believed, path_ = to_site(stand_pose, start_t), path_now()
+            if t_ref[0] == "placed" and off_stand(stand, hand["placed"]["odom"]):
+                # not that stand any more (Codex r3 P2): before the first leg the handover must meet the start T after
+                # all, as from a stand never matched; later its look is one like any other
+                t_ref[0] = "met" if rep["legs"] else "pending"
             job = asyncio.get_running_loop().run_in_executor(
                 None, lambda: matcher().look(believed, scans_, path_, commit=False))
             while not job.done() and p.closed_code is None:

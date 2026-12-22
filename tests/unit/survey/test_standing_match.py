@@ -382,14 +382,16 @@ def test_a_preset_map_is_counted_as_before():
     assert out[0] == out[1]
 
 
-@pytest.mark.parametrize("wall, tooth, true, believed", [
-    ((3.6, 3.7), (3.0, 3.6), 4.0, 3.6),  # the true place 0.64 on the walls, short of information
-    ((2.8, 2.9), (2.0, 2.8), 4.5, 4.1),  # the true place 0.59, the wrong one 0.63
+@pytest.mark.parametrize("wall, tooth, true, believed, first, every", [
+    ((3.6, 3.7), (3.0, 3.6), 4.0, 3.6, -5.76, .48),  # the true place 0.64 on the walls, short of information
+    ((2.8, 2.9), (2.0, 2.8), 4.5, 4.1, -5.76, .48),  # the true place 0.59, the wrong one 0.63
+    ((2.8, 2.9), (2.0, 2.8), 4.5, 4.1, -6.6, .55),  # the true place 0.58 and never settled: it goes round in 0.3 mm
 ])
-def test_a_repeat_of_the_room_is_refused_although_the_true_place_is_not_taken_itself(wall, tooth, true, believed):
-    """Teeth every 0.48 m along one side: counted by wall the look agreed on a place 0.52 m off from every start, and
-    the true one was no rival because it was just not good enough to be taken (Codex explore-handover-match r1, r2)."""
-    teeth = [(-22, 22, -10.1, -10), (-22, 22, *wall)] + [(x, x + .05, *tooth) for x in np.arange(-5.76, 22, .48)]
+def test_a_repeat_of_the_room_is_refused_although_the_true_place_is_not_taken_itself(wall, tooth, true, believed,
+                                                                                     first, every):
+    """Teeth all along one side: counted by wall the look agreed on a place about 0.55 m off from every start, and the
+    true one was no rival because it was just not good enough to be taken (Codex explore-handover-match r1-r3)."""
+    teeth = [(-22, 22, -10.1, -10), (-22, 22, *wall)] + [(x, x + .05, *tooth) for x in np.arange(first, 22, every)]
     m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
 
     def looked(at):

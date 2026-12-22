@@ -25,6 +25,8 @@ import numpy as np
 from forklift_core.localization.scan_match import _normals, match_scans, transform_points
 from forklift_core.planning.geometry import Footprint
 
+UNSETTLED_RESIDUAL_M = 0.03  # match_scans' own limit on the median residual, which it does not say of an unsettled match
+
 
 @dataclass(frozen=True)
 class StandingMatchConfig:
@@ -278,8 +280,11 @@ class StandingMatcher:
         def near_as_good(o):
             """Counted by wall, a place nearly as well on the walls as the one to be taken speaks against it too, not
             good enough to be taken itself or not: in a repeated room the true one was such a place, short of
-            information or 0.59 on the walls, and the wrong one stood alone (Codex r1 P1, r2 P1: 0.52 m off)."""
-            return (cfg.count_by_wall and o.reason in ("degenerate", "few_inliers")
+            information, 0.59 on the walls, or going round within 0.3 mm without settling, and the wrong one stood
+            alone (Codex r1-r3 P1: 0.52-0.59 m off)."""
+            settled = o.reason in ("degenerate", "few_inliers")
+            unsettled = o.reason in ("not_converged", "wide_cycle") and o.median_residual_m <= UNSETTLED_RESIDUAL_M
+            return (cfg.count_by_wall and (settled or unsettled)
                     and o.inlier_fraction >= cfg.rival_share * m.inlier_fraction)
 
         def elsewhere(pose):

@@ -211,6 +211,9 @@ class FakeVehicle:
         self.command = (float(speed), float(curvature)) if deadman else (0.0, 0.0)
         self.commands.append((len(self.path), self.command))
 
+    def event(self, kind, **fields):
+        self.report.setdefault("events", []).append({"event": kind, **fields})
+
     def standing(self, s):
         return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
 
@@ -1034,6 +1037,42 @@ def test_a_truck_already_matched_at_m3_explores_although_the_handovers_own_looks
     assert rep["looks"][0]["match"]["status"] == "refused" and rep["looks"][0]["counted"] > 0
     assert rep["legs"] and rep["end"] == "drive:left_teleop", rep["end"]
     assert any(w["warning"] == "match_refused" for w in rep["warnings"])
+
+
+def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tries(monkeypatch):
+    """Codex r3 P2: 3 cm on from the stand the drive's look placed, nothing places what is seen here; refused looks took
+    no scan and were no refusal of the start T's reference either, so the truck stood there for the whole budget."""
+    from forklift_core.survey import standing_match
+
+    real, made = standing_match.StandingMatcher.look, []
+
+    class V(HandoffVehicle):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+        async def request(self, kind, timeout=5.0, **fields):
+            if kind == "arm" and not getattr(self, "crept", False):
+                self.crept = True
+                self.true = compose(self.true, (0.03, 0.0, 0.0))
+                self.odom_rel = compose(self.odom_rel, (0.03, 0.0, 0.0))
+                self._publish()
+            return await super().request(kind, timeout, **fields)
+
+    def look(self, believed, scans, driven_m, commit=True):
+        res = real(self, believed, scans, driven_m, commit=commit)
+        if made[0].holder == "explorer":
+            return standing_match.LookMatch("refused", "not_converged", tuple(believed), (0.0, 0.0, 0.0), {},
+                                            res.points, res.along, float(driven_m))
+        return res
+
+    monkeypatch.setattr(standing_match.StandingMatcher, "look", look)
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0, 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    v = _handoff(monkeypatch, script, explore_pose="match", vehicle=V, time_s=120.0)[1]
+    rep = v.report["explore"]
+    assert v.crept and [h["status"] for h in rep["hand_looks"]] == ["accepted"]
+    assert rep["end"] == "t_reference_unmatched" and not rep["legs"], rep["end"]
+    assert len([x for x in rep["looks"] if x["match"]]) == lcp.T_REFERENCE_TRIES
 
 
 def test_a_truck_that_left_the_matched_stand_and_came_back_beside_it_must_be_matched_again(monkeypatch):
