@@ -726,7 +726,8 @@ class GotoClient:
             seq_seen, seq_at = None, time.monotonic()
             held, passing = None, self.G.GoalPass(target, has_heading)
             self.q_sent, sent, settle = None, None, SteerSettle()  # this leg's steering settles on its own target
-            self.push, self.going, tolerance, short = SteerPush(), False, driver.steer_tolerance, False
+            self.push, self.going, short = SteerPush(), False, False
+            waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
@@ -738,6 +739,7 @@ class GotoClient:
                     break
                 elif time.monotonic() - seq_at > STATE_STALE_S:
                     await p.teleop(0.0, 0.0, True)  # no new state: zero on the fresh tick (Codex BC r1 P1-6)
+                    self.push.restart()
                     continue
                 self.track(s)
                 if not self.in_control(s):
@@ -750,7 +752,7 @@ class GotoClient:
                 # a motor that moves no further: its wheel's curvature is not the path's, and waiting changes nothing
                 # -- the tracker works the difference off as it drives (its pose is the belief's, off the encoders)
                 as_is = self.push.as_is
-                driver.steer_tolerance = math.inf if as_is else tolerance
+                driver.steer_tolerance, driver.steer_settle_rad = (math.inf, math.inf) if as_is else waits
                 q = s.get("steering_rad")
                 if as_is and q and not short:
                     short = True

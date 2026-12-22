@@ -115,7 +115,7 @@ def test_the_goto_planner_plans_on_the_sure_reach_with_five_degree_bins():
     the tracker limit is the sure reach itself."""
     from forklift_core.plant import steer_link as sl
 
-    link = sl.load()
+    link = sl.load(use="loose")
     cfg, track_k = goto.goto_planner(link, math.radians(30.0), wheelbase_m=0.66)
     assert track_k == pytest.approx(sl.reach_curvature(link, math.radians(30.0), 0.66))
     assert cfg.curvature_limit_inv_m == pytest.approx(0.84 * track_k)
