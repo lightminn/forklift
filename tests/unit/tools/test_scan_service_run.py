@@ -493,6 +493,12 @@ def test_a_folder_that_is_there_loses_only_the_others_write(tmp_path, was, now):
     assert stat.S_IMODE(d.stat().st_mode) == now
 
 
+def test_the_folders_made_on_the_way_are_ours_alone_too(tmp_path, umask_0002):
+    d = tmp_path / "forklift" / "scan"  # a station's scan_dir below the launcher's folder
+    ss.make_scan_dir(d)
+    assert [stat.S_IMODE(p.stat().st_mode) for p in (d, d.parent)] == [0o700, 0o700]
+
+
 def test_another_accounts_folder_is_left_as_it_is(tmp_path, monkeypatch):
     d = tmp_path / "forklift"
     d.mkdir()

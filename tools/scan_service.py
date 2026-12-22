@@ -158,7 +158,9 @@ def make_scan_dir(d: Path) -> None:
     """The socket folder, this account's alone: the SLAM launcher puts its own socket here and refuses a folder others can
     write to (real_slam_launch ``runtime_dir``). Not by the umask -- the Jetson's user services have 0002. One that is
     there already keeps its mode but for the group's and others' write. The scan container runs as this account's uid."""
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for p in (*reversed(d.parents), d):  # the mode of mkdir(parents=True) is the last folder's only
+        if not p.exists():
+            p.mkdir(mode=0o700, exist_ok=True)
     st = d.stat()
     if st.st_uid == os.getuid() and st.st_mode & 0o022:
         d.chmod(stat.S_IMODE(st.st_mode) & ~0o022)

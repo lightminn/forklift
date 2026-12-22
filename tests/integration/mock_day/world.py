@@ -347,8 +347,9 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     # the scan service's part: it is up before anything else and makes the folder the SLAM launcher puts its socket in
     # (/run/user/<uid>/forklift whatever $XDG_RUNTIME_DIR says), under the truck's umask (mock_*.sbatch)
-    for d in (args.scan_dir, real_slam_launch.sock_root()):
-        scan_service.make_scan_dir(d)
+    scan_service.make_scan_dir(args.scan_dir)
+    if not real_slam_launch.sock_root().exists():  # beside the live service (the Jetson) it is that one's, left as it is
+        scan_service.make_scan_dir(real_slam_launch.sock_root())
     fifo = args.out / "axis.fifo"
     os.mkfifo(fifo)
     base = None
