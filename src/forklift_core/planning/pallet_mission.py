@@ -591,14 +591,9 @@ def _others_of(scenario, geometry) -> tuple:
 
 
 def others_blocking(kind: str, scenario, geometry, way):
-    """Whether a way of the ``transport`` or ``return`` leg comes into another pallet or a support (``op.judged``):
-    a generator, one of them a step, for a control loop to spread; it returns the first one's name, or None."""
+    """``op.meets_steps`` for a way of the ``transport`` or ``return`` leg."""
     others, empty, loaded = _others_of(scenario, geometry)
-    for other in others(kind):
-        if op.judged(way, loaded if kind == "transport" else empty, (other,)).get("blocking"):
-            return other.name
-        yield
-    return None
+    return op.meets_steps(way, loaded if kind == "transport" else empty, others(kind))
 
 
 def _round(scenario, search, *a, even_failed: bool = False) -> PlanResult:

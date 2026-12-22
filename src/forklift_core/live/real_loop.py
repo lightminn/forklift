@@ -8462,10 +8462,11 @@ class RealLoop:
             self._lift_back = {"height_m": height, "sank_m": 0.0, "since": None, "key": float(t),
                                "raised_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
-            self._clock_without(self._lift_back["since"], t, now_ns)
             since_ = self._lift_back["since"]
-            self._lift_back.update(sank_m=0.0, key=float(t), since=None, raised_s=self._lift_back["raised_s"] + t - since_
-                                   - self.core.lift_held_s(since_, t))  # one limit for one height, however often it is held again
+            moved = t - since_ - self.core.lift_held_s(since_, t)  # read before the wait's span below covers it all
+            self._clock_without(since_, t, now_ns)
+            self._lift_back.update(sank_m=0.0, key=float(t), since=None,  # one limit for one height, however often held
+                                   raised_s=self._lift_back["raised_s"] + moved)
 
     def _lift_back_begin(self, t: float) -> None:
         """At the resume: the raise of forks that sank begins, or is not needed (or not this stage's)."""
@@ -8540,8 +8541,9 @@ class RealLoop:
             self.core.withdraw_guard["since"] += t - max(back.get("t", 0.0), back["since"])
         back["t"] = float(t)
         # as the stages' own reach limit: without what the lift was held for the SLAM
-        held = self.core.lift_held_s(back["since"], t)
-        if not reached and back["raised_s"] + t - back["since"] - held < self.core.LIFT_REACH_LIMIT_S:
+        held, stage = self.core.lift_held_s(back["since"], t), self.core.lift_held_s(self.core.ms.phase_started, t)
+        if (not reached and back["raised_s"] + t - back["since"] - held < self.core.LIFT_REACH_LIMIT_S
+                and stage <= self.core.LIFT_STALE_LIMIT_S):
             self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:

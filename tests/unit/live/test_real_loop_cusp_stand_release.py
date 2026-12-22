@@ -124,6 +124,24 @@ def test_a_pallet_the_lidar_passes_over_is_checked_along_the_next_leg(monkeypatc
     assert asked and r.core.state["cusp_releases"][0]["why"] == why
 
 
+@pytest.mark.parametrize("dy, replans", [(0.004, 0), (0.02, 1)])
+def test_a_pose_corrected_before_the_next_leg_starts_is_a_replan(monkeypatch, dy, replans):
+    """Codex r2 P1: the leg was checked from where the stand was measured, so that place has to hold until it starts."""
+    r, done = cusp_run(monkeypatch)
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    assert r.core.state["cusp_releases"][0]["decision"] == "released"
+    follow = r.core.follow
+    r.core.follow = lambda t, rear, *a: follow(t, (rear[0], rear[1] + dy, rear[2]), *a)
+    r.tick(3)
+    assert len([p for p, _, _ in r.stop_asked if p == "return_home"]) + bool(r.core.stop_need) == replans \
+        or run_until(r, lambda rec: len(r.stop_asked) == replans, 100)
+    assert (r.core.state["cusp_releases"][0].get("moved_m") is not None) is bool(replans)
+    r.core.follow = follow
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert len([p for p, _, _ in r.stop_asked if p == "return_home"]) == replans
+
+
 def test_a_miss_beyond_the_cusps_acceptance_is_a_replan(monkeypatch):
     from dataclasses import replace
 

@@ -2084,7 +2084,10 @@ class MissionCore:
         if (ms.phase == "lift" and getattr(self.options, "s10_stop_at_lift", False)
                 and self.commands.status != "running"):
             return False  # S10 ended (or no mission runs): no new confirmation request (Codex 4a P3)
-        if ms.phase == "lift" and self.commands.work_elapsed(ms.phase_started, t) > self.REAL_LIFT_RAMP_S:
+        # the ramp's own time, without what the lift was held for the SLAM (over its limit the gate says so)
+        held_ = self.lift_held_s(ms.phase_started, t)
+        ramp_s_ = math.inf if held_ > self.LIFT_STALE_LIMIT_S else self.commands.work_elapsed(ms.phase_started, t) - held_
+        if ms.phase == "lift" and ramp_s_ > self.REAL_LIFT_RAMP_S:
             if self._real_vehicle():
                 # 4d-2b-1: the lift at its target, then the operator says the pallet came up (no truth height);
                 # refusal bundle 4 item 3: or standing still off the floor band away from it (the residual mode)
@@ -2106,7 +2109,7 @@ class MissionCore:
             else:
                 hooks.require(hooks.pallet_z() > 0.06, "Pallet was not lifted")
                 transition("extract", t)
-        if ms.phase == "lower" and self.commands.work_elapsed(ms.phase_started, t) > 4.5:
+        if ms.phase == "lower" and ramp_s_ > self.REAL_LIFT_RAMP_S:
             real_core_ = self._real_vehicle() and self.real_transport_core() and self.jobs is not None
             if real_core_ and self.settled_at is not None:
                 # transport plan PR-b 1 (2): the check dropped (a pause) is asked again -- not the confirmation
@@ -4142,6 +4145,8 @@ class MissionCore:
             # real cusp continue: the loop's measured stand
             tracking = (self._real_stand_decide(t, rear, tracking)
                         if self.real_cusp_ready["stop"]["reason"] == "no_progress" else self._real_cusp_decide(t, tracking))
+        elif self._stand_left is not None:
+            tracking = self._stand_left_tick(t, rear, tracking)
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
         # Fix A / A' records (cusp_heading_hold): every tracker tick, on the tracker's own
         # result before any rule below rewrites it or replaces the tracker (Codex A' design
@@ -10005,13 +10010,36 @@ class MissionCore:
         kind = {"transport": "transport", "return_home": "return"}[self.ms.phase]
         return others_blocking(kind, self.hooks.grid_world(self.options.scenario), self.geometry, way)
 
+    STAND_LEFT_MOVED = 0.01  # m, rad: a correction of the pose this large between the release and the first command
+
+    def _stand_left_tick(self, t: float, rear, tracking):
+        """After a stand's release, until the next leg's first command: that leg was checked from where the truck then
+        stood. A pose corrected since by more than ``STAND_LEFT_MOVED`` is a stop replan from the new one (Codex r2
+        P1); with none left the leg starts as at every gear change."""
+        left, ms = self._stand_left, self.ms
+        tracker = self.trackers.get(ms.phase)
+        if (id(tracker) != left["tracker"] or int(tracker.leg_index) != left["leg"]
+                or float(self.state.get("command_speed", 0.0)) != 0.0):
+            self._stand_left = None
+            return tracking
+        at = left["row"]["rear"]
+        moved = max(math.hypot(float(rear[0]) - at[0], float(rear[1]) - at[1]),
+                    abs(math.remainder(float(rear[2]) - at[2], 2.0 * math.pi)))
+        if moved <= self.STAND_LEFT_MOVED:
+            return tracking
+        self._stand_left, left["row"]["moved_m"] = None, moved
+        if not self.stop_replan(t, "no_progress", left["stop"]):
+            return tracking
+        return replace(tracking, status="braking", speed_mps=0.0)
+
+    _stand_left = None
+
     def _real_stand_decide(self, t: float, rear, tracking):
         """The real truck stood before a gear change, just outside the tracker's 8 mm window (``no_progress``; HIL
         31606: 8.0-8.5 mm left, then 5.4 s of stand and replan each): within the cusp's own acceptance (3 cm, 0.05 rad)
         the next leg starts from where it stands, as at every gear change, once that leg passes its checks from there
         -- ``next_leg_steps`` (the steering, the other pallets and the field) over the ticks of the stand, then the
-        obstacle map's newest snapshot. A pose correction after the release is met as at every gear change. Otherwise
-        the stop's own rule replans it as before. Transport and return_home only: never at a pallet (B's stand, C's
+        obstacle map's newest snapshot; a pose corrected before it starts is ``_stand_left_tick``'s. Otherwise the stop's own rule replans it as before. Transport and return_home only: never at a pallet (B's stand, C's
         insert). The row goes to ``state["cusp_releases"]``."""
         from forklift_core.control import escape as esc
 
@@ -10052,6 +10080,7 @@ class MissionCore:
             if why is None and check["others"] is not None:
                 try:
                     next(check["others"])
+                    next(check["others"])
                     return tracking
                 except StopIteration as done:
                     check["others"] = None
@@ -10077,7 +10106,11 @@ class MissionCore:
             "stop_position_error_m": float(stop["position_error_m"]), "stop_yaw_error_rad": float(stop["yaw_error_rad"]),
             "decided_position_error_m": float(tracking.position_error_m),
             "decided_yaw_error_rad": float(tracking.yaw_error_rad), "remaining_m": remaining})
-        return tracking if why is not None else replace(tracking, status="braking", speed_mps=0.0)
+        if why is not None:
+            return tracking
+        self._stand_left = {"tracker": id(tracker), "leg": int(tracker.leg_index), "stop": dict(stop),
+                            "row": self.state["cusp_releases"][-1]}
+        return replace(tracking, status="braking", speed_mps=0.0)
 
     def _real_cusp_decide(self, t: float, tracking):
         """Real cusp continue (lead 2026-12-06; docs/plans/2026-12-03-real-full-pipeline.md): the loop asked for a

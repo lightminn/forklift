@@ -332,6 +332,34 @@ def _meets(path, part, rectangle) -> str | None:
     return "start"
 
 
+def meets_steps(poses, parts, others):
+    """The name of the first pallet a sampled way comes to, or None: a generator, one pose a step, for a control loop
+    to spread (``judged`` halves its pieces as long as it needs, over 100 ms once). It comes to one where a part is
+    nearer than half its travel between two samples and nearer than it stood at the start: rather a refusal too many."""
+    path = np.asarray(poses, float)
+    pairs = [(o, q, math.hypot(max(q[0], q[1]), abs(q[3]) + q[2])) for o in others for q in o.meets(parts)]
+    move = {reach: max((_travel(a, b, reach) for a, b in zip(path, path[1:])), default=0.0) for _, _, reach in pairs}
+    corners = {o.name: _corners(o.rectangle) for o in others}
+    began: dict = {}
+    for pose in path:
+        for k, (o, part, reach) in enumerate(pairs):
+            r, near_ = o.rectangle, move[reach] / 2 + TOUCH_M
+            if math.hypot(r.x_m - pose[0], r.y_m - pose[1]) - reach - math.hypot(r.length_m, r.width_m) / 2 > near_:
+                began.setdefault(k, math.inf)
+                continue
+            gap = polygon_distance(_box(pose, part), corners[o.name])
+            if gap <= 0.0 or (gap <= near_ and gap < began.setdefault(k, gap) - DEEPER_M):
+                return o.name
+        yield
+    return None
+
+
+def _corners(rectangle):
+    from forklift_core.planning.b_approach import _rect_corners
+
+    return _rect_corners(rectangle)
+
+
 def judged(poses, parts, others) -> dict:
     """``blocking``, ``close`` and ``at_start`` of a path (PlanResult.other_pallets). A part of the truck that already
     meets a pallet at the first pose stands there, so its estimate is what is off: the way out of it is not refused; a
