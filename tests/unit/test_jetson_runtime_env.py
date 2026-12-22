@@ -337,6 +337,33 @@ def test_a_numba_that_does_not_compile_is_not_called_fast():
     assert out.split() == ["brute", "brute"]
 
 
+@pytest.mark.parametrize("search,broken,rc,said", [
+    ("numba", False, 0, "READY"), ("brute", False, 3, "SLOW: standing look, insert-depth check"),
+    ("numba", True, 1, "BROKEN"), ("brute", True, 1, "BROKEN")])
+def test_the_check_tells_slow_from_broken(monkeypatch, capsys, search, broken, rc, said):
+    """Kernels that raise as they compile end a run's preparation: that is no matter of speed (Codex review)."""
+    sys.path.insert(0, str(REPO / "tools/hwday"))
+    try:
+        import runtime_env_check as check
+    finally:
+        sys.path.pop(0)
+    from forklift_core import kernels
+    from forklift_core.live import insert_depth_real
+
+    def warm_up():
+        if broken:
+            raise RuntimeError("no compile")
+        return 0.0
+
+    monkeypatch.setattr(kernels, "warm_up", warm_up)
+    monkeypatch.setattr(kernels, "prefer_fast", lambda: "numba")
+    monkeypatch.setattr(kernels, "recorded", lambda name: "numba")
+    monkeypatch.setattr(insert_depth_real, "warm", lambda: {"search": search, "s": 0.0})
+    monkeypatch.setattr(check, "look_seconds", lambda: (search, 0.0, 0.0))
+    monkeypatch.setattr(check, "versions", dict)
+    assert check.main() == rc and capsys.readouterr().out.splitlines()[-1].startswith(said)
+
+
 @pytest.mark.parametrize("rc,said,failed", [(0, "OK", 0), (3, "WARN", 0), (1, "FAIL", 1)])
 def test_slow_searches_warn_and_do_not_fail_the_setup(tmp_path, rc, said, failed):
     """Slow is a warning, by the user's standing rule (Codex review); a check that cannot run is a failed part."""

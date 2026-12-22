@@ -7,8 +7,9 @@ truck's own Python after its setup or a sync:
 
 Prints the packages' versions, the search the standing look and the insert-depth check run on, and the seconds one of
 each takes. It compiles the numba kernels on its way (a kernel is compiled again once its source file's time or size
-changed, as a sync of a new version makes it), so the first look of the day does not. Exit 3 when a path is on its slow form -- it works, and the setup scripts warn and go
-on; nothing moves and no device is opened.
+changed, as a sync of a new version makes it), so the first look of the day does not. Exit 3 when a path is on its slow
+form -- it works, and the setup scripts warn and go on; exit 1 when the kernels do not start at all, which would end a
+run's preparation too. Nothing moves and no device is opened.
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ def main() -> int:
     from forklift_core import kernels
     from forklift_core.live.insert_depth_real import warm
 
-    slow = []
+    slow, broken = [], False
     print(f"python {platform.python_version()} {platform.machine()}")
     print("packages " + ", ".join(f"{k} {v or '-'}" for k, v in versions().items()))
     try:
@@ -73,8 +74,9 @@ def main() -> int:
         mode = kernels.recorded(kernels.mode())
     except Exception as exc:  # noqa: BLE001 -- numba installed and not loadable
         mode, seconds = f"broken ({type(exc).__name__}: {exc})"[:300], 0.0
+        broken = True
     print(f"kernels {mode} (warm-up {seconds:.1f} s)")
-    if mode != "numba":
+    if mode != "numba" and not broken:
         slow.append("kernels")
     search, fit_s, look_s = look_seconds()
     print(f"standing look: {search}, its compile and the map's fit {fit_s:.2f} s, one look {look_s:.2f} s")
@@ -84,6 +86,9 @@ def main() -> int:
     print(f"insert-depth check: {check['search']}, warm-up {check['s']:.2f} s")
     if check["search"] == "brute":
         slow.append("insert-depth check")
+    if broken:
+        print("BROKEN: the kernels do not start in this Python, and a run that prepares them would not either")
+        return 1
     if slow:
         print("SLOW: " + ", ".join(slow) + " -- numba does not work in this Python (.[perf]), or its JIT is off")
         return 3
