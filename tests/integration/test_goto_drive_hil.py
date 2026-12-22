@@ -50,6 +50,10 @@ BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), 
 # (PR (a)) makes pass
 GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
+# the real truck's LiDAR: its place by config/real/lidar.yaml, and the front half round only -- the mast hides the rest,
+# so nothing beside or behind the truck past it is ever seen (a full round from the bridge tests' stand-in mount until
+# 2026-12-22: the fallback was then tried on less than the truck needs)
+MOUNT = (*yaml.safe_load((REPO / "config" / "real" / "lidar.yaml").read_text())["mount"]["xyz"], 0.0)
 ZONE = [-4.0, 6.0, -4.0, 4.0]  # x0, x1, y0, y1
 
 
@@ -156,7 +160,8 @@ class TruthFeed:
         if self.permit is None or not self.permit.hist or (self.last is not None and now - self.last < 100_000_000):
             return []
         self.last = now
-        angles, ranges = bscan_t.cast(self.truth.now(), bscan_t.MOUNT, boxes())
+        angles, ranges = bscan_t.cast(self.truth.now(), MOUNT, boxes())
+        ranges = np.where(np.abs(angles) <= math.pi / 2, ranges, np.nan)
         self.k += 1
         return [bscan_t.scan(self.k, now, ranges, angles)]
 
@@ -198,7 +203,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     layer["grid"]["inside_free_observed"] = True
     config = base / "obstacle_layer_hil.yaml"
     config.write_text(yaml.safe_dump(layer, sort_keys=False), encoding="utf-8")
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=config, vehicle=bscan_t.VEH,
+    permit = bscan_t.bs.ScanPermit(feed, mount=MOUNT, config_path=config, vehicle=bscan_t.VEH,
                                    v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
     feed.permit = permit
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)

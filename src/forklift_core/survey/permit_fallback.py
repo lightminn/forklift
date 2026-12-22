@@ -80,11 +80,13 @@ def load_config(path, *, real: bool) -> FallbackConfig:
                           estimated=not (kept["m0_m"]["measured"] and kept["theta0_deg"]["measured"]), bounds=kept)
 
 
-def margin_m(cfg: FallbackConfig, path_m: float, r_m):
+def margin_m(cfg: FallbackConfig, path_m: float, r_m, lost: tuple = (0.0, 0.0)):
     """``m0 + theta0 (s + r) + b s^2 / 2 + b s r``: the error at a point ``r`` from the rear axle after ``s`` of path
-    since the look (plan 2.5); ``r_m`` a number or an array."""
+    since the look (plan 2.5); ``r_m`` a number or an array. ``lost``: (m, rad) the wheels may have moved uncounted
+    since the look, added to ``m0`` and ``theta0`` (Codex impl r3 P1-1)."""
     s, r = float(path_m), r_m
-    return cfg.m0_m + cfg.theta0_rad * (s + r) + cfg.bias_inv_m * s * s / 2 + cfg.bias_inv_m * s * r
+    return (cfg.m0_m + float(lost[0]) + (cfg.theta0_rad + float(lost[1])) * (s + r)
+            + cfg.bias_inv_m * s * s / 2 + cfg.bias_inv_m * s * r)
 
 
 def compose(a, b):
@@ -127,7 +129,7 @@ def _wholly_inside(snapshot, cells, pose, shape) -> np.ndarray:
 
 
 def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_layer, *, free_ok: bool,
-               path_m: float, seen_occupied=None) -> Substitution:
+               path_m: float, seen_occupied=None, lost: tuple = (0.0, 0.0)) -> Substitution:
     """The snapshot with the band's UNKNOWN cells given the survey's value (module doc). ``pose``: the rear axle in
     the layer frame; ``t_map_layer``: map <- layer; ``seen_occupied``: (nx, ny) bool of cells seen OCCUPIED since the
     goto took the truck (dilated one cell here), or None."""
@@ -150,7 +152,7 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
     cx = np.stack([x0, x0 + res, x0, x0 + res], axis=1)
     cy = np.stack([y0, y0, y0 + res, y0 + res], axis=1)
     r = np.max(np.hypot(cx - pose[0], cy - pose[1]), axis=1)  # the farthest corner from the rear axle
-    m = margin_m(cfg, path_m, r)
+    m = margin_m(cfg, path_m, r, lost)
     tx, ty, tt = t_map_layer
     c, s = math.cos(tt), math.sin(tt)
     mx = tx + cx * c - cy * s

@@ -48,6 +48,7 @@ STATE_LOST_S = 10.0  # Codex BC r2 P2-6: no new state this long ends the goal (t
 STATE_STALE_S = 0.25  # Codex BC r1 P1-6: no new state this long -- zero, never the last command on a fresh tick
 STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle within this of the one sent is settled
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
+GOAL_STANDS_MAX = 3  # this many stands at the goal that the look then puts outside the promise -- give it back too
 TURN_SHARE = 0.9  # of the scan placement's yaw rate the client's turns stay under (plan D6)
 
 
@@ -421,12 +422,12 @@ class GotoClient:
             rec["believed"] = [round(v, 4) for v in believed]
             others = []
         if res is not None and res.status == "accepted" and self.rivals:
-            # the same scans from where the truck would be if it had begun at the other place: one no longer accepted
-            # there, or come together with this one, is settled
+            # the same scans from where the truck would be if it had begun at the other place: one they no longer fit,
+            # or come together with this one, is settled
             at_ = [r.pose(at) or r.last for r in self.rivals]
             again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
             others = others + ([tuple(q) for q in at_] if again is None else
-                               [tuple(o.rear) for o in again if o.status == "accepted"])
+                               [q for q in map(self.G.fits_at, again) if q is not None])
         moved = wheel_of(self.state())
         w = wheel_of(at)
         if (res is not None and res.status == "accepted" and moved is not None and w is not None
@@ -556,9 +557,11 @@ class GotoClient:
         if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
             return "failed", "lost", None  # the main loop's own loss rule (Codex E r5 P2-3)
         got = arrival(self.belief.pose(s), target, has_heading, leg_end) if st == "accepted" else None
+        if got is not None and self.rivals:
+            return "failed", "place_ambiguous", None
         if got is not None:
             return got[0], None, got[1]
-        return "failed", str(leg_end), None
+        return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
@@ -653,7 +656,7 @@ class GotoClient:
         why = await self.enter()
         end, reason = (None, None) if why is None else ("failed", why)
         last_status = 0.0
-        fails = 0
+        fails = goal_stands = 0
         look_path0 = self.belief.path_m
         last_leg_end, warning = None, None
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
@@ -669,6 +672,11 @@ class GotoClient:
                 break
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
+            if got is not None and self.rivals:
+                # the same scans fit another place too: at one of them this is not the goal (Codex impl r3 P2-1: an
+                # arrival said 4 m from it)
+                end, reason = "failed", "place_ambiguous"
+                break
             if got is not None:
                 end, warning = got
                 break
@@ -779,6 +787,8 @@ class GotoClient:
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
             fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + 1
+            # a stand at the goal the look then puts elsewhere is driven on from, but not for ever (lead 2026-12-22)
+            goal_stands += leg_end == "at_goal"
             if leg_end == "state_stale":
                 # no state for STATE_LOST_S: nothing confirms the truck stands -- a STOP at once, then the truck is
                 # given back without waiting on standing (Codex BC r3 P2-3)
@@ -791,7 +801,7 @@ class GotoClient:
             if leg_end == "left_teleop":  # a STOP or a lost lease before any fail count (Codex E r4 P2-4)
                 end, reason = "stopped", leg_end
                 break
-            if fails >= LEG_FAILS_MAX:
+            if fails >= LEG_FAILS_MAX or goal_stands >= GOAL_STANDS_MAX:
                 end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end)
                 break
             bp = self.belief.pose(self.state())

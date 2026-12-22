@@ -394,6 +394,10 @@ class ScanPermit:
         self.fb_corr: dict | None = None  # the newest accepted fix (its corr frames the map, FREE or not)
         self.fb_void: str | None = None  # a hold / coast since the newest accepted fix: no FREE until the next one
         self._fb_void_s = -math.inf  # ... and its STATE's time: a look taken before it is no proof after it
+        # how far each wheel may have rolled while its counts stood under duty: [(STATE time, left, right)], cumulative
+        self.lost_log: list = [(-math.inf, 0.0, 0.0)]
+        self._lost_step = [0.0, 0.0]  # this STATE's
+        self._roll_m = [0.0, 0.0]  # each wheel's step in the last interval it counted, or rested, in
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
         self.fb_seen = None
         self.fb_snap = None
@@ -529,6 +533,9 @@ class ScanPermit:
             self._new_layer()
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
         # both wheels trusted at both ends only -- the steering's validity does not enter it
+        if any(self._lost_step):
+            last = self.lost_log[-1]
+            self.lost_log.append((t, last[1] + self._lost_step[0], last[2] + self._lost_step[1]))
         self.wheel_pose.update(boot_id=int(s.boot_id), mcu_time_us=int(s.mcu_time_us),
                                count_left=int(s.wheel_count_left), count_right=int(s.wheel_count_right),
                                both_ok=len(both_ends) == 2 and not late,
@@ -692,6 +699,7 @@ class ScanPermit:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
         increment holds the scans; the counts moving again release it ("moved": the layer stays, the history starts
         again), both duties zero for ``t_coast_s`` release it with a new layer ("coast")."""
+        self._lost_step = [0.0, 0.0]
         counts = (int(s.wheel_count_left), int(s.wheel_count_right))
         duty = (int(s.duty_e4[0]), int(s.duty_e4[1]))
         prev, self._prev = self._prev, (s.boot_id, int(s.mcu_time_us), counts, duty)
@@ -721,6 +729,16 @@ class ScanPermit:
             return None
         stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
         standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
+        # (a): a stand may be a start (nothing lost) or a wheel whose counts dropped out (Codex impl r3 P1-1: 80 ms of
+        # one wheel turned the frame 0.7 deg, and freed a cell beside a wall). What it may have rolled uncounted: its
+        # own last step again, or the other wheel's in this interval; a start from rest has neither
+        step = [abs(dc[w]) * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w]
+                for w in (0, 1)]
+        for w in used:
+            if w in standing:
+                self._lost_step[w] = max(self._roll_m[w], step[1 - w])
+            else:
+                self._roll_m[w] = step[w]
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
@@ -983,6 +1001,8 @@ class ScanPermit:
         self.fb_fix = fix
         if fix is not None and fix.get("status") == "accepted" and fix.get("corr") is not None:
             self.fb_corr = fix
+            while len(self.lost_log) > 1 and self.lost_log[1][0] <= float(fix["stamp_s"]):
+                del self.lost_log[0]  # what was lost before the look is inside its match
             if float(fix["stamp_s"]) > self._fb_void_s:
                 self.fb_void = None
         self._fb_step()  # this cycle's answers are the new fix's, never the last one's (Codex impl r1 P2-5)
@@ -1026,9 +1046,12 @@ class ScanPermit:
                               self.pose)
         off = self._fb_free_off(w, fix)
         path = max(0.0, float(w["driven_m"]) - float(fix["driven_m"]))
+        a, b = self.lost_log[0], self.lost_log[-1]
+        lost = max(b[1] - a[1], b[2] - a[2])  # both wheels short alike: straight; one alone: over the track, a turn
         sub = pf.substitute(self.snapshot, self.pose, self.layer.footprints(False)[1], self.fb_cfg, self.fb_map, t,
                             free_ok=off is None, path_m=path,
-                            seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m))
+                            seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m),
+                            lost=(lost, lost / float(self.vehicle.track_m)))
         c["free"], c["occupied"], c["refused"], c["off"] = sub.free, sub.occupied, sub.refused, off
         if sub.snapshot is self.snapshot:
             self._fb_prev = None

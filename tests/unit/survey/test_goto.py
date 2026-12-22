@@ -159,6 +159,23 @@ def test_localize_names_the_other_places_the_same_scans_are_accepted_at():
     assert got.seed == "start" and got.rivals == [(0.0, 4.0, 0.0)]
 
 
+def test_a_place_the_scans_fit_past_the_bound_is_still_a_rival():
+    """Codex impl r3 P1-2: the true place, refused 0.04 deg past the matcher's bound, was dropped and the wrong one
+    stood alone. One that comes to the held place itself, or does not fit, is none."""
+    def res(status, reason, rear, corr=(0.0, 0.0, 0.0)):
+        return type("R", (), {"status": status, "reason": reason, "rear": rear, "correction": corr, "stats": {}})()
+
+    class M:
+        def look(self, believed, scans, driven, commit=True):
+            return {0.0: res("accepted", "ok", believed), 4.0: res("refused", "bound", believed, (0.0, 0.0, 0.0357)),
+                    0.6: res("refused", "bound", believed, (0.0, -0.6, 0.0)),
+                    9.0: res("refused", "too_few_inliers", believed)}[believed[1]]
+
+    for order in ((0.0, 4.0, 0.6, 9.0), (4.0, 9.0, 0.6, 0.0)):  # before or after the one that holds
+        got = goto.localize(M(), [(str(y), (0.0, y, 0.0)) for y in order], scans=[1], driven_m=0.0, commit=False)
+        assert got.seed == "0.0" and got.rivals == [(0.0, 4.0, 0.0357)], order
+
+
 def test_a_survey_map_localizes_the_truck_from_the_seed_near_it():
     """Plan D1 + D8 on a synthetic room: the map's wall points as the frozen reference, a seed 1.2 m off refused, the
     start seed 4 cm / 1 deg off accepted and pulled to the truth."""
@@ -276,5 +293,7 @@ def test_a_leg_ends_at_its_nearest_to_the_goal():
     p = goto.GoalPass(goal, False)
     aside = [p.step((x, -1.13, 0.5)) for x in (3.55, 3.60, 3.604, 3.65)]  # 7 cm aside: once it goes away again
     assert aside == [False, False, False, True]
+    p = goto.GoalPass(goal, False)
+    assert [p.step((x, -1.102, 0.5)) for x in (3.57, 3.60, 3.64)] == [False, False, True]  # 9.8 cm aside
     p = goto.GoalPass(goal, True)
     assert not p.step((3.6, -1.2, 0.0)) and p.step((3.6, -1.2, -0.75))  # a heading given: reached with it only

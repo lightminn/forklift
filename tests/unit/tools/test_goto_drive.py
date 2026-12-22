@@ -171,12 +171,12 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
 
     t = (3.6, -1.2, 0.0)
 
-    def client(look, pose, control=True, refused=0):
+    def client(look, pose, control=True, refused=0, rivals=()):
         async def look_(why):
             return look
 
         return SimpleNamespace(look=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
-                               in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0)
+                               in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0, rivals=rivals)
 
     end = lambda c, leg="stalled": asyncio.run(gd.GotoClient.fail_limit_end(c, t, False, leg))  # noqa: E731
     assert end(client("accepted", (3.7, -1.28, 0.0))) == ("arrived", None, "short")
@@ -186,6 +186,7 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
     # a STOP during the look, and the third refusal in a row: the main loop's rules (Codex E r5 P2-3/4)
     assert end(client("accepted", (3.7, -1.28, 0.0), control=False)) == ("stopped", "left_teleop", None)
     assert end(client("refused", (3.7, -1.28, 0.0), refused=3)) == ("failed", "lost", None)
+    assert end(client("accepted", (3.7, -1.28, 0.0), rivals=[1])) == ("failed", "place_ambiguous", None)
 
 
 def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal():
@@ -338,3 +339,123 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
 
     m.look = one_left
     assert look((0.0, 4.0, 0.0))["ambiguous"] is False and c.rivals == []
+
+
+def _drive_client(monkeypatch, errors):
+    """``GotoClient.drive`` on a truck that does as it is told, 4 cm a command: planner and tour driver stand-ins, the
+    legs' own loop, the belief and the arrival the real ones. ``errors``: how far ahead of the truth the belief runs
+    from each look to the next (the last one again and again), found out by that next look."""
+    import types
+    from types import SimpleNamespace
+
+    import survey_tour
+
+    from forklift_core.planning import hybrid_astar
+    from forklift_core.survey import goto as G
+
+    at = {"x": 0.0, "driven": 0.0, "seq": 0, "starts": 0, "moving": False}
+
+    def state():
+        at["seq"] += 1
+        return {**_state(at["x"], 0.0, 0.0, driven=at["driven"]), "state_seq": at["seq"], "mode": "TELEOP",
+                "lease": {"holder": "c"}, "limits": {}, "steering_rad": [c.q_sent or 0.0], "rear_axle_speed_mps": 0.0}
+
+    class Driver:
+        def __init__(self, *a, **k):
+            self.best, self.events, self.rearm_request, self.arm_gen = 1.0, [], False, None
+
+        def start(self, now):
+            pass
+
+        def step(self, now, s):
+            return (0.5, 0.0), None
+
+    def plan(start, goal, *a, **k):
+        x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
+        return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
+                               poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
+
+    monkeypatch.setattr(survey_tour, "TourDriver", Driver)
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", plan)
+    c = _client(None)
+    c.state = state
+
+    async def teleop(speed, curvature, deadman):
+        moving = speed != 0.0
+        at["starts"] += moving and not at["moving"]
+        at["moving"] = moving
+        if moving:
+            at["x"], at["driven"] = at["x"] + 0.04, at["driven"] + 0.04
+
+    async def request(*a, **k):
+        return {"t": "ack"}
+
+    async def yes(*a, **k):
+        return True
+
+    async def none(*a, **k):
+        return None
+
+    async def off_loop(fn):
+        return fn()
+
+    looked = []
+
+    async def look(where):
+        off = errors[min(len(looked), len(errors) - 1)]
+        looked.append(at["x"])
+        c.belief.track(state())
+        c.belief.set((at["x"] - c.lead_m, 0.0, 0.0), state())  # what the scans say: where it really is on the map
+        true = c.belief.pose(state())
+        c.lead_m += off
+        c.truth.append(true[0])
+        return "accepted"
+
+    c.lead_m, c.truth = 0.0, []
+    c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
+    c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
+    c.G, c.planner, c.track_k, c.grid, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None, None
+    c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": []}}, 0, True, None
+    c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
+    c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async"):
+        if not hasattr(c, name) and hasattr(gd.GotoClient, name):
+            setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+    c.rivals = []
+    return c, at
+
+
+def _go(c, x):
+    import asyncio
+
+    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None}, {"pose": [x, 0.0, 0.0]}))
+    return c.report["goto"]["goals"][-1]
+
+
+def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeypatch):
+    """Lead 2026-12-22: the nearest point passed, the truck stands, and the look says 0.25 m off, outside the promise:
+    the rest of the way is driven, then it arrives -- two starts."""
+    c, at = _drive_client(monkeypatch, [0.25, 0.0])
+    rec = _go(c, 0.8)
+    assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
+    assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
+
+
+def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):
+    """Lead 2026-12-22: no endless standing and starting -- GOAL_STANDS_MAX stands, then the truck is given back with
+    its reason and the distance left."""
+    c, at = _drive_client(monkeypatch, [0.25])
+    rec = _go(c, 0.8)
+    assert [leg["end"] for leg in rec["legs"]] == ["at_goal"] * gd.GOAL_STANDS_MAX
+    assert (rec["end"], rec["reason"]) == ("failed", "goal_missed") and at["starts"] == gd.GOAL_STANDS_MAX
+    assert rec["belief_error_m"] > gd.PROMISE_M
+
+
+def test_an_arrival_that_fits_another_place_too_is_not_said(monkeypatch):
+    """Codex impl r3 P2-1: the truck 4 m from the goal, at the place that looks alike, was said to have arrived."""
+    from types import SimpleNamespace
+
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.rivals = [SimpleNamespace(pose=lambda s: None)]
+    rec = _go(c, 0.8)
+    assert (rec["end"], rec["reason"]) == ("failed", "place_ambiguous")

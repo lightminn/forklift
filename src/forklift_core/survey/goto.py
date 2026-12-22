@@ -258,7 +258,7 @@ def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: flo
 @dataclass
 class Localized:
     """``localize``'s answer: the seed that held (None: none did), its match, every (seed, match) tried, and
-    ``rivals``: the rear poses of the other places of the map the same scans were accepted at."""
+    ``rivals``: the rear poses of the other places of the map the same scans fit."""
 
     seed: str | None
     result: object | None
@@ -274,24 +274,40 @@ def same_place(a, b) -> bool:
             and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= SAME_PLACE_RAD)
 
 
+UNSETTLED = ("bound", "not_unique", "ambiguous")  # refused with the scans fitting the map all the same
+
+
+def fits_at(res) -> tuple | None:
+    """Where a match's scans fit the map: accepted, or refused only for how far or how surely (``UNSETTLED``) -- no
+    proof the truck is not there (Codex impl r3 P1-2: the true place 0.04 deg past the bound was dropped, and the
+    wrong one left alone); None when they do not fit."""
+    if res.status == "accepted":
+        return tuple(float(v) for v in res.rear)
+    if res.status == "refused" and res.reason in UNSETTLED:
+        return tuple(float(a) + float(b) for a, b in zip(res.rear, res.correction, strict=True))
+    return None
+
+
 def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> Localized:
     """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
-    the rear axle); the first accepted is committed and named, and the others are tried too: one accepted somewhere else
-    is a rival (Codex impl r2 P1-1: two alike places both held, and the first was taken for the truth). None held:
+    the rear axle); the first accepted is committed and named, and the others are tried too: one that fits somewhere
+    else (``fits_at``) is a rival (Codex impl r2 P1-1: two alike places both held, and the first was taken for the
+    truth). None held:
     nothing committed -- the operator places the truck on the map (or moves it to the start) and it is tried again.
     ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8)."""
-    tried, held, rivals = [], None, []
+    tried, held, fits, rivals = [], None, [], []
     for name, pose in seeds:
         res = matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False)
         tried.append((name, res))
-        if res.status != "accepted":
-            continue
-        if held is None:
+        if held is None and res.status == "accepted":
             held = (name, res)
-        elif not any(same_place(res.rear, p) for p in [held[1].rear, *rivals]):
-            rivals.append(tuple(res.rear))
+        elif (at := fits_at(res)) is not None:
+            fits.append(at)
     if held is None:
         return Localized(None, None, tried)
+    for at in fits:
+        if not any(same_place(at, p) for p in [held[1].rear, *rivals]):
+            rivals.append(at)
     if commit:
         matcher.commit(held[1])
     return Localized(held[0], held[1], tried, rivals)
@@ -320,10 +336,10 @@ class GoalPass:
 
     def step(self, pose: tuple) -> bool:
         d = math.hypot(pose[0] - self.goal[0], pose[1] - self.goal[1])
-        if d > PASS_M or not arrived(pose, self.goal, self.has_heading):
-            return False
-        self.best_m = min(self.best_m, d)
-        return d <= 0.02 or d > self.best_m + 0.005
+        if d <= PASS_M and arrived(pose, self.goal, self.has_heading):
+            self.best_m = min(self.best_m, d)
+        # once inside, going away again ends it past PASS_M too: a pass 9.5-10 cm aside is out before 5 mm are lost
+        return self.best_m <= PASS_M and (d <= 0.02 or d > self.best_m + 0.005)
 
 
 @dataclass

@@ -47,6 +47,8 @@ export const REASON_TEXT = {
   teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다",
   arm_refused: "차가 무장을 받지 않았습니다",
   fix_not_sent: "차에 위치 맞춤 결과를 전하지 못해 멈췄습니다 · 다시 [이동]을 눌러 보세요",
+  goal_missed: "목표에 섰다가 다시 확인한 위치가 세 번 모두 목표와 달라 멈췄습니다 · 남은 거리를 확인하세요",
+  place_ambiguous: "지도에 비슷한 자리가 또 있어 도착인지 확인하지 못했습니다 · 차가 선 자리를 직접 확인하세요",
   left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다",
   goto_watch_lost: "이 화면의 감시 신호가 끊겨 멈췄습니다",
   goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다",

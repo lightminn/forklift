@@ -258,6 +258,33 @@ def test_a_look_that_holds_at_two_places_frees_nothing_until_one_is_left():
     assert w.ask(-1)[0] > 0.0
 
 
+def test_counts_lost_on_one_wheel_widen_the_margin_until_the_next_look():
+    """Codex impl r3 P1-1: 80 ms of the left counts gone at 0.08 m/s turned the frame 0.7 deg, the hold ended as
+    "moved" and a cell beside a wall was freed on the wrong bearing. A start (both wheels resting, then counting)
+    loses nothing."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    w.dstep(2, duty=(400, 400))  # the duty on before the wheels turn
+    w.dstep(10, speed=0.08, duty=(400, 400))
+    assert p.lost_log[-1][1:] == (0.0, 0.0) and p.fallback_view()["off"] is None
+    before = p.fallback_view()["free"]
+    w.frozen = {0}
+    w.dstep(4, speed=0.08, duty=(400, 400))
+    w.frozen = set()
+    w.dstep(3, speed=0.08, duty=(400, 400))
+    left, right = (p.lost_log[-1][k] - p.lost_log[0][k] for k in (1, 2))
+    assert left == pytest.approx(4 * 0.02 * 0.08, rel=0.2) and right == 0.0 and not p.hold
+    assert p.fallback_view()["free"] < before  # the far cells' margin passes the cap
+    p.put_fix(fix(p, "L2"))  # the look has it in its match
+    assert p.lost_log[-1] == p.lost_log[0]
+
+
+def test_the_lost_distance_adds_to_the_position_and_the_heading_error():
+    m = pf.margin_m(CFG, 0.5, 1.2, (0.0064, 0.0064 / 0.53))
+    assert m - pf.margin_m(CFG, 0.5, 1.2) == pytest.approx(0.0064 + 0.0064 / 0.53 * 1.7)
+
+
 OFF = pf.FallbackConfig(**{**CFG.__dict__, "enabled": False})
 
 
