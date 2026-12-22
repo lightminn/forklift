@@ -866,12 +866,27 @@ def test_a_leg_that_stood_while_the_steering_turned_starts_as_from_a_stand(go, m
     assert leg.pushes == 0
 
 
-def test_one_wheel_that_stands_far_from_the_pallet_is_pushed_too(go, monkeypatch):
+@pytest.mark.parametrize("blind, pushed", [([0.051, 0.03], 1), ([0.051, 0.0], 0)])
+def test_both_wheels_that_stand_are_pushed_one_that_does_not_count_is_not(go, monkeypatch, blind, pushed):
     leg = rolling(go, monkeypatch, 1.0, 1, 9.0, 0.0)
-    leg.v, leg.started, leg.blind = pg.d.V, True, [0.051, 0.0]
+    leg.v, leg.started, leg.blind = pg.d.V, True, blind
     leg.begin()
-    asyncio.run(leg.tick(pg.d.V, 0.0))
-    assert leg.pushes == 1 and not leg.started
+    try:
+        asyncio.run(leg.tick(pg.d.V, 0.0))
+    except pg.d.Again:
+        assert not pushed
+    assert leg.pushes == pushed
+
+
+@pytest.mark.parametrize("deep, out", [(0.002, True), (0.028, True), (0.06, False)])
+def test_blades_hardly_in_come_back_out_whatever_room_the_counts_say(go, monkeypatch, deep, out):
+    """The mock's 12-23 end: 1 mm in, 0.3 mm of room by the counts (2 deg off the camera's), a person's."""
+    leg = rolling(go, monkeypatch, -deep, -1, 9.0, 0.0)
+    go.watch.least, go.hold_cmd, go.amps, go.steer.wheel = 0.0003, 0.0, SimpleNamespace(top=0.0, check=lambda: None), 0.0
+    go.c.q, go.pose = lambda: 0.0, (deep - go.shape.axle_tip, go.shape.side_room - 0.0003, 0.0)
+    monkeypatch.setattr(pg.Leg, "bend", lambda self: 0.0)
+    assert leg.way == -1 and asyncio.run(go.back_out()) is out
+    assert go.loop.backed(out) == (("look",) if out else ("end", "person"))
 
 
 def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):

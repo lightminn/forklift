@@ -63,6 +63,12 @@ def stages(r):
     return [x for x in STAGES if r["pause"] or x not in LOOKED_AT and (x != "out" or r.get("lowered"))]
 
 
+def left_of(r):
+    """What is still to do: after the farthest stage done, whichever were stages of their own then."""
+    far = max((STAGES.index(x) for x in r["done"]), default=-1)
+    return [x for x in stages(r) if STAGES.index(x) > far]
+
+
 def read(path):
     try:
         return json.loads(path.read_text())
@@ -78,7 +84,7 @@ def keep(path, r):
 
 def show(r):
     done = [x for x in stages(r) if x in r["done"]]
-    left = [x for x in stages(r) if x not in r["done"]]
+    left = left_of(r)
     print(f"팔레트 {r['pallet'] or '포크 끝 앞 %g m' % r['ahead']} → 놓을 곳 {r['drop']}, {r['lift_cm']:g} cm 들기" + (", 단계마다 멈춤" if r["pause"] else ""))
     print(f"  끝난 단계: {' '.join(done) or '-'} · 다음: {left[0] + ' (' + SAID[left[0]] + ')' if left else '없음(다 끝남)'}")
     for t in r["tries"][-8:]:
@@ -114,7 +120,7 @@ def console_there(port, wait_s=20.0):
 
 def go_on(path, r, a, run=child):
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
-    while left := [x for x in stages(r) if x not in r["done"]]:
+    while left := left_of(r):
         stage, tries = left[0], 0
         was = read(a.looks / "on_forks.json")
         if stage in ("down", "out") and was.get("out"):  # done, and ended before it was written here
@@ -152,7 +158,7 @@ def go_on(path, r, a, run=child):
         keep(path, r)
         if r["pause"]:
             break
-    left = [x for x in stages(r) if x not in r["done"]]
+    left = left_of(r)
     if left:
         print(f"\n{r['done'][-1]} 끝. 볼 것: {LOWERED if r['done'][-1] == 'down' else LOOK[r['done'][-1]]}. 이어 가기: pallet_round.py next ({SAID[left[0]]})", flush=True)
     else:
@@ -199,6 +205,10 @@ def main(argv=None, run=child):
             return 2
         r["pause"] = r["pause"] if a.pause is None else a.pause
         r["drop"] = a.drop or r["drop"]
+        if a.stage == "out":
+            r["lowered"] = True
+            if not read(a.looks / "on_forks.json").get("down"):
+                a.stage = "down"  # nothing says the forks are on the floor: that first
         if a.stage:
             r["done"] = list(STAGES[:STAGES.index(a.stage)])
     if a.kind == "show":

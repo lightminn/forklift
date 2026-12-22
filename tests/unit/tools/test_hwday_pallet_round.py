@@ -107,6 +107,24 @@ def test_paused_the_forks_come_out_only_after_somebody_has_looked(rig, capsys):
     assert call("next") == 0 and short(did) == ["pallet_put.py out"]
 
 
+def test_a_round_paused_from_the_middle_on_does_not_go_back_to_the_looks(rig):
+    """The pallet up at the drop place: ``--pause`` for the lowering, not the align's looks once more."""
+    call, did, codes, _ = rig
+    codes[:] = [0, 0, 0, 0, 1]
+    assert call(*START) == 1
+    assert call("next", "--pause") == 0 and short(did) == ["pallet_put.py down --lift-cm 10 --until down"]
+
+
+@pytest.mark.parametrize("noted, want", [({"height_m": 0.05, "down": False}, ["pallet_put.py down --lift-cm 5.0", "pallet_put.py out"]),
+                                         ({"down": True}, ["pallet_put.py out"])])
+def test_from_out_the_forks_are_on_the_floor_first(rig, noted, want):
+    call, did, _, at = rig
+    call(*START)
+    (at / "on_forks.json").write_text(json.dumps(noted))
+    call("next", "--from", "out")
+    assert short(did) == want
+
+
 def test_a_put_down_that_was_done_is_not_done_again(rig):
     """Ended between the forks' last centimetre out and the round's own note of it."""
     call, did, codes, at = rig

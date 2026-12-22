@@ -51,6 +51,7 @@ ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending the
 ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
 PUSHES = 6  # the wheels stand under the drive: pushed as from a stand, up to the current's own limit (insert_run.AMPS)
 TOUCH_M = 0.20  # the tips nearer the face than this, going on: wheels that stand may stand because a blade touches
+SHALLOW_M = 0.03  # a blade no farther in comes straight back out the way it went in, whatever the counts say of the room
 STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
@@ -532,7 +533,8 @@ class Go:
                 _, q = await Leg(self, "조향", 0.0).aimed(at)
                 at = at if abs(q - at) <= ir.STEER_ROLL * 0.6 else q
             leg = Leg(self, "물러나기", max(0.0, self.pose[0] - x1), steer_at=at)
-            how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, self.pa.WayOut(self.shape, self.watch.least))
+            watch = None if self.shape.nearer_tip(self.pose) > -SHALLOW_M else self.pa.WayOut(self.shape, self.watch.least)
+            how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, watch)
             if how != "steer" or self.shape.nearer_tip(self.pose) > 0.0:
                 break
         out = how == "arrived" or how != "closing" and self.shape.nearer_tip(self.pose) > 0.0

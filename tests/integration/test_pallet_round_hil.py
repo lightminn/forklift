@@ -59,7 +59,7 @@ ROUNDS = {
 }
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=()):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
@@ -104,7 +104,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
             a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
-                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load else ()), *more))
+                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
         finally:
             if "cam" in kept:
                 kept["cam"].ends.set()
@@ -134,6 +134,19 @@ def judge(a, cam, ev):
 @pytest.mark.parametrize("name", ROUNDS)
 def test_round(run, tmp_path, name):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
+
+
+@pytest.mark.slow
+def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
+    """The wheels' friction as different as on 2026-12-22 and nothing that holds them to each other (1.8 cm between them at a
+    start, 0.4 on the truck): it need not end the round, but touches nothing, and stands let go of where it ends."""
+    a, cam, ev = round_(run, tmp_path, ROUNDS["20-left-stall"], together=False)
+    assert ev["touched"] is None, ev
+    if a["page"]["code"] == 0:
+        judge(a, cam, ev)
+    else:
+        assert "중단: " in a["page"]["out"] and "Traceback" not in a["page"]["out"], a["page"]["out"][-3000:]
+        assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
 
 @pytest.mark.slow
