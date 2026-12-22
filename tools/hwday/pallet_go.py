@@ -76,6 +76,12 @@ class Leg(ir.Drive):
     def bend(self):
         return self.go.steer.curvature()
 
+    def ahead(self):
+        """Metres it still rolls if told to stop now: since the counts were read, then the stop's own way. The wanted
+        speed comes down at ACC and the real one with it, in the same time also where it is not the wanted one."""
+        v = abs(self.c.speed())
+        return v * (time.monotonic() - self.c.made_at()) + v * self.v / (2 * d.ACC)
+
 
 def shape_of(look, pa):
     return pa.Shape(axle_tip=look["axle_to_tip"], axle_lens=look["lens_x"] + look["rear_x"], depth=float(look["spec"].deck_depth_m),
@@ -276,7 +282,7 @@ class Go:
         # what it still rolls: since the state the pose is from (0.1 s apart), then the stop's own way
         while True:
             leg.see(c.q())  # the pose of the very state whose age is reckoned with
-            if arrived(self.pose, abs(c.speed()) * (time.monotonic() - c.made_at()) + c.speed() ** 2 / (2 * d.ACC)):
+            if arrived(self.pose, leg.ahead()):
                 break
             await leg.tick(d.V, cmd)
             if leg.closing:

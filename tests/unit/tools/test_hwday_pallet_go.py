@@ -259,3 +259,13 @@ def test_a_lift_that_cannot_be_is_said_before_anything_moves(tmp_path):
     a = SimpleNamespace(repo=str(REPO), looks=tmp_path, until="lift", lift_cm=22.0)
     with pytest.raises(pg.End, match="승강 끝"):
         asyncio.run(pg.ready(None, a))
+
+
+@pytest.mark.parametrize("v, gone", [(0.102, 0.052), (0.132, 0.071)])
+def test_the_stops_own_way_goes_by_how_long_the_command_takes_down(leg, monkeypatch, v, gone):
+    """Two stops of the mock of 2026-12-22, 0.10 m/s wanted: one at it, one 0.03 over it after a stop of the bridge's
+    (by v^2 / 2a that one was told to stop 3 cm early)."""
+    monkeypatch.setattr(leg.c, "speed", lambda: v, raising=False)
+    monkeypatch.setattr(leg.c, "made_at", lambda: pg.time.monotonic(), raising=False)
+    leg.v = 0.10
+    assert gone - 0.006 < leg.ahead() < gone + 0.002
