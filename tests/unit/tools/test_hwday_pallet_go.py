@@ -3,6 +3,7 @@ tests/integration/test_pallet_go_hil.py): where --until ends it, what the look's
 
 import asyncio
 import importlib.util
+import json
 import math
 import sys
 from pathlib import Path
@@ -464,6 +465,43 @@ def test_a_stop_on_the_way_waits_for_a_person_and_goes_to_the_same_place(tmp_pat
     assert "정지를 풀고" in out and "반납" in out
 
 
+def test_a_stop_cleared_at_once_goes_on_all_the_same(tmp_path, no_wait, monkeypatch):
+    c = Stopped(None)
+    n = []
+
+    async def sleep(_s):
+        n.append(1)
+        if c.stopped and len(n) > 3:
+            c.stopped = c.other = False
+            c.state.update(mode="PAUSED", lease={"holder": None}, control_gen=21)
+    monkeypatch.setattr(pg.asyncio, "sleep", sleep)
+    was = c.must
+
+    async def must(kind, **f):
+        r = await was(kind, **f)
+        if kind == "lease_release":
+            n.clear()
+        return r
+    c.must = must
+    there(tmp_path, c)
+    assert len([k for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+def test_a_pallet_straight_ahead_stays_where_it_was_marked_after_a_stop(tmp_path, no_wait):
+    c = Stopped(6)
+    c.state["goto"]["localize"] = {"pose": [0.0, 0.0, 0.0]}
+    was = c.must
+
+    async def must(kind, **f):
+        if kind == "lease_release":
+            c.state["goto"]["localize"] = {"pose": [1.0, 0.0, 0.0]}
+        return await was(kind, **f)
+    c.must = must
+    there(tmp_path, c, pallet=None, ahead=3.0)
+    sets = [f for k, f in c.asked if k == "goto_set"]
+    assert len(sets) == 2 and sets[0]["goal"] == sets[1]["goal"]
+
+
 def test_a_stop_nobody_clears_moves_nothing_and_ends(tmp_path, no_wait, monkeypatch):
     monkeypatch.setattr(pg, "CLEAR_S", 0.05)
     c = Stopped(None)
@@ -584,12 +622,17 @@ def test_gone_on_with_the_blades_in_it_comes_out_before_the_first_look(go, monke
 def test_where_the_truck_stood_is_carried_on_by_the_counts(go, monkeypatch):
     from forklift_core.survey import pallet_align as pa
 
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
     pg.keep_where(go.a, go.c, (-2.0, 0.1, 0.0))
     go.counts[:] = [2000, 2000]  # 0.1 m on
-    assert pg.kept_where(go.a, go.c, pa) == pytest.approx((-1.9, 0.1, 0.0))
+    assert pg.kept_where(go.a, go.c, pa) == (pytest.approx((-1.9, 0.1, 0.0)), False)
     monkeypatch.setattr(pg, "boot", lambda a: 8)
-    go.counts[:] = [5, 0]  # the board began to count anew: as it stood
-    assert pg.kept_where(go.a, go.c, pa) == pytest.approx((-2.0, 0.1, 0.0))
+    go.counts[:] = [-1500, -1500]  # the board began to count anew, from 0: rolled 0.15 m back since
+    assert pg.kept_where(go.a, go.c, pa)[0] == pytest.approx((-2.15, 0.1, 0.0))
+    pg.keep_where(go.a, go.c, (-2.0, 0.1, 0.0), True)
+    assert pg.kept_where(go.a, go.c, pa)[1] is True  # still nothing but assumed
+    monkeypatch.setattr(pg, "boot", lambda a: None)
+    assert pg.kept_where(go.a, go.c, pa) is None
 
 
 @pytest.mark.parametrize("g, says", [({"wheels_ok": False}, "앞뒤로 조금 굴리고"), ({}, "차 위치를 모름"), ({"localize": {"status": "refused", "reason": "x"}}, "차 자리 찍기로"),
@@ -608,7 +651,8 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
     pose = (0.275 - go.shape.axle_tip, 0.0, 0.0)
     go.pose, go.a.lift_cm, go.a.kind, go.c.state = pose, 6.0, "lift", {"battery": {"v": None}}
-    pg.note(go.a, pose=list(pose), counts=[1000, 1000], left_s=None)
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
+    pg.note(go.a, pose=list(pose), counts=[1000, 1000], boot=7, left_s=None)
     st = SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66))
     monkeypatch.setattr(pg, "Go", lambda *_: go)
     with pytest.raises(pg.End, match="먼저 끊김"):
@@ -616,6 +660,52 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
     asyncio.run(pg.run(go.c, st, go.a))
     asyncio.run(pg.run(go.c, st, go.a))  # up already: nothing pressed
     assert len(presses) == 2 and presses[1] == pytest.approx(presses[0] - 0.4, abs=0.02)
+    # the program itself gone in the press: what the board drove counts, and nothing is pressed where the record does not say
+    for drove in (0.5, None):
+        pg.note(go.a, left_s=0.9, press=[1, 2])
+        monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, drove=drove: drove)
+        if drove is None:
+            with pytest.raises(pg.End, match="기록이 없음"):
+                asyncio.run(pg.run(go.c, st, go.a))
+        else:
+            asyncio.run(pg.run(go.c, st, go.a))
+        assert len(presses) == 3 and presses[2] == pytest.approx(0.4)
+
+
+def test_a_truck_that_backed_out_of_the_pallet_after_the_board_began_again_does_not_lift(go, monkeypatch):
+    go.a.kind, go.a.lift_cm = "lift", 10.0
+    monkeypatch.setattr(pg, "Go", lambda *_: go)
+    monkeypatch.setattr(pg, "boot", lambda a: 8)
+    pg.note(go.a, pose=[0.275 - go.shape.axle_tip, 0.0, 0.0], counts=[90000, 90000], boot=7, left_s=None)
+    go.counts[:] = [-1500, -1500]
+    with pytest.raises(pg.End, match="12.5 cm 만"):
+        asyncio.run(pg.run(go.c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), go.a))
+
+
+@pytest.mark.parametrize("end, read, tip, code", [("rounds", True, 0.3, 3), ("not_read", True, 0.3, 3), ("not_read", False, 0.3, 1), ("no_path:x", True, 0.3, 3),
+                                                  ("person", True, -0.1, 1), ("rounds", True, -0.1, 1)])
+def test_only_what_the_align_ran_out_of_with_the_forks_out_is_begun_again(go, monkeypatch, end, read, tip, code):
+    async def run():
+        return end
+
+    monkeypatch.setattr(pg, "Go", lambda *_: go)
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
+    go.run, go.loop.read, go.pose, go.steer = run, read, (-(tip + go.shape.axle_tip), 0.0, 0.0), SimpleNamespace(observe=lambda q: None)
+    go.a.kind, go.a.go_on, go.a.pallet, go.a.lift_cm, go.c.q = "align", False, None, 10.0, lambda: 0.0
+    with pytest.raises(pg.End) as e:
+        asyncio.run(pg.run(go.c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), go.a))
+    assert getattr(e.value, "code", 1) == code
+
+
+@pytest.mark.parametrize("hole, want", [(None, 0.5), (30, None)])
+def test_how_long_the_board_drove_the_lift_in_a_press_nobody_saw_end(tmp_path, hole, want):
+    (tmp_path / "one").mkdir()
+    rows = [{"t": "state", "host_ns": 10_000_000_000 + i * 10_000_000, "boot_id": 1, "state_slot": i, "mcu_time_us": i * 10_000,
+             "duty_e4": [0, 0, 0, 6000 if 20 <= i < 70 else 0]} for i in range(100)]
+    (tmp_path / "one" / "teleop.jsonl").write_text("".join(json.dumps(m) + "\n" for i, m in enumerate(rows) if i != hole))
+    a = SimpleNamespace(runs_dir=str(tmp_path))
+    assert pg.lift_drove(a, 10_100_000_000, 10_900_000_000) == want
+    assert pg.lift_drove(a, 9_000_000_000, 10_900_000_000) is None  # from before what the record holds
 
 
 def test_forks_with_no_word_of_being_in_a_pallet_are_not_raised(go, monkeypatch):

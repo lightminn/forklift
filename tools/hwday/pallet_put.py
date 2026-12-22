@@ -142,6 +142,7 @@ class Floor:
         self.est = lt.LiftTimedEstimator(table, duty_sign=duty_sign)
         self.est.set_height(height_m)
         self.landed, self.blind, self.last, self.since, self.at = False, False, None, None, 0.0
+        self.untold_m = 0.0  # counted down while the current was not told: it may have been held all that way
         self.held_m = height_m  # the count where the current went up: the motor turns no more from there, the count does
 
     def close(self):
@@ -160,7 +161,10 @@ class Floor:
 
     def row(self, m):
         h, now = self.lt.H_CHANNEL, (m["boot_id"], m["mcu_time_us"])
+        was = self.est.height_m
         self.est.feed(SimpleNamespace(**m), loaded=True, volts=self.volts)
+        if "CURRENT_SENSE_INVALID" in m["fault_flags"]:
+            self.untold_m += max(0.0, was - self.est.height_m)
         ma, self.rows, self.at = abs(m["current_ma"][h]), self.rows + 1, m["host_ns"] / 1e9  # as insert_run.Amps: this machine's clock
         on = m["duty_e4"][h] != 0 and "CURRENT_SENSE_INVALID" not in m["fault_flags"]
         self.top_ma = max(self.top_ma, ma if on else 0)
@@ -176,7 +180,8 @@ class Floor:
     def short_m(self):
         """How far above the floor it stands by the count; 0: the floor. The count's own error is not taken off: from high up that
         would pass a jam for the floor, and a floor taken for a jam only has the person look and run ``out``."""
-        return self.held_m if self.held_m > ROOM_ABOVE_M else 0.0
+        high = self.held_m + self.untold_m
+        return high if high > ROOM_ABOVE_M else 0.0
 
 
 @contextlib.contextmanager
@@ -260,12 +265,18 @@ async def withdraw(c, go):
         if not await go.back_out():
             raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         x1 = -(CLEAR_TIP_M + sh.axle_tip)
-        leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
-        await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1)
+        for _ in range(pg.JUMPS + 1):
+            leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
+            how = await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1)
+            if how != "steer":
+                break
+            await pg.Leg(go, "조향", 0.0).aimed(go.hold_cmd)
+        if sh.tip(go.pose) < CLEAR_TIP_M - 0.05:
+            raise d.Again(f"포크는 다 빠졌지만 돌 자리까지 못 물러남({how}, 포크 끝이 앞면 앞 {sh.tip(go.pose) * 100:.0f} cm)")
     except BaseException:  # a STOP too: where it stands now and that the forks are down, for the next out
         pg.note(go.a, pose=list(go.pose), counts=None, down=True)
         raise
-    pg.on_forks(go.a, clear=True)
+    pg.note(go.a, pose=None, down=True, out=True)  # kept, so that a round broken off right here does not do it again
 
 
 def plan(a):

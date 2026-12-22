@@ -88,6 +88,13 @@ def test_from_farther_off_than_it_is_read_it_goes_on_without_counting_a_miss():
     assert did == [0.6] and 1.4 < S.lens(p) < 1.75 and loop.missed == 1
 
 
+def test_a_truck_that_does_not_get_nearer_is_not_sent_on_for_ever():
+    loop, p, did = pa.Loop(), (-(1.9 + pa.BUNDLED.axle_lens), 0.0, 0.0), []
+    while (do := loop.looked(False, p, False))[0] != "end" and len(did) < 60:
+        did.append(do)
+    assert do == ("end", "not_read") and len(did) < 20
+
+
 def test_a_place_only_assumed_is_never_driven_on_by():
     """Forks at or in the pallet with nothing kept of it: two unread looks took it 0.3 m on, into the pallet."""
     loop = pa.Loop(assumed=True)

@@ -113,6 +113,10 @@ def go_on(path, r, a, run=child):
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := [x for x in stages(r) if x not in r["done"]]:
         stage, tries = left[0], 0
+        if stage == "down" and read(a.looks / "on_forks.json").get("out"):  # done, and ended before it was written here
+            r["done"].append(stage)
+            keep(path, r)
+            break
         while True:
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
             print(f"\n=== {stage}: {SAID[stage]} ===", flush=True)

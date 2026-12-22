@@ -93,6 +93,15 @@ def test_a_lowering_broken_off_goes_on_from_its_height_and_forks_on_the_floor_on
     assert call("next") == 0 and short(did) == ["pallet_put.py out"]
 
 
+def test_a_put_down_that_was_done_is_not_done_again(rig):
+    """Ended between the forks' last centimetre out and the round's own note of it."""
+    call, did, codes, at = rig
+    codes[:] = [0, 0, 0, 0, 1]
+    call(*START)
+    (at / "on_forks.json").write_text(json.dumps({"pose": None, "down": True, "out": True}))
+    assert call("next") == 0 and did == [] and json.loads((at / "round.json").read_text())["done"][-1] == "down"
+
+
 def test_from_a_stage_somebody_names(rig):
     call, did, _, _ = rig
     call(*START)

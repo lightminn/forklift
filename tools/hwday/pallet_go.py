@@ -235,6 +235,7 @@ async def goto(c, a, tries=0):
         x, y, w = view()["localize"]["pose"]
         far = shape.axle_tip + a.ahead
         a.pallet = [x + far * math.cos(w), y + far * math.sin(w), math.degrees(w)]
+        a.ahead = None  # begun again from elsewhere, it is still that pallet
         say(f"차는 지도 ({x:.2f}, {y:.2f}) {a.pallet[2]:.0f}°, 팔레트 앞면은 그 앞 --pallet {a.pallet[0]:.2f} {a.pallet[1]:.2f} {a.pallet[2]:.0f}")
     goal, box = marked(a, shape)
     gid = f"{s.ME}-{time.time():.0f}"
@@ -302,9 +303,14 @@ async def goto(c, a, tries=0):
     why = f"{ended.get('end')} {ended.get('reason') or ''}".strip()
     if ended.get("end") == "stopped":
         say(f"이동이 멈춤: {ended.get('why') or ended.get('reason') or ''}", big=True)
-        await asyncio.sleep(1.0)  # the state that says STOPPED may come after the one that says the goal ended
-        if await person(c, lambda: c.state["mode"] != "STOPPED" and holder(c) is None, lambda: "사람이 할 일: 앞뒤를 보고, 화면에서 정지를 풀고, "
-                        "조종권을 반납하세요. 반납하면 같은 곳으로 다시 갑니다(그만두려면 여기서 Ctrl+C)", CLEAR_S):
+        stood = False
+        for _ in range(20):  # the state that says STOPPED may come after the one that says the goal ended
+            await asyncio.sleep(0.05)
+            stood = stood or c.state["mode"] == "STOPPED"
+        waited = await person(c, lambda: c.state["mode"] != "STOPPED" and holder(c) is None, lambda: "사람이 할 일: 앞뒤를 보고, 화면에서 정지를 "
+                              "풀고, 조종권을 반납하세요. 반납하면 같은 곳으로 다시 갑니다(그만두려면 여기서 Ctrl+C)", CLEAR_S)
+        if waited or stood:  # or cleared and given back within that second
+            c.first_gen = c.state["control_gen"]
             return await goto(c, a, tries)
     elif ended.get("end") == "failed" and ended.get("reason") == "place_ambiguous" and tries < GOTO_TRIES:
         say("이동이 멈춤: 지도에 차가 있을 만한 자리가 여럿임", big=True)
@@ -575,6 +581,17 @@ def lift_driven(a, since_ns, until_ns):
     return False if whole else None
 
 
+def lift_drove(a, since_ns, until_ns):
+    """s the board drove the lift between the two, by the newest record; None: it does not say (this machine began again, the
+    record was not kept, or it is older than the two minutes read)."""
+    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
+    rows = s.press_rows(found[0], since_ns - 100_000_000, min(until_ns, time.monotonic_ns())) if found else []
+    if not rows or rows[0]["host_ns"] > since_ns or any(m["boot_id"] != o["boot_id"] or (m["state_slot"] - o["state_slot"]) % 65536 != 1
+                                                        for o, m in zip(rows, rows[1:], strict=False)):
+        return None
+    return sum((m["mcu_time_us"] - o["mcu_time_us"]) % 2**32 for o, m in zip(rows, rows[1:], strict=False) if o["duty_e4"][3]) / 1e6
+
+
 def on_forks(a, pose=None, *, clear=False):
     """Where the pallet's face stands to the truck that has its forks in it (the last pose in its frame), kept for the way out
     of it: written with ``pose``, taken away with ``clear``, read otherwise -- None: nothing says, or not of the last hours."""
@@ -617,24 +634,28 @@ def boot(a):
     return None
 
 
-def keep_where(a, c, pose):
+def keep_where(a, c, pose, assumed=False):
     """The truck's pose in the pallet's frame at the end of a run, with the wheels' counts there: what ``--go-on`` begins with."""
-    (a.looks / "where.json").write_text(json.dumps({"at": time.time(), "pose": list(pose), "counts": c.counts(), "boot": boot(a)}))
+    (a.looks / "where.json").write_text(json.dumps({"at": time.time(), "pose": list(pose), "counts": c.counts(), "boot": boot(a), "assumed": assumed}))
 
 
 def since(a, c, pa, m):
-    """``m``'s pose carried on by what the wheels counted since; None: they count anew, the board began again."""
-    if m.get("boot") != boot(a):
+    """``m``'s pose carried on by what the wheels counted since -- from 0 where the board began again, as its counts do; None: the
+    record does not say whether it did."""
+    now = boot(a)
+    if now is None or m.get("boot") is None or not m.get("counts"):
         return None
-    dl, dr = (((n - o + 2**31) % 2**32 - 2**31) * k for n, o, k in zip(c.counts(), m["counts"], c.m_per_count, strict=True))
+    was = m["counts"] if m["boot"] == now else [0, 0]
+    dl, dr = (((n - o + 2**31) % 2**32 - 2**31) * k for n, o, k in zip(c.counts(), was, c.m_per_count, strict=True))
     return pa.carried(tuple(m["pose"]), dl, dr, c.track)
 
 
 def kept_where(a, c, pa):
+    """(the pose, whether it was only assumed and nothing read since) or None: not known."""
     try:
         m = json.loads((a.looks / "where.json").read_text())
-        # counting anew (the console and the board began again): as it stood then, the truck was not driven by this
-        return (since(a, c, pa, m) or tuple(map(float, m["pose"]))) if time.time() - m["at"] < WHERE_S else None
+        at = since(a, c, pa, m) if time.time() - m["at"] < WHERE_S else None
+        return None if at is None else (at, bool(m.get("assumed")))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -650,7 +671,14 @@ async def raise_forks(c, st, a, go):
     if deep < go.shape.insert - 0.03:
         say(f"  주의: 포크가 {deep * 100:.1f} cm 들어감(목표 {go.shape.insert * 100:.1f} cm) — 그대로 듭니다")
     t, rise = lift_table(a), a.lift_cm / 100.0
-    left = noted(a).get("left_s")  # of a raise that was cut
+    m = noted(a)
+    left = m.get("left_s")  # of a raise that was cut
+    if m.get("press"):  # this program ended in the press itself
+        drove = lift_drove(a, *m["press"])
+        if drove is None:
+            raise End("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 pallet_round.py next --from in")
+        left = max(0.0, left - drove)
+        note(a, left_s=left, press=None)
     if left is None:
         left = t.floor_delay_s + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
     c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
@@ -659,6 +687,7 @@ async def raise_forks(c, st, a, go):
         one = round(min(PRESS_S, left), 2)
         for n in range(3):
             since, c.press = time.monotonic_ns(), None
+            note(a, left_s=left, press=[since, since + int((one + s.PRESS_LATE_S + 1.0) * 1e9)])
             try:
                 await s.run_lift(c, st, "up", one)
                 break
@@ -667,23 +696,24 @@ async def raise_forks(c, st, a, go):
                 await c.neutral(0.5)
                 if n == 2 or lift_driven(a, since, let_go) is not False:
                     raise
+                note(a, press=None)
                 say(f"  {why} — 놓았다가 다시 누릅니다")
             except BaseException:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
                 if c.press is not None:
-                    note(a, left_s=max(0.0, left - c.press[2]))
+                    note(a, left_s=max(0.0, left - c.press[2]), press=None)
                 raise
         if c.press[2] < one - 0.1:
             cuts += 1
             found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
             why, drove = (found and s.press_cut(found[0], since)) or (None, None)
             c.put("press_cut", why=why, drove_s=drove, shown=c.cut)
-            note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)))
+            note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
             if why != "state_delay_over_budget" or cuts > 3:
                 raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s ({why or c.cut})")
             say(f"  상태가 늦어 브리지가 잠깐 끊음(보드 기록으로 {drove:.2f} s 올림) — 남은 시간을 이어 누릅니다")
             one = drove
         left -= one
-        note(a, left_s=max(0.0, left))
+        note(a, left_s=max(0.0, left), press=None)
 
 
 def plan(a):
@@ -712,13 +742,13 @@ async def run(c, st, a):
         m = noted(a)
         if not m.get("pose"):
             raise End("포크가 팔레트에 들어간 기록이 없음 — align --until in 부터")
-        at = since(a, c, go.pa, m) if m.get("counts") else None
+        at = since(a, c, go.pa, m)
         if at is None:
-            say("  넣은 뒤 보드가 다시 켜졌음: 넣을 때의 깊이로 봅니다")
-        go.pose = at or tuple(m["pose"])
+            raise End("포크가 지금 얼마나 들어가 있는지 모름(보드 기록이 없음) — 빼고 다시 넣기: pallet_round.py next --from in")
+        go.pose = at
         return await raise_forks(c, st, a, go)
     if a.go_on and getattr(a, "start", None) is None and (at := kept_where(a, c, go.pa)):
-        go.pose, go.loop.assumed = at, False
+        go.pose, go.loop.assumed = at
     c.put("run", name=plan(a)[0], k_max=go.k, link=go.link.label if hasattr(go.link, "label") else None)
     say(f"{plan(a)[0]}. 앞면에서 앞으로 {FLOOR[0]} m · 좌우 {FLOOR[1]} m 를 비우고, 포크가 바닥까지 내려가 있어야 합니다. 라이다는 낮은 물건을 못 봅니다")
     try:
@@ -729,11 +759,12 @@ async def run(c, st, a):
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False)
     finally:
         go.see(go.c.q())
-        keep_where(a, c, go.pose)
+        keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
     c.put("result", end=end, pose=go.pose, said=go.loop.said, drives=go.loop.drives, outs=go.loop.outs)
     if end != {"lift": "in"}.get(a.until, a.until):
-        raise End({"not_read": "팔레트를 읽지 못함", "rounds": "정한 횟수 안에 못 맞춤", "play": "조향 유격을 못 밀었음 — 사람이 봅니다",
+        out = go.shape.tip(go.pose) > 0.0 and (end == "rounds" or end.startswith("no_path") or end == "not_read" and go.loop.read)
+        raise (d.Again if out else End)({"not_read": "팔레트를 읽지 못함", "rounds": "정한 횟수 안에 못 맞춤", "play": "조향 유격을 못 밀었음 — 사람이 봅니다",
                    "person": "물러날 틈이 좁음 — 사람이 봅니다"}
                   .get(end, f"끝: {end}") + f" ({go.loop.said})")
     if a.until == "lift":

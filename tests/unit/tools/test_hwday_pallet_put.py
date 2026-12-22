@@ -227,6 +227,21 @@ def test_forks_held_with_the_pallet_still_up_are_not_backed_out(tmp_path, monkey
         lowered(monkeypatch, lift, cm)
 
 
+def test_a_way_down_the_current_was_not_told_in_is_no_floor(tmp_path):
+    """Codex 2026-12-23: held 3 cm up with the current not told for 0.4 s, the count alone would have reached the floor."""
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    table = load_lift_timed(REPO / "config/real/lift_timed.yaml")
+    for untold in (0, 40):
+        floor = pp.Floor(tmp_path, table, 1, 0.03, None)
+        for i in range(90):
+            floor.row(dict(host_ns=0, boot_id=1, mcu_time_us=i * 10_000, arm_gen=3, duty_e4=[0, 0, 0, 6000], current_ma=[0, 0, 0, 5400 if i > 50 else 600],
+                           fault_flags=["CURRENT_SENSE_INVALID"] if 10 <= i < 10 + untold else []))
+            if floor.landed:
+                break
+        assert floor.landed and (floor.short_m() > 0.0) == bool(untold)
+
+
 def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):
     from forklift_core.plant.lift_timed import load_lift_timed
 
@@ -333,7 +348,7 @@ def test_a_way_out_broken_off_past_the_face_is_gone_on_with_as_a_way_out_not_low
     assert m["down"] is True and rig.go.shape.tip(m["pose"]) > 0.0
     rig.a.kind = "out"
     rig.run()
-    assert pp.pg.noted(rig.a) == {} and rig.go.shape.tip(rig.go.pose) >= pp.CLEAR_TIP_M - 0.001
+    assert pp.pg.noted(rig.a)["out"] and rig.go.shape.tip(rig.go.pose) >= pp.CLEAR_TIP_M - 0.001
 
 
 @pytest.mark.parametrize("kind,until,did", [("down", "down", ["straight", "lower"]), ("put", "there", []), ("out", "out", ["straight", "roll", "roll"])])
@@ -362,6 +377,26 @@ def test_a_lowering_that_failed_is_not_backed_out_of(rig):
     with pytest.raises(pp.End, match="바닥"):
         rig.run()
     assert rig.did == ["straight", "lower"]
+
+
+def test_a_way_out_that_never_got_clear_is_begun_again(rig, monkeypatch):
+    was, n = pp.pg.Go.roll, []
+
+    async def aimed(self, deg, **k):
+        return deg, deg
+
+    async def roll(self, *a, **k):
+        n.append(1)
+        if len(n) == 1:
+            return await was(self, *a, **k)
+        return "steer"
+
+    monkeypatch.setattr(pp.pg.Go, "roll", roll)
+    monkeypatch.setattr(pp.pg.Leg, "aimed", aimed)
+    with pytest.raises(pp.d.Again, match="돌 자리까지"):
+        rig.run()
+    m = pp.pg.noted(rig.a)
+    assert len(n) == 2 + pp.pg.JUMPS and m["down"] and not m.get("out")
 
 
 def test_a_gap_that_closes_on_the_way_out_is_the_persons(rig):

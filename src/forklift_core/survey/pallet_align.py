@@ -177,6 +177,7 @@ class Loop:
     drives: int = 0
     outs: int = 0
     missed: int = 0
+    nearer: int = 0  # times on end it went on from farther than it is read from
     no_paths: int = 0
     read: bool = False
     assumed: bool = False  # the pose is only where the truck should stand: never on by it before a look has read
@@ -186,7 +187,8 @@ class Loop:
         """``p``: the pose after the look (carried on from the last one when not read); ``sure``: the near reader's."""
         if not read:
             lens = self.shape.lens(p)
-            if lens > FAR_LENS_M and not self.assumed:
+            if lens > FAR_LENS_M and not self.assumed and self.nearer < 6:  # more: it does not get nearer
+                self.nearer += 1
                 self.said = f"the lens {lens:.2f} m off: farther than it is read from"
                 return "shift", min(FAR_STEP_M, lens - FAR_TO_M)
             self.missed += 1
@@ -201,7 +203,7 @@ class Loop:
                 return "shift", NEARER_M
             on = self.shape.tip(p) - STAND_TIP_M  # to where the near reader reads it, the pallet seen before and straight ahead
             return ("shift", min(UNSURE_NEARER_M, on)) if self.read and on > 0.03 and self.shape.way_in_gap(p) > 0.0 else ("shift", -BACK_M)
-        self.read, self.missed = True, 0
+        self.read, self.missed, self.nearer = True, 0, 0
         tip, gap = self.shape.tip(p), self.shape.way_in_gap(p)
         at_near = tip <= NEAR_TIP_M + NEAR_BAND_M
         least = self.gap_near if at_near else self.gap_go
