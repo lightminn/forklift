@@ -4,7 +4,7 @@ the transport: the MCU model on a pty, the truck's true pose, the room, the pall
 The true pose is integrated from the model's own plant (``--axis-log``: wheel rates and steering at every 1 ms tick, the
 wheels' own angle when ``--steer-play`` or ``--steer-link`` is on), never from anything the robot computes. The LiDAR
 casts the room from that pose (forklift_core.sensors.bench_lidar: where the truck has it, what the body hides, and with
-BENCH_LIDAR_GAPS=2026-12-21 the directions that gave no range on the truck day), each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
+BENCH_LIDAR_VIEW=measured the share of beams that had no value on the truck day), each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
 feeds (``scan.sock``: the driver's topic; ``scan_sdk.sock``: the patched driver's). The pallet is under the LiDAR's plane
 (z 1.05 m) and never in a scan; it goes with the forks while the lift is up with the forks in it.
 
@@ -264,7 +264,7 @@ class Lidar(threading.Thread):
 
         self.truth, self.rects, self.halt = truth, boxes(), threading.Event()
         self.lidar = load_lidar_config(REPO / "config/real/lidar.yaml")
-        self.gaps = bench_lidar.place_gaps()
+        self.view = bench_lidar.bench_view()
         self.raw, self.sdk = (ra.DatagramSender(str(scan_dir / n)) for n in ("scan.sock", "scan_sdk.sock"))
         facts = op.SDK_FACTS
         self.run_id, self.start_id = op.RUN, secrets.token_hex(8)
@@ -294,9 +294,9 @@ class Lidar(threading.Thread):
         c, s = np.cos(poses[:, 2]), np.sin(poses[:, 2])
         ang = -math.pi + idx * (2 * math.pi / BEAMS)
         r = bench_lidar.cast(poses[:, 0] + mx * c - my * s, poses[:, 1] + mx * s + my * c, poses[:, 2] + myaw + ang,
-                             self.rects, 12.0)
-        # hidden or left out: NaN, the driver's word for a slot it has no sample of (+inf: a beam with no return)
-        r = bench_lidar.blank(ang, r + self.rng.normal(0.0, NOISE_M, BEAMS), self.lidar, self.gaps)
+                             self.rects, bench_lidar.SEEN_TO_M if self.view == "measured" else 12.0)
+        # hidden or missed: NaN, the driver's word for a slot it has no sample of (+inf: a beam with no return)
+        r = bench_lidar.seen(ang, r + self.rng.normal(0.0, NOISE_M, BEAMS), self.lidar, self.view, self.rng)
         recv, pair = ra.clock_pair()
         msg = SimpleNamespace(
             ranges=r.astype(np.float32), intensities=[], angle_min=-math.pi, angle_increment=2 * math.pi / BEAMS,

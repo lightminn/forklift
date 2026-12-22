@@ -46,9 +46,9 @@ def test_nothing_within_range_is_no_reading():
     assert np.isnan(ranges).all()
 
 
-def test_the_gaps_of_the_truck_day_lie_where_the_truck_saw_them():
+def test_the_fixed_gaps_are_bearings_from_the_truck():
     lid = load_lidar_config()
-    angles, ranges = bl.scan((0.0, 0.0, 0.0), ROOM, blank_deg=bl.GAPS_2026_12_21)
+    angles, ranges = bl.scan((0.0, 0.0, 0.0), ROOM, view="fixed-gaps")
     seen = {b: bool(np.isfinite(_toward(angles, ranges, lid.mount, b)))
             for b in (0, 28, 32, 45, 63, 67, 90, 153, 157, 180, -170, -152, -148, -90, -45)}
     assert [b for b, ok in seen.items() if not ok] == [32, 45, 63, 157, 180, -170, -152]
@@ -59,11 +59,25 @@ def test_a_moving_scan_takes_each_beam_from_its_own_place():
     assert r == pytest.approx([3.0, 2.0])
 
 
-def test_the_gaps_are_asked_for_by_name_and_off_otherwise(monkeypatch):
-    monkeypatch.delenv("BENCH_LIDAR_GAPS", raising=False)
-    assert bl.place_gaps() == ()
-    monkeypatch.setenv("BENCH_LIDAR_GAPS", "2026-12-21")
-    assert bl.place_gaps() == bl.GAPS_2026_12_21
-    monkeypatch.setenv("BENCH_LIDAR_GAPS", "1")
-    with pytest.raises(ValueError, match="not a known set"):
-        bl.place_gaps()
+def test_the_measured_view_misses_as_the_truck_did():
+    """2026-12-21: 11 % of the beams on a wall in reach without a value; past 13.6 m none, one in three marked no return."""
+    angles = np.linspace(-math.pi, math.pi, 100_000, endpoint=False)
+    near = bl.seen(angles, np.full(angles.size, 5.0), view="measured", rng=np.random.default_rng(1))
+    assert np.isnan(near).mean() == pytest.approx(0.11, abs=0.01) and not np.isinf(near).any()
+    assert (near[np.isfinite(near)] == 5.0).all()
+    for true in (np.inf, 13.7):
+        none = bl.seen(angles, np.full(angles.size, true), view="measured", rng=np.random.default_rng(1))
+        assert not np.isfinite(none).any() and np.isinf(none).mean() == pytest.approx(1 / 3, abs=0.01)
+    _a, r = bl.scan((0.0, 0.0, 0.0), [(12.9, 13.1, -20.0, 20.0)], view="measured", rng=np.random.default_rng(1))
+    assert np.nanmax(r[np.isfinite(r)]) > 12.6 and np.isinf(r).any()  # past the 12 m the other views stop at
+
+
+def test_a_view_is_asked_for_by_name_and_off_otherwise(monkeypatch):
+    monkeypatch.delenv("BENCH_LIDAR_VIEW", raising=False)
+    assert bl.bench_view() == ""
+    for name in ("measured", "fixed-gaps"):
+        monkeypatch.setenv("BENCH_LIDAR_VIEW", name)
+        assert bl.bench_view() == name
+    monkeypatch.setenv("BENCH_LIDAR_VIEW", "1")
+    with pytest.raises(ValueError, match="is not one of"):
+        bl.bench_view()

@@ -30,6 +30,7 @@ def laser_pose(rear):
 class Room:
     def __init__(self, x_min, x_max, y_min, y_max, boxes=(), res=0.02):
         self.res, self.x0, self.y0 = res, x_min, y_min
+        self.rng = np.random.default_rng(1)  # the measured view's misses
         nx, ny = int(round((x_max - x_min) / res)), int(round((y_max - y_min) / res))
         self.occ = np.zeros((nx, ny), bool)
         self.occ[:2, :] = True
@@ -50,6 +51,9 @@ class Room:
 
     def scan(self, rear, beams=400, range_max=12.0, nan_every=37, mast_deg=0.0):
         lx, ly, yaw = laser_pose(rear)
+        view = bench_lidar.bench_view()
+        if view == "measured":
+            range_max = bench_lidar.SEEN_TO_M + 0.02
         a = -math.pi + 2 * math.pi * np.arange(beams) / beams
         t = np.arange(1, int(range_max / 0.01)) * 0.01
         px = lx + np.cos(yaw + a)[:, None] * t[None, :]
@@ -62,7 +66,7 @@ class Room:
             mast = np.abs(ahead) < math.radians(mast_deg)
             r[mast] = (MAST_X_M - LIDAR_X_M) / np.cos(ahead[mast])
         r[::nan_every] = np.nan
-        r = bench_lidar.blank(a, r, LIDAR, bench_lidar.place_gaps())
+        r = bench_lidar.seen(a, r, LIDAR, view, self.rng)
         return (lx, ly, yaw), r, -math.pi, 2 * math.pi / beams
 
     def checker(self, bounds=None, fp=FOOTPRINT):
@@ -194,7 +198,8 @@ def coverage(room, ex, view_m=6.0, sample_m=0.25, headings=8, mast_deg=0.0):
     t = np.arange(1, int(view_m / 0.02)) * 0.02
     a = np.linspace(-math.pi, math.pi, 360, endpoint=False)
     rays = a[np.abs(a) >= math.radians(mast_deg)] if mast_deg > 0 else a  # the test LiDAR's own blind band
-    rays = rays[np.isfinite(bench_lidar.blank(rays - MOUNT[2], np.ones(rays.size), LIDAR, bench_lidar.place_gaps()))]
+    gaps = "fixed-gaps" if bench_lidar.bench_view() == "fixed-gaps" else ""
+    rays = rays[np.isfinite(bench_lidar.seen(rays - MOUNT[2], np.ones(rays.size), LIDAR, gaps))]
     poses = [(xs[i], ys[j], w) for i, j in zip(*np.nonzero(reach), strict=True) for w in fit_yaws[i, j]]
     poses.append(tuple(ex.start))  # the real start pose itself
     for x, y, w in poses:  # from the LiDAR of each pose that fits, as Room.scan casts

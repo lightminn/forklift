@@ -18,6 +18,7 @@ import tty
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from forklift_core.mcu_link.messages import Arm, Drive, LinkDecoder, Mode
@@ -385,6 +386,7 @@ class CastFeed:
 
     def __init__(self, boxes):
         self.boxes, self.permit, self.last, self.k = boxes, None, None, 0
+        self.rng = np.random.default_rng(1)
 
     def poll(self):
         now = time.monotonic_ns()
@@ -392,7 +394,7 @@ class CastFeed:
             return []
         self.last = now
         angles, ranges = bench_lidar.scan(self.permit.pose, bscan_t.WALLS + self.boxes, LIDAR,
-                                          blank_deg=bench_lidar.place_gaps())
+                                          view=bench_lidar.bench_view(), rng=self.rng)
         self.k += 1
         return [bscan_t.scan(self.k, now, ranges, angles)]
 
