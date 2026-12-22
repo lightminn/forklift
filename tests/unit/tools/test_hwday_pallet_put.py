@@ -118,14 +118,14 @@ class Lift:
     """The console's press and the board's rows of it: forks ``high`` m up go down at ``mps``, stand at ``floor`` m, and
     draw ``held_ma`` there; ``cut``: the board ends the press after so long; ``mute_at`` s: the record stops there."""
 
-    def __init__(self, tmp_path, *, high=0.06, mps=0.0705, floor=0.0, held_ma=5400, cut=None, faults=(), mute_at=None):
+    def __init__(self, tmp_path, *, high=0.06, mps=0.0705, floor=0.0, held_ma=5400, cut=None, cuts=99, faults=(), mute_at=None):
         (tmp_path / "one").mkdir()
         self.path = tmp_path / "one" / "teleop.jsonl"
         self.path.write_text("")
         self.runs, self.h, self.mps, self.floor, self.held_ma, self.cut, self.faults = tmp_path, high, mps, floor, held_ma, cut, list(faults)
         self.us, self.presses, self.sent, self.press = 0, [], [], None
         self.hold, self.state, self.put = 0.123, {"battery": {"v": 12.05}}, lambda *a, **k: None
-        self.stop_at, self.mute_at = None, mute_at
+        self.stop_at, self.mute_at, self.cuts = None, mute_at, cuts  # presses the board ends, from the first
 
     def check(self):
         if self.stop_at is not None and self.us >= self.stop_at * 1e6:
@@ -148,7 +148,7 @@ class Lift:
         self.presses.append((way, seconds))
         t0 = self.us
         try:
-            while self.us - t0 < min(seconds, self.cut or 9.0) * 1e6:
+            while self.us - t0 < min(seconds, self.cut if self.cut and len(self.presses) <= self.cuts else 9.0) * 1e6:
                 await c.teleop(0.9, live=True, lift=-1)
                 self.us += 10_000
                 self.h = max(self.floor, self.h - self.mps * 0.01)
@@ -189,6 +189,24 @@ def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again
         lowered(monkeypatch, lift)
     assert len(lift.presses) == 1 and "\n" not in str(e.value)
     assert "pallet_put.py out" in str(e.value) and "pallet_put.py down --lift-cm" in str(e.value)  # down already, or still up
+
+
+@pytest.mark.parametrize("why, cuts, goes_on", [("state_delay_over_budget", 1, True), ("state_delay_over_budget", 3, True),
+                                                ("state_delay_over_budget", 4, False), ("overcurrent", 1, False), (None, 1, False)])
+@pytest.mark.parametrize("floor", [0.0, 0.03])
+def test_a_lowering_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(tmp_path, monkeypatch, why, cuts, goes_on, floor):
+    """As the raise does (the mock of 12-23: 80 ms of late states gave the lowering to the person), and still ended by the floor."""
+    lift, asked = Lift(tmp_path, cut=0.1, cuts=cuts, floor=floor), []
+    monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: asked.append((rec, way)) or (None if why is None else (why, 0.1)))
+    if goes_on and floor == 0.0:
+        lowered(monkeypatch, lift)
+        assert lift.h == 0.0
+    else:
+        with pytest.raises(pp.End, match="위에서 걸린" if goes_on else "끊김"):
+            lowered(monkeypatch, lift)
+    assert len(lift.presses) == (cuts + 1 if goes_on else cuts) and set(asked) == {(lift.path, "down")}
+    if cuts > 1:
+        assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
 
 
 def test_nothing_is_pressed_while_the_lifts_current_is_not_told(tmp_path, monkeypatch):
