@@ -63,6 +63,7 @@ S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
 # once the run is at its speed. Judged before each command; then the run ends.
 BLIND_START_M, BLIND_CRAWL_M, BLIND_ROLL_M, BLIND_STOP_M = 0.35, 0.20, 0.10, 0.05  # each wheel's
 ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 a second come)
+HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
 
 class Client(s.Client):
@@ -99,9 +100,14 @@ class Client(s.Client):
 
     def made_at(self):
         """No later than when the newest state was made: its odometry's stamp (the console and this script share the
-        Jetson's monotonic clock); without an odometry pose, when the state came."""
-        odom = (self.state.get("pose") or {}).get("odom") or {}
-        return self.state_at if odom.get("stamp_s") is None else min(self.state_at, odom["stamp_s"])
+        Jetson's monotonic clock); without an odometry pose, when the state came. The bridge keeps the odometry from
+        advancing while its delay bound is over the budget (and stops the truck), the counts still new: then by the
+        pose's age in the state, which gives when the state was made."""
+        pose = self.state.get("pose") or {}
+        stamp = (pose.get("odom") or {}).get("stamp_s")
+        if stamp is None:
+            return self.state_at
+        return min(self.state_at, max(stamp, stamp + (pose.get("age_s") or 0.0) - HELD_STATE_S))
 
     def speed(self):
         """The mean wheel speed over the newest 0.3 s of states (m/s, forward positive), from the counts."""

@@ -1,5 +1,5 @@
-"""tools/hwday/pallet_go.py go: from across the room to the forks in the pallet, on test_goto_drive_hil.py's bridge, map, goto
-client and true pose (the model's steering is the loose link's measured table; STIFF: its motor stands short, as the
+"""tools/hwday/pallet_go.py go: from across the room to the forks in the pallet and up, on test_goto_drive_hil.py's bridge, map,
+goto client and true pose (the model's steering is the loose link's measured table; STIFF: its motor stands short, as the
 truck's). The pallet is where the LiDAR does not see it; the camera is a stand-in on the true pose.
 
 One test, one whole run (3-6 minutes). What must be true at the end is ``judge``'s: ``in``, the forks as deep as they are
@@ -36,7 +36,7 @@ from test_goto_drive_hil import (  # noqa: F401
     mcu_model,
     run,
 )
-from test_pallet_go_hil import Camera
+from test_pallet_go_hil import Camera, lifted_6cm
 
 FACE = (5.4, 0.3, 0.0)  # the pallet's: the goal about 3 m ahead of the start, 0.3 m aside
 BACK_M = 1.5 + 0.959  # the rear axle before the marked face where the drive over the map ends
@@ -285,10 +285,9 @@ def take_the_lease(job, keep):
 
 
 # ------------------------------------------------------------------------------------------------------------- the run
-def go(run, base, *, until, face=FACE, mark=None, friction=None, view="round", real=False, stop_at=None, then=None, lift=False,  # noqa: F811
-       **eye):
+def go(run, base, *, until, face=FACE, mark=None, friction=None, view="round", real=False, stop_at=None, then=None, **eye):  # noqa: F811
     """One run of ``pallet_go.py go`` to the pallet at ``face``, marked at ``mark`` (None: right). ``then(job)``: what else
-    happens. ``lift``: the board of the truck, its lift without a sensor. Returns (_attempt's, the camera, the job)."""
+    happens. Returns (_attempt's, the camera, the job)."""
     looks, jobs = base / "looks", []
     looks.mkdir(parents=True)
     mark, feeds = face if mark is None else mark, []
@@ -302,11 +301,6 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, view="round", r
 
         def poll(self):
             return [] if self.cut else super().poll()
-
-    def lifting(*extra, **kw):
-        r = run(*extra, "--kth-invalid-at-ms", "H:500", "--lift-open", "0.02:0.02", **kw)
-        r.b.core.lift_open_board = True
-        return r
 
     def drive(port, truth):
         cam = Eye(looks, truth, face, **eye)
@@ -336,10 +330,9 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, view="round", r
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(hil, "BLOCKS", cleared(face, mark))
         mp.setattr(hil, "TruthFeed", Feed)
-        if lift:
-            mp.setattr(hil.tb, "open_press_board", lambda product: True)
+        mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(lifting if lift else run, base / "a", drive=drive, friction=friction, view=view, real=real)
+            a = _attempt(run, base / "a", drive=drive, friction=friction, view=view, real=real)
         finally:
             for job in jobs:
                 job.cam.ends.set()
@@ -370,10 +363,11 @@ def judge(a, cam, job, end, *, why=GIVEN_UP):
 
 
 @pytest.mark.parametrize("friction", [None, STIFF], ids=["free", "stiff"])  # stiff: the motor stands short, as the truck's
-def test_from_across_the_room_to_the_forks_in_the_pallet(run, tmp_path, friction):  # noqa: F811
-    a, cam, job = go(run, tmp_path, until="in", friction=friction)
+def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, friction):  # noqa: F811
+    a, cam, job = go(run, tmp_path, until="lift", friction=friction)
     judge(a, cam, job, "in")
     assert cam.worst > 0.0
+    lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
     goal = [e for e in a["goto_events"] if e["event"] == "goal"][0]
     assert goal["avoid"][0][:2] == pytest.approx([FACE[0] + cam.shape.depth / 2, FACE[1]])
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)]  # the strict permit for the drive over the map only
@@ -406,15 +400,11 @@ def test_places(run, tmp_path, goal):  # noqa: F811
 @pytest.mark.slow
 @pytest.mark.parametrize("goal", [PLACES["10-left"], PLACES["20-right"]], ids=["10-left", "20-right"])
 def test_lift(run, tmp_path, goal):  # noqa: F811
-    """The whole of it, the forks up by drive time. How high they went is not to be read here: the measured lift runs the
-    other way round (lift_timed.yaml reverse), which the model's does not. The time its motor was on is."""
-    a, cam, job = go(run, tmp_path, until="lift", face=before(goal), friction=STIFF, lift=True)
+    """The whole of it at an angle, the forks up by drive time. How high they went is not to be read here: the measured
+    lift runs the other way round (lift_timed.yaml reverse), the model's does not. How long the board drove it is."""
+    a, cam, job = go(run, tmp_path, until="lift", face=before(goal), friction=STIFF)
     judge(a, cam, job, "in")
-    asked = [m for m in job.rows() if m["e"] == "lift"][0]["press_s"]
-    rows = map(json.loads, (tmp_path / "a" / "runs" / "one" / "teleop.jsonl").read_text().splitlines())
-    ns = [(m["host_ns"], m["duty_e4"][3] != 0) for m in rows if m.get("t") == "state"]
-    on_s = sum(b[0] - a_[0] for a_, b in zip(ns[:-1], ns[1:], strict=True) if a_[1]) / 1e9
-    assert on_s == pytest.approx(asked, abs=0.25) and "놓음: " in a["page"]["out"], (on_s, asked)
+    lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
 
 
 # ----------------------------------------------------------------------------------------------- the mark is not the pallet
@@ -518,11 +508,10 @@ def test_lease_taken_right_after_the_arrival(run, tmp_path):  # noqa: F811
 
 @pytest.mark.slow
 def test_lease_taken_and_given_back_right_after_the_arrival(run, tmp_path):  # noqa: F811
-    """Refused by the control generation, or in: the script goes on by the generation of the first state that shows the
-    arrival, and a lease given back before that state is not seen by it. No STOP is lost by that (the mode says it)."""
+    """Not aligned either: the control generation is no longer the one the bridge ended the drive with."""
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=lambda job: take_the_lease(job, False))
-    if judge(a, cam, job, "either", why=LEASE) == "out":
-        assert not cam.asked and _moved_from(a["truth_path"], job.at)[0] < 0.01
+    judge(a, cam, job, "out", why=LEASE)
+    assert not cam.asked and _moved_from(a["truth_path"], job.at)[0] < 0.01
 
 
 # -------------------------------------------------------------------------------- the pallet not read, or not where it was
@@ -626,8 +615,8 @@ def test_every_case_has_its_way_and_its_floor(tmp_path, monkeypatch, face, mark)
     first look, and the floor before it inside the room: a case that ends otherwise ends by the run."""
     import teleop_site_map
 
-    from forklift_core.plant import steer_link as sl
     from forklift_core.planning.geometry import Footprint
+    from forklift_core.plant import steer_link as sl
     from forklift_core.survey import goto as gt
 
     monkeypatch.setattr(hil, "BLOCKS", cleared(face, mark))

@@ -225,13 +225,16 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     feed.permit = permit
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
     stuck = [] if friction is None else ["--steer-friction", friction, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
-    r = run("--steer-link", link.model_arg(), *stuck, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
+    # the truck's board of 2026-12-21 for ``drive``: the lift's sensor invalid, the open-loop press allowed
+    press = [] if drive is None else ["--kth-invalid-at-ms", "H:500", "--lift-open", "0.02:0.02"]
+    r = run("--steer-link", link.model_arg(), *stuck, *press, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
     assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real)
     if drive is not None:
         (base / "runs" / "one").mkdir(parents=True)
+        r.b.core.lift_open_board = True
         r.b.record = open(base / "runs" / "one" / "teleop.jsonl", "w", buffering=1)
     permit.fb_asked = []
     let_go = []  # the questions the survey let go in the direction their cycle then drove
