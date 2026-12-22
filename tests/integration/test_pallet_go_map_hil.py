@@ -746,9 +746,9 @@ def test_scans_gone(run, tmp_path, then):  # noqa: F811
 
 @pytest.mark.slow
 def test_scans_gone_for_good(run, tmp_path):  # noqa: F811
-    """The drive over the map ends without an arrival, and nothing is aligned from there."""
+    """The place is looked for again, a person waited for 2 min, and it ends: stood all the while, nothing aligned from there."""
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=cut_for_good)
-    judge(a, cam, job, "out", why="이동이 도착으로 끝나지 않음")
+    judge(a, cam, job, "out", why="이동 준비가 안 됨: 차 위치를 모름")
     assert not cam.asked and _moved_from(a["truth_path"], job.at + 1.0)[0] < 0.05
 
 
