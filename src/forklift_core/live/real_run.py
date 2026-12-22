@@ -2382,6 +2382,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     # steering map reaches +-45 deg for the teleop since 2026-12-08; the layer keeps the range it had before, Codex
     # #869 r3). The encoder bound below stays on the whole map: a measurement, not a command.
     kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
+    if linked_play(kin) is not None:
+        kappa = kin.play.curvature_max(kappa)  # the strong truck's at those commands (operating-link-play 2b)
     # the layer's grid over the S10-A field and a metre round it (the odometry frame is the map frame at the HIL start,
     # 10.5); the teleop bridge's +-hall_half_m square (800 x 800 cells) is far larger than the field it drives in
     x0, x1, y0, y1 = _odom_bounds(cfg)
@@ -2405,10 +2407,19 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                             hall=hall)
     play_ = getattr(kin, "play", None)
     if linked_play(kin) is not None:
+        # how much wider the stop arc's outline ends than the layer file's at the speed cap and the worst motor angle,
+        # the side the wheels rest on not known: worked out again for every ask (``RealLayer.wheel_band``), warned only
+        from forklift_core.control.drive_permission import DrivePermission
+
+        length_ = perm_cfg.stopping.distance_m(float(cfg.max_speed_mps)) + perm_cfg.step_m
+        extra_ = {name: DrivePermission.arc_slack(length_, shape, play_.slack_max())[0]
+                  for name, shape in (("empty", prep.geometry.unloaded_footprint),
+                                      ("loaded", prep.geometry.loaded_footprint))}
         _emit(events, {"t": "steer_link", "table": play_.link.spec(), "motor_max_rad": play_.q_max,
                        "curvature_inv_m": {"plan": prep.cap, "tracker": prep.settings["tracker_curvature_inv_m"]},
-                       "warnings": (["play_compensation_ignored"]
-                                    if "play_compensation" in vehicle.steering_control else [])})
+                       "scan_curvature_inv_m": kappa, "permit_extra_m": extra_,
+                       "warnings": ["permit_wider"] + (["play_compensation_ignored"]
+                                                       if "play_compensation" in vehicle.steering_control else [])})
     elif play_ is not None:
         # the fixed play compensation (plan 2026-12-12-real-play-compensation D1, Codex plan review 6 P1): each side's
         # error bound over the stop distance at the AUTO speed cap must keep the outline (fork tips and load
@@ -2450,6 +2461,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if inside_gate is not None:
             layer.inside_free_gate = inside_gate.verdict
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
+        if linked_play(kin) is not None:
+            def wheel_band():
+                return kin.play.curvature_band(*box["loop"].steer_reach())
+
+            layer.wheel_band = wheel_band
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None
                               else float(host.state.lift_m if "loop" not in box else lift_of(box["loop"], host.state)),
                               lift_drive=lambda: box["loop"].lift_drive() if "loop" in box else None,

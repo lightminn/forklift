@@ -73,6 +73,11 @@ key. Three places refuse or misread a table today (Codex r2): `real_autonomy` wa
   side unknown (Codex r2 P1-B). So the width is worked out for the speed the permit is asked at, the outline it is asked
   with and the measured angle's whole range, not fixed at one number. Wider, warned,
   never refused. If narrow places cost too much on the HIL, the width of the cycle's own angle is the next step.
+  As built: worked out for each ask -- both branches at the motor's measured angle, at every angle a DRIVE that may still
+  act sent it to, at what this tick turns it to (0.02 rad at most, toward the path's request) and between them, each by the table's uncertainty; the history does
+  not take a branch out, since the floor may push a standing wheel across the play. The widening grows from 0 where the truck stands to its whole at the arc's end,
+  and is the stop arc's alone: the path check keeps its outline. At 0.12 m/s it is about 10 mm going straight, 27 to
+  32 mm in a right turn (0.15 m/s: 13, 34 to 40), empty; an angle not read counts as any within +-30 deg.
 - The yaw and speed bounds of the scan placement: the real yaw limit is 0.081 rad/s at 0.15 m/s and the strong side of the
   band gives 0.079 at -19.9 deg before the encoders' own error. How often scans are dropped is counted on the HIL.
 - `turn_bound` is given a motor angle by the bridge and a wheel angle by `odom_history`: the table is applied once.
@@ -161,3 +166,13 @@ console's session has the bridge's fix; the core gets its own test and change.
 - Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
   lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
   motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.
+- Codex on PR 2b's code, r1 (2026-12-22): one P1 and one P2, both taken. The band was narrowed by the history (with the
+  motor held at -9 deg a wheel pushed across the play turns -0.275 1/m at the strong end, the band ended at -0.130), and
+  it was read at the measured angle alone while the motor was still turning to the last one sent. It agreed with the
+  widening's formula, the reverse and loaded outlines, the path check as it is and the calls without a table. For the
+  HIL: a scan between STATEs 30 ms apart is still refused at 0.12 m/s, and any at 0.15.
+- r2: that P1 closed; two P2, both taken. The last DRIVE written is not the only one that may still act: every angle of the
+  book's (the one the MCU confirmed and those out) counts, and what this tick may still turn, 0.02 rad either way of the
+  last one, since the permit is asked before the steering is slewed.
+- 2b r3: no new P1; one P2, taken. The tick's turn counted either way kept a truck standing beside an unknown cell although
+  its straight request turned nothing: it now counts only toward the motor angle the path's request gives.

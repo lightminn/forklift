@@ -172,3 +172,57 @@ def test_the_kinematics_take_the_table_only_when_given():
     assert kin.held_curvature((q,)) == pytest.approx(MAP.curvature(q))
     drive = kin.finalize(kin.command(0.1, -0.1), (q,))
     assert drive.steering_rad == (q,) and drive.curvature_inv_m == pytest.approx(want)
+
+
+# --- how far the wheels may really be from the estimate (2b) ----------------------------------------------------------
+def test_the_curvature_band_is_the_whole_play_whatever_the_history():
+    """Codex 2b r1 P1: the side is known from the motor's way, but the floor may push the standing wheel across the play
+    with the motor held: -9 deg reached from above estimates -0.090 1/m, the other branch is -0.215."""
+    p = play(0.0)
+    for q in range(-1, -10, -1):
+        p.measured(rad(q))
+    assert p.side_known
+    lo, hi = p.curvature_band(rad(-9.0))
+    assert (lo, hi) == pytest.approx(sl.wheel_curvature_band(LINK, rad(-9.0), MAP.wheelbase_m))
+    for b in (0, 1):
+        assert lo < math.tan(LINK.branch(b, rad(-9.0))) / MAP.wheelbase_m < hi
+
+
+def test_the_curvature_band_spans_the_angles_the_motor_may_be_at():
+    """Codex 2b r1 P2: measured +12.5 deg with +14.2 still being turned to."""
+    p, L = play(12.5), MAP.wheelbase_m
+    lo, hi = p.curvature_band(rad(12.5), rad(14.2))
+    assert lo == pytest.approx(sl.wheel_curvature_band(LINK, rad(12.5), L)[0])
+    assert hi == pytest.approx(sl.wheel_curvature_band(LINK, rad(14.2), L)[1])
+    assert p.curvature_band(rad(12.5), math.nan) == pytest.approx(p.curvature_band(math.nan))
+
+
+def test_an_angle_not_read_may_be_any_the_motor_is_sent_to():
+    lo, hi = play(-9.0).curvature_band(math.nan)
+    ends = [sl.wheel_curvature_band(LINK, q, MAP.wheelbase_m) for q in (rad(-30.0), rad(30.0))]
+    assert (lo, hi) == pytest.approx((min(b[0] for b in ends), max(b[1] for b in ends)))
+
+
+def test_the_strongest_curvature_behind_a_cap_is_the_strong_trucks_at_the_farthest_motor_target():
+    """+-0.3616 asked: the motor goes to +28.2, or to -16.5 / -19.9 deg; the strong truck turns 0.528 1/m there."""
+    p = LinkPlay(LINK, MAP)
+    assert p.curvature_max(0.3616) == pytest.approx(0.528, abs=2e-3)
+    q = min(sl.inverse(LINK.up, -math.atan(0.3616 * MAP.wheelbase_m)),
+            sl.inverse(LINK.down, -math.atan(0.3616 * MAP.wheelbase_m)))
+    assert p.curvature_max(0.3616) == pytest.approx(-sl.wheel_curvature_band(LINK, q, MAP.wheelbase_m)[0])
+    assert p.curvature_max(5.0) == pytest.approx(-sl.wheel_curvature_band(LINK, rad(-30.0), MAP.wheelbase_m)[0])  # cut
+
+
+def test_the_widest_slack_is_never_under_any_asks():
+    p, worst = LinkPlay(LINK, MAP), LinkPlay(LINK, MAP).slack_max()
+    for start in (-30, -9, 0, 9, 30):
+        for step in (-3, 3):
+            q = start
+            while -30 <= q <= 30:
+                p.measured(rad(q))
+                lo, hi = p.curvature_band(rad(q))
+                k = MAP.curvature(p.wheel(rad(q)))
+                assert lo <= k <= hi and max(hi - k, k - lo) <= worst + 1e-9
+                q += step
+        p.lost()
+    assert 0.1 < worst < 0.25

@@ -84,7 +84,7 @@ def middle(link: SteerLink, q: float) -> float:
 def wheel_curvature_band(link: SteerLink, q: float, wheelbase_m: float) -> tuple[float, float]:
     """The curvatures the wheels may hold at the motor angle q: both branches, widened by the table's uncertainty
     (GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD) -- what the strict permit's arcs must cover (plan D6, Codex BC r1 P1-4)."""
-    ks = [math.tan(w * g + o) / wheelbase_m for b in (0, 1) for w in (link.branch(b, q),)
+    ks = [math.tan(link.branch(b, q) * g + o) / wheelbase_m for b in (0, 1)
           for g in (1.0 - GAIN_UNCERTAINTY, 1.0 + GAIN_UNCERTAINTY) for o in (-OFFSET_UNCERTAINTY_RAD, OFFSET_UNCERTAINTY_RAD)]
     return min(ks), max(ks)
 

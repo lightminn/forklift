@@ -324,6 +324,9 @@ class RealLayer:
         if getattr(permission_config, "start_band_m", 0.0) > 0.0:
             raise ValueError("start_band_release_unsupported")  # the worker's check keeps no start-band anchor
         self.permission = DrivePermission(permission_config)
+        # the measured steering play (docs/plans/2026-12-22-operating-link-play.md 2b): the curvatures the wheels may
+        # hold now, ``() -> (low, high)``; the stop arc is widened by how far they reach from the one asked. None: not
+        self.wheel_band = None
         self.sensors = _checked_sensors(sensors)  # name -> (laser_in_rear (x, y, yaw), may_clear, provenance)
         self.unloaded, self.loaded, self.body = unloaded, loaded, body
         self.placer = placer  # (first_s, last_s) -> odometry rear pose (x, y, yaw) at the first beam, or None
@@ -783,6 +786,9 @@ class RealLayer:
             kw["against_path_arc_only"] = True
         if stop_arc_only:
             kw["stop_arc_only"] = True
+        if self.wheel_band is not None:
+            low, high = self.wheel_band()
+            kw["curvature_slack_inv_m"] = max(high - float(curvature_inv_m), float(curvature_inv_m) - low, 0.0)
         return self.permission.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
                                              curvature_inv_m=curvature_inv_m, direction=direction,
                                              footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
