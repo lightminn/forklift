@@ -467,6 +467,8 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
     why = {"page": {k: page.get(k) for k in ("ready", "set", "snap", "release", "handed", "statuses", "view")},
            "permit": a.get("permit", [])[-40:], "goals": goals, "looks": looks[-6:], "events": a["goto_events"],
            "mcu": a["mcu_stops"], "timing": a["timing"], "slow": a["slow"][-200:],
+           "stops": [{k: rec[k] for k in ("now_ns", "stop", "disarm") if k in rec} for rec in a["r"].recs
+                     if rec.get("stop") or rec.get("disarm")][-20:],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     (tmp_path / "path.json").write_text(json.dumps(a["truth_path"], default=str))
