@@ -12,6 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools"))
 
+import pytest  # noqa: E402
 import teleop_bridge as tb  # noqa: E402
 
 from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
@@ -25,9 +26,20 @@ def bridge():
 
 
 def ends(work, wait_s=5.0) -> bool:
-    t = threading.Thread(target=work, daemon=True)
+    """Whether ``work`` came to its end in time; what it raised is raised here (Codex r1 P2)."""
+    raised = []
+
+    def run():
+        try:
+            work()
+        except BaseException as e:  # noqa: BLE001
+            raised.append(e)
+
+    t = threading.Thread(target=run, daemon=True)
     t.start()
     t.join(wait_s)
+    if raised:
+        raise raised[0]
     return not t.is_alive()
 
 
@@ -46,17 +58,19 @@ def test_the_callbacks_end_while_the_clocks_lock_is_held_and_still_time_the_coll
     assert 9.0 < b._gc_ms < 1000.0
 
 
-def test_a_loop_that_stamps_and_keeps_tuples_goes_on_through_its_collections():
-    """The whole path: on Python 3.12 (the truck's) the old callback stopped this within 200 stamps."""
+@pytest.mark.parametrize("read", (False, True))
+def test_a_loop_that_stamps_and_keeps_tuples_goes_on_through_its_collections(read):
+    """The whole path: on Python 3.12 (the truck's) the old callback stopped both loops at once. ``read``: the RAW twin
+    looked up, where the truck's main thread stood (its C stack: a gc callback, no slot call below the collection)."""
     b, n, seen = bridge(), 20000, [0]
 
     def count(phase, info):
         seen[0] += phase == "stop"
 
     def loop():
-        kept = []
+        kept, stamp = [], b.clock()
         for i in range(n):
-            b.clock()
+            b.clock.raw_of(stamp) if read else b.clock()
             kept.append((i, None))
 
     gc.callbacks.extend((b._gc_cb, count))
