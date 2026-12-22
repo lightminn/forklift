@@ -431,6 +431,28 @@ def test_a_place_lost_or_doubtful_is_asked_for_again_twice_at_most(tmp_path, no_
     assert len(c.asked) == 3 * drives
 
 
+@pytest.mark.parametrize("why", ["lost", "place_ambiguous"])
+def test_a_place_picked_and_the_lease_given_back_at_once_is_gone_on_with(tmp_path, no_wait, why):
+    c = Console()  # another screen had the lease and gave it back before the next state was read
+    c.ends = [("failed", why), ("arrived", None)]
+    there(tmp_path, c)
+    assert len(c.asked) == 6
+
+
+def test_a_stop_after_a_lost_place_is_not_driven_on_from(tmp_path, monkeypatch):
+    c = Console()
+    c.ends = [("failed", "lost")]
+
+    async def sleep(_s):
+        if "ended" in c.state["goto"] and c.state["goto"]["ended"].get("reason") == "lost":
+            c.state["mode"] = "STOPPED"
+
+    monkeypatch.setattr(pg.asyncio, "sleep", sleep)
+    with pytest.raises(pg.End, match="STOP"):
+        there(tmp_path, c)
+    assert len(c.asked) == 3
+
+
 class Stopped(Console):
     """A STOP on the way: the page has the mode and the lease until ``looks`` more states were read, then the person has
     cleared it and given the lease back (never, with ``looks`` None)."""
@@ -610,7 +632,8 @@ def test_a_leg_whose_way_is_used_up_stands_and_says_so(go, leg, monkeypatch, why
 def test_gone_on_with_the_blades_in_it_comes_out_before_the_first_look(go, monkeypatch):
     did = []
 
-    async def back_out():
+    async def back_out(watched=False):
+        assert watched  # it may have been deep in before the restart
         did.append((go.hold_cmd, go.watch.least))
         go.pose = (-(0.28 + go.shape.axle_tip), 0.0, 0.0)
         return True

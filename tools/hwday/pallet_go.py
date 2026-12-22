@@ -381,6 +381,8 @@ async def goto(c, a, tries=0):
         # the goto client asks the whole map before it sets out again, and does not without an answer
         say(f"이동이 멈춤: {LOST[ended['reason']]}. 자리를 다시 찾습니다({tries + 1}/{GOTO_TRIES})", big=True)
         await asyncio.sleep(1.0)
+        if c.state["mode"] != "STOPPED":
+            c.first_gen = c.state["control_gen"]  # a person may have picked the place and given the lease back within that second
         return await goto(c, a, tries + 1)  # which waits until a person has picked one
     if ended.get("end") != "arrived":
         if ended.get("end") != "failed" or ended.get("reason") not in GOTO_AGAIN:
@@ -605,9 +607,9 @@ class Go:
 
     # ---------------------------------------------------------------- the whole
     async def run(self):
-        c, loop, do, goal, blocked = self.c, self.loop, ("look",), 0.0, 0
+        c, loop, do, goal, blocked, begun = self.c, self.loop, ("look",), 0.0, 0, False
         if self.shape.nearer_tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
-            self.hold_cmd, self.watch.least, do = math.degrees(c.q()), self.shape.room(self.pose), ("back",)
+            self.hold_cmd, self.watch.least, do, begun = math.degrees(c.q()), self.shape.room(self.pose), ("back",), True
         while do[0] != "end":
             c.put("do", what=list(do), pose=self.pose, said=loop.said, drives=loop.drives, outs=loop.outs)
             if do[0] == "look":
@@ -638,7 +640,7 @@ class Go:
                 do = loop.went_in(how, self.pose, goal)
             else:
                 say("물러나 다시 봅니다", big=True)
-                do = loop.backed(await self.back_out())
+                do, begun = loop.backed(await self.back_out(watched=begun)), False  # how deep it was before the restart is not known
         return do[1]
 
 
