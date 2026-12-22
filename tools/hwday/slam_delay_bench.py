@@ -27,6 +27,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import replace
@@ -37,6 +38,7 @@ for p in (ROOT / "src", ROOT / "tools"):
     sys.path.insert(0, str(p))
 TICK_NS = 20_000_000
 LIMITS_S = (0.25, 0.30, 0.35, 0.40, 0.50)
+CUT_MORE_S = 10.0  # kept past the seconds asked for: the start check looks a few seconds on, whatever is played
 
 
 def quantiles(xs) -> dict | None:
@@ -52,14 +54,16 @@ class Standing:
 
     def __init__(self, max_age_s: float) -> None:
         self.max_age_ns, self.newest, self.over, self.n, self.boundaries, self._read = max_age_s * 1e9, None, 0, 0, 0, 0
+        self.floor_ns = -1  # the loop's ``before_scan_boundary``
 
-    def boundary(self) -> None:
-        self.newest = None
+    def boundary(self, now_ns: int) -> None:
+        self.newest, self.floor_ns = None, now_ns
         self.boundaries += 1
 
     def tick(self, now_ns: int, events) -> None:
         for e in events[self._read:]:
-            if e.get("t") == "reply" and e.get("phase") == "ready" and e.get("passed"):
+            if e.get("t") == "reply" and e.get("phase") == "ready" and e.get("passed") \
+                    and e["flo_ns"] >= self.floor_ns:
                 self.newest = e["flo_ns"]
         self._read = len(events)
         if self.newest is not None:
@@ -91,28 +95,45 @@ def summarize(events, offered: dict, *, late_s: float) -> dict:
 
 
 def cut(record: Path, out: Path, seconds: float) -> int:
-    """The record's rows up to ``seconds`` after its ``survey_start``, ended there: what a run of ``seconds`` reads."""
+    """The record's rows a run of ``seconds`` reads: up to CUT_MORE_S past them from its ``survey_start``, ended there."""
     end = None
     with open(record, encoding="utf-8") as src, gzip.open(out, "wt", encoding="utf-8") as dst:
         for line in src:
             row = json.loads(line)
             if row.get("t") == "survey_start":
-                end = int(row["host_ns"] + seconds * 1e9)
+                end = int(row["host_ns"] + (seconds + CUT_MORE_S) * 1e9)
             at = row.get("host_recv_ns", row.get("host_ns"))
-            if row.get("t") == "survey_end" or (end is not None and at is not None and at > end):
+            if row.get("t") == "survey_end":
+                dst.write(line)
+                return 0
+            if end is not None and at is not None and at > end:
                 break
             dst.write(line)
         if end is None:
             raise SystemExit("the record has no survey_start")
-        dst.write(json.dumps({"t": "survey_end", "host_ns": min(end, int(at))}) + "\n")
+        dst.write(json.dumps({"t": "survey_end", "host_ns": end, "cut_s": seconds}) + "\n")
     return 0
 
 
+def cut_refusal(record: Path, whole: Path, seconds: float) -> str | None:
+    """Why this part is not the one to play for ``seconds``: of another survey than ``whole`` (the header row of each),
+    or ended by the cut before the run would."""
+    with open(record, "rb") as a, open(whole, "rb") as b:
+        if json.loads(a.readline()) != json.loads(b.readline()):
+            return "the part is of another survey than the folder"
+        a.seek(max(0, record.stat().st_size - 4096))
+        last = json.loads(a.read().splitlines()[-1])
+    if last.get("cut_s") is not None and last["cut_s"] < seconds:
+        return f"the part was cut for {last['cut_s']:g} s, {seconds:g} s are asked"
+    return None
+
+
 class Kept:
-    """What was measured so far, on the disk and on the screen every ``every_s``."""
+    """What was measured so far, on the disk and on the screen every ``every_s``: written beside the loop, whose own
+    20 ms ticks say which answer is late."""
 
     def __init__(self, out: Path, every_s: float = 10.0) -> None:
-        self.out, self.every_s, self.at, self.n = out, every_s, time.monotonic(), 0
+        self.out, self.every_s, self.at, self.n, self.busy = out, every_s, time.monotonic(), 0, None
 
     def write(self, name: str, text: str, mode: str = "w") -> None:
         with open(self.out / name, mode) as f:
@@ -125,10 +146,18 @@ class Kept:
         self.n = len(events)
 
     def tick(self, events, figures) -> None:
-        if time.monotonic() - self.at < self.every_s:
+        if time.monotonic() - self.at < self.every_s or (self.busy is not None and self.busy.is_alive()):
             return
         self.at = time.monotonic()
-        got = figures()
+        self.busy = threading.Thread(target=self._write, args=(events, figures), daemon=True)
+        self.busy.start()
+
+    def wait(self) -> None:
+        if self.busy is not None:
+            self.busy.join(30.0)
+
+    def _write(self, events, figures) -> None:
+        events, got = list(events), figures()
         self.events(events)
         self.write("slam_delay.partial.json", json.dumps(got, indent=1) + "\n")
         print("SOFAR " + json.dumps({k: got[k] for k in ("record_s", "answers", "unanswered", "late", "slam",
@@ -185,10 +214,15 @@ def play(inputs, sock, *, map_id, start_rear, settings, seconds: float, kept=Non
     def figures() -> dict:
         return {"record_s": round((min(clk(), end_ns) - scene.lo_ns) * 1e-9, 1), "slow_ticks": slow,
                 "slam_counts": dict(slam.counts), "source_counts": dict(source.counts), "layer_counts": dict(layer),
-                **summarize(slam.events, offered, late_s=rss.LATE_S), **stand.figures()}
+                **summarize(list(slam.events), dict(offered), late_s=rss.LATE_S), **stand.figures()}
+
+    def no_more(_now: int) -> None:
+        return None
 
     while True:
         rec = clk()
+        if rec >= end_ns and slam._pump != no_more:  # noqa: SLF001 -- what is out is waited for, nothing more is sent
+            slam._pump = no_more  # noqa: SLF001
         while nxt < len(entries) and entries[nxt][1] <= track.sec(rec):
             history.append(entries[nxt])
             slam.odom_step(entries[nxt])
@@ -196,7 +230,7 @@ def play(inputs, sock, *, map_id, start_rear, settings, seconds: float, kept=Non
         try:
             if rec < end_ns:
                 if source.scan_source_events(rec):
-                    stand.boundary()
+                    stand.boundary(rec)
                 got = source.scans(rec)
                 if source.fatal is not None:
                     end_why = f"scan source: {source.fatal}"
@@ -214,7 +248,7 @@ def play(inputs, sock, *, map_id, start_rear, settings, seconds: float, kept=Non
             break
         if rec < end_ns:
             stand.tick(rec, slam.events)
-        elif not summarize(slam.events, offered, late_s=rss.LATE_S)["unanswered"] or \
+        elif slam._inflight is None or \
                 rec >= end_ns + RUN_REPLY_WAIT_S * 1e9:
             break
         if clk.held and time.monotonic() - began > 60.0:
@@ -278,7 +312,7 @@ def main(argv=None) -> int:
     ap.add_argument("--cut", type=Path, nargs=2, metavar=("RECORD", "OUT"))
     a = ap.parse_args(argv)
     if a.cut:
-        return cut(*a.cut, a.seconds + 1.0)
+        return cut(*a.cut, a.seconds)
     if a.load_child:
         return load_child(*a.load_child)
     if a.survey is None or a.out is None:
@@ -299,7 +333,12 @@ def main(argv=None) -> int:
     lidar_cfg = rsb.l4_lidar_config(settings, layer_raw)
     print("reading the record ...", flush=True)
     began = time.monotonic()
-    record = a.record or build / "final/drive/records/survey.jsonl"
+    whole = build / "final/drive/records/survey.jsonl"
+    record = a.record or whole
+    why = cut_refusal(a.record, whole, a.seconds) if a.record else None
+    if why is not None:
+        print(f"not run: {why}")
+        return 2
     inputs = survey_l4.l4_inputs(record, vehicle=settings.vehicle,
                                  params=settings.params, lidar_cfg=lidar_cfg,
                                  layer_cfg=real_layer_cfg(layer_raw, lidar_cfg))
@@ -368,6 +407,7 @@ def main(argv=None) -> int:
               "load": json.loads((out / "load.json").read_text()) if (out / "load.json").exists() else None,
               "search_m": yaml.safe_load(files["slam_params"].read_text())["slam_toolbox"]["ros__parameters"].get(
                   "correlation_search_space_dimension"), "before": before, "after": machine(), "load_fault": load_fault, "record": str(record), **result}
+    kept.wait()
     kept.write("slam_delay.json", json.dumps(result, indent=1) + "\n")
     kept.events(events)
     print(json.dumps(result, indent=1))
