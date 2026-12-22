@@ -710,9 +710,11 @@ def test_a_one_cell_pillar_is_found_at_any_turn_between_the_grids():
     (0.02, (1.329, 0.18), 0.036, True),
     (0.05, (1.265, 0.15), 0.026, False),  # r3: all of it under the forks -- the position's error, no wall
     (0.05, (1.265, 0.15), 0.036, False),
+    (0.05, (0.85, 0.40), 0.0, True),  # r4: 4 cm beside the outline, in no cell it runs through -- a turn reaches it
+    (0.05, (0.85, 0.35), 0.0, False),  # the cell the side runs through
 ])
-def test_a_map_wall_at_the_tips_is_judged_where_the_map_draws_it(res, cell, axle, kept):
-    """Codex truck r2 P1-2, r3 P1-1 and P2-1."""
+def test_a_map_wall_at_the_outline_is_judged_where_the_map_draws_it(res, cell, axle, kept):
+    """Codex truck r2 P1-2, r3 P1-1 and P2-1, r4 P1."""
     w = shown_world(override=lambda a, r: np.full_like(np.asarray(r, float), np.nan))
     snap, fp = w.permit.snapshot, w.permit.layer.footprints(False)[0]
     n = int(round(16.0 / res))

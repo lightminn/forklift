@@ -234,9 +234,9 @@ WALL_REACH_M = 2.5  # round the rear axle: past the outline's front corner (1.34
 def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
     """(nx, ny) bool: the UNKNOWN cells near the truck that a wall of the survey map lies on (points in the cell closer
     than half a map cell: at any turn between the grids no wall cell falls between them). What the LiDAR sees there now
-    is its own; a map cell whose centre is under the outline where the truck stands, or that shares a cell of the grid
-    with the outline's side, is the position's error. Judged on the map's cell, not the grid's: one the tips just reach
-    into may hold a wall still ahead of them (Codex truck r2-r3)."""
+    is its own; a map cell whose centre is under the outline where the truck stands is the position's error, and so is
+    a cell of the grid the outline's side runs through. At the ends the map's cell alone is judged: a cell of the grid
+    the tips just reach into may hold a wall still ahead of them (Codex truck r2-r4)."""
     out = np.zeros(snapshot.state.shape, dtype=bool)
     res, mr = float(snapshot.resolution_m), float(dmap.resolution_m)
     tx, ty, tt = t_map_layer
@@ -255,9 +255,8 @@ def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
     mx, my = ox + (c0 + k + 0.5) * mr - tx, oy + (r0 + r + 0.5) * mr - ty
     dx, dy = mx * c + my * s - px, my * c - mx * s - py
     u, v = dx * math.cos(yaw) + dy * math.sin(yaw), dy * math.cos(yaw) - dx * math.sin(yaw)
-    side = (res + mr / 2) * (abs(math.cos(yaw)) + abs(math.sin(yaw)))
     for fp, lat, lon in parts_of(footprint):
-        under = (u - lon >= -fp.rear_m) & (u - lon <= fp.front_m) & (np.abs(v - lat) <= fp.half_width_m + side)
+        under = (u - lon >= -fp.rear_m) & (u - lon <= fp.front_m) & (np.abs(v - lat) <= fp.half_width_m)
         wall[r[under], k[under]] = False
     i0, j0 = (max(0, int(math.floor((p - WALL_REACH_M - o) / res)))
               for p, o in ((px, snapshot.origin_x_m), (py, snapshot.origin_y_m)))
@@ -276,6 +275,12 @@ def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
         at = (col >= 0) & (row >= 0) & (col < wall.shape[1]) & (row < wall.shape[0])
         at[at] = wall[row[at], col[at]]
         on |= at
+    dx, dy = x - px, y - py
+    u, v = dx * math.cos(yaw) + dy * math.sin(yaw), dy * math.cos(yaw) - dx * math.sin(yaw)
+    touch = res / 2 * (abs(math.cos(yaw)) + abs(math.sin(yaw)))
+    for fp, lat, lon in parts_of(footprint):
+        on &= ~((u - lon >= -fp.rear_m + res) & (u - lon <= fp.front_m - res)
+                & (np.abs(np.abs(v - lat) - fp.half_width_m) <= touch))
     out[i[on], j[on]] = True
     return out
 
