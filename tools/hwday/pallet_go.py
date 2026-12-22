@@ -457,10 +457,13 @@ async def raise_forks(c, st, a, go):
                 say(f"  {why} — 놓았다가 다시 누릅니다")
         if c.press[2] < one - 0.1:
             cuts += 1
-            if c.cut != "state_delay_over_budget" or cuts > 3:
-                raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s ({c.cut})")
-            say("  상태가 늦어 브리지가 잠깐 끊음 — 남은 시간을 이어 누릅니다")
-            one = c.press[2]
+            found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
+            why, drove = (found and s.press_cut(found[0], since)) or (None, None)
+            c.put("press_cut", why=why, drove_s=drove, shown=c.cut)
+            if why != "state_delay_over_budget" or cuts > 3:
+                raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s ({why or c.cut})")
+            say(f"  상태가 늦어 브리지가 잠깐 끊음(보드 기록으로 {drove:.2f} s 올림) — 남은 시간을 이어 누릅니다")
+            one = drove
         left -= one
 
 
