@@ -336,7 +336,6 @@ def test_a_motor_turning_away_from_what_standing_drives_ask_is_stopped(monkeypat
 
 @pytest.mark.parametrize("with_table", (True, False))
 def test_a_motor_creeping_back_from_where_the_stand_steered_it_is_stopped(monkeypatch, with_table):
-    """Counted from where the motor was as the last turn was asked (0.18), one step before 0.2."""
     w = watch(monkeypatch, with_table)
     w.state(w.write("hold", 0.0), 0.0)
     q = 0.0
@@ -353,7 +352,7 @@ def test_a_motor_creeping_back_from_where_the_stand_steered_it_is_stopped(monkey
             trip = trip or w.state(seq, q)
         if trip:
             break
-    assert trip == "steer" and 0.150 < q < 0.160
+    assert trip == "steer" and 0.170 < q < 0.181
 
 
 def test_a_motor_that_went_where_it_was_asked_is_not_stopped_at_the_next_wait(monkeypatch):
@@ -368,6 +367,38 @@ def test_a_motor_that_went_where_it_was_asked_is_not_stopped_at_the_next_wait(mo
     hand = standing_drive(w, 0.034, True)
     assert w.state(hand, 0.034) is None and w.state(hand, 0.034) is None and w.loop._axis is None  # noqa: SLF001
     assert w.state(w.write("hold", 0.034), 0.034) is None
+
+
+def test_the_way_the_drive_before_asked_stays_open_until_the_next_is_taken(monkeypatch):
+    """The fix's r2 P2: going to 0.040 as the hold is written, a lift's DRIVE written before the hold is taken."""
+    w = watch(monkeypatch)
+    before = w.write("drive", 0.040, 0.1)
+    w.state(before, 0.110)
+    hold = w.write("hold", 0.100)
+    for q in (0.090, 0.080):
+        assert w.state(before, q) is None
+    lift = w.write("drive", 0.080)
+    assert [w.state(before, q) for q in (0.070, 0.061)] == [None, None]
+    assert w.state(hold, 0.054) is None and w.state(lift, 0.070) is None and w.state(lift, 0.080) is None
+
+
+@pytest.mark.parametrize("with_table", (True, False))
+def test_what_the_drive_before_the_stand_asked_does_not_excuse_a_later_creep(monkeypatch, with_table):
+    """The fix's r2 P2: 0.060 asked before, the motor at rest at 0.010 through the hold, then creeping that way."""
+    w = watch(monkeypatch, with_table)
+    before = w.write("drive", 0.060, 0.1)
+    w.state(before, 0.010)
+    hold = w.write("hold", 0.010)
+    assert [w.state(hold, 0.010) for _ in range(5)] == [None] * 5
+    q, trip = 0.010, None
+    for k in range(40):
+        seq = standing_drive(w, w.last[0], with_table) if k % 2 == 0 else w.write("hold", q)
+        for _ in range(2):
+            q += 0.002
+            trip = trip or w.state(seq, q)
+        if trip:
+            break
+    assert trip == "steer" and 0.030 < q < 0.040
 
 
 @pytest.mark.parametrize("with_table", (True, False))

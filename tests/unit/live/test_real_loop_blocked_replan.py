@@ -566,7 +566,7 @@ def backoff_stand(r, *, stage=True, backoffs=5, q=-0.23):
     r.mcu.q = q
     if r.loop._axis is not None:  # noqa: SLF001
         r.loop._axis["q0"] = q  # noqa: SLF001
-        r.loop._stand.update(lo=q, hi=q, q=q)  # noqa: SLF001
+        r.loop._stand.update(q0=q, at=q, aim=q)  # noqa: SLF001
     block = {"stand": None}
 
     def limit(*a, **k):

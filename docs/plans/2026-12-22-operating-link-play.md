@@ -154,10 +154,11 @@ console's session has the bridge's fix; the core gets its own test and change.
   hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Fixed in 3a
   (lead, 2026-12-22), which works on the same stage: the hand-over has to end the watch before the standing steer may
   begin. As built, on its own branch, with
-  or without a table: beside the watch as it was, a range over the whole stand, from the first wait until a rolling DRIVE,
-  a new arming or DISARMED. It holds where the motor was and what the zero-wheel DRIVEs asked; 0.02 rad past it stops the
-  run at the next wait, whatever watches ended between. The first form carried the watch's own reference over and stopped
-  motors that had gone where they were asked (Codex, the fix's r1). The lift's reference still starts anew.
+  or without a table: beside the watch as it was, the
+  same account of what the DRIVEs asked (`_axis_span`) is kept over the whole stand, from the first wait until a rolling
+  DRIVE, a new arming or DISARMED, and 0.02 rad past it stops the run while a wait is watched. Two simpler forms, the
+  watch's reference carried over and one range for the stand, stopped motors on their way to where they were asked or
+  excused an old request for good (Codex, the fix's r1-r2). The lift's reference still starts anew.
   **It has to be in main before the operation first carries on the truck.** The goto, drive_run and pallet_go drive
   through the teleop bridge, which has neither this wait nor this watch.
 - r7: one P2, taken: a DRIVE that keeps the steering used up what the DRIVEs before let the motor do, and the hold taken
