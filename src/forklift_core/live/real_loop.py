@@ -4525,6 +4525,7 @@ class RealLoop:
             return None
         # the wheels' stand: ``raise_stand`` without its restart on a skipped tick (only the stand-and-lift asks that one)
         if not self._wheels_stand():
+            tl.let_go()
             return "hold", None
         press = tl.step(goal, self.samples[-1].state, way)
         return ("hold", None) if press is None else press
@@ -8582,6 +8583,8 @@ class RealLoop:
 
     def _wait_frame(self, now_ns: int, rec: TickRecord | None) -> None:
         self._mark_stop()  # 5d (7.1 6)
+        if self.timed_lift is not None:
+            self.timed_lift.let_go()
         if self.core.ms.phase == "raise_pick":
             self._raise_reset = True  # 17-a (Codex impl r1 P2-2): a wait at the send restarts the wheel stand
         port = self.port

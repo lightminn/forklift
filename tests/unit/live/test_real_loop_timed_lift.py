@@ -125,10 +125,30 @@ def test_a_lowering_the_board_ends_early_is_left_to_the_operator(monkeypatch):
     r = rig(monkeypatch, cut_low_s=0.15)
     warned = []
     r.loop.events = lambda row: warned.append(row)
-    run(r)
+    seen = run(r)
     assert "settled" in [kind for kind, _ in r.asked]
+    assert r.mcu.lift > 0.012 and not any(p == "withdraw" for p, _, _ in seen)  # they saw it still up: not pulled out
     assert any(w.get("kind") == "lift_drive_short" for w in r.loop.warnings) or \
         any(w.get("kind") == "lift_drive_short" for w in warned)
+
+
+def test_a_lowering_cut_by_late_maps_goes_on_to_the_floor(monkeypatch):
+    """HIL 1166799 (2026-12-23): the obstacle map late 20 times in the lowering, each wait cut a press and was counted;
+    the drive ended with the pallet 12 cm up and the forks were pulled out of it."""
+    r = rig(monkeypatch)
+    ready = r.loop._ready  # noqa: SLF001
+
+    def late(now, stage, **k):
+        why = ready(now, stage, **k)
+        held = r.core.ms.phase == "lower" and r.now % 500_000_000 >= 400_000_000  # 0.1 s in every 0.5
+        return "wait:layer_overdue" if why is None and held else why
+
+    r.loop._ready = late  # noqa: SLF001
+    seen = run(r)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert max(h for p, h, _ in seen if p in ("withdraw", "settle", "return_home")) < 0.005
+    assert sum(1 for (_, _, a), (_, _, b) in zip(seen, seen[1:]) if a.branch != "wait" and b.branch == "wait"
+               and b.phase == "lower") > 5, "too few waits to have cut the presses the old count allowed"
 
 
 def lose(r, phase, height):

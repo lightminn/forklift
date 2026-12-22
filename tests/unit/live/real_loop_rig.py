@@ -641,7 +641,9 @@ class Rig:
             # the full transport (transport plan PR-a): the operator confirms each request as it comes
             if not self.asked or self.asked[-1] != (request["kind"], request["serial"]):
                 self.asked.append((request["kind"], request["serial"]))
-            return request["serial"], "confirm"
+            # they look at the forks, not at the estimate: a pallet still off the floor is not put down
+            up = request["kind"] == "settled" and self.mcu.lift > float(request.get("drop_surface_m") or 0.0) + 0.012
+            return request["serial"], "reject" if up else "confirm"
         return self.answers.pop(0) if self.answers else None
 
     # --- driving --------------------------------------------------------------------------------------------------

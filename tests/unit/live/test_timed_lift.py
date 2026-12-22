@@ -339,3 +339,48 @@ def test_a_current_not_measured_holds_nothing(lost):
             s.fault_flags |= FaultFlag.CURRENT_SENSE_INVALID
         t.observe(s, loaded=False)
     assert not t.done(0.0, -1) and b.h < 0.18
+
+
+def chop(t, b, goal, on, off, *, let_go=True, ticks=20000):
+    """The loop holds ``off`` ticks after every ``on`` ticks of asking (a wait of its own)."""
+    way, frame, i = 1 if goal > t.height_m else -1, None, 0
+    while i < ticks:
+        if i % (on + off) < on:
+            frame = t.step(goal, b.state(), way)
+        else:
+            frame = None
+            if let_go:
+                t.let_go()
+        t.observe(b.tick(frame), loaded=False)
+        i += 1
+        if t.done(goal, way):
+            return i * 0.01
+    raise AssertionError(f"never ended: {t.height_m} true {b.h}")
+
+
+def test_presses_the_loops_own_waits_cut_are_not_counted():
+    """HIL 1166799: 20 late maps cut a lowering's presses, the 21 allowed were spent and the forks stood at 0.12 m."""
+    b = Board()
+    t = lift(b)
+    move(t, b, 0.15)
+    chop(t, b, 0.0, 50, 10)
+    assert b.presses > 20 and b.h == 0.0 and not t.short
+
+
+def test_a_long_wait_of_the_loop_takes_nothing_off_the_drives_time():
+    b = Board()
+    t = lift(b)
+    move(t, b, 0.05)
+    chop(t, b, 0.0, 60, 1500)
+    assert b.h == 0.0 and not t.short
+
+
+def test_presses_cut_too_short_to_move_the_forks_end_by_the_time_the_height_needs():
+    b = Board()
+    t = lift(b)
+    b.h = 0.05
+    t.stands_at(0.05)
+    took = chop(t, b, 0.0, 8, 10)  # each under the start delay
+    need_s = (0.05 * 1.4 + 0.5 * 0.03) / 0.03
+    assert t.short and b.h == 0.05 and need_s < took < t.limit_s() * 18 / 8 + 1.0
+    assert t.limit_s() < 6 * need_s

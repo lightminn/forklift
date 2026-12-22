@@ -2,7 +2,7 @@
 // pallet, confirm the start, submit with the registered revision, answer the operator check bound to what was
 // pressed, finish a field recovery, bypass checks, rearm. The decisions are realpanel.js's; this file draws and sends.
 
-import { answerKey, answerStillOpen, bypassButtons, checksKey, clockRateNotice, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
+import { answerKey, answerStillOpen, askAgainText, bypassButtons, checksKey, clockRateNotice, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
   panelShown, poseOf, preconditionRows, regionText, scanSparseRows, scanNoReturnRows, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine, modeLine, requestText, runWarningRows, scopeText,
   finalText } from "./realpanel.js";
@@ -247,6 +247,11 @@ export function bindRealPanel(m, rejectText, clientId) {
     const key = input in records ? records[input] : (Object.keys(records).length ? null : panel.opKey);
     delete records[input];
     if (!answerStillOpen(key, m.session.realStatus)) return say("확인 요청이 바뀌었습니다 · 화면을 다시 보세요");
+    const again = verdict === "confirm" ? askAgainText(m.session.realStatus) : null;
+    if (again && panel.sure !== JSON.stringify(key)) {
+      panel.sure = JSON.stringify(key);
+      return say(again);
+    }
     send("operator_answer", { kind: key.kind, serial: key.serial, verdict }, verdict === "confirm" ? "확인했습니다" : "거부했습니다");
   };
   $("rp-confirm").onclick = guard((ev, input) => answer("confirm", ev, input), "rp-confirm");
