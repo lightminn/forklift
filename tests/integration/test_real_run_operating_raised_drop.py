@@ -50,11 +50,11 @@ def true_heights(rows, axis) -> list:
 
 def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries)
-    state, axis_log = tmp_path / "state", tmp_path / "axis.log"
+    state = tmp_path / "state"
     _closed_record(state)
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
                    recovery_state=state, raised_drop=True,
-                   model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF, "--axis-log", str(axis_log))) as run:
+                   model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         answered, seen = [], set()
@@ -90,7 +90,7 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
     end = _events(run.rows(), "end")[-1]
     assert [e["reason"] for e in end["results"]] == ["complete", "complete"], end["results"]
     assert answered == ["lifted", "settled", "withdrawn"] * 2 and code == 0, (answered, end)
-    up, down = true_heights(run.rows(), axis_rows(axis_log))[:2]
+    up, down = true_heights(run.rows(), axis_rows(run.axis_log))[:2]
     span = {k: {p: (round(min(v), 4), round(max(v), 4)) for p, v in h.items()} for k, h in (("up", up), ("down", down))}
     print(span)
     assert min(up["transport"]) > DROP_M + 0.05 and min(up["lower"]) > DROP_M - 0.01, span

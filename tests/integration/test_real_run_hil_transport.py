@@ -178,28 +178,11 @@ def args_for(state: Path) -> list:
     return ["--recovery-state", str(state)]  # PR-c2 C6: no mode flag -- the full transport is the default
 
 
-OFF_FLOOR_M = 0.012  # the model's forks over this: the bundled pallet is off the floor
-
-
-def looked_at(axis: Path, op: dict) -> str:
-    """The person's answer from where the model's forks really are, never the run's own count: a pallet not lifted, or
-    not down on the floor (HIL 1166799: the forks 12 cm up, answered yes), is a ``reject``. Other questions, and forks
-    on a raised surface, are answered ``confirm``."""
-    if op["kind"] not in ("lifted", "settled") or op.get("pick_surface_m") or op.get("drop_surface_m"):
-        return "confirm"
-    time.sleep(0.2)  # the log's last lines are written
-    with open(axis, "rb") as f:
-        first = f.readline()
-        f.seek(-2048, 2)
-        last = f.read().split(b"\n")[-2]  # the last whole line
-    lift = [float(line.split()[3]) for line in (first, last)]
-    return "confirm" if (lift[1] - lift[0] > OFF_FLOOR_M) == (op["kind"] == "lifted") else "reject"
-
-
 def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
-    """Every operator request answered as the model's forks stand (``looked_at``) until the runner process ends by itself (``mission_done`` through
-    the closing -- whose ticks publish no status, so the console's LATCHED may never be seen; Codex round 23 P2) or
-    the permit latches; the kinds answered. A mission that ended without ever driving fails at once."""
+    """Every operator request answered as the model's forks stand (``rt_evidence.looked_at``) until the runner process
+    ends by itself (``mission_done`` through the closing -- whose ticks publish no status, so the console's LATCHED may
+    never be seen; Codex round 23 P2) or the permit latches; the kinds answered. A mission that ended without ever
+    driving fails at once."""
     answered, seen = [], set()
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
@@ -214,7 +197,7 @@ def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
             seen.add(op["serial"])
             try:
                 r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
-                          verdict=looked_at(run.out / "axis.log", op))
+                          verdict=rt_evidence.looked_at(run.out / "axis.log", op))
             except AssertionError:
                 if run.proc.poll() is not None:
                     return answered  # the run ended while asking

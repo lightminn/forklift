@@ -36,6 +36,7 @@ import yaml
 
 pytest.importorskip("websockets")
 
+import rt_evidence  # noqa: E402
 from test_real_run_operating import (BOUND, REAL, REPO, OperatingConsole, Site, _bypass, _confirm_pallet,  # noqa: E402
                                      _confirm_start, _events, _explain, _lease, _motion_bytes, _register,
                                      _written_moving, operating)
@@ -149,7 +150,8 @@ def test_an_approved_owner_imu_arms_and_drives_without_the_imu_bypass(mcu_model,
             op = s["operator_request"]
             assert op is not None and op["kind"] == "lifted", (s["permit"], s["mission"], s["last_refusal"])
             assert "imu" not in s["bypassed"] and s.get("imu_unqualified") is False, s
-            assert c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")["t"] == "ack"
+            assert c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                         verdict=rt_evidence.looked_at(run.axis_log, op))["t"] == "ack"
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 60)
         finally:
             with contextlib.suppress(Exception):

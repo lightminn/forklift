@@ -41,7 +41,8 @@ def carry(run, c, reg, put: int, answered: list, seen: set) -> None:
         op = s.get("operator_request")
         if op is not None and op["serial"] not in seen:
             seen.add(op["serial"])
-            a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+            a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                      verdict=rt_evidence.looked_at(run.axis_log, op))
             if a["t"] == "ack" and op["kind"] not in kinds:
                 kinds.add(op["kind"])
                 answered.append(op["kind"])

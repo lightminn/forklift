@@ -213,7 +213,7 @@ class Console:
             self.loop.close()  # its self-pipe sockets too (-W error: ResourceWarning)
 
 
-def start_s10(c: Console, answer=True, surface_m=None):
+def start_s10(c: Console, run: Runner | None = None, *, answer=True, surface_m=None):
     """6 (premise review P1-1): the session check, the lease, the D5 bypass applied, the pallet, the stand, the
     operator's start, the submit -- and the lifted check confirmed. ``surface_m``: the pallet is placed at that height
     instead (map placement D9), the run having begun on the floor."""
@@ -239,7 +239,8 @@ def start_s10(c: Console, answer=True, surface_m=None):
         s = c.wait(lambda s: s["operator_request"] is not None or s["permit"]["state"] == "LATCHED", 90)
         op = s["operator_request"]
         assert op is not None, s
-        r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+        r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                  verdict=rt_evidence.looked_at(run.out / "axis.log", op))
         assert r["t"] == "ack", r
 
 
@@ -401,7 +402,7 @@ def _s10_a_once(mcu_model, tmp_path):
     run = Runner(mcu_model, tmp_path, duration_s=120)
     c = Console(run.port)
     try:
-        start_s10(c)
+        start_s10(c, run)
         c.wait(lambda s: s["permit"]["state"] == "LATCHED", 60)
     finally:
         c.close()

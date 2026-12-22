@@ -381,7 +381,8 @@ class Operating:
         self.slave_name = os.ttyname(slave)
         self.model = subprocess.Popen([str(model), "--link-fd", str(master), "--hil-plant", "0",
                                        "--duration-ms", str(int((duration_s + 60) * 1000)),
-                                       "--accept-log", str(self.accept_log), *map(str, model_args)],
+                                       "--accept-log", str(self.accept_log), "--axis-log", str(self.axis_log),
+                                       *map(str, model_args)],
                                       pass_fds=(master,), start_new_session=True)
         os.close(master)
         self._slave = slave
@@ -471,6 +472,11 @@ class Operating:
     @property
     def accept_log(self):
         return self.logs / "accept.log"
+
+    @property
+    def axis_log(self):
+        """Where the model's axes really were: what the tests' operator looks at."""
+        return self.logs / "axis.log"
 
     def writes(self):
         if not self.writes_log.exists():
@@ -628,7 +634,8 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
             op = s["operator_request"]
             # the cause in the message, not a truncated dict (a latch names its reason in permit)
             assert op is not None and op["kind"] == "lifted", (s["permit"], s["mission"], s["last_refusal"])
-            r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+            r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                      verdict=rt_evidence.looked_at(run.axis_log, op))
             assert r["t"] == "ack", r
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 60)
             # PR-c2 "two results, in order" (Codex impl round 1 P2-10): the console still open over the end
@@ -868,7 +875,8 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
                 if op is not None and op["serial"] not in seen:
                     seen.add(op["serial"])
                     with contextlib.suppress(AssertionError):  # the run may end while answering
-                        a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+                        a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                                  verdict=rt_evidence.looked_at(run.axis_log, op))
                         if a["t"] == "ack":
                             answered.append(op["kind"])
                 time.sleep(0.05)
