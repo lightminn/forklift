@@ -93,13 +93,17 @@ follows the tracker's target, and warns and drives after its limit. With the tab
   error of 0: the refusal as before.
 - **Phases**: `approach` too, beside `transport` and `return_home`. Not the insert, where a standing steer between the
   pocket's sides is untried.
-- **When it stands**: more than 6 deg off at a valid request while the truck stands -- at a leg's start and at every start
-  again inside it, not once per leg: a correction held back while standing, or a target turned round between `steered` and
-  the first move, was missed (P2-10). Never while it rolls, where every correction would stop the truck, and not before
-  B's or C's first moving DRIVE is proven. After its limit not again until the wheels have rolled.
+- **When it stands**: more than 6 deg off at a valid request, (a) the first one of a new leg, as today, before the stop is
+  confirmed: the stage confirms it before it turns, and a leg change goes over sooner than the 0.2 s of standing readings
+  (Codex r2 P2-11); (b) at a start again inside the leg, from a confirmed stand: a correction held back while standing, or
+  a target turned round between `steered` and the first move, was missed (P2-10). Never while it rolls inside a leg, where
+  every correction would stop the truck, and not between B's or C's first moving DRIVE and its proof. After its limit not
+  again on this path until the wheels have rolled.
 - **When it is done**: within `creep_threshold_rad` (0.05), on a tick with a valid request.
 - **How long**: over once the motor itself has turned less than 0.5 deg in the last 3 s of steering DRIVEs written, whatever
-  the target did (P2-7), and at most the stage's 10 s from its install. The warning says which, and how much is left:
+  the target did (P2-7), and at most 10 s of the stage in all since the wheels last
+  rolled on this path, however often it was installed: each success after a correction started a new 10 s, and the
+  blocked time towards a replan was forgotten meanwhile (Codex r2 P2-12). Waits for an obstacle are not counted in it. The warning says which, and how much is left:
   from one end to the other (45 to 48 deg) at the 0.06 rad/s a snapshot's waits leave, 10 to 14 deg are (P2-8; a HIL case).
 - **After it no more hand-overs**: with the table the watch knows what the DRIVEs asked (2a), so neither `_presteer_after`
   nor the limit's hand-over is used: over 0.57 deg short and a snapshot wait now and then, they sent zero-wheel frames
@@ -155,6 +159,7 @@ console's session has the bridge's fix; the core gets its own test and change.
 - Codex on 3a's design (2026-12-22): using the leg start's stage is agreed; changing only its error was not enough. One P1
   (for 3b) and ten P2, all taken above, P2-9 as something to count. P2-5 was the wheels' start's own, fixed in #1088: a
   tracker's residual 1e-17 m/s at a leg's end was raised to 0.09 m/s of the old leg's way.
+- Codex on 3a's design, second look (2026-12-22): P2-11 and P2-12, both taken above; the rest agreed.
 - Codex r2 (2026-12-22): PR 1 may start, with `contact_known` settled as above; three P1 and two P2 for PRs 2a, 2b, 3a and 4,
   written into them. It agreed on `finalize`.
 - Codex on PR 1's code, r1 (2026-12-22): two P2, both taken (`wheel_range`; the change to the shared step taken back), one
