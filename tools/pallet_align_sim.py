@@ -45,6 +45,7 @@ from forklift_core.planning.hybrid_astar import (  # noqa: E402
     plan_hybrid_astar,
 )
 from forklift_core.plant import steer_link as sl  # noqa: E402
+from forklift_core.plant.steer_push import SteerPush  # noqa: E402
 from tools import goto_link_sim as gl  # noqa: E402
 
 AXLE_TIP, AXLE_LENS = 1.29, 0.959  # m, the rear axle to the tips and to the lens (tools/hwday/pallet_look.setup)
@@ -81,7 +82,8 @@ class Case:
     rounds: int = 5
     straights: tuple = (0.80, 0.60, 0.40, 0.20)  # m, the last straight before the stand: the first with a plan
     stick_deg: tuple = (1.1, 5.4)  # the standing motor stops this far short of its command (truck day, 28 of 29 moves)
-    push_deg: float = 6.0  # the client asks this much past the angle it wants while the motor stands short (0: never)
+    roll_stick: float = 0.25  # of it on rolling wheels (no data; 1.0 in the _roll_stick cases)
+    push: bool = True  # the client commands past the angle by what the motor is short (steer_push.py)
     settle: bool = True  # stand while the motor is far from its command (goto_drive.SteerSettle)
     far_m: float = 0.04  # a far look's scatter, 1 sigma (2026-10-16 captures at 1.5 m: yaw -11 .. 0 deg)
     far_deg: float = 4.0
@@ -107,7 +109,8 @@ def _grid():
                 replace(base, name=f"{link}_side_window0.3", read_side=0.30),
                 replace(base, name=f"{link}_far_poor", far_m=0.08, far_deg=8.0, far_read=0.5),
                 replace(base, name=f"{link}_no_settle", settle=False),
-                replace(base, name=f"{link}_no_push", push_deg=0.0),
+                replace(base, name=f"{link}_no_push", push=False),
+                replace(base, name=f"{link}_roll_stick", roll_stick=1.0),
                 replace(base, name=f"{link}_no_stick", stick_deg=(0.0, 0.0)),
                 replace(base, name=f"{link}_short_straight", straights=(0.40, 0.20))]
     return {c.name: c for c in out}
@@ -162,28 +165,21 @@ class Run:
         self.bounds = Bounds(x0 - case.back_room - 0.17, DEPTH + 0.5, -case.side_room, case.side_room)
         self.pallet = [Rectangle(DEPTH / 2, 0.0, DEPTH, WIDTH, 0.0)]
         self.k = min(ALIGN_CAP_K, self.truck.achievable_k())
-        self.push, self.stood, self.stick, self.dir = 0.0, 0.0, 0.0, 0
+        self.push, self.stick, self.dir = SteerPush(), 0.0, 0
         self.t = self.driven = self.back = 0.0
         self.worst: float | None = None
         self.log: list = []
 
     def motor(self, want: float) -> float:
-        """The motor's own target this tick for the angle the client wants: friction stops it short of the command,
-        and the client pushes the command past by what is missing while the motor stands (drive_run.py's bias)."""
+        """The motor's own target this tick for the angle the client wants: the client's push (steer_push.py), and the
+        friction that stops the motor short of its command, less of it on rolling wheels."""
         p, c = self.truck, self.c
-        most, off = math.radians(c.push_deg), want - p.q
-        if self.stood >= 0.4 and abs(off) > math.radians(0.7) and most > 0:
-            step = max(-math.radians(2.0), min(math.radians(2.0), off))
-            self.push, self.stood = max(-most, min(most, self.push + step)), 0.0
-        e = want + self.push - p.q
+        rolling = abs(p.v) > 0.02
+        e = (self.push.step(self.t, want, p.q, rolling) if c.push else want) - p.q
         way = (e > 0) - (e < 0)
         if way != self.dir:  # a new way round draws a new friction
             self.dir, self.stick = way, math.radians(self.rng.uniform(*c.stick_deg))
-        if abs(e) <= self.stick:
-            self.stood += gl.DT
-            return p.q
-        self.stood = 0.0
-        return want + self.push - way * self.stick
+        return p.q + way * max(0.0, abs(e) - self.stick * (c.roll_stick if rolling else 1.0))
 
     def tick(self, v, q):
         self.truck.step(v, self.motor(q))
@@ -202,10 +198,10 @@ class Run:
             self.tick(0.0, self.truck.q)
 
     def steer(self, q):
-        self.push = 0.0
-        for _ in range(int(12.0 / gl.DT)):
+        self.push = SteerPush()  # a new leg's
+        for _ in range(int(20.0 / gl.DT)):
             self.tick(0.0, q)
-            if abs(self.truck.q - q) < math.radians(1.0):  # insert_run.py standing_zero's
+            if abs(self.truck.q - q) < math.radians(1.0) or self.push.as_is:
                 break
 
     def look(self) -> bool:
@@ -238,7 +234,7 @@ class Run:
             cusp_brake_window_m=0.008, cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=0.012,
             max_cross_track_error_m=0.5, max_reverse_speed_mps=V_BACK))
         self.steer(p.motor_for(float(kappas[1] if len(kappas) > 1 else 0.0)))
-        t0, still, holding = self.t, 0.0, False
+        t0, still = self.t, 0.0
         while self.t - t0 < 120.0 and not self.touched():
             cmd = tracker.update(np.array(p.believed), p.v, gl.DT)
             if cmd.status in ("arrived", "failed"):
@@ -250,7 +246,7 @@ class Run:
                 continue
             q = p.motor_for(cmd.curvature_inv_m)
             off = abs(q - p.q)
-            holding = self.c.settle and off > math.radians(1.0 if holding else 3.0)
+            holding = self.c.settle and off > math.radians(3.0) and not self.push.as_is  # goto_drive.SteerSettle
             # the tracker standing short of its tolerance never moves again: the leg is over, look again
             still = still + gl.DT if abs(cmd.speed_mps) < 1e-3 and abs(p.v) < 1e-3 else 0.0
             if still > 1.0:
