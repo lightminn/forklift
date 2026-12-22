@@ -3619,7 +3619,7 @@ class RealLoop:
             ws.reset()
             return None
         c = self.book.confirmed
-        found = ws.step(state, 0.0 if c is None else float(c.speed_mps))
+        found = ws.step(state, 0.0 if c is None else float(c.speed_mps), self._confirmed_wheels())
         for row in ws.take_done():
             self._emit({"t": "wheel_start", "ns": int(rx_ns), **row})
         if found is None:
@@ -4356,15 +4356,17 @@ class RealLoop:
                 return (pa[0] + a * (pb[0] - pa[0]), pa[1] + a * (pb[1] - pa[1]), pa[2] + a * dyaw)
         return mids[0][1] if first_s < mids[0][0] else mids[-1][1]
 
+    def _confirmed_wheels(self) -> tuple[float, float]:
+        """The confirmed DRIVE's wheel targets (rad/s; zero once none is confirmed)."""
+        c = self.book.confirmed
+        if c is None or c.speed_mps == 0.0:
+            return (0.0, 0.0)
+        return tuple(float(w) for w in self.kin.command(float(c.speed_mps), float(c.curvature_inv_m)).wheel_rates_rad_s)
+
     def _watch_state(self, st):
         """The safety watch on one STATE (design 3; Codex 4c impl round 2 P2-4: every STATE of a batch, on its own MCU
         time) against the wheels of the confirmed target (zero once none is confirmed); returns its trip or None."""
-        c = self.book.confirmed
-        if c is None or c.speed_mps == 0.0:
-            target = (0.0, 0.0)
-        else:
-            d = self.kin.command(float(c.speed_mps), float(c.curvature_inv_m))
-            target = tuple(float(w) for w in d.wheel_rates_rad_s)
+        target = self._confirmed_wheels()
         res = self.watch.step(st.mcu_time_us / 1e6, armed=self.permit.armed, fresh=True, new_state=True,
                               currents_a=st.current_a, wheel_targets_rad_s=target,
                               wheel_rates_rad_s=(st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
@@ -8423,7 +8425,8 @@ class RealLoop:
             speed = 0.0
         if speed == 0.0:
             self._mark_stop()  # 5d (7.1 6): a zero DRIVE is this tick's stop
-        elif self.wheel_start is not None:
+        elif self.wheel_start is not None and float(command_.requested_speed) * speed > 0.0:
+            # (a request of zero or of the other way: this DRIVE is the slew's way down, never a start -- Codex r1 P1)
             start_ = self._start_speed(now_ns, speed)
             if start_ != speed:
                 drive = self._redrive(start_, drive, steer)

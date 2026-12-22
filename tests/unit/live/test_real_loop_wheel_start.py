@@ -120,6 +120,46 @@ def test_the_operators_bypass_of_the_wheel_watch_covers_the_start_too():
     assert row["bypassed"] is True and rec.reason != "watch:watch_wheel"
 
 
+@pytest.mark.parametrize("ticks", [8, 13, 16, 19, 25])
+@pytest.mark.parametrize("breaks", [(0.06, 0.09), (0.09, 0.09)])
+def test_going_on_after_a_short_hold_of_the_permission_is_no_fault(breaks, ticks):
+    r = rig(*(StickyWheel(b) for b in breaks), speed_cap=0.06)
+    layer, k = r.core.obstacle["layer"], [0]
+    limit = layer.limit
+
+    def held(*a, **kw):
+        return (0.0, "blocked") if 0 < k[0] <= ticks else limit(*a, **kw)
+
+    layer.limit = held
+    run(r, lambda rec: bool([x for x in r.rows if x["t"] == "wheel_start"]))
+    for _ in range(60):  # past the settling
+        r.tick()
+    for _ in range(ticks + 150):
+        k[0] += 1
+        rec = r.tick()
+        assert rec.branch != "emergency", (k[0], rec, r.rows[-3:])
+    zeros = [x for x in r.rows if x["t"] == "frame_queued" and x["speed_mps"] == 0.0]
+    assert len(zeros) >= ticks - 2 and not [x for x in r.rows if x["t"] == "wheel_dead"]
+
+
+def test_a_start_does_not_carry_on_when_the_mission_asks_nothing_any_more():
+    """Codex r1 P1: the slew's way down to a request of zero is no start -- raised, it never came down."""
+    r = rig(StickyWheel(0.076), StickyWheel(0.076), speed_cap=0.06)
+    for _ in range(600):
+        r.tick()
+        if [x for x in r.rows if x["t"] == "frame_queued" and x["purpose"] == "drive" and x["speed_mps"]]:
+            break
+    assemble = r.core.assemble_command
+    r.core.assemble_command = lambda t, dt, v, *a, **kw: assemble(t, dt, 0.0, *a, **kw)
+    n, before = len(r.rows), [w.read for w in r.mcu.wheels]
+    for _ in range(60):
+        r.tick()
+    sent = [x["speed_mps"] for x in r.rows[n:] if x["t"] == "frame_queued"]
+    assert all(b <= a + 1e-9 for a, b in zip(sent, sent[1:])) and sent[-1] == 0.0, sent
+    assert not [x for x in r.rows[n:] if x.get("wheel_start") and x["t"] == "frame_queued"]
+    assert all(abs(w.read - b) * VEH.wheel_radius_m[0] < 0.002 for w, b in zip(r.mcu.wheels, before))
+
+
 def test_the_permissions_own_limit_bounds_the_start():
     r = rig(StickyWheel(0.10), StickyWheel(0.10))
     r.core.obstacle["layer"].limit = lambda *a, **k: (0.04, "slowed")

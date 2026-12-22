@@ -12,13 +12,17 @@ starts:
 
 - ``command`` asks at least ``start_mps`` (less near the leg's end and never over the permission's limit), so the duty
   climbs fast and evenly on both wheels, then the mission's own speed goes out again;
-- the wheel watch is not judged, nor for ``settle_s`` after it (the speed the wound-up duty leaves), and the leg's
-  stall windows wait (``holds_stall``);
+- the wheel watch is not judged while something is asked, nor for ``settle_s`` after it (the speed the wound-up duty
+  leaves), and the leg's stall windows wait (``holds_stall``);
 - a wheel is **dead** (it or its encoder) when it has not turned although the board reports it stuck, the other wheel
-  rolled ``other_m``, its own duty was ``dead_duty`` or more for ``dead_s``, or ``start_max_s`` of asking went by.
+  rolled ``other_m`` (of this one's own share on a curve), its own duty was ``dead_duty`` or more for ``dead_s``, or
+  ``start_max_s`` of asking went by; or when it rolled ``against_m`` back, turned before or not. What it let the other
+  wheel roll and its duty's time are kept over the waits between starts the same way, until it turns.
 
-A wheel standing again while a slow speed is asked (up to ``slow_mps``, where the wheel watch sees nothing) starts
-over; at a higher speed the wheel watch judges it as before. No clock is read (the STATE's own MCU time) and nothing
+A wheel standing again while a slow speed is asked of it (up to ``slow_mps``, where the wheel watch sees nothing) starts
+over. So does one found standing within ``restart_s`` of asking more again, after a stop or a slow stretch: the wheels
+take 0.1-0.2 s to coast to a stand, so a wait of about 0.3 s ends with them only just standing. Later, at a higher
+speed, the wheel watch judges a standing wheel as before. No clock is read (the STATE's own MCU time) and nothing
 here is a tolerance of the task: a missed millimetre is the watches' and the tracker's, not this module's."""
 
 from __future__ import annotations
@@ -41,10 +45,13 @@ class StartConfig:
     advance_m: float = 0.0005  # the least step that counts as going on
     slow_mps: float = 0.05  # the wheel watch's own tolerance: a target up to it hides a dead wheel from that watch
     stand_s: float = 0.3  # no advance this long at a slow target: the wheel stands, a new start
-    roll_s: float = 0.15  # no advance this long with nothing asked: the truck stands
+    roll_s: float = 0.15  # no advance this long with nothing asked, or just asked more again: the truck stands
+    restart_s: float = 0.5  # "just": the coast to a stand and roll_s, and no later than the wheel watch's own hold
     forget_s: float = 1.0  # a start interrupted (a wait's zero frames) for less than this goes on where it was
     settle_s: float = 0.5  # after both turned: the wheel watch is not judged yet
     other_m: float = 0.06  # the other wheel's roll with this one standing: 18 mm at most in the records, 54 mm modelled
+    share_min: float = 0.8  # the least part of the other's roll that is this wheel's (0.82 on the sharpest curve)
+    against_m: float = 0.03  # rolled against the command: more than the 1-2 cm a turning wheel coasts to a stand
     dead_duty: float = 0.15  # twice the greatest duty a recorded wheel needed to start (0.076)
     dead_s: float = 0.3
     start_max_s: float = 5.0  # a start asked at more than slow_mps this long without both turning
@@ -61,8 +68,9 @@ class WheelStart:
 
     def __init__(self, *, wheel_radius_m, counts_per_rev, cfg: StartConfig | None = None) -> None:
         self.cfg = cfg or StartConfig()
-        self.per_count = tuple(2.0 * math.pi * float(r) / float(c)
-                               for r, c in zip(wheel_radius_m, counts_per_rev, strict=True))
+        self.radius_m = tuple(float(r) for r in wheel_radius_m)
+        self.per_count = tuple(2.0 * math.pi * r / float(c)
+                               for r, c in zip(self.radius_m, counts_per_rev, strict=True))
         self.done: list = []  # the finished starts, taken by ``take_done`` for the record
         self._boot = None
         self.reset()
@@ -74,14 +82,20 @@ class WheelStart:
         self._t: float | None = None
         self._count: list = [0, 0]
         self._pos = [0.0, 0.0]  # rolled since the reset, forward positive (m)
-        self._adv = [None, None]  # per wheel: (time, position, the other's position) of its last advance
+        self._other = [(0.0, 0.0), (0.0, 0.0)]  # per wheel: the other's roll since the reset, and its share of it
+        self._share = [1.0, 1.0]  # per wheel: its part of what the other rolls, as last asked
+        self._adv = [None, None]  # per wheel: (time, position, the other's roll and its share) of its last advance
         self._target = 0.0
         self._zero_s = 0.0
+        self._each = (0.0, 0.0)  # the wheels' own targets (m/s)
+        self._slow_t = [None, None]  # per wheel: the last STATE asked nothing or a slow speed of it
+        self._turned: list = [None, None]  # the start's: per wheel its detail once it turned
         self._ran = None  # when both had turned
 
     # --- the feed -------------------------------------------------------------------------------------------------
-    def step(self, state, target_mps: float) -> dict | None:
-        """One STATE; the dead wheel's detail when one was found (once), else None."""
+    def step(self, state, target_mps: float, wheels_rad_s=None) -> dict | None:
+        """One STATE; the dead wheel's detail when one was found (once), else None. ``target_mps``: the axle's;
+        ``wheels_rad_s``: each wheel's own on a curve (None: both the axle's)."""
         c = self.cfg
         t = state.mcu_time_us / 1e6
         counts = (int(state.wheel_count_left), int(state.wheel_count_right))
@@ -94,15 +108,24 @@ class WheelStart:
             return None
         dt = min(t - self._t, 0.1)  # a gap is not evidence that a duty or a request held through it
         self._t = t
-        for i in (0, 1):
-            self._pos[i] += wheel_count_delta(counts[i], self._count[i]) * self.per_count[i]
-            self._count[i] = counts[i]
+        rolled = [wheel_count_delta(counts[i], self._count[i]) * self.per_count[i] for i in (0, 1)]
+        self._count = list(counts)
         self._target = float(target_mps)
         s = _sign(self._target)
+        self._each = (self._target, self._target) if wheels_rad_s is None else tuple(
+            float(w) * r for w, r in zip(wheels_rad_s, self.radius_m, strict=True))
+        slow = [abs(v) <= c.slow_mps + 1e-9 for v in self._each]
+        for i in (0, 1):
+            if slow[i]:
+                self._slow_t[i] = t
+            if self._each[1 - i]:
+                self._share[i] = max(c.share_min, min(1.0, self._each[i] / self._each[1 - i]))
+            self._pos[i] += rolled[i]
+            self._other[i] = (self._other[i][0] + rolled[1 - i], self._other[i][1] + rolled[1 - i] * self._share[i])
         if self.sign:
             for i in (0, 1):
                 if self._adv[i] is None or (self._pos[i] - self._adv[i][1]) * self.sign >= c.advance_m:
-                    self._adv[i] = (t, self._pos[i], self._pos[1 - i])
+                    self._adv[i] = (t, self._pos[i], self._other[i])
         if s == 0:
             self._zero_s += dt
             if self.phase == RUNNING and any(t - a[0] >= c.roll_s for a in self._adv):
@@ -113,23 +136,30 @@ class WheelStart:
         self._zero_s = 0.0
         if self.phase == IDLE or s != self.sign:
             self._begin(t, s)
-        if self.phase == RUNNING and abs(self._target) <= c.slow_mps + 1e-9 and any(
-                t - a[0] >= c.stand_s for a in self._adv):
-            self._begin(t, s, again=True)
+        if self.phase == RUNNING and any(
+                t - self._adv[i][0] >= (c.stand_s if slow[i] else c.roll_s)
+                and self._slow_t[i] is not None and t - self._slow_t[i] <= c.restart_s + 1e-9 for i in (0, 1)):
+            self._begin(t, s)
         if self.phase == STARTING:
             return self._starting(state, t, dt)
         return None
 
-    def _begin(self, t: float, sign: int, again: bool = False) -> None:
-        # a wheel that stood while the other rolled on: the other's roll counts from where this one last advanced
-        others = [self._adv[i][2] if again else self._pos[1 - i] for i in (0, 1)]
+    def _begin(self, t: float, sign: int) -> None:
+        if sign != self.sign:
+            self._low = [self._pos[i] * sign for i in (0, 1)]
+            self._other_from = list(self._other)
+            self._duty_s = [0.0, 0.0]
+        else:
+            for i in (0, 1):
+                if self._turned[i] is None:
+                    continue  # it never turned since an earlier start this way: that start's evidence goes on
+                self._low[i], self._duty_s[i] = self._pos[i] * sign, 0.0
+                self._other_from[i] = self._adv[i][2]  # the other's roll since this one last advanced
         self.phase, self.sign, self.trip, self._ran = STARTING, sign, None, None
         self._began, self._asked_s = t, 0.0
-        self._low = [self._pos[i] * sign for i in (0, 1)]
-        self._other_from = others
-        self._turned: list = [None, None]
-        self._duty_s = [0.0, 0.0]
-        self._adv = [(t, self._pos[i], self._pos[1 - i]) for i in (0, 1)]
+        self._high = [self._pos[i] * sign for i in (0, 1)]
+        self._turned = [None, None]
+        self._adv = [(t, self._pos[i], self._other[i]) for i in (0, 1)]
 
     def _starting(self, state, t: float, dt: float) -> dict | None:
         c = self.cfg
@@ -139,24 +169,27 @@ class WheelStart:
         for i in (0, 1):
             q, duty = self._pos[i] * self.sign, abs(int(state.duty_e4[i])) / 1e4
             self._low[i] = min(self._low[i], q)  # a wheel still rocking back starts from where it ends
-            if self._turned[i] is not None:
+            self._high[i] = max(self._high[i], q)
+            against = self._high[i] - q >= c.against_m  # one that turned already too: it waits for the other
+            if self._turned[i] is not None and not against:
                 continue
-            other = (self._pos[1 - i] - self._other_from[i]) * self.sign
-            if q - self._low[i] >= c.turned_m:
+            other, share = ((now - was) * self.sign for now, was in zip(self._other[i], self._other_from[i], strict=True))
+            if q - self._low[i] >= c.turned_m and not against:
                 self._turned[i] = {"s": round(t - self._began, 3), "duty": round(duty, 4), "other_m": round(other, 4)}
                 continue
             if duty >= c.dead_duty:
                 self._duty_s[i] += dt
-            why = ("board_stuck" if int(state.fault_flags) & _STUCK[i] else
-                   "other_rolled" if other >= c.other_m else
+            why = ("against" if against else
+                   "board_stuck" if int(state.fault_flags) & _STUCK[i] else
+                   "other_rolled" if share >= c.other_m else
                    "duty" if self._duty_s[i] >= c.dead_s - 1e-9 else
                    "time" if self._asked_s >= c.start_max_s - 1e-9 else None)
             if why is not None and found is None:
                 found = {"wheel": i, "why": why, "s": round(t - self._began, 3), "duty": round(duty, 4),
                          "other_m": round(other, 4), "target_mps": round(self._target, 4)}
-        if all(x is not None for x in self._turned):
+        if found is None and all(x is not None for x in self._turned):
             self.phase, self._ran = RUNNING, t
-            self._adv = [(t, self._pos[i], self._pos[1 - i]) for i in (0, 1)]
+            self._adv = [(t, self._pos[i], self._other[i]) for i in (0, 1)]
             self.done.append({"sign": self.sign, "s": round(t - self._began, 3), "wheels": list(self._turned)})
             return None
         if found is not None and self.trip is None:
@@ -170,9 +203,9 @@ class WheelStart:
         return self.phase == STARTING
 
     def watch_waits(self) -> bool:
-        """The wheel watch is not judged on this STATE: the wheels start, or just did."""
-        return self.phase == STARTING or (self.phase == RUNNING and self._target != 0.0
-                                          and self._t - self._ran < self.cfg.settle_s - 1e-9)
+        """The wheel watch is not judged on this STATE: something is asked and the wheels start, or just did."""
+        return self._target != 0.0 and (self.phase == STARTING or (
+            self.phase == RUNNING and self._t - self._ran < self.cfg.settle_s - 1e-9))
 
     def holds_stall(self) -> bool:
         """The leg's stall windows wait. Only for a start asked over ``slow_mps``, which a dead wheel's own limits end:

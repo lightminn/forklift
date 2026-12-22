@@ -32,14 +32,18 @@ def judge_starts(rows) -> None:
     head = events(rows, "head")
     assert head and head[0].get("wheel_start") == "on", head[:1]
     starts = events(rows, "wheel_start")
+    assert starts, "no start in the record"
     print("WHEEL_STARTS", len(starts), "s", max(s["s"] for s in starts), "duty",
           max(w["duty"] for s in starts for w in s["wheels"]), "other_m",
           max(abs(w["other_m"]) for s in starts for w in s["wheels"]))
-    assert starts and max(s["s"] for s in starts) < 3.0, starts
+    assert max(s["s"] for s in starts) < 3.0, starts
     assert not events(rows, "wheel_dead"), events(rows, "wheel_dead")[:1]
     raised = [q for q in events(rows, "frame_queued") if q.get("wheel_start")]
     assert all(abs(q["speed_mps"]) <= 0.06 + 1e-9 for q in raised), raised[:1]  # the bypassed check's cap
     stood = [s for r in events(rows, "mission_result") for s in r.get("stop_replans", []) if s.get("reason") in STALLS]
+    # an end stall arrives and a creep given back goes on, both with a warning (as the swing creep's HIL judges them)
+    stood += [w for w in events(rows, "warning") if w.get("kind") in ("mid_leg_stall", "swing_creep_stalled")]
+    stood += [w for w in events(rows, "warning") if w.get("kind") == "endpoint_off_tolerance" and w.get("end_stall")]
     assert not stood, stood[:3]
 
 
