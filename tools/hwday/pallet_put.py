@@ -38,7 +38,7 @@ REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to eac
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
-OUT_AGAIN = "pallet_put.py out"
+OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
 
 def shape(a):
@@ -65,9 +65,12 @@ async def goto(c, a):
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
-    a.pallet, must = a.at, c.must
+    a.pallet, must, spot = a.at, c.must, None
 
     async def loaded(kind, **f):
+        nonlocal spot
+        if kind == "lease_release":
+            spot = list(c.state["goto"]["snap"]["pose"])  # the console forgets it as the goal ends
         if kind == "goto_set":
             if f.get("confirm"):
                 raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
@@ -89,10 +92,26 @@ async def goto(c, a):
         for k, v in was.items():
             setattr(pg, k, v)
     g = c.state["goto"]
-    x, y, w = g["snap"]["pose"]
-    ahead, off = sh.axle_tip - sh.insert, math.dist((x, y), standing(a.at, sh)[:2])
+    # where the goto client believes the truck stands: an arrival may be 0.15 m and 8 deg off the spot
+    st = g.get("status") or {}
+    here = st.get("pose") if st.get("goal_id") == g["ended"]["goal_id"] else None
+    a.placed_by = "planned" if here is None else "arrived"
+    x, y, w = spot if here is None else here
+    ahead, off = sh.axle_tip - sh.insert, math.dist(spot[:2], standing(a.at, sh)[:2])
     a.placed = [round(x + ahead * math.cos(w), 3), round(y + ahead * math.sin(w), 3), round(math.degrees(w), 1)]
-    say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남", big=True)
+    c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here)
+    say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
+
+
+def place(a):
+    x, y, deg = a.placed
+    return f"팔레트 앞면은 지도 {x:.2f} {y:.2f} {deg:.0f}°" + ("" if a.placed_by == "arrived" else "(도착한 위치를 못 받아 계획한 자리)")
+
+
+async def ready(c, a):
+    """down: what the lowering is sure to need, before the lease."""
+    if a.kind == "down":
+        pg.lift_table(a)
 
 
 class Landed(Exception):
@@ -192,7 +211,7 @@ async def lower(c, st, a):
         floor.close()
     c.put("lowered", landed=floor.landed, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
           rows=floor.rows, top_ma=floor.top_ma, press=c.press)
-    look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼세요"
+    look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
     if not floor.landed:
         raise End(f"내리기가 {cut:.2f} s 만에 끊김 — {look}" if cut is not None else
                   f"{whole:.1f} s 내렸지만 바닥에 닿은 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
@@ -251,7 +270,7 @@ async def run(c, st, a):
     placed = getattr(a, "placed", None)
     c.put("result", end=a.until, placed=placed, pose=go.pose)
     if placed is not None:
-        say(f"놓은 팔레트의 앞면: 지도 {placed[0]:.2f} {placed[1]:.2f} {placed[2]:.0f}° (다시 집을 때 --pallet). 라이다와 지도에는 안 보이니 다음 이동은 피해 가게 하세요")
+        say(f"내려놓음. {place(a)} (다시 집을 때 --pallet). 라이다와 지도에는 안 보이니 다음 이동은 피해 가게 하세요")
 
 
 def parsed(argv=None):
@@ -281,7 +300,7 @@ def parsed(argv=None):
 
 def main():
     a = parsed()
-    d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "put" else None, pg.Q_MAX_DEG
+    d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "put" else ready, pg.Q_MAX_DEG
     a.setup = pl.setup(Path(a.repo))
     a.looks.mkdir(parents=True, exist_ok=True)
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)

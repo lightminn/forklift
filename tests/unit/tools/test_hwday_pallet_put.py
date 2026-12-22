@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO / "tools" / "hwday"))
 _spec = importlib.util.spec_from_file_location("pallet_put", REPO / "tools" / "hwday" / "pallet_put.py")
 pp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pp)
-from test_hwday_pallet_go import Console  # noqa: E402
+from test_hwday_pallet_go import Console as GoConsole  # noqa: E402
 
 SETUP = pp.pl.setup(REPO)
 AT = [4.0, 1.0, 90.0]
@@ -32,6 +32,22 @@ def test_the_loaded_outline_is_the_shallowest_pallet_past_the_tips_and_no_wider_
 
 
 # ---------------------------------------------------------------- the drive over the map
+class Console(GoConsole):
+    """The goal's end as GotoSession._end leaves the card: the goal and its snap gone, the goto client's last status kept,
+    with where it believes it stands (``at``: off the snap by this much; None: it did not say)."""
+
+    def __init__(self, *, at=(0.0, 0.0, 0.0), **f):
+        super().__init__(**f)
+        self.at = at
+
+    async def must(self, kind, **f):
+        r, g = await super().must(kind, **f), self.state["goto"]
+        if kind == "lease_release":
+            pose = None if self.at is None else [v + d for v, d in zip(g["snap"]["pose"], self.at, strict=True)]
+            g.update(snap=None, goal=None, status={"goal_id": g["ended"]["goal_id"], "phase": self.end, "pose": pose})
+        return r
+
+
 def there(c, **f):
     a = SimpleNamespace(**{**dict(repo=str(REPO), setup=SETUP, looks=Path("/nowhere"), until="out", lift_cm=6.0, at=AT, kind="put"), **f})
     asyncio.run(pp.goto(c, a))
@@ -48,7 +64,20 @@ def test_it_drives_loaded_to_where_the_face_is_to_stand_and_leaves_pallet_go_as_
     assert a.placed == pytest.approx(AT, abs=0.002)
     assert {k: getattr(pp.pg, k) for k in was} == was and c.must.__func__ is Console.must
     out = capsys.readouterr().out
-    assert "놓을 자리에 도착" in out and "렌즈" not in out and "카메라" not in out
+    assert "놓을 자리에 도착" in out and "계획한" not in out and "렌즈" not in out and "카메라" not in out
+
+
+def test_the_pallets_place_is_where_the_truck_stands_not_where_it_was_sent():
+    """An arrival is one up to 0.15 m and 8 deg off, and the face is 1.015 m ahead of the axle."""
+    a = there(Console(at=(0.10, -0.05, math.radians(6.0))))
+    w = math.radians(96.0)
+    assert a.placed == pytest.approx([4.10 + 1.015 * math.cos(w), 1.0 - 1.015 - 0.05 + 1.015 * math.sin(w), 96.0], abs=0.01)
+    assert a.placed_by == "arrived"
+
+
+def test_a_place_only_planned_is_said_to_be(capsys):
+    a = there(Console(at=None))
+    assert a.placed == pytest.approx(AT, abs=0.002) and a.placed_by == "planned" and "계획한 자리" in capsys.readouterr().out
 
 
 def test_a_place_moved_a_little_is_taken_and_told(capsys):
@@ -138,7 +167,8 @@ def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again
     lift = Lift(tmp_path, **kw)
     with pytest.raises(pp.End, match=why) as e:
         lowered(monkeypatch, lift)
-    assert len(lift.presses) == 1 and "pallet_put.py out" in str(e.value) and "\n" not in str(e.value)
+    assert len(lift.presses) == 1 and "\n" not in str(e.value)
+    assert "pallet_put.py out" in str(e.value) and "pallet_put.py down --lift-cm" in str(e.value)  # down already, or still up
 
 
 def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):
@@ -238,3 +268,11 @@ def test_a_gap_that_closes_on_the_way_out_is_the_persons(rig):
 def test_what_makes_no_sense_is_refused(argv):
     with pytest.raises(SystemExit):
         pp.parsed(argv)
+
+
+def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
+    a = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=22.0)
+    with pytest.raises(pp.End, match="승강 끝"):
+        asyncio.run(pp.ready(None, a))
+    a.kind = "out"  # no lowering in it
+    asyncio.run(pp.ready(None, a))
