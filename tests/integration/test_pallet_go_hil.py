@@ -76,6 +76,7 @@ class Camera:
 @pytest.mark.parametrize("start", [(1.50, 0.12, 6.0)], ids=["left"])
 def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start):  # noqa: F811
     from forklift_core.plant import steer_link as sl
+    from forklift_core.plant.lift_timed import load_lift_timed
 
     lens, y, deg = start
     runs, looks = tmp_path / "runs" / "one", tmp_path / "looks"
@@ -123,5 +124,10 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     print(text, cam.asked, cam.pose, cam.worst)
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
-    assert "올림 1.28 s 누름" in text and "놓음: 1.2" in text
+    # what the board itself drove the lift with: one way, up by the file's sign, for 6 cm's time, and then off
+    rows = [json.loads(x) for x in (runs / "teleop.jsonl").read_text().splitlines() if '"t": "state"' in x]
+    on = [(r["host_ns"] / 1e9, r["duty_e4"][3]) for r in rows if r["duty_e4"][3]]
+    t = load_lift_timed(REPO / "config/real/lift_timed.yaml")
+    assert on and all((duty < 0) is t.reverse for _, duty in on) and rows[-1]["duty_e4"][3] == 0
+    assert on[-1][0] - on[0][0] == pytest.approx(t.floor_delay_s + 0.06 / t.up_mps, abs=0.15)
     assert cam.worst > 0.0 and cam.asked[0][0] > 1.4 and cam.asked[-1][0] < 0.52

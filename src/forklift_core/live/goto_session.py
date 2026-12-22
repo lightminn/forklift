@@ -247,30 +247,32 @@ class GotoSession:
         if arbiter.lease_handoff == "goto" and arbiter.lease is not None and arbiter.lease.client_id == self.child:
             g.handed = True
         if arbiter.stops != g.stops_at_set:
-            self._end(now_mono, "stopped", arbiter.stopped_for)
+            self._end(now_mono, arbiter, "stopped", arbiter.stopped_for)
             return None
         live = arbiter.handoff == "goto" or arbiter.lease_handoff == "goto"
         if arbiter.handoff == "goto" and not self.child_here(arbiter):
             # handed over to a client that is gone: the handover ends (the STOP clears it, Codex BC r2 P1-9)
-            self._end(now_mono, "stopped", "goto_client_gone")
+            self._end(now_mono, arbiter, "stopped", "goto_client_gone")
             return "goto_client_gone"
         if g.handed and not live:
             # the client gave the truck back (arrived, failed, or asked the operator to move it)
             st = self.status or {}
-            self._end(now_mono, st.get("phase") or "returned", st.get("reason"))
+            self._end(now_mono, arbiter, st.get("phase") or "returned", st.get("reason"))
             return None
         if live:
             gone = g.setter not in arbiter.clients or arbiter.conns.get(g.setter) != g.setter_conn
             if gone or g.watch_mono is None or now_mono - g.watch_mono > WATCH_LOST_S:
                 why = "goto_page_gone" if gone else "goto_watch_lost"
-                self._end(now_mono, "stopped", why)
+                self._end(now_mono, arbiter, "stopped", why)
                 return why
         return None
 
-    def _end(self, now_mono, how, why) -> None:
+    def _end(self, now_mono, arbiter, how, why) -> None:
         g = self.goal
         self.ended = {"goal_id": g.goal_id, "end": how, "reason": why,
                       "error_m": (self.status or {}).get("error_m"),
+                      # whoever goes on from here takes the lease on this generation, not on one read later (pallet_go.py)
+                      "control_gen": arbiter.control_gen,
                       "warning": (self.status or {}).get("warning")}  # "short": arrived inside the promise, held short
         self.events.append({"t": now_mono, "event": "goal_end", **self.ended})
         self.goal, self.snap = None, None
