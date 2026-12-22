@@ -448,3 +448,13 @@ def test_the_other_paths_of_the_same_ring_are_compared_past_a_farther_ring():
     planner = replace(PLANNER, curvature_limit_inv_m=0.38, yaw_resolution_rad=math.radians(5.0))
     s = goto.snap_goal(room(), FP, planner, (0.0, 0.0, math.radians(150.0)), (4.0, 2.95), None)
     assert s.moved_m == pytest.approx(0.5, abs=0.01) and s.plan.length_m < 7.0 and goto.gear_changes(s.plan) == 0
+
+
+def test_a_click_straight_to_the_side_has_a_heading_too():
+    """Codex 2026-12-22: with the spot exactly beside the truck the arc's formula divided by zero."""
+    for y in (7.0, -7.0):
+        h = goto.easy_heading((3.0, 0.0, 0.0), 3.0, y, 0.3)
+        assert abs(math.cos(h) + 1.0) < 1e-9  # half round the circle: facing the other way
+    back = goto.easy_heading((0.0, 0.0, 0.0), -3.0, 0.3, 0.3)
+    assert math.sin(back) == pytest.approx(math.sin(2.0 * math.atan(-0.1)))  # reversing: as before
+    assert math.cos(back) > 0.9
