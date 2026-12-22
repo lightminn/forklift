@@ -164,6 +164,8 @@ class Floor:
         on = m["duty_e4"][h] != 0 and "CURRENT_SENSE_INVALID" not in m["fault_flags"]
         self.top_ma = max(self.top_ma, ma if on else 0)
         whole = self.last is not None and self.last[0] == now[0] and 0 <= now[1] - self.last[1] <= self.lt.REPORT_GAP_US
+        if self.since is not None and not on:
+            self.est.set_height(self.held_m)  # the press ended on a held motor: the forks did not go down since the current rose
         self.since = None if not on or ma < self.tl.HELD_MA else self.since if whole and self.since is not None else now[1]
         if self.since is None or self.since == now[1]:
             self.held_m = self.est.height_m

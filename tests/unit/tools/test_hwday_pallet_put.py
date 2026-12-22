@@ -157,6 +157,8 @@ class Lift:
                 c.check()
         finally:
             await c.teleop(0.9, live=False)
+            self.us += 10_000
+            self.row(0, 0)
             self.press = (0, 0, (self.us - t0) / 1e6)
 
 
@@ -213,9 +215,10 @@ def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):
     assert len(lift.presses) == 1 and lift.h > 0.03
 
 
-@pytest.mark.parametrize("cm, floor, stuck", [(6.0, 0.0, False), (6.0, 0.030, True), (6.0, 0.015, True), (20.0, 0.030, True), (20.0, 0.0, False)])
+@pytest.mark.parametrize("cm, floor, stuck", [(6.0, 0.0, False), (6.0, 0.030, True), (6.0, 0.015, True), (20.0, 0.030, True), (20.0, 0.0, False), (18.8, 0.020, True)])
 def test_forks_held_with_the_pallet_still_up_are_not_backed_out(tmp_path, monkeypatch, cm, floor, stuck):
-    """Codex 2026-12-22: the count runs on for the 0.15 s it takes to tell a held motor, by then 1 cm under where it stands."""
+    """Codex 2026-12-22: the count runs on for the 0.15 s it takes to tell a held motor, by then 1 cm under where it stands.
+    From 18.8 cm onto 2 cm the motor is held for the last 0.12 s of the first press."""
     lift = Lift(tmp_path, high=cm / 100, floor=floor)
     if stuck:
         with pytest.raises(pp.End, match="위에서 걸린"):
