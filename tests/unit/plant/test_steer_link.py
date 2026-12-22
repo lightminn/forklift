@@ -170,3 +170,16 @@ def test_a_table_with_a_point_that_is_no_number_is_refused(bad):
             pts[branch][-1, col] = bad
             with pytest.raises(ValueError):
                 sl.SteerLink(pts["up"], pts["down"], {"up": (-0.1, 0.1), "down": (-0.1, 0.1)})
+
+
+# (motor deg, curvature by the wheel counts of the open-loop drives of 2026-12-22, 1/m; medians of 0.6 s windows)
+COUNTED = [(-36, -0.51), (-36, -0.62), (-15, -0.28), (-9, -0.20), (-9, -0.18), (0, -0.05), (0, -0.01), (9, 0.10), (9, 0.12),
+           (36, 0.53)]
+
+
+@pytest.mark.parametrize("q,k", COUNTED)
+def test_the_wheel_split_is_near_what_the_wheels_rolled_and_nearer_than_the_motor_angles_own(q, k):
+    split = sl.WheelSplit(sl.load(use="loose"), 0.66).curvature(math.radians(q))
+    assert abs(split - k) < 0.08
+    if q:
+        assert abs(split - k) < abs(math.tan(math.radians(q)) / 0.66 - k)

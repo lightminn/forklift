@@ -1865,6 +1865,18 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
     return True
 
 
+def set_wheel_split(core, vehicle, link_path=None) -> bool:
+    """Every closed-loop session: the rear wheels' speeds split for the turn the measured steering makes through the
+    loose link's table, not the commanded angle's (2026-12-22, three current stops at full lock). True when set."""
+    if core.degrade:
+        return False
+    from forklift_core.plant import steer_link
+
+    link = steer_link.load(link_path) if link_path else steer_link.load()
+    core.wheel_split = steer_link.WheelSplit(link, vehicle.steering.wheelbase_m)
+    return True
+
+
 def goto_permit_fallback(drive_meta, scan_permit, *, real: bool, path=None, dmap=None) -> bool:
     """Drive to a spot (a) (docs/plans/2026-12-22-goto-permit-survey-fallback.md): with a drive map only, the strict
     permit's survey fallback -- the settings (config/real/goto_permit_fallback.yaml: the real truck's look bounds or
@@ -2295,6 +2307,7 @@ def _main(argv, stop_asked: dict) -> int:
                             map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
+        set_wheel_split(bridge.core, bridge.vehicle)
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:

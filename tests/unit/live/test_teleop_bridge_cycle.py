@@ -981,3 +981,50 @@ def test_an_invalid_current_sense_state_earlier_in_the_cycle_still_resets_the_ho
         if rec.get("stop"):
             break
     assert rec["stop"] == "watch_current"
+
+
+# --- the wheels' split behind the loose link (2026-12-22: three current stops at full lock) --------------------------
+
+class EndedMcu(FakeMcu):
+    """The mechanism ends at +-36 deg, whatever angle is asked."""
+
+    def receive(self, msg, seq):
+        super().receive(msg, seq)
+        self.q = max(-math.radians(36.0), min(math.radians(36.0), self.q))
+
+
+def _split_rig():
+    from forklift_core.plant import steer_link
+
+    r = armed_rig(mcu=EndedMcu())
+    r.bridge.wheel_split = steer_link.WheelSplit(steer_link.load(use="loose"), VEH.steering.wheelbase_m)
+    return r
+
+
+def _rolled(m):
+    left, right = m.left_wheel_rad_s * VEH.wheel_radius_m[0], m.right_wheel_rad_s * VEH.wheel_radius_m[1]
+    return 2 * (right - left) / ((left + right) * VEH.track_m), (left + right) / 2
+
+
+@pytest.mark.parametrize("side", (1.0, -1.0))
+def test_at_full_lock_the_wheels_are_asked_for_the_turn_the_truck_makes(side):
+    """The counts of the open-loop drives at full lock rolled about 0.55 1/m; the commanded angle asks about 1.5."""
+    asked = {}
+    for name, r in (("command", armed_rig(mcu=EndedMcu())), ("split", _split_rig())):
+        for _ in range(150):
+            rec = r.cycle(teleop={"speed_ratio": 1.0, "curvature_ratio": side})
+        m = r.nonzero_sent()[-1]
+        asked[name] = (*_rolled(m), m.steering_rad, rec.get("wheel_split_inv_m"))
+    assert side * asked["command"][0] > 1.3 and asked["command"][3] is None
+    assert 0.45 <= side * asked["split"][0] <= 0.551
+    assert asked["split"][1] == pytest.approx(asked["command"][1], rel=0.02)  # the same speed of the axle's middle
+    assert asked["split"][2] == asked["command"][2]  # and the same steering
+    assert asked["split"][3] == pytest.approx(asked["split"][0], abs=1e-3)
+
+
+def test_straight_on_the_split_stays_small_and_a_missing_steering_leaves_the_commands():
+    r = _split_rig()
+    for _ in range(60):
+        r.cycle(teleop={"speed_ratio": 1.0, "curvature_ratio": 0.0})
+    assert abs(_rolled(r.nonzero_sent()[-1])[0]) < 0.06  # the table's own offset at motor 0
+    assert r.bridge.wheel_split.curvature(None) is None and r.bridge.wheel_split.curvature(math.nan) is None
