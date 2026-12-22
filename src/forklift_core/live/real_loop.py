@@ -626,6 +626,10 @@ class RealLoop:
         if (imu_watch is None) != (imu_source is None):
             raise ValueError("imu_watch and imu_source go together")
         self.watch = safety  # the real safety watch (currents and wheels, design 3)
+        # docs/validation/2026-12-22-low-speed-start/README.md: how the real wheels start (wheel_start.WheelStart) -- the
+        # start's least speed, and the wheel watch and the stall windows once both turned. The run sets it; None: as before
+        self.wheel_start = None
+        self._start_raised_ns: int | None = None  # the tick whose DRIVE went out at the start's speed
         self.imu_watch, self.imu_source, self.imu_policy = imu_watch, imu_source, imu_policy
         # the raw gyro for the record (``ImuSource.keep_gyro``), judged by nothing: the run sets it, qualified or not
         self.gyro_source = None
@@ -3600,8 +3604,29 @@ class RealLoop:
         self.permit.on_state(state, int(rx_ns))
         if self.real_layer is not None:
             self._odom_entry(state, int(rx_ns), step)
+        dead_ = self._wheel_start_state(state, int(rx_ns))
         if self.watch is not None and self._watch_trip is None:
             self._watch_trip = self._watch_state(state)
+        self._watch_trip = self._watch_trip or dead_
+
+    def _wheel_start_state(self, state, rx_ns: int) -> str | None:
+        """The wheels' start on one STATE, against the confirmed DRIVE; ``watch_wheel`` for a wheel that never turned
+        (dead, or its encoder), unless the operator bypassed that watch."""
+        ws = self.wheel_start
+        if ws is None:
+            return None
+        if not self.permit.armed:
+            ws.reset()
+            return None
+        c = self.book.confirmed
+        found = ws.step(state, 0.0 if c is None else float(c.speed_mps))
+        for row in ws.take_done():
+            self._emit({"t": "wheel_start", "ns": int(rx_ns), **row})
+        if found is None:
+            return None
+        bypassed = "watch_wheel" in self._tick_bypass
+        self._emit({"t": "wheel_dead", "ns": int(rx_ns), "bypassed": bypassed, **found})
+        return None if bypassed else "watch_wheel"
 
     def _odom_entry(self, state, rx_ns: int, step) -> None:
         """5a (design 1.1): this STATE's history entry (``odom_history.odom_entry``, the observe run's too -- PR 7
@@ -4343,7 +4368,9 @@ class RealLoop:
         res = self.watch.step(st.mcu_time_us / 1e6, armed=self.permit.armed, fresh=True, new_state=True,
                               currents_a=st.current_a, wheel_targets_rad_s=target,
                               wheel_rates_rad_s=(st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
-                              skip=(self._tick_bypass & {"watch_current", "watch_wheel"}) | current_skip(st))
+                              skip=(self._tick_bypass & {"watch_current", "watch_wheel"}) | current_skip(st)
+                              | (frozenset({"watch_wheel"}) if self.wheel_start is not None
+                                 and self.wheel_start.watch_waits() else frozenset()))
         return res.trip
 
     # --- 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real raised pick ------------------------
@@ -6382,7 +6409,9 @@ class RealLoop:
                 # PR-b 4+0 (Codex PR-b rounds 16-17): the stall window's input -- the confirmed applied speed (zero
                 # while this tick's obstacle side or a readiness wait holds) and the raw odometry travel
                 applied_ = float((core.slam or {}).get("applied_speed", 0.0) or 0.0) if core.slam is not None else 0.0
-                monitor_.note_request(applied_, self.odom_travel, held=self._cusp_obstacle)
+                # (nor while the wheels start: a stall is judged from where they turn)
+                monitor_.note_request(applied_, self.odom_travel, held=self._cusp_obstacle or (
+                    self.wheel_start is not None and self.wheel_start.holds_stall()))
             self._followed_ns = int(now_ns)
             tr_pre_ = core.trackers.get(ms.phase)
             self._pre_follow = (ms.phase, tr_pre_, None if tr_pre_ is None else int(tr_pre_.leg_index))
@@ -8394,6 +8423,12 @@ class RealLoop:
             speed = 0.0
         if speed == 0.0:
             self._mark_stop()  # 5d (7.1 6): a zero DRIVE is this tick's stop
+        elif self.wheel_start is not None:
+            start_ = self._start_speed(now_ns, speed)
+            if start_ != speed:
+                drive = self._redrive(start_, drive, steer)
+                speed = float(drive.speed_mps)
+                self._start_raised_ns = int(now_ns)
         lift = float(self.core.ms.lift_command)
         press = self._timed_lift_frame(self._t(now_ns))
         if press is not None and speed != 0.0:
@@ -8424,6 +8459,18 @@ class RealLoop:
                    tuple(float(v) for v in np.asarray(drive.steering_rad)), lift, movable, "drive", steer=steer)
         permit.drove(now_ns)
         rec.seqs.append(r.seq)
+
+    def _start_speed(self, now_ns: int, speed: float) -> float:
+        """The DRIVE's speed while the wheels are not both turning yet: at least the start's, within the permission's
+        own limit of this tick and the run's own cap (0.06 m/s in a supervised mission: there the board's PI alone
+        raises the duty past the friction, within a second on the recorded one)."""
+        tracker = self.core.trackers.get(self.core.ms.phase)
+        left = getattr(tracker, "leg_remaining_m", None)
+        cap = self._speed_cap()
+        limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
+        if limit is not None and limit[0] == self._t(now_ns):
+            cap = min(cap, float(limit[1]))
+        return self.wheel_start.command(speed, left_m=None if left is None else float(left()), cap_mps=cap)
 
     def _redrive(self, speed: float, drive, steer):
         """The tick's DRIVE at another speed, on the steering it already slewed: re-finalized so the wheels, the sent
@@ -8469,7 +8516,10 @@ class RealLoop:
                 and float(speed) != 0.0):
             # Codex r7 P2, r8 P2: the steered leg's moves until one is written (a stage frame's own mark is kept)
             queued["presteer"] = {"leg": af_["leg"], "step": "move", "stage_s": af_["stage_s"]}
-        if kind == "drive" and getattr(self.core, "swing_less_now", False) and float(speed) != 0.0:
+        raised_ = kind == "drive" and self._start_raised_ns == int(now_ns)
+        if raised_:
+            queued["wheel_start"] = True  # the wheels' start speed, not the mission's
+        if kind == "drive" and getattr(self.core, "swing_less_now", False) and float(speed) != 0.0 and not raised_:
             queued["swing_less"] = True  # docs/plans/2026-12-18-swing-creep.md: it sends less for the swing's half
         if kind == "hold":
             # bundle 5a (Codex impl r3 P2): which wait held it (e.g. layer:layer_overdue), so a record tells the
