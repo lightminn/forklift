@@ -88,7 +88,12 @@
    over the mechanism (|q| <= 0.54 rad), each option once, the geometry only with a link): the wheel stays
    within [UP(motor), DOWN(motor)] and starts on DOWN; not with --steer-play. The encoders then roll on the wheel's
    path: the mean wheel speed split by tan(wheel) / WHEELBASE x TRACK / 2 (--steer-link-geometry TRACK:WHEELBASE[:BIAS],
-   default 0.53:0.66:0, BIAS an encoder curvature bias in 1/m); the logged wheel speeds stay the motors' own. */
+   default 0.53:0.66:0, BIAS an encoder curvature bias in 1/m); the logged wheel speeds stay the motors' own.
+   --steer-friction LEFT:RIGHT[:ROLL]: the steering drive's dry friction in duty (0 <= each < 1; LEFT holds a motion up,
+   RIGHT down; x ROLL, 0..1, default 1, while the wheels roll). The motor then stops short of its command by
+   friction / kp, as the truck's did standing on 2026-12-21; the steering loop takes the real board's gain (kp 5,
+   whole duty) with it, so the shortfall is the board's.
+   --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
 #include <fcntl.h>
@@ -830,6 +835,20 @@ int main(int argc, char **argv)
         cfg.lift_axis = (lift_axis_config){0}; /* the bench keeps its abs_axis lift (lift L2a-1) */
         cfg.duty_sign[DRIVE_CH_H] = 1;
     }
+    const char *friction = arg_str(argc, argv, "--steer-friction");
+    double fric[3] = {0.0, 0.0, 1.0};
+    if (friction) {
+        int n = -1, n3 = -1;
+        bool whole = sscanf(friction, "%lf:%lf%n", &fric[0], &fric[1], &n) == 2 && n > 0 &&
+                     (friction[n] == '\0' ||
+                      (sscanf(friction + n, ":%lf%n", &fric[2], &n3) == 1 && n3 > 0 && friction[n + n3] == '\0'));
+        if (!whole || !(fric[0] >= 0.0 && fric[0] < 1.0) || !(fric[1] >= 0.0 && fric[1] < 1.0) ||
+            !(fric[2] >= 0.0 && fric[2] <= 1.0)) {
+            fprintf(stderr, "--steer-friction LEFT:RIGHT[:ROLL]: duties 0 <= F < 1, 0 <= ROLL <= 1\n");
+            return 2;
+        }
+        cfg.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
+    }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
 #if defined(FW_CORE_LIFT_MULTITURN) && FW_LIFT_MULTITURN
     if (B.p.lift_mt) {
@@ -854,6 +873,22 @@ int main(int argc, char **argv)
         B.soft_floor_m = B.p.lift_m - below / B.lift_cpm;
         B.soft_m = sc / B.lift_cpm;
         B.soft_stall = stall;
+    }
+    const char *steer_start = arg_str(argc, argv, "--steer-start-rad");
+    if (steer_start) {
+        double q = 0.0;
+        int n = -1;
+        if (sscanf(steer_start, "%lf%n", &q, &n) != 1 || steer_start[n] != '\0' ||
+            !(q > (double)cfg.steer.min_joint && q < (double)cfg.steer.max_joint)) {
+            fprintf(stderr, "--steer-start-rad Q: rad inside the steering's joint range\n");
+            return 2;
+        }
+        B.p.steer_rad = B.p.steer_wheel_rad = q;
+    }
+    if (friction) {
+        B.p.steer_fric[0] = fric[0];
+        B.p.steer_fric[1] = fric[1];
+        B.p.steer_fric_roll = fric[2];
     }
     const char *play = arg_str(argc, argv, "--steer-play");
     if (play == NULL && argc > 1 && strcmp(argv[argc - 1], "--steer-play") == 0) {

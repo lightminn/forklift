@@ -304,3 +304,23 @@ def test_a_relook_straight_past_the_bounds_is_refused():
     got = ba.plan_approach(scen, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP,
                            lens_to_fork_tip_m=LENS_TO_TIP, relook_m=-0.20)
     assert not got.plan.success
+
+
+def test_a_relook_straight_into_a_pallet_only_the_map_knows_is_refused():
+    """Codex switch PR round 1 P1-1: the relook's straight is judged by the map's other pallets too -- the LiDAR passes
+    over them, and B's camera saw nothing behind the truck."""
+    from dataclasses import replace
+
+    from forklift_core.planning import other_pallets as op
+
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start = _start_at(0.80, geo)
+    fp = geo.unloaded_footprint
+    behind = op.OtherPallet("P-MAP", start.x_m - fp.rear_m - 0.05 - 0.15, start.y_m, 0.0, 0.30, 0.42)
+    known = op.OthersOnRoute((behind,), ((fp.front_m, fp.rear_m, fp.half_width_m, 0.0),))
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP)
+    back = ba.plan_approach(replace(_scenario(start), others=known), relook_m=-0.10, **kw)
+    assert not back.plan.success and back.plan.status == "approach:path_collision", back.plan.status
+    assert back.blocking_pallets
+    ahead = ba.plan_approach(replace(_scenario(start), others=known), relook_m=0.10, **kw)
+    assert ahead.plan.success, ahead.plan.status  # away from it

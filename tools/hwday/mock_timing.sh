@@ -65,6 +65,7 @@ day() {
 }
 day > "$out/mock_timing.log" 2>&1
 tail -n 12 "$out/mock_timing.log"
+"$PY" tools/hwday/slam_start.py "$m/day/home/hwday/operating"
 [ "$before" = "$(cd "$repo" && find config -type f -exec sha256sum {} + | sort)" ] || { echo "REPO CONFIG CHANGED"; exit 2; }
 run=$(find "$m/day/home/hwday/operating" -name run.jsonl 2>/dev/null | sort | tail -1)
 [ -n "$run" ] || { echo "no operating run was recorded"; exit 2; }

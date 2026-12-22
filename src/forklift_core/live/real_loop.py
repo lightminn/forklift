@@ -2936,7 +2936,9 @@ class RealLoop:
         lift = float(lift_of(self, self.samples[-1].state)) if self.samples else None
         self._handoff_span = {"pose": end, "lo": lift, "hi": lift, "bad": lift is None or not math.isfinite(lift)}
         self._b_done = None
-        self._emit({"t": "b_handoff", **rec_.handoff})
+        # the handoff's own "t" (the mission's end, core s) is told as ``ended_s``: it took the row's kind (relook HIL)
+        self._emit({**{k: v for k, v in rec_.handoff.items() if k != "t"}, "t": "b_handoff",
+                    "ended_s": rec_.handoff.get("t")})
 
     def _relook_open(self) -> bool:
         return bool(getattr(self.core.options, "real_c_relook", False)) and self.recognition is not None

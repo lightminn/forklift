@@ -155,7 +155,7 @@ def test_todays_settings_are_refused_with_their_reasons():
     f.lidar["mount"]["measured"] = False  # as shipped before the tape
     out = judged(f)
     assert out and "precondition:unlock_incomplete" not in out  # U3e-2: what refuses is S10's own judgement
-    for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:first_beam_err_s",
+    for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:attended_only",
                    "precondition:C2:s5_safety:unset", "precondition:C11:lift:unset",
                    "precondition:C13:stop_model:unset"):
         assert reason in out
@@ -646,13 +646,15 @@ def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     assert ("vehicle", "wheel_feedforward") in warned and not any(":wheel_feedforward:" in r for r in after)
     assert ("vehicle", "fork_spacing") in warned and not any(":fork_spacing:" in r for r in after)
     assert {k for f, k in warned if f == "record"} == set(rp.WARN_ITEMS)
-    assert (len(before), len(after)) == (17, 13), (len(before), len(after))
+    # lidar.yaml's 13 ms bound (lead 2026-12-22): C5's three refusals became one on both sides, attended_only
+    assert (len(before), len(after)) == (15, 11), (len(before), len(after))
 
 
 @pytest.mark.parametrize("change,reason", [
     (lambda l: l["timing"].update(basis=None), "precondition:C5:lidar:basis"),
     (lambda l: l["timing"].update(applies_to=None), "precondition:C5:lidar:applies_to"),
     (lambda l: l["timing"].update(basis_doc="docs/none.md"), "precondition:C5:lidar:basis_doc"),
+    (lambda l: l["timing"].update(decision_id="lead-2026-12-22-attended"), "precondition:C5:lidar:attended_only"),
 ])
 def test_scan_qualification_is_read_from_lidar_yaml(site, change, reason):
     p = site.root / "config/real/lidar.yaml"

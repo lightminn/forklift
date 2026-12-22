@@ -56,6 +56,7 @@ class OccupancyGrid:
         # the fast modes' table is the reference's, cell for cell (a judged batch run stays on ``reference``)
         table = _clear_radius_cells if kernels.mode() == "reference" else _clear_radius_cells_fast
         object.__setattr__(self, "_clear_cells", table(occupied))
+        object.__setattr__(self, "_empty", not occupied.any())  # read at every check: never a pass over the cells there
 
     @property
     def half_diagonal_m(self) -> float:
@@ -81,7 +82,7 @@ class OccupancyGrid:
     def centre_distance_lower_m(self, x_m: float, y_m: float) -> float:
         """A lower bound on the distance from the centre of the cell holding
         (x, y) to the nearest occupied cell centre."""
-        if not self.occupied.any():
+        if self._empty:
             return float("inf")
         i, j = self.cell_of(x_m, y_m)
         if 0 <= i < self.occupied.shape[0] and 0 <= j < self.occupied.shape[1]:
@@ -200,19 +201,27 @@ class GridFootprintChecker:
 
     def free(self, pose: Sequence[float], margin_m: float = 0.0) -> bool:
         x, y, yaw = pose
-        if not all(isfinite(v) for v in (x, y, yaw, margin_m)) or margin_m < 0:
+        if not (isfinite(x) and isfinite(y) and isfinite(yaw) and isfinite(margin_m)) or margin_m < 0:
             raise ValueError("pose and margin must be finite; margin nonnegative")
-        c, s = cos(yaw), sin(yaw)
-        fp = self.footprint
-        offset = (fp.front_m - fp.rear_m) / 2
-        cx, cy = x + offset * c, y + offset * s
-        half_length = (fp.front_m + fp.rear_m) / 2 + margin_m
-        half_width = fp.half_width_m + margin_m
-        ex = abs(c) * half_length + abs(s) * half_width
-        ey = abs(s) * half_length + abs(c) * half_width
+        cx, cy, _, _, _, _, ex, ey = self._box(x, y, yaw, margin_m)
         b = self.bounds
         if cx - ex < b.x_min_m or cx + ex > b.x_max_m or cy - ey < b.y_min_m or cy + ey > b.y_max_m:
             return False
+        return self.cells_free(pose, margin_m)
+
+    def _box(self, x, y, yaw, margin_m) -> tuple:
+        """The inflated footprint: centre, cos and sin, half sizes and its half extents along the world axes."""
+        c, s = cos(yaw), sin(yaw)
+        fp = self.footprint
+        offset = (fp.front_m - fp.rear_m) / 2
+        half_length = (fp.front_m + fp.rear_m) / 2 + margin_m
+        half_width = fp.half_width_m + margin_m
+        return (x + offset * c, y + offset * s, c, s, half_length, half_width,
+                abs(c) * half_length + abs(s) * half_width, abs(s) * half_length + abs(c) * half_width)
+
+    def cells_free(self, pose: Sequence[float], margin_m: float) -> bool:
+        """``free``'s cells alone, for a finite pose and margin whose footprint is inside the bounds."""
+        x, y, yaw = pose
         g = self.grid
         if self.use_distance_transform:
             # The axle may sit anywhere in its cell (half diagonal) and each
@@ -221,6 +230,7 @@ class GridFootprintChecker:
                 self.skipped_checks += 1
                 return True
         self.exact_checks += 1
+        cx, cy, c, s, half_length, half_width, ex, ey = self._box(x, y, yaw, margin_m)
         r = g.resolution_m
         nx, ny = g.occupied.shape
         i0 = max(int(floor((cx - ex - g.origin_x_m) / r)) - 1, 0)
@@ -248,7 +258,8 @@ class CompositeChecker:
         self.radius_m = self.rectangles.radius_m
 
     def free(self, pose: Sequence[float], margin_m: float = 0.0) -> bool:
-        return self.rectangles.free(pose, margin_m) and self.grid.free(pose, margin_m)
+        # the rectangles' check has judged the pose, the margin and the same footprint in the same bounds
+        return self.rectangles.free(pose, margin_m) and self.grid.cells_free(pose, margin_m)
 
 
 @dataclass(frozen=True)

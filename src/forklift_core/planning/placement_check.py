@@ -205,16 +205,17 @@ def easier_move(drop, *, geometry, bounds: Bounds, occupancy: OccupancyGrid) -> 
 
 
 def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None,
-                others=None, stop_hard: bool = False) -> tuple:
+                others=None, stop_hard: bool = False, legs_of=None) -> tuple:
     """(answer, plan): the whole mission planned from where the truck stands. The answer is ``check_static``'s shape
     with the path when it succeeds; a failed plan names the stage it stopped at. ``stop_hard``: the transport search
     stops where it would go past its second ladder step (``ladder_steps`` 1, the margin rung first) -- answered ok,
-    ``hard_route`` and ``unconfirmed``, without a path (lead 2026-12-18: the warning within 30 s, not after minutes)."""
+    ``hard_route`` and ``unconfirmed``, without a path (lead 2026-12-18: the warning within 30 s, not after minutes).
+    ``legs_of``: ``plan_transport``'s."""
     start = Pose2D(*(float(v) for v in truck))
     scenario = TransportScenario(0, start, PalletSite(*pallet), PalletSite(*drop), (), bounds, others=others)
     config = planner or make_transport_planner_config()
     plan = plan_transport(scenario, config, geometry=geometry, return_to=Pose2D(*(float(v) for v in home)),
-                          occupancy=occupancy, deadline=deadline,
+                          occupancy=occupancy, deadline=deadline, legs_of=legs_of,
                           **({"transport_travel_config": dataclasses.replace(config, ladder_steps=1)} if stop_hard else {}))
     if plan.success:
         return {"item": None, "state": "ok", "reason": None, "move": None, "path": route_poses(plan)}, plan
@@ -251,16 +252,17 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
     got = {"path": [], **check_spots(spots, first, truck=truck,
                                      **{k: v for k, v in scene.items() if k not in ("parts", "lead_m", "retry_straight_m")})}
     if got["state"] == "ok" and truck is not None and all(spots.get(k) is not None for k in ITEMS):
-        def route(geometry):
+        def route(geometry, legs_of=None):
             return check_route(spots["pallet"], spots["drop"], truck, home, geometry=geometry, bounds=scene["bounds"],
                                occupancy=scene["occupancy"], planner=planner, stop_hard=True,
-                               others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S))
+                               others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S),
+                               legs_of=legs_of)
 
         got, plan = route(scene["geometry"])
         if lead is not None and usable(got, plan) and reverse_within_end(plan.approach, lead):
             again, second = None, None
             if longer is not None:
-                again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)))
+                again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)), plan)
             if second is not None and usable(again, second) and not reverse_within_end(second.approach, lead):
                 got, plan = again, second  # the taken plan judges the route's ease (Codex PR-1027 round 1 P3)
             else:
