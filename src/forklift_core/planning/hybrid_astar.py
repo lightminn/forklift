@@ -855,12 +855,15 @@ def reconnect(trail, failed: PlanResult, tried, goal, obstacles, footprint, boun
         raise ValueError("a search with shot_cap_m opens other nodes at another interval")
     checker = make_checker(obstacles, footprint, bounds, occupancy)
     goal_pose = (goal.x_m, goal.y_m, _wrap(goal.yaw_rad))
-    every = config.analytic_expansion_interval
-    for i in range(every, len(trail) + 1, every):
-        node, counts = trail[i - 1]
-        if deadline is not None and time.monotonic() > deadline:
+    every, begun = config.analytic_expansion_interval, 0
+    for i in range(every, len(trail) + every, every):
+        if deadline is not None and time.monotonic() > deadline:  # at the entry too, as the search reads its clock
             determinism.timed_out("hybrid_astar")
-            return _failure("timeout", i - 1, counts)
+            return _failure("timeout", begun, trail[begun - 1][1] if begun else (0, 0, 0))
+        if i > len(trail):
+            break
+        node, counts = trail[i - 1]
+        begun = i
         if i == 1 or any(i % n == 0 for n in tried):
             continue
         connector, _, _, _ = _connection(node.pose, goal_pose, node.direction, checker, config, None,

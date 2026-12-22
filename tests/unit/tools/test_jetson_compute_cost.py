@@ -255,18 +255,21 @@ def test_close_runs_only_the_close_starts_plan(tmp_path):
     assert "JOB_EXIT" in st and state.read_text().strip() == "active"
 
 
-@pytest.mark.parametrize("measured, ok", [('{"rows": [{"s": 1}]}', True), ('{"rows": []}', False), ("", False)])
+@pytest.mark.parametrize("measured, ok", [('{"rows": [{"s": 1}]}', True), ('{"rows": []}', False),
+                                          ('{"rows": [{}]}', False), ("", False)])
 def test_a_close_run_without_its_times_is_no_success(tmp_path, measured, ok):
     # Codex 2026-12-22 P2: its only result was missing with a warning alone
     text = SCRIPT.read_text()
     body = text[text.index("collect() {"):text.index("\n}\n", text.index("collect() {")) + 3]
+    body = body.replace("/home/light/anaconda3/bin/python", sys.executable)  # the laptop's; the tests' own elsewhere
     run, far = tmp_path / "run", tmp_path / "ccost/S"
     run.mkdir(), far.mkdir(parents=True)
     (far / "status").write_text("steps close\nstep plan_close\nJOB_EXIT 0\n")
     if measured:
         (far / "plan_time.json").write_text(measured)
     script = f'jssh() {{ HOME={tmp_path} bash -c "$1"; }}\nRUN={run}; log={run}/log.txt\n{body}\ncollect S && echo GOOD'
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "PYTHONOPTIMIZE": "1"}).stdout  # an assert is no check there
     assert ("GOOD" in out) == ok, out
 
 

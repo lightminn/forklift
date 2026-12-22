@@ -999,7 +999,7 @@ def test_the_fallback_changes_nothing_when_eight_succeeds(monkeypatch, seed):
 def test_a_failure_other_than_search_exhaustion_is_not_retried(monkeypatch):
     received = []
 
-    def invalid(*args):
+    def invalid(*args, **kw):
         received.append(args[-1].analytic_expansion_interval)
         return pallet_mission.PlanResult(
             False,

@@ -44,6 +44,17 @@ def cases(n):
                [Rectangle(rng.uniform(1.5, 5), rng.uniform(-2, 2), 0.3, 0.3, 0.0)])
 
 
+def test_a_step_entered_past_its_deadline_times_out_however_few_nodes_were_kept():
+    # Codex 2026-12-22: two kept nodes and the interval 4 left nothing to walk, and the clock was not read
+    cfg, trail = config(max_expansions=2, xy_resolution_m=0.1, yaw_resolution_rad=math.pi / 36), []
+    start, goal = Pose2D(0.0, 0.0, 0.0), Pose2D(2.0, 1.0, 0.0)
+    first = hybrid_astar.plan_hybrid_astar(start, goal, [], FOOT, ZONE, cfg, trail=trail)
+    assert len(trail) == 2
+    got = hybrid_astar.reconnect(trail, first, (8,), goal, [], FOOT, ZONE,
+                                 dataclasses.replace(cfg, analytic_expansion_interval=4), deadline=0.0)
+    assert (got.success, got.status, got.expanded_nodes) == (False, "timeout", 0)
+
+
 @pytest.mark.parametrize("most", [60, 150])
 def test_the_ladder_answers_as_if_every_step_was_searched_from_its_start(most):
     ended = []
