@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 import sys
 from pathlib import Path
 
@@ -87,7 +88,7 @@ def _client(state):
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
-    link = sl.load()
+    link = sl.load(use="loose")
     c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
@@ -347,7 +348,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     """``GotoClient.drive`` on a truck that does as it is told, 4 cm a command: planner and tour driver stand-ins, the
     legs' own loop, the belief and the arrival the real ones. ``errors``: how far ahead of the truth the belief runs
     from each look to the next (the last one again and again), found out by that next look.
-    ``motor`` (start deg, short deg): the real tour driver, and a steering motor that stops this far short of what it
+    ``motor`` (start deg, short deg[, flicker deg]): the real tour driver, and a steering motor that stops this far short of what it
     is sent (a quarter of it on rolling wheels), the truck's of 2026-12-21."""
     import types
     from types import SimpleNamespace
@@ -360,15 +361,17 @@ def _drive_client(monkeypatch, errors, motor=None):
     at = {"x": 0.0, "driven": 0.0, "seq": 0, "starts": 0, "moving": False, "v": 0.0,
           "q": math.radians(motor[0]) if motor else 0.0}
 
+    flicker = math.radians(motor[2]) if motor and len(motor) > 2 else 0.0
+
     def state():
         at["seq"] += 1
         return {**_state(at["x"], 0.0, 0.0, driven=at["driven"]), "state_seq": at["seq"], "mode": "TELEOP",
-                "lease": {"holder": "c"}, "limits": {}, "steering_rad": [c.q_sent or 0.0 if motor is None else at["q"]],
+                "lease": {"holder": "c"}, "limits": {}, "steering_rad": [c.q_sent or 0.0 if motor is None else at["q"] + flicker * (-1) ** at["seq"]],
                 "rear_axle_speed_mps": at["v"], "drive_allowed": True, "arm_generation": 1}
 
     class Driver:
         def __init__(self, *a, **k):
-            self.steer_tolerance = 0.05
+            self.steer_tolerance, self.steer_settle_rad = 0.05, 0.01
             self.best, self.events, self.rearm_request, self.arm_gen = 1.0, [], False, None
 
         def start(self, now):
@@ -487,6 +490,34 @@ def test_a_motor_that_stops_short_of_its_command_does_not_keep_the_truck_standin
     assert at["x"] == pytest.approx(0.5, abs=0.15)
     said = [w for w in c.report["goto"]["warnings"] if w["warning"] == "steer_short"]
     assert bool(said) == warned and all(w["stood_deg"] == start for w in said)
+
+
+def test_a_flickering_angle_does_not_keep_a_leg_that_goes_as_it_stands(monkeypatch):
+    """Codex r2 P2-2: +-0.35 deg from state to state is more than the tour driver's own settled steering."""
+    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0, 0.35))
+    assert _go(c, 0.3)["end"] == "arrived"
+
+
+def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
+    """Codex r2 P2-1: 0.6 s without a state at 2.6 s of the standing wait: it starts again."""
+    c, at = _drive_client(monkeypatch, [0.0], motor=(-2.0, 60.0))
+    fresh, held, t0, went = c.state, {}, time.monotonic(), []
+
+    def state():
+        if 2.6 < time.monotonic() - t0 < 3.2 and held:
+            return held["s"]
+        held["s"] = fresh()
+        return held["s"]
+
+    send = c.p.teleop
+
+    async def teleop(speed, curvature, deadman):
+        if speed:
+            went.append(time.monotonic() - t0)
+        await send(speed, curvature, deadman)
+
+    c.state, c.p.teleop = state, teleop
+    assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
 
 
 def test_a_new_session_begins_where_the_last_one_left_the_truck(tmp_path):

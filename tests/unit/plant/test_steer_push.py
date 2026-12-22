@@ -9,7 +9,7 @@ import pytest
 from forklift_core.plant.steer_push import AS_IS_RAD, MOST_RAD, SteerPush
 
 REPO = Path(__file__).resolve().parents[3]
-MOVES = [r for r in csv.DictReader(open(REPO / "docs/validation/2026-12-22-steer-short/standing_moves.csv"))]
+MOVES = list(csv.DictReader((REPO / "docs/validation/2026-12-22-steer-short/standing_moves.csv").read_text().splitlines()))
 DT, RATE = 0.05, math.radians(20.0)
 
 
@@ -100,6 +100,19 @@ def test_the_standing_push_goes_once_the_wheels_are_driven(rolling):
         q = motor(q, cmd, d(5.36), rolling=k > 2) if rolling == 0.25 else motor(q, cmd, d(5.36) * (0.5 if k > 2 else 1.0))
         worst = max(worst, abs(q))
     assert worst <= d(2.5) and abs(q) <= d(1.1), (math.degrees(worst), math.degrees(q))
+
+
+def test_the_whole_standing_push_goes_back_before_any_is_kept():
+    """Codex r2 P2-3: a motor still short as the leg starts drives without the standing addition first."""
+    d = math.radians
+    p, q, t = stand(0.0, d(-5.0), d(60.0))
+    assert p.push == pytest.approx(MOST_RAD)
+    seen = []
+    for _ in range(60):
+        t += DT
+        p.step(t, 0.0, q, True)
+        seen.append(p.push)
+    assert min(seen[:8]) < 1e-9 and d(2.0) < seen[-1] < d(3.0)  # gone in 0.3 s, then 1 deg/s for what stays missing
 
 
 def test_nothing_measured_adds_nothing():
