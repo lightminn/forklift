@@ -265,9 +265,9 @@ class RealSlamBridge(Node):
         proc = self.instances.procs.get(k)
         if proc is None or proc.poll() is not None:
             return self._fail(k, cancel, "the instance exited during its bring-up")
-        self.events.append({"event": "ready", "k": k, "t_s": round(time.monotonic() - began, 3)})
         with self.lock:
             if not cancel.is_set():
+                self.events.append({"event": "ready", "k": k, "t_s": round(time.monotonic() - began, 3)})
                 self.core.on_instance_ready(k)
 
     def _on_pose(self, k: int, m) -> None:

@@ -14,7 +14,7 @@ UNCONFIGURED, INACTIVE, ACTIVE = 1, 2, 3  # lifecycle_msgs/State PRIMARY_STATE_*
 TRANSITIONS = {"configure": 1, "activate": 3}  # lifecycle_msgs/Transition TRANSITION_*
 GOAL = {"configure": INACTIVE, "activate": ACTIVE}
 DONE = {"configure": "configured", "activate": "activated"}
-STATE_ASK_S = 1.0  # a change unanswered this long: its state is asked too, and again this often while that is unanswered
+STATE_ASK_S = 1.0  # a change unanswered this long: its state is asked too, and again this often (a late answer counts)
 POLL_S = 0.01
 
 
@@ -26,7 +26,7 @@ def reach(ask_change, ask_state, transition: str, *, cancelled, limit_s: float, 
     change = ask_change(transition)
     if change is None:
         return None, "cancelled"
-    state, asked = None, t0
+    states, asked = [], t0
     while True:
         if cancelled():
             return None, "cancelled"
@@ -35,16 +35,16 @@ def reach(ask_change, ask_state, transition: str, *, cancelled, limit_s: float, 
             if change.result().success:
                 return True, DONE[transition]
             return False, f"{transition} refused by the node"
-        if state is not None and state.done():
-            seen, state = state.result().current_state, None
-            if seen.id == GOAL[transition]:
+        for state in [s for s in states if s.done()]:
+            states.remove(state)
+            if state.result().current_state.id == GOAL[transition]:
                 return True, f"{DONE[transition]} (its answer lost, read from the state)"
         if now - t0 >= limit_s:
             return False, f"no answer in {limit_s:g} s"
         if now - asked >= STATE_ASK_S:
             asked = now
             try:
-                state = ask_state()
-            except Exception:  # noqa: BLE001 -- only a second look: the change's own answer still counts
-                state = None
+                states.append(ask_state())
+            except Exception:  # noqa: BLE001, S110 -- only a second look: the change's own answer still counts
+                pass
         sleep(POLL_S)

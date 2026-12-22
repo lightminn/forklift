@@ -98,3 +98,16 @@ def test_a_state_ask_that_raises_leaves_the_change_alone():
 
     n.get = get
     assert n.reach("configure") == (True, "configured") and n.changes == ["configure"]
+
+
+def test_a_state_answer_slower_than_the_asking_still_counts():
+    # Codex: the change's answer lost, every state answer 1.2 s late
+    n = Node(mute=True)
+
+    def get():
+        at = n.now + 1.2
+        return NS(done=lambda: n.now >= at, result=lambda: NS(current_state=NS(id=n.state)))
+
+    n.get = get
+    ok, _ = n.reach("configure")
+    assert ok and n.changes == ["configure"] and n.now < 3.0
