@@ -181,7 +181,7 @@ def _no_marks(chk: dict) -> bool:
     """A survey without marks (an autonomous one from the start T): neither check has a figure, neither passed."""
     return (chk.get("position_max_m") is None and chk.get("yaw_max_rad") is None
             and all(b.get("why") == "no_marks" and b.get("ok") is False and type(b.get("points")) is int
-                    and b["points"] == 0 and "position_max_m" not in b and "yaw_max_rad" not in b
+                    and b["points"] == 0 and b.get("marks") == {} and "position_max_m" not in b and "yaw_max_rad" not in b
                     for b in (_sub(chk, "loo"), _sub(chk, "direct"))))
 
 
