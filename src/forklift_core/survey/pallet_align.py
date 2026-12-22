@@ -29,6 +29,8 @@ ROUNDS = 5  # drives to the stand at most, and ways in left
 V_MPS, ACCEL_MPS2 = 0.10, 0.30  # every leg's speed (insert_run.py's)
 STEER_STOP_RAD, STEER_DRIVE_RAD = math.radians(6.0), math.radians(3.0)  # goto_drive.SteerSettle's two
 STOOD_S, STILL_MPS = 1.0, 0.012  # the tracker asked nothing for this long: the leg is over; standing
+PAST_DEG, PAST_MORE_DEG, PAST_TRIES, CAME_BACK_DEG = 6.0, 3.0, 3, 4.0  # deg of the motor past the straight angle to the
+# left first, farther each time; and back from there at least: the play takes 2.0 to 2.6 (12-21, 12-22), a stand is 0.7 off
 NEARER_M, BACK_M, NEARER_LENS_M = 0.20, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
 
 
@@ -120,10 +122,15 @@ class WayIn:
         room = self.shape.room(_on(p, 0.05, k))
         return room is not None and room < self.watch
 
+    def closed(self) -> bool:
+        """Stood: whether the room had gone under the watch on the way, the stop's own included."""
+        return self.watch is not None and self.least is not None and self.least < self.watch
+
 
 class WayOut:
     """The watch while backing out of a way in that was left: True where the blades from here to 5 cm on, as far as they
-    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least."""
+    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least (or nothing says what that
+    was, the blades in)."""
 
     def __init__(self, shape: Shape, least: float | None):
         self.shape, self.least, self.yaw0 = shape, least, None
@@ -134,7 +141,7 @@ class WayOut:
         k = _wrap(p[2] - self.yaw0) / rolled_m if rolled_m > 0.10 else 0.0  # per metre backed
         rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
         room = min((r for r in rooms if r is not None), default=None)
-        return self.least is not None and room is not None and room < self.least - BACK_WORSE_M
+        return room is not None and (self.least is None or room < self.least - BACK_WORSE_M)
 
 
 @dataclass
@@ -178,13 +185,21 @@ class Loop:
         self.drives += 1
         return ("drive",)
 
+    def still_go(self, p, goal: float) -> bool:
+        """The steering is set, the truck about to go in to ``goal``: whether the look's gate still holds where it stands."""
+        return self.shape.way_in_gap(p) >= (self.gap_near if self.shape.tip(p) <= NEAR_TIP_M + NEAR_BAND_M else self.gap_go)
+
     def drove(self, how: str):
         return ("end", how) if how.startswith("no_path") else ("look",)
 
     def went_in(self, how: str, p, goal: float):
-        """``how``: arrived, closing (the watch), play (the play not pushed out before it), or what stopped it."""
+        """``how``: arrived, closing (the watch), play (the play not pushed out before it), moved (the truck did while the
+        steering was set), or what stopped it."""
         if how == "play":
             return "end", "person"
+        if how == "moved":
+            self.outs += 1
+            return ("end", "rounds") if self.outs > self.rounds else ("look",)
         if how == "closing":
             self.outs += 1
             return ("back",)
@@ -224,9 +239,10 @@ class Follow:
     failed, cusp, short: the tracker stands short of its tolerance and never moves again -- look again).
     ``motor_for``: the motor angle for a curvature (steer_link.ClientSteer's); ``first`` the angle to stand at before it."""
 
-    def __init__(self, poses, directions, curvatures, k_max: float, motor_for, *, speed: float = V_MPS, settle: bool = True):
+    def __init__(self, poses, directions, curvatures, k_max: float, motor_for, *, speed: float = V_MPS, accel: float = ACCEL_MPS2,
+                 settle: bool = True):
         self.tracker = RearAxlePathTracker(poses, directions, curvatures, TrackerConfig(
-            cruise_speed_mps=speed, max_curvature_inv_m=k_max, max_acceleration_mps2=ACCEL_MPS2, lookahead_m=0.28,
+            cruise_speed_mps=speed, max_curvature_inv_m=k_max, max_acceleration_mps2=accel, lookahead_m=0.28,
             position_tolerance_m=0.03, yaw_tolerance_rad=0.10, cusp_position_tolerance_m=0.10, cusp_yaw_tolerance_rad=0.10,
             cusp_brake_window_m=0.008, cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=STILL_MPS,
             max_cross_track_error_m=0.5, max_reverse_speed_mps=V_MPS))

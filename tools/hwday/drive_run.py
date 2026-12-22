@@ -162,6 +162,10 @@ class Drive:
     def see(self, q):
         """For another script: the measured motor angle (rad) at each command, standing or rolling."""
 
+    def bend(self):
+        """1/m the truck turns by at the measured steering, or None: what the wheels' difference is judged against."""
+        return self.st.map.curvature(self.c.q())
+
     def begin(self):
         self.c.base, self.c.track_s = self.c.counts(), []
         self.t0 = self.sent_at = time.monotonic()
@@ -172,7 +176,7 @@ class Drive:
         mean, side = abs(left + right) / 2.0, max(abs(left), abs(right))
         step = (left + right) / 2.0 - self.last_s
         self.last_s += step
-        k = self.st.map.curvature(self.c.q())
+        k = self.bend()
         self.expect += (0.0 if k is None else k) * self.c.track * step
         age = time.monotonic() - self.c.made_at()
         if self.cmd > 0.0 and age > ROLL_STATE_OLD_S:
@@ -339,8 +343,10 @@ class Drive:
         end = time.monotonic() + 1.0
         while time.monotonic() < end:
             c.check()
+            self.see(c.q())
             await c.teleop(c.hold, live=True)
             await asyncio.sleep(SEND_S)
+        self.see(c.q())
         held = math.degrees(c.q())
         c.put("aimed", target_deg=deg, from_deg=q0, stood_deg=q, held_deg=held, low_deg=low, high_deg=high, cmd_deg=cmd,
               push_deg=math.degrees(push.top), took_s=now - t0)

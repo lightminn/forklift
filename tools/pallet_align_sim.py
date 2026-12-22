@@ -237,14 +237,16 @@ class Run:
     def straight(self):
         """The motor to the learned straight angle, from the left: from past the play, by the client's own table."""
         link = self.truck.link
-        past = 4.0
-        for _ in range(3):
+        past = pa.PAST_DEG
+        for _ in range(pa.PAST_TRIES):
             self.steer(self.q0 + math.radians(past))
+            left = self.truck.q
             self.steer(self.q0, tol=0.7)
-            self.down = abs(self.truck.wheel_est - link.branch(1, self.truck.q)) < math.radians(0.1)
+            self.down = (abs(self.truck.wheel_est - link.branch(1, self.truck.q)) < math.radians(0.1)
+                         and left - self.truck.q >= math.radians(pa.CAME_BACK_DEG))
             if self.down:
                 break
-            past += 3.0
+            past += pa.PAST_MORE_DEG
 
     def before(self) -> str | None:
         """The truck day's straight 0.5 m rolls (plan 4-3), each come to otherwise, all at one motor angle: their bends
@@ -364,8 +366,11 @@ class Run:
             self.tick(V, q, True)
             self.rolled += p.v * gl.DT
         going = self.driven
-        self.stop(True)
+        while abs(p.v) > 1e-3:
+            self.tick(0.0, p.q, True)
+            self.watch.step(p.believed, self.rolled + self.driven - going)
         self.rolled += self.driven - going
+        how = "closing" if self.watch.closed() else how
         self.learn(self.rolled, gl.wrap(p.believed[2] - yaw0))
         return how
 

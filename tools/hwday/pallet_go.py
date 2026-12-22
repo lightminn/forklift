@@ -34,17 +34,35 @@ SURE_LENS_M = 0.70  # a sure read farther off than this is not gone in on
 ASK_S = 45.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
-PAST_DEG, PAST_MORE_DEG, PAST_TRIES = 4.0, 3.0, 3  # past the straight angle to the left first; farther each time
 
 
 class Leg(ir.Drive):
+    """One leg on the align's own pose: the watch runs at every command, the stop's included; the way rolled, forward and
+    back added up, is held to the cap; the wheels' difference is judged by the loose link's estimate."""
+
     def __init__(self, go, name, far, *, over=0.05, steer_at=0.0, side=0.08):
         super().__init__(go.c, go.st, name, mean_cap=far + over, side_cap=far + side, time_cap=LEG_S)
-        self.go, self.steer_at, self.amps = go, steer_at, go.amps
-        self.apart = 0.30  # the console's steering map explains the wheels' difference less well through the loose link
+        self.go, self.steer_at, self.amps, self.apart = go, steer_at, go.amps, 0.20
+        self.watch, self.closing, self.was, self.went = None, False, None, 0.0
+
+    def begin(self):
+        super().begin()
+        self.was, self.went = self.c.travel(), 0.0
 
     def see(self, q):
         self.go.see(q)
+        if self.was is None:
+            return
+        now = self.c.travel()
+        self.went += sum(abs(a - b) for a, b in zip(now, self.was, strict=True)) / 2.0
+        self.was = now
+        if self.went > self.mean_cap:
+            raise End(f"거리 상한: 앞뒤로 모두 {self.went:.2f} m (상한 {self.mean_cap:.2f})")
+        if self.watch is not None:
+            self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0)
+
+    def bend(self):
+        return self.go.steer.curvature()
 
 
 class Go:
@@ -67,6 +85,7 @@ class Go:
         self.loop = pa.Loop(self.shape)
         self.pose, self.sure = (-(1.5 + self.shape.axle_lens), 0.0, 0.0), False  # until a look: where it is to stand
         self.last, self.watch = c.counts(), pa.WayIn(self.shape)
+        self.looked_at = c.counts()  # where the last look was taken
         self.amps = ir.Amps(Path(a.runs_dir))
         self.hold_cmd = None  # deg: the command the steering stands on
 
@@ -105,9 +124,10 @@ class Go:
             g = json.loads((a.looks / "latest.json").read_text())
         except (OSError, ValueError):
             pass
-        if g.get("id") != me:  # the look itself failed: its answer says how
-            g = {"say": said.get("lines", [])}
-        if max(abs(n - o) * k for n, o, k in zip(c.counts(), before, c.m_per_count, strict=True)) > ir.STOOD:
+        if g.get("id") != me:  # not a pallet unread: the reading itself failed, nothing is moved for it
+            raise End("보기가 실패함: " + " / ".join(said.get("lines") or ["결과 파일이 이 보기의 것이 아님"]))
+        self.looked_at = before
+        if self.moved():
             raise End("보는 동안 바퀴가 돌았음")
         face = g.get("face")
         lens = None if face is None else self.shape.lens(self.pa.from_face(face, self.rear_x))
@@ -119,36 +139,48 @@ class Go:
         c.put("look", read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"))
         return face is not None
 
+    def moved(self):
+        c = self.c
+        return max(abs(n - o) * k for n, o, k in zip(c.counts(), self.looked_at, c.m_per_count, strict=True)) > ir.STOOD
+
     # ---------------------------------------------------------------- the legs
     async def roll(self, leg, cmd, way, arrived, watch=None):
         """Straight on with the command left as it is until ``arrived(pose, the stop's own way)``; the way it ended."""
         c, how = self.c, "arrived"
         leg.begin()
-        leg.way = way
+        leg.way, leg.watch = way, watch
         while not arrived(self.pose, c.speed() ** 2 / (2 * d.ACC)):
-            if watch is not None and watch.step(self.pose, abs(sum(c.travel())) / 2.0):
+            await leg.tick(d.V, cmd)
+            if leg.closing:
                 how = "closing"
                 break
-            await leg.tick(d.V, cmd)
         await leg.halt(cmd, 0.8)
-        c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top)
+        if leg.closing and way < 0 or watch is not None and way > 0 and watch.closed():
+            how = "closing"  # on the stop's own way
+        c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top,
+              least_mm=None if self.watch.least is None else self.watch.least * 1000)
         return how
 
     async def straight(self):
         """The motor to the table's straight angle, from the left with the play pushed out; None: it never was."""
-        at, past, leg = math.degrees(self.sl.inverse(self.link.down, 0.0)), PAST_DEG, Leg(self, "조향", 0.0)
-        for _ in range(PAST_TRIES):
-            await leg.aimed(at + past)
+        pa, at = self.pa, math.degrees(self.sl.inverse(self.link.down, 0.0))
+        past, leg = pa.PAST_DEG, Leg(self, "조향", 0.0)
+        for _ in range(pa.PAST_TRIES):
+            _, left = await leg.aimed(at + past)
             cmd, q = await leg.aimed(at)
-            if abs(self.steer.wheel - self.link.branch(1, math.radians(q))) < math.radians(0.1) and abs(q - at) <= ir.STEER_ROLL:
+            down = abs(self.steer.wheel - self.link.branch(1, math.radians(q))) < math.radians(0.1)
+            self.c.put("straight", at_deg=at, left_deg=left, cmd_deg=cmd, held_deg=q, down=down)
+            if down and left - q >= pa.CAME_BACK_DEG and abs(q - at) <= ir.STEER_ROLL:
                 return cmd
-            past += PAST_MORE_DEG
+            past += pa.PAST_MORE_DEG
         return None
 
     async def go_in(self, goal):
         cmd = await self.straight()
         if cmd is None:
             return "play"
+        if self.moved() or not self.loop.still_go(self.pose, goal):
+            return "moved"
         far = max(0.0, self.shape.tip(self.pose) - goal)
         over = self.a.setup["deepest_m"] - self.shape.insert if goal < 0.0 else 0.05
         leg, x1 = Leg(self, "포켓 안으로" if goal < 0.0 else "앞면 앞까지", far, over=over, steer_at=cmd), -(goal + self.shape.axle_tip)
@@ -177,16 +209,14 @@ class Go:
         far = sum(math.dist(p[:2], q[:2]) for p, q in zip(poses[:-1], poses[1:], strict=True))
         leg = Leg(self, f"맞추러 가기 {far:.1f} m", far, over=0.20, steer_at=None, side=0.35 + 0.15 * far)
         leg.time_cap = far / d.V * 2.0 + 60.0
-        go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for), SteerPush()
+        go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for, accel=d.ACC), SteerPush()
         self.see(c.q())
         await leg.aimed(math.degrees(self.steer.motor_for(go.first)), tol=1.0, wait_s=14.0)
         leg.begin()
-        leg.way, last, asked = int(dirs[0]), time.monotonic(), 0.0
+        leg.way, last = int(dirs[0]), time.monotonic()
         while True:
             now, q, v = time.monotonic(), c.q(), c.speed()
-            # the tracker ramps from the speed it is told: the one asked for until the truck breaks loose
-            told = leg.way * max(leg.v, abs(v)) if asked else v
-            how, want, motor = go.step(self.pose, told, q, push.as_is, min(0.2, max(1e-3, now - last)))
+            how, want, motor = go.step(self.pose, v, q, push.as_is, min(0.2, max(1e-3, now - last)))
             last = now
             if how is not None:
                 break
@@ -197,7 +227,6 @@ class Go:
                 else:
                     leg.way, leg.loose = way, False
                     leg.again()
-            asked = want
             cmd = math.degrees(push.step(now, motor, q, want != 0.0 or abs(v) > 0.02))
             await leg.tick(abs(want), max(-Q_MAX_DEG, min(Q_MAX_DEG, cmd)))
         await leg.halt(math.degrees(q), 0.5)
@@ -254,6 +283,7 @@ def plan(a):
 
 async def run(c, st, a):
     a.wheelbase_m = float(st.map.wheelbase_m)
+    d.BLIND_START_M = ir.BLIND_START
     go = Go(c, st, a)
     c.put("run", name=plan(a)[0], k_max=go.k, link=go.link.label if hasattr(go.link, "label") else None)
     say(f"{plan(a)[0]}. 앞면에서 앞으로 {FLOOR[0]} m · 좌우 {FLOOR[1]} m 를 비우고, 포크가 바닥까지 내려가 있어야 합니다. 라이다는 낮은 물건을 못 봅니다")

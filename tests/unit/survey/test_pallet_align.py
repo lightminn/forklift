@@ -131,3 +131,37 @@ def test_the_plan_ends_straight_before_the_face_and_clear_of_the_pallet(sure):
 def test_no_plan_says_why():
     why = pa.plan_to_stand((-2.4, 0.0, 0.0), True, Bounds(-2.5, 0.8, -0.2, 0.2), FP, 0.45, plan_s=1.0)
     assert isinstance(why, str) and why.startswith("no_path")
+
+
+def test_a_way_in_that_closed_on_its_stop_is_not_an_arrival():
+    watch = pa.WayIn(S)
+    for tip in (0.05, -0.10):
+        watch.step(at(tip), 0.05 - tip)
+    assert not watch.closed()
+    watch.step(at(-0.12, y=S.side_room), 0.17)  # the blade at the side of its opening
+    assert watch.closed()
+
+
+def test_backing_out_with_nothing_to_compare_with_is_the_persons():
+    assert pa.WayOut(S, None).step(at(-0.10), 0.0)  # the blades in
+    assert not pa.WayOut(S, None).step(at(0.10), 0.0)  # not in: nothing to touch
+
+
+def test_the_gate_holds_again_once_the_steering_is_set():
+    loop = pa.Loop(S)
+    assert loop.still_go(at(0.28), 0.13) and loop.still_go(at(0.13), -0.275)
+    near = next(at(0.13, y=y / 1000) for y in range(100) if pa.GAP_GO_M < S.way_in_gap(at(0.13, y=y / 1000)) < pa.GAP_NEAR_M)
+    assert not loop.still_go(near, -0.275)
+    assert loop.went_in("moved", near, -0.275) == ("look",) and loop.outs == 1
+
+
+def test_the_path_is_followed_to_its_end():
+    poses, dirs, ks = pa.plan_to_stand(at(1.0, y=0.10), True, Bounds(-4.2, 1.0, -1.5, 1.5), FP, 0.35, S)
+    go, p, v, q, dt = pa.Follow(poses, dirs, ks, 0.35, lambda k: math.atan(0.66 * k)), tuple(poses[0]), 0.0, 0.0, 0.05
+    for _ in range(4000):
+        how, v, q = go.step(p, v, q, False, dt)
+        if how is not None:
+            break
+        p = pa._on(p, v * dt, math.tan(q) / 0.66)
+    assert how == "arrived"
+    assert p[:2] == pytest.approx(tuple(poses[-1][:2]), abs=0.03) and p[2] == pytest.approx(poses[-1][2], abs=math.radians(1.5))
