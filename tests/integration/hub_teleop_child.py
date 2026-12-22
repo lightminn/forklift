@@ -41,11 +41,14 @@ def hang_once(flag: Path, after_s: float) -> None:
 def main() -> int:
     if os.environ.get("HUB_HANG_FLAG"):
         hang_once(Path(os.environ["HUB_HANG_FLAG"]), 3.0)
+    record = Path(os.environ["HUB_RECORD"])
+    if record.exists():  # one a run, as teleop_console_run.sh names them
+        record = record.with_name(f"{record.stem}_{os.getpid()}{record.suffix}")
     model = Model(Path(os.environ["HUB_MCU_MODEL"]))
     try:
         dev = PtyDevice(model.master)
         tb.ReconnectingLink = lambda path, baud=None, clock=None, **kw: dev.use_clock(clock)
-        return tb.main(["--device", "pty", "--port", os.environ["CONSOLE_HUB_PORT"], "--record", os.environ["HUB_RECORD"],
+        return tb.main(["--device", "pty", "--port", os.environ["CONSOLE_HUB_PORT"], "--record", str(record),
                         *os.environ.get("CONSOLE_HUB_ARGS", "").split()])
     finally:
         model.close()

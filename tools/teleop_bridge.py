@@ -1749,14 +1749,15 @@ STACKS_ARMED = {"v": False}
 
 
 def arm_stacks() -> None:
-    """SIGUSR1 writes every thread's Python stack on stderr, from the signal itself: also while the main thread waits
-    for a lock (the console hub asks before it ends a stuck console)."""
+    """SIGUSR1 writes the main thread's Python stack on stderr, from the signal itself: also while it waits for a lock
+    (the console hub asks before it ends a stuck console). A signal to the process is the main thread's to take; the
+    other threads run on meanwhile, and reading their stacks crashed the process before the stuck one was written."""
     import faulthandler
     import signal
     import threading
 
     if threading.current_thread() is threading.main_thread():
-        faulthandler.register(signal.SIGUSR1, all_threads=True, chain=False)
+        faulthandler.register(signal.SIGUSR1, all_threads=False, chain=False)
         STACKS_ARMED["v"] = True
 
 
