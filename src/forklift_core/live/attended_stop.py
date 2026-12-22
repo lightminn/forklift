@@ -53,7 +53,7 @@ class Unreadable(ValueError):
 
 
 class _State:
-    __slots__ = ("ns", "mcu_us", "mode", "faults", "counts", "v", "boot", "arm", "battery")
+    __slots__ = ("ns", "mode", "faults", "counts", "v", "boot", "arm", "battery")
 
     def __init__(self, row: dict, radius_m):
         self.ns, self.mode, self.faults = int(row["host_ns"]), str(row["mode"]), tuple(row.get("fault_flags") or ())
@@ -62,7 +62,6 @@ class _State:
         self.v = max((abs(float(w)) * r for w, r in zip(rates, radius_m, strict=True)
                       if w is not None and math.isfinite(float(w))), default=0.0)
         self.boot, self.arm, self.battery = row.get("boot_id"), row.get("arm_gen"), row.get("battery_adc")
-        self.mcu_us = row.get("mcu_time_us")
 
 
 class _Record:
@@ -221,15 +220,6 @@ def _board_gave_up(s, i: int) -> bool:
                               or s[k].ns - s[k - 1].ns > GAP_NS)
 
 
-def _still_armed(s, i: int) -> bool:
-    """Whether the board was still in the same arming after the silence before ``i``, by its first STATE since (one it
-    had sent before the link went, by its own clock, says nothing)."""
-    a = s[i - 1]
-    x = next((x for x in s[i:] if a.mcu_us is None or x.mcu_us is None or x.boot != a.boot
-              or (x.mcu_us - a.mcu_us) * 1000 > GAP_NS), None)
-    return x is not None and x.mode == "ARMED" and (x.boot, x.arm) == (a.boot, a.arm)
-
-
 def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped: bool) -> tuple:
     """``(events, silences nothing explains, stops that show nothing and why)`` of one record."""
     s = rec.states
@@ -255,7 +245,7 @@ def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped
                 "usb_lost" if i in rec.lost else "said" if usb_pulled else None)
             if by is not None:
                 out.append(_after("command_loss", rec, i, stop_model, by=by, **_since_command(rec, i)))
-            elif silent and i in rec.lost and _still_armed(s, i):
+            elif silent and i in rec.lost and b.mode == "ARMED":
                 out.append(_event("command_loss", rec, a, stop_model, by="usb_lost", distance_m=round(rec.distance(a, b), 4),
                                   **{"pass": False, "why": "still_armed"}))
             elif silent:

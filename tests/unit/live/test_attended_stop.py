@@ -200,26 +200,18 @@ def test_one_stop_is_not_both_the_consoles_and_the_lost_commands(silent):
     assert [g["why"] for g in out["not_counted"]] == ["board_gave_up"]
 
 
-@pytest.mark.parametrize("sent_us, then_armed, failed", [(6_000_000, False, True), (None, False, True),
-                                                         (10_000, False, False), (10_000, True, True)])
-def test_a_board_that_stayed_armed_with_the_cable_out_failed(sent_us, then_armed, failed):
-    """Codex attended r3, r4 P1: a later good loss does not cover it. A STATE the board sent before the pull says
-    nothing, and the one after it is judged."""
+@pytest.mark.parametrize("next_state", [{}, {"mode": "DISARMED", "fault_flags": []}])
+def test_a_board_that_stayed_armed_with_the_cable_out_failed(next_state):
+    """Codex attended r3-r5 P1: a good loss beside it does not cover it, whatever the STATE after says."""
     rows = usb_pull()
-    i = max(k for k, r in enumerate(rows) if is_state(r) and k < len(rows) - 60)
-    back = next(k for k, r in enumerate(rows) if k > i and is_state(r))
-    for r, us in ((rows[i], 1_000_000), (rows[back], 1_000_000 + (sent_us or 0))):
-        if sent_us is not None:
-            r["mcu_time_us"] = us
+    back = [k for k, r in enumerate(rows) if is_state(r)][-60]
     rows[back].update(mode="ARMED", fault_flags=[])
-    if then_armed:
-        rows[back + 1].update(mode="ARMED", fault_flags=[])
-    if sent_us is not None:
-        assert is_state(rows[back + 1])
-        rows[back + 1]["mcu_time_us"] = 7_000_000
+    rows[back + 1].update(next_state)
     out = judge(rows + shifted(body(usb_pull()), 40.0, arm=1), power_cut_stopped=True)
     whys = [e["why"] for e in out["items"]["command_loss"]]
-    assert ("still_armed" in whys) is failed and None in whys
+    assert "still_armed" in whys and None in whys
+    whole = judge(rows, *whole_day(), power_cut_stopped=True)
+    assert whole["missing"] == [] and whole["pass"] is False
 
 
 @pytest.mark.parametrize("footer", [True, False])
@@ -502,7 +494,8 @@ def test_the_option_turns_exactly_those_into_warnings(site, tmp_path):
 
 @pytest.mark.parametrize("change, why", [
     ({"pass": False, "missing": ["power_cut"]}, "failed"), ({"board_serial": "F" * 24}, "board_serial"),
-    ({"product": "another"}, "product"), ({"schema": "x"}, "schema")])
+    ({"product": "another"}, "product"), ({"schema": "x"}, "schema"),
+    ({"schema": "attended_stop_check/3"}, "schema")])  # /3 passed one stop as two, and 12 cm on with 4 cm back
 def test_a_stop_check_that_failed_or_is_another_boards_or_days_refuses(site, tmp_path, change, why):
     f = undone(site)
     refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path, **change), now=NOW)
