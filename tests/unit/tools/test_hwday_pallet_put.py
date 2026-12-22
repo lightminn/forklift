@@ -209,10 +209,13 @@ def test_a_lowering_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time
         assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
 
 
-def test_a_lowering_cut_with_the_motor_held_already_is_the_persons(tmp_path, monkeypatch):
+@pytest.mark.parametrize("dip", [False, True])
+def test_a_lowering_cut_with_the_motor_held_already_is_the_persons(tmp_path, monkeypatch, dip):
     """Begun again there, the way counted before the current is up again would take a jam for the floor (Codex)."""
     lift = Lift(tmp_path, cut=0.7, cuts=1, floor=0.018)  # stands after 0.60 s; told as held only 0.15 s later
     monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: ("state_delay_over_budget", 0.7))
+    row = lift.row
+    lift.row = lambda duty, ma: row(duty, 2900 if dip and lift.us == 700_000 else ma)  # its last row under what a held motor draws
     with pytest.raises(pp.End, match="끊김"):
         lowered(monkeypatch, lift)
     assert len(lift.presses) == 1
