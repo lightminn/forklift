@@ -67,8 +67,9 @@ const END_TEXT = { arrived: "도착", failed: "멈춤", stopped: "정지됨", re
 const fmtM = (m) => (m >= 1 ? `${m.toFixed(2)} m` : `${Math.round(m * 100)} cm`);
 
 // The card: visible, the chip, the top line (why it stopped or cannot go), the lines, the buttons.
-// sent: the goal_id this page set (null: none); pick: the spot picked on the map ({xy, yaw}) or null.
-export function gotoCard(g, { hasLease = false, pick = null, sent = null, pending = false } = {}) {
+// sent: the goal_id this page set (null: none); pick: the spot picked on the map ({xy, yaw}) or null; marking: map
+// presses mark a pallet now, so the card does not ask for a spot.
+export function gotoCard(g, { hasLease = false, pick = null, sent = null, pending = false, marking = false } = {}) {
   if (!g) return { visible: false };
   const goal = g.goal ?? null;
   const loc = g.localize ?? null;
@@ -94,7 +95,8 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     else if (loc.in_zone !== true) top ??= reasonText("out_of_zone");
     if (g.ready) {
       if (!ended) chip = ["ok", "위치 잡힘"];
-      lines.push(pick ? "찍은 곳으로 갈 수 있으면 [이동]" : "지도에서 갈 곳을 누르세요 · 끌면 도착 방향");
+      if (pick) lines.push("찍은 곳으로 갈 수 있으면 [이동]");
+      else if (!marking) lines.push("지도에서 갈 곳을 누르세요 · 끌면 도착 방향");
     }
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
     if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
@@ -124,7 +126,8 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   } else if (!snap.pose) {
     chip = ["crit", "갈 수 없음"];
     top = reasonText(snap.reason);
-    lines.push(pick ? "새로 찍은 곳으로 [이동]" : "지도에서 다른 곳을 누르세요");
+    if (pick) lines.push("새로 찍은 곳으로 [이동]");
+    else if (!marking) lines.push("지도에서 다른 곳을 누르세요");
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
   } else if (snap.confirm && !goal.confirmed) {
     chip = ["warn", "옮긴 자리 확인"];
@@ -200,6 +203,76 @@ export function gotoDrawing(g, pick) {
     remaining: Number.isFinite(st?.remaining_m) ? st.remaining_m : null,
     zone: Array.isArray(g.zone) && g.zone.length === 4 ? g.zone : null,
   };
+}
+
+// ---------------------------------------------------------------- [팔레트 찍기]: a pallet marked beside the goal press
+// The press is the middle of the pallet's front face, the drag the way the forks go in. The numbers are those of
+// tools/hwday/pallet_go.py go --pallet X Y YAW, and what is drawn is what its marked() makes of them (the lengths are
+// held to it by tests/fixtures/pallet_mark/cases.json; tools/pallet_mark_cases.py writes that). The page starts
+// nothing with it: the message a hub would need is docs/design/2026-12-22-pallet-mark-page.md's.
+export const PALLET = {
+  beforeM: 1.5, // the lens before the face where the drive over the map ends
+  axleLensM: 0.959, // the rear axle (the pose driven) to the lens
+  depthM: 0.295, // the pallet's box: along the forks, across them
+  widthM: 0.455,
+  truckM: [1.29, 0.17, 0.36], // the truck's outline: before, behind the rear axle, half its width
+};
+const rounded = (v, n) => Math.round(v * n) / n + 0; // + 0: no minus zero
+
+// [x, y, yaw]: the face's middle on the map (m) and the way the forks go in (deg), rounded as they are written, so the
+// box drawn is the one the copied numbers make. yaw null: not dragged yet (a pallet needs its way in).
+export function palletFromGesture(view, w, h, down, up) {
+  const p = pickFromGesture(view, w, h, down, up);
+  if (!p) return null;
+  return [rounded(p.xy[0], 100), rounded(p.xy[1], 100), p.yaw === null ? null : rounded((p.yaw * 180) / Math.PI, 10)];
+}
+
+export const markArgs = ([x, y, deg]) => `--pallet ${x.toFixed(2)} ${y.toFixed(2)} ${deg.toFixed(1)}`;
+
+// pallet_go.py's marked(): the goal's rear-axle pose and the pallet's box [centre x, y, yaw, depth, width], m and rad.
+export function marked([x, y, deg]) {
+  const yaw = (deg * Math.PI) / 180;
+  const [c, s] = [Math.cos(yaw), Math.sin(yaw)];
+  const [back, mid] = [PALLET.beforeM + PALLET.axleLensM, PALLET.depthM / 2];
+  return { goal: [x - back * c, y - back * s, yaw], box: [x + mid * c, y + mid * s, yaw, PALLET.depthM, PALLET.widthM] };
+}
+
+// (along, across) points of a pose's own axes, on the map.
+const placed = ([x, y, yaw], pts) => pts.map(([a, b]) => [x + a * Math.cos(yaw) - b * Math.sin(yaw), y + a * Math.sin(yaw) + b * Math.cos(yaw)]);
+
+// What to draw of a marked pallet: its box, the face the forks go in by, the truck's outline where it is to stand, the
+// lens there and the way from it to the face. Not dragged yet: the pressed point alone.
+export function palletDrawing(pallet) {
+  if (!pallet) return null;
+  const at = [pallet[0], pallet[1]];
+  if (pallet[2] === null) return { at };
+  const { goal, box } = marked(pallet);
+  const [d, w] = [box[3] / 2, box[4] / 2];
+  const [front, rear, half] = PALLET.truckM;
+  return { at, box: placed(box, [[-d, w], [d, w], [d, -w], [-d, -w]]), face: placed(box, [[-d, w], [-d, -w]]),
+           stand: placed(goal, [[front, half], [front, -half], [-rear, -half], [-rear, half]]),
+           lens: placed(goal, [[PALLET.axleLensM, 0]])[0], yaw: goal[2] };
+}
+
+// The mark's part of the card. marking: map presses mark a pallet now; pallet: the one marked or being dragged; short:
+// the last press was let go without a drag, which marks nothing.
+export function markCard(g, { marking = false, pallet = null, short = false, hasLease = false } = {}) {
+  if (!g || (!marking && !pallet)) return { visible: false };
+  const whole = Boolean(pallet && pallet[2] !== null);
+  const lines = [];
+  let warning = null;
+  if (marking) lines.push("팔레트 앞면의 가운데를 누른 채 포크가 들어가는 쪽으로 끄세요");
+  if (marking && short) warning = "끌지 않아 찍히지 않았습니다 · 누른 채 포크가 들어가는 쪽으로 끄세요";
+  if (whole) {
+    lines.push(`점선은 차가 설 자리입니다 (카메라가 앞면 앞 ${PALLET.beforeM} m)`, "[이동]의 길은 이 팔레트를 피하지 않습니다",
+               `아래 글을 pallet_go.py go 뒤에 붙여 실행합니다${hasLease ? " · 그 전에 조종 권한을 반납하세요" : ""}`);
+    const [x0, x1, y0, y1] = Array.isArray(g.zone) && g.zone.length === 4 ? g.zone : [-Infinity, Infinity, -Infinity, Infinity];
+    if (palletDrawing(pallet).stand.some(([x, y]) => x < x0 || x > x1 || y < y0 || y > y1)) {
+      warning ??= "차가 설 자리가 지도 구역 밖으로 나갑니다 · 실행하면 가까운 다른 자리를 찾습니다";
+    }
+  }
+  return { visible: true, lines, warning, args: whole ? markArgs(pallet) : null,
+           numbers: whole ? `X ${pallet[0].toFixed(2)} m · Y ${pallet[1].toFixed(2)} m · YAW ${pallet[2].toFixed(1)}°` : null };
 }
 
 let counter = 0;

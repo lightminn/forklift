@@ -1,6 +1,7 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
+import { readFileSync } from "node:fs";
+import { gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, markArgs, markCard, marked, PALLET, palletDrawing, palletFromGesture, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -232,4 +233,168 @@ test("a goto that unseen floor does not hold says so all the time it drives, and
   assert.ok(off.lines.includes(note));
   assert.match(off.warning, /지도의 벽으로는 서지 않습니다/);
   assert.ok(!gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: true, off: null } }), { sent: "g1" }).lines.includes(note));
+});
+
+// ------------------------------------------------------------------------------- [팔레트 찍기]
+// written by tools/pallet_mark_cases.py out of tools/hwday/pallet_go.py's marked()
+const TABLE = JSON.parse(readFileSync(new URL("../../../tests/fixtures/pallet_mark/cases.json", import.meta.url), "utf8"));
+const near = (got, want, eps = 1e-9) => {
+  assert.equal(got.length, want.length);
+  got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < eps, `${got} is not ${want}`));
+};
+const VIEW = { fitted: true, scale: 100, cx: 0, cy: 0 };
+const [W, H] = [400, 300];
+
+test("a marked pallet's goal and box are pallet_go.py's own", () => {
+  near([PALLET.beforeM, PALLET.axleLensM, PALLET.depthM, PALLET.widthM], [TABLE.before_m, TABLE.axle_lens_m, TABLE.depth_m, TABLE.width_m]);
+  near(PALLET.truckM, TABLE.truck_m);
+  assert.ok(TABLE.cases.length >= 8);
+  for (const c of TABLE.cases) {
+    const got = marked(c.pallet);
+    near(got.goal, c.goal);
+    near(got.box, c.box);
+  }
+});
+
+test("the drawing: the lens 1.5 m before the face, the box behind it, the truck's outline off the pallet", () => {
+  for (const { pallet } of TABLE.cases) {
+    const d = palletDrawing(pallet);
+    const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    assert.ok(Math.abs(gap(d.lens, d.at) - 1.5) < 1e-9);
+    near([0, 1].map((i) => (d.face[0][i] + d.face[1][i]) / 2), d.at); // the pressed point is the face's middle
+    assert.ok(Math.abs(gap(...d.face) - TABLE.width_m) < 1e-9);
+    const along = (q) => (q[0] - d.at[0]) * Math.cos(d.yaw) + (q[1] - d.at[1]) * Math.sin(d.yaw);
+    assert.ok(Math.abs(Math.max(...d.box.map(along)) - TABLE.depth_m) < 1e-9 && Math.abs(Math.min(...d.box.map(along))) < 1e-9);
+    assert.ok(Math.abs(Math.max(...d.stand.map(along)) - (1.29 - 0.959 - 1.5)) < 1e-9); // the tips, 1.17 m short of the face
+  }
+  assert.deepEqual(palletDrawing([1, 2, null]), { at: [1, 2] });
+  assert.equal(palletDrawing(null), null);
+});
+
+test("the press is the face's middle, the drag the way in, both as they are written", () => {
+  // 1.234 m right of the middle, dragged up the screen: +90 deg
+  assert.deepEqual(palletFromGesture(VIEW, W, H, { x: 323.4, y: 150 }, { x: 323.4, y: 90 }), [1.23, 0, 90]);
+  assert.deepEqual(palletFromGesture(VIEW, W, H, { x: 100, y: 250 }, { x: 40, y: 250 }).slice(0, 2), [-1, -1]);
+  assert.equal(palletFromGesture(VIEW, W, H, { x: 100, y: 250 }, { x: 105, y: 250 })[2], null); // not dragged
+  assert.equal(palletFromGesture({ fitted: false }, W, H, { x: 0, y: 0 }, { x: 50, y: 0 }), null);
+  assert.equal(markArgs([3.6, -1.2, 90]), "--pallet 3.60 -1.20 90.0");
+  assert.equal(markArgs(palletFromGesture(VIEW, W, H, { x: 199.9, y: 150.1 }, { x: 260, y: 150.11 })), "--pallet 0.00 0.00 0.0"); // no -0.00
+});
+
+test("the mark's card: how to mark, a press that was not dragged, the numbers, a stand outside the zone", () => {
+  assert.equal(markCard(null, { marking: true }).visible, false);
+  assert.equal(markCard(view()).visible, false);
+  const how = markCard(view(), { marking: true });
+  assert.match(how.lines[0], /앞면의 가운데/);
+  assert.equal(how.args, null);
+  assert.match(markCard(view(), { marking: true, short: true }).warning, /찍히지 않았습니다/);
+  const c = markCard(view(), { pallet: [3.6, -1.2, 0] });
+  assert.equal(c.numbers, "X 3.60 m · Y -1.20 m · YAW 0.0°");
+  assert.equal(c.args, "--pallet 3.60 -1.20 0.0");
+  assert.equal(c.warning, null);
+  assert.ok(c.lines.some((l) => l.includes("[이동]의 길은 이 팔레트를 피하지 않습니다")));
+  assert.ok(!c.lines.some((l) => l.includes("반납")));
+  assert.ok(markCard(view(), { pallet: [3.6, -1.2, 0], hasLease: true }).lines.some((l) => l.includes("반납")));
+  assert.match(markCard(view(), { pallet: [-2, 0, 0] }).warning, /구역 밖/); // the truck's rear at x -4.63, the zone from -4
+});
+
+test("while a pallet is being marked the goal card asks for no spot", () => {
+  const asks = (c) => c.lines.some((l) => l.includes("갈 곳을 누르세요"));
+  assert.ok(asks(gotoCard(view(), { hasLease: true })));
+  assert.ok(!asks(gotoCard(view(), { hasLease: true, marking: true })));
+});
+
+// goto_dom.js on a page of plain objects: the elements by id, their click handlers, no canvas
+async function page(run) {
+  const els = {};
+  const element = () => ({ dataset: {}, textContent: "", hidden: false, attrs: {}, on: {}, addEventListener(t, f) { this.on[t] = f; },
+    setAttribute(name, v) { this.attrs[name] = v; } });
+  const [kept, sentReqs, logs] = [globalThis.document, [], []];
+  globalThis.document = { getElementById: (id) => (els[id] ??= element()), addEventListener() {} };
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const { bindGoto } = await import("../js/goto_dom.js");
+    const m = { view: VIEW, session: { state: { goto: view() }, generations: { session_epoch: 7 }, hasLease: true } };
+    const shown = { map: true };
+    const ui = bindGoto(m, { req: (t, body) => { sentReqs.push([t, body]); return Promise.resolve({ t: "ack" }); }, send() {}, pressStop() {},
+      askLease() {}, log: (text) => logs.push(text), mapShown: () => shown.map });
+    const drag = (from, to, how = {}) => {
+      const took = ui.pointer.down({ x: from[0], y: from[1] }, W, H);
+      ui.pointer.move({ x: to[0], y: to[1] }, W, H);
+      ui.pointer.up({ x: to[0], y: to[1] }, W, H, { cancelled: false, ...how });
+      ui.render();
+      return took;
+    };
+    const click = (id, target = {}) => { els[id].on.click({ target }); ui.render(); };
+    ui.render();
+    await run({ els, m, ui, drag, click, shown, sentReqs, logs });
+  } finally {
+    mock.timers.reset();
+    globalThis.document = kept;
+  }
+}
+
+test("a goal press picks as before with a pallet marked, and [이동] sends the same", async () => {
+  await page(async ({ els, ui, drag, click, sentReqs }) => {
+    assert.equal(els["goto-mark"].hidden, true);
+    assert.equal(drag([300, 150], [300, 100]), true);
+    const plain = structuredClone(ui.drawing().pick);
+    assert.equal(ui.drawing().pallet, null);
+    click("goto-markmode");
+    assert.equal(els["goto-markmode"].attrs["aria-pressed"], "true");
+    assert.equal(els["goto-pickmode"].attrs["aria-pressed"], "false");
+    assert.equal(drag([200, 150], [260, 150]), true);
+    assert.deepEqual(ui.drawing().pick, plain); // the goal picked stays as it was
+    assert.deepEqual(ui.drawing().pallet.at, [0, 0]);
+    assert.equal(els["goto-mark-args"].textContent, "--pallet 0.00 0.00 0.0");
+    click("goto-pickmode"); // back to the goal: picking, not the map's moving
+    assert.equal(els["goto-pickmode"].attrs["aria-pressed"], "true");
+    drag([300, 150], [300, 100]);
+    assert.deepEqual(ui.drawing().pick, plain);
+    assert.deepEqual(ui.drawing().pallet.at, [0, 0]); // the pallet stays
+    click("goto-buttons", { dataset: { goto: "go" } });
+    const [[t, body]] = sentReqs;
+    assert.equal(t, "goto_set");
+    assert.deepEqual(Object.keys(body), ["goal_id", "goal", "yaw"]);
+    assert.deepEqual([body.goal, body.yaw], [plain.xy, plain.yaw]);
+  });
+});
+
+test("the goal's own button still turns picking off and on when no pallet is being marked", async () => {
+  await page(({ els, drag, click }) => {
+    click("goto-pickmode");
+    assert.equal(els["goto-pickmode"].textContent, "지도 옮기기");
+    assert.equal(drag([300, 150], [300, 100]), false); // the map's own pan
+    click("goto-pickmode");
+    assert.equal(drag([300, 150], [300, 100]), true);
+  });
+});
+
+test("a mark stays through a press not dragged, a second finger and a drive; the button or another map clears it", async () => {
+  await page(({ els, m, ui, drag, click, shown, logs }) => {
+    click("goto-markmode");
+    drag([200, 150], [200, 90]);
+    const at = els["goto-mark-args"].textContent;
+    assert.equal(at, "--pallet 0.00 0.00 90.0");
+    drag([300, 150], [303, 150]);
+    assert.equal(els["goto-mark-warning"].hidden, false);
+    assert.equal(els["goto-mark-args"].textContent, at);
+    drag([300, 150], [350, 150], { cancelled: true });
+    assert.equal(els["goto-mark-args"].textContent, at);
+    m.session.state = { goto: view({ goal: goal({ handed: true }) }) };
+    m.session.generations.session_epoch = 8; // a bridge started again on the same map
+    ui.render();
+    assert.deepEqual(ui.drawing().pallet.at, [0, 0]);
+    shown.map = false; // the site map not on the screen: nothing in its coordinates is drawn, the numbers stay
+    assert.equal(ui.drawing().pallet, null);
+    assert.equal(els["goto-mark-args"].textContent, at);
+    shown.map = true;
+    click("goto-mark-clear");
+    assert.equal(ui.drawing().pallet, null);
+    drag([200, 150], [260, 150]);
+    m.session.state = { goto: view({ map_id: "other" }) };
+    ui.render();
+    assert.equal(ui.drawing().pallet, null);
+    assert.ok(logs.some((l) => l.includes("지도가 바뀌어")));
+  });
 });
