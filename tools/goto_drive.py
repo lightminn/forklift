@@ -505,6 +505,11 @@ class GotoClient:
         for name in ("corr", "restarts", "last", "fix_driven"):
             setattr(self.belief, name, getattr(at[k], name))
         self.rivals = []
+        # the matches on the way are held against the place chosen: against the first one's they took the truck back there
+        self.live_path = 0.0
+        live = getattr(self, "live", None)
+        if live is not None and self.belief.corr is not None:
+            live.stood(self.belief.corr, self.belief.restarts, self.belief.fix_driven)
         rec["chosen"] = [round(v, 4) for v in now[k]]
 
     def ruled_out(self, pose) -> bool:
@@ -892,7 +897,9 @@ class GotoClient:
         k = float(t["kappa_map_inv_m"]) if k is None else min(float(k), float(t["kappa_map_inv_m"]))
         if k <= 1e-9:
             return None
-        return max(0.0, TURN_SHARE * float(t["yaw_rate_max_rad_s"]) / k - float(t["lag_mps"]))
+        most, lag = float(t["yaw_rate_max_rad_s"]) / k, float(t["lag_mps"])
+        # TURN_SHARE's own margin gives way before the slowest speed the truck rolls at does
+        return max(0.0, TURN_SHARE * most - lag, min(MIN_ROLL_MPS, most - lag))
 
     def report_async(self, gid, phase, **f) -> bool:
         """A progress report off the leg loop: the commands keep their 0.3 s life while it is answered (P2-15)."""
@@ -1176,7 +1183,7 @@ class GotoClient:
         if not self.localized:
             # before the goal ends on the page: it must not read as found meanwhile. The truck is given back either way
             with contextlib.suppress(Exception):
-                await self.report_localize(timeout=0.3)
+                await asyncio.wait_for(self.report_localize(timeout=0.3), 0.3)  # the sending too
         if p.closed_code is None and p.lease_id is not None:
             await p.request("lease_release")
 

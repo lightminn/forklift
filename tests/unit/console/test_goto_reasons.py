@@ -60,6 +60,7 @@ def bridge_codes() -> set:
     assert {c for c in codes if c.endswith("_")} == {"port_", "video_brake_"}  # f"port_{kind}", f"video_brake_{why}"
     codes -= {"port_", "video_brake_"}
     codes |= {f"mcu_{m.name.lower()}" for m in Mode if m is not Mode.ARMED} | {"mcu_link", "mcu_arm_refused"}  # ``what``
+    codes |= {"not_stopped"}  # the arbiter's own, in TELEOP too: no feedback and no stand in time
     port = (ROOT / "src/forklift_core/plant/port.py").read_text(encoding="utf-8")
     codes |= {f"port_{k}" for k in re.findall(r"PortResult\(\"(\w+)\"", port)} - {"port_queued"}
     brake = next(n for n in ast.walk(teleop) if isinstance(n, ast.FunctionDef) and n.name == "_video_brake_step")

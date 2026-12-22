@@ -123,6 +123,15 @@ def test_the_turn_speed_is_judged_on_the_wheel_as_the_bridge_judges_it():
     assert gd.GotoClient.turn_cap_mps(_client({}), k_wheel) is None
 
 
+def test_a_turn_is_never_slowed_below_the_speed_the_truck_rolls_at_while_the_scans_allow_it():
+    """Codex page r2 P2: at 0.3616 1/m the cap was 0.088 m/s, under the 0.09 below which the truck stuck."""
+    c = _client({"scan_turn": {"yaw_rate_max_rad_s": 0.0612, "lag_mps": 0.064, "margin_rad": 0.0, "kappa_map_inv_m": 0.3616}})
+    assert 0.9 * 0.0612 / 0.3616 - 0.064 < gd.MIN_ROLL_MPS < 0.0612 / 0.3616 - 0.064
+    assert gd.GotoClient.turn_cap_mps(c, 0.3616) == pytest.approx(gd.MIN_ROLL_MPS)
+    c.state()["scan_turn"]["lag_mps"] = 0.12  # the scans' own bound is lower: that one
+    assert gd.GotoClient.turn_cap_mps(c, 0.3616) == pytest.approx(0.0612 / 0.3616 - 0.12)
+
+
 def test_the_seeds_are_carried_by_the_encoders_until_they_restart():
     """A truck nudged by hand before its first look (DEGRADE's first wheel turn) is looked for where the encoders say
     it went from the survey's start; after an encoder restart that path is lost and the seed is taken as it is."""
@@ -397,6 +406,21 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
                                          gd.dataclasses.replace(was(b, *a, **k), status="refused", reason="few_inliers"))
     assert look((0.3, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=3)) == "refused"
     assert c.said["look"]["reason"] == "not_chosen" and c.said["status"] == "none"
+
+
+def test_the_matches_on_the_way_are_held_against_the_place_chosen():
+    """Codex page r2 P1: held against the first place's look, the first step took the truck back to it."""
+    from forklift_core.survey.live_fix import LiveFix
+
+    c, look = _bays_client()
+    look((0.0, 0.0, 0.0))
+    c.live, c.live_path = LiveFix(type("M", (), {"ready": True, "poll": lambda self: None})()), 1.0
+    c.live.stood(c.belief.corr, c.belief.restarts, c.belief.fix_driven)
+    _choose(c, 1)
+    s = c.state()
+    c.live.trail.add(0.0, gd.wheel_of(s))
+    assert c.belief.pose(s)[1] == pytest.approx(4.0, abs=0.1) and c.live_path == 0.0
+    assert c.live.step(0.0, c.belief.corr, c.belief.restarts, []) is None
 
 
 def test_a_choice_keeps_the_place_the_belief_was_already_at():
@@ -896,6 +920,8 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
 
 def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truck_back(monkeypatch):
     """The page must not read the last good place as 'found again' in the moment the goal ends."""
+    import asyncio
+
     c, _ = _drive_client(monkeypatch, [0.0])
     order = []
 
@@ -904,8 +930,7 @@ def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truc
 
     async def report_localize(snap=None, timeout=5.0):
         order.append(("localize", c.localized))
-        assert timeout < 1.0  # an answer that never comes does not keep the lease
-        raise ConnectionError  # nor a send that fails
+        await asyncio.sleep(30.0)  # a send that hangs does not keep the lease
 
     async def request(what, *a, **k):
         order.append(what)
