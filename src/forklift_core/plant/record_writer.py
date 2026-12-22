@@ -16,6 +16,7 @@ from pathlib import Path
 
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.record_rows import state_row
+from forklift_core.plant.record_sync import PeriodicSync
 
 MAX_ROWS = 20_000
 _STOP = object()
@@ -71,11 +72,14 @@ class RecordWriter:
     """The writer thread owns the sink: it writes the rows, then -- once ``close`` asks and the queue is empty -- the
     footer, and closes the sink. ``close`` never touches the sink itself; it waits ``timeout_s`` and reports whether
     the writer finished (``close_result``). A row offered after ``close`` began is dropped and counted. ``fsync``: the
-    footer is flushed to the disk before the sink is closed (a survey record the build reads after the end)."""
+    footer is flushed to the disk before the sink is closed (a survey record the build reads after the end).
+    ``sync_every_s``: the file is forced to disk that often on a thread of its own, so a power cut costs its last rows
+    only (record_sync, 2026-12-22: the attended stop check reads the record the cut ended)."""
 
-    def __init__(self, sink, *, max_rows: int = MAX_ROWS, fsync: bool = False) -> None:
+    def __init__(self, sink, *, max_rows: int = MAX_ROWS, fsync: bool = False, sync_every_s: float | None = None) -> None:
         self.sink = sink
         self.fsync = bool(fsync)
+        self._sync = None if sync_every_s is None else PeriodicSync(sink, sync_every_s, probe=None)
         self.q: queue.Queue = queue.Queue(maxsize=max_rows)
         self.dropped = 0
         self.write_errors = 0
@@ -137,6 +141,8 @@ class RecordWriter:
             self._take_and_write(item)
         if self._footer is not None:
             self._write({"t": "footer", **self._footer, "dropped": self.dropped, "write_errors": self.write_errors})
+        if self._sync is not None:
+            self._sync.stop()  # before the descriptor closes and may be another file's
         if self.fsync:
             try:
                 self.sink.flush()

@@ -73,7 +73,7 @@ from forklift_core.plant.lift_timed import LiftPress, parse_lift_press  # noqa: 
 from forklift_core.plant.markers import marker_input_state, marker_reader  # noqa: E402
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
-from forklift_core.plant.record_sync import KeptFrozen  # noqa: E402
+from forklift_core.plant.record_sync import FSYNC_EVERY_S, KeptFrozen  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
 from forklift_core.plant.real_vehicle import (  # noqa: E402
     chassis_model_path,
@@ -507,6 +507,7 @@ class Bridge:
         self._started_ns: int | None = None
         self._last_rx_ns: int | None = None
         self.usb_product: str | None = None  # the board's USB product string, from the link's latest opening
+        self.usb_serial: str | None = None  # and its serial number
         self.host_commit = host_commit() if self.degrade else None  # shown on the console with the board (plan 2.8)
 
     def profile_limits(self) -> dprof.ProfileLimits:
@@ -1002,14 +1003,18 @@ class Bridge:
             self.host.drop_frames(("DISARM",), "handover_hold")
         events += self.dev.transmit(self.host, now_ns)
         for e in events:
-            if e.kind == "connected" and e.detail.get("product") != self.usb_product:
-                # the board this session drives (plan 2.8's deployment pair): its USB product string, once per change
-                self.usb_product = e.detail.get("product")
+            if e.kind == "connected" and (e.detail.get("product"), e.detail.get("serial")) != (self.usb_product,
+                                                                                               self.usb_serial):
+                # the board this session drives (plan 2.8's deployment pair): its USB product string and serial, once
+                # per change -- another board with the same image is another board (Codex attended r1 P1-5)
+                self.usb_product, self.usb_serial = e.detail.get("product"), e.detail.get("serial")
                 if hasattr(self.core, "lift_lower_board"):
                     self.core.lift_lower_board = multiturn_board(self.usb_product)  # lift L2a-2: L1 lowering's board
                     self.core.lift_open_board = open_press_board(self.usb_product)  # lift by drive time: R1 and L1
                 if self.record is not None:
-                    self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
+                    # the serial binds a record to its board (tools/attended_stop_check.py)
+                    self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product,
+                                         "serial": self.usb_serial})
             # an arming whose zero was never seen: the host's own timeout, or the board's expiry first (STOPPING
             # before ZERO_SEEN, round 3 P2-5)
             armed_timeout = e.kind == "authorization_revoked" and (e.detail.get("reason") == "arm_timeout"
@@ -1268,6 +1273,9 @@ class Bridge:
         for e in ev[self._why_ev:]:
             if e.get("event") == "mode" and e.get("to") == "STOPPED":
                 self._why_stop = (str(e.get("reason")), flags)
+                rec["stopped_by"] = str(e.get("reason"))  # the record tells a pressed STOP ("stop:...") from the rest
+            elif e.get("event") == "control_gen" and str(e.get("reason")).startswith("stop:"):
+                rec.setdefault("stopped_by", str(e["reason"]))  # pressed while already stopped: shown too
         self._why_ev = len(ev)
         if rec.get("stop"):
             self._why_stop = (str(rec["stop"]), flags)
@@ -2181,7 +2189,7 @@ def _main(argv, stop_asked: dict) -> int:
         except FileExistsError:
             print(f"the record {args.record} exists: give a new path", file=sys.stderr)
             return 2
-        record = RecordWriter(sink)
+        record = RecordWriter(sink, sync_every_s=FSYNC_EVERY_S)
         marks = None
         if args.markers or args.profile:
             # Enter marks events (--markers) or starts the trial (--profile): whether it can, in the record (R2-1)

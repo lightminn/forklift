@@ -304,6 +304,12 @@ def load_drive_map(path, rear_offset_m: float):
     return DriveMap(data, tuple(origin), float(res), tuple(meta["zone"]), map_id), seeds, meta
 
 
+def search_told(job) -> None:
+    """The start's compile over; one that failed is said (the look then meets it itself)."""
+    if not job.cancelled() and job.exception() is not None:
+        print(f"goto_drive: the nearest search did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+
+
 class GotoClient:
     def __init__(self, p, args, dmap, seeds, link, vehicle):
         import numpy as np  # noqa: F401 -- loaded once here, not in the loop
@@ -471,6 +477,11 @@ class GotoClient:
                                                                max_iterations=80))
             self.matcher.preset(self.dmap.wall_points())
             self.matcher.fit()
+            self.report["goto"]["search"] = self.matcher.search
+            if self.matcher.search == "brute":  # neither numba nor scipy works here: half a minute a look on the Jetson
+                self.report["goto"]["warnings"].append({"warning": "slow_search"})
+                print("goto_drive: no compiled nearest search here (numba): a look takes half a minute",
+                      file=sys.stderr, flush=True)
         return self.matcher
 
     def seeds_now(self, s) -> list:
@@ -577,9 +588,13 @@ class GotoClient:
             rec["status"] = "no_mount"  # the bridge's state names the LiDAR mount (its scan permit's)
             self.report["goto"]["looks"].append(rec)
             return "no_mount"
+        fits = self.matcher is None
         m = await self.off_loop(self.ensure_matcher)  # the first builds the map's fit: seconds on the Jetson
         if m is None:
             return "no_scans"  # the session closed meanwhile
+        matching = time.monotonic()
+        if fits:
+            rec["fit_s"] = round(matching - rec["wall"], 2)
         self.belief.track(at)
         path = self.belief.path_m
         believed = self.belief.pose(at)
@@ -615,6 +630,7 @@ class GotoClient:
             again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
             others = others + ([tuple(q) for q in at_] if again is None else
                                [q for q in map(self.G.fits_at, again) if q is not None])
+        rec["match_s"] = round(time.monotonic() - matching, 2)  # the matching alone: the truck stands through it
         moved = wheel_of(self.state())
         w = wheel_of(at)
         if (res is not None and res.status == "accepted" and moved is not None and w is not None
@@ -811,8 +827,13 @@ class GotoClient:
 
     async def run(self):
         p = self.p
+        from forklift_core.survey import standing_match
+
         p.relock = False
         p.scans = collections.deque(maxlen=64)
+        # compiled while the session opens (seconds after a new source); a first look that comes sooner waits for it
+        self.search_ready = asyncio.get_running_loop().run_in_executor(None, standing_match.prepare)
+        self.search_ready.add_done_callback(search_told)
         await p.open()
         await p.open_media()
         await p.until(lambda s: True, 10, label="first_state")
@@ -1237,9 +1258,11 @@ def main(argv=None) -> int:
     import teleop_site_map
     from live_console_probe import Probe
 
+    from forklift_core import kernels
     from forklift_core.plant import steer_link as sl
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
+    kernels.prefer_fast()  # each grid's distance table: the reference's cells, 4 times faster
     dmap, seeds, _meta = load_drive_map(args.drive_map, teleop_site_map.rear_offset_from(args.vehicle))
     if args.here is not None:
         seeds = here_seed(args.here, dmap.map_id) + seeds

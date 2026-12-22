@@ -94,7 +94,28 @@ def _compiled():
         from forklift_core.localization import near_numba
     except Exception:  # noqa: BLE001 -- numba missing or not loadable here: scipy's tree, else the plain search
         return None
-    return near_numba
+    return near_numba if near_numba.compiled() else None
+
+
+def search_name() -> str:
+    """The nearest-point search a look runs here: ``numba``, ``tree`` (scipy) or ``brute`` -- half a minute a look on
+    the Jetson, unnoticed until the truck stood waiting (2026-12-22)."""
+    if _compiled() is not None:
+        return "numba"
+    try:
+        import scipy.spatial  # noqa: F401, PLC0415
+    except ImportError:
+        return "brute"
+    return "tree"
+
+
+def prepare() -> str:
+    """The compiled search made ready (compiled, or read from its cache) and the search's name: a client runs it off
+    its loop as it starts, so that its first look does not wait for the compiler."""
+    near = _compiled()
+    if near is not None:
+        near.warm_up()
+    return search_name()
 
 
 class StandingMatcher:
@@ -182,6 +203,11 @@ class StandingMatcher:
         """The reference's fit made now, before the first look."""
         if len(self.reference) >= 10:
             self._fitted()
+
+    @property
+    def search(self) -> str:
+        """``search_name``: what this matcher's looks run on."""
+        return search_name()
 
     def _fitted(self) -> tuple:
         """(normals, nearest) of the reference, computed once per reference: a look solves up to 17 times against it, and

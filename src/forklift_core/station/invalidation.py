@@ -63,7 +63,8 @@ def invalidated_by(kind: str, *, old_sha: str, new_sha: str, s10: dict, old_cali
         lines.append(f"survey maps whose report names vehicle calibration id {old_calibration_id}: check_site "
                      "refuses them (vehicle_calibration) -- survey again")
     if kind == "depth":
-        lines.append("IMU level reference (safety_watch.yaml imu.level_ref_for): stale until imu-level is run again")
+        lines.append("IMU level reference (safety_watch.yaml imu.level_ref_for): stale until imu-level "
+                     "(or imu-stand) is run again")
     if kind == "watch":
         lines.append("C7: the IMU watch is judged on the new bytes at the next start")
     return lines

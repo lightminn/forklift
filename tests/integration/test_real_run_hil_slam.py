@@ -220,8 +220,11 @@ def _until(cond, timeout, what):
 
 
 def _written_moving(rows):
-    """The moving DRIVEs written whole (their queued speed by seq)."""
-    speed = {q["seq"]: q["speed_mps"] for q in events(rows, "frame_queued") if q["purpose"] == "drive"}
+    """The moving DRIVEs written whole (their queued speed by seq), without a start's own 0.09 m/s at most: the lead lets
+    it over the supervised cap (2026-12-22), and it says nothing of the mission's own speed."""
+    drives = [q for q in events(rows, "frame_queued") if q["purpose"] == "drive"]
+    assert all(abs(q["speed_mps"]) <= 0.09 + 1e-9 for q in drives if q.get("wheel_start"))
+    speed = {q["seq"]: None if q.get("wheel_start") else q["speed_mps"] for q in drives}
     return [speed[w["seq"]] for w in events(rows, "frame_written")
             if w["kind"] == "DRIVE" and speed.get(w["seq"]) not in (None, 0.0)]
 
