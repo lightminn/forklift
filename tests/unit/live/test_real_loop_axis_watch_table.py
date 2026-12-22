@@ -27,7 +27,8 @@ class Watch:
     def __init__(self, r):
         self.r, self.seq, self.loop = r, 100, r.loop
         self.loop.book.frames, self.loop.book.confirmed, self.loop._axis = [], None, None  # noqa: SLF001
-        self.loop._axis_trip = None  # noqa: SLF001
+        self.loop._axis_trip = self.loop._axis_kept = None  # noqa: SLF001
+        self.last = (0.0,)
 
     def write(self, kind, q, speed=0.0, asks=True):
         self.seq += 1
@@ -37,6 +38,9 @@ class Watch:
         self.loop.book.queued(f)
         if kind == "hold":
             self.loop._axis_start(f)  # noqa: SLF001
+        else:
+            self.loop._axis_drive(f, self.last)  # noqa: SLF001
+        self.last = (q,)
         return self.seq
 
     def state(self, seq, q):
@@ -289,3 +293,45 @@ def test_a_wait_left_over_the_play_drives_on_and_is_not_stopped(monkeypatch, alt
                 r.loop.evidence = r._ev0  # noqa: SLF001
     frames = moving(drives_since(r, k))
     assert len(frames) >= 5 and max(abs(m.steering_rad) for m in frames) > rl.WAIT_STEER_MOVE_RAD
+
+
+# --- waits and standing DRIVEs in turn (Codex 2a r6 P1): with and without the table -----------------------------------
+@pytest.mark.parametrize("with_table", (True, False))
+def test_a_creeping_motor_is_stopped_over_waits_and_standing_drives_in_turn(monkeypatch, with_table):
+    """Two STATEs name each: every standing DRIVE ends the watch, and the next hold began it anew where the motor was."""
+    w = watch(monkeypatch, with_table)
+    q = last = 0.0
+    trip = w.state(w.write("hold", 0.0), 0.0)
+    for k in range(40):
+        seq = w.write("drive", last, asks=False) if k % 2 == 0 else w.write("hold", q)
+        last = q if k % 2 else last
+        for _ in range(2):
+            q += 0.002
+            trip = trip or w.state(seq, q)
+        if trip:
+            break
+    assert trip == "steer" and 0.020 < q < 0.030
+
+
+@pytest.mark.parametrize("with_table", (True, False))
+@pytest.mark.parametrize("speed, steering", ((0.1, 0.0), (0.0, 0.030)))
+def test_a_drive_that_rolls_or_turns_the_steering_begins_the_next_wait_anew(monkeypatch, with_table, speed, steering):
+    w = watch(monkeypatch, with_table)
+    w.state(w.write("hold", 0.0), 0.0)
+    keep = w.write("drive", 0.0, asks=False)
+    assert w.state(keep, 0.0) is None and w.state(keep, 0.0) is None and w.loop._axis is None  # noqa: SLF001
+    drive = w.write("drive", steering, speed)
+    assert w.state(drive, 0.030) is None
+    hold = w.write("hold", 0.030)
+    assert w.state(hold, 0.030) is None and w.state(hold, 0.045) is None and w.state(hold, 0.055) == "steer"
+
+
+def test_the_loop_itself_drops_the_reference_as_the_truck_drives():
+    r = holding(driving())
+    r.loop._axis_kept = {"q0": 0.0}  # noqa: SLF001 -- as a standing DRIVE's end would leave it
+    r.loop.evidence = r._ev0  # noqa: SLF001
+    for _ in range(40):
+        r.tick(1)
+        if r.loop._axis is None:  # noqa: SLF001
+            break
+    assert r.loop._axis is None and r.loop._axis_kept is None  # noqa: SLF001
