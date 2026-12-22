@@ -48,7 +48,17 @@ def test_whatever_the_plans_judge_calls_blocking_is_met(parts):
     assert blocked > 20
 
 
-def test_a_pallet_stood_beside_and_left_is_no_meeting():
-    way = arc(kappa=1e-6)
-    beside = OtherPallet("P", 0.0, 0.3 + 0.4 + 0.004, 0.0, 0.6, 0.8)  # 4 mm beside the body at the start
-    assert run(meets_steps(way, EMPTY, (beside,)))[0] is None
+@pytest.mark.parametrize("gap, met", [(0.03, None), (0.004, "P")])
+def test_a_contact_between_the_samples_cannot_be_ruled_out_nearer_than_half_a_step(gap, met):
+    beside = OtherPallet("P", 0.8, 0.3 + 0.4 + gap, 0.0, 0.6, 0.8)
+    assert run(meets_steps(arc(kappa=1e-6), EMPTY, (beside,)))[0] == met
+
+
+def test_a_way_that_touches_the_loads_corner_after_the_turn_is_met():
+    """Codex r3 P1-1: 1 mm in, found by ``judged``."""
+    way = arc(kappa=-0.36)
+    corner = max(1.56 * np.sin(y) + 0.4 * np.cos(y) + p for _, p, y in way)
+    x = next(px + 1.56 * np.cos(y) - 0.4 * np.sin(y) for px, p, y in way
+             if 1.56 * np.sin(y) + 0.4 * np.cos(y) + p == corner)
+    other = OtherPallet("P9", x + 0.3 - 0.002, corner + 0.4 - 0.001, 0.0, 0.6, 0.8)
+    assert run(meets_steps(way, LOADED, (other,)))[0] == "P9"

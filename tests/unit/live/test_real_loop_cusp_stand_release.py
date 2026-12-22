@@ -124,7 +124,7 @@ def test_a_pallet_the_lidar_passes_over_is_checked_along_the_next_leg(monkeypatc
     assert asked and r.core.state["cusp_releases"][0]["why"] == why
 
 
-@pytest.mark.parametrize("dy, replans", [(0.004, 0), (0.02, 1)])
+@pytest.mark.parametrize("dy, replans", [(0.001, 0), (0.009, 1)])
 def test_a_pose_corrected_before_the_next_leg_starts_is_a_replan(monkeypatch, dy, replans):
     """Codex r2 P1: the leg was checked from where the stand was measured, so that place has to hold until it starts."""
     r, done = cusp_run(monkeypatch)
