@@ -46,6 +46,7 @@ URL_PREFIX = "/api/v1/site_map/"
 OCCUPIED = 65  # slam_map.OCCUPIED: /map values >= 65 are walls
 # grey, alpha per cell class: unknown transparent, free faint, occupied strong (drawn under the scan and the truck)
 PIXEL_UNKNOWN, PIXEL_FREE, PIXEL_OCCUPIED = (0, 0), (150, 70), (225, 235)
+PIXEL_ERASED = (225, 170)  # every other cell of a place the build erased something from (drive to a spot): dotted
 
 
 class SiteMapRefused(ValueError):
@@ -82,14 +83,16 @@ def _chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
 
-def encode_png(data: np.ndarray) -> bytes:
+def encode_png(data: np.ndarray, erased: np.ndarray | None = None) -> bytes:
     """``data``: the bundle grid (int8, rows = y, -1 unknown, 0-100 occupancy). An 8-bit grey+alpha PNG whose top row
-    is the highest y (the page draws it with y up, as ``gridimage.js``)."""
+    is the highest y (the page draws it with y up, as ``gridimage.js``). ``erased``: the cells drawn dotted."""
     d = np.asarray(data)
     h, w = d.shape
     px = np.empty((h, w, 2), np.uint8)
     px[...] = PIXEL_UNKNOWN
     px[(d >= 0) & (d < OCCUPIED)] = PIXEL_FREE
+    if erased is not None:
+        px[np.asarray(erased, bool) & (np.add.outer(np.arange(h), np.arange(w)) % 2 == 0)] = PIXEL_ERASED
     px[d >= OCCUPIED] = PIXEL_OCCUPIED
     rows = px[::-1].reshape(h, w * 2)
     raw = np.hstack([np.zeros((h, 1), np.uint8), rows]).tobytes()  # filter type 0 on every row
@@ -226,18 +229,26 @@ def _pose3(v) -> tuple:
     return tuple(float(x) for x in v)
 
 
-def _site_map(map_id, data, origin, res, *, registration_id, start_pose, label, source) -> SiteMap:
+def _site_map(map_id, data, origin, res, *, registration_id, start_pose, label, source, erased=None) -> SiteMap:
     h, w = data.shape
     return SiteMap(map_id=map_id, registration_id=registration_id, start_pose=_pose3(start_pose),
                    origin_m=(origin[0], origin[1]), resolution_m=res, width=int(w), height=int(h),
-                   png=encode_png(data), label=label, source=source)
+                   png=encode_png(data, erased), label=label, source=source)
 
 
-def load_check(folder, start_pose) -> SiteMap:
-    """A bundle named for a format/display check (``--map-bundle`` / ``--map-start``): not the site's map."""
+def load_check(folder, start_pose, drive_map=None) -> SiteMap:
+    """A bundle named for a format/display check (``--map-bundle`` / ``--map-start``): not the site's map.
+    ``drive_map``: the drive_map/1 file it came from (drive to a spot), whose erased places are drawn."""
     map_id, data, origin, res = read_bundle(folder)
+    erased = None
+    if drive_map is not None:
+        from forklift_core.survey.drive_map_file import drive_area
+
+        meta = json.loads(Path(drive_map).read_text(encoding="utf-8"))
+        if meta.get("map_id") == map_id:
+            erased = drive_area(meta, drive_map, data, origin, res)[1]
     return _site_map(map_id, data, origin, res, registration_id=None, start_pose=start_pose, label=LABEL_CHECK,
-                     source="check")
+                     source="check", erased=erased)
 
 
 def load_site(bundle_root) -> SiteMap:
@@ -365,12 +376,13 @@ CHILD_TIMEOUT_S = 120.0
 REPO = Path(__file__).resolve().parents[1]
 
 
-def child_argv(*, vehicle, bundle_root=None, check_folder=None, check_start=None) -> list:
+def child_argv(*, vehicle, bundle_root=None, check_folder=None, check_start=None, drive_map=None) -> list:
     """The child's arguments, each ``--name=value`` in one word: a start like ``-1.75,0,0`` is never read as an option
     (Codex impl r4 P2-1)."""
     argv = [f"--vehicle={vehicle}"]
     if check_folder is not None:
-        return argv + [f"--check={check_folder}", "--start=" + ",".join(repr(float(v)) for v in check_start)]
+        return argv + [f"--check={check_folder}", "--start=" + ",".join(repr(float(v)) for v in check_start),
+                       *([] if drive_map is None else [f"--drive-map={drive_map}"])]
     return argv + [f"--site={bundle_root}"]
 
 
@@ -459,10 +471,11 @@ def main(argv=None) -> int:
     ap.add_argument("--site")
     ap.add_argument("--check")
     ap.add_argument("--start")
+    ap.add_argument("--drive-map")
     args = ap.parse_args(argv)
     try:
         if args.check is not None:
-            site = load_check(args.check, [float(v) for v in str(args.start).split(",")])
+            site = load_check(args.check, [float(v) for v in str(args.start).split(",")], args.drive_map)
         else:
             site = load_site(args.site)
         offset = rear_offset_from(args.vehicle)

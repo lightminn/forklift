@@ -417,3 +417,11 @@ test("the card says how long the way is, and how short without the heading asked
   assert.ok(lines({ length_m: 3.5, free_m: null }).includes("길 3.50 m"));
   assert.ok(!lines({}).some((l) => l.startsWith("길 "))); // an older client
 });
+
+test("a map with erased places says what the dots are, before a drive and where no way was found", () => {
+  const dots = (c) => c.lines.some((l) => l.startsWith("점으로 채운 자리"));
+  assert.ok(dots(gotoCard(view({ erased: 40 }), { hasLease: true })));
+  assert.ok(dots(gotoCard(view({ erased: 40, goal: goal(), snap: snap({ pose: null, reason: "no_path" }) }), { hasLease: true, sent: "g1" })));
+  assert.ok(!dots(gotoCard(view({ erased: 0 }), { hasLease: true })));
+  assert.ok(!dots(gotoCard(view(), { hasLease: true }))); // an older bridge
+});

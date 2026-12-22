@@ -69,6 +69,39 @@ def test_the_png_is_grey_alpha_with_the_top_row_the_highest_y():
     assert tuple(px[1, 1]) == sm.PIXEL_UNKNOWN and px[1, 1, 1] == 0  # unknown is transparent
 
 
+def test_a_place_the_build_erased_is_dotted_and_a_wall_stays_a_wall():
+    data = np.zeros((4, 4), np.int8)
+    data[0, 0] = 100
+    gone = np.zeros((4, 4), bool)
+    gone[:2, :2] = True
+    px = sm.decode_png(sm.encode_png(data, gone))[::-1]
+    assert tuple(px[0, 0]) == sm.PIXEL_OCCUPIED and tuple(px[1, 1]) == sm.PIXEL_ERASED
+    assert tuple(px[0, 1]) == tuple(px[1, 0]) == tuple(px[3, 3]) == sm.PIXEL_FREE
+
+
+def test_the_drive_map_s_erased_places_reach_the_page_and_the_client(tmp_path):
+    """Drive to a spot (docs/plans/2026-12-22-drive-area-whole-map.md): the loader child's PNG and the goto client's
+    map are of the same file."""
+    sys.path.insert(0, str(REPO / "tests/unit/survey"))
+    import drive_map_fixture as fx
+    import goto_drive as gd
+
+    from forklift_core.survey import drive_map_file as dmf
+
+    map_id = _bundle(tmp_path / "room_s1b1", np.zeros((160, 240), np.int8), (-3.0, -4.0, 0.0))
+    folder = fx.make_build(tmp_path, rep=fx.report(map_id), bundle=False, erased=[[(120, 0), (121, 0)]])
+    path = tmp_path / dmf.FILE
+    dmf.write_drive_map(dmf.judge_build(folder, 1, sm.read_bundle), path)
+    dmap, _seeds, meta = gd.load_drive_map(path, REAR)
+    assert dmap.zone == pytest.approx((-3.0, 9.0, -4.0, 4.0)) and meta["zone"] == fx.ZONE
+    assert dmap.erased.any() and dmap.erased[80, 180]
+    site = sm.load_in_child(sm.child_argv(vehicle=REPO / "config/vehicles/dls08_measured.yaml",
+                                          check_folder=tmp_path / "room_s1b1", check_start=fx.START, drive_map=path))
+    px = sm.decode_png(site.png)[::-1]
+    dotted = (px == sm.PIXEL_ERASED).all(axis=2)
+    assert dotted.any() and not (dotted & ~dmap.erased).any()
+
+
 # ---------------------------------------------------------------------------------------------------- bundle
 def test_a_check_bundle_loads_with_its_label_start_and_declaration(tmp_path):
     map_id = _bundle(tmp_path / "b")

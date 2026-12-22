@@ -13,6 +13,9 @@ against that report each time it is read.
 - ``report_problem(meta, path)``: the file's report still the bytes it names, and its map id, zone and start the
   report's (a file with a widened zone, or bound to another build, is refused -- the build may have erased obstacles
   outside the zone it was made for).
+- ``drive_area(meta, path, data, origin, res)``: where the truck may be sent on that map: all of it, the cells the
+  build erased outside the survey zone named (docs/plans/2026-12-22-drive-area-whole-map.md). The file is unchanged:
+  its zone stays the report's, and what was erased is read from the build's own ``mask.json``, bound by the report.
 """
 
 from __future__ import annotations
@@ -25,8 +28,14 @@ import re
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 FORMAT = "drive_map/1"
 FILE = "drive_map.json"
+
+
+MASK_KIND = "survey_mask/1"  # tools/real_survey_erase.py's
+AREA_ZONE_ONLY = "drive_area_zone_only"  # the warning: what the build erased is not known, the survey zone it is
 
 
 def _finite_list(v, n: int) -> bool:
@@ -76,7 +85,61 @@ def judge_build(folder, k: int, read_bundle) -> dict:
         start = None
     out.update(zone=zone, start_pose=start, end_pose=_end_pose(folder, k, report),
                refusals=refusals, warnings=list(warnings), drivable=not refusals)
+    if not refusals and _erased_xy(report_path, report) is None:
+        out["warnings"].append({"what": AREA_ZONE_ONLY, "source": "drive_map"})
     return out
+
+
+def _erased_xy(report_path: Path, report: dict):
+    """``((n, 2) cell centres in the map's frame, the cell size)`` of what the build erased -- the mask's dilated
+    cells, all of whose beams the final mapping dropped -- or None when the report binds no readable mask."""
+    m = re.fullmatch(r"site_survey_b([0-9]+)\.json", report_path.name)
+    if m is None:
+        return None
+    k = int(m.group(1))
+    try:
+        raw = (report_path.parent / f"b{k}" / "mask.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != report["erase"]["evidence"]["mask_sha256"]:
+            return None
+        mask = json.loads(raw.decode("utf-8"))
+        res = float(mask["res"])
+        if mask["kind"] != MASK_KIND or mask["build"] != k or not 0.0 < res < 1.0:
+            return None
+        cells = [np.asarray(c, dtype=np.int64).reshape(-1, 2) for c in mask["dilated"].values()]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return None
+    return (np.concatenate(cells) if cells else np.zeros((0, 2), np.int64)) * res, res
+
+
+def drive_area(meta: dict, path, data, origin, res: float) -> tuple:
+    """``(zone, erased)`` for a DriveMap of the file's bundle grid: the whole grid and the (rows, cols) bool of its
+    cells an erased one overlaps, those with their centre in the survey zone left out (nothing is erased in it); the
+    survey zone and None when what was erased is not known."""
+    zone = tuple(float(v) for v in meta["zone"])
+    report_path = Path(str(meta.get("report") or ""))
+    if not report_path.is_absolute():
+        report_path = Path(path).resolve().parent / report_path
+    try:
+        raw = report_path.read_bytes()
+        report = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return zone, None
+    if hashlib.sha256(raw).hexdigest() != meta.get("report_sha256") or not isinstance(report, dict):
+        return zone, None
+    got = _erased_xy(report_path, report)
+    if got is None:
+        return zone, None
+    xy, side = got
+    h, w = np.asarray(data).shape
+    ox, oy, r = float(origin[0]), float(origin[1]), float(res)
+    erased = np.zeros((h, w), dtype=bool)
+    lo = np.floor((xy - side / 2 - (ox, oy)) / r + 1e-6).astype(np.int64)
+    hi = np.ceil((xy + side / 2 - (ox, oy)) / r - 1e-6).astype(np.int64)
+    for (c0, r0), (c1, r1) in zip(lo, hi, strict=True):
+        erased[max(r0, 0):max(r1, 0), max(c0, 0):max(c1, 0)] = True
+    cx, cy = ox + (np.arange(w) + 0.5) * r, oy + (np.arange(h) + 0.5) * r
+    erased[np.ix_((cy >= zone[2]) & (cy <= zone[3]), (cx >= zone[0]) & (cx <= zone[1]))] = False
+    return (ox, ox + w * r, oy, oy + h * r), erased
 
 
 def _end_pose(folder: Path, k: int, report: dict):

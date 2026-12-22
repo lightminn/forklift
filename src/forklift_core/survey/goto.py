@@ -42,14 +42,16 @@ SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at
 @dataclass(frozen=True)
 class DriveMap:
     """A built survey map for driving: the bundle grid (int8, rows = y, -1 unknown, 0..100), its origin (x, y, yaw;
-    yaw 0) and cell size, and the survey zone (x0, x1, y0, y1) every path and goal stays inside (plan D8: the build
-    may erase outside it)."""
+    yaw 0) and cell size, and the zone (x0, x1, y0, y1) every path and goal stays inside. ``erased``: (rows, cols) bool
+    of the cells the build took something out of outside the survey zone (``drive_map_file.drive_area``): no path goes
+    there and the permit's survey fallback does not call them free; the match and the drawn walls do not know them."""
 
     data: np.ndarray
     origin: tuple
     resolution_m: float
     zone: tuple
     map_id: str = ""
+    erased: np.ndarray | None = None
 
     def __post_init__(self):
         d = np.array(self.data)  # its own, and closed: what is read from it once (the permit's sums) stays true
@@ -57,6 +59,12 @@ class DriveMap:
             raise ValueError("drive map: a 2-D grid")
         d.setflags(write=False)
         object.__setattr__(self, "data", d)
+        if self.erased is not None:
+            e = np.array(self.erased, dtype=bool)
+            if e.shape != d.shape:
+                raise ValueError("drive map: the erased cells are not the grid's")
+            e.setflags(write=False)
+            object.__setattr__(self, "erased", e)
         if abs(float(self.origin[2])) > 1e-9:
             raise ValueError("drive map: a rotated grid origin is not supported")
         x0, x1, y0, y1 = (float(v) for v in self.zone)
@@ -70,11 +78,13 @@ class DriveMap:
         return np.column_stack((self.origin[0] + (cols + 0.5) * r, self.origin[1] + (rows + 0.5) * r))
 
     def grid(self) -> OccupancyGrid:
-        """The planner's cells: walls, unknown and everything outside the zone blocked (plan D4: the planner's own
-        OccupancyGrid takes nothing it is not told as occupied)."""
+        """The planner's cells: walls, unknown, erased and everything outside the zone blocked (plan D4: the planner's
+        own OccupancyGrid takes nothing it is not told as occupied)."""
         d = np.asarray(self.data)
         r = float(self.resolution_m)
         blocked = (d >= OCCUPIED_MIN) | (d < 0)
+        if self.erased is not None:
+            blocked |= self.erased
         h, w = d.shape
         cx = self.origin[0] + (np.arange(w) + 0.5) * r
         cy = self.origin[1] + (np.arange(h) + 0.5) * r

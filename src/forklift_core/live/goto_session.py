@@ -95,9 +95,10 @@ class Goal:
 
 
 class GotoSession:
-    def __init__(self, *, map_id: str, zone, child_token: str) -> None:
+    def __init__(self, *, map_id: str, zone, child_token: str, erased: int = 0) -> None:
         self.map_id = str(map_id)
         self.zone = [float(v) for v in zone]
+        self.erased = int(erased)  # how many of the map's cells no path goes through as something was erased there
         self._token = str(child_token)
         self.child: str | None = None  # the client id the token was last seen from
         self.child_conn: str | None = None  # ... and its connection (a new connection of that id must show the token)
@@ -349,7 +350,7 @@ class GotoSession:
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
         g = self.goal
         child = self.child is not None if arbiter is None else self.child_here(arbiter)
-        return {"map_id": self.map_id, "zone": self.zone, "child": child,
+        return {"map_id": self.map_id, "zone": self.zone, "erased": self.erased, "child": child,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw,
                                                  "confirmed": g.confirmed, "handed": g.handed},

@@ -290,18 +290,28 @@ def read_drive_map(path) -> dict:
     return {**meta, "bundle": str(folder), "zone": [float(v) for v in zone], **poses}
 
 
-def load_drive_map(path, rear_offset_m: float):
-    """(DriveMap, seeds, meta): the bundle read and checked against the map id, the seeds as rear-axle poses (the
-    survey's start, then its end)."""
+def drive_map_of(meta: dict, path):
+    """The DriveMap of a ``read_drive_map`` result: the bundle read and checked against the map id, the whole map to
+    drive on with what the build erased (``drive_map_file.drive_area``)."""
     import teleop_site_map
 
-    from forklift_core.localization.start_reloc import rear_from_base
+    from forklift_core.survey.drive_map_file import drive_area
     from forklift_core.survey.goto import DriveMap
 
-    meta = read_drive_map(path)
     map_id, data, origin, res = teleop_site_map.read_bundle(meta["bundle"], meta["map_id"])
+    zone, erased = drive_area(meta, path, data, origin, res)
+    return DriveMap(data, tuple(origin), float(res), zone, map_id, erased)
+
+
+def load_drive_map(path, rear_offset_m: float):
+    """(DriveMap, seeds, meta): the map (``drive_map_of``), the seeds as rear-axle poses (the survey's start, then its
+    end)."""
+    from forklift_core.localization.start_reloc import rear_from_base
+
+    meta = read_drive_map(path)
+    dmap = drive_map_of(meta, path)
     seeds = [(k.split("_")[0], rear_from_base(meta[k], rear_offset_m)) for k in ("start_pose", "end_pose") if k in meta]
-    return DriveMap(data, tuple(origin), float(res), tuple(meta["zone"]), map_id), seeds, meta
+    return dmap, seeds, meta
 
 
 class GotoClient:
