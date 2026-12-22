@@ -1295,7 +1295,7 @@ def test_a_leg_held_by_something_in_its_way_is_planned_round_after_a_few_seconds
     c = _early_client(monkeypatch)
     rec = _go(c, 0.8)
     assert c.legs[:2] == [1, -1] and rec["legs"][0]["end"] == "stalled" and rec["legs"][0]["blocked_way"]
-    assert 0.4 <= c.stood[0] <= 1.5
+    assert 0.5 <= c.stood[0] <= 1.5  # the whole of BLOCKED_STALL_S, not a part of it
 
 
 def test_with_no_way_round_a_leg_waits_as_long_as_before(monkeypatch):
@@ -1322,7 +1322,7 @@ def test_a_backing_leg_held_by_something_in_its_way_is_planned_round_as_soon(mon
     c = _early_client(monkeypatch, first=-1)
     rec = _go(c, 0.8)
     assert c.legs == [-1, 1] and rec["legs"][0]["blocked_way"][3] == -1 and rec["end"] == "arrived"
-    assert 0.4 <= c.stood[0] <= 1.5
+    assert 0.5 <= c.stood[0] <= 1.5  # the whole of BLOCKED_STALL_S, not a part of it
 
 
 def test_a_leg_that_creeps_on_under_the_permit_is_not_standing(monkeypatch):
