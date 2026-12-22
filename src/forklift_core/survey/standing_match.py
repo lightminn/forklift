@@ -126,6 +126,10 @@ class StandingMatcher:
         _, first = np.unique(keys, axis=0, return_index=True)
         return points[np.sort(first)]
 
+    def look_points(self, scans) -> np.ndarray:
+        """A look's points as the match takes them: the rear-axle frame, thinned."""
+        return self._thin(self.rear_points(scans))
+
     def _add(self, points: np.ndarray) -> None:
         keys = np.floor(points / self.cfg.thin_m).astype(np.int64)
         keep = []
@@ -214,7 +218,7 @@ class StandingMatcher:
         return res
 
     def _look(self, believed_rear: tuple, scans, driven_m: float) -> LookMatch:
-        live = self._thin(self.rear_points(scans))
+        live = self.look_points(scans)
         believed = tuple(float(v) for v in believed_rear)
         if not len(self.reference):
             if len(live) < 10:

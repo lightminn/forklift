@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from forklift_core.localization.slam_map import dilated
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
 from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
 from forklift_core.planning.hybrid_astar import (
@@ -33,6 +34,8 @@ SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
 AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
+SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
+SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
 # exhausts itself (a goal 1 mm inside it took 18,944 expansions, 20 s, and no path)
 
@@ -185,13 +188,31 @@ def _arrival_heading(field: np.ndarray, dmap: DriveMap, x: float, y: float) -> f
     return math.atan2(j - best[1], i - best[0])
 
 
+def easy_heading(start: tuple, x: float, y: float, k_max: float) -> float | None:
+    """The heading the truck reaches (x, y) with in one go: along the circle that leaves its own heading, reversing to a
+    spot behind it. None: that circle is tighter than ``k_max`` (the spot lies inside the tightest one, beside it)."""
+    c, s = math.cos(start[2]), math.sin(start[2])
+    dx, dy = c * (x - start[0]) + s * (y - start[1]), c * (y - start[1]) - s * (x - start[0])
+    d2 = dx * dx + dy * dy
+    if d2 < 1e-12 or 2.0 * abs(dy) > k_max * d2:
+        return None
+    return start[2] + math.remainder(2.0 * math.atan2(dy, dx), 2.0 * math.pi)  # reversing: the small turn
+
+
+def gear_changes(plan) -> int:
+    d = [v for v in getattr(plan, "directions", ()) if v]
+    return sum(a != b for a, b in zip(d, d[1:]))
+
+
 def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
               yaw: float | None, *, clearance_m: float | None = None, back_m: float = 0.0, budget_s: float = SNAP_BUDGET_S,
               plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
     """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
     unknown and the zone's edge, SNAP_EXTRA_M more) and a path reaches it, else the nearest such pose along rings of
     SNAP_STEP_M out to SNAP_MAX_M. A dragged heading is kept exactly; a plain click (``yaw`` None) tries the heading
-    the free-space route arrives with, its reverse, the truck's own, then 8 directions. Candidates are ordered by
+    the truck gets there with in one go (``easy_heading``), the one the free-space route arrives with, its reverse, the
+    truck's own, then 8 directions; a path found that changes gears is held against up to SNAP_COMPARE - 1 more
+    headings and the shortest wins, a gear change counted as SNAP_GEAR_M. Candidates are ordered by
     moved distance plus a quarter of that route's length; the planner runs on them in that order (at most ``max_plans``, all sharing
     ``budget_s``) and the first path wins. ``back_m``: a spot also has this much way straight back free (a truck that
     puts a pallet down there leaves it backwards). Running out of time is "timeout", never "no path"; a spot no free-space
@@ -226,7 +247,9 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                 heads = [float(yaw)]
             else:
                 arr = _arrival_heading(field, dmap, x, y) if math.isfinite(d) else None
-                heads = ([arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [
+                easy = easy_heading(start, x, y, planner.curvature_limit_inv_m)
+                heads = ([easy] if easy is not None else []) + (
+                    [arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [
                     k * math.pi / 4 for k in range(8)]
             for k, h in enumerate(heads):
                 if stands(x, y, h):
@@ -239,9 +262,12 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     # a block loses to one beside the way (moved + REACH_WEIGHT x route), then the heading's rank
     cands.sort(key=lambda c: (round(c[0] * SNAP_STEP_M + REACH_WEIGHT * c[1], 3), c[2]))
     tried, timed_out, any_timeout, done = 0, False, False, []
+    best, best_cost, best_ring = None, math.inf, None
     for ring, _, _, pose in cands:
-        if tried >= max_plans:
+        if tried >= (max_plans if best is None else min(max_plans, SNAP_COMPARE)):
             break
+        if best is not None and ring != best_ring:
+            continue  # as far from the click, not nearer nor farther; the rings come mixed (the route weighs too)
         # one plan per neighbourhood: a pose the search could not close on has neighbours it cannot either (three
         # poses 0.1 m apart east of a block each spent the whole budget)
         if any(math.hypot(pose[0] - p[0], pose[1] - p[1]) < SNAP_SPACING_M
@@ -257,13 +283,22 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                    deadline=min(deadline, now + SNAP_TRY_S))
         if res.success:
             moved = math.hypot(pose[0] - cx, pose[1] - cy)
-            return Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M,
-                        tried=tried)
+            gears = gear_changes(res) if yaw is None else 0
+            cost = float(getattr(res, "length_m", 0.0)) + SNAP_GEAR_M * gears
+            if cost < best_cost:
+                best_cost, best_ring = cost, ring
+                best = Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M)
+            if gears == 0:
+                break
+            continue
         if res.status == "timeout":
             any_timeout = True  # a candidate the search did not close on in its share: not "no path" (P2-17)
             if clock() >= deadline:
                 timed_out = True
                 break
+    if best is not None:
+        best.tried = tried
+        return best
     if timed_out or any_timeout or (tried and clock() >= deadline):
         return Snap(None, 0.0, "timeout", tried=tried)
     return Snap(None, 0.0, "no_path" if any_spot else "no_spot", tried=tried)
@@ -321,20 +356,24 @@ def fits_at(res) -> tuple | None:
     return None
 
 
-def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> Localized:
+def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True, barred=None) -> Localized:
     """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
     the rear axle); the first accepted is committed and named, and the others are tried too: one that fits somewhere
     else (``fits_at``) is a rival (Codex impl r2 P1-1: two alike places both held, and the first was taken for the
     truth). None held:
     nothing committed -- the operator places the truck on the map (or moves it to the start) and it is tried again.
-    ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8)."""
+    ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8).
+    ``barred(rear)``: a place the operator said the truck is not at; tried, never held nor a rival."""
     tried, held, fits, rivals = [], None, [], []
     for name, pose in seeds:
         res = matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False)
         tried.append((name, res))
+        at = fits_at(res)
+        if at is None or (barred is not None and barred(at)):
+            continue
         if held is None and res.status == "accepted":
             held = (name, res)
-        elif (at := fits_at(res)) is not None:
+        else:
             fits.append(at)
     if held is None:
         return Localized(None, None, tried)
@@ -344,6 +383,74 @@ def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> 
     if commit:
         matcher.commit(held[1])
     return Localized(held[0], held[1], tried, rivals)
+
+
+# The operator's press where the truck stands (plan D8): a finger on a 10 m map and a heading dragged by eye.
+SHOWN_M, SHOWN_RAD = 1.0, math.radians(25.0)
+SHOWN_STEP_M, SHOWN_STEP_RAD = 0.10, math.radians(2.0)  # the matcher draws in from 0.3 m
+SHOWN_SEEDS = 4  # the matcher takes this many of the best places
+SHOWN_POINTS = 300  # of the look's points, enough to rank the places
+SHOWN_SHARE = 0.6  # a place scoring under this share of the best is no candidate
+SHOWN_AS_GOOD = 0.9  # an accepted match with this share of the best one's inliers fits as well
+SHOWN_PATH_M = 1.0  # the matcher's bound round a seed, as after this much path: 0.25 m, 4 deg
+
+
+def seeds_round(dmap: DriveMap, points, shown: tuple) -> list:
+    """Rear poses round the place the operator showed (within SHOWN_M / SHOWN_RAD), best first, for the matcher: how
+    much of the look's ``points`` ((n, 2), rear-axle frame) lies on the map's walls, a wall's own cells before their
+    neighbours', and one pose per 0.3 m / 6 deg. numpy alone (the Jetson has no scipy)."""
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    walls = np.asarray(dmap.data) >= OCCUPIED_MIN
+    if len(pts) < 10 or not walls.any():
+        return []
+    pts = pts[np.linspace(0, len(pts) - 1, min(SHOWN_POINTS, len(pts))).astype(int)]
+    field_ = np.pad((walls * 1.0 + dilated(walls, 1) + dilated(walls, 2)) / 3.0, 1)  # the rim: off the map, no wall
+    k = int(round(SHOWN_M / SHOWN_STEP_M))
+    off = np.arange(-k, k + 1) * SHOWN_STEP_M
+    gx, gy = np.meshgrid(off, off, indexing="ij")
+    disc = np.hypot(gx, gy) <= SHOWN_M + 1e-9
+    xs, ys = float(shown[0]) + gx[disc], float(shown[1]) + gy[disc]
+    n = int(SHOWN_RAD / SHOWN_STEP_RAD)
+    poses, scores = [], []
+    for yaw in float(shown[2]) + np.arange(-n, n + 1) * SHOWN_STEP_RAD:
+        c, s = math.cos(yaw), math.sin(yaw)
+        cols = np.floor((xs[:, None] + c * pts[:, 0] - s * pts[:, 1] - dmap.origin[0]) / dmap.resolution_m) + 1
+        rows = np.floor((ys[:, None] + s * pts[:, 0] + c * pts[:, 1] - dmap.origin[1]) / dmap.resolution_m) + 1
+        cols = np.clip(cols, 0, field_.shape[1] - 1).astype(np.int64)
+        rows = np.clip(rows, 0, field_.shape[0] - 1).astype(np.int64)
+        scores.append(field_[rows, cols].mean(1))
+        poses.append(np.column_stack((xs, ys, np.full(len(xs), yaw))))
+    score, pose, out = np.concatenate(scores), np.concatenate(poses), []
+    best = float(score.max())
+    for i in np.argsort(-score, kind="stable"):
+        if best <= 0.0 or score[i] < SHOWN_SHARE * best or len(out) == SHOWN_SEEDS:
+            break
+        p = tuple(float(v) for v in pose[i])
+        if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 0.3 or abs(p[2] - q[2]) > math.radians(6.0) for q in out):
+            out.append(p)
+    return out
+
+
+def localize_shown(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: float, barred=None) -> Localized:
+    """``localize`` round the place the operator showed; nothing committed. The matcher's bound is taken round each
+    seed, not over the path driven since the last accepted look: the operator's word replaces that belief. The seeds
+    lie all round the truck, so of the accepted matches the one most points fit is held, and a rival is another that
+    fits about as well (SHOWN_AS_GOOD): one that slid along a wall fits a part of the points, and would draw a second
+    truck 0.4 m beside the first for the operator to choose from. ``barred(rear)``: a place the operator said the
+    truck is not at gives way to any other that fits; alone it is held, for the caller to say so."""
+    tried = [("shown", matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False))
+             for p in seeds_round(dmap, matcher.look_points(scans), shown)]
+    held = sorted((r for _name, r in tried if r.status == "accepted"), key=lambda r: -r.stats["inlier_fraction"])
+    if not held:
+        return Localized(None, None, tried)
+    if barred is not None:
+        held = [r for r in held if not barred(r.rear)] or held
+    best, rivals = held[0], []
+    for r in held[1:]:
+        if (r.stats["inlier_fraction"] >= SHOWN_AS_GOOD * best.stats["inlier_fraction"]
+                and not any(same_place(r.rear, p) for p in [best.rear, *rivals])):
+            rivals.append(tuple(float(v) for v in r.rear))
+    return Localized("shown", replace(best, driven_m=float(driven_m)), tried, rivals)
 
 
 def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:

@@ -479,6 +479,62 @@ def test_an_older_look_after_a_newer_one_is_not_taken():
     assert w.ask(-1)[0] > 0.0
 
 
+def moving(p, look="m1"):
+    return {**fix(p, look), "moving": True}
+
+
+def test_a_fix_matched_on_the_way_keeps_what_a_wheel_lost_after_its_scan():
+    """Review of the live-fix plan, 2026-12-22: the scan is some tenths of a second old when its answer comes. A wheel
+    that fell short before it is in the match, one that fell short after it is not."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    start(w)
+    w.dstep(1, speed=0.05, duty=(400, 400))
+    lame(w, 0.0, 0.05, 6)
+    at_scan, before = moving(p), max(p._short)
+    lame(w, 0.0, 0.05, 6)
+    both = max(p._short)
+    assert before > 0.003 and both > before + 0.003
+    p.put_fix(at_scan)
+    assert max(p._short) == pytest.approx(both - before) and p._short_top == pytest.approx(both - before)
+    p.put_fix(fix(p, "L2"))  # a standing look: all of it
+    assert max(p._short) == 0.0
+
+
+def test_what_a_wheel_lost_after_the_scan_is_summed_anew_not_subtracted():
+    """Codex r2 P1-2: 20 mm at the scan, 0 between, 18 mm at the answer: 18 mm, not 0."""
+    w = goto_world()
+    p = w.permit
+    at_scan = moving(p)
+    t = at_scan["stamp_s"]
+    p._short_log.clear()
+    p._short_log.extend([(t, [0.020, 0.0]), (t + 0.1, [-0.025, 0.0]), (t + 0.2, [0.018, 0.0]), (t + 0.3, [-0.004, 0.0])])
+    p._short, p._short_top = [0.014, 0.0], 0.020
+    p.put_fix(at_scan)
+    assert p._short == pytest.approx([0.014, 0.0]) and p._short_top == pytest.approx(0.018)
+    p.put_fix({**at_scan, "look_id": "m2", "stamp_s": t + 0.25})  # the next one, over the same log
+    assert p._short == [0.0, 0.0] and p._short_top == 0.0
+
+
+def test_an_older_match_on_the_way_is_as_if_it_had_not_come():
+    w = goto_world()
+    old = moving(w.permit)
+    w.step(10)
+    new = fix(w.permit, "L2")
+    w.permit.put_fix(new)
+    w.permit.put_fix(old)
+    assert w.permit.fb_corr is new and w.permit.fallback_view()["off"] is None
+
+
+def test_the_map_walls_move_with_a_match_on_the_way():
+    w = shown_world(walls=[(3.0, 3.1, -3.0, 3.0)])
+    before = w.permit.fb_snap
+    w.permit.put_fix({**moving(w.permit), "corr": [0.5, 0.0, 0.0]})
+    assert w.permit.fallback_view()["off"] is None and w.permit.fb_snap is not before
+    assert not np.array_equal(w.permit.fb_snap.state, before.state)
+
+
 OFF = pf.FallbackConfig(**{**CFG.__dict__, "enabled": False})
 
 

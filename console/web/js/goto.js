@@ -4,10 +4,17 @@
 // [이동] sends goto_set, a snap moved farther than 0.5 m asks a second press, and once the bridge says the truck may be
 // handed over the page gives its lease to the goto client (lease_release handoff "goto") and keeps sending goto_watch
 // every 0.25 s until the goal ends. [취소] is a STOP. After the end the page takes the lease back.
+// Where the truck is (D8): when a look did not find it, a press at its place dragged to its front (goto_place) says so;
+// when a look fits more than one place, each is drawn and a press on one chooses it.
 import { screenToWorld } from "./mapview.js";
 
 export const WATCH_MS = 250; // plan D5: the pressing page's keep-alive; the bridge stops after 1 s without it
 export const STATE_LATE_MS = 1000; // plan D9: a state older than this turns the connection chip red
+export const CHOICE_PX = 14; // a press on a drawn place's outline, or this near it, chooses it
+export const TRUCK = { front: 1.29, rear: 0.17, half: 0.36 }; // the goto footprint about the rear axle, m (goto_drive.py)
+export const MIDDLE_M = (TRUCK.front - TRUCK.rear) / 2; // the outline's middle, ahead of the rear axle
+// a drawn place's number, [ahead of the rear axle, to its left], m: the first of these not taken by another number
+const NUMBER_M = [[0.9, 0], [0.2, 0], [0.9, 0.25], [0.9, -0.25], [0.2, 0.25], [0.2, -0.25]];
 const DRAG_PX = 12; // a shorter drag is a plain click: no heading asked
 
 export const gotoOf = (state) => (state?.goto && typeof state.goto === "object" ? state.goto : null);
@@ -34,6 +41,105 @@ function dragYaw(down, up) {
   return drag ? Math.atan2(-(up.y - down.y), up.x - down.x) : null;
 }
 
+// The client found the truck away from where the operator showed it (GotoSession.disputed): it can be shown again.
+const disputed = (g) => {
+  const look = g?.localize?.status === "accepted" ? g.localize.look : null;
+  return Boolean(look && look.status === "accepted" && look.place_id && !look.held_shown);
+};
+// What is drawn as the truck's place is the operator's to deny ("none-right"): several places, or a disputed one.
+export const placeDeniable = (g) => g?.localize?.candidates?.length > 1 || disputed(g);
+
+// What a press on the map says about the truck's own place (D8): "choose" one of the places its look fits, "show"
+// where it stands (a look did not find it, or what is drawn is not right -- noneRight), or null: nothing asked.
+export function placeMode(g, { noneRight = false } = {}) {
+  if (!g || g.goal?.handed) return null;
+  const loc = g.localize ?? null;
+  if (noneRight && placeDeniable(g)) return "show";
+  if (loc?.candidates?.length > 1) return "choose";
+  return loc && loc.status !== "accepted" && loc.look && loc.look.status !== "accepted" ? "show" : null;
+}
+
+// The truck's rear pose [x, y, yaw] from a press on its middle dragged to its front; null without a drag.
+export function placeFromGesture(view, w, h, down, up) {
+  const p = pickFromGesture(view, w, h, down, up);
+  return p && p.yaw !== null ? [p.xy[0] - MIDDLE_M * Math.cos(p.yaw), p.xy[1] - MIDDLE_M * Math.sin(p.yaw), p.yaw] : null;
+}
+
+// Where each drawn place's number stands, map frame: inside its outline, 0.3 m from the ones before it, else as far
+// from them as it goes.
+export function placeNumbers(candidates) {
+  const out = [];
+  for (const [x, y, yaw] of candidates ?? []) {
+    const at = NUMBER_M.map(([a, b]) => [x + a * Math.cos(yaw) - b * Math.sin(yaw), y + a * Math.sin(yaw) + b * Math.cos(yaw)]);
+    const room = at.map((p) => Math.min(...out.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1]))));
+    const free = room.findIndex((d) => d > 0.3);
+    out.push(at[free >= 0 ? free : room.indexOf(Math.max(...room))]);
+  }
+  return out;
+}
+
+// The candidate under a press (its index), or null; under several, the one whose number is nearest.
+export function candidateHit(view, w, h, candidates, at) {
+  if (!view?.fitted) return null;
+  const [x, y] = screenToWorld(view, w, h, at.x, at.y);
+  const grow = CHOICE_PX / view.scale;
+  const numbers = placeNumbers(candidates);
+  let best = null;
+  (candidates ?? []).forEach(([px, py, yaw], i) => {
+    const [dx, dy] = [x - px, y - py];
+    const along = dx * Math.cos(yaw) + dy * Math.sin(yaw) - MIDDLE_M;
+    const aside = dy * Math.cos(yaw) - dx * Math.sin(yaw);
+    if (Math.abs(along) > MIDDLE_M + TRUCK.rear + grow || Math.abs(aside) > TRUCK.half + grow) return;
+    const d = Math.hypot(x - numbers[i][0], y - numbers[i][1]);
+    if (best === null || d < best.d) best = { i, d };
+  });
+  return best ? best.i : null;
+}
+
+// Why the last look found nothing (goto_drive.py's look: its own status, else the match's reason), in words.
+const LOOK_TEXT = {
+  no_scans: "라이다 스캔을 받지 못했습니다",
+  no_mount: "라이다 설치 위치를 아직 받지 못했습니다",
+  too_few_points: "보이는 벽이 너무 적습니다",
+  no_overlap: "스캔이 지도의 벽과 겹치지 않습니다",
+  few_inliers: "스캔이 지도의 벽과 맞지 않습니다",
+  large_residual: "스캔이 지도의 벽과 어긋납니다",
+  degenerate: "벽이 한쪽 방향뿐이라 위치가 정해지지 않습니다",
+  not_converged: "맞춤이 한 자리로 모이지 않습니다",
+  wide_cycle: "맞춤이 한 자리로 모이지 않습니다",
+  not_unique: "맞춤이 한 자리로 모이지 않습니다",
+  ambiguous: "가까이에 비슷하게 맞는 자리가 또 있습니다",
+  bound: "찾아본 범위 끝에서 맞아 믿을 수 없습니다",
+  moved: "맞추는 동안 차가 움직였습니다",
+  not_chosen: "차가 있지 않다고 한 자리에만 맞습니다",
+};
+const SHOW_HINT = "지도에서 차가 있는 자리(차 한가운데)를 누른 채 차 앞쪽으로 끌어 주세요";
+export const lookText = (look) => LOOK_TEXT[look?.status === "refused" ? look.reason : look?.status] ?? "스캔이 지도와 맞지 않습니다";
+
+// The top line and the lines about the truck's own place; null: nothing to say.
+function placeWords(g, { noneRight, askedGo }) {
+  const mode = placeMode(g, { noneRight });
+  const loc = g.localize ?? null;
+  const look = loc?.look ?? null;
+  const place = g.place ?? null;
+  if (place && !place.choose && look?.place_id !== place.place_id) {
+    return { top: "알려준 자리에서 위치를 맞추는 중입니다 · 차를 세워 두세요" };
+  }
+  if (!mode) {
+    if (loc?.status !== "accepted" || !look || !look.place_id || !Number.isFinite(look.moved_m)) return null;
+    if (!look.held_shown) return { warning: "알려준 자리가 아닌 곳에서 위치가 잡혔습니다 · 지도에 그려진 차 자리가 맞는지 보세요" };
+    return { lines: [`알려준 자리에서 ${fmtM(look.moved_m)} 떨어진 곳으로 위치를 잡았습니다`] };
+  }
+  if (mode === "choose") {
+    const n = loc.candidates.length;
+    if (place?.choose) return { top: "고른 자리로 위치를 맞추는 중입니다" };
+    return { top: `${askedGo ? "아직 출발하지 않았습니다 · " : ""}지도에 맞는 자리가 ${n}곳입니다 · 차가 실제로 있는 자리를 누르세요` };
+  }
+  if (loc.status === "accepted") return { top: SHOW_HINT }; // the truck is not where it is drawn
+  const where = place && look?.place_id === place.place_id ? "알려준 자리에서도 " : "";
+  return { top: `${where}위치를 찾지 못했습니다(${lookText(look)}) · ${SHOW_HINT}` };
+}
+
 // What a code from the bridge or the goto client means, in words (the top line).
 export const REASON_TEXT = {
   // the client's localization (goto_localize)
@@ -49,17 +155,36 @@ export const REASON_TEXT = {
   // the drive's end
   lost: "가는 중 위치를 잃었습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
   no_belief: "위치 추정이 끊겼습니다 · 차를 세워 다시 맞춘 뒤 새로 [이동]",
-  teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다",
-  arm_refused: "차가 무장을 받지 않았습니다",
+  teleop_refused: "차가 원격 운전 모드로 들어가지 않았습니다 · 정지 상태면 재무장한 뒤 다시 [이동]",
+  arm_refused: "차가 무장을 받지 않았습니다 · 위쪽의 무장 대기 이유를 확인하고 다시 [이동]",
   fix_not_sent: "차에 위치 맞춤 결과를 전하지 못해 멈췄습니다 · 다시 [이동]을 눌러 보세요",
   goal_missed: "목표에 섰다가 다시 확인한 위치가 세 번 모두 목표와 달라 멈췄습니다 · 남은 거리를 확인하세요",
   place_ambiguous: "지도에 비슷한 자리가 또 있어 도착인지 확인하지 못했습니다 · 차가 선 자리를 직접 확인하세요",
-  left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다",
-  goto_watch_lost: "이 화면의 감시 신호가 끊겨 멈췄습니다",
-  goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다",
+  left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다 · 다시 가려면 [이동]",
+  goto_watch_lost: "[이동]을 누른 화면의 감시 신호가 끊겨 멈췄습니다 · 그 화면을 앞에 띄우고 재무장한 뒤 다시 [이동]",
+  place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 다시 [이동]",
+  // a leg's end (goto_drive.py, survey_tour.py's TourDriver)
+  stalled: "한동안 나아가지 못해 멈췄습니다 · 차 앞뒤를 막은 것이 있으면 치우고 다시 [이동]",
+  way_blocked: "길이 막혀 갈 길을 못 찾았습니다 · 막은 것을 치우거나 다른 곳을 찍어 다시 [이동]",
+  steer_timeout: "조향이 목표 각도까지 돌지 않았습니다 · 바퀴가 걸렸는지 보고 다시 [이동]",
+  stop_timeout: "방향을 바꾸려는데 차가 멈춘 것으로 확인되지 않았습니다 · 차가 선 뒤 다시 [이동]",
+  not_standing: "차가 멈춘 것으로 확인되지 않아 끝냈습니다 · 차가 선 뒤 다시 [이동]",
+  state_stale: "차량 상태가 끊겨 멈췄습니다 · 연결을 확인하고 다시 [이동]",
+  feedback_missing: "속도나 조향 측정이 오지 않아 멈췄습니다 · 센서 표시를 확인하고 다시 [이동]",
+  disarmed: "가는 중 무장이 풀렸고 다시 걸리지 않았습니다 · 위쪽의 정지 이유를 확인하고 다시 [이동]",
+  teleop_not_entered: "차가 원격 운전 모드로 들어가지 않았습니다 · 재무장한 뒤 다시 [이동]",
+  tracker_failed: "계획한 길에서 벗어나 멈췄습니다 · 다시 [이동]을 누르면 선 자리에서 새로 계획합니다",
+  goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다 · 재무장한 뒤 다시 [이동]",
   goto_client_gone: "이동 클라이언트가 끊겨 넘기지 못했습니다 · 콘솔을 다시 시작하세요",
 };
-export const reasonText = (code) => (code ? REASON_TEXT[code] ?? String(code) : null);
+export const reasonText = (code) => (code ? REASON_TEXT[code] ?? REASON_TEXT[String(code).split(":")[0]]
+  ?? `모르는 이유로 멈춰 있습니다(${code}) · 차와 주변을 확인하세요` : null);
+// Why a goal ended: the client's own codes, else the bridge's stop in its words (stop_why.py); what to do about that
+// one (a fault to clear, an e-stop to release, a re-arm) is the top line's to say.
+export const endText = (ended) => (!ended?.reason ? null
+  : ended.why && !REASON_TEXT[ended.reason] ? `${ended.why} · 화면 맨 위의 정지 안내대로 한 뒤 다시 [이동]` : reasonText(ended.reason));
+// ends after which the truck's place is looked for anew
+const LOST_ENDS = ["lost", "no_belief", "not_standing", "state_stale", "encoders_restarted"];
 export const WARNING_TEXT = {
   steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
   steer_estimate: "조향이 측정한 범위를 넘었습니다 · 여기서는 추정한 값으로 달립니다",
@@ -74,7 +199,8 @@ const fmtM = (m) => (m >= 1 ? `${m.toFixed(2)} m` : `${Math.round(m * 100)} cm`)
 // The card: visible, the chip, the top line (why it stopped or cannot go), the lines, the buttons.
 // sent: the goal_id this page set (null: none); pick: the spot picked on the map ({xy, yaw}) or null; marking: map
 // presses mark a pallet now, so the card does not ask for a spot.
-export function gotoCard(g, { hasLease = false, pick = null, sent = null, pending = false, marking = false } = {}) {
+// noneRight: the operator said the truck is not where it is drawn; askedGo: [이동] pressed before the truck's place was.
+export function gotoCard(g, { hasLease = false, pick = null, sent = null, pending = false, marking = false, noneRight = false, askedGo = false } = {}) {
   if (!g) return { visible: false };
   const goal = g.goal ?? null;
   const loc = g.localize ?? null;
@@ -84,6 +210,8 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   let warning = null;
   let chip = ["", "대기"];
   const mine = Boolean(goal && sent && goal.goal_id === sent);
+  const mode = placeMode(g, { noneRight });
+  const place = placeWords(g, { noneRight, askedGo });
   const ended = g.ended ?? null;
   if (!goal) {
     if (ended) {
@@ -92,30 +220,58 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
       chip = [end === "arrived" ? (short ? "warn" : "ok") : "crit", short ? "약속 안에 도착" : END_TEXT[end] ?? String(end)];
       if (short) warning = WARNING_TEXT.short;
       if (end === "arrived") lines.push(Number.isFinite(ended.error_m) ? `도착 · 위치 추정으로 ${fmtM(ended.error_m)} 남음` : "도착");
-      else top = reasonText(ended.reason) ?? END_TEXT[end] ?? String(end);
+      else top = endText(ended) ?? END_TEXT[end] ?? String(end);
+      if (g.ready && LOST_ENDS.includes(ended.reason)) { // looked for again since, and found
+        chip = ["ok", "위치 다시 잡힘"];
+        lines.push(`지난 이동: ${top}`);
+        top = null;
+      }
     }
     // the wheels first: until both MTs turned once no speed is measured and the truck cannot be seen standing
     if (g.wheels_ok === false) top ??= reasonText("wheels_unobserved");
+    else if (place?.top) {
+      // the last goal's end keeps its chip; what is asked of the operator now is the top line
+      if (top) lines.push(top);
+      top = place.top;
+      if (!ended) chip = ["warn", mode === "choose" ? "차 자리 고르기" : "차 위치 모름"];
+    }
     else if (!loc || loc.status !== "accepted") top ??= reasonText(loc?.reason ?? "not_localized");
     else if (loc.in_zone !== true) top ??= reasonText("out_of_zone");
+    if (place?.lines) lines.push(...place.lines);
+    warning ??= place?.warning ?? null;
     if (g.ready) {
       if (!ended) chip = ["ok", "위치 잡힘"];
-      if (pick) lines.push("찍은 곳으로 갈 수 있으면 [이동]");
+      const again = ended && ended.end !== "arrived";
+      if (pick) lines.push(again ? `찍은 곳이 남아 있습니다 · 다시 가려면 [이동]${marking ? "" : ", 바꾸려면 지도에서 다른 곳을 누르세요"}` : "찍은 곳으로 갈 수 있으면 [이동]");
       else if (!marking) lines.push("지도에서 갈 곳을 누르세요 · 끌면 도착 방향");
     }
-    buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
+    // undecided: the press is taken and answered with what is missing
+    buttons.push({ kind: "go", label: "이동", enabled: Boolean(((g.ready && mode !== "show") || mode === "choose") && pick && hasLease && !pending) });
+    if (placeDeniable(g)) {
+      const [say, back] = loc.candidates?.length > 1 ? ["표시된 곳에 없음", "표시된 자리 다시 보기"] : ["차 위치 다시 알려주기", "잡힌 위치 그대로"];
+      buttons.push({ kind: "none-right", label: noneRight ? back : say, enabled: Boolean(hasLease && !pending) });
+    }
     if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
     if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
     return { visible: true, chip, top, lines, buttons, warning };
   }
   const snap = g.snap && g.snap.goal_id === goal.goal_id ? g.snap : null;
   const st = g.status ?? null;
-  if (goal.handed) {
+  if (snap?.pose && Number.isFinite(snap.length_m)) {
+    lines.push(`길 ${fmtM(snap.length_m)}${Number.isFinite(snap.free_m) ? ` · 방향 없이 가면 ${fmtM(snap.free_m)}(끌지 않고 누르기)` : ""}`);
+  }
+  if (place?.top) {
+    chip = ["warn", mode === "choose" ? "차 자리 고르기" : "차 위치 모름"];
+    top = place.top;
+  } else if (goal.handed) {
     chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
     if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
-    // a standing truck starts one way only when the other way is open for a little too: say which side is in the way
-    if (g.held) top = `${g.held.side === "behind" ? "뒤쪽" : "앞쪽"}이 막혀 출발하지 못하고 있습니다 · ${g.held.blocked === "occupied" ? "장애물" : "비었는지 모르는 칸"}`;
+    // the way it wants to go does not open from where it stands; too near to back off by itself (Codex 2026-12-22)
+    if (g.held) {
+      const what = g.held.blocked === "occupied" ? "장애물이 너무 가깝습니다" : "차 옆에 비었는지 모르는 칸이 있습니다";
+      top = `${g.held.side === "behind" ? "뒤로" : "앞으로"} 출발하지 못하고 있습니다 · ${what} · 계속 서 있으면 [취소] 뒤 원격조종으로 조금 떼어 놓으세요`;
+    }
     // plan (a): cells beside the truck with no fresh scan evidence, judged on the survey map instead
     const fb = g.permit_fallback ?? null;
     if (fb?.unseen_blocks === false) {
@@ -174,6 +330,12 @@ export function pickOpen(g) {
   return !goal.handed && Boolean(snap) && !snap.pose;
 }
 
+// The spot of a goal this page sent that ended short of it, to be picked again: last {goalId, pick} or null.
+export function pickAgain(g, last) {
+  const ended = g?.ended ?? null;
+  return !g?.goal && last && ended?.goal_id === last.goalId && ended.end !== "arrived" ? last.pick : null;
+}
+
 // A picked spot is good only for the session and map it was picked on (Codex E r2 P1-3): {epoch, mapId} now.
 export function pickValid(pick, { epoch = null, mapId = null, mapShown = false } = {}) {
   return Boolean(pick && mapShown && pick.epoch === epoch && pick.mapId === mapId && mapId !== null);
@@ -188,18 +350,24 @@ export function gotoPose(g) {
   const ok = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
   if (goal?.handed && st && st.goal_id === goal.goal_id && ok(st.pose)) return st.pose;
   const loc = g?.localize ?? null;
+  if (loc?.candidates?.length > 1) return null; // each place is drawn, none as the truck's
   return loc?.status === "accepted" && ok(loc.pose) ? loc.pose : null;
 }
 
 // What to draw: the picked spot, the goal and its snapped pose (both when moved), the path, the remaining distance.
-export function gotoDrawing(g, pick) {
+// candidates: the places the look fits; shown: the rear pose the operator is showing, or showed and is not answered yet.
+export function gotoDrawing(g, pick, { shown = null, noneRight = false } = {}) {
   if (!g) return null;
+  const loc = g.localize ?? null;
+  const place = g.place && !g.place.choose && loc?.status !== "accepted" ? g.place : null;
   const goal = g.goal ?? null;
   const snap = goal && g.snap?.goal_id === goal.goal_id ? g.snap : null;
   const st = goal?.handed ? g.status : null;
   const path = st?.path?.length > 1 ? st.path : snap?.path?.length > 1 ? snap.path : null;
   const target = snap?.pose ?? null;
   return {
+    candidates: placeMode(g, { noneRight }) === "choose" ? loc.candidates : [],
+    shown: shown ?? place?.pose ?? null,
     pick: pickOpen(g) ? pick : null,
     clicked: goal ? { xy: goal.goal, yaw: goal.yaw ?? null } : null,
     target,
