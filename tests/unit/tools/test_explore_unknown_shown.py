@@ -73,11 +73,122 @@ def test_an_obstacle_seen_once_stops_it_until_its_floor_is_seen_free():
     w = world([t.BOX_AHEAD], override=None)
     assert w.ask(1) == (0.0, "occupied")
     w.override = front_unseen
-    w.step(40)
+    w.step(100)
     assert w.ask(1) == (0.0, "occupied")
     w.boxes, w.override = [], None  # taken away, and its floor seen
     w.step(40)
     assert w.ask(1)[0] >= 0.13
+
+
+def test_the_floor_a_person_walked_over_is_given_back_once_looked_through():
+    # the far wall behind them returns nothing: their floor is never seen free, and it must not hold the truck for good
+    w = world([t.BOX_AHEAD])
+    assert w.ask(1) == (0.0, "occupied")
+    w.boxes = []
+    w.step(100)
+    assert w.ask(1) == (0.0, "occupied")
+    w.step(80)
+    assert w.ask(1)[0] >= 0.13
+
+
+def test_an_obstacle_hidden_by_a_nearer_one_is_not_looked_through():
+    from forklift_core.perception.seen_obstacles import SeenObstacles
+
+    snap = world([(2.0, 2.3, -0.2, 0.2)]).permit.snapshot
+    empty = np.zeros_like(snap.state)
+    from dataclasses import replace
+
+    angles = np.linspace(-np.pi, np.pi, 720, endpoint=False)
+    from forklift_core.perception.obstacle_grid import ObstacleScan
+
+    def look(stamp, ranges, hit=False):
+        return ObstacleScan(stamp, "s", (0.0, 0.0, 0.0), (0.21, 0.0, 0.0), angles, np.full(720, ranges),
+                            np.full(720, hit))
+
+    for ranges, hit, gone in ((np.nan, False, True), (0.5, False, False), (np.nan, True, False), (5.0, False, True)):
+        seen = SeenObstacles()
+        first = seen.take(1, snap, look(0.0, np.nan))
+        assert first.any()
+        for k in range(1, 45):
+            kept = seen.take(1, replace(snap, state=empty), look(0.1 * k, ranges, hit))
+        assert kept.any() != gone, (ranges, hit)
+
+
+def test_a_kept_obstacle_stays_where_it_is_while_the_truck_drives_on():
+    # Codex's drive: the box's returns drop out and the truck goes on: it stops before the box, the grid's window
+    # having moved on with it
+    w = world([(1.8, 2.1, -0.3, 0.3)], override=None)
+    assert w.ask(1)[0] > 0.0
+    w.override = front_unseen
+    for _ in range(12):
+        w.step(10, speed=0.1)
+        if w.ask(1)[0] == 0.0:
+            break
+    assert w.ask(1) == (0.0, "occupied") and 0.05 < w.pose_x < 0.3
+
+
+class Held(t.bs.InlineLayer):
+    """A worker that runs what it was handed when the test says so, as the thread does after a long refresh."""
+
+    def __init__(self):
+        super().__init__()
+        self.jobs = []
+
+    def submit(self, job):
+        self.jobs.append(job)
+
+    def run(self):
+        jobs, self.jobs = self.jobs, []
+        self._result = t.bs.run_jobs(jobs, self._seen)
+
+
+def test_an_obstacle_seen_just_before_the_hand_over_is_kept_though_its_grid_was_never_made():
+    held = Held()
+    w = t.World([], by_hand=True, worker=held)
+    w.step(35)
+    held.run()
+    w.boxes = [t.BOX_AHEAD]
+    w.step(5)  # its one scan waits at the worker
+    w.permit.set_explorer(True)
+    w.override = front_unseen
+    w.step(35)
+    assert w.ask(1)[0] == 0.0
+    held.run()
+    w.step(1, scans=False)
+    lim, why = w.ask(1)
+    assert lim < 0.06 and why == "occupied"  # one fresh scan's box: the few centimetres before it, no more
+
+
+def test_an_obstacle_in_a_backlogs_first_scan_is_kept():
+    # the worker was behind: the box is in the oldest of the scans it takes at once, too old for the last refresh
+    held = Held()
+    w = t.World([], by_hand=True, worker=held)
+    w.permit.set_explorer(True)
+    w.step(35)
+    held.run()
+    w.step(-((w.host - t.T0) // (20 * t.MS)) % 5)
+    held.jobs.clear()
+    w.boxes = [t.BOX_AHEAD]
+    w.step(5)
+    w.override = front_unseen
+    w.step(25)
+    held.run()
+    w.step(1, scans=False)
+    assert w.permit.snapshot.scans_used < 6 and not (w.permit.snapshot.state[t_cell(w, 1.7, 0.0)] == OCCUPIED)
+    assert w.ask(1) == (0.0, "occupied")
+
+
+def t_cell(w, x, y):
+    s = w.permit.snapshot
+    return int((x - s.origin_x_m) // s.resolution_m), int((y - s.origin_y_m) // s.resolution_m)
+
+
+def test_an_odometry_break_forgets_them():
+    w = world([t.BOX_AHEAD], override=None)
+    w.override = front_unseen
+    w.boot = 2  # another frame: nothing kept holds in it
+    w.step(45)
+    assert w.permit._odom_run >= 1 and w.ask(1)[1] != "occupied"
 
 
 def test_an_obstacle_seen_before_the_hand_over_is_kept_through_it():
