@@ -35,7 +35,7 @@ from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_st
 from forklift_core.live.output_book import Frame, OutputBook
 from forklift_core.live.real_assembly import freeze_submit, known_request
 from forklift_core.live.real_channels import send_boundary
-from forklift_core.live.real_teleop import counts_still, encoder_speed, real_auto_refusal
+from forklift_core.live.real_teleop import FromStand, counts_still, encoder_speed, real_auto_refusal
 from forklift_core.live import recovery_record as rrec
 from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.localization.slam_pose import SlamPoseTracker, compose, invert
@@ -539,6 +539,8 @@ class RealLoop:
         self.record = record or (lambda rec: None)
         self.book = OutputBook()
         self.samples: deque = deque(maxlen=SAMPLES_KEPT)
+        self.from_stand = FromStand(params)  # which way the wheels turned since the truck stood, for the core's permission
+        core.from_stand = self._from_stand
         self.odom_pose = (0.0, 0.0, 0.0)
         self.odom_travel = 0.0  # the raw odometry's path length (both directions), for the layer's verified distance
         self._travel_ticked = 0.0  # the path length the layer was last told about
@@ -3538,6 +3540,7 @@ class RealLoop:
         self._last_seen = (state.boot_id, state.mcu_time_us)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
+        self.from_stand.observe(state)
         if self.timed_lift is not None:
             self._timed_lift_on_state(state)
         if self.delay_bound is not None:
@@ -3599,6 +3602,7 @@ class RealLoop:
         else:
             self._odom_good = True
         self._axis_judge(state)  # 6a: the displacement first, on every STATE, before the book takes it
+        self._table_stand_seen(float(state.steering_rad))
         if self.closing and self.closing_confirmed_ns is None:
             # 6a-2b (design 10.5): judged on each STATE -- a later one of the same read must not hide it
             fresh = int(self.clock()) - int(rx_ns) <= int(self.host.cfg.state_max_age_s * 1e9)
@@ -6514,6 +6518,8 @@ class RealLoop:
             if (monitor_ is not None and cusp_st_ is not None and cusp_st_.get("kind") == "cusp"
                     and cusp_st_.get("outcome") is None):
                 monitor_.note_stand()  # docs/plans/2026-12-19-cusp-presteer.md 6: the stand is not a stall
+            if cusp_st_ is not None and "ledger" in cusp_st_ and cusp_st_["phase"] == ms.phase == "approach":
+                core.note_steer_stand(cusp_st_["since_s"], t)  # before ``follow`` reads its clocks (Codex 3a impl r1)
             if monitor_ is not None and hasattr(monitor_, "note_request"):
                 # PR-b 4+0 (Codex PR-b rounds 16-17): the stall window's input -- the confirmed applied speed (zero
                 # while this tick's obstacle side or a readiness wait holds) and the raw odometry travel
@@ -6667,8 +6673,9 @@ class RealLoop:
             # docs/plans/2026-12-11-real-blocked-escape.md section 8: an installed backoff prefix first stands (the stop
             # confirmed) and steers to its own curvature with the wheels at zero; the permission then asks its arc at
             # the steering the wheels hold
-            if getattr(core.options, "real_cusp_presteer", False):
+            if getattr(core.options, "real_cusp_presteer", False) or self._link_play() is not None:
                 # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg's first valid request judges it
+                # (with the measured play table by itself: docs/plans/2026-12-22-operating-link-play.md 3a)
                 self._cusp_presteer_judge(t, tracking, requested_speed, curvature,
                                           dwell_hold or safety_hold or cusp_hold)
             steer_ = self._backoff_steer(t, requested_speed, dwell_hold or safety_hold or cusp_hold)
@@ -6714,8 +6721,9 @@ class RealLoop:
             if (core.commands.mission_id != after_["mission"] or tr_now_ is None or tr_now_ is not after_["tracker"]
                     or int(tr_now_.leg_index) != after_["leg"]):
                 self._presteer_after = after_ = None
-        if (after_ is not None and self._axis is not None and requested_speed != 0.0 and not obstacle_hold
-                and not dwell_hold and not plan_wait_ and not paused_ and self._presteer_would_trip(curvature)):
+        if (after_ is not None and self._link_play() is None and self._axis is not None and requested_speed != 0.0
+                and not obstacle_hold and not dwell_hold and not plan_wait_ and not paused_
+                and self._presteer_would_trip(curvature)):
             # docs/plans/2026-12-19-cusp-presteer.md 4 (Codex r7-r8 P1): a leg the stage steered, back from a wait whose
             # axis watch is on (before or after its first move: the steering may still be on its way) -- the permission
             # allowed the move, so this tick's frame is the hand-over (wheels 0 at the held steering) that ends the
@@ -7350,6 +7358,8 @@ class RealLoop:
                 core.cusp_presteer_end(t, stale_)
             core.backoff_steer = None  # another path, phase or mission: the stage is not its
             return None
+        if "ledger" in st:
+            return self._table_stand(t, st, requested_speed, held)
         q = self._measured_steering()
         target_q = self.kin.cfg.steering.angle(float(st["kappa_inv_m"]))
         play = getattr(self.kin, "play", None)
@@ -7422,6 +7432,95 @@ class RealLoop:
                                 elapsed_s=float(elapsed))
         return "steer", float(st["kappa_inv_m"])
 
+    # docs/plans/2026-12-22-operating-link-play.md 3a: the standing steer with the measured play table
+    TABLE_STAND_RAD = math.radians(6.0)  # the motor farther than this from its target at a start: stand and steer first
+    TABLE_STILL_S = 3.0  # steering DRIVEs written this long ...
+    TABLE_STILL_RAD = math.radians(0.5)  # ... without the motor turning more than this: it does not turn any more
+    TABLE_ROLLED_M = 0.01  # the wheels rolled: a stand after it has its own time
+
+    def _motor_error(self, curvature: float) -> float | None:
+        """How far the motor is from where the table sends it for ``curvature``; None without a reading or a target."""
+        play, q = self._link_play(), self._measured_steering()
+        target_q = self.kin.cfg.steering.angle(float(curvature))
+        if target_q is None or q is None or not play.valid(float(q)):
+            return None
+        return float(play.motor_target(float(target_q), float(q))) - float(q)
+
+    def _stand_ledger(self, key, tracker) -> dict:
+        """What this leg stood and steered since the wheels last rolled; ``at``: where its
+        last stand to steer ended (None: not yet)."""
+        led, now_ = getattr(self, "_stand_led", None), self.odom_pose
+        at = None if led is None else led["at"]
+        if led is None or led["key"] != key or led["tracker"] is not tracker \
+                or (at is not None and math.hypot(now_[0] - at[0], now_[1] - at[1]) > self.TABLE_ROLLED_M):
+            led = self._stand_led = {"key": key, "tracker": tracker, "at": None, "used_s": 0.0, "over": False}
+        return led
+
+    def _table_judge(self, t: float, key, tracker, curvature: float) -> None:
+        """A valid request with no stage in the slot: the motor over ``TABLE_STAND_RAD`` from its target installs one, on
+        the leg's first request (the stage confirms the stop itself) or from a confirmed stand -- never between the first
+        moving DRIVE and its proof, nor after a limit until the wheels have rolled."""
+        core, first_ = self.core, key not in self._cusp_judged
+        self._cusp_judged[key] = tracker
+        led, fd = self._stand_ledger(key, tracker), self._first_drive
+        left_s = float(core.CUSP_PRESTEER_MAX_S) - led["used_s"]
+        if (led["over"] or left_s <= 0.0 or not (first_ or self.play_standing())
+                or (fd is not None and not fd["proven"] and fd["mission_id"] == core.commands.mission_id)):
+            return
+        err = self._motor_error(curvature)
+        if err is None or abs(err) <= self.TABLE_STAND_RAD:
+            return
+        core.backoff_steer = {"kind": "cusp", "phase": key[0], "tracker": id(tracker), "tracker_ref": tracker,
+                              "leg": key[2], "mission_id": core.commands.mission_id, "since_s": float(t),
+                              "kappa_inv_m": float(curvature), "max_s": left_s, "noted": [], "outcome": None,
+                              "done_rad": float(self.kin.creep_threshold_rad), "ledger": led, "asked_t": float(t),
+                              "seqs": deque(maxlen=8), "turned": deque(maxlen=round(self.TABLE_STILL_S / TICK_S))}
+        core.cusp_presteer_note(t, "install", error_rad=err, motor_rad=float(self._measured_steering()))
+
+    def _table_stand(self, t: float, st: dict, requested_speed: float, held: bool):
+        """The stage's tick: ``("stop", kappa)`` until the stop is confirmed, ``("steer", kappa)``, None once it is over
+        (the motor there at a request, the motor not turning any more, or its time) or while nothing is asked. No
+        hand-over: the wait's watch knows what the DRIVEs ask of the motor (2a)."""
+        core, kappa, led = self.core, float(st["kappa_inv_m"]), st["ledger"]
+        elapsed = float(core.commands.work_elapsed(st["since_s"], t))
+        err, turned = self._motor_error(kappa), st["turned"]
+        end = why = None
+        if elapsed > float(st["max_s"]):
+            end, why = "timeout", "time"
+        elif st["asked_t"] == float(t) and err is not None and abs(err) <= st["done_rad"]:
+            end = "steered"
+        elif len(turned) == turned.maxlen \
+                and max(x[1] for x in turned) - min(x[0] for x in turned) < self.TABLE_STILL_RAD:
+            end, why = "timeout", "motor_still"
+        if end is not None:
+            core.backoff_steer_note(t, end, error_rad=err, elapsed_s=elapsed, **({} if why is None else {"why": why}))
+            led["used_s"] += elapsed
+            led["over"] = end == "timeout"
+            led["at"] = self.odom_pose
+            if st["phase"] == "approach":
+                core.note_steer_stand(st["since_s"], t)
+            self._presteer_after = {"tracker": st["tracker_ref"], "leg": int(st["leg"]), "mission": st["mission_id"],
+                                    "stage_s": float(st["since_s"])}  # the record's: the leg's first move after it
+            core.backoff_steer = None
+            return None
+        if requested_speed == 0.0 or held:
+            return None
+        if err is None or self._measured_lift() is None or not self.play_standing():
+            return "stop", kappa
+        return "steer", kappa
+
+    def _table_stand_written(self, seq: int) -> None:
+        """A DRIVE went out: one of the stage's own steering ones notes where the motor is."""
+        st, q = self.core.backoff_steer, self._measured_steering()
+        if st is not None and int(seq) in st.get("seqs", ()) and q is not None and math.isfinite(q):
+            st["turned"].append((float(q), float(q)))
+
+    def _table_stand_seen(self, q: float) -> None:
+        """Every STATE's reading: what the motor did since the stage's last DRIVE."""
+        turned = (self.core.backoff_steer or {}).get("turned")
+        if turned and math.isfinite(q):
+            turned[-1] = (min(turned[-1][0], q), max(turned[-1][1], q))
+
     def _presteer_would_trip(self, curvature: float) -> bool:
         """Codex r9 P2: the steered leg's hand-over only where this tick's steering would move the wait's watch past
         half its tolerance (a short snapshot wait mid-drive keeps its steering and its roll-on as before)."""
@@ -7484,7 +7583,8 @@ class RealLoop:
         core = self.core
         phase = core.ms.phase
         tracker = core.trackers.get(phase)
-        if phase not in self.CUSP_PRESTEER_PHASES or tracker is None:
+        table_ = self._link_play() is not None  # 3a: the approach too, and at every start from a stand
+        if tracker is None or not (phase in self.CUSP_PRESTEER_PHASES or (table_ and phase == "approach")):
             return
         leg = int(tracker.leg_index)
         pre_ = getattr(self, "_pre_follow", None)  # Codex plan r3 P2-3: no leg switch inside this tick's follow
@@ -7507,8 +7607,16 @@ class RealLoop:
             if st.get("kind") != "cusp":
                 if st.get("tracker") == id(tracker):
                     self._cusp_judged[key] = tracker  # the blocked stage owns this leg's start (plan r1 P2-6)
+                    if table_:  # ... until the wheels have rolled
+                        self._stand_ledger(key, tracker).update(over=True, at=self.odom_pose)
             elif valid and st.get("outcome") is None:
                 st["kappa_inv_m"] = float(curvature)  # plan r1 P2-5: the target follows the tracker
+                if "ledger" in st:
+                    st["asked_t"] = float(t)
+            return
+        if table_:
+            if valid:
+                self._table_judge(t, key, tracker, curvature)
             return
         if not valid or key in self._cusp_judged:
             return
@@ -8387,6 +8495,17 @@ class RealLoop:
         after = [x for x in self.samples if x.state.mcu_time_us > since]
         return bool(self.speed.valid and after and counts_still(after, self.params))
 
+    def _from_stand(self, direction: int) -> bool:
+        """``MissionCore.from_stand``: ``FromStand`` for this tick's asked direction. It begins at the wheels' measured
+        stand (``_wheels_stand``) with no command in effect and no output that may still act."""
+        if not self.samples:
+            return False
+        state = self.core.state
+        commanded = float(state.get("command_speed", 0.0))
+        standing = commanded == 0.0 and not state.get("outstanding_motion") and self._wheels_stand()
+        return self.from_stand.ok(int(direction), newest=self.samples[-1].state, standing=standing,
+                                  arm_gen=int(self.samples[-1].state.arm_gen), commanded_mps=commanded)
+
     def _lift_back_tick(self, now_ns: int, t: float) -> bool:
         """After a resume, forks that sank go back to the height held before: True while the wheels still stand for it
         (a zero-wheel DRIVE at the core's own lift target). Not reached in the core's reach limit: told, and on."""
@@ -8637,6 +8756,8 @@ class RealLoop:
         pf_ = getattr(self, "_presteer_frame", None)
         if pf_ is not None and pf_[0] == int(now_ns):
             queued["presteer"] = {"leg": pf_[1], "step": pf_[2], "stage_s": pf_[3]}  # docs/plans/2026-12-19-cusp-presteer.md
+            if pf_[2] == "steer" and "seqs" in (self.core.backoff_steer or {}):
+                self.core.backoff_steer["seqs"].append(seq)
         af_ = getattr(self, "_presteer_after", None)
         if (af_ is not None and not af_.get("moved") and "presteer" not in queued and kind == "drive"
                 and float(speed) != 0.0):
@@ -9173,6 +9294,7 @@ class RealLoop:
                 if booked is not None and booked.kind == "drive":
                     self.waiting = None  # a normal DRIVE out: the wait is over
                     self._axis_drive(booked, self.steering_command)
+                    self._table_stand_written(booked.seq)
                 elif booked is not None and booked.kind in HOLDING_KINDS:
                     self._axis_start(booked)  # 6a: the axis watch over the holding span (design 2)
                 steer = self._steer_of.get(int(seq) & 0xFFFF)

@@ -3336,7 +3336,7 @@ class MissionCore:
                 self._blocked_seen_s = float(t)
                 if stopped_now and self._blocked_since_s is None:
                     self._blocked_since_s = float(t)
-        stalled_ = options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
+        stalled_ = options.grid_planning and acting and self.docking_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
         goes_on_ = ms.phase in REAL_PROGRESS_WARN_PHASES
         if self.real_transport_core() and ms.phase in ("approach", "insert"):
             # lead 2026-12-17: near the pallet a slow truck is warned and goes on; less than ``TRACKING_GOES_ON_M``
@@ -3864,7 +3864,7 @@ class MissionCore:
         the whole stretch since the last multiple is the end."""
         ms = self.ms
         limit = self.tracking_limit(t)
-        elapsed = self.commands.work_elapsed(ms.phase_started, t)
+        elapsed = self.docking_elapsed(ms.phase_started, t)
         docking_ = ms.phase in ("approach", "insert")
         if self.real_transport_core() and (docking_ or ms.phase in REAL_PROGRESS_WARN_PHASES):
             clock_ = (ms.phase, float(ms.phase_started))
@@ -3898,6 +3898,21 @@ class MissionCore:
     _blocked_since_s = None  # at rest before an occupied way since then, without a second's gap
     _near_trail = ()  # near the pallet, (when, way left from where the truck was) over the last minute of work time
 
+    steer_stands = ()  # [from, to] of the approach's standing steers (the real loop's, with the measured play table)
+
+    def note_steer_stand(self, since: float, t: float) -> None:
+        """The approach stands to steer since ``since``, until now: not counted by its own no-progress clocks."""
+        if self.steer_stands and self.steer_stands[-1][0] == float(since):
+            self.steer_stands[-1][1] = float(t)
+        else:
+            self.steer_stands = [*self.steer_stands, [float(since), float(t)]]
+
+    def docking_elapsed(self, since: float, now: float) -> float:
+        """``work_elapsed`` without the approach's standing steers inside that interval."""
+        return self.commands.work_elapsed(since, now) - sum(
+            self.commands.work_elapsed(max(a, since), min(b, now)) for a, b in self.steer_stands
+            if min(b, now) > max(a, since))
+
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last
         ``PROGRESS_LIMIT_S`` of work time (True while that much time is not noted yet)."""
@@ -3906,10 +3921,10 @@ class MissionCore:
             trail.append((float(t), float(here)))
         if not trail:
             return True
-        while len(trail) > 1 and self.commands.work_elapsed(trail[1][0], t) >= PROGRESS_LIMIT_S - 1e-6:
+        while len(trail) > 1 and self.docking_elapsed(trail[1][0], t) >= PROGRESS_LIMIT_S - 1e-6:
             trail.popleft()
         now_ = trail[-1][1] if here is None else float(here)
-        return self.commands.work_elapsed(trail[0][0], t) < PROGRESS_LIMIT_S - 1e-6 \
+        return self.docking_elapsed(trail[0][0], t) < PROGRESS_LIMIT_S - 1e-6 \
             or trail[0][1] - now_ >= TRACKING_GOES_ON_M - 1e-9
 
     def blocked_wait(self, t: float) -> dict | None:
@@ -9062,6 +9077,10 @@ class MissionCore:
     # transport plan PR-c1 C1 (e): the acting stretches whose requested direction is also asked at its possible motion
     MEASURED_ASK_PHASES = ("transport", "return_home", "extract", "withdraw")
 
+    # the real loop's word (direction) -> bool that the wheels' counts bear the asked way out since a measured stand
+    # (``real_teleop.FromStand``, PR #1078); None: no such word, both ways of a two-direction reading are asked
+    from_stand = None
+
     def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
                           measured_kw: dict | None = None, diag: bool = False):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
@@ -9076,7 +9095,11 @@ class MissionCore:
         caller's direction at ``cap_mps`` (asked none: every direction of that motion, at the largest of its speeds).
         Every motion direction other than the caller's is also checked at its own speed: one that does not allow it
         stops the truck as a hold, whatever the permission's activity (3rd P1) and whether or not it is also a driving
-        direction (6th P1); its reason is kept, or ``direction_unsure`` when the layer named none. ``unsure`` is more
+        direction (6th P1); its reason is kept, or ``direction_unsure`` when the layer named none. A two-direction
+        reading's opposite share is not asked while ``from_stand`` bears the caller's direction out: beside an obstacle
+        0.22-0.30 m ahead a truck told to back out never started. A command or output that way still is, and so is all of
+        it where the asked way is refused or its limit does not reach the output (there that hold is the only stop).
+        ``unsure`` is more
         than one possible direction (the motion's and the caller's) -- the pocket check answers one only."""
         if not self._real_vehicle():
             d_ = direction if direction is not None else speed.directions[0]
@@ -9088,6 +9111,10 @@ class MissionCore:
         trace = [] if (diag and self.real_transport_core()) else None
         ask = limit_fn if trace is None else self._traced_limit(limit_fn, trace)
         possible = set(motion) | ({direction} if direction is not None else set())
+        # told of every asked way, used or not: its track follows the direction driven (Codex round 2 P2: a reverse it was
+        # not told of counted as a forward start's rolling back and used up its allowance)
+        word_ = getattr(self, "from_stand", None)
+        stood_ = direction is not None and word_ is not None and bool(word_(direction))
         if direction is not None:
             # the asked direction at the larger of the request and what the loop's outputs may still do that way
             driving, cap = [direction], max(cap_mps, residual.get(direction, 0.0))
@@ -9119,6 +9146,12 @@ class MissionCore:
                 basis_ = ("measured", direction)
                 if trace is not None and len(trace) > n_:
                     decided_ = len(trace) - 1  # _motion_covered returns at its first uncovered question
+        # the asked way refused too: nothing would start, so its hold and reason stay as before
+        stood_ = (stood_ and not hold and allowed > 0.0 and len(speed.directions) == 2 and speed.bound_mps > 0.0
+                  and MissionCore._limit_applies(self, measured_kw))
+        if stood_:
+            acts_ = self._output_motion().get(-direction, 0.0)  # what a command or an output may still do that way
+            motion = {d_: (v_ if d_ == direction else acts_) for d_, v_ in motion.items() if d_ == direction or acts_ > 0.0}
         # a possible motion against the installed path, from the reading alone, held to its own stop arc (HIL
         # 2026-12-06) -- only where the permission acts on the request (Codex review P1: on a docking straight this
         # hold is the only stop); computed once, only when another direction is checked
@@ -9130,9 +9163,7 @@ class MissionCore:
                 # no layer, no leg or nothing asked (the watch, a zero request): no arc-only answer (Codex round 2)
                 # PR-c1 C1 (Codex PR-c round 5 P1-1): also where the possible motion is asked (``measured_kw``), acting or
                 # not -- a two-direction standing reading's opposite way must not stall the truck short of the end
-                acting_ = (direction is not None and getattr(self, "obstacle", None) is not None
-                           and self.ms.phase in self.trackers
-                           and (measured_kw is not None or bool(self.permission_acting()[0])))
+                acting_ = direction is not None and MissionCore._limit_applies(self, measured_kw)
                 asked_v_ = motion.get(direction, 0.0) if direction is not None else 0.0
                 if acting_ and asked_v_ > 0.0:
                     # the asked way's own stop arc covers what the truck may already do that way (Codex round 2 P1:
@@ -9155,9 +9186,15 @@ class MissionCore:
             self.state["limit_basis"] = basis_  # the real truck only (the simulation returned above)
         if trace is not None:
             self._limit_trace = {"questions": trace, "decided_by": decided_, "hold": bool(hold), "why": why,
-                                 "basis": list(basis_), "direction": direction, "motion": dict(motion),
+                                 "basis": list(basis_), "direction": direction, "motion": dict(motion), "from_stand": stood_,
                                  "residual": dict(residual)}
         return allowed, why, hold, driving, len(possible) > 1
+
+    def _limit_applies(self, measured_kw) -> bool:
+        """Whether the asked way's limit reaches the output: the permission acts on this phase's request, or the loop
+        caps the drive with it (``measured_kw``, the real transport core's stretches)."""
+        return (getattr(self, "obstacle", None) is not None and self.ms.phase in self.trackers
+                and (measured_kw is not None or bool(self.permission_acting()[0])))
 
     @staticmethod
     def _diag_value(v):
@@ -14011,7 +14048,7 @@ class MissionCore:
         self.stop_need, self.stop_replans_used, self.stop_replans_at = None, 0, []  # PR-b 4+0: per mission
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self.cusp_presteer_end(t, "mission_end")
-        self.backoff_steer = None
+        self.backoff_steer, self.steer_stands = None, ()
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()
