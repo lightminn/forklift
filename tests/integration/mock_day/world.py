@@ -3,7 +3,8 @@ the transport: the MCU model on a pty, the truck's true pose, the room, the pall
 
 The true pose is integrated from the model's own plant (``--axis-log``: wheel rates and steering at every 1 ms tick, the
 wheels' own angle when ``--steer-play`` or ``--steer-link`` is on), never from anything the robot computes. The LiDAR
-casts the room from that pose, each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
+casts the room from that pose (forklift_core.sensors.bench_lidar: where the truck has it, what the body hides, and with
+BENCH_LIDAR_VIEW=measured the share of beams that had no value on the truck day), each beam at its own time, and sends the scan adapter's own frames to the two sockets the scan service
 feeds (``scan.sock``: the driver's topic; ``scan_sdk.sock``: the patched driver's). The pallet is under the LiDAR's plane
 (z 1.05 m) and never in a scan; it goes with the forks while the lift is up with the forks in it.
 
@@ -47,6 +48,7 @@ from forklift_core.plant.real_vehicle import (  # noqa: E402
     advance_arc,
     load_real_vehicle,
 )
+from forklift_core.sensors import bench_lidar  # noqa: E402
 from forklift_core.sensors.lidar_cfg import load_lidar_config  # noqa: E402
 
 # the room of tests/integration/test_teleop_explore_handoff.py (walls at the zone's edge, two blocks), x0 x1 y0 y1
@@ -101,18 +103,6 @@ def boxes() -> np.ndarray:
     x0, x1, y0, y1 = ROOM
     return np.array([(x0 - WALL, x1 + WALL, y1, y1 + WALL), (x0 - WALL, x1 + WALL, y0 - WALL, y0),
                      (x1, x1 + WALL, y0, y1), (x0 - WALL, x0, y0, y1), *BLOCKS])
-
-
-def cast(ox, oy, heading, rects, rmax=12.0) -> np.ndarray:
-    """Each beam's range from its own origin and heading to the nearest box (inf: none within ``rmax``)."""
-    dx, dy = np.cos(heading)[:, None], np.sin(heading)[:, None]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        tx0, tx1 = (rects[:, 0] - ox[:, None]) / dx, (rects[:, 1] - ox[:, None]) / dx
-        ty0, ty1 = (rects[:, 2] - oy[:, None]) / dy, (rects[:, 3] - oy[:, None]) / dy
-    near = np.maximum(np.minimum(tx0, tx1), np.minimum(ty0, ty1))
-    far = np.minimum(np.maximum(tx0, tx1), np.maximum(ty0, ty1))
-    best = np.where((far >= near) & (near > 0), near, np.inf).min(axis=1)
-    return np.where(best <= rmax, best, np.inf)
 
 
 def fork_gap(rel) -> float | None:
@@ -275,7 +265,8 @@ class Lidar(threading.Thread):
         import test_real_run_operating as op
 
         self.truth, self.rects, self.halt = truth, boxes(), threading.Event()
-        self.mount = load_lidar_config(REPO / "config/real/lidar.yaml").mount
+        self.lidar = load_lidar_config(REPO / "config/real/lidar.yaml")
+        self.view = bench_lidar.bench_view()
         self.raw, self.sdk = (ra.DatagramSender(str(scan_dir / n)) for n in ("scan.sock", "scan_sdk.sock"))
         facts = op.SDK_FACTS
         self.run_id, self.start_id = op.RUN, secrets.token_hex(8)
@@ -301,11 +292,13 @@ class Lidar(threading.Thread):
     def _scan(self, first: int, span_ns: int) -> None:
         idx = np.arange(BEAMS)
         poses = self.truth.at(first + idx * SAMPLE_US * 1000)
-        mx, my, _mz, myaw = self.mount
+        mx, my, _mz, myaw = self.lidar.mount
         c, s = np.cos(poses[:, 2]), np.sin(poses[:, 2])
         ang = -math.pi + idx * (2 * math.pi / BEAMS)
-        r = cast(poses[:, 0] + mx * c - my * s, poses[:, 1] + mx * s + my * c, poses[:, 2] + myaw + ang, self.rects)
-        r = r + self.rng.normal(0.0, NOISE_M, BEAMS)
+        r = bench_lidar.cast(poses[:, 0] + mx * c - my * s, poses[:, 1] + mx * s + my * c, poses[:, 2] + myaw + ang,
+                             self.rects, bench_lidar.SEEN_TO_M if self.view == "measured" else 12.0)
+        # hidden or missed: NaN, the driver's word for a slot it has no sample of (+inf: a beam with no return)
+        r = bench_lidar.seen(ang, r + self.rng.normal(0.0, NOISE_M, BEAMS), self.lidar, self.view, self.rng)
         recv, pair = ra.clock_pair()
         msg = SimpleNamespace(
             ranges=r.astype(np.float32), intensities=[], angle_min=-math.pi, angle_increment=2 * math.pi / BEAMS,
@@ -318,7 +311,9 @@ class Lidar(threading.Thread):
         self.n += 1
         self.sdk.send(ra.make_frame(msg, scan_id=self.n, recv_mono_ns=recv, sys_minus_mono_ns=pair, gen=out["gen"],
                                     stamp_kind=out["stamp_kind"], sdk=out["sdk"]))
-        # the driver's own topic: stamped on the system clock before it fetched the scan
+        # the driver's own topic: stamped on the system clock before it fetched the scan, every empty slot +inf (upstream
+        # has one word for "no return" and "no sample"; the host's reader takes both as unknown)
+        msg.ranges = np.where(np.isfinite(r), r, np.inf).astype(np.float32)
         call = first + pair
         msg.header = SimpleNamespace(stamp=SimpleNamespace(sec=call // 10**9, nanosec=call % 10**9), frame_id="laser")
         self.raw.send(ra.make_frame(msg, scan_id=self.n, recv_mono_ns=recv, sys_minus_mono_ns=pair, gen=self.raw_gen,
