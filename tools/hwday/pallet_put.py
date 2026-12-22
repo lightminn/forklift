@@ -144,6 +144,7 @@ class Floor:
         self.est.set_height(height_m)
         self.landed, self.blind, self.last, self.since, self.at = False, False, None, None, 0.0
         self.untold_m = 0.0  # counted down while the current was not told: it may have been held all that way
+        self.stood = False  # a press ended with the current up, before it was told as held
         self.held_m = height_m  # the count where the current went up: the motor turns no more from there, the count does
 
     def close(self):
@@ -171,6 +172,7 @@ class Floor:
         self.top_ma = max(self.top_ma, ma if on else 0)
         whole = self.last is not None and self.last[0] == now[0] and 0 <= now[1] - self.last[1] <= self.lt.REPORT_GAP_US
         if self.since is not None and not on:
+            self.stood = True
             self.est.set_height(self.held_m)  # the press ended on a held motor: the forks did not go down since the current rose
         self.since = None if not on or ma < self.tl.HELD_MA else self.since if whole and self.since is not None else now[1]
         if self.since is None or self.since == now[1]:
@@ -234,8 +236,9 @@ async def lower(c, st, a):
                     cuts += 1
                     found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
                     why, drove = (found and s.press_cut(found[0], since, "down")) or (None, None)
+                    floor.read()  # to the press's end
                     c.put("press_cut", why=why, drove_s=drove, shown=c.cut)
-                    if why != "state_delay_over_budget" or cuts > 3:
+                    if why != "state_delay_over_budget" or cuts > 3 or floor.stood:  # stood: on the floor or on something, not told which
                         cut = c.press[2]
                         break
                     say(f"  상태가 늦어 브리지가 잠깐 끊음(보드 기록으로 {drove:.2f} s 내림) — 남은 시간을 이어 누릅니다")
