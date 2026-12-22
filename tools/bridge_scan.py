@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,7 +27,8 @@ import numpy as np
 from forklift_core.hostclock import mono_budget_s
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, Mode, wheel_count_delta
-from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
+from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, AgeErrorTable, ObstacleScan
+from forklift_core.perception.seen_obstacles import SeenObstacles
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
 from forklift_core.safety.teleop_drive import BundlePermit
@@ -94,6 +95,8 @@ class LayerJob:
     input_ns: int  # the cycle time they were handed over
     now_s: float  # the refresh's time (the cycle's, at the handover)
     pose: tuple  # the truck's pose then (the refresh's path ahead)
+    # a survey's: the odometry's run the poses are in, for the worker's memory of seen obstacles; None: none is kept
+    odom_run: int | None = None
 
 
 @dataclass(frozen=True)
@@ -106,24 +109,51 @@ class LayerResult:
     input_ns: int
     refresh_ms: float
     scans: int
+    kept: object = None  # a survey's: the cells of ``snapshot`` kept occupied (perception.seen_obstacles)
 
 
-def run_jobs(jobs) -> LayerResult | None:
-    """The newest generation's scans into its layer, in order, then one refresh (the synchronous path's own calls)."""
-    gen = jobs[-1].generation
-    mine = [j for j in jobs if j.generation == gen]
-    layer, last = mine[-1].layer, mine[-1]
+def run_jobs(jobs, seen=None) -> LayerResult | None:
+    """The newest generation's scans into its layer, in order, then one refresh (the synchronous path's own calls).
+    ``seen``: the worker's memory of a survey's obstacles. It takes every scan, whatever the generation, before the
+    layer forgets it: the ones an older layer still had (a hand-over's), and the first ones of a backlog longer than
+    the layer's memory, which the last refresh alone would drop unread."""
+    gen, run = jobs[-1].generation, jobs[-1].odom_run
+    seen = None if run is None else seen
     t0 = time.perf_counter()
     n = 0
-    for j in mine:
+    first, before = None, None  # the oldest scan no refresh has read yet; the last job put in
+
+    def refresh(job, now_s):
+        job.layer.refresh(now_s, (0.0, 0.0, 0.0), 0, current_pose=job.pose, path_ahead=np.array([job.pose]),
+                          loaded=False, direction=0)
+        return None if seen is None else seen.take(run, job.layer.snapshot)
+
+    def read_before(job):
+        """Refresh what is put in, at a time its layer still has it, when ``job``'s own refresh would come too late."""
+        nonlocal first
+        if seen is None or first is None:
+            return
+        last_s = first + job.layer.grid.config.occupied_max_age_s - 1e-6
+        if job.generation != before.generation or job.now_s > last_s:
+            refresh(before, min(before.now_s, last_s))
+            first = None
+
+    for j in jobs:
+        if j.generation != gen and (seen is None or j.odom_run != run):
+            continue
         for sc in j.scans:
-            layer.grid.add_scan(sc)
-            layer.last_scan_s[SENSOR] = float(sc.stamp_s)
-            n += 1
-    layer.refresh(last.now_s, (0.0, 0.0, 0.0), 0, current_pose=last.pose, path_ahead=np.array([last.pose]),
-                  loaded=False, direction=0)
-    return LayerResult(gen, layer.snapshot, dict(layer.last_scan_s), last.input_ns,
-                       (time.perf_counter() - t0) * 1e3, n)
+            read_before(j)
+            j.layer.grid.add_scan(sc)
+            j.layer.last_scan_s[SENSOR] = float(sc.stamp_s)
+            first, before = sc.stamp_s if first is None else first, j
+            if seen is not None:
+                seen.look(run, sc)
+            n += j.generation == gen
+    last = jobs[-1]
+    read_before(last)
+    kept = refresh(last, last.now_s)
+    return LayerResult(gen, last.layer.snapshot, dict(last.layer.last_scan_s), last.input_ns,
+                       (time.perf_counter() - t0) * 1e3, n, kept)
 
 
 class InlineLayer:
@@ -134,9 +164,10 @@ class InlineLayer:
 
     def __init__(self) -> None:
         self._result = None
+        self._seen = SeenObstacles()
 
     def submit(self, job: LayerJob) -> None:
-        self._result = run_jobs([job])
+        self._result = run_jobs([job], self._seen)
 
     def latest(self):
         return self._result
@@ -172,6 +203,7 @@ class LayerThread:
             self._wake.notify()
 
     def _run(self) -> None:
+        seen = SeenObstacles()
         while True:
             with self._wake:
                 while not self._jobs and not self._stop:
@@ -180,7 +212,7 @@ class LayerThread:
                     return
                 jobs, self._jobs = self._jobs, []
             try:
-                result = run_jobs(jobs)
+                result = run_jobs(jobs, seen)
             except Exception as exc:  # noqa: BLE001 -- the permit reads alive and closes (layer_worker_dead)
                 with self._wake:
                     self.error = f"{type(exc).__name__}: {exc}"
@@ -292,6 +324,14 @@ class ScanPermit:
         # a survey driven by hand: the grid is shown only there too, so a scan is placed at any speed or turn (else a
         # full-lock turn's refused scans end in sensor_silent and a stop); the command cap stays the table's
         self.place_any_motion = self.advisory_only or bool(by_hand)
+        # the autonomous survey's explorer drives (``set_explorer``): the permit is asked on what the LiDAR saw alone
+        self.explorer = False
+        self._hand_any_motion = self.place_any_motion
+        self._explorer_view: tuple = (None, None)  # (snapshot, its seen-only copy)
+        # the cells seen occupied, kept by the worker from the hand-driven part on (perception.seen_obstacles)
+        self._keep_seen = bool(by_hand)
+        self._kept = None  # its mask on the snapshot
+        self._odom_run = 0  # one up at every odometry break: another frame
         v_tab = min(self.v_max, V_TABLE_MPS)
         self.timing = {"dt_s": dt, "d_e_m": v_tab * dt, "d_psi_rad": v_tab * kappa * dt,
                        "v_max_mps": self.v_max, "v_table_mps": v_tab, "kappa_max_inv_m": kappa,
@@ -386,6 +426,7 @@ class ScanPermit:
         self.generation += 1
         # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
+        self._kept = None
         if hasattr(self, "_pending"):
             self._pending.clear()
             self._late = False
@@ -483,6 +524,7 @@ class ScanPermit:
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
+            self._odom_run += 1
             self._new_layer()
         t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
@@ -625,6 +667,33 @@ class ScanPermit:
             self.advisory_only, self.place_any_motion = self._policy_saved
             self._policy_saved = None
 
+    def set_explorer(self, on: bool) -> None:
+        """The autonomous survey's explorer takes (or gives back) the wheel (lead 2026-12-22, a person watching beside
+        the truck with STOP): what the LiDAR has not seen does not hold it -- far walls return nothing, and on the
+        truck that held it at 0 both ways at every standing place of 2026-12-21. A cell seen occupied stops it as
+        before, unseen floor before it or not, and it goes on doing so when its returns drop out, until its floor is
+        seen free or looked through for a while (perception.seen_obstacles: the layer itself forgets a cell 0.35 s after
+        its last beam); so does a silent scan. The hand-driven part's scans were placed at any motion: the layer starts
+        anew and nothing is driven on before a fresh scan; the obstacles seen in that part are kept through it."""
+        on = bool(on)
+        if on == self.explorer:
+            return
+        self.explorer = on
+        self._keep_seen = self._keep_seen or on
+        self.place_any_motion = False if on else self._hand_any_motion
+        self._new_layer()
+
+    def _seen_only(self, snap):
+        """``snap`` as the explorer is held by it: the cells kept occupied (``SeenObstacles``) are occupied, the rest is
+        floor -- what was never seen without an age, what was seen free with its own, so an old grid closes
+        by its evidence as before. The console's grid stays as it is."""
+        if self._explorer_view[0] is not snap:
+            kept = snap.state == OCCUPIED if self._kept is None else self._kept
+            self._explorer_view = (snap, replace(
+                snap, state=np.where(kept, OCCUPIED, FREE).astype(snap.state.dtype),
+                free_stamp=np.where(snap.state == FREE, snap.free_stamp, np.inf)))
+        return self._explorer_view[1]
+
     def command_cap_mps(self) -> float:
         """The teleop command cap a judging permit keeps the scans placed under: the table's speed less the gate's
         acceleration allowance (A' 2026-12-09); v_max when only advisory (the commands are the person's)."""
@@ -755,7 +824,7 @@ class ScanPermit:
             # the layer is the worker's from here: the scans and one refresh there, the cycle goes on
             self._pending.append(self.now_ns)
             self.worker.submit(LayerJob(self.layer, self.generation, tuple(batch), self.now_ns, self.now_ns / 1e9,
-                                        tuple(self.pose)))
+                                        tuple(self.pose), self._odom_run if self._keep_seen else None))
             self._take()  # an inline worker has published already
         self._lagging = bool(self._pending) and self._read_ns() - self._pending[0] > self.layer_budget_s * 1e9
         self.lag_events += self._lagging or self._late
@@ -780,6 +849,7 @@ class ScanPermit:
         # it made the permit flicker between results on the Jetson)
         self._late = self._read_ns() - r.input_ns > self.layer_budget_s * 1e9
         self.snapshot, self.snap_last_s, self.snap_input_ns = r.snapshot, dict(r.last_scan_s), r.input_ns
+        self._kept = r.kept
         while self._pending and self._pending[0] <= r.input_ns:
             self._pending.popleft()
 
@@ -792,6 +862,12 @@ class ScanPermit:
         self.answers[int(direction)] = (self.now_ns, float(out[0]), block)
         return out
 
+    def _grid_for_answer(self) -> tuple:
+        """``(grid, key)``: the grid this cycle's answers are given on and the bundle's cache key of it, chosen together
+        (an answer kept from one grid is never given for another)."""
+        snap = self._seen_only(self.snapshot) if self.explorer else self.snapshot
+        return snap, (id(snap), float(snap.stamp_s), self.generation)
+
     def _answer(self, curvatures, direction, check_speed) -> tuple:
         if getattr(self.feed, "synthetic_frames", 0) and not self.allow_synthetic:
             return (0.0, "synthetic_scan"), None  # a rehearsal sender's frames never open a real bridge (arrival-day D6)
@@ -800,8 +876,9 @@ class ScanPermit:
         why = self.health()
         if why is not None:
             return (0.0, why), None
-        snap = self.snapshot
-        key = (id(snap), float(snap.stamp_s), self.generation)
+        if self.explorer and not self.snapshot.scans_used:
+            return (0.0, "no_scan_in_grid"), None  # every scan of it was too old when it was made: nothing seen
+        snap, key = self._grid_for_answer()
         fp, own = self.layer.footprints(False, direction)
         out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, pose=self.pose,
                                 curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,

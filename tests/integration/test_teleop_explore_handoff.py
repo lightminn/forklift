@@ -61,14 +61,15 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     base.mkdir(parents=True)
     feed = CastFeed(_room())
     permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
-                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps)
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, by_hand=True)
     feed.permit = permit
     site = base / "site_record.yaml"
     site.write_text((REPO / "config" / "real" / "site" / "line_site_record_explore.template.yaml").read_text()
                     .replace("site: FILL", "site: hil").replace('date: "FILL"', 'date: "2026-12-12"'))
     survey = SurveyRecorder.open(base, "hil", site_record=site, header={"tool": "teleop_bridge.py"},
                                  state_row=tb.state_row)
-    r = run(scan_permit=permit, survey=survey)  # the arbiter routes the survey requests from its construction
+    # the arbiter routes the survey requests from its construction; the marks by the hand-driven survey's rule, as the CLI
+    r = run(scan_permit=permit, survey=survey, survey_advisory=True)
     r.b.survey_explore = True  # as the CLI's --survey-explore: the zone of the record the survey copied
     r.b.survey_zone = [float(v) for v in load_site_record(survey.folder / "site_record.yaml").zone]
     store = MediaStore()
@@ -77,7 +78,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     media.start(period_s=0.02)
     server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True))
     port = server.start()
-    stop, mcu_stops, timing = threading.Event(), [], []
+    stop, mcu_stops, timing, rules = threading.Event(), [], [], set()
     report_path, page_path = base / "explore_report.json", base / "page_report.json"
     # the field sheet's command (4b) with a shorter handover wait and wall-time budget: its own process, as on the
     # truck -- in this process its planning held the GIL past a DRIVE's life (73 ms gap, COMMAND_TIMEOUT, 2026-12-12)
@@ -90,8 +91,13 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     def recorded(now_ns):
         # each cycle's record and its own length kept, and the MCU model's fault flags if it goes STOPPING
         t0 = time.monotonic_ns()
+        before = r.b.arbiter.lease is not None and r.b.arbiter.lease_handoff == "explore"
         rec = cycle(now_ns)
         timing.append((now_ns, time.monotonic_ns() - t0))
+        after = r.b.arbiter.lease is not None and r.b.arbiter.lease_handoff == "explore"
+        if before == after:  # a lease taken or given up inside this cycle is the next one's
+            rules.add((after, r.b.explore_unseen_shown, permit.explorer, permit.place_any_motion,
+                       r.b.core.survey_advisory))
         st = r.b.host.state
         if st is not None and st.mode == Mode.STOPPING and not mcu_stops:
             mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
@@ -143,7 +149,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     assert page.returncode == 0 and page_path.is_file(), (page.returncode, page_out[-3000:])
     gaps = [((b - a) / 1e6, d / 1e6) for (a, _), (b, d) in zip(timing[:-1], timing[1:], strict=True)]
     worst = sorted(gaps, reverse=True)[:5]
-    return {"r": r, "permit": permit, "report": json.loads(report_path.read_text()),
+    return {"r": r, "permit": permit, "rules": rules, "report": json.loads(report_path.read_text()),
             "page": json.loads(page_path.read_text()), "mcu_stops": mcu_stops,
             "timing": {"cycles": len(timing), "over_40ms": sum(1 for g, _ in gaps if g > 40.0),
                        "worst_gap_and_cycle_ms": [(round(g, 1), round(d, 1)) for g, d in worst],
@@ -191,3 +197,5 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     assert ((x - home[0]) ** 2 + (y - home[1]) ** 2) ** 0.5 <= 0.4
     assert r.b.arbiter.lease is None  # handed back: the operator takes it to end the survey
     assert r.nonzero()  # the wheels were driven (DRIVEs to the model)
+    # the permit asked on what the LiDAR saw alone while the explorer drove, and only then (lead 2026-12-22)
+    assert a["rules"] == {(True, True, True, False, False), (False, False, False, True, True)}
