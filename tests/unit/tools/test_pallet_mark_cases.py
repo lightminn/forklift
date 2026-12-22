@@ -31,7 +31,14 @@ def _close(a, b):
 def test_the_table_is_what_pallet_go_makes_now():
     now = pm.table()
     assert now.keys() == TABLE.keys() and len(now["cases"]) == len(TABLE["cases"])
-    for key in ("before_m", "axle_lens_m", "depth_m", "width_m", "truck_m"):
+    for key in (
+        "before_m",
+        "axle_lens_m",
+        "depth_m",
+        "width_m",
+        "truck_m",
+        "spot_margin_m",
+    ):
         _close(TABLE[key], now[key])
     for was, is_ in zip(TABLE["cases"], now["cases"], strict=True):
         for key in ("pallet", "goal", "box"):

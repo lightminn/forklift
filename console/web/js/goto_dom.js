@@ -10,7 +10,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 // mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
 export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
   const s = { pick: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null };
-  // [팔레트 찍기]: on (the map's presses mark), the press under way {at, mapId, pallet}, the pallet marked {pallet, mapId},
+  // [팔레트 찍기]: on (the map's presses mark), the press under way {at, xy, mapId, pallet}, the pallet marked {pallet, mapId},
   // the last press let go without a drag. The mark stays through goals, STOP and a new session until [팔레트 지우기], a new
   // mark or another map.
   const k = { on: false, press: null, mark: null, short: false };
@@ -31,7 +31,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     }
     return k.mark;
   };
-  const palletShown = () => (k.press ? k.press.pallet : mark()?.pallet ?? null);
+  const palletDrawn = () => (k.press ? k.press.pallet : mark()?.pallet ?? null); // on the map: the one being dragged first
   const card = () => gotoCard(g(), { hasLease: m.session.hasLease, pick: pick(), sent: sent(), pending: s.pending, marking: k.on });
 
   function go() {
@@ -105,20 +105,22 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
 
   // ------------------------------------------------------------ the map: a press picks, a drag sets the heading
   const picking = () => Boolean(g() && s.picking && pickOpen(g()) && mapShown());
-  // a pallet's press: kept to the map it began on, taken only when it was dragged; a cancelled one leaves the last mark
+  // a pallet's press: kept to the map it began on, taken only when it was dragged; a cancelled one leaves the last mark.
+  // The card stays as it was until it is let go: on a narrow page the map is below the card and would move under the finger.
   const marking = {
-    down(at) {
-      k.short = false;
-      k.press = { at, mapId: mapId(), pallet: null };
+    down(at, w, h) {
+      const p = pickFromGesture(m.view, w, h, at, at);
+      if (!p) return false;
+      k.press = { at, xy: p.xy, mapId: mapId(), pallet: null };
       return true;
     },
-    move(at, w, h) {
+    move(at) {
       if (!k.on || k.press.mapId !== mapId() || !mapShown()) k.press = null;
-      else k.press.pallet = palletFromGesture(m.view, w, h, k.press.at, at);
+      else k.press.pallet = palletFromGesture(k.press.xy, k.press.at, at);
       return true;
     },
-    up(at, w, h, { cancelled }) {
-      if (at && !cancelled) marking.move(at, w, h);
+    up(at, { cancelled }) {
+      if (at && !cancelled) marking.move(at);
       const p = k.press;
       k.press = null;
       if (cancelled || !p?.pallet) return true;
@@ -128,15 +130,15 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     },
   };
   const pointer = {
-    down(at) {
-      if (g() && k.on && mapShown()) return marking.down(at);
+    down(at, w, h) {
+      if (g() && k.on && mapShown()) return marking.down(at, w, h);
       if (!picking()) return false;
       // the session and map the press began on: a gesture that outlives them is cancelled (Codex E r3 P2-6)
       s.press = { ...at, epoch: epoch(), mapId: g()?.map_id ?? null };
       return true;
     },
     move(at, w, h) {
-      if (k.press) return marking.move(at, w, h);
+      if (k.press) return marking.move(at);
       if (!s.press) return false;
       if (s.press.epoch !== epoch() || s.press.mapId !== (g()?.map_id ?? null) || !picking()) {
         s.press = null;
@@ -148,7 +150,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
       return true;
     },
     up(at, w, h, { cancelled }) {
-      if (k.press) return marking.up(at, w, h, { cancelled });
+      if (k.press) return marking.up(at, { cancelled });
       if (!s.press) return false;
       if (cancelled) s.pick = null; // a cancelled gesture picks nothing (Codex E r2 P1-3)
       else if (at) pointer.move(at, w, h);
@@ -191,7 +193,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     const mode = $("goto-markmode");
     mode.setAttribute("aria-pressed", String(k.on));
     setText(mode, k.on ? "팔레트 찍기 끝" : mark() ? "팔레트 다시 찍기" : "팔레트 찍기");
-    const c = markCard(g(), { marking: k.on, pallet: palletShown(), short: k.short, hasLease: m.session.hasLease });
+    const c = markCard(g(), { marking: k.on, pallet: mark()?.pallet ?? null, short: k.short, hasLease: m.session.hasLease });
     $("goto-mark").hidden = !c.visible;
     if (!c.visible) return;
     setText($("goto-mark-lines"), c.lines.join("\n"));
@@ -205,7 +207,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
 
   return { pointer, render, top: () => card().top, drawing: () => {
     const d = gotoDrawing(g(), pick());
-    return d && { ...d, pallet: mapShown() ? palletDrawing(palletShown()) : null }; // map coordinates: on that map only
+    return d && { ...d, pallet: mapShown() ? palletDrawing(palletDrawn()) : null }; // map coordinates: on that map only
   }, visible: () => Boolean(g()),
            pose: () => gotoPose(g()) };
 }

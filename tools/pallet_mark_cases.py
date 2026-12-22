@@ -8,6 +8,7 @@ arithmetic (console/web/js/goto.js) to the table and tests/unit/tools/test_palle
   python tools/pallet_mark_cases.py    write tests/fixtures/pallet_mark/cases.json again (then set goto.js's PALLET to it)
 """
 
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -40,9 +41,11 @@ PALLETS = (  # as the page writes them: cm, a tenth of a degree
 def table() -> dict:
     import pallet_go as pg
 
+    from forklift_core.survey import goto as gt
     from forklift_core.survey import pallet_align as pa
 
     shape = pg.shape_of(pg.pl.setup(REPO), pa)
+    clearance = inspect.signature(gt.goto_planner).parameters["clearance_m"].default
     cases = []
     for pallet in PALLETS:
         goal, box = pg.marked(SimpleNamespace(pallet=pallet), shape)
@@ -54,6 +57,7 @@ def table() -> dict:
         "depth_m": shape.depth,
         "width_m": shape.width,
         "truck_m": list(TRUCK),
+        "spot_margin_m": clearance + gt.SNAP_EXTRA_M,
         "cases": cases,
     }
 

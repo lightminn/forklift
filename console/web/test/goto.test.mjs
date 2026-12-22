@@ -1,5 +1,6 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { worldToScreen } from "../js/mapview.js";
 import { readFileSync } from "node:fs";
 import { gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, markArgs, markCard, marked, PALLET, palletDrawing, palletFromGesture, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
@@ -248,6 +249,7 @@ const [W, H] = [400, 300];
 test("a marked pallet's goal and box are pallet_go.py's own", () => {
   near([PALLET.beforeM, PALLET.axleLensM, PALLET.depthM, PALLET.widthM], [TABLE.before_m, TABLE.axle_lens_m, TABLE.depth_m, TABLE.width_m]);
   near(PALLET.truckM, TABLE.truck_m);
+  near([PALLET.spotMarginM], [TABLE.spot_margin_m]);
   assert.ok(TABLE.cases.length >= 8);
   for (const c of TABLE.cases) {
     const got = marked(c.pallet);
@@ -272,13 +274,11 @@ test("the drawing: the lens 1.5 m before the face, the box behind it, the truck'
 });
 
 test("the press is the face's middle, the drag the way in, both as they are written", () => {
-  // 1.234 m right of the middle, dragged up the screen: +90 deg
-  assert.deepEqual(palletFromGesture(VIEW, W, H, { x: 323.4, y: 150 }, { x: 323.4, y: 90 }), [1.23, 0, 90]);
-  assert.deepEqual(palletFromGesture(VIEW, W, H, { x: 100, y: 250 }, { x: 40, y: 250 }).slice(0, 2), [-1, -1]);
-  assert.equal(palletFromGesture(VIEW, W, H, { x: 100, y: 250 }, { x: 105, y: 250 })[2], null); // not dragged
-  assert.equal(palletFromGesture({ fitted: false }, W, H, { x: 0, y: 0 }, { x: 50, y: 0 }), null);
+  assert.deepEqual(palletFromGesture([1.234, 0], { x: 323.4, y: 150 }, { x: 323.4, y: 90 }), [1.23, 0, 90]); // dragged up the screen
+  assert.deepEqual(palletFromGesture([-1, -1], { x: 100, y: 250 }, { x: 40, y: 260 }), [-1, -1, -170.5]);
+  assert.equal(palletFromGesture([-1, -1], { x: 100, y: 250 }, { x: 105, y: 250 })[2], null); // not dragged
   assert.equal(markArgs([3.6, -1.2, 90]), "--pallet 3.60 -1.20 90.0");
-  assert.equal(markArgs(palletFromGesture(VIEW, W, H, { x: 199.9, y: 150.1 }, { x: 260, y: 150.11 })), "--pallet 0.00 0.00 0.0"); // no -0.00
+  assert.equal(markArgs(palletFromGesture([-0.001, -0.001], { x: 199.9, y: 150.1 }, { x: 260, y: 150.11 })), "--pallet 0.00 0.00 0.0"); // no -0.00
 });
 
 test("the mark's card: how to mark, a press that was not dragged, the numbers, a stand outside the zone", () => {
@@ -295,7 +295,9 @@ test("the mark's card: how to mark, a press that was not dragged, the numbers, a
   assert.ok(c.lines.some((l) => l.includes("[이동]의 길은 이 팔레트를 피하지 않습니다")));
   assert.ok(!c.lines.some((l) => l.includes("반납")));
   assert.ok(markCard(view(), { pallet: [3.6, -1.2, 0], hasLease: true }).lines.some((l) => l.includes("반납")));
-  assert.match(markCard(view(), { pallet: [-2, 0, 0] }).warning, /구역 밖/); // the truck's rear at x -4.63, the zone from -4
+  assert.match(markCard(view(), { pallet: [-2, 0, 0] }).warning, /구역 밖.*출발하지 않습니다/); // the truck's rear at x -4.63, the zone from -4
+  assert.match(markCard(view(), { pallet: [-1.2, 0, 0] }).warning, /너무 가깝/); // its rear at -3.83: inside, nearer than 0.2 m
+  assert.equal(markCard(view(), { pallet: [-1.1, 0, 0] }).warning, null); // at -3.73
 });
 
 test("while a pallet is being marked the goal card asks for no spot", () => {
@@ -314,7 +316,7 @@ async function page(run) {
   mock.timers.enable({ apis: ["setInterval"] });
   try {
     const { bindGoto } = await import("../js/goto_dom.js");
-    const m = { view: VIEW, session: { state: { goto: view() }, generations: { session_epoch: 7 }, hasLease: true } };
+    const m = { view: { ...VIEW }, session: { state: { goto: view() }, generations: { session_epoch: 7 }, hasLease: true } };
     const shown = { map: true };
     const ui = bindGoto(m, { req: (t, body) => { sentReqs.push([t, body]); return Promise.resolve({ t: "ack" }); }, send() {}, pressStop() {},
       askLease() {}, log: (text) => logs.push(text), mapShown: () => shown.map });
@@ -397,4 +399,72 @@ test("a mark stays through a press not dragged, a second finger and a drive; the
     assert.equal(ui.drawing().pallet, null);
     assert.ok(logs.some((l) => l.includes("지도가 바뀌어")));
   });
+});
+
+test("the card stays as it is from the press to the let go, so the map under the finger does not move", async () => {
+  await page(({ els, ui, drag, click }) => {
+    const seen = () => Object.entries(els).filter(([id]) => id.startsWith("goto-")).map(([id, e]) => [id, e.hidden, e.textContent, e.innerHTML]);
+    const press = (from, to, args) => {
+      const before = (ui.render(), seen());
+      ui.pointer.down({ x: from[0], y: from[1] }, W, H);
+      ui.render();
+      assert.deepEqual(seen(), before);
+      ui.pointer.move({ x: to[0], y: to[1] }, W, H);
+      ui.render();
+      assert.deepEqual(seen(), before);
+      assert.ok(ui.drawing().pallet.box); // the map shows the one being dragged
+      ui.pointer.up({ x: to[0], y: to[1] }, W, H, { cancelled: false });
+      ui.render();
+      assert.equal(els["goto-mark-args"].textContent, args);
+    };
+    click("goto-markmode");
+    press([200, 150], [260, 150], "--pallet 0.00 0.00 0.0"); // the first
+    drag([300, 150], [303, 150]); // not dragged: its warning is on the card
+    press([300, 150], [300, 90], "--pallet 1.00 0.00 90.0"); // over the marked one
+  });
+});
+
+test("the spot pressed stays the spot when the map moves under a held finger", async () => {
+  await page(({ els, m, ui, click }) => {
+    click("goto-markmode");
+    ui.pointer.down({ x: 200, y: 150 }, W, H);
+    [m.view.cx, m.view.scale] = [0.22, 130]; // the view follows a driving truck, and is zoomed
+    ui.pointer.move({ x: 230, y: 150 }, W, H);
+    assert.deepEqual(ui.drawing().pallet.at, [0, 0]);
+    ui.pointer.up({ x: 200, y: 90 }, W, H, { cancelled: false });
+    ui.render();
+    assert.equal(els["goto-mark-args"].textContent, "--pallet 0.00 0.00 90.0");
+  });
+});
+
+test("the map's drawing: the thick face and the arrow's tip where the pallet was pressed, the dashed stand before it", async () => {
+  const kept = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  try {
+    const { drawGoto } = await import("../js/goto_dom.js");
+    const strokes = [];
+    const fills = [];
+    let [pts, dash] = [[], []];
+    const ctx = { lineWidth: 0, setTransform() {}, beginPath() { pts = []; }, moveTo(...q) { pts.push(q); }, lineTo(...q) { pts.push(q); },
+      closePath() {}, setLineDash(v) { dash = v; }, arc() {}, strokeRect() {}, fillRect() {}, fillText() {}, measureText: () => ({ width: 30 }),
+      stroke() { strokes.push({ pts, width: this.lineWidth, dashed: dash.length > 0 }); }, fill() { fills.push(pts); } };
+    const cv = { width: W, height: H, getContext: () => ctx };
+    const pallet = palletDrawing([0.5, 0.2, 90]); // the forks go in up the screen
+    drawGoto(cv, { ...gotoDrawing(view(), null), pallet }, { font: "x" }, VIEW);
+    const at = (q) => worldToScreen(VIEW, W, H, ...q);
+    const face = strokes.find((l) => l.width === 4);
+    face.pts.forEach((q, i) => near(q, at(pallet.face[i])));
+    face.pts.forEach((q) => assert.ok(Math.abs(q[1] - 130) < 1e-9)); // across the way in, at the pressed height
+    const stand = strokes.find((l) => l.dashed);
+    stand.pts.forEach((q, i) => near(q, at(pallet.stand[i])));
+    assert.ok(stand.pts.every((q) => q[1] > 130)); // below the face: the truck comes from there
+    const tip = fills.find((q) => q.length === 3);
+    near(tip[0], [250, 130]);
+    assert.ok(tip.slice(1).every((q) => q[1] > 130)); // the head's back is on the truck's side
+    strokes.length = 0;
+    drawGoto(cv, gotoDrawing(view(), null), { font: "x" }, VIEW);
+    assert.equal(strokes.length, 0); // no pallet: nothing of it
+  } finally {
+    globalThis.window = kept;
+  }
 });

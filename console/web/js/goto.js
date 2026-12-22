@@ -25,8 +25,13 @@ export function pickFromGesture(view, w, h, down, up) {
   if (!view?.fitted) return null;
   const [x, y] = screenToWorld(view, w, h, down.x, down.y);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { xy: [x, y], yaw: dragYaw(down, up) };
+}
+
+// The heading a drag points, rad (null: too short to ask one). The screen's y grows down.
+function dragYaw(down, up) {
   const drag = Math.hypot(up.x - down.x, up.y - down.y) >= DRAG_PX;
-  return { xy: [x, y], yaw: drag ? Math.atan2(-(up.y - down.y), up.x - down.x) : null }; // the screen's y grows down
+  return drag ? Math.atan2(-(up.y - down.y), up.x - down.x) : null;
 }
 
 // What a code from the bridge or the goto client means, in words (the top line).
@@ -216,15 +221,16 @@ export const PALLET = {
   depthM: 0.295, // the pallet's box: along the forks, across them
   widthM: 0.455,
   truckM: [1.29, 0.17, 0.36], // the truck's outline: before, behind the rear axle, half its width
+  spotMarginM: 0.2, // what the drive over the map keeps round that outline where it stands (the zone's edge too)
 };
 const rounded = (v, n) => Math.round(v * n) / n + 0; // + 0: no minus zero
 
 // [x, y, yaw]: the face's middle on the map (m) and the way the forks go in (deg), rounded as they are written, so the
-// box drawn is the one the copied numbers make. yaw null: not dragged yet (a pallet needs its way in).
-export function palletFromGesture(view, w, h, down, up) {
-  const p = pickFromGesture(view, w, h, down, up);
-  if (!p) return null;
-  return [rounded(p.xy[0], 100), rounded(p.xy[1], 100), p.yaw === null ? null : rounded((p.yaw * 180) / Math.PI, 10)];
+// box drawn is the one the copied numbers make. yaw null: not dragged yet (a pallet needs its way in). xy: the pressed
+// spot on the map, taken once at the press -- the map may move under a held finger (it follows a driving truck).
+export function palletFromGesture(xy, down, up) {
+  const yaw = dragYaw(down, up);
+  return [rounded(xy[0], 100), rounded(xy[1], 100), yaw === null ? null : rounded((yaw * 180) / Math.PI, 10)];
 }
 
 export const markArgs = ([x, y, deg]) => `--pallet ${x.toFixed(2)} ${y.toFixed(2)} ${deg.toFixed(1)}`;
@@ -254,8 +260,8 @@ export function palletDrawing(pallet) {
            lens: placed(goal, [[PALLET.axleLensM, 0]])[0], yaw: goal[2] };
 }
 
-// The mark's part of the card. marking: map presses mark a pallet now; pallet: the one marked or being dragged; short:
-// the last press was let go without a drag, which marks nothing.
+// The mark's part of the card. marking: map presses mark a pallet now; pallet: the one marked; short: the last press was
+// let go without a drag, which marks nothing.
 export function markCard(g, { marking = false, pallet = null, short = false, hasLease = false } = {}) {
   if (!g || (!marking && !pallet)) return { visible: false };
   const whole = Boolean(pallet && pallet[2] !== null);
@@ -267,8 +273,9 @@ export function markCard(g, { marking = false, pallet = null, short = false, has
     lines.push(`점선은 차가 설 자리입니다 (카메라가 앞면 앞 ${PALLET.beforeM} m)`, "[이동]의 길은 이 팔레트를 피하지 않습니다",
                `아래 글을 pallet_go.py go 뒤에 붙여 실행합니다${hasLease ? " · 그 전에 조종 권한을 반납하세요" : ""}`);
     const [x0, x1, y0, y1] = Array.isArray(g.zone) && g.zone.length === 4 ? g.zone : [-Infinity, Infinity, -Infinity, Infinity];
-    if (palletDrawing(pallet).stand.some(([x, y]) => x < x0 || x > x1 || y < y0 || y > y1)) {
-      warning ??= "차가 설 자리가 지도 구역 밖으로 나갑니다 · 실행하면 가까운 다른 자리를 찾습니다";
+    const r = PALLET.spotMarginM;
+    if (palletDrawing(pallet).stand.some(([x, y]) => x < x0 + r || x > x1 - r || y < y0 + r || y > y1 - r)) {
+      warning ??= "차가 설 자리가 지도 구역 밖이거나 끝에 너무 가깝습니다 · 실행하면 가까운 자리를 찾아보고, 팔레트에 맞출 수 없는 자리면 출발하지 않습니다";
     }
   }
   return { visible: true, lines, warning, args: whole ? markArgs(pallet) : null,
