@@ -90,6 +90,13 @@ class Relook:
         raise AssertionError((self.c.status.get("permit"), self.c.status.get("mission"), self.c.status.get("c_relook"),
                               self.c.status.get("last_refusal"), self.relook_rows()[-3:]))
 
+    def drives_after(self, ns):
+        """The moving DRIVEs the board's link took after ``ns`` (first bytes written)."""
+        rows = self.run.rows()
+        speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
+        return [w for w in _events(rows, "frame_written")
+                if w["kind"] == "DRIVE" and w["written_ns"] > ns and speed.get(w["seq"]) not in (None, 0.0)]
+
     def look(self):
         """The console's own C at the B stand."""
         self.asked("recognize", stage="C", pallet_id=PID)
@@ -100,14 +107,14 @@ class Relook:
 
 
 @contextlib.contextmanager
-def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_read_min_m=0.0, duration_s=300):
+def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_read_min_m=0.0, duration_s=300, **run_kw):
     pallet = pallet_centre()
     site = owner_site(tmp_path / "site", pallet=pallet, pallet_size=(DEPTH, WIDTH))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "c_read_min_m": c_read_min_m, "log": str(tmp_path / "reads.jsonl")}
     with operating(mcu_model, tmp_path, site, duration_s=duration_s,
                    extra_argv=(*owner_argv(site), "--c-relook", "on"),
-                   fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1])) as run:
+                   fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1]), **run_kw) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:

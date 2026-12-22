@@ -18,6 +18,7 @@ LIDAR_TO_TAIL_M = 0.21 + 0.17  # lidar.yaml's x and the layer's rear_m
 def test_something_close_behind_keeps_the_relook_from_backing(mcu_model, tmp_path):
     with relooking(mcu_model, tmp_path, c_read_min_m=9.0) as r:
         r.b_driven()
+        since = time.monotonic_ns()
         r.run.scan.behind_m = LIDAR_TO_TAIL_M + 0.12
         ticks = [t for t in r.rows("tick") if t.get("odom")]
         r.look()
@@ -25,14 +26,18 @@ def test_something_close_behind_keeps_the_relook_from_backing(mcu_model, tmp_pat
         rows = r.relook_rows()
         print("RELOOK", json.dumps(rows))
         assert [x["step_m"] for x in rows if x["state"] == "waiting"] == [pytest.approx(-0.10)], rows
-        assert end["state"] == "person" and end["moves"] == 0 and end["why"].startswith("move_ended:"), end
+        assert end["state"] == "person" and end["moves"] == 0 and end["why"] == "move_ended:prepare:known:approach:straight_collision", end
         last = [t for t in r.rows("tick") if t.get("odom")][-1]["odom"][0]
-        assert abs(last - ticks[-1]["odom"][0]) < 0.02, (ticks[-1]["odom"], last)
+        assert abs(last - ticks[-1]["odom"][0]) < 0.005 and not r.drives_after(since), (ticks[-1]["odom"], last)
 
 
-def test_no_return_from_behind_keeps_the_truck_standing(mcu_model, tmp_path):
-    with relooking(mcu_model, tmp_path, c_read_min_m=9.0) as r:
+@pytest.mark.parametrize("ranges", [None, "nr1"])
+def test_no_return_from_behind_keeps_the_truck_standing(ranges, mcu_model, tmp_path):
+    """``nr1``: the operating driver's own no-return beams (+inf), which clear a cell only in a 20 degree sector some
+    return of the scan opens -- none does here. None: beams missing (NaN)."""
+    with relooking(mcu_model, tmp_path, c_read_min_m=9.0, scan_ranges=ranges) as r:
         r.b_driven()
+        since = time.monotonic_ns()
         r.run.scan.behind_unseen = True
         x0 = [t for t in r.rows("tick") if t.get("odom")][-1]["odom"][0]
         r.look()
@@ -41,9 +46,11 @@ def test_no_return_from_behind_keeps_the_truck_standing(mcu_model, tmp_path):
         s = r.c.status
         print("RELOOK", json.dumps(r.relook_rows()[-1]), "MISSION", json.dumps(s.get("mission")), "PERMIT",
               json.dumps(s.get("permit")))
+        # the frames came as the operating driver marks them, or unmarked (the layer warns once)
+        assert any(w.get("kind") == "no_return_unsupported" for w in r.rows("warning")) is (ranges is None)
         reasons = {str(t.get("reason")) for t in r.rows("tick")[-900:]}
         print("REASONS", sorted(reasons))
         assert "hold:unknown" in reasons, reasons
         last = [t for t in r.rows("tick") if t.get("odom")][-1]["odom"][0]
         print("X", x0, last)
-        assert abs(last - x0) < 0.02, (x0, last)
+        assert abs(last - x0) < 0.005 and not r.drives_after(since), (x0, last)

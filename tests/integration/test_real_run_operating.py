@@ -278,17 +278,19 @@ class ScanProducer(threading.Thread):
     no return (NaN); ``mode`` "empty" makes every beam NaN; the next ``long_next`` frames span 0.2 s (longer than
     lidar.yaml's 0.12 s period, a defect of that frame alone). ``behind_m``: something flat that far behind the LiDAR
     (its 0 deg points to the rear, lidar.yaml), 20 degrees to each side. ``behind_unseen``: no return from the 60
-    degrees to each side of straight behind. ``last_valid_ns``: the newest frame sent not empty;
+    degrees to each side of straight behind (``ranges`` "nr1", the operating driver's: +inf; without it: NaN). ``last_valid_ns``: the newest frame sent not empty;
     ``first_empty_ns``: the first frame sent empty."""
 
-    def __init__(self, path, *, n=800, range_m=8.0, hz=10.0):
+    def __init__(self, path, *, n=800, range_m=8.0, hz=10.0, ranges=None):
         super().__init__(daemon=True)
         ra = mr._adapter()  # noqa: SLF001 -- the record maker's import of the ROS adapter module
         self.ra, self.path, self.n, self.range_m, self.period = ra, str(path), n, float(range_m), 1.0 / hz
         self.stream = ra.SdkStream(RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
         self.start_id = "fedcba9876543210"
         self.stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": self.start_id,
-                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")}}))
+                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")},
+                                        **({} if ranges is None else {"ranges": ranges})}))
+        self.no_return = np.inf if ranges == "nr1" else np.nan
         self._halt, self._cut = threading.Event(), threading.Event()
         self.sent, self.cut_ns = 0, None
         self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None
@@ -316,7 +318,7 @@ class ScanProducer(threading.Thread):
             near = np.abs(a) <= math.radians(20.0)
             r[near] = float(self.behind_m) / np.cos(a[near])
         if self.behind_unseen and not empty_:
-            r[np.abs(-math.pi + 2 * math.pi / self.n * np.arange(self.n)) <= math.radians(60.0)] = np.nan
+            r[np.abs(-math.pi + 2 * math.pi / self.n * np.arange(self.n)) <= math.radians(60.0)] = self.no_return
         return list(r)
 
     def run(self):
@@ -371,7 +373,7 @@ class Operating:
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
                  product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
-                 recovery_state=None, raised_drop=False):
+                 recovery_state=None, raised_drop=False, scan_ranges=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.logs = rt_evidence.memory_folder(tmp_path)  # in memory while it runs; close() brings them to tmp_path
@@ -385,7 +387,7 @@ class Operating:
         self._slave = slave
         self.bridge = FakeBridge(tmp_path / "slam.sock", map_id=site.map_id, laser=site.laser)
         self.bridge.start()
-        self.scan = ScanProducer(tmp_path / "scan.sock")
+        self.scan = ScanProducer(tmp_path / "scan.sock", ranges=scan_ranges)
         self.scan.start()
         cfg = tmp_path / "child.json"
         cfg.write_text(json.dumps({"argv": site.argv(self.slave_name, self.out, duration_s, tmp_path / "scan.sock",
