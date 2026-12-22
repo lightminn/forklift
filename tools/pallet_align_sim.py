@@ -34,10 +34,6 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src"), str(REPO)]
 
-from forklift_core.control.path_tracking import (  # noqa: E402
-    RearAxlePathTracker,
-    TrackerConfig,
-)
 from forklift_core.planning.geometry import (  # noqa: E402
     Bounds,
     FootprintCollisionChecker,
@@ -324,33 +320,19 @@ class Run:
 
     def follow(self, poses, dirs, kappas, speed, watch=False) -> str:
         p = self.truck
-        tracker = RearAxlePathTracker(poses, dirs, kappas, TrackerConfig(
-            cruise_speed_mps=speed, max_curvature_inv_m=self.k, max_acceleration_mps2=gl.ACCEL, lookahead_m=0.28,
-            position_tolerance_m=0.03, yaw_tolerance_rad=0.10, cusp_position_tolerance_m=0.10, cusp_yaw_tolerance_rad=0.10,
-            cusp_brake_window_m=0.008, cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=0.012,
-            max_cross_track_error_m=0.5, max_reverse_speed_mps=V_BACK))
-        self.steer(p.motor_for(float(kappas[1] if len(kappas) > 1 else 0.0)))
-        t0, still, holding = self.t, 0.0, False
+        leg = pa.Follow(poses, dirs, kappas, self.k, p.motor_for, speed=speed, settle=self.c.settle)
+        self.steer(p.motor_for(leg.first))
+        t0 = self.t
         while self.t - t0 < 120.0 and not self.touched():
             if watch and self.closing():
                 self.stop()
                 return "closing"
-            cmd = tracker.update(np.array(p.believed), p.v, gl.DT)
-            if cmd.status in ("arrived", "failed"):
+            how, v, q = leg.step(p.believed, p.v, p.q, self.push.as_is, gl.DT)
+            if how in ("arrived", "failed"):
                 self.stop()
-                return cmd.status
-            if cmd.cusp_pending and abs(p.v) < 0.012:
-                if not tracker.release_cusp(True):
-                    return "cusp"
-                continue
-            q = p.motor_for(cmd.curvature_inv_m)
-            off = abs(q - p.q)
-            holding = self.c.settle and off > math.radians(3.0 if holding else 6.0) and not self.push.as_is  # goto_drive.SteerSettle
-            # the tracker standing short of its tolerance never moves again: the leg is over, look again
-            still = still + gl.DT if abs(cmd.speed_mps) < 1e-3 and abs(p.v) < 1e-3 else 0.0
-            if still > 1.0:
-                return "short"
-            self.tick(0.0 if holding else cmd.speed_mps, q)
+            if how is not None:
+                return how
+            self.tick(v, q)
         self.stop()
         return "time"
 

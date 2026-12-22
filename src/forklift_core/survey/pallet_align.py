@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 
@@ -25,6 +26,9 @@ BACK_WORSE_M = 0.005  # backing out: this much less room than the way in had, an
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
 ROUNDS = 5  # drives to the stand at most, and ways in left
+V_MPS, ACCEL_MPS2 = 0.10, 0.30  # every leg's speed (insert_run.py's)
+STEER_STOP_RAD, STEER_DRIVE_RAD = math.radians(6.0), math.radians(3.0)  # goto_drive.SteerSettle's two
+STOOD_S, STILL_MPS = 1.0, 0.012  # the tracker asked nothing for this long: the leg is over; standing
 NEARER_M, BACK_M, NEARER_LENS_M = 0.20, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
 
 
@@ -213,3 +217,37 @@ def plan_to_stand(p, sure: bool, bounds: Bounds, footprint: Footprint, k_max: fl
         return (np.vstack([np.asarray(plan.poses, float), tail]), np.concatenate([np.asarray(plan.directions), np.ones(n - 1, int)]),
                 np.concatenate([np.asarray(plan.curvatures_inv_m), np.zeros(n - 1)]))
     return why
+
+
+class Follow:
+    """A planned leg followed on the pose the encoders carry: ``step`` gives what to command, or how it ended (arrived,
+    failed, cusp, short: the tracker stands short of its tolerance and never moves again -- look again).
+    ``motor_for``: the motor angle for a curvature (steer_link.ClientSteer's); ``first`` the angle to stand at before it."""
+
+    def __init__(self, poses, directions, curvatures, k_max: float, motor_for, *, speed: float = V_MPS, settle: bool = True):
+        self.tracker = RearAxlePathTracker(poses, directions, curvatures, TrackerConfig(
+            cruise_speed_mps=speed, max_curvature_inv_m=k_max, max_acceleration_mps2=ACCEL_MPS2, lookahead_m=0.28,
+            position_tolerance_m=0.03, yaw_tolerance_rad=0.10, cusp_position_tolerance_m=0.10, cusp_yaw_tolerance_rad=0.10,
+            cusp_brake_window_m=0.008, cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=STILL_MPS,
+            max_cross_track_error_m=0.5, max_reverse_speed_mps=V_MPS))
+        self.motor_for, self.settle, self.still, self.holding = motor_for, settle, 0.0, False
+        self.first = float(curvatures[1] if len(curvatures) > 1 else 0.0)
+
+    def step(self, p, v: float, q: float, as_is: bool, dt: float):
+        """(how or None, the speed to ask, the motor angle wanted): ``p`` the pose, ``v`` the speed (signed), ``q`` the
+        measured motor angle, ``as_is`` steer_push's -- it comes no nearer, drive as it stands."""
+        while True:
+            cmd = self.tracker.update(np.array(p, float), v, dt)
+            if cmd.status in ("arrived", "failed"):
+                return cmd.status, 0.0, q
+            if not (cmd.cusp_pending and abs(v) < STILL_MPS):
+                break
+            if not self.tracker.release_cusp(True):
+                return "cusp", 0.0, q
+        want = self.motor_for(cmd.curvature_inv_m)
+        off = abs(want - q)
+        self.holding = self.settle and off > (STEER_DRIVE_RAD if self.holding else STEER_STOP_RAD) and not as_is
+        self.still = self.still + dt if abs(cmd.speed_mps) < 1e-3 and abs(v) < 1e-3 else 0.0
+        if self.still > STOOD_S:
+            return "short", 0.0, q
+        return None, 0.0 if self.holding else cmd.speed_mps, want
