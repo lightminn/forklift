@@ -156,7 +156,7 @@ Jetson 이 켜지면 콘솔 서비스가 바로 뜨고, 그 뒤 systemd-timesync
 - **4-1**(터미널로 할 때): 다리 명령 끝에 `--survey-explore` 를 붙인다(카드에 [자동 탐사] 가 생긴다). 다리가 뜬 뒤 **[조사 시작] 전에** 두 번째 터미널에서 탐사기를 붙인다:
 
   ```bash
-  cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/live_console_probe.py --port 8765 --scenario explore --explore-handoff --explore-inset-per-m 0.05 --explore-inset-max-m 0.6 --explore-path-m 30 --report ~/explore_<날짜>_<회차>.json
+  cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/live_console_probe.py --port 8765 --scenario explore --explore-handoff --explore-inset-per-m 0.05 --explore-inset-max-m 0.6 --explore-path-m 80 --report ~/explore_<날짜>_<회차>.json
   ```
 
   탐사기는 [조사 시작] 을 본 뒤의 2 초 정지로 시작 T 를 잡는다. 시작 뒤에 붙인 탐사기는 `survey_started_before_explorer` 로 아무것도 하지 않고 끝난다.

@@ -45,9 +45,13 @@ def report_path(record, survey_folder) -> Path:
 
 
 def explorer_argv(port: int, report: Path) -> list[str]:
-    """The field sheet's command (4b, 4-1)."""
+    """The field sheet's command (4b, 4-1).
+
+    80 m: this room's survey simulated over its whole floor (2026-12-22) knew 66-82 % of the zone at 30 m (2 seeds),
+    84-85 % at 80 m and 85-88 % at 150 m (3 each). A small zone ends before it, as complete.
+    """
     return [sys.executable, str(PROBE), "--port", str(int(port)), "--scenario", "explore", "--explore-handoff",
-            "--explore-inset-per-m", "0.05", "--explore-inset-max-m", "0.6", "--explore-path-m", "30",
+            "--explore-inset-per-m", "0.05", "--explore-inset-max-m", "0.6", "--explore-path-m", "80",
             "--explore-handoff-wait-s", str(WAIT_S), "--report", str(report)]
 
 
