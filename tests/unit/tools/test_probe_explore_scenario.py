@@ -56,8 +56,8 @@ class Clock:
 
 
 class FakeVehicle:
-
     mount = (0.22, 0.0, 0.0)  # the Isaac runner's LiDAR, which its state does not say (the probe's own default)
+
     def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False,
                  blank_on_move=False, valid_every=1, stamps=True, odom_yaw_bias_per_m=0.0,
                  map_jumps=(), scan_id_mod=None):
@@ -202,7 +202,7 @@ class FakeVehicle:
         return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
 
 
-def _explore(monkeypatch, scene, explore_pose="map", curvature=None, **fake):
+def _explore(monkeypatch, scene, explore_pose="map", curvature=None, look_every_m=1.0, **fake):
     room = Room(*explore_scenes.ROOM_SITE, boxes=explore_scenes.BLOCKS_SITE[scene])
     clock = Clock()
     v = FakeVehicle(room, clock, **fake)
@@ -221,7 +221,8 @@ def _explore(monkeypatch, scene, explore_pose="map", curvature=None, **fake):
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=150.0, tour_cruise_mps=0.30,
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True, explore_pose=explore_pose,
-                           explore_curvature_inv_m=curvature, explore_plan_deadline_s=5.0, explore_look_every_m=1.0,
+                           explore_curvature_inv_m=curvature, explore_plan_deadline_s=5.0,
+                           explore_look_every_m=look_every_m,
                            explore_return_look_every_m=3.0)
     try:
         asyncio.run(run())
@@ -439,6 +440,7 @@ class HandoffVehicle(FakeVehicle):
                     self.restarts += 1
                 elif kind == "lose":
                     self.lost_until = self.clock.t + step[2]
+                    self.restarts += 1  # as the bridge: every break of its history counts (bridge_scan.py)
         super().advance(dt)
 
     async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
@@ -792,7 +794,8 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     # PR-4c Isaac crate match runs: the runner's media scan numbers repeat (the length of a log the live spool drains
     # every 10 s); by the number alone, late in the survey every scan at a stand was "used before" and it ended
     # no_scans. Known by number and stamp, the survey goes on and no scan feeds the map twice
-    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", scan_id_mod=12)
+    # (looks every 3 m: at 1 m no cluster left has a plan from the stand by the crate, and the survey ends partial)
+    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", scan_id_mod=12, look_every_m=3.0)
     rep = v.report["explore"]
     assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
     keys = [(sc["scan_id"], look["stamp_s"]) for look in rep["looks"] for sc in look["scans"]]
