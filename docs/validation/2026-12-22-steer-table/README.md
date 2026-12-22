@@ -15,8 +15,9 @@
   | `goto_run5` | 1 | 1.7° | 0.0° |
   | all | 9 | 2.5° | 1.8° |
 
-  Legs of 1.0–2.5 m: 2° of heading over 2.5 m is about 0.5° of the wheel. The two tables are close to each other; nine legs
-  do not prove this one the better in a drive, they show it is no worse overall. The wheels' own counts give 0.6° there.
+  Legs of 1.0–2.5 m: 2° of heading over 2.5 m is about 0.5° of the wheel. The two tables are close to each other. On these
+  nine legs taken together this one is no worse, by `goto_run6`; on `goto_run3` it is worse on all three. They say nothing yet of
+  a drive steered by it. The wheels' own counts give 0.6° there.
 - Not known: how the drive over the map goes with this table on the truck (one drive is planned), and whether the steering
   set standing, not rolling, lands on the same branch (`drive_run.py stand`, not run yet).
 - Run again: `git show 47c28793d:config/real/steer_link.yaml > OLD.yaml`, then
