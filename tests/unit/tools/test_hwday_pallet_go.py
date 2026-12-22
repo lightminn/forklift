@@ -84,6 +84,29 @@ def test_forward_and_back_add_up_to_the_cap(leg):
         leg.see(0.0)
 
 
+@pytest.mark.parametrize("over, ends", [(0.0006, False), (0.015, False), (0.025, True)])
+def test_a_stop_that_rolls_a_little_past_the_cap_is_no_failure(leg, monkeypatch, over, ends):
+    """The mock of 2026-12-22: 0.6 mm past 29.0 cm with nothing driven any more, the forks in."""
+    monkeypatch.setattr(leg.c, "check", lambda: None, raising=False)
+
+    async def tick(self, want, deg, cmd_max=None):
+        self.limits(stopping=want <= 0.0)
+
+    monkeypatch.setattr(pg.ir.Drive, "tick", tick)
+    monkeypatch.setattr(leg.c, "made_at", pg.time.monotonic, raising=False)
+    monkeypatch.setattr(leg.c, "speed", lambda: 0.0, raising=False)
+    monkeypatch.setattr(leg.c, "track", 0.53, raising=False)
+    monkeypatch.setattr(leg, "bend", lambda: 0.0)
+    leg.t0, leg.rolled[:] = pg.time.monotonic(), [leg.mean_cap + over] * 2
+    if ends:
+        with pytest.raises(pg.End, match="거리 상한"):
+            asyncio.run(leg.tick(0.0, 0.0))
+        return
+    asyncio.run(leg.tick(0.0, 0.0))
+    with pytest.raises(pg.End, match="거리 상한"):  # and still not while it drives
+        asyncio.run(leg.tick(0.1, 0.0))
+
+
 def test_nothing_is_driven_on_what_the_watch_refuses(leg, monkeypatch):
     """The very command it refuses at goes out as a stop, and the refusal stays once the blades are clear of it."""
     asked, says = [], [False, True, False, False]
@@ -247,6 +270,14 @@ def test_what_names_no_one_pallet_is_refused(monkeypatch, argv):
         pg.main()
 
 
+@pytest.mark.parametrize("past, deg, said", [(0.004, 0.0, "뒤로 0.4 cm"), (-0.003, 3.0, "뒤로 0.[12] cm")])
+def test_forks_out_behind_the_pallet_do_not_lift_it(go, past, deg, said):
+    yaw = pg.math.radians(deg)
+    go.pose = (go.shape.depth + past - go.shape.axle_tip * pg.math.cos(yaw), 0.0, yaw)
+    with pytest.raises(pg.End, match=said):
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+
+
 @pytest.mark.parametrize("deep,cm,held,said", [(0.27, 6.0, 1.0, None), (0.22, 6.0, 1.0, "들지 않음"), (0.27, 6.0, 0.5, "먼저 끊김"),
                                                 (0.27, 18.0, 1.0, None), (0.27, 22.0, 1.0, "승강 끝")])
 def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, cm, held, said):
@@ -322,18 +353,18 @@ def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go
     assert sum(up) == pytest.approx(asked[0], abs=0.02) and len(asked) == cuts + 1
 
 
-@pytest.mark.parametrize("hole, last, want", [((), "keep", ("state_delay_over_budget", 0.19)), ((60,), "keep", None),
-                                              (range(0, 20), "keep", None), ((), "lower", None)])
-def test_what_cut_a_press_and_how_long_it_drove_are_the_bridges_and_the_boards(tmp_path, hole, last, want):
-    """The first reason, not the later ones; not without every state, nor while the bridge still raises."""
+@pytest.mark.parametrize("hole, last, lost, want", [((), "keep", None, ("state_delay_over_budget", 0.19)), ((60,), "keep", None, None),
+                                                    (range(0, 20), "keep", None, None), ((), "lower", None, None), ((), "keep", 21, None)])
+def test_what_cut_a_press_and_how_long_it_drove_are_the_bridges_and_the_boards(tmp_path, hole, last, lost, want):
+    """The first reason, not the later ones; not without every state or the cycle that ended it, nor while the bridge still raises."""
     t0 = 5_000_000_000
     rows = [{"t": "state", "boot_id": 7, "state_slot": (65500 + i) % 65536, "host_ns": t0 + i * 10_000_000,
              "mcu_time_us": (2**32 - 300_000 + i * 10_000) % 2**32, "duty_e4": [0, 0, 0, 6000 if 25 <= i < 44 else 0]}
             for i in range(101) if i not in hole]
     why = {21: "state_delay_over_budget"}
-    rows += [{"now_ns": t0 + i * 20_000_000, "lift": {"mode": "lower" if 11 <= i < 21 else last if i >= 21 else "keep", "dir": 1,
+    rows += [{"now_ns": t0 + i * 20_000_000, "cycle_gap_ms": 20.0, "lift": {"mode": "lower" if 11 <= i < 21 else last if i >= 21 else "keep", "dir": 1,
                                                       "lower_why": None if 11 <= i < 21 else why.get(i, "release_first")}}
-             for i in range(50)]
+             for i in range(50) if i != lost]
     (tmp_path / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
     got = pg.s.press_cut(tmp_path / "teleop.jsonl", t0 + 150_000_000)
     assert got == (want if want is None else (want[0], pytest.approx(want[1])))

@@ -42,6 +42,9 @@ AHEAD_M = (1.5, 6.0)  # go --ahead: nearer, there is nothing to drive over the m
 BEFORE_M = 1.5  # the lens before the face where the drive over the map ends
 SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
+ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
+# the truck's own front is still 5.6 cm off the face
+ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
 PRESS_S, IN_M = 2.5, 0.04  # one press of the lift at most; the forks this near their depth before they go up
 
 
@@ -53,6 +56,7 @@ class Leg(ir.Drive):
         super().__init__(go.c, go.st, name, mean_cap=far + over, side_cap=far + side, time_cap=LEG_S)
         self.go, self.steer_at, self.amps, self.apart = go, steer_at, go.amps, 0.20
         self.watch, self.closing, self.was, self.went = None, False, None, 0.0
+        self.roll_out, self.stopping = ROLL_OUT_M, False
 
     def begin(self):
         super().begin()
@@ -65,13 +69,14 @@ class Leg(ir.Drive):
         now = self.c.travel()
         self.went += sum(abs(a - b) for a, b in zip(now, self.was, strict=True)) / 2.0
         self.was = now
-        if self.went > self.mean_cap:
+        if self.went > self.mean_cap + (self.roll_out if self.stopping else 0.0):
             raise End(f"거리 상한: 앞뒤로 모두 {self.went:.2f} m (상한 {self.mean_cap:.2f})")
         if self.watch is not None:
             self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0) or self.closing
 
     async def tick(self, want, deg, cmd_max=None):
         self.c.check()
+        self.stopping = want <= 0.0
         self.see(self.c.q())  # before the command: nothing more is driven on what the watch refuses
         return await super().tick(0.0 if self.closing else want, deg, cmd_max)
 
@@ -433,11 +438,30 @@ def lift_driven(a, since_ns, until_ns):
     return False if whole else None
 
 
+def on_forks(a, pose=None, *, clear=False):
+    """Where the pallet's face stands to the truck that has its forks in it (the last pose in its frame), kept for the way out
+    of it: written with ``pose``, taken away with ``clear``, read otherwise -- None: nothing says, or not of the last hours."""
+    kept = a.looks / "on_forks.json"
+    if clear:
+        kept.unlink(missing_ok=True)
+    elif pose is not None:
+        kept.write_text(json.dumps({"at": time.time(), "pose": list(pose)}))
+    else:
+        try:
+            m = json.loads(kept.read_text())
+            return tuple(map(float, m["pose"])) if time.time() - m["at"] < ON_FORKS_S else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+
 async def raise_forks(c, st, a, go):
     """D9: by drive time, off the floor, only with the forks as deep as they were to go."""
     deep = -go.shape.tip(go.pose)
     if deep < go.shape.insert - IN_M:
         raise End(f"포크가 {deep * 100:.1f} cm 만 들어가 있어 들지 않음")
+    out = deep + max(map(abs, go.shape.blades_at)) * abs(math.sin(go.pose[2])) - go.shape.depth  # of the deeper tip
+    if out > 0.0:
+        raise End(f"포크 끝이 팔레트 뒤로 {out * 100:.1f} cm 나와 있어 들지 않음 — 뒤에 무엇이 있는지 보세요")
     t, rise = lift_table(a), a.lift_cm / 100.0
     left = t.floor_delay_s + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
     c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
@@ -487,7 +511,10 @@ async def run(c, st, a):
     say(f"{plan(a)[0]}. 앞면에서 앞으로 {FLOOR[0]} m · 좌우 {FLOOR[1]} m 를 비우고, 포크가 바닥까지 내려가 있어야 합니다. 라이다는 낮은 물건을 못 봅니다")
     try:
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
+        on_forks(a, clear=True)
         end = await go.run()
+        if end == "in":
+            on_forks(a, go.pose)
     finally:
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
     c.put("result", end=end, pose=go.pose, said=go.loop.said, drives=go.loop.drives, outs=go.loop.outs)

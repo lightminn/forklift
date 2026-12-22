@@ -344,3 +344,24 @@ def test_the_way_goes_round_a_box_and_a_click_on_it_moves_off_it():
     assert max(abs(p[1]) for p in s.plan.poses) > 0.3  # straight on goes over it
     on = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 0.0), 0.0)
     assert on.reason == "moved" and checker.free(on.pose, 0.0)
+
+
+def test_the_outline_with_a_load_only_grows_the_trucks():
+    assert goto.grown(FP, None) is FP
+    assert goto.grown(FP, [1.35, 0.1, 0.30]) == Footprint(1.35, 0.17, 0.36)
+
+
+def test_the_loaded_truck_stands_farther_from_the_wall():
+    """The room ends at x 7.5: the empty truck with its clearance stands at 6.0, one that reaches 0.2 m farther does not."""
+    at = (6.0, 0.0)
+    assert goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), at, 0.0).reason == "as_clicked"
+    s = goto.snap_goal(room(), goto.grown(FP, [1.49, 0.17, 0.36]), PLANNER, (0.0, 0.0, 0.0), at, 0.0)
+    assert s.reason == "moved" and s.pose[0] < 6.0
+
+
+def test_a_spot_is_only_taken_with_its_way_back_free():
+    """A 0.6 m free strip behind the spot is cut by a wall: standing there is fine, leaving it backwards is not."""
+    m = room(wall_at=(2.4, 2.5, -0.2, 0.2))
+    assert goto.snap_goal(m, FP, PLANNER, (0.0, 1.5, 0.0), (3.0, 0.0), 0.0).reason == "as_clicked"
+    s = goto.snap_goal(m, FP, PLANNER, (0.0, 1.5, 0.0), (3.0, 0.0), 0.0, back_m=0.75)
+    assert s.reason == "moved" and (s.pose[0] - 0.75 - 0.17 > 2.5 or abs(s.pose[1]) > 0.2 + 0.36)

@@ -66,7 +66,7 @@ ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 
 # The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
 # this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
 KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
-KEPT_ON_M = 0.10  # m gone since the last such stop: counted anew
+KEPT_ON_M = 0.10  # m rolled since the last such stop, back and forth alike: counted anew
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
 
@@ -163,7 +163,9 @@ class Drive:
         self.cmd = 0.0
         # the bridge's own stops, when the run goes on after the newest, whether it is starting again after one, and
         # whether a wheel already stood under the drive before it
-        self.kept, self.kept_at, self.kept_until, self.again_from, self.owed = 0, None, 0.0, False, False
+        self.kept, self.kept_at, self.kept_until, self.again_from, self.owed = 0, 0.0, 0.0, False, False
+        self.roll_out = 0.0  # m past the caps a stop under way may still roll without the run failing for it
+        self.rolled = 0.0  # m rolled either way, both wheels' mean
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
@@ -201,7 +203,7 @@ class Drive:
         mean, side = mean + sum(more) / 2.0, max(abs(left) + more[0], abs(right) + more[1])
         if stopping and (mean > self.mean_cap or side > self.side_cap):
             self.v = self.trim = 0.0  # nothing more is driven; whether it went too far is the counts'
-            mean, side = gone, max(abs(left), abs(right))
+            mean, side = gone - self.roll_out, max(abs(left), abs(right)) - self.roll_out
         if mean > self.mean_cap or side > self.side_cap:
             raise End(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
         if time.monotonic() - self.t0 > self.time_cap:
@@ -230,14 +232,14 @@ class Drive:
         for w, x in enumerate(c.travel()):
             self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
+                self.rolled += abs(x - self.moved[w]) / 2.0
                 self.moved[w], self.blind[w] = x, 0.0
         sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
         if want > 0.0 and self.started and self.cmd > 0.0 and not sends:
             why = (c.state.get("why") or {}).get("text")
-            at = sum(c.travel()) / 2.0
-            if self.kept_at is not None and abs(at - self.kept_at) > KEPT_ON_M:
+            if self.rolled - self.kept_at > KEPT_ON_M:
                 self.kept = 0
-            self.kept, self.kept_at, self.kept_until, self.again_from = self.kept + 1, at, now + KEPT_S, True
+            self.kept, self.kept_at, self.kept_until, self.again_from = self.kept + 1, self.rolled, now + KEPT_S, True
             self.owed = max(self.blind) > 0.02
             c.put("kept", n=self.kept, why=why)
             if self.kept > KEPT_MAX:
