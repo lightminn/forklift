@@ -254,7 +254,7 @@ def test_a_heavy_wheel_whose_encoder_dies_gets_no_more_duty_either(mps):
     drive(r, mps, 3.0)
     assert [x["stop"] for x in r.recs if x.get("stop")] == ["speed_invalid"]
     most = max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k - 50:k])
-    assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k:]) <= most + 2e-3  # no more than it had
+    assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k:]) <= most + 0.01  # up for the 0.1 s its counts take to read as standing
     assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k + 300:]) <= KFF * mps / R + 1e-3  # and that let go
 
 
