@@ -463,6 +463,45 @@ def _moved_after_release(a: dict) -> float:
     return out
 
 
+NOSE_M = 1.29  # the forks' tips ahead of the rear axle
+
+
+@pytest.mark.parametrize("gap_m", [0.33, 0.36, 0.39, 0.42, 0.45])
+def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monkeypatch, gap_m):  # noqa: F811
+    """The pipeline session's reproduction (2026-12-22): a corner ``gap_m`` beyond the nose, 4 cm outside the truck's
+    side, the goal 0.9 m behind. Under 0.42 m the way ahead allowed less than the standing encoders' speed error and
+    no reverse ever went out (stalled)."""
+    x = NOSE_M + gap_m
+    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, (x, x + 0.4, -1.0, -0.40)])
+    from forklift_core.live import real_teleop as rt
+
+    judge, let_go = rt.output_direction_check, []
+
+    def judged(limit_fn, speed, requested_mps, output_mps, commanded_mps, *, from_stand=False):
+        out, why = judge(limit_fn, speed, requested_mps, output_mps, commanded_mps, from_stand=from_stand)
+        if from_stand and out < 0.0 and len(speed.directions) > 1:
+            let_go.append((round(limit_fn(1, speed.bound_mps)[0], 4), round(speed.bound_mps, 4)))  # what the way ahead allows
+        return out, why
+
+    monkeypatch.setattr(rt, "output_direction_check", judged)
+    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), real=True, view="round")
+    recs = a["r"].recs
+    cuts = [rec["direction_cut"] for rec in recs if rec.get("direction_cut")]
+    held = [q for q in let_go if q[0] < q[1]]  # reverse sent where the way ahead would have cut it
+    told = {"gap_m": gap_m, "ended": (a["page"].get("view") or {}).get("ended"), "cuts": len(cuts),
+            "let_go": len(let_go), "held_before": len(held), "examples": held[:3], "truth": a["truth"], "timing": a["timing"],
+            "ahead_m": round(max(q[0] for _, q in a["truth_path"]), 4) if a["truth_path"] else None}
+    print(json.dumps(told, default=str))
+    (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
+    assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
+    assert not cuts and let_go, told
+    assert held or gap_m > 0.40, told
+    assert _touched(a["truth_path"]) is None, told
+    assert told["ended"] and told["ended"]["end"] == "arrived", told
+    target = a["page"]["snap"]["pose"]
+    assert math.hypot(a["truth"][0] - target[0], a["truth"][1] - target[1]) <= 0.15, (told, target)
+
+
 @pytest.mark.parametrize("view", ["round", "measured"])
 @pytest.mark.parametrize("goal, real, friction, swept", [
     pytest.param(GOAL_OPEN, False, None, False, id="open"),
