@@ -192,20 +192,31 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
         shut()
 
 
-@pytest.mark.parametrize("before, more", [(0.0, 0.10), (0.04, 0.0), (0.0199, 0.0)])  # the last: with the newest command
-def test_a_wheel_that_stood_before_the_bridges_stop_gets_no_new_allowance(run, monkeypatch, before, more):
+@pytest.mark.parametrize("want, before, least, most", [(d.V, 0.0, 0.13, 0.17), (d.V, 0.04, 0.13, 0.17), (d.CRAWL, 0.15, 0.18, 0.22)])
+def test_the_start_after_the_bridges_own_stop_is_a_start_and_ends_on_a_wheel_that_stands(run, monkeypatch, want, before, least, most):
+    """As insert_run and pallet_go set the limits: what was gathered before the stop and during it does not shorten the start
+    after it (the mock of 12-23: ended at 0.05 m, three times), and wheels that do not turn still end the run."""
     c, drive = run
-    monkeypatch.setattr(d, "KEPT_S", 0.05)
-    monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
+    for k, v in (("KEPT_S", 0.05), ("BLIND_ROLL_M", 0.05), ("BLIND_START_M", 0.15)):
+        monkeypatch.setattr(d, k, v)
     drive.started, c.m, drive.moved, drive.blind = True, [0.5, 0.5], [0.5, 0.5], [before, before]
-    drive.expect, drive.last_s, drive.cmd, c.applied = 0.0, 0.5, d.V, 0.0
-    drive.sent_at -= 0.05  # its last command's time, not yet added up
-    ticks(drive, 8)
-    assert drive.owed is (before > 0.0) and not drive.started
+    drive.expect, drive.last_s, drive.cmd, c.applied = 0.0, 0.5, want, 0.0
+    ticks(drive, 8, want=want)
+    assert drive.kept == 1 and not drive.started
     c.applied = 0.1
     with pytest.raises(s.End, match="카운트가 안 늘음") as e:
-        ticks(drive, 900)
-    assert (float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) > 0.10) is (more > 0.0)
+        ticks(drive, 3000, want=want)
+    assert least < float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) < most
+
+
+def test_what_the_bridge_did_not_send_is_not_counted_as_driven(run, monkeypatch):
+    c, drive = run
+    monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
+    drive.started, c.m, drive.moved, drive.blind = True, [0.5, 0.5], [0.5, 0.5], [0.045, 0.045]
+    drive.expect, drive.last_s, drive.cmd, c.applied = 0.0, 0.5, d.V, 0.0
+    drive.sent_at -= 0.1  # 1.5 cm at this speed
+    ticks(drive, 1)
+    assert max(drive.blind) == pytest.approx(0.045)
 
 
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):
