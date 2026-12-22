@@ -1,0 +1,375 @@
+"""Route B (docs/plans/2026-12-22-pallet-align-insert.md): from the drive-to-spot's arrival (0.15 m / 8 deg promised)
+to the forks in the bundled pallet on the camera alone, with the loose steering link of 2026-12-21 and with a repaired
+one -- a CPU kinematic measurement before the align code exists.
+
+Everything is in the pallet's frame: the face's centre at (0, 0), the way in along +x. The truck is
+``goto_link_sim.Truck`` (the play-operator steering link, its table known to the client, the truth's link another one in
+the ``link+`` / ``link-`` cases); its belief is the last look carried by the rear encoders' difference (curvature bias
+``--enc``). A look (standing, ``LOOK_S``) gives the pallet's pose with a scatter that grows with the lens-face distance
+and one constant error per run (the mount left untaught); it reads only inside the distances and angles below.
+
+The loop: look; when the straight way in from here keeps ``GAP_GO`` beside the blades and the tips stand near enough,
+go in; else plan (``plan_hybrid_astar``, Reeds-Shepp goal connection, the pallet an obstacle) to the stand
+``STAND_TIP_M`` before the face with a straight end, follow it (``RearAxlePathTracker``), look again. It backs out when
+the plan does. At most ``--rounds`` drives. The way in is ``open`` (insert_run.py's: the motor brought to 0, straight on)
+or ``closed`` (the tracker along the pallet's centre line on the belief, straight on from the last look); both stop
+``NEAR_TIP_M`` before the face for a last look, which may send the truck back to align.
+
+The truth judges: ``touch`` when a blade's side meets its opening's wall (the walls and blades of the C fit).
+
+    python tools/pallet_align_sim.py --out OUT.jsonl [--runs 20] [--case NAME ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO / "src"), str(REPO)]
+
+from forklift_core.control.path_tracking import (  # noqa: E402
+    RearAxlePathTracker,
+    TrackerConfig,
+)
+from forklift_core.planning.geometry import Bounds, Pose2D, Rectangle  # noqa: E402
+from forklift_core.planning.hybrid_astar import (  # noqa: E402
+    PlannerConfig,
+    plan_hybrid_astar,
+)
+from forklift_core.plant import steer_link as sl  # noqa: E402
+from tools import goto_link_sim as gl  # noqa: E402
+
+AXLE_TIP, AXLE_LENS = 1.29, 0.959  # m, the rear axle to the tips and to the lens (tools/hwday/pallet_look.setup)
+DEPTH, WIDTH, INSERT = 0.295, 0.455, 0.275  # m, the bundled pallet's 42 face and the tips' way in
+SIDE_ROOM = 0.045  # m each side of a centred blade (the C fit's m_eff, estimated walls and nominal forks)
+BLADE_AT = (0.095, -0.095)
+STAND_TIP_M = 0.28  # the tips before the face at the stand: the lens at 0.61 m, the 2026-12-21 first stand
+NEAR_TIP_M = 0.13  # insert_run.py near's stop, the lens at 0.46 m
+GAP_GO, GAP_STOP = 0.015, 0.010  # m beside the blades: to start in from the stand; the look at NEAR_TIP_M (pallet_look)
+STAND_MAX_TIP_M = 0.36  # the way in starts no farther than this
+READ_M = (0.45, 1.75)  # lens to face
+NEAR_LENS_M, FAR_LENS_M = 0.70, 1.30  # the truck day's own looks are nearer; the 2026-10-16 captures' 1.5 m farther
+READ_YAW = math.radians(30.0)
+READ_VIEW = math.tan(math.radians(25.0))  # the whole 0.455 m face inside the depth view (69 deg wide at the least)
+V, V_BACK = 0.10, 0.10  # m/s, insert_run.py's
+ALIGN_CAP_K = 0.5  # 1/m, the plan's curvature at most (a repaired link)
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    link: str = "loose"  # loose | fixed
+    gain: float = 0.0  # the truth's wheel angles against the client's table
+    offset_deg: float = 0.0
+    enc: float = 0.0  # 1/m
+    way_in: str = "closed"  # open | closed
+    lens0: float = 1.50  # m, the lens to the face at the drive-to-spot's goal
+    side0: float = 0.15  # m, +- uniform
+    yaw0_deg: float = 8.0  # +- uniform
+    back_room: float = 1.5  # m of floor behind the starting rear axle
+    side_room: float = 1.5  # m of floor each side of the pallet's centre line
+    bias_m: float = 0.005  # the look's constant sideways error, 1 sigma
+    bias_deg: float = 0.3
+    rounds: int = 5
+    straights: tuple = (0.80, 0.60, 0.40, 0.20)  # m, the last straight before the stand: the first with a plan
+    stick_deg: tuple = (1.1, 5.4)  # the standing motor stops this far short of its command (truck day, 28 of 29 moves)
+    push_deg: float = 6.0  # the client asks this much past the angle it wants while the motor stands short (0: never)
+    settle: bool = True  # stand while the motor is far from its command (goto_drive.SteerSettle)
+    far_m: float = 0.04  # a far look's scatter, 1 sigma (2026-10-16 captures at 1.5 m: yaw -11 .. 0 deg)
+    far_deg: float = 4.0
+    far_read: float = 0.83  # a look at 1.3-1.75 m reads (5 of 6 windows)
+    mid_read: float = 0.3  # and between 0.7 and 1.3 m
+    read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
+
+
+def _grid():
+    truths = {"": {}, "_link+": dict(gain=0.15, offset_deg=1.0, enc=0.028), "_link-": dict(gain=-0.15, offset_deg=-1.0, enc=-0.028)}
+    out = []
+    for link in ("loose", "fixed"):
+        for way in ("open", "closed"):
+            for t, kw in truths.items():
+                out.append(Case(f"{link}_{way}{t}", link=link, way_in=way, **kw))
+        base = Case("", link=link, way_in="open", gain=-0.15, offset_deg=-1.0, enc=-0.028)
+        out += [replace(base, name=f"{link}_wide", side0=0.30, yaw0_deg=15.0),
+                replace(base, name=f"{link}_lens1.2", lens0=1.20),
+                replace(base, name=f"{link}_lens1.7", lens0=1.70),
+                replace(base, name=f"{link}_back0.6", back_room=0.6),
+                replace(base, name=f"{link}_side0.8", side_room=0.8),
+                replace(base, name=f"{link}_bias2x", bias_m=0.010, bias_deg=0.6),
+                replace(base, name=f"{link}_side_window0.3", read_side=0.30),
+                replace(base, name=f"{link}_far_poor", far_m=0.08, far_deg=8.0, far_read=0.5),
+                replace(base, name=f"{link}_no_settle", settle=False),
+                replace(base, name=f"{link}_no_push", push_deg=0.0),
+                replace(base, name=f"{link}_no_stick", stick_deg=(0.0, 0.0)),
+                replace(base, name=f"{link}_short_straight", straights=(0.40, 0.20))]
+    return {c.name: c for c in out}
+
+
+CASES = _grid()
+
+
+def link_of(kind: str) -> sl.SteerLink:
+    """The client's table: the measured loose one, or a repaired one (the wheel within +-0.5 deg of the motor)."""
+    if kind == "loose":
+        return sl.load()
+    q = np.radians([-30.0, 30.0])
+    play = math.radians(0.5)
+    return sl.SteerLink(np.column_stack((q, q - play)), np.column_stack((q, q + play)),
+                        {b: (float(q[0]), float(q[1])) for b in ("up", "down")})
+
+
+def tip_gap(x: float, y: float, yaw: float) -> float | None:
+    """The truth: the least room beside either blade over the part of it behind the face; None: not in yet."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    room = None
+    for at in BLADE_AT:
+        tx, ty = x + AXLE_TIP * c - at * s, y + AXLE_TIP * s + at * c
+        if tx <= 0.0:
+            continue
+        for px in (0.0, min(tx, DEPTH)):  # the blade's centre line at the face and at its tip
+            py = ty - (tx - px) * math.tan(yaw)
+            r = SIDE_ROOM - abs(py - at)
+            room = r if room is None else min(room, r)
+    return room
+
+
+def way_in_gap(p) -> float:
+    """The room a straight way in from ``p`` along its own heading would leave (fork_trial.insert_gap_m's rule)."""
+    off = p[1] - p[0] * math.tan(p[2])  # where the centre line crosses the face
+    return SIDE_ROOM - abs(off) - math.tan(abs(p[2])) * INSERT
+
+
+class Run:
+    def __init__(self, case: Case, seed: int):
+        self.c, self.rng = case, np.random.default_rng(seed)
+        link = link_of(case.link)
+        g = gl.Case(case.name, q_max_deg=30.0, enc_bias=case.enc, link_gain_err=case.gain,
+                    link_offset_deg=case.offset_deg)
+        lens = case.lens0 + self.rng.uniform(-case.side0, case.side0)
+        self.truck = gl.Truck(link, g, -(lens + AXLE_LENS), self.rng.uniform(-case.side0, case.side0),
+                              math.radians(self.rng.uniform(-case.yaw0_deg, case.yaw0_deg)))
+        self.start = (self.truck.x, self.truck.y, self.truck.yaw)
+        self.bias = (self.rng.normal(0, case.bias_m), math.radians(self.rng.normal(0, case.bias_deg)))
+        x0 = -(case.lens0 + AXLE_LENS)
+        self.bounds = Bounds(x0 - case.back_room - 0.17, DEPTH + 0.5, -case.side_room, case.side_room)
+        self.pallet = [Rectangle(DEPTH / 2, 0.0, DEPTH, WIDTH, 0.0)]
+        self.k = min(ALIGN_CAP_K, self.truck.achievable_k())
+        self.push, self.stood, self.stick, self.dir = 0.0, 0.0, 0.0, 0
+        self.t = self.driven = self.back = 0.0
+        self.worst: float | None = None
+        self.log: list = []
+
+    def motor(self, want: float) -> float:
+        """The motor's own target this tick for the angle the client wants: friction stops it short of the command,
+        and the client pushes the command past by what is missing while the motor stands (drive_run.py's bias)."""
+        p, c = self.truck, self.c
+        most, off = math.radians(c.push_deg), want - p.q
+        if self.stood >= 0.4 and abs(off) > math.radians(0.7) and most > 0:
+            step = max(-math.radians(2.0), min(math.radians(2.0), off))
+            self.push, self.stood = max(-most, min(most, self.push + step)), 0.0
+        e = want + self.push - p.q
+        way = (e > 0) - (e < 0)
+        if way != self.dir:  # a new way round draws a new friction
+            self.dir, self.stick = way, math.radians(self.rng.uniform(*c.stick_deg))
+        if abs(e) <= self.stick:
+            self.stood += gl.DT
+            return p.q
+        self.stood = 0.0
+        return want + self.push - way * self.stick
+
+    def tick(self, v, q):
+        self.truck.step(v, self.motor(q))
+        self.t += gl.DT
+        self.driven += abs(self.truck.v) * gl.DT
+        self.back += max(0.0, -self.truck.v) * gl.DT
+        room = tip_gap(self.truck.x, self.truck.y, self.truck.yaw)
+        if room is not None:
+            self.worst = room if self.worst is None else min(self.worst, room)
+
+    def touched(self):
+        return self.worst is not None and self.worst < 0.0
+
+    def stop(self):
+        while abs(self.truck.v) > 1e-3:
+            self.tick(0.0, self.truck.q)
+
+    def steer(self, q):
+        self.push = 0.0
+        for _ in range(int(12.0 / gl.DT)):
+            self.tick(0.0, q)
+            if abs(self.truck.q - q) < math.radians(1.0):  # insert_run.py standing_zero's
+                break
+
+    def look(self) -> bool:
+        """The belief set from the camera; False: the pallet is not read from here."""
+        c = self.c
+        self.t += gl.LOOK_S + 5.0  # 12-21: about 5 s to judge a look on the Jetson
+        p = self.truck
+        lens = -(p.x + AXLE_LENS * math.cos(p.yaw))
+        cy = p.y + AXLE_LENS * math.sin(p.yaw)
+        side = (cy * math.cos(p.yaw) + lens * math.sin(p.yaw))  # the face's centre across the truck's axis
+        p_read = 0.95 if lens <= NEAR_LENS_M else c.mid_read if lens < FAR_LENS_M else c.far_read
+        ok = self.rng.random() < p_read and READ_M[0] <= lens <= READ_M[1] and abs(p.yaw) <= READ_YAW and abs(side) <= min(c.read_side, READ_VIEW * lens)
+        if ok:
+            near = lens <= NEAR_LENS_M
+            sy, sx, sw = (0.003, 0.003, 0.3) if near else (c.far_m, c.far_m, c.far_deg)
+            # the look measures the pallet from the lens: its yaw error turns the truck about the face's centre
+            w = self.bias[1] + math.radians(self.rng.normal(0, sw))
+            r, a = math.hypot(p.x, p.y), math.atan2(p.y, p.x)
+            p.believed = [r * math.cos(a + w) + self.rng.normal(0, sx),
+                          r * math.sin(a + w) + self.bias[0] + self.rng.normal(0, sy), gl.wrap(p.yaw + w)]
+        self.log.append({"lens": round(lens, 3), "read": ok, "true": [round(p.x, 3), round(p.y, 4), round(math.degrees(p.yaw), 2)],
+                         "seen_gap_mm": round(way_in_gap(p.believed) * 1e3, 1), "true_gap_mm": round(way_in_gap((p.x, p.y, p.yaw)) * 1e3, 1)})
+        return ok
+
+    def follow(self, poses, dirs, kappas, speed) -> str:
+        p = self.truck
+        tracker = RearAxlePathTracker(poses, dirs, kappas, TrackerConfig(
+            cruise_speed_mps=speed, max_curvature_inv_m=self.k, max_acceleration_mps2=gl.ACCEL, lookahead_m=0.28,
+            position_tolerance_m=0.03, yaw_tolerance_rad=0.10, cusp_position_tolerance_m=0.10, cusp_yaw_tolerance_rad=0.10,
+            cusp_brake_window_m=0.008, cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=0.012,
+            max_cross_track_error_m=0.5, max_reverse_speed_mps=V_BACK))
+        self.steer(p.motor_for(float(kappas[1] if len(kappas) > 1 else 0.0)))
+        t0, still, holding = self.t, 0.0, False
+        while self.t - t0 < 120.0 and not self.touched():
+            cmd = tracker.update(np.array(p.believed), p.v, gl.DT)
+            if cmd.status in ("arrived", "failed"):
+                self.stop()
+                return cmd.status
+            if cmd.cusp_pending and abs(p.v) < 0.012:
+                if not tracker.release_cusp(True):
+                    return "cusp"
+                continue
+            q = p.motor_for(cmd.curvature_inv_m)
+            off = abs(q - p.q)
+            holding = self.c.settle and off > math.radians(1.0 if holding else 3.0)
+            # the tracker standing short of its tolerance never moves again: the leg is over, look again
+            still = still + gl.DT if abs(cmd.speed_mps) < 1e-3 and abs(p.v) < 1e-3 else 0.0
+            if still > 1.0:
+                return "short"
+            self.tick(0.0 if holding else cmd.speed_mps, q)
+        self.stop()
+        return "time"
+
+    def align(self) -> str:
+        """One planned drive to the stand, the straight before it as long as a plan is found for."""
+        cfg = PlannerConfig(curvature_limit_inv_m=0.84 * self.k, clearance_m=0.08, max_expansions=20000,
+                            primitive_length_m=0.3, obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
+                            yaw_resolution_rad=math.radians(5.0))
+        stand = -(STAND_TIP_M + AXLE_TIP)
+        why = "no_path"
+        for straight in self.c.straights:
+            plan = plan_hybrid_astar(Pose2D(*self.truck.believed), Pose2D(stand - straight, 0.0, 0.0), self.pallet,
+                                     gl.FOOTPRINT, self.bounds, cfg, deadline=time.monotonic() + 20.0)
+            if not plan.success:
+                why = f"no_path:{plan.status}"
+                continue
+            n = max(2, int(round(straight / 0.05)) + 1)
+            tail = [(x, 0.0, 0.0) for x in np.linspace(stand - straight, stand, n)[1:]]
+            poses = np.vstack([np.asarray(plan.poses, float), tail])
+            dirs = np.concatenate([np.asarray(plan.directions), np.ones(n - 1, int)])
+            return self.follow(poses, dirs, np.concatenate([np.asarray(plan.curvatures_inv_m), np.zeros(n - 1)]), V)
+        return why
+
+    def go_in(self, tip_goal: float) -> str:
+        """Straight on until the believed tips stand ``tip_goal`` before the face (negative: behind it)."""
+        p = self.truck
+        x1 = -(tip_goal + AXLE_TIP)
+        if self.c.way_in == "closed" and tip_goal > 0.0:
+            xs = np.linspace(min(p.believed[0], x1 - 0.05), x1, 20)
+            return self.follow(np.column_stack((xs, np.zeros((20, 2)))), np.ones(20, int), np.zeros(20), V)
+        q = 0.0 if self.c.way_in == "open" else p.motor_for(0.0)  # inside the openings nothing steers any more
+        self.steer(q)
+        while p.believed[0] + p.v ** 2 / (2 * gl.ACCEL) < x1 and not self.touched():
+            self.tick(V, q)
+        self.stop()
+        return "arrived"
+
+    def shift(self, m: float):
+        """Straight on (+) or back (-) to be read from elsewhere."""
+        gone, v = self.driven, math.copysign(V, m)
+        self.steer(0.0)
+        while self.driven - gone < abs(m) and self.truck.x > self.bounds.x_min_m + 0.25 and not self.touched():
+            self.tick(v, 0.0)
+        self.stop()
+
+    def go(self) -> dict:
+        end, drives, blind, plans = None, 0, 0, []
+        while end is None:
+            if not self.look():
+                blind += 1
+                if blind > 6:
+                    end = "not_read"
+                elif blind % 2 == 0:  # twice from one place, then 0.2 m nearer when far off, else 0.3 m back
+                    self.shift(0.20 if -self.truck.x - AXLE_LENS > 1.0 else -0.30)
+                continue
+            p = self.truck.believed
+            tip = -(p[0] + AXLE_TIP * math.cos(p[2]))
+            gap = way_in_gap(p)
+            if tip <= STAND_MAX_TIP_M and gap >= (GAP_STOP if tip <= NEAR_TIP_M + 0.05 else GAP_GO):
+                deep = tip <= NEAR_TIP_M + 0.05
+                self.go_in(-INSERT if deep else NEAR_TIP_M)
+                if self.touched():
+                    end = "touch"
+                elif deep:
+                    end = "in"
+                continue
+            if drives >= self.c.rounds:
+                end = "rounds"
+                break
+            drives += 1
+            plans.append(self.align())
+            if self.touched():
+                end = "touch"
+            elif plans[-1].startswith("no_path"):
+                end = plans[-1]
+        depth = self.truck.x + AXLE_TIP * math.cos(self.truck.yaw)
+        return {"end": end, "drives": drives, "looks": len(self.log), "blind": blind, "t_s": round(self.t, 1),
+                "driven_m": round(self.driven, 2), "back_m": round(self.back, 2), "tips_in_m": round(depth, 3),
+                "worst_gap_mm": None if self.worst is None else round(self.worst * 1e3, 1), "plans": plans,
+                "start": [round(v, 3) for v in self.start], "log": self.log}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--runs", type=int, default=20)
+    ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--case", action="append", choices=sorted(CASES))
+    a = ap.parse_args(argv)
+    work = [(n, s) for n in (a.case or list(CASES)) for s in range(a.runs)]
+    from concurrent.futures import ProcessPoolExecutor
+
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    with a.out.open("w") as f, ProcessPoolExecutor(a.jobs) as pool:
+        for r in pool.map(_one, work):
+            rows.append(r)
+            f.write(json.dumps(r) + "\n")
+            f.flush()
+    for n in a.case or list(CASES):
+        mine = [r for r in rows if r["case"] == n]
+        ins = [r for r in mine if r["end"] == "in"]
+        ends = {e: sum(r["end"] == e for r in mine) for e in sorted({r["end"] for r in mine})}
+        med = lambda k: round(float(np.median([r[k] for r in ins])), 2) if ins else None  # noqa: E731, B023
+        print(f"{n:24s} in {len(ins)}/{len(mine)} {ends} drives {med('drives')} (max {max(r['drives'] for r in mine)}) looks "
+              f"{med('looks')} t {med('t_s')} s back {med('back_m')} m worst gap min "
+              f"{min((r['worst_gap_mm'] for r in ins), default=None)} mm", flush=True)
+    return 0
+
+
+def _one(task):
+    name, seed = task
+    return {"case": name, "seed": seed, **Run(CASES[name], seed).go()}
+
+
+if __name__ == "__main__":
+    sys.exit(main())
