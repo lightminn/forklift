@@ -37,8 +37,8 @@ def short(did):
 def test_the_whole_round_in_one_go(rig):
     call, did, _, _ = rig
     assert call(*START) == 0
-    assert short(did) == ["pallet_go.py go --pallet 5.4 0.3 20 --until there", "pallet_go.py align --go-on --until in", "pallet_go.py lift --lift-cm 6",
-                          "pallet_put.py put --at 2 -1 -90 --until there --lift-cm 6", "pallet_put.py down --lift-cm 6"]
+    assert short(did) == ["pallet_go.py go --pallet 5.400 0.300 20.000 --then 2.000 -1.000 -90.000 --until there", "pallet_go.py align --go-on --until in", "pallet_go.py lift --lift-cm 10",
+                          "pallet_put.py put --at 2.000 -1.000 -90.000 --until there --lift-cm 10", "pallet_put.py down --lift-cm 10"]
     assert call("next") == 0 and did == []
 
 
@@ -69,7 +69,7 @@ def test_it_goes_on_with_the_stage_it_stood_at(rig):
     codes[:] = [0, 1]
     assert call(*START) == 1 and json.loads((at / "round.json").read_text())["done"] == ["goto"]
     assert call("next", "--drop", "3", "0", "0") == 0
-    assert short(did)[0] == "pallet_go.py align --go-on --until in" and "--at 3 0 0" in short(did)[2]
+    assert short(did)[0] == "pallet_go.py align --go-on --until in" and "--at 3.000 0.000 0.000" in short(did)[2]
 
 
 def test_only_an_end_of_the_legs_own_is_begun_again_and_twice_at_most(rig):

@@ -546,3 +546,17 @@ def test_fewer_frames_to_the_disk_but_every_one_of_a_look(monkeypatch, tmp_path)
 def test_deeps_stop_may_roll_a_little_past_its_cap(ir):
     """2026-12-22: 4 mm past 0.37 m, the forks in, and it ended as a failure."""
     assert ir.ROLL_OUT_M == pytest.approx(0.02)
+
+
+def test_the_camera_process_reads_with_one_thread_a_worker():
+    """Looks took 27-29 s on the truck with one per core, 5-6 s without (2026-12-22, 12-21)."""
+    import os
+    import subprocess
+
+    code = "import sys; sys.path.insert(0, 'tools/hwday'); import pallet_cam, os; from threadpoolctl import threadpool_info as i; " \
+           "print(os.environ['OPENBLAS_NUM_THREADS'], max([1, *(x['num_threads'] for x in i())]))"
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
+    if "threadpoolctl" in r.stderr:
+        pytest.skip("no threadpoolctl")
+    assert r.stdout.split() == ["1", "1"], r.stderr

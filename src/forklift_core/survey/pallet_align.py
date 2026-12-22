@@ -17,9 +17,11 @@ from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 
 STAND_TIP_M = 0.28  # the tips before the face at the stand (the lens at 0.61 m, the 2026-12-21 first stand)
-FAR_MORE_M = 0.10  # a rough look's stand is this much farther off: it reads the face up to 7 cm too far (2026-12-22, 1.72 m)
+FAR_MORE_M = 0.05  # a rough look's stand is this much farther off: it reads the face up to 7 cm too far (2026-12-22, 1.72 m);
+# with 0.10 the near reader does not read it from there and a drive more is needed (pallet_align_sim.py: 5 of 60 not in, 0.05: 1)
 STAND_MAX_TIP_M = 0.43  # the way in starts no farther than this: from the rough look's stand too, once a look there is sure
 NEAR_TIP_M = 0.13  # and stands once more here to look (nearer, the camera loses the floor)
+SHORT_M = 0.055  # the forks this much short of their way in are in: 22 of 27.5 cm, the pallet's middle is at 15
 NEAR_BAND_M = 0.05  # within this past NEAR_TIP_M it is that stand
 GAP_GO_M, GAP_NEAR_M = 0.015, 0.020  # m beside the blades a straight way in leaves: to start from the stand; to go on in
 GAP_WATCH_M = 0.015  # on the way in: under this 5 cm on, it is left
@@ -37,6 +39,7 @@ STOOD_S, STILL_MPS = 1.0, 0.012  # the tracker asked nothing for this long: the 
 PAST_DEG, PAST_MORE_DEG, PAST_TRIES, CAME_BACK_DEG = 6.0, 3.0, 3, 4.0  # deg of the motor past the straight angle to the
 # left first, farther each time; and back from there at least: the play takes 2.0 to 2.6 (12-21, 12-22), a stand is 0.7 off
 NEARER_M, BACK_M, NEARER_LENS_M = 0.30, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
+FAR_LENS_M, FAR_TO_M, FAR_STEP_M = 1.75, 1.45, 0.60  # nothing reads it from farther off than the first: on to the second, by the third at most
 UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar only: on by this
 NO_PATHS = 2  # no plan from here: back by BACK_M and looked at anew, so often
 
@@ -176,18 +179,28 @@ class Loop:
     missed: int = 0
     no_paths: int = 0
     read: bool = False
+    assumed: bool = False  # the pose is only where the truck should stand: never on by it before a look has read
     said: str = ""  # the numbers behind the last answer
 
     def looked(self, read: bool, p, sure: bool):
         """``p``: the pose after the look (carried on from the last one when not read); ``sure``: the near reader's."""
         if not read:
+            lens = self.shape.lens(p)
+            if lens > FAR_LENS_M and not self.assumed:
+                self.said = f"the lens {lens:.2f} m off: farther than it is read from"
+                return "shift", min(FAR_STEP_M, lens - FAR_TO_M)
             self.missed += 1
-            self.said = f"not read {self.missed} times on end, the lens {self.shape.lens(p):.2f} m off"
+            self.said = f"not read {self.missed} times on end, the lens {lens:.2f} m off"
             if self.missed > (6 if self.read else 4):
                 return "end", "not_read"
             if self.missed % 2:
                 return ("look",)
-            return "shift", NEARER_M if self.shape.lens(p) > NEARER_LENS_M else -BACK_M
+            if self.assumed and not self.read:
+                return "shift", -BACK_M  # it may stand at the pallet, or in it
+            if lens > NEARER_LENS_M:
+                return "shift", NEARER_M
+            on = self.shape.tip(p) - STAND_TIP_M  # to where the near reader reads it, the pallet seen before and straight ahead
+            return ("shift", min(UNSURE_NEARER_M, on)) if self.read and on > 0.03 and self.shape.way_in_gap(p) > 0.0 else ("shift", -BACK_M)
         self.read, self.missed = True, 0
         tip, gap = self.shape.tip(p), self.shape.way_in_gap(p)
         at_near = tip <= NEAR_TIP_M + NEAR_BAND_M
@@ -196,11 +209,11 @@ class Loop:
                      f"(least {least * 1000:.0f}), {'sure' if sure else 'rough'}")
         if sure and tip <= STAND_MAX_TIP_M and gap >= least:
             return "in", -self.shape.insert if at_near or not self.near else NEAR_TIP_M
+        if not sure and 0.03 < tip - STAND_TIP_M <= FAR_MORE_M + 0.05 and gap > 0.0:
+            return "shift", min(UNSURE_NEARER_M, tip - STAND_TIP_M)  # no drive: a plan would end where it stands
         if self.drives >= self.rounds:
             return "end", "rounds"
         self.drives += 1
-        if not sure and STAND_TIP_M < tip <= STAND_TIP_M + FAR_MORE_M + 0.05 and gap > 0.0:
-            return "shift", UNSURE_NEARER_M  # a plan would end where it stands
         return ("drive",)
 
     def still_go(self, p, goal: float) -> bool:
@@ -225,7 +238,7 @@ class Loop:
             return ("back",)
         if goal > 0.0:
             return ("look",)
-        if p[0] + self.shape.axle_tip >= self.shape.insert - 0.03:
+        if p[0] + self.shape.axle_tip >= self.shape.insert - SHORT_M:
             return "end", "in"  # however the leg ended: the forks are as deep as they were to go
         if how in ("over", "steer"):
             self.outs += 1

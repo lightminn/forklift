@@ -283,7 +283,7 @@ def test_forks_out_behind_the_pallet_do_not_lift_it(go, past, deg, said):
         asyncio.run(pg.raise_forks(go.c, None, go.a, go))
 
 
-@pytest.mark.parametrize("deep,cm,held,said", [(0.27, 6.0, 1.0, None), (0.22, 6.0, 1.0, "들지 않음"), (0.27, 6.0, 0.5, "먼저 끊김"),
+@pytest.mark.parametrize("deep,cm,held,said", [(0.27, 6.0, 1.0, None), (0.21, 6.0, 1.0, "들지 않음"), (0.225, 10.0, 1.0, None), (0.27, 6.0, 0.5, "먼저 끊김"),
                                                 (0.27, 18.0, 1.0, None), (0.27, 22.0, 1.0, "승강 끝")])
 def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, cm, held, said):
     from forklift_core.plant.lift_timed import load_lift_timed
@@ -421,13 +421,119 @@ def test_a_drive_that_missed_is_gone_on_from_where_it_stands(tmp_path, no_wait):
     assert len(c.asked) == 3 and a.start == pytest.approx((-(1.4 + 0.959), -0.2, 0.1), abs=0.01)
 
 
-@pytest.mark.parametrize("ends, drives", [([("failed", "goal_missed")] * 3, 3), ([("failed", "lost")], 1), ([("stopped", "left_teleop")], 1)])
+@pytest.mark.parametrize("ends, drives", [([("failed", "goal_missed")] * 3, 3), ([("failed", "lost")], 1), ([("failed", "place_ambiguous")] * 3, 3)])
 def test_a_lost_place_or_a_stop_is_not_driven_on_from(tmp_path, no_wait, ends, drives):
     c = Console()
     c.other, c.ends = False, list(ends)
     with pytest.raises(pg.End, match="도착으로 끝나지"):
         there(tmp_path, c)
     assert len(c.asked) == 3 * drives
+
+
+class Stopped(Console):
+    """A STOP on the way: the page has the mode and the lease until ``looks`` more states were read, then the person has
+    cleared it and given the lease back (never, with ``looks`` None)."""
+
+    def __init__(self, looks, **f):
+        super().__init__(**f)
+        self.looks, self.stopped, self.ends = looks, False, [("stopped", "wheel_stalled")]
+
+    async def must(self, kind, **f):
+        r = await super().must(kind, **f)
+        if kind == "lease_release" and self.state["goto"]["ended"]["end"] == "stopped":
+            self.stopped, self.state["mode"], self.state["lease"] = True, "STOPPED", {"holder": None}
+        return r
+
+    def check(self):
+        if self.stopped and self.looks is not None:
+            self.looks -= 1
+            if self.looks == 1:  # cleared, the lease still the page's
+                self.state.update(mode="PAUSED", lease={"holder": "page"}, control_gen=20)
+            if self.looks == 0:
+                self.state.update(lease={"holder": None}, control_gen=21)
+                self.stopped = self.other = False
+                self.state["control_gen"] = self.first_gen_wanted = 21
+
+
+def test_a_stop_on_the_way_waits_for_a_person_and_goes_to_the_same_place(tmp_path, no_wait, capsys):
+    c = Stopped(6)
+    a = there(tmp_path, c)
+    sets = [f for k, f in c.asked if k == "goto_set"]
+    assert len(sets) == 2 and sets[0]["goal"] == sets[1]["goal"] and a.start is not None
+    out = capsys.readouterr().out
+    assert "정지를 풀고" in out and "반납" in out
+
+
+def test_a_stop_nobody_clears_moves_nothing_and_ends(tmp_path, no_wait, monkeypatch):
+    monkeypatch.setattr(pg, "CLEAR_S", 0.05)
+    c = Stopped(None)
+    with pytest.raises(pg.End, match="정지를 풀고"):
+        there(tmp_path, c)
+    assert len(c.asked) == 3
+
+
+def test_the_lease_a_page_holds_is_waited_for_and_never_over_a_stop(tmp_path, no_wait, monkeypatch):
+    c = Console(lease=None)
+    c.state["lease"] = {"holder": "page"}
+    monkeypatch.setattr(pg, "WAIT_S", 0.05)
+    with pytest.raises(pg.End, match="page 가 쥐고"):
+        asyncio.run(pg.free(c))
+    c.check = lambda: c.state.update(lease={"holder": None}, control_gen=9)
+    asyncio.run(pg.free(c))
+    assert c.first_gen == 9
+    c.first_gen, c.state["lease"], c.check = 9, {"holder": "page"}, lambda: c.state.update(mode="STOPPED", control_gen=10)
+    asyncio.run(pg.free(c))
+    assert c.first_gen == 9  # what follows ends on it
+
+
+@pytest.mark.parametrize("snap, why", [((0.0, 0.0, 0.0), None), ((0.7, 0.0, 0.0), "못 섬"), (None, "길이 없음")])
+def test_the_drop_place_is_asked_for_before_anything_moves(tmp_path, snap, why):
+    """With the loaded outline and the way back out of it; the pallet's own goal comes after."""
+    c, n = Console(), []
+    was = c.must
+
+    async def must(kind, **f):
+        n.append(kind)
+        c.snap_by = snap if n.count("goto_set") == 1 else (0.0, 0.0, 0.0)
+        return await was(kind, **f)
+
+    c.must = must
+    if why:
+        with pytest.raises(pg.End, match=why):
+            there(tmp_path, c, then=[2.0, -1.0, -90.0])
+        assert "lease_release" not in n
+        return
+    there(tmp_path, c, then=[2.0, -1.0, -90.0])
+    first, second = (f for k, f in c.asked if k == "goto_set")
+    assert first["outline"][0] > 1.35 and first["back_m"] > 0.7 and first["avoid"] == [] and second["avoid"] and "outline" not in second
+
+
+@pytest.mark.parametrize("reads, end", [([False, False, True], "far"), ([False] * 9, "not_read")])
+def test_a_far_look_that_read_nothing_goes_nearer_and_looks_again(go, reads, end):
+    did = []
+
+    async def look():
+        return reads.pop(0)
+
+    async def shift(m):
+        did.append(m)
+
+    go.look, go.shift, go.a.until, go.sure, go.loop.assumed = look, shift, "far", False, False
+    go.pose = (-(1.2 + go.shape.axle_tip), 0.0, 0.0)
+    assert asyncio.run(go.run()) == end and did == ([0.3] if end == "far" else [0.3, 0.3])
+
+
+def test_a_stop_in_the_raise_keeps_what_is_still_to_press(go, monkeypatch):
+    async def run_lift(c, st, way, seconds):
+        c.press = (0, 0, 0.6)
+        raise pg.End("STOP")
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    go.pose, go.a.lift_cm, go.c.state = (0.27 - go.shape.axle_tip, 0.0, 0.0), 10.0, {"battery": {"v": None}}
+    with pytest.raises(pg.End, match="STOP"):
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    t = pg.lift_table(go.a)
+    assert pg.noted(go.a)["left_s"] == pytest.approx(t.floor_delay_s + 0.10 / t.up_mps - 0.6, abs=0.03)
 
 
 def test_forks_as_deep_as_they_were_to_go_are_in_however_the_leg_ended(go, monkeypatch):
@@ -487,7 +593,7 @@ def test_where_the_truck_stood_is_carried_on_by_the_counts(go, monkeypatch):
 
 
 @pytest.mark.parametrize("g, says", [({"wheels_ok": False}, "앞뒤로 조금 굴리고"), ({}, "차 위치를 모름"), ({"localize": {"status": "refused", "reason": "x"}}, "차 자리 찍기로"),
-                                     ({"localize": {"status": "refused", "candidates": [1, 2]}}, "고른 뒤"), ({"localize": {"status": "accepted"}}, "구역 밖")])
+                                     ({"localize": {"status": "refused", "candidates": [1, 2]}}, "고르고"), ({"localize": {"status": "accepted"}}, "구역 밖")])
 def test_what_keeps_the_drive_from_beginning_says_what_to_do(g, says):
     assert says in pg.not_ready(g)
 

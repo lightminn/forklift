@@ -30,7 +30,7 @@ def test_the_loaded_outline_is_the_shallowest_pallet_past_the_tips_and_no_wider_
     front, rear, half = pp.outline(sh)
     assert (rear, half) == (0.17, 0.36)
     ahead, aside, corners = [], [], [(x, y) for x in (0.0, 0.295) for y in (-0.2275, 0.2275)]
-    for deep in (0.235, 0.255, 0.275):  # raise_forks lifts it from the first on
+    for deep in (0.22, 0.245, 0.275):  # raise_forks lifts it from the first on
         for deg in range(-16, 17):
             for mm in range(-30, 31, 2):  # the tips off the pockets' middle
                 w, y = math.radians(deg), mm / 1000
@@ -315,6 +315,27 @@ def test_an_old_pick_says_nothing_and_a_stop_on_the_way_out_keeps_where_it_stood
     assert pp.pg.on_forks(rig.a) == pytest.approx((pose[0] - 0.10, 0.012, 0.0))
 
 
+def test_a_way_out_broken_off_past_the_face_is_gone_on_with_as_a_way_out_not_lowered_again(rig):
+    """The forks on the floor and the tips out: the round's next command must not press down once more."""
+    pp.pg.on_forks(rig.a, (0.27 - pp.shape(rig.a).axle_tip, 0.0, 0.0))
+    was, n = pp.pg.Go.roll, []
+
+    async def roll(self, *a, **k):
+        n.append(1)
+        if len(n) == 2:
+            raise pp.End("STOP")
+        return await was(self, *a, **k)
+
+    pp.pg.Go.roll = roll
+    with pytest.raises(pp.End, match="STOP"):
+        rig.run()
+    m = pp.pg.noted(rig.a)
+    assert m["down"] is True and rig.go.shape.tip(m["pose"]) > 0.0
+    rig.a.kind = "out"
+    rig.run()
+    assert pp.pg.noted(rig.a) == {} and rig.go.shape.tip(rig.go.pose) >= pp.CLEAR_TIP_M - 0.001
+
+
 @pytest.mark.parametrize("kind,until,did", [("down", "down", ["straight", "lower"]), ("put", "there", []), ("out", "out", ["straight", "roll", "roll"])])
 def test_it_ends_where_it_is_told(rig, kind, until, did):
     rig.a.kind, rig.a.until, rig.a.at = kind, until, AT if kind == "put" else None
@@ -358,8 +379,8 @@ def test_what_makes_no_sense_is_refused(argv):
 
 
 def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
-    a = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=22.0)
+    a, c = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=22.0), SimpleNamespace(state={"mode": "PAUSED", "lease": {"holder": None}})
     with pytest.raises(pp.End, match="승강 끝"):
-        asyncio.run(pp.ready(None, a))
+        asyncio.run(pp.ready(c, a))
     a.kind = "out"  # no lowering in it
-    asyncio.run(pp.ready(None, a))
+    asyncio.run(pp.ready(c, a))

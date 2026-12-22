@@ -79,6 +79,24 @@ def test_not_read_goes_nearer_twice_and_then_to_the_person():
     assert [loop.looked(False, at(0.13), True) for _ in range(2)] == [("look",), ("shift", -0.3)]  # near: back
 
 
+def test_from_farther_off_than_it_is_read_it_goes_on_without_counting_a_miss():
+    """The mock of 2026-12-23: a leg backwards broken off at 2.16 m, five looks there and on the way, and the end at 1.63 m."""
+    p, loop, did = at(2.16 - 0.331), pa.Loop(), []
+    while (do := loop.looked(False, p, False))[0] == "shift":
+        did.append(round(do[1], 2))
+        p = (p[0] + do[1], 0.0, 0.0)
+    assert did == [0.6] and 1.4 < S.lens(p) < 1.75 and loop.missed == 1
+
+
+def test_a_place_only_assumed_is_never_driven_on_by():
+    """Forks at or in the pallet with nothing kept of it: two unread looks took it 0.3 m on, into the pallet."""
+    loop = pa.Loop(assumed=True)
+    assert [loop.looked(False, at(1.2), False) for _ in range(5)] == [("look",), ("shift", -0.3), ("look",), ("shift", -0.3), ("end", "not_read")]
+    loop = pa.Loop(assumed=True)
+    loop.looked(True, at(1.2), False)
+    assert [loop.looked(False, at(1.2), False) for _ in range(2)][1] == ("shift", 0.3)  # read once: known
+
+
 def test_drives_and_ways_in_left_are_counted():
     loop = pa.Loop()
     assert [loop.looked(True, at(0.6), True)[0] for _ in range(6)] == ["drive"] * 5 + ["end"]
@@ -98,12 +116,12 @@ def test_drives_and_ways_in_left_are_counted():
 @pytest.mark.parametrize("how", ["over", "steer", "wheels"])
 def test_forks_in_as_deep_as_they_were_to_go_are_in_whatever_ended_the_leg(how):
     loop = pa.Loop()
-    assert loop.went_in(how, at(-0.26), -S.insert) == ("end", "in")
+    assert loop.went_in(how, at(-0.26), -S.insert) == ("end", "in") and loop.went_in(how, at(-0.221), -S.insert) == ("end", "in")
     assert loop.went_in(how, at(-0.10), -S.insert) == (("end", "short:wheels") if how == "wheels" else ("back",))
 
 
 def test_a_rough_look_at_its_own_stand_goes_a_little_nearer_and_no_nearer_than_the_sure_ones():
-    assert pa.Loop().looked(True, at(0.38), False) == ("shift", 0.1) and pa.Loop().looked(True, at(0.27), False) == ("drive",)
+    assert pa.Loop().looked(True, at(0.37), False) == ("shift", pytest.approx(0.09)) and pa.Loop().looked(True, at(0.27), False) == ("drive",)
     assert pa.Loop().looked(True, at(0.38, y=0.06), False) == ("drive",)
     assert pa.Loop().looked(True, at(0.38), True) == ("in", pa.NEAR_TIP_M)  # sure from there: no drive between
 
@@ -182,7 +200,7 @@ def test_one_wheel_taking_up_its_play_as_it_backs_out_is_no_closing_gap(first):
 def test_the_plan_ends_straight_before_the_face_and_clear_of_the_pallet(sure):
     got = pa.plan_to_stand((-(1.5 + S.axle_lens), 0.12, math.radians(6)), sure, Bounds(-4.2, 0.8, -1.5, 1.5), FP, 0.45)
     poses, dirs, _ = got
-    assert poses[-1] == pytest.approx([-(pa.STAND_TIP_M + (0.0 if sure else 0.10) + S.axle_tip), 0.0, 0.0]) and dirs[-1] == 1
+    assert poses[-1] == pytest.approx([-(pa.STAND_TIP_M + (0.0 if sure else pa.FAR_MORE_M) + S.axle_tip), 0.0, 0.0]) and dirs[-1] == 1
     assert abs(poses[-4:, 1:]).max() < 1e-9
     pad = 0.0 if sure else pa.FAR_PAD_M
     free = FootprintCollisionChecker([Rectangle(S.depth / 2, 0.0, S.depth + 2 * pad, S.width + 2 * pad, 0.0)], FP, Bounds(-9, 9, -9, 9))

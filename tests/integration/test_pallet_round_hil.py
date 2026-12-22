@@ -180,46 +180,67 @@ def test_a_steering_that_jumps_with_the_blades_in_the_pallet(run, tmp_path, deg)
     judge(a, cam, ev)
 
 
-def press_stop(k, when):
+def press_stop(k, when, *, clear_s=None):
+    """STOP by another page's key once ``when()``; ``clear_s`` later that person clears it and gives the lease back."""
     async def go():
         p = await page(k.port, "person")
         await asyncio.to_thread(lambda: [time.sleep(0.02) for _ in iter(when, True) if k.p.poll() is None])
         k.said = await p.request("stop", source="key")
         k.at = time.monotonic()
+        if clear_s is not None:
+            await asyncio.sleep(clear_s)
+            k.cleared = time.monotonic()
+            p.lease_id = (await p.request("lease_request"))["lease_id"]
+            k.said = await p.request("rearm")
+            await p.request("lease_release")
         await p.ws.close()
     asyncio.run(go())
 
 
+def on_the_way(k, before_, far=0.10):
+    """Whether the stage after ``before_`` has driven ``far`` m."""
+    at = []
+
+    def driving():
+        try:
+            done = json.loads((k.looks / "round.json").read_text())["done"]
+        except (OSError, ValueError):
+            return False
+        if not done or done[-1] != before_ or k.p.poll() is not None:
+            return k.p.poll() is not None
+        at.append(k.truth.now())
+        return math.dist(at[0][:2], at[-1][:2]) > far
+    return driving
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("stage", ["in", "carry"])
-def test_stop_comes_first_and_next_moves_nothing_until_a_person_clears_it(run, tmp_path, stage):  # noqa: F811
+def test_stop_comes_first_and_next_moves_nothing_until_a_person_clears_it(run, tmp_path):  # noqa: F811
     """STOP on another page while a stage drives: the truck stands, that call ends, and ``next`` is refused as it is."""
-    def then(k):
-        def driving():
-            try:
-                done = json.loads((k.looks / "round.json").read_text())["done"]
-            except (OSError, ValueError):
-                return False
-            before_ = {"in": "goto", "carry": "lift"}[stage]
-            if not done or done[-1] != before_ or k.p.poll() is not None:
-                return k.p.poll() is not None
-            driving.at = getattr(driving, "at", None) or k.truth.now()
-            return math.dist(driving.at[:2], k.truth.now()[:2]) > 0.10
-        press_stop(k, driving)
-    a, _, ev = round_(run, tmp_path, ROUNDS["0-near"], calls=(("start",), ("next",), ("next",)), then=then, seed=6)
+    a, _, ev = round_(run, tmp_path, ROUNDS["0-near"], calls=(("start",), ("next",), ("next",)), then=lambda k: press_stop(k, on_the_way(k, "goto")),
+                      seed=6)
     k, out = ev["kit"], a["page"]["out"]
     assert (k.said or {}).get("t") == "ack" and a["page"]["code"] == 1 and out.count("STOP 상태") >= 2, (k.said, out)
-    assert ev["done"][-1] == {"in": "goto", "carry": "lift"}[stage] and ev["touched"] is None, ev
+    assert ev["done"][-1] == "goto" and ev["touched"] is None, ev
     moved, watched = hil._moved_from(a["truth_path"], k.at + 1.5)
     assert moved < 0.01 and watched > 8.0, (moved, watched)
     assert a["r"].b.arbiter.lease is None and not a["r"].b.arbiter.armed
+
+
+@pytest.mark.slow
+def test_a_stop_on_the_loaded_drive_is_gone_on_from_once_a_person_has_cleared_it(run, tmp_path):  # noqa: F811
+    """The pallet up: it stands for as long as the STOP is on, then goes to the same place by itself."""
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0-near"], then=lambda k: press_stop(k, on_the_way(k, "lift", 0.3), clear_s=12.0), seed=7)
+    k = ev["kit"]
+    moved, watched = hil._moved_from([x for x in a["truth_path"] if x[0] < k.cleared], k.at + 1.5)
+    assert (k.said or {}).get("t") == "ack" and moved < 0.01 and watched > 8.0, (k.said, moved, watched)
+    judge(a, cam, ev)
 
 
 def test_next_goes_on_after_the_console_was_started_again(mcu_model, tmp_path):  # noqa: F811
     """Off and on between the forks in and the raise: the wheels count anew, the raise is done, and the next stage says what
     is to be done for a drive over the map (this console has none)."""
     async def first(hub, counts, looks):
-        (looks / "round.json").write_text(json.dumps({"at": time.time(), "pallet": [1.0, 0.0, 0.0], "drop": [2.0, 0.0, 0.0], "lift_cm": 6.0,
+        (looks / "round.json").write_text(json.dumps({"at": time.time(), "pallet": [1.0, 0.0, 0.0], "drop": [2.0, 0.0, 0.0], "lift_cm": 10.0,
                                                       "pause": False, "done": ["goto", "in"], "tries": []}))
         (looks / "on_forks.json").write_text(json.dumps({"at": time.time(), "pose": [0.27 - 1.29, 0.0, 0.0], "counts": [c + 1000 for c in counts], "boot": 1,
                                                          "left_s": None}))

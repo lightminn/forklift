@@ -104,7 +104,9 @@ class Client(s.Client):
         if self.watching and self.base is not None:
             mt = self.state["parts"]["mt"]
             if any(w["state"] == "missing" for w in mt["wheels"]):
-                raise End(f"바퀴 엔코더를 믿을 수 없음: {[w['reason'] for w in mt['wheels']]}")
+                why = [w["reason"] for w in mt["wheels"] if w["state"] == "missing"]
+                # diag: one read of the board's own that failed, held for this arming only -- a new one starts over
+                raise (Again if set(why) == {"diag"} else End)(f"바퀴 엔코더를 믿을 수 없음: {why}")
             v = self.speed()
             if abs(v) > OVERSPEED:
                 raise End(f"속도 {v:+.2f} m/s 가 한도 {OVERSPEED} 를 넘음")
@@ -178,6 +180,7 @@ class Drive:
         # the bridge's own stops, when the run goes on after the newest, whether it is starting again after one, and
         # whether a wheel already stood under the drive before it
         self.kept, self.kept_at, self.kept_until, self.again_from, self.owed = 0, 0.0, 0.0, False, False
+        self.zero = None  # state_at of the first state that shows the speed sent as 0 while one is asked
         self.roll_out = 0.0  # m past the caps a stop under way may still roll without the run failing for it
         self.rolled = 0.0  # m rolled either way, both wheels' mean
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
@@ -249,7 +252,10 @@ class Drive:
                 self.rolled += abs(x - self.moved[w]) / 2.0
                 self.moved[w], self.blind[w] = x, 0.0
         sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
-        if want > 0.0 and self.started and self.cmd > 0.0 and not sends:
+        cut = want > 0.0 and self.started and self.cmd > 0.0 and not sends
+        zero, self.zero = self.zero, (c.state_at if self.zero is None else self.zero) if cut else None
+        if cut and zero not in (None, c.state_at):  # two states on end: one alone is over by the time it is read
+            self.zero = None
             why = (c.state.get("why") or {}).get("text")
             if self.rolled - self.kept_at > KEPT_ON_M:
                 self.kept = 0

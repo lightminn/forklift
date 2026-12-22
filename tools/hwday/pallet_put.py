@@ -8,7 +8,7 @@ docs/plans/2026-12-22-pallet-put.md), on pallet_go.py's drive over the map, stee
   pallet_put.py down                 lower and back out where the truck stands
   pallet_put.py out                  only back out, once somebody has seen the forks down on the floor
   ... --until there|down|out         there: the drive ended; down: the forks on the floor; out: clear of the pallet
-  ... --lift-cm CM                   how high the forks are now (6, pallet_go.py's)
+  ... --lift-cm CM                   how high the forks are now (10, pallet_go.py's)
   ... --dry-run                      the console's state and the plan's numbers only
 
 The console as for pallet_go.py go; no camera is needed. Neither the LiDAR nor the camera sees a low thing where the pallet
@@ -119,6 +119,7 @@ async def ready(c, a):
     """down: what the lowering is sure to need, before the lease."""
     if a.kind == "down":
         pg.lift_table(a)
+    await pg.free(c)
 
 
 class Enough(Exception):
@@ -256,17 +257,15 @@ async def withdraw(c, go):
     go.watch.least = go.room0  # what the pick left beside the blades; centred where nothing says
     say("포크를 곧게 뺍니다", big=True)
     try:
-        clear = await go.back_out()
-    finally:  # however it ended, a STOP too: where it stands now, for the next out
-        if sh.tip(go.pose) > 0.0:
-            pg.on_forks(go.a, clear=True)
-        else:
-            pg.on_forks(go.a, go.pose)
-    if not clear:
-        raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
-    x1 = -(CLEAR_TIP_M + sh.axle_tip)
-    leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
-    await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1)
+        if not await go.back_out():
+            raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
+        x1 = -(CLEAR_TIP_M + sh.axle_tip)
+        leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
+        await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1)
+    except BaseException:  # a STOP too: where it stands now and that the forks are down, for the next out
+        pg.note(go.a, pose=list(go.pose), counts=None, down=True)
+        raise
+    pg.on_forks(go.a, clear=True)
 
 
 def plan(a):
@@ -318,7 +317,7 @@ def parsed(argv=None):
     ap.add_argument("kind", choices=("put", "down", "out"))
     ap.add_argument("--at", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="put: the face's middle on the map (m), the forks' way (deg)")
     ap.add_argument("--until", choices=("there", "down", "out"), default="out")
-    ap.add_argument("--lift-cm", type=float, default=6.0, help="how high the forks are now, from the floor")
+    ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks are now, from the floor")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
     ap.add_argument("--port", type=int, default=8765)

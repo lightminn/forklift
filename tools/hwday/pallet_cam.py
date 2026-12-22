@@ -3,7 +3,7 @@
 picture; the pallet is read only when asked, while the truck stands (pallet_look.py's reader and judgement, the
 operating C's). Moved in from the 2026-12-21 truck day (plan docs/plans/2026-12-21-recognition-start-over-refusal.md 4.1).
 
-  pallet_cam.py                       record + http://127.0.0.1:8781 (Ctrl+C ends it; --max-s 900 at most)
+  pallet_cam.py                       record + http://127.0.0.1:8781 (Ctrl+C ends it; --max-s 3600 at most)
   pallet_cam.py --save-fps 3          the same, 3 frames a second to the disk (4.6 MB/s, not 23) and every one of a look's
   While LOOKS/rest.json is fresh (pallet_go.py's drive over the map keeps it so) the camera stays open and nothing is saved,
   drawn or copied: the bridge's cycles were 44-50 ms with it on, standing (2026-12-22).
@@ -11,10 +11,13 @@ operating C's). Moved in from the 2026-12-21 truck day (plan docs/plans/2026-12-
   pallet_cam.py --ask --teach "LG RG LT RT"   the same, set to the tape
 Exit of --ask: 0 = "들어가도 됩니다", 1 = not. LOOKS is ~/hwday_looks; the recording goes to
 ~/hwday_video/<time>/{z16.bin,rgb.bin,frames.jsonl,device.json} (people may be in its colour: it stays off the repo)."""
+import os
+
+for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):  # before numpy: each reading worker one thread, else a look takes four times as long
+    os.environ[_k] = "1"
 import argparse
 import json
 import math
-import os
 import queue
 import signal
 import sys
@@ -24,10 +27,11 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-import pallet_look as pl  # sets the one-thread BLAS before numpy
+import pallet_look as pl
 
 HERE = Path(__file__).resolve().parent
 W, H, FPS, LOOK_N = 640, 480, 15, 8
+ASK_S = 120.0  # an answer at most
 REST_S = 3.0  # rest.json older than this: whoever drove is gone, the camera works again
 REOPENS = 3
 
@@ -73,7 +77,7 @@ def ask(a):
         return 1
     me = f"{os.getpid()}-{time.time()}"
     put(a.out / "ask.json", json.dumps({"id": me, "teach": a.teach}))
-    end = time.monotonic() + 45.0
+    end = time.monotonic() + ASK_S
     while time.monotonic() < end:
         time.sleep(0.2)
         try:
@@ -83,7 +87,7 @@ def ask(a):
         if g.get("id") == me:
             print("\n".join(g["lines"]))
             return 0 if g["ok"] else 1
-    print("45 s 안에 답이 없음")
+    print(f"{ASK_S:.0f} s 안에 답이 없음")
     return 1
 
 
@@ -226,7 +230,7 @@ def main():
     ap.add_argument("--out", type=Path, default=pl.LOOKS)
     ap.add_argument("--rec", type=Path, default=Path.home() / "hwday_video")
     ap.add_argument("--port", type=int, default=8781)
-    ap.add_argument("--max-s", type=float, default=900.0)
+    ap.add_argument("--max-s", type=float, default=3600.0)
     ap.add_argument("--save-fps", type=float, default=float(FPS), help="frames a second to the disk outside a look")
     a = ap.parse_args()
     if not 0.1 <= a.save_fps <= FPS:

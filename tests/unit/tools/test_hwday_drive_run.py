@@ -150,6 +150,9 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
     drive.started, c.m, drive.moved, drive.trim = True, [0.5, 0.5], [0.5, 0.5], 0.03
     drive.expect, drive.last_s, drive.cmd = 0.0, 0.5, d.V
     c.applied = 0.0
+    ticks(drive, 1)
+    assert drive.kept == 0  # one state may be over by the time it is read
+    c.sent.clear()
     ticks(drive, 5)
     assert c.sent == [0.0] * 5 and drive.kept == 1
     ticks(drive, 60)  # the permit still closed after the wait: asked, never more
@@ -165,23 +168,28 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
     ticks(drive, 12)
     again = [v for v in c.sent if v > 0.0]
     assert not drive.started and again[0] < 0.03 and again == sorted(again) and drive.kept == 1
+    def shut():
+        for _ in range(2):  # two states on end
+            drive.started, drive.cmd = True, d.V
+            ticks(drive, 1)
+
+    drive.mean_cap = drive.side_cap = 9.0  # not what ends it here
     # stops with a way between them: as many as come, the leg's time ends it; back and forth too (the mock of 12-22)
     for on, back in [(0.11, 0.0)] * (d.KEPT_MAX + 1) + [(0.06, -0.06)] * (d.KEPT_MAX + 1):
         c.m, c.applied = [x + on for x in c.m], 0.01
         ticks(drive, 1)
         c.m = [x + back for x in c.m]
-        drive.started, drive.cmd, c.applied = True, d.V, 0.0
-        ticks(drive, 1)
+        c.applied = 0.0
+        shut()
         drive.kept_until = 0.0
         assert drive.kept == 1
     for n in range(d.KEPT_MAX - 1):
-        drive.started, drive.cmd, c.applied = True, d.V, 0.0
-        ticks(drive, 1)
+        c.applied = 0.0
+        shut()
         drive.kept_until = 0.0
         assert drive.kept == n + 2
-    drive.started, drive.cmd = True, d.V
     with pytest.raises(s.End, match="브리지가"):
-        ticks(drive, 1)
+        shut()
 
 
 @pytest.mark.parametrize("before, more", [(0.0, 0.10), (0.04, 0.0), (0.0199, 0.0)])  # the last: with the newest command
@@ -475,3 +483,15 @@ def test_stand_does_not_roll_when_the_steering_sprang_back_over_the_countdown(ru
     monkeypatch.setattr(c, "q", lambda: math.radians(3.2))
     with pytest.raises(d.End, match="만 돌아옴"):
         asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=3, aim=0.9, still=0.0)))
+
+
+@pytest.mark.parametrize("why, code", [("diag", 3), ("polarity", 1), ("not_installed", 1)])
+def test_an_encoder_read_that_failed_once_is_begun_again_the_others_are_not(monkeypatch, why, code):
+    """The mock of 2026-12-23: ENCODER_GAP in the first drive to the pallet, gone with the next arming."""
+    c = d.Client(None, None)
+    monkeypatch.setattr(s.Client, "check", lambda self: None)
+    c.watching, c.base = True, [0, 0]
+    c.state = {"parts": {"mt": {"wheels": [{"count": 0, "state": "ok", "reason": None}, {"count": 0, "state": "missing", "reason": why}]}}}
+    with pytest.raises(s.End) as e:
+        c.check()
+    assert getattr(e.value, "code", 1) == code

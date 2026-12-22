@@ -3,7 +3,7 @@
 map to the drop place, down, straight back out. It runs pallet_go.py and pallet_put.py a stage at a time and keeps what is
 done in LOOKS/round.json, so that whatever ended it, ``next`` goes on with the stage it stood at.
 
-  pallet_round.py start --pallet X Y YAW --drop X Y YAW [--lift-cm 6] [--pause]
+  pallet_round.py start --pallet X Y YAW --drop X Y YAW [--lift-cm 10] [--pause]
                             the pallet's and the drop place's front face on the map (m) and the way the forks point (deg)
   pallet_round.py next      go on (one stage with --pause, else to the end)
   pallet_round.py next --from STAGE     from that stage instead (somebody has looked)
@@ -11,8 +11,10 @@ done in LOOKS/round.json, so that whatever ended it, ``next`` goes on with the s
   pallet_round.py show      what is done
 
 Stages: goto far near in lift carry down. --pause ends after each one, and the two looks ``far`` and ``near`` stand alone;
-without it they are part of ``in``. ``down`` lowers and backs out; with the forks already on the floor it only backs out.
-The console in goto mode and pallet_cam.py have to run. A stage that ended without a STOP, a current or a lost place is
+without it they are part of ``in``. ``goto`` first asks the map
+whether the loaded truck can stand at the drop place and back out of it; it says so before anything moves. ``down`` lowers and backs out; with the forks already on the floor it only backs out.
+The console in goto mode and pallet_cam.py have to run. A person is
+waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
 begun again twice from where the truck stands. Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
 import argparse
 import json
@@ -41,13 +43,13 @@ def command(stage, r, on_forks):
     """The script and its arguments for ``stage`` of the round ``r``."""
     go, put, high = "pallet_go.py", "pallet_put.py", f"{r['lift_cm']:g}"
     if stage == "goto":
-        return [go, "go", "--pallet", *(f"{v:g}" for v in r["pallet"]), "--until", "there"]
+        return [go, "go", "--pallet", *(f"{v:.3f}" for v in r["pallet"]), "--then", *(f"{v:.3f}" for v in r["drop"]), "--until", "there"]
     if stage in ("far", "near", "in"):
         return [go, "align", "--go-on", "--until", stage]
     if stage == "lift":
         return [go, "lift", "--lift-cm", high]
     if stage == "carry":
-        return [put, "put", "--at", *(f"{v:g}" for v in r["drop"]), "--until", "there", "--lift-cm", high]
+        return [put, "put", "--at", *(f"{v:.3f}" for v in r["drop"]), "--until", "there", "--lift-cm", high]
     if on_forks.get("down"):
         return [put, "out"]
     left = on_forks.get("height_m")  # of a lowering that was broken off
@@ -147,7 +149,7 @@ def parsed(argv=None):
     ap.add_argument("kind", choices=("start", "next", "show"))
     ap.add_argument("--pallet", nargs=3, type=float, metavar=("X", "Y", "YAW"))
     ap.add_argument("--drop", nargs=3, type=float, metavar=("X", "Y", "YAW"))
-    ap.add_argument("--lift-cm", type=float, default=6.0)
+    ap.add_argument("--lift-cm", type=float, default=10.0)
     ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--from", dest="stage", choices=STAGES)
     ap.add_argument("--port", type=int, default=8765)
