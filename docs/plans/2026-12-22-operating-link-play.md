@@ -139,10 +139,22 @@ console's session has the bridge's fix; the core gets its own test and change.
   every other tick never drove (reproduced), a lift stage was not covered, and B/C's first move could lose its proof. In
   its place, with the table, the watch takes what a DRIVE asked of the motor as no move of its own; nothing is sent that
   was not sent before.
-- r3: two P1 on that, both taken: counted when written it excused a move under a hold still acting, and it stayed open
-  through the next wait. It counts from the STATE that names the DRIVE, and a hold taken after one is watched from its own
-  angle, the rest closing as the motor comes back. What is left: a move of the axis' own in the one 10 ms before the STATE
-  that first names the DRIVE is judged against the DRIVE's angle.
+- r3 and r4: two P1 each on that, all taken: counted when written it excused a move under a hold still acting; it stayed
+  open through the next wait; a next hold took over a move the other way; an earlier DRIVE's angle stayed for the next one.
+  As built, the motor may be from where it had come to, to what the frame the STATE names asks, closing behind it, 0.02 rad
+  past either end stops the truck; a hold after a DRIVE asks its own angle only as far as that DRIVE let the motor go.
+- r5: one P1, one P2, both taken. A DRIVE of zero wheels that keeps the steering (the backoff's hand-over) carried the last
+  hold's reading as if it asked it, so a wait and such a DRIVE in turn followed a creeping motor: a frame now says whether
+  its tick steered, and one that did not counts as a hold. And with the STATEs lost as the wait begins, the first one names
+  the hold while the motor was still on its way to the last DRIVE's angle: the DRIVEs acting then count until that STATE.
+- r6: three P2, taken: a DRIVE written but not confirmed as the wait begins excuses nothing; a target the table answers with
+  the reading itself asks nothing; the zero-wheel DRIVE that steers is tested through the loop. Its P1 is not this table's:
+  a DRIVE confirmed by two STATEs ends the watch and the next hold starts it anew where the motor then is, so waits and
+  hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Left to its own
+  change: the hand-over has to end the watch before the standing steer may begin.
+- Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
+  lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
+  motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.
 - Codex on PR 2b's code, r1 (2026-12-22): one P1 and one P2, both taken. The band was narrowed by the history (with the
   motor held at -9 deg a wheel pushed across the play turns -0.275 1/m at the strong end, the band ended at -0.130), and
   it was read at the measured angle alone while the motor was still turning to the last one sent. It agreed with the

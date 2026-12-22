@@ -29,11 +29,11 @@ class Watch:
         self.loop.book.frames, self.loop.book.confirmed, self.loop._axis = [], None, None  # noqa: SLF001
         self.loop._axis_trip = None  # noqa: SLF001
 
-    def write(self, kind, q, speed=0.0):
+    def write(self, kind, q, speed=0.0, asks=True):
         self.seq += 1
         st = self.r.mcu.state()
         f = Frame(self.seq, st.boot_id, st.arm_gen, 1 << 62, speed, 0.0, (q,), float(self.r.mcu.lift), True, kind,
-                  written_ns=self.r.now)
+                  written_ns=self.r.now, asks_steer=asks)
         self.loop.book.queued(f)
         if kind == "hold":
             self.loop._axis_start(f)  # noqa: SLF001
@@ -109,6 +109,108 @@ def test_a_motor_still_turning_to_the_last_drive_as_the_wait_begins_is_not_stopp
     hold = w.write("hold", 0.010)
     assert w.state(drive, 0.045) is None and w.state(hold, 0.048) is None and w.state(hold, 0.012) is None
     assert w.state(hold, 0.033) == "steer"
+
+
+def test_a_first_state_that_already_names_the_hold_is_not_stopped(monkeypatch):
+    """Codex 2a r5 P2: the STATEs between lost, the drive before the wait turned the motor on until the hold came."""
+    w = watch(monkeypatch)
+    w.state(w.write("drive", 0.400, 0.1), 0.180)
+    hold = w.write("hold", 0.180)
+    assert w.state(hold, 0.202) is None and w.state(hold, 0.190) is None and w.state(hold, 0.202) is None
+    assert w.state(hold, 0.213) == "steer"
+
+
+def test_a_drive_that_keeps_the_steering_takes_over_no_move_between_waits(monkeypatch):
+    """Codex 2a r5 P1: a wait and a standing DRIVE that holds the steering in turn, the motor creeping by itself."""
+    w = watch(monkeypatch)
+    q, last, trip = 0.0, 0.0, None
+    w.state(w.write("hold", 0.0), 0.0)
+    for k in range(10):
+        seq = w.write("drive", last, asks=False) if k % 2 == 0 else w.write("hold", q)
+        last = q if k % 2 else last
+        q += 0.004
+        trip = w.state(seq, q)
+        if trip:
+            break
+    assert trip == "steer" and 0.020 < q < 0.030
+
+
+def test_a_drive_the_mcu_had_not_confirmed_as_the_wait_began_excuses_nothing(monkeypatch):
+    """Codex 2a r6 P2-1: written, lost on the way; the first STATE still names the one before it."""
+    w = watch(monkeypatch)
+    first = w.write("drive", 0.0, 0.1)
+    w.state(first, 0.0)
+    w.write("drive", 0.020, 0.1)
+    w.write("hold", 0.0)
+    assert w.state(first, 0.025) == "steer"
+
+
+def test_a_target_that_leaves_the_motor_where_it_is_asks_nothing(monkeypatch):
+    """Codex 2a r6 P2-2, P2-3: the table answers the reading itself where the wheels already are; and a DRIVE of zero
+    wheels that steers does ask."""
+    table(monkeypatch)
+    r = driving()
+    r.tick(3)
+    now, core = r.now, r.core
+    t, q = r.loop._t(now), float(r.mcu.state().steering_rad)  # noqa: SLF001
+
+    def booked(seq, motor):
+        core.steer_asked = {"t": t, "target_rad": 0.0, "motor_rad": motor, "moves": motor != q}
+        r.loop._book(now, seq, 0.0, 0.0, (motor,), 0.0, True, "drive")  # noqa: SLF001
+        return r.loop.book.frames[-1].asks_steer
+
+    assert booked(901, q) is False and booked(902, q + 0.03) is True
+    play = rig.KIN.play
+    at = play.wheel(q)
+    core._real_play_motor(t, play, (rig.KIN.cfg.steering.angle(rig.KIN.cfg.steering.curvature(at)),), q)  # noqa: SLF001
+    assert core.steer_asked["moves"] is False
+    core._real_play_motor(t, play, (0.3,), q)  # noqa: SLF001
+    assert core.steer_asked["moves"] is True
+
+
+def test_the_loops_drives_say_whether_they_steer(monkeypatch):
+    """Through the loop's own ticks: turned to a curve, asked; straight with the wheels there already or held, not."""
+    table(monkeypatch)
+    r = driving()
+    frame = lambda: next(f for f in (*r.loop.book.frames[::-1], r.loop.book.confirmed) if f and f.kind == "drive")  # noqa: E731
+    r.tick(3)
+    assert frame().speed_mps != 0.0 and not frame().asks_steer
+    real = r.core._real_play_target  # noqa: SLF001
+    monkeypatch.setattr(r.core, "_real_play_target", lambda t, p, _target, *a: real(t, p, (0.3,), *a))
+    r.tick(1)
+    assert frame().asks_steer
+    monkeypatch.setattr(r.core, "_real_play_target", lambda t, p, target, *a: setattr(r.core, "steer_asked", None) or target)
+    r.tick(3)
+    assert not frame().asks_steer
+
+
+def test_a_wait_again_does_not_take_over_a_move_the_other_way(monkeypatch):
+    """Codex 2a r4 P1-1: the DRIVE asked down, the motor went up inside the tolerance; the next hold is written there."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    assert w.state(w.write("drive", -0.020, 0.1), 0.012) is None
+    hold = w.write("hold", 0.012)
+    assert w.state(hold, 0.015) is None and w.state(hold, 0.025) == "steer"
+
+
+def test_an_earlier_drives_angle_is_not_kept_for_the_next_one(monkeypatch):
+    """Codex 2a r4 P1-2: a hold lost between two DRIVEs taken, one asking up and one down."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    up = w.write("drive", 0.020, 0.1)
+    assert w.state(up, 0.0) is None
+    w.write("hold", 0.0)  # never taken
+    assert w.state(up, 0.0) is None
+    assert w.state(w.write("drive", -0.020, 0.1), 0.0) is None
+    assert w.state(w.seq, 0.025) == "steer"
+
+
+def test_a_motor_going_back_from_a_drives_angle_is_a_move_of_its_own(monkeypatch):
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    drive = w.write("drive", 0.060, 0.1)
+    w.write("hold", 0.0)  # keeps the watch on, not taken yet
+    assert w.state(drive, 0.030) is None and w.state(drive, 0.055) is None and w.state(drive, 0.030) == "steer"
 
 
 def test_holds_alone_keep_the_first_angle(monkeypatch):
