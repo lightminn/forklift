@@ -340,6 +340,7 @@ class GotoClient:
         self.status_task = None  # the last progress report (sent off the leg loop, Codex BC r1 P2-15)
         self.save = None  # main's report writer
         self.live, self.live_told, self.live_n = None, False, 0  # the place corrected while driving
+        self.given_up = None  # (map <- encoders, restarts) of its matches put back, until a look is accepted
         self.live_path = 0.0  # the path at the last match taken on the way
         self.report = p.report
         self.report.update(goto={"planner_curvature_inv_m": self.planner.curvature_limit_inv_m,
@@ -497,6 +498,7 @@ class GotoClient:
         rec = {"wall": time.monotonic(), **place, "wheel": wheel_of(s)}
         self.report["goto"].setdefault("places", []).append(rec)
         self.snapped.clear()  # planned from another place
+        self.given_up = None  # theirs is the word now
         if not place.get("choose"):
             at = self.placed[1] if self.placed[0] == self.place_id else s
             here = self.shown[1].last if self.shown is not None else self.belief.last
@@ -608,6 +610,16 @@ class GotoClient:
             others = []
             if res is not None and res.status == "accepted" and self.ruled_out(res.rear):
                 res = dataclasses.replace(res, status="refused", reason="not_chosen")  # slid to one of those places
+            given, w = getattr(self, "given_up", None), wheel_of(at)
+            if (res is None or res.status != "accepted") and given is not None and w is not None and given[1] == w[3]:
+                # not at the encoders' place: at the one the matches on the way drove by. 2026-12-22 on the truck the
+                # encoders were 0.55 m and 9.5 deg out after 8 m of turning and backing, the matches within 0.1 m; every
+                # look from the encoders' place was refused, for good. The same standing look decides at either
+                there = compose(given[0], w[:3])
+                rec["believed_matches"] = [round(v, 4) for v in there]
+                again = await self.off_loop(lambda: m.look(there, scans, path, commit=False))
+                if again is not None and again.status == "accepted" and not self.ruled_out(again.rear):
+                    res = again
         if res is not None and res.status == "accepted" and self.rivals:
             # the same scans from where the truck would be if it had begun at the other place: one they no longer fit,
             # or come together with this one, is settled
@@ -619,6 +631,7 @@ class GotoClient:
         w = wheel_of(at)
         if (res is not None and res.status == "accepted" and moved is not None and w is not None
                 and moved[3] == w[3] and math.hypot(moved[0] - w[0], moved[1] - w[1]) <= 0.02):
+            self.given_up = None
             m.commit(res)  # only a look whose truck stood still is the matcher's new reference (Codex BC r1/r2)
             self.belief.set(res.rear, at)
             self.localized, self.refused_row = True, 0
@@ -759,7 +772,9 @@ class GotoClient:
             self.report["goto"]["warnings"].append({"warning": "live_fix_off", "t": time.time(), "why": live.off})
         if got is not None and got.get("back") is not None:
             # the matches since the standing look are given up, and with them their part of the LOST_M budget: as if
-            # none had been taken. The look at once tells the bridge, accepted or refused
+            # none had been taken. The look at once tells the bridge, accepted or refused. Their place is one the look
+            # may still find the truck at (``look``)
+            self.given_up = (tuple(b.corr), b.restarts)
             b.corr, self.live_path = tuple(got["back"]), 0.0
         if got is None or "corr" not in got:
             return got
