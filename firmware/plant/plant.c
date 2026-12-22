@@ -35,6 +35,8 @@ void plant_init(plant *p, const drive_config *c)
     p->steer_wheel_rad = p->steer_rad;
     p->steer_play_up = 0.0;
     p->steer_play_down = 0.0;
+    p->steer_fric[0] = p->steer_fric[1] = 0.0;
+    p->steer_fric_roll = 1.0;
     p->link_n[0] = p->link_n[1] = 0;
     p->link_track_m = p->link_wheelbase_m = p->link_enc_k_bias = 0.0;
     p->lift_m = start_in(&c->lift);
@@ -76,7 +78,13 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
                                                                        : p->wheel_rad_s[i];
         p->wheel_counts[i] += roll * dt * p->counts_per_rev[i] / TWO_PI;
     }
-    p->steer_rad += applied(out, DRIVE_CH_M) * PLANT_STEER_RAD_S_PER_DUTY * dt;
+    double steer_duty = applied(out, DRIVE_CH_M);
+    if (p->steer_fric[0] > 0.0 || p->steer_fric[1] > 0.0) {
+        bool rolls = fabs(p->wheel_rad_s[0]) + fabs(p->wheel_rad_s[1]) > 2.0 * PLANT_ROLL_RAD_S;
+        double hold = p->steer_fric[steer_duty > 0.0 ? 0 : 1] * (rolls ? p->steer_fric_roll : 1.0);
+        steer_duty = fabs(steer_duty) <= hold ? 0.0 : steer_duty - copysign(hold, steer_duty);
+    }
+    p->steer_rad += steer_duty * PLANT_STEER_RAD_S_PER_DUTY * dt;
     if (p->link_n[0] > 0) {
         double lo = plant_link_branch(p, 0, p->steer_rad), hi = plant_link_branch(p, 1, p->steer_rad);
         if (p->steer_wheel_rad < lo) {

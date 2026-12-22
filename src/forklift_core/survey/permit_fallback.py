@@ -18,6 +18,7 @@ the layer's odometry (the snapshot, rows = x) and the survey map (``DriveMap``, 
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +42,7 @@ class FallbackConfig:
     margin_max_m: float  # a cell whose margin passes this is not freed
     path_max_m: float  # no cell is freed this far past the look
     memory_path_m: float = math.inf  # a cell seen OCCUPIED is never freed for this much driving after
+    unseen_blocks: bool = True  # the strict permit; False: only what was seen, and the map's walls, hold the truck
     estimated: bool = False  # m0 or theta0 not measured: the console says so, the fallback runs all the same
     bounds: dict | None = field(default=None, compare=False)  # the settings' values and sources, for the record
 
@@ -78,6 +80,7 @@ def load_config(path, *, real: bool) -> FallbackConfig:
                           bias_inv_m=kept["bias_inv_m"]["value"], margin_max_m=kept["margin_max_m"],
                           path_max_m=_number(raw["path_max_m"], "path_max_m"),
                           memory_path_m=_number(raw["memory_path_m"], "memory_path_m"),
+                          unseen_blocks=_flag(raw.get("unseen_blocks", False), "unseen_blocks"),
                           estimated=not (kept["m0_m"]["measured"] and kept["theta0_deg"]["measured"]), bounds=kept)
 
 
@@ -223,6 +226,63 @@ def substitute(snapshot, pose, footprint, own_footprint, cfg: FallbackConfig, dm
     out = dataclasses.replace(snapshot, state=state, free_stamp=stamp)
     return Substitution(out, int((new_state == FREE).sum()), int((new_state == OCCUPIED).sum()), refused,
                         tuple((int(a), int(b), int(v)) for a, b, v in zip(ci, cj, new_state[changed], strict=True)))
+
+
+WALL_REACH_M = 2.5  # round the rear axle: past the outline's front corner (1.34) and any stop arc at the table's speed
+
+
+def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
+    """(nx, ny) bool: the UNKNOWN cells near the truck that a wall of the survey map lies on (points in the cell closer
+    than half a map cell: at any turn between the grids no wall cell falls between them). What the LiDAR sees there now
+    is its own; a map cell whose centre is under the outline where the truck stands is the position's error, and so is
+    a cell of the grid within the outline or that its side runs through. At the ends (a cell's length) the map's cell
+    alone is judged: a cell of the grid the tips just reach into may hold a wall ahead of them (Codex truck r2-r5)."""
+    out = np.zeros(snapshot.state.shape, dtype=bool)
+    res, mr = float(snapshot.resolution_m), float(dmap.resolution_m)
+    tx, ty, tt = t_map_layer
+    c, s = math.cos(tt), math.sin(tt)
+    ox, oy = float(dmap.origin[0]), float(dmap.origin[1])
+    px, py, yaw = pose[0], pose[1], pose[2]
+    # the map's walls round the truck, those under it left out
+    d = np.asarray(dmap.data)
+    reach = WALL_REACH_M + res + mr
+    c0, r0 = (max(0, int(math.floor((v - reach) / mr))) for v in (tx + px * c - py * s - ox, ty + px * s + py * c - oy))
+    n = int(math.ceil(2 * reach / mr)) + 1
+    wall = d[r0:r0 + n, c0:c0 + n] >= OCCUPIED_MIN
+    r, k = np.nonzero(wall)
+    if not len(r):
+        return out
+    mx, my = ox + (c0 + k + 0.5) * mr - tx, oy + (r0 + r + 0.5) * mr - ty
+    dx, dy = mx * c + my * s - px, my * c - mx * s - py
+    u, v = dx * math.cos(yaw) + dy * math.sin(yaw), dy * math.cos(yaw) - dx * math.sin(yaw)
+    for fp, lat, lon in parts_of(footprint):
+        under = (u - lon >= -fp.rear_m) & (u - lon <= fp.front_m) & (np.abs(v - lat) <= fp.half_width_m)
+        wall[r[under], k[under]] = False
+    i0, j0 = (max(0, int(math.floor((p - WALL_REACH_M - o) / res)))
+              for p, o in ((px, snapshot.origin_x_m), (py, snapshot.origin_y_m)))
+    n = int(math.ceil(2 * WALL_REACH_M / res)) + 1
+    i, j = np.nonzero(snapshot.state[i0:i0 + n, j0:j0 + n] == UNKNOWN)
+    i, j = i + i0, j + j0
+    x = snapshot.origin_x_m + (i + 0.5) * res
+    y = snapshot.origin_y_m + (j + 0.5) * res
+    on = np.zeros(len(x), dtype=bool)
+    per = math.ceil(2 * res / mr) + 1
+    off = [((q + 0.5) / per - 0.5) * res for q in range(per)]
+    for ex, ey in itertools.product(off, off):
+        gx, gy = x + ex, y + ey
+        col = np.floor((tx + gx * c - gy * s - ox) / mr).astype(int) - c0
+        row = np.floor((ty + gx * s + gy * c - oy) / mr).astype(int) - r0
+        at = (col >= 0) & (row >= 0) & (col < wall.shape[1]) & (row < wall.shape[0])
+        at[at] = wall[row[at], col[at]]
+        on |= at
+    dx, dy = x - px, y - py
+    u, v = dx * math.cos(yaw) + dy * math.sin(yaw), dy * math.cos(yaw) - dx * math.sin(yaw)
+    touch = res / 2 * (abs(math.cos(yaw)) + abs(math.sin(yaw)))
+    for fp, lat, lon in parts_of(footprint):
+        on &= ~((u - lon >= -fp.rear_m + res) & (u - lon <= fp.front_m - res)
+                & (np.abs(v - lat) <= fp.half_width_m + touch))
+    out[i[on], j[on]] = True
+    return out
 
 
 MEMORY_CELLS = 3200  # a side of the seen memory: 160 m at 0.05 m, its pages taken as they are written

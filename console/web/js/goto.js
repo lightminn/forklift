@@ -111,6 +111,10 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     if (g.held) top = `${g.held.side === "behind" ? "뒤쪽" : "앞쪽"}이 막혀 출발하지 못하고 있습니다 · ${g.held.blocked === "occupied" ? "장애물" : "비었는지 모르는 칸"}`;
     // plan (a): cells beside the truck with no fresh scan evidence, judged on the survey map instead
     const fb = g.permit_fallback ?? null;
+    if (fb?.unseen_blocks === false) {
+      lines.push("라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요");
+      if (fb.off) warning ??= "위치 확인이 끊겨 지도의 벽으로는 서지 않습니다 · 멈춰서 다시 확인할 때까지 특히 지켜봐 주세요";
+    }
     if (fb && fb.free > 0) warning ??= `지금 라이다 값이 없는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
     // the look holds at another place of the map too: the survey's free cells are not used until one is left
     else if (fb?.off === "ambiguous") warning ??= "지도에 비슷한 자리가 또 있어 지도 값을 쓰지 않습니다 · 목표 앞에서 멈출 수 있습니다";

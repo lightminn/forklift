@@ -47,6 +47,17 @@ def bring_back(logs: Path, folder: Path) -> None:
     logs.rmdir()
 
 
+
+def axis_lines(path: Path) -> list[list[str]]:
+    """The MCU model's ``--axis-log`` rows, split. The model writes it as it runs, so what follows the last newline is a
+    row still being written and is left out; any other row that is not a whole one (9 fields, 10 with the wheel's own
+    angle) fails."""
+    rows = [line.split() for line in Path(path).read_text().split("\n")[:-1]]
+    for i, r in enumerate(rows):
+        assert len(r) in (9, 10), f"inconclusive: malformed axis-log row {i}: {r!r}"
+    return rows
+
+
 def retry(kind: str, *, final: bool, **fields) -> None:
     """One spoiled attempt. ``final`` marks the last allowed attempt (no retry follows it: the test then fails), so a
     run's retries are the lines with ``final`` false. Call it outside a timed window: the write takes time."""

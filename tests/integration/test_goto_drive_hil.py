@@ -55,6 +55,13 @@ BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), 
 # which the strict permit's survey-map fallback (PR (a)) opens
 GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
+# the steering drive's dry friction as the MCU model's --steer-friction takes it (duty: up / down, x while rolling), from
+# the 2026-12-21 truck's standing moves (docs/validation/2026-12-22-steer-short/standing_moves.csv: how far short of its
+# command the motor stood, x kp 5): the median and the worst each way. Rolling, most of that day's steady stretches
+# stood within 0.7-1.2 deg of the command (a quarter of the friction), the worst 2.4-2.8 deg after 8-17 s (half:
+# STIFFEST_ROLLING). The motor starts where a 0 command left it, coming from the right.
+STIFF, STIFFEST, STIFFEST_ROLLING = "0.36:0.22:0.25", "0.47:0.42:0.25", "0.47:0.42:0.5"
+STEER_START_RAD = math.radians(-5.3)
 # the real truck's LiDAR, its place by config/real/lidar.yaml. It looks all round (yaw_deg 180 there is how it is
 # mounted, no limit of its view). "measured": the directions it returned little from in the 2026-12-21 practice survey
 # (2462 scans, truck frame, 5 deg bins: straight behind 0-13 % of the beams in most, front left 22-65 %; the lead's
@@ -182,7 +189,8 @@ class TruthFeed:
 
 
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,
-             view: str = "round", drive=None) -> dict:  # noqa: F811
+             view: str = "round", friction: str | None = None,
+             drive=None) -> dict:  # noqa: F811
     """One run. ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
@@ -205,7 +213,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     drive_map.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "bundle", "map_id": map_id,
                                              "zone": ZONE, "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))},
                                             base)))
-    link = sl.load()
+    link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)
     feed = TruthFeed(truth, view)
@@ -216,7 +224,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                                    v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
     feed.permit = permit
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
-    r = run("--steer-link", link.model_arg(), "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
+    stuck = [] if friction is None else ["--steer-friction", friction, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
+    r = run("--steer-link", link.model_arg(), *stuck, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
@@ -446,11 +455,19 @@ def _moved_after_release(a: dict) -> float:
 
 
 @pytest.mark.parametrize("view", ["round", "measured"])
-@pytest.mark.parametrize("goal, real", [pytest.param(GOAL_OPEN, False, id="open"),
-                                        pytest.param(GOAL_TURNED, False, id="turned"),
-                                        pytest.param(GOAL_TURNED, True, id="turned-real-bounds")])
-def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal, real, view):  # noqa: F811
-    a = _attempt(run, tmp_path / "attempt", goal, real=real, view=view)
+@pytest.mark.parametrize("goal, real, friction", [
+    pytest.param(GOAL_OPEN, False, None, id="open"),
+    pytest.param(GOAL_TURNED, False, None, id="turned"),
+    pytest.param(GOAL_TURNED, True, None, id="turned-real-bounds"),
+    pytest.param((1.0, 0.0), True, STIFF, id="stiff-1m"),
+    pytest.param((2.0, 0.0), True, STIFF, id="stiff-2m"),
+    pytest.param((1.0, 0.0), True, STIFFEST, id="stiffest-1m"),
+    pytest.param((2.0, 0.0), True, STIFFEST, id="stiffest-2m"),
+    pytest.param((2.0, 0.0), True, STIFFEST_ROLLING, id="stiffest-rolling-2m"),
+    pytest.param(GOAL_TURNED, True, STIFF, id="stiff-turned")])
+def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal, real, friction,  # noqa: F811
+                                                                 view):
+    a = _attempt(run, tmp_path / "attempt", goal, real=real, view=view, friction=friction)
     print(json.dumps({"timing": a["timing"], "mcu_stops": a["mcu_stops"]}))
     page, client = a["page"], a["client"]
     goals = (client.get("goto") or {}).get("goals") or []
@@ -460,6 +477,7 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
            "mcu": a["mcu_stops"], "timing": a["timing"], "slow": a["slow"][-200:],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
+    (tmp_path / "path.json").write_text(json.dumps(a["truth_path"], default=str))
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
     assert not [rec["stop"] for rec in a["r"].recs if rec.get("stop") == "loop_slow"], (a["timing"], a["slow"][-12:])
     assert not a["mcu_stops"], (a["mcu_stops"], a["timing"])
@@ -503,7 +521,7 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
         assert d <= cfg.m0_m and dyaw <= cfg.theta0_rad, (lk, t, d, math.degrees(dyaw))
     fb = [rec["permit_fallback"] for rec in a["r"].recs if rec.get("permit_fallback")]
     released = len(a["releases"])
-    if goal == GOAL_TURNED:
+    if goal == GOAL_TURNED and cfg.unseen_blocks:
         # the final approach the never-seen band held (PR-D/E's xfail) goes through on the survey's FREE: cycles whose
         # applied speed the source snapshot would have held on "unknown", and the truck really moved that way
         assert released > 0, fb[-5:]

@@ -184,7 +184,7 @@ def test_a_survey_map_localizes_the_truck_from_the_seed_near_it():
     from pathlib import Path
 
     sys.path.insert(0, str(Path(__file__).parent))
-    from room_sim import FOOTPRINT, LIDAR_X_M, Room  # noqa: PLC0415
+    from room_sim import FOOTPRINT, MOUNT, Room  # noqa: PLC0415
 
     from forklift_core.survey.standing_match import StandingMatcher  # noqa: PLC0415
 
@@ -192,7 +192,7 @@ def test_a_survey_map_localizes_the_truck_from_the_seed_near_it():
     # the room as a bundle grid (rows = y, 0 free, 100 wall)
     dmap = goto.DriveMap(np.where(rm.occ.T, 100, 0).astype(np.int8), (rm.x0, rm.y0, 0.0), rm.res,
                          (-1.0, 7.0, -2.5, 2.5), "syn")
-    m = StandingMatcher(FOOTPRINT, (LIDAR_X_M, 0.0, 0.0))
+    m = StandingMatcher(FOOTPRINT, MOUNT)
     m.preset(dmap.wall_points())
     truth = (3.0, 0.4, 0.1)
     scans = [rm.scan(truth)[1:] for _ in range(3)]

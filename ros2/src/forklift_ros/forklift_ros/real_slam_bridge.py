@@ -5,7 +5,8 @@ A thin ROS shell around ``forklift_core.localization.real_bridge_core.BridgeCore
 - one connection on ``socket_path`` (one session); the bridge ends when it closes or the core faults;
 - slam_toolbox instances are this process's direct children (``slam_instance.SlamInstances``: the node executable
   itself, its own process group), instance ``k`` on its own topics ``/slam_k/{scan,pose,map}``; ``configure`` ->
-  ``activate``, its scan subscription and the static TF are checked before the core hears ``on_instance_ready``;
+  ``activate`` over its own services (``lifecycle_drive``: no ``ros2`` process), its scan subscription and the static
+  TF are checked before the core hears ``on_instance_ready``;
 - ``/clock`` is the current host ``CLOCK_MONOTONIC``, from a wall timer (100 Hz) that does not read ROS time; scans and
   ``odom -> base_link`` are stamped with the frame's ``stamp_ns``; slam_toolbox runs on ``use_sim_time``;
 - the container runs in its own ``ROS_DOMAIN_ID`` with ``ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST``.
@@ -22,7 +23,6 @@ import os
 import select
 import socket
 import struct
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -30,8 +30,11 @@ from pathlib import Path
 import numpy as np
 import rclpy
 import yaml
+from ament_index_python.packages import get_package_prefix
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
+from lifecycle_msgs.msg import Transition
+from lifecycle_msgs.srv import ChangeState, GetState
 from nav_msgs.msg import OccupancyGrid
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -40,7 +43,7 @@ from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import LaserScan
 from tf2_msgs.msg import TFMessage
 
-from forklift_core.localization import slam_map
+from forklift_core.localization import lifecycle_drive, slam_map
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization.real_bridge_core import BridgeCore
 from forklift_core.localization.slam_instance import SlamInstances
@@ -107,17 +110,15 @@ class RealSlamBridge(Node):
         self.tf_static_pub = self.create_publisher(TFMessage, "/tf_static", LATCHED)
         self.scan_pubs: dict = {}
         self.subs: dict = {}
-        exe = Path(subprocess.run(["ros2", "pkg", "prefix", "slam_toolbox"], capture_output=True, text=True)
-                   .stdout.strip()) / "lib/slam_toolbox/localization_slam_toolbox_node"
+        exe = Path(get_package_prefix("slam_toolbox")) / "lib/slam_toolbox/localization_slam_toolbox_node"
         self.instances = SlamInstances(
             lambda k, pose: [str(exe), "--ros-args", "--params-file", str(self._params(k, pose)),
                              "-r", f"__ns:=/slam_{k}"],
             log_dir=self.out, graph_has=self._in_graph, drain=self._drain)
         self.core = BridgeCore(self, self.bundle, self.laser)
         self.events: list = []
-        self.bring_ups: dict = {}  # k -> (thread, cancel event, {"cli": Popen | None})
+        self.bring_ups: dict = {}  # k -> (thread, cancel event, {"lock", "change", "state"}: its two service clients)
         self.map_drops: set = set()
-        self.unreaped: list = []  # lifecycle CLIs not reaped at their instance's stop: tried again at the end
         self.stopping = threading.Event()
         # /clock from its own thread, not a ROS timer: a ROS timer runs on the node's (possibly simulated) clock and on
         # the executor that the core's lock can hold up (Codex 7c-1a round 1 P2-3)
@@ -140,8 +141,11 @@ class RealSlamBridge(Node):
             self.create_subscription(PoseWithCovarianceStamped, f"/slam_{k}/pose",
                                      lambda m, k=k: self._on_pose(k, m), 10),
             self.create_subscription(OccupancyGrid, f"/slam_{k}/map", lambda m, k=k: self._on_map(k, m), LATCHED))
+        fq = f"/slam_{k}/{NODE_NAME}"
+        cancel, box = threading.Event(), {"lock": threading.Lock(),
+                                          "change": self.create_client(ChangeState, f"{fq}/change_state"),
+                                          "state": self.create_client(GetState, f"{fq}/get_state")}
         self.instances.start(k, start_pose)
-        cancel, box = threading.Event(), {"cli": None, "lock": threading.Lock()}
         thread = threading.Thread(target=self._bring_up, args=(k, cancel, box), daemon=True)
         self.bring_ups[k] = (thread, cancel, box)
         thread.start()
@@ -151,19 +155,13 @@ class RealSlamBridge(Node):
         up = self.bring_ups.pop(k, None)
         if up is not None:
             thread, cancel, box = up
-            with box["lock"]:  # with _cli's registration under the same lock, no CLI starts after this
+            with box["lock"]:  # a change is asked under the same lock: none after this
                 cancel.set()
-                cli = box.get("cli")
-            if cli is not None and cli.poll() is None:
-                cli.kill()
-                try:
-                    cli.wait(timeout=1.0)
-                except subprocess.TimeoutExpired:  # recorded and kept; the instance's own stop goes on (round 3 P2-2)
-                    self.events.append({"event": "cli_not_reaped", "k": k, "pid": cli.pid})
-                    self.unreaped.append(cli)
             thread.join(timeout=1.0)
             if thread.is_alive():
                 self.events.append({"event": "bring_up_still_running", "k": k})  # it can start nothing more
+            for name in ("change", "state"):
+                self.destroy_client(box[name])
         for sub in self.subs.pop(k, ()):
             if sub is not None:
                 self.destroy_subscription(sub)
@@ -221,46 +219,38 @@ class RealSlamBridge(Node):
     def _drain(self, k: int) -> None:
         pass  # the instance's subscriptions were destroyed before the stop; callbacks already taken are ignored by k
 
-    def _cli(self, args: list, cancel: threading.Event, box: dict, timeout: float) -> tuple[int | None, str]:
-        """A ros2 CLI call the instance's stop can kill (None: cancelled or timed out)."""
-        with box["lock"]:  # checked and registered together (Codex 7c-1a round 2 P2-1)
-            if cancel.is_set():
-                return None, "cancelled"
-            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            box["cli"] = proc
-        try:
-            out, _ = proc.communicate(timeout=timeout)
-            return proc.returncode, (out or "").strip()[-200:]
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            return None, "timeout"
-        finally:
-            box["cli"] = None
-
     def _fail(self, k: int, cancel: threading.Event, why: str) -> None:
         with self.lock:
             if not cancel.is_set():
                 self.core.on_instance_failed(k, why)
 
     def _bring_up(self, k: int, cancel: threading.Event, box: dict) -> None:
-        fq = f"/slam_{k}/{NODE_NAME}"
-        deadline = time.monotonic() + LIFECYCLE_S
-        while True:
-            code, text = self._cli(["ros2", "lifecycle", "get", fq], cancel, box, LIFECYCLE_S)
+        began = time.monotonic()
+
+        def change(transition):
+            with box["lock"]:  # checked and asked together (Codex 7c-1a round 2 P2-1)
+                if cancel.is_set():
+                    return None
+                return box["change"].call_async(
+                    ChangeState.Request(transition=Transition(id=lifecycle_drive.TRANSITIONS[transition])))
+
+        while not (box["change"].service_is_ready() and box["state"].service_is_ready()):
             if cancel.is_set():
                 return
-            if code == 0:
-                break
-            if time.monotonic() > deadline:
-                return self._fail(k, cancel, f"lifecycle node never appeared: {text}")
-            time.sleep(0.3)
-        for transition in ("configure", "activate"):
-            code, text = self._cli(["ros2", "lifecycle", "set", fq, transition], cancel, box, LIFECYCLE_S)
-            if cancel.is_set():
+            if time.monotonic() - began > LIFECYCLE_S:
+                return self._fail(k, cancel, "lifecycle node never appeared")
+            time.sleep(0.02)
+        self.events.append({"event": "node_up", "k": k, "t_s": round(time.monotonic() - began, 3)})
+        for transition in ("configure", "activate"):  # configure reads the saved map
+            try:
+                ok, text = lifecycle_drive.reach(change, lambda: box["state"].call_async(GetState.Request()), transition,
+                                                 cancelled=cancel.is_set, limit_s=LIFECYCLE_S)
+            except Exception as exc:  # noqa: BLE001 -- the request could not be sent: said, not a silent 20 s
+                ok, text = False, f"{type(exc).__name__}: {exc}"
+            if ok is None:
                 return
-            ok = code == 0 and "successful" in text
-            self.events.append({"event": "lifecycle", "k": k, "transition": transition, "ok": ok, "text": text})
+            self.events.append({"event": "lifecycle", "k": k, "transition": transition, "ok": ok, "text": text,
+                                "t_s": round(time.monotonic() - began, 3)})
             if not ok:
                 return self._fail(k, cancel, f"lifecycle {transition} failed: {text}")
         t0 = time.monotonic()
@@ -277,6 +267,7 @@ class RealSlamBridge(Node):
             return self._fail(k, cancel, "the instance exited during its bring-up")
         with self.lock:
             if not cancel.is_set():
+                self.events.append({"event": "ready", "k": k, "t_s": round(time.monotonic() - began, 3)})
                 self.core.on_instance_ready(k)
 
     def _on_pose(self, k: int, m) -> None:
@@ -346,12 +337,6 @@ class RealSlamBridge(Node):
                 for k in list(self.bring_ups):
                     self.stop_instance(k)
                 self.instances.stop_all()
-                for cli in self.unreaped:  # round 4 P3
-                    try:
-                        cli.kill()
-                        cli.wait(timeout=2.0)
-                    except (OSError, subprocess.TimeoutExpired):
-                        self.events.append({"event": "cli_left", "pid": cli.pid})
             self.stopping.set()
             conn.close()
             (self.out / "events.json").write_text(json.dumps({"events": self.events, "counts": self.core.counts,

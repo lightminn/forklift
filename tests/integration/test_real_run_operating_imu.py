@@ -55,7 +55,7 @@ RIG_IMU_MAX_AGE_S = 0.25
 
 
 def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], level=True, measured=True, bound=0.03,
-               watch_gap=RIG_IMU_GAP_MAX_S):
+               watch_gap=RIG_IMU_GAP_MAX_S, **site_kw):
     def over(cfg):
         imu = yaml.safe_load((cfg / "imu.yaml").read_text())
         imu["timing"].update(delay_bound_s=bound, measured=False)
@@ -84,7 +84,7 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
         assert depth["measured"] is measured and depth["record"] == {"serial": serial, "sha12": MOUNT[1]}
         shutil.copy(REAL / "camera_owner.yaml", cfg / "camera_owner.yaml")
 
-    return Site(root, cfg_over=over)
+    return Site(root, cfg_over=over, **site_kw)
 
 
 def owner_argv(site):
