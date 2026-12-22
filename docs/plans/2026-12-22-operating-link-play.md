@@ -93,7 +93,8 @@ The scans and the forks'
 error come from a pose integrated from the MCU model's own wheel, as `tests/integration/mock_day/world.py` does: today's HIL
 draws the scans from the loop's odometry, so a wrong estimate would move the world with it (Codex r2 P1-D). The run counts only when `docking_follows_slam()` was active in the last straight. Judged: fork side error at the insert,
 standing time, share in creep, dropped scans, watch trips, reversals per metre, and the cycles the permit holds with the
-wider outline against today's, counted for the aisle and for the last straight before the pallet (lead, 2026-12-22). The model's wheels share one speed and its
+wider outline against today's, counted for the aisle and for the last straight before the pallet (lead, 2026-12-22), and
+how far the steering really moves during the waits, against the watch's 0.02 rad (lead, 2026-12-22). The model's wheels share one speed and its
 current is 0, so the per-wheel stall and current tests stay separate. The launcher line for the truck comes after this.
 
 **5. B and C bounds from the table.** `_b_stop_model` assumes the old AUTO angle range (0.589 against the table's 0.787 1/m
@@ -147,13 +148,13 @@ console's session has the bridge's fix; the core gets its own test and change.
   a DRIVE confirmed by two STATEs ends the watch and the next hold starts it anew where the motor then is, so waits and
   hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Fixed in 3a
   (lead, 2026-12-22), which works on the same stage: the hand-over has to end the watch before the standing steer may
-  begin. **It has to be in main before the operation first carries on the truck.** The goto, drive_run and pallet_go drive
+  begin. The fix works without a table too. **It has to be in main before the operation first carries on the truck.** The goto, drive_run and pallet_go drive
   through the teleop bridge, which has neither this wait nor this watch.
 - r7: one P2, taken: a DRIVE that keeps the steering used up what the DRIVEs before let the motor do, and the hold taken
   after it was not the reference again.
 - r8 and r9: one P2 each on that, both taken: the frames written before the wait's first hold keep it open, confirmed by
   then or not, and one written during the watch does not.
-- Left as it is (r10, which counts it a P2; this record does not): the wait's first hold lost, and the motor creeping by
+- Left as it is (r10, which counts it a P2; the lead decided on 2026-12-22 to leave it): the wait's first hold lost, and the motor creeping by
   itself after a DRIVE that keeps the steering, written before the wait, was taken: the stop comes at 0.028 rad instead of
   0.020 in its example. It still comes. Closing the range at that DRIVE would stop a normal wait whose hold was written
   before the DRIVE was taken (r9's case the other way round).
