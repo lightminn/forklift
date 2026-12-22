@@ -82,8 +82,9 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM):  # noqa: F811
-    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts)."""
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None):  # noqa: F811
+    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``wait``: a
+    file by the looks each call after the first waits for, 60 s at most."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
     mark = off(face, *wrong)
@@ -99,7 +100,9 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
                  str(base / "logs")]
         first = ["--pallet", str(mark[0]), str(mark[1]), str(math.degrees(mark[2])), "--drop", *map(str, drop)]
         argvs = [[sys.executable, str(REPO / "tools/hwday/pallet_round.py"), c[0], *(first if c[0] == "start" else ()), *c[1:], *where] for c in calls]
-        script = f"import subprocess, sys\nfor a in {argvs!r}:\n    code = subprocess.run(a).returncode\nsys.exit(code)"
+        script = (f"import os, subprocess, sys, time\nfor k, a in enumerate({argvs!r}):\n    end = time.monotonic() + 60.0\n"
+                  f"    while k and {wait is not None} and not os.path.exists({str(looks / str(wait))!r}) and time.monotonic() < end:\n        time.sleep(0.05)\n"
+                  "    code = subprocess.run(a).returncode\nsys.exit(code)")
         p = subprocess.Popen([sys.executable, "-u", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def pallet():  # with the truck from raised to about to be lowered
@@ -357,6 +360,67 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
     (since, (x, y, _)), until = picked[0]["up"], picked[0]["at"]
     way = [math.hypot(q[0] - x, q[1] - y) for t, q in a["truth_path"] if since <= t <= until]
     assert picked[0]["done"][-1] == "lift" and way and max(way) < 0.02, (picked, max(way, default=None))  # nothing drove before the pick
+    judge(a, cam, ev)
+
+
+def back_a_little(k, by_m=0.30):
+    """The person's part once the loaded truck found no way to begin with: the lease taken, straight back by ``by_m`` on the
+    console page, the lease given back; then ``next`` may go."""
+    def refused():
+        try:
+            last = json.loads((k.looks / "round.json").read_text())["tries"][-1:]
+        except (OSError, ValueError, KeyError):
+            last = []
+        return k.p.poll() is not None or bool(last) and last[0]["stage"] == "carry" and last[0]["code"] == 1
+
+    async def go():
+        p = await page(k.port, "person")
+        await asyncio.to_thread(lambda: [time.sleep(0.02) for _ in iter(refused, True)])
+        k.from_, k.at = k.truth.now(), time.monotonic()
+        p.lease_id = (await p.request("lease_request"))["lease_id"]
+        for _ in range(40):
+            if ((await p.request("mode_request", to="TELEOP")) or {}).get("t") == "ack":
+                break
+            await asyncio.sleep(0.25)
+        p.arm_gen = ((await p.request("arm")) or {}).get("arm_gen", 0)
+        end = time.monotonic() + 20.0
+        while math.dist(k.from_[:2], k.truth.now()[:2]) < by_m - 0.03 and time.monotonic() < end:
+            await p.teleop(-0.2, 0.0, True)
+            await asyncio.sleep(0.05)
+        for _ in range(20):
+            await p.teleop(0.0, 0.0, True)
+            await asyncio.sleep(0.05)
+        await p.request("mode_request", to="PAUSED")
+        await p.request("lease_release")
+        await asyncio.sleep(2.0)
+        k.to, k.backed = k.truth.now(), time.monotonic()
+        k.believed = (((p.state or {}).get("goto") or {}).get("localize") or {}).get("pose")
+        (k.looks / "backed").write_text("")
+        await p.ws.close()
+    asyncio.run(go())
+
+
+@pytest.mark.slow
+def test_a_loaded_truck_with_no_way_to_begin_with_is_backed_by_a_person_and_goes_on(run, tmp_path):  # noqa: F811
+    """The pallet 20 cm from the zone's edge: raised, the truck's front stands nearer the edge than the planner asks. A person
+    backs it 0.3 m and ``next`` carries on from there: knowing where it stands, on the loaded outline, the forks not moved."""
+    goal, *rest = ROUNDS["0"]
+    case = (tuple(g + d for g, d in zip(goal, (0.14, 0.2, 2.0), strict=True)), *rest)
+    a, cam, ev = round_(run, tmp_path, case, calls=(("start",), ("next",)), then=back_a_little, seed=13, wait="backed")
+    k, out = ev["kit"], a["page"]["out"]
+    assert "갈 길이 없음: no_path" in out and [t[2] for t in ev["tries"] if t[0] == "carry"] == [1, 0], (ev, out)
+    back = math.dist(k.from_[:2], k.to[:2])
+    off = None if k.believed is None else (math.dist(k.believed[:2], k.to[:2]), math.degrees(abs(math.remainder(k.believed[2] - k.to[2], 2 * math.pi))))
+    goals = json.loads(next((tmp_path / "a").rglob("goto_drive.json")).read_text())["goto"]["goals"]
+    rows = [json.loads(x) for f in (tmp_path / "a" / "runs").rglob("teleop.jsonl") for x in f.read_text().splitlines() if '"t": "state"' in x]
+    carried = cam.faces[2][0]
+    held = [q["duty_e4"][3] for q in rows if k.at <= q["host_ns"] / 1e9 < carried]
+    lowered = [json.loads(x) for f in (tmp_path / "logs").glob("*.jsonl") for x in f.read_text().splitlines() if '"e": "lower"' in x]
+    print("BACKED", json.dumps({"back_m": back, "believed_off_m_deg": off, "outline": goals[-1]["outline"], "avoid": goals[-1]["avoid"],
+                                "rows": len(held), "lift_driven": sum(map(bool, held)), "lower_from_m": [x["height_m"] for x in lowered]}), flush=True)
+    assert 0.2 < back < 0.45 and off is not None and off[0] < 0.10 and off[1] < 5.0, (back, off)
+    assert goals[-1]["outline"] == pytest.approx([1.42, 0.17, 0.36], abs=0.005) and goals[-1]["avoid"] == [], goals[-1]
+    assert len(held) > 100 and not any(held) and [x["height_m"] for x in lowered] == [pytest.approx(0.10)], (len(held), lowered)
     judge(a, cam, ev)
 
 
