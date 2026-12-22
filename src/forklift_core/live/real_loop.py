@@ -8462,11 +8462,8 @@ class RealLoop:
             self._lift_back = {"height_m": height, "sank_m": 0.0, "since": None, "key": float(t),
                                "raised_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
-            since_ = self._lift_back["since"]
-            moved = t - since_ - self.core.lift_held_s(since_, t)  # read before the wait's span below covers it all
-            self._clock_without(since_, t, now_ns)
-            self._lift_back.update(sank_m=0.0, key=float(t), since=None,  # one limit for one height, however often held
-                                   raised_s=self._lift_back["raised_s"] + moved)
+            self._clock_without(self._lift_back["since"], t, now_ns)
+            self._lift_back.update(sank_m=0.0, key=float(t), since=None)  # one limit for one height, however often held
 
     def _lift_back_begin(self, t: float) -> None:
         """At the resume: the raise of forks that sank begins, or is not needed (or not this stage's)."""
@@ -8537,13 +8534,16 @@ class RealLoop:
             return False
         lift = self._measured_lift()
         reached = lift is not None and back["height_m"] - float(lift) <= self.core.LIFT_REACH_M
+        step = t - max(back.get("t", 0.0), back["since"])
         if self.core.withdraw_guard is not None:  # the guard's own limit does not count the raise
-            self.core.withdraw_guard["since"] += t - max(back.get("t", 0.0), back["since"])
+            self.core.withdraw_guard["since"] += step
         back["t"] = float(t)
-        # as the stages' own reach limit: without what the lift was held for the SLAM
-        held, stage = self.core.lift_held_s(back["since"], t), self.core.lift_held_s(self.core.ms.phase_started, t)
-        if (not reached and back["raised_s"] + t - back["since"] - held < self.core.LIFT_REACH_LIMIT_S
-                and stage <= self.core.LIFT_STALE_LIMIT_S):
+        # as the stages' own limits: the time since the last tick was the raise's, or the SLAM's that held it
+        clock = "slam_s" if back.get("held") else "raised_s"
+        back[clock] = back.get(clock, 0.0) + step
+        back["held"] = bool(self._stale_read)
+        if (not reached and back["raised_s"] < self.core.LIFT_REACH_LIMIT_S
+                and back.get("slam_s", 0.0) <= self.core.LIFT_STALE_LIMIT_S):
             self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:

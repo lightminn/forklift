@@ -10010,7 +10010,8 @@ class MissionCore:
         kind = {"transport": "transport", "return_home": "return"}[self.ms.phase]
         return others_blocking(kind, self.hooks.grid_world(self.options.scenario), self.geometry, way)
 
-    STAND_LEFT_MOVED = 0.01  # m, rad: a correction of the pose this large between the release and the first command
+    STAND_LEFT_MOVED = 0.002  # m, rad: the pose was corrected between the release and the first command (a stand
+    # keeps corrections under 3 cm and 0.5 deg back, ``SLAM_STAND_CORRECTION``: one that comes is no jitter)
 
     def _stand_left_tick(self, t: float, rear, tracking):
         """After a stand's release, until the next leg's first command: that leg was checked from where the truck then
