@@ -183,7 +183,7 @@ class Drive:
         self.c.base, self.c.track_s = self.c.counts(), []
         self.t0 = self.sent_at = time.monotonic()
 
-    def limits(self):
+    def limits(self, stopping=False):
         """The travelled distance (magnitude of the mean); ends the run over a cap or on wheels that disagree."""
         left, right = self.c.travel()
         mean, side = abs(left + right) / 2.0, max(abs(left), abs(right))
@@ -199,6 +199,9 @@ class Drive:
         more = [max(ahead, b if self.started else 0.0) for b in self.blind]
         gone = mean
         mean, side = mean + sum(more) / 2.0, max(abs(left) + more[0], abs(right) + more[1])
+        if stopping and (mean > self.mean_cap or side > self.side_cap):
+            self.v = self.trim = 0.0  # nothing more is driven; whether it went too far is the counts'
+            mean, side = gone, max(abs(left), abs(right))
         if mean > self.mean_cap or side > self.side_cap:
             raise End(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
         if time.monotonic() - self.t0 > self.time_cap:
@@ -212,7 +215,7 @@ class Drive:
         c = self.c
         c.check()
         self.see(c.q())
-        s_m = self.limits()
+        s_m = self.limits(stopping=want <= 0.0)
         if self.band is not None:
             self.off_max = max(self.off_max, abs(math.degrees(c.q())))
             if self.off_max > self.band:

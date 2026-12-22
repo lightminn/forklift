@@ -130,8 +130,8 @@ class WayIn:
 
 class WayOut:
     """The watch while backing out of a way in that was left: True where the blades from here to 5 cm on, as far as they
-    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least (or nothing says what that
-    was, the blades in)."""
+    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least, or none at all (or nothing says
+    what that was, the blades in)."""
 
     def __init__(self, shape: Shape, least: float | None):
         self.shape, self.least, self.yaw0 = shape, least, None
@@ -142,7 +142,7 @@ class WayOut:
         k = _wrap(p[2] - self.yaw0) / rolled_m if rolled_m > 0.10 else 0.0  # per metre backed
         rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
         room = min((r for r in rooms if r is not None), default=None)
-        return room is not None and (self.least is None or room < self.least - BACK_WORSE_M)
+        return room is not None and (self.least is None or room < max(self.least - BACK_WORSE_M, 0.0))
 
 
 @dataclass
