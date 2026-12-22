@@ -3,7 +3,6 @@ arrival and the rear encoders' odometry."""
 
 import math
 import types
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -113,19 +112,13 @@ def test_wheel_odometry_turns_by_the_difference_over_the_track():
 
 def test_the_goto_planner_plans_on_the_sure_reach_with_five_degree_bins():
     """Plan D3/D6 after PR-A: the curvature the table surely reaches at the command limit x 0.84, 5 deg heading bins;
-    the tracker may go on to AUTO's limit, the motor still inside its command limit both ways."""
+    the tracker limit is the sure reach itself."""
     from forklift_core.plant import steer_link as sl
-    from forklift_core.plant.real_vehicle import load_real_vehicle
 
     link = sl.load(use="loose")
     cfg, track_k = goto.goto_planner(link, math.radians(30.0), wheelbase_m=0.66)
-    assert cfg.curvature_limit_inv_m == pytest.approx(0.84 * sl.reach_curvature(link, math.radians(30.0), 0.66))
-    auto = load_real_vehicle(Path(__file__).resolve().parents[3] / "config/real/vehicle.yaml").steering_control
-    assert track_k == goto.TRACK_MAX_INV_M == auto["auto_curvature_inv_m"]
-    wheel = math.atan(track_k * 0.66)
-    assert sl.inverse(link.up, wheel) < math.radians(30.0) and sl.inverse(link.down, -wheel) > math.radians(-30.0)
-    near, less = goto.goto_planner(link, math.radians(25.0), wheelbase_m=0.66)  # a smaller command limit: what it gives
-    assert near.curvature_limit_inv_m / 0.84 < less < track_k
+    assert track_k == pytest.approx(sl.reach_curvature(link, math.radians(30.0), 0.66))
+    assert cfg.curvature_limit_inv_m == pytest.approx(0.84 * track_k)
     assert cfg.yaw_resolution_rad == pytest.approx(math.radians(5.0))
     assert cfg.goal_connection == "reeds_shepp" and cfg.primitive_length_m == 0.5
 

@@ -275,22 +275,17 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
 
 GOTO_YAW_BIN_RAD = math.radians(5.0)  # plan D3 after PR-A: 10 deg bins found no turn in a 6 x 3.5 m room
 PLAN_SHARE = 0.84  # the plan's share of the sure-reach curvature; the tracker keeps the rest (PR-A, Codex A r3)
-TRACK_MAX_INV_M = 0.3616  # config/real/vehicle.yaml auto_curvature_inv_m: AUTO's command range (a test pins it)
 
 
 def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: float = 0.10,
                  max_expansions: int = 20000) -> tuple[PlannerConfig, float]:
-    """The planner the goto client plans with and the tracker's curvature limit (plan D3/D6). The plan takes PLAN_SHARE
-    of the curvature the steering table surely reaches at +-``q_max_rad`` (``steer_link.reach_curvature``: the weaker
-    side less the table's uncertainty), on 5 deg heading bins. The tracker may steer to what the table itself gives
-    there, up to AUTO's TRACK_MAX_INV_M: held to the sure reach it stood at its limit for 28 % of goto_run6 and 5 with
-    13 deg of motor left (2026-12-22), nothing to come back to the path with."""
+    """The planner the goto client plans with and the tracker's curvature limit (plan D3/D6): the curvature the
+    steering table surely reaches at +-``q_max_rad`` (``steer_link.reach_curvature``: the weaker side less the table's
+    uncertainty) is the tracker's; the plan takes PLAN_SHARE of it, on 5 deg heading bins."""
     from forklift_core.plant.steer_link import reach_curvature  # noqa: PLC0415
 
-    q, base = float(q_max_rad), float(wheelbase_m)
-    sure = reach_curvature(link, q, base)
-    track_k = max(sure, min(TRACK_MAX_INV_M, math.tan(min(link.branch(0, q), -link.branch(1, -q))) / base))
-    cfg = PlannerConfig(curvature_limit_inv_m=PLAN_SHARE * sure, clearance_m=float(clearance_m),
+    track_k = reach_curvature(link, float(q_max_rad), float(wheelbase_m))
+    cfg = PlannerConfig(curvature_limit_inv_m=PLAN_SHARE * track_k, clearance_m=float(clearance_m),
                         max_expansions=int(max_expansions), primitive_length_m=0.5,
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
                         yaw_resolution_rad=GOTO_YAW_BIN_RAD)
