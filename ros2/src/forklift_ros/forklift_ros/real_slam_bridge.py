@@ -279,11 +279,11 @@ class RealSlamBridge(Node):
         with self.lock:
             if not self.core.wants_map(k):
                 return
-        grid = slam_map.Grid(np.asarray(m.data, np.int8).reshape(m.info.height, m.info.width),
-                             (m.info.origin.position.x, m.info.origin.position.y, yaw_of(m.info.origin.orientation)),
-                             float(m.info.resolution))
-        with self.lock:
-            self.core.on_map(k, grid)
+            # under one lock: a tick between the two could end the wait for the very map in hand (Codex)
+            o = m.info.origin
+            self.core.on_map(k, slam_map.Grid(np.asarray(m.data, np.int8).reshape(m.info.height, m.info.width),
+                                              (o.position.x, o.position.y, yaw_of(o.orientation)),
+                                              float(m.info.resolution)))
             adopted = not self.core.wants_map(k)
         if adopted:
             # no later map is read: its subscription goes (round 1 P3-2), from the socket loop -- not from inside its
