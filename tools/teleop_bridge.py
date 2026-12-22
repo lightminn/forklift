@@ -1729,6 +1729,7 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
         if getattr(getattr(bridge, "dev", None), "ended", None) is not None:
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
+        bridge.beat_ns = time.monotonic_ns()  # the console hub's look at a loop that stopped turning (``alive_view``)
         bridge.cycle(now)
         if kept is not None:
             bridge.rss_mb = kept.tick(now)
@@ -1736,7 +1737,37 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
         delay = (slot - clock()) / 1e9
         if delay > 0:
             sleep(delay)
+    bridge.beat_ns = None  # the close takes as long as it takes (the hub's own stop limit judges it)
     return starts
+
+
+def alive_view(bridge) -> dict:
+    """``GET /api/v1/alive``, on the server's thread: how long ago the main loop last turned (None before its first
+    cycle and once it has ended). No lock and not the link's clock: the main thread may be stuck holding either."""
+    beat = getattr(bridge, "beat_ns", None)
+    s = getattr(getattr(getattr(bridge, "core", None), "host", None), "state", None)
+    return {"loop_age_s": None if beat is None else round((time.monotonic_ns() - beat) / 1e9, 3),
+            "stacks": STACKS_ARMED["v"],
+            # the last STATE the loop took in, for the hub's log
+            "board": None if s is None else {
+                "mode": s.mode.name, "arm_gen": s.arm_gen, "faults": int(s.fault_flags), "mcu_time_us": s.mcu_time_us,
+                "wheel_rad_s": [round(float(s.wheel_rate_left_rad_s), 3), round(float(s.wheel_rate_right_rad_s), 3)],
+                "counts": [s.wheel_count_left, s.wheel_count_right]}}
+
+
+STACKS_ARMED = {"v": False}
+
+
+def arm_stacks() -> None:
+    """SIGUSR1 writes every thread's Python stack on stderr, from the signal itself: also while the main thread waits
+    for a lock (the console hub asks before it ends a stuck console)."""
+    import faulthandler
+    import signal
+    import threading
+
+    if threading.current_thread() is threading.main_thread():
+        faulthandler.register(signal.SIGUSR1, all_threads=True, chain=False)
+        STACKS_ARMED["v"] = True
 
 
 def start_camera(bridge, store, record, *, opener=None):
@@ -2451,7 +2482,10 @@ def _main(argv, stop_asked: dict) -> int:
                                                                         "depth": camera.depth is not None,
                                                                         "rgb": rgb},
                                     video_off=bridge.video_off, lift=bridge.degrade),
-                            host=args.host, port=args.port, web_root=Path(args.web_root))
+                            host=args.host, port=args.port, web_root=Path(args.web_root),
+                            alive=lambda: alive_view(bridge))
+        if args.hub_fd is not None:
+            arm_stacks()
         server.start()
         started = True
         if drive_meta is not None:
