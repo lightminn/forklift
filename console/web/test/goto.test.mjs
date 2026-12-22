@@ -77,7 +77,7 @@ test("driving: the phase, the remaining distance, the steering estimate warning"
   const c = gotoCard(view({ goal: goal({ handed: true }), snap: snap(), status: st }), { sent: "g1" });
   assert.equal(c.chip[1], "가는 중");
   assert.deepEqual(c.lines, ["남은 거리 2.35 m"]);
-  assert.match(c.warning, /15°/);
+  assert.match(c.warning, /측정한 범위/);
   assert.deepEqual(kinds(c), [["cancel", true]]);
 });
 
