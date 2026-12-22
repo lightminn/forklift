@@ -1,0 +1,319 @@
+"""A wheel that falls behind while the goto client drives open loop gets a little more duty
+(docs/plans/2026-12-23-wheel-stall-assist.md): the truck's stall of 2026-12-22, on wheels with its friction and motors."""
+
+import gzip
+import json
+import math
+import os
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from forklift_core.live import real_teleop as rt
+from forklift_core.live import stop_why
+from forklift_core.live.wheel_assist import AssistConfig, WheelAssist
+from forklift_core.mcu_link.messages import FaultFlag, Mode
+from test_teleop_bridge_cycle import PARAMS, REPO, VEH
+from test_teleop_bridge_degrade import KFF, DegradeMcu, drig
+
+# firmware/plant/plant.h, from the record (fitted on its running and its standing stretches)
+BACK_DUTY, A_PER_DUTY, STATIC, TAU_S = 0.065, 35.6, 1.1, 0.05
+RUN = (0.044, 0.0204)  # the duty friction took from each wheel before the stall
+LOAD = (0.033, 0.0566)  # and more of it: it turns slowly at 0.102 m/s straight and stands at 0.090, as the truck's did
+R = VEH.wheel_radius_m[0]
+
+
+class LoadedMcu(DegradeMcu):
+    """The board's open loop on loaded wheels: the duty follows a DRIVE ``lag_ms`` late. ``extra(t)``: more friction (duty) for
+    each wheel at the travelled mean angle (rad)."""
+
+    def __init__(self, run=RUN, extra=None, lag_ms=40):
+        super().__init__()
+        self.run_f, self.extra = run, extra or (lambda travel, t: (0.0, 0.0))
+        self.w, self.travel, self.late, self.lag = [0.0, 0.0], 0.0, [], lag_ms * 1000
+        self.duty, self.log = (0.0, 0.0), []  # log: (MCU s, w_l, w_r, duty_l, duty_r)
+        self.dead = set()  # encoders that do not read
+        self.tremble = 0
+        self.moved = [0.0, 0.0]
+
+    def advance(self, dt_us):
+        before = list(self.counts)
+        t0 = self.t_us
+        super().advance(dt_us)
+        for k in range(dt_us // 1000):
+            t = t0 + 1000 * (k + 1)
+            cmd = tuple(self.cmd) if self.mode == Mode.ARMED else (0.0, 0.0)
+            self.late.append((t, cmd))
+            while len(self.late) > 1 and self.late[1][0] <= t - self.lag:
+                self.late.pop(0)
+            cmd = self.late[0][1] if self.mode == Mode.ARMED else (0.0, 0.0)
+            self.duty = tuple(KFF * c for c in cmd)
+            more = self.extra(self.travel, t / 1e6)
+            for i in (0, 1):
+                hold, w, u = self.run_f[i] + more[i], self.w[i], self.duty[i]
+                if w == 0.0:
+                    w = math.copysign(abs(u) - hold, u) / BACK_DUTY / TAU_S * 1e-3 if abs(u) > hold * STATIC else 0.0
+                else:
+                    n = w + ((u - math.copysign(hold, w)) / BACK_DUTY - w) / TAU_S * 1e-3
+                    w = 0.0 if n * w <= 0.0 else n
+                self.w[i] = w
+                self.moved[i] += w * 1e-3
+            self.travel += abs(sum(self.w)) / 2 * 1e-3
+            self.log.append((t / 1e6, *self.w, *self.duty))
+        self.tremble = -self.tremble
+        for i in (0, 1):
+            step = self.moved[i] * VEH.counts_per_wheel_rev[i] / (2 * math.pi)
+            self.moved[i] = 0.0
+            self.counts[i] = before[i] + (0.0 if i in self.dead else step) + self.tremble
+
+    def state(self):
+        amps = [abs(self.duty[i] - BACK_DUTY * self.w[i]) * A_PER_DUTY if self.duty[i] else 0.0 for i in (0, 1)]
+        return replace(super().state(), duty_e4=(*(round(1e4 * d) for d in self.duty), 0, 0),
+                       current_ma=(*(round(1e3 * a) for a in amps), 0, 0))
+
+
+def goto(mcu, cap_mps=None, assist=True):
+    """An armed DEGRADE rig as the bridge has it while the goto client drives."""
+    floor = None if cap_mps is None else (lambda now, d, v, arcs=None: (cap_mps, "ok"))
+    r = drig(mcu=mcu, **({} if floor is None else {"floor": floor}))
+    r.to_teleop()
+    r.arm()
+    assert r.bridge.phase == rt.READY, r.recs[-1]
+    if not assist:
+        r.bridge.assist.cfg = replace(r.bridge.assist.cfg, max_duty=0.0)
+    return r
+
+
+def drive(r, mps, s):
+    ratio = mps / r.arbiter.config.teleop_limits.direct_forward_mps
+    for _ in range(round(s / 0.02)):
+        r.cycle(teleop={"speed_ratio": ratio})
+        if r.arbiter.mode != "TELEOP":
+            break
+    return r
+
+
+def roll(r, mps, s=1.5, strict=True):
+    """Up to a steady speed: by hand until both encoders were seen turning, then as the goto client."""
+    drive(r, mps, 0.5)
+    r.bridge.strict = r.bridge.mt.goto = strict
+    drive(r, mps, s)
+    assert r.arbiter.mode == "TELEOP" and min(abs(w) for w in r.mcu.w) > 0.3, r.recs[-1]
+    return len(r.mcu.log)
+
+
+def stretch(at, length, both=LOAD):
+    """The heavier stretch from ``at`` to ``at + length`` rad of the wheels' mean travel."""
+    return lambda travel, t: both if at <= travel < at + length else (0.0, 0.0)
+
+
+def test_the_trucks_stall_ends_the_drive_without_the_assist_and_rolls_on_with_it():
+    """The record: the friction rises while the duty stays, the command goes from 0.102 to 0.090 m/s, both wheels stand,
+    speed invalid 1.5 s later. With the assist the same drive goes on."""
+    out = {}
+    for assist in (False, True):
+        mcu = LoadedMcu()
+        r = goto(mcu, assist=assist)
+        roll(r, -0.102)
+        a = mcu.travel
+        mcu.extra = stretch(a, 0.4)
+        drive(r, -0.102, 0.2)
+        k = len(mcu.log)
+        drive(r, -0.090, 4.0)
+        out[assist] = (r, mcu, k, a)
+    r, mcu, k, _ = out[False]
+    assert r.arbiter.mode != "TELEOP" and mcu.w == [0.0, 0.0]
+    assert [x["stop"] for x in r.recs if x.get("stop")] == ["wheel_stalled"]
+    stood = next(n for n, x in enumerate(mcu.log[k:]) if x[1] == 0.0 and x[2] == 0.0) / 1000
+    assert (len(mcu.log) - k) / 1000 - stood < 1.8  # the still-wheel time as it was
+    r, mcu, k, a = out[True]
+    assert r.arbiter.mode == "TELEOP" and mcu.travel > a + 0.4 + 0.5  # through the stretch and on
+    assert not [x for x in r.recs if x.get("stop")]
+    assert any(x.get("wheel_assist") for x in r.recs)
+    assert r.bridge.assist.w[0].duty == r.bridge.assist.w[1].duty == 0.0  # nothing left added
+
+
+@pytest.mark.parametrize("cap", (None, 0.12))
+def test_a_wheel_let_go_at_once_jumps_little_and_never_past_the_permit(cap):
+    """The friction gone in one moment while the most is added: the speed's peak and the way beyond the command's."""
+    worst = (0.0, 0.0)
+    for lag in (20, 40, 70):
+        mcu = LoadedMcu(lag_ms=lag)
+        r = goto(mcu, cap)
+        roll(r, -0.09)
+        block = (0.2, 0.2)
+        mcu.extra = lambda travel, t: block
+        drive(r, -0.09, 1.3)
+        assert mcu.w == [0.0, 0.0] and r.arbiter.mode == "TELEOP"
+        added = [w.duty for w in r.bridge.assist.w]
+        assert max(added) > (0.05 if cap is None else 0.01)
+        block = (0.0, 0.0)
+        k = len(mcu.log)
+        drive(r, -0.09, 1.0)
+        assert r.arbiter.mode == "TELEOP", r.recs[-1]
+        after = mcu.log[k:]
+        steady = [abs(after[-1][1 + i]) for i in (0, 1)]
+        peak = max(max(abs(x[1]), abs(x[2])) for x in after) * R
+        extra = max(sum(max(0.0, abs(x[1 + i]) - steady[i]) for x in after) * 1e-3 * R for i in (0, 1))
+        worst = (max(worst[0], peak), max(worst[1], extra))
+        assert cap is None or peak <= cap + 1e-3
+    print("JUMP", cap, [round(x, 4) for x in worst])
+    assert worst[0] < 0.2 and worst[1] < 0.015
+
+
+@pytest.mark.parametrize("more, stops", [(0.04, False), (0.05, False), (0.3, True)])
+def test_one_wheel_held_gets_the_duty_alone_and_the_truck_turns_little(more, stops):
+    """One wheel dragged, stood for a moment, or blocked: the other keeps its command's duty, and the truck -- were the
+    front wheel no hold at all -- turns 7 deg at most before the wheel rolls on or the drive ends (the other wheel 29 mm
+    ahead of a standing one: PartsConfig.other_counts)."""
+    mcu = LoadedMcu(run=(0.03, 0.03))
+    r = goto(mcu)
+    roll(r, 0.1)
+    a = mcu.travel
+    mcu.extra = lambda travel, t: (more if travel < a + 0.6 else 0.0, 0.0)
+    k = len(mcu.log)
+    drive(r, 0.09, 3.0)
+    seen = [x["wheel_assist"]["duty"] for x in r.recs if x.get("wheel_assist")]
+    assert seen and all(d[1] == 0.0 for d in seen) and max(d[0] for d in seen) > 0.0
+    turn, worst = 0.0, 0.0
+    for x in mcu.log[k:]:
+        turn += (x[2] - x[1]) * 1e-3 * R / VEH.track_m
+        worst = max(worst, abs(turn))
+    assert math.degrees(worst) < 7.0
+    assert [x["stop"] for x in r.recs if x.get("stop")] == (["wheel_stalled"] if stops else [])
+
+
+def test_an_encoder_that_does_not_read_never_gets_more_duty_and_is_told_as_that():
+    """The wheel turns: its current is a turning motor's. The stop stays the speed's, in its words."""
+    mcu = LoadedMcu()
+    r = goto(mcu)
+    roll(r, 0.1)
+    mcu.dead = {0, 1}
+    drive(r, 0.1, 3.0)
+    assert [x["stop"] for x in r.recs if x.get("stop")] == ["speed_invalid"]
+    assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log) <= KFF * 0.1 / R + 1e-3  # the command's own duty
+    assert "안 돌아감" in stop_why.stop_text("wheel_stalled") and "안 돌아감" not in stop_why.stop_text("speed_invalid")
+
+
+def test_counts_that_tremble_do_not_hold_the_still_wheel_stop_off():
+    mcu = LoadedMcu()
+    r = goto(mcu)
+    roll(r, 0.1)
+    mcu.extra, mcu.tremble = (lambda travel, t: (0.3, 0.3)), 5
+    k = len(mcu.log)
+    drive(r, 0.1, 4.0)
+    assert [x["stop"] for x in r.recs if x.get("stop")] == ["wheel_stalled"]
+    assert (len(mcu.log) - k) / 1000 < 1.9
+    duty = max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k:])
+    assert duty * A_PER_DUTY < 6.0  # the current watch's limit is not reached by what is added
+
+
+def test_by_hand_nothing_is_added():
+    mcu = LoadedMcu()
+    r = goto(mcu)
+    roll(r, 0.1, strict=False)
+    mcu.extra = lambda travel, t: (0.3, 0.3)
+    drive(r, 0.1, 2.0)
+    assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log) <= KFF * 0.1 / R + 1e-3
+    assert not any(x.get("wheel_assist") for x in r.recs)
+
+
+# --- the assist alone ------------------------------------------------------------------------------------------
+class S:
+    def __init__(self, t, counts, duty, ma, faults=FaultFlag(0), boot=1):
+        self.mcu_time_us, self.boot_id, self.fault_flags = round(t * 1e6), boot, faults
+        self.wheel_count_left, self.wheel_count_right = (round(c) for c in counts)
+        self.duty_e4, self.current_ma = (*(round(1e4 * d) for d in duty), 0, 0), (*ma, 0, 0)
+
+
+def standing(a, t0, s, duty=0.08, ma=2800, **kw):
+    for k in range(round(s / 0.01)):
+        a.on_state(S(t0 + 0.01 * k, (0, 0), (duty, -duty), (ma, ma), **kw))
+    return t0 + s
+
+
+def make(**cfg):
+    return WheelAssist(kff=0.1, radius_m=PARAMS.radius_m, counts_per_rev=PARAMS.counts_per_rev, duty_sign=(1, -1),
+                       cfg=AssistConfig(**cfg))
+
+
+def ramp(a, t0, n=10, rates=(0.8, 0.8), ceiling=3.0, ma=2800, **kw):
+    out = None
+    for k in range(n):
+        standing(a, t0 + 0.02 * k, 0.02, ma=ma, **kw)
+        out = a.step(round((t0 + 0.02 * k) * 1e9), rates, ceiling)
+    return out
+
+
+def test_it_starts_after_slow_s_and_climbs_at_its_rate_to_its_most():
+    a = make()
+    assert a.step(0, (0.8, 0.8), 3.0) == (0.8, 0.8)  # no STATE yet
+    t = standing(a, 0.0, 0.1)
+    assert ramp(a, t, 2) == (0.8, 0.8)
+    out = ramp(a, t + 0.1, 25)
+    assert 0.8 + 0.2 < out[0] == out[1] < 0.8 + 0.6
+    assert ramp(a, t + 0.6, 40)[0] == pytest.approx(0.8 + 0.6)  # max_duty 0.06 over kff
+
+
+@pytest.mark.parametrize("why", ("ceiling", "current", "sense", "low duty", "other way", "turning motor"))
+def test_what_keeps_it_from_adding(why):
+    a, kw = make(), {}
+    if why == "current":
+        kw = {"ma": 4600}
+    if why == "sense":
+        kw = {"faults": FaultFlag.CURRENT_SENSE_INVALID}
+    if why == "turning motor":
+        kw = {"ma": 1500}
+    rates = (0.4, 0.4) if why == "low duty" else (-0.8, -0.8) if why == "other way" else (0.8, 0.8)
+    t = standing(a, 0.0, 0.3, **kw)
+    assert ramp(a, t, 50, rates, 0.8 if why == "ceiling" else 3.0, **kw) == rates
+
+
+def test_a_gap_a_reset_and_a_boot_begin_anew():
+    for how in ("gap", "reset", "boot"):
+        a = make()
+        ramp(a, standing(a, 0.0, 0.3), 20)
+        assert a.w[0].duty > 0.0
+        if how == "reset":
+            a.reset()
+        elif how == "gap":
+            assert a.step(round(5e9), (0.8, 0.8), 3.0) == (0.8, 0.8)
+        else:
+            a.on_state(S(9.0, (0, 0), (0.08, -0.08), (2800, 2800), boot=2))
+        assert a.w[0].duty == a.w[1].duty == 0.0
+
+
+# --- the truck's own record (git-ignored: the room is on it) -----------------------------------------------------
+RECORD = Path(os.environ.get("FORKLIFT_RECORDS", REPO / "data" / "jetson_check")) / "2026-12-22/speed_inv/tail.jsonl.gz"
+
+
+@pytest.mark.skipif(not RECORD.is_file(), reason="the record of the truck's stall is not on this machine")
+def test_on_the_trucks_record_it_helps_in_the_stall_and_nowhere_else():
+    """The record's STATEs, the command read back from the duty: more duty is asked for before the wheels stood, and not
+    once in the rest of its driving."""
+    a = WheelAssist(kff=KFF, radius_m=PARAMS.radius_m, counts_per_rev=PARAMS.counts_per_rev, duty_sign=VEH.wheel_duty_sign)
+    first, held, driven, last = None, None, 0.0, None
+    with gzip.open(RECORD, "rt") as f:
+        next(f)  # cut
+        for line in f:
+            row = json.loads(line)
+            if row.get("t") != "state":
+                continue
+            s = SimpleNamespace(**{**row, "fault_flags": 0})  # names in the record, none of them the current sense
+            a.on_state(s)
+            t = s.mcu_time_us / 1e6
+            rates = tuple(d / 1e4 * g / KFF for d, g in zip(s.duty_e4, VEH.wheel_duty_sign, strict=False))
+            if last is not None and t - last < 0.018:
+                continue
+            driven += 0.02 if all(rates) else 0.0
+            last = t
+            out = a.step(round(t * 1e9), rates, 3.0) if all(rates) else a.reset()
+            if out is not None and out != rates:
+                first = t if first is None else first
+                assert 6843.2 < t < 6845.0, t
+            if held is None and len(a.stalled()) == 2:
+                held = t
+    assert driven > 15.0 and 6843.2 < first < 6843.45, (driven, first)  # both wheels stood from 6843.5 on
+    assert held is not None and held < 6845.0
