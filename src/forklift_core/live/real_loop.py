@@ -35,7 +35,7 @@ from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_st
 from forklift_core.live.output_book import Frame, OutputBook
 from forklift_core.live.real_assembly import freeze_submit, known_request
 from forklift_core.live.real_channels import send_boundary
-from forklift_core.live.real_teleop import counts_still, encoder_speed, real_auto_refusal
+from forklift_core.live.real_teleop import FromStand, counts_still, encoder_speed, real_auto_refusal
 from forklift_core.live import recovery_record as rrec
 from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.localization.slam_pose import SlamPoseTracker, compose, invert
@@ -539,6 +539,8 @@ class RealLoop:
         self.record = record or (lambda rec: None)
         self.book = OutputBook()
         self.samples: deque = deque(maxlen=SAMPLES_KEPT)
+        self.from_stand = FromStand(params)  # which way the wheels turned since the truck stood, for the core's permission
+        core.from_stand = self._from_stand
         self.odom_pose = (0.0, 0.0, 0.0)
         self.odom_travel = 0.0  # the raw odometry's path length (both directions), for the layer's verified distance
         self._travel_ticked = 0.0  # the path length the layer was last told about
@@ -3538,6 +3540,7 @@ class RealLoop:
         self._last_seen = (state.boot_id, state.mcu_time_us)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
+        self.from_stand.observe(state)
         if self.timed_lift is not None:
             self._timed_lift_on_state(state)
         if self.delay_bound is not None:
@@ -8497,6 +8500,17 @@ class RealLoop:
         since = -1 if self._wheel_mcu_until is None else self._wheel_mcu_until
         after = [x for x in self.samples if x.state.mcu_time_us > since]
         return bool(self.speed.valid and after and counts_still(after, self.params))
+
+    def _from_stand(self, direction: int) -> bool:
+        """``MissionCore.from_stand``: ``FromStand`` for this tick's asked direction. It begins at the wheels' measured
+        stand (``_wheels_stand``) with no command in effect and no output that may still act."""
+        if not self.samples:
+            return False
+        state = self.core.state
+        commanded = float(state.get("command_speed", 0.0))
+        standing = commanded == 0.0 and not state.get("outstanding_motion") and self._wheels_stand()
+        return self.from_stand.ok(int(direction), newest=self.samples[-1].state, standing=standing,
+                                  arm_gen=int(self.samples[-1].state.arm_gen), commanded_mps=commanded)
 
     def _lift_back_tick(self, now_ns: int, t: float) -> bool:
         """After a resume, forks that sank go back to the height held before: True while the wheels still stand for it
