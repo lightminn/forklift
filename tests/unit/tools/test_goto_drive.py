@@ -88,7 +88,7 @@ def _client(state):
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     link = sl.load()
-    c = SimpleNamespace(belief=gd.Belief(), vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
+    c = SimpleNamespace(belief=gd.Belief(), shown=None, not_here=[], vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
     c.state = lambda: state
@@ -295,10 +295,11 @@ def _two_bays():
     return Room(-2.0, 4.0, -1.8, 5.8, boxes=boxes + [(-1.0, 4.0, 1.8, 2.2)])
 
 
-def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
-    """Codex impl r2 P1-1, a collision: the truck stands at the survey's end, the scans are accepted at its start too,
-    and the start -- the first seed -- was taken for the truth with the survey's free cells of the wrong place."""
+def _bays_client():
+    """GotoClient's looks and the operator's word on ``_two_bays``: ``look(truth, state)`` stands the truck at ``truth``
+    and answers the look's status."""
     import asyncio
+    import types
 
     from room_sim import FOOTPRINT, MOUNT
 
@@ -316,17 +317,40 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
     c.ensure_matcher = lambda: m
     c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0)), ("end", (0.0, 4.0, 0.0))]
 
+    c.dmap, c.snapped, c.place_id, c.report["goto"]["looks"] = dmap, {}, None, []
+    c.p = types.SimpleNamespace(closed_code=None)
+    for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track"):
+        setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+    c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
+
     async def off_loop(fn):
         return fn()
 
-    c.off_loop = off_loop
+    async def send(kind, **f):
+        c.said = f
+
+    c.off_loop, c.send = off_loop, send
+
+    def look(truth, s=at):
+        async def stand():
+            return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * 3, s
+
+        c.stand_scans, c.state = stand, lambda: s
+        st = asyncio.run(gd.GotoClient.look(c, "start"))
+        asyncio.run(c.report_localize())
+        return st
+
+    return c, look
+
+
+def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
+    """Codex impl r2 P1-1, a collision: the truck stands at the survey's end, the scans are accepted at its start too,
+    and the start -- the first seed -- was taken for the truth with the survey's free cells of the wrong place."""
+    c, look_ = _bays_client()
+    m = c.matcher
 
     def look(truth):
-        async def stand():
-            return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * 3, at
-
-        c.stand_scans = stand
-        assert asyncio.run(gd.GotoClient.look(c, "start")) == "accepted"
+        assert look_(truth) == "accepted"
         return c.last_fix
 
     fx = look((0.0, 4.0, 0.0))
@@ -341,6 +365,92 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
 
     m.look = one_left
     assert look((0.0, 4.0, 0.0))["ambiguous"] is False and c.rivals == []
+
+
+def test_the_operators_choice_between_two_places_holds_for_the_session():
+    """D8: both places go to the page; the one pressed is the truck's, a later look -- the encoders restarted, the
+    belief lost -- does not take the other one up again."""
+    c, look = _bays_client()
+    assert look((0.0, 4.0, 0.0)) == "accepted"
+    assert [p[1] for p in c.said["candidates"]] == pytest.approx([0.0, 4.0], abs=0.05)
+    from forklift_core.live.goto_session import GotoSession
+
+    bridge = GotoSession(map_id="s", zone=(-2, 4, -1.8, 5.8), child_token="t")
+    assert bridge._localize(json.loads(json.dumps(c.said))) == (None, {})  # as it reads the client's report
+    assert bridge.undecided() and bridge.view()["localize"]["look"]["status"] == "accepted"
+    c.snapped["g1"] = {}
+    c.take_place({"place_id": "p1", "pose": [0.0, 4.0, 0.0], "choose": True}, c.state())
+    assert c.rivals == [] and c.snapped == {} and c.belief.pose(c.state())[1] == pytest.approx(4.0, abs=0.05)
+    assert look((0.3, 4.0, 0.0), _state(0.3, 0.0, 0.0, driven=0.3)) == "accepted"
+    assert "candidates" not in c.said and c.said["pose"][:2] == pytest.approx([0.3, 4.0], abs=0.05)
+    assert c.said["taken"] == "p1"
+    c.seeds_now = lambda s: [("start", (0.3, 0.0, 0.0))]
+    for localized in (True, False):  # a restart alone, then after a lost goal too: the survey's start is asked again
+        c.localized = localized
+        assert look((0.3, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1 + (not localized))) == "accepted"
+        assert c.rivals == [] and c.belief.last[1] == pytest.approx(4.0, abs=0.05)
+    # only the place ruled out holds: said so, not taken
+    c.localized, was = False, c.matcher.look
+    c.matcher.look = lambda b, *a, **k: (was(b, *a, **k) if b[1] < 2.0 else
+                                         gd.dataclasses.replace(was(b, *a, **k), status="refused", reason="few_inliers"))
+    assert look((0.3, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=3)) == "refused"
+    assert c.said["look"]["reason"] == "not_chosen" and c.said["status"] == "none"
+
+
+def test_a_choice_keeps_the_place_the_belief_was_already_at():
+    c, look = _bays_client()
+    look((0.0, 0.0, 0.0))
+    c.take_place({"place_id": "p1", "pose": [0.0, 0.0, 0.0], "choose": True}, c.state())
+    assert c.belief.pose(c.state())[1] == pytest.approx(0.0, abs=0.05)
+    assert c.ruled_out((0.0, 4.0, 0.0)) and not c.ruled_out((0.1, 0.0, 0.0)) and not c.ruled_out((3.0, 2.0, 0.0))
+
+
+def test_a_place_the_operator_shows_is_looked_round_first():
+    """2026-12-22: standing looks refused, and the truck had to go back to the survey's start by hand. The press is
+    0.6 m and 15 deg off; the start's seed, which fits as well, does not overrule the operator."""
+    c, look = _bays_client()
+    c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0))]
+    truth = (0.4, 4.2, 0.1)
+    assert look(truth) == "refused" and c.said["status"] == "none" and c.said["look"]["place_id"] is None
+    c.take_place({"place_id": "p1", "pose": [0.9, 3.9, 0.1 + math.radians(15.0)], "choose": False}, c.state())
+    # driven 0.2 m on by hand since the press: the place goes along
+    at = _state(0.2, 0.0, 0.0, driven=0.2)
+    assert look((truth[0] + 0.2 * math.cos(0.1), truth[1] + 0.2 * math.sin(0.1), 0.1), at) == "accepted"
+    lk = c.said["look"]
+    assert lk["place_id"] == "p1" and lk["held_shown"] and 0.4 < lk["moved_m"] < 0.8
+    assert c.said["pose"][:2] == pytest.approx([0.6, 4.22], abs=0.05) and c.rivals == [] and c.shown is None
+
+
+def test_a_shown_place_that_does_not_fit_says_why_and_stays_the_first_asked():
+    c, look = _bays_client()
+    c.seeds_now = lambda s: []
+    c.take_place({"place_id": "p1", "pose": [2.5, 2.5, 1.5], "choose": False}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "refused"
+    lk = c.said["look"]
+    assert lk["place_id"] == "p1" and lk["reason"] and not lk["held_shown"] and c.shown is not None
+    c.seeds_now = lambda s: [("end", (0.0, 4.0, 0.0))]  # the ordinary seeds hold: taken, and said to be elsewhere
+    assert look((0.0, 4.0, 0.0)) == "accepted"
+    assert not c.said["look"]["held_shown"] and c.said["look"]["moved_m"] > 2.0 and c.shown is None
+
+
+def test_a_place_shown_after_a_lost_goal_overrules_the_belief():
+    c, look = _bays_client()
+    c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0))]
+    look((0.0, 0.0, 0.0))
+    c.localized = False  # as drive() leaves it, the belief still carried
+    c.take_place({"place_id": "p1", "pose": [0.2, 4.1, 0.0], "choose": False}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["pose"][1] == pytest.approx(4.0, abs=0.05)
+
+
+def test_one_of_several_places_is_not_kept_for_the_next_session(tmp_path):
+    c, look = _bays_client()
+    c.args.here = tmp_path / "goto_here.json"
+    look((0.0, 4.0, 0.0))
+    c.track(c.state())
+    assert not c.args.here.exists()
+    c.take_place({"place_id": "p1", "pose": [0.0, 4.0, 0.0], "choose": True}, c.state())
+    c.track(c.state())
+    assert gd.here_seed(c.args.here, "s")[0][1][1] == pytest.approx(4.0, abs=0.05)
 
 
 def _drive_client(monkeypatch, errors, motor=None):

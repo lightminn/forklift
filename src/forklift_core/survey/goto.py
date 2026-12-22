@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from forklift_core.localization.slam_map import dilated
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
 from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
 from forklift_core.planning.hybrid_astar import (
@@ -313,6 +314,61 @@ def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> 
     if commit:
         matcher.commit(held[1])
     return Localized(held[0], held[1], tried, rivals)
+
+
+# The operator's press where the truck stands (plan D8): a finger on a 10 m map and a heading dragged by eye.
+SHOWN_M, SHOWN_RAD = 1.0, math.radians(25.0)
+SHOWN_STEP_M, SHOWN_STEP_RAD = 0.10, math.radians(2.0)  # the matcher draws in from 0.3 m
+SHOWN_SEEDS = 4  # the matcher takes this many of the best places
+SHOWN_POINTS = 300  # of the look's points, enough to rank the places
+SHOWN_SHARE = 0.6  # a place scoring under this share of the best is no candidate
+SHOWN_PATH_M = 1.0  # the matcher's bound round a seed, as after this much path: 0.25 m, 4 deg
+
+
+def seeds_round(dmap: DriveMap, points, shown: tuple) -> list:
+    """Rear poses round the place the operator showed (within SHOWN_M / SHOWN_RAD), best first, for the matcher: how
+    much of the look's ``points`` ((n, 2), rear-axle frame) lies on the map's walls, a wall's own cells before their
+    neighbours', and one pose per 0.3 m / 6 deg. numpy alone (the Jetson has no scipy)."""
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    walls = np.asarray(dmap.data) >= OCCUPIED_MIN
+    if len(pts) < 10 or not walls.any():
+        return []
+    pts = pts[np.linspace(0, len(pts) - 1, min(SHOWN_POINTS, len(pts))).astype(int)]
+    field_ = np.pad((walls * 1.0 + dilated(walls, 1) + dilated(walls, 2)) / 3.0, 1)  # the rim: off the map, no wall
+    k = int(round(SHOWN_M / SHOWN_STEP_M))
+    off = np.arange(-k, k + 1) * SHOWN_STEP_M
+    gx, gy = np.meshgrid(off, off, indexing="ij")
+    disc = np.hypot(gx, gy) <= SHOWN_M + 1e-9
+    xs, ys = float(shown[0]) + gx[disc], float(shown[1]) + gy[disc]
+    n = int(SHOWN_RAD / SHOWN_STEP_RAD)
+    poses, scores = [], []
+    for yaw in float(shown[2]) + np.arange(-n, n + 1) * SHOWN_STEP_RAD:
+        c, s = math.cos(yaw), math.sin(yaw)
+        cols = np.floor((xs[:, None] + c * pts[:, 0] - s * pts[:, 1] - dmap.origin[0]) / dmap.resolution_m) + 1
+        rows = np.floor((ys[:, None] + s * pts[:, 0] + c * pts[:, 1] - dmap.origin[1]) / dmap.resolution_m) + 1
+        cols = np.clip(cols, 0, field_.shape[1] - 1).astype(np.int64)
+        rows = np.clip(rows, 0, field_.shape[0] - 1).astype(np.int64)
+        scores.append(field_[rows, cols].mean(1))
+        poses.append(np.column_stack((xs, ys, np.full(len(xs), yaw))))
+    score, pose, out = np.concatenate(scores), np.concatenate(poses), []
+    best = float(score.max())
+    for i in np.argsort(-score, kind="stable"):
+        if best <= 0.0 or score[i] < SHOWN_SHARE * best or len(out) == SHOWN_SEEDS:
+            break
+        p = tuple(float(v) for v in pose[i])
+        if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 0.3 or abs(p[2] - q[2]) > math.radians(6.0) for q in out):
+            out.append(p)
+    return out
+
+
+def localize_shown(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: float) -> Localized:
+    """``localize`` round the place the operator showed; nothing committed. The matcher's bound is taken round each
+    seed, not over the path driven since the last accepted look: the operator's word replaces that belief."""
+    seeds = [("shown", p) for p in seeds_round(dmap, matcher.look_points(scans), shown)]
+    got = localize(matcher, seeds, scans=scans, driven_m=matcher.driven_at_accept + SHOWN_PATH_M, commit=False)
+    if got.result is not None:
+        got.result = replace(got.result, driven_m=float(driven_m))
+    return got
 
 
 def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:

@@ -123,6 +123,8 @@ def keep_here(client, s) -> None:
     """Where the truck is now, kept beside the drive map once a second while it moves: the next session of the same map
     tries it first, so a restart does not ask for the truck back at the survey's start (truck day 2026-12-22)."""
     path, now = getattr(getattr(client, "args", None), "here", None), time.monotonic()
+    if getattr(client, "rivals", None):
+        return  # one of several places: the next session is not told a guess
     if path is None or not client.localized or now < getattr(client, "_here_next", 0.0):
         return
     pose, was = client.belief.pose(s), getattr(client, "_here_was", None)
@@ -211,6 +213,14 @@ class Belief:
         return self.last
 
 
+def pose_gap(a, b) -> float:
+    """How far apart two poses are, a radian counted as a metre: which of two places a pose is nearer."""
+    return math.hypot(a[0] - b[0], a[1] - b[1]) + abs(math.remainder(a[2] - b[2], 2 * math.pi))
+
+
+NOT_HERE_M = 1.0  # a place this near one the operator ruled out is that one
+
+
 def read_drive_map(path) -> dict:
     """``drive_map/1`` JSON (the hub writes it, plan D7): ``bundle`` (the survey bundle folder, relative to the file or
     absolute), ``map_id``, ``zone`` [x0, x1, y0, y1] (the site record's order) and ``start_pose`` (map <- base_link, the build report's)
@@ -282,6 +292,9 @@ class GotoClient:
         self.grid, self.bounds = dmap.grid(), dmap.bounds()
         self.belief = Belief()
         self.rivals: list = []  # Beliefs at the other places of the map the looks so far hold at too
+        self.place_id = None  # the operator's last word on where the truck is, worked in (plan D8, ``take_place``)
+        self.shown = None  # (place_id, Belief): the place they showed, searched round first until a look is accepted
+        self.not_here: list = []  # map moves from the chosen place to each one the operator ruled out
         self.matcher = None
         self.refused_row = 0
         self.localized = False
@@ -425,6 +438,47 @@ class GotoClient:
         return ([(name, compose(tuple(pose), tuple(w[:3]))) for name, pose in self.seeds]
                 + [(f"{name}_as_surveyed", tuple(pose)) for name, pose in self.seeds])
 
+    # ------------------------------------------------------------------ the operator's word (plan D8)
+    def take_place(self, place: dict, s) -> None:
+        """A place the operator showed on the map, or the one they chose among those the look fits. Shown: nothing is
+        known until a look holds round it. Chosen: the truck is there, and the others stay ruled out for the session
+        (kept as moves of the map: two places alike stay as far apart wherever the truck stands)."""
+        self.place_id, pose = place["place_id"], tuple(float(v) for v in place["pose"])
+        rec = {"wall": time.monotonic(), **place, "wheel": wheel_of(s)}
+        self.report["goto"].setdefault("places", []).append(rec)
+        self.snapped.clear()  # planned from another place
+        if not place.get("choose"):
+            b = Belief()
+            b.set(pose, s)
+            b.last = pose
+            self.shown, self.localized, self.rivals, self.not_here = (self.place_id, b), False, [], []
+            return
+        at = [self.belief, *self.rivals]
+        now = [b.pose(s) or b.last for b in at]
+        if not self.rivals or None in now:
+            return  # settled meanwhile
+        k = min(range(len(at)), key=lambda i: pose_gap(now[i], pose))
+        back = invert(now[k])
+        self.not_here += [compose(q, back) for i, q in enumerate(now) if i != k]
+        for name in ("corr", "restarts", "last", "fix_driven"):
+            setattr(self.belief, name, getattr(at[k], name))
+        self.rivals = []
+        rec["chosen"] = [round(v, 4) for v in now[k]]
+
+    def ruled_out(self, pose) -> bool:
+        """Whether ``pose`` is a place the operator said the truck is not at, seen from where it last was."""
+        last = self.belief.last
+        return last is not None and any(
+            pose_gap(pose, no) <= NOT_HERE_M and pose_gap(pose, no) < pose_gap(pose, last)
+            for no in (compose(d, last) for d in self.not_here))
+
+    def last_look(self) -> dict | None:
+        """The last look in the page's terms (``goto_session._look``)."""
+        looks = self.report["goto"]["looks"]
+        r = looks[-1] if looks else None
+        return None if r is None else {"status": r["status"], "reason": r.get("reason"), "place_id": r.get("place_id"),
+                                       "held_shown": bool(r.get("held_shown")), "moved_m": r.get("shown_moved_m")}
+
     def track(self, s) -> None:
         self.belief.track(s)
         keep_here(self, s)
@@ -438,6 +492,8 @@ class GotoClient:
         self.looks_n = getattr(self, "looks_n", 0) + 1
         rec = {"wall": time.monotonic(), "where": where, "scans": len(scans), "wheel": wheel_of(at),
                "stamps": getattr(self, "_last_stamps", None), "look_id": f"k{self.looks_n}"}
+        if self.shown is not None:
+            rec["place_id"] = self.shown[0]  # the operator's place this look is for
         # the bridge's fix for this look (plan (a) 2.4): refused until the match is accepted below
         self.last_fix = {"look_id": rec["look_id"], "status": "refused", "corr": None, "restarts": None,
                          "driven_m": None, "stamp_s": None, "ambiguous": None}
@@ -459,16 +515,24 @@ class GotoClient:
         self.belief.track(at)
         path = self.belief.path_m
         believed = self.belief.pose(at)
-        if believed is None:
+        got = await self.look_shown(m, scans, at, path, rec) if self.shown is not None else None
+        if got is not None:
+            res, others = got.result, got.rivals
+        elif believed is None:
             # before the first accepted look the survey's seeds (D8); after an encoder restart the last belief (the
             # truck stood or crept since -- the matcher's bound says how far it may be)
             seeds = (self.seeds_now(at) if not self.localized or self.belief.last is None
                      else [("last", self.belief.last)])
+            if self.not_here and not self.localized and self.belief.last is not None:
+                seeds = [("last", self.belief.last), *seeds]  # the operator chose that place: it is asked first
             got = await self.off_loop(lambda: self.G.localize(m, seeds, scans=scans, driven_m=path, commit=False))
             others = [] if got is None else got.rivals
             tried = [] if got is None else [(n, r.status, r.reason) for n, r in got.tried]
             rec.update(seed=None if got is None else got.seed, tried=tried)
             res = None if got is None else got.result
+            others = [q for q in others if not self.ruled_out(q)]
+            if res is not None and self.ruled_out(res.rear):
+                res = dataclasses.replace(res, status="refused", reason="not_chosen")
         else:
             res = await self.off_loop(lambda: m.look(believed, scans, path, commit=False))
             rec["believed"] = [round(v, 4) for v in believed]
@@ -487,6 +551,9 @@ class GotoClient:
             m.commit(res)  # only a look whose truck stood still is the matcher's new reference (Codex BC r1/r2)
             self.belief.set(res.rear, at)
             self.localized, self.refused_row = True, 0
+            if self.shown is not None:
+                rec["shown_moved_m"] = round(math.dist(res.rear[:2], self.shown_pose(at)[:2]), 3)
+                self.shown = None  # answered
             self.rivals = []
             for q in others:
                 if not any(self.G.same_place(q, r) for r in [res.rear, *(b.last for b in self.rivals)]):
@@ -505,9 +572,31 @@ class GotoClient:
                                        if isinstance(v, (int, float)) and math.isfinite(v)}}
         else:
             self.refused_row += 1
-            rec.update(status="refused", reason=None if res is None else res.reason)
+            rec.update(status="refused",
+                       reason="moved" if res is not None and res.status == "accepted"  # the truck, during the match
+                       else rec.get("reason") or (None if res is None else res.reason))  # the shown place's first
         self.report["goto"]["looks"].append(rec)
         return rec["status"]
+
+    def shown_pose(self, s) -> tuple:
+        """The place the operator showed, carried by the encoders since the press."""
+        b = self.shown[1]
+        return b.pose(s) or b.last
+
+    async def look_shown(self, m, scans, at, path, rec):
+        """The look round the place the operator showed (``goto.localize_shown``); None when it does not hold there --
+        the ordinary seeds follow, and the place stays the first one asked until a look is accepted."""
+        shown = self.shown_pose(at)
+        got = await self.off_loop(lambda: self.G.localize_shown(m, self.dmap, shown, scans=scans, driven_m=path))
+        rec.update(shown=[round(v, 4) for v in shown])
+        if got is None:
+            return None
+        rec["tried_shown"] = [(r.status, r.reason) for _n, r in got.tried]
+        if got.result is None:
+            rec["reason"] = got.tried[0][1].reason if got.tried else "too_few_points"  # the best place's
+            return None
+        rec.update(held_shown=True, seed="shown")
+        return got
 
     async def look_again(self, where: str) -> str:
         """A look, and up to LOOK_TRIES - 1 more from the same stand while none is accepted: one refusal does not give a
@@ -551,6 +640,9 @@ class GotoClient:
         fields = {"map_id": self.dmap.map_id, "status": st, "pose": None if pose is None else [float(v) for v in pose],
                   "in_zone": bool(pose is not None and self.in_zone(pose)),
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
+        fields["look"], fields["taken"] = self.last_look(), self.place_id
+        if st == "accepted" and self.rivals:
+            fields["candidates"] = [list(pose), *([float(v) for v in b.pose(s) or b.last] for b in self.rivals)]
         if snap is not None:
             fields["snap"] = snap
         return await self.send("goto_localize", **fields)
@@ -580,6 +672,11 @@ class GotoClient:
             s = self.state()
             self.track(s)  # the path is counted while the operator drives too (the matcher's budget)
             g = s.get("goto") or {}
+            place = g.get("place")
+            if place and place["place_id"] != self.place_id:
+                self.take_place(place, s)
+                await self.report_localize()
+                next_look = 0.0
             if not self.localized or self.belief.pose(s) is None:
                 if self.standing(s) and time.monotonic() >= next_look:
                     st = await self.look("start")

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
+import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, placeMode, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -232,4 +232,119 @@ test("a goto that unseen floor does not hold says so all the time it drives, and
   assert.ok(off.lines.includes(note));
   assert.match(off.warning, /지도의 벽으로는 서지 않습니다/);
   assert.ok(!gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: true, off: null } }), { sent: "g1" }).lines.includes(note));
+});
+
+// D8: the operator shows where the truck is
+const lost = (look = {}, over = {}) => view({ ready: false, place: null,
+  localize: { status: "none", pose: null, in_zone: false, reason: "not_localized", candidates: [],
+    look: { status: "refused", reason: "few_inliers", place_id: null, held_shown: false, moved_m: null, ...look } }, ...over });
+const TWO = [[0, 0, 0], [0, 4, 0]];
+const two = (over = {}) => view({ ready: false, place: null, localize: { ...LOC, candidates: TWO, look: { status: "accepted" } }, ...over });
+
+test("the truck's place is asked only once a look failed, or while the look fits several places", () => {
+  assert.equal(placeMode(null), null);
+  assert.equal(placeMode(view()), null); // found normally: no extra step
+  assert.equal(placeMode(view({ localize: null })), null); // the first look is still out
+  assert.equal(placeMode(view({ localize: { status: "none", look: null, candidates: [] } })), null);
+  assert.equal(placeMode(lost()), "show");
+  assert.equal(placeMode(lost({ status: "no_scans", reason: null })), "show");
+  assert.equal(placeMode(two()), "choose");
+  assert.equal(placeMode(two(), { noneRight: true }), "show");
+  assert.equal(placeMode(two({ goal: goal({ handed: true }) })), null);
+});
+
+test("a look that failed says why and asks for the place; the shown place is answered with where it matched or why not", () => {
+  const c = gotoCard(lost(), { hasLease: true });
+  assert.match(c.top, /^위치를 찾지 못했습니다\(스캔이 지도의 벽과 맞지 않습니다\).*차 앞쪽으로 끌어/);
+  assert.equal(c.chip[1], "차 위치 모름");
+  const place = { place_id: "p1", pose: [1, 2, 0.5], choose: false };
+  assert.match(gotoCard(lost({}, { place })).top, /위치를 맞추는 중/);
+  const no = gotoCard(lost({ place_id: "p1", reason: "degenerate" }, { place })).top;
+  assert.match(no, /^알려준 자리에서도 위치를 찾지 못했습니다\(벽이 한쪽 방향뿐/);
+  const found = (look) => gotoCard(view({ localize: { ...LOC, candidates: [], look: { status: "accepted", place_id: "p1", held_shown: true, moved_m: 0.31, ...look } } }));
+  assert.equal(found({}).top, null);
+  assert.ok(found({}).lines.includes("알려준 자리에서 31 cm 떨어진 곳으로 위치를 잡았습니다"));
+  assert.match(found({ held_shown: false, moved_m: 3 }).warning, /알려준 자리가 아닌 곳/);
+  const ended = gotoCard(lost({}, { ended: { goal_id: "g1", end: "failed", reason: "lost" } }));
+  assert.match(ended.top, /위치를 찾지 못했습니다/); // what to do now on top, why the goal ended under it
+  assert.ok(ended.lines.includes(reasonText("lost")));
+  assert.equal(gotoCard(lost({}, { wheels_ok: false })).top, reasonText("wheels_unobserved"));
+});
+
+test("two places: [이동] asks for the truck's place first, each place is drawn and none as the truck's", () => {
+  const pick = { xy: [3, 1], yaw: null };
+  const c = gotoCard(two(), { hasLease: true, pick });
+  assert.match(c.top, /자리가 2곳입니다/);
+  assert.deepEqual(kinds(c), [["go", true], ["none-right", true]]);
+  assert.match(gotoCard(two(), { hasLease: true, pick, askedGo: true }).top, /^아직 출발하지 않았습니다/);
+  assert.match(gotoCard(two(), { hasLease: true, noneRight: true }).top, /차 앞쪽으로 끌어/);
+  assert.match(gotoCard(two({ place: { place_id: "p", pose: TWO[1], choose: true } })).top, /맞추는 중/);
+  assert.equal(gotoPose(two()), null);
+  assert.deepEqual(gotoDrawing(two(), pick).candidates, TWO);
+  assert.deepEqual(gotoDrawing(two(), pick).pick, pick); // kept for the next [이동]
+  assert.deepEqual(gotoDrawing(view(), pick).candidates, []);
+  const place = { place_id: "p1", pose: [1, 2, 0.5], choose: false };
+  assert.deepEqual(gotoDrawing(lost({}, { place }), null).shown, [1, 2, 0.5]);
+  assert.deepEqual(gotoDrawing(lost({}, { place }), null, { shown: [3, 3, 0] }).shown, [3, 3, 0]);
+});
+
+test("a press on a drawn place's outline chooses it", () => {
+  const v = { fitted: true, scale: 50, cx: 0, cy: 2 };
+  const at = (x, y) => ({ x: 200 + 50 * x, y: 150 - 50 * (y - 2) });
+  assert.equal(candidateHit(v, 400, 300, TWO, at(1.2, 4.3)), 1); // its front corner
+  assert.equal(candidateHit(v, 400, 300, TWO, at(-0.3, 0.1)), 0); // a finger's width behind
+  assert.equal(candidateHit(v, 400, 300, TWO, at(0, 2)), null);
+  assert.equal(candidateHit(v, 400, 300, [[0, 0, 0], [0.9, 0, 0]], at(1.4, 0)), 1); // both under it: the nearer middle
+  assert.equal(candidateHit({ fitted: false }, 400, 300, TWO, at(0, 0)), null);
+});
+
+test("the press on the map: a drag sends the truck's place, a press on a drawn one its choice, [이동] waits for it", async () => {
+  const els = {};
+  const el = () => ({ dataset: {}, listeners: {}, addEventListener(t, f) { this.listeners[t] = f; }, setAttribute() {} });
+  const [doc, timer] = [globalThis.document, globalThis.setInterval];
+  globalThis.document = { getElementById: (id) => (els[id] ??= el()), addEventListener() {} };
+  globalThis.setInterval = () => 0;
+  try {
+    const { bindGoto } = await import("../js/goto_dom.js");
+    const m = { view: { fitted: true, scale: 50, cx: 0, cy: 2 }, session: { hasLease: true, generations: { session_epoch: 1 }, state: { goto: lost() } } };
+    const sent = [];
+    const b = bindGoto(m, { req: (t, f) => { sent.push([t, f]); return Promise.resolve({ t: "ack" }); }, send() {}, pressStop() {},
+      askLease() {}, log() {}, mapShown: () => true });
+    const settle = () => new Promise((r) => { setImmediate(r); });
+    const press = async (from, to, how = { cancelled: false }) => {
+      assert.equal(b.pointer.down(from, 400, 300), true);
+      b.pointer.move(to, 400, 300);
+      b.pointer.up(to, 400, 300, how);
+      await settle();
+    };
+    const at = (x, y) => ({ x: 200 + 50 * x, y: 150 - 50 * (y - 2) });
+    await press(at(1, 3), at(1, 3)); // no drag: which way the truck faces is not known
+    await press(at(1, 3), at(1, 4), { cancelled: true });
+    assert.equal(sent.length, 0);
+    await press(at(1, 3), at(1, 4));
+    assert.equal(sent[0][0], "goto_place");
+    assert.equal(sent[0][1].choose, false);
+    sent[0][1].pose.forEach((v, i) => assert.ok(Math.abs(v - [1, 3 - 0.56, Math.PI / 2][i]) < 1e-9)); // pressed on its middle
+    // two places: a press elsewhere still picks the spot, [이동] sends nothing, the press on a place chooses it
+    m.session.state = { goto: two() };
+    await press(at(3, 2), at(3, 2));
+    const click = (kind) => els["goto-buttons"].listeners.click({ target: { dataset: { goto: kind } } });
+    click("go");
+    await settle();
+    assert.equal(sent.length, 1);
+    assert.match(b.top(), /^아직 출발하지 않았습니다/);
+    await press(at(0.1, 4), at(0.1, 4));
+    assert.deepEqual([sent[1][0], sent[1][1].pose, sent[1][1].choose], ["goto_place", TWO[1], true]);
+    // none of them: a drag shows the truck's own place
+    click("none-right");
+    await press(at(0, 4), at(1, 4));
+    assert.equal(sent[2][1].choose, false);
+    // found: the pick made before is still there and [이동] goes
+    m.session.state = { goto: view() };
+    click("go");
+    await settle();
+    assert.deepEqual([sent[3][0], sent[3][1].goal.map((v) => Math.round(v * 1e6) / 1e6)], ["goto_set", [3, 2]]);
+  } finally {
+    [globalThis.document, globalThis.setInterval] = [doc, timer];
+  }
 });

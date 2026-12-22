@@ -317,3 +317,54 @@ def test_a_drive_maps_cells_are_its_own_and_do_not_change():
     assert m.data[5, 5] == 0
     with pytest.raises(ValueError):
         m.data[5, 5] = 100
+
+
+def _look_from(dmap, pose, mount=(0.21, 0.0, 0.0)):
+    """A 720-beam scan of the map's walls from a rear pose, as a look's scans."""
+    walls = dmap.wall_points()
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    lx, ly = pose[0] + c * mount[0], pose[1] + s * mount[0]
+    a = np.arctan2(walls[:, 1] - ly, walls[:, 0] - lx) - pose[2]
+    beam = np.floor(np.remainder(a + math.pi, 2 * math.pi) / (2 * math.pi) * 720).astype(int) % 720
+    r = np.full(720, np.nan)
+    d = np.hypot(walls[:, 0] - lx, walls[:, 1] - ly)
+    for i in np.argsort(-d):
+        r[beam[i]] = d[i]
+    return [(r, -math.pi + math.pi / 720, 2 * math.pi / 720, (0.0, 0.0, 0.0))]
+
+
+def _matcher(dmap):
+    from forklift_core.survey.standing_match import (
+        StandingMatchConfig,
+        StandingMatcher,
+    )
+
+    m = StandingMatcher(FP, (0.21, 0.0, 0.0), StandingMatchConfig(range_max_m=14.0, agree_m=0.06, max_iterations=80))
+    m.preset(dmap.wall_points())
+    return m
+
+
+@pytest.mark.parametrize("off", [(0.0, 0.0, 0.0), (0.7, 0.0, 20.0), (-0.5, 0.6, -20.0), (0.3, -0.8, 12.0)])
+def test_a_place_the_operator_shows_roughly_finds_the_truck_round_it(off):
+    """D8: the press is up to 0.8 m and the drag up to 20 deg off; the look alone from there is refused, the search
+    round it holds at the truck."""
+    dmap = room(wall_at=(2.5, 3.0, 1.0, 1.6))
+    truth, m = (1.0, 0.3, 0.4), _matcher(dmap)
+    scans = _look_from(dmap, truth)
+    shown = (truth[0] + off[0], truth[1] + off[1], truth[2] + math.radians(off[2]))
+    got = goto.localize_shown(m, dmap, shown, scans=scans, driven_m=7.5)
+    assert got.seed == "shown" and got.rivals == []
+    assert math.dist(got.result.rear[:2], truth[:2]) < 0.05 and abs(got.result.rear[2] - truth[2]) < math.radians(1.0)
+    assert m.driven_at_accept == 0.0 and m.counts["accepted"] == 0  # committed by the caller only
+    m.commit(got.result)
+    assert m.driven_at_accept == 7.5  # the path really driven, not the seed's bound
+    if any(off):
+        assert m.look(shown, scans, 0.0, commit=False).status == "refused"
+
+
+def test_a_place_shown_where_the_truck_is_not_holds_nothing():
+    dmap = room(wall_at=(2.5, 3.0, 1.0, 1.6))
+    got = goto.localize_shown(_matcher(dmap), dmap, (5.0, -1.0, 2.0), scans=_look_from(dmap, (1.0, 0.3, 0.4)), driven_m=0.0)
+    assert got.result is None and got.seed is None
+    assert goto.seeds_round(dmap, np.zeros((3, 2)), (0.0, 0.0, 0.0)) == []
+    assert goto.seeds_round(dmap, _matcher(dmap).look_points(_look_from(dmap, (1.0, 0.3, 0.4))), (90.0, 0.0, 0.0)) == []

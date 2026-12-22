@@ -291,3 +291,65 @@ def test_the_status_carries_the_looks_fix_for_the_permit_and_a_new_goal_drops_it
         assert s.fix["status"] == "refused" and s.fix["corr"] is None  # unreadable: FREE off, as a refused look
     assert s._status({**st, "fix": ok}) == (None, {})
     assert s._status(st) == (None, {}) and s.fix["look_id"] == "k3"  # a status without a fix keeps it
+
+
+LOST = {"status": "refused", "reason": "few_inliers"}
+
+
+def report(send, status, **f):
+    return send("child", "goto_localize", child_token=TOKEN, map_id="m1", status=status, in_zone=True,
+                pose=[1.0, 0.0, 0.0] if status == "accepted" else None, **f)
+
+
+def test_a_shown_place_is_kept_for_the_client_until_a_look_is_accepted():
+    """Plan D8: the client did not find the truck; the operator shows where it stands."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    place = {"place_id": "p1", "pose": [2.0, 1.0, 0.5]}
+    assert send("page", "goto_place", **place)["reason"] == "no_goto_client"
+    report(send, "none", look=LOST)
+    assert s.view()["localize"]["look"]["reason"] == "few_inliers"
+    for bad in ({"pose": [1.0, 2.0]}, {"pose": [1.0, 2.0, float("nan")]}, {"place_id": ""}):
+        assert send("page", "goto_place", **{**place, **bad})["reason"] == "invalid"
+    assert send("page", "goto_place", **place)["t"] == "ack"
+    assert s.view()["place"] == {**place, "choose": False}
+    assert send("page", "goto_place", **place)["reason"] == "invalid"  # an id is used once
+    report(send, "none", taken="p1", look={**LOST, "place_id": "p1"})
+    assert s.view()["place"]["place_id"] == "p1"  # not found there yet: still asked round it
+    report(send, "accepted", taken="p1",
+           look={"status": "accepted", "place_id": "p1", "held_shown": True, "moved_m": 0.31})
+    v = s.view()
+    assert v["place"] is None and v["ready"] and v["localize"]["look"]["moved_m"] == 0.31
+    assert send("page", "goto_place", place_id="p2", pose=[2.0, 1.0, 0.5])["reason"] == "place_known"
+
+
+def test_while_the_look_fits_two_places_the_truck_waits_for_the_operators_choice():
+    """Pressing [이동] on the first of two places is refused, not driven."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    two = [[1.0, 0.0, 0.0], [1.0, 4.0, 0.0]]
+    snap = {"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"}
+    localized(send)
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap=snap)
+    assert s.handoff_ok()
+    localized(send, candidates=two)  # an encoder restart's look, the goal set before
+    assert not s.handoff_ok() and not s.view()["ready"]
+    assert send("page", "lease_release", handoff="goto")["reason"] == "goto_not_ready"
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["reason"] == "place_undecided"
+    assert send("page", "goto_place", place_id="p1", pose=[3.0, 2.0, 0.0], choose=True)["reason"] == "stale_place"
+    assert send("page", "goto_place", place_id="p1", pose=[1.02, 3.98, 0.01], choose=True)["t"] == "ack"
+    assert not s.handoff_ok() and s.view()["snap"] is None  # until the client worked it in and planned again
+    localized(send, taken="p1", snap=snap)
+    assert s.handoff_ok() and s.view()["ready"] and s.view()["place"] is None
+
+
+def test_none_of_the_places_right_takes_the_operators_own_and_nothing_while_the_truck_is_handed_over():
+    a, s, send = setup()
+    send("page", "lease_request")
+    localized(send, candidates=[[1.0, 0.0, 0.0], [1.0, 4.0, 0.0]])
+    assert send("page", "goto_place", place_id="p1", pose=[6.0, 2.0, 0.0])["t"] == "ack"
+    localized(send, taken="p1", candidates=[[1.0, 0.0, 0.0]])  # one place is no choice
+    assert s.view()["ready"]
+    handed(a, s, send)
+    assert send("child", "goto_place", place_id="p3", pose=[6.0, 2.0, 0.0])["reason"] == "goto_running"
