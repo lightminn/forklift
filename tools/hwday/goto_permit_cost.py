@@ -8,7 +8,8 @@ The real bridge's permit (``tools/bridge_scan.ScanPermit``, the operating kernel
 synthetic room and is asked both ways every cycle, as when the last speed and the asked one differ. ``on``: the LiDAR
 where ``config/real/lidar.yaml`` puts it with the front half round in view, and the settings of ``config/real/goto_permit_fallback.yaml``, the memory of seen obstacles full.
 ``off``: the fallback disabled and the whole surroundings seen, so its arcs are walked as far. Each line is the time of
-one cycle's substitution and answers together. The layer's own refresh runs in its worker and is not in it.
+one cycle's STATE and scan step, substitution and answers together, begun every 20 ms as the loop does (without the rest
+between, a processor kept busy looks faster than it is), the layer refreshed by its own worker thread beside it.
 
 The loop stops the truck (``loop_slow``) at three cycles over 40 ms within a second. The last line says OVER when the
 third longest ``on`` cycle of any second passes 25 ms: the other 15 ms are an estimate for the rest of the loop, not
@@ -32,6 +33,7 @@ REPO = Path(__file__).resolve().parents[2]
 for p in (REPO / "tools" / "hwday", REPO / "tools", REPO / "src"):
     sys.path.insert(0, str(p))
 
+CYCLE_S = 0.02
 BUDGET_MS, SECOND = 25.0, 50  # a second is 50 cycles
 SPEED = 0.13
 ARCS = {"narrow": [-0.05, 0.0, 0.05], "wide": [round(-0.45 + 0.05 * k, 2) for k in range(11)]}
@@ -60,21 +62,24 @@ def run(kind: str, cycles: int) -> dict:
     lidar = yaml.safe_load((REPO / "config" / "real" / "lidar.yaml").read_text(encoding="utf-8"))["mount"]
     mount = (*map(float, lidar["xyz"]), 0.0)  # its yaw only names the beams: 0 here
     permit = bs.ScanPermit(feed, mount=mount, config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
-                           vehicle=veh, v_max_mps=rt.vehicle_max_axle_mps(veh), worker=bs.InlineLayer(),
+                           vehicle=veh, v_max_mps=rt.vehicle_max_axle_mps(veh),
                            mask_deg=[(-180.0, -90.0), (90.0, 180.0)] if kind == "on" else None)
     data = np.zeros((280, 300), dtype=np.int8)  # the room, free: x -7..8, y -7..7
     cfg = pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True)
     permit.set_fallback(dataclasses.replace(cfg, enabled=kind == "on"),
                         DriveMap(data, (-7.0, -7.0, 0.0), 0.05, (-6.9, 7.9, -6.9, 6.9), "cost"))
-    host, t_us, k, x, counts = 10_000 * room.MS, 1_000_000, 0, 0.0, [0.0, 0.0]
+    host, t_us, k, x, counts, due = 10_000 * room.MS, 1_000_000, 0, 0.0, [0.0, 0.0], 0.0
 
     def cycle(speed):
-        nonlocal host, t_us, k, x
+        nonlocal host, t_us, k, x, due
         host, t_us, x = host + 20 * room.MS, t_us + 20_000, x + speed * 0.02
         for i in (0, 1):
             counts[i] += speed * 0.02 / veh.wheel_radius_m[i] * veh.counts_per_wheel_rev[i] / (2 * math.pi)
         st = McuState(t_us, 1, 1, 0, Mode.ARMED, RejectReason.NONE, FaultFlag(0), round(counts[0]), round(counts[1]),
                       0.0, 0.0, 0.0, 0.0, (0,) * 4, (0,) * 4, (0xC0,) * 4, 0, 0, StateFlag.DRIVERS_READY)
+        due = max(due + CYCLE_S, time.perf_counter())
+        time.sleep(max(0.0, due - time.perf_counter()))
+        t0 = time.perf_counter()
         permit.on_state(Sample(host, st), delay_s=0.03)
         if t_us % 100_000 == 0:
             angles, ranges = room.cast((x + mount[0] - room.MOUNT[0], 0.0, 0.0), room.WALLS)
@@ -84,6 +89,7 @@ def run(kind: str, cycles: int) -> dict:
                                            "range_min": 0.2, "range_max": 12.0, "sys_minus_mono_ns": 0}))
             k += 1
         permit.poll(host)
+        return t0
 
     for _ in range(10):
         cycle(0.0)
@@ -107,17 +113,17 @@ def run(kind: str, cycles: int) -> dict:
     for name, curvs in ARCS.items():
         ms, free, limits = [], [], []
         for n in range(cycles):
-            cycle(SPEED if n % 2 == 0 else -SPEED)
             if n % 50 == 49:
                 look()
-            t0 = time.perf_counter()
+            t0 = cycle(SPEED if n % 2 == 0 else -SPEED)
             answers = [permit(curvs, d, SPEED) for d in (1, -1)]
-            ms.append((time.perf_counter() - t0) * 1e3 + (permit.fb_ms[-1] if permit.fb_ms else 0.0))
+            ms.append((time.perf_counter() - t0) * 1e3)
             limits.append(min(a[0] for a in answers))
             free.append((permit.fallback_view() or {}).get("free", 0))
         out[name] = {"arcs": len(curvs), "p50": float(np.percentile(ms, 50)), "p99": float(np.percentile(ms, 99)),
                      "max": max(ms), "third": max(sorted(ms[k:k + SECOND])[-3] for k in range(max(1, len(ms) - SECOND))),
                      "free": int(np.median(free)), "open": float(np.mean(np.array(limits) > 0.0))}
+    permit.close()
     return out
 
 

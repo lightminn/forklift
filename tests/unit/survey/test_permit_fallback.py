@@ -230,7 +230,7 @@ REPO_SETTINGS = Path(__file__).resolve().parents[3] / "config" / "real" / "goto_
 
 def test_the_repo_settings_the_real_bounds_wider_than_the_models_and_estimated():
     real, model = pf.load_config(REPO_SETTINGS, real=True), pf.load_config(REPO_SETTINGS, real=False)
-    assert real.enabled and real.estimated and real.band_m == pytest.approx(0.10)
+    assert real.enabled and real.estimated and real.band_m == pytest.approx(0.20)
     assert real.m0_m > model.m0_m and real.theta0_rad > model.theta0_rad
 
 

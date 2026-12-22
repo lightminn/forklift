@@ -110,6 +110,11 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     if (fb && fb.free > 0) warning ??= `라이다가 못 보는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
     // the look holds at another place of the map too: the survey's free cells are not used until one is left
     else if (fb?.off === "ambiguous") warning ??= "지도에 비슷한 자리가 또 있어 지도 값을 쓰지 않습니다 · 목표 앞에서 멈출 수 있습니다";
+    if (g.reversing === true) {
+      // the LiDAR sees the front half round only: whoever steps behind after the survey is seen by nobody else
+      if (warning) lines.push(warning);
+      warning = "후진 중 · 뒤는 라이다가 못 봅니다. 사람이 봐 주세요";
+    }
     if (!mine) lines.push("다른 화면이 보낸 이동입니다");
   } else if (!snap) {
     chip = ["", "갈 자리 찾는 중"];

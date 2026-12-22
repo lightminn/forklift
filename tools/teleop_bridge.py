@@ -797,6 +797,11 @@ class Bridge:
             if fbv != self._fb_seen_view:
                 self._fb_seen_view = fbv
                 rec["permit_fallback"] = fbv  # plan (a) 2.7: once per change
+            aged = getattr(self.scan_permit, "fb_aged", None)
+            while aged:  # a remembered obstacle past the 5 m limit beside a freed cell: one row (lead 2026-12-22)
+                row = aged.pop(0)
+                if self.record is not None:
+                    self.record.put_row({"t": "goto_memory_aged", "host_ns": now_ns, **row})
         if self._clear_pending:
             self._clear_now(now_ns, rec)
         self._note_why(rec)
@@ -855,7 +860,10 @@ class Bridge:
             msg["escape_offer"] = self.core.offer_view()
             msg["escape"] = self.core.escape_view()
             if self.goto is not None:
-                msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict}
+                t = self.arbiter.teleop
+                # the goto asks for reverse: the page says nobody but a person sees behind the truck
+                msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict,
+                               "reversing": bool(self.goto_strict and t and float(t.get("speed_ratio") or 0.0) < 0.0)}
                 if self.scan_permit is not None and hasattr(self.scan_permit, "fallback_view"):
                     msg["goto"]["permit_fallback"] = self.scan_permit.fallback_view()
             if self.survey is not None:

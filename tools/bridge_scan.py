@@ -27,7 +27,7 @@ import numpy as np
 from forklift_core.hostclock import mono_budget_s
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, Mode, wheel_count_delta
-from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
+from forklift_core.perception.obstacle_grid import FREE, AgeErrorTable, ObstacleScan
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
 from forklift_core.safety.teleop_drive import BundlePermit
@@ -400,6 +400,8 @@ class ScanPermit:
         self._roll_m = [0.0, 0.0]  # each wheel's step in the last interval it counted, or rested, in
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
         self.fb_seen = None
+        self.fb_aged: list = []  # rows for the record: marks past the memory's path where a cell was freed
+        self._fb_aged_told: set = set()
         self.fb_snap = None
         self._fb_prev = None  # (source snapshot, cells, substituted snapshot): kept while unchanged
         self._fb_ver = 0  # one number per substituted snapshot: the bundle's cache key (an id is used again)
@@ -1060,6 +1062,14 @@ class ScanPermit:
         if prev is not None and prev[0] is self.snapshot and prev[1] == sub.cells:
             self.fb_snap = prev[2]  # unchanged: the same object, so the bundle's install cache keys as before
             return
+        freed = [(i, j) for i, j, v in sub.cells if v == FREE]
+        aged = [k for k in self.fb_seen.aged_near(self.snapshot, freed, self.driven_m) if k not in self._fb_aged_told]
+        if aged:  # (a mark let go changes the cells) each mark once: how often the 5 m limit matters on the real truck (lead 2026-12-22)
+            self._fb_aged_told.update(aged)
+            m = self.fb_seen
+            self.fb_aged.append({"pose": [round(v, 3) for v in self.pose], "driven_m": round(self.driven_m, 3), "marks": [
+                [round(m.x0 + (i + 0.5) * m.res, 3), round(m.y0 + (j + 0.5) * m.res, 3),
+                 round(self.driven_m - float(m.occ_path[i, j]), 2)] for i, j in aged[:20]], "n": len(aged)})
         self.fb_snap = sub.snapshot
         self._fb_ver += 1
         self._fb_prev = (self.snapshot, sub.cells, sub.snapshot)

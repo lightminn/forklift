@@ -282,3 +282,19 @@ class SeenMemory:
             area, win = s
             out[win] = (self.occ_s[area] > 0.0) & (float(driven_m) - self.occ_path[area] <= self.path_m)
         return out
+
+    def aged_near(self, snapshot, cells, driven_m: float) -> list:
+        """The marks no longer counted (``path_m`` driven past them) on or beside ``cells`` (k, 2) of ``snapshot``,
+        as this memory's own (i, j): what the limit let go of where it mattered (lead 2026-12-22, for the record)."""
+        s = self._slices(snapshot)
+        c = np.asarray(cells, dtype=int).reshape(-1, 2)
+        if s is None or not len(c):
+            return []
+        (ai, aj), (wi, wj) = s
+        d = np.array([(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)])
+        near = (c[:, None, :] + d[None, :, :]).reshape(-1, 2) + (ai.start - wi.start, aj.start - wj.start)
+        hx, hy = self.occ_s.shape
+        near = near[(near[:, 0] >= 0) & (near[:, 0] < hx) & (near[:, 1] >= 0) & (near[:, 1] < hy)]
+        i, j = near[:, 0], near[:, 1]
+        old = (self.occ_s[i, j] > 0.0) & (float(driven_m) - self.occ_path[i, j] > self.path_m)
+        return sorted({(int(a), int(b)) for a, b in near[old]})

@@ -235,7 +235,7 @@ def test_what_was_seen_behind_before_the_goto_took_the_truck_is_not_freed():
     """Codex impl r2 P1-2, a collision: the goto began with an empty memory and reversed into it."""
     w = handed_over()
     assert w.permit.fallback_view()["off"] is None and w.permit.fallback_view()["free"] > 0
-    assert w.ask(-1) == (0.0, "unknown")
+    assert w.ask(-1) == (0.0, "unknown") and w.permit.fb_aged == []
 
 
 def test_a_long_drive_by_hand_lets_go_of_what_it_saw_long_ago():
@@ -247,6 +247,11 @@ def test_a_long_drive_by_hand_lets_go_of_what_it_saw_long_ago():
     w.permit.driven_m += CFG.memory_path_m + 0.01  # the path of a long manual drive that came back here
     w.permit._fb_step()
     assert w.ask(-1)[0] > 0.0 and m.occ_s.any()
+    # said once in the record, with where the marks lie and how long ago they were seen (lead 2026-12-22)
+    (row,) = w.permit.fb_aged
+    assert row["n"] > 0 and all(-0.6 < x < 0.0 and abs(y) < 0.3 and d > CFG.memory_path_m for x, y, d in row["marks"])
+    w.step(5)
+    assert len(w.permit.fb_aged) == 1
 
 
 def test_a_look_that_holds_at_two_places_frees_nothing_until_one_is_left():
