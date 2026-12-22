@@ -70,8 +70,10 @@ class Case:
     link: str = "loose"  # loose | fixed
     gain: float = 0.0  # the truth's wheel angles against the client's table
     offset_deg: float = 0.0
-    enc: float = 0.0  # 1/m
-    way_in: str = "closed"  # open | closed
+    enc: float = 0.0  # 1/m, the encoders' constant curvature bias
+    enc_gain: float = 0.15  # and in proportion (the 12-21 rolls against the gyro: under 0.0013 1/m near straight)
+    way_in: str = "closed"  # open: the motor at 0; closed: followed to the near look, then straight on; held: followed
+    # all the way in on the encoders' pose since the last look
     lens0: float = 1.50  # m, the lens to the face at the drive-to-spot's goal
     side0: float = 0.15  # m, +- uniform
     yaw0_deg: float = 8.0  # +- uniform
@@ -80,6 +82,7 @@ class Case:
     bias_m: float = 0.005  # the look's constant sideways error, 1 sigma
     bias_deg: float = 0.3
     rounds: int = 5
+    gap_stop: float = GAP_STOP  # m beside the blades at the near look to go on in
     straights: tuple = (0.80, 0.60, 0.40, 0.20)  # m, the last straight before the stand: the first with a plan
     stick_deg: tuple = (1.1, 5.4)  # the standing motor stops this far short of its command (truck day, 28 of 29 moves)
     roll_stick: float = 0.25  # of it on rolling wheels (no data; 1.0 in the _roll_stick cases)
@@ -93,14 +96,17 @@ class Case:
 
 
 def _grid():
-    truths = {"": {}, "_link+": dict(gain=0.15, offset_deg=1.0, enc=0.028), "_link-": dict(gain=-0.15, offset_deg=-1.0, enc=-0.028)}
+    truths = {"": {}, "_link+": dict(gain=0.15, offset_deg=1.0), "_link-": dict(gain=-0.15, offset_deg=-1.0)}
     out = []
     for link in ("loose", "fixed"):
-        for way in ("open", "closed"):
+        for way in ("open", "closed", "held"):
             for t, kw in truths.items():
                 out.append(Case(f"{link}_{way}{t}", link=link, way_in=way, **kw))
-        base = Case("", link=link, way_in="open", gain=-0.15, offset_deg=-1.0, enc=-0.028)
+                out += [replace(out[-1], name=f"{link}_{way}{t}_stop{mm}", gap_stop=mm / 1e3) for mm in (20, 25)]
+        base = Case("", link=link, way_in="held", gain=-0.15, offset_deg=-1.0)
         out += [replace(base, name=f"{link}_wide", side0=0.30, yaw0_deg=15.0),
+                replace(base, name=f"{link}_enc_bias+", enc=0.028),
+                replace(base, name=f"{link}_enc_bias-", enc=-0.028),
                 replace(base, name=f"{link}_lens1.2", lens0=1.20),
                 replace(base, name=f"{link}_lens1.7", lens0=1.70),
                 replace(base, name=f"{link}_back0.6", back_room=0.6),
@@ -154,7 +160,7 @@ class Run:
     def __init__(self, case: Case, seed: int):
         self.c, self.rng = case, np.random.default_rng(seed)
         link = link_of(case.link)
-        g = gl.Case(case.name, q_max_deg=30.0, enc_bias=case.enc, link_gain_err=case.gain,
+        g = gl.Case(case.name, q_max_deg=30.0, enc_bias=case.enc, enc_gain=case.enc_gain, link_gain_err=case.gain,
                     link_offset_deg=case.offset_deg)
         lens = case.lens0 + self.rng.uniform(-case.side0, case.side0)
         self.truck = gl.Truck(link, g, -(lens + AXLE_LENS), self.rng.uniform(-case.side0, case.side0),
@@ -165,7 +171,7 @@ class Run:
         self.bounds = Bounds(x0 - case.back_room - 0.17, DEPTH + 0.5, -case.side_room, case.side_room)
         self.pallet = [Rectangle(DEPTH / 2, 0.0, DEPTH, WIDTH, 0.0)]
         self.k = min(ALIGN_CAP_K, self.truck.achievable_k())
-        self.push, self.stick, self.dir = SteerPush(), 0.0, 0
+        self.push, self.stick, self.dir, self.v_cmd = SteerPush(), 0.0, 0, 0.0
         self.t = self.driven = self.back = 0.0
         self.worst: float | None = None
         self.log: list = []
@@ -175,13 +181,14 @@ class Run:
         friction that stops the motor short of its command, less of it on rolling wheels."""
         p, c = self.truck, self.c
         rolling = abs(p.v) > 0.02
-        e = (self.push.step(self.t, want, p.q, rolling) if c.push else want) - p.q
+        e = (self.push.step(self.t, want, p.q, rolling or self.v_cmd != 0.0) if c.push else want) - p.q
         way = (e > 0) - (e < 0)
         if way != self.dir:  # a new way round draws a new friction
             self.dir, self.stick = way, math.radians(self.rng.uniform(*c.stick_deg))
         return p.q + way * max(0.0, abs(e) - self.stick * (c.roll_stick if rolling else 1.0))
 
     def tick(self, v, q):
+        self.v_cmd = v
         self.truck.step(v, self.motor(q))
         self.t += gl.DT
         self.driven += abs(self.truck.v) * gl.DT
@@ -234,7 +241,7 @@ class Run:
             cusp_brake_window_m=0.008, cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=0.012,
             max_cross_track_error_m=0.5, max_reverse_speed_mps=V_BACK))
         self.steer(p.motor_for(float(kappas[1] if len(kappas) > 1 else 0.0)))
-        t0, still = self.t, 0.0
+        t0, still, holding = self.t, 0.0, False
         while self.t - t0 < 120.0 and not self.touched():
             cmd = tracker.update(np.array(p.believed), p.v, gl.DT)
             if cmd.status in ("arrived", "failed"):
@@ -246,7 +253,7 @@ class Run:
                 continue
             q = p.motor_for(cmd.curvature_inv_m)
             off = abs(q - p.q)
-            holding = self.c.settle and off > math.radians(3.0) and not self.push.as_is  # goto_drive.SteerSettle
+            holding = self.c.settle and off > math.radians(3.0 if holding else 6.0) and not self.push.as_is  # goto_drive.SteerSettle
             # the tracker standing short of its tolerance never moves again: the leg is over, look again
             still = still + gl.DT if abs(cmd.speed_mps) < 1e-3 and abs(p.v) < 1e-3 else 0.0
             if still > 1.0:
@@ -279,7 +286,7 @@ class Run:
         """Straight on until the believed tips stand ``tip_goal`` before the face (negative: behind it)."""
         p = self.truck
         x1 = -(tip_goal + AXLE_TIP)
-        if self.c.way_in == "closed" and tip_goal > 0.0:
+        if self.c.way_in == "held" or self.c.way_in == "closed" and tip_goal > 0.0:
             xs = np.linspace(min(p.believed[0], x1 - 0.05), x1, 20)
             return self.follow(np.column_stack((xs, np.zeros((20, 2)))), np.ones(20, int), np.zeros(20), V)
         q = 0.0 if self.c.way_in == "open" else p.motor_for(0.0)  # inside the openings nothing steers any more
@@ -310,7 +317,7 @@ class Run:
             p = self.truck.believed
             tip = -(p[0] + AXLE_TIP * math.cos(p[2]))
             gap = way_in_gap(p)
-            if tip <= STAND_MAX_TIP_M and gap >= (GAP_STOP if tip <= NEAR_TIP_M + 0.05 else GAP_GO):
+            if tip <= STAND_MAX_TIP_M and gap >= (self.c.gap_stop if tip <= NEAR_TIP_M + 0.05 else GAP_GO):
                 deep = tip <= NEAR_TIP_M + 0.05
                 self.go_in(-INSERT if deep else NEAR_TIP_M)
                 if self.touched():
