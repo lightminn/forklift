@@ -197,8 +197,8 @@ static void a_held_wheel_counts_nothing_beside_a_link(void)
     double before[2] = {p.wheel_counts[0], p.wheel_counts[1]};
     plant_step(&p, &out, 1e-3);
     double split = tan(p.steer_wheel_rad) / p.link_wheelbase_m * p.link_track_m / 2.0;
-    double left = p.wheel_counts[0] - before[0], right = p.wheel_counts[1] - before[1];
-    CHECK(right > 0.0 && fabs(left * (1.0 + split) - right * (1.0 - split)) < 1e-6);
+    double left = (p.wheel_counts[0] - before[0]) / 4096.0, right = (p.wheel_counts[1] - before[1]) / 8192.0; /* turns */
+    CHECK(right > 0.0 && fabs(left * (1.0 + split) - right * (1.0 - split)) < 1e-10);
 }
 
 /* Dry friction in the steering drive: duty inside it moves nothing, each way its own, less of it while rolling. */
