@@ -323,6 +323,8 @@ class ScanPermit:
         # (PR 7 design 4, Codex 7a-1 P3)
         self.limit_m = load_lidar_config().limit_m
         self.odo = RealOdometry(vehicle, max_gap_s=MAX_GAP_S)
+        # one wheel's own bound in the tightest turn (premise A1)
+        self.wheel_accel = self.accel * (1.0 + float(self.timing["kappa_max_inv_m"]) * float(vehicle.track_m) / 2.0)
         self.wheel_pose = WheelCountPose(float(vehicle.track_m), tuple(vehicle.wheel_radius_m),
                                          tuple(vehicle.counts_per_wheel_rev))
         self.steer_link = None  # drive to a spot (plan D3/D6): the loose link's table, set_link
@@ -763,8 +765,8 @@ class ScanPermit:
                     # it rolled no faster than it does now and gained no more than the axle can (an interval more, for
                     # where in one it began). Two intervals are read: the counts may have come back in mid-interval
                     t_s, added, before, counted = self._stand[w]
-                    v = abs(step[w]) / dt - (self.accel * dt if counted else 0.0)
-                    more = min(max(v, before) * t_s, before * t_s + self.accel * (t_s + dt) ** 2 / 2) - added
+                    v = abs(step[w]) / dt - (self.wheel_accel * dt if counted else 0.0)
+                    more = min(max(v, before) * t_s, before * t_s + self.wheel_accel * (t_s + dt) ** 2 / 2) - added
                     if more > 0.0:
                         self._lose(w, math.copysign(more, step[w]))
                     self._stand[w] = None if counted else [t_s, added + max(more, 0.0), before, 1]
