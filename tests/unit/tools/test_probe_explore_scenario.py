@@ -631,6 +631,19 @@ def test_a_survey_that_does_not_match_its_looks_says_so_from_its_start(monkeypat
     assert v.asked[-1] == {"handoff": "explore", "explore_pose": pose or "match"}
     assert any(w["warning"] == "no_matching" for w in v.report["explore"]["warnings"]) == warned
     assert ("does not match its looks" in capsys.readouterr().err) == warned
+    # the looks' search is named where they match (2026-12-22: half a minute a look, and no report said why)
+    assert v.report["explore"].get("match_search") in ((None,) if warned else ("numba", "tree"))
+
+
+def test_a_survey_whose_looks_search_plainly_says_so_and_goes_on(monkeypatch, capsys):
+    from forklift_core.survey import standing_match
+
+    monkeypatch.setattr(standing_match, "prepare", lambda: "brute")
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "restart")]
+    room, v = _handoff(monkeypatch, script)
+    rep = v.report["explore"]
+    assert rep["match_search"] == "brute" and {"warning": "slow_search"} in rep["warnings"]
+    assert "numba" in capsys.readouterr().err and rep["looks"]
 
 
 def test_the_explorer_is_told_the_sector_its_own_body_hides_in_the_trucks_frame(monkeypatch):
