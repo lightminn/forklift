@@ -209,7 +209,7 @@ function recordWhy(line) {
 // lead 2026-12-22 (--attended): what the try with a person beside the truck goes on without, and what stands in for it
 const cm = (e) => Number.isFinite(Number(e?.distance_m ?? NaN)) ? `${(Number(e.distance_m) * 100).toFixed(1)} cm` : "거리 기록 없음";
 const ATTENDED_TEXT = {
-  "record:s5_safety": (w) => `안전 정지 시험은 오늘의 정지 확인으로 대신함(콘솔 ${cm(w.stop_check?.console_stop)} · USB 뽑기 ${cm(w.stop_check?.link_cut)} · 전원 끄기 확인)`,
+  "record:s5_safety": (w) => `안전 정지 시험은 오늘의 정지 확인으로 대신함(콘솔 ${cm(w.stop_check?.console_stop)} · 명령 끊김 ${cm(w.stop_check?.command_loss)} · 전원 끄기 확인)`,
   "record:iwdg_evidence": () => "보드 감시 타이머 시험 기록 없음 · 다음 굽기 때 확인",
   "record:fault_detection": () => "고장 감지 시험 기록 없음 · 이상하면 STOP",
   "record:lift": () => "승강 시험 기록 없음 · 첫 승강 때 포크와 차를 지켜보세요",

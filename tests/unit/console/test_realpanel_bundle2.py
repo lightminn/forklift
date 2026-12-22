@@ -134,7 +134,7 @@ def test_the_attended_tries_warnings_say_what_was_not_measured(tmp_path):
     D = "lead-2026-12-22-attended"
     w = [{"precondition": c, "file": f, "key": k, "attended": D, "line": f"precondition:{c}:{k}:unset", **x} for c, f, k, x in (
         ("C2", "record", "s5_safety", {"stop_check": {"console_stop": {"distance_m": 0.034, "speed_mps": 0.13},
-                                                      "link_cut": {"distance_m": 0.041}, "power_cut": {"distance_m": None}}}),
+                                                      "command_loss": {"distance_m": 0.041}, "power_cut": {"distance_m": None}}}),
         ("C2", "record", "iwdg_evidence", {}), ("C3", "record", "fault_detection", {}), ("C11", "record", "lift", {}),
         ("C13", "record", "stop_model", {}), ("C13", "layer", "permission.stop_model.latency_s", {}),
         ("C13", "layer", "permission.stop_model.decel_mps2", {}), ("C5", "lidar", "first_beam_err_s", {}))]

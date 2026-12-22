@@ -2039,6 +2039,11 @@ def main(argv=None) -> int:
     if args.recovery_state is not None and not (args.run and args.hil and args.client != "real"):
         _write({"run": False, "refused": ["recovery_state_hil_only"], "opened": []}, None)
         return 2
+    if (args.attended is not None or args.stop_check is not None) and not (
+            args.run and args.client == "real" and not args.hil and args.replay is None):
+        # no other branch reads them: a HIL, replay or dry run would drop them without a word (Codex attended r1 P2)
+        _write({"run": False, "refused": ["attended_only_on_the_operating_run"], "opened": []}, None)
+        return 2
     if getattr(args, "record_recognition", False) and not (args.run and args.client == "real" and not args.precheck
                                                             and not args.hil and args.replay is None):
         _write({"run": False, "refused": ["record_recognition_only_on_the_operating_run"], "opened": []}, None)

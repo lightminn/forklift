@@ -551,12 +551,19 @@ def image_commit(product) -> str | None:
     return m.group(1) if m else None
 
 
+def _unset(item) -> bool:
+    """Nothing was recorded: the item null, or every field of it. One with a value and no ``status`` is a record that
+    does not say it passed (a sag over its limit, say) -- refused as a bad status, not taken for a test not made
+    (Codex attended r1 P2)."""
+    return item is None or all(v is None or v == {} or v == [] for v in item.values())
+
+
 def _item_reasons(f: Facts, name: str) -> list:
     """The record item's own shape, its evidence and its binds against the facts."""
     c, need = ITEMS[name]
     tag = f"precondition:{c}:{name}"
     item = (f.record.get("items") or {}).get(name)
-    if item is None or item.get("status") is None:
+    if _unset(item):
         return [f"{tag}:unset"]
     if item.get("status") not in STATUSES or (name in PASS_ONLY and item.get("status") != "pass"):
         return [f"{tag}:status"]

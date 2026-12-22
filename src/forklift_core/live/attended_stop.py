@@ -1,12 +1,23 @@
 """The day's stop check of the attended first tries (lead 2026-12-22): before a person lets the truck drive itself with
-``--attended``, three stops are made while it drives by hand (~0.13 m/s) and read off the teleop record -- the console's
-STOP, the MCU's USB cable pulled, the main power switched off. Distance and time are the wheels' own counts and the
-record's own clock (C13's evidence of that day); nobody measures anything. A person's word is taken for one thing
-only: that the wheels stood when the power, and with it the record, was gone.
+``--attended``, three stops are made while it drives by hand (~0.13 m/s) and read off the teleop records -- the
+console's STOP, the command lost (the MCU's USB cable pulled, or the page gone quiet), the main power switched off.
+Distance and time are the wheels' own counts and the record's own clock (C13's evidence of that day); nobody measures
+anything.
+
+What a record shows, read off the truck's own (2026-12-21 and -22, ``tests/fixtures/attended_stop``):
+
+- a console STOP: the first cycle row whose ``mode`` is STOPPED, without ``stop`` (that field is a stop the bridge took
+  itself: ``mcu_stopping``, ``speed_invalid``, ...); its reason in ``stopped_by`` since this check exists.
+- a lost command: the board leaves ARMED under COMMAND_TIMEOUT, its STATEs going on or missing meanwhile. A silence it
+  came back from without that flag is one only with the link's own ``disconnected``, or the person's word
+  (``usb_pulled``): a gap in the record looks the same.
+- a power cut: nothing in a record names it. The rows still in memory are lost with the host, and the board's
+  ``reset_cause`` read SOFTWARE on every start of those days. So a person says it was switched off while rolling and
+  that the wheels stood (``power_cut_stopped``); the record's part is that the board started anew after it.
 
 ``judge`` writes what ``tools/attended_stop_check.py`` saves; ``refusal`` is what the operating judgement
 (``real_preconditions.attended_split``) reads of it: that every stop was made and passed, on this board and image,
-within half a day."""
+each within half a day."""
 
 from __future__ import annotations
 
@@ -16,15 +27,20 @@ from pathlib import Path
 
 from forklift_core.mcu_link.messages import wheel_count_delta
 
-SCHEMA = "attended_stop_check/1"
-KINDS = ("console_stop", "link_cut", "power_cut")
+SCHEMA = "attended_stop_check/2"
+KINDS = ("console_stop", "command_loss", "power_cut")
 DRIVING_MPS = 0.05  # slower than this a stop shows nothing
-REST_MPS = 0.005
-LIMIT_M = 0.10  # the floor stops' own limit (order sheet 1.5: within 0.5 s and 10 cm)
-MOVED_AGAIN_M = 0.01  # a disarmed truck that rolls this far did not stay stopped
-GAP_NS = 500_000_000  # STATEs come every 10 ms: a silence this long is a link gone
+LIMIT_M = 0.10  # the floor stops' own limit (order sheet 1.5), at the check's speed; above 0.2 m/s the stop model's
+STAND_NS, STAND_M = 200_000_000, 0.001  # it stands: no wheel goes farther than this for so long (5 mm/s)
+MOVED_AGAIN_M = 0.01  # a stopped truck that rolls this far did not stay stopped ...
+WATCH_NS = 5_000_000_000  # ... in the seconds after it stood (later a person may push it)
+GAP_NS = 500_000_000  # STATEs come every 10 ms: a silence this long is a link gone, or a hole in the record
 BATTERY_LOST = 0.5  # of the reading before
 MAX_AGE_S = 12 * 3600.0
+
+
+class Unreadable(ValueError):
+    """Records this check cannot be made of; ``args[0]`` says why."""
 
 
 class _State:
@@ -39,103 +55,180 @@ class _State:
         self.boot, self.arm, self.battery = row.get("boot_id"), row.get("arm_gen"), row.get("battery_adc")
 
 
-def _distance(a: _State, b: _State, radius_m, counts_per_rev) -> float:
-    """The farther wheel's way between two STATEs of one boot."""
-    return max(abs(wheel_count_delta(q, p)) / c * 2 * math.pi * r
-               for p, q, r, c in zip(a.counts, b.counts, radius_m, counts_per_rev, strict=True))
+class _Record:
+    """One teleop record: its STATEs, and what its other rows say, each with the number of STATEs before it."""
 
+    def __init__(self, rows, radius_m, counts_per_rev):
+        rows = iter(rows)
+        head = next(rows, {})
+        if head.get("t") != "header":
+            raise Unreadable("no_header")
+        self.wall0, self.ns0 = float(head["start_wall"]), int(head["start_mono_ns"])
+        self.radius_m, self.counts_per_rev = radius_m, counts_per_rev
+        self.states, self.stops, self.lost, self.commands, self.boards = [], [], [], [], set()
+        self.ended = False  # its footer was written: the console was closed, its power did not go
+        mode = None
+        for r in rows:
+            kind = r.get("t")
+            if kind == "state":
+                self.states.append(_State(r, radius_m))
+            elif kind == "usb_product":
+                self.boards.add((r.get("serial"), r.get("product")))
+            elif kind == "footer":
+                self.ended = True
+            elif kind is None and "now_ns" in r:  # one cycle of the bridge
+                if r.get("mode") == "STOPPED" and mode != "STOPPED" and r.get("stop") is None \
+                        and str(r.get("stopped_by", "stop:")).startswith("stop:"):
+                    self.stops.append(len(self.states))
+                mode = r.get("mode")
+                if "disconnected" in (r.get("link_events") or ()):
+                    self.lost.append(len(self.states))
+                if r.get("teleop_age_ms") is not None:
+                    self.commands.append((len(self.states), int(r["now_ns"] - float(r["teleop_age_ms"]) * 1e6)))
 
-def _event(kind, before: _State, stop_model, **kw) -> dict:
-    v = before.v
-    model = v * float(stop_model["latency_s"]) + v * v / (2 * float(stop_model["decel_mps2"]))
-    d = kw.get("distance_m")
-    return {"kind": kind, "host_ns": before.ns, "speed_mps": round(v, 4), "distance_m": None, "time_s": None,
-            "model_m": round(model, 4), "over_model": None if d is None else bool(d > model), "pass": True,
-            "why": None, **kw}
+    def wall(self, ns: int) -> float:
+        return self.wall0 + (ns - self.ns0) / 1e9
 
+    def distance(self, a: _State, b: _State) -> float:
+        """The farther wheel's way between two STATEs of one boot, by its counts."""
+        return max(abs(wheel_count_delta(q, p)) / c * 2 * math.pi * r
+                   for p, q, r, c in zip(a.counts, b.counts, self.radius_m, self.counts_per_rev, strict=True))
 
-def _after(kind, states, i, before: _State, radius_m, counts_per_rev, stop_model, **kw) -> dict:
-    """The stop that began at ``before``, followed from ``states[i]`` until the truck stands and then until it is armed
-    again (or the record ends)."""
-    rest = next((s for s in states[i:] if s.v < REST_MPS or s.mode == "ARMED" and s.arm != before.arm), None)
-    if rest is None or rest.v >= REST_MPS:
-        far = _distance(before, (rest or states[-1]), radius_m, counts_per_rev) if states[i:] else None
-        return _event(kind, before, stop_model, **{**kw, "distance_m": far, "pass": False, "why": "not_stopped"})
-    d = _distance(before, rest, radius_m, counts_per_rev)
-    out = _event(kind, before, stop_model, **{"time_s": round((rest.ns - before.ns) / 1e9, 3), **kw,
-                                              "distance_m": round(d, 4)})
-    k = states.index(rest, i)
-    for s in states[k:]:
-        if s.mode == "ARMED" and s.arm != before.arm or s.boot != rest.boot:
-            break
-        if _distance(rest, s, radius_m, counts_per_rev) > MOVED_AGAIN_M:
-            return {**out, "pass": False, "why": "moved_again"}
-    return {**out, "pass": False, "why": "too_far"} if d > LIMIT_M else out
+    def stand(self, i: int, before: _State) -> int | None:
+        """The first STATE from ``i`` on where the wheels' counts stood still, before another arming or boot."""
+        s = self.states
+        end = next((k for k in range(i, len(s)) if s[k].boot != before.boot or s[k].mode == "ARMED"
+                    and s[k].arm != before.arm), len(s))
+        for k in range(i, end):
+            for j in range(k + 1, end):
+                if self.distance(s[k], s[j]) > STAND_M:
+                    break
+                if s[j].ns - s[k].ns >= STAND_NS:
+                    return k
+        return None
 
 
 def _driving(s: _State | None) -> bool:
     return s is not None and s.mode == "ARMED" and s.v >= DRIVING_MPS
 
 
-def _record_events(rows, radius_m, counts_per_rev, stop_model, seen: bool) -> tuple:
-    """``(events, last STATE)`` of one record's STOP, silences and lost battery."""
-    states, stops = [], []
-    for r in rows:
-        if r.get("t") == "state":
-            states.append(_State(r, radius_m))
-        elif r.get("t") == "stopped" and str(r.get("reason")).startswith("stop:"):
-            stops.append(len(states))
-    args = (radius_m, counts_per_rev, stop_model)
-    out = [_after("console_stop", states, i, states[i - 1], *args) for i in stops
-           if i > 0 and _driving(states[i - 1])]
-    best = None
-    for i in range(1, len(states)):
-        a, b = states[i - 1], states[i]
-        if b.ns - a.ns > GAP_NS and _driving(a):
-            if b.boot == a.boot and b.arm == a.arm:
-                by = "command_timeout" if "COMMAND_TIMEOUT" in b.faults else "link_boundary"
-                e = _after("link_cut", states, i, a, *args, by=by, time_s=None)  # when it stood inside the gap: unknown
-                out.append(e if b.mode != "ARMED" else {**e, "pass": False, "why": "still_armed"})
-            elif b.boot != a.boot:
-                out.append(_power_gone(a, stop_model, seen))
-        if b.battery is not None and a.boot == b.boot:
-            if best and b.battery < BATTERY_LOST * best and _driving(a):
-                out.append(_after("power_cut", states, i, a, *args))
+def _event(kind, rec: _Record, before: _State, stop_model, **kw) -> dict:
+    v = before.v
+    model = v * float(stop_model["latency_s"]) + v * v / (2 * float(stop_model["decel_mps2"]))
+    d = kw.get("distance_m")
+    return {"kind": kind, "host_ns": before.ns, "wall": rec.wall(before.ns), "speed_mps": round(v, 4),
+            "distance_m": None, "time_s": None, "model_m": round(model, 4),
+            "over_model": None if d is None else bool(d > model), "pass": True, "why": None, **kw}
+
+
+def _after(kind, rec: _Record, i: int, stop_model, **kw) -> dict:
+    """The stop that began at the STATE before ``i``: how far and how long until the counts stood, and that they did
+    for the seconds after."""
+    s, before = rec.states, rec.states[i - 1]
+    k = rec.stand(i, before)
+    if k is None:
+        far = max((rec.distance(before, x) for x in s[i:] if x.boot == before.boot), default=None)
+        return _event(kind, rec, before, stop_model, **{**kw, "distance_m": None if far is None else round(far, 4),
+                                                        "pass": False, "why": "not_stopped"})
+    d = rec.distance(before, s[k])
+    seen = "time_s" if s[i].ns - before.ns <= GAP_NS or k > i else "time_at_most_s"  # it stood somewhere in the gap
+    out = _event(kind, rec, before, stop_model, **{seen: round((s[k].ns - before.ns) / 1e9, 3), **kw,
+                                                   "distance_m": round(d, 4)})
+    for x in s[k:]:
+        if x.boot != before.boot or x.mode == "ARMED" and x.arm != before.arm or x.ns - s[k].ns > WATCH_NS:
+            break
+        if rec.distance(s[k], x) > MOVED_AGAIN_M:
+            return {**out, "pass": False, "why": "moved_again"}
+    # driven faster than the check asks (a real one: 0.44 m/s), the distance grows with it: held to the stop model,
+    # which passes 10 cm at 0.2 m/s
+    return {**out, "pass": False, "why": "too_far"} if d > max(LIMIT_M, out["model_m"]) else out
+
+
+def _since_command(rec: _Record, i: int) -> dict:
+    """How long and how far the truck had gone on since the last command the bridge took: up to the page's own command
+    age (0.84 s) before the board gives up. Recorded, not judged."""
+    ns = next((t for n, t in reversed(rec.commands) if n <= i), None)
+    before = rec.states[i - 1]
+    a = None if ns is None else next((s for s in rec.states[:i] if s.ns >= ns and s.boot == before.boot), None)
+    if a is None:
+        return {}
+    return {"since_command_s": round((before.ns - ns) / 1e9, 3), "since_command_m": round(rec.distance(a, before), 4)}
+
+
+def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped: bool) -> tuple:
+    """``(events, silences nothing explains)`` of one record."""
+    s = rec.states
+    out = [_after("console_stop", rec, i, stop_model) for i in rec.stops if 0 < i < len(s) and _driving(s[i - 1])]
+    unexplained, best = [], None
+    for i in range(1, len(s)):
+        a, b = s[i - 1], s[i]
+        if a.boot != b.boot:
+            best = None
+            if _driving(a) or power_cut_stopped and b.ns - a.ns > GAP_NS:
+                out.append(_power_gone(rec, a, stop_model, power_cut_stopped))
+            continue
+        silent = b.ns - a.ns > GAP_NS
+        if _driving(a) and b.arm == a.arm:
+            by = "command_timeout" if "COMMAND_TIMEOUT" in b.faults and "COMMAND_TIMEOUT" not in a.faults else (
+                None if not silent or b.mode == "ARMED" else
+                "usb_lost" if i in rec.lost else "said" if usb_pulled else None)
+            if by is not None:
+                out.append(_after("command_loss", rec, i, stop_model, by=by, **_since_command(rec, i)))
+            elif silent:
+                unexplained.append({"host_ns": a.ns, "wall": rec.wall(a.ns), "silent_s": round((b.ns - a.ns) / 1e9, 3),
+                                    "still_armed": b.mode == "ARMED"})
+        if b.battery is not None:
+            # the main power gone under a board the USB keeps alive: the counts go on, so the way is measured
+            low = best and b.battery < BATTERY_LOST * best
+            if low and _driving(a) and all(x.battery is not None and x.battery < BATTERY_LOST * best
+                                           for x in s[i:] if x.boot == b.boot and x.ns - b.ns <= GAP_NS):
+                e = _after("power_cut", rec, i, stop_model, said_stopped=bool(power_cut_stopped), rolling_in_record=True)
+                out.append(e if power_cut_stopped or not e["pass"] else {**e, "pass": False, "why": "not_said"})
                 best = None
-            elif best is not None or b.battery:
+            elif not low:
                 best = max(best or 0, b.battery)
-    return out, (states[-1] if states else None), (states[0] if states else None)
+    return out, unexplained
 
 
-def _power_gone(before: _State, stop_model, seen: bool) -> dict:
-    """The board lost its power while driving: its counts went with it, so a person says that it stood."""
-    return _event("power_cut", before, stop_model, seen_stopped=bool(seen),
-                  **({} if seen else {"pass": False, "why": "not_seen_stopped"}))
+def _power_gone(rec: _Record, before: _State, stop_model, said: bool) -> dict:
+    """The board started anew after ``before``, the last STATE kept: its counts went with the power, so a person says
+    that it was cut while rolling and that the wheels stood."""
+    rolling = _driving(before)
+    return {**_event("power_cut", rec, before, stop_model, said_stopped=bool(said), rolling_in_record=rolling,
+                     **({} if said else {"pass": False, "why": "not_said"})),
+            **({} if rolling else {"speed_mps": None, "model_m": None})}
 
 
-def judge(records, *, radius_m, counts_per_rev, stop_model, power_cut_seen_stopped: bool = False) -> dict:
-    """The day's check from its teleop records (each a list of rows): every stop found, and whether all three kinds
-    were made and all passed -- a failed one is not covered by a later good one."""
-    records = sorted((list(r) for r in records), key=lambda r: float(r[0].get("start_wall") or 0.0))
-    boards = {(r.get("serial"), r.get("product")) for rows in records for r in rows if r.get("t") == "usb_product"}
+def judge(records, *, radius_m, counts_per_rev, stop_model, usb_pulled: bool = False,
+          power_cut_stopped: bool = False) -> dict:
+    """The day's check from its teleop records (each its rows, read once): every stop found, and whether all three kinds
+    were made and all passed -- a failed one is not covered by a later good one. ``usb_pulled``, ``power_cut_stopped``:
+    what the person says happened, where the records cannot."""
+    records = [_Record(r, radius_m, counts_per_rev) for r in records]
+    records = sorted((r for r in records if r.states), key=lambda r: r.wall0)
+    if not records:
+        raise Unreadable("no_states")
+    if any(not r.boards or any(not serial or not product for serial, product in r.boards) for r in records):
+        raise Unreadable("board_unnamed")  # each record names its board: a serial from one says nothing of another
+    boards = set().union(*(r.boards for r in records))
     if len(boards) != 1:
-        raise ValueError(f"one board and image a check, not {len(boards)}: {sorted(map(str, boards))}")
+        raise Unreadable("two_boards")
     (serial, product), = boards
-    items = {k: [] for k in KINDS}
-    last_wall, prev = None, None
-    for rows in records:
-        head = rows[0]
-        events, last, first = _record_events(rows, radius_m, counts_per_rev, stop_model, power_cut_seen_stopped)
-        if first is not None and _driving(prev) and first.boot != prev.boot:
-            events.insert(0, {**_power_gone(prev, stop_model, power_cut_seen_stopped), "host_ns": first.ns})
-        prev = last if last is not None else prev
+    items, unexplained, prev = {k: [] for k in KINDS}, [], None
+    for rec in records:
+        events, silent = _record_events(rec, stop_model, usb_pulled, power_cut_stopped)
+        if prev is not None and not prev.ended and rec.states[0].boot != prev.states[-1].boot \
+                and (power_cut_stopped or _driving(prev.states[-1])):
+            events.insert(0, _power_gone(prev, prev.states[-1], stop_model, power_cut_stopped))
+        prev = rec
+        unexplained += silent
         for e in events:
             items[e["kind"]].append(e)
-            wall = float(head["start_wall"]) + (e["host_ns"] - int(head["start_mono_ns"])) / 1e9
-            last_wall = wall if last_wall is None else max(last_wall, wall)
     missing = [k for k in KINDS if not items[k]]
-    return {"schema": SCHEMA, "board_serial": serial, "product": product, "last_event_wall": last_wall,
-            "limit_m": LIMIT_M, "stop_model": dict(stop_model), "items": items, "missing": missing,
+    return {"schema": SCHEMA, "board_serial": serial, "product": product, "limit_m": LIMIT_M,
+            "stop_model": dict(stop_model), "said": {"usb_pulled": bool(usb_pulled),
+                                                     "power_cut_stopped": bool(power_cut_stopped)},
+            "items": items, "unexplained_silences": unexplained, "missing": missing,
             "pass": not missing and all(e["pass"] for k in KINDS for e in items[k])}
 
 
@@ -154,10 +247,11 @@ def refusal(path, board: dict, now: float) -> tuple:
             return "board_serial", d
         if not d.get("product") or d["product"] != board.get("usb_product"):
             return "product", d
-        age = now - float(d["last_event_wall"])
-        return (None if 0.0 <= age <= MAX_AGE_S else "old"), d
+        # each stop made today by its own time: a stop of yesterday beside one of today is yesterday's
+        ages = [now - max(float(e["wall"]) for e in d["items"][k]) for k in KINDS]
+        return (None if all(0.0 <= a <= MAX_AGE_S for a in ages) else "old"), d
     except (OSError, ValueError, KeyError, TypeError):
         return "unreadable", None
 
 
-__all__ = ["KINDS", "LIMIT_M", "MAX_AGE_S", "SCHEMA", "judge", "refusal"]
+__all__ = ["KINDS", "LIMIT_M", "MAX_AGE_S", "SCHEMA", "Unreadable", "judge", "refusal"]

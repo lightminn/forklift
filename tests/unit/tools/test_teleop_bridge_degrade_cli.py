@@ -167,20 +167,44 @@ class Connecting(NoDevice):
     def receive(self, host, now_ns):
         from forklift_core.plant.mcu_host import HostEvent
 
-        return [HostEvent("connected", {"path": "/dev/x", "product": self.products.pop(0)})] if self.products else []
+        if not self.products:
+            return []
+        product, serial = self.products.pop(0)
+        return [HostEvent("connected", {"path": "/dev/x", "product": product, "serial": serial})]
 
 
 def test_the_record_names_the_board_of_each_opening_once():
     import io
     import json
 
-    b = tb.Bridge(Connecting(["fw A", "fw A", "fw B"]), safety_watch=False, degrade=True,
+    b = tb.Bridge(Connecting([("fw A", "s1"), ("fw A", "s1"), ("fw A", "s2"), ("fw B", "s2")]), safety_watch=False, degrade=True,
                   record=io.StringIO())
     for k in range(5):
         b.cycle(1_000_000_000 + k * 20_000_000)
     rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
-    assert [r["product"] for r in rows if r.get("t") == "usb_product"] == ["fw A", "fw B"]
+    # another board with the same image is another board (Codex attended r1 P1-5)
+    assert [(r["product"], r["serial"]) for r in rows if r.get("t") == "usb_product"] == [
+        ("fw A", "s1"), ("fw A", "s2"), ("fw B", "s2")]
     assert b.usb_product == "fw B"
+
+
+def test_the_record_says_who_stopped_the_session():
+    """The stop check (attended_stop) tells a pressed STOP from the bridge's own by ``stopped_by``; one pressed while
+    already stopped is in the record too."""
+    import io
+    import json
+
+    b = tb.Bridge(NoDevice(), safety_watch=False, degrade=True, record=io.StringIO())
+    b.cycle(1_000_000_000)
+    for k, why in ((1, "stop:console"), (3, "stop:console"), (5, None)):
+        if why is not None:
+            b.arbiter.stop(1.0 + k * 0.02, why)
+        b.cycle(1_000_000_000 + k * 20_000_000)
+        b.cycle(1_000_000_000 + (k + 1) * 20_000_000)
+    rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
+    cycles = [r for r in rows if "now_ns" in r]
+    assert [r.get("stopped_by") for r in cycles] == [None, "stop:console", None, "stop:console", None, None, None]
+    assert all("stop" not in r for r in cycles) and cycles[1]["mode"] == "STOPPED"
 
 
 def test_the_vehicle_files_duty_sign_is_the_one_the_session_reads():
