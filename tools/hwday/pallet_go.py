@@ -154,7 +154,8 @@ class Go:
         c, how = self.c, "arrived"
         leg.begin()
         leg.way, leg.watch = way, watch
-        while not arrived(self.pose, c.speed() ** 2 / (2 * d.ACC)):
+        # what it still rolls: since the state the pose is from (0.1 s apart), then the stop's own way
+        while not arrived(self.pose, abs(c.speed()) * (time.monotonic() - c.made_at()) + c.speed() ** 2 / (2 * d.ACC)):
             await leg.tick(d.V, cmd)
             if leg.closing:
                 how = "closing"
