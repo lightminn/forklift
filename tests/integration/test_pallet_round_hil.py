@@ -9,6 +9,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -122,6 +123,14 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     return a, cam, evidence
 
 
+def stages(k):
+    """The round's stages done, by its own file: none before it is there, or while it is being written."""
+    try:
+        return json.loads((k.looks / "round.json").read_text()).get("done", ())
+    except (OSError, ValueError):
+        return ()
+
+
 def judge(a, cam, ev):
     assert ev["touched"] is None and a["page"]["code"] == 0, ev
     assert ev["done"][-1] in ("down", "out") and ev["tips_away_m"] > 0.35, ev
@@ -145,7 +154,8 @@ def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
     if a["page"]["code"] == 0:
         judge(a, cam, ev)
     else:
-        assert "중단: " in a["page"]["out"] and "Traceback" not in a["page"]["out"], a["page"]["out"][-3000:]
+        out = a["page"]["out"]
+        assert "중단: " in out and not re.search(r"중단: \w*(Error|Exception)\b|Traceback", out), out[-3000:]
         assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
 
@@ -181,7 +191,7 @@ def test_a_steering_that_jumps_with_the_blades_in_the_pallet(run, tmp_path, deg)
         while k.p.poll() is None and tip() > -0.05:
             time.sleep(0.01)
         jump(k)
-        while k.p.poll() is None and "carry" not in json.loads((k.looks / "round.json").read_text() or "{}").get("done", ()):
+        while k.p.poll() is None and "carry" not in stages(k):
             time.sleep(0.05)
         time.sleep(0.5)  # the pallet stands where it is put
         deep = tip()
@@ -251,7 +261,7 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     """5 cm out of the pallet set down something holds: pushed once, then it stands and says so; nothing begins it again."""
     def then(k):
         tip = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0))  # noqa: E731
-        while k.p.poll() is None and "carry" not in json.loads((k.looks / "round.json").read_text() or "{}").get("done", ()):
+        while k.p.poll() is None and "carry" not in stages(k):
             time.sleep(0.05)
         time.sleep(0.5)
         deep = tip()
@@ -259,6 +269,7 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
             time.sleep(0.01)
         meets(k)
     a, _, ev = round_(run, tmp_path, (*ROUNDS["0"][:3], ROLLS, "turned"), then=then, seed=9, more=("--wheel-wall", "0.3"))
+    assert ev["kit"].at is not None, "no block was met"
     on_, back = pushed_m(a, ev["kit"])
     did = pushes(ev["kit"], a)
     print("PUSHED", json.dumps({"on_m": on_, "back_m": back, "legs": did}), flush=True)

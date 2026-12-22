@@ -422,8 +422,8 @@ def test_a_drive_that_missed_is_gone_on_from_where_it_stands(tmp_path, no_wait):
     assert len(c.asked) == 3 and a.start == pytest.approx((-(1.4 + 0.959), -0.2, 0.1), abs=0.01)
 
 
-@pytest.mark.parametrize("ends, drives", [([("failed", "goal_missed")] * 3, 3), ([("failed", "lost")], 1), ([("failed", "place_ambiguous")] * 3, 3)])
-def test_a_lost_place_or_a_stop_is_not_driven_on_from(tmp_path, no_wait, ends, drives):
+@pytest.mark.parametrize("ends, drives", [([("failed", "goal_missed")] * 3, 3), ([("failed", "lost")] * 3, 3), ([("failed", "place_ambiguous")] * 3, 3)])
+def test_a_place_lost_or_doubtful_is_asked_for_again_twice_at_most(tmp_path, no_wait, ends, drives):
     c = Console()
     c.other, c.ends = False, list(ends)
     with pytest.raises(pg.End, match="도착으로 끝나지"):
@@ -876,6 +876,35 @@ def test_both_wheels_that_stand_are_pushed_one_that_does_not_count_is_not(go, mo
     except pg.d.Again:
         assert not pushed
     assert leg.pushes == pushed
+
+
+def test_one_wheel_whose_encoder_is_in_doubt_ends_it_for_a_person(go, monkeypatch):
+    leg = rolling(go, monkeypatch, 1.0, 1, 9.0, 0.0)
+    leg.v, leg.started, leg.blind, now = pg.d.V, True, [0.051, 0.0], go.c.state
+    now["parts"]["mt"]["wheels"] = [{"count": 0, "state": "unconfirmed", "reason": "still"}, {"count": 0, "state": "ok", "reason": None}]
+    monkeypatch.setattr(Rolling, "state", now)
+    leg.begin()
+    with pytest.raises(pg.End, match="엔코더") as e:
+        asyncio.run(leg.tick(pg.d.V, 0.0))
+    assert not isinstance(e.value, pg.d.Again)
+
+
+def test_a_way_out_begun_deep_keeps_its_watch_to_the_end(go, monkeypatch):
+    """The steering left its angle with 2.8 cm still in: the rest is watched as before."""
+    seen, tips = [], iter((-0.028, 0.28))
+
+    async def roll(self, leg, cmd, way, arrived, watch=None):
+        seen.append(watch)
+        self.pose = (-next(tips) - go.shape.axle_tip, 0.0, 0.0)
+        return "steer"
+
+    async def aimed(self, deg, **_):
+        return deg, deg
+
+    monkeypatch.setattr(pg.Go, "roll", roll)
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.hold_cmd, go.c.q, go.pose = 0.0, lambda: 0.0, (0.27 - go.shape.axle_tip, 0.0, 0.0)
+    assert asyncio.run(go.back_out()) and len(seen) == 2 and None not in seen
 
 
 @pytest.mark.parametrize("deep, out", [(0.002, True), (0.028, True), (0.06, False)])

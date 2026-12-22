@@ -299,6 +299,8 @@ class Drive:
                 blind = 0.0
                 c.put("push", n=self.pushes, rolled_m=self.rolled)
         if want > 0.0:
+            if self.started and rolling and bad and blind > BLIND_ROLL_M and min(self.blind) <= 0.02:
+                raise End(f"한쪽 바퀴만 카운트가 안 늘음 — 엔코더를 봅니다: {bad}")  # not begun again by itself
             if blind > (BLIND_START_M if not self.started and not self.owed else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
                 raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:

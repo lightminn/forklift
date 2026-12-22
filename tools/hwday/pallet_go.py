@@ -43,6 +43,7 @@ SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned fr
 GOTO_S = 900.0
 # ends of the drive over the map that no STOP, no current and no lost place caused: gone on from where the truck stands
 GOTO_AGAIN, GOTO_TRIES = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent"), 2
+LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
@@ -376,13 +377,15 @@ async def goto(c, a, tries=0):
         if waited or stood:  # or cleared and given back within that second
             c.first_gen = c.state["control_gen"]
             return await goto(c, a, tries)
-    elif ended.get("end") == "failed" and ended.get("reason") == "place_ambiguous" and tries < GOTO_TRIES:
-        say("이동이 멈춤: 지도에 차가 있을 만한 자리가 여럿임", big=True)
+    elif ended.get("end") == "failed" and ended.get("reason") in LOST and tries < GOTO_TRIES:
+        # the goto client asks the whole map before it sets out again, and does not without an answer
+        say(f"이동이 멈춤: {LOST[ended['reason']]}. 자리를 다시 찾습니다({tries + 1}/{GOTO_TRIES})", big=True)
         await asyncio.sleep(1.0)
         return await goto(c, a, tries + 1)  # which waits until a person has picked one
     if ended.get("end") != "arrived":
         if ended.get("end") != "failed" or ended.get("reason") not in GOTO_AGAIN:
-            raise End(f"이동이 도착으로 끝나지 않음: {why}")
+            raise End(f"이동이 도착으로 끝나지 않음: {why}" + (
+                " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if ended.get("reason") in LOST else ""))
         if here is not None and MISSED is not None and in_reach(p):
             say(f"  {why}, 그래도 팔레트를 볼 수 있는 자리라 이어 갑니다")
         elif tries < GOTO_TRIES:
@@ -523,17 +526,17 @@ class Go:
         self.watch, self.hold_cmd = self.pa.WayIn(self.shape), cmd
         return await self.roll(leg, cmd, 1, lambda p, on: p[0] + on >= x1, self.watch)
 
-    async def back_out(self):
+    async def back_out(self, watched=False):
         """Straight back to the stand; the steering that jumped (3.3 deg in 0.15 s on the truck, 2026-12-22) is brought back
         standing and it goes on, so often, unless the room beside the blades closes."""
-        x1 = -(self.pa.STAND_TIP_M + self.shape.axle_tip)
+        x1, shallow = -(self.pa.STAND_TIP_M + self.shape.axle_tip), not watched and self.shape.nearer_tip(self.pose) > -SHALLOW_M
         for _ in range(JUMPS + 1):
             at = self.hold_cmd
             if abs(math.degrees(self.c.q()) - at) > ir.STEER_ROLL * 0.6:
                 _, q = await Leg(self, "조향", 0.0).aimed(at)
                 at = at if abs(q - at) <= ir.STEER_ROLL * 0.6 else q
             leg = Leg(self, "물러나기", max(0.0, self.pose[0] - x1), steer_at=at)
-            watch = None if self.shape.nearer_tip(self.pose) > -SHALLOW_M else self.pa.WayOut(self.shape, self.watch.least)
+            watch = None if shallow else self.pa.WayOut(self.shape, self.watch.least)
             how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, watch)
             if how != "steer" or self.shape.nearer_tip(self.pose) > 0.0:
                 break

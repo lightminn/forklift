@@ -272,7 +272,7 @@ async def withdraw(c, go):
 
     telling = asyncio.create_task(told())
     try:
-        if not await go.back_out():
+        if not await go.back_out(watched=True):  # it was all the way in, wherever a restart finds it
             raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         x1 = -(CLEAR_TIP_M + sh.axle_tip)
         for _ in range(pg.JUMPS + 1):
