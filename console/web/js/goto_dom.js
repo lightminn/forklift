@@ -2,7 +2,7 @@
 // map, the page's own steps (release, watch, take back) and the drawing. The decisions are goto.js's. Shown only
 // while the bridge's state carries `goto` (a --drive-map session).
 import { worldToScreen } from "./mapview.js";
-import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, newGoalId, pickFromGesture, pickOpen, pickValid, placeFromGesture, placeMode, TRUCK, WATCH_MS } from "./goto.js";
+import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, MIDDLE_M, newGoalId, pickFromGesture, pickOpen, pickValid, placeDeniable, placeFromGesture, placeMode, placeNumbers, TRUCK, WATCH_MS } from "./goto.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -10,7 +10,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 // mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
 export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
   const s = { pick: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null,
-    shown: null, noneRight: false, askedGo: false }; // the truck's place: being dragged, "none of these", [이동] came first
+    shown: null, noneRight: false, askedGo: false }; // the truck's place: being dragged, "not where it is drawn", [이동] came first
   const g = () => gotoOf(m.session.state);
   const epoch = () => m.session.generations?.session_epoch ?? null;
   // a goal of an earlier session (a restarted bridge) is nobody's now
@@ -21,7 +21,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     return s.pick;
   };
   const mode = () => {
-    if (!(g()?.localize?.candidates?.length > 1)) s.noneRight = s.askedGo = false; // said of the places drawn then
+    if (!placeDeniable(g())) s.noneRight = s.askedGo = false; // said of the places drawn then
     return placeMode(g(), { noneRight: s.noneRight });
   };
   const card = () => {
@@ -68,7 +68,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     const kind = e.target?.dataset?.goto;
     if (kind === "go") go();
     else if (kind === "confirm") confirm();
-    else if (kind === "none-right") s.noneRight = true;
+    else if (kind === "none-right") s.noneRight = !s.noneRight; // pressed again: taken back
     else if (kind === "cancel") pressStop("goto_cancel"); // plan D5: [취소] is a STOP, no lease needed
     e.target?.blur?.();
   });
@@ -241,7 +241,7 @@ export function drawGoto(cv, d, tok, view) {
     }
   };
   // where the truck may be (D8): each place its look fits as an outline numbered as counted, its front marked
-  const truck = ([px, py, yaw], label) => {
+  const truck = ([px, py, yaw], label, at) => {
     const corners = [[TRUCK.front, TRUCK.half], [TRUCK.front, -TRUCK.half], [-TRUCK.rear, -TRUCK.half], [-TRUCK.rear, TRUCK.half]]
       .map(([a, b]) => P(px + a * Math.cos(yaw) - b * Math.sin(yaw), py + a * Math.sin(yaw) + b * Math.cos(yaw)));
     c.strokeStyle = COLOR.truck;
@@ -250,9 +250,10 @@ export function drawGoto(cv, d, tok, view) {
     corners.forEach((q, i) => (i ? c.lineTo(...q) : c.moveTo(...q)));
     c.closePath();
     c.stroke();
-    mark([px, py], yaw, COLOR.truck, true);
+    // a place's number where a press is measured from (candidateHit); a shown place's ring where it was pressed
+    mark(at, yaw, COLOR.truck, true);
     if (!label) return;
-    const [x, y] = P(px, py);
+    const [x, y] = P(...at);
     c.fillStyle = COLOR.truck;
     c.font = `700 13px ${tok.font}`;
     c.textAlign = "center";
@@ -260,8 +261,9 @@ export function drawGoto(cv, d, tok, view) {
     c.fillText(label, x, y + 0.5);
     c.textBaseline = "alphabetic";
   };
-  d.candidates.forEach((p, i) => truck(p, String(i + 1)));
-  if (d.shown) truck(d.shown, null);
+  const numbers = placeNumbers(d.candidates);
+  d.candidates.forEach((p, i) => truck(p, String(i + 1), numbers[i]));
+  if (d.shown) truck(d.shown, null, [d.shown[0] + MIDDLE_M * Math.cos(d.shown[2]), d.shown[1] + MIDDLE_M * Math.sin(d.shown[2])]);
   if (d.pick) mark(d.pick.xy, d.pick.yaw, COLOR.pick, false);
   if (d.clicked && (d.moved || !d.target)) mark(d.clicked.xy, d.clicked.yaw, COLOR.pick, true);
   if (d.target) {

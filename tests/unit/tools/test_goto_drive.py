@@ -318,6 +318,7 @@ def _bays_client():
     c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0)), ("end", (0.0, 4.0, 0.0))]
 
     c.dmap, c.snapped, c.place_id, c.report["goto"]["looks"] = dmap, {}, None, []
+    c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
@@ -379,7 +380,7 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
     assert bridge._localize(json.loads(json.dumps(c.said))) == (None, {})  # as it reads the client's report
     assert bridge.undecided() and bridge.view()["localize"]["look"]["status"] == "accepted"
     c.snapped["g1"] = {}
-    c.take_place({"place_id": "p1", "pose": [0.0, 4.0, 0.0], "choose": True}, c.state())
+    c.take_place({"place_id": "p1", "pose": c.said["candidates"][1], "choose": True}, c.state())
     assert c.rivals == [] and c.snapped == {} and c.belief.pose(c.state())[1] == pytest.approx(4.0, abs=0.05)
     assert look((0.3, 4.0, 0.0), _state(0.3, 0.0, 0.0, driven=0.3)) == "accepted"
     assert "candidates" not in c.said and c.said["pose"][:2] == pytest.approx([0.3, 4.0], abs=0.05)
@@ -400,7 +401,7 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
 def test_a_choice_keeps_the_place_the_belief_was_already_at():
     c, look = _bays_client()
     look((0.0, 0.0, 0.0))
-    c.take_place({"place_id": "p1", "pose": [0.0, 0.0, 0.0], "choose": True}, c.state())
+    _choose(c, 0)
     assert c.belief.pose(c.state())[1] == pytest.approx(0.0, abs=0.05)
     assert c.ruled_out((0.0, 4.0, 0.0)) and not c.ruled_out((0.1, 0.0, 0.0)) and not c.ruled_out((3.0, 2.0, 0.0))
 
@@ -442,13 +443,167 @@ def test_a_place_shown_after_a_lost_goal_overrules_the_belief():
     assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["pose"][1] == pytest.approx(4.0, abs=0.05)
 
 
+def test_a_place_the_operator_denied_is_not_taken_when_the_one_they_show_does_not_fit():
+    """Neither of two drawn places is right, says the operator, and the place they show misses: the first of the two is
+    not the truck's (review of 80c8206a4: it was accepted alone, 4 m from the truck, and [이동] was open)."""
+    c, look = _bays_client()
+    assert look((0.0, 4.0, 0.0)) == "accepted" and len(c.said["candidates"]) == 2
+    c.take_place({"place_id": "p1", "pose": [2.5, 2.5, 1.5], "choose": False, "denies": True}, c.state())
+    for _ in range(2):
+        assert look((0.0, 4.0, 0.0)) == "refused" and c.said["status"] == "none"
+        assert not c.said["look"]["held_shown"] and "candidates" not in c.said
+    # shown again, still off: what they denied before stays denied
+    c.take_place({"place_id": "p2", "pose": [2.0, 1.8, -1.5], "choose": False, "denies": False}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "refused"
+    # shown beside one of the two after all: only that one fits there, so it is taken -- warned, and open to correction
+    c.take_place({"place_id": "p3", "pose": [0.3, 3.8, 0.1], "choose": False, "denies": False}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["pose"][1] == pytest.approx(4.0, abs=0.05)
+    assert c.disputed and not c.said["look"]["held_shown"]
+    assert c.rivals == [] and not c.ruled_out((0.0, 4.0, 0.0)) and c.ruled_out((0.0, 0.0, 0.0))
+
+
+def test_a_press_near_the_truck_does_not_make_a_second_place_beside_it():
+    """A seed that slid along the bay's wall and did not settle, 0.4 m off, was drawn as a second truck."""
+    for shown in ([0.2, 4.1, 0.0], [0.6, 3.74, -0.35], [0.38, 4.38, 0.1]):
+        c, look = _bays_client()
+        c.take_place({"place_id": "p1", "pose": shown, "choose": False}, c.state())
+        assert look((0.0, 4.0, 0.0)) == "accepted" and "candidates" not in c.said
+        assert c.said["pose"][:2] == pytest.approx([0.0, 4.0], abs=0.05)
+
+
+def test_only_a_denied_place_fitting_is_said_and_another_that_fits_is_taken():
+    c, look = _bays_client()
+    c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0))]
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.take_place({"place_id": "p1", "pose": [2.5, 2.5, 1.5], "choose": False, "denies": True}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "refused"
+    assert c.report["goto"]["looks"][-1]["tried"][0][1] == "accepted"  # the start's seed fits, and is not taken
+    c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0)), ("end", (0.0, 4.0, 0.0))]
+    assert look((0.0, 4.0, 0.0)) == "accepted"  # the denied seed first in line does not hide the next one
+    assert c.said["pose"][1] == pytest.approx(4.0, abs=0.05) and "candidates" not in c.said
+
+
+def test_a_shown_place_that_misses_after_a_lost_goal_tries_the_belief_and_the_seeds():
+    c, look = _bays_client()
+    c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0))]
+    look((0.0, 0.0, 0.0))
+    c.localized = False  # as drive() leaves it
+    c.seeds_now = lambda s: [("end", (0.0, 4.0, 0.0))]
+    c.take_place({"place_id": "p1", "pose": [2.5, 2.5, 1.5], "choose": False, "denies": False}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "accepted"
+    assert [n for n, *_ in c.report["goto"]["looks"][-1]["tried"]] == ["last", "end"]
+    assert len(c.said["candidates"]) == 2  # the old belief fits as well: the operator says which
+
+
+def test_a_place_found_where_the_operator_did_not_show_can_be_corrected_and_is_not_kept(tmp_path):
+    c, look = _bays_client()
+    c.args.here = tmp_path / "goto_here.json"
+    c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0))]
+    c.take_place({"place_id": "p1", "pose": [2.0, 2.5, 1.5], "choose": False, "denies": False}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["pose"][1] == pytest.approx(0.0, abs=0.05)
+    assert c.said["look"]["held_shown"] is False
+    c.track(c.state())
+    assert not c.args.here.exists()  # the operator says otherwise: no seed for the next session
+    c.take_place({"place_id": "p2", "pose": [0.2, 4.1, 0.0], "choose": False, "denies": True}, c.state())
+    assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["look"]["held_shown"]
+    c.track(c.state())
+    assert gd.here_seed(c.args.here, "s")[0][1][1] == pytest.approx(4.0, abs=0.05)
+
+
+def test_a_shown_place_goes_along_from_the_press_not_from_when_the_client_took_it():
+    """The press comes while a look runs (seconds on the Jetson); the truck driven on by hand meanwhile."""
+    from types import SimpleNamespace
+
+    c = _client(None)
+    place = {"place_id": "p1", "pose": [1.0, 2.0, 0.0], "choose": False, "denies": False}
+    c.report, c.snapped, c.rivals, c.placed, c.place_id = {"goto": {}}, {}, [], (None, None), None
+    c.p = SimpleNamespace(state={**_state(0.0, 0.0, 0.0), "goto": {"place": place}})
+    gd.GotoClient.state(c)
+    c.p.state = now = {**_state(0.5, 0.0, 0.0, driven=0.5), "goto": {"place": place}}
+    assert gd.GotoClient.state(c) is now
+    gd.GotoClient.take_place(c, place, now)
+    assert gd.GotoClient.shown_pose(c, now) == pytest.approx((1.5, 2.0, 0.0))
+
+
+def _choose(c, i, was=None):
+    """The operator's press on the ``i``-th drawn place, as the page sends it: the pose it was drawn at."""
+    c.take_place({"place_id": f"c{i}{was}", "pose": (was or c.said["candidates"])[i], "choose": True}, c.state())
+
+
+def test_the_place_pressed_is_the_one_chosen_though_the_truck_moved_on_since_it_was_drawn():
+    """Two places 0.4 m apart and the truck rolled 0.4 m since the report the page drew: by nearness alone the press
+    on the front one would choose the other (Codex place r1)."""
+    import asyncio
+
+    c, look = _bays_client()
+    look((0.0, 0.0, 0.0))
+    b = gd.Belief()
+    b.set((0.4, 0.0, 0.0), c.state())
+    c.rivals = [b]
+    asyncio.run(c.report_localize())
+    drawn, on = c.said["candidates"], _state(0.4, 0.0, 0.0, driven=0.4)
+    c.state = lambda: on
+    asyncio.run(c.report_localize())
+    _choose(c, 1, drawn)
+    assert c.belief.pose(on)[0] == pytest.approx(0.8, abs=0.02) and c.rivals == []
+    # a press on a place no longer among them chooses nothing: they are drawn again
+    c.rivals = [b]
+    c.take_place({"place_id": "p9", "pose": [5.0, 0.0, 0.0], "choose": True}, on)
+    assert c.rivals == [b]
+    # nor one where first the one and then the other was drawn: which was pressed is not known (Codex place r2)
+    c.drawn = [([1.0, 0.0, 0.0], c.belief), ([1.0, 0.0, 0.0], b)]
+    c.take_place({"place_id": "p10", "pose": [1.0, 0.0, 0.0], "choose": True}, on)
+    assert c.rivals == [b]
+
+
+def test_a_denied_place_beside_the_one_shown_stays_denied_once_that_is_found():
+    """0.4 m apart, both fit: the one shown is taken, and the denied one is not forgotten with it (Codex place r2)."""
+    c, look = _bays_client()
+    c.seeds_now = lambda s: []
+    c.take_place({"place_id": "p1", "pose": [0.0, 4.0, 0.0], "choose": False}, c.state())
+    c.not_here = [(0.0, 0.4, 0.0)]
+    assert look((0.0, 4.0, 0.0)) == "accepted" and not c.disputed
+    assert c.ruled_out((0.0, 4.4, 0.0)) and not c.ruled_out((0.0, 4.05, 0.0))
+    # both denied and only the first fits: it alone is given back (r3)
+    c.take_place({"place_id": "p2", "pose": [0.3, 3.7, 0.1], "choose": False, "denies": True}, c.state())
+    assert len(c.not_here) == 2 and look((0.0, 4.0, 0.0)) == "accepted" and c.disputed
+    assert c.ruled_out((0.0, 4.4, 0.0)) and len(c.not_here) == 1
+
+
+def test_what_was_ruled_out_before_stays_there_when_another_place_is_chosen():
+    """The moves are told from the truck's place: chosen elsewhere, they are told from there (Codex place r1)."""
+    import asyncio
+
+    c, look = _bays_client()
+    look((0.0, 0.0, 0.0))
+    b = gd.Belief()
+    b.set((1.5, 0.0, 0.3), c.state())
+    c.rivals, c.not_here = [b], [gd.compose((3.0, 1.0, 0.0), gd.invert(c.belief.last))]
+    asyncio.run(c.report_localize())
+    _choose(c, 1)
+    assert c.ruled_out((3.0, 1.0, 0.0)) and c.ruled_out((0.0, 0.0, 0.0)) and not c.ruled_out((1.5, 0.0, 0.3))
+    assert gd.compose(c.not_here[0], c.belief.last) == pytest.approx((3.0, 1.0, 0.0))
+
+
+def test_a_look_from_the_belief_does_not_slide_to_a_place_ruled_out():
+    c, look = _bays_client()
+    look((0.0, 0.0, 0.0))
+    c.rivals, c.not_here = [], [(0.3, 0.0, 0.0)]
+    was = c.matcher.look
+    c.matcher.look = lambda b, *a, **k: gd.dataclasses.replace(was(b, *a, **k), rear=(0.29, 0.03, 0.0))
+    assert look((0.0, 0.0, 0.0)) == "refused" and c.report["goto"]["looks"][-1]["reason"] == "not_chosen"
+    assert c.belief.pose(c.state())[0] == pytest.approx(0.0, abs=0.05)
+    c.not_here = []
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+
+
 def test_one_of_several_places_is_not_kept_for_the_next_session(tmp_path):
     c, look = _bays_client()
     c.args.here = tmp_path / "goto_here.json"
     look((0.0, 4.0, 0.0))
     c.track(c.state())
     assert not c.args.here.exists()
-    c.take_place({"place_id": "p1", "pose": [0.0, 4.0, 0.0], "choose": True}, c.state())
+    c.take_place({"place_id": "p1", "pose": c.said["candidates"][1], "choose": True}, c.state())
     c.track(c.state())
     assert gd.here_seed(c.args.here, "s")[0][1][1] == pytest.approx(4.0, abs=0.05)
 

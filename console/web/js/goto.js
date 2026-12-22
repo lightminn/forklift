@@ -12,7 +12,9 @@ export const WATCH_MS = 250; // plan D5: the pressing page's keep-alive; the bri
 export const STATE_LATE_MS = 1000; // plan D9: a state older than this turns the connection chip red
 export const CHOICE_PX = 14; // a press on a drawn place's outline, or this near it, chooses it
 export const TRUCK = { front: 1.29, rear: 0.17, half: 0.36 }; // the goto footprint about the rear axle, m (goto_drive.py)
-const MIDDLE_M = (TRUCK.front - TRUCK.rear) / 2; // the outline's middle, ahead of the rear axle
+export const MIDDLE_M = (TRUCK.front - TRUCK.rear) / 2; // the outline's middle, ahead of the rear axle
+// a drawn place's number, [ahead of the rear axle, to its left], m: the first of these not taken by another number
+const NUMBER_M = [[0.9, 0], [0.2, 0], [0.9, 0.25], [0.9, -0.25], [0.2, 0.25], [0.2, -0.25]];
 const DRAG_PX = 12; // a shorter drag is a plain click: no heading asked
 
 export const gotoOf = (state) => (state?.goto && typeof state.goto === "object" ? state.goto : null);
@@ -34,12 +36,21 @@ export function pickFromGesture(view, w, h, down, up) {
   return { xy: [x, y], yaw: drag ? Math.atan2(-(up.y - down.y), up.x - down.x) : null }; // the screen's y grows down
 }
 
+// The client found the truck away from where the operator showed it (GotoSession.disputed): it can be shown again.
+const disputed = (g) => {
+  const look = g?.localize?.status === "accepted" ? g.localize.look : null;
+  return Boolean(look && look.status === "accepted" && look.place_id && !look.held_shown);
+};
+// What is drawn as the truck's place is the operator's to deny ("none-right"): several places, or a disputed one.
+export const placeDeniable = (g) => g?.localize?.candidates?.length > 1 || disputed(g);
+
 // What a press on the map says about the truck's own place (D8): "choose" one of the places its look fits, "show"
-// where it stands (a look did not find it, or none of those places is right -- noneRight), or null: nothing asked.
+// where it stands (a look did not find it, or what is drawn is not right -- noneRight), or null: nothing asked.
 export function placeMode(g, { noneRight = false } = {}) {
   if (!g || g.goal?.handed) return null;
   const loc = g.localize ?? null;
-  if (loc?.candidates?.length > 1) return noneRight ? "show" : "choose";
+  if (noneRight && placeDeniable(g)) return "show";
+  if (loc?.candidates?.length > 1) return "choose";
   return loc && loc.status !== "accepted" && loc.look && loc.look.status !== "accepted" ? "show" : null;
 }
 
@@ -49,18 +60,32 @@ export function placeFromGesture(view, w, h, down, up) {
   return p && p.yaw !== null ? [p.xy[0] - MIDDLE_M * Math.cos(p.yaw), p.xy[1] - MIDDLE_M * Math.sin(p.yaw), p.yaw] : null;
 }
 
-// The candidate under a press (its index), or null.
+// Where each drawn place's number stands, map frame: inside its outline, 0.3 m from the ones before it, else as far
+// from them as it goes.
+export function placeNumbers(candidates) {
+  const out = [];
+  for (const [x, y, yaw] of candidates ?? []) {
+    const at = NUMBER_M.map(([a, b]) => [x + a * Math.cos(yaw) - b * Math.sin(yaw), y + a * Math.sin(yaw) + b * Math.cos(yaw)]);
+    const room = at.map((p) => Math.min(...out.map((q) => Math.hypot(p[0] - q[0], p[1] - q[1]))));
+    const free = room.findIndex((d) => d > 0.3);
+    out.push(at[free >= 0 ? free : room.indexOf(Math.max(...room))]);
+  }
+  return out;
+}
+
+// The candidate under a press (its index), or null; under several, the one whose number is nearest.
 export function candidateHit(view, w, h, candidates, at) {
   if (!view?.fitted) return null;
   const [x, y] = screenToWorld(view, w, h, at.x, at.y);
   const grow = CHOICE_PX / view.scale;
+  const numbers = placeNumbers(candidates);
   let best = null;
   (candidates ?? []).forEach(([px, py, yaw], i) => {
     const [dx, dy] = [x - px, y - py];
     const along = dx * Math.cos(yaw) + dy * Math.sin(yaw) - MIDDLE_M;
     const aside = dy * Math.cos(yaw) - dx * Math.sin(yaw);
     if (Math.abs(along) > MIDDLE_M + TRUCK.rear + grow || Math.abs(aside) > TRUCK.half + grow) return;
-    const d = Math.hypot(along, aside);
+    const d = Math.hypot(x - numbers[i][0], y - numbers[i][1]);
     if (best === null || d < best.d) best = { i, d };
   });
   return best ? best.i : null;
@@ -81,7 +106,7 @@ const LOOK_TEXT = {
   ambiguous: "가까이에 비슷하게 맞는 자리가 또 있습니다",
   bound: "찾아본 범위 끝에서 맞아 믿을 수 없습니다",
   moved: "맞추는 동안 차가 움직였습니다",
-  not_chosen: "앞에서 고르지 않은 자리에만 맞습니다",
+  not_chosen: "차가 있지 않다고 한 자리에만 맞습니다",
 };
 const SHOW_HINT = "지도에서 차가 있는 자리(차 한가운데)를 누른 채 차 앞쪽으로 끌어 주세요";
 export const lookText = (look) => LOOK_TEXT[look?.status === "refused" ? look.reason : look?.status] ?? "스캔이 지도와 맞지 않습니다";
@@ -92,6 +117,9 @@ function placeWords(g, { noneRight, askedGo }) {
   const loc = g.localize ?? null;
   const look = loc?.look ?? null;
   const place = g.place ?? null;
+  if (place && !place.choose && look?.place_id !== place.place_id) {
+    return { top: "알려준 자리에서 위치를 맞추는 중입니다 · 차를 세워 두세요" };
+  }
   if (!mode) {
     if (loc?.status !== "accepted" || !look || !look.place_id || !Number.isFinite(look.moved_m)) return null;
     if (!look.held_shown) return { warning: "알려준 자리가 아닌 곳에서 위치가 잡혔습니다 · 지도에 그려진 차 자리가 맞는지 보세요" };
@@ -102,10 +130,7 @@ function placeWords(g, { noneRight, askedGo }) {
     if (place?.choose) return { top: "고른 자리로 위치를 맞추는 중입니다" };
     return { top: `${askedGo ? "아직 출발하지 않았습니다 · " : ""}지도에 맞는 자리가 ${n}곳입니다 · 차가 실제로 있는 자리를 누르세요` };
   }
-  if (place && !place.choose && look?.place_id !== place.place_id) {
-    return { top: "알려준 자리에서 위치를 맞추는 중입니다 · 차를 세워 두세요" };
-  }
-  if (loc.status === "accepted") return { top: SHOW_HINT }; // none of the drawn places is right
+  if (loc.status === "accepted") return { top: SHOW_HINT }; // the truck is not where it is drawn
   const where = place && look?.place_id === place.place_id ? "알려준 자리에서도 " : "";
   return { top: `${where}위치를 찾지 못했습니다(${lookText(look)}) · ${SHOW_HINT}` };
 }
@@ -132,6 +157,7 @@ export const REASON_TEXT = {
   place_ambiguous: "지도에 비슷한 자리가 또 있어 도착인지 확인하지 못했습니다 · 차가 선 자리를 직접 확인하세요",
   left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다",
   goto_watch_lost: "이 화면의 감시 신호가 끊겨 멈췄습니다",
+  place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 갈 곳을 다시 찍어 [이동]",
   goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다",
   goto_client_gone: "이동 클라이언트가 끊겨 넘기지 못했습니다 · 콘솔을 다시 시작하세요",
 };
@@ -149,7 +175,7 @@ const fmtM = (m) => (m >= 1 ? `${m.toFixed(2)} m` : `${Math.round(m * 100)} cm`)
 
 // The card: visible, the chip, the top line (why it stopped or cannot go), the lines, the buttons.
 // sent: the goal_id this page set (null: none); pick: the spot picked on the map ({xy, yaw}) or null.
-// noneRight: the operator said none of the drawn places is right; askedGo: [이동] pressed before the truck's place was.
+// noneRight: the operator said the truck is not where it is drawn; askedGo: [이동] pressed before the truck's place was.
 export function gotoCard(g, { hasLease = false, pick = null, sent = null, pending = false, noneRight = false, askedGo = false } = {}) {
   if (!g) return { visible: false };
   const goal = g.goal ?? null;
@@ -189,8 +215,11 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
       lines.push(pick ? "찍은 곳으로 갈 수 있으면 [이동]" : "지도에서 갈 곳을 누르세요 · 끌면 도착 방향");
     }
     // undecided: the press is taken and answered with what is missing
-    buttons.push({ kind: "go", label: "이동", enabled: Boolean((g.ready || mode === "choose") && pick && hasLease && !pending) });
-    if (mode === "choose") buttons.push({ kind: "none-right", label: "표시된 곳에 없음", enabled: Boolean(hasLease && !pending) });
+    buttons.push({ kind: "go", label: "이동", enabled: Boolean(((g.ready && mode !== "show") || mode === "choose") && pick && hasLease && !pending) });
+    if (placeDeniable(g)) {
+      const [say, back] = loc.candidates?.length > 1 ? ["표시된 곳에 없음", "표시된 자리 다시 보기"] : ["차 위치 다시 알려주기", "잡힌 위치 그대로"];
+      buttons.push({ kind: "none-right", label: noneRight ? back : say, enabled: Boolean(hasLease && !pending) });
+    }
     if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
     if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
     return { visible: true, chip, top, lines, buttons, warning };

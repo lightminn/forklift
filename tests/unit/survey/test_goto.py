@@ -368,3 +368,31 @@ def test_a_place_shown_where_the_truck_is_not_holds_nothing():
     assert got.result is None and got.seed is None
     assert goto.seeds_round(dmap, np.zeros((3, 2)), (0.0, 0.0, 0.0)) == []
     assert goto.seeds_round(dmap, _matcher(dmap).look_points(_look_from(dmap, (1.0, 0.3, 0.4))), (90.0, 0.0, 0.0)) == []
+
+
+def test_round_a_shown_place_the_best_fit_is_held_and_a_rival_fits_as_well(monkeypatch):
+    from types import SimpleNamespace
+
+    from forklift_core.survey.standing_match import LookMatch
+
+    fits = {0.0: ("accepted", 0.70), 1.0: ("accepted", 1.0), 2.0: ("accepted", 0.95), 3.0: ("refused", 1.0)}
+    m = SimpleNamespace(driven_at_accept=2.0, look_points=lambda scans: None, look=lambda p, scans, d, commit: LookMatch(
+        fits[p[0]][0], "ok", p, (0.0, 0.0, 0.0), {"inlier_fraction": fits[p[0]][1]}))
+    monkeypatch.setattr(goto, "seeds_round", lambda *a: [(x, 0.0, 0.0) for x in fits])
+    def rear(*no):
+        got = goto.localize_shown(m, None, (0.0, 0.0, 0.0), scans=[], driven_m=5.0, barred=lambda p: p[0] in no)
+        assert got.result.driven_m == 5.0
+        return got.result.rear[0], [q[0] for q in got.rivals]
+
+    assert rear() == (1.0, [2.0])
+    assert rear(1.0) == (2.0, [])  # a place the operator denied gives way to another that fits
+    assert rear(1.0, 2.0) == (0.0, [])
+    assert rear(0.0, 1.0, 2.0) == (1.0, [2.0])  # nothing else fits there: the caller says so
+
+
+def test_a_barred_place_is_tried_and_neither_held_nor_a_rival():
+    dmap, truth = room(wall_at=(2.5, 3.0, 1.0, 1.6)), (1.0, 0.3, 0.4)
+    m, scans = _matcher(dmap), _look_from(dmap, truth)
+    got = goto.localize(m, [("a", truth)], scans=scans, driven_m=0.0, commit=False, barred=lambda p: True)
+    assert got.result is None and got.tried[0][1].status == "accepted"
+    assert goto.localize(m, [("a", truth)], scans=scans, driven_m=0.0, commit=False, barred=lambda p: False).seed == "a"

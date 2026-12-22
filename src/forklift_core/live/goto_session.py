@@ -137,12 +137,19 @@ class GotoSession:
             return False
         if arbiter is not None and not self.child_here(arbiter):
             return False  # the goto client gone: nobody would take the truck (Codex BC r2 P1-9)
-        if self.undecided():
-            return False  # the look fits more than one place: the operator says which (plan D8)
+        if self.undecided() or self.place is not None:
+            return False  # the look fits more than one place, or the operator's word on it is not worked in yet (D8)
         return bool((g.confirmed and g.confirmed_pose == s["pose"]) or not s.get("confirm"))
 
     def undecided(self) -> bool:
         return bool((self.localize or {}).get("candidates"))
+
+    def disputed(self) -> bool:
+        """The client found the truck away from where the operator showed it: their word is taken again."""
+        loc = self.localize or {}
+        look = loc.get("look") or {}
+        return (loc.get("status") == "accepted" and look.get("status") == "accepted"
+                and look.get("place_id") is not None and not look["held_shown"])
 
     def child_here(self, arbiter) -> bool:
         return (self.child is not None and self.child in arbiter.clients
@@ -191,6 +198,8 @@ class GotoSession:
             return "goal_id_used", {}
         if self.undecided():
             return "place_undecided", {}
+        if self.place is not None:
+            return "place_pending", {}
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn,
                          stops_at_set=arbiter.stops, watch_mono=now_mono)
@@ -199,8 +208,9 @@ class GotoSession:
         return None, {"goto": self.view()}
 
     def _place(self, msg, now_mono, arbiter):
-        """The operator shows where the truck stands: a place of their own while the client has not found it (or none of
-        the places it named is right), or -- ``choose`` -- one of those places."""
+        """The operator shows where the truck stands: a place of their own while the client has not found it (or found
+        it elsewhere than they showed, or none of the places it named is right: ``denies`` -- it is not where the
+        client says now), or -- ``choose`` -- one of those places."""
         pid, pose = msg.get("place_id"), _pose(msg.get("pose"))
         if not (isinstance(pid, str) and 0 < len(pid) <= 64) or pid in self.used_ids or pose is None:
             return "invalid", {}
@@ -213,11 +223,14 @@ class GotoSession:
                               and abs(math.remainder(pose[2] - c[2], 2 * math.pi)) <= CHOICE_RAD
                               for c in loc.get("candidates") or ()):
             return "stale_place", {}
-        if not choose and loc.get("status") == "accepted" and not self.undecided():
+        known = loc.get("status") == "accepted"
+        if not choose and known and not self.undecided() and not self.disputed():
             return "place_known", {}
         self.used_ids.add(pid)
-        self.place = {"place_id": pid, "pose": pose, "choose": choose}
-        self.snap = None  # planned from where the truck was thought to be: the client plans it again
+        self.place = {"place_id": pid, "pose": pose, "choose": choose, "denies": known and not choose}
+        if self.goal is not None:
+            # asked for from where the truck was thought to be: [이동] again, so no press on the map starts the truck
+            self._end(now_mono, "stopped", "place_changed")
         self.events.append({"t": now_mono, "event": "place", **self.place})
         return None, {"goto": self.view()}
 
@@ -336,5 +349,6 @@ class GotoSession:
                                                  "confirmed": g.confirmed, "handed": g.handed},
                 "wheels_ok": bool(self.wheels_ok()),
                 "ready": child and self.localize is not None and self.localize.get("status") == "accepted"
-                and self.localize.get("in_zone") is True and bool(self.wheels_ok()) and not self.undecided(),
+                and self.localize.get("in_zone") is True and bool(self.wheels_ok()) and not self.undecided()
+                and self.place is None,
                 "handoff_ok": self.handoff_ok(None, arbiter)}

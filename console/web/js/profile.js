@@ -412,6 +412,7 @@ export const REJECT = {
   goto_handoff: "차를 이동 클라이언트에 넘기는 중입니다 · 되찾으려면 STOP",
   no_goto_client: "이동 클라이언트가 연결돼 있지 않습니다 · 콘솔을 다시 시작하세요",
   place_known: "차 위치가 이미 잡혔습니다",
+  place_pending: "알려준 자리에서 위치를 맞추는 중입니다 · 끝나면 다시 [이동]",
   place_undecided: "먼저 지도에서 차가 실제로 있는 자리를 누르세요",
   stale_place: "지도에 맞는 자리가 바뀌었습니다 · 새로 표시된 자리를 누르세요",
   goto_running: "자동 이동 중입니다 · 새 목표는 멈춘 뒤에",

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, placeMode, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
+import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, placeMode, placeNumbers, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -288,13 +288,39 @@ test("two places: [이동] asks for the truck's place first, each place is drawn
   assert.deepEqual(gotoDrawing(lost({}, { place }), null, { shown: [3, 3, 0] }).shown, [3, 3, 0]);
 });
 
+test("found away from the shown place: the operator can show it again, and take that back", () => {
+  const g = view({ place: null, localize: { ...LOC, candidates: [], look: { status: "accepted", place_id: "p1", held_shown: false, moved_m: 3.9 } } });
+  const pick = { xy: [3, 1], yaw: null };
+  const c = gotoCard(g, { hasLease: true, pick });
+  assert.equal(placeMode(g), null); // a press still picks where to go
+  assert.match(c.warning, /알려준 자리가 아닌 곳/);
+  assert.deepEqual(c.buttons.map((b) => [b.kind, b.label, b.enabled]), [["go", "이동", true], ["none-right", "차 위치 다시 알려주기", true]]);
+  const again = gotoCard(g, { hasLease: true, pick, noneRight: true });
+  assert.equal(placeMode(g, { noneRight: true }), "show");
+  assert.match(again.top, /차 앞쪽으로 끌어/);
+  assert.deepEqual(again.buttons.map((b) => [b.kind, b.label, b.enabled]), [["go", "이동", false], ["none-right", "잡힌 위치 그대로", true]]);
+  // sent, and the client looks: said so, also once it dropped the place it had
+  const place = { place_id: "p2", pose: [1, 2, 0], choose: false };
+  assert.match(gotoCard({ ...g, place }, { noneRight: true }).top, /위치를 맞추는 중/);
+  assert.match(gotoCard({ ...g, place, ready: false, localize: { ...g.localize, status: "none", pose: null } }).top, /위치를 맞추는 중/);
+  assert.equal(gotoCard(two(), { hasLease: true, noneRight: true }).buttons[1].label, "표시된 자리 다시 보기");
+});
+
 test("a press on a drawn place's outline chooses it", () => {
   const v = { fitted: true, scale: 50, cx: 0, cy: 2 };
   const at = (x, y) => ({ x: 200 + 50 * x, y: 150 - 50 * (y - 2) });
   assert.equal(candidateHit(v, 400, 300, TWO, at(1.2, 4.3)), 1); // its front corner
   assert.equal(candidateHit(v, 400, 300, TWO, at(-0.3, 0.1)), 0); // a finger's width behind
   assert.equal(candidateHit(v, 400, 300, TWO, at(0, 2)), null);
-  assert.equal(candidateHit(v, 400, 300, [[0, 0, 0], [0.9, 0, 0]], at(1.4, 0)), 1); // both under it: the nearer middle
+  assert.equal(candidateHit(v, 400, 300, [[0, 0, 0], [0.9, 0, 0]], at(1.4, 0)), 1); // both under it: the nearer number
+  assert.equal(candidateHit(v, 400, 300, [[0, 0, 0], [0.4, 0, 0]], at(1.3, 0)), 1); // on the second's number
+  const facing = [[0, 0, 0], [1.12, 0, Math.PI]]; // one outline, two headings: the numbers are apart
+  assert.deepEqual([candidateHit(v, 400, 300, facing, at(0.9, 0)), candidateHit(v, 400, 300, facing, at(0.22, 0))], [0, 1]);
+  const nose = [[0, 0, 0], [1.8, 0, Math.PI]]; // nose to nose: the second's number moves off the first's
+  assert.deepEqual(placeNumbers(nose).map((p) => p.map((q) => Math.round(q * 100) / 100)), [[0.9, 0], [1.6, 0]]);
+  assert.deepEqual([candidateHit(v, 400, 300, nose, at(0.9, 0)), candidateHit(v, 400, 300, nose, at(1.6, 0))], [0, 1]);
+  const three = [[0, 0, 0], [0.2, 0, 0], [1.3, 0, Math.PI]];
+  placeNumbers(three).forEach(([x, y], i) => assert.equal(candidateHit(v, 400, 300, three, at(x, y)), i)); // each its own
   assert.equal(candidateHit({ fitted: false }, 400, 300, TWO, at(0, 0)), null);
 });
 
@@ -336,6 +362,9 @@ test("the press on the map: a drag sends the truck's place, a press on a drawn o
     await press(at(0.1, 4), at(0.1, 4));
     assert.deepEqual([sent[1][0], sent[1][1].pose, sent[1][1].choose], ["goto_place", TWO[1], true]);
     // none of them: a drag shows the truck's own place
+    click("none-right");
+    click("none-right"); // taken back: the places are drawn and chosen from again
+    assert.equal(b.drawing().candidates.length, 2);
     click("none-right");
     await press(at(0, 4), at(1, 4));
     assert.equal(sent[2][1].choose, false);

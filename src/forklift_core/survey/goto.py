@@ -291,20 +291,24 @@ def fits_at(res) -> tuple | None:
     return None
 
 
-def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> Localized:
+def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True, barred=None) -> Localized:
     """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
     the rear axle); the first accepted is committed and named, and the others are tried too: one that fits somewhere
     else (``fits_at``) is a rival (Codex impl r2 P1-1: two alike places both held, and the first was taken for the
     truth). None held:
     nothing committed -- the operator places the truck on the map (or moves it to the start) and it is tried again.
-    ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8)."""
+    ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8).
+    ``barred(rear)``: a place the operator said the truck is not at; tried, never held nor a rival."""
     tried, held, fits, rivals = [], None, [], []
     for name, pose in seeds:
         res = matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False)
         tried.append((name, res))
+        at = fits_at(res)
+        if at is None or (barred is not None and barred(at)):
+            continue
         if held is None and res.status == "accepted":
             held = (name, res)
-        elif (at := fits_at(res)) is not None:
+        else:
             fits.append(at)
     if held is None:
         return Localized(None, None, tried)
@@ -322,6 +326,7 @@ SHOWN_STEP_M, SHOWN_STEP_RAD = 0.10, math.radians(2.0)  # the matcher draws in f
 SHOWN_SEEDS = 4  # the matcher takes this many of the best places
 SHOWN_POINTS = 300  # of the look's points, enough to rank the places
 SHOWN_SHARE = 0.6  # a place scoring under this share of the best is no candidate
+SHOWN_AS_GOOD = 0.9  # an accepted match with this share of the best one's inliers fits as well
 SHOWN_PATH_M = 1.0  # the matcher's bound round a seed, as after this much path: 0.25 m, 4 deg
 
 
@@ -361,14 +366,26 @@ def seeds_round(dmap: DriveMap, points, shown: tuple) -> list:
     return out
 
 
-def localize_shown(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: float) -> Localized:
+def localize_shown(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: float, barred=None) -> Localized:
     """``localize`` round the place the operator showed; nothing committed. The matcher's bound is taken round each
-    seed, not over the path driven since the last accepted look: the operator's word replaces that belief."""
-    seeds = [("shown", p) for p in seeds_round(dmap, matcher.look_points(scans), shown)]
-    got = localize(matcher, seeds, scans=scans, driven_m=matcher.driven_at_accept + SHOWN_PATH_M, commit=False)
-    if got.result is not None:
-        got.result = replace(got.result, driven_m=float(driven_m))
-    return got
+    seed, not over the path driven since the last accepted look: the operator's word replaces that belief. The seeds
+    lie all round the truck, so of the accepted matches the one most points fit is held, and a rival is another that
+    fits about as well (SHOWN_AS_GOOD): one that slid along a wall fits a part of the points, and would draw a second
+    truck 0.4 m beside the first for the operator to choose from. ``barred(rear)``: a place the operator said the
+    truck is not at gives way to any other that fits; alone it is held, for the caller to say so."""
+    tried = [("shown", matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False))
+             for p in seeds_round(dmap, matcher.look_points(scans), shown)]
+    held = sorted((r for _name, r in tried if r.status == "accepted"), key=lambda r: -r.stats["inlier_fraction"])
+    if not held:
+        return Localized(None, None, tried)
+    if barred is not None:
+        held = [r for r in held if not barred(r.rear)] or held
+    best, rivals = held[0], []
+    for r in held[1:]:
+        if (r.stats["inlier_fraction"] >= SHOWN_AS_GOOD * best.stats["inlier_fraction"]
+                and not any(same_place(r.rear, p) for p in [best.rear, *rivals])):
+            rivals.append(tuple(float(v) for v in r.rear))
+    return Localized("shown", replace(best, driven_m=float(driven_m)), tried, rivals)
 
 
 def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:
