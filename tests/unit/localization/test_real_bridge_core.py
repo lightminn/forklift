@@ -451,6 +451,44 @@ def test_a_retry_that_does_not_stop_is_a_fault_and_a_cancel_voids_a_loading_seed
     assert not core.closed and len(io.started) == 2
 
 
+def loading_seed(deadline_ms=20_000):
+    io, core = ready_core()
+    core.on_frame(rl.Seed(5, 2, B, (0.0, 0.0, 0.0), 1, io.ns + deadline_ms * MS))
+    core.on_instance_ready(2)
+    return io, core
+
+
+def test_a_cancel_that_came_while_the_instance_was_stopped_is_taken_before_the_next_one_starts():
+    """Codex: stopping takes up to a few seconds; a cancel read only after another start waits for two stops."""
+    io, core = loading_seed()
+    io.ns += int((LOAD_S + 0.1) * 1e9)
+    core.tick()
+    assert io.stopped == [1, 2] and len(io.started) == 2
+    core.on_frame(rl.Cancel(5, "deadline"))  # the socket is read before the next tick
+    assert io.states()[-1] == (5, "void") and io.stopped == [1, 2]
+    core.tick()
+    assert len(io.started) == 2 and not core.closed
+
+
+def test_a_deadline_passed_while_the_instance_was_stopped_starts_no_other():
+    io, core = loading_seed(deadline_ms=4_000)
+    io.ns += int((LOAD_S + 0.1) * 1e9)
+    core.tick()
+    io.ns += 1_000 * MS
+    core.tick()
+    assert len(io.started) == 2 and core.cur["phase"] == "expired" and not core.closed
+    core.on_frame(rl.Cancel(5, "deadline"))
+    assert io.states()[-1] == (5, "void")
+
+
+def test_a_seed_between_the_two_loads_is_a_protocol_fault():
+    io, core = loading_seed()
+    io.ns += int((LOAD_S + 0.1) * 1e9)
+    core.tick()
+    core.on_frame(rl.Seed(6, 3, A, (0.0, 0.0, 0.0), 1, io.ns + 20_000 * MS))
+    assert core.closed
+
+
 def test_no_load_is_tried_again_past_the_deadline():
     io, core = started(deadline_ms=2_000)
     core.on_instance_ready(1)

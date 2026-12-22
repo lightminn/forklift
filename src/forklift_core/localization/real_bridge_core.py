@@ -249,7 +249,8 @@ class BridgeCore:
         if self.session is None:
             return self.fault("protocol: a frame before hello")
         if isinstance(obj, rl.Seed):
-            if self.cur is not None and self.cur["phase"] in ("starting", "loading", "bootstrap", "expired", "failed"):
+            if self.cur is not None and self.cur["phase"] in ("starting", "loading", "stopped", "bootstrap",
+                                                                "expired", "failed"):
                 # a start check still running or past its deadline with no end state: the executor ends it first
                 # (a cancel to void, or its own deadline fault)
                 return self.fault("protocol: a seed while another start has no end state")
@@ -273,7 +274,8 @@ class BridgeCore:
     def _begin(self, ident: int, kind: str, pose, deadline_ns: int) -> None:
         self.k += 1
         self.cur = {"id": int(ident), "kind": kind, "phase": "starting", "pose": tuple(pose),
-                    "deadline_ns": int(deadline_ns), "sent": 0, "loads": 1, "active_ns": None, "map": None,
+                    "deadline_ns": int(deadline_ns), "sent": 0, "loads": 1, "active_ns": None,
+                    "stopped_k": None, "map": None,
                     "fractions": [], "poses": []}
         self._state(ident, "seeding")
         self.io.start_instance(self.k, tuple(pose))
@@ -292,18 +294,24 @@ class BridgeCore:
         if cur["loads"] >= LOADS:
             return self.fault(why)
         self.failures.append({"id": cur["id"], "k": self.k, "why": why})
-        if not self._stop():
+        if self._stop():
+            cur["phase"] = "stopped"  # the next one on the next tick: a cancel that came meanwhile is read first
+
+    def _load_again(self) -> None:
+        cur = self.cur
+        if self._expired(cur):
             return
         self.k += 1
         cur.update(phase="starting", loads=cur["loads"] + 1)
         self.io.start_instance(self.k, cur["pose"])
 
     def _stop(self) -> bool:
-        """Stop the current instance (if any); a stop that did not complete is a fault."""
-        if self.k and self.cur is not None:
+        """Stop the current instance (if any still runs); a stop that did not complete is a fault."""
+        if self.k and self.cur is not None and self.cur["stopped_k"] != self.k:
             if not self.io.stop_instance(self.k):
                 self.fault(f"instance {self.k} could not be stopped and reaped")
                 return False
+            self.cur["stopped_k"] = self.k
         return True
 
     def _scan(self, rs: rl.RealScan) -> None:
@@ -395,6 +403,8 @@ class BridgeCore:
         cur = self.cur
         if cur is not None and cur["phase"] == "loading":
             return self._loading()
+        if cur is not None and cur["phase"] == "stopped":
+            return self._load_again()
         aw = self.awaited
         if aw is None:
             return

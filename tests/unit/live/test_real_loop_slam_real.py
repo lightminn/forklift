@@ -378,6 +378,18 @@ def test_a_ready_that_says_the_map_differs_goes_on_with_a_warning(reason):
     assert [w["detail"] for w in rows] == ([] if reason is None else [reason])
 
 
+def test_the_session_starts_own_map_warning_comes_with_the_confirmation():
+    r = rig()
+    gen = open_generation(r)
+    src = seeding(r)
+    src.start_reason = "slam_map_differs: the loaded map shows 0.901 of the survey's occupied cells"
+    stand(r)
+    ask(r, "relocalize_confirm", generation=gen)
+    run_until(r, lambda rec: status(r)["state"] != "waiting", 100)
+    assert status(r)["state"] == "confirmed", status(r)
+    assert [w["detail"] for w in r.loop.warnings if w["kind"] == "slam_map_differs"] == [src.start_reason]
+
+
 def test_the_latch_blocks_the_three_start_boundaries_with_the_slam_bypass_off():
     r = rig()
     _not_localized(r)

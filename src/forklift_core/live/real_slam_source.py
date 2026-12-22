@@ -245,6 +245,7 @@ class RealSlamSource:
         self._next_id = 2
         # the session's start, in progress from now on (its acceptance and deadline at the first poll, when it goes)
         self.target: dict | None = self._target(1, "start", self.start_pose, None, None)
+        self.start_reason: str | None = None  # what the bridge said with the session start's ready
         self.seeds: dict = {}  # epoch -> (kind, reason): seed_state's answers
         self._ended: set = set()  # ids of seeds cancelled or voided: their late frames are counted, never taken
         self._discarded: set = set()  # (scan_id, stamp_s) of scans in flight dropped with a void
@@ -830,6 +831,8 @@ class RealSlamSource:
         t["state"] = st.kind  # ready / not_localized
         if t["kind"] == "seed":
             self.seeds[t["epoch"]] = (st.kind, st.reason)
+        elif st.kind == "ready":
+            self.start_reason = st.reason  # a warning of the bridge's (its loaded map differs), or None
 
     # --- the seed's inputs -------------------------------------------------------------------------------------------
     def _input_broken(self, t) -> str | None:
