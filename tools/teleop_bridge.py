@@ -650,6 +650,8 @@ class Bridge:
         if strict != self.goto_strict:
             self.goto_strict = strict
             self.core.strict = strict
+            if getattr(self.core, "mt", None) is not None:
+                self.core.mt.goto = strict
             self.core.limit_mps = min(self.overspeed_mps, self.strict_overspeed_mps) if strict else self.overspeed_mps
             lim = self.strict_limits if strict else self.limits
             self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
@@ -1199,7 +1201,7 @@ class Bridge:
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
         notes += self.start_notes
-        if self.explore_unseen_shown:
+        if self.explore_unseen_shown or (self.goto_strict and getattr(self.scan_permit, "unseen_shown", False)):
             notes.append(EXPLORE_UNSEEN_NOTE)
         elif self.survey_by_hand:
             notes.append(HAND_SURVEY_NOTE)
@@ -1890,6 +1892,7 @@ def start_goto_child(args, port: int, token: str, record):
 
     out = (Path(args.record).resolve().parent if args.record else Path.cwd()) / "goto_drive.json"
     argv = [sys.executable, str(GOTO_DRIVE), "--port", str(int(port)), "--drive-map", str(args.drive_map),
+            "--here", str(Path(args.drive_map).resolve().parent / "goto_here.json"),
             "--report", str(out), "--vehicle", str(VEHICLE_YAML)]
     child = subprocess.Popen(argv, env={**os.environ, "FORKLIFT_GOTO_TOKEN": token}, stdin=subprocess.DEVNULL)
     if record is not None:

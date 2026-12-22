@@ -13,6 +13,7 @@
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep   (laptop, ws1 reachable, any day before)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh run    (laptop, the Jetson on and the truck idle)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh mock   (as run, only its last step: the mock operating run)
+#   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh close  (as run, only the plan of a start 25 cm before the pallet)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh collect <stamp>   (the results of a run whose wait ended)
 # prep copies the record from ws1 to $HW_OUT/cost_inputs/ with its sha256 list. run: from the main checkout at
 # origin/main without tracked edits (tools/hwday/sync_main.sh first); the preflight (docker, the arm64 image's ID, the
@@ -52,6 +53,7 @@ SOURCES=(tools/insert_depth_bench.py tools/slam_cost_table.py tools/slam_remap_d
          ros2/src/forklift_ros/forklift_ros/real_slam_bridge.py src/forklift_core/localization/lifecycle_drive.py
          tests/integration/mock_day/copy_day.sh
          tests/integration/mock_day/logins.py deploy/slurm/mock_ops.sbatch
+         src/forklift_core/planning/plan_worker.py src/forklift_core/planning/pallet_mission.py
          tools/hwday/permit_install_bench.py tools/hwday/plan_time_bench.py tools/bridge_scan.py tools/teleop_bridge.py
          src/forklift_core/safety/teleop_drive.py src/forklift_core/control/drive_permission.py
          config/real/obstacle_layer_real.yaml config/real/vehicle.yaml)
@@ -70,8 +72,8 @@ case "${1:-}" in
     (cd "$IN" && sha256sum "${FILES[@]}" > SHA256SUMS)
     echo "prepared $IN"; cat "$IN/SHA256SUMS"; exit 0 ;;
   run|collect) STEPS=all ;;
-  mock) STEPS=mock ;;
-  *) echo "usage: HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep|run|mock|collect <stamp>"; exit 2 ;;
+  mock|close) STEPS=$1 ;;
+  *) echo "usage: HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep|run|mock|close|collect <stamp>"; exit 2 ;;
 esac
 
 # the hub's state as one word -- manual, bench, active, inactive, failed -- or nothing when it cannot be read
@@ -93,21 +95,24 @@ collect() {
     set +o pipefail; echo "COPY BACK of $stamp failed" | tee -a "$log"; return 1
   fi
   set +o pipefail
-  for f in $(echo "$st" | grep -q '^steps mock$' || echo bench.json table.json); do
+  for f in $(echo "$st" | grep -q '^steps ' || echo bench.json table.json); do
     /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/$f" 2>/dev/null \
       || { echo "RESULT $f missing or broken" | tee -a "$log"; return 1; }
   done
   [[ -s "$RUN/table.txt" ]] && tee -a "$log" < "$RUN/table.txt"
   [[ -s "$RUN/permit_install.txt" ]] && tee -a "$log" < "$RUN/permit_install.txt"
   # a run from before the step has none; a failed step is in JOB_EXIT (Codex r1 P3)
-  echo "$st" | grep -q '^steps mock$' || /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/permit_install.json" 2>/dev/null \
+  echo "$st" | grep -q '^steps ' || /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/permit_install.json" 2>/dev/null \
     || echo "permit_install.json missing or broken (no teleop permit numbers)" | tee -a "$log"
   [[ -s "$RUN/plan_time.txt" ]] && tee -a "$log" < "$RUN/plan_time.txt"
   echo "$st" | grep -q '^steps mock$' || /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/plan_time.json" 2>/dev/null \
     || echo "plan_time.json missing or broken (no plan times)" | tee -a "$log"
+  if echo "$st" | grep -q '^steps close$' && ! /home/light/anaconda3/bin/python -c 'import json,sys; rows = json.load(open(sys.argv[1]))["rows"]; sys.exit(not rows or not all(type(r.get("s")) in (int, float) and 0 <= r["s"] < 1e9 for r in rows))' "$RUN/plan_time.json" 2>/dev/null; then
+    echo "plan_time.json missing or broken: nothing was measured (its text: $RUN/plan_time.txt)" | tee -a "$log"; return 1
+  fi
   [[ -s "$RUN/mock_timing.txt" ]] && grep '^SLAM start' "$RUN/mock_timing.txt" | tee -a "$log"
   [[ -s "$RUN/loop_ticks.txt" ]] && tee -a "$log" < "$RUN/loop_ticks.txt"
-  /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/loop_ticks.json" 2>/dev/null \
+  echo "$st" | grep -q '^steps close$' || /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/loop_ticks.json" 2>/dev/null \
     || { echo "loop_ticks.json missing or broken (no loop timing; $RUN/mock_timing.txt, mock_timing.log)" | tee -a "$log"; no_ticks=1; }
   if echo "$st" | grep -q '^hub_after ' && ! echo "$st" | grep -q '^hub_after ok'; then
     echo "THE HUB DID NOT COME BACK: $(echo "$st" | grep '^hub_after ')" | tee -a "$log"; return 1
@@ -281,6 +286,15 @@ done
 PYTHONPATH=src .venv/bin/python tools/slam_cost_table.py "$O"/r1_w0.5 "$O"/r2_w0.8 "$O"/r3_w0.8 "$O"/r4_w0.5 \
   --inputs ~/ccost/in --reference tools/hwday/compute_cost_ws1_reference.json --json "$O/table.json" \
   > "$O/table.txt" 2>&1 || { echo "STEP_FAIL table" >> "$ST"; rc=1; }
+fi
+if [ "${STEPS:-all}" = close ]; then
+envrec plan_close_before
+echo "step plan_close" >> "$ST"
+PYTHONPATH=src OPENBLAS_NUM_THREADS=1 .venv/bin/python tools/hwday/plan_time_bench.py --places close \
+  --json "$O/plan_time.json" > "$O/plan_time.txt" 2>&1 || { echo "STEP_FAIL plan_close" >> "$ST"; rc=1; }
+envrec plan_close_after
+RC=$rc
+exit $rc
 fi
 envrec mock_ops_before
 echo "step mock_ops" >> "$ST"  # the last: whatever it does, the results above are there

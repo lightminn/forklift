@@ -18,6 +18,7 @@ STEER_STOP_RAD = math.radians(6.0)
 STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle within this of the one sent is settled
 TURN_SHARE = 0.9  # of the scan placement's yaw rate the client's turns stay under (plan D6)
 Q_MAX_RAD = math.radians(30.0)  # the motor angle asked at most: the mechanism ends at +-30.3 deg
+MIN_ROLL_MPS = 0.09  # a command to move is never slower: at 0.04-0.06 the truck stuck (goto_run3, 5); 0.09 arrived (run 6)
 PLAN_SHARE = 0.84  # the plan's share of the sure-reach curvature; the tracker keeps the rest (PR-A, Codex A r3)
 
 
@@ -40,6 +41,13 @@ class SteerSettle:
             self.settled = self.settled or as_is or off <= STEER_REACHED_RAD
         self.going = self.settled and (as_is or off <= (STEER_STOP_RAD if self.going else STEER_DRIVE_RAD))
         return self.going
+
+
+def rolling(speed_ratio: float, full_mps: float) -> float:
+    """The driver's speed ratio (of ``full_mps``), no slower than the truck rolls; a zero stays a zero."""
+    if speed_ratio == 0.0 or full_mps <= 0:
+        return speed_ratio
+    return math.copysign(min(1.0, max(abs(speed_ratio), MIN_ROLL_MPS / full_mps)), speed_ratio)
 
 
 def motor_angle(state) -> float | None:
@@ -135,7 +143,7 @@ class LinkDrive:
         self.q_sent, ratio = motor_command(self.steer, self.push, self.steering, state, k, self.going, now)
         cap = turn_cap_mps(self.steer, self.steering, state.get("scan_turn"), k)
         full = float(limits.get("forward_mps", 0.5) if speed_ratio >= 0 else limits.get("reverse_mps", 0.25))
-        q, speed = motor_angle(state), speed_ratio
+        q, speed = motor_angle(state), rolling(speed_ratio, full)
         if cap is not None and full > 0:
             speed = math.copysign(min(abs(speed), cap / full), speed)  # turns slow down with the scan placement
         off = 0.0 if q is None else abs(q - self.q_sent)

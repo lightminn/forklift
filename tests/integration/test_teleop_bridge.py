@@ -810,14 +810,15 @@ def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_b
         return rtl.uncapped_teleop_limits(TeleopLimits(), cap)
 
     strict = {"on": True}
-    goto = SimpleNamespace(step=lambda now, arb: None, strict=lambda arb: strict["on"], events=[])
+    goto = SimpleNamespace(fix=None, step=lambda now, arb: None, strict=lambda arb: strict["on"], events=[])
     own, judging = rt_limits(1.016), rt_limits(0.3)
     arb = SimpleNamespace(config=ArbiterConfig(teleop_limits=own), drive=SimpleNamespace(limits=own))
-    br = SimpleNamespace(goto=goto, arbiter=arb, goto_strict=False, core=SimpleNamespace(strict=False, limit_mps=1.27),
+    br = SimpleNamespace(goto=goto, arbiter=arb, goto_strict=False, core=SimpleNamespace(strict=False, limit_mps=1.27,
+                                                                                   mt=SimpleNamespace(goto=False)),
                          overspeed_mps=1.27, strict_overspeed_mps=0.5, limits=own, strict_limits=judging,
-                         scan_permit=None, record=None, _goto_ev=0)
+                         scan_permit=None, record=None, _goto_ev=0, _fb_fix_sent=None)
     tb.Bridge._goto_step(br, 1_000_000_000)
-    assert br.core.strict and br.core.limit_mps == 0.5
+    assert br.core.strict and br.core.limit_mps == 0.5 and br.core.mt.goto
     # the command cap too: the obstacle checks run at it (Codex BC r2 P1-3; DEGRADE's 1.016 m/s stop arc, HIL)
     assert arb.config.teleop_limits is judging and arb.drive.limits is judging
     strict["on"] = False

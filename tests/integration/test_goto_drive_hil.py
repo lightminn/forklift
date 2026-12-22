@@ -513,7 +513,7 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
         assert d <= cfg.m0_m and dyaw <= cfg.theta0_rad, (lk, t, d, math.degrees(dyaw))
     fb = [rec["permit_fallback"] for rec in a["r"].recs if rec.get("permit_fallback")]
     released = len(a["releases"])
-    if goal == GOAL_TURNED:
+    if goal == GOAL_TURNED and cfg.unseen_blocks:
         # the final approach the never-seen band held (PR-D/E's xfail) goes through on the survey's FREE: cycles whose
         # applied speed the source snapshot would have held on "unknown", and the truck really moved that way
         assert released > 0, fb[-5:]

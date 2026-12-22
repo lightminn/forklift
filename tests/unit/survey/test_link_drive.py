@@ -138,3 +138,15 @@ def test_an_old_state_leaves_the_odometrys_wheel_where_it_was():
                                             wheel_count_left=0, wheel_count_right=0), odo)
         seen.append(math.degrees(odo.wheel))
     assert seen[2] == pytest.approx(seen[1]) and seen[3] == pytest.approx(seen[1])
+
+
+@pytest.mark.parametrize(("ratio", "mps"), [(0.02, 0.09), (-0.02, -0.09), (0.0, 0.0), (0.5, 0.25), (-1.0, -0.25)])
+def test_a_command_to_move_is_never_slower_than_the_truck_rolls(ratio, mps):
+    """Truck day 2026-12-22: at 0.042 m/s the wheels never turned (goto_run5)."""
+    d = drive()
+    d.seen(state(0.0))
+    d.command(state(0.0), ratio, 0.0, now=0.0)
+    there = state(math.degrees(d.q_sent))
+    d.seen(there)
+    speed, _ = d.command(there, ratio, 0.0, now=0.1)
+    assert speed * (LIMITS["forward_mps"] if ratio >= 0 else LIMITS["reverse_mps"]) == pytest.approx(mps)

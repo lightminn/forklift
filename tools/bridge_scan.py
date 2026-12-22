@@ -64,8 +64,10 @@ MOTION_GAP_S = 0.05
 # (a) counts lost at speed: above the 0.019 m/s the truck's records reach before a stand under duty (2026-12-21). At
 # this speed a stand of the longest age that keeps the fix (0.55 s) hides 16 mm
 STAND_SPEED_MPS = 0.03
-SHORT_ROLL_M = 0.008  # one wheel short of what the steering lets it roll: 0.9 deg of heading. The records' drives reach it
-# nowhere (survey, S8); the steering tests only where one wheel rolled by itself
+# one wheel short of what the steering lets it roll. On the truck one wheel starts before the other (the loose steering
+# link, the friction): 22 mm at most in the first real goto (2026-12-22). Up to this it widens the margins by its heading
+# (3.2 deg at 30 mm), past it the fix waits for the next look
+SHORT_ROLL_M = 0.030
 ANY_CURVATURE_INV_M = 1.0  # past the tightest turn (0.65 1/m), for a steering that is not read
 STAND_WATCH_S = 0.1  # how long after a stand the coming-back speed is still read (counts may come back in steps)
 REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
@@ -449,6 +451,8 @@ class ScanPermit:
         self._stand: list = [None, None]  # a wheel that stands or stood under duty: (s stood, s since it counts again)
         self._short = [0.0, 0.0]  # m each wheel rolled less than the other and the steering explain
         self._count_prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the STATE before, _count_step's
+        self._fast_us: list = [None, None]  # ... each wheel's last start or stop too fast for the axle
+        self._short_top = 0.0  # the most one wheel rolled past the other since the fix (its heading is that uncertain)
         self._counts_lost = False  # this STATE's: a wheel's counts stood, or came back, at speed
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
         self.fb_seen = None
@@ -589,7 +593,8 @@ class ScanPermit:
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
-            self._odom_run += 1
+            # a coast keeps the odometry's frame: what was seen in it stays (Codex truck r1 P1-1)
+            self._odom_run += bool(step.continuity_broken)
             self._new_layer()
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
         # both wheels trusted at both ends only -- the steering's validity does not enter it
@@ -727,7 +732,10 @@ class ScanPermit:
         if on:
             if getattr(self, "_policy_saved", None) is None:
                 self._policy_saved = (self.advisory_only, self.place_any_motion)
-            self.advisory_only, self.place_any_motion = False, False
+            # a goto that unseen cells do not hold places its scans at any speed and turn: a mark a few cm aside holds
+            # better than none, and five scans dropped in one turn stopped the truck (goto_run5, 2026-12-22)
+            self.advisory_only = False
+            self.place_any_motion = self.fb_cfg is not None and not self.fb_cfg.unseen_blocks
             self._new_layer()
         elif getattr(self, "_policy_saved", None) is not None:
             self.advisory_only, self.place_any_motion = self._policy_saved
@@ -792,7 +800,7 @@ class ScanPermit:
         prev, self._count_prev = self._count_prev, now
         dt = 0.0 if prev is None or prev[0] != s.boot_id else (now[1] - prev[1]) / 1e6
         if dt <= 0.0:
-            self._stand, self._short = [None, None], [0.0, 0.0]
+            self._stand, self._short, self._fast_us = [None, None], [0.0, 0.0], [None, None]
             return False
         dc = [wheel_count_delta(now[2][w], prev[2][w]) for w in (0, 1)]
         roll = [dc[w] * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w]
@@ -805,10 +813,17 @@ class ScanPermit:
                 least = min((1.0 + side * k * half) / (1.0 - side * k * half) for k in band)
                 other = roll[1 - w]
                 self._short[w] = max(0.0, self._short[w] + least * abs(other) - math.copysign(1.0, other) * roll[w])
+            self._short_top = max(self._short_top, *self._short)
             if max(self._short) > SHORT_ROLL_M:
                 lost, self._short = True, [0.0, 0.0]
         else:
             self._short = [0.0, 0.0]
+        if self.unseen_shown:
+            # only the survey's walls rest on the fix here, no FREE does. Both wheels breaking loose together after a
+            # stand look the same as counts gone (goto_run5 and 6, 2026-12-22: the walls off for a leg each), so a goto
+            # is judged by the distance one wheel falls short of the other alone
+            return lost
+        fast = [False, False]
         for w in (0, 1):
             was, self._speed[w] = self._speed[w], abs(roll[w]) / dt
             if w not in self.used_wheels:
@@ -816,12 +831,20 @@ class ScanPermit:
             elif dc[w] == 0 and (now[3][w] or prev[3][w]):
                 stood = (self._stand[w] or (0.0, None))[0] + dt
                 self._stand[w] = (stood, 0.0)
-                lost |= was > STAND_SPEED_MPS or stood > self.layer.permission.config.evidence_max_age_s
+                fast[w] = was > STAND_SPEED_MPS
+                lost |= stood > self.layer.permission.config.evidence_max_age_s
             elif self._stand[w] is not None:  # from a stand no wheel gains more than the axle can
                 stood, back = self._stand[w]
-                lost |= self._speed[w] > STAND_SPEED_MPS + min(was + self.wheel_accel * dt, self.wheel_accel * (back + dt))
+                fast[w] = (self._speed[w]
+                           > STAND_SPEED_MPS + min(was + self.wheel_accel * dt, self.wheel_accel * (back + dt)))
                 self._stand[w] = (stood, back + dt) if back + dt <= STAND_WATCH_S else None
-        return lost
+            if fast[w]:
+                self._fast_us[w] = now[1]
+        # one wheel alone breaking loose faster than the axle can is the truck's play (goto 2026-12-22): what it rolls
+        # past the other is summed above. Both at once is what this reading is for
+        both = all(self._fast_us[w] is not None and now[1] - self._fast_us[w] <= STAND_WATCH_S * 1e6
+                   for w in self.used_wheels)
+        return lost or (any(fast) and both)
 
     def _curvature_band(self, s) -> tuple[float, float]:
         """The curvatures the wheels may hold now: the loose link's band at the motor angle, or every one the truck has."""
@@ -866,6 +889,12 @@ class ScanPermit:
             return None
         stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
         standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
+        if not self.hold and self.unseen_shown:
+            # a goto starts and creeps at small duties: a wheel misses a count for a STATE now and then (2.5 mm of the
+            # other's roll at most, 2026-12-21/22), and a hold for each threw the scans away for 0.3 s, which zeroed the
+            # target a dozen times over 5.5 m. A dead encoder is the MT rule's there (teleop_parts: 29 mm of the other
+            # wheel, or both still under duty), which stops the drive.
+            return None
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
@@ -1005,7 +1034,7 @@ class ScanPermit:
         (an answer kept from one grid is never given for another)."""
         if self.fb_snap is not None and self.fb_on and self.fb_lease_ok():  # (a): the lease at the call itself
             return self.fb_snap, (("fb", self._fb_ver), float(self.fb_snap.stamp_s), self.generation)
-        snap = self._seen_only(self.snapshot) if self.explorer else self.snapshot
+        snap = self._seen_only(self.snapshot) if self.explorer or self.unseen_shown else self.snapshot
         return snap, (id(snap), float(snap.stamp_s), self.generation)
 
     def _answer(self, curvatures, direction, check_speed) -> tuple:
@@ -1016,7 +1045,7 @@ class ScanPermit:
         why = self.health()
         if why is not None:
             return (0.0, why), None
-        if self.explorer and not self.snapshot.scans_used:
+        if (self.explorer or self.unseen_shown) and not self.snapshot.scans_used:
             return (0.0, "no_scan_in_grid"), None  # every scan of it was too old when it was made: nothing seen
         snap, key = self._grid_for_answer()
         sub = self.fb_snap is not None and snap is self.fb_snap
@@ -1129,6 +1158,7 @@ class ScanPermit:
         self.fb_cfg, self.fb_map = cfg, dmap
         g = self.layer.grid.config
         self.fb_seen = SeenMemory(g.resolution_m, g.x_min_m, g.y_min_m, self.pose, path_m=cfg.memory_path_m)
+        self._keep_seen = self._keep_seen or not cfg.unseen_blocks
 
     def put_fix(self, fix: dict | None) -> None:
         """The goto client's newest look as a fix ({look_id, status, corr, restarts, driven_m, stamp_s}): an accepted
@@ -1142,6 +1172,7 @@ class ScanPermit:
             self.fb_corr = fix
             if float(fix["stamp_s"]) > self._fb_void_s:
                 self.fb_void = None
+            self._short, self._short_top = [0.0, 0.0], 0.0  # the look was taken standing: what came before is in it
         self._fb_step()  # this cycle's answers are the new fix's, never the last one's (Codex impl r1 P2-5)
 
     def _fb_free_off(self, w, fix) -> str | None:
@@ -1168,6 +1199,8 @@ class ScanPermit:
 
     def _fb_substitute(self) -> None:
         self.fb_snap = None
+        if self.unseen_shown:
+            return self._walls_step()
         c = self.fb_counts
         c["free"] = c["occupied"] = c["refused"] = 0
         if not self.fb_on or self.snapshot is None:
@@ -1183,7 +1216,9 @@ class ScanPermit:
                               self.pose)
         off = self._fb_free_off(w, fix)
         path = max(0.0, float(w["driven_m"]) - float(fix["driven_m"]))
-        sub = pf.substitute(self.snapshot, self.pose, *self.layer.footprints(False), self.fb_cfg, self.fb_map, t,
+        # a wheel that rolled past the other: real play or counts gone, the heading is that much less sure
+        cfg = replace(self.fb_cfg, theta0_rad=self.fb_cfg.theta0_rad + self._short_top / self.vehicle.track_m)
+        sub = pf.substitute(self.snapshot, self.pose, *self.layer.footprints(False), cfg, self.fb_map, t,
                             free_ok=off is None, path_m=path,
                             seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m))
         c["free"], c["occupied"], c["refused"], c["off"] = sub.free, sub.occupied, sub.refused, off
@@ -1209,6 +1244,43 @@ class ScanPermit:
         self._fb_occ_xy = {(round(self.snapshot.origin_x_m + (i + 0.5) * res, 3),
                             round(self.snapshot.origin_y_m + (j + 0.5) * res, 3)) for i, j, v in sub.cells
                            if v == 2}  # OCCUPIED
+
+    @property
+    def unseen_shown(self) -> bool:
+        """The goto client drives past what the LiDAR has not seen (lead 2026-12-22, a person beside it with STOP)."""
+        return self.fb_on and not self.fb_cfg.unseen_blocks
+
+    def _walls_step(self) -> None:
+        """This cycle's grid of a goto that unseen cells do not hold: the cells seen occupied and, while the look's fix
+        holds, the survey map's walls where the LiDAR sees nothing. Made anew with a new grid or another fix."""
+        c, snap = self.fb_counts, self.snapshot
+        c["free"] = c["refused"] = 0
+        fix, w = self.fb_corr, self.wheel_pose.view()
+        off = ("no_snapshot" if snap is None else "no_fix" if fix is None else "no_wheel" if w is None
+               else "encoder_restart" if w.get("restarts") != fix.get("restarts") else self._fb_free_off(w, fix))
+        c["off"] = off
+        key = (snap, None if off else fix["look_id"])
+        if self._fb_prev is not None and self._fb_prev[0][0] is snap and self._fb_prev[0][1] == key[1]:
+            self.fb_snap = self._fb_prev[1]
+            return
+        c["occupied"], self._fb_occ_xy, self._fb_prev = 0, set(), None
+        if snap is None:
+            return
+        view = self._seen_only(snap)
+        if off is None:
+            from forklift_core.survey import permit_fallback as pf
+
+            t = pf.map_from_layer(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])), self.pose)
+            walls = pf.map_walls(snap, self.pose, self.layer.footprints(False)[0], self.fb_map, t)
+            walls &= view.state != OCCUPIED
+            c["occupied"] = int(walls.sum())
+            if c["occupied"]:
+                view = replace(view, state=np.where(walls, OCCUPIED, view.state).astype(view.state.dtype))
+                self._fb_occ_xy = {(round(snap.origin_x_m + (i + 0.5) * snap.resolution_m, 3),
+                                    round(snap.origin_y_m + (j + 0.5) * snap.resolution_m, 3))
+                                   for i, j in np.argwhere(walls)}
+        self._fb_ver += 1
+        self.fb_snap, self._fb_prev = view, (key, view)
 
     def _fb_annotate(self, block):
         """A block on cells the survey made OCCUPIED says how many (``map_cells``): the goto client's reverse
@@ -1246,12 +1318,14 @@ class ScanPermit:
     def fallback_view(self) -> dict | None:
         """The state's and the record's (a) counts while the goto drives, else None. ``estimated``: the look bounds
         the margins rest on are not measured (the console says so)."""
-        return {**self.fb_counts, "estimated": self.fb_cfg.estimated} if self.fb_on else None
+        return ({**self.fb_counts, "estimated": self.fb_cfg.estimated, "unseen_blocks": self.fb_cfg.unseen_blocks}
+                if self.fb_on else None)
 
     def fallback_settings(self) -> dict | None:
         """The bounds in use with their sources, for the record (one row per goto)."""
         c = self.fb_cfg
-        return None if c is None else {"enabled": c.enabled, "band_m": c.band_m, "path_max_m": c.path_max_m,
+        return None if c is None else {"enabled": c.enabled, "unseen_blocks": c.unseen_blocks,
+                                       "band_m": c.band_m, "path_max_m": c.path_max_m,
                                        "memory_path_m": c.memory_path_m,
                                        "estimated": c.estimated, "bounds": c.bounds}
 
