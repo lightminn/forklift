@@ -1847,6 +1847,9 @@ async def tour_scenario(p: Probe, args):
 # the standing-look match's reference at the start T is given up after this many refused looks at the handover (the
 # third begins the reference there instead; Codex PR-4c r2 P2-5)
 T_REFERENCE_TRIES = 3
+EXPLORE_MATCH_RANGE_M = 14.0  # how far the survey's standing looks match (the map still marks to 8 m)
+HAND_LOOK_EVERY_M = 0.5  # the operator's drive to M3: a stand this far from the last matched one is matched too
+HAND_LOOK_TRIES = 3  # looks from one of those stands
 
 
 def leg_outcome(leg_end, off_m: float, best_m: float, *, blocked_retreat: bool = False) -> str:
@@ -2061,10 +2064,15 @@ async def explore_scenario(p: Probe, args):
     def matcher():
         if not matcher_:
             from forklift_core.survey.explore import ExploreConfig as _EC
-            from forklift_core.survey.standing_match import StandingMatcher
+            from forklift_core.survey.standing_match import (
+                StandingMatchConfig,
+                StandingMatcher,
+            )
             m = mount_of(p.state)
+            # a wide room's walls, counted by the distance across them (docs/plans/2026-12-22-explore-handover-match.md)
             matcher_.append(StandingMatcher(Footprint(*args.explore_footprint),
-                                            m if m is not None else (_EC().lidar_ahead_m, 0.0, 0.0)))
+                                            m if m is not None else (_EC().lidar_ahead_m, 0.0, 0.0),
+                                            StandingMatchConfig(range_max_m=EXPLORE_MATCH_RANGE_M, count_by_wall=True)))
         return matcher_[0]
 
     def restarts_of(s):
@@ -2088,7 +2096,7 @@ async def explore_scenario(p: Probe, args):
 
     start_window = [None]  # the odometry stamp the start T's standing window began at (its scans after it)
 
-    def stand_scans(stand_odom, since_stamp, limit=3, min_beams=50):
+    def stand_scans(stand_odom, since_stamp, limit=3, min_beams=50, skip=()):
         """Scans taken at this standing odometry pose since ``since_stamp`` (their odometry origin within 2 cm /
         0.01 rad of the stand's scan origin) with ``min_beams`` usable beams after the mask (Codex PR-4c r2 P2-5: an
         empty frame first in the window no longer stands for the whole window): (scan_id, ranges, angle_min,
@@ -2102,6 +2110,8 @@ async def explore_scenario(p: Probe, args):
         for _mono, head, body in list(p.scans):
             lp, sid = head.get("odom_pose"), head.get("scan_id")
             if lp is None or sid is None or head.get("stamp_s") is None or float(head["stamp_s"]) < float(since_stamp):
+                continue
+            if sid in skip:
                 continue
             if (math.hypot(float(lp["x_m"]) - origin_[0], float(lp["y_m"]) - origin_[1]) > 0.02
                     or abs(math.remainder(float(lp["yaw_rad"]) - origin_[2], 2 * math.pi)) > 0.01):
@@ -2162,7 +2172,76 @@ async def explore_scenario(p: Probe, args):
             return None, None, "no_start_pose" if not poses_ else "odometry_restart_at_start"
         return tuple(float(v) for v in np.median(np.asarray(poses_), axis=0)), restarts_.pop(), None
 
+    # the operator's drive to M3: ``stand`` the one the truck is at now ({odom, tries, over, used}), ``placed`` the last
+    # one matched, ``job`` the chain of looks being matched
+    hand = {"stand": None, "placed": None, "job": None}
+
+    def off_stand(a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1]) > 0.02 or abs(math.remainder(a[2] - b[2], 2 * math.pi)) > 0.01
+
+    async def match_hand(before, stand_, scans_, path_):
+        """One look of the drive, after the one ``before`` it. It is kept with the odometry, the path and the history it
+        was taken at, so it holds although the truck has driven on meanwhile (Codex r1 P2: at 4 s a match the answers
+        were dropped and M3 stood alone again); whether the stand is far enough from the last one matched is asked
+        here, in the drive's order, so it does not depend on how long a match takes (r2 P2)."""
+        if before is not None:
+            await before
+        at_ = hand["placed"]["odom"] if hand["placed"] is not None else start_t
+        if restarts_of(p.state) != start_restarts:
+            return
+        if math.dist(stand_["odom"][:2], at_[:2]) < HAND_LOOK_EVERY_M:
+            stand_["over"] = True
+            return
+        began, believed_ = time.monotonic(), to_site(compose_(corr[0], stand_["odom"]), start_t)
+        told = {"believed_site": [round(v, 4) for v in believed_], "scan_ids": [x[0] for x in scans_],
+                "stand_odom": list(stand_["odom"]), "restarts": start_restarts}
+        try:
+            res = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: matcher().look(believed_, [x[1:] for x in scans_], path_, commit=False))
+        except Exception as e:  # a look that breaks is one look less: the ones after it and the handover's own go on
+            rep.setdefault("hand_looks", []).append({"status": "failed", "reason": repr(e), "taken": False, **told})
+            p.event("hand_look_failed", error=repr(e))
+            return
+        kept = restarts_of(p.state) == start_restarts
+        rep.setdefault("hand_looks", []).append({
+            "status": res.status, "reason": res.reason, "site": [round(v, 4) for v in res.rear], "taken": kept,
+            "match_s": round(time.monotonic() - began, 2), **told, **res.stats})
+        if kept and res.status == "accepted":
+            matcher().commit(res)
+            corr[0] = correction_of(from_site(res.rear, start_t), stand_["odom"])
+            hand["placed"], stand_["over"] = stand_, True
+
+    def hand_look(ask=True):
+        """While the operator drives to M3, every stand (the marks are pressed standing) is matched and joins the
+        reference: at M3 alone, 6 m from T, most of what the LiDAR saw was new and the look was refused (lab1,
+        2026-12-22). A refused one changes nothing, takes none of the handover's tries and is tried again there."""
+        o_, stamp_ = odom_of(p.state), (((p.state or {}).get("pose") or {}).get("odom") or {}).get("stamp_s")
+        if o_ is None or stamp_ is None or not p.standing(p.state) or restarts_of(p.state) != start_restarts:
+            hand["stand"] = None
+            return
+        if hand["stand"] is None or off_stand(o_, hand["stand"]["odom"]):
+            hand["stand"] = {"odom": o_, "since": stamp_, "tries": 0, "over": False, "job": None, "used": set()}
+        here = hand["stand"]
+        if not ask or here["over"] or here["tries"] >= HAND_LOOK_TRIES or (here["job"] and not here["job"].done()):
+            return
+        scans_ = stand_scans(here["odom"], here["since"], skip=here["used"])
+        if len(scans_) < 3:
+            return
+        here["used"] |= {x[0] for x in scans_}
+        here["tries"] += 1
+        before = hand["job"] if hand["job"] is not None and not hand["job"].done() else None
+        here["path"] = path_now()
+        here["job"] = hand["job"] = asyncio.get_running_loop().create_task(
+            match_hand(before, here, scans_, here["path"]))
+
     async def wait_handoff():
+        end_ = await watch_handoff()
+        if end_ is not None and hand["job"] is not None:  # no handover: nothing is matched into a report that is closed
+            hand["job"].cancel()
+            await asyncio.gather(hand["job"], return_exceptions=True)
+        return end_
+
+    async def watch_handoff():
         """Plan 6.3-2: every mark in, the lease given up by the page ([자동 탐사]) and the truck standing -- then the
         lease is the explorer's. The survey ended meanwhile, or the time is up: no handover."""
         stop_by = time.monotonic() + args.explore_handoff_wait_s
@@ -2175,7 +2254,9 @@ async def explore_scenario(p: Probe, args):
             # running out or a plain release leaves it unset and the truck stays (Codex PR-4b r1 P1-1)
             lease_ = (p.state or {}).get("lease") or {}
             free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
-            if ids and set(ids) <= set(sv.get("marked") or []) and free and p.standing(p.state):
+            # the drive's looks are answered before the lease is asked: the handover's place rests on them
+            matching = hand["job"] is not None and not hand["job"].done()
+            if ids and set(ids) <= set(sv.get("marked") or []) and free and not matching and p.standing(p.state):
                 # the arbiter checks the handover again at the grant (r2 P1): this state may be stale by then
                 lease_ = await p.request("lease_request", handoff="explore", explore_pose=explore_pose)
                 if lease_ is not None and lease_.get("t") == "ack":
@@ -2183,6 +2264,8 @@ async def explore_scenario(p: Probe, args):
                     p.report["session"]["lease_id"] = p.lease_id
                     return None
                 p.event("handoff_lease_refused", reply=lease_)
+            if (rep.get("t_reference") or {}).get("status") == "first":
+                hand_look(ask=not free)
             await asyncio.sleep(0.2)
         return "closed" if p.closed_code is not None else "handoff_timeout"
 
@@ -2352,6 +2435,18 @@ async def explore_scenario(p: Probe, args):
         return holder is not None and (mine is None or holder == mine)
     # the start T's reference: pending until a look at the handover meets it (or it is given up there)
     t_ref = ["pending" if (rep.get("t_reference") or {}).get("status") == "first" else None]
+    if (t_ref[0] == "pending" and "handover_site" in rep and hand["placed"] is not None
+            and hand["placed"] is hand["stand"] and restarts_of(p.state) == start_restarts):
+        t_ref[0] = "placed"  # matched at this very stand, while the operator still held the truck
+
+    def still_placed():
+        """Still at the stand the drive's own look placed: what is seen from here is placed too, whatever the handover's
+        looks say. The path driven says it, whenever it was driven and back at the same odometry or not (Codex r3-r5
+        P2). Off it before a leg, the handover must meet the start T after all, as from a stand never matched; after
+        one its look is one like any other."""
+        if t_ref[0] == "placed" and (rep["legs"] or path_now() - hand["placed"]["path"] > 0.02):
+            t_ref[0] = "met" if rep["legs"] else "pending"
+        return t_ref[0] == "placed"
 
     async def look():
         # plan 6.2 (Codex PR-2a rounds 1-2): standing confirmed for 0.5 s (none within 10 s: no scans), then up to three
@@ -2468,6 +2563,7 @@ async def explore_scenario(p: Probe, args):
                 rep["match_discarded"] = rep.get("match_discarded", 0) + 1
                 still = False
             else:
+                placed_here = still_placed()
                 if (res.status == "refused" and t_ref[0] == "pending"
                         and matcher().counts["refused"] + 1 >= T_REFERENCE_TRIES):
                     # the start T's reference never met at the handover (Codex PR-4c r2 P2-5, r3 P2-1): after this
@@ -2481,13 +2577,13 @@ async def explore_scenario(p: Probe, args):
                 if res.status == "accepted":
                     corr[0] = correction_of(from_site(res.rear, start_t), stand)
                     stand_pose = compose_(corr[0], stand)
-                    if t_ref[0] == "pending":
+                    if t_ref[0] == "pending" or placed_here:
                         # M3 placed against the start T: the never-seen cells under the truck at the handover are
                         # taken where the match put it (Codex r2 P2-5)
                         ex.move_start(res.rear)
                 if res.status != "refused":
-                    t_ref[0] = "met" if t_ref[0] == "pending" else t_ref[0]
-                free = res.status != "refused"
+                    t_ref[0] = "met" if t_ref[0] is not None else None
+                free = res.status != "refused" or placed_here
                 match_rec = {"status": res.status, "reason": res.reason, "stamp_s": stand_stamp,
                              "believed_site": [round(v, 4) for v in believed],
                              "site": [round(v, 4) for v in to_site(stand_pose, start_t)],
