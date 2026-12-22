@@ -152,7 +152,8 @@ Jetson 이 켜지면 콘솔 서비스가 바로 뜨고, 그 뒤 systemd-timesync
 
 - **바닥**: 구역 + 0.5 m(기본 9 × 6 m)에서 팔레트를 모두 치우고, 구역 안에 차 높이 범위로 튀어나온 것(선반 가로대, 책상 상판 등 LiDAR 면 위로 나온 것)이 없는지 본다. 탐사기는 LiDAR 면 아래·위를 보지 못한다.
 - **3**: 틀은 `config/real/site/line_site_record_explore.template.yaml`(구역 −1–7 × −2.5–2.5 m)이다. 방이 작아 `zone` 을 줄이면 탐사기도 그 구역 안에서만 계획한다. 다만 M3 앞으로 1.6 m 는 남긴다(탐사기의 첫 계획).
-- **4-1**: 다리 명령 끝에 `--survey-explore` 를 붙인다(카드에 [자동 탐사] 가 생긴다). 다리가 뜬 뒤 **[조사 시작] 전에** 두 번째 터미널에서 탐사기를 붙인다:
+- **콘솔 허브로 할 때**: 4-1 의 명령 둘 대신 화면 위 조사 이름 옆의 **자동 탐사** 를 켜고 [조사 모드] 를 누른다. 다리가 탐사기를 스스로 띄우고 모드와 함께 끝낸다. 조사 카드가 `자동 탐사 준비됨` 을 보이면 [조사 시작] 을 누른다(그 전에는 단추가 꺼져 있고, 1 분 안에 붙지 않으면 손 조사로 풀린다). M1–M3 까지는 똑같이 손으로 몰고, 끝난 이유는 카드에 나온다. 보고서는 세션 기록 옆 `teleop_explore.json` 이다. 구역은 허브의 현장 기록(`CONSOLE_SURVEY_SITE_RECORD`)의 것이라 아래 3 의 틀로 만든 기록이어야 한다.
+- **4-1**(터미널로 할 때): 다리 명령 끝에 `--survey-explore` 를 붙인다(카드에 [자동 탐사] 가 생긴다). 다리가 뜬 뒤 **[조사 시작] 전에** 두 번째 터미널에서 탐사기를 붙인다:
 
   ```bash
   cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/live_console_probe.py --port 8765 --scenario explore --explore-handoff --explore-inset-per-m 0.05 --explore-inset-max-m 0.6 --explore-path-m 30 --report ~/explore_<날짜>_<회차>.json

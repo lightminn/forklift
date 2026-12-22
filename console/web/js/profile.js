@@ -419,6 +419,7 @@ export const REJECT = {
   wrong_map: "다른 지도의 이동 클라이언트입니다",
   // the real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): the teleop bridge's recorder refusals
   survey_ended: "조사가 이미 끝났습니다 · 새 조사는 다리를 다시 띄워 시작하세요",
+  explorer_attaching: "자동 탐사 준비 중입니다 · 준비되면 [조사 시작] 을 누르세요",
   survey_started: "조사가 이미 시작됐습니다",
   survey_not_started: "조사를 먼저 시작하세요",
   survey_no_marks: "보충 주행에는 확인 표시가 없습니다",

@@ -376,6 +376,7 @@ class Bridge:
         # the autonomous survey's handover (plan 2026-10-27 A-v6 PR-4b): the survey card offers [자동 탐사] after the
         # last mark -- the page gives up the lease and the explorer client takes it; the bridge only says so
         self.survey_explore = False
+        self.explorer = None  # the explorer this bridge started (explorer_child.ExplorerChild, --start-explorer)
         self.survey_zone = None  # the site record's zone the explorer must keep to (the record the survey copied)
         # the hand-driven survey's rule holds until the explorer has the lease and after it (``_explore_step``)
         self.survey_by_hand = bool(survey_advisory) and not degrade
@@ -693,6 +694,11 @@ class Bridge:
         """The arbiter's survey callback: the recorder answers (its view in the reply). The bridge's clock, else the
         arbiter's time."""
         now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
+        if (kind == "survey_start" and self.explorer is not None and self.explorer.holds_start
+                and self.survey.state == "ready"):
+            # an explorer attached after the start does nothing (it fixes the start T from the start on); it holds the
+            # start for explorer_child.ATTACH_LIMIT_S at most, then the survey goes on by hand
+            return "explorer_attaching", {"survey": self.survey.view()}
         return self.survey.request(kind, now_ns, mark=msg.get("mark"))  # the mark a press names (M1, ...)
 
     def _parts_request(self, kind, msg, now_mono):
@@ -812,6 +818,8 @@ class Bridge:
         if self.goto is not None:
             self._goto_step(now_ns)
         if self.survey_explore:
+            if self.explorer is not None:
+                self.explorer.poll(now_ns)
             self._explore_step(now_ns)
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
@@ -907,6 +915,8 @@ class Bridge:
                     msg["survey"]["explore_unseen_shown"] = self.explore_unseen_shown
                     msg["survey"]["explore_end"] = self.arbiter.explore_end  # the explorer's word on its position
                     msg["survey"]["explore_pose"] = self.arbiter.explore_pose  # odom: it does not match its looks
+                    if self.explorer is not None:
+                        msg["survey"]["explorer"] = self.explorer.view()  # how far it is, why it ended
             if self.degrade:
                 # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
                 msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",
@@ -1913,6 +1923,16 @@ def stop_goto_child(child, wait_s: float = 5.0) -> None:
             child.wait()
 
 
+def start_explorer(args, port: int, survey_folder, record):
+    """``--start-explorer``: the autonomous survey's explorer on this console's port, its report beside the record."""
+    import explorer_child
+
+    report = explorer_child.report_path(args.record, survey_folder)
+    child = explorer_child.ExplorerChild(explorer_child.explorer_argv(port, report), report=report, record=record)
+    child.start()
+    return child
+
+
 def site_map_loader(args, map_start, surveying: bool, store, media):
     """Teleop console (c): the session's survey map loader, or None (no map asked for, a survey drive, or no bundle
     root). It loads off the cycle and, once it has the map, puts the PNG where the server serves it and attaches the
@@ -2010,6 +2030,10 @@ def _main(argv, stop_asked: dict) -> int:
                          "after the last mark, handing the lease to the explorer client (live_console_probe.py "
                          "--scenario explore --explore-handoff; field sheet 4b); "
                          "needs --survey and the scan permit (--scan-socket)")
+    ap.add_argument("--start-explorer", action="store_true",
+                    help="with --survey-explore: this bridge starts the explorer client itself (the field sheet's "
+                         "command) and ends it with the session; [조사 시작] waits until it is attached "
+                         "(the console hub's survey mode with 자동 탐사)")
     ap.add_argument("--site-record", help="the survey's site record (site_record/1 YAML; copied into the folder)")
     ap.add_argument("--survey-socket", help="the second scan adapter's socket (--source sdk; bound here, raw frames)")
     ap.add_argument("--bundle-root", default=os.environ.get("SLAM_BUNDLE_ROOT"),
@@ -2078,6 +2102,9 @@ def _main(argv, stop_asked: dict) -> int:
         # the profile rewrites the commands' ratios: the explorer's held zeros would drive (Codex 2026-12-22, as
         # --drive-map's)
         print("--survey-explore takes no --profile", file=sys.stderr)
+        return 2
+    if args.start_explorer and not args.survey_explore:
+        print("--start-explorer needs --survey-explore", file=sys.stderr)
         return 2
     explore_link = None
     if args.survey_explore:
@@ -2414,6 +2441,8 @@ def _main(argv, stop_asked: dict) -> int:
         started = True
         if drive_meta is not None:
             goto_child = start_goto_child(args, server.port, goto_token, record)
+        if args.start_explorer:
+            bridge.explorer = start_explorer(args, server.port, survey.folder, record)
         if site_load is not None:
             bridge.site_loader = site_load
             site_load.start()  # teleop console (c): after the server and before the cycle; nothing waits on it
@@ -2454,6 +2483,8 @@ def _main(argv, stop_asked: dict) -> int:
             # after the release (its DISARM): the client's end never delays the truck's stop (Codex BC r1 P1-9)
             if goto_child is not None:
                 stop_goto_child(goto_child)
+            if bridge is not None and bridge.explorer is not None:
+                bridge.explorer.stop()
 
         def close_scan():
             permit = None if bridge is None else getattr(bridge, "scan_permit", None)
