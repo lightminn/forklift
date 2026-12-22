@@ -495,15 +495,19 @@ async def run_stand(c, d, a):
     if past < a.aim + STAND_PAST_DEG - 2.5:
         raise End(f"조향이 왼쪽으로 덜 감({past:+.1f}°) — 왼쪽에서 다가온 것이 아니므로 굴리지 않습니다")
     cmd, q = await d.aimed(a.aim)
-    if abs(q - a.aim) > 2.5:
-        raise End(f"조향이 {a.aim:+.1f}° 근처에 안 섬: {q:+.1f}°")
-    if past - q < STAND_BACK_DEG:
-        raise End(f"왼쪽 {past:+.1f}° 에서 {q:+.1f}° 까지 {past - q:.1f}° 만 돌아옴 — 유격을 다 밀지 못했으므로 굴리지 않습니다")
+
+    def stands(q):
+        if abs(q - a.aim) > 2.5:
+            raise End(f"조향이 {a.aim:+.1f}° 근처에 안 섬: {q:+.1f}°")
+        if past - q < STAND_BACK_DEG:
+            raise End(f"왼쪽 {past:+.1f}° 에서 {q:+.1f}° 까지 {past - q:.1f}° 만 돌아옴 — 유격을 다 밀지 못했으므로 굴리지 않습니다")
+    stands(q)
     if a.number == 0:
         return
     c.put("stand", number=a.number, aim_deg=a.aim, cmd_deg=cmd, held_deg=q)
     d.begin()
     await countdown_hold(c)
+    stands(math.degrees(c.q()))  # sprung back while it stood
     at = c.travel()
     await d.roll(cmd, cmd, 1, metres=STAND_M)  # the very command it stands on
     left, right = (b - o for b, o in zip(c.travel(), at, strict=True))
