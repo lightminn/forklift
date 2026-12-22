@@ -16,6 +16,7 @@ START = ["start", "--pallet", "5.4", "0.3", "20", "--drop", "2", "-1", "-90"]
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(pr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pr, "console_there", lambda port: True)
     did, codes = [], []
 
     def run(cmd):
@@ -98,3 +99,11 @@ def test_from_a_stage_somebody_names(rig):
     assert call("next", "--from", "carry") == 0 and len(did) == 2
     with pytest.raises(SystemExit):
         call("start", "--pallet", "1", "2", "3")
+
+
+def test_no_console_moves_nothing_and_says_what_to_do(rig, monkeypatch, capsys):
+    call, did, _, at = rig
+    monkeypatch.setattr(pr, "console_there", lambda port: False)
+    assert call(*START) == 1 and did == [] and "앞뒤로 조금 굴린 뒤" in capsys.readouterr().out
+    monkeypatch.setattr(pr, "console_there", lambda port: True)
+    assert call("next") == 0 and len(did) == 5

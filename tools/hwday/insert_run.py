@@ -42,6 +42,7 @@ AMPS, AMPS_S = 4.0, 0.15        # a wheel's current over this for so long: again
 LOOK_OLD_S = 240.0
 STOOD = 0.004                  # m a wheel may have turned since the look
 BLIND_START = 0.15             # m commanded without a count (today's runs broke loose within 0.10)
+ROLL_OUT_M = 0.02              # past the cap while it stops, nothing driven any more (pallet_go.py's: 4 mm did, 2026-12-22)
 LATE_S = 1.0                   # the currents' newest row may be this old
 
 
@@ -178,6 +179,7 @@ async def run(c, st, a):
     over = {"deep": a.deepest - a.insert, "forward": FORWARD_CAP}.get(a.kind, 0.05)
     r = Drive(c, st, name, mean_cap=far + over, side_cap=far + 0.08,
               time_cap=far / d.V * 1.5 + 15.0)
+    r.roll_out = ROLL_OUT_M
     c.put("run", name=name, far=far, mean_cap=r.mean_cap, time_cap=r.time_cap)
     say(f"{name}, {d.V} m/s")
     stood = (a.seen or {}).get("counts") or c.counts()  # since the look, when it knows

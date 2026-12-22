@@ -22,6 +22,8 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -90,6 +92,21 @@ def child(cmd):
             signal.signal(x, how)
 
 
+def console_there(port, wait_s=20.0):
+    """The console answers on its port; one that is being started again gets ``wait_s``."""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2.0).close()
+            return True
+        except urllib.error.HTTPError:
+            return True  # it answers
+        except OSError:
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.5)
+
+
 def go_on(path, r, a, run=child):
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := [x for x in stages(r) if x not in r["done"]]:
@@ -97,6 +114,10 @@ def go_on(path, r, a, run=child):
         while True:
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
             print(f"\n=== {stage}: {SAID[stage]} ===", flush=True)
+            if not console_there(a.port):
+                print("콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, 화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 "
+                      "이어 가기: pallet_round.py next", flush=True)
+                return 1
             t0 = time.time()
             code = run(cmd)
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})

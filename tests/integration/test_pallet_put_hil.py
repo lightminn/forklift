@@ -31,8 +31,8 @@ UP, DOWN = 0.06258 * 0.15 / 0.6, 0.07051 * 0.06 / 0.6  # m/s at the model's duti
 HELD_A = 4.0  # over timed_lift.HELD_MA, under the model board's 5 A
 
 
-def on_the_hub(model, tmp_path, held_a, *args):
-    """The forks up by one second's press, then pallet_put.py ``args``: (its exit code, its text, the wheels' mean way in m,
+def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None):
+    """The forks up by one second's press (or ``first(hub, page's counts, looks)`` instead), then ``tool`` (pallet_put.py) ``args``: (its exit code, its text, the wheels' mean way in m,
     the H rows of the record after it began)."""
     from forklift_core.plant import steer_link as sl
     from forklift_core.plant.real_vehicle import load_real_vehicle
@@ -71,10 +71,20 @@ def on_the_hub(model, tmp_path, held_a, *args):
                 await ws.send(json.dumps({"t": "hello", "api": "console/1", "client_id": "person"}))
                 await until(lambda: page.state is not None and (page.state.get("parts") or {}).get("mt"), 30, "no state")
                 counts = lambda: [w["count"] for w in page.state["parts"]["mt"]["wheels"]]  # noqa: E731
-                text, code = await script("steer_lift_run.py", "lift", "up", "1")
-                assert code == 0, text
+                if first is None:
+                    text, code = await script("steer_lift_run.py", "lift", "up", "1")
+                    assert code == 0, text
+                else:
+                    looks.mkdir(exist_ok=True)
+                    await first(hub, counts(), looks)
+                    page = Page(ws, "person")
+                    again = await connect(f"ws://127.0.0.1:{port}/api/v1/control", origin=origin, max_size=None)
+                    page.ws, _old = again, reader.cancel()
+                    reader = asyncio.create_task(page.read())
+                    await again.send(json.dumps({"t": "hello", "api": "console/1", "client_id": "person"}))
+                    await until(lambda: page.state is not None and (page.state.get("parts") or {}).get("mt"), 30, "no state")
                 was, size = counts(), (runs / "teleop.jsonl").stat().st_size
-                text, code = await script("pallet_put.py", *args, "--looks", str(looks))
+                text, code = await script(tool, *args, "--looks", str(looks))
                 await asyncio.sleep(1.0)
                 assert not page.state["armed"] and page.state["lease"]["holder"] is None
                 return code, text, sum((n - o) * m for n, o, m in zip(counts(), was, k, strict=True)) / 2.0, size

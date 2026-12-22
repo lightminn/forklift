@@ -14,6 +14,8 @@ import sys
 import threading
 import time
 
+from types import SimpleNamespace
+
 import pytest
 import rt_evidence
 import test_goto_drive_hil as hil
@@ -32,13 +34,15 @@ from test_pallet_go_map_hil import (
     cleared,
     off,
     on,
+    page,
     rolled_a_little,
     seen_from,
     struck,
 )
-from test_pallet_put_hil import DOWN, HELD_A, UP
+from test_pallet_put_hil import DOWN, HELD_A, UP, on_the_hub
 
 BEND = 0.0203  # 1/m: 9.3 deg in 8 m
+JUMP = 3.3  # deg: the motor's angle in 0.15 s while it drove (record speed_inv of 2026-12-22, MCU 6843.05 s: -15.9 to -19.2)
 DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
 LIFT = ("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
 # the goal before the pallet (rear axle: m, m, deg), the mark off it (m beyond, m left, deg), the turn the wheels do not tell,
@@ -55,7 +59,7 @@ ROUNDS = {
 }
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
@@ -90,14 +94,17 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0):  # noqa:
                 time.sleep(0.02)
         threading.Thread(target=pallet, daemon=True).start()
         if then is not None:
-            threading.Thread(target=then, args=(p, looks, base / "logs"), daemon=True).start()
+            kit = SimpleNamespace(p=p, looks=looks, logs=base / "logs", cam=cam, truth=truth, port=port, base=base, at=None)
+            kept["kit"] = kit
+            threading.Thread(target=then, args=(kit,), daemon=True).start()
         return p
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(hil, "BLOCKS", cleared(face, mark, goes))
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, lift=LIFT, time_s=1500.0)
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
+                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}"))
         finally:
             if "cam" in kept:
                 kept["cam"].ends.set()
@@ -111,6 +118,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0):  # noqa:
     rt_evidence._line({"pallet_round": a["page"]["code"]}, evidence)
     print(a["page"]["out"])
     print("ROUND", json.dumps(evidence, ensure_ascii=False, default=str), flush=True)
+    evidence["kit"] = kept.get("kit")
     return a, cam, evidence
 
 
@@ -138,15 +146,89 @@ def test_a_round_a_stage_at_a_time(run, tmp_path):  # noqa: F811
 @pytest.mark.slow
 def test_a_round_broken_off_with_the_forks_half_in_goes_on(run, tmp_path):  # noqa: F811
     """Ctrl+C in the pocket: ``next`` comes out of it, looks again and ends the round."""
-    def then(p, looks, logs):
-        while p.poll() is None:
-            for f in logs.glob("*_pallet_go_*.jsonl"):
-                for line in f.read_text().splitlines():
-                    if '"e": "do"' in line and (m := json.loads(line))["what"][0] == "in" and m["what"][1] < 0.0:
-                        time.sleep(9.0)  # the steering is set first
-                        subprocess.run(["pkill", "-INT", "-f", f"pallet_go.py.*{looks}"], check=False)
-                        return
-            time.sleep(0.1)
+    def then(k):
+        while k.p.poll() is None and k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)) > -0.08:
+            time.sleep(0.02)
+        subprocess.run(["pkill", "-INT", "-f", f"pallet_go.py.*{k.looks}"], check=False)
     a, cam, ev = round_(run, tmp_path, ROUNDS["0"], calls=(("start",), ("next",)), then=then, seed=4)
     judge(a, cam, ev)
     assert any(code not in (0, 3) for _, _, code in ev["tries"]), ev  # it was broken off
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("deg", [JUMP, -JUMP], ids=["left", "right"])
+def test_a_steering_that_jumps_with_the_blades_in_the_pallet(run, tmp_path, deg):  # noqa: F811
+    """Once 5 cm in on the way in, once 5 cm back on the way out: it stands or comes back before a blade touches, and goes on."""
+    def jump(k):
+        subprocess.run(["pkill", "-USR1", "-f", f"mcu_model.*{k.base}"], check=False)
+        k.at = [*(k.at or ()), (time.monotonic(), k.cam.pose)]
+
+    def then(k):
+        tip = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0))  # noqa: E731
+        while k.p.poll() is None and tip() > -0.05:
+            time.sleep(0.01)
+        jump(k)
+        while k.p.poll() is None and "carry" not in json.loads((k.looks / "round.json").read_text() or "{}").get("done", ()):
+            time.sleep(0.05)
+        time.sleep(0.5)  # the pallet stands where it is put
+        deep = tip()
+        while k.p.poll() is None and tip() < deep + 0.05:
+            time.sleep(0.01)
+        jump(k)
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, seed=5, jump_deg=deg)
+    assert ev["kit"].at is not None and len(ev["kit"].at) == 2, ev
+    judge(a, cam, ev)
+
+
+def press_stop(k, when):
+    async def go():
+        p = await page(k.port, "person")
+        await asyncio.to_thread(lambda: [time.sleep(0.02) for _ in iter(when, True) if k.p.poll() is None])
+        k.said = await p.request("stop", source="key")
+        k.at = time.monotonic()
+        await p.ws.close()
+    asyncio.run(go())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("stage", ["in", "carry"])
+def test_stop_comes_first_and_next_moves_nothing_until_a_person_clears_it(run, tmp_path, stage):  # noqa: F811
+    """STOP on another page while a stage drives: the truck stands, that call ends, and ``next`` is refused as it is."""
+    def then(k):
+        def driving():
+            try:
+                done = json.loads((k.looks / "round.json").read_text())["done"]
+            except (OSError, ValueError):
+                return False
+            before_ = {"in": "goto", "carry": "lift"}[stage]
+            if not done or done[-1] != before_ or k.p.poll() is not None:
+                return k.p.poll() is not None
+            driving.at = getattr(driving, "at", None) or k.truth.now()
+            return math.dist(driving.at[:2], k.truth.now()[:2]) > 0.10
+        press_stop(k, driving)
+    a, _, ev = round_(run, tmp_path, ROUNDS["0-near"], calls=(("start",), ("next",), ("next",)), then=then, seed=6)
+    k, out = ev["kit"], a["page"]["out"]
+    assert (k.said or {}).get("t") == "ack" and a["page"]["code"] == 1 and out.count("STOP 상태") >= 2, (k.said, out)
+    assert ev["done"][-1] == {"in": "goto", "carry": "lift"}[stage] and ev["touched"] is None, ev
+    moved, watched = hil._moved_from(a["truth_path"], k.at + 1.5)
+    assert moved < 0.01 and watched > 8.0, (moved, watched)
+    assert a["r"].b.arbiter.lease is None and not a["r"].b.arbiter.armed
+
+
+def test_next_goes_on_after_the_console_was_started_again(mcu_model, tmp_path):  # noqa: F811
+    """Off and on between the forks in and the raise: the wheels count anew, the raise is done, and the next stage says what
+    is to be done for a drive over the map (this console has none)."""
+    async def first(hub, counts, looks):
+        (looks / "round.json").write_text(json.dumps({"at": time.time(), "pallet": [1.0, 0.0, 0.0], "drop": [2.0, 0.0, 0.0], "lift_cm": 6.0,
+                                                      "pause": False, "done": ["goto", "in"], "tries": []}))
+        (looks / "on_forks.json").write_text(json.dumps({"at": time.time(), "pose": [0.27 - 1.29, 0.0, 0.0], "counts": [c + 1000 for c in counts], "boot": 1,
+                                                         "left_s": None}))
+        assert (await hub.switch("off"))[0]
+        (tmp_path / "runs" / "one" / "teleop.jsonl").rename(tmp_path / "before.jsonl")  # each run of the console has its own
+        ok, why = await hub.switch("teleop")
+        assert ok, why
+
+    code, text, gone, lift = on_the_hub(mcu_model, tmp_path, HELD_A, "next", tool="pallet_round.py", first=first)
+    assert code == 1 and "lift: 들기" in text and "=== carry" in text and "콘솔이 지도 이동 모드가 아님" in text and "next" in text, text
+    assert abs(gone) < 0.02 and lift, text
+    assert json.loads((tmp_path / "looks" / "round.json").read_text())["done"][-1] == "lift"

@@ -457,3 +457,92 @@ def test_the_far_reader_gives_the_wide_decks_and_the_near_one_does_not(monkeypat
     monkeypatch.setattr(bd, "read_frame", read)
     got = pl.one((str(REPO), f.sets["look2"][0], f.scale, f.k, True))
     assert got["faces"] == [] and got["far"] and got["far"][0][5] == ["deck_span_long"] and 0.40 < got["far"][0][6] < 0.50
+
+
+def _camera(monkeypatch, tmp_path, frames, *argv):
+    """pallet_cam.py's process on a camera that gives ``frames`` (each a step to run first, or an error raised): the module, the rows
+    it saved, how often the camera was opened."""
+    import concurrent.futures as cf
+
+    pc = _load("pallet_cam")
+    rows, opened, clock = [], [], [100.0]
+    out = tmp_path / "o"
+    out.mkdir(parents=True, exist_ok=True)
+    picture = SimpleNamespace(get_data=lambda: np.zeros((4, 4), np.uint16), get_timestamp=lambda: 0.0, get_frame_number=lambda: 1)
+
+    class Pipe:
+        def wait_for_frames(self, ms):
+            if not frames:
+                raise KeyboardInterrupt
+            step = frames.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            step(out)
+            clock[0] += 1 / 15
+            return SimpleNamespace(get_depth_frame=lambda: picture, get_color_frame=lambda: picture)
+
+        def stop(self):
+            pass
+
+    def stream(a):
+        opened.append(1)
+        return Pipe(), {"depth_scale_m": 0.001}, (SimpleNamespace(release=lambda: None), None)
+
+    monkeypatch.setattr(pc, "ProcessPoolExecutor", lambda n, **k: cf.ThreadPoolExecutor(1))
+    monkeypatch.setattr(pc, "stream", stream)
+    monkeypatch.setattr(pc, "write_all", lambda q, rec, stats: [rows.append(x[0]) for x in iter(q.get, None)])
+    monkeypatch.setattr(pc, "show_all", lambda *a: None)
+    monkeypatch.setattr(pc, "judge_asked", lambda a, asked, some, *k: rows.append(("look", len(some))))
+    monkeypatch.setattr(pc.pl, "serve", lambda *a: None)
+    monkeypatch.setattr(pc.pl, "setup", lambda repo: {})
+    monkeypatch.setattr(pc.pl, "wheel_counts", lambda: None)
+    monkeypatch.setattr(pc.os, "nice", lambda n: None)
+    monkeypatch.setattr(pc.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(pc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pc.time, "monotonic_ns", lambda: int(clock[0] * 1e9))
+    monkeypatch.setattr(sys, "argv", ["pallet_cam.py", "--out", str(out), "--rec", str(tmp_path / "r"), *argv])
+    end = pc.main
+    return end, rows, opened
+
+
+def test_the_camera_rests_while_the_truck_is_driven_over_the_map(monkeypatch, tmp_path):
+    go, rows, opened = _camera(monkeypatch, tmp_path, [lambda o: None] * 5 + [lambda o: (o / "rest.json").touch()] * 20
+                               + [lambda o: (o / "rest.json").unlink(missing_ok=True)] * 5)
+    assert go() == 0 and len(rows) == 10 and len(opened) == 1  # open all along
+
+
+def test_a_look_is_answered_even_while_it_rests_and_a_dead_drives_mark_is_no_rest(monkeypatch, tmp_path):
+    def ask(o):
+        (o / "rest.json").touch()
+        if not getattr(ask, "once", False):
+            ask.once = True
+            (o / "ask.json").write_text(json.dumps({"id": "x", "teach": None}))
+
+    go, rows, _ = _camera(monkeypatch, tmp_path, [ask] * 12)
+    # asked before the camera runs would be dropped; here it is asked with the first frame
+    assert go() == 0 and ("look", 8) in rows
+    old = lambda o: ((o / "rest.json").touch(), __import__("os").utime(o / "rest.json", (1.0, 1.0)))  # noqa: E731
+    go, rows, _ = _camera(monkeypatch, tmp_path / "b", [old] * 6)
+    assert go() == 0 and len(rows) == 6
+
+
+def test_the_camera_is_opened_again_when_its_frames_stop(monkeypatch, tmp_path):
+    go, rows, opened = _camera(monkeypatch, tmp_path, [lambda o: None, RuntimeError("no frame"), lambda o: None])
+    assert go() == 0 and len(rows) == 2 and len(opened) == 2
+    go, _, opened = _camera(monkeypatch, tmp_path / "b", [RuntimeError("no frame")] * 9)
+    with pytest.raises(RuntimeError):
+        go()
+    assert len(opened) == 4
+
+
+def test_fewer_frames_to_the_disk_but_every_one_of_a_look(monkeypatch, tmp_path):
+    ask = [lambda o: (o / "ask.json").write_text(json.dumps({"id": "x", "teach": None}))]
+    go, rows, _ = _camera(monkeypatch, tmp_path, [lambda o: None] * 30, "--save-fps", "3")
+    assert go() == 0 and 5 <= len(rows) <= 8
+    go, rows, _ = _camera(monkeypatch, tmp_path / "b", ask + [lambda o: None] * 9, "--save-fps", "3")
+    assert go() == 0 and sum(isinstance(r, dict) for r in rows) >= 9
+
+
+def test_deeps_stop_may_roll_a_little_past_its_cap(ir):
+    """2026-12-22: 4 mm past 0.37 m, the forks in, and it ended as a failure."""
+    assert ir.ROLL_OUT_M == pytest.approx(0.02)

@@ -44,6 +44,7 @@ SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned fr
 GOTO_S = 900.0
 # ends of the drive over the map that no STOP, no current and no lost place caused: gone on from where the truck stands
 GOTO_AGAIN, GOTO_TRIES = ("goal_missed", "wheel_stalled", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent"), 2
+JUMPS = 2  # a way out goes on after the steering left its angle, so often
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
 # the truck's own front is still 5.6 cm off the face
@@ -140,6 +141,19 @@ async def ready(c, a):
         lift_table(a)
 
 
+def not_ready(g):
+    """What the person does so that the drive over the map can begin, after a console that was started again too."""
+    loc = g.get("localize") or {}
+    if g.get("wheels_ok") is False:
+        return "콘솔이 켜진 뒤 바퀴가 아직 안 굴렀음 — 화면에서 조종권을 받아 앞뒤로 조금 굴리고, 조종권을 반납한 뒤 다시"
+    if len(loc.get("candidates") or ()) > 1:
+        return "차가 있을 만한 자리가 여럿임 — 화면의 지도에서 차가 있는 곳을 고른 뒤 다시"
+    if loc.get("status") == "accepted":
+        return "차가 지도에서 달릴 수 있는 구역 밖에 있음 — 원격조종으로 구역 안에 옮긴 뒤 다시"
+    return (f"차 위치를 모름({loc.get('reason') or 'not_localized'}) — 차를 세워 두고 화면에 '위치 잡힘'이 나오면 다시. "
+            "안 나오면 화면의 [차 자리 찍기로]로 차가 있는 자리를 누르기")
+
+
 async def goto(c, a, tries=0):
     """The console page's own order (tests/integration/goto_page.py): the lease, the goal with the pallet to go round, the
     truck handed to goto_drive.py and watched until that goal ends. Only an arrival goes on, and the lease is then taken
@@ -162,8 +176,7 @@ async def goto(c, a, tries=0):
         raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
     if not view().get("map_id"):
         raise End("콘솔이 지도 이동 모드가 아님")
-    await until(lambda g: g.get("ready"), 20.0, lambda: "이동 준비가 안 됨: " + (
-        "바퀴가 아직 안 굴렀음 — 화면에서 앞뒤로 조금 굴린 뒤 다시" if view().get("wheels_ok") is False else f"위치 {view().get('localize')}"))
+    await until(lambda g: g.get("ready"), 20.0, lambda: "이동 준비가 안 됨: " + not_ready(view()))
     shape = shape_of(a.setup, pa)
     if getattr(a, "ahead", None) is not None:
         x, y, w = view()["localize"]["pose"]
@@ -201,6 +214,7 @@ async def goto(c, a, tries=0):
     async def watch():
         while True:
             await c.send({"t": "goto_watch", "session_epoch": c.epoch, "goal_id": gid})
+            (a.looks / "rest.json").touch()  # pallet_cam.py: nothing saved or drawn while it is driven over the map
             await asyncio.sleep(0.25)
 
     watcher = asyncio.create_task(watch())
@@ -223,6 +237,7 @@ async def goto(c, a, tries=0):
         c.first_gen = ended["control_gen"]
     finally:
         watcher.cancel()
+        (a.looks / "rest.json").unlink(missing_ok=True)
     st = view().get("status") or {}  # where the goto client believes the truck stands, not where it was sent
     here = st.get("pose") if st.get("goal_id") == gid else None
     c.put("goto_ended", ended=ended, control_gen=c.first_gen, pose=here)
@@ -372,9 +387,18 @@ class Go:
         return await self.roll(leg, cmd, 1, lambda p, on: p[0] + on >= x1 - (EARLY_IN_M if goal < 0.0 else 0.0), self.watch)
 
     async def back_out(self):
+        """Straight back to the stand; the steering that jumped (3.3 deg in 0.15 s on the truck, 2026-12-22) is brought back
+        standing and it goes on, so often, unless the room beside the blades closes."""
         x1 = -(self.pa.STAND_TIP_M + self.shape.axle_tip)
-        leg = Leg(self, "물러나기", max(0.0, self.pose[0] - x1), steer_at=self.hold_cmd)
-        how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, self.pa.WayOut(self.shape, self.watch.least))
+        for _ in range(JUMPS + 1):
+            at = self.hold_cmd
+            if abs(math.degrees(self.c.q()) - at) > ir.STEER_ROLL * 0.6:
+                _, q = await Leg(self, "조향", 0.0).aimed(at)
+                at = at if abs(q - at) <= ir.STEER_ROLL * 0.6 else q
+            leg = Leg(self, "물러나기", max(0.0, self.pose[0] - x1), steer_at=at)
+            how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, self.pa.WayOut(self.shape, self.watch.least))
+            if how != "steer" or self.shape.tip(self.pose) > 0.0:
+                break
         return how == "arrived" or how != "closing" and self.shape.tip(self.pose) > 0.0
 
     async def shift(self, m):
@@ -514,24 +538,36 @@ def note(a, **what):
     os.replace(path.with_suffix(".tmp"), path)
 
 
-WHERE_S, WHERE_M = 3600.0, 3.0
+WHERE_S = 3600.0
+
+
+def boot(a):
+    """The board's boot id in the console's newest record, None where it says none: the wheels' counts begin anew with it."""
+    now = time.monotonic_ns()
+    for rec in sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)[:1]:
+        for m in reversed(s.press_rows(rec, now - 5_000_000_000, now)):
+            return m.get("boot_id")
+    return None
 
 
 def keep_where(a, c, pose):
     """The truck's pose in the pallet's frame at the end of a run, with the wheels' counts there: what ``--go-on`` begins with."""
-    (a.looks / "where.json").write_text(json.dumps({"at": time.time(), "pose": list(pose), "counts": c.counts()}))
+    (a.looks / "where.json").write_text(json.dumps({"at": time.time(), "pose": list(pose), "counts": c.counts(), "boot": boot(a)}))
 
 
-def since(c, pa, m):
-    """``m``'s pose carried on by what the wheels counted since; None: they count anew (the board began again) or too far."""
+def since(a, c, pa, m):
+    """``m``'s pose carried on by what the wheels counted since; None: they count anew, the board began again."""
+    if m.get("boot") != boot(a):
+        return None
     dl, dr = (((n - o + 2**31) % 2**32 - 2**31) * k for n, o, k in zip(c.counts(), m["counts"], c.m_per_count, strict=True))
-    return pa.carried(tuple(m["pose"]), dl, dr, c.track) if max(abs(dl), abs(dr)) < WHERE_M else None
+    return pa.carried(tuple(m["pose"]), dl, dr, c.track)
 
 
 def kept_where(a, c, pa):
     try:
         m = json.loads((a.looks / "where.json").read_text())
-        return since(c, pa, m) if time.time() - m["at"] < WHERE_S else None
+        # counting anew (the console and the board began again): as it stood then, the truck was not driven by this
+        return (since(a, c, pa, m) or tuple(map(float, m["pose"]))) if time.time() - m["at"] < WHERE_S else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -603,7 +639,7 @@ async def run(c, st, a):
         m = noted(a)
         if not m.get("pose"):
             raise End("포크가 팔레트에 들어간 기록이 없음 — align --until in 부터")
-        at = since(c, go.pa, m) if m.get("counts") else None
+        at = since(a, c, go.pa, m) if m.get("counts") else None
         if at is None:
             say("  넣은 뒤 보드가 다시 켜졌음: 넣을 때의 깊이로 봅니다")
         go.pose = at or tuple(m["pose"])
@@ -617,7 +653,7 @@ async def run(c, st, a):
         on_forks(a, clear=True)
         end = await go.run()
         if end == "in":
-            note(a, pose=list(go.pose), counts=c.counts(), left_s=None, height_m=None, down=False)
+            note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False)
     finally:
         go.see(go.c.q())
         keep_where(a, c, go.pose)

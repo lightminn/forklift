@@ -475,14 +475,21 @@ def test_gone_on_with_the_blades_in_it_comes_out_before_the_first_look(go, monke
     assert did == [(pytest.approx(math.degrees(0.02)), pytest.approx(go.shape.room((0.10 - go.shape.axle_tip, 0.005, 0.0))))]
 
 
-def test_where_the_truck_stood_is_carried_on_by_the_counts(go):
+def test_where_the_truck_stood_is_carried_on_by_the_counts(go, monkeypatch):
     from forklift_core.survey import pallet_align as pa
 
     pg.keep_where(go.a, go.c, (-2.0, 0.1, 0.0))
     go.counts[:] = [2000, 2000]  # 0.1 m on
     assert pg.kept_where(go.a, go.c, pa) == pytest.approx((-1.9, 0.1, 0.0))
-    go.counts[:] = [900000, 900000]  # the board began to count anew
-    assert pg.kept_where(go.a, go.c, pa) is None
+    monkeypatch.setattr(pg, "boot", lambda a: 8)
+    go.counts[:] = [5, 0]  # the board began to count anew: as it stood
+    assert pg.kept_where(go.a, go.c, pa) == pytest.approx((-2.0, 0.1, 0.0))
+
+
+@pytest.mark.parametrize("g, says", [({"wheels_ok": False}, "앞뒤로 조금 굴리고"), ({}, "차 위치를 모름"), ({"localize": {"status": "refused", "reason": "x"}}, "차 자리 찍기로"),
+                                     ({"localize": {"status": "refused", "candidates": [1, 2]}}, "고른 뒤"), ({"localize": {"status": "accepted"}}, "구역 밖")])
+def test_what_keeps_the_drive_from_beginning_says_what_to_do(g, says):
+    assert says in pg.not_ready(g)
 
 
 def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
