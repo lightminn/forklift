@@ -3,7 +3,6 @@ import json, math, random, sys, time
 sys.path[:0] = ['src', 'tools', 'tests/unit/tools', 'tests/unit/survey']
 import numpy as np, pytest
 import test_probe_explore_scenario as t
-from room_sim import Room
 mode, seed = sys.argv[1], int(sys.argv[2])
 r = random.Random(seed)
 # the handover room with its two blocks moved and a third in half of the rooms, kept off the driven part (x 0-4.5, y 0)
