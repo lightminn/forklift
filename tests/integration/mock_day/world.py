@@ -309,7 +309,9 @@ class Lidar(threading.Thread):
         self.n += 1
         self.sdk.send(ra.make_frame(msg, scan_id=self.n, recv_mono_ns=recv, sys_minus_mono_ns=pair, gen=out["gen"],
                                     stamp_kind=out["stamp_kind"], sdk=out["sdk"]))
-        # the driver's own topic: stamped on the system clock before it fetched the scan
+        # the driver's own topic: stamped on the system clock before it fetched the scan, every empty slot +inf (upstream
+        # has one word for "no return" and "no sample"; the host's reader takes both as unknown)
+        msg.ranges = np.where(np.isfinite(r), r, np.inf).astype(np.float32)
         call = first + pair
         msg.header = SimpleNamespace(stamp=SimpleNamespace(sec=call // 10**9, nanosec=call % 10**9), frame_id="laser")
         self.raw.send(ra.make_frame(msg, scan_id=self.n, recv_mono_ns=recv, sys_minus_mono_ns=pair, gen=self.raw_gen,
