@@ -126,9 +126,15 @@ def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_ph
     handed(a2, s2, send2)
     send2("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.06)
     send2("child", "lease_release", 0.5)
+    gen = a2.control_gen
     s2.step(0.5, a2)
     assert s2.goal is None and s2.ended == {"goal_id": "g1", "end": "arrived", "reason": None, "error_m": 0.06,
-                                            "warning": None}
+                                            "control_gen": gen, "warning": None}
+    # it stays the end's own: another page's lease given back meanwhile moves the generation on, not this
+    send2("page", "lease_request", 0.6)
+    send2("page", "lease_release", 0.7)
+    s2.step(0.7, a2)
+    assert a2.control_gen > gen and s2.view()["ended"]["control_gen"] == gen
 
 
 def test_no_new_goal_while_the_truck_is_handed_over():
@@ -298,3 +304,15 @@ def test_a_fix_matched_on_the_way_says_so():
           "ambiguous": False}
     assert "moving" not in _fix(ok) and _fix({**ok, "moving": True})["moving"] is True
     assert "moving" not in _fix({**ok, "moving": "yes"})
+
+
+def test_a_goal_carries_the_boxes_to_go_round_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    box = [3.0, 0.5, 0.1, 0.295, 0.455]
+    for bad in ([box] * 5, [[1.0, 2.0]], [[3.0, 0.5, 0.1, 0.0, 0.4]], [[3.0, 0.5, 0.1, 9.0, 0.4]], [[3.0, None, 0.1, 0.3, 0.4]], "x", {}):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=bad)["reason"] == "invalid", bad
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=[box])["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == [box]
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == []  # the next goal's own, none

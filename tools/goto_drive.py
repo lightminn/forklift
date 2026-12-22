@@ -288,7 +288,7 @@ class GotoClient:
         q_max = math.radians(args.q_max_deg)
         self.planner, self.track_k = G.goto_planner(link, q_max, wheelbase_m=base, clearance_m=args.clearance_m)
         self.steer = ClientSteer(link, wheelbase_m=base, q_max_rad=q_max)
-        self.grid, self.bounds = dmap.grid(), dmap.bounds()
+        self.bounds = dmap.bounds()
         self.belief = Belief()
         self.rivals: list = []  # Beliefs at the other places of the map the looks so far hold at too
         self.matcher = None
@@ -633,12 +633,16 @@ class GotoClient:
             fields["snap"] = snap
         return await self.send("goto_localize", **fields)
 
+    def map_for(self, goal: dict):
+        """The map this goal is planned on: the survey's, with the goal's own boxes to go round."""
+        return self.dmap.avoiding(goal.get("avoid") or (), self.G.AVOID_PAD_M)
+
     async def snap_for(self, goal: dict):
         pose = self.belief.pose(self.state())
         if pose is None:
             return None
         xy, yaw = goal["goal"], goal.get("yaw")
-        sn = await self.off_loop(lambda: self.G.snap_goal(self.dmap, self.footprint, self.planner, pose,
+        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal), self.footprint, self.planner, pose,
                                                           tuple(xy), yaw, clearance_m=self.planner.clearance_m))
         if sn is None:
             return None
@@ -805,7 +809,8 @@ class GotoClient:
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
         has_heading = goal.get("yaw") is not None
-        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "legs": [], "end": None}
+        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [], "legs": [], "end": None}
+        grid = self.map_for(goal).grid()  # for the first plan and every one after it
         self.report["goto"]["goals"].append(rec)
         await self.status(gid, "planning")
         why = await self.enter()
@@ -845,12 +850,12 @@ class GotoClient:
                 end, reason = "failed", "no_belief"
                 break
             plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
-                Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, planner, occupancy=self.grid,
+                Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, planner, occupancy=grid,
                 deadline=time.monotonic() + self.args.plan_s))
             if (plan is None or not plan.success) and planner is not self.planner:
                 # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1)
                 plan = await self.off_loop(lambda pose=pose: plan_hybrid_astar(
-                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=self.grid,
+                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, self.planner, occupancy=grid,
                     deadline=time.monotonic() + self.args.plan_s))
             if plan is None or not plan.success:
                 end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"

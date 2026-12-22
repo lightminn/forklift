@@ -319,6 +319,10 @@ async def own_stop(c, label):
     await c.arm()
 
 
+class NotBegun(End):
+    """A press the console never showed active: the lift did not move, and it may be pressed again after a release."""
+
+
 async def run_lift(c, st, way, seconds):
     d, key, name = (1, "raise", "올림") if way == "up" else (-1, "lower", "내림")
     view = lambda: (((c.state.get("parts") or {}).get("lift_jog") or {}).get(key) or {})  # noqa: E731
@@ -335,7 +339,7 @@ async def run_lift(c, st, way, seconds):
         while time.monotonic() - t0 < seconds + PRESS_LATE_S and (began is None or time.monotonic() - began < seconds):
             c.check()
             if began is None and time.monotonic() - t0 > 1.0:
-                raise End(f"누름이 시작되지 않음: {view().get('why')}")
+                raise NotBegun(f"누름이 시작되지 않음: {view().get('why')}")
             await c.teleop(hold, live=True, lift=d)
             if view().get("active"):
                 if began is None:
@@ -350,7 +354,7 @@ async def run_lift(c, st, way, seconds):
             await c.teleop(hold, live=False)
         c.press = None if began is None else (int(began * 1e9), time.monotonic_ns(), time.monotonic() - began)
     if began is None:
-        raise End(f"누름이 시작되지 않음: {view().get('why')}")
+        raise NotBegun(f"누름이 시작되지 않음: {view().get('why')}")
     held = time.monotonic() - began
     c.put("press_end", way=way, held_s=held)
     say(f"놓음: {held:.2f} s 누름", big=True)
