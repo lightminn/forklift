@@ -321,3 +321,41 @@ def test_relook_drops_a_look_the_wheels_turned_during(rl, tmp_path, monkeypatch)
 
     monkeypatch.setattr(rl.os, "replace", lambda a, b: (Path(a).rename(b), answered()))
     assert t.look() is None
+
+
+def test_a_look_beside_the_console_runs_behind_the_loop_on_the_operating_pools_share(monkeypatch, tmp_path):
+    """2026-12-21 22:21: four look processes at the control loop's own priority went with its 40-70 ms gaps and a
+    COMMAND_TIMEOUT stop. With the camera: the operating read pool's workers and nice, set before the children start."""
+    from forklift_core.live import read_pool
+
+    assert (pl.WORKERS, pl.NICE) == (read_pool.WORKERS, read_pool.NICE)
+    calls = []
+
+    class Stop(Exception):
+        pass
+
+    def pool(n, *a, **kw):
+        calls.append(("pool", n))
+        raise Stop
+
+    monkeypatch.setattr(pl.os, "nice", lambda n: calls.append(("nice", n)))
+    monkeypatch.setattr(pl, "ProcessPoolExecutor", pool)
+    for argv, want in ((["--serve"], [("nice", 10), ("pool", 3)]), ([], [("nice", 10), ("pool", 3)]),
+                       (["--jobs", "2"], [("nice", 10), ("pool", 2)]),
+                       (["--folder", str(tmp_path), "--jobs", "8"], [("pool", 8)])):  # saved frames: no console beside
+        calls.clear()
+        monkeypatch.setattr(sys, "argv", ["pallet_look.py", "--out", str(tmp_path / "o"), *argv])
+        with pytest.raises(Stop):
+            pl.main()
+        assert calls == want, argv
+    monkeypatch.setattr(sys, "argv", ["pallet_look.py", "--serve", "--jobs", "4"])
+    with pytest.raises(SystemExit):
+        pl.main()
+
+    pc = _load("pallet_cam")
+    calls.clear()
+    monkeypatch.setattr(pc, "ProcessPoolExecutor", pool)
+    monkeypatch.setattr(sys, "argv", ["pallet_cam.py", "--out", str(tmp_path / "o"), "--rec", str(tmp_path / "r")])
+    with pytest.raises(Stop):
+        pc.main()
+    assert calls == [("nice", 10), ("pool", 3)]

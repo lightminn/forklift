@@ -160,3 +160,19 @@ def test_a_host_without_the_memory_folder_writes_the_logs_where_it_did(tmp_path,
     (tmp_path / "writes.jsonl").write_text("1\n")
     rt_evidence.bring_back(tmp_path, tmp_path)
     assert (tmp_path / "writes.jsonl").read_text() == "1\n"
+
+
+def test_the_axis_log_is_read_to_its_last_whole_row(tmp_path):
+    """The model writes the log while a test reads it (2026-12-22: a row cut at '-' ended a full run). Only the row after
+    the last newline is left out; a broken one before it fails."""
+    log = tmp_path / "axis.log"
+    row = "1000 1000000 2 0.000000 0.000000 -0.500000 0.500000 77 0"
+    for cut in ("", "2000 1000000 2 0.0", "2000 1000000 2 0.000000 0.000000 -", row.replace("1000 ", "2000 ", 1)):
+        log.write_text(f"{row}\n{row} 0.010000\n{cut}")
+        got = rt_evidence.axis_lines(log)
+        assert [len(r) for r in got] == [9, 10] and got[0][5] == "-0.500000", cut
+    log.write_text(f"{row}\n2000 1000000 2 0.0\n{row}\n")
+    with pytest.raises(AssertionError, match="malformed axis-log row 1"):
+        rt_evidence.axis_lines(log)
+    log.write_text("")
+    assert rt_evidence.axis_lines(log) == []

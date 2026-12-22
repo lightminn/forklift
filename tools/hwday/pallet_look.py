@@ -32,6 +32,9 @@ LOOKS = Path.home() / "hwday_looks"
 GAP_STOP, GAP_WARN = 0.010, 0.025  # m, a blade's side to its opening's wall anywhere on the way in: less stops / is told
 AGREE = (0.020, 0.015, 2.5)      # m along, m across, deg: readings this near their median are one reading; two are enough
 SPREAD = (0.010, 0.020, 1.5)     # the same three, their whole scatter: more is told (and refuses --teach)
+# beside a running console, as the operating reads (live.read_pool): three of the Jetson's six cores, behind the control
+# loop -- four at the loop's own priority went with its 40-70 ms gaps and a COMMAND_TIMEOUT stop on 2026-12-21
+WORKERS, NICE = 3, 10
 SOFT = {"opening_blocked", "opening_unobserved", "lane_unobserved", "exterior_unobserved"}  # not a doubt about the pallet
 
 
@@ -300,7 +303,7 @@ def main():
     ap.add_argument("--repo", type=Path, default=REPO)
     ap.add_argument("--out", type=Path, help=f"where the looks go ({LOOKS}; {LOOKS}_saved with --folder)")
     ap.add_argument("--frames", type=int, default=8)
-    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--jobs", type=int, default=WORKERS, help=f"at most {WORKERS} with the camera")
     ap.add_argument("--warmup-s", type=float, default=4.0)
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--port", type=int, default=8781)
@@ -309,6 +312,10 @@ def main():
     a = ap.parse_args()
     if a.serve and (a.teach or a.folder):
         ap.error("--serve alone")
+    if a.jobs < 1 or a.jobs > WORKERS and not a.folder:
+        ap.error(f"--jobs 1 to {WORKERS} with the camera")
+    if not a.folder:
+        os.nice(NICE)  # the console and the loop go first; the children start with it
     a.out = a.out or (LOOKS.with_name(LOOKS.name + "_saved") if a.folder else LOOKS)
     s = setup(a.repo)
     from tools import capture_d435i_noise as cap
