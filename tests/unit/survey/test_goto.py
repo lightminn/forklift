@@ -317,3 +317,53 @@ def test_a_drive_maps_cells_are_its_own_and_do_not_change():
     assert m.data[5, 5] == 0
     with pytest.raises(ValueError):
         m.data[5, 5] = 100
+
+
+@pytest.mark.parametrize("yaw", [0.0, math.radians(3.3), math.radians(-60.0)])
+@pytest.mark.parametrize("ahead", [1.0, 2.0, 3.0, -1.0, -2.0])
+def test_a_plain_click_straight_ahead_or_behind_is_driven_straight(yaw, ahead):
+    """The map's 45 deg headings sent a truck 3.3 deg off them 3.85 m forward and 1.97 m back for a spot 2 m ahead."""
+    s = goto.snap_goal(room(w=12.0, h=12.0), FP, PLANNER, (4.5, 0.0, yaw),
+                       (4.5 + ahead * math.cos(yaw), ahead * math.sin(yaw)), None)
+    assert s.reason == "as_clicked" and s.pose[2] == pytest.approx(yaw, abs=1e-6)
+    assert goto.gear_changes(s.plan) == 0 and s.plan.length_m == pytest.approx(abs(ahead), abs=0.02)
+
+
+@pytest.mark.parametrize(("x", "y"), [(3.0, 0.4), (3.0, -0.4), (2.0, 1.2), (3.0, 2.0), (-3.0, 0.4), (-2.0, -1.2)])
+def test_the_easy_heading_is_the_one_a_turn_and_a_straight_arrive_with(x, y):
+    k, yaw = 0.5, math.radians(20.0)
+    c, s = math.cos(yaw), math.sin(yaw)
+    h = goto.easy_heading((1.0, -1.0, yaw), 1.0 + c * x - s * y, -1.0 + s * x + c * y, k)
+    back = -1.0 if x < 0 else 1.0
+    turn = back * math.copysign(1.0, y) * (h - yaw)  # how far the wheels turn it
+    arc = 2.0 * abs(y) <= k * (x * x + y * y)
+    r = (x * x + y * y) / (2.0 * abs(y)) if arc else 1.0 / k
+    end = (r * math.sin(turn), r * (1.0 - math.cos(turn)))
+    left = (abs(x) - end[0], abs(y) - end[1])  # and on straight by the heading it has then
+    assert 0.0 < turn < math.pi
+    assert left[0] * math.sin(turn) == pytest.approx(left[1] * math.cos(turn), abs=1e-9)
+    assert left[0] * math.cos(turn) + left[1] * math.sin(turn) == pytest.approx(0.0, abs=1e-9) if arc else \
+        left[0] * math.cos(turn) + left[1] * math.sin(turn) > 0.0
+
+
+def test_a_spot_inside_the_tightest_circle_has_no_easy_heading():
+    assert goto.easy_heading((0.0, 0.0, 0.0), 0.0, 1.0, 0.5) is None
+    assert goto.easy_heading((0.0, 0.0, 0.0), 0.0, 0.0, 0.5) is None
+
+
+def test_of_the_paths_that_change_gears_the_shortest_is_taken_and_a_dragged_heading_stands():
+    from types import SimpleNamespace
+
+    lengths = iter([9.0, 4.0, 6.0, 5.0, 1.0])
+    seen = []
+
+    def plan(a, b, *_args, **_kw):
+        seen.append(b)
+        return SimpleNamespace(success=True, status="success", length_m=next(lengths), directions=(1, 1, -1))
+
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 1.0), None, plan=plan)
+    assert s.plan.length_m == 4.0 and s.tried == len(seen) == goto.SNAP_COMPARE and s.reason == "as_clicked"
+    seen.clear()
+    lengths = iter([9.0, 4.0])
+    s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 1.0), 0.3, plan=plan)
+    assert s.plan.length_m == 9.0 and len(seen) == 1 and s.pose[2] == pytest.approx(0.3)

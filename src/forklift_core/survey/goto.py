@@ -32,6 +32,8 @@ SNAP_BUDGET_S = 8.0  # all candidates' planning together (Codex r2 P2; 5 s in th
 SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
+SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
+SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
 # exhausts itself (a goal 1 mm inside it took 18,944 expansions, 20 s, and no path)
 
@@ -160,13 +162,41 @@ def _arrival_heading(field: np.ndarray, dmap: DriveMap, x: float, y: float) -> f
     return math.atan2(j - best[1], i - best[0])
 
 
+def easy_heading(start: tuple, x: float, y: float, k_max: float) -> float | None:
+    """The heading the truck reaches (x, y) with in one go: along the circle that leaves its own heading, or, that one
+    tighter than ``k_max``, along the tightest and straight on; reversing to a spot behind it. None: beside it, inside
+    the tightest circle."""
+    c, s = math.cos(start[2]), math.sin(start[2])
+    dx, dy = c * (x - start[0]) + s * (y - start[1]), c * (y - start[1]) - s * (x - start[0])
+    d, back = math.hypot(dx, dy), dx < 0
+    if d < 1e-6 or k_max <= 0:
+        return None
+    dx, side, dy = abs(dx), math.copysign(1.0, dy), abs(dy)
+    if 2.0 * dy <= k_max * d * d:
+        turn = 2.0 * math.atan2(dy, dx)
+    else:
+        r = 1.0 / k_max
+        far = math.hypot(dx, r - dy)
+        if far <= r:
+            return None
+        turn = math.atan2(dy - r, dx) + math.asin(r / far)
+    return start[2] + (-1.0 if back else 1.0) * side * turn
+
+
+def gear_changes(plan) -> int:
+    d = [v for v in getattr(plan, "directions", ()) if v]
+    return sum(a != b for a, b in zip(d, d[1:]))
+
+
 def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
               yaw: float | None, *, clearance_m: float | None = None, budget_s: float = SNAP_BUDGET_S,
               plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
     """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
     unknown and the zone's edge, SNAP_EXTRA_M more) and a path reaches it, else the nearest such pose along rings of
     SNAP_STEP_M out to SNAP_MAX_M. A dragged heading is kept exactly; a plain click (``yaw`` None) tries the heading
-    the free-space route arrives with, its reverse, the truck's own, then 8 directions. Candidates are ordered by
+    the truck gets there with in one go (``easy_heading``), the one the free-space route arrives with, its reverse, the
+    truck's own, then 8 directions; a path found that changes gears is held against up to SNAP_COMPARE - 1 more
+    headings and the shortest wins, a gear change counted as SNAP_GEAR_M. Candidates are ordered by
     moved distance plus a quarter of that route's length; the planner runs on them in that order (at most ``max_plans``, all sharing
     ``budget_s``) and the first path wins. Running out of time is "timeout", never "no path"; a spot no free-space
     route reaches is not planned at all."""
@@ -195,7 +225,9 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                 heads = [float(yaw)]
             else:
                 arr = _arrival_heading(field, dmap, x, y) if math.isfinite(d) else None
-                heads = ([arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [
+                easy = easy_heading(start, x, y, planner.curvature_limit_inv_m)
+                heads = ([easy] if easy is not None else []) + (
+                    [arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [
                     k * math.pi / 4 for k in range(8)]
             for k, h in enumerate(heads):
                 if checker.free((x, y, h), margin):
@@ -208,8 +240,9 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     # a block loses to one beside the way (moved + REACH_WEIGHT x route), then the heading's rank
     cands.sort(key=lambda c: (round(c[0] * SNAP_STEP_M + REACH_WEIGHT * c[1], 3), c[2]))
     tried, timed_out, any_timeout, done = 0, False, False, []
+    best, best_cost, best_ring = None, math.inf, None
     for ring, _, _, pose in cands:
-        if tried >= max_plans:
+        if tried >= max_plans or (best is not None and (tried >= SNAP_COMPARE or ring != best_ring)):
             break
         # one plan per neighbourhood: a pose the search could not close on has neighbours it cannot either (three
         # poses 0.1 m apart east of a block each spent the whole budget)
@@ -226,13 +259,22 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                    deadline=min(deadline, now + SNAP_TRY_S))
         if res.success:
             moved = math.hypot(pose[0] - cx, pose[1] - cy)
-            return Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M,
-                        tried=tried)
+            gears = gear_changes(res) if yaw is None else 0
+            cost = float(getattr(res, "length_m", 0.0)) + SNAP_GEAR_M * gears
+            if cost < best_cost:
+                best_cost, best_ring = cost, ring
+                best = Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M)
+            if gears == 0:
+                break
+            continue
         if res.status == "timeout":
             any_timeout = True  # a candidate the search did not close on in its share: not "no path" (P2-17)
             if clock() >= deadline:
                 timed_out = True
                 break
+    if best is not None:
+        best.tried = tried
+        return best
     if timed_out or any_timeout or (tried and clock() >= deadline):
         return Snap(None, 0.0, "timeout", tried=tried)
     return Snap(None, 0.0, "no_path" if any_spot else "no_spot", tried=tried)
