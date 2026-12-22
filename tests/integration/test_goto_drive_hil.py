@@ -651,7 +651,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     assert "loop_slow" not in stops and not a["mcu_stops"], why
     if not assist:
-        assert ended["end"] == "failed" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
+        assert ended["end"] == "stopped" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
         return
     assert ended["end"] == "arrived" and "wheel_stalled" not in stops and "speed_invalid" not in stops, why
     assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
