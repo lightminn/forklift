@@ -105,9 +105,10 @@ def test_the_child_ends_with_the_bridge(ignore):
 def test_the_report_goes_beside_the_record_and_never_into_the_survey_folder(tmp_path):
     assert xc.report_path(str(tmp_path / "run" / "teleop.jsonl"), tmp_path / "room_s1") == (
         tmp_path / "run" / "teleop_explore.json")
-    # named by the record, which the bridge never opens twice: neither it nor another record's report is written over
-    assert len({xc.report_path(str(tmp_path / n), tmp_path) for n in ("a.jsonl", "b.jsonl", "explore.json")}
-               | {tmp_path / "explore.json"}) == 4
+    # neither the record nor another run's report is written over
+    assert xc.report_path(str(tmp_path / "explore.json"), tmp_path) != tmp_path / "explore.json"
+    (tmp_path / "a_explore.json").write_text("{}")
+    assert xc.report_path(str(tmp_path / "a.jsonl"), tmp_path) == tmp_path / "a_explore_2.json"
     assert xc.report_path(None, tmp_path / "room_s1") == tmp_path / "room_s1_explore.json"
 
 

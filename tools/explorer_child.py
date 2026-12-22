@@ -29,12 +29,19 @@ LINE_MAX = 4096
 
 
 def report_path(record, survey_folder) -> Path:
-    """Beside the session's record and named by it (the bridge never opens a record twice); without one beside the survey folder, never in it (the build reads that one)."""
+    """Beside the session's record and named by it; without one beside the survey folder, never in it (the build reads
+    that one). A name no file has yet: the explorer writes over what it finds."""
     if record:
         record = Path(record).resolve()
-        return record.with_name(f"{record.stem}_explore.json")
-    folder = Path(survey_folder).resolve()
-    return folder.parent / f"{folder.name}_explore.json"
+        folder, name = record.parent, record.stem
+    else:
+        survey_folder = Path(survey_folder).resolve()
+        folder, name = survey_folder.parent, survey_folder.name
+    path, k = folder / f"{name}_explore.json", 1
+    while path.exists():
+        k += 1
+        path = folder / f"{name}_explore_{k}.json"
+    return path
 
 
 def explorer_argv(port: int, report: Path) -> list[str]:
