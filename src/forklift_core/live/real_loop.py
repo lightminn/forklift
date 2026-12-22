@@ -228,6 +228,7 @@ class TickRecord:
     elapsed_s: float | None = None  # the tick's own time before its first write
     notes: list = field(default_factory=list)  # 6a: what the tick skipped (wait_frame_skipped:<why>)
     stop_decided_ns: int | None = None  # 6a-2b (design 10.7): when the tick body first decided a stop or a wait
+    steer: dict | None = None  # with the measured play table: this tick's steering (``_steer_row``)
 
 
 class RealSession:
@@ -4493,6 +4494,28 @@ class RealLoop:
         s = self.host.state
         return None if s is None or not math.isfinite(lift_of(self, s)) else float(lift_of(self, s))
 
+    def _link_play(self):
+        """The measured play table's model, or None (docs/plans/2026-12-22-operating-link-play.md)."""
+        play = getattr(self.kin, "play", None)
+        return play if getattr(play, "everywhere", False) else None
+
+    def _steer_row(self, t: float) -> dict | None:
+        """The tick's steering with the table: the newest STATE's motor angle, the wheel's estimate, what the tick asked
+        of the wheels and the motor's target for it (None: held, or another branch than AUTO). What each frame carried
+        is in its ``frame_queued`` row."""
+        play, s = self._link_play(), self.host.state
+        if play is None or s is None:
+            return None
+        num = lambda v: round(float(v), 6) if v is not None and math.isfinite(v) else None  # noqa: E731
+        q, curvature = float(s.steering_rad), self.kin.cfg.steering.curvature
+        wheel = play.wheel(q)
+        asked = getattr(self.core, "steer_asked", None)
+        asked = asked if asked is not None and asked["t"] == t else None
+        return {"mcu_us": int(s.mcu_time_us), "q_rad": num(q), "wheel_rad": num(wheel),
+                "wheel_inv_m": num(curvature(wheel)) if math.isfinite(wheel) else None, "side_known": play.side_known,
+                "asked_inv_m": None if asked is None else num(curvature(asked["target_rad"])),
+                "motor_target_rad": None if asked is None else num(asked["motor_rad"])}
+
     def _measured_steering(self):
         s = self.host.state
         return None if s is None else float(s.steering_rad)
@@ -4792,6 +4815,7 @@ class RealLoop:
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
         rec.phase, rec.permit = core.ms.phase, permit.state
+        rec.steer = self._steer_row(t)
         self.records.append(rec)
         self.record(rec)
         n_results = len(self.session.results)
@@ -8470,6 +8494,8 @@ class RealLoop:
                 and float(speed) != 0.0):
             # Codex r7 P2, r8 P2: the steered leg's moves until one is written (a stage frame's own mark is kept)
             queued["presteer"] = {"leg": af_["leg"], "step": "move", "stage_s": af_["stage_s"]}
+        if self._link_play() is not None:
+            queued.update(steer_rad=round(float(steering[0]), 6), kappa_inv_m=round(float(kappa), 6))
         if kind == "drive" and getattr(self.core, "swing_less_now", False) and float(speed) != 0.0:
             queued["swing_less"] = True  # docs/plans/2026-12-18-swing-creep.md: it sends less for the swing's half
         if kind == "hold":

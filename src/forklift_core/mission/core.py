@@ -8539,6 +8539,7 @@ class MissionCore:
         the gate is ``real_play_gate``'s."""
         q = float(np.asarray(actual_steering, dtype=float)[0])  # the model is fed on the STATE path (odometry_step)
         self._play_presteer_t = None  # set again below on a presteer tick only
+        self.steer_asked = None
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
         if self.ms.phase == "insert":
@@ -8549,7 +8550,7 @@ class MissionCore:
                 if getattr(self, "_play_unknown_warned", None) != key:
                     self._play_unknown_warned = key
                     self.hooks.warn(t, "play_side_unknown", {"phase": self.ms.phase, "motor_rad": q})
-            return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
+            return self._real_play_motor(t, play, target_steering, q)
         # docs/plans/2026-12-11-real-blocked-escape.md section 8 (Codex r5 P2): the backoff's standing steer (its request
         # zeroed) learns an unknown contact side with the same presteer first -- a turn to the prefix shorter than the
         # play would never show it
@@ -8567,7 +8568,15 @@ class MissionCore:
                 self._play_presteer_t = t
                 target = play.settle_target(float(np.asarray(target_steering, dtype=float)[0]))
                 return np.array([play.motor_target(target, q)])
-        return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
+        return self._real_play_motor(t, play, target_steering, q)
+
+    def _real_play_motor(self, t: float, play, target_steering, q: float):
+        """The motor's target for the wheels' (steering-map angles), kept with it for the tick's record
+        (``steer_asked``; None on a held tick, docs/plans/2026-12-22-operating-link-play.md 2a)."""
+        target = float(np.asarray(target_steering, dtype=float)[0])
+        motor = play.motor_target(target, q)
+        self.steer_asked = {"t": t, "target_rad": target, "motor_rad": float(motor)}
+        return np.array([motor])
 
     def real_play_gate(self, t: float, requested_speed: float) -> bool:
         """The partial-use gate (lead 2026-12-12), asked by the real loop before the tick's drive permission so the

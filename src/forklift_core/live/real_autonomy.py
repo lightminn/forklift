@@ -561,7 +561,7 @@ def real_option_refusal(options, *, tracker_curvature_inv_m, preview_curvature_i
                         full_transport_allowed: bool = False) -> list[str]:
     """Why these options may not run on the real truck (empty: they may). The curvature caps are the ones actually
     handed over -- the planner's and the travel planner's ``curvature_limit_inv_m`` read from their configs, the
-    tracker's setting and the preview's -- and must be positive, equal and inside the steering map's symmetric range
+    tracker's setting and the preview's -- and must be positive, equal (``room`` below) and inside the steering map's symmetric range
     min(-kmin, kmax). ``max_speed_mps``: S10-A's approved rear-axle cap; every phase speed finite and within it.
     ``full_transport_allowed``: whether S10's stop at the carry height may be off (the HIL run, transport plan PR-a)."""
     import math
@@ -600,7 +600,12 @@ def real_option_refusal(options, *, tracker_curvature_inv_m, preview_curvature_i
     elif all(finite_pos(v) for v in caps.values()):
         low, high = kin.cfg.auto_command_curvature_range  # AUTO's command range (a cap on the map's end latches the MCU)
         cap = min(-float(low), float(high))
-        if len({float(v) for v in caps.values()}) != 1:
+        plans = {float(v) for name, v in caps.items() if name != "tracker"}
+        tracker = float(caps["tracker"])
+        # with the measured play table the plan keeps to what the wheels surely reach and the tracker has the rest of
+        # AUTO's range (docs/plans/2026-12-22-operating-link-play.md 2a); without one all four are one
+        room = getattr(getattr(kin, "play", None), "everywhere", False) and tracker >= max(plans)
+        if len(plans) != 1 or (tracker not in plans and not room):
             out.append("curvature_caps_differ:" + ",".join(f"{k}={float(v):g}" for k, v in sorted(caps.items())))
         if any(float(v) > cap + 1e-9 for v in caps.values()):
             out.append(f"curvature_beyond_steering:{cap:g}")
