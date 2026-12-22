@@ -378,8 +378,8 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
     # the other place no longer holds the scans: a wall there the truck does not see
     was = m.look
 
-    def one_left(believed, scans, driven, commit=True):
-        res = was(believed, scans, driven, commit=commit)
+    def one_left(believed, scans, driven, commit=True, also=None):
+        res = was(believed, scans, driven, commit=commit, also=also)
         return res if believed[1] < 2.0 else type(res)("refused", "far", believed, (0, 0, 0))
 
     m.look = one_left
@@ -777,6 +777,71 @@ def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_en
                         in_control=lambda s: True, state=lambda: {})
     d.look_again = types.MethodType(gd.GotoClient.look_again, d)
     assert asyncio.run(d.look_again("goal", everywhere=True)) == "accepted" and asked == [True, True]
+
+
+def _repeats(room):
+    """(the map, the look's points, the truth's x): #1094's two repeated rooms, for ``_bays_client``."""
+    from test_standing_match import _square_wave
+
+    from forklift_core.survey import goto as G
+
+    if room == "waves":  # walls of a 0.70 m period
+        ref, true = np.vstack((_square_wave(1.5, 1, 0.70), _square_wave(-1.5, -1, 0.70))), 0.3
+        live = ref[np.abs(ref[:, 0] - true) < 3.0] - [true, 0.0]
+    else:  # posts 1.05 m apart, only the far ones seen
+        ring, true = np.arange(0, 6.28, 0.1), 0.0
+        ref = np.vstack([np.column_stack((k * 1.05 + 0.07 * np.cos(ring), y + 0.07 * np.sin(ring)))
+                         for k in range(-10, 11) for y in (-1.5, 1.5)])
+        live = ref[(np.abs(ref[:, 0]) < 8 * 1.05) & (np.abs(ref[:, 0]) > 4.5)]
+    data = np.zeros((221, 1101), np.int8)
+    data[((ref[:, 1] + 2.2) / 0.02).astype(int), ((ref[:, 0] + 11.0) / 0.02).astype(int)] = 100
+    return G.DriveMap(data, (-11.0, -2.2, 0.0), 0.02, (-11.0, 11.0, -2.2, 2.2), "r"), ref, live, true
+
+
+@pytest.mark.parametrize("room,wheels,belief", [
+    ("waves", (0.50, 0.0, 0.0), (1.00, 0.0, 0.05)), ("waves", (0.53, 0.0, 0.0), (1.03, 0.0, 0.05)),
+    ("waves", (0.53, 0.0, 0.0), (1.00, 0.0, 0.0)), ("posts", (0.5498, 0.0, 0.16), (1.05, 0.0, 0.025))])
+def test_the_next_repeat_the_matches_went_to_is_not_taken_as_the_only_place(room, wheels, belief):
+    """#1094 r1/r2 P1 on this client: under ``FAR_M`` from the encoders the look asked about the belief alone, and the
+    next repeat, 0.7 or 1.05 m off, was the only place."""
+    c, look, true = _repeated_client(room, wheels, belief)
+    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
+    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+    assert look((0.0, 0.0, 0.0), whole=True) == "accepted" and c.last_fix["ambiguous"]
+    assert "map" in c.report["goto"]["looks"][-1]  # with the rivals: ``drive`` ends the goal, the operator says which
+    assert any(abs(b.last[0] - true) < 0.05 for b in c.rivals)
+
+
+@pytest.mark.parametrize("wheels,belief,path,searched", [
+    (0.83, 0.97, 4.5, True),  # Codex loc r5 P1-1: one place by ``same_place``, two to search about
+    (0.53, 1.00, 4.5, False),  # P1-2: the search of the whole map ran out of time
+    (0.53, 1.00, 4.5, None),  # ... on the look that asks it from the first
+    (0.53, 1.00, 0.70, True)])  # P1-3: 0.47 m from the encoders after 0.70 m, the truth 1 cm past their bound
+def test_no_way_through_a_look_leaves_the_wrong_repeat_alone(monkeypatch, wheels, belief, path, searched):
+    c, look, true = _repeated_client("waves", (wheels, 0.0, 0.0), (belief, 0.0, 0.0), path)
+    if not searched:
+        monkeypatch.setattr("forklift_core.survey.goto.SEARCH_S", 0.0)
+    assert look((0.0, 0.0, 0.0), whole=True, everywhere=searched is None) == "accepted"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["map"] == ("ok" if searched else "timeout")
+    assert c.last_fix["ambiguous"] and any(abs(b.last[0] - true) < 0.05 for b in c.rivals), rec
+
+
+def _repeated_client(room, wheels, belief, path=4.5):
+    from room_sim import FOOTPRINT, MOUNT
+    from test_standing_match import _Points
+
+    from forklift_core.survey.standing_match import StandingMatchConfig
+
+    c, look = _bays_client()
+    c.dmap, ref, live, true = _repeats(room)
+    m = _Points(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M,
+                                                      max_iterations=80))
+    m._add(ref)
+    m.live = live
+    c.matcher, c.ensure_matcher, c.localized, c.search = m, lambda: m, True, None
+    c.belief.corr, c.belief.restarts, c.belief.path_m, c.stood_at = belief, 0, path, (wheels, 0)
+    return c, look, true
 
 
 def test_no_goal_sets_out_from_a_place_not_seen(monkeypatch):
