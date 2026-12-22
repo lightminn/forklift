@@ -143,3 +143,39 @@ def test_through_the_hub_a_leased_page_arms_the_model_and_the_holders_switch_dis
             await server.wait_closed()
 
     asyncio.run(asyncio.wait_for(go(), 240))
+
+
+def test_a_bridge_stuck_on_its_own_lock_is_seen_ended_and_started_again(mcu_model, tmp_path, capsys):  # noqa: F811
+    """2026-12-22 23:13: the page opened, STOP and SIGTERM did nothing, and the hub took the console for running."""
+    record, flag = tmp_path / "teleop.jsonl", tmp_path / "hung"
+    (tmp_path / "state").mkdir()
+    device = tmp_path / "mcu"
+    device.write_text("")
+    env = dict(os.environ, HUB_MCU_MODEL=str(mcu_model), HUB_RECORD=str(record), HUB_HANG_FLAG=str(flag),
+               FORKLIFT_STATE_DIR=str(tmp_path / "state"))
+
+    async def go():
+        hub = ch.Hub({"teleop": CHILD}, device=str(device), child_port=free_port(), web_root=None,
+                     origins=frozenset(), env=env)
+        try:
+            ok, why = await hub.switch("teleop")
+            assert ok, (why, hub.failed)
+            pid = hub.child.pid
+            await until(flag.exists, 30, "the child never hung")
+            hung = time.monotonic()
+            await until(lambda: hub.child is not None and hub.child.stuck is not None, 10, "the stuck loop was not seen")
+            await until(lambda: hub.child is not None and hub.child.pid != pid and hub.child.listening, 60, "no new console")
+            took = time.monotonic() - hung
+            assert hub.last_stop["killed"] and not hub.last_stop["confirmed"], hub.last_stop
+            assert hub.stuck_restart["mode"] == "teleop" and hub.stuck_restart["survey_lost"] is False
+            await asyncio.sleep(5.0)  # the new one's loop turns: it is left alone
+            assert hub.child.stuck is None and hub.child.proc.returncode is None
+            return took
+        finally:
+            await hub.shutdown()
+
+    took = asyncio.run(asyncio.wait_for(go(), 200))
+    out = capsys.readouterr().out
+    assert "hub_teleop_child.py" in out and "in stuck" in out, "the stuck thread's stack is not in the log"
+    assert '"mode": "DISARMED"' in out  # the last board state
+    print(f"stuck to the new console: {took:.1f} s")

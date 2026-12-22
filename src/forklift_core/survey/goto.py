@@ -421,6 +421,91 @@ def localize_shown(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: fl
     return Localized("shown", replace(best, driven_m=float(driven_m)), tried, rivals)
 
 
+SEARCH = {"match_range_m": 8.0, "yaw_step_rad": math.radians(1.0), "clearance_m": 0.2, "max_candidates": 6}
+SEARCH_S = 15.0  # a search still running after this finds nothing
+
+
+def look_settings(path) -> tuple[int, float]:
+    """``config/real/goto_look.yaml``: (standing scans a look takes, the whole map's heading step in rad)."""
+    import yaml
+
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
+    if not isinstance(raw, dict) or raw.get("schema") != "goto_look/1" or set(raw) != {"schema", "scans", "map_yaw_step_deg"}:
+        raise ValueError(f"{path}: not a goto_look/1 file")
+    n, step = raw["scans"], raw["map_yaw_step_deg"]
+    if type(n) is not int or not 1 <= n <= 10 or type(step) not in (int, float) or not 0.5 <= step <= 5.0:
+        raise ValueError(f"{path}: scans 1-10, map_yaw_step_deg 0.5-5")
+    return n, math.radians(step)
+
+
+class MapSearch:
+    """Where on the whole map a look's points fit, with no word of where the truck was (``global_match``): neither the
+    encoders nor the matches so far can pull it aside."""
+
+    def __init__(self, dmap: DriveMap, mount: tuple, yaw_step_rad: float = SEARCH["yaw_step_rad"]) -> None:
+        from forklift_core.localization import global_match as gm
+        from forklift_core.localization.slam_map import Grid
+
+        self.gm, self.cfg = gm, gm.MatchConfig(**{**SEARCH, "yaw_step_rad": float(yaw_step_rad)})
+        self.grid = Grid(np.asarray(dmap.data), tuple(float(v) for v in dmap.origin), float(dmap.resolution_m))
+        self.index = gm.MapIndex(self.grid, self.cfg)
+        self.mount = tuple(float(v) for v in mount)
+
+    def places(self, points, cancel=None) -> tuple:
+        """(the search's status, the rear poses best first). ``points`` (n, 2) in the rear-axle frame."""
+        mx, my = self.mount[:2]
+        p = np.asarray(points, dtype=float).reshape(-1, 2) - (mx, my)  # from the LiDAR, along the truck
+        p = p[np.hypot(p[:, 0], p[:, 1]) <= self.cfg.match_range_m]
+        r = self.gm.global_match(self.grid, p, self.cfg, index=self.index, clock=time.monotonic,
+                                 deadline=time.monotonic() + SEARCH_S, cancel=cancel)
+        out = []
+        for c in r.candidates:
+            x, y, yaw = (float(v) for v in c.pose)
+            cs, sn = math.cos(yaw), math.sin(yaw)
+            out.append((x - cs * mx + sn * my, y - sn * mx - cs * my, math.remainder(yaw, 2 * math.pi)))
+        return r.status, out
+
+
+def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, barred=None, cancel=None) -> tuple:
+    """(``Localized``, the search's status): the standing scans matched at the ``named`` places [(name, rear)] and at
+    each the whole map offers, every one held to the same: the matcher's own acceptance round it. Of the accepted the
+    one most points fit is held -- but the first named that fits about as well (SHOWN_AS_GOOD) keeps its place, a
+    clearly better one alone moves the truck --, and the others that fit about as well are rivals, for the operator to
+    say. Places the matcher brings together are one. A match that ran past its bound is asked once more from where it
+    came to; one refused all the same with its scans fitting there (``fits_at``) is never held but is a rival (Codex loc
+    r1 P1-2: the truck's own place dropped so, the wrong one was left alone). Nothing committed; ``barred`` as
+    ``localize``."""
+    status, found = search.places(matcher.rear_points(scans), cancel)
+
+    def look(p):
+        return matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False)
+
+    tried, ends = [], []  # every match, for the record; the last of each place asked
+    for n, p in [(n, tuple(float(v) for v in p)) for n, p in named] + [("map", p) for p in found]:
+        r = look(p)
+        tried.append((n, r))
+        if r.status == "refused" and r.reason == "bound":
+            r = look(fits_at(r))
+            tried.append(("map", r))
+        ends.append(r)
+    ok = [(n, r) for n, r in tried if r.status == "accepted" and not (barred is not None and barred(r.rear))]
+    if not ok:
+        return Localized(None, None, tried), status
+    most = max(r.stats["inlier_fraction"] for _n, r in ok)
+    good = [(n, r) for n, r in ok if r.stats["inlier_fraction"] >= SHOWN_AS_GOOD * most]
+    name, best = next(((n, r) for n, r in good if n != "map"),
+                      max(good, key=lambda nr: nr[1].stats["inlier_fraction"]))
+    rivals = []
+    for r in ends:
+        at = fits_at(r)
+        if at is None or (barred is not None and barred(at)) or r.stats.get("inlier_fraction", 1.0) < SHOWN_AS_GOOD * most:
+            continue
+        if not any(same_place(at, p) for p in [best.rear, *rivals]):
+            rivals.append(at)
+    return Localized(name, replace(best, driven_m=float(driven_m)), tried, rivals), status
+
+
 def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:
     """Plan D4: within 0.15 m, and 8 deg when the goal was given a heading."""
     if math.hypot(pose[0] - goal[0], pose[1] - goal[1]) > ARRIVE_M:

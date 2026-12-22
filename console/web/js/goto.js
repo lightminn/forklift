@@ -121,7 +121,11 @@ function placeWords(g, { noneRight, askedGo }) {
     return { top: "알려준 자리에서 위치를 맞추는 중입니다 · 차를 세워 두세요" };
   }
   if (!mode) {
-    if (loc?.status !== "accepted" || !look || !look.place_id || !Number.isFinite(look.moved_m)) return null;
+    if (loc?.status !== "accepted" || !look) return null;
+    if (!look.place_id || !Number.isFinite(look.moved_m)) {
+      // the whole map put the truck elsewhere than where it was drawn (goto_drive.py corrected_m)
+      return look.corrected_m >= 0.005 ? { lines: [`위치를 ${fmtM(look.corrected_m)} 고쳤습니다`] } : null;
+    }
     if (!look.held_shown) return { warning: "알려준 자리가 아닌 곳에서 위치가 잡혔습니다 · 지도에 그려진 차 자리가 맞는지 보세요" };
     return { lines: [`알려준 자리에서 ${fmtM(look.moved_m)} 떨어진 곳으로 위치를 잡았습니다`] };
   }
@@ -154,7 +158,7 @@ export const REASON_TEXT = {
   arm_refused: "차가 무장을 받지 않았습니다 · 위쪽의 무장 대기 이유를 확인하고 다시 [이동]",
   fix_not_sent: "차에 위치 맞춤 결과를 전하지 못해 멈췄습니다 · 다시 [이동]을 눌러 보세요",
   goal_missed: "목표에 섰다가 다시 확인한 위치가 세 번 모두 목표와 달라 멈췄습니다 · 남은 거리를 확인하세요",
-  place_ambiguous: "지도에 비슷한 자리가 또 있어 도착인지 확인하지 못했습니다 · 차가 선 자리를 직접 확인하세요",
+  place_ambiguous: "지도에 맞는 자리가 둘 이상이라 멈췄습니다 · 차가 실제로 있는 자리를 지도에서 고르세요",
   left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다 · 다시 가려면 [이동]",
   goto_watch_lost: "[이동]을 누른 화면의 감시 신호가 끊겨 멈췄습니다 · 그 화면을 앞에 띄우고 재무장한 뒤 다시 [이동]",
   place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 다시 [이동]",
@@ -275,6 +279,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     if (fb && fb.free > 0) warning ??= `지금 라이다 값이 없는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
     // the look holds at another place of the map too: the survey's free cells are not used until one is left
     else if (fb?.off === "ambiguous") warning ??= "지도에 비슷한 자리가 또 있어 지도 값을 쓰지 않습니다 · 목표 앞에서 멈출 수 있습니다";
+    if (place?.lines) lines.push(...place.lines);
     if (!mine) lines.push("다른 화면이 보낸 이동입니다");
   } else if (!snap) {
     chip = ["", "갈 자리 찾는 중"];

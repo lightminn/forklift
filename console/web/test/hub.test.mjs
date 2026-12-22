@@ -244,3 +244,25 @@ test("Codex 3a-2 r1: a stuck verified flash offers a rewrite, an unconfirmed sto
   const c = firmwareChoices(fw, withJob({ stage: "verified", reason: "x", label: "normal" }));
   assert.deepEqual([c.kind, c.preferred, c.why], ["flash_retry", "normal", null]);
 });
+
+test("a console whose loop stopped is the top row, over everything else, with the power switch", () => {
+  const child = { ...BASE.child, stuck: { since: 1, age_s: 4.2, why: "loop" } };
+  const v = hubView(st({ child, last_stop: { warning: "x" } }));
+  assert.deepEqual(v.why, { tone: "bad", text: "차 프로그램이 멈춤 (4초째) · STOP 이 안 들을 수 있음 · 차가 움직이면 전원 스위치로 끄세요" });
+  const w = hubView(st({ child, switching: { from: "teleop", to: "teleop", step: "stopping", why: "stuck" } }));
+  assert.equal(w.line, "멈춘 원격조종 프로그램을 끄고 다시 켜는 중");
+});
+
+test("a forced restart is said with its time, and that a survey's record is lost", () => {
+  const at = new Date(2026, 11, 22, 23, 14).getTime() / 1000;
+  const plain = hubView(st({ stuck_restart: { mode: "teleop", at, survey_lost: false }, last_stop: { warning: "x" } }));
+  assert.equal(plain.why.text, "차 프로그램이 멈춰서 23시 14분에 다시 켰음 · 차가 섰는지 보고 권한과 무장을 다시 잡으세요");
+  const lost = hubView(st({ stuck_restart: { mode: "teleop", at, survey_lost: true } }));
+  assert.equal(lost.why.tone, "bad");
+  assert.match(lost.why.text, /조사를 처음부터 다시 하세요$/);
+});
+
+test("the restart limit says the power switch", () => {
+  const v = hubView(st({ child: null, failed: { step: "restart_limit", mode: "teleop", code: 1, reason: "10 restarts in 120 s" } }));
+  assert.match(v.why.text, /전원 스위치로 끄세요$/);
+});

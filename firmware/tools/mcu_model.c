@@ -97,6 +97,9 @@
    from its own duty on (the truck's: 0.04-0.08, docs/validation/2026-12-22-low-speed-start/README.md), a turning one
    loses DRAG of it (0..the lesser of the two, default 0.03). The wheel PI takes the real board's gains and duty slew
    with it, so a start takes as long as the board's.
+   --wheel-load FL:FR:EL:ER:AT:LEN: the drive wheels under friction (plant.h wheel_load): FL, FR the duty it takes from a
+   turning left / right wheel, EL, ER more of it from AT to AT + LEN of the wheels' mean travel (rad, both ways added);
+   the ADC then reads the two motors' currents.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
@@ -915,6 +918,27 @@ int main(int argc, char **argv)
         B.p.steer_fric[0] = fric[0];
         B.p.steer_fric[1] = fric[1];
         B.p.steer_fric_roll = fric[2];
+    }
+    const char *load = arg_str(argc, argv, "--wheel-load");
+    if (load) {
+        double v[6];
+        int n = -1;
+        bool ok = sscanf(load, "%lf:%lf:%lf:%lf:%lf:%lf%n", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &n) == 6 && n > 0 &&
+                  load[n] == '\0';
+        for (int k = 0; k < 6 && ok; k++) {
+            ok = v[k] >= 0.0 && (k >= 4 ? isfinite(v[k]) : v[k] < 1.0);
+        }
+        if (!ok) {
+            fprintf(stderr, "--wheel-load FL:FR:EL:ER:AT:LEN: four duties 0 <= F < 1 and two travels in rad >= 0\n");
+            return 2;
+        }
+        B.p.wheel_load = true;
+        for (int i = 0; i < 2; i++) {
+            B.p.wheel_run[i] = v[i];
+            B.p.wheel_extra[i] = v[2 + i];
+        }
+        B.p.load_at = v[4];
+        B.p.load_len = v[5];
     }
     const char *play = arg_str(argc, argv, "--steer-play");
     if (play == NULL && argc > 1 && strcmp(argv[argc - 1], "--steer-play") == 0) {

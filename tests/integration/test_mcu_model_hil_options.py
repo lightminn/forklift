@@ -431,3 +431,10 @@ def test_a_lone_geometry_or_a_repeated_link_option_refuses_the_start(mcu_model, 
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "--steer-link" in r.stderr
 
+
+
+@pytest.mark.parametrize("bad", ("0.04:0.02:0.04:0.06:8.0", "0.04:0.02:0.04:0.06:8.0:x", "-0.1:0.02:0.04:0.06:8.0:0.4",
+                                 "0.04:0.02:0.04:1.2:8.0:0.4", "0.04:0.02:0.04:0.06:-1:0.4"))
+def test_a_bad_wheel_load_refuses_the_start(mcu_model, bad):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-load", bad], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--wheel-load" in r.stderr

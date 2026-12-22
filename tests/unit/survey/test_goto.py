@@ -3,6 +3,7 @@ arrival and the rear encoders' odometry."""
 
 import math
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -458,3 +459,14 @@ def test_a_click_straight_to_the_side_has_a_heading_too():
     back = goto.easy_heading((0.0, 0.0, 0.0), -3.0, 0.3, 0.3)
     assert math.sin(back) == pytest.approx(math.sin(2.0 * math.atan(-0.1)))  # reversing: as before
     assert math.cos(back) > 0.9
+
+
+def test_the_looks_settings_are_the_files_and_wrong_ones_are_refused(tmp_path):
+    from forklift_core.survey import goto as G
+
+    assert G.look_settings(Path(__file__).parents[3] / "config" / "real" / "goto_look.yaml") == (3, math.radians(1.0))
+    f = tmp_path / "goto_look.yaml"
+    for text in ("scans: 0\nmap_yaw_step_deg: 1.0", "scans: 3\nmap_yaw_step_deg: 0.1", "scans: 3", "scans: 3.0\nmap_yaw_step_deg: 1"):
+        f.write_text("schema: goto_look/1\n" + text)
+        with pytest.raises(ValueError, match="goto_look"):
+            G.look_settings(f)

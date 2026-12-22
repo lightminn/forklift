@@ -30,6 +30,8 @@ from websockets.http11 import Request, Response
 from console import wire
 from console.wire import CONTROL_PATH, MEDIA_PATH
 
+ALIVE_PATH = "/api/v1/alive"  # LiveServer(alive=): the program behind the page, for the console hub
+
 API = "console/1"
 CAPS_HZ = {"camera_rgb": 10.0, "scan": 10.0, "grid": 1.0, "camera_depth": 5.0}  # depth: teleop console (d)
 
@@ -109,6 +111,8 @@ class LiveHandle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
         self._jpeg: tuple[int, bytes] | None = None  # (frame_id, bytes): one encoding per frame
         # the operating REAL run's WebSocket Origin allow-list (operating plan 2026-11-26 6.1): None = no check (HIL)
         self.allowed_origins: frozenset | None = None
+        # () -> a small dict of the program behind the page (LiveServer.alive), read on this thread: takes no lock
+        self.alive = None
 
     def process_request(self, connection: ServerConnection, request: Request) -> Response | None:
         if self.allowed_origins is not None and request.path.split("?", 1)[0] in (CONTROL_PATH, MEDIA_PATH):
@@ -117,6 +121,10 @@ class LiveHandle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
             # spelled (Codex U3e-1 design round 2 P1-2, implementation round 1 P2-3)
             if request.headers.get("Origin") not in self.allowed_origins:
                 return connection.respond(403, "origin not allowed\n")
+        if self.alive is not None and request.path.split("?", 1)[0] == ALIVE_PATH:
+            body = json.dumps(self.alive()).encode()
+            return Response(200, "OK", Headers([("Content-Type", "application/json"), ("Content-Length", str(len(body))),
+                                                ("Cache-Control", "no-store")]), body)
         static = self.store.get_static(request.path.split("?", 1)[0])
         if static is not None:
             ctype, body = static
@@ -247,10 +255,12 @@ class LiveServer:
     ends the loop and joins the thread (agy A4, T6)."""
 
     def __init__(self, channels, store: MediaStore, welcome: dict, *, host: str = "127.0.0.1", port: int = 0,
-                 web_root: Path | None = None, cancel: threading.Event | None = None, origin_hosts=None):
+                 web_root: Path | None = None, cancel: threading.Event | None = None, origin_hosts=None, alive=None):
         """``origin_hosts``: the operating REAL run's hosts a page may come from (plan 6.1); the WebSocket Origin must be
         ``http://<host>:<bound port>`` for one of them, made once the port is bound -- never from a request's own
-        Host header. None (HIL, the simulation): no Origin check."""
+        Host header. None (HIL, the simulation): no Origin check. ``alive``: what ``GET /api/v1/alive`` answers, called
+        on the server's thread and so while the program's main loop is stuck; it takes no lock. None: no such page."""
+        self.alive = alive
         self.origin_hosts = None if origin_hosts is None else tuple(str(h) for h in origin_hosts)
         self.channels, self.store, self.welcome = channels, store, welcome
         self.host, self.port, self.web_root = host, port, web_root
@@ -308,6 +318,7 @@ class LiveServer:
 
     async def _serve(self) -> None:
         h = self.handle = LiveHandle(self.channels, self.store, self.welcome, self.web_root)
+        h.alive = self.alive
         if self.origin_hosts is not None:
             h.allowed_origins = frozenset()  # nothing until the port is bound and the list made from it
         self.channels.notify = lambda: self.loop.call_soon_threadsafe(h.wake)
