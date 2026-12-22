@@ -204,7 +204,11 @@ def rolls(st, right, right_lost, imu, m, track_m, least_m=0.2):
         if lost[a:b + 1].any() or st.boot[a] != st.boot[b]:
             row["why"] = "counts lost or the board restarted"
             continue
-        if np.ptp(gone) > abs(gone[-1]) + 0.02:
+        on = gone * math.copysign(1.0, gone[-1])
+        if i0 == 0 or i1 >= len(v):
+            row["why"] = "the record begins or ends in it"
+            continue
+        if np.max(np.maximum.accumulate(on) - on) > 0.01:
             row["why"] = "went both ways without 0.6 s of standing between"
             continue
         at_ = np.unique(np.linspace(0, b - a, 25).astype(int))

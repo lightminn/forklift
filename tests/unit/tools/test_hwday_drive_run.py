@@ -345,6 +345,7 @@ def test_stand_always_comes_from_the_left_and_rolls_half_a_metre(run, monkeypatc
     async def nothing(*a):
         pass
 
+    monkeypatch.setattr(c, "q", lambda: math.radians(went[-1] if went else 0.0))
     monkeypatch.setattr(drive, "aimed", aimed)
     monkeypatch.setattr(drive, "roll", roll)
     monkeypatch.setattr(d, "still", nothing)
@@ -369,3 +370,20 @@ def test_stand_does_not_roll_when_the_steering_did_not_come_from_the_left_throug
     monkeypatch.setattr(d, "still", nothing)
     with pytest.raises(d.End, match=why):
         asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=1, aim=0.9, still=0.0)))
+
+
+def test_stand_does_not_roll_when_the_steering_sprang_back_over_the_countdown(run, monkeypatch):
+    c, drive = run
+
+    async def aimed(deg):
+        return deg, deg
+
+    async def nothing(*a):
+        pass
+
+    monkeypatch.setattr(drive, "aimed", aimed)
+    monkeypatch.setattr(d, "still", nothing)
+    monkeypatch.setattr(d, "countdown_hold", nothing)
+    monkeypatch.setattr(c, "q", lambda: math.radians(3.2))
+    with pytest.raises(d.End, match="만 돌아옴"):
+        asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=3, aim=0.9, still=0.0)))

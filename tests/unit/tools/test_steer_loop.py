@@ -134,3 +134,15 @@ def test_the_verdict_over_three_rolls(wheels, says):
         rows += [{"gone_m": 0.51, "wheel": w}, {"gone_m": -0.5, "wheel": 3.0}]
     assert says in L.verdict(rows)
     assert "no verdict" in L.verdict([*rows, {"gone_m": 0.5, "why": "counts lost"}])
+
+
+def test_a_roll_that_went_back_on_the_way_or_the_record_cuts_is_left_out():
+    st, right, lost, imu, m, track = _record([(0.5, 0.0), (0.5, 0.0)])
+    back = np.zeros(len(st.t_ns), int)
+    back[700:760] = -np.concatenate([np.arange(30), np.arange(30)[::-1]]) * 80  # 0.2 m back and on again
+    st = L.sy.StateSeries(st.t_ns, st.q, st.count_l + back, st.boot, enc_bad=st.enc_bad)
+    rows = L.rolls(st, right + back, lost, imu, m, track)
+    assert rows[0]["why"].startswith("went both ways") and "why" not in rows[1]
+    n = 1500  # into the second roll
+    cut = L.sy.StateSeries(st.t_ns[:n], st.q[:n], st.count_l[:n], st.boot[:n], enc_bad=st.enc_bad[:n])
+    assert L.rolls(cut, right[:n], lost[:n], imu, m, track)[-1]["why"] == "the record begins or ends in it"
