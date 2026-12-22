@@ -127,6 +127,22 @@ def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(leas
     assert S.room(at(-0.10 + i * 1e-4, y=y + i * 1e-4)) > 0.0025
 
 
+@pytest.mark.parametrize("least", [0.010, 0.012, 0.015, 0.020])
+@pytest.mark.parametrize("bend", [-0.08, -0.04, 0.04, 0.08])
+def test_backing_out_on_a_bend_it_cannot_know_yet_stops_clear_of_the_blades(least, bend):
+    """5.5 cm more after the call, the longest stop: the blades have not touched by then."""
+    p = at(-0.20, y=next(y / 10000 for y in range(450) if S.room(at(-0.20, y=y / 10000)) <= least))
+    watch, called = pa.WayOut(S, S.room(p)), None
+    for i in range(300):
+        if called is None and watch.step(p, i * 0.001):
+            called = i
+        room = S.room(p)
+        assert room is None or room >= 0.0, (i, called, room)
+        if room is None or called is not None and i > called + 55:
+            return
+        p = pa._on(p, -0.001, -bend)
+
+
 @pytest.mark.parametrize("first", [0, 1])
 def test_one_wheel_taking_up_its_play_as_it_backs_out_is_no_closing_gap(first):
     """The truck of 12-22: one wheel counts up to 7 mm before the other does (0.8 deg), and then it rolls straight."""

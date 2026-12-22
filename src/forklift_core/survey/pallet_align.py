@@ -25,6 +25,8 @@ GAP_WATCH_M = 0.015  # on the way in: under this 5 cm on, it is left
 BACK_WORSE_M = 0.020  # backing out: this much less room than the way in had, and it stands for a person. The counts alone
 # lose up to 14 mm there as the wheels take up their play (12-21, 12-22 records); 5 mm stood for that half the time
 BACK_LEAST_M = 0.003  # ... and under this much in any case: the stop's own way is already looked ahead at
+BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet how much it turns: 0.08 /m takes 5 mm on the
+# way the stop itself needs (Codex 2026-12-22)
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
 ROUNDS = 5  # drives to the stand at most, and ways in left
@@ -131,8 +133,8 @@ class WayIn:
 
 class WayOut:
     """The watch while backing out of a way in that was left: True where the blades from here to 5 cm on, as far as they
-    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least, or under ``BACK_LEAST_M`` (or nothing says
-    what that was, the blades in)."""
+    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least, or under
+    ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm), or nothing says what that was, the blades in."""
 
     def __init__(self, shape: Shape, least: float | None):
         self.shape, self.least, self.yaw0 = shape, least, None
@@ -140,10 +142,11 @@ class WayOut:
     def step(self, p, rolled_m: float) -> bool:
         """``rolled_m``: backwards since it began, positive."""
         self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
-        k = _wrap(p[2] - self.yaw0) / rolled_m if rolled_m > 0.10 else 0.0  # per metre backed
+        known = rolled_m > 0.10
+        k = _wrap(p[2] - self.yaw0) / rolled_m if known else 0.0  # per metre backed
         rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
         room = min((r for r in rooms if r is not None), default=None)
-        return room is not None and (self.least is None or room < max(self.least - BACK_WORSE_M, BACK_LEAST_M))
+        return room is not None and (self.least is None or room < max(self.least - BACK_WORSE_M, BACK_LEAST_M if known else BACK_FIRST_M))
 
 
 @dataclass
