@@ -51,6 +51,7 @@ ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending the
 ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
 PUSHES = 6  # the wheels stand under the drive: pushed as from a stand, up to the current's own limit (insert_run.AMPS)
 TOUCH_M = 0.20  # the tips nearer the face than this, going on: wheels that stand may stand because a blade touches
+STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
 
@@ -129,6 +130,8 @@ class Leg(ir.Drive):
     def give_up(self, why):
         """The leg ends here for ``why`` and only stands: nothing more is driven, so neither its way nor its steering ends the
         run any more -- the truck still coming to stand is watched by ``halt``."""
+        if isinstance(why, d.Over) and self.at_pallet() == "in" and min(self.blind) > STOOD_M:
+            why = Stood(f"{why}, 바퀴는 이미 서 있음")  # what was driven since the last count used the way up
         self.v = self.trim = 0.0
         self.mean_cap = self.side_cap = math.inf
         self.steer_at = self.aim = None
@@ -487,7 +490,7 @@ class Go:
             await leg.halt(cmd, 0.8)
         if leg.closing and way < 0 or watch is not None and way > 0 and watch.closed():
             how = "closing"  # on the stop's own way
-        c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top,
+        c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top, broke=leg.broke,
               least_mm=None if self.watch.least is None else self.watch.least * 1000)
         return how
 
@@ -528,9 +531,9 @@ class Go:
                 at = at if abs(q - at) <= ir.STEER_ROLL * 0.6 else q
             leg = Leg(self, "물러나기", max(0.0, self.pose[0] - x1), steer_at=at)
             how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, self.pa.WayOut(self.shape, self.watch.least))
-            if how != "steer" or self.shape.tip(self.pose) > 0.0:
+            if how != "steer" or self.shape.nearer_tip(self.pose) > 0.0:
                 break
-        out = how == "arrived" or how != "closing" and self.shape.tip(self.pose) > 0.0
+        out = how == "arrived" or how != "closing" and self.shape.nearer_tip(self.pose) > 0.0
         if out:
             pushed_out(self.a, over=True)
         return out
@@ -596,7 +599,7 @@ class Go:
     # ---------------------------------------------------------------- the whole
     async def run(self):
         c, loop, do, goal, blocked = self.c, self.loop, ("look",), 0.0, 0
-        if self.shape.tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
+        if self.shape.nearer_tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
             self.hold_cmd, self.watch.least, do = math.degrees(c.q()), self.shape.room(self.pose), ("back",)
         while do[0] != "end":
             c.put("do", what=list(do), pose=self.pose, said=loop.said, drives=loop.drives, outs=loop.outs)

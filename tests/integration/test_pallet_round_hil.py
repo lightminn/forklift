@@ -197,15 +197,18 @@ def pushed_m(a, k, s=20.0):
 
 
 def pushes(k, a):
-    """Of the legs after the block was met: [pushes made, the most asked (m/s) while the wheels stood], a leg each. The
+    """Of the legs after the block was met: [pushes made, the most asked (m/s) while the wheels stood, what its start took]. The
     record's clock is this machine's monotonic one, as ``at``."""
     legs = []
     for f in sorted(k.logs.glob("*_pallet_*.jsonl")):
         for x in map(json.loads, f.read_text().splitlines()):
             if x["mono_ns"] / 1e9 < k.at[0]:
                 continue
-            if not legs or x["e"] == "rolled":
-                legs.append([0, 0.0])
+            if not legs:
+                legs.append([0, 0.0, None])
+            if x["e"] == "rolled":
+                legs[-1][2] = x["broke"]
+                legs.append([0, 0.0, None])
             if x["e"] == "push":
                 legs[-1][0] += 1
             elif x["e"] == "tick" and abs(x["speed"]) < 0.01:
@@ -225,7 +228,7 @@ def test_a_block_met_on_the_way_in_is_not_pushed(run, tmp_path):  # noqa: F811
     did = pushes(ev["kit"], a)
     print("PUSHED", json.dumps({"on_m": on_, "back_m": back, "legs": did}), flush=True)
     assert on_ < 0.015 and back < -0.05, (on_, back)
-    assert did[0][0] == 1 and did[0][1] < 0.13, did  # once, by no more than the start took
+    assert did[0][0] == 1 and did[0][1] <= max(did[0][2], 0.10) + 1e-6, did  # once, by no more than the start took
     assert "물러나 다시 봅니다" in a["page"]["out"]
     judge(a, cam, ev)
 
@@ -246,7 +249,7 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     on_, back = pushed_m(a, ev["kit"])
     did = pushes(ev["kit"], a)
     print("PUSHED", json.dumps({"on_m": on_, "back_m": back, "legs": did}), flush=True)
-    assert sum(n for n, _ in did) == 1, did
+    assert sum(n for n, *_ in did) == 1, did
     assert a["page"]["code"] == 1 and ev["done"][-1] == "carry" and ev["tries"][-1][2] == 1, ev
     assert ev["tries"][-2][0] == "carry" and back > -0.02, (ev, back)  # one try only
     assert "사람이 봅니다" in a["page"]["out"] and ev["touched"] is None, ev

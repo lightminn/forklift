@@ -824,6 +824,31 @@ def test_a_start_after_the_bridges_own_stop_is_held_to_the_first_starts_push(go,
     assert max(v for _, v in go.c.sent) <= max(leg.broke, pg.d.V) + 1e-9 < 0.12
 
 
+def test_wheels_that_stand_near_the_end_of_the_way_in_are_not_a_way_used_up(go, monkeypatch):
+    """25.5 of at most 29 cm in: what is driven on without a count uses the way up before the wheels are said to stand."""
+    leg = rolling(go, monkeypatch, 0.13, 1, 0.385, 9.0)
+    leg.mean_cap = 0.42
+    assert asyncio.run(go.roll(leg, 0.0, 1, lambda p, on: False)) == "stood"
+
+
+def test_a_blade_still_in_the_pallet_is_no_way_out_done(go, monkeypatch):
+    yaw, did = math.radians(5.0), []
+
+    async def roll(self, leg, cmd, way, arrived, watch=None):
+        did.append(leg.name)
+        self.pose = (-0.004 - go.shape.axle_tip * math.cos(yaw), 0.0, yaw)
+        return "steer"
+
+    async def aimed(self, deg, **_):
+        return deg, deg
+
+    monkeypatch.setattr(pg.Go, "roll", roll)
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.hold_cmd, go.c.q = 0.0, lambda: 0.0
+    pg.pushed_out(go.a)
+    assert asyncio.run(go.back_out()) is False and len(did) == pg.JUMPS + 1 and pg.pushed_out(go.a) == 2
+
+
 def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):
     assert go.loop.drove("stood") == ("shift", -go.pa.BACK_M)
 
