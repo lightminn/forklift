@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickFromGesture, pickOpen, pickValid, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
+import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, pickAgain, pickFromGesture, pickOpen, pickValid, placeMode, placeNumbers, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -88,10 +88,10 @@ test("the end: arrived with the remaining distance, a stop with its reason on to
   assert.match(ok.lines[0], /7 cm/);
   const stop = gotoCard(view({ ended: { goal_id: "g1", end: "stopped", reason: "goto_watch_lost", error_m: null } }));
   assert.equal(stop.top, reasonText("goto_watch_lost"));
-  const failed = gotoCard(view({ ended: { goal_id: "g1", end: "failed", reason: "lost", error_m: null } }));
+  const failed = gotoCard(view({ ready: false, ended: { goal_id: "g1", end: "failed", reason: "lost", error_m: null } }));
   assert.equal(failed.chip[0], "crit");
   assert.equal(failed.top, reasonText("lost"));
-  assert.equal(reasonText("something_new"), "something_new"); // an unknown code is shown as it is
+  assert.match(reasonText("something_new"), /모르는 이유.*something_new/); // an unknown code stays readable
 });
 
 test("the page's own steps: release once allowed, watch while live, take the lease back after its goal ended", () => {
@@ -193,8 +193,8 @@ test("the page's manual teleop stops only while the goto client drives the hande
 test("a truck kept standing says which side is in the way", () => {
   const base = { goal: goal({ handed: true }), snap: snap(), status: { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null } };
   assert.equal(gotoCard(view({ ...base, held: null }), { sent: "g1" }).top, null);
-  assert.match(gotoCard(view({ ...base, held: { side: "behind", blocked: "unknown" } }), { sent: "g1" }).top, /^뒤쪽이 막혀 출발하지 못.*모르는 칸/);
-  assert.match(gotoCard(view({ ...base, held: { side: "ahead", blocked: "occupied" } }), { sent: "g1" }).top, /^앞쪽이 막혀 .*장애물/);
+  assert.match(gotoCard(view({ ...base, held: { side: "behind", blocked: "unknown" } }), { sent: "g1" }).top, /^뒤로 출발하지 못.*모르는 칸/);
+  assert.match(gotoCard(view({ ...base, held: { side: "ahead", blocked: "occupied" } }), { sent: "g1" }).top, /^앞으로 출발하지 못.*장애물.*원격조종/);
 });
 
 test("the survey fallback's cells show as a warning while the truck drives", () => {
@@ -232,4 +232,188 @@ test("a goto that unseen floor does not hold says so all the time it drives, and
   assert.ok(off.lines.includes(note));
   assert.match(off.warning, /지도의 벽으로는 서지 않습니다/);
   assert.ok(!gotoCard(view({ ...base, permit_fallback: { free: 0, unseen_blocks: true, off: null } }), { sent: "g1" }).lines.includes(note));
+});
+
+// D8: the operator shows where the truck is
+const lost = (look = {}, over = {}) => view({ ready: false, place: null,
+  localize: { status: "none", pose: null, in_zone: false, reason: "not_localized", candidates: [],
+    look: { status: "refused", reason: "few_inliers", place_id: null, held_shown: false, moved_m: null, ...look } }, ...over });
+const TWO = [[0, 0, 0], [0, 4, 0]];
+const two = (over = {}) => view({ ready: false, place: null, localize: { ...LOC, candidates: TWO, look: { status: "accepted" } }, ...over });
+
+test("the truck's place is asked only once a look failed, or while the look fits several places", () => {
+  assert.equal(placeMode(null), null);
+  assert.equal(placeMode(view()), null); // found normally: no extra step
+  assert.equal(placeMode(view({ localize: null })), null); // the first look is still out
+  assert.equal(placeMode(view({ localize: { status: "none", look: null, candidates: [] } })), null);
+  assert.equal(placeMode(lost()), "show");
+  assert.equal(placeMode(lost({ status: "no_scans", reason: null })), "show");
+  assert.equal(placeMode(two()), "choose");
+  assert.equal(placeMode(two(), { noneRight: true }), "show");
+  assert.equal(placeMode(two({ goal: goal({ handed: true }) })), null);
+});
+
+test("a look that failed says why and asks for the place; the shown place is answered with where it matched or why not", () => {
+  const c = gotoCard(lost(), { hasLease: true });
+  assert.match(c.top, /^위치를 찾지 못했습니다\(스캔이 지도의 벽과 맞지 않습니다\).*차 앞쪽으로 끌어/);
+  assert.equal(c.chip[1], "차 위치 모름");
+  const place = { place_id: "p1", pose: [1, 2, 0.5], choose: false };
+  assert.match(gotoCard(lost({}, { place })).top, /위치를 맞추는 중/);
+  const no = gotoCard(lost({ place_id: "p1", reason: "degenerate" }, { place })).top;
+  assert.match(no, /^알려준 자리에서도 위치를 찾지 못했습니다\(벽이 한쪽 방향뿐/);
+  const found = (look) => gotoCard(view({ localize: { ...LOC, candidates: [], look: { status: "accepted", place_id: "p1", held_shown: true, moved_m: 0.31, ...look } } }));
+  assert.equal(found({}).top, null);
+  assert.ok(found({}).lines.includes("알려준 자리에서 31 cm 떨어진 곳으로 위치를 잡았습니다"));
+  assert.match(found({ held_shown: false, moved_m: 3 }).warning, /알려준 자리가 아닌 곳/);
+  const ended = gotoCard(lost({}, { ended: { goal_id: "g1", end: "failed", reason: "lost" } }));
+  assert.match(ended.top, /위치를 찾지 못했습니다/); // what to do now on top, why the goal ended under it
+  assert.ok(ended.lines.includes(reasonText("lost")));
+  assert.equal(gotoCard(lost({}, { wheels_ok: false })).top, reasonText("wheels_unobserved"));
+});
+
+test("two places: [이동] asks for the truck's place first, each place is drawn and none as the truck's", () => {
+  const pick = { xy: [3, 1], yaw: null };
+  const c = gotoCard(two(), { hasLease: true, pick });
+  assert.match(c.top, /자리가 2곳입니다/);
+  assert.deepEqual(kinds(c), [["go", true], ["none-right", true]]);
+  assert.match(gotoCard(two(), { hasLease: true, pick, askedGo: true }).top, /^아직 출발하지 않았습니다/);
+  assert.match(gotoCard(two(), { hasLease: true, noneRight: true }).top, /차 앞쪽으로 끌어/);
+  assert.match(gotoCard(two({ place: { place_id: "p", pose: TWO[1], choose: true } })).top, /맞추는 중/);
+  assert.equal(gotoPose(two()), null);
+  assert.deepEqual(gotoDrawing(two(), pick).candidates, TWO);
+  assert.deepEqual(gotoDrawing(two(), pick).pick, pick); // kept for the next [이동]
+  assert.deepEqual(gotoDrawing(view(), pick).candidates, []);
+  const place = { place_id: "p1", pose: [1, 2, 0.5], choose: false };
+  assert.deepEqual(gotoDrawing(lost({}, { place }), null).shown, [1, 2, 0.5]);
+  assert.deepEqual(gotoDrawing(lost({}, { place }), null, { shown: [3, 3, 0] }).shown, [3, 3, 0]);
+});
+
+test("found away from the shown place: the operator can show it again, and take that back", () => {
+  const g = view({ place: null, localize: { ...LOC, candidates: [], look: { status: "accepted", place_id: "p1", held_shown: false, moved_m: 3.9 } } });
+  const pick = { xy: [3, 1], yaw: null };
+  const c = gotoCard(g, { hasLease: true, pick });
+  assert.equal(placeMode(g), null); // a press still picks where to go
+  assert.match(c.warning, /알려준 자리가 아닌 곳/);
+  assert.deepEqual(c.buttons.map((b) => [b.kind, b.label, b.enabled]), [["go", "이동", true], ["none-right", "차 위치 다시 알려주기", true]]);
+  const again = gotoCard(g, { hasLease: true, pick, noneRight: true });
+  assert.equal(placeMode(g, { noneRight: true }), "show");
+  assert.match(again.top, /차 앞쪽으로 끌어/);
+  assert.deepEqual(again.buttons.map((b) => [b.kind, b.label, b.enabled]), [["go", "이동", false], ["none-right", "잡힌 위치 그대로", true]]);
+  // sent, and the client looks: said so, also once it dropped the place it had
+  const place = { place_id: "p2", pose: [1, 2, 0], choose: false };
+  assert.match(gotoCard({ ...g, place }, { noneRight: true }).top, /위치를 맞추는 중/);
+  assert.match(gotoCard({ ...g, place, ready: false, localize: { ...g.localize, status: "none", pose: null } }).top, /위치를 맞추는 중/);
+  assert.equal(gotoCard(two(), { hasLease: true, noneRight: true }).buttons[1].label, "표시된 자리 다시 보기");
+});
+
+test("a press on a drawn place's outline chooses it", () => {
+  const v = { fitted: true, scale: 50, cx: 0, cy: 2 };
+  const at = (x, y) => ({ x: 200 + 50 * x, y: 150 - 50 * (y - 2) });
+  assert.equal(candidateHit(v, 400, 300, TWO, at(1.2, 4.3)), 1); // its front corner
+  assert.equal(candidateHit(v, 400, 300, TWO, at(-0.3, 0.1)), 0); // a finger's width behind
+  assert.equal(candidateHit(v, 400, 300, TWO, at(0, 2)), null);
+  assert.equal(candidateHit(v, 400, 300, [[0, 0, 0], [0.9, 0, 0]], at(1.4, 0)), 1); // both under it: the nearer number
+  assert.equal(candidateHit(v, 400, 300, [[0, 0, 0], [0.4, 0, 0]], at(1.3, 0)), 1); // on the second's number
+  const facing = [[0, 0, 0], [1.12, 0, Math.PI]]; // one outline, two headings: the numbers are apart
+  assert.deepEqual([candidateHit(v, 400, 300, facing, at(0.9, 0)), candidateHit(v, 400, 300, facing, at(0.22, 0))], [0, 1]);
+  const nose = [[0, 0, 0], [1.8, 0, Math.PI]]; // nose to nose: the second's number moves off the first's
+  assert.deepEqual(placeNumbers(nose).map((p) => p.map((q) => Math.round(q * 100) / 100)), [[0.9, 0], [1.6, 0]]);
+  assert.deepEqual([candidateHit(v, 400, 300, nose, at(0.9, 0)), candidateHit(v, 400, 300, nose, at(1.6, 0))], [0, 1]);
+  const three = [[0, 0, 0], [0.2, 0, 0], [1.3, 0, Math.PI]];
+  placeNumbers(three).forEach(([x, y], i) => assert.equal(candidateHit(v, 400, 300, three, at(x, y)), i)); // each its own
+  assert.equal(candidateHit({ fitted: false }, 400, 300, TWO, at(0, 0)), null);
+});
+
+test("the press on the map: a drag sends the truck's place, a press on a drawn one its choice, [이동] waits for it", async () => {
+  const els = {};
+  const el = () => ({ dataset: {}, listeners: {}, addEventListener(t, f) { this.listeners[t] = f; }, setAttribute() {} });
+  const [doc, timer] = [globalThis.document, globalThis.setInterval];
+  globalThis.document = { getElementById: (id) => (els[id] ??= el()), addEventListener() {} };
+  globalThis.setInterval = () => 0;
+  try {
+    const { bindGoto } = await import("../js/goto_dom.js");
+    const m = { view: { fitted: true, scale: 50, cx: 0, cy: 2 }, session: { hasLease: true, generations: { session_epoch: 1 }, state: { goto: lost() } } };
+    const sent = [];
+    const b = bindGoto(m, { req: (t, f) => { sent.push([t, f]); return Promise.resolve({ t: "ack" }); }, send() {}, pressStop() {},
+      askLease() {}, log() {}, mapShown: () => true });
+    const settle = () => new Promise((r) => { setImmediate(r); });
+    const press = async (from, to, how = { cancelled: false }) => {
+      assert.equal(b.pointer.down(from, 400, 300), true);
+      b.pointer.move(to, 400, 300);
+      b.pointer.up(to, 400, 300, how);
+      await settle();
+    };
+    const at = (x, y) => ({ x: 200 + 50 * x, y: 150 - 50 * (y - 2) });
+    await press(at(1, 3), at(1, 3)); // no drag: which way the truck faces is not known
+    await press(at(1, 3), at(1, 4), { cancelled: true });
+    assert.equal(sent.length, 0);
+    await press(at(1, 3), at(1, 4));
+    assert.equal(sent[0][0], "goto_place");
+    assert.equal(sent[0][1].choose, false);
+    sent[0][1].pose.forEach((v, i) => assert.ok(Math.abs(v - [1, 3 - 0.56, Math.PI / 2][i]) < 1e-9)); // pressed on its middle
+    // two places: a press elsewhere still picks the spot, [이동] sends nothing, the press on a place chooses it
+    m.session.state = { goto: two() };
+    await press(at(3, 2), at(3, 2));
+    const click = (kind) => els["goto-buttons"].listeners.click({ target: { dataset: { goto: kind } } });
+    click("go");
+    await settle();
+    assert.equal(sent.length, 1);
+    assert.match(b.top(), /^아직 출발하지 않았습니다/);
+    await press(at(0.1, 4), at(0.1, 4));
+    assert.deepEqual([sent[1][0], sent[1][1].pose, sent[1][1].choose], ["goto_place", TWO[1], true]);
+    // none of them: a drag shows the truck's own place
+    click("none-right");
+    click("none-right"); // taken back: the places are drawn and chosen from again
+    assert.equal(b.drawing().candidates.length, 2);
+    click("none-right");
+    await press(at(0, 4), at(1, 4));
+    assert.equal(sent[2][1].choose, false);
+    // found: the pick made before is still there and [이동] goes
+    m.session.state = { goto: view() };
+    click("go");
+    await settle();
+    assert.deepEqual([sent[3][0], sent[3][1].goal.map((v) => Math.round(v * 1e6) / 1e6)], ["goto_set", [3, 2]]);
+  } finally {
+    [globalThis.document, globalThis.setInterval] = [doc, timer];
+  }
+});
+
+test("a goal that ended short of its spot leaves the spot picked, once and for the page that sent it", () => {
+  const last = { goalId: "g1", pick: { xy: [3.6, -1.2], yaw: 0.5 } };
+  const at = (end, over = {}) => view({ ended: { goal_id: "g1", end, reason: "stalled", error_m: null }, ...over });
+  assert.equal(pickAgain(at("failed"), last), last.pick);
+  assert.equal(pickAgain(at("stopped"), last), last.pick);
+  assert.equal(pickAgain(at("arrived"), last), null);
+  assert.equal(pickAgain(at("failed"), null), null); // another page's goal, or taken back already
+  assert.equal(pickAgain(at("failed"), { ...last, goalId: "g0" }), null);
+  assert.equal(pickAgain(at("failed", { goal: goal({ goal_id: "g2" }) }), last), null); // a new goal goes
+  const c = gotoCard(at("failed"), { hasLease: true, pick: last.pick });
+  assert.deepEqual(kinds(c), [["go", true]]); // one press
+  assert.ok(c.lines.some((l) => l.startsWith("찍은 곳이 남아 있습니다")));
+});
+
+test("a lost truck found again says so and keeps why the last goal ended; another end keeps its reason on top", () => {
+  const lost = (over) => gotoCard(view({ ended: { goal_id: "g1", end: "failed", reason: "lost", error_m: null }, ...over }));
+  assert.equal(lost({ ready: false }).chip[1], "멈춤");
+  assert.equal(lost({}).chip[1], "위치 다시 잡힘");
+  assert.equal(lost({}).top, null);
+  assert.ok(lost({}).lines.includes(`지난 이동: ${reasonText("lost")}`));
+  const stalled = gotoCard(view({ ended: { goal_id: "g1", end: "failed", reason: "stalled", error_m: null } }));
+  assert.deepEqual([stalled.chip[1], stalled.top], ["멈춤", reasonText("stalled")]);
+});
+
+test("the bridge's stop reads in its words with what to do, an unknown code in a sentence that keeps it", () => {
+  const top = (reason, why = null) => gotoCard(view({ ended: { goal_id: "g1", end: "stopped", reason, why, error_m: null } })).top;
+  assert.equal(top("speed_invalid", "속도 측정 무효"), "속도 측정 무효 · 화면 맨 위의 정지 안내대로 한 뒤 다시 [이동]");
+  assert.doesNotMatch(top("mcu_estop", "비상정지"), /재무장/); // released first: the top line says how
+  assert.equal(top("goto_watch_lost", "이동을 누른 화면의 감시 신호가 끊김"), reasonText("goto_watch_lost"));
+  assert.equal(top("tracker_failed:off_path"), reasonText("tracker_failed"));
+  assert.match(top("brand_new"), /모르는 이유로 .*brand_new.*확인하세요/);
+});
+
+test("the card says how long the way is, and how short without the heading asked", () => {
+  const lines = (over) => gotoCard(view({ goal: goal({ handed: true }), snap: snap(over) }), { hasLease: false, sent: "g1" }).lines;
+  assert.ok(lines({ length_m: 12.4, free_m: 4.59 }).includes("길 12.40 m · 방향 없이 가면 4.59 m(끌지 않고 누르기)"));
+  assert.ok(lines({ length_m: 3.5, free_m: null }).includes("길 3.50 m"));
+  assert.ok(!lines({}).some((l) => l.startsWith("길 "))); // an older client
 });
