@@ -282,12 +282,14 @@ def test_a_wheel_that_stands_beside_a_creeping_one_is_still_dead_by_its_duty(roc
 
 
 @pytest.mark.parametrize("waits", [False, True])
-@pytest.mark.parametrize("left_mps, asked", [(0.012, 0.09), (0.00065, 0.09), (0.0004, 0.04)])
-def test_a_wheel_that_hardly_turns_for_what_is_asked_is_still_dead_by_its_duty(left_mps, asked, waits):
-    """Codex 2026-12-23: 0.65 mm/s of 0.09 m/s is no creep of the truck's; found as before, waits or not."""
+@pytest.mark.parametrize("left_mps, right_mps, asked", [
+    (0.012, 0.00065, 0.09), (0.00065, 0.00065, 0.09), (0.0026, 0.0026, 0.06), (0.0040, 0.0040, 0.06),
+    (0.0006, 0.0006, 0.04)])
+def test_a_wheel_that_hardly_turns_for_what_is_asked_is_still_dead_by_its_duty(left_mps, right_mps, asked, waits):
+    """Codex 2026-12-23: a few mm/s of 0.06-0.09 m/s is no creep of the truck's; found as before, waits or not."""
     ws, found, x = start_(), None, [0.0, 0.0]
     for k in range(300):
-        x = [x[0] + left_mps / 100, x[1] + 0.00065 / 100]
+        x = [x[0] + left_mps / 100, x[1] + right_mps / 100]
         dead = ws.step(state(1 + k / 100, *(counts(v / R) for v in x), (0.1, 0.2)),
                        0.0 if waits and k % 10 >= 8 else asked)
         found = found or (dead and (k / 100, dead))
@@ -303,13 +305,33 @@ def test_a_rock_that_drifts_back_is_no_way_gained():
     assert found and found[0] < 1.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
 
 
+def test_a_long_stand_at_a_low_duty_does_not_count_against_the_creep_after_it():
+    ws, x, out = start_(), 0.0, []
+    for k in range(400):
+        x += 0.0025 / 100 if k >= 200 else 0.0
+        n = counts(x / R)
+        out.append(ws.step(state(1 + k / 100, n, n, (0.2, 0.2) if k >= 200 else (0.09, 0.09)), 0.01))
+    assert not any(out), next(o for o in out if o)
+
+
+@pytest.mark.parametrize("then", [0.03, 0.06, 0.09])
+def test_a_creep_asked_more_before_its_two_millimetres_goes_on(then):
+    ws, x, out = start_(), 0.0, []
+    for k in range(200):
+        x += (0.0025 if k < 58 else min(then, 0.0025 + (k - 58) * 0.004)) / 100
+        n = counts(x / R)
+        out.append(ws.step(state(1 + k / 100, n, n, (0.2, 0.2)), 0.01 if k < 58 else then))
+    assert not any(out), next(o for o in out if o)
+
+
+@pytest.mark.parametrize("back_m", [0.0004, 0.0005, 0.001])
 @pytest.mark.parametrize("mps", [0.0015, 0.0025])
-def test_a_creep_cut_by_a_wait_that_rolls_it_back_goes_on(mps):
+def test_a_creep_cut_by_a_wait_that_rolls_it_back_goes_on(mps, back_m):
     ws, x, out = start_(), 0.0, []
     for k in range(400):
         t = k / 100
         going = t < 0.0015 / mps or t >= 0.0015 / mps + 1.2
-        x += mps / 100 if going else -0.001 / 120
+        x += mps / 100 if going else -back_m / 120
         n = counts(x / R)
         out.append(ws.step(state(1 + t, n, n, (0.2, 0.2) if going else (0.0, 0.0)), 0.01 if going else 0.0))
     assert not any(out), next(o for o in out if o)
