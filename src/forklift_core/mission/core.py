@@ -9048,6 +9048,10 @@ class MissionCore:
     # transport plan PR-c1 C1 (e): the acting stretches whose requested direction is also asked at its possible motion
     MEASURED_ASK_PHASES = ("transport", "return_home", "extract", "withdraw")
 
+    # the real loop's word (direction) -> bool that the wheels' counts bear the asked way out since a measured stand
+    # (``real_teleop.FromStand``, PR #1078); None: no such word, both ways of a two-direction reading are asked
+    from_stand = None
+
     def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
                           measured_kw: dict | None = None, diag: bool = False):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
@@ -9062,7 +9066,9 @@ class MissionCore:
         caller's direction at ``cap_mps`` (asked none: every direction of that motion, at the largest of its speeds).
         Every motion direction other than the caller's is also checked at its own speed: one that does not allow it
         stops the truck as a hold, whatever the permission's activity (3rd P1) and whether or not it is also a driving
-        direction (6th P1); its reason is kept, or ``direction_unsure`` when the layer named none. ``unsure`` is more
+        direction (6th P1); its reason is kept, or ``direction_unsure`` when the layer named none. A two-direction
+        reading's opposite share is not asked while ``from_stand`` bears the caller's direction out: beside an obstacle
+        0.22-0.30 m ahead a truck told to back out never started. A command or output that way still is. ``unsure`` is more
         than one possible direction (the motion's and the caller's) -- the pocket check answers one only."""
         if not self._real_vehicle():
             d_ = direction if direction is not None else speed.directions[0]
@@ -9074,6 +9080,11 @@ class MissionCore:
         trace = [] if (diag and self.real_transport_core()) else None
         ask = limit_fn if trace is None else self._traced_limit(limit_fn, trace)
         possible = set(motion) | ({direction} if direction is not None else set())
+        stood_ = (direction is not None and len(speed.directions) == 2 and speed.bound_mps > 0.0
+                  and self.from_stand is not None and bool(self.from_stand(direction)))
+        if stood_:
+            acts_ = self._output_motion().get(-direction, 0.0)  # what a command or an output may still do that way
+            motion = {d_: (v_ if d_ == direction else acts_) for d_, v_ in motion.items() if d_ == direction or acts_ > 0.0}
         if direction is not None:
             # the asked direction at the larger of the request and what the loop's outputs may still do that way
             driving, cap = [direction], max(cap_mps, residual.get(direction, 0.0))
@@ -9141,7 +9152,7 @@ class MissionCore:
             self.state["limit_basis"] = basis_  # the real truck only (the simulation returned above)
         if trace is not None:
             self._limit_trace = {"questions": trace, "decided_by": decided_, "hold": bool(hold), "why": why,
-                                 "basis": list(basis_), "direction": direction, "motion": dict(motion),
+                                 "basis": list(basis_), "direction": direction, "motion": dict(motion), "from_stand": stood_,
                                  "residual": dict(residual)}
         return allowed, why, hold, driving, len(possible) > 1
 
