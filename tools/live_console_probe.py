@@ -1876,6 +1876,32 @@ def prefix_driven_m(poses, here, fallback_m: float) -> float:
     return ((float(pose["x_m"]) - x0) * (x1 - x0) + (float(pose["y_m"]) - y0) * (y1 - y0)) / length
 
 
+def leg_driven_m(plan, state, best_m: float) -> float:
+    """How far along ``plan`` the truck stands in ``state`` (placed in the plan's frame, before the stand's look moves
+    it): the stall watch's ``best_m`` moves in steps over 5 cm and stops before the braking (Codex, 2026-12-22). Looked
+    for up to half a metre past it, not over a change of direction ahead (the way back lies on the way there); never
+    under ``best_m``, which it is without a pose."""
+    import numpy as np
+
+    pose = (state or {}).get("pose") or {}
+    if pose.get("x_m") is None:
+        return float(best_m)
+    xy, gears = np.asarray(plan.poses, float)[:, :2], np.asarray(plan.directions)
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    q, near, came = np.array([float(pose["x_m"]), float(pose["y_m"])]), math.inf, float(best_m)
+    for i in range(1, len(xy)):
+        length = s[i] - s[i - 1]
+        if s[i] < best_m or length <= 0.0:
+            continue
+        if s[i - 1] > best_m + 0.5 or (s[i - 1] > best_m + 0.06 and gears[i] != gears[i - 1]):
+            break
+        u = float(np.clip((q - xy[i - 1]) @ (xy[i] - xy[i - 1]) / length, 0.0, length))
+        off = float(np.hypot(*(q - xy[i - 1] - (xy[i] - xy[i - 1]) * u / length)))
+        if off < near - 1e-6:
+            near, came = off, max(float(best_m), float(s[i - 1] + u))
+    return came
+
+
 def permit_region_rel(state, site_pose) -> list:
     """The drive permit's occupied region of ``state`` -- the state the leg stopped on (Codex PR-4d r1 P2-2: the
     driver's block events mark only a block's start, an older or another block's) -- relative to the truck: each
@@ -2633,8 +2659,11 @@ async def explore_scenario(p: Probe, args):
             stop_block = held_block[0] if held_block[0] is not None and time.monotonic() - held_block[0][0] <= max(
                 3.0, float(args.tour_stall_s) + 1.0) else None
             await hold_until_standing(15.0)
+            driven_m = float(driver.best)
             if not restarted(p.state):
                 believes(p.state)  # the braking too, before the look moves the correction
+                if odom_of(p.state) is not None:
+                    driven_m = leg_driven_m(d.plan, leg_state(p.state), driven_m)
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
             now_driven = odom_driven_of(p.state)
             if driven0 is not None and now_driven is not None:
@@ -2671,7 +2700,7 @@ async def explore_scenario(p: Probe, args):
                 outcome = "stalled"
             rep["legs"][-1]["goal_off_m"] = off
             rep["legs"][-1]["outcome"] = outcome
-            ex.report(outcome, float(driver.best))
+            ex.report(outcome, driven_m)
             if gave_up and outcome != "arrived" and stop_block is not None:
                 # the driver gave the leg up while the drive permit held it on occupied cells (PR-4d, plan 6.7 "재발 시
                 # 적용안"): the occupied region the permit grew round them goes into the next plans as a temporary

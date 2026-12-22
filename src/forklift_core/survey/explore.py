@@ -351,6 +351,7 @@ class Explorer:
         self.return_cut_m = math.inf  # the way home left when the last look stop cut a return leg
         self.return_retreats = 0
         self.trail: list = []  # the poses driven as the truck believes them, TRAIL_STEP_M apart, the newest last
+        self._retreat_way: dict = {}  # the last retreat's points, for ``drove`` to take them off the trail
         self.trail_at: tuple | None = None  # where the truck last was, up to a step past the trail's newest
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
         # the permit's region round a stalled leg (PR-4d): in force from the next decision until the leg planned with
@@ -404,8 +405,17 @@ class Explorer:
         q, t = tuple(float(v) for v in rear), self.trail
         self.trail_at = q
         if self.pending is not None and self.pending.get("retreat"):
-            while len(t) > 1 and math.dist(q[:2], t[-2][:2]) <= math.dist(t[-1][:2], t[-2][:2]):
-                t.pop()  # at it or past it: what stays is behind the truck
+            # passed: abeam of it or beyond along the step that leads there (not a distance -- the tracker keeps a few
+            # centimetres beside the way, Codex 2026-12-22 round 2); one the way turns back at, 0.1 m short of it
+            way, gears, left, k = self.pending["way"], self.pending["gears"], self.pending["left"], self.pending["at"]
+            while k < len(way) - 1:
+                a, b = way[k], way[k + 1]
+                ahead = ((b[0] - q[0]) * (b[0] - a[0]) + (b[1] - q[1]) * (b[1] - a[1])) / math.dist(a[:2], b[:2])
+                if ahead > (0.10 if k + 1 < len(gears) and gears[k + 1] != gears[k] else 0.01):
+                    break
+                k += 1
+                del t[max(1, left[k]):]
+            self.pending["at"] = k
             return
         if t and math.dist(q[:2], t[-1][:2]) < TRAIL_STEP_M:
             return
@@ -692,7 +702,7 @@ class Explorer:
             self.return_retreats += 1
             self.return_tries -= 1  # the plan from the retreat's end is this attempt's
             self.return_cut_m = math.inf  # the way home is longer from there
-            self.pending = {"kind": "return", "retreat": True}
+            self.pending = {"kind": "return", "retreat": True, "at": 0, **self._retreat_way}
             self._event("return_retreat", n=self.return_retreats, length_m=float(back.length_m))
             return Decision("return", plan=back)
         return Decision("wait", note={"return_try": self.return_tries})
@@ -708,7 +718,9 @@ class Explorer:
         grid = OccupancyGrid(self.map.x0, self.map.y0, cfg.resolution_m, (states == OCCUPIED) | self.map.soft)
         checker = make_checker(self._held_now, self.footprint, self.search_bounds(rear), grid)
         way, gears, total = [tuple(rear)], [], 0.0
-        for q in reversed(self.trail):
+        left = [len(self.trail)]  # how much of the trail lies behind each point of the way
+        for i in range(len(self.trail) - 1, -1, -1):
+            q = self.trail[i]
             p = way[-1]
             step = math.dist(p[:2], q[:2])
             if step < 0.01:
@@ -717,11 +729,13 @@ class Explorer:
                 break
             along = (q[0] - p[0]) * math.cos(p[2]) + (q[1] - p[1]) * math.sin(p[2])
             way.append(q)
+            left.append(i)
             gears.append(1 if along >= 0.0 else -1)
             total += step
         if total < cfg.return_retreat_min_m:
             self._event("return_no_retreat", clear_m=round(total, 2))
             return None
+        self._retreat_way = {"way": way, "gears": gears, "left": left}
         poses = np.asarray(way, float)
         poses[:, 2] = np.unwrap(poses[:, 2])
         gears = np.asarray([gears[0], *gears], np.int8)

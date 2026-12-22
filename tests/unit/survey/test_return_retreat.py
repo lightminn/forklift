@@ -101,6 +101,44 @@ def test_the_retreats_are_counted_and_then_the_return_fails_as_before(monkeypatc
     assert [e["status"] for e in ex.events if e["event"] == "return_plan_failed"][-1] == "no_path"
 
 
+@pytest.mark.parametrize("off", (0.0, 0.08, -0.08))
+@pytest.mark.parametrize("cusp", (False, True))
+def test_a_second_retreat_goes_on_from_where_the_first_ended_beside_the_way(monkeypatch, off, cusp):
+    # the tracker ends a few centimetres beside the way: what it backed along is behind it no more, all the same
+    ex = explorer(monkeypatch, [NO_PATH])
+    way = arc(60, kappa=0.2)
+    if cusp:  # the way ended with half a metre backwards: the retreat goes forward over that first
+        way += [tuple(q) for q in reversed(way[-11:-1])]
+    here = drive(ex, way)
+    d = ex.decide(here, 0.0, 3.0)
+    beside = [(x - off * math.sin(h) * min(1.0, k / 5), y + off * math.cos(h) * min(1.0, k / 5), h)
+              for k, (x, y, h) in enumerate(d.plan.poses)]
+    for q in beside[:-1]:  # and stops a little short of the end
+        ex.drove(q)
+    ex.report("arrived", 0.95)
+    d2 = ex.decide(beside[-2], 1.0, 4.0)
+    assert d2.kind == "return" and (np.asarray(d2.plan.directions) == -1).all() and d2.plan.length_m > 0.9
+    assert math.dist(d2.plan.poses[-1][:2], beside[-2][:2]) > 0.85
+
+
+def test_how_far_a_leg_came_is_read_from_where_the_truck_stands():
+    from live_console_probe import leg_driven_m
+
+    plan = _fake_plan(2.0)
+    x0, y0, h = (float(v) for v in plan.poses[0][:3])
+    at = lambda s, e=0.05: {"pose": {"x_m": x0 + s * math.cos(h) - e * math.sin(h),  # noqa: E731
+                                     "y_m": y0 + s * math.sin(h) + e * math.cos(h), "yaw_rad": h}}
+    # the stall watch's own number moves in steps over 5 cm and stops before the braking
+    assert leg_driven_m(plan, at(1.13), 1.0) == pytest.approx(1.13, abs=0.01)
+    assert leg_driven_m(plan, at(0.98), 1.0) == 1.0 and leg_driven_m(plan, None, 1.0) == 1.0
+    there, back = arc(20), arc(20)[::-1][1:]
+    n = len(there) + len(back)
+    cusp = PlanResult(True, "ok", np.array(there + back), np.array([1] * 21 + [-1] * 20, np.int8), np.zeros(n), 2.0, 0)
+    q = lambda x: {"pose": {"x_m": x, "y_m": 0.0, "yaw_rad": 0.0}}  # noqa: E731
+    assert leg_driven_m(cusp, q(0.7), 0.6) == pytest.approx(0.7, abs=0.01)  # there, not on the way back
+    assert leg_driven_m(cusp, q(0.6), 1.35) == pytest.approx(1.4, abs=0.01)
+
+
 def test_a_way_back_the_map_has_since_filled_is_not_driven(monkeypatch):
     def states(ex):
         st = np.full((ex.map.nx, ex.map.ny), FREE, dtype=np.int8)
@@ -173,9 +211,9 @@ def test_a_retreat_stays_in_the_planners_bounds(monkeypatch):
     d = ex.decide(moved, 0.0, 2.0)
     bound = ex.search_bounds(moved).x_max_m
     assert bound < ZONE[1]
-    ends = [] if d.plan is None else [q[0] + FOOTPRINT.front_m for q in d.plan.poses]
-    assert d.kind == "wait" or max(ends) <= bound + 1e-6
-    assert ends == [] or max(ends) > bound - 0.1  # as far as the bounds go, no shorter
+    assert d.kind == "return" and d.plan.length_m > 0.5
+    end = max(q[0] + FOOTPRINT.front_m for q in d.plan.poses)
+    assert bound - 0.1 < end <= bound + 1e-6  # as far as the bounds go, no farther
 
 
 def test_the_ways_length_going_up_and_down_costs_only_the_ups(monkeypatch):
