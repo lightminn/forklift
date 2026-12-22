@@ -76,6 +76,43 @@ def test_a_null_basis_with_approval_fields_left_set_is_refused():
         imu_timing_approval(raw_imu(basis=None, decision_id="d", basis_doc=None, applies_to=None))
 
 
+STAND = {**ENGINEERING, "basis": "stand", "decision_id": "real_calibrate:imu-stand:0123456789ab"}
+
+
+def test_a_stand_basis_names_its_record_and_builds_an_operating_source():
+    raw = raw_imu(**STAND)
+    a = imu_timing_approval(raw)
+    assert a.basis == "stand" and a.decision_id.endswith("0123456789ab") and a.profile_sha256 == PROFILE
+    assert ImuSource(imu_source_config_from(raw), operating=True, approval=a).operating
+    for change, match in (({"decision_id": "lead-2026-12-22"}, "record"), ({"measured": True}, "a stand basis"),
+                          ({"applies_to": {"profile_sha256": None}}, "applies_to")):
+        with pytest.raises(ValueError, match=match):
+            imu_timing_approval(raw_imu(**{**STAND, **change}))
+
+
+@pytest.mark.parametrize("basis, exceeded", [(ENGINEERING, True), (STAND, False)])
+def test_half_the_bound_withdraws_an_engineering_basis_only(basis, exceeded):
+    """A stand's bound was chosen with the delays' spread known: 20 ms of a 30 ms bound is within it."""
+    raw = raw_imu(**basis)
+    s = ImuSource(imu_source_config_from(raw), operating=True, approval=imu_timing_approval(raw), now_ns=Clock())
+    s.push(100 * MS, "a", 0, "hardware_clock", G)
+    s.push(125 * MS, "a", 5_000, "hardware_clock", G)
+    s.samples(200 * MS, 64)
+    d = s.delay_diag()
+    assert d["max_ns"] > 19 * MS and d["exceeded"] is exceeded and s.stopped is None
+
+
+@pytest.mark.parametrize("receipt_us, broken", [(35_500, False), (36_600, True)])
+def test_a_stand_basis_is_withdrawn_exactly_when_the_source_stops(receipt_us, broken):
+    """30 ms bound: the source stops past 31 ms of spread (its own slack), and so does the approval."""
+    raw = raw_imu(**STAND)
+    s = ImuSource(imu_source_config_from(raw), operating=True, approval=imu_timing_approval(raw), now_ns=Clock())
+    s.push(100 * MS, "a", 0, "hardware_clock", G)
+    s.push(100 * MS + receipt_us * 1000, "a", 5_000, "hardware_clock", G)
+    s.samples(200 * MS, 64)
+    assert s.delay_diag()["exceeded"] is broken and (s.stopped == "clock_mismatch") is broken
+
+
 def test_an_operating_source_stands_on_a_verified_engineering_approval():
     raw = raw_imu(**ENGINEERING)
     cfg, a = imu_source_config_from(raw), imu_timing_approval(raw)

@@ -1,0 +1,332 @@
+"""The operating loop on wheels that stick (docs/validation/2026-12-22-low-speed-start/README.md): the mission's slow
+phases start from a stand without the wheel watch's emergency or a stall, a dead wheel is still the emergency, and
+without ``RealLoop.wheel_start`` nothing changes."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from forklift_core.live import real_autonomy as ra
+from forklift_core.live.wheel_start import RUNNING, STARTING, WheelStart
+from forklift_core.mcu_link.messages import FaultFlag, Mode
+from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
+
+from real_loop_rig import ROOT, VEH, FreshMcu, Rig
+from wheel_friction import StickyWheel
+
+
+class StickyMcu(FreshMcu):
+    """The rig's MCU with the board's wheel PI on sticking wheels instead of wheels that take their rate at once."""
+
+    def stick(self, *wheels):
+        self.wheels = wheels
+        return self
+
+    def advance(self, dt_us):
+        before = list(self.counts)
+        super().advance(dt_us)  # the clock, the validity, the lift
+        for i, w in enumerate(self.wheels):
+            if self.mode == Mode.DISARMED:
+                w.reset()
+            for _ in range(int(dt_us) // 1000):
+                w.step(self.cmd[i] if self.mode == Mode.ARMED else 0.0)
+            self.rate[i] = w.measured
+            self.counts[i] = before[i] + (w.read - getattr(w, "told", 0.0)) * VEH.counts_per_wheel_rev[i] / (2 * math.pi)
+            w.told = w.read
+
+    def state(self):
+        from dataclasses import replace
+
+        st = super().state()
+        bits = FaultFlag(0)
+        for w, bit in zip(self.wheels, (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_STUCK_R), strict=True):
+            if w.open_loop:
+                bits |= bit
+        return replace(st, duty_e4=(*(int(round(w.duty * 1e4)) for w in self.wheels), 0, 0),
+                       fault_flags=st.fault_flags | bits)
+
+
+def rig(*wheels, wheel_start=True, speed_cap=None):
+    watch = SafetyWatch(load_watch_config(ROOT / "config/real/safety_watch.yaml"), wheel_radius_m=VEH.wheel_radius_m)
+    r = Rig(frames=True, operator="confirm_all", watch=watch)
+    mcu = StickyMcu().stick(*wheels)
+    r.mcu = r.transport.mcu = mcu
+    if speed_cap is not None:
+        r.loop._speed_cap = lambda: speed_cap  # noqa: SLF001 -- a supervised mission's
+    r.loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev) \
+        if wheel_start else None
+    r.asked = []  # (the phase and the direction the wheels were in, the mission's speed, the speed sent)
+    if wheel_start:
+        ws, command = r.loop.wheel_start, r.loop.wheel_start.command
+
+        def seen(speed, **kw):
+            before = (ws.phase, ws.sign)
+            out = command(speed, **kw)
+            r.asked.append((*before, speed, out))
+            return out
+
+        ws.command = seen
+    r.rows = []
+    r.loop.events = r.rows.append
+    r.start()
+    r.submit()
+    return r
+
+
+def run(r, until, limit=6000):
+    for _ in range(limit):
+        rec = r.tick()
+        if rec.branch == "emergency" or until(rec):
+            return rec
+    raise AssertionError(f"not reached: {r.core.ms.phase} {rec}")
+
+
+def lifting(r):
+    return lambda rec: r.core.ms.phase == "lift"
+
+
+@pytest.mark.parametrize("cap", [None, 0.06])
+@pytest.mark.parametrize("breaks", [(0.06, 0.076), (0.10, 0.10)])
+def test_the_mission_drives_to_the_lift_on_sticking_wheels(breaks, cap):
+    r = rig(*(StickyWheel(b) for b in breaks), speed_cap=cap)
+    rec = run(r, lifting(r))
+    assert rec.branch != "emergency", (rec, r.rows[-3:])
+    starts = [x for x in r.rows if x["t"] == "wheel_start"]
+    assert starts and all(len(x["wheels"]) == 2 for x in starts)
+    assert not [x for x in r.rows if x["t"] == "wheel_dead"]
+    raised = [x for x in r.rows if x["t"] == "frame_queued" and x.get("wheel_start")]
+    drives = [x["speed_mps"] for x in r.rows if x["t"] == "frame_queued" and x["purpose"] == "drive"
+              and not x.get("wheel_start")]
+    # lead 2026-12-22: 0.09 at the start in a supervised mission too; every other DRIVE keeps that mission's cap
+    assert raised and max(x["speed_mps"] for x in raised) == pytest.approx(0.09)
+    assert max(drives) <= (0.1 if cap is None else cap) + 1e-9
+    assert len(raised) < 0.5 * len(drives)  # the start alone, not the way
+    turning = [(v, out) for phase, sign, v, out in r.asked if phase == RUNNING and v * sign > 0]
+    assert len(turning) > 100 and all(v == out for v, out in turning)  # by the wheels' own phase, not the row's mark
+
+
+def test_without_it_the_wheel_watch_ends_a_normal_start():
+    r = rig(StickyWheel(0.10), StickyWheel(0.10), wheel_start=False, speed_cap=0.06)
+    rec = run(r, lifting(r))
+    assert (rec.branch, rec.reason) == ("emergency", "watch:watch_wheel")
+    assert not [x for x in r.rows if x.get("wheel_start") or x["t"].startswith("wheel_")]
+
+
+@pytest.mark.parametrize("dead", [dict(encoder=False), dict(motor=False)])
+def test_a_dead_wheel_is_still_the_emergency(dead):
+    r = rig(StickyWheel(0.06), StickyWheel(0.06, **dead), speed_cap=0.06)
+    rec = run(r, lifting(r))
+    # at the start's 0.09 the board's own ENCODER_STUCK comes first, and that flag breaks the odometry too
+    assert rec.branch == "emergency" and rec.reason in ("watch:watch_wheel", "odometry_break"), rec
+    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+    (row,) = [x for x in r.rows if x["t"] == "wheel_dead"]
+    assert row["wheel"] == 1 and row["bypassed"] is False and row["other_m"] < 0.05
+
+
+@pytest.mark.parametrize("breaks", [(0.045, 0.10), (0.10, 0.045)])
+def test_a_supervised_start_on_unlike_wheels_turns_the_truck_little(breaks):
+    """Lead 2026-12-22: with the start held to that mission's 0.06 m/s one wheel rolled 53 mm before the other."""
+    r = rig(*(StickyWheel(b) for b in breaks), speed_cap=0.06)
+    rec = run(r, lifting(r))
+    assert rec.branch != "emergency", (rec, r.rows[-3:])
+    starts = [x for x in r.rows if x["t"] == "wheel_start"]
+    assert starts and max(abs(w["other_m"]) for x in starts for w in x["wheels"]) < 0.03, starts
+
+
+def test_the_operators_bypass_of_the_wheel_watch_covers_the_start_too():
+    r = rig(StickyWheel(0.06), StickyWheel(0.06, motor=False), speed_cap=0.06)
+    r.loop.bypass.add("watch_wheel")
+    for _ in range(400):
+        rec = r.tick()
+        if [x for x in r.rows if x["t"] == "wheel_dead"]:
+            break
+    (row,) = [x for x in r.rows if x["t"] == "wheel_dead"]
+    assert row["bypassed"] is True and rec.reason != "watch:watch_wheel"
+
+
+@pytest.mark.parametrize("ticks", [8, 13, 16, 19, 25])
+@pytest.mark.parametrize("breaks", [(0.06, 0.09), (0.09, 0.09)])
+def test_going_on_after_a_short_hold_of_the_permission_is_no_fault(breaks, ticks):
+    r = rig(*(StickyWheel(b) for b in breaks), speed_cap=0.06)
+    layer, k = r.core.obstacle["layer"], [0]
+    limit = layer.limit
+
+    def held(*a, **kw):
+        return (0.0, "blocked") if 0 < k[0] <= ticks else limit(*a, **kw)
+
+    layer.limit = held
+    run(r, lambda rec: bool([x for x in r.rows if x["t"] == "wheel_start"]))
+    for _ in range(60):  # past the settling
+        r.tick()
+    for _ in range(ticks + 150):
+        k[0] += 1
+        rec = r.tick()
+        assert rec.branch != "emergency", (k[0], rec, r.rows[-3:])
+    zeros = [x for x in r.rows if x["t"] == "frame_queued" and x["speed_mps"] == 0.0]
+    assert len(zeros) >= ticks - 2 and not [x for x in r.rows if x["t"] == "wheel_dead"]
+
+
+def test_a_start_does_not_carry_on_when_the_mission_asks_nothing_any_more():
+    """Codex r1 P1: the slew's way down to a request of zero is no start -- raised, it never came down."""
+    r = rig(StickyWheel(0.076), StickyWheel(0.076), speed_cap=0.06)
+    for _ in range(600):
+        r.tick()
+        if [x for x in r.rows if x["t"] == "frame_queued" and x["purpose"] == "drive" and x["speed_mps"]]:
+            break
+    assemble = r.core.assemble_command
+    r.core.assemble_command = lambda t, dt, v, *a, **kw: assemble(t, dt, 0.0, *a, **kw)
+    n, before = len(r.rows), [w.read for w in r.mcu.wheels]
+    for _ in range(60):
+        r.tick()
+    sent = [x["speed_mps"] for x in r.rows[n:] if x["t"] == "frame_queued"]
+    assert all(b <= a + 1e-9 for a, b in zip(sent, sent[1:])) and sent[-1] == 0.0, sent
+    assert not [x for x in r.rows[n:] if x.get("wheel_start") and x["t"] == "frame_queued"]
+    assert all(abs(w.read - b) * VEH.wheel_radius_m[0] < 0.002 for w, b in zip(r.mcu.wheels, before))
+
+
+@pytest.mark.parametrize("cap", [None, 0.06])
+def test_the_permissions_own_limit_bounds_the_start(cap):
+    r = rig(StickyWheel(0.10), StickyWheel(0.10), speed_cap=cap)
+    r.core.obstacle["layer"].limit = lambda *a, **k: (0.04, "slowed")
+    for _ in range(300):
+        r.tick()
+    sent = [x["speed_mps"] for x in r.rows if x["t"] == "frame_queued" and x["purpose"] == "drive"]
+    assert sent and max(sent) <= 0.04 + 1e-9
+
+
+def test_the_stall_windows_are_told_to_wait_while_the_wheels_start():
+    r = rig(StickyWheel(0.10), StickyWheel(0.10), speed_cap=0.06)
+    seen = []
+    monitor = r.core.hooks.cusp_monitor() if hasattr(r.core.hooks, "cusp_monitor") else None
+    if monitor is None or not hasattr(monitor, "note_request"):
+        pytest.skip("this rig has no real cusp monitor")
+    note = monitor.note_request
+    monitor.note_request = lambda v, d, held=False: (seen.append((v, held, r.loop.wheel_start.starting)), note(v, d, held))
+    for _ in range(200):
+        r.tick()
+    assert any(h for v, h, s in seen if v and s) and not any(h for v, h, s in seen if v and not s)
+
+
+def test_a_relooks_way_back_from_bs_stand_starts_slower_and_is_made():
+    """Codex 2026-12-22 P1: at B's stand the sweep fits the supervised speed only; a start at 0.09 m/s there left a
+    later piece of the 0.10 m back refused (``b_sweep_bound``). B's own start, far from the pallet, keeps 0.09."""
+    from test_real_loop_b_mission import b_registered, b_rig, confirm, ended, run_until
+    from test_real_loop_c_observe import c_grid
+    from test_real_loop_c_relook import relook_through
+    from test_real_loop_recognition import PID, submit_
+
+    from real_loop_rig import Plan
+
+    r = b_rig(rig_kw={"real_layer": True, "core_options": {"real_c_relook": True}})
+    loop = r.loop
+    loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    r.mcu.__class__ = StickyMcu
+    r.mcu.stick(StickyWheel(0.045), StickyWheel(0.095))
+    delay = loop.delay_bound.delay_s
+    loop.delay_bound.delay_s = lambda smp: None if (d := delay(smp)) is None else max(0.028, d)  # the truck's 27.8 ms
+    reg = b_registered(r)
+    r.plan = Plan(approach_to=loop._b_inputs_for(PID)["stand"][0])  # noqa: SLF001 -- the stand the loop itself asks for
+    r.got = []
+    loop.events = r.got.append
+    confirm(r, reg)
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: loop.recognition.handoff is not None)
+
+    def starts(rows):
+        return [abs(x["speed_mps"]) for x in rows if x["t"] == "frame_queued" and x.get("wheel_start")]
+
+    assert max(starts(r.got)) == pytest.approx(0.09)
+    seen = len(r.got)
+    r.face0 = [float(v) for v in loop.recognition.handoff["b_face_base"]]
+    loop.recognition.s.n_c = 3
+    loop.c_grid = (c_grid(), 0.25)
+    end = relook_through(r, [False, True])
+    assert end["state"] == "read" and end["steps"] == [pytest.approx(-0.10)], end
+    back = [abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive"]
+    assert max(back) <= 0.06 + 1e-9, back
+
+
+def test_a_restart_near_bs_stand_is_not_cut_by_its_own_command():
+    """Codex 2026-12-22 P1: held 45 mm before the stand and let go, a start at the whole of the permission's falling
+    limit was over it at the next tick (``residual_over_allowed``) and begun again until the watch read a dead wheel."""
+    import dataclasses
+
+    from test_real_loop_b_mission import b_registered, b_rig, confirm, ended
+    from test_real_loop_recognition import PID, submit_
+
+    from real_loop_rig import Plan
+
+    r = b_rig(rig_kw={"real_layer": True})
+    loop = r.loop
+    loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    seen, revision, rear = r.ranges.rows[PID]  # 0.14 m farther than the rig's: room for a way to the stand
+    r.ranges.rows[PID] = (dataclasses.replace(seen, x=seen.x + 0.14), revision, rear)
+    r.reads.ahead += 0.14
+    r.mcu.__class__ = StickyMcu
+    r.mcu.stick(StickyWheel(0.06), StickyWheel(0.076))  # the recorded two
+    reg = b_registered(r)
+    stand = loop._b_inputs_for(PID)["stand"][0]  # noqa: SLF001
+    r.plan = Plan(approach_to=stand)
+    limit, held = r.layer.limit, []
+
+    def blocked_a_while(t, **kw):
+        if not held and stand - loop.odom_pose[0] <= 0.045:
+            held.append(t)
+        return (0.0, "blocked") if held and t - held[0] < 0.6 else limit(t, **kw)
+
+    r.layer.limit = blocked_a_while
+    confirm(r, reg)
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
+    cut = 0
+    for _ in range(3000):
+        rec = r.tick()
+        assert rec.branch != "emergency", rec
+        cut += bool(held) and "residual_over_allowed" in str(r.core.last_permission)
+        if ended(r):
+            break
+    assert held and r.core.commands.end_reason == "approach_only_done" and cut == 0, (r.core.commands.end_reason, cut)
+
+
+def test_the_tick_that_goes_over_to_the_next_leg_starts_nothing_the_old_way(monkeypatch):
+    """A tracker's slew to a leg's end can leave 8.7e-18 m/s of the old leg's way on the tick that goes over to the next
+    one (0.06 m/s down at 0.3 m/s^2). The way left is the next leg's by then: with a wheel standing in the last
+    millimetres (a start again; turning wheels raise nothing) it was sent as 0.09 m/s, backwards."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from test_real_loop_cusp_presteer import cusp_rig
+    from test_real_loop_stop_replan import ENDED, drives_since, run_until
+
+    r = cusp_rig(xc=1.4, x1=1.9)
+    ws = r.loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    follow, command, over, asked = r.core.follow, ws.command, [], []
+
+    def followed(*a, **kw):
+        tr = r.core.trackers.get("transport") if r.core.ms.phase == "transport" else None
+        leg = None if tr is None else tr.leg_index
+        out = follow(*a, **kw)
+        if tr is not None and tr.leg_index == 1 and leg == 0:
+            assert abs(out.tracking.speed_mps) < 1e-12
+            over.append(len(r.transport.sent))
+            assert ws.phase == RUNNING and ws.sign == -1
+            ws.phase = STARTING  # stood 0.3 s at a slow speed before the end
+            out = SimpleNamespace(**{**vars(out), "tracking": replace(out.tracking, speed_mps=-8.7e-18)})
+        return out
+
+    def seen(speed, **kw):
+        asked.append((len(over), ws.phase, speed, command(speed, **kw)))
+        return asked[-1][-1]
+
+    monkeypatch.setattr(r.core, "follow", followed)
+    monkeypatch.setattr(ws, "command", seen)
+    run_until(r, lambda rec: bool(over) or r.core.commands.status in ENDED)
+    assert over
+    k = over[0]
+    run_until(r, lambda rec: any(m.left_wheel_rad_s > 0.0 for m in drives_since(r, k)) or r.core.commands.status in ENDED)
+    after = [m.left_wheel_rad_s for m in drives_since(r, k)]
+    assert after[-1] > 0.0 and min(after) > -1e-6, after
+    first = next(a for a in asked if a[0])
+    assert abs(first[2]) < 1e-12 and first[1] == STARTING, first  # the residual got as far as the start

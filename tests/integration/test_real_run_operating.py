@@ -655,8 +655,11 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
         assert any(p["event"] == "control_stop_confirmed" for p in perm), perm[-6:]  # the S10 stop DRIVE taken
         disarmed = [p for p in perm if p["event"] == "disarmed"]
         assert disarmed and disarmed[0]["ns"] < end["closing_started_ns"], perm[-6:]  # the S10 DISARM answered
-        moving = _written_moving(rows)
+        # a start alone may ask 0.09 m/s (lead 2026-12-22); every other DRIVE keeps the bypass's cap
+        starts = {q["seq"] for q in _events(rows, "frame_queued") if q.get("wheel_start")}
+        moving = _written_moving([r for r in rows if r.get("t") != "frame_queued" or r["seq"] not in starts])
         assert moving and max(abs(v) for v in moving) <= D5_CAP + 1e-9, moving
+        assert max(abs(v) for v in _written_moving(rows)) <= 0.09 + 1e-9
         grants = [r for r in rows if r.get("t") == "real_operating"]
         assert grants and grants[0]["granted"] is True and grants[0]["boot"] == BOOT, grants
         assert run.bridge.error is None and run.bridge.digest is not None

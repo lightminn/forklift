@@ -384,10 +384,12 @@ def test_a_gate_read_that_reaches_the_cap_holds_the_drive():
 
 
 def test_a_capped_read_with_a_watch_trip_latches_first():
-    """A capped gate read whose samples also show a gap over the watch's limit (gap_max_s 0.05): the trip comes before
+    """A capped gate read whose samples also show a gap over the watch's limit (0.05 here): the trip comes before
     the backlog -- latch and DISARM in that tick, not a wait. The source is quiet for two ticks (40 ms, under the stale
     limit), then the gate's read brings 64 samples, the first 55 ms after the last one judged."""
     r = _driving_with_imu()
+    # under the stale limit (0.1 s, the shipped gap limit too), so the gap alone can trip
+    r.loop.imu_watch.cfg = replace(r.loop.imu_watch.cfg, gap_max_s=0.05)
     last = r.imu.next_ns - 5 * MS  # the newest sample the watch has
     calls = []
 

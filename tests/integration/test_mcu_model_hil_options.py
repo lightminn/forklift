@@ -381,6 +381,14 @@ def test_a_bad_steer_link_refuses_the_start(mcu_model, bad):
     assert r.returncode == 2 and "--steer-link" in r.stderr
 
 
+def test_wheel_friction_refuses_bad_values(mcu_model):
+    """--wheel-friction (what it holds: test_plant.c)."""
+    for bad in ("0.06", "0:0.06", "0.06:1.0", "0.06:0.08:x", "0.06:0.08:0.07", "0.06:0.08:-0.01"):
+        got = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-friction", bad], capture_output=True,
+                             text=True, timeout=5)
+        assert got.returncode == 2 and "--wheel-friction" in got.stderr, bad
+
+
 def test_steer_friction_starts_where_told_and_refuses_bad_values(mcu_model, tmp_path):
     """--steer-start-rad puts the motor there, --steer-friction is taken beside a link (what it holds: test_plant.c)."""
     log = tmp_path / "axis.log"

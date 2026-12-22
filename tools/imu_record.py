@@ -56,6 +56,9 @@ class RealSenseSource:
         self.wanted = {"enable_motion_correction": 0, "global_time_enabled": 1 if global_time else 0}
         self.chosen = None
         self.fallback = None
+        # when the motion module's open was called: no sample of this stream is older (imu-stand's delay limit)
+        self.now_ns = time.monotonic_ns
+        self.open_call_ns: int | None = None
         # None (not tried), "calling" (the call may have taken effect: interrupted inside it), "done", "failed"
         self.open_state = self.start_state = None
         self._on_lost = None
@@ -164,6 +167,7 @@ class RealSenseSource:
                 self.motion.set_option(getattr(rs.option, opt), value)
         self.chosen, self.fallback = self._profiles()
         self.open_state = "calling"
+        self.open_call_ns = int(self.now_ns())
         try:
             self.motion.open(self.chosen)
         except RuntimeError:

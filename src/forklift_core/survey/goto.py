@@ -114,13 +114,12 @@ def near_blocked(occ: np.ndarray, radius_cells: float) -> np.ndarray:
     return out
 
 
-def reach_field(dmap: DriveMap, start_xy: tuple, body_m: float) -> np.ndarray:
+def reach_field(g: OccupancyGrid, start_xy: tuple, body_m: float) -> np.ndarray:
     """Free-space path length (m) from the start to every cell, over the cells at least ``body_m`` from a blocked one
     (the truck's half width and clearance): inf where the truck's middle cannot get. A cheap order for the snap's
     candidates -- the planner itself still decides (plan D4)."""
     from collections import deque  # noqa: PLC0415
 
-    g = dmap.grid()
     occ = np.asarray(g.occupied)  # (nx, ny)
     r = float(g.resolution_m)
     room = ~near_blocked(occ, body_m / r)
@@ -146,9 +145,9 @@ def reach_field(dmap: DriveMap, start_xy: tuple, body_m: float) -> np.ndarray:
     return dist
 
 
-def _arrival_heading(field: np.ndarray, dmap: DriveMap, x: float, y: float) -> float | None:
-    """The direction the free-space route arrives at (x, y) from: down the reach field's gradient, reversed."""
-    g = dmap.grid()
+def _arrival_heading(field: np.ndarray, g: OccupancyGrid, x: float, y: float) -> float | None:
+    """The direction the free-space route arrives at (x, y) from: down the reach field's gradient, reversed (``g``: the
+    grid the field was made on -- made again for every spot tried, it was most of a click's time)."""
     r = float(g.resolution_m)
     i, j = int((x - g.origin_x_m) / r), int((y - g.origin_y_m) / r)
     best = None
@@ -194,7 +193,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     grid, bounds = dmap.grid(), dmap.bounds()
     margin = (planner.clearance_m if clearance_m is None else float(clearance_m)) + SNAP_EXTRA_M
     checker = make_checker((), footprint, bounds, grid)
-    field = reach_field(dmap, start, footprint.half_width_m + planner.clearance_m)
+    field = reach_field(grid, start, footprint.half_width_m + planner.clearance_m)
     r = float(grid.resolution_m)
 
     def reach(x, y):
@@ -215,7 +214,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
             if yaw is not None:
                 heads = [float(yaw)]
             else:
-                arr = _arrival_heading(field, dmap, x, y) if math.isfinite(d) else None
+                arr = _arrival_heading(field, grid, x, y) if math.isfinite(d) else None
                 easy = easy_heading(start, x, y, planner.curvature_limit_inv_m)
                 heads = ([easy] if easy is not None else []) + (
                     [arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [

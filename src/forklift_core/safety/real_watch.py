@@ -291,13 +291,21 @@ def _pair(value, keys: tuple[str, str], name: str):
     return serial, sha
 
 
+LEVEL_WITHOUT_MOUNT = "unmeasured"  # level_ref_for.mount_record: taken (imu-stand) while no camera mount was measured
+
+
 def imu_level_ref_for(raw: dict):
     """``safety_watch.yaml imu.level_ref_for`` (P3 design 2.4): ``(serial, mount_record)`` the level reference was
-    taken on, or None (not taken, or an older file without the key). Read apart from ``ImuConfig`` so recorded
-    configurations replay unchanged."""
+    taken on, or None (not taken, or an older file without the key). ``mount_record`` is ``LEVEL_WITHOUT_MOUNT`` for
+    a stand taken before any camera-mount: it stands only while the mount stays unmeasured. Read apart from
+    ``ImuConfig`` so recorded configurations replay unchanged."""
     imu = (raw or {}).get("imu") or {}
     if "level_ref_for" not in imu:
         return None
+    v = imu["level_ref_for"]
+    if isinstance(v, dict) and set(v) == {"serial", "mount_record"} and v["mount_record"] == LEVEL_WITHOUT_MOUNT \
+            and isinstance(v["serial"], str) and v["serial"]:
+        return v["serial"], LEVEL_WITHOUT_MOUNT
     return _pair(imu["level_ref_for"], ("serial", "mount_record"), "imu.level_ref_for")
 
 

@@ -34,12 +34,15 @@ def test_a_c_too_near_to_read_backs_twice_by_itself_reads_and_registers(mcu_mode
         assert gone == [pytest.approx(0.10, abs=0.04), pytest.approx(0.10, abs=0.04)]
         # the drives the board took meanwhile: backward only, each passed by the transmit gate
         since, until = (int(c_reads[k]["ns"]) for k in (1, 3))
-        speeds = [q["speed_mps"] for q in r.rows("frame_queued")
+        drives = [q for q in r.rows("frame_queued")
                   if q.get("purpose") == "drive" and q.get("speed_mps") and since <= q["decided_ns"] <= until]
+        speeds = [q["speed_mps"] for q in drives if not q.get("wheel_start")]
+        starts = [q["speed_mps"] for q in drives if q.get("wheel_start")]  # at B's stand 0.06, farther back up to 0.09
         gates = Counter(g["verdict"] for g in r.rows("gate") if since <= g["ns"] <= until)
         print("BACK", len(speeds), min(speeds), max(speeds), dict(gates),
               Counter(str(t.get("reason")) for t in r.rows("tick") if since <= t["ns"] <= until))
         assert speeds and max(speeds) < 0 and min(speeds) >= -0.06 - 1e-9, speeds
+        assert max(starts, default=-0.09) < 0 and min(starts, default=-0.09) >= -0.09 - 1e-9, starts
         assert gates["pass"] and set(gates) <= {"pass", "first_drive_wait:drop"}, gates  # the wait before the first drive
         got = r.observed("C")
         (c,) = [x for x in got["candidates"] if x["stage"] == "C"]

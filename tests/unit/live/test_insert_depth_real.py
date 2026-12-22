@@ -563,7 +563,7 @@ def test_the_spawn_worker_warms_and_runs_a_job(tmp_path):
     w.start()
     try:
         assert w.await_warm(120.0) == "ready", w.warm_info  # noqa: SLF001
-        assert "scipy" in w.warm_info
+        assert w.warm_info["search"] in ("tree", "numba", "brute") and "scipy" in w.warm_info
     finally:
         assert w.close(2.0) is None
 
