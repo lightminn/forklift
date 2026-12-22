@@ -54,3 +54,30 @@ The handover itself, 40 random choices of three scans at each stand (`T` to `M3`
 
 On lab1 the lowest share taken is 0.66. With M3 alone, without the stands on the way, 14 m by wall reaches 19/40: the
 stands are needed.
+
+## Simulated surveys
+
+A hand drive T, M1, M2, M3 with drifting odometry, then the survey; 50 seeds a room; the virtual truck has the steering
+play, friction and repeat error. Script: `docs/validation/2026-12-22-explore-handover-match/`. Results:
+`docs/validation/assets/explore-handover-match/` (this change at 75298bd4a; the other column at 8ba6767a9).
+
+| surveys that ended at the handover | 14 m by points, then 8 m | this change |
+|---|---|---|
+| the site's room | 0/50 | 0/50 |
+| wide, 14.5 x 12 m, five boxes | 50/50 | 0/50 |
+| long hall, teeth every 1.5 m | 50/50 | 0/50 |
+| long hall, thin teeth 0.4-0.8 m apart | 50/50 (8 m only: 50/50) | 8/50 |
+
+No match taken was wrong (past 15 cm or 1.5 degrees; the worst were 7 cm and 0.4 degrees) and nothing was touched. In
+the thin teeth two more surveys ended `match_lost` on the way. The eight were refused as `ambiguous` or `not_unique`: the
+teeth look alike and the match says so. At 8ba6767a9, before the rival rule was widened, it was one in 50. The wider rule
+stays: Codex built rooms where a place 53 and 59 cm off was taken without it.
+
+After these runs the matcher did not change. What changed is when a stand matched on the drive stops counting as the
+truck's place (09636a17b).
+
+## Review
+
+Codex, six rounds on the code. Rounds 1 to 3: wrong places taken in repeating rooms, the order and the tries of the drive's
+looks. Rounds 4 and 5: a truck that moved between the match and the handover, now told by the metres driven. Round 6: no
+new P1 or P2.
