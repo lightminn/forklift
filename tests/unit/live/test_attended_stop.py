@@ -200,6 +200,36 @@ def test_one_stop_is_not_both_the_consoles_and_the_lost_commands(silent):
     assert [g["why"] for g in out["not_counted"]] == ["board_gave_up"]
 
 
+@pytest.mark.parametrize("sent_us, failed", [(6_000_000, True), (None, True), (10_000, False)])
+def test_a_board_that_stayed_armed_with_the_cable_out_failed(sent_us, failed):
+    """Codex attended r3 P1: a later good loss does not cover it. A STATE the board sent before the pull says nothing."""
+    rows = usb_pull()
+    i = max(k for k, r in enumerate(rows) if is_state(r) and k < len(rows) - 60)
+    back = next(k for k, r in enumerate(rows) if k > i and is_state(r))
+    for r, us in ((rows[i], 1_000_000), (rows[back], 1_000_000 + (sent_us or 0))):
+        if sent_us is not None:
+            r["mcu_time_us"] = us
+    rows[back].update(mode="ARMED", fault_flags=[])
+    out = judge(rows + shifted(body(usb_pull()), 40.0, arm=1), power_cut_stopped=True)
+    whys = [e["why"] for e in out["items"]["command_loss"]]
+    assert ("still_armed" in whys) is failed and None in whys
+
+
+@pytest.mark.parametrize("footer", [True, False])
+def test_a_pull_across_two_records_of_one_console_and_board_boot_is_one_stop(footer):
+    """Codex attended r3 P2: the console turned its record over, or was started again, with the cable out."""
+    rows = usb_pull()
+    back = next(k for k, r in enumerate(rows) if is_state(r) and k >= len(rows) - 60)
+    head = {**rows[0], "start_mono_ns": rows[back]["host_ns"] - S, "start_wall": rows[0]["start_wall"] + (
+        rows[back]["host_ns"] - S - rows[0]["start_mono_ns"]) / S}
+    second = [head, next(r for r in rows if r.get("t") == "usb_product"), *rows[back:]]
+    whole = judge(rows)["items"]["command_loss"]
+    assert judge(rows[:back] + [FOOTER] * footer, second)["items"]["command_loss"] == whole and len(whole) == 1
+    # another arming, or another boot of the board, is no such stop
+    other = [({**r, "boot_id": 7} if is_state(r) else r) for r in second]
+    assert judge(rows[:back] + [FOOTER], other)["items"]["command_loss"] == []
+
+
 def test_a_truck_that_went_too_far_and_rolled_back_went_too_far():
     """Codex attended r2 P1-2: 12 cm on and 4 cm back is 12 cm, however short it stood where it was farthest."""
     rows = stretched(console_stop(), 1.0, 0.3)
@@ -308,6 +338,16 @@ def test_a_battery_reading_gone_under_a_live_board_still_needs_the_word(samples,
 
 
 # --- failures ---------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("low", [1, 60])
+def test_a_battery_reading_gone_just_before_the_board_is_one_power_cut(low):
+    """Codex attended r3 P2: the last STATEs before the power is gone may already read no battery."""
+    first, second = whole_day()
+    last = [k for k, r in enumerate(first) if is_state(r)][-low:]
+    first = [({**r, "battery_adc": 1000} if k in last else r) for k, r in enumerate(first)]
+    out = judge(first, second, power_cut_stopped=True)
+    assert out["pass"] and len(out["items"]["power_cut"]) == 1
+
+
 def stretched(rows, by, slow=1.0):
     """The way of ``rows`` from the stop on, ``by`` times as long; the speed read ``slow`` times as low."""
     base, out = None, []
@@ -636,6 +676,21 @@ def test_the_folder_gives_the_record_closed_during_the_check_and_todays_alone_wi
     put("turned_over", "first", 8800, -800, footer=True)
     put("morning", "first", 3000, -6600, footer=True)
     assert names() == ["open", "closed_today", "cut", "turned_over"]
+
+
+def test_the_folder_stops_at_another_board_or_image(asc, tmp_path):
+    """Codex attended r3 P2: a morning on the image before the flash is not of the afternoon's check."""
+    import os
+
+    for k, (name, serial, product) in enumerate([("now", "A", "new"), ("unseen", None, None), ("noon", "A", "new"),
+                                                 ("morning", "A", "old"), ("before", "A", "new")]):
+        p = tmp_path / name / "teleop.jsonl"
+        p.parent.mkdir()
+        rows = [{"t": "header", "host_boot_id": "now", "start_mono_ns": 0}]
+        rows += [{"t": "usb_product", "serial": serial, "product": product}] * (serial is not None)
+        p.write_text("".join(json.dumps(r) + "\n" for r in [*rows, FOOTER]))
+        os.utime(p, (NOW - 100 * k, NOW - 100 * k))
+    assert [p.parent.name for p in asc.records_in(tmp_path, "now")] == ["now", "unseen", "noon"]
 
 
 def test_the_check_tool_reads_the_records_and_writes_the_days_file(asc, tmp_path, capsys):

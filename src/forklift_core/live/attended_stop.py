@@ -12,7 +12,7 @@ What a record shows, read off the truck's own (2026-12-21 and -22, ``tests/fixtu
   not stop for: it left ARMED under COMMAND_TIMEOUT or unseen in a silence, which is a lost command.
 - a lost command: the board leaves ARMED under COMMAND_TIMEOUT, its STATEs going on or missing meanwhile. A silence it
   came back from without that flag is one only with the link's own ``disconnected``, or the person's word
-  (``usb_pulled``): a gap in the record looks the same.
+  (``usb_pulled``): a gap in the record looks the same. One the link lost and the board stayed ARMED through failed.
 - a power cut: the record ends without its footer while the truck rolls (it is on disk to its last fraction of a second,
   ``RecordWriter`` ``sync_every_s``) and the board starts anew after it. Its counts went with the power, so a person says
   that the wheels stood (``power_cut_stopped``). The new start's ``reset_cause`` is shown, not judged: POWER after a real
@@ -34,7 +34,7 @@ from pathlib import Path
 
 from forklift_core.mcu_link.messages import wheel_count_delta
 
-SCHEMA = "attended_stop_check/3"
+SCHEMA = "attended_stop_check/4"  # a change of the judgement is a new one: an earlier pass is not taken over
 KINDS = ("console_stop", "command_loss", "power_cut")
 DRIVING_MPS = 0.05  # slower than this a stop shows nothing
 LIMIT_M = 0.10  # the floor stops' own limit (order sheet 1.5), at the check's speed; above 0.2 m/s the stop model's
@@ -53,7 +53,7 @@ class Unreadable(ValueError):
 
 
 class _State:
-    __slots__ = ("ns", "mode", "faults", "counts", "v", "boot", "arm", "battery")
+    __slots__ = ("ns", "mcu_us", "mode", "faults", "counts", "v", "boot", "arm", "battery")
 
     def __init__(self, row: dict, radius_m):
         self.ns, self.mode, self.faults = int(row["host_ns"]), str(row["mode"]), tuple(row.get("fault_flags") or ())
@@ -62,6 +62,7 @@ class _State:
         self.v = max((abs(float(w)) * r for w, r in zip(rates, radius_m, strict=True)
                       if w is not None and math.isfinite(float(w))), default=0.0)
         self.boot, self.arm, self.battery = row.get("boot_id"), row.get("arm_gen"), row.get("battery_adc")
+        self.mcu_us = row.get("mcu_time_us")
 
 
 class _Record:
@@ -101,6 +102,15 @@ class _Record:
                 if r.get("teleop_age_ms") is not None:
                     self.commands.append((len(self.states), int(r["now_ns"] - float(r["teleop_age_ms"]) * 1e6)))
         self.written = None if mtime is None else float(mtime()) - last / 1e9  # asked once the rows are read
+
+    def go_on(self, other: _Record) -> None:
+        """``other`` goes on where this one ended: the console turned its record over, or was started again."""
+        n = len(self.states)
+        self.states += other.states
+        self.stops += [(n + i, held) for i, held in other.stops]
+        self.lost += [n + i for i in other.lost]
+        self.commands += [(n + i, ns) for i, ns in other.commands]
+        self.ended = other.ended
 
     def wall(self, ns: int) -> float:
         return self.offset_s + ns / 1e9
@@ -231,6 +241,10 @@ def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped
                 "usb_lost" if i in rec.lost else "said" if usb_pulled else None)
             if by is not None:
                 out.append(_after("command_loss", rec, i, stop_model, by=by, **_since_command(rec, i)))
+            elif silent and i in rec.lost and (a.mcu_us is None or b.mcu_us is None
+                                               or (b.mcu_us - a.mcu_us) * 1000 > GAP_NS):  # not one sent before the pull
+                out.append(_event("command_loss", rec, a, stop_model, by="usb_lost", distance_m=round(rec.distance(a, b), 4),
+                                  **{"pass": False, "why": "still_armed"}))
             elif silent:
                 unexplained.append({"host_ns": a.ns, "wall": rec.wall(a.ns), "silent_s": round((b.ns - a.ns) / 1e9, 3),
                                     "still_armed": b.mode == "ARMED"})
@@ -240,7 +254,11 @@ def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped
             if low and _driving(a) and all(x.battery is not None and x.battery < BATTERY_LOST * best
                                            for x in s[i:] if x.boot == b.boot and x.ns - b.ns <= GAP_NS):
                 e = _after("power_cut", rec, i, stop_model, said_stopped=bool(power_cut_stopped))
-                out.append(e if power_cut_stopped or not e["pass"] else {**e, "pass": False, "why": "not_said"})
+                # the board's own power went too before it could be seen to stand: judged by its new boot (_power_gone)
+                gone = e["why"] == "not_stopped" and e["distance_m"] <= max(LIMIT_M, e["model_m"]) and not any(
+                    x.boot == b.boot and x.ns - b.ns > ROLLED_NS for x in s[i:])
+                if not gone:
+                    out.append(e if power_cut_stopped or not e["pass"] else {**e, "pass": False, "why": "not_said"})
                 best = None
             elif not low:
                 best = max(best or 0, b.battery)
@@ -278,8 +296,14 @@ def judge(records, *, radius_m, counts_per_rev, stop_model, usb_pulled: bool = F
     (serial, product), = boards
     _date(records, here)
     records.sort(key=lambda r: r.wall(r.ns0))
+    whole = records[:1]
+    for r in records[1:]:
+        if (r.host_boot, r.states[0].boot) == (whole[-1].host_boot, whole[-1].states[-1].boot):
+            whole[-1].go_on(r)  # a stop begun in one record may be seen to stand only in the next
+        else:
+            whole.append(r)
     items, unexplained, uncounted, prev = {k: [] for k in KINDS}, [], [], None
-    for rec in records:
+    for rec in whole:
         events, silent, idle = _record_events(rec, stop_model, usb_pulled, power_cut_stopped)
         boot = rec.states[0].boot
         if prev is not None and not prev.ended and boot != prev.states[-1].boot:

@@ -5,7 +5,8 @@ hand. The distances and times are the wheels' own counts (C13's evidence of the 
     python tools/attended_stop_check.py ~/teleop_runs --out stop_check.json --power-cut-stopped
 
 A folder gives its records of the last 12 hours from the newest back to the last one a power cut ended (no footer,
-another boot of this host), and those that boot ended in the quarter hour before it; records given by name are read too.
+another boot of this host), and those that boot ended in the quarter hour before it, none from before the newest one's
+board or image; records given by name are read too.
 Run it on the truck's computer, whose clock dates its own records.
 What no record can show the person says here, in this one line:
 ``--power-cut-stopped``: I switched the main power off while the truck rolled, and saw the wheels stand.
@@ -33,6 +34,7 @@ NOT_COUNTED = {"released": "R2 를 놓은 뒤에 눌러 세지 않음 — R2 를
                "stood": "꺼지기 전에 차가 이미 서 있어 세지 않음 — 굴러가는 중에 다시"}
 OLD = {"old": f"셋 가운데 하나가 {attended_stop.MAX_AGE_S / 3600:.0f} 시간보다 오래됐거나 시각이 앞섬 — 그것을 다시 합니다"}
 WHY = {"too_far": "너무 멀리 감(10 cm)", "moved_again": "선 뒤 다시 움직임", "not_stopped": "선 모습이 기록에 없음",
+       "still_armed": "선이 빠졌는데 보드가 스스로 서지 않고 계속 무장이었음",
        "not_said": "기록만으로는 알 수 없음. 굴러가는 중에 주 전원을 껐고 바퀴가 서는 것을 봤으면 --power-cut-stopped 를 붙여 다시"}
 UNREADABLE = {"no_header": "원격조종 기록이 아님(첫 줄이 header 가 아님)", "no_states": "보드 상태가 한 줄도 없음",
               "board_unnamed": "보드 일련번호가 없는 기록이 있음(고치기 전 콘솔로 찍은 기록, 또는 USB 정보를 못 읽음)",
@@ -72,9 +74,23 @@ def _ends(path: Path) -> tuple:
     return head.get("host_boot_id"), ended, last
 
 
+def _board(path: Path) -> tuple | None:
+    """The first board a record names: its serial and product; None when it never saw one."""
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if '"usb_product"' in line:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("t") == "usb_product":
+                    return r.get("serial"), r.get("product")
+    return None
+
+
 def records_in(folder: Path, boot) -> list:
     """The folder's records of the check (module docstring)."""
-    out, cut = [], None
+    out, cut, board = [], None, None
     since = time.time() - attended_stop.MAX_AGE_S
     for p in sorted(folder.glob("*/teleop.jsonl"), key=lambda q: q.stat().st_mtime, reverse=True):
         if p.stat().st_mtime < since:
@@ -85,6 +101,10 @@ def records_in(folder: Path, boot) -> list:
             continue  # cut in its first line: nothing in it
         if cut is not None and (of != cut[0] or cut[1] - last > BEFORE_CUT_NS):
             break
+        named = _board(p)
+        if board is not None and named is not None and named != board:
+            break  # flashed since, or another board: its stops say nothing of this one
+        board = board or named
         out.append(p)
         if cut is None and not ended and of != boot:
             cut = of, last
