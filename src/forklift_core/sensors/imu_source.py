@@ -607,7 +607,8 @@ class ImuSource:
         basis the half is no limit: that bound was chosen with the spread known, and only a broken bound withdraws it.
         Loop side only."""
         half = self.bound_ns // 2
-        limit = self.bound_ns if self.approval is not None and self.approval.basis == "stand" else half
+        over = self._diag_max is not None and self._diag_max > half \
+            and not (self.approval is not None and self.approval.basis == "stand")
         p99 = None
         if self._diag_n:
             need, seen = 0.99 * self._diag_n, 0
@@ -616,7 +617,7 @@ class ImuSource:
                 if seen >= need:
                     p99 = min((k + 1) * DIAG_BIN_NS, self._diag_max)
                     break
-        exceeded = None if not self._diag_n else bool(self._diag_max > limit or self._diag_mismatch is not None)
+        exceeded = None if not self._diag_n else bool(over or self._diag_mismatch is not None)
         return {"n": self._diag_n, "bound_ns": self.bound_ns, "half_bound_ns": half, "max_ns": self._diag_max,
                 "p99_ns": p99, "exceeded": exceeded, "mismatch_ns": self._diag_mismatch, "stopped": self.stopped}
 

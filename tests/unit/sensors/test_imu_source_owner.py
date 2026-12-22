@@ -102,6 +102,17 @@ def test_half_the_bound_withdraws_an_engineering_basis_only(basis, exceeded):
     assert d["max_ns"] > 19 * MS and d["exceeded"] is exceeded and s.stopped is None
 
 
+@pytest.mark.parametrize("receipt_us, broken", [(35_500, False), (36_600, True)])
+def test_a_stand_basis_is_withdrawn_exactly_when_the_source_stops(receipt_us, broken):
+    """30 ms bound: the source stops past 31 ms of spread (its own slack), and so does the approval."""
+    raw = raw_imu(**STAND)
+    s = ImuSource(imu_source_config_from(raw), operating=True, approval=imu_timing_approval(raw), now_ns=Clock())
+    s.push(100 * MS, "a", 0, "hardware_clock", G)
+    s.push(100 * MS + receipt_us * 1000, "a", 5_000, "hardware_clock", G)
+    s.samples(200 * MS, 64)
+    assert s.delay_diag()["exceeded"] is broken and (s.stopped == "clock_mismatch") is broken
+
+
 def test_an_operating_source_stands_on_a_verified_engineering_approval():
     raw = raw_imu(**ENGINEERING)
     cfg, a = imu_source_config_from(raw), imu_timing_approval(raw)

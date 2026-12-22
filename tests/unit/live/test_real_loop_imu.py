@@ -230,8 +230,9 @@ def test_a_sample_with_a_broken_time_is_dropped_alone():
     assert r.loop.imu_watch.counts["not_finite"] >= 10
 
 
-def test_a_pose_changed_behind_a_short_gap_in_the_stand_refuses_the_arm():
-    """5b rounds 4-6 P1: level, an 80 ms IMU gap, then 14 deg in the same stand -- not a baseline."""
+@pytest.mark.parametrize("lost, why", [(16, "imu_baseline_unsteady"), (24, "imu_not_level")])
+def test_a_pose_changed_behind_a_short_gap_in_the_stand_refuses_the_arm(lost, why):
+    """5b rounds 4-6 P1: level, an 80 or 120 ms IMU gap (within and over the gap limit), then 14 deg in the same stand -- not a baseline."""
     r = rig()
     src = r.imu.samples
     state = {"n": 0}
@@ -240,16 +241,16 @@ def test_a_pose_changed_behind_a_short_gap_in_the_stand_refuses_the_arm():
         out = []
         for ns, a in src(upto_ns, limit):
             state["n"] += 1
-            if 40 <= state["n"] < 56:
-                continue  # 16 samples (80 ms) lost
-            out.append((ns, tilted(14) if state["n"] >= 56 else a))
+            if 40 <= state["n"] < 40 + lost:
+                continue
+            out.append((ns, tilted(14) if state["n"] >= 40 + lost else a))
         return out
 
     r.tick(5)  # the stand's level samples first
     r.imu.samples = changed
     r.submit()
     rec = run_until(r, lambda rec: rec.branch == "emergency" or r.mcu.arms > 0, limit=400)
-    assert r.mcu.arms == 0 and "imu_not_level" in rec.reason  # where it stands, whatever the gap did
+    assert r.mcu.arms == 0 and why in rec.reason  # the two poses read as one stand, or where it stands now
 
 
 def test_sample_times_stay_integers_and_a_non_integer_time_is_dropped_alone():

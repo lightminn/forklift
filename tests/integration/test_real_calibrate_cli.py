@@ -409,6 +409,64 @@ def test_a_watch_file_written_between_the_two_is_named(tmp_path, monkeypatch, ca
     assert _c7(paths) == (False, "imu_level_ref_not_for_device")  # closed until it is run again
 
 
+def test_a_stand_that_got_only_its_bound_written_does_not_open_c7_on_the_older_reference(tmp_path, monkeypatch, capsys):
+    """Codex 2026-12-22 P2-2: run again for another capture, the second file not writable."""
+    _short_stand(monkeypatch)
+    paths = _stand_paths(tmp_path)
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 0 and _c7(paths) == (True, None)
+    orig = rc.patch_config
+
+    def patch(path, *a, **k):
+        if path == paths.watch:
+            raise PermissionError("safety_watch.yaml.lock")
+        return orig(path, *a, **k)
+
+    monkeypatch.setattr(rc, "patch_config", patch)
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 2
+    assert "half_written" in capsys.readouterr().err
+    assert _c7(paths) == (False, "imu_level_ref_not_for_device")
+    monkeypatch.setattr(rc, "patch_config", orig)
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 0 and _c7(paths) == (True, None)
+
+
+def test_a_camera_lost_while_the_stand_is_judged_writes_nothing(tmp_path, monkeypatch, capsys):
+    _short_stand(monkeypatch)
+    paths = _stand_paths(tmp_path)
+    before = (paths.imu.read_bytes(), paths.watch.read_bytes())
+    import d435i_owner
+
+    owners = []
+    init = d435i_owner.D435iOwner.__init__
+    monkeypatch.setattr(d435i_owner.D435iOwner, "__init__", lambda self, *a, **k: (owners.append(self), init(self, *a, **k))[1])
+    monkeypatch.setattr(rc.imu_stand, "why_stopped", lambda *a, **k: owners[0]._on_lost("usb gone"))  # noqa: SLF001
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 2
+    assert "device_lost" in capsys.readouterr().err
+    assert (paths.imu.read_bytes(), paths.watch.read_bytes()) == before
+
+
+def test_the_stand_is_taken_on_the_capture_the_operating_run_opens(tmp_path, monkeypatch):
+    """The fingerprint the operating entry point gives on the same device and files is the one imu-stand writes."""
+    import d435i_owner
+
+    from forklift_core.sensors.camera_owner_cfg import load_camera_owner
+    from forklift_core.sensors.depth_cfg import load_depth_config
+    from forklift_core.sensors.imu_source import load_imu_source_config
+
+    _short_stand(monkeypatch)
+    paths = _stand_paths(tmp_path)
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 0
+    imu = load_imu_source_config(paths.imu)
+    held = d435i_owner.hold_d435i(load_depth_config(paths.depth), load_camera_owner(paths.camera_owner),  # as
+                                  accel_hz=imu.accel_hz, gyro_hz=imu.gyro_hz, accel_gap_s=0.1,  # _hold_d435i_owner
+                                  provisional_ring=True, rs=_named_rs())
+    held.start()
+    try:
+        assert held.owner.approvable
+        assert held.owner.profile_sha256 == _load(paths.imu)["timing"]["applies_to"]["profile_sha256"]
+    finally:
+        held.close()
+
+
 def test_a_truck_that_never_stands_writes_nothing(tmp_path, monkeypatch, capsys):
     _short_stand(monkeypatch)
     monkeypatch.setattr(rc, "STAND_WAIT_S", 1.8)

@@ -45,6 +45,7 @@ FRESH_STEP_S = 0.0125     # a device-time step over 2.5 accel periods among the 
 # no wheel climbs. sqrt(3) is over that (tests/unit/station/test_imu_stand.py walks every such edge)
 CLIMB_SLOPE = math.sqrt(3.0)
 CLOCK_DRIFT = 1e-4        # device clock against the host's (imu_source's 100 ppm; -85 to -99 ppm measured)
+LEAN_EXTRA_DEG = 2.0      # what the later trip may cost: the harmless delay is this much further lean (assumed)
 BASIS_DOC = "docs/validation/2026-12-22-imu-standing-tilt.md"
 
 
@@ -194,7 +195,7 @@ def stand(accel, gyro, *, head, open_ns, accel_hz: float, source_cfg, watch_cfg,
     spread, why = _run_source(accel, source_cfg, bound_s, replace(watch_cfg, level_ref=level.ref))
     gap = max((b[0] - a[0]) / 1e9 for a, b in zip(accel, accel[1:], strict=False))
     upper = delay_upper_s(accel, head, open_ns)
-    harmless = harmless_delay_s(speed_mps, base_m=base_m, extra_deg=watch_cfg.baseline_spread_deg)
+    harmless = harmless_delay_s(speed_mps, base_m=base_m, extra_deg=LEAN_EXTRA_DEG)
     warnings = []
     if upper is None:
         warnings.append(("delay_upper_unknown", "no first sample to count the delay from"))

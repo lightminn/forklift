@@ -72,6 +72,8 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
             watch["imu"]["level_ref_for"] = {"serial": serial, "mount_record": "unmeasured" if stand else level_sha}
         else:
             watch["imu"].pop("level_ref_for", None)
+        if stand:  # one stand's: its reference names the record the approval names
+            watch["imu"]["provenance"]["source"] = imu["timing"]["decision_id"]
         watch["imu"]["max_age_s"] = RIG_IMU_MAX_AGE_S
         watch["imu"]["gap_max_s"] = watch_gap
         (cfg / "safety_watch.yaml").write_text(yaml.safe_dump(watch, sort_keys=False))

@@ -454,7 +454,7 @@ def run_imu_stand(paths: Paths, *, accel, gyro, head, open_ns, accel_hz: float, 
     try:
         patch = patch_config(paths.watch, watch_edits(sha12), validate=_check_watch(paths.watch),
                              expect_sha256=sha["watch"])
-    except ConfigPatchRefused as e:  # written to between the two
+    except (ConfigPatchRefused, OSError) as e:  # written to between the two, or its folder or lock not writable
         raise CalibrationRefused("half_written", f"{paths.imu} was written, {paths.watch} was not ({e}): "
                                                  "run imu-stand again") from e
     _print_stand(res)
@@ -471,7 +471,7 @@ def _print_stand(r) -> None:
           f"{'잰' if r.mount == 'measured' else '설계'} 장착으로 바꿈)")
     upper = "모름" if r.delay_upper_s is None else f"길어도 {r.delay_upper_s * ms:.0f} ms"
     print(f"  지연: {upper}, 들쭉날쭉한 폭 {r.delay_spread_s * ms:.1f} ms · 쓰는 상한 {r.delay_bound_s * ms:.0f} ms · "
-          f"{r.speed_mps} m/s 에서 {r.delay_harmless_s * ms:.0f} ms 까지는 기울기 감시에 지장 없음")
+          f"{r.speed_mps} m/s 에서 {r.delay_harmless_s * ms:.0f} ms 까지는 괜찮음(바퀴 하나가 턱을 오를 때 {imu_stand.LEAN_EXTRA_DEG:.0f}도 더 기우는 시간)")
     if r.watch is not None:
         print(f"  주의: 이 10 초에서도 기울기 감시가 끊겼습니다({r.watch}). 기준은 썼지만 운영 중에 같은 일이 나면 무장이 "
               "거부되거나 차가 섭니다. 다른 프로그램을 끄고 한 번 더 하고, 그래도 나오면 imu 우회를 켜고 쓰세요")
@@ -819,6 +819,8 @@ def _stand_samples(owner, *, source_cfg, watch_cfg) -> dict:
         accel, gyro = taken
     finally:
         face.stop()
+    if lost:  # told while the last stand was being judged, or by the stop itself
+        raise CalibrationRefused("device_lost", str(lost[0]))
     return {"accel": accel, "gyro": gyro, "head": list(owner.accel_head), "open_ns": owner.motion_open_ns,
             "accel_hz": hz, "span_s": imu_stand.SPAN_S, "profile_sha256": owner.profile_sha256, "facts": owner.facts,
             "streams": owner.stream_counts()}

@@ -1127,7 +1127,7 @@ def test_the_imu_through_the_owner_is_recorded_with_the_capture_it_was_taken_on(
     from forklift_core.sensors.imu_source import load_imu_source_config
 
     assert seen["cam"] == load_camera_owner() and seen["depth_cfg"] == load_depth_config()
-    assert seen["imu_cfg"] == load_imu_source_config() and seen["gap"] == 0.05
+    assert seen["imu_cfg"] == load_imu_source_config() and seen["gap"] == 0.1
     rows = [json.loads(x) for x in out.read_text().splitlines()]
     head = rows[0]["imu"]["owner"]
     assert head["device"] == "d435i" and head["colour"] is False

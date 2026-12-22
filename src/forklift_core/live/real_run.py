@@ -1505,7 +1505,8 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
     (``imu_delay_bound_not_for_profile``); (c) the opened serial = ``depth.yaml mount.record``'s serial =
     ``safety_watch.yaml imu.level_ref_for``'s serial, and the two mount records equal (``imu_level_ref_not_for_device``)
     -- or, with no camera mount measured, a level reference taken by ``imu-stand`` on that serial (the tilt needs the
-    direction of gravity in the IMU, not where the camera sits);
+    direction of gravity in the IMU, not where the camera sits); an ``imu-stand`` reference and a ``stand`` approval
+    are one stand's (a later stand that got only its bound written leaves the older reference behind);
     (d) the watch side as for every IMU (measured level provenance, the running watch the judged one:
     ``imu_watch_unqualified``); (e) started, then ``fits_watch`` at the opened accel rate (``imu_profile_unfit``: stopped
     again). The source reads the owner's loss probe."""
@@ -1531,6 +1532,10 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
             # pair at all, the stand's own reference for this serial is what there is to compare
             stood = mount is None and level is not None and level[1] == LEVEL_WITHOUT_MOUNT
             mount = level if stood else None
+        source = str(((cfgs.watch_data["imu"].get("provenance") or {}).get("source")))
+        if approval.basis == "stand" and source.startswith("real_calibrate:imu-stand:") \
+                and source != approval.decision_id:
+            level = None
     except (ValueError, TypeError, AttributeError):
         mount = level = None
     serial = owner.get("serial")
