@@ -118,7 +118,7 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
         if op is not None and op["serial"] not in answered:
             p.saw("the truck asks", n=n, kind=op["kind"], truth=p.truth()[1:6])
             await asyncio.sleep(1.0)  # the person looks
-            a = await p.press("operator_answer", must=False, kind=op["kind"], serial=op["serial"], verdict="confirm")
+            a = await p.press("operator_answer", must=False, kind=op["kind"], serial=op["serial"], verdict=p.looks(op))
             if a["t"] == "ack" or a.get("reason") in ("stale_operator_request", "no_operator_request"):
                 answered.add(op["serial"])
         if now[1] == "recovery_required":
