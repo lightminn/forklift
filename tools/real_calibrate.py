@@ -12,8 +12,13 @@ Planned remount order: ``invalidate-mount`` (under the device lock, before takin
 ``camera-mount`` -> ``imu-level``. Until both succeed the depth mount record and the level reference disagree and
 C7 stays closed.
 
+``imu-stand`` is the short way to the tilt watch (docs/validation/2026-12-22-imu-standing-tilt.md): the truck stands
+about 10 s on the level floor, no tape and no camera-mount needed. It writes the level reference
+(``safety_watch.yaml``) and the delay bound with its basis (``imu.yaml``) for the capture the operating run opens.
+
   python tools/real_calibrate.py camera-mount --xy X Y --yaw-deg Y --nominal-pitch-deg P --rides-lift no
   python tools/real_calibrate.py imu-level --deck-level-deg 0.2
+  python tools/real_calibrate.py imu-stand
   python tools/real_calibrate.py lidar-mount --scans S.json --xyz X Y Z --yaw-deg Y --wall-side front \\
       --wall-dist-m D1 D2 --corner-span-m L --wall-sector A B
   python tools/real_calibrate.py wheel-radius --vehicle-at-record V.yaml --trial REC START END DIST (x3)
@@ -47,6 +52,7 @@ from forklift_core.plant.real_vehicle import (  # noqa: E402
     real_vehicle_from_mapping,
 )
 from forklift_core.safety.real_watch import (  # noqa: E402
+    LEVEL_WITHOUT_MOUNT,
     imu_config_from,
     imu_level_ref_for,
     load_watch_config,
@@ -55,8 +61,13 @@ from forklift_core.sensors.depth_cfg import (  # noqa: E402
     load_depth_config,
     mount_record,
 )
+from forklift_core.sensors.imu_source import (  # noqa: E402
+    imu_source_config_from,
+    imu_timing_approval,
+)
 from forklift_core.sensors.lidar_cfg import lidar_config_from  # noqa: E402
 from forklift_core.station import calibration as cal  # noqa: E402
+from forklift_core.station import imu_stand  # noqa: E402
 from forklift_core.station.calibration import CalibrationRefused  # noqa: E402
 from forklift_core.station.config_patch import patch_config  # noqa: E402
 from forklift_core.station.invalidation import invalidated_by  # noqa: E402
@@ -68,6 +79,8 @@ CHECK_ANGLE_DEG = 1.0
 IMU_LEVEL_S = 5.0            # imu-level: one unbroken stand this long in device time ...
 IMU_LEVEL_SHARE = 0.9        # ... with at least this share of what the opened accel rate gives in it
 CAMERA_FRAMES = 15
+STAND_WAIT_S = 60.0          # imu-stand: look this long for one stand of imu_stand.SPAN_S
+STAND_POLL_S = 0.5
 
 
 class Paths(NamedTuple):
@@ -78,6 +91,9 @@ class Paths(NamedTuple):
     s10: Path
     records: Path
     layer: Path = REPO / "config" / "real" / "obstacle_layer_real.yaml"  # the operating run's (C14's policy input)
+    imu: Path = REPO / "config" / "real" / "imu.yaml"  # these three: imu-stand
+    camera_owner: Path = REPO / "config" / "real" / "camera_owner.yaml"
+    s10a: Path = REPO / "config" / "real" / "s10a.yaml"
 
 
 def default_paths(records: Path | None = None) -> Paths:
@@ -280,6 +296,12 @@ def _check_watch(path: Path):
     return check
 
 
+def _check_imu(data: bytes):
+    raw = yaml.safe_load(data)
+    imu_source_config_from(raw)
+    imu_timing_approval(raw)
+
+
 def _check_lidar(data: bytes):
     lidar_config_from(yaml.safe_load(data))
 
@@ -351,6 +373,90 @@ def run_imu_level(paths: Paths, *, samples, serial: str, deck_level_deg: float, 
     return _outcome(paths, "watch", sha12, rec, patch)
 
 
+def _stand_mount(paths: Paths, serial: str) -> tuple:
+    """``(level_ref_for's mount_record, base_from_optical rotation, its name)``: the measured camera mount of this
+    device, or the nominal one of depth.yaml (the tilt only needs it to say the direction in the truck's frame)."""
+    raw = _read(paths.depth)
+    mount, record = raw.get("mount") or {}, mount_record(raw)
+    if mount.get("measured") is True and record is not None:
+        if record[0] != serial:
+            raise CalibrationRefused("mount_other_device", f"opened {serial}, mount measured on {record[0]}")
+        return record[1], np.asarray(mount["base_from_optical"], float).reshape(4, 4)[:3, :3], "measured"
+    if record is not None:  # C7 compares no pair with an old one left behind (_owner_imu)
+        raise CalibrationRefused("mount_record_left", "depth.yaml mount.record without a measured mount: run "
+                                                      "invalidate-mount first")
+    return LEVEL_WITHOUT_MOUNT, imu_stand.nominal_rotation(float(mount["nominal"]["tilt_down_rad"])), "nominal"
+
+
+def _stand_limits(paths: Paths) -> dict:
+    """The speed cap of the operating run and the shorter of the chassis model's track and wheelbase."""
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    d = _read(chassis_model_path(paths.vehicle))["dimensions"]
+    return {"speed_mps": float(_read(paths.s10a)["max_speed_mps"]),
+            "base_m": min(float(d["wheel_track_m"]), float(d["front_axle_x_m"]) - float(d["rear_axle_x_m"]))}
+
+
+def run_imu_stand(paths: Paths, *, accel, gyro, head, open_ns, accel_hz: float, serial: str, profile_sha256: str,
+                  facts: dict | None = None, streams: dict | None = None, span_s: float = imu_stand.SPAN_S) -> Outcome:
+    """The stand's level reference into ``safety_watch.yaml`` and its delay bound into ``imu.yaml`` (first: the watch
+    without its bound qualifies nothing). ``accel`` / ``gyro`` / ``head``: ``station/imu_stand`` rows; the bound is
+    for the capture ``profile_sha256`` names only."""
+    record_for, rotation, mount = _stand_mount(paths, serial)
+    watch_data, imu_data = paths.watch.read_bytes(), paths.imu.read_bytes()  # one read: judged with and replaced
+    limits = _stand_limits(paths)
+    res = imu_stand.stand(accel, gyro, head=head, open_ns=open_ns, accel_hz=accel_hz,
+                          source_cfg=imu_source_config_from(yaml.safe_load(imu_data.decode("utf-8"))),
+                          watch_cfg=imu_config_from(yaml.safe_load(watch_data.decode("utf-8"))),
+                          base_from_optical=rotation, mount=mount, span_s=span_s, **limits)
+    sha = {"watch": hashlib.sha256(watch_data).hexdigest(), "imu": hashlib.sha256(imu_data).hexdigest()}
+
+    def raw(rows, name):
+        return {f"{name}_host_ns": np.array([r[0] for r in rows], np.int64),
+                f"{name}_device_s": np.array([np.nan if imu_stand.device_s(r) is None else imu_stand.device_s(r)
+                                              for r in rows], float),
+                f"{name}_xyz": np.array([r[4] for r in rows], float).reshape(-1, 3)}
+
+    rec, sha12 = _write_record(paths, "imu-stand", {
+        "serial": serial, "mount_record": record_for, "profile_sha256": profile_sha256, "capture": facts,
+        "streams": streams, "inputs": {"accel_hz": accel_hz, "motion_open_host_ns": open_ns, **limits},
+        "floor": "assumed level: the person stands the truck on it, no spirit level", "result": res,
+        "config": {"watch": {"path": str(paths.watch), "sha256_before": sha["watch"]},
+                   "imu": {"path": str(paths.imu), "sha256_before": sha["imu"]}}},
+        {**raw(accel, "accel"), **raw(gyro, "gyro"), **raw(head, "head")})
+    bound = patch_config(paths.imu, {
+        ("timing", "delay_bound_s"): float(res.delay_bound_s), ("timing", "measured"): False,
+        ("timing", "basis"): "stand", ("timing", "decision_id"): f"real_calibrate:imu-stand:{sha12}",
+        ("timing", "basis_doc"): imu_stand.BASIS_DOC, ("timing", "applies_to"): {"profile_sha256": profile_sha256}},
+        validate=_check_imu, expect_sha256=sha["imu"])
+    patch = patch_config(paths.watch, {
+        ("imu", "level_ref"): _r6(res.level.ref), ("imu", "level_ref_for"): {"serial": serial,
+                                                                            "mount_record": record_for},
+        ("imu", "provenance"): _provenance("imu-stand", sha12)}, validate=_check_watch(paths.watch),
+        expect_sha256=sha["watch"])
+    _print_stand(res)
+    out = _outcome(paths, "watch", sha12, rec, patch)._replace(warnings=res.warnings)
+    return out if bound.status == "written" else out._replace(status=bound.status)
+
+
+def _print_stand(r) -> None:
+    g, ms = r.gravity_truck, 1e3
+    print(f"서 있는 {r.span_s:.1f} 초로 기울기 기준을 잡았습니다 (표본 {r.level.n})")
+    print(f"  카메라: 아래로 {r.pitch_down_deg:.2f}도, 옆으로 {r.roll_deg:+.2f}도 · 표본 하나의 흔들림 "
+          f"{r.level.spread_deg:.2f}도(99 %), 1 초 평균의 움직임 {r.drift_deg:.2f}도")
+    print(f"  차 기준 중력 방향: [{g[0]:+.4f}, {g[1]:+.4f}, {g[2]:+.4f}] (연직에서 {r.off_vertical_deg:.2f}도, "
+          f"{'잰' if r.mount == 'measured' else '설계'} 장착으로 바꿈)")
+    upper = "모름" if r.delay_upper_s is None else f"길어도 {r.delay_upper_s * ms:.0f} ms"
+    print(f"  지연: {upper}, 들쭉날쭉한 폭 {r.delay_spread_s * ms:.1f} ms · 쓰는 상한 {r.delay_bound_s * ms:.0f} ms · "
+          f"{r.speed_mps} m/s 에서 {r.delay_harmless_s * ms:.0f} ms 까지는 기울기 감시에 지장 없음")
+
+
+def _stood_level(watch_raw: dict) -> str | None:
+    """The serial an ``imu-stand`` level reference without a mount record was taken on, else None."""
+    level = imu_level_ref_for(watch_raw)
+    return level[0] if level is not None and level[1] == LEVEL_WITHOUT_MOUNT else None
+
+
 def run_invalidate_mount(paths: Paths, *, serial: str | None = None) -> Outcome:
     """Before a planned remount (the caller holds the lock of ``serial``): the mount record cleared, so the level
     reference matches nothing until camera-mount and imu-level have both run again. Only ``written`` lets the remount
@@ -362,10 +468,17 @@ def run_invalidate_mount(paths: Paths, *, serial: str | None = None) -> Outcome:
     current = mount_record(raw)
     if current is not None and serial is not None and current[0] != serial:
         raise CalibrationRefused("mount_other_device", f"locked {serial}, mount measured on {current[0]}")
+    watch_data = paths.watch.read_bytes()
+    stood = _stood_level(yaml.safe_load(watch_data.decode("utf-8")))
+    if stood is not None and serial is not None and stood != serial:
+        raise CalibrationRefused("mount_other_device", f"locked {serial}, imu-stand taken on {stood}")
     old = hashlib.sha256(data).hexdigest()
     rec, sha12 = _write_record(paths, "invalidate-mount", {
         "serial": serial, "previous": raw.get("mount"), "config": {"path": str(paths.depth), "sha256_before": old}},
         None)
+    if stood is not None:  # imu-stand's: no mount record goes stale with it, so it is cleared here
+        patch_config(paths.watch, {("imu", "level_ref_for"): {"serial": None, "mount_record": None}},
+                     validate=_check_watch(paths.watch), expect_sha256=hashlib.sha256(watch_data).hexdigest())
     edits = {("mount", "measured"): False, ("mount", "record"): {"serial": None, "sha12": None}}
     if "lift_at_measure" in (raw.get("mount") or {}):
         edits[("mount", "lift_at_measure")] = None
@@ -571,7 +684,7 @@ def _first_serial(rs) -> str:
     return str(devices[0].get_info(rs.camera_info.serial_number))
 
 
-def _take(paths: Paths, rs, *, takes, then):
+def _take(paths: Paths, rs, *, takes, then, owner_kw: dict | None = None):
     """Lock the device by serial, open the owner, ``takes(owner)`` (the stationary samples), close, then
     ``then(take)`` -- the configuration write -- still under the lock. The lock is released exactly when nothing can
     be streaming: before the owner exists, or after a close that returned; a close that raised keeps it (the process
@@ -586,7 +699,7 @@ def _take(paths: Paths, rs, *, takes, then):
     quiet = True  # nothing streams
     try:
         owner = D435iOwner(depth_cfg=depth_cfg, rs=rs, lock=lock, accel_gap_s=gap,
-                           depth_gap_s=depth_cfg.receive_gap_s)
+                           depth_gap_s=depth_cfg.receive_gap_s, **(owner_kw or {}))
         quiet = False
         try:
             owner.start()
@@ -613,6 +726,61 @@ def _level_take(owner) -> dict:
                                           timeout_s=IMU_LEVEL_S / IMU_LEVEL_SHARE + 2.0)
     return {"accel": accel, "window": {"span_s": float(span), "accel_hz": owner.accel_hz, "samples": len(accel),
                                        "need_s": IMU_LEVEL_S, "share": IMU_LEVEL_SHARE}}
+
+
+def _stand_owner(paths: Paths) -> dict:
+    """The owner's arguments as the operating run gives them (``real_autonomy``'s ``hold_d435i``): the delay bound
+    is for that capture's fingerprint."""
+    from forklift_core.sensors.camera_owner_cfg import camera_owner_from
+
+    imu, camera = imu_source_config_from(_read(paths.imu)), camera_owner_from(_read(paths.camera_owner))
+    return {"gyro_hz": imu.gyro_hz, "accel_hz": imu.accel_hz, "camera": camera, "colour": bool(camera.color_enabled)}
+
+
+def _stand_take(level_tol_deg: float):
+    return lambda owner: _stand_samples(owner, level_tol_deg)
+
+
+def _stand_samples(owner, level_tol_deg: float) -> dict:
+    """The newest ``imu_stand.SPAN_S`` that is a stand, looked for up to ``STAND_WAIT_S``: samples through the
+    operating run's own IMU face, each stamped on arrival."""
+    from d435i_owner import FIRST_SAMPLE_S
+
+    owner.wait_first(FIRST_SAMPLE_S)
+    if not owner.approvable:
+        raise CalibrationRefused("capture_unknown", f"the opened camera does not name itself: {owner.facts}")
+    rows: dict = {"a": [], "g": []}
+    lost: list = []
+    hz = float(owner.accel_hz)
+
+    def on_sample(stream, dev_us, ts_ms, dom, xyz):
+        rows[stream].append((time.monotonic_ns(), dev_us, ts_ms, dom, tuple(float(v) for v in xyz)))
+
+    face = owner.imu_face()
+    face.start(on_sample, on_lost=lost.append)
+    try:
+        print(f"차를 평평한 바닥에 가만히 세워 두세요 (약 {imu_stand.SPAN_S:.0f} 초)", flush=True)
+        end, why = time.monotonic() + STAND_WAIT_S, "no samples"
+        while True:
+            time.sleep(STAND_POLL_S)
+            if lost:
+                raise CalibrationRefused("device_lost", str(lost[0]))
+            accel = imu_stand.window(rows["a"][:], imu_stand.SPAN_S)
+            if accel:
+                gyro = [r for r in rows["g"][:] if accel[0][0] <= r[0] <= accel[-1][0]]
+                try:
+                    imu_stand.still_level(accel, gyro, accel_hz=hz, level_tol_deg=level_tol_deg,
+                                          span_s=imu_stand.SPAN_S)
+                    break
+                except CalibrationRefused as e:
+                    why = str(e)
+            if time.monotonic() >= end:
+                raise CalibrationRefused("no_stand", f"in {STAND_WAIT_S:.0f} s: {why}")
+    finally:
+        face.stop()
+    return {"accel": accel, "gyro": gyro, "head": list(owner.accel_head), "open_ns": owner.motion_open_ns,
+            "accel_hz": hz, "span_s": imu_stand.SPAN_S, "profile_sha256": owner.profile_sha256, "facts": owner.facts,
+            "streams": owner.stream_counts()}
 
 
 def _scans_from(path: Path, count: int = 3) -> list:
@@ -672,6 +840,8 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--lift-at-bottom", action="store_true", help="seen at its lower mechanical stop (rides-lift yes)")
     i = sub.add_parser("imu-level", help="the IMU level reference on the start tape (after camera-mount)")
     i.add_argument("--deck-level-deg", type=float, required=True, help="spirit level on the deck (<= 0.5)")
+    sub.add_parser("imu-stand", help="about 10 s standing on the level floor: the tilt watch's level reference and "
+                                     "delay bound (no camera-mount needed)")
     lm = sub.add_parser("lidar-mount", help="the scan's yaw against a straight wall, with the tape position")
     src = lm.add_mutually_exclusive_group(required=True)
     src.add_argument("--scans", type=Path, help="JSON: three scans of [angle rad, range m] pairs")
@@ -697,7 +867,7 @@ def _invalidate(paths: Paths, serial) -> int:
     current = mount_record(_read(paths.depth))
     if current is not None and serial is not None and serial != current[0]:
         raise CalibrationRefused("mount_other_device", f"--serial {serial}, mount measured on {current[0]}")
-    serial = serial or (current[0] if current is not None else None)
+    serial = serial or (current[0] if current is not None else _stood_level(_read(paths.watch)))
     if not serial:
         raise CalibrationRefused("no_serial", "give --serial: depth.yaml names no measured camera")
     lock = DeviceLock(str(serial)).acquire()  # busy while anything streams from that camera
@@ -753,6 +923,10 @@ def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
                          then=lambda t: _print_outcome(run_imu_level(paths, samples=t["accel"], serial=t["serial"],
                                                                      deck_level_deg=a.deck_level_deg,
                                                                      window=t["window"])))
+        if a.cmd == "imu-stand":
+            tol = imu_config_from(_read(paths.watch)).level_tol_deg
+            return _take(paths, rs, takes=_stand_take(tol), owner_kw=_stand_owner(paths),
+                         then=lambda t: _print_outcome(run_imu_stand(paths, **t)))
         depth_take = _depth_take(3, fps)
         return _take(paths, rs, takes=lambda o: {"accel": o.stationary_samples("accel", 300, timeout_s=3.5),
                                                  **depth_take(o)},
@@ -763,7 +937,7 @@ def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
         return 3 if a.cmd == "check" else 2
 
 
-__all__ = ["Paths", "Outcome", "CheckOutcome", "TrialArg", "default_paths", "run_camera_mount", "run_imu_level",
+__all__ = ["Paths", "Outcome", "CheckOutcome", "TrialArg", "default_paths", "run_camera_mount", "run_imu_level", "run_imu_stand",
            "run_invalidate_mount", "run_lidar_mount", "run_wheel_radius", "run_check", "main"]
 
 

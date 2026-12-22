@@ -1503,13 +1503,15 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
     (a) a verified approval with a basis -- a measured bound alone does not qualify the owner face
     (``imu_delay_bound_unapproved``); (b) the opened owner approvable and its fingerprint the approval's
     (``imu_delay_bound_not_for_profile``); (c) the opened serial = ``depth.yaml mount.record``'s serial =
-    ``safety_watch.yaml imu.level_ref_for``'s serial, and the two mount records equal (``imu_level_ref_not_for_device``);
+    ``safety_watch.yaml imu.level_ref_for``'s serial, and the two mount records equal (``imu_level_ref_not_for_device``)
+    -- or, with no camera mount measured, a level reference taken by ``imu-stand`` on that serial (the tilt needs the
+    direction of gravity in the IMU, not where the camera sits);
     (d) the watch side as for every IMU (measured level provenance, the running watch the judged one:
     ``imu_watch_unqualified``); (e) started, then ``fits_watch`` at the opened accel rate (``imu_profile_unfit``: stopped
     again). The source reads the owner's loss probe."""
     import yaml
 
-    from forklift_core.safety.real_watch import imu_level_ref_for
+    from forklift_core.safety.real_watch import LEVEL_WITHOUT_MOUNT, imu_level_ref_for
     from forklift_core.sensors.depth_cfg import mount_record
 
     files = prep.owner_files
@@ -1525,7 +1527,10 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
         mount = mount_record(depth_raw)
         level = imu_level_ref_for(cfgs.watch_data)
         if ((depth_raw or {}).get("mount") or {}).get("measured") is not True:
-            mount = None  # an old pair left behind an unmeasured mount is no mount (imu-level refuses it too: r1 P2-3)
+            # an old pair left behind an unmeasured mount is no mount (imu-level refuses it too: r1 P2-3); with no
+            # pair at all, the stand's own reference for this serial is what there is to compare
+            stood = mount is None and level is not None and level[1] == LEVEL_WITHOUT_MOUNT
+            mount = level if stood else None
     except (ValueError, TypeError, AttributeError):
         mount = level = None
     serial = owner.get("serial")

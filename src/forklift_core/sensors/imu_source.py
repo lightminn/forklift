@@ -37,6 +37,7 @@ source gives the same rows (``replay``) -- the 7r replay reads these.
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 from collections import deque
@@ -110,13 +111,15 @@ def imu_source_config_from(raw) -> ImuSourceConfig:
 
 
 APPROVAL_KEYS = ("basis", "decision_id", "basis_doc", "applies_to")
-BASES = ("engineering",)
+BASES = ("engineering", "stand")
+_STAND_RECORD = re.compile(r"real_calibrate:imu-stand:[0-9a-f]{12}")  # decision_id under basis: stand
 
 
 @dataclass(frozen=True)
 class ImuTimingApproval:
-    """The delay bound's approval other than a measurement (design 2.3, 5b-2b): a lead's exception decision with its
-    document, for one owner capture (``profile_sha256``)."""
+    """The delay bound's approval other than a measurement, for one owner capture (``profile_sha256``): a lead's
+    exception decision with its document (``engineering``; design 2.3, 5b-2b), or a stand on the level floor
+    (``stand``: ``decision_id`` names its record; ``station/imu_stand``)."""
     basis: str
     decision_id: str
     basis_doc: str
@@ -132,29 +135,36 @@ def imu_timing_approval(raw) -> ImuTimingApproval | None:
     """The parsed ``imu.yaml``'s ``timing`` approval, or None (``basis: null``, or an older file without the keys).
     Kept out of ``ImuSourceConfig`` so a record's config header keys stay what they were (design 2.3). ``engineering``
     needs ``decision_id``, ``basis_doc``, ``applies_to: {profile_sha256}`` and a bound, and never comes with
-    ``measured: true`` (Codex 5b-2 plan round 2 P2-4); with ``basis: null`` the other three are null."""
+    ``measured: true`` (Codex 5b-2 plan round 2 P2-4); with ``basis: null`` the other three are null
+    (``applies_to`` also as ``{profile_sha256: null}``, the one-line form a tool can fill in). ``stand``
+    (``real_calibrate imu-stand``) needs the same four and is no measurement of the delay either: ``decision_id`` is
+    its record, ``real_calibrate:imu-stand:<sha12>``."""
     t = raw["timing"] if isinstance(raw, dict) and isinstance(raw.get("timing"), dict) else None
     if t is None:
         raise ValueError("imu timing approval: timing")
     basis = t.get("basis")
     if basis is None:
-        if any(t.get(k) is not None for k in APPROVAL_KEYS[1:]):
+        if any(t.get(k) is not None and not (k == "applies_to" and t[k] == {"profile_sha256": None})
+               for k in APPROVAL_KEYS[1:]):
             raise ValueError("imu timing approval: decision_id, basis_doc and applies_to need a basis")
         return None
     if basis not in BASES:
         raise ValueError(f"imu timing approval: timing.basis must be one of {BASES} or null (a measurement is "
                          "timing.measured)")
+    what = "a stand" if basis == "stand" else f"an {basis}"
     if t.get("measured") is True:
-        raise ValueError("imu timing approval: an engineering basis is never measured: true")
+        raise ValueError(f"imu timing approval: {what} basis is never measured: true")
     for k in ("decision_id", "basis_doc"):
         if not isinstance(t.get(k), str) or not t[k].strip():
-            raise ValueError(f"imu timing approval: an engineering basis needs timing.{k}")
+            raise ValueError(f"imu timing approval: {what} basis needs timing.{k}")
+    if basis == "stand" and not _STAND_RECORD.fullmatch(t["decision_id"]):
+        raise ValueError("imu timing approval: a stand basis names its record as real_calibrate:imu-stand:<sha12>")
     a = t.get("applies_to")
     if not isinstance(a, dict) or set(a) != {"profile_sha256"} or not _hex64(a["profile_sha256"]):
         raise ValueError("imu timing approval: timing.applies_to must be exactly {profile_sha256} as sha256 hex")
     bound = _pos(t.get("delay_bound_s"), "timing.delay_bound_s", allow_none=True)
     if bound is None:
-        raise ValueError("imu timing approval: an engineering basis needs timing.delay_bound_s")
+        raise ValueError(f"imu timing approval: {what} basis needs timing.delay_bound_s")
     return ImuTimingApproval(basis=basis, decision_id=t["decision_id"], basis_doc=t["basis_doc"],
                              profile_sha256=a["profile_sha256"], delay_bound_s=bound)
 
@@ -593,8 +603,11 @@ class ImuSource:
     def delay_diag(self) -> dict:
         """The withdrawal input (design 2.3, 5b-2 plan step 6): over the judged samples of this device clock, the
         delay spread's max and p99 (bin upper edge) against half the bound, the mismatch's own spread if the bound
-        broke, and why the source stopped. ``exceeded`` None: no sample judged yet (undecidable). Loop side only."""
+        broke, and why the source stopped. ``exceeded`` None: no sample judged yet (undecidable). Under a ``stand``
+        basis the half is no limit: that bound was chosen with the spread known, and only a broken bound withdraws it.
+        Loop side only."""
         half = self.bound_ns // 2
+        limit = self.bound_ns if self.approval is not None and self.approval.basis == "stand" else half
         p99 = None
         if self._diag_n:
             need, seen = 0.99 * self._diag_n, 0
@@ -603,7 +616,7 @@ class ImuSource:
                 if seen >= need:
                     p99 = min((k + 1) * DIAG_BIN_NS, self._diag_max)
                     break
-        exceeded = None if not self._diag_n else bool(self._diag_max > half or self._diag_mismatch is not None)
+        exceeded = None if not self._diag_n else bool(self._diag_max > limit or self._diag_mismatch is not None)
         return {"n": self._diag_n, "bound_ns": self.bound_ns, "half_bound_ns": half, "max_ns": self._diag_max,
                 "p99_ns": p99, "exceeded": exceeded, "mismatch_ns": self._diag_mismatch, "stopped": self.stopped}
 

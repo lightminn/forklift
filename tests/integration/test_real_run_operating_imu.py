@@ -4,7 +4,8 @@ owner faked in the child (tests/integration/fake_d435i_owner.py): its camera loc
 its face streaming level 200 Hz samples.
 
 - an engineering approval for the opened capture, the level reference for this device and mount -> C7 qualifies the
-  IMU: ARM and moving DRIVEs **without the imu bypass**, the delay diagnostics recorded and checked;
+  IMU: ARM and moving DRIVEs **without the imu bypass**, the delay diagnostics recorded and checked; the same from
+  what ``real_calibrate imu-stand`` writes with no camera mount measured;
 - no approval -> C7 closed (``imu_delay_bound_unapproved``): ARM and DRIVE 0 bytes;
 - a file the owner reads changed while the run holds the camera -> ``config_changed_since_prep``, 0 bytes;
 - the camera held elsewhere -> ``camera_busy``, 0 bytes;
@@ -46,7 +47,7 @@ import imu_delay_check  # noqa: E402
 PROFILE = "ab" * 32
 MOUNT = ("SN-D435I-E2E", "0123456789ab")
 # The rig's IMU watch limits (the watch itself unchanged): a sample's interval is [receipt - B, receipt], so under the
-# shipped gap_max_s 0.05 and B 0.03 two receipts 20 ms apart trip watch_imu_gap. The fake owner's thread shares the
+# shipped gap_max_s 0.1 and B 0.03 two receipts 70 ms apart trip watch_imu_gap. The fake owner's thread shares the
 # run's CPUs on the wall clock and, in a loaded full run, delivered one late in every run since #754 (lead
 # 2026-12-06). gap_max_s <= max_age_s and hold_s 0.3 > gap_max_s, as ImuConfig requires. Not covered: a receipt gap
 # past the source's own receive_gap_s (config/real/imu.yaml) starts a new generation, which is watch_imu_gap at once.
@@ -55,17 +56,20 @@ RIG_IMU_MAX_AGE_S = 0.25
 
 
 def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], level=True, measured=True, bound=0.03,
-               watch_gap=RIG_IMU_GAP_MAX_S, **site_kw):
+               watch_gap=RIG_IMU_GAP_MAX_S, stand=False, **site_kw):
+    """``stand``: as ``real_calibrate imu-stand`` leaves the files with no camera mount measured."""
     def over(cfg):
         imu = yaml.safe_load((cfg / "imu.yaml").read_text())
         imu["timing"].update(delay_bound_s=bound, measured=False)
         if approval:
             imu["timing"].update(basis="engineering", decision_id="D-IMU-E2E", basis_doc=BOUND,
                                  applies_to={"profile_sha256": PROFILE})
+        if stand:
+            imu["timing"].update(basis="stand", decision_id="real_calibrate:imu-stand:0123456789ab")
         (cfg / "imu.yaml").write_text(yaml.safe_dump(imu, sort_keys=False))
         watch = yaml.safe_load((cfg / "safety_watch.yaml").read_text())
         if level:
-            watch["imu"]["level_ref_for"] = {"serial": serial, "mount_record": level_sha}
+            watch["imu"]["level_ref_for"] = {"serial": serial, "mount_record": "unmeasured" if stand else level_sha}
         else:
             watch["imu"].pop("level_ref_for", None)
         watch["imu"]["max_age_s"] = RIG_IMU_MAX_AGE_S
@@ -74,6 +78,11 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
         # edited as text: the shipped one-line values stay one-line, so real_calibrate's patch_config can rewrite
         # them (invalidate-mount refuses a block mapping with not_a_line_value)
         text = (REAL / "depth.yaml").read_text()
+        if stand:
+            (cfg / "depth.yaml").write_text(text)
+            assert yaml.safe_load(text)["mount"]["record"] == {"serial": None, "sha12": None}
+            shutil.copy(REAL / "camera_owner.yaml", cfg / "camera_owner.yaml")
+            return
         for old, new in (("  measured: false\n  # where a camera riding", f"  measured: {str(measured).lower()}\n"
                           "  # where a camera riding"),
                          ("  record: {serial: null, sha12: null}", f"  record: {{serial: {serial}, sha12: '{MOUNT[1]}'}}")):
@@ -123,8 +132,9 @@ def _submit(c, reg):
     return c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=reg["targets_revision"])
 
 
-def test_an_approved_owner_imu_arms_and_drives_without_the_imu_bypass(mcu_model, tmp_path):
-    site = owner_site(tmp_path / "site")
+@pytest.mark.parametrize("basis", ["engineering", "stand"])
+def test_an_approved_owner_imu_arms_and_drives_without_the_imu_bypass(mcu_model, tmp_path, basis):
+    site = owner_site(tmp_path / "site", stand=basis == "stand")
     with operating(mcu_model, tmp_path, site, duration_s=150, extra_argv=owner_argv(site),
                    fake_owner=fake(tmp_path)) as run:
         assert run.wait_console() is not None, _explain(run)
