@@ -44,7 +44,8 @@ No missing accuracy or evidence stops a start: it is warned and recorded. The ba
   `side_known` is false until the motor has turned past the band; the control goes on, the permit's width reads it.
 - Past +30.9 and -31.5 deg the end slopes cross (at +35.7 deg up is 17.30, down 17.27; the motor has been there). The band is then
   taken in order, low to high, and the reading counts as an estimate.
-- An angle outside the steering map, or not finite, is invalid as today: never a straight wheel (P1-4).
+- An angle outside the steering map, or not finite, is invalid as today: never a straight wheel (P1-4). Its own test: an
+  unreadable angle asked through the table comes out invalid, not 0 (lead, 2026-12-22).
 - `core._real_play_applies`: true for a table (`getattr(play, "everywhere", False)`) except during a scene replan, which
   the real loop does not reach. `core.real_play_gate`: false for a table before it reads `segment` or `condition`.
   `real_loop._presteer_would_trip` skips `comp` for a table only.
@@ -77,7 +78,8 @@ an angle past 30 deg as it is; the +-30 deg cut is for new targets. The axis wat
 
 **4. HIL.** The MCU model with its `--steer-link`, friction with and without, the table 15 % weak and strong and 1 deg off.
 The run counts only when `docking_follows_slam()` was active in the last straight. Judged: fork side error at the insert,
-standing time, share in creep, dropped scans, watch trips, reversals per metre. The model's wheels share one speed and its
+standing time, share in creep, dropped scans, watch trips, reversals per metre, and the cycles the permit holds with the
+wider outline against today's, counted for the aisle and for the last straight before the pallet (lead, 2026-12-22). The model's wheels share one speed and its
 current is 0, so the per-wheel stall and current tests stay separate. The launcher line for the truck comes after this.
 
 **5. B and C bounds from the table.** `_b_stop_model` assumes the old AUTO angle range (0.589 against the table's 0.787 1/m
