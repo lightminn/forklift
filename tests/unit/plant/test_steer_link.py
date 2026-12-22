@@ -159,3 +159,14 @@ def test_one_line_turns_the_table_to_a_rigid_link(tmp_path):
     p.write_text(text.replace(line, "use: fixed"))
     with pytest.raises(ValueError):
         sl.load(p)
+
+
+@pytest.mark.parametrize("bad", (math.inf, math.nan))
+def test_a_table_with_a_point_that_is_no_number_is_refused(bad):
+    """Codex 2a r1 P2: an infinite last wheel angle is "increasing", and only shows at the first reading near it."""
+    for branch in ("up", "down"):
+        for col in (0, 1):
+            pts = {"up": sl.load(use="loose").up.copy(), "down": sl.load(use="loose").down.copy()}
+            pts[branch][-1, col] = bad
+            with pytest.raises(ValueError):
+                sl.SteerLink(pts["up"], pts["down"], {"up": (-0.1, 0.1), "down": (-0.1, 0.1)})

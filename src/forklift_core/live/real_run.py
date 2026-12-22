@@ -263,9 +263,25 @@ def read_settings(path, raw: bytes | None = None) -> dict:
     return data
 
 
-def read_vehicle(path, raw: bytes | None = None, chassis_raw: bytes | None = None):
+def read_steer_link(path) -> tuple:
+    """(the measured play table, the sha256 of the bytes it was parsed from; docs/plans/2026-12-22-operating-link-play.md
+    2a) -- the preparation's end compares the file with them. A file
+    named and not readable as a table is a structural refusal, never a run without it."""
+    import yaml
+
+    from forklift_core.plant import steer_link
+
+    try:
+        raw = Path(path).read_bytes()
+        return steer_link.from_doc(yaml.safe_load(raw.decode("utf-8"))), hashlib.sha256(raw).hexdigest()
+    except Exception as err:  # noqa: BLE001 -- any malformed table is a structural refusal
+        raise AssemblyRefused([f"steer_link_unreadable:{type(err).__name__}:{err}"]) from err
+
+
+def read_vehicle(path, raw: bytes | None = None, chassis_raw: bytes | None = None, link=None):
     """``raw``·``chassis_raw``: vehicle.yaml's and its chassis model's bytes already read (the operating run parses the
-    bytes it hashes, U3e-2 Codex round 3 P2-2); None: read from ``path``."""
+    bytes it hashes, U3e-2 Codex round 3 P2-2); None: read from ``path``. ``link``: the measured play table to steer
+    through."""
     import yaml
 
     from forklift_core.plant.kinematics import RealKinematics
@@ -277,7 +293,7 @@ def read_vehicle(path, raw: bytes | None = None, chassis_raw: bytes | None = Non
         else:
             vehicle = real_vehicle_from_mapping(yaml.safe_load(raw.decode("utf-8")),
                                                 yaml.safe_load(chassis_raw.decode("utf-8")))
-        return vehicle, RealKinematics(vehicle)
+        return vehicle, RealKinematics(vehicle, link=link)
     except Exception as err:  # noqa: BLE001 -- any malformed vehicle file is a structural refusal
         raise AssemblyRefused([f"vehicle_unreadable:{type(err).__name__}:{err}"]) from err
 
@@ -324,18 +340,39 @@ def planning_margin_ratio(steering, cap: float) -> float | None:
     return room / cap if room > 0.0 else None
 
 
+def linked_play(kin):
+    """The kinematics' ``LinkPlay``, or None (no play, or the fixed compensation)."""
+    play = getattr(kin, "play", None)
+    return play if getattr(play, "everywhere", False) else None
+
+
 def planning_settings(data: dict, kin) -> tuple:
-    """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
-    by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
+    """(settings, planner config, the plan's curvature cap): every cap is the steering's command range (the map's ends
+    drawn in by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a); with the
+    measured play table the plan's is what the wheels surely reach."""
     from forklift_core.planning import pallet_mission as pm
 
     low, high = kin.cfg.auto_command_curvature_range  # AUTO's: the teleop may reach the mechanism ends, AUTO does not
     cap = min(-float(low), float(high))
+    plan, ratio = cap, None
+    link = linked_play(kin)
+    if link is None:
+        ratio = planning_margin_ratio(kin.cfg.steering, cap)
+    else:
+        # docs/plans/2026-12-22-operating-link-play.md: planned on what the wheels surely reach through the table, the
+        # goto's share of it tried first; the tracker keeps AUTO's range to work the path error off
+        from forklift_core.plant.steer_link import reach_curvature
+        from forklift_core.survey.link_drive import PLAN_SHARE
+
+        plan = min(cap, reach_curvature(link.link, link.q_max, float(kin.cfg.steering.wheelbase_m)))
+        ratio = PLAN_SHARE
+        if not plan > 0.0:
+            raise AssemblyRefused(["steer_link_reaches_no_curvature"])
     settings = {k: data[k] for k in ("lift_target_m", "lift_rate_mps", "drive_acceleration_mps2",
                                      "withdraw_speed_mps")}
     settings.update(steering_command_rate_rad_s=kin.steering_rate_rad_s, tracker_curvature_inv_m=cap)
     return settings, pm.make_transport_planner_config(
-        curvature_limit_inv_m=cap, margin_ratio=planning_margin_ratio(kin.cfg.steering, cap)), cap
+        curvature_limit_inv_m=plan, margin_ratio=ratio), plan
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
@@ -637,6 +674,8 @@ class RunPaths:
     # docs/design/2026-12-22-c-relook-mission-path.md: a C observation not read is looked at again from the same stand,
     # then after up to two straight moves the loop makes itself, confirmed with the B start (on | off; off by default)
     c_relook: str = "off"
+    # docs/plans/2026-12-22-operating-link-play.md: the measured steering play table to steer through (none by default)
+    steer_link: Path | None = None
     # docs/plans/2026-12-17-lift-by-drive-time.md: the lift's speed by drive time, for a truck without its encoder
     lift_timed: Path = REPO / "config/real/lift_timed.yaml"
 
@@ -749,7 +788,8 @@ def _sha_or_none(path) -> str | None:
 def _hashed_files(paths) -> tuple:
     return (("s10a", paths.s10a), ("settings", paths.settings), ("vehicle", paths.vehicle), ("watch", paths.watch),
             ("layer", paths.layer), ("budget", paths.budget), ("lidar", paths.lidar_config),
-            ("imu", paths.imu_config))
+            ("imu", paths.imu_config),
+            *((("steer_link", paths.steer_link),) if getattr(paths, "steer_link", None) is not None else ()))
 
 
 OWNER_FILES = ("depth", "camera_owner", "watch", "imu")
@@ -902,13 +942,16 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
     vehicle_raw = None  # the operating run: the vehicle file's bytes it is bound to
     chassis_raw = None  # the operating run: those chassis bytes (the no-return policy's nominal body, bundle 5b)
+    link = None
+    if paths.steer_link is not None:
+        link, hashes_at_start["steer_link"] = read_steer_link(paths.steer_link)
     if not operating_:
         try:
             cfg = ra.load_s10a(paths.s10a)
         except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as err:
             raise AssemblyRefused([f"s10a_unreadable:{err}"]) from err
         data = read_settings(paths.settings)
-        vehicle, kin = read_vehicle(paths.vehicle)
+        vehicle, kin = read_vehicle(paths.vehicle, link=link)
         watches = asm.build_watches(data, paths.watch, vehicle.wheel_radius_m)
     else:
         # the operating run: S10-A, settings, vehicle (with its chassis model) and watch parsed from the very bytes
@@ -939,7 +982,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         except (ValueError, KeyError, TypeError, yaml.YAMLError) as err:
             raise AssemblyRefused([f"vehicle_unreadable:{type(err).__name__}:{err}"]) from err
         chassis_raw = bound(chassis_p, "chassis_params")
-        vehicle, kin = read_vehicle(vehicle_real, raw=vehicle_raw, chassis_raw=chassis_raw)
+        vehicle, kin = read_vehicle(vehicle_real, raw=vehicle_raw, chassis_raw=chassis_raw, link=link)
         watch_raw = bound(paths.watch, "watch")
         try:
             with tempfile.TemporaryDirectory(prefix="forklift-prep-") as snap_:
@@ -2083,6 +2126,8 @@ def applied_value(prep, file: str, key: str):
             return float(v.wheel_rate_limit_rad_s)
         if key == "wheel_feedforward":
             return float(v.wheel_kff_duty_per_rad_s)
+        if key == "steering_control.play_compensation" and linked_play(prep.kin) is not None:
+            return None  # the measured table steers in its place
         if key == "steering_control.play_compensation":
             return {"half_rad": float(v.steering_control["play_compensation"]["half_up_rad"])}
         if key == "fork_spacing":
@@ -2337,6 +2382,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     # steering map reaches +-45 deg for the teleop since 2026-12-08; the layer keeps the range it had before, Codex
     # #869 r3). The encoder bound below stays on the whole map: a measurement, not a command.
     kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
+    if linked_play(kin) is not None:
+        kappa = kin.play.curvature_max(kappa)  # the strong truck's at those commands (operating-link-play 2b)
     # the layer's grid over the S10-A field and a metre round it (the odometry frame is the map frame at the HIL start,
     # 10.5); the teleop bridge's +-hall_half_m square (800 x 800 cells) is far larger than the field it drives in
     x0, x1, y0, y1 = _odom_bounds(cfg)
@@ -2359,7 +2406,21 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                             v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
                                             hall=hall)
     play_ = getattr(kin, "play", None)
-    if play_ is not None:
+    if linked_play(kin) is not None:
+        # how much wider the stop arc's outline ends than the layer file's at the speed cap and the worst motor angle,
+        # the side the wheels rest on not known: worked out again for every ask (``RealLayer.wheel_band``), warned only
+        from forklift_core.control.drive_permission import DrivePermission
+
+        length_ = perm_cfg.stopping.distance_m(float(cfg.max_speed_mps)) + perm_cfg.step_m
+        extra_ = {name: DrivePermission.arc_slack(length_, shape, play_.slack_max())[0]
+                  for name, shape in (("empty", prep.geometry.unloaded_footprint),
+                                      ("loaded", prep.geometry.loaded_footprint))}
+        _emit(events, {"t": "steer_link", "table": play_.link.spec(), "motor_max_rad": play_.q_max,
+                       "curvature_inv_m": {"plan": prep.cap, "tracker": prep.settings["tracker_curvature_inv_m"]},
+                       "scan_curvature_inv_m": kappa, "permit_extra_m": extra_,
+                       "warnings": ["permit_wider"] + (["play_compensation_ignored"]
+                                                       if "play_compensation" in vehicle.steering_control else [])})
+    elif play_ is not None:
         # the fixed play compensation (plan 2026-12-12-real-play-compensation D1, Codex plan review 6 P1): each side's
         # error bound over the stop distance at the AUTO speed cap must keep the outline (fork tips and load
         # included) within the permit's envelope, else no run; the entry itself was checked when the file was read
@@ -2400,6 +2461,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if inside_gate is not None:
             layer.inside_free_gate = inside_gate.verdict
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
+        if linked_play(kin) is not None:
+            def wheel_band():
+                return kin.play.curvature_band(*box["loop"].steer_reach())
+
+            layer.wheel_band = wheel_band
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None
                               else float(host.state.lift_m if "loop" not in box else lift_of(box["loop"], host.state)),
                               lift_drive=lambda: box["loop"].lift_drive() if "loop" in box else None,
@@ -2830,7 +2896,8 @@ def _json_default(v):
 def tick_row(rec, now_ns: int) -> dict:
     return {"t": "tick", "ns": int(now_ns), "core_t": rec.t, "interval_s": rec.start_interval_s, "branch": rec.branch,
             "reason": rec.reason, "seqs": list(rec.seqs), "phase": rec.phase, "permit": rec.permit,
-            "elapsed_s": rec.elapsed_s, "notes": list(rec.notes), "stop_decided_ns": getattr(rec, "stop_decided_ns", None)}
+            "elapsed_s": rec.elapsed_s, "notes": list(rec.notes), "stop_decided_ns": getattr(rec, "stop_decided_ns", None),
+            **({} if getattr(rec, "steer", None) is None else {"steer": dict(rec.steer)})}
 
 
 # --- the run (design 10.3) -------------------------------------------------------------------------------------------
@@ -3274,6 +3341,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
+            **({} if linked_play(getattr(prep, "kin", None)) is None else {"steer_link": prep.kin.play.link.spec()}),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
                      "load, real sensor delay or USB timing)", **(extra or {})}

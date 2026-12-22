@@ -915,15 +915,31 @@ class DrivePermission:
         a[3] >= 0, bucket(a[2]), shape_kind(a[4]), self_.config.step_m, r.blocked, r.verified_m > 0))
     @dual("check_arc")
     def check_arc(self, snapshot: GridSnapshot, current_pose, curvature_inv_m: float, direction: int,
-                  footprint: Footprint, own_footprint: Footprint, speed_cap_mps: float) -> Check:
-        """The emergency-stop arc allowed_speed walks, on snapshot, leaving this permission as it is."""
+                  footprint: Footprint, own_footprint: Footprint, speed_cap_mps: float, *,
+                  curvature_slack_inv_m: float = 0.0) -> Check:
+        """The emergency-stop arc allowed_speed walks, on snapshot, leaving this permission as it is.
+        ``curvature_slack_inv_m``: how far the wheels' curvature may be from the arc's (the measured steering play,
+        docs/plans/2026-12-22-operating-link-play.md 2b): the outline grows along the arc by what that moves it."""
         cfg = self.config
         length = cfg.stopping.distance_m(speed_cap_mps) + cfg.step_m
         samples, arc = arc_poses(current_pose, curvature_inv_m, 1 if direction >= 0 else -1, length, cfg.step_m)
         own = None if kernels.mode() == "numba" else self._own_cells(snapshot, current_pose, own_footprint)
         walked, samples, arc, cap = self._start_release(snapshot, samples, arc, footprint, current_pose)
+        slack = {}
+        if curvature_slack_inv_m > 0.0:
+            slack["extra_margin_m"], slack["extra_ramp_m"] = self.arc_slack(length, footprint, curvature_slack_inv_m)
         return self._capped(self._walk(walked, samples, arc, footprint, own, direction=1 if direction >= 0 else -1,
-                                       own_pose=current_pose, own_footprint=own_footprint), cap)
+                                       own_pose=current_pose, own_footprint=own_footprint, **slack), cap)
+
+    @staticmethod
+    def arc_slack(length_m: float, footprint, curvature_slack_inv_m: float) -> tuple[float, float]:
+        """(outline margin at the arc's end, the length it grows over) for a curvature error of at most ``dk``: after
+        ``s`` the outline's farthest point (radius R from the rear axle) is off by at most ``(s^2 / 2 + R s) dk``,
+        which the straight line from 0 to its value at the end covers."""
+        radius = max(float(np.hypot(abs(lon) + max(fp.front_m, fp.rear_m), abs(lat) + fp.half_width_m))
+                     for fp, lat, lon in parts_of(footprint))
+        s = float(length_m)
+        return (s * s / 2.0 + radius * s) * float(curvature_slack_inv_m), s
 
     def _start_release(self, snapshot, samples, arc, footprint, current_pose):
         """(the snapshot the walk reads, its samples, their arc lengths, the cap) of the start-band release.
@@ -1010,6 +1026,7 @@ class DrivePermission:
         path_end_ahead_m: float | None = None,
         against_path_arc_only: bool = False,
         stop_arc_only: bool = False,
+        curvature_slack_inv_m: float = 0.0,
     ) -> tuple[float, str]:
         """(speed limit, reason) for this control tick. ``path_end_slack_m`` (U3e-1b, the real truck's possible-motion
         check in the D5 stages only): when the path was verified to its end, unblocked and with no unknown passed, the
@@ -1021,7 +1038,8 @@ class DrivePermission:
         ``against_path_arc_only`` (the real truck's possible-motion check, HIL 2026-12-06): with the path verified to a
         clear end (no block, no unknown passed), a direction other than ``path_direction`` (when known) is held to the
         stop arc alone; False (the default), the direction unknown or the path not clear: as before. ``stop_arc_only``: the stop arc's answer alone, whatever the direction (that check's question
-        whether the asked way's own arc covers its possible motion)."""
+        whether the asked way's own arc covers its possible motion). ``curvature_slack_inv_m``: ``check_arc``'s; the path
+        keeps its outline -- the tracker holds the truck on it, whatever the steering play."""
         cfg = self.config
         snap, path = self.snapshot, self.path_check
         # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): the branch this answer came from and
@@ -1035,7 +1053,12 @@ class DrivePermission:
                 ans["branch"] = "sensor_silent"
                 return 0.0, f"sensor_silent:{name}"
         # Emergency-stop arc at the present curvature and direction.
-        estop = self.check_arc(snap, current_pose, curvature_inv_m, direction, footprint, own_footprint, speed_cap_mps)
+        slack = {"curvature_slack_inv_m": float(curvature_slack_inv_m)} if curvature_slack_inv_m > 0.0 else {}
+        estop = self.check_arc(snap, current_pose, curvature_inv_m, direction, footprint, own_footprint, speed_cap_mps,
+                               **slack)
+        if slack:
+            ans["arc_extra_m"] = self.arc_slack(cfg.stopping.distance_m(speed_cap_mps) + cfg.step_m, footprint,
+                                                curvature_slack_inv_m)[0]
         self.last_estop = estop
         path_left = path.verified_m - self._driven_since_m
         ans.update(arc_verified_m=float(estop.verified_m), arc_blocked=estop.blocked,

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import math
 
-from forklift_core.plant.steer_link import ClientSteer, LinkOdometry, SteerLink, middle
+from forklift_core.plant.steer_link import (
+    ClientSteer, LinkOdometry, SteerLink, inverse, middle, wheel_curvature_band,
+)
 
 Q_MAX_RAD = math.radians(30.0)  # new motor targets at most (lead 2026-12-22): the mechanism ends at +-30.3 deg
 SIDE_KNOWN_RAD = 1e-6  # every wheel the history allows is this close together
@@ -78,6 +80,38 @@ class LinkPlay:
             ends = tuple(self.link.step(w, q) for w in self._reach)
         lo, hi = sorted(self._mapped(w) for w in ends)
         return lo, hi
+
+    def curvature_band(self, *angles: float) -> tuple[float, float]:
+        """The curvatures the wheels may really hold with the motor at any of ``angles`` or between them (the permit's
+        stop arc, 2b): both branches, by the table's uncertainty either way. The history is not asked: the floor may push
+        a standing wheel across the play with the motor held (Codex 2b r1 P1). One not read: any the motor is sent to."""
+        qs = [float(q) for q in angles]
+        if not qs or not all(self.valid(q) for q in qs):
+            qs = [-self.q_max, self.q_max]
+        bands = [wheel_curvature_band(self.link, q, float(self.steering.wheelbase_m)) for q in qs]
+        return min(b[0] for b in bands), max(b[1] for b in bands)
+
+    def slack_max(self) -> float:
+        """The farthest the wheels' curvature may be from the estimate's at any motor target, the side not known (the
+        estimate then lies anywhere in the play)."""
+        base, out = float(self.steering.wheelbase_m), 0.0
+        for i in range(-60, 61):
+            q = self.q_max * i / 60
+            low, high = wheel_curvature_band(self.link, q, base)
+            ks = [math.tan(self.link.branch(b, q)) / base for b in (0, 1)]
+            out = max(out, high - min(ks), max(ks) - low)
+        return out
+
+    def curvature_max(self, cap_inv_m: float) -> float:
+        """The strongest curvature the wheels may hold where the motor goes for +-``cap_inv_m`` (the scan placement's
+        yaw bound, 2b)."""
+        wheel, base = math.atan(float(cap_inv_m) * float(self.steering.wheelbase_m)), float(self.steering.wheelbase_m)
+        out = 0.0
+        for side in (-wheel, wheel):
+            for pts in (self.link.up, self.link.down):
+                q = min(max(inverse(pts, side), -self.q_max), self.q_max)
+                out = max(out, *(abs(k) for k in wheel_curvature_band(self.link, q, base)))
+        return out
 
     # --- command -----------------------------------------------------------------------------------------------------
     def motor_target(self, target: float, q: float) -> float:

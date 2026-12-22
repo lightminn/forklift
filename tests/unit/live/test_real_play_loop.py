@@ -115,7 +115,7 @@ def test_the_held_wheel_curvature():
     assert kin.held_wheel_curvature((float("nan"),)) is None
 
 
-def _yaw_oks(q_motor, v, v_scan, kappa_max, *, dt=0.05, n=6, steering_rad=None):
+def _yaw_oks(q_motor, v, v_scan, kappa_max, *, dt=0.05, n=6, steering_rad=None, curvature=None):
     from forklift_core.live.odom_history import odom_entry
     from forklift_core.live.real_teleop import EncoderSpeedParams
 
@@ -126,7 +126,7 @@ def _yaw_oks(q_motor, v, v_scan, kappa_max, *, dt=0.05, n=6, steering_rad=None):
                                 steering_rate_rad_s=float(CFG.steering_control["steering_rate_rad_s"]),
                                 axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)  # real_run's
     cap = CFG.auto_command_curvature_range[1]
-    left, right = kin.command(v, cap).wheel_rates_rad_s  # the wheels on the AUTO cap's curvature
+    left, right = kin.command(v, cap if curvature is None else curvature).wheel_rates_rad_s  # AUTO's cap, or given
     cpr, cl, prev, oks = CFG.counts_per_wheel_rev, [0.0, 0.0], None, []
     for i in range(n):
         cl = [cl[0] + left * dt * cpr[0] / (2 * math.pi), cl[1] + right * dt * cpr[1] / (2 * math.pi)]
