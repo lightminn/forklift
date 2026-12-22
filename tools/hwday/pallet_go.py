@@ -434,6 +434,7 @@ async def raise_forks(c, st, a, go):
     t, rise = lift_table(a), a.lift_cm / 100.0
     left = t.floor_delay_s + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
     c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
+    cuts = 0
     while left > 0.02:
         one = round(min(PRESS_S, left), 2)
         for n in range(3):
@@ -441,14 +442,18 @@ async def raise_forks(c, st, a, go):
             try:
                 await s.run_lift(c, st, "up", one)
                 break
-            except s.NotBegun as why:  # a stop of the bridge's own right at the press; one cut short is not repeated
+            except s.NotBegun as why:  # a stop of the bridge's own right at the press
                 let_go = time.monotonic_ns() + 100_000_000  # and time for the release to reach the board
                 await c.neutral(0.5)
                 if n == 2 or lift_driven(a, since, let_go) is not False:
                     raise
                 say(f"  {why} — 놓았다가 다시 누릅니다")
         if c.press[2] < one - 0.1:
-            raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s")
+            cuts += 1
+            if c.cut != "state_delay_over_budget" or cuts > 3:
+                raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s ({c.cut})")
+            say("  상태가 늦어 브리지가 잠깐 끊음 — 남은 시간을 이어 누릅니다")
+            one = c.press[2]
         left -= one
 
 
