@@ -30,6 +30,7 @@ class SteerLink:
     up: np.ndarray  # (n, 2) rad: (q, wheel), q strictly increasing
     down: np.ndarray
     measured_q: dict  # {'up': (lo, hi), 'down': (lo, hi)} rad: each branch's measured reach (beyond: estimate)
+    label: str = ""  # which table this is, for the page
 
     def __post_init__(self):
         for b in (self.up, self.down):
@@ -82,14 +83,26 @@ def wheel_curvature_band(link: SteerLink, q: float, wheelbase_m: float) -> tuple
     return min(ks), max(ks)
 
 
-def load(path: Path | str = DEFAULT_PATH) -> SteerLink:
+def load(path: Path | str = DEFAULT_PATH, use: str | None = None) -> SteerLink:
+    """The table the file's ``use`` names; ``use`` given: that one whatever the file says (a test's loose truck)."""
     doc = yaml.safe_load(Path(path).read_text())
     if doc.get("unit") != "deg":
         raise ValueError("steer link: unit must be deg")
+    use = doc.get("use", "loose") if use is None else use
+    if use == "rigid":
+        return rigid()
+    if use != "loose":
+        raise ValueError(f"steer link: use must be loose or rigid, not {use!r}")
     rad = lambda pts: np.radians(np.asarray(pts, float))  # noqa: E731
     reach = {b: (math.radians(doc["measured_q_deg"][b][0]), math.radians(doc["measured_q_deg"][b][1]))
              for b in ("up", "down")}
-    return SteerLink(rad(doc["up"]), rad(doc["down"]), reach)
+    return SteerLink(rad(doc["up"]), rad(doc["down"]), reach, str(doc.get("label", "")))
+
+
+def rigid() -> SteerLink:
+    """A repaired link: the wheel at the motor angle, no play, over the mechanism."""
+    ends = np.array([[-RANGE_RAD, -RANGE_RAD], [RANGE_RAD, RANGE_RAD]])
+    return SteerLink(ends, ends.copy(), {b: (-RANGE_RAD, RANGE_RAD) for b in ("up", "down")}, "유격 없음")
 
 
 def measured(link: SteerLink, q: float) -> bool:

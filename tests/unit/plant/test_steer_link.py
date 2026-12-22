@@ -138,3 +138,22 @@ def test_the_wheel_band_covers_both_branches_and_the_uncertainty():
         k = math.tan(link.branch(b, q)) / 0.66
         assert lo < k < hi
     assert hi < 0.3
+
+
+def test_one_line_turns_the_table_to_a_rigid_link(tmp_path):
+    """After the repair ``use: rigid``: straight on is motor 0 from either side and the wheel is the motor's angle."""
+    text = sl.DEFAULT_PATH.read_text()
+    assert text.count("\nuse: loose") == 1 and sl.load().label == "수리 전 12-21"
+    p = tmp_path / "steer_link.yaml"
+    p.write_text(text.replace("\nuse: loose", "\nuse: rigid"))
+    link = sl.load(p)
+    assert link.label == "유격 없음" and sl.load(p, use="loose").label == "수리 전 12-21"
+    for start in (-5.3, 0.0, 8.0):
+        c = sl.ClientSteer(link, wheelbase_m=0.66, q_max_rad=math.radians(30.0))
+        c.observe(math.radians(start))
+        assert c.motor_for(0.0) == pytest.approx(0.0, abs=1e-9)
+        assert c.motor_for(0.3) == pytest.approx(math.atan(0.3 * 0.66))
+        assert not c.estimate_only(math.radians(20.0))
+    p.write_text(text.replace("\nuse: loose", "\nuse: fixed"))
+    with pytest.raises(ValueError):
+        sl.load(p)

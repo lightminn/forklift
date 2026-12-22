@@ -56,6 +56,7 @@ export const REASON_TEXT = {
 };
 export const reasonText = (code) => (code ? REASON_TEXT[code] ?? String(code) : null);
 export const WARNING_TEXT = {
+  steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
   steer_estimate: "조향이 15° 를 넘었습니다 · 그 밖은 측정 밖 추정 구간입니다",
   // the client could not get closer, the truck already within 15 cm / 8° of the spot by its own pose
   short: "더 다가가지 못하고 15 cm 안에서 멈췄습니다 · 남은 거리를 확인하세요",
@@ -97,6 +98,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     }
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
     if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
+    if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
     return { visible: true, chip, top, lines, buttons, warning };
   }
   const snap = g.snap && g.snap.goal_id === goal.goal_id ? g.snap : null;
@@ -128,6 +130,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", g.handoff_ok ? "차에 넘기는 중" : "넘길 준비 중"];
     if (Number.isFinite(snap.moved_m) && snap.moved_m > 0.005) lines.push(`찍은 곳에서 ${fmtM(snap.moved_m)} 옮긴 자리로 갑니다`);
   }
+  if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
   buttons.push({ kind: "cancel", label: "취소 (정지)", enabled: true });
   return { visible: true, chip, top, lines, buttons, warning };
 }
