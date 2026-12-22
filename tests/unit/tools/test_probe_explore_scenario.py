@@ -960,3 +960,38 @@ def test_a_table_of_another_name_is_warned_about(monkeypatch):
     _, v = _handoff(monkeypatch, M3_LEFT, vehicle=Renamed)
     warned = [w for w in v.report["explore"]["warnings"] if w["warning"] == "steer_table_differs"]
     assert warned == [{"warning": "steer_table_differs", "bridge": "another", "own": v.link.label}]
+
+
+HAND_ZONE = (-1.5, 13.0, -6.0, 6.0)
+HAND_BOXES = [(3.0, 3.8, -4.0, -3.2), (4.2, 5.0, 3.0, 3.8), (8.5, 9.2, -2.4, -1.6), (2.0, 2.6, 1.6, 2.6)]
+HAND_STANDS = [(2.0, 0.0, 0.0, 2.04, 0.05, 0.01), (4.2, 0.1, 0.1, 4.28, 0.2, 0.13), (6.1, 0.0, 0.0, 6.2, 0.22, 0.04)]
+
+
+def _hand_drive(monkeypatch, stands, stay_s=4.0):
+    """T, the operator's stands (truth, then what the odometry says), the marks and [자동 탐사] at the last one."""
+    monkeypatch.setattr(explore_scenes, "ROOM_SITE", HAND_ZONE)
+    monkeypatch.setattr(explore_scenes, "ZONE_SITE", HAND_ZONE)
+    monkeypatch.setattr(decide_apart, "DecideApart", InlineApart)
+    last = 5.0 + stay_s * len(stands)
+    script = [(1.0, "start")] + [(5.0 + stay_s * i, "m3", *s) for i, s in enumerate(stands)]
+    return _handoff(monkeypatch, script + [(last, "marks"), (last + 1.0, "release")], boxes=HAND_BOXES,
+                    explore_pose="match", zone=HAND_ZONE, path_m=0.5)[1].report["explore"]
+
+
+def test_the_stands_of_the_operators_drive_carry_the_reference_to_m3(monkeypatch):
+    """lab1, 2026-12-22: M3 stood 6 m from T, most of what it saw was new, and the handover was refused. The stands on
+    the way (the marks are pressed standing) are matched too: 0.24 m of odometry error is gone at the handover."""
+    rep = _hand_drive(monkeypatch, HAND_STANDS)
+    assert [h["status"] for h in rep["hand_looks"]] == ["accepted"] * 3
+    assert math.dist(rep["handover_site"][:2], (6.1, 0.0)) < 0.03
+    assert rep["looks"][0]["match"]["status"] == "accepted" and not [
+        w for w in rep["warnings"] if w["warning"] in ("match_refused", "t_reference_unmatched")]
+
+
+def test_refused_stands_of_the_operators_drive_cost_the_handover_nothing(monkeypatch):
+    rep = _hand_drive(monkeypatch, HAND_STANDS[2:], stay_s=6.0)
+    hand = [h["status"] for h in rep["hand_looks"]]
+    assert hand == ["refused"] * lcp.HAND_LOOK_TRIES  # tried again standing, then left
+    # the handover still takes its own tries before it gives the truck back
+    assert rep["end"] == "t_reference_unmatched"
+    assert sum(w["warning"] == "match_refused" for w in rep["warnings"]) >= lcp.T_REFERENCE_TRIES - 1

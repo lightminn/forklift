@@ -18,7 +18,7 @@ dropped before anything else.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -44,6 +44,14 @@ class StandingMatchConfig:
     bound_max_m: float = 0.6
     bound_max_rad: float = math.radians(10.0)
     max_correspondence_m: float = 0.3
+    # which of a look's points count as seen before (the matcher's 0.6): those within 5 cm of a reference point, or by
+    # wall -- 5 cm across the reference's surface, and along it no farther than ``beam_gaps`` of the beams that drew it
+    # stand apart there (half a degree is 9 cm at 10 m). By points, a third of the right matches of the lab1 survey were
+    # taken at 14 m, by wall two thirds, no wrong one either way (docs/plans/2026-12-22-explore-handover-match.md)
+    count_by_wall: bool = False
+    inlier_m: float = 0.05
+    min_inlier_fraction: float = 0.6
+    beam_gaps: float = 1.5
     max_iterations: int = 40
     # this much odometry path without an accepted match and the explorer goes home (Codex r1 P2-3: refusals in a row
     # leave the odometry to drift unchecked)
@@ -73,6 +81,7 @@ class LookMatch:
     correction: tuple  # (dx, dy, dyaw) from the believed rear to the matched one (the match's own when refused)
     stats: dict = field(default_factory=dict)
     points: np.ndarray | None = field(default=None, repr=False)  # the look's thinned points, rear frame
+    along: np.ndarray | None = field(default=None, repr=False)  # how far along a wall each still speaks for it (m)
     driven_m: float = 0.0
 
 
@@ -90,7 +99,7 @@ class StandingMatcher:
         self.fp = footprint
         self.mount = tuple(float(v) for v in mount)
         self.cfg = config or StandingMatchConfig()
-        self.reference = np.zeros((0, 2))
+        self.reference, self._along = np.zeros((0, 2)), np.zeros(0)
         self._cells: set = set()
         self._fit: tuple | None = None  # (reference, its normals, its nearest-point query)
         self.driven_at_accept = 0.0
@@ -126,7 +135,27 @@ class StandingMatcher:
         _, first = np.unique(keys, axis=0, return_index=True)
         return points[np.sort(first)]
 
-    def _add(self, points: np.ndarray) -> None:
+    def _beams_apart(self, points: np.ndarray, scans) -> np.ndarray:
+        """How far along a wall square to the beam the next beams fall, ``beam_gaps`` of them, at each point."""
+        step = max((abs(float(s[2])) for s in scans), default=0.0)
+        return self.cfg.beam_gaps * step * np.hypot(points[:, 0] - self.mount[0], points[:, 1] - self.mount[1])
+
+    def _share_by_wall(self, live: np.ndarray, pose: tuple, normals, nearest) -> float:
+        """The share of a look's points on the reference's surfaces (``count_by_wall``)."""
+        ref, moved, cfg = self.reference, transform_points(live, pose), self.cfg
+        if normals is None:
+            normals = _normals(ref)
+        if nearest is None:
+            d2 = ((moved[:, None, :] - ref[None, :, :]) ** 2).sum(-1)
+            j = d2.argmin(1)
+            d = np.sqrt(d2[np.arange(len(moved)), j])
+        else:
+            d, j = nearest(moved)
+            d, j = np.asarray(d), np.minimum(np.asarray(j), len(ref) - 1)
+        across = np.abs(((moved - ref[j]) * normals[j]).sum(1))
+        return float(((d < cfg.inlier_m) | ((across < cfg.inlier_m) & (d < self._along[j]))).mean())
+
+    def _add(self, points: np.ndarray, along: np.ndarray | None = None) -> None:
         keys = np.floor(points / self.cfg.thin_m).astype(np.int64)
         keep = []
         for i, k in enumerate(map(tuple, keys)):
@@ -135,6 +164,7 @@ class StandingMatcher:
                 keep.append(i)
         if keep:
             self.reference = np.vstack((self.reference, points[keep]))
+            self._along = np.append(self._along, np.zeros(len(keep)) if along is None else along[keep])
 
     def fit(self) -> None:
         """The reference's fit made now, before the first look."""
@@ -168,7 +198,7 @@ class StandingMatcher:
     def preset(self, points) -> None:
         """Drive-to-spot plan D1: a fixed reference (the built map's wall points, the map frame); accepted looks are
         matched against it and never join it, and ``reset`` keeps it."""
-        self.reference, self._cells = np.zeros((0, 2)), set()
+        self.reference, self._along, self._cells = np.zeros((0, 2)), np.zeros(0), set()
         self._add(self._thin(np.asarray(points, dtype=float).reshape(-1, 2)))
         self.frozen = True
 
@@ -176,7 +206,7 @@ class StandingMatcher:
         """Forget the reference (the next look begins it again); a preset one stays."""
         if self.frozen:
             return
-        self.reference, self._cells = np.zeros((0, 2)), set()
+        self.reference, self._along, self._cells = np.zeros((0, 2)), np.zeros(0), set()
 
     def commit(self, res: LookMatch) -> None:
         """Take a look's answer: an accepted (or first) look's points join the reference at its rear axle and the
@@ -185,7 +215,7 @@ class StandingMatcher:
         self.counts[res.status] += 1
         if res.status in ("first", "accepted") and res.points is not None:
             if not self.frozen:
-                self._add(transform_points(res.points, res.rear))
+                self._add(transform_points(res.points, res.rear), res.along)
             self.driven_at_accept = float(res.driven_m)
 
     def position_end(self, driven_m: float, last_status: str | None, *, odometry_broken: bool = False,
@@ -215,19 +245,28 @@ class StandingMatcher:
 
     def _look(self, believed_rear: tuple, scans, driven_m: float) -> LookMatch:
         live = self._thin(self.rear_points(scans))
+        along = self._beams_apart(live, scans)
         believed = tuple(float(v) for v in believed_rear)
         if not len(self.reference):
             if len(live) < 10:
                 return LookMatch("refused", "too_few_points", believed, (0.0, 0.0, 0.0), {"points": int(len(live))},
-                                 live, float(driven_m))
+                                 live, along, float(driven_m))
             return LookMatch("first", "ok", believed, (0.0, 0.0, 0.0),
-                             {"points": int(len(live)), "reference": int(len(self.reference))}, live, float(driven_m))
+                             {"points": int(len(live)), "reference": int(len(self.reference))}, live, along, float(driven_m))
         cfg = self.cfg
         normals, nearest = self._fitted() if len(self.reference) >= 10 else (None, None)
 
         def solve(start):
-            return match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
-                               max_iterations=cfg.max_iterations, normals=normals, nearest=nearest)
+            floor = 0.0 if cfg.count_by_wall else cfg.min_inlier_fraction
+            m = match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
+                            max_iterations=cfg.max_iterations, normals=normals, nearest=nearest, inlier_m=cfg.inlier_m,
+                            min_inlier_fraction=floor)
+            if not cfg.count_by_wall:
+                return m
+            share = self._share_by_wall(live, m.pose, normals, nearest)
+            few = m.accepted and share < cfg.min_inlier_fraction
+            return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
+                           reason="few_inliers" if few else m.reason)
 
         m = solve(believed)
         spread = []
@@ -288,8 +327,8 @@ class StandingMatcher:
         else:
             reason = "ok"
         if reason != "ok":
-            return LookMatch("refused", reason, believed, corr, stats, live, float(driven_m))
-        return LookMatch("accepted", "ok", tuple(float(v) for v in m.pose), corr, stats, live, float(driven_m))
+            return LookMatch("refused", reason, believed, corr, stats, live, along, float(driven_m))
+        return LookMatch("accepted", "ok", tuple(float(v) for v in m.pose), corr, stats, live, along, float(driven_m))
 
 
 def spread_off(spread: list, cfg: StandingMatchConfig) -> bool:

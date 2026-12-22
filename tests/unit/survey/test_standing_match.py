@@ -16,6 +16,7 @@ from test_explore import ROOMS, factory, zone_of  # noqa: E402
 
 from forklift_core.survey.explore import ExploreConfig  # noqa: E402
 from forklift_core.survey.standing_match import (  # noqa: E402
+    StandingMatchConfig,
     StandingMatcher,
     compose,
     correction_of,
@@ -338,3 +339,43 @@ def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
     refused = sum(s == "refused" for *_, s in looks)
     assert refused <= 1, refused
     assert math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= 0.1
+
+
+WIDE = Room(-1.5, 12.5, -6.0, 6.0, boxes=[(3.0, 3.8, -4.0, -3.2), (4.2, 5.0, 3.0, 3.8), (8.5, 9.2, -2.4, -1.6)])
+
+
+def scans_720(rear):
+    """The truck's own beam count: half a degree apart, 9 cm at 10 m."""
+    return [WIDE.scan(rear, beams=720, range_max=16.0)[1:] for _ in range(3)]
+
+
+def test_a_far_wall_counts_by_the_distance_across_it():
+    """The lab1 survey (2026-12-22): 6 m on, two thirds of the points had no reference point within 5 cm although the
+    pose was right -- the beams stand 9 cm apart on a wall 10 m away."""
+    share = {}
+    for by_wall in (False, True):
+        m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=by_wall))
+        m.look((0.0, 0.0, 0.0), scans_720((0.0, 0.0, 0.0)), 0.0)
+        res = m.look((3.05, 0.04, 0.01), scans_720((3.0, 0.0, 0.0)), 3.0, commit=False)
+        share[by_wall] = res.stats["inlier_fraction"]
+    assert res.status == "accepted" and math.dist(res.rear[:2], (3.0, 0.0)) < 0.02
+    assert share[True] > share[False] + 0.05
+
+
+def test_counting_by_wall_still_refuses_a_wall_that_is_not_there():
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
+    m.look((0.0, 0.0, 0.0), scans_720((0.0, 0.0, 0.0)), 0.0)
+    other = Room(-1.5, 9.0, -3.5, 7.5, boxes=[(5.0, 6.5, -1.0, 0.5)])
+    res = m.look((3.0, 0.0, 0.0), [other.scan((3.0, 0.0, 0.0), beams=720, range_max=16.0)[1:] for _ in range(3)], 3.0)
+    assert res.status == "refused"
+
+
+def test_a_preset_map_is_counted_as_before():
+    """The goto's reference is a map's wall cells: no beams, so nothing along the wall is granted."""
+    pts = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0)).rear_points(scans_720((0.0, 0.0, 0.0)))
+    out = []
+    for by_wall in (False, True):
+        m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=by_wall))
+        m.preset(pts)
+        out.append(m.look((1.0, 0.0, 0.0), scans_720((1.0, 0.0, 0.0)), 1.0, commit=False).stats["inlier_fraction"])
+    assert out[0] == out[1]
