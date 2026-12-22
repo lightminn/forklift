@@ -250,6 +250,8 @@ def test_what_is_recorded_is_what_was_asked_and_what_was_sent(monkeypatch):
         sent = [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
         if sent:
             assert row["steer_rad"] == pytest.approx(float(sent[-1].steering_rad), abs=2e-6)
-            assert row["kappa_inv_m"] == pytest.approx(rig.KIN.cfg.steering.curvature(play.wheel(row["steer_rad"])), abs=1e-4)
+            # the table's curvature of the angle without what was added for the motor that stops short (3b)
+            slewed = row["steer_rad"] - row.get("steer_push_rad", 0.0)
+            assert row["kappa_inv_m"] == pytest.approx(rig.KIN.cfg.steering.curvature(play.wheel(slewed)), abs=1e-4)
             return
     raise AssertionError("no DRIVE written")
