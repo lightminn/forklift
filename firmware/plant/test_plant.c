@@ -162,6 +162,45 @@ static void a_slow_wheel_stands_with_duty_left(void)
     }
 }
 
+/* Beside a link the encoders follow the wheel angle's path, but a wheel its friction holds counts nothing: the start of
+   one wheel must not read as both (the 100 ms start check reads each encoder; Codex 2026-12-23). */
+static void a_held_wheel_counts_nothing_beside_a_link(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    p.wheel_break[0] = 0.06;
+    p.wheel_break[1] = 0.09;
+    p.wheel_drag = 0.03;
+    p.link_n[0] = p.link_n[1] = 2;
+    for (int b = 0; b < 2; b++) {
+        p.link_q[b][0] = -1.0;
+        p.link_q[b][1] = 1.0;
+        p.link_w[b][0] = -0.5;
+        p.link_w[b][1] = 0.5;
+    }
+    p.link_track_m = 0.5;
+    p.link_wheelbase_m = 0.66;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    out.duty[0] = out.duty[1] = 0.07f;
+    double at[2] = {p.wheel_counts[0], p.wheel_counts[1]};
+    for (int i = 0; i < 200; i++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(p.wheel_counts[1] == at[1]);
+    CHECK(p.wheel_counts[0] > at[0]);
+    out.duty[0] = out.duty[1] = 0.12f; /* both turn: the path's split again */
+    for (int i = 0; i < 2000; i++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    double before[2] = {p.wheel_counts[0], p.wheel_counts[1]};
+    plant_step(&p, &out, 1e-3);
+    double split = tan(p.steer_wheel_rad) / p.link_wheelbase_m * p.link_track_m / 2.0;
+    double left = p.wheel_counts[0] - before[0], right = p.wheel_counts[1] - before[1];
+    CHECK(right > 0.0 && fabs(left * (1.0 + split) - right * (1.0 - split)) < 1e-6);
+}
+
 /* Dry friction in the steering drive: duty inside it moves nothing, each way its own, less of it while rolling. */
 static void steer_friction_holds_the_motor(void)
 {
@@ -329,6 +368,7 @@ int main(void)
     steer_and_lift_integrate();
     wheel_friction_holds_a_standing_wheel();
     a_slow_wheel_stands_with_duty_left();
+    a_held_wheel_counts_nothing_beside_a_link();
     steer_friction_holds_the_motor();
     steer_play_dead_band();
     steer_link_branches_and_rolling();

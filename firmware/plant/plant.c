@@ -83,9 +83,12 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
         split = (tan(p->steer_wheel_rad) / p->link_wheelbase_m + p->link_enc_k_bias) * p->link_track_m / 2.0;
     }
     double mean = (p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0;
+    /* a wheel its friction holds counts nothing: the other turns alone, no path's split */
+    bool held = (p->wheel_break[0] > 0.0 && p->wheel_rad_s[0] == 0.0) ||
+                (p->wheel_break[1] > 0.0 && p->wheel_rad_s[1] == 0.0);
     for (int i = 0; i < 2; i++) {
-        double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0) ? mean * (i == 0 ? 1.0 - split : 1.0 + split)
-                                                                       : p->wheel_rad_s[i];
+        double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0 && !held) ? mean * (i == 0 ? 1.0 - split : 1.0 + split)
+                                                                                : p->wheel_rad_s[i];
         p->wheel_counts[i] += roll * dt * p->counts_per_rev[i] / TWO_PI;
     }
     double steer_duty = applied(out, DRIVE_CH_M);

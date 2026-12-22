@@ -21,7 +21,7 @@ def test_the_default_model_has_the_measured_link_and_the_wheels_friction():
     words = printed().stdout.split()
     assert all(w.startswith("--model-arg=") for w in words)
     args = [w.removeprefix("--model-arg=") for w in words]
-    assert args[args.index("--steer-link") + 1] == steer_link.load().model_arg()
+    assert args[args.index("--steer-link") + 1] == steer_link.load(use="loose").model_arg()
     assert args[args.index("--wheel-friction") + 1] == "0.06:0.09:0.03:0.15"
 
 
