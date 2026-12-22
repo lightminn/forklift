@@ -581,7 +581,8 @@ def follow(route: Route, seed: int, link: sl.SteerLink, *, driver_args: dict, tu
     rec.update(end=rec["end"] or "time", total_s=round(n * dt, 1), stand_s=round(rec["stand_s"], 1), slow_s=round(rec["slow_s"], 1),
                aside_p95_m=round(float(np.percentile(offs, 95)), 4), aside_max_m=round(max(offs), 4),
                wall_m=None if math.isinf(gap) else round(gap, 4), end_off_m=round(off, 3), end_off_deg=round(dyaw, 1),
-               arrived=arrival(look, target, True, rec["end"]) is not None, shift_p50_m=round(float(np.median(shifts or [0.0])), 4),
+               arrived=rec["end"] is not None and arrival(look, target, True, rec["end"]) is not None,
+               shift_p50_m=round(float(np.median(shifts or [0.0])), 4),
                released=sum(e["event"] == "cusp_released" for e in driver.events), driven_m=round(rec["driven_m"], 2))
     return rec
 
