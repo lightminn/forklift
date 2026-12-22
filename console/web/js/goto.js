@@ -98,6 +98,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     }
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
     if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
+    if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
     return { visible: true, chip, top, lines, buttons, warning };
   }
   const snap = g.snap && g.snap.goal_id === goal.goal_id ? g.snap : null;
@@ -129,6 +130,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", g.handoff_ok ? "차에 넘기는 중" : "넘길 준비 중"];
     if (Number.isFinite(snap.moved_m) && snap.moved_m > 0.005) lines.push(`찍은 곳에서 ${fmtM(snap.moved_m)} 옮긴 자리로 갑니다`);
   }
+  if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
   buttons.push({ kind: "cancel", label: "취소 (정지)", enabled: true });
   return { visible: true, chip, top, lines, buttons, warning };
 }

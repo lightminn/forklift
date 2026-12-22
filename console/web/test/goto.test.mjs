@@ -213,3 +213,12 @@ test("the survey fallback's cells show as a warning while the truck drives", () 
   const both = gotoCard(view({ ...base, status: { ...st, warning: "short" }, permit_fallback: { free: 12 } }), { sent: "g1" });
   assert.equal(both.warning, WARNING_TEXT.short); // the arrival's own warning first
 });
+
+test("the card says which steering table is in use, and a motor driven as it stands", () => {
+  for (const v of [view({ steer_table: "수리 전 12-21" }), view({ steer_table: "수리 전 12-21", goal: goal({ handed: true }) })]) {
+    assert.ok(gotoCard(v).lines.includes("조향 표: 수리 전 12-21"));
+  }
+  assert.ok(!gotoCard(view()).lines.some((l) => l.startsWith("조향 표")));
+  assert.equal(gotoCard(view({ goal: goal({ handed: true }), status: { goal_id: "g1", phase: "driving", warning: "steer_short" } })).warning,
+    WARNING_TEXT.steer_short);
+});
