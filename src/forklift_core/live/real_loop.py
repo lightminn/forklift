@@ -690,6 +690,7 @@ class RealLoop:
         self._hold_acq: dict = {}
         self._wait_frames_tick = 0
         self._axis: dict | None = None
+        self._stand: dict | None = None  # the steering's account over a whole stand: its waits and the zero-wheel DRIVEs between
         self._axis_trip: str | None = None
         self._sample_delay: dict = {}
         self.axis_watch_times: deque = deque(maxlen=1024)
@@ -4581,29 +4582,47 @@ class RealLoop:
         """A position-holding frame written: the watch starts at its sample's lift and steering (design 2); a holding
         frame written while the end waits cancels the end."""
         if self._axis is None:
-            self._axis = {"h0": float(frame.lift_m), "q0": float(frame.steering[0]), "end_pending": False,
-                          "seq": int(frame.seq) & 0xFFFF,
-                          "before": {f.seq for f in (self.book.confirmed, *self.book.frames)
-                                     if f is not None and f.seq != frame.seq},
-                          "acting": [float(f.steering[0]) for f in (self.book.confirmed,)
-                                     if f is not None and f.kind == "drive"]}
+            self._axis = {"h0": float(frame.lift_m), "end_pending": False,
+                          "seq": int(frame.seq) & 0xFFFF, **self._axis_from(frame)}
             # 6a-2b (design 2 (가)): the span the HIL judge reads, from the frame's own sample
             self._emit({"t": "axis_watch", "event": "start", "ns": int(self.clock()), "seq": int(frame.seq) & 0xFFFF,
                         "h0": self._axis["h0"], "q0": self._axis["q0"]})
         else:
             self._axis["end_pending"] = False
+        own = (frame.boot_id, frame.arm_gen)
+        if self._stand is None or self._stand["own"] != own:
+            self._stand = {"own": own, **self._axis_from(frame)}
+        self._stand["turning"] = False
 
-    def _axis_span(self, state) -> tuple[float, float]:
-        """The motor angles this STATE may show without a move of the axis' own; the hold's one angle but with the measured
-        play table: there, going into or out of a wait, the same wheels may ask the motor over the play, more than the
-        watch's tolerance. Then: from where the motor had come to, to what the frame the STATE names asks (the one before
+    def _axis_from(self, frame) -> dict:
+        """What ``_axis_span`` starts from at the position-holding ``frame``."""
+        books = [f for f in (self.book.confirmed, *self.book.frames) if f is not None]
+        return {"q0": float(frame.steering[0]), "before": {f.seq for f in books if f.seq != frame.seq},
+                "acting": [float(f.steering[0]) for f in books[:1] if f is self.book.confirmed and f.kind == "drive"]}
+
+    def _axis_drive(self, frame, last) -> None:
+        """A normal DRIVE written after ``last`` (the steering written before it). Rolling wheels end the stand: until
+        then its span goes on whatever watches begin and end in it. Waits and zero-wheel DRIVEs in turn began the watch
+        anew each time, and a motor turning by itself was never stopped (docs/plans/2026-12-22-operating-link-play.md 2a,
+        Codex r6 P1). Without the table the book does not tell a DRIVE that keeps the steering: it is the one at the angle
+        written last, unless that was a turn, which it then asks again."""
+        s = self._stand
+        if float(frame.speed_mps) != 0.0:
+            self._stand = None
+        elif s is not None:
+            if last is None or abs(float(frame.steering[0]) - float(last[0])) > 1e-9:
+                s["turning"] = True
+            if self._link_play() is None:
+                frame.asks_steer = s["turning"]
+
+    def _axis_span(self, state, a) -> tuple[float, float]:
+        """The motor angles this STATE may show without a move of the axis' own, ``a`` the watch's or the stand's own
+        account. For the watch only with the measured play table (without it the hold's one angle): there, going into or
+        out of a wait, the same wheels may ask the motor over the play, more than the watch's tolerance. Then: from where the motor had come to, to what the frame the STATE names asks (the one before
         too on the STATE that names it first) -- never one the MCU has not taken -- closing behind the motor. A hold
         (and a DRIVE that keeps the steering) asks its own angle only after a DRIVE that steers, and only as far as those
         let the motor go; holds alone keep the first angle. The DRIVE confirmed as the wait began counts until its
         first STATE (docs/plans/2026-12-22-operating-link-play.md 2a, Codex r1-r6)."""
-        a = self._axis
-        if self._link_play() is None:
-            return a["q0"], a["q0"]
         at, aim = a.get("at", a["q0"]), a.get("aim", a["q0"])
         before = [aim, *a.get("acting", ())]
         if a.pop("acting", None):
@@ -4623,7 +4642,14 @@ class RealLoop:
         return lo, hi
 
     def _axis_judge(self, state) -> None:
-        a = self._axis
+        a, s = self._axis, self._stand
+        over = 0.0
+        if math.isfinite(state.steering_rad):
+            q = float(state.steering_rad)
+            spans = [] if s is None else [self._axis_span(state, s)]
+            if a is not None:
+                spans.append((a["q0"], a["q0"]) if self._link_play() is None else self._axis_span(state, a))
+            over = max((max(q - hi, lo - q) for lo, hi in spans), default=0.0)
         if a is None or self._axis_trip is not None:
             return
         # (clock, valid): valid when the sample's acquisition is known to be within HOLD_SAMPLE_MAX_AGE_S (impl round 3
@@ -4643,10 +4669,8 @@ class RealLoop:
                     "steer": float(state.steering_rad), "mcu_us": int(state.mcu_time_us), "span": a.get("seq")})
         if math.isfinite(lift_of(self, state)) and float(lift_of(self, state)) - a["h0"] > WAIT_LIFT_RISE_M:
             self._axis_trip = "lift"
-        elif math.isfinite(state.steering_rad):
-            q, (lo, hi) = float(state.steering_rad), self._axis_span(state)
-            if max(q - hi, lo - q) > WAIT_STEER_MOVE_RAD:
-                self._axis_trip = "steer"
+        elif over > WAIT_STEER_MOVE_RAD:
+            self._axis_trip = "steer"
 
     def _axis_end(self, state, rx_ns: int) -> None:
         """The watch ends once the MCU confirmed the exact seq of a normal DRIVE of this boot and arm generation (the
@@ -4656,7 +4680,7 @@ class RealLoop:
         if a is None:
             return
         if state.mode == Mode.DISARMED:
-            self._axis = None
+            self._axis = self._stand = None
             self._emit({"t": "axis_watch", "event": "end", "ns": int(rx_ns), "why": "disarmed", "span": a.get("seq")})
             return
         c = self.book.confirmed
@@ -9091,6 +9115,7 @@ class RealLoop:
                 booked = next((f for f in self.book.frames if f.seq == (int(seq) & 0xFFFF)), None)
                 if booked is not None and booked.kind == "drive":
                     self.waiting = None  # a normal DRIVE out: the wait is over
+                    self._axis_drive(booked, self.steering_command)
                 elif booked is not None and booked.kind in HOLDING_KINDS:
                     self._axis_start(booked)  # 6a: the axis watch over the holding span (design 2)
                 steer = self._steer_of.get(int(seq) & 0xFFFF)
