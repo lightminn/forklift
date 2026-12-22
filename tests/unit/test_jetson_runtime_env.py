@@ -32,7 +32,7 @@ PROGRAMS = (
     "tools/console_hub.py", "tools/teleop_bridge.py", "tools/real_autonomy.py", "tools/scan_service.py",
     "tools/goto_drive.py", "tools/live_console_probe.py", "tools/hub_survey.py", "tools/real_survey_build.py",
     "tools/real_survey_register.py", "tools/real_survey_erase.py", "tools/d435i_owner.py", "tools/real_observe.py",
-    "tools/real_calibrate.py", "tools/imu_record.py", "tools/scan_check.py",
+    "tools/real_calibrate.py", "tools/imu_record.py", "tools/scan_check.py", "tools/attended_stop_check.py",
     "tools/hwday/pallet_look.py", "tools/hwday/relook.py", "tools/hwday/insert_run.py", "tools/hwday/drive_run.py",
     "tools/hwday/steer_lift_run.py", "tools/hwday/lift_timed.py", "tools/hwday/permit_install_bench.py",
     "tools/hwday/plan_time_bench.py", "tools/hwday/goto_permit_cost.py", "tools/hwday/runtime_env_check.py",
