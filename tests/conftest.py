@@ -64,6 +64,14 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if REALTIME_FIXTURES.intersection(getattr(item, "fixturenames", ())):
             item.add_marker(pytest.mark.realtime)
+    # ``slow``: whole runs of minutes each, hours in all. They run when the command names their file and no other marker
+    # is asked for (-m slow asks for them too); the full run's realtime stage, which names every file, says -m realtime
+    asked = config.option.markexpr
+    named = {Path(str(arg).split("::")[0]).name for arg in config.args}
+    left = [i for i in items if i.get_closest_marker("slow") and "slow" not in asked and (asked or i.path.name not in named)]
+    if left:
+        config.hook.pytest_deselected(items=left)
+        items[:] = [i for i in items if i not in left]
 
 
 def pytest_configure(config):
