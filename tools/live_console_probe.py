@@ -2534,6 +2534,7 @@ async def explore_scenario(p: Probe, args):
             seen_seq, seen_at = (p.state or {}).get("state_seq"), time.monotonic()
             track_odom(p.state)
             leg_path0 = path_now()
+            look_every = float(args.explore_look_every_m if d.kind == "goto" else args.explore_return_look_every_m)
             room_ok = ex.room_checker(rear) if explore_pose == "match" else None
 
             def roomy(s, margin, room_ok=room_ok, held=held):
@@ -2568,9 +2569,9 @@ async def explore_scenario(p: Probe, args):
                     # truck to the operator there
                     leg_end = "look_stop"
                     break
-                if (room_ok is not None and since_ >= float(args.explore_look_every_m)
+                if (room_ok is not None and since_ >= look_every
                         and float(d.plan.length_m) - float(driver.best) > 1.0
-                        and roomy(p.state, 0.10 if since_ < 2 * float(args.explore_look_every_m) else 0.0)):
+                        and roomy(p.state, 0.10 if since_ < 2 * look_every else 0.0)):
                     # (past twice the spacing with no stand with the margin: the plan's own clearance, r2 P2-2)
                     # a look stop (PR-4c): the drift within one long leg is never matched -- a 12.6 m leg at the Isaac
                     # rate ended 0.6 m and 11 degrees off, into a block (CPU room, 2026-12-13); stand, look, match and
@@ -2670,6 +2671,17 @@ async def explore_scenario(p: Probe, args):
                                                          "held": ex.hold_region(place_rel(region, then_), now_)}
         rep["summary"] = ex.summary()
     rep["end"] = end or ex.end
+    if explore_pose == "match" and (not handoff or p.lease_id is not None or "handover_site" in rep):
+        # the truck may say it is home by its odometry alone: told on this terminal, in the report and on the page's
+        # survey card (the lease release below carries it); the survey is not stopped for it
+        said = [k["match"]["status"] for k in rep["looks"] if k.get("match")]
+        rep["position"] = matcher().position_end(
+            path_now(), said[-1] if said else None, start_seen=not handoff or rep.get("t_reference") is not None,
+            odometry_broken="odometry_restart" in str(rep["end"]) or restarted(p.state))
+        if rep["position"]["uncertain"]:
+            rep["warnings"].append({"warning": "position_uncertain", **rep["position"]})
+            print(f"probe: position uncertain ({', '.join(rep['position']['why'])}) -- check the truck against the "
+                  "start T by eye", file=sys.stderr, flush=True)
     held_ = not handoff or p.lease_id is not None  # an observer that never took the lease leaves the truck alone
     if held_:
         await hold_until_standing(15.0)
@@ -2679,7 +2691,8 @@ async def explore_scenario(p: Probe, args):
         rep["paused"] = await p.request("mode_request", to="PAUSED")
     if handoff and p.closed_code is None and p.lease_id is not None:
         # plan 6.3-3: the operator takes the truck back ([조종 권한]), checks the T and presses [조사 끝]
-        rep["lease_release"] = await p.request("lease_release")
+        rep["lease_release"] = await p.request("lease_release", **({"explore_end": rep["position"]}
+                                                                    if "position" in rep else {}))
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")
         p.report["session_end"] = await p.request_until_standing("session_end")
@@ -3553,9 +3566,12 @@ def main():
                          "or the odometry corrected by the standing-look match (PR-4c: each look matched to the "
                          "accepted ones; the default with --explore-handoff, lead decision 2026-12-13 -- a real "
                          "survey has no map pose)")
-    ap.add_argument("--explore-look-every-m", type=float, default=3.0,
-                    help="--explore-pose match: a leg is cut to look and match after this much odometry path when "
-                         "more than a metre of it is left (PR-4c: the drift within one long leg is not matched)")
+    ap.add_argument("--explore-look-every-m", type=float, default=1.0,
+                    help="--explore-pose match: a leg out exploring is cut to look and match after this much odometry "
+                         "path when more than 1 m of it is left (m): what comes into view behind a pillar in 3 m is "
+                         "too much of a look for the match to take it")
+    ap.add_argument("--explore-return-look-every-m", type=float, default=3.0,
+                    help="the same on the way home (m): all of it has been seen, and a stop is planned on from anew")
     ap.add_argument("--explore-handoff", action="store_true",
                     help="the real truck's survey (plan 2026-10-27 A-v6 PR-4b): attached as an observer before "
                          "[조사 시작], the start T fixed after it, the lease taken after the last mark once the page "
