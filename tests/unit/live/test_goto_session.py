@@ -44,6 +44,16 @@ def test_only_the_token_is_the_goto_client():
     assert localized(send)["t"] == "ack" and s.child == "child" and s.view()["ready"]
 
 
+def test_a_client_that_read_another_drive_area_is_not_bound():
+    """Codex area r1 P2: the same map with another area to drive on -- its plan and the bridge's permit would differ."""
+    _a, s, send = setup()
+    s.area_id = "here"
+    for other in ({}, {"area_id": "there"}):
+        assert localized(send, **other)["reason"] == "wrong_area"
+        assert s.child is None and not s.view()["ready"] and s.view()["refused"] == "wrong_area"
+    assert localized(send, area_id="here")["t"] == "ack" and s.view()["ready"] and s.view()["refused"] is None
+
+
 def test_the_handover_needs_a_goal_a_localized_client_and_its_snap():
     a, s, send = setup()
     send("page", "lease_request")
@@ -153,6 +163,7 @@ def test_a_client_of_another_map_or_another_connection_is_not_the_goto_client():
     its client id is no taker until it shows the token again."""
     a, s, send = setup()
     assert send("child", "goto_localize", child_token=TOKEN, map_id="other", status="accepted")["reason"] == "wrong_map"
+    assert s.view()["refused"] == "wrong_map" and s.child is None
     localized(send)
     assert s.taker_ok("child", a)
     a.connect("child", 0.1, conn_id="c2")  # a new connection with the same client id

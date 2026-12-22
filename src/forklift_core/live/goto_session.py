@@ -96,9 +96,15 @@ class Goal:
 
 
 class GotoSession:
-    def __init__(self, *, map_id: str, zone, child_token: str) -> None:
+    def __init__(self, *, map_id: str, zone, child_token: str, erased: int | None = 0,
+                 area_id: str | None = None) -> None:
         self.map_id = str(map_id)
         self.zone = [float(v) for v in zone]
+        # how many of the map's cells no path goes through as something was erased there; None: not known, and the zone
+        # is the site record's
+        self.erased = None if erased is None else int(erased)
+        self.area_id = area_id  # the zone and those cells as the bridge read them (DriveMap.area_id): the client's too
+        self.refused: str | None = None  # why the client with the token is not bound
         self._token = str(child_token)
         self.child: str | None = None  # the client id the token was last seen from
         self.child_conn: str | None = None  # ... and its connection (a new connection of that id must show the token)
@@ -169,11 +175,15 @@ class GotoSession:
             return "not_goto_client", {}
         if kind == "goto_localize":
             if msg.get("map_id") != self.map_id:
+                self.refused = "wrong_map"
                 return "wrong_map", {}  # a client of another map (plan D5: bound to the bridge's map_id)
+            if msg.get("area_id") != self.area_id:
+                self.refused = "wrong_area"  # its plan and the bridge's permit would go by different areas
+                return "wrong_area", {}
             conn = arbiter.conns.get(client_id)
             if (self.child, self.child_conn) != (client_id, conn) and arbiter.lease_handoff == "goto":
                 return "goto_busy", {}  # another connection drives under the token: no rebinding mid-drive
-            self.child, self.child_conn = client_id, conn
+            self.child, self.child_conn, self.refused = client_id, conn, None
             return self._localize(msg)
         # goto_status: the goto lease's holder only
         if not (arbiter.lease is not None and arbiter.lease.client_id == client_id and arbiter.lease_handoff == "goto"):
@@ -350,7 +360,8 @@ class GotoSession:
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
         g = self.goal
         child = self.child is not None if arbiter is None else self.child_here(arbiter)
-        return {"map_id": self.map_id, "zone": self.zone, "child": child,
+        return {"map_id": self.map_id, "zone": self.zone, "erased": self.erased, "child": child,
+                "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw,
                                                  "confirmed": g.confirmed, "handed": g.handed},

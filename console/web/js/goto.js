@@ -144,7 +144,7 @@ export const REASON_TEXT = {
   // the client's localization (goto_localize)
   not_localized: "아직 지도에서 위치를 못 잡았습니다 · 차를 세워 두세요",
   encoders_restarted: "엔코더가 다시 시작됐습니다 · 차를 세워 두면 다시 맞춥니다",
-  out_of_zone: "차가 지도 구역 밖입니다 · 손으로 구역 안에 옮기세요",
+  out_of_zone: "차가 이동할 수 있는 구역(점선) 밖입니다 · 손으로 구역 안에 옮기세요",
   wheels_unobserved: "바퀴 엔코더를 아직 확인하지 못했습니다 · 손으로 조금 앞뒤로 움직인 뒤 [이동]",
   // the snap (D4)
   no_spot: "그 근처에 차가 설 수 있는 자리가 없습니다",
@@ -207,6 +207,11 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   let top = null;
   let warning = null;
   let chip = ["", "대기"];
+  if (g.refused && g.child !== true) {
+    // the goto client read another map or drive area than the bridge: the files changed as the session began
+    return { visible: true, chip: ["crit", "이동할 수 없음"], lines, buttons, warning,
+             top: "지도 파일이 바뀌었습니다 · [이동 모드]를 다시 누르세요" };
+  }
   const mine = Boolean(goal && sent && goal.goal_id === sent);
   const mode = placeMode(g, { noneRight });
   const place = placeWords(g, { noneRight, askedGo });
@@ -250,6 +255,8 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
       buttons.push({ kind: "none-right", label: noneRight ? back : say, enabled: Boolean(hasLease && !pending) });
     }
     if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
+    if (g.erased === null) lines.push("지운 물건의 기록이 없어 현장 기록의 구역 안에서만 이동합니다 · 넓히려면 지도를 다시 만드세요");
+    if (g.erased > 0) lines.push("점으로 채운 자리는 조사 때 있던 물건을 지운 곳이라 지나가지 않습니다");
     if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
     return { visible: true, chip, top, lines, buttons, warning };
   }
@@ -286,6 +293,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   } else if (!snap.pose) {
     chip = ["crit", "갈 수 없음"];
     top = reasonText(snap.reason);
+    if (g.erased > 0) lines.push("점으로 채운 자리는 조사 때 있던 물건을 지운 곳이라 지나가지 않습니다");
     lines.push(pick ? "새로 찍은 곳으로 [이동]" : "지도에서 다른 곳을 누르세요");
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
   } else if (snap.confirm && !goal.confirmed) {

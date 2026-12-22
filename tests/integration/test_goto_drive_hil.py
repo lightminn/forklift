@@ -222,13 +222,16 @@ class TruthFeed:
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
              view: str = "round", friction: str | None = None, swept: bool = False,
              yaw: float | None = None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
-             wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None) -> dict:
-    """One run. ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
+             wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None,
+             zone=ZONE, erased=None) -> dict:
+    """One run. ``zone``: the site record's; ``erased``: the site cells the build's mask took out, a list for each chain
+    (None: no mask is left, the zone is all there is to drive on). ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
     duty of a wheel that falls behind. ``wheel_err``: ``Truth``'s. ``roll_m``: goto_page.py's GOTO_PAGE_ROLL_M. ``carried``: once the client knows where the truck is
     it is put down so far from there, before the page clicks. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
     (or ``browser/stop`` appears)."""
+    import goto_drive
     import teleop_media
     import teleop_site_map
 
@@ -244,8 +247,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     off = teleop_site_map.rear_offset_from(tb.VEHICLE_YAML)
     drive_map = base / "drive_map.json"
     drive_map.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "bundle", "map_id": map_id,
-                                             "zone": ZONE, "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))},
-                                            base)))
+                                             "zone": list(zone), "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))},
+                                            base, erased)))
+    dmap = goto_drive.drive_map_of(goto_drive.read_drive_map(drive_map), drive_map)  # as the CLI reads it
     link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
     truth = Truth(axis, 0.66, wheel_err)
@@ -256,7 +260,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     permit = bscan_t.bs.ScanPermit(feed, mount=MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=rt.vehicle_max_axle_mps(bscan_t.VEH), degrade=True, advisory_only=True)
     feed.permit = permit
-    goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
+    goto = GotoSession(map_id=map_id, zone=dmap.zone, child_token=TOKEN, area_id=dmap.area_id)
     stuck = [] if friction is None else ["--steer-friction", friction, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
     stuck += [] if load is None else ["--wheel-load", load]
     r = run("--steer-link", link.model_arg(), *stuck, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
@@ -265,7 +269,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     if not assist:
         r.b.core.assist.cfg = replace(r.b.core.assist.cfg, max_duty=0.0)
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
-    assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real)
+    assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real, dmap=dmap)
     permit.fb_asked = []
     let_go = []  # the questions the survey let go in the direction their cycle then drove
     store = MediaStore()
@@ -276,7 +280,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
         import teleop_bridge
 
         loader = teleop_bridge.site_map_loader(
-            SimpleNamespace(no_site_map=False, map_bundle=str(base / "bundle"), bundle_root=None),
+            SimpleNamespace(no_site_map=False, map_bundle=str(base / "bundle"), bundle_root=None, drive_map=str(drive_map),
+                            drive_area=dmap.area_id),
             base_from_rear((0.0, 0.0, 0.0), off), False, store, media)
         loader.start()
     server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True),
@@ -534,6 +539,22 @@ def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monke
     assert told["ended"] and told["ended"]["end"] == "arrived", told
     target = a["page"]["snap"]["pose"]
     assert math.hypot(a["truth"][0] - target[0], a["truth"][1] - target[1]) <= 0.15, (told, target)
+
+
+def test_a_goal_past_the_site_records_zone_and_beside_an_erased_place(run, tmp_path):  # noqa: F811
+    """docs/plans/2026-12-22-drive-area-whole-map.md: the record's zone ends 1.6 m ahead, the click is 3 m ahead, and
+    the build erased something where its fork tips would stand (nothing is there now: the LiDAR sees free floor)."""
+    gone = [(i, j) for i in range(84, 89) for j in range(-2, 3)]  # 4.2-4.4 m ahead, 0.25 m wide
+    place = (4.175, 4.425, -0.125, 0.125)
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, real=True, zone=(-1.5, 1.6, -1.0, 1.0), erased=[gone])
+    ended, snap = (a["page"].get("view") or {}).get("ended"), a["page"]["snap"]
+    told = {"ended": ended, "snap": snap, "truth": a["truth"], "timing": a["timing"]}
+    print(json.dumps(told, default=str))
+    assert not a["mcu_stops"] and not [rec["stop"] for rec in a["r"].recs if rec.get("stop")], told
+    assert snap["pose"][0] > 1.6 and _touched([(0.0, snap["pose"])], [place]) is None, told
+    assert ended and ended["end"] == "arrived", told
+    assert math.hypot(a["truth"][0] - snap["pose"][0], a["truth"][1] - snap["pose"][1]) <= 0.15, told
+    assert _touched(a["truth_path"], [*boxes(), place]) is None, told  # nor on the way there
 
 
 @pytest.mark.parametrize("view", ["round", "measured"])

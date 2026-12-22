@@ -2101,6 +2101,22 @@ def test_the_erase_check_passes_a_person_auto_erased_outside_the_zone(person_bui
                                           (b / "final" / "build_report.json").read_bytes()) is None
 
 
+def _removed_xy(block, bundle):
+    """The block's removed cells as site points, each free or unknown on the final map ``bundle``."""
+    with np.load(bundle / "grid.npz") as m:
+        data, origin, res = np.asarray(m["data"]), np.asarray(m["origin"], float), float(m["resolution_m"])
+    assert block["removed"] and all(data[r, c] < 65 for r, c in block["removed"])
+    return [(origin[0] + c * res, origin[1] + r * res) for r, c in block["removed"]]
+
+
+def test_the_erase_check_names_the_cells_of_the_final_map_the_mask_emptied(person_build, settings):
+    """docs/plans/2026-12-22-drive-area-whole-map.md: the final's own scans at its own poses, with and without the
+    mask -- where the person stood, whatever cells the mask named."""
+    folder, b, _ = person_build
+    xy = _removed_xy(_erase(b, settings, folder), folder.parent / f"{folder.name}b1")
+    assert len(xy) >= 3 and all(math.dist(p, PERSON[:2]) <= PERSON[2] + 0.1 for p in xy)
+
+
 def _tree(person_build, tmp_path):
     import shutil
 
@@ -3067,6 +3083,7 @@ def test_the_erase_check_takes_a_supplement_that_cleared_the_suspect(tmp_path, s
     assert block["metrics_supplement"]["against"] == "final" and block["metrics_supplement"]["reasons"] == []
     assert len(block["suspects_before"]) == 1 and math.dist(block["suspects_before"][0]["centre"], SUSPECT[:2]) < 0.3
     assert block["suspects"] == []
+    assert any(math.dist(p, SUSPECT[:2]) <= SUSPECT[2] + 0.1 for p in _removed_xy(block, survey.parent / f"{survey.name}b1"))
     main = json.loads((b / "main" / "build_report.json").read_text())
     ev = block["evidence"]
     assert ev["supplement"] == {"kind": "main_only_final", "map_id": main["map_id"]} and ev["alignment"] is None
@@ -3114,6 +3131,10 @@ def test_a_supplement_that_cleared_more_than_its_suspect_fails(tmp_path, setting
                                       slam_params=params, make_inputs=rsb.make_inputs)
     assert set(diag["passes"]) == {"first", "main", "control", "final"}
     assert all(p["dims_match"] and p["cells_differ"] == 0 for p in diag["passes"].values()), diag["passes"]
+    # both kinds: the person the mask took out of the main record, and what the supplement cleared besides
+    gone = _removed_xy(block, survey.parent / f"{survey.name}{b.name}")
+    assert any(math.dist(p, PERSON[:2]) <= PERSON[2] + 0.1 for p in gone)
+    assert all(any(math.dist(p, c) <= 0.01 for p in gone) for c in block["supplement_cleared_other"])
     pillars = {p[:2]: p[2] for p in ms.ROOM_WIDE["pillars"]}
     assert all(math.dist(c, xy) <= r + 0.1 for c in block["alignment_main"]["uncovered"]
                for xy, r in [min(pillars.items(), key=lambda kv: math.dist(c, kv[0]))])

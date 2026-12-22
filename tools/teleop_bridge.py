@@ -1990,7 +1990,9 @@ def site_map_loader(args, map_start, surveying: bool, store, media):
     if args.no_site_map or surveying:
         return None
     if args.map_bundle is not None:
-        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start)
+        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start,
+                                           drive_map=getattr(args, "drive_map", None),
+                                           drive_area=getattr(args, "drive_area", None))
     elif args.bundle_root:
         argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, bundle_root=args.bundle_root)
     else:
@@ -2100,7 +2102,7 @@ def _main(argv, stop_asked: dict) -> int:
                     help="teleop console (b): the D435i colour picture on the console (display only; auto: tried on "
                          "a real device, the console starts without it when it does not open; off on a bench device)")
     args = ap.parse_args(argv)
-    drive_meta = None
+    drive_meta = drive_dmap = None
     if args.drive_map is not None:
         if args.map_bundle is not None or args.no_site_map or args.scan_socket is None:
             print("--drive-map shows its own map and needs the scan permit (--scan-socket); not with --map-bundle or "
@@ -2110,11 +2112,13 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             drive_meta = goto_drive.read_drive_map(args.drive_map)
+            drive_dmap = goto_drive.drive_map_of(drive_meta, args.drive_map)
         except (OSError, ValueError) as exc:
             print(f"--drive-map: {exc}", file=sys.stderr)
             return 2
         args.map_bundle = drive_meta["bundle"]
         args.map_start = ",".join(repr(v) for v in drive_meta["start_pose"])
+        args.drive_area = drive_dmap.area_id  # what the page's picture must be of (its loader reads the files again)
     if (args.map_bundle is None) != (args.map_start is None):
         print("--map-bundle and --map-start go together", file=sys.stderr)
         return 2
@@ -2365,11 +2369,13 @@ def _main(argv, stop_asked: dict) -> int:
                         obstacle_advisory=not args.obstacle_stop, survey_advisory=by_hand,
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None,
                         goto=None if drive_meta is None else GotoSession(
-                            map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
+                            map_id=drive_meta["map_id"], zone=drive_dmap.zone, child_token=goto_token,
+                            erased=None if drive_dmap.erased is None else int(drive_dmap.erased.sum()),
+                            area_id=drive_dmap.area_id))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
         set_wheel_split(bridge.core, bridge.vehicle)
-        goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
+        goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None, dmap=drive_dmap)
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:
             # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the
