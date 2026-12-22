@@ -110,6 +110,31 @@ static void steer_and_lift_integrate(void)
     CHECK(fabs(p.lift_m - (0.0223 + 0.5 * PLANT_LIFT_M_S_PER_DUTY * 0.5)) < 1e-6);
 }
 
+/* Dry friction in the steering drive: duty inside it moves nothing, each way its own, less of it while rolling. */
+static void steer_friction_holds_the_motor(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    p.steer_fric[0] = 0.4;
+    p.steer_fric[1] = 0.2;
+    p.steer_fric_roll = 0.25;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    const struct {
+        float duty;
+        double roll_rad_s, rate;
+    } cases[] = {{0.39f, 0.0, 0.0}, {-0.19f, 0.0, 0.0}, {0.5f, 0.0, 0.1},  {-0.5f, 0.0, -0.3},
+                 {0.0f, 0.0, 0.0},  {0.5f, 1.0, 0.4},   {0.09f, 1.0, 0.0}, {-0.5f, 1.0, -0.45}};
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        double q0 = p.steer_rad;
+        p.wheel_rad_s[0] = p.wheel_rad_s[1] = cases[k].roll_rad_s;
+        out.duty[DRIVE_CH_M] = cases[k].duty;
+        plant_step(&p, &out, 1e-3);
+        CHECK(fabs(p.steer_rad - q0 - cases[k].rate * PLANT_STEER_RAD_S_PER_DUTY * 1e-3) < 1e-9);
+    }
+}
+
 /* Real play PR-2b: a fixed steering dead band between the motor (the KTH axis) and the wheel -- the wheel stays put
    until the motor has taken up the play on that side, then follows it h_up below (turning up) or h_down above. With
    no play the wheel is the motor. */
@@ -250,6 +275,7 @@ int main(void)
     wheels_follow_duty();
     a_reversed_wheel_turns_against_its_output();
     steer_and_lift_integrate();
+    steer_friction_holds_the_motor();
     steer_play_dead_band();
     steer_link_branches_and_rolling();
     drv_spi_registers();
