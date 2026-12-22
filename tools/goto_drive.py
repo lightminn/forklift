@@ -615,6 +615,8 @@ class GotoClient:
         believed = self.belief.pose(at)
         got = await self.look_shown(m, scans, at, path, rec) if self.shown is not None else None
         far = everywhere or getattr(self, "doubt", None) == FAR or (believed is None and self.localized)  # restarted
+        w, stood = wheel_of(at), getattr(self, "stood_at", None)
+        wheels = compose(stood[0], w[:3]) if stood is not None and w is not None and stood[1] == w[3] else None
         if got is not None:
             res, others = got.result, got.rivals
         elif believed is None and not self.localized:
@@ -632,16 +634,18 @@ class GotoClient:
                 rec.setdefault("reason", "not_chosen" if any(r.status == "accepted" for _n, r in got.tried)
                                else got.tried[0][1].reason)  # why, for the page: the first seed's
         else:
-            res = None if far else await self.off_loop(lambda: m.look(believed, scans, path, commit=False))
+            # where the matches on the way moved the belief off the encoders' place, that is searched for rivals too: in
+            # a repeated room they may have followed the next repeat, the true one about the encoders (#1094 r1 P1)
+            also = None if wheels is None or believed is None or self.G.same_place(believed, wheels) else wheels
+            res = None if far else await self.off_loop(lambda: m.look(believed, scans, path, commit=False, also=also))
             rec["believed"] = None if believed is None else [round(v, 4) for v in believed]
             others, whole = [], whole or far
             if res is not None and res.status == "accepted" and self.ruled_out(res.rear):
                 res = dataclasses.replace(res, status="refused", reason="not_chosen")  # slid to one of those places
         if whole and (res is None or res.status != "accepted"):
             named = [] if believed is None else [("scan", believed)]
-            w, stood = wheel_of(at), getattr(self, "stood_at", None)
-            if stood is not None and w is not None and stood[1] == w[3]:
-                named.append(("wheels", compose(stood[0], w[:3])))
+            if wheels is not None:
+                named.append(("wheels", wheels))
             named += [("last", self.belief.last)] if believed is None and self.belief.last is not None else []
             on_map = await self.look_map(m, named, scans, path, rec)
             if on_map is not None:
