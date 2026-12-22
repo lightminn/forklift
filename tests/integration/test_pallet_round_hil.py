@@ -104,7 +104,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
             a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
-                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *more))
+                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load else ()), *more))
         finally:
             if "cam" in kept:
                 kept["cam"].ends.set()
@@ -124,7 +124,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
 
 def judge(a, cam, ev):
     assert ev["touched"] is None and a["page"]["code"] == 0, ev
-    assert ev["done"][-1] == "down" and ev["tips_away_m"] > 0.35, ev
+    assert ev["done"][-1] in ("down", "out") and ev["tips_away_m"] > 0.35, ev
     x, y, w = ev["put_off"]
     assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
@@ -138,9 +138,9 @@ def test_round(run, tmp_path, name):  # noqa: F811
 
 @pytest.mark.slow
 def test_a_round_a_stage_at_a_time(run, tmp_path):  # noqa: F811
-    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], calls=(("start", "--pause"), *[("next",)] * 6), seed=3)
+    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], calls=(("start", "--pause"), *[("next",)] * 7), seed=3)
     judge(a, cam, ev)
-    assert ev["done"] == ["goto", "far", "near", "in", "lift", "carry", "down"], ev
+    assert ev["done"] == ["goto", "far", "near", "in", "lift", "carry", "down", "out"], ev
 
 
 @pytest.mark.slow
@@ -297,7 +297,7 @@ def test_stop_comes_first_and_next_moves_nothing_until_a_person_clears_it(run, t
     assert (k.said or {}).get("t") == "ack" and a["page"]["code"] == 1 and out.count("STOP 상태") >= 2, (k.said, out)
     assert ev["done"][-1] == "goto" and ev["touched"] is None, ev
     moved, watched = hil._moved_from(a["truth_path"], k.at + 1.5)
-    assert moved < 0.01 and watched > 8.0, (moved, watched)
+    assert moved < 0.01 and watched > 2.5, (moved, watched)  # two refused calls take 3 to 9 s
     assert a["r"].b.arbiter.lease is None and not a["r"].b.arbiter.armed
 
 

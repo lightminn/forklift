@@ -51,6 +51,7 @@ typedef struct {
        takes from a turning wheel, and more of it (wheel_extra) from load_at to load_at + load_len of the wheels' mean
        travel (rad). A wheel standing starts only over PLANT_WHEEL_STATIC x that; the motor's current is read by the ADC */
     bool wheel_load;
+    bool wheel_together; /* the floor holds them to each other: they turn and stand as one, by both duties and frictions */
     double wheel_run[2], wheel_extra[2], load_at, load_len, wheel_travel, wheel_amps[2], amps_to_raw;
     /* a block one of the forks met (host model only, under wheel_load): from wall_at on (rad of the wheels' mean signed
        travel) wall_duty more in the direction wall_dir they went when it was met; gone once they are 0.4 rad back from it */

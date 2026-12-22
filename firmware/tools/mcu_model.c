@@ -98,6 +98,8 @@
    --wheel-load FL:FR:EL:ER:AT:LEN: the drive wheels under friction (plant.h wheel_load): FL, FR the duty it takes from a
    turning left / right wheel, EL, ER more of it from AT to AT + LEN of the wheels' mean travel (rad, both ways added);
    the ADC then reads the two motors' currents.
+   --wheel-together 1 (with --wheel-load): the two wheels turn and stand as one, as on the floor (the truck's own starts,
+   16 legs of 2026-12-21 and 22: at most 4 mm between them).
    --wheel-wall D (with --wheel-load): on SIGUSR2 a fork meets a block: D more duty to go on the way the wheels turn then
    (0 < D < 1), none to go back; it is gone 0.4 rad back.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
@@ -932,6 +934,12 @@ int main(int argc, char **argv)
         B.p.load_at = v[4];
         B.p.load_len = v[5];
     }
+    const char *together = arg_str(argc, argv, "--wheel-together");
+    if (together && (strcmp(together, "1") != 0 || !load)) {
+        fprintf(stderr, "--wheel-together 1: with --wheel-load\n");
+        return 2;
+    }
+    B.p.wheel_together = together != NULL;
     const char *wall = arg_str(argc, argv, "--wheel-wall");
     if (wall) {
         char *end = NULL;

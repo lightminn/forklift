@@ -95,6 +95,8 @@ class Leg(ir.Drive):
         self.c.check()
         self.stopping = want <= 0.0
         self.see(self.c.q())  # before the command: nothing more is driven on what the watch refuses
+        if want > 0.0 and self.started and self.cmd == 0.0 and self.v <= 0.0 and abs(self.c.speed()) < 0.005:
+            self.again()  # it stood while the steering turned: on from a stand, the same way too
         if self.at_pallet() == "in" and self.begun:  # on into it: never more than it took to start
             cmd_max = min(d.CMD_MAX if cmd_max is None else cmd_max, max(self.broke, d.V))
         s_m = await super().tick(0.0 if self.closing else want, deg, cmd_max)
@@ -130,7 +132,7 @@ class Leg(ir.Drive):
     def give_up(self, why):
         """The leg ends here for ``why`` and only stands: nothing more is driven, so neither its way nor its steering ends the
         run any more -- the truck still coming to stand is watched by ``halt``."""
-        if isinstance(why, d.Over) and self.at_pallet() == "in" and min(self.blind) > STOOD_M:
+        if isinstance(why, d.Over) and self.at_pallet() == "in" and max(self.blind) > STOOD_M:
             why = Stood(f"{why}, 바퀴는 이미 서 있음")  # what was driven since the last count used the way up
         self.v = self.trim = 0.0
         self.mean_cap = self.side_cap = math.inf

@@ -57,10 +57,10 @@ def test_paused_it_ends_after_every_stage_and_goes_on_with_the_next(rig):
     stood = []
     assert call(*START, "--pause") == 0
     stood += short(did)
-    for _ in range(6):
+    for _ in range(7):
         assert call("next") == 0 and len(did) == 1
         stood += short(did)
-    assert [x.split("--until ")[-1] for x in stood[:4]] == ["there", "far", "near", "in"] and "down" in stood[-1]
+    assert [x.split("--until ")[-1] for x in stood[:4]] == ["there", "far", "near", "in"] and stood[-2:] == ["pallet_put.py down --lift-cm 10 --until down", "pallet_put.py out"]
     assert call("next") == 0 and did == []
 
 
@@ -90,6 +90,20 @@ def test_a_lowering_broken_off_goes_on_from_its_height_and_forks_on_the_floor_on
     codes[:] = [1]
     assert call("next") == 1 and short(did) == ["pallet_put.py down --lift-cm 3.1"]
     (at / "on_forks.json").write_text(json.dumps({"height_m": 0.0, "down": True}))
+    assert call("next") == 0 and short(did) == ["pallet_put.py out"]
+
+
+def test_paused_the_forks_come_out_only_after_somebody_has_looked(rig, capsys):
+    call, did, codes, at = rig
+    call(*START, "--pause")
+    call("next", "--from", "down")
+    assert short(did) == ["pallet_put.py down --lift-cm 10 --until down"] and "네 귀퉁이" in capsys.readouterr().out
+    assert call("next", "--no-pause") == 0 and short(did) == ["pallet_put.py out"]  # still to be done
+    call(*START, "--pause")
+    codes[:] = [1]
+    assert call("next", "--from", "down") == 1  # the program ended, the forks on the floor all the same
+    (at / "on_forks.json").write_text(json.dumps({"height_m": 0.0, "down": True}))
+    assert call("next") == 0 and did == [] and "네 귀퉁이" in capsys.readouterr().out
     assert call("next") == 0 and short(did) == ["pallet_put.py out"]
 
 

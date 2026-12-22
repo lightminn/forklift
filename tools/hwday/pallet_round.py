@@ -10,8 +10,8 @@ done in LOOKS/round.json, so that whatever ended it, ``next`` goes on with the s
   pallet_round.py next --drop X Y YAW   another drop place, from here on
   pallet_round.py show      what is done
 
-Stages: goto far near in lift carry down. --pause ends after each one, and the two looks ``far`` and ``near`` stand alone;
-without it they are part of ``in``. ``goto`` first asks the map
+Stages: goto far near in lift carry down out. --pause ends after each one, and the two looks ``far`` and ``near`` and the way
+back ``out`` stand alone; without it they are part of ``in`` and of ``down``. ``goto`` first asks the map
 whether the loaded truck can stand at the drop place and back out of it; it says so before anything moves. ``down`` lowers and backs out; with the forks already on the floor it only backs out.
 The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
@@ -29,14 +29,16 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-STAGES = ("goto", "far", "near", "in", "lift", "carry", "down")
+STAGES = ("goto", "far", "near", "in", "lift", "carry", "down", "out")
 LOOKED_AT = ("far", "near")  # stages of their own only with --pause
 AGAIN, AGAIN_CODE = 2, 3  # drive_run.Again
 SAID = {"goto": "팔레트 앞까지 이동", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
-        "carry": "싣고 놓을 자리로", "down": "내리고 빼기"}
+        "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기"}
+LOWER = "바닥까지 내리기(빼기는 다음 단계)"  # down with --pause
 LOOK = {"goto": "차가 팔레트를 보고 섰는지", "far": "읽은 거리와 각도가 실제와 맞는지", "near": "포크가 구멍과 나란한지, 옆 틈",
         "in": "포크가 구멍 안에 있는지, 팔레트가 밀리지 않았는지", "lift": "팔레트가 바닥에서 떴는지, 기울지 않았는지",
-        "carry": "내려놓을 바닥이 비었는지", "down": "팔레트가 바로 놓였는지"}
+        "carry": "내려놓을 바닥이 비었는지", "down": "팔레트가 바로 놓였는지", "out": "팔레트가 딸려 오지 않았는지"}
+LOWERED = "팔레트 네 귀퉁이가 다 바닥에 닿았는지, 포크가 바닥까지 내려왔는지. 떠 있으면 빼지 않는다"
 
 
 def command(stage, r, on_forks):
@@ -51,14 +53,14 @@ def command(stage, r, on_forks):
         return [go, "lift", "--lift-cm", high]
     if stage == "carry":
         return [put, "put", "--at", *(f"{v:.3f}" for v in r["drop"]), "--until", "there", "--lift-cm", high]
-    if on_forks.get("down"):
+    if stage == "out" or on_forks.get("down"):
         return [put, "out"]
     left = on_forks.get("height_m")  # of a lowering that was broken off
-    return [put, "down", "--lift-cm", high if left is None else f"{max(2.0, min(22.0, left * 100)):.1f}"]
+    return [put, "down", "--lift-cm", high if left is None else f"{max(2.0, min(22.0, left * 100)):.1f}", *(["--until", "down"] if r.get("pause") else [])]
 
 
 def stages(r):
-    return [x for x in STAGES if r["pause"] or x not in LOOKED_AT]
+    return [x for x in STAGES if r["pause"] or x not in LOOKED_AT and (x != "out" or r.get("lowered"))]
 
 
 def read(path):
@@ -114,15 +116,22 @@ def go_on(path, r, a, run=child):
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := [x for x in stages(r) if x not in r["done"]]:
         stage, tries = left[0], 0
-        if stage == "down" and read(a.looks / "on_forks.json").get("out"):  # done, and ended before it was written here
-            r["done"].append(stage)
+        was = read(a.looks / "on_forks.json")
+        if stage in ("down", "out") and was.get("out"):  # done, and ended before it was written here
+            r["done"] += [x for x in left]
             keep(path, r)
             break
+        if stage == "down" and r["pause"]:
+            r["lowered"] = True  # the way back is a stage of its own from here on, --no-pause or not
+            if was.get("down"):  # on the floor already
+                r["done"].append(stage)
+                keep(path, r)
+                break
         (a.looks / "out_pushes.json").unlink(missing_ok=True)  # pallet_go.pushed_out: a new call, somebody has looked
         while True:
             r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where the drive to it found it on the map
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
-            print(f"\n=== {stage}: {SAID[stage]} ===", flush=True)
+            print(f"\n=== {stage}: {LOWER if stage == 'down' and r['pause'] else SAID[stage]} ===", flush=True)
             if not console_there(a.port):
                 roll = "화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 " if stage in ("goto", "carry") else "차는 움직이지 말고 "
                 print(f"콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, {roll}이어 가기: pallet_round.py next", flush=True)
@@ -145,7 +154,7 @@ def go_on(path, r, a, run=child):
             break
     left = [x for x in stages(r) if x not in r["done"]]
     if left:
-        print(f"\n{r['done'][-1]} 끝. 볼 것: {LOOK[r['done'][-1]]}. 이어 가기: pallet_round.py next ({SAID[left[0]]})", flush=True)
+        print(f"\n{r['done'][-1]} 끝. 볼 것: {LOWERED if r['done'][-1] == 'down' else LOOK[r['done'][-1]]}. 이어 가기: pallet_round.py next ({SAID[left[0]]})", flush=True)
     else:
         print(f"\n한 바퀴 끝 ({sum(t['s'] for t in r['tries']):.0f} s)", flush=True)
     return 0

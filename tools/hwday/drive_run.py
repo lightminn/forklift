@@ -290,8 +290,8 @@ class Drive:
         blind = max(self.blind)
         bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
         rolling = want >= V  # else the crawl
-        if want > 0.0 and self.started and rolling and blind > BLIND_ROLL_M and min(self.blind) > 0.02:
-            # both wheels stand under the drive: more friction than this little duty turns (the truck, 2026-12-22)
+        if want > 0.0 and self.started and rolling and blind > BLIND_ROLL_M:
+            # a wheel stands under the drive: more friction than this little duty turns (the truck, 2026-12-22)
             if self.may_push():
                 self.pushes, self.pushed_at = self.pushes + 1, self.rolled
                 self.again()

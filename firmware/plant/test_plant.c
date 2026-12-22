@@ -135,6 +135,31 @@ static void steer_friction_holds_the_motor(void)
     }
 }
 
+/* On the floor the wheels turn and stand as one, whichever has the more friction. */
+static void wheels_together_start_together(void)
+{
+    drive_config c = config();
+    c.duty_sign[0] = c.duty_sign[1] = 1;
+    plant p;
+    plant_init(&p, &c);
+    p.wheel_load = p.wheel_together = true;
+    p.wheel_run[0] = 0.05;
+    p.wheel_run[1] = 0.01;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    out.duty[0] = out.duty[1] = 0.031f; /* over the right one's alone, not over both */
+    for (int k = 0; k < 500; k++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(p.wheel_rad_s[0] == 0.0 && p.wheel_rad_s[1] == 0.0);
+    out.duty[0] = out.duty[1] = 0.06f;
+    for (int k = 0; k < 1000; k++) {
+        plant_step(&p, &out, 1e-3);
+        CHECK(p.wheel_rad_s[0] == p.wheel_rad_s[1]);
+    }
+    CHECK(fabs(p.wheel_rad_s[0] - 0.03 / PLANT_WHEEL_BACK_DUTY) < 1e-3);
+}
+
 /* A block a fork met holds only the way on, and is gone once the wheels are well back from it. */
 static void a_wall_holds_the_way_on_only(void)
 {
@@ -354,6 +379,7 @@ int main(void)
     steer_friction_holds_the_motor();
     wheel_load_stops_and_lets_go();
     a_wall_holds_the_way_on_only();
+    wheels_together_start_together();
     steer_play_dead_band();
     steer_link_branches_and_rolling();
     drv_spi_registers();

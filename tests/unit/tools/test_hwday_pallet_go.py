@@ -849,6 +849,31 @@ def test_a_blade_still_in_the_pallet_is_no_way_out_done(go, monkeypatch):
     assert asyncio.run(go.back_out()) is False and len(did) == pg.JUMPS + 1 and pg.pushed_out(go.a) == 2
 
 
+def test_a_leg_that_stood_while_the_steering_turned_starts_as_from_a_stand(go, monkeypatch):
+    """The mock's first failure: the wheels took 0.08 m/s to break loose the second time, 5 cm of commands were allowed."""
+    leg = rolling(go, monkeypatch, 1.0, 1, 9.0, 0.0)
+
+    async def drive():
+        leg.begin()
+        while go.c.x < 0.10:
+            await leg.tick(pg.d.V, 0.0)
+        while leg.cmd > 0.0 or abs(go.c.speed()) > 0.0:
+            await leg.tick(0.0, 0.0)
+        go.c.at, go.c.need, go.c.length, x0 = go.c.x - 1e-6, 0.13, 0.002, go.c.x
+        while go.c.x < x0 + 0.05:
+            await leg.tick(pg.d.V, 0.0)
+    asyncio.run(drive())
+    assert leg.pushes == 0
+
+
+def test_one_wheel_that_stands_far_from_the_pallet_is_pushed_too(go, monkeypatch):
+    leg = rolling(go, monkeypatch, 1.0, 1, 9.0, 0.0)
+    leg.v, leg.started, leg.blind = pg.d.V, True, [0.051, 0.0]
+    leg.begin()
+    asyncio.run(leg.tick(pg.d.V, 0.0))
+    assert leg.pushes == 1 and not leg.started
+
+
 def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):
     assert go.loop.drove("stood") == ("shift", -go.pa.BACK_M)
 
