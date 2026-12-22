@@ -272,6 +272,9 @@ def _named_rs(**kw):
 def _short_stand(monkeypatch):
     monkeypatch.setattr(rc.imu_stand, "SPAN_S", 1.2)  # the stand-in streams at the device time's pace
     monkeypatch.setattr(rc, "STAND_POLL_S", 0.1)
+    # the stand-in's receipts are this machine's wall clock: whether the watch holds over them is its load (the
+    # recorded stands judge that, tests/unit/station/test_imu_stand.py)
+    monkeypatch.setattr(rc.imu_stand, "why_stopped", lambda *a, **k: None)
 
 
 def test_imu_stand_alone_qualifies_the_tilt_watch(tmp_path, monkeypatch, capsys):
@@ -301,7 +304,7 @@ def test_imu_stand_alone_qualifies_the_tilt_watch(tmp_path, monkeypatch, capsys)
     for key in ("level_ref", "level_ref_for", "provenance"):
         before["watch"]["imu"][key] = w[key]
     assert before == {"imu": imu, "watch": watch, "depth": _load(paths.depth)}
-    assert body["result"]["mount"] == "nominal" and body["result"]["watch"] is None
+    assert body["result"]["mount"] == "nominal"
     raw = np.load(rec.with_name(body["raw"]["file"]))
     assert len(raw["accel_xyz"]) == body["result"]["level"]["n"] and len(raw["head_host_ns"]) > 0
     assert body["inputs"]["motion_open_host_ns"] < raw["head_host_ns"][0]
@@ -333,15 +336,77 @@ def test_a_camera_whose_port_is_unknown_is_refused_with_nothing_written(tmp_path
     assert (paths.imu.read_bytes(), paths.watch.read_bytes()) == before
 
 
-def test_a_planned_remount_clears_a_stand_taken_without_a_mount(tmp_path, monkeypatch):
+def test_a_planned_remount_clears_a_stand_taken_without_a_mount(tmp_path, monkeypatch, capsys):
     _short_stand(monkeypatch)
     paths = _stand_paths(tmp_path)
     assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 0
     assert rc.main(["invalidate-mount", "--serial", "OTHER"], paths=paths) == 2
     assert _c7(paths) == (True, None)
+    capsys.readouterr()
     assert rc.main(["invalidate-mount"], paths=paths) == 0  # the serial taken from the stand
+    out = capsys.readouterr().out
+    assert "voids: C7" in out  # what hangs on the watch file, which was written too
     assert _load(paths.watch)["imu"]["level_ref_for"] == {"serial": None, "mount_record": None}
     assert _c7(paths) == (False, "imu_level_ref_not_for_device")
+
+
+def test_a_stand_on_which_the_watch_stopped_is_looked_past(tmp_path, monkeypatch, capsys):
+    _short_stand(monkeypatch)
+    said, seen = ["clock_mismatch", None], []
+    monkeypatch.setattr(rc.imu_stand, "why_stopped",
+                        lambda accel, *a, **k: (seen.append((accel[0][0], accel[-1][0])), said[len(seen) - 1])[1])
+    paths = _stand_paths(tmp_path)
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 0
+    assert len(seen) == 2 and seen[1][0] > seen[0][1]  # another stand, not the first one's samples again
+    [rec] = paths.records.glob("calib_imu-stand_*.json")
+    raw = np.load(rec.with_name(json.loads(rec.read_text())["raw"]["file"]))
+    assert (raw["accel_host_ns"][0], raw["accel_host_ns"][-1]) == seen[1]
+    assert "한 번 더 봅니다 (clock_mismatch)" in capsys.readouterr().out
+
+
+def test_the_last_stand_is_written_with_a_warning_when_the_watch_never_holds(tmp_path, monkeypatch, capsys):
+    """An uneven receipt is a shortfall: told, not refused."""
+    _short_stand(monkeypatch)
+    monkeypatch.setattr(rc, "STAND_WAIT_S", 4.0)
+    monkeypatch.setattr(rc.imu_stand, "why_stopped", lambda *a, **k: "clock_mismatch")
+    monkeypatch.setattr(rc.imu_stand, "_run_source", lambda *a, **k: (0.045, "clock_mismatch"))
+    paths = _stand_paths(tmp_path)
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 0
+    out = capsys.readouterr().out
+    assert "warning: watch_stopped: clock_mismatch" in out and "기울기 감시가 끊겼습니다" in out
+    assert _c7(paths) == (True, None)
+
+
+def test_neither_file_is_written_when_one_of_them_cannot_be(tmp_path, monkeypatch, capsys):
+    _short_stand(monkeypatch)
+    paths = _stand_paths(tmp_path)
+    text = paths.watch.read_text()
+    line = "  level_ref_for: {serial: null, mount_record: null}"
+    assert line in text
+    paths.watch.write_text(text.replace(line, "  level_ref_for:\n    serial: null\n    mount_record: null"))
+    before = (paths.imu.read_bytes(), paths.watch.read_bytes())
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 2
+    assert "not_a_line_value" in capsys.readouterr().err
+    assert (paths.imu.read_bytes(), paths.watch.read_bytes()) == before
+    assert not paths.records.exists() or not list(paths.records.glob("*imu-stand*"))
+
+
+def test_a_watch_file_written_between_the_two_is_named(tmp_path, monkeypatch, capsys):
+    _short_stand(monkeypatch)
+    paths = _stand_paths(tmp_path)
+    orig = rc.patch_config
+
+    def patch(path, *a, **k):
+        out = orig(path, *a, **k)
+        if path == paths.imu:
+            paths.watch.write_text(paths.watch.read_text() + "# edited\n")
+        return out
+
+    monkeypatch.setattr(rc, "patch_config", patch)
+    assert rc.main(["imu-stand"], paths=paths, rs=_named_rs()) == 2
+    err = capsys.readouterr().err
+    assert "half_written" in err and "imu.yaml was written" in err
+    assert _c7(paths) == (False, "imu_level_ref_not_for_device")  # closed until it is run again
 
 
 def test_a_truck_that_never_stands_writes_nothing(tmp_path, monkeypatch, capsys):

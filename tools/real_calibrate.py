@@ -69,7 +69,10 @@ from forklift_core.sensors.lidar_cfg import lidar_config_from  # noqa: E402
 from forklift_core.station import calibration as cal  # noqa: E402
 from forklift_core.station import imu_stand  # noqa: E402
 from forklift_core.station.calibration import CalibrationRefused  # noqa: E402
-from forklift_core.station.config_patch import patch_config  # noqa: E402
+from forklift_core.station.config_patch import (  # noqa: E402
+    ConfigPatchRefused,
+    patch_config,
+)
 from forklift_core.station.invalidation import invalidated_by  # noqa: E402
 
 SCHEMA = "real_calibrate/1"
@@ -302,6 +305,15 @@ def _check_imu(data: bytes):
     imu_timing_approval(raw)
 
 
+def _would_write(path: Path, data: bytes, edits: dict, validate) -> None:
+    """The patch on a copy of the bytes read, raising as ``patch_config`` would: with two files to write, both are
+    known to go before the first is replaced."""
+    with tempfile.TemporaryDirectory() as d:
+        copy = Path(d) / path.name
+        copy.write_bytes(data)
+        patch_config(copy, edits, validate=validate)
+
+
 def _check_lidar(data: bytes):
     lidar_config_from(yaml.safe_load(data))
 
@@ -411,6 +423,20 @@ def run_imu_stand(paths: Paths, *, accel, gyro, head, open_ns, accel_hz: float, 
                           base_from_optical=rotation, mount=mount, span_s=span_s, **limits)
     sha = {"watch": hashlib.sha256(watch_data).hexdigest(), "imu": hashlib.sha256(imu_data).hexdigest()}
 
+    def imu_edits(sha12: str) -> dict:
+        return {("timing", "delay_bound_s"): float(res.delay_bound_s), ("timing", "measured"): False,
+                ("timing", "basis"): "stand", ("timing", "decision_id"): f"real_calibrate:imu-stand:{sha12}",
+                ("timing", "basis_doc"): imu_stand.BASIS_DOC,
+                ("timing", "applies_to"): {"profile_sha256": profile_sha256}}
+
+    def watch_edits(sha12: str) -> dict:
+        return {("imu", "level_ref"): _r6(res.level.ref),
+                ("imu", "level_ref_for"): {"serial": serial, "mount_record": record_for},
+                ("imu", "provenance"): _provenance("imu-stand", sha12)}
+
+    _would_write(paths.imu, imu_data, imu_edits("0" * 12), _check_imu)
+    _would_write(paths.watch, watch_data, watch_edits("0" * 12), _check_watch(paths.watch))
+
     def raw(rows, name):
         return {f"{name}_host_ns": np.array([r[0] for r in rows], np.int64),
                 f"{name}_device_s": np.array([np.nan if imu_stand.device_s(r) is None else imu_stand.device_s(r)
@@ -424,16 +450,13 @@ def run_imu_stand(paths: Paths, *, accel, gyro, head, open_ns, accel_hz: float, 
         "config": {"watch": {"path": str(paths.watch), "sha256_before": sha["watch"]},
                    "imu": {"path": str(paths.imu), "sha256_before": sha["imu"]}}},
         {**raw(accel, "accel"), **raw(gyro, "gyro"), **raw(head, "head")})
-    bound = patch_config(paths.imu, {
-        ("timing", "delay_bound_s"): float(res.delay_bound_s), ("timing", "measured"): False,
-        ("timing", "basis"): "stand", ("timing", "decision_id"): f"real_calibrate:imu-stand:{sha12}",
-        ("timing", "basis_doc"): imu_stand.BASIS_DOC, ("timing", "applies_to"): {"profile_sha256": profile_sha256}},
-        validate=_check_imu, expect_sha256=sha["imu"])
-    patch = patch_config(paths.watch, {
-        ("imu", "level_ref"): _r6(res.level.ref), ("imu", "level_ref_for"): {"serial": serial,
-                                                                            "mount_record": record_for},
-        ("imu", "provenance"): _provenance("imu-stand", sha12)}, validate=_check_watch(paths.watch),
-        expect_sha256=sha["watch"])
+    bound = patch_config(paths.imu, imu_edits(sha12), validate=_check_imu, expect_sha256=sha["imu"])
+    try:
+        patch = patch_config(paths.watch, watch_edits(sha12), validate=_check_watch(paths.watch),
+                             expect_sha256=sha["watch"])
+    except ConfigPatchRefused as e:  # written to between the two
+        raise CalibrationRefused("half_written", f"{paths.imu} was written, {paths.watch} was not ({e}): "
+                                                 "run imu-stand again") from e
     _print_stand(res)
     out = _outcome(paths, "watch", sha12, rec, patch)._replace(warnings=res.warnings)
     return out if bound.status == "written" else out._replace(status=bound.status)
@@ -449,6 +472,9 @@ def _print_stand(r) -> None:
     upper = "모름" if r.delay_upper_s is None else f"길어도 {r.delay_upper_s * ms:.0f} ms"
     print(f"  지연: {upper}, 들쭉날쭉한 폭 {r.delay_spread_s * ms:.1f} ms · 쓰는 상한 {r.delay_bound_s * ms:.0f} ms · "
           f"{r.speed_mps} m/s 에서 {r.delay_harmless_s * ms:.0f} ms 까지는 기울기 감시에 지장 없음")
+    if r.watch is not None:
+        print(f"  주의: 이 10 초에서도 기울기 감시가 끊겼습니다({r.watch}). 기준은 썼지만 운영 중에 같은 일이 나면 무장이 "
+              "거부되거나 차가 섭니다. 다른 프로그램을 끄고 한 번 더 하고, 그래도 나오면 imu 우회를 켜고 쓰세요")
 
 
 def _stood_level(watch_raw: dict) -> str | None:
@@ -476,15 +502,23 @@ def run_invalidate_mount(paths: Paths, *, serial: str | None = None) -> Outcome:
     rec, sha12 = _write_record(paths, "invalidate-mount", {
         "serial": serial, "previous": raw.get("mount"), "config": {"path": str(paths.depth), "sha256_before": old}},
         None)
+    cleared = None
     if stood is not None:  # imu-stand's: no mount record goes stale with it, so it is cleared here
-        patch_config(paths.watch, {("imu", "level_ref_for"): {"serial": None, "mount_record": None}},
-                     validate=_check_watch(paths.watch), expect_sha256=hashlib.sha256(watch_data).hexdigest())
+        cleared = patch_config(paths.watch, {("imu", "level_ref_for"): {"serial": None, "mount_record": None}},
+                               validate=_check_watch(paths.watch),
+                               expect_sha256=hashlib.sha256(watch_data).hexdigest())
     edits = {("mount", "measured"): False, ("mount", "record"): {"serial": None, "sha12": None}}
     if "lift_at_measure" in (raw.get("mount") or {}):
         edits[("mount", "lift_at_measure")] = None
     patch = patch_config(paths.depth, edits,
                          validate=_check_depth(paths.depth), expect_sha256=old)
-    return _outcome(paths, "depth", sha12, rec, patch)
+    out = _outcome(paths, "depth", sha12, rec, patch)
+    if cleared is None:
+        return out
+    watch = _outcome(paths, "watch", sha12, rec, cleared)  # what binds the watch file's hash goes with it
+    return out._replace(status=out.status if out.status != "written" else watch.status,
+                        invalidated=out.invalidated + watch.invalidated,
+                        report_error=out.report_error or watch.report_error)
 
 
 # --- lidar-mount ----------------------------------------------------------------------------------------------------
@@ -737,13 +771,11 @@ def _stand_owner(paths: Paths) -> dict:
     return {"gyro_hz": imu.gyro_hz, "accel_hz": imu.accel_hz, "camera": camera, "colour": bool(camera.color_enabled)}
 
 
-def _stand_take(level_tol_deg: float):
-    return lambda owner: _stand_samples(owner, level_tol_deg)
-
-
-def _stand_samples(owner, level_tol_deg: float) -> dict:
-    """The newest ``imu_stand.SPAN_S`` that is a stand, looked for up to ``STAND_WAIT_S``: samples through the
-    operating run's own IMU face, each stamped on arrival."""
+def _stand_samples(owner, *, source_cfg, watch_cfg) -> dict:
+    """The newest ``imu_stand.SPAN_S`` that is a stand and over which the watch holds, looked for up to
+    ``STAND_WAIT_S``: samples through the operating run's own IMU face, each stamped on arrival. A stand on which the
+    watch stopped (a sample came later than the bound) is looked past, from its end on; the last such stand is taken,
+    with its warning, when no time is left for another."""
     from d435i_owner import FIRST_SAMPLE_S
 
     owner.wait_first(FIRST_SAMPLE_S)
@@ -760,22 +792,31 @@ def _stand_samples(owner, level_tol_deg: float) -> dict:
     face.start(on_sample, on_lost=lost.append)
     try:
         print(f"차를 평평한 바닥에 가만히 세워 두세요 (약 {imu_stand.SPAN_S:.0f} 초)", flush=True)
-        end, why = time.monotonic() + STAND_WAIT_S, "no samples"
+        end, why, begin, taken = time.monotonic() + STAND_WAIT_S, "no samples", 0, None
         while True:
             time.sleep(STAND_POLL_S)
             if lost:
                 raise CalibrationRefused("device_lost", str(lost[0]))
-            accel = imu_stand.window(rows["a"][:], imu_stand.SPAN_S)
+            accel = imu_stand.window(rows["a"][begin:], imu_stand.SPAN_S)
             if accel:
                 gyro = [r for r in rows["g"][:] if accel[0][0] <= r[0] <= accel[-1][0]]
                 try:
-                    imu_stand.still_level(accel, gyro, accel_hz=hz, level_tol_deg=level_tol_deg,
-                                          span_s=imu_stand.SPAN_S)
-                    break
+                    level, _drift = imu_stand.still_level(accel, gyro, accel_hz=hz, span_s=imu_stand.SPAN_S,
+                                                          level_tol_deg=watch_cfg.level_tol_deg)
                 except CalibrationRefused as e:
                     why = str(e)
+                else:
+                    taken = accel, gyro
+                    stop = imu_stand.why_stopped(accel, level, source_cfg=source_cfg, watch_cfg=watch_cfg)
+                    if stop is None or end - time.monotonic() < imu_stand.SPAN_S:
+                        break  # it held, or no time for another stand
+                    begin = len(rows["a"])
+                    print(f"표본이 고르게 오지 않아 한 번 더 봅니다 ({stop})", flush=True)
             if time.monotonic() >= end:
-                raise CalibrationRefused("no_stand", f"in {STAND_WAIT_S:.0f} s: {why}")
+                if taken is None:
+                    raise CalibrationRefused("no_stand", f"in {STAND_WAIT_S:.0f} s: {why}")
+                break
+        accel, gyro = taken
     finally:
         face.stop()
     return {"accel": accel, "gyro": gyro, "head": list(owner.accel_head), "open_ns": owner.motion_open_ns,
@@ -876,7 +917,7 @@ def _invalidate(paths: Paths, serial) -> int:
     finally:
         lock.release()
     if code == 0:
-        print("the mount record is cleared: remount, then camera-mount and imu-level")
+        print("the mount record is cleared: remount, then camera-mount and imu-level (or imu-stand alone)")
     return code
 
 
@@ -890,7 +931,8 @@ def _check_report(paths: Paths, t: dict) -> int:
 
 
 def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
-    """Exit 0 written (check: matches), 1 check differs, 2 refused (nothing written), 3 check unknown, 4 written but
+    """Exit 0 written (check: matches), 1 check differs, 2 refused (nothing written; ``half_written`` names the one
+    of imu-stand's two files that was), 3 check unknown, 4 written but
     the folder sync failed, 5 written but what it voids could not be worked out."""
     a = _parser().parse_args(argv)
     paths = paths or default_paths(a.records)
@@ -924,8 +966,9 @@ def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
                                                                      deck_level_deg=a.deck_level_deg,
                                                                      window=t["window"])))
         if a.cmd == "imu-stand":
-            tol = imu_config_from(_read(paths.watch)).level_tol_deg
-            return _take(paths, rs, takes=_stand_take(tol), owner_kw=_stand_owner(paths),
+            cfgs = {"source_cfg": imu_source_config_from(_read(paths.imu)),
+                    "watch_cfg": imu_config_from(_read(paths.watch))}
+            return _take(paths, rs, takes=lambda o: _stand_samples(o, **cfgs), owner_kw=_stand_owner(paths),
                          then=lambda t: _print_outcome(run_imu_stand(paths, **t)))
         depth_take = _depth_take(3, fps)
         return _take(paths, rs, takes=lambda o: {"accel": o.stationary_samples("accel", 300, timeout_s=3.5),
@@ -937,8 +980,8 @@ def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
         return 3 if a.cmd == "check" else 2
 
 
-__all__ = ["Paths", "Outcome", "CheckOutcome", "TrialArg", "default_paths", "run_camera_mount", "run_imu_level", "run_imu_stand",
-           "run_invalidate_mount", "run_lidar_mount", "run_wheel_radius", "run_check", "main"]
+__all__ = ["Paths", "Outcome", "CheckOutcome", "TrialArg", "default_paths", "run_camera_mount", "run_imu_level",
+           "run_imu_stand", "run_invalidate_mount", "run_lidar_mount", "run_wheel_radius", "run_check", "main"]
 
 
 if __name__ == "__main__":

@@ -100,6 +100,40 @@ def test_the_harmless_delay_is_the_time_one_wheel_needs_to_lean_the_truck():
         st.harmless_delay_s(0.0, base_m=0.53, extra_deg=2.0)
 
 
+@pytest.mark.parametrize("speed", [0.06, 0.15])
+def test_the_harmless_delay_holds_for_every_edge_that_trips_the_watch(speed):
+    """One wheel over an edge, walked: from the smallest that leans the truck to the limit to one a whole wheel radius
+    high (no wheel climbs that). The first contact's slope is over the constant, but there the truck is level."""
+    r, base, limit = 0.127, 0.53, WATCH.limit_deg
+    d, dt = st.harmless_delay_s(speed, base_m=base, extra_deg=2.0), 1e-3
+    least = base * math.sin(math.radians(limit))
+    assert least > r / 2  # an edge half the radius high never trips it
+    for h in np.linspace(least * 1.001, r * 0.999, 40):
+        x = np.arange(-math.sqrt(r * r - (r - h) ** 2), 0.3, speed * dt)
+        z = np.where(x < 0, np.sqrt(np.maximum(r * r - x * x, 0.0)) - (r - h), h)
+        lean = np.degrees(np.arcsin(z / base))
+        k, late = int(np.argmax(lean > limit)), round(d / dt)
+        assert (lean[k + late:] - lean[k:-late]).max() < 2.0  # wherever past the limit the watch would have stopped it
+
+
+@pytest.mark.parametrize("speed", [0.06, 0.15])
+def test_a_wheel_dropping_off_an_edge_is_down_before_the_hold_ends(speed):
+    r, least = 0.127, 0.53 * math.sin(math.radians(WATCH.limit_deg))
+    at = [math.sqrt(r * r - (r - drop) ** 2) for drop in (least, r)]  # the axle past the edge it rolls over
+    assert (at[1] - at[0]) / speed < WATCH.hold_s  # so a delay changes nothing there
+
+
+def test_the_watch_is_asked_apart_from_the_result():
+    accel, _g, _s = rows(TRUCK)
+    part = st.window(accel)
+    level, _ = st.still_level(part, [], accel_hz=200.0, level_tol_deg=5.0)
+    assert st.why_stopped(part, level, source_cfg=SOURCE, watch_cfg=WATCH) is None
+    late = list(part)
+    late[1500] = (late[1500][0] + 60_000_000, *late[1500][1:])
+    late[1501:] = [(max(x[0], late[1500][0]), *x[1:]) for x in late[1501:]]
+    assert st.why_stopped(late, level, source_cfg=SOURCE, watch_cfg=WATCH) == "clock_mismatch"
+
+
 def test_a_faster_truck_is_told_that_the_bound_is_too_slow():
     assert "bound_over_harmless" in dict(of(TRUCK, speed_mps=0.5).warnings)
     assert "bound_over_harmless" not in dict(of(TRUCK).warnings)

@@ -39,8 +39,10 @@ DELAY_BOUND_S = 0.040
 BLOCK_S = 1.0             # the stand's one-second means: their spread says whether it stood
 TURN_MAX_RAD_S = 0.02     # a one-second mean rate this far from the stand's own mean: the truck was turning
 FRESH_STEP_S = 0.0125     # a device-time step over 2.5 accel periods among the first samples: the ones before it may be old
-# a wheel climbing an edge half its radius high rises tan(60 deg) times as fast as the truck rolls -- and slower
-# after that; a higher edge stops this truck
+# how fast a wheel rises while it climbs an edge, over the truck's speed, from the moment the lean passes the watch's
+# 8 deg on. The axle climbs steepest at the first contact and ever slower after it: 8 deg over the 0.53 m track is a
+# rise of 74 mm, and there the slope is at most 1.40 even for an edge as high as the wheel's radius (0.127 m), which
+# no wheel climbs. sqrt(3) is over that (tests/unit/station/test_imu_stand.py walks every such edge)
 CLIMB_SLOPE = math.sqrt(3.0)
 CLOCK_DRIFT = 1e-4        # device clock against the host's (imu_source's 100 ppm; -85 to -99 ppm measured)
 BASIS_DOC = "docs/validation/2026-12-22-imu-standing-tilt.md"
@@ -68,8 +70,9 @@ class StandResult:
 
 
 def harmless_delay_s(speed_mps: float, *, base_m: float, extra_deg: float) -> float:
-    """The delay in which a truck at ``speed_mps`` leans at most ``extra_deg`` further: one wheel climbing an edge
-    rises ``CLIMB_SLOPE`` x speed, over the shorter of the track and the wheelbase (``base_m``)."""
+    """The delay in which a truck at ``speed_mps``, past the watch's limit, leans at most ``extra_deg`` further: one
+    wheel climbing an edge rises ``CLIMB_SLOPE`` x speed, over the shorter of the track and the wheelbase (``base_m``).
+    A wheel dropping off an edge is not what this bounds: its lean is over before the watch's hold is."""
     if not speed_mps > 0 or not base_m > 0 or not extra_deg > 0:
         raise ValueError("speed_mps, base_m and extra_deg must be > 0")
     return math.radians(extra_deg) * base_m / (CLIMB_SLOPE * speed_mps)
@@ -175,6 +178,11 @@ def _run_source(rows, source_cfg, bound_s: float, watch_cfg) -> tuple:
     return (diag["max_ns"] or 0) / 1e9, src.stopped or why or unarmed
 
 
+def why_stopped(accel, level: LevelResult, *, source_cfg, watch_cfg, bound_s: float = DELAY_BOUND_S) -> str | None:
+    """Why the watch, or the source under it, would have stopped over this stand; None: it held."""
+    return _run_source(accel, source_cfg, bound_s, replace(watch_cfg, level_ref=level.ref))[1]
+
+
 def stand(accel, gyro, *, head, open_ns, accel_hz: float, source_cfg, watch_cfg, base_from_optical, mount: str,
           speed_mps: float, base_m: float, bound_s: float = DELAY_BOUND_S, span_s: float = SPAN_S) -> StandResult:
     """One stand's result. ``base_from_optical``: the 3 x 3 rotation of the camera mount named by ``mount``;
@@ -217,4 +225,4 @@ def nominal_rotation(tilt_down_rad: float) -> np.ndarray:
 
 
 __all__ = ["BASIS_DOC", "DELAY_BOUND_S", "SPAN_S", "StandResult", "delay_upper_s", "device_s", "harmless_delay_s",
-           "nominal_rotation", "stand", "still_level", "window"]
+           "nominal_rotation", "stand", "still_level", "why_stopped", "window"]
