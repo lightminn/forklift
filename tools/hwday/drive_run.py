@@ -259,14 +259,13 @@ class Drive:
                 self.aim_ok = now
             elif now - self.aim_ok > 0.5:
                 raise Off(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
-        sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
-        cut = want > 0.0 and self.started and self.cmd > 0.0 and not sends
         for w, x in enumerate(c.travel()):
-            if not (cut and self.zero is not None):  # 0 sent at both ends of this time: nothing was driven in it
-                self.blind[w] += self.cmd * (now - self.sent_at)
+            self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
                 self.rolled += abs(x - self.moved[w]) / 2.0
                 self.moved[w], self.blind[w] = x, 0.0
+        sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
+        cut = want > 0.0 and self.started and self.cmd > 0.0 and not sends
         zero, self.zero = self.zero, (c.state_at if self.zero is None else self.zero) if cut else None
         if cut and zero not in (None, c.state_at):  # two states on end: one alone is over by the time it is read
             self.zero = None
