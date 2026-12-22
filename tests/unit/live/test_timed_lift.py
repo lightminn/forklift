@@ -435,6 +435,52 @@ def test_a_wait_whose_frame_never_went_out_excuses_no_end_of_the_boards(wait_s):
     assert t.short and b.presses - before == t._drive["max"]  # noqa: SLF001
 
 
+def test_a_press_a_hold_overtook_begins_afresh_and_the_boards_end_is_counted():
+    """Codex 2026-12-23 r3 P1: the first frame never turned the motor on, holds went on for 0.24 s, and the press
+    resumed at full duty with its end excused."""
+    b = Board(cut_after_s=0.1)
+    t = TimedLift(LiftTimedTable(up_mps=0.02, down_mps=0.03, top_m=0.28, start_delay_s=0.1, up_duty=0.6, down_duty=0.6))
+    t.observe(b.state(), loaded=False)
+    t.floor()
+    move(t, b, 0.10)
+    before, holds, lose, last, starts = b.presses, 0, True, None, []
+    for _ in range(20000):
+        frame = t.step(0.0, b.state(), -1)
+        if holds:
+            holds, frame = holds - 1, None
+            t.let_go()
+        starts += [frame[1]] if frame and not last else []
+        last = frame
+        t.wrote(frame is not None)
+        if frame and lose:
+            lose, holds, frame = False, 24, None  # overtaken on its way by the holds that follow
+        t.observe(b.tick(frame), loaded=False)
+        lose = lose or b.stopped
+        if t.done(0.0, -1):
+            break
+    assert t.short and b.presses - before == t._drive["max"]  # noqa: SLF001
+    assert starts and max(starts) < 0.4
+
+
+@pytest.mark.parametrize("wait", (2, 10))
+def test_a_motor_that_never_turns_ends_by_the_time_whatever_the_waits(wait):
+    """Codex 2026-12-23 r3 P2: 20 ms of wait every 400 ms and no H at all: 38 s asked for of the 10.7 allowed."""
+    b = Board()
+    t = lift(b)
+    b.h = 0.10
+    t.stands_at(0.10)
+    for i in range(20000):
+        frame = t.step(0.0, b.state(), -1)
+        if i % 40 >= 40 - wait:
+            t.let_go()
+            frame = None
+        t.wrote(frame is not None)
+        t.observe(b.tick(None), loaded=False)
+        if t.done(0.0, -1):
+            break
+    assert t.short and i * 0.01 < t.limit_s() * 40 / (40 - wait)
+
+
 def test_a_press_already_out_when_the_wait_came_ends_at_the_goal_without_another():
     """Codex 2026-12-23 r2 P2: sent, held before a STATE showed the motor on, and the late motion reached the goal."""
     b = Board(delay_s=0.0)

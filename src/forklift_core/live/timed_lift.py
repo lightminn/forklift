@@ -106,7 +106,7 @@ class TimedLift:
         if d is not None and d["phase"] == "press":
             if press:
                 d["sent"] = True
-            elif d["sent"]:
+            elif d["sent"] and (d["ran"] or d["cut_us"] is None):  # not run yet: the first hold is what may overtake it
                 d["cut_us"] = d["at_us"]
 
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
@@ -196,11 +196,13 @@ class TimedLift:
                 # the board ended it, or a hold of the loop's that went out just before: that one is not counted
                 ours = not on and d["cut_us"] is not None and now - d["cut_us"] <= RELEASE_US
                 d.update(phase="release", since_us=now, presses=d["presses"] - ours, cut_us=None)
+            elif not d["ran"] and not on and d["cut_us"] is not None and now - d["cut_us"] >= RELEASE_US:
+                d.update(phase="release", since_us=d["cut_us"], presses=d["presses"] - 1)  # the hold overtook it
             d["ran"] = d["ran"] or on
         if d["phase"] in ("release", "off"):
             if on:
                 d["since_us"] = now
-            elif d["phase"] == "off":
+            elif d["phase"] == "off" or self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d["ended"] = True
             elif d["presses"] >= d["max"] or d["spent_us"] >= d["cap_us"]:
                 d["ended"], self.short = True, True
@@ -235,8 +237,8 @@ class TimedLift:
                 d["since_us"] = now - RELEASE_US  # nothing was running: the first press needs no gap
         if d["ended"] or d["phase"] == "off":
             return None
-        if d["phase"] == "press" and not d["ran"] and d["cut_us"] is not None and now - d["cut_us"] >= RELEASE_US:
-            d.update(phase="release", since_us=d["cut_us"], presses=d["presses"] - 1)  # the hold overtook it
+        if d["phase"] == "press" and not d["ran"] and d["cut_us"] is not None:
+            return None  # a hold followed it before the motor was seen on: it shows itself, or begins afresh
         if d["phase"] == "release":
             if int(state.duty_e4[H_CHANNEL]) != 0 or now - d["since_us"] < RELEASE_US:
                 return None
