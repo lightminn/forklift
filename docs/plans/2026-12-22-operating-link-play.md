@@ -83,25 +83,41 @@ key. Three places refuse or misread a table today (Codex r2): `real_autonomy` wa
 - `turn_bound` is given a motor angle by the bridge and a wheel angle by `odom_history`: the table is applied once.
 
 **3a. Standing until the motor is there.** Not a new stage: the standing steer the loop already has for a leg's start
-(`_cusp_presteer_judge` / `_backoff_steer`, docs/plans/2026-12-19-cusp-presteer.md) does what this needs -- the stop
-confirmed, the wait's watch handed over, zero-wheel DRIVEs toward the target with the lift held, the stand told to the
-stall monitor before `follow()` (`note_stand`), the target following the tracker, a warning and the drive after its limit,
-once per leg. So nothing of a stall is taken back afterwards. With the table given it is on by itself, whatever
-`--cusp-presteer` says; without the table nothing changes. What differs with the table:
+(`_cusp_presteer_judge` / `_backoff_steer`, docs/plans/2026-12-19-cusp-presteer.md) confirms the stop, hands the wait's
+watch over, turns with zero-wheel DRIVEs and the lift held, tells the stall monitor before `follow()` (`note_stand`),
+follows the tracker's target, and warns and drives after its limit. With the table given it is on by itself, whatever
+`--cusp-presteer` says; without the table, and for the blocked escape's own stage, nothing changes. With the table:
 
-- **Phases**: `approach` too (the first path's start after a wait at another angle), beside `transport` and `return_home`.
-  Not the insert: there the wheels go straight and a stand between the pocket's sides is judged on PR 4's HIL first.
-- **When it stands**: the motor more than 6 deg from its own target (`motor_target(angle(curvature), q)`), not the wheel's
-  range from the wheel's angle: the side unknown would make every leg stand. Under 6 deg the leg drives, at the creep.
-- **When it is done**: the motor within `creep_threshold_rad` (0.05) of that target.
-- **How long**: until the motor has come no nearer by 0.5 deg for 3 s, at most the stage's 10 s: a snapshot's waits slow
-  the steering to 0.06 rad/s, and 3 s from the start would cut a good swing. Then the warning, and the leg drives.
-- Once per leg, as the stage is: a wait inside a leg keeps the angle it had. A replanned path is a new leg.
+- **One motor error for all of it**: `motor_target(angle(curvature), q) - q`, for beginning and ending alike (the wheel's
+  range is within 2.9 deg of straight while the motor still has 4.2 deg to go; Codex P2-3). A reading no steering has is no
+  error of 0: the refusal as before.
+- **Phases**: `approach` too, beside `transport` and `return_home`. Not the insert, where a standing steer between the
+  pocket's sides is untried.
+- **When it stands**: more than 6 deg off at a valid request while the truck stands -- at a leg's start and at every start
+  again inside it, not once per leg: a correction held back while standing, or a target turned round between `steered` and
+  the first move, was missed (P2-10). Never while it rolls, where every correction would stop the truck, and not before
+  B's or C's first moving DRIVE is proven. After its limit not again until the wheels have rolled.
+- **When it is done**: within `creep_threshold_rad` (0.05), on a tick with a valid request.
+- **How long**: over once the motor itself has turned less than 0.5 deg in the last 3 s of steering DRIVEs written, whatever
+  the target did (P2-7), and at most the stage's 10 s from its install. The warning says which, and how much is left:
+  from one end to the other (45 to 48 deg) at the 0.06 rad/s a snapshot's waits leave, 10 to 14 deg are (P2-8; a HIL case).
+- **After it no more hand-overs**: with the table the watch knows what the DRIVEs asked (2a), so neither `_presteer_after`
+  nor the limit's hand-over is used: over 0.57 deg short and a snapshot wait now and then, they sent zero-wheel frames
+  for good (P2-1, P2-2; the first left open on 2026-12-19 because the option was off).
+- **The approach's own no-progress clocks** (60 s for 5 cm, the tracking time limit) do not count the stand (P2-6). The
+  run's and the sensors' limits do.
+- **What is driven after it**: the wheels' start, 0.09 m/s until both turn, then the creep, not 0.015 from the first tick
+  (P2-4; its 0.09 has its own reasons, docs/validation/2026-12-22-low-speed-start/README.md).
+- **Not solved, counted on PR 4's HIL** (P2-9): a correction taken once the wheels roll, or an S curve, turns the target
+  over 6 deg mid-leg, and the truck creeps on with the old steering: the time over 6 deg, the way rolled in it and rolled
+  the wrong way, and the forks' side error at the insert.
 
 **3b. The push, sent.** Once a cycle, after every `_redrive`, on `RealDrive.steering_rad` alone; wheel speeds and
 curvature keep the unpushed angle, and the sent and the slewed angle are kept apart. No new push on the `hand` frame, a
 steering hold, an invalid reading or while the axis watch is handed over: the watch trips at 1.15 deg (P1-3). A hold keeps
-an angle past 30 deg as it is; the +-30 deg cut is for new targets. The axis watch and its limit do not change.
+an angle past 30 deg as it is; the +-30 deg cut is for new targets. The axis watch and its limit do not change. **The permit is asked with the push in it** (Codex
+on 3a, P1-1): the addition is worked out before the permission without keeping it, `steer_reach()` takes the angle that
+will be sent, and it is kept once, as the DRIVE goes: up to 4 deg are left on the first moving tick (20 deg/s back).
 
 **4. HIL.** The MCU model with its `--steer-link`, friction with and without, the table 15 % weak and strong and 1 deg off.
 The scans and the forks'
@@ -136,6 +152,9 @@ console's session has the bridge's fix; the core gets its own test and change.
 - Codex, adversarial (2026-12-22): four P1 and the P2s above, all taken except one half of P1-4: `finalize` was read as
   keeping the speed when the curvature is unknown, but it returns 0 (`kinematics.py`, the `k is None` branch). The table's
   numbers, the name clash and the 26 and 39 mm were worked out again here before they were taken (the worst from the middle is 31).
+- Codex on 3a's design (2026-12-22): using the leg start's stage is agreed; changing only its error was not enough. One P1
+  (for 3b) and ten P2, all taken above, P2-9 as something to count. P2-5 was the wheels' start's own, fixed in #1088: a
+  tracker's residual 1e-17 m/s at a leg's end was raised to 0.09 m/s of the old leg's way.
 - Codex r2 (2026-12-22): PR 1 may start, with `contact_known` settled as above; three P1 and two P2 for PRs 2a, 2b, 3a and 4,
   written into them. It agreed on `finalize`.
 - Codex on PR 1's code, r1 (2026-12-22): two P2, both taken (`wheel_range`; the change to the shared step taken back), one
