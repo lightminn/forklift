@@ -64,12 +64,13 @@ def _outline(v) -> list | None:
 
 def _look(v) -> dict | None:
     """The client's last standing look, for the page's words: ``status`` (the look's own), ``reason``, ``place_id`` (the
-    shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there)."""
+    shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there);
+    ``corrected_m``: how far the whole map put the truck from where it was drawn."""
     if not isinstance(v, dict) or not isinstance(v.get("status"), str):
         return None
     text = {k: v[k] if isinstance(v.get(k), str) else None for k in ("reason", "place_id")}
     return {"status": v["status"], **text, "held_shown": v.get("held_shown") is True,
-            "moved_m": float(v["moved_m"]) if _finite(v.get("moved_m")) else None}
+            **{k: float(v[k]) if _finite(v.get(k)) else None for k in ("moved_m", "corrected_m")}}
 
 
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,

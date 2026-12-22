@@ -765,3 +765,12 @@ test("a goal's drag dropped by the mode leaves the spot picked before it, or non
     assert.equal(els["goto-mark-args"].textContent, "");
   });
 });
+
+test("a place the whole map corrected is said, standing and on the way", () => {
+  const loc = { ...LOC, candidates: [], look: { status: "accepted", place_id: null, held_shown: false, moved_m: null, corrected_m: 0.8 } };
+  assert.ok(gotoCard(view({ localize: loc }), {}).lines.includes("위치를 80 cm 고쳤습니다"));
+  const way = view({ localize: loc, goal: goal({ handed: true }), snap: snap(), status: { phase: "driving", remaining_m: 1 } });
+  assert.ok(gotoCard(way, { sent: "g1" }).lines.includes("위치를 80 cm 고쳤습니다"));
+  const not = { ...loc, look: { ...loc.look, corrected_m: null } };
+  assert.ok(!gotoCard(view({ localize: not }), {}).lines.some((l) => l.includes("고쳤습니다")));
+});

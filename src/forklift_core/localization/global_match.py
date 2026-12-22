@@ -128,25 +128,40 @@ def _check_grid(grid: Grid) -> None:
         raise ValueError("the global matcher takes grids with an unrotated origin")
 
 
-def likelihood_field(grid: Grid, sigma_m: float) -> np.ndarray:
-    from scipy.ndimage import distance_transform_edt  # noqa: PLC0415
+def _wall_distance(occ: np.ndarray, res: float, reach_m: float) -> np.ndarray:
+    """Metres from each cell to the nearest occupied one. Without scipy (the Jetson) by shifts of the grid, inf past
+    ``reach_m``: what the callers ask of a distance ends there."""
+    try:
+        from scipy.ndimage import distance_transform_edt  # noqa: PLC0415
+    except ImportError:
+        k = int(math.ceil(reach_m / res))
+        h, w = occ.shape
+        out = np.full(occ.shape, np.inf)
+        for dr in range(-min(k, h - 1), min(k, h - 1) + 1):
+            for dc in range(-min(k, w - 1), min(k, w - 1) + 1):
+                d = math.hypot(dr, dc)
+                if d <= k:
+                    at = out[max(0, dr):h + min(0, dr), max(0, dc):w + min(0, dc)]
+                    at[occ[max(0, -dr):h - max(0, dr), max(0, -dc):w - max(0, dc)] & (at > d)] = d
+        return out * res
+    return distance_transform_edt(~occ) * res
 
+
+def likelihood_field(grid: Grid, sigma_m: float) -> np.ndarray:
     occ = grid.occupied()
     if not occ.any():
         return np.zeros(occ.shape)
-    d = distance_transform_edt(~occ) * grid.resolution_m
+    d = _wall_distance(occ, grid.resolution_m, 6.0 * sigma_m)
     return np.exp(-(d * d) / (2.0 * sigma_m * sigma_m))
 
 
 def candidate_cells(grid: Grid, clearance_m: float) -> np.ndarray:
     """Free cells (survey value 0) at least ``clearance_m`` from every occupied cell: where the laser may stand."""
-    from scipy.ndimage import distance_transform_edt  # noqa: PLC0415
-
     occ = grid.occupied()
     free = grid.data == 0
     if not occ.any():
         return free
-    d = distance_transform_edt(~occ) * grid.resolution_m
+    d = _wall_distance(occ, grid.resolution_m, clearance_m)
     return free & (d >= clearance_m)
 
 

@@ -1,0 +1,6 @@
+# How the goto client looks for the truck where it stands (tools/goto_drive.py; docs/plans/2026-12-23-goto-scan-first.md).
+# Read when a drive session opens. The whole map is asked before each goal's first plan and where others moved the
+# truck: over 10 s on the Jetson, widen the step or take fewer scans (tools/hwday/goto_search_time.py times both).
+schema: goto_look/1
+scans: 3              # standing scans a look takes (1-10)
+map_yaw_step_deg: 1.0 # the whole map's search: between the headings tried (0.5-5)
