@@ -45,7 +45,10 @@ PROMISE_M, PROMISE_RAD = 0.15, math.radians(8.0)  # the promise itself: a truck 
 LOST_M = 3.0  # plan D1: no accepted look over this much path hands the truck back
 LOOK_STAND_S = 0.5  # standing this long (three new states) before a look's scans count
 STATUS_EVERY_S = 0.5
-STEER_DRIVE_RAD = math.radians(3.0)  # Codex BC r2 P2-5: the motor this far from the angle sent -- no speed
+STEER_DRIVE_RAD = math.radians(3.0)  # Codex BC r2 P2-5: a leg stopped for its steering goes on within this
+# and stops for it beyond this: rolling, the truck's motor comes to its angle (steer_push.py), standing it may not, so
+# standing up at 3 deg only kept it off (a stop and a start every 0.5 s on a straight in the model)
+STEER_STOP_RAD = math.radians(6.0)
 STATE_LOST_S = 10.0  # Codex BC r2 P2-6: no new state this long ends the goal (the tour driver's own stale limit)
 STATE_STALE_S = 0.25  # Codex BC r1 P1-6: no new state this long -- zero, never the last command on a fresh tick
 STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle within this of the one sent is settled
@@ -115,11 +118,11 @@ def backing_refused_unseen(events) -> bool:
 class SteerSettle:
     """A leg's steering before any speed (plan D3): the measured motor angle within 1 deg of the one sent, judged only
     on commands that ask to move -- the tour driver's standing commands (a new leg's first, its old curvature; Codex
-    E r4 P2-3) settle nothing -- then held within 3 deg while driving; a change of direction settles again. A motor
-    that moves no further (``as_is``) settles where it stands and drives on from there."""
+    E r4 P2-3) settle nothing -- then stopped beyond 6 deg until back within 3; a change of direction settles again. A
+    motor that comes no nearer standing (``as_is``) goes from where it stands."""
 
     def __init__(self) -> None:
-        self.settled, self.sign = False, 0
+        self.settled, self.sign, self.going = False, 0, False
 
     def allow(self, intent: float, off: float, as_is: bool = False) -> bool:
         """Whether the speed may go out: ``intent`` the driver's asked speed (signed), ``off`` the motor's distance
@@ -127,9 +130,10 @@ class SteerSettle:
         if intent != 0.0:
             sign = 1 if intent > 0 else -1
             if sign != self.sign:
-                self.sign, self.settled = sign, False
+                self.sign, self.settled, self.going = sign, False, False
             self.settled = self.settled or as_is or off <= STEER_REACHED_RAD
-        return self.settled and (as_is or off <= STEER_DRIVE_RAD)
+        self.going = self.settled and (as_is or off <= (STEER_STOP_RAD if self.going else STEER_DRIVE_RAD))
+        return self.going
 
 
 class Belief:
@@ -248,7 +252,7 @@ class GotoClient:
         # the motor angle last wanted (plan D3: settled when the measured one is there); what is sent goes past it by
         # ``push``'s addition, never judged against
         self.q_sent: float | None = None
-        self.push = SteerPush()
+        self.push, self.going = SteerPush(), False  # going: the last command asked for speed
         self.snapped = {}  # goal_id -> the snap sent
         self.status_task = None  # the last progress report (sent off the leg loop, Codex BC r1 P2-15)
         self.save = None  # main's report writer
@@ -624,8 +628,10 @@ class GotoClient:
         q = self.steer.motor_for(k_wheel)
         self.q_sent = q
         now = s.get("steering_rad")
+        if s.get("armed") is False:
+            self.push.restart()  # nothing sent moves the motor
         q = self.push.step(time.monotonic(), q, float(sum(now) / len(now)) if now else None,
-                           abs(s.get("rear_axle_speed_mps") or 0.0) > 0.02)
+                           self.going or abs(s.get("rear_axle_speed_mps") or 0.0) > 0.02)
         km = self.vehicle.steering.curvature(max(-most, min(most, q)))
         lim = float((self.state().get("limits") or {}).get("curvature_inv_m") or 1.0)
         return max(-1.0, min(1.0, (km or 0.0) / lim))
@@ -720,7 +726,7 @@ class GotoClient:
             seq_seen, seq_at = None, time.monotonic()
             held, passing = None, self.G.GoalPass(target, has_heading)
             self.q_sent, sent, settle = None, None, SteerSettle()  # this leg's steering settles on its own target
-            self.push, tolerance, as_was = SteerPush(), driver.steer_tolerance, False
+            self.push, self.going, tolerance, short = SteerPush(), False, driver.steer_tolerance, False
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
@@ -745,14 +751,14 @@ class GotoClient:
                 # -- the tracker works the difference off as it drives (its pose is the belief's, off the encoders)
                 as_is = self.push.as_is
                 driver.steer_tolerance = math.inf if as_is else tolerance
-                if as_is and not as_was:
-                    q = s["steering_rad"]
+                q = s.get("steering_rad")
+                if as_is and q and not short:
+                    short = True
                     self.report["goto"]["warnings"].append({
                         "warning": "steer_short", "t": time.time(), "goal_id": gid, "leg": len(rec["legs"]),
                         "wanted_deg": round(math.degrees(self.q_sent), 2),
                         "stood_deg": round(math.degrees(sum(q) / len(q)), 2),
                         "push_deg": round(math.degrees(self.push.push), 2)})
-                as_was = as_is
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done
@@ -797,13 +803,14 @@ class GotoClient:
                     held = {"intent": round(intent, 3), "kappa": round(kr * self.track_k, 3), "sent": round(sr, 3),
                             "turn_cap_mps": None if cap is None else round(cap, 3), "steer_off_rad": round(off, 4),
                             "steer_settled": settle.settled, "steer_push_rad": round(self.push.push, 4),
-                            "steer_as_is": self.push.as_is}  # why a leg stood, read from its record
+                            "steer_short": short}  # why a leg stood, read from its record
+                    self.going = sr != 0.0
                     await p.teleop(sr, mr, True)
                 if time.monotonic() - last_status >= STATUS_EVERY_S and bp is not None:
                     last_status = time.monotonic()
                     rem = math.hypot(bp[0] - target[0], bp[1] - target[1])
                     q = s.get("steering_rad")
-                    warn = ("steer_short" if self.push.as_is else "steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
+                    warn = ("steer_short" if short else "steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
                     self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn)
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
                                 "events": driver.events[-6:], "last_command": held,
