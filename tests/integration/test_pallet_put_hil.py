@@ -121,7 +121,7 @@ def test_the_loaded_truck_drives_to_the_drop_place_on_the_loaded_outline(run, tm
     print(a["page"]["out"], a["truth"], json.dumps(a["timing"]))
     assert a["page"]["code"] == 0 and "놓을 자리에 도착" in a["page"]["out"], a["page"]["out"]
     goal = [e for e in a["goto_events"] if e["event"] == "goal"][0]
-    assert goal["outline"] == pytest.approx([1.376, 0.17, 0.36], abs=0.005) and goal["avoid"] == []
+    assert goal["outline"] == pytest.approx([1.40, 0.17, 0.36], abs=0.005) and goal["avoid"] == []
     x, y, yaw = a["truth"]
     assert math.hypot(x - (4.0 - 1.015), y) < 0.25 and abs(yaw) < math.radians(15)
     said = [json.loads(line) for f in (base / "logs").glob("*_pallet_put_*.jsonl") for line in f.read_text().splitlines() if '"place"' in line]

@@ -29,12 +29,16 @@ def test_the_loaded_outline_is_the_shallowest_pallet_past_the_tips_and_no_wider_
     sh = pp.shape(SimpleNamespace(setup=SETUP))
     front, rear, half = pp.outline(sh)
     assert (rear, half) == (0.17, 0.36)
-    # as shallow as raise_forks lifts it, turned until 15 mm are left beside the blades
-    for deg in range(-7, 8):
-        w = math.radians(deg)
-        corners = [(1.29 - 0.235 + x * math.cos(w) - y * math.sin(w), x * math.sin(w) + y * math.cos(w)) for x in (0.0, 0.295) for y in (-0.2275, 0.2275)]
-        assert max(x for x, _ in corners) <= front and max(abs(y) for _, y in corners) + sh.side_room < half
-    assert front == pytest.approx(1.376, abs=0.005)
+    ahead, aside, corners = [], [], [(x, y) for x in (0.0, 0.295) for y in (-0.2275, 0.2275)]
+    for deep in (0.235, 0.255, 0.275):  # raise_forks lifts it from the first on
+        for deg in range(-16, 17):
+            for mm in range(-30, 31, 2):  # the tips off the pockets' middle
+                w, y = math.radians(deg), mm / 1000
+                at = (deep - 1.29 * math.cos(w), y - 1.29 * math.sin(w), w)
+                if sh.room(at) >= 0.015:  # the watch on the way in lets it stand so
+                    ahead += [(cx - at[0]) * math.cos(w) + (cy - at[1]) * math.sin(w) for cx, cy in corners]
+                    aside += [abs((cy - at[1]) * math.cos(w) - (cx - at[0]) * math.sin(w)) for cx, cy in corners]
+    assert front - 0.02 < max(ahead) <= front and max(aside) < half
 
 
 # ---------------------------------------------------------------- the drive over the map

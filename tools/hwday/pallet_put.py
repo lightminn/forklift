@@ -50,11 +50,12 @@ def shape(a):
 
 def outline(sh):
     """[front, rear, half width] (m, from the rear axle) of the truck with the pallet up: the deck as shallow on the blades
-    as raise_forks lets it up, and as skew as its pockets let them stand in it. To the sides it stays inside the truck's own;
-    what lies on it is taken to stay on the deck."""
-    deep = sh.insert - pg.IN_M
-    skew = math.atan2(sh.side_room - ASIDE_M, deep)
-    return [round(sh.axle_tip - deep + sh.depth * math.cos(skew) + sh.width / 2 * math.sin(skew), 3), REAR_M, HALF_M]
+    as raise_forks lets it up, and as skew as its pockets let them stand in it: as far to one side at the face as to the other
+    at the tips. To the sides it stays inside the truck's own; what lies on it is taken to stay on the deck."""
+    deep, aside = sh.insert - pg.IN_M, sh.side_room - ASIDE_M
+    skew = math.atan2(2 * aside, deep)
+    front = sh.axle_tip + (sh.depth - deep) * math.cos(skew) + (sh.width / 2 - aside) * math.sin(skew)
+    return [math.ceil(front * 100) / 100, REAR_M, HALF_M]
 
 
 def standing(at, sh):
