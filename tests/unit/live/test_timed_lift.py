@@ -341,6 +341,12 @@ def test_a_current_not_measured_holds_nothing(lost):
     assert not t.done(0.0, -1) and b.h < 0.18
 
 
+def written(t, b, frame):
+    """The frame of the tick goes out whole, as the loop tells it."""
+    t.wrote(frame is not None)
+    return b.tick(frame)
+
+
 def chop(t, b, goal, on, off, *, let_go=True, ticks=20000):
     """The loop holds ``off`` ticks after every ``on`` ticks of asking (a wait of its own)."""
     way, frame, i = 1 if goal > t.height_m else -1, None, 0
@@ -351,7 +357,7 @@ def chop(t, b, goal, on, off, *, let_go=True, ticks=20000):
             frame = None
             if let_go:
                 t.let_go()
-        t.observe(b.tick(frame), loaded=False)
+        t.observe(written(t, b, frame), loaded=False)
         i += 1
         if t.done(goal, way):
             return i * 0.01
@@ -386,39 +392,63 @@ def test_presses_cut_too_short_to_move_the_forks_end_by_the_time_the_height_need
     assert t.limit_s() < 6 * need_s
 
 
-def test_a_press_the_board_ends_after_a_wait_it_outlived_is_counted():
-    """Codex 2026-12-23 r1 P1: a press refused at its first byte, sent late, then ended by the board each time."""
+def test_a_press_refused_at_its_first_byte_is_asked_for_afresh_and_its_end_counted():
+    """Codex 2026-12-23 r1 P1, r2 P2: every press refused once, sent the next time, then ended by the board."""
     b = Board(cut_after_s=0.3)
     t = lift(b)
     move(t, b, 0.10)
-    before, asked, frame = b.presses, 0, None
-    for i in range(4000):
-        if i % 2 == 0:
-            frame = t.step(0.0, b.state(), -1)
-            asked = asked + 1 if frame else 0
-            if asked == 1:  # its first byte is refused: a hold goes instead
-                t.let_go()
-                frame = None
-        t.observe(b.tick(frame), loaded=False)
-        if t.done(0.0, -1):
-            break
-    assert t.short and b.presses - before <= t._drive["max"]  # noqa: SLF001
-
-
-def test_a_hold_the_motor_ran_through_does_not_excuse_a_later_end():
-    b = Board(cut_after_s=0.6)
-    t = lift(b)
-    move(t, b, 0.10)
-    before, on = b.presses, 0
-    for i in range(6000):
+    before, last, refused, first = b.presses, None, False, []
+    for _ in range(6000):
         frame = t.step(0.0, b.state(), -1)
-        on = on + 1 if frame else 0
-        if on == 20:
-            t.let_go()  # no frame got out (skip_hold): the last one is still good and the motor runs on
-        t.observe(b.tick(frame), loaded=False)
+        if frame and not last and not refused:  # its first byte is refused: a hold goes instead
+            t.let_go()
+            frame, refused = None, True
+        elif frame:
+            first += [] if last else [frame[1]]
+            refused = False
+        last = frame
+        t.observe(written(t, b, frame), loaded=False)
         if t.done(0.0, -1):
             break
     assert t.short and b.presses - before == t._drive["max"]  # noqa: SLF001
+    assert len(set(first)) == 1 and first[0] == t.press.frame(-1, 0.0)[1]  # the soft start too
+
+
+@pytest.mark.parametrize("wait_s", (0.08, 0.10, 0.20))
+def test_a_wait_whose_frame_never_went_out_excuses_no_end_of_the_boards(wait_s):
+    """Codex 2026-12-23 r2 P1: EAGAIN at the hold, the motor ran on and the board ended the press 150 ms later."""
+    b = Board(cut_after_s=0.25)
+    t = lift(b)
+    move(t, b, 0.10)
+    before, on = b.presses, 0
+    for _ in range(6000):
+        frame = t.step(0.0, b.state(), -1)
+        on = on + 1 if frame else 0
+        if on == round(wait_s * 100):
+            t.let_go()
+            state = b.tick(frame)  # nothing written: the last frame is still good
+        else:
+            state = written(t, b, frame)
+        t.observe(state, loaded=False)
+        if t.done(0.0, -1):
+            break
+    assert t.short and b.presses - before == t._drive["max"]  # noqa: SLF001
+
+
+def test_a_press_already_out_when_the_wait_came_ends_at_the_goal_without_another():
+    """Codex 2026-12-23 r2 P2: sent, held before a STATE showed the motor on, and the late motion reached the goal."""
+    b = Board(delay_s=0.0)
+    t = lift(b)
+    goal, before = 0.02, b.presses
+    frame = t.step(goal, b.state(), 1)
+    t.wrote(True)
+    t.let_go()
+    for _ in range(150):  # the hold is late on its way: the motor runs meanwhile
+        t.observe(b.tick(frame), loaded=False)
+    assert b.h > goal
+    for _ in range(100):
+        t.observe(written(t, b, t.step(goal, b.state(), 1)), loaded=False)
+    assert t.done(goal, 1) and b.presses - before == 1
 
 
 def test_the_wait_before_going_on_takes_nothing_off_the_time_left():

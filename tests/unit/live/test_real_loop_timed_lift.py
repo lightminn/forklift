@@ -163,7 +163,7 @@ def test_a_raise_whose_stand_closes_holds_its_press_too(monkeypatch):
         d["held"] = False
         r.core.state["raise_pick"] = {"open": open_}
         r.loop._timed_lift_frame(r.loop._t(r.now))  # noqa: SLF001
-        assert (d["held"], d["cut_us"] is not None) == (held, held)
+        assert d["held"] == held
 
 
 def test_forks_that_never_rose_are_not_called_lifted(monkeypatch):

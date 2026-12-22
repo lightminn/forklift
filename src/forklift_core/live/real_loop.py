@@ -465,6 +465,7 @@ class RealLoop:
         self._record_own = None  # the claim the restore was judged for
         self._insert_record = None  # this claim's insert record: mission_id, job, state (pending|durable|failed)
         self._frame_mission: dict = {}  # seq -> the mission a loop frame was queued for (Codex round 1 P2-3)
+        self._press_seqs: set = set()  # the booked frames that carry a press of the lift without its encoder
         self._frame_motion: dict = {}  # seq -> (purpose, speed, lift) of a loop frame (PR-b 1 withdraw guard)
         self._closes: dict = {}  # P4b-2b-3: (claim, record id) -> the close under way (job, core id, accepted at)
         self.close_results: list = []  # P4b-2b-3b: every close's answer in order ({recovery_id, reason})
@@ -8692,6 +8693,8 @@ class RealLoop:
                                    or abs(lift - self._measured_lift()) > port.lift_still_m)
         self._book(now_ns, r.seq, speed, float(drive.curvature_inv_m),
                    tuple(float(v) for v in np.asarray(drive.steering_rad)), lift, movable, "drive", steer=steer)
+        if mode in ("raise", "lower"):
+            self._press_seqs.add(int(r.seq) & 0xFFFF)
         permit.drove(now_ns)
         rec.seqs.append(r.seq)
 
@@ -8753,6 +8756,8 @@ class RealLoop:
             self._hold_acq.pop(old, None)
             self._frame_mission.pop(old, None)
             self._frame_motion.pop(old, None)
+            self._press_seqs.discard(old)
+        self._press_seqs.discard(seq)
         queued = {"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
                   "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
                   "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
@@ -9295,6 +9300,8 @@ class RealLoop:
                     if fd_ is not None and not fd_["proven"] and fd_["mission_id"] == self.core.commands.mission_id:
                         fd_["superseded"] = True  # 10b-2: a stop went out before the STATE proof
                 booked = next((f for f in self.book.frames if f.seq == (int(seq) & 0xFFFF)), None)
+                if booked is not None and self.timed_lift is not None:
+                    self.timed_lift.wrote(booked.seq in self._press_seqs)
                 if booked is not None and booked.kind == "drive":
                     self.waiting = None  # a normal DRIVE out: the wait is over
                     self._axis_drive(booked, self.steering_command)

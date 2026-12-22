@@ -97,10 +97,17 @@ class TimedLift:
         if d is None or d["ended"]:
             return
         d["held"] = True
-        if d["phase"] == "press" and d["ran"]:
-            d["cut_us"] = d["at_us"]
-        elif d["phase"] == "press":  # not begun on the board (its first frame refused): asked for afresh, soft start and all
-            d.update(phase="release", since_us=d["at_us"], presses=d["presses"] - 1)
+        if d["phase"] == "press" and not d["sent"]:  # refused at its first byte: asked for afresh, soft start and all
+            d.update(phase="release", presses=d["presses"] - 1)
+
+    def wrote(self, press: bool) -> None:
+        """A drive or a hold went out whole, with a press or without. Only a hold that went out ends a press."""
+        d = self._drive
+        if d is not None and d["phase"] == "press":
+            if press:
+                d["sent"] = True
+            elif d["sent"]:
+                d["cut_us"] = d["at_us"]
 
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
         """Every STATE, in order."""
@@ -162,7 +169,7 @@ class TimedLift:
         d = {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
              "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
-             "spent_us": 0, "at_us": now_us}
+             "sent": False, "spent_us": 0, "at_us": now_us}
         d["cap_us"] = self._cap_us(d)
         return d
 
@@ -186,9 +193,8 @@ class TimedLift:
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)
             elif (d["ran"] and not on) or now - d["since_us"] >= PRESS_US:
-                # the board ended it, or a hold of the loop's just before: that one is not counted. A hold the motor ran
-                # through (no frame got out) excuses no later end
-                ours = d["cut_us"] is not None and now - d["cut_us"] <= RELEASE_US
+                # the board ended it, or a hold of the loop's that went out just before: that one is not counted
+                ours = not on and d["cut_us"] is not None and now - d["cut_us"] <= RELEASE_US
                 d.update(phase="release", since_us=now, presses=d["presses"] - ours, cut_us=None)
             d["ran"] = d["ran"] or on
         if d["phase"] in ("release", "off"):
@@ -229,11 +235,13 @@ class TimedLift:
                 d["since_us"] = now - RELEASE_US  # nothing was running: the first press needs no gap
         if d["ended"] or d["phase"] == "off":
             return None
+        if d["phase"] == "press" and not d["ran"] and d["cut_us"] is not None and now - d["cut_us"] >= RELEASE_US:
+            d.update(phase="release", since_us=d["cut_us"], presses=d["presses"] - 1)  # the hold overtook it
         if d["phase"] == "release":
             if int(state.duty_e4[H_CHANNEL]) != 0 or now - d["since_us"] < RELEASE_US:
                 return None
-            d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1, cut_us=None, held_us=None,
-                     seen_us=None)
+            d.update(phase="press", since_us=now, ran=False, sent=False, presses=d["presses"] + 1, cut_us=None,
+                     held_us=None, seen_us=None)
         return self.press.frame(d["way"], (now - d["since_us"]) * 1e-6)
 
     def done(self, goal_m: float, way: int) -> bool:
