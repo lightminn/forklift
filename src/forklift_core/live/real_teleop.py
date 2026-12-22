@@ -583,6 +583,67 @@ def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: 
     return False
 
 
+START_BACK_M = 0.001  # a wheel this far back from its best progress since the stand: it is not turning the asked way
+START_BACK_TOTAL_M = 0.01  # such backs together, one direction over one arming: past it both ways are asked
+
+
+class FromStand:
+    """Whether the truck stands, or has turned only the asked way since it stood -- by the wheels' counts, which tell a
+    direction the speed reading's error width (0.017-0.044 m/s about 0) cannot. The command's sign alone proves nothing
+    (docs/design/2026-11-12-standing-direction-rule.md 3: a wheel's PI may turn it back), so every STATE is followed as
+    it arrives, whether or not the cycle drives: a wheel over ``START_BACK_M`` back from its best progress, a gap or
+    an encoder fault ends it until the next stand. The farthest back of each stretch is added up per direction, kept
+    over direction changes and stands until the next arming, and ends it at ``START_BACK_TOTAL_M``. It begins only at a
+    measured stand with nothing nonzero in effect. In m at the motor-side encoders: the gearbox's play is in it."""
+
+    def __init__(self, p: EncoderSpeedParams) -> None:
+        self.p = p
+        self.d: int | None = None  # the direction followed
+        self.key: tuple | None = None  # (boot, arming) the totals are of
+        self.used = {1: 0.0, -1: 0.0}
+        self.good, self.back_m, self.last = False, 0.0, None
+        self.prog, self.best = [0, 0], [0, 0]
+
+    def end(self) -> None:
+        if self.d is not None:
+            self.used[self.d] += self.back_m
+        self.d, self.good, self.back_m = None, False, 0.0
+
+    def observe(self, st) -> None:
+        """Every STATE taken, in order."""
+        if self.d is None:
+            return
+        if st.boot_id != self.last.boot_id:
+            self.end()
+            return
+        gap_s = (st.mcu_time_us - self.last.mcu_time_us) / 1e6
+        if gap_s > self.p.dt_max_s or st.fault_flags & _SPEED_BITS:
+            self.good = False
+        pairs = ((st.wheel_count_left, self.last.wheel_count_left), (st.wheel_count_right, self.last.wheel_count_right))
+        for w, (now, was) in enumerate(pairs):
+            self.prog[w] += wheel_count_delta(now, was) * self.d
+            self.best[w] = max(self.best[w], self.prog[w])
+            back = (self.best[w] - self.prog[w]) * 2.0 * math.pi * self.p.radius_m[w] / self.p.counts_per_rev[w]
+            self.back_m = max(self.back_m, back)
+        self.last = st
+        if self.back_m > START_BACK_M:
+            self.good = False
+
+    def ok(self, d: int, *, newest, standing: bool, arm_gen: int, commanded_mps: float) -> bool:
+        """``newest``: the newest STATE taken; ``standing``: a measured stand with nothing nonzero in effect or on its
+        way."""
+        if self.key != (newest.boot_id, arm_gen):
+            self.end()
+            self.key, self.used = (newest.boot_id, arm_gen), {1: 0.0, -1: 0.0}
+        if self.d is not None and (d != self.d or commanded_mps * d < 0.0):
+            self.end()
+        if standing and not self.good:
+            self.end()
+            self.d, self.good, self.last = d, True, newest
+            self.prog, self.best = [0, 0], [0, 0]
+        return self.good and self.used[d] + self.back_m <= START_BACK_TOTAL_M
+
+
 # ------------------------------------------------------------------------------------------------ the cap (design 3)
 def command_cap_mps(limit_mps: float, p: EncoderSpeedParams) -> float:
     """The teleop command cap that keeps a normal command's encoder bound at or under ``limit_mps`` at the largest
@@ -669,15 +730,23 @@ def real_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
 
 
 # ------------------------------------------------------------------------------------- the direction rule (design 8)
-def direction_limits(limit_fn, speed: SafetySpeed, direction, cap_mps: float, commanded_mps: float):
+def direction_limits(limit_fn, speed: SafetySpeed, direction, cap_mps: float, commanded_mps: float, *,
+                     from_stand: bool = False):
     """The core's real-truck rule (``MissionCore._direction_limits``, 4d-1), with the command still in effect given:
     every direction the measured speed may have at the bound, and the command in effect at its magnitude; the
     driving check is ``direction`` at ``cap_mps`` (none asked: every motion direction at the largest of its speeds);
     any other motion direction that does not allow its own speed stops the truck (a hold). Returns
-    ``(allowed, why, hold, driving, unsure)``. Tests pin it to the core's."""
+    ``(allowed, why, hold, driving, unsure)``. Tests pin it to the core's.
+
+    ``from_stand`` (the goto client's drive alone; ``FromStand``): the wheels' counts say the truck stands, or has
+    turned only toward ``direction`` since it stood. A reading too slow to tell its direction (both) is then not
+    asked the other way: with a corner beside the nose no reverse ever started (HIL 2026-12-22, 0.33-0.39 m). A
+    reading that names the other way alone, or a command that way still in effect, is asked as ever."""
     motion = {}
     if speed.bound_mps > 0.0:
         for d_ in speed.directions:
+            if from_stand and direction is not None and d_ != direction and len(speed.directions) > 1:
+                continue
             motion[d_] = speed.bound_mps
     if commanded_mps != 0.0:
         c_ = 1 if commanded_mps > 0 else -1
@@ -700,13 +769,14 @@ def direction_limits(limit_fn, speed: SafetySpeed, direction, cap_mps: float, co
 
 
 def output_direction_check(limit_fn, speed: SafetySpeed, requested_mps: float, output_mps: float,
-                           commanded_mps: float) -> tuple[float, str | None]:
+                           commanded_mps: float, *, from_stand: bool = False) -> tuple[float, str | None]:
     """Design 8 on this cycle's output: the driving direction is the operator's request (before the slew -- a slew
     still on the old command's side must not take the residual motion out of the unasked check, Codex round 3 P1),
     none when nothing is asked; the output passes only when ``direction_limits`` neither holds nor limits it below
     its magnitude. Returns (speed, why cut or None)."""
     direction = None if requested_mps == 0.0 else (1 if requested_mps > 0 else -1)
-    allowed, why, hold, _drv, _uns = direction_limits(limit_fn, speed, direction, abs(output_mps), commanded_mps)
+    allowed, why, hold, _drv, _uns = direction_limits(limit_fn, speed, direction, abs(output_mps), commanded_mps,
+                                                   from_stand=from_stand)
     if hold or allowed < abs(output_mps):
         return 0.0, why
     return output_mps, None
@@ -942,6 +1012,7 @@ class TeleopBridge:
         # drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D6): True while the goto client drives -- the floor
         # permit is obeyed as it answers (no advisory, an unjudgeable permit is 0); the bridge sets it each cycle
         self.strict = False
+        self.from_stand = FromStand(params)  # the goto's drive: which way the wheels turned since the truck stood
         # drive to a spot (plan D6): (q -> (k_lo, k_hi)) the curvatures the wheels may hold behind the loose steering
         # link; its band joins both permit checks' arcs. Set by the bridge with --drive-map only.
         self.link_band = None
@@ -1052,6 +1123,7 @@ class TeleopBridge:
                                      else self.delays.base_drift)
         self.samples.append(sample)
         self.rx_count += 1
+        self.from_stand.observe(st)
         if self.mt is not None:
             self._board_duty(st)
             self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
@@ -2047,6 +2119,8 @@ class TeleopBridge:
         self._dir_cut = None
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
+        if not self.strict:
+            self.from_stand.end()  # another hand drives: the next goto starts at its own stand
         self._perm_arcs = None
         self._speed_valid = bool(reading.speed.valid)
         if self.escape is not None and self._escape_lost(now_ns, rec):
@@ -2124,7 +2198,10 @@ class TeleopBridge:
                 return lim, why
             commanded = self._commanded(now_ns)
             out_speed = speed
-            speed, why = output_direction_check(limit_fn, reading.speed, requested, speed, commanded)
+            stood = self._stood(now_ns, reading, requested, commanded)
+            if stood:
+                rec["from_stand"] = True
+            speed, why = output_direction_check(limit_fn, reading.speed, requested, speed, commanded, from_stand=stood)
             if speed == 0.0 and why is not None:
                 self._dir_cut = why
             if why is not None:
@@ -2432,6 +2509,16 @@ class TeleopBridge:
         entry = {"now_ns": now_ns, "event": event, **fields}
         self.escape_log.append(entry)
         self._events_out.append(entry)  # the cycle's record carries it (Codex impl review P2-2)
+
+    def _stood(self, now_ns: int, reading: EncoderReading, requested: float, commanded: float) -> bool:
+        """``FromStand`` for this cycle's output, while the goto client drives (``strict``): elsewhere the operator's
+        approved escape is the way out (design 4) or an obstacle is only shown (DEGRADE by hand)."""
+        if not self.strict or requested == 0.0 or not reading.speed.valid or not self.samples:
+            return False
+        standing = (commanded == 0.0 and counts_still(self.samples, self.params)
+                    and not self.port.older_nonzero_may_act(now_ns))
+        return self.from_stand.ok(1 if requested > 0 else -1, newest=self.samples[-1].state, standing=standing,
+                                  arm_gen=self.arbiter.arm_gen, commanded_mps=commanded)
 
     def _since(self, rx: int) -> list:
         """The STATEs taken after receive number ``rx`` (``samples`` is trimmed from the front only)."""

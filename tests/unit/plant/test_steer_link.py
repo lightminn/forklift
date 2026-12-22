@@ -7,7 +7,7 @@ import pytest
 
 from forklift_core.plant import steer_link as sl
 
-# the 2026-12-21 rolls (kth deg, approach, wheel deg) the file was drawn from (rolls.json of steer_yaw-mainb/-mainc):
+# the 2026-12-21 rolls (kth deg, approach, wheel deg; rolls.json of steer_yaw-mainb/-mainc), part of the file's fit:
 # "below" approached turning up, "above" turning down, "stood" stood and then reversed (either branch or between)
 ROLLS = [(-0.18, "above", -0.43), (0.35, "above", -0.41), (-0.53, "below", -1.96), (9.05, "below", 3.02),
          (-8.44, "above", -3.53), (8.96, "above", 4.30), (-9.58, "below", -9.26), (8.96, "below", 3.36),
@@ -21,8 +21,8 @@ def test_the_file_loads_and_keeps_up_below_down_over_the_mechanism():
     link = sl.load(use="loose")
     for q in np.radians(np.linspace(-30.3, 30.3, 121)):
         assert link.branch(0, q) <= link.branch(1, q) + 1e-12
-    assert link.measured_q["up"] == pytest.approx((math.radians(-9.20), math.radians(15.29)))
-    assert link.measured_q["down"] == pytest.approx((math.radians(-15.03), math.radians(15.21)))
+    assert link.measured_q["up"] == pytest.approx((math.radians(-10.55), math.radians(15.38)))
+    assert link.measured_q["down"] == pytest.approx((math.radians(-16.08), math.radians(15.38)))
     assert sl.measured(link, math.radians(-5.0)) and not sl.measured(link, math.radians(-12.0))
 
 
@@ -37,9 +37,10 @@ def test_each_approached_roll_lies_on_its_branch(kth, side, wheel):
 
 @pytest.mark.parametrize("kth,wheel", STOOD)
 def test_each_stood_roll_lies_between_the_branches(kth, wheel):
+    """Within the repeat measured over both days (0.47 deg, one sigma; the table is their one fit since 12-22)."""
     link = sl.load(use="loose")
     q = math.radians(kth)
-    assert math.degrees(link.branch(0, q)) - 0.3 <= wheel <= math.degrees(link.branch(1, q)) + 0.3
+    assert math.degrees(link.branch(0, q)) - 0.47 <= wheel <= math.degrees(link.branch(1, q)) + 0.47
 
 
 def test_the_operator_holds_inside_the_band_and_follows_the_branch_outside():
@@ -144,11 +145,11 @@ def test_one_line_turns_the_table_to_a_rigid_link(tmp_path):
     """After the repair ``use: rigid``: straight on is motor 0 from either side and the wheel is the motor's angle."""
     text = sl.DEFAULT_PATH.read_text()
     line = next(ln for ln in text.splitlines() if ln.startswith("use:"))  # whichever is in use now
-    assert sl.load(use="loose").label == "수리 전 12-21"
+    assert sl.load(use="loose").label == "12-21·12-22 측정"
     p = tmp_path / "steer_link.yaml"
     p.write_text(text.replace(line, "use: rigid"))
     link = sl.load(p)
-    assert link.label == "유격 없음" and sl.load(p, use="loose").label == "수리 전 12-21"
+    assert link.label == "유격 없음" and sl.load(p, use="loose").label == "12-21·12-22 측정"
     for start in (-5.3, 0.0, 8.0):
         c = sl.ClientSteer(link, wheelbase_m=0.66, q_max_rad=math.radians(30.0))
         c.observe(math.radians(start))

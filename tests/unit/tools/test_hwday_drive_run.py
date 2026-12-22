@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -285,3 +286,104 @@ def test_a_curve_moves_its_command_until_the_measured_angle_is_back(run, monkeyp
     asyncio.run(drive.roll(9.0, 9.0, 1, seconds=0.05, held=True))
     assert sent[0] == 9.0 and (sent[1] - 9.0) * miss < 0
     assert max(abs(x - 9.0) for x in sent) == pytest.approx(d.BIAS_MAX_DEG)
+
+
+@pytest.mark.parametrize("turns", [True, False])
+def test_a_sweep_whose_steering_does_not_turn_ends_the_run(run, monkeypatch, turns):
+    """Codex loop r1 P1: with 25 deg a metre the leg's distance ended it before the stuck rule, and the next leg rolled on."""
+    c, drive = run
+    drive.mean_cap, drive.side_cap = 4.0, 4.5
+    at = {"q": math.radians(-5.0)}
+    monkeypatch.setattr(c, "q", lambda: at["q"])
+
+    async def teleop(ratio, *, live, lift=0, speed=0.0):
+        c.m = [m + speed * d.SEND_S * 4 for m in c.m]
+        if turns:
+            at["q"] += max(-0.02, min(0.02, math.radians(ratio * 23.0) - at["q"]))
+
+    monkeypatch.setattr(c, "teleop", teleop)
+    if turns:
+        gone, _ = asyncio.run(drive.sweep(5.0, 1, 25.0))
+        assert gone < 1.0 and math.degrees(at["q"]) > 4.0
+    else:
+        with pytest.raises(d.End, match="까지 안 감|안 움직임"):
+            asyncio.run(drive.sweep(5.0, 1, 25.0))
+
+
+def test_a_standing_steering_that_stops_short_is_pushed_there_and_kept_where_it_stands(run, monkeypatch):
+    """A motor that stops 3 deg short of its command, standing: pushed to the angle; then the command is that angle."""
+    c, drive = run
+    at, cmds = {"q": 0.0}, []
+    monkeypatch.setattr(c, "q", lambda: math.radians(at["q"]))
+
+    async def teleop(ratio, *, live, lift=0, speed=0.0):
+        assert speed == 0.0
+        cmds.append(ratio * 23.0)
+        e = cmds[-1] - at["q"]
+        at["q"] += math.copysign(max(0.0, min(0.5, abs(e) - 3.0)), e)
+
+    monkeypatch.setattr(c, "teleop", teleop)
+    t0 = time.monotonic()
+    _, past = asyncio.run(drive.aimed(6.9))
+    cmd, held = asyncio.run(drive.aimed(0.9))
+    assert time.monotonic() - t0 < 12.0  # each ends once it stands there, not at its 10 s
+    assert abs(past - 6.9) <= 0.7 and abs(held - 0.9) <= 0.7 and cmds[-1] == pytest.approx(cmd, abs=1e-6)
+
+
+@pytest.mark.parametrize("number,rolls", [(0, False), (2, True)])
+def test_stand_always_comes_from_the_left_and_rolls_half_a_metre(run, monkeypatch, number, rolls):
+    c, drive = run
+    went, rolled = [], []
+
+    async def aimed(deg):
+        went.append(deg)
+        return deg, deg - 0.4  # sprung back a little since: the command stays the one it stood on
+
+    async def roll(deg, cmd, way, *, metres):
+        rolled.append((deg, cmd, way, metres))
+
+    async def nothing(*a):
+        pass
+
+    monkeypatch.setattr(c, "q", lambda: math.radians(went[-1] if went else 0.0))
+    monkeypatch.setattr(drive, "aimed", aimed)
+    monkeypatch.setattr(drive, "roll", roll)
+    monkeypatch.setattr(d, "still", nothing)
+    monkeypatch.setattr(d, "countdown_hold", nothing)
+    asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=number, aim=0.9, still=0.0)))
+    assert went[-2:] == [6.9, 0.9] and went[0] == (-12.0 if number else 0.0)
+    assert rolled == ([(0.9, 0.9, 1, 0.5)] if rolls else [])
+
+
+@pytest.mark.parametrize("left,at,why", [(2.0, 0.9, "덜 감"), (4.5, 3.3, "만 돌아옴"), (6.9, -2.0, "안 섬")])
+def test_stand_does_not_roll_when_the_steering_did_not_come_from_the_left_through_the_play(run, monkeypatch, left, at, why):
+    c, drive = run
+
+    async def aimed(deg):
+        q = left if deg > 5.0 else at
+        return q, q
+
+    async def nothing(*a):
+        pass
+
+    monkeypatch.setattr(drive, "aimed", aimed)
+    monkeypatch.setattr(d, "still", nothing)
+    with pytest.raises(d.End, match=why):
+        asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=1, aim=0.9, still=0.0)))
+
+
+def test_stand_does_not_roll_when_the_steering_sprang_back_over_the_countdown(run, monkeypatch):
+    c, drive = run
+
+    async def aimed(deg):
+        return deg, deg
+
+    async def nothing(*a):
+        pass
+
+    monkeypatch.setattr(drive, "aimed", aimed)
+    monkeypatch.setattr(d, "still", nothing)
+    monkeypatch.setattr(d, "countdown_hold", nothing)
+    monkeypatch.setattr(c, "q", lambda: math.radians(3.2))
+    with pytest.raises(d.End, match="만 돌아옴"):
+        asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=3, aim=0.9, still=0.0)))
