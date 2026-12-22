@@ -780,8 +780,8 @@ def test_the_cli_refuses_half_a_map_bundle_setup(tmp_path, capsys):
     assert "three finite" in capsys.readouterr().err
 
 
-def test_the_loose_link_odometry_is_the_drive_maps_alone():
-    """The lead's pin (PR-BC): only a session with --drive-map turns the permit's odometry on the steering table's
+def test_the_loose_link_odometry_is_the_drive_maps_and_the_autonomous_surveys():
+    """The lead's pin (PR-BC): only a session with --drive-map or --survey-explore (lead 2026-12-22) turns the permit's odometry on the steering table's
     wheel; without it the permit keeps the rigid reading it always had."""
     feed = CastFeed([])
     permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,

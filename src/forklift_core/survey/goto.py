@@ -239,7 +239,6 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
 
 
 GOTO_YAW_BIN_RAD = math.radians(5.0)  # plan D3 after PR-A: 10 deg bins found no turn in a 6 x 3.5 m room
-PLAN_SHARE = 0.84  # the plan's share of the sure-reach curvature; the tracker keeps the rest (PR-A, Codex A r3)
 
 
 def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: float = 0.10,
@@ -248,6 +247,7 @@ def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: flo
     steering table surely reaches at +-``q_max_rad`` (``steer_link.reach_curvature``: the weaker side less the table's
     uncertainty) is the tracker's; the plan takes PLAN_SHARE of it, on 5 deg heading bins."""
     from forklift_core.plant.steer_link import reach_curvature  # noqa: PLC0415
+    from forklift_core.survey.link_drive import PLAN_SHARE  # noqa: PLC0415
 
     track_k = reach_curvature(link, float(q_max_rad), float(wheelbase_m))
     cfg = PlannerConfig(curvature_limit_inv_m=PLAN_SHARE * track_k, clearance_m=float(clearance_m),

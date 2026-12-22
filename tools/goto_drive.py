@@ -38,6 +38,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools"))
 
 from forklift_core.plant.steer_push import SteerPush  # noqa: E402
+from forklift_core.survey.link_drive import (  # noqa: E402
+    SteerSettle, applied_through, motor_command, turn_cap_mps)
 
 TOKEN_ENV = "FORKLIFT_GOTO_TOKEN"
 ARRIVE_BELIEF_M, ARRIVE_BELIEF_RAD = 0.10, math.radians(6.0)  # PR-A: stop inside these for the 0.15 m / 8 deg promise
@@ -45,16 +47,10 @@ PROMISE_M, PROMISE_RAD = 0.15, math.radians(8.0)  # the promise itself: a truck 
 LOST_M = 3.0  # plan D1: no accepted look over this much path hands the truck back
 LOOK_STAND_S = 0.5  # standing this long (three new states) before a look's scans count
 STATUS_EVERY_S = 0.5
-STEER_DRIVE_RAD = math.radians(3.0)  # Codex BC r2 P2-5: a leg stopped for its steering goes on within this
-# and stops for it beyond this: rolling, the truck's motor comes to its angle (steer_push.py), standing it may not, so
-# standing up at 3 deg only kept it off (a stop and a start every 0.5 s on a straight in the model)
-STEER_STOP_RAD = math.radians(6.0)
 STATE_LOST_S = 10.0  # Codex BC r2 P2-6: no new state this long ends the goal (the tour driver's own stale limit)
 STATE_STALE_S = 0.25  # Codex BC r1 P1-6: no new state this long -- zero, never the last command on a fresh tick
-STEER_REACHED_RAD = math.radians(1.0)  # plan D3: the measured motor angle within this of the one sent is settled
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
 GOAL_STANDS_MAX = 3  # this many stands at the goal that the look then puts outside the promise -- give it back too
-TURN_SHARE = 0.9  # of the scan placement's yaw rate the client's turns stay under (plan D6)
 
 
 def compose(a, b):
@@ -113,27 +109,6 @@ def backing_refused_unseen(events) -> bool:
         return pm.get("direction") == -1 and (pm.get("blocked") == "unknown"
                                               or (pm.get("blocked") == "occupied" and bool(pm.get("map_cells"))))
     return False
-
-
-class SteerSettle:
-    """A leg's steering before any speed (plan D3): the measured motor angle within 1 deg of the one sent, judged only
-    on commands that ask to move -- the tour driver's standing commands (a new leg's first, its old curvature; Codex
-    E r4 P2-3) settle nothing -- then stopped beyond 6 deg until back within 3; a change of direction settles again. A
-    motor that comes no nearer standing (``as_is``) goes from where it stands."""
-
-    def __init__(self) -> None:
-        self.settled, self.sign, self.going = False, 0, False
-
-    def allow(self, intent: float, off: float, as_is: bool = False) -> bool:
-        """Whether the speed may go out: ``intent`` the driver's asked speed (signed), ``off`` the motor's distance
-        from the angle wanted (rad), ``as_is`` it moves no nearer and is near enough (steer_push.py)."""
-        if intent != 0.0:
-            sign = 1 if intent > 0 else -1
-            if sign != self.sign:
-                self.sign, self.settled, self.going = sign, False, False
-            self.settled = self.settled or as_is or off <= STEER_REACHED_RAD
-        self.going = self.settled and (as_is or off <= (STEER_STOP_RAD if self.going else STEER_DRIVE_RAD))
-        return self.going
 
 
 class Belief:
@@ -580,40 +555,16 @@ class GotoClient:
         """The state the tour driver reads: the pose is the belief (map frame); the applied curvature is the wheel's
         estimate (what the steering settles on), not the motor's (plan D3)."""
         pose = self.belief.pose(s)
-        q = s.get("steering_rad")
-        if q:
-            self.steer.observe(float(sum(q) / len(q)))
-        k = self.steer.curvature()
-        out = dict(s)
+        out = {**s, "applied": applied_through(self.steer, self.push, self.q_sent, s)}
         if pose is not None:
             out["pose"] = {**(s.get("pose") or {}), "x_m": pose[0], "y_m": pose[1], "yaw_rad": pose[2]}
         else:
             out["pose"] = None
-        # plan D3: settled only once the measured motor angle reached the one sent -- a motor stopped short is not
-        # the wheel the estimate says (Codex BC r1 P2-13); nothing sent yet in this leg is not settled either (r2
-        # P2-5); the tour driver then waits, steering
-        reached = (k is not None and self.q_sent is not None
-                   and (not q or self.push.as_is or abs(float(sum(q) / len(q)) - self.q_sent) <= STEER_REACHED_RAD))
-        out["applied"] = {**(s.get("applied") or {}), "curvature_inv_m": k if reached else math.inf}
         return out
 
     def turn_cap_mps(self, k_wheel_target: float) -> float | None:
-        """Codex BC r1 P2-11 / r2 P2-7: the speed a placed scan still allows (the bridge's scan_turn), judged as the
-        bridge judges -- on the wheel's angle through the link (its odometry's steering), not the motor's -- over the
-        wheel now and the one asked for; None without one (no cap)."""
-        t = self.state().get("scan_turn")
-        if not isinstance(t, dict):
-            return None
-        st = self.vehicle.steering
-        ks = [float(k_wheel_target)] + ([] if self.steer.curvature() is None else [self.steer.curvature()])
-        qs = [q for q in (st.angle(k) for k in ks) if q is not None]
-        if not qs:
-            return 0.0  # beyond the table: no placed scan at any speed
-        k = st.curvature_bound(qs, float(t["margin_rad"]))
-        k = float(t["kappa_map_inv_m"]) if k is None else min(float(k), float(t["kappa_map_inv_m"]))
-        if k <= 1e-9:
-            return None
-        return max(0.0, TURN_SHARE * float(t["yaw_rate_max_rad_s"]) / k - float(t["lag_mps"]))
+        """The speed the bridge still places a scan at while turning (``link_drive.turn_cap_mps``)."""
+        return turn_cap_mps(self.steer, self.vehicle.steering, self.state().get("scan_turn"), k_wheel_target)
 
     def report_async(self, gid, phase, **f):
         """A progress report off the leg loop: the commands keep their 0.3 s life while it is answered (P2-15)."""
@@ -624,17 +575,9 @@ class GotoClient:
     def motor_ratio(self, k_wheel: float) -> float:
         """The curvature ratio to send for a wheel curvature: the motor angle the link needs for it (``q_sent``), past it
         by what the motor is short (steer_push.py)."""
-        s, most = self.state(), self.steer.q_max
-        q = self.steer.motor_for(k_wheel)
-        self.q_sent = q
-        now = s.get("steering_rad")
-        if s.get("armed") is False:
-            self.push.restart()  # nothing sent moves the motor
-        q = self.push.step(time.monotonic(), q, float(sum(now) / len(now)) if now else None,
-                           self.going or abs(s.get("rear_axle_speed_mps") or 0.0) > 0.02)
-        km = self.vehicle.steering.curvature(max(-most, min(most, q)))
-        lim = float((self.state().get("limits") or {}).get("curvature_inv_m") or 1.0)
-        return max(-1.0, min(1.0, (km or 0.0) / lim))
+        self.q_sent, ratio = motor_command(self.steer, self.push, self.vehicle.steering, self.state(), k_wheel,
+                                           self.going, time.monotonic())
+        return ratio
 
     async def enter(self) -> str | None:
         p = self.p

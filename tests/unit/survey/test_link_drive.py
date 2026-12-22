@@ -1,0 +1,88 @@
+"""The autonomous survey's drive through the loose steering link (docs/plans/2026-12-22-explore-steer-link.md)."""
+
+import math
+from pathlib import Path
+
+import pytest
+
+from forklift_core.plant import steer_link as sl
+from forklift_core.plant.real_vehicle import load_real_vehicle
+from forklift_core.survey.link_drive import STEER_REACHED_RAD, LinkDrive
+
+STEER = load_real_vehicle(Path(__file__).resolve().parents[3] / "config" / "real" / "vehicle.yaml").steering
+LIMITS = {"curvature_inv_m": 1.5151, "forward_mps": 0.5, "reverse_mps": 0.25}
+
+
+def drive():
+    return LinkDrive(sl.load(use="loose"), STEER)
+
+
+def state(q_deg, **kw):
+    return {"steering_rad": [math.radians(q_deg)] * 2, "armed": True, "rear_axle_speed_mps": 0.0, "limits": LIMITS,
+            "applied": {"speed_mps": 0.0, "curvature_inv_m": 9.9}, **kw}
+
+
+def sent_deg(ratio):
+    return math.degrees(STEER.angle(ratio * LIMITS["curvature_inv_m"]))
+
+
+@pytest.mark.parametrize("share", [-1.0, -0.4, 0.3, 1.0])
+def test_the_motor_is_sent_where_the_wheels_hold_the_wanted_curvature(share):
+    d, link = drive(), sl.load(use="loose")
+    d.seen(state(0.0))
+    _, ratio = d.command(state(0.0), 0.5, share, now=0.0)
+    q = math.radians(sent_deg(ratio))
+    wheel = link.step(link.step(sl.middle(link, 0.0), 0.0), q)
+    assert math.tan(wheel) / STEER.wheelbase_m == pytest.approx(share * d.track_k, abs=0.004)
+    # on the rigid reading the wheels would have stood degrees off
+    rigid = link.step(sl.middle(link, 0.0), STEER.angle(share * d.track_k))
+    assert abs(math.degrees(rigid - wheel)) > 1.0
+
+
+def test_the_wheels_surely_reach_what_is_planned_on_both_sides():
+    d, link = drive(), sl.load(use="loose")
+    assert d.plan_k < d.track_k
+    for side, branch in ((1, 0), (-1, 1)):
+        assert math.tan(side * link.branch(branch, side * d.steer.q_max)) / STEER.wheelbase_m > d.track_k
+
+
+def test_a_leg_waits_for_its_steering_and_goes_when_the_motor_is_there():
+    d = drive()
+    d.seen(state(0.0))
+    assert d.seen(state(0.0))["applied"]["curvature_inv_m"] == math.inf  # nothing sent yet: not settled
+    speed, _ = d.command(state(0.0), 0.5, 0.8, now=0.0)
+    assert speed == 0.0
+    there = state(math.degrees(d.q_sent) - math.degrees(STEER_REACHED_RAD) / 2)
+    assert d.seen(there)["applied"]["curvature_inv_m"] == pytest.approx(0.8 * d.track_k, abs=0.02)
+    speed, _ = d.command(there, 0.5, 0.8, now=0.1)
+    assert speed == 0.5
+    d.leg()
+    assert d.seen(there)["applied"]["curvature_inv_m"] == math.inf  # a new leg settles on its own target
+
+
+def test_a_motor_that_stops_short_is_pushed_and_then_driven_as_it_stands():
+    d, short, now, speed = drive(), 4.0, 0.0, 0.0
+    d.seen(state(0.0))
+    d.command(state(0.0), 0.5, 0.5, now=0.0)
+    stood = state(math.degrees(d.q_sent) - short)
+    ratios = []
+    while speed == 0.0 and now < 10.0:
+        now += 0.05
+        d.seen(stood)
+        speed, ratio = d.command(stood, 0.5, 0.5, now=now)
+        ratios.append(sent_deg(ratio))
+    assert speed == 0.5 and 2.0 < now < 6.0 and d.as_is
+    assert max(ratios) - math.degrees(d.q_sent) == pytest.approx(6.0, abs=0.1)
+    assert d.short["stood_deg"] == pytest.approx(math.degrees(d.q_sent) - short, abs=0.02)
+
+
+def test_a_turn_slows_to_where_a_scan_is_still_placed():
+    turn = {"yaw_rate_max_rad_s": 0.05, "lag_mps": 0.0, "margin_rad": 0.0, "kappa_map_inv_m": 10.0}
+    d = drive()
+    d.seen(state(0.0))
+    d.command(state(0.0), 0.5, 1.0, now=0.0)
+    there = state(math.degrees(d.q_sent), scan_turn=turn)
+    d.seen(there)
+    speed, _ = d.command(there, 0.5, 1.0, now=0.1)
+    assert speed * LIMITS["forward_mps"] == pytest.approx(0.9 * 0.05 / d.track_k, rel=0.05)
+    assert d.command(state(math.degrees(d.q_sent)), 0.5, 1.0, now=0.2)[0] == 0.5

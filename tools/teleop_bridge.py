@@ -868,8 +868,8 @@ class Bridge:
                 # drive-to-spot plan D2: the rear encoders' pose (its own frame, restarted on any break), what the goto
                 # client turns on between its standing looks
                 msg["odom_wheel"] = p.wheel_pose.view()
-                if self.goto is not None and hasattr(p, "turn_view"):
-                    msg["scan_turn"] = p.turn_view()  # the goto client's turn speed (Codex BC r1 P2-11)
+                if (self.goto is not None or self.survey_explore) and hasattr(p, "turn_view"):
+                    msg["scan_turn"] = p.turn_view()  # the goto client's and the explorer's turn speed (Codex BC r1 P2-11)
                 msg["lidar_mount"] = {"x_m": p.mount[0], "y_m": p.mount[1], "yaw_rad": p.mount[3],
                                       "self_mask_rad": [[lo, hi] for lo, hi in p.mask]}
                 site = self.media.site_declaration()
@@ -898,6 +898,9 @@ class Bridge:
                 msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
                 if self.survey_explore:
                     msg["survey"]["explore"] = True
+                    link = getattr(self.scan_permit, "steer_link", None)
+                    if link is not None:
+                        msg["survey"]["steer_table"] = link.label  # the explorer steers by the same table, told by its name
                     msg["survey"]["zone"] = self.survey_zone
                     msg["survey"]["explore_unseen_shown"] = self.explore_unseen_shown
                     msg["survey"]["explore_end"] = self.arbiter.explore_end  # the explorer's word on its position
@@ -1840,12 +1843,13 @@ def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
 GOTO_DRIVE = REPO / "tools" / "goto_drive.py"
 
 
-def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None) -> bool:
-    """Drive to a spot (plan D3/D6): with a drive map only, the permit reads the loose link (config/real/steer_link.yaml,
+def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None, *, explore: bool = False) -> bool:
+    """Drive to a spot (plan D3/D6) and the autonomous survey (``explore``, plan 2026-12-22-explore-steer-link): with a
+    drive map or in a ``--survey-explore`` session only, the permit reads the loose link (config/real/steer_link.yaml,
     the table the goto client steers by) -- its odometry turns on the link's wheel, and both arc checks of the core
     cover the wheels' band behind the link (Codex BC r1 P1-4); every other session keeps the rigid reading. True when
     it was set."""
-    if drive_meta is None or scan_permit is None:
+    if (drive_meta is None and not explore) or scan_permit is None:
         return False
     from forklift_core.plant import steer_link
 
@@ -2276,7 +2280,7 @@ def _main(argv, stop_asked: dict) -> int:
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None,
                         goto=None if drive_meta is None else GotoSession(
                             map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
-        goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core)
+        goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore))
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:

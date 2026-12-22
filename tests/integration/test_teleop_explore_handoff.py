@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ ZONE = (-1.0, 7.0, -2.5, 2.5)
 ROOM = (-1.5, 7.5, -3.0, 3.0)
 BLOCKS = [(5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9)]
 T = 0.2  # wall thickness
+PLAY = os.environ.get("EXPLORE_PLAY", "after")  # after | before | rigid
 
 
 def _room():
@@ -69,7 +71,16 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     survey = SurveyRecorder.open(base, "hil", site_record=site, header={"tool": "teleop_bridge.py"},
                                  state_row=tb.state_row)
     # the arbiter routes the survey requests from its construction; the marks by the hand-driven survey's rule, as the CLI
-    r = run(scan_permit=permit, survey=survey, survey_advisory=True)
+    # the truck of 2026-12-22: the steering link's play and a motor held by its friction, the bridge reading the table as
+    # the CLI's --survey-explore does (PLAY=before: the drive as it was, for the comparison)
+    from forklift_core.plant import steer_link
+    from test_goto_drive_hil import STEER_START_RAD, STIFF
+
+    loose = [] if PLAY == "rigid" else ["--steer-link", steer_link.load(use="loose").model_arg(), "--steer-friction",
+                                          STIFF, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
+    r = run(*loose, scan_permit=permit, survey=survey, survey_advisory=True)
+    if PLAY == "after":
+        assert tb.goto_permit_link(None, permit, r.b.vehicle, r.b.core, explore=True)
     r.b.survey_explore = True  # as the CLI's --survey-explore: the zone of the record the survey copied
     r.b.survey_zone = [float(v) for v in load_site_record(survey.folder / "site_record.yaml").zone]
     store = MediaStore()
@@ -176,6 +187,13 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     r, permit, report, page_report, mcu_stops = a["r"], a["permit"], a["report"], a["page"], a["mcu_stops"]
     answers = {k: (page_report.get(k) or {}).get("t") for k in ("start", "M1", "M2", "M3", "release")}
     explore_ = report.get("explore") or {}
+    if os.environ.get("EXPLORE_PLAY_OUT"):  # one line for the before / after comparison
+        held = [x["permit_block"] for x in r.recs if x.get("permit_block")]
+        with open(os.environ["EXPLORE_PLAY_OUT"], "a") as f:
+            f.write(json.dumps({"play": PLAY, "end": explore_.get("end"), "cycles": len(r.recs), "held_cycles": len(held),
+                                "held": dict(Counter(str(h.get("reason") if isinstance(h, dict) else h) for h in held)),
+                                "legs": [(g["kind"], g.get("end"), g.get("outcome")) for g in explore_.get("legs", [])],
+                                "mcu_stops": mcu_stops, "driven_m": explore_.get("driven_m")}, default=str) + "\n")
     assert set(answers.values()) == {"ack"}, (answers, {k: page_report.get(k) for k in answers},
                                               explore_.get("end"), (page_report.get("events") or [])[-8:])
     rep = report["explore"]
@@ -187,7 +205,10 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     # the field sheet's command, so the real default: the standing-look match (lead decision 2026-12-13)
     assert rep["handoff"] and rep["pose_frame"] == "match" and rep["start_t"]["restarts"] is not None
     assert rep["lidar_mount"] == [LIDAR.mount[0], LIDAR.mount[1], LIDAR.mount[3]]
-    assert rep["planner_curvature_inv_m"] == pytest.approx(tb.planner_curvature(r.b.vehicle))
+    if PLAY == "after":  # what the wheels behind the link surely reach, the bridge's table
+        assert rep["planner_curvature_inv_m"] < tb.planner_curvature(r.b.vehicle) and rep["steer_table"]["label"]
+    else:
+        assert rep["planner_curvature_inv_m"] == pytest.approx(tb.planner_curvature(r.b.vehicle))
     gotos = [leg for leg in rep["legs"] if leg["kind"] == "goto"]
     assert gotos and rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived", (
         rep["end"], rep.get("summary"), rep.get("events", [])[-10:], rep.get("handover_site"))
