@@ -5,6 +5,8 @@ with --write. The rolls: -15, -9, 0, +9, +15 deg, each come to once from either 
 
     steer_link_table.py fit.json [fit2.json ...] --label "수리 후 12-23" [--write config/real/steer_link.yaml]
 
+or out of the sweep: steer_loop.py's loop.json (one file), the branches of its play model over the angles rolled.
+
 It says when the play is so small that ``use: rigid`` fits as well. Exit 1: a branch with fewer than three angles."""
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from forklift_core.plant import steer_link as sl  # noqa: E402
 from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
 
+WHEELBASE_M = 0.66   # steer_loop.py's wheel angle is atan(this x curvature)
 LEAST_M = 0.8        # a shorter roll says little of the angle it held
 SAME_DEG = 2.0       # rolls whose motor angles lie this near are one point of a branch
 RIGID_DEG = 1.0      # the wheel within this of the motor angle everywhere: rigid fits as well (OFFSET_UNCERTAINTY)
@@ -81,8 +84,15 @@ def main(argv=None) -> int:
     ap.add_argument("--write", type=Path)
     a = ap.parse_args(argv)
     steering = load_real_vehicle(a.vehicle).steering
-    segments = [s for f in a.fits for s in json.loads(f.read_text())["segments"]]
-    b = branches(segments, steering.angle)
+    docs = [json.loads(f.read_text()) for f in a.fits]
+    if any("branches_deg" in d for d in docs):
+        if len(docs) > 1:
+            print("one loop.json at a time: its model already took every pass of the record", file=sys.stderr)
+            return 1
+        b = {n: [[q, math.degrees(steering.angle(math.tan(math.radians(w)) / WHEELBASE_M))] for q, w in docs[0]["branches_deg"][n]]
+             for n in ("up", "down")}
+    else:
+        b = branches([s for d in docs for s in d["segments"]], steering.angle)
     for n in ("up", "down"):
         print(f"{n:4s} " + "  ".join(f"{q:+.2f} -> {w:+.2f}" for q, w in b[n]))
     if min(len(b[n]) for n in b) < 3:

@@ -37,6 +37,7 @@ KNOTS = (-15.0, -9.0, 0.0, 9.0, 15.0)  # deg of the motor
 SETTLED_DEG = 6.0  # deg the motor has gone one way: past the play, the wheel is on that side
 LOOSE_DEG = 1.5  # deg back from there it still is
 BIN_DEG = 3.0
+ON_DEG = 0.15  # deg from a branch the model's wheel still counts as on it
 
 
 def samples(st, imu, m_per_count, track_m, t0=-math.inf, t1=math.inf):
@@ -137,6 +138,22 @@ def fit(rows, q, roll, at, simple=False):
     x, up, down, lag = unpack(best.x)
     held, seen = run_model(x, up, down, lag, q, roll)
     return x, up, down, lag, seen[at] - wheel, held
+
+
+def reach(x, up, down, held, rows, q, at):
+    """{'up': [from, to], 'down': ...}: the motor angles whose samples have the model's wheel on that branch. Between them
+    the branch was measured; the rest of it is only the fit's smoothing."""
+    out = {}
+    for name, y in (("up", up), ("down", down)):
+        on = [q[i] for i in at if abs(held[i] - _at(x, y, q[i])) < ON_DEG]
+        out[name] = [float(min(on)), float(max(on))] if len(on) >= 3 else None
+    return out
+
+
+def table_points(x, y, span):
+    """The branch over its measured reach: its two ends and the knots between, [[motor, wheel] deg]."""
+    qs = [span[0], *(k for k in x if span[0] + 1.0 < k < span[1] - 1.0), span[1]]
+    return [[float(v), float(_at(x, y, v))] for v in qs]
 
 
 def passes(q):
@@ -257,10 +274,13 @@ def main(argv=None) -> int:
     x, up, down, lag, miss, held = fit(rows, q, roll, at)
     *_, lag1, miss1, _ = fit(rows, q, roll, at, simple=True)
     rms = lambda e: float(np.sqrt(np.mean(np.square(e))))  # noqa: E731
-    print("motor angle      " + "".join(f"{k:+8.0f}" for k in KNOTS))
-    print("wheel, going up  " + "".join(f"{v:+8.2f}" for v in up))
-    print("wheel, going down" + "".join(f"{v:+8.2f}" for v in down))
-    print("width            " + "".join(f"{v:8.2f}" for v in down - up))
+    spans = reach(x, up, down, held, rows, q, at)
+    got = [[sp is not None and sp[0] - 1.0 <= k <= sp[1] + 1.0 for k in KNOTS] for sp in (spans["up"], spans["down"])]
+    say = lambda y, ok: "".join(f"{v:+8.2f}" if o else "       -" for v, o in zip(y, ok, strict=True))  # noqa: E731
+    print("motor angle      " + "".join(f"{k:+8.0f}" for k in KNOTS) + "   (- = not rolled on that side)")
+    print("wheel, going up  " + say(up, got[0]))
+    print("wheel, going down" + say(down, got[1]))
+    print("width            " + say(down - up, [a and b for a, b in zip(*got, strict=True)]))
     print(f"model rms {rms(miss):.2f} deg (rolling lag {lag:.2f} m); one ratio and one width: {rms(miss1):.2f} deg")
     # backward against forward on one side: only where both sides were rolled both ways (sweep with and without --down)
     on = {(w, sd): [-e for r, e, i in zip(rows, miss, at, strict=True) if r["way"] == w and sides[i] == sd] for w in (1, -1) for sd in (1, -1)}
@@ -272,10 +292,10 @@ def main(argv=None) -> int:
     picture(a.folder / "loop.png", rows, x, up, down, f"{a.folder.name}: model rms {rms(miss):.2f} deg, repeat "
             + ("-" if pooled is None else f"{pooled:.2f} deg"))
     (a.folder / "loop.json").write_text(json.dumps({
-        "source": src.name, "up": [[k, float(v)] for k, v in zip(KNOTS, up, strict=True)], "down": [[k, float(v)] for k, v in zip(KNOTS, down, strict=True)],
+        "source": src.name, "branches_deg": {n: table_points(x, y, spans[n]) if spans[n] else [] for n, y in (("up", up), ("down", down))},
         "lag_m": lag, "rms_deg": rms(miss), "simple_rms_deg": rms(miss1), "repeat_deg": pooled,
         "samples": [{k: r[k] for k in ("t", "s", "q", "wheel", "way", "v")} for r in rows]}))
-    print(f"picture {a.folder / 'loop.png'}")
+    print(f"picture {a.folder / 'loop.png'}; table: tools/steer_link_table.py {a.folder / 'loop.json'} --label ...")
     return 0
 
 
