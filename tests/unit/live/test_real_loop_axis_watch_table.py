@@ -135,6 +135,16 @@ def test_a_drive_that_keeps_the_steering_takes_over_no_move_between_waits(monkey
     assert trip == "steer" and 0.020 < q < 0.030
 
 
+def test_the_hold_is_the_reference_again_after_a_state_that_names_the_drive_before(monkeypatch):
+    """Codex 2a r7 P2: a hand-over at 0 confirmed, a new watch at +0.016, its first STATE still naming the hand-over."""
+    w = watch(monkeypatch)
+    hand = w.write("drive", 0.0, asks=False)
+    w.state(hand, 0.016)
+    hold = w.write("hold", 0.016)
+    assert w.state(hand, 0.016) is None and w.state(hold, 0.016) is None
+    assert w.state(hold, 0.0) is None and w.state(hold, -0.008) == "steer"
+
+
 def test_a_drive_the_mcu_had_not_confirmed_as_the_wait_began_excuses_nothing(monkeypatch):
     """Codex 2a r6 P2-1: written, lost on the way; the first STATE still names the one before it."""
     w = watch(monkeypatch)
