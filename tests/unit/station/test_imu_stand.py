@@ -125,8 +125,9 @@ def test_a_wheel_dropping_off_an_edge_is_down_before_the_hold_ends(speed):
 
 @pytest.mark.parametrize("last_ms, end_ms, why", [(315, 375, None), (320, 380, "watch_tilt")])
 def test_what_the_wider_gap_limit_costs(last_ms, end_ms, why):
-    """The longest lean the watch can miss at the 40 ms bound: 60 ms of samples missing at each end of it. 5 ms more
-    and it stops the truck (Codex 2026-12-22 P1-1; told in the validation document)."""
+    """The longest lean the watch can miss at the 40 ms bound and a constant delay: 60 ms of samples missing at each
+    end of it. 5 ms more and it stops the truck (Codex 2026-12-22 P1-1; a delay uneven by the whole bound adds 40 ms:
+    the validation document)."""
     ms, bound = 1_000_000, round(st.DELAY_BOUND_S * 1e3)
     w = ImuWatch(replace(WATCH, level_ref=(0.0, 0.0, 1.0)))
     lean = (0.0, 9.81 * math.sin(math.radians(10)), 9.81 * math.cos(math.radians(10)))

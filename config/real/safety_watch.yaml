@@ -43,7 +43,7 @@ imu:
   # two valid samples further apart, delay bound included (next receipt - (this receipt - bound)): watch_imu_gap. 0.05
   # stopped a sound IMU: the 2026-12-22 driving record has receipts up to 27 ms apart, 18 gap stops in 21 min at a
   # 30 ms bound and 659 at 40 ms; none at 0.1 (docs/validation/2026-12-22-imu-standing-tilt.md, with what it costs: a
-  # lean of 0.3 to 0.38 s that ends by itself can pass when samples are missing at both its ends)
+  # lean of 0.3 to 0.42 s that ends by itself can pass when samples are missing at both its ends)
   gap_max_s: 0.1
   baseline_min: 10           # valid samples in the stand the baseline is the mean of
   baseline_spread_deg: 2.0   # every baseline sample within this of the mean direction
