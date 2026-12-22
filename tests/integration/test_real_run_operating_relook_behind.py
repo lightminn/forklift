@@ -48,6 +48,10 @@ def test_no_return_from_behind_keeps_the_truck_standing(ranges, mcu_model, tmp_p
               json.dumps(s.get("permit")))
         # the frames came as the operating driver marks them, or unmarked (the layer warns once)
         assert any(w.get("kind") == "no_return_unsupported" for w in r.rows("warning")) is (ranges is None)
+        closed = [w for w in r.rows("warning") if w.get("kind") == "no_return_sector_closed"]
+        print("CLOSED", closed[:2])
+        # nr1: the six 20 degree sectors behind (vehicle bearing, from -180) held no-return beams and stayed closed
+        assert [w["sectors"] for w in closed][:1] == ([[0, 1, 2, 15, 16, 17]] if ranges == "nr1" else []), closed
         reasons = {str(t.get("reason")) for t in r.rows("tick")[-900:]}
         print("REASONS", sorted(reasons))
         assert "hold:unknown" in reasons, reasons
