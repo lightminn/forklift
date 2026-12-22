@@ -580,6 +580,11 @@ def test_an_odometry_pose_gone_mid_leg_ends_the_survey(monkeypatch):
     rep = v.report["explore"]
     assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
     assert len(v.released) == 1 and abs(v.v) < 0.01
+    # it was driving when the pose went, and drove no more from the first states without one on (not only once the pose
+    # was back and its count had moved)
+    lost = v.lost_until - 5.0
+    assert any(u for t, u, _ in v.timed if lost - 0.3 <= t < lost), "not driving when the pose went"
+    assert not [(t, u) for t, u, _ in v.timed if t > lost + 0.3 and u], (lost, v.timed[-5:])
     # the path since the last match says nothing once the odometry it was summed on is gone
     assert v.said == [rep["position"]] and rep["position"]["uncertain"]
     assert "odometry_broken" in rep["position"]["why"] and rep["position"]["path_since_match_m"] is None
@@ -770,6 +775,13 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     keys = [(sc["scan_id"], look["stamp_s"]) for look in rep["looks"] for sc in look["scans"]]
     assert len({sc["scan_id"] for look in rep["looks"] for sc in look["scans"]}) <= 12 < len(keys)
     assert not any((look.get("skipped") or {}).get("used_before") for look in rep["looks"][-3:])
+
+
+@pytest.mark.xfail(strict=True, reason="at 1 m looks the way home from the stand by the crate is found by no plan: the "
+                                       "return backs along the way just driven in the next change")
+def test_the_crate_room_comes_home_at_the_default_look_spacing(monkeypatch):
+    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match")
+    assert v.report["explore"]["end"] == "complete"
 
 
 def test_the_permit_region_is_kept_relative_to_the_truck_and_placed_at_the_pose_believed_later():
