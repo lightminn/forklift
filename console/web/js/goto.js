@@ -57,7 +57,7 @@ export const REASON_TEXT = {
 export const reasonText = (code) => (code ? REASON_TEXT[code] ?? String(code) : null);
 export const WARNING_TEXT = {
   steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
-  steer_estimate: "조향이 15° 를 넘었습니다 · 그 밖은 측정 밖 추정 구간입니다",
+  steer_estimate: "조향이 측정한 범위를 넘었습니다 · 여기서는 추정한 값으로 달립니다",
   // the client could not get closer, the truck already within 15 cm / 8° of the spot by its own pose
   short: "더 다가가지 못하고 15 cm 안에서 멈췄습니다 · 남은 거리를 확인하세요",
 };
