@@ -33,6 +33,7 @@ SNAP_BUDGET_S = 8.0  # all candidates' planning together (Codex r2 P2; 5 s in th
 SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
+AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
@@ -82,6 +83,21 @@ class DriveMap:
         outside = (cy[:, None] < y0) | (cy[:, None] > y1) | (cx[None, :] < x0) | (cx[None, :] > x1)
         return OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
 
+    def avoiding(self, boxes, pad_m: float) -> DriveMap:
+        """This map with ``boxes`` ([x, y, yaw, length, width], map frame) blocked too, larger by ``pad_m`` on every side:
+        what the LiDAR does not see and the survey does not hold (a pallet on the floor), for the plans alone."""
+        if not boxes:
+            return self
+        d, r = np.array(self.data), float(self.resolution_m)
+        cx = self.origin[0] + (np.arange(d.shape[1]) + 0.5) * r
+        cy = self.origin[1] + (np.arange(d.shape[0])[:, None] + 0.5) * r
+        for x, y, yaw, length, width in boxes:
+            c, s = math.cos(yaw), math.sin(yaw)
+            u, v = (cx - x) * c + (cy - y) * s, (cy - y) * c - (cx - x) * s
+            half = r / 2 * (abs(c) + abs(s))  # a turned cell's reach
+            d[(np.abs(u) <= length / 2 + pad_m + half) & (np.abs(v) <= width / 2 + pad_m + half)] = 100
+        return replace(self, data=d)
+
     def bounds(self) -> Bounds:
         x0, x1, y0, y1 = (float(v) for v in self.zone)
         return Bounds(x0, x1, y0, y1)
@@ -97,6 +113,15 @@ class Snap:
     plan: PlanResult | None = None
     confirm: bool = False  # moved over SNAP_CONFIRM_M: shown, a second press goes
     tried: int = 0
+
+
+def grown(footprint: Footprint, outline) -> Footprint:
+    """``footprint`` as large as ``outline`` ([front, rear, half width] from the rear axle, m; None: as it is) on every
+    side: what the forks carry past the truck. Never smaller than the truck."""
+    if outline is None:
+        return footprint
+    return Footprint(max(footprint.front_m, float(outline[0])), max(footprint.rear_m, float(outline[1])),
+                     max(footprint.half_width_m, float(outline[2])))
 
 
 def near_blocked(occ: np.ndarray, radius_cells: float) -> np.ndarray:
@@ -180,7 +205,7 @@ def gear_changes(plan) -> int:
 
 
 def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
-              yaw: float | None, *, clearance_m: float | None = None, budget_s: float = SNAP_BUDGET_S,
+              yaw: float | None, *, clearance_m: float | None = None, back_m: float = 0.0, budget_s: float = SNAP_BUDGET_S,
               plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
     """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
     unknown and the zone's edge, SNAP_EXTRA_M more) and a path reaches it, else the nearest such pose along rings of
@@ -189,7 +214,8 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     truck's own, then 8 directions; a path found that changes gears is held against up to SNAP_COMPARE - 1 more
     headings and the shortest wins, a gear change counted as SNAP_GEAR_M. Candidates are ordered by
     moved distance plus a quarter of that route's length; the planner runs on them in that order (at most ``max_plans``, all sharing
-    ``budget_s``) and the first path wins. Running out of time is "timeout", never "no path"; a spot no free-space
+    ``budget_s``) and the first path wins. ``back_m``: a spot also has this much way straight back free (a truck that
+    puts a pallet down there leaves it backwards). Running out of time is "timeout", never "no path"; a spot no free-space
     route reaches is not planned at all."""
     grid, bounds = dmap.grid(), dmap.bounds()
     margin = (planner.clearance_m if clearance_m is None else float(clearance_m)) + SNAP_EXTRA_M
@@ -201,6 +227,11 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
         i, j = int((x - grid.origin_x_m) / r), int((y - grid.origin_y_m) / r)
         ok = 0 <= i < field.shape[0] and 0 <= j < field.shape[1]
         return field[i, j] if ok else math.inf
+
+    backs = [0.0] if back_m <= 0.0 else [float(b) for b in np.linspace(0.0, back_m, int(math.ceil(back_m / SNAP_STEP_M)) + 1)]
+
+    def stands(x, y, h):
+        return all(checker.free((x - b * math.cos(h), y - b * math.sin(h), h), margin) for b in backs)
 
     deadline = clock() + float(budget_s)
     cx, cy = float(click_xy[0]), float(click_xy[1])
@@ -221,7 +252,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                     [arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [
                     k * math.pi / 4 for k in range(8)]
             for k, h in enumerate(heads):
-                if checker.free((x, y, h), margin):
+                if stands(x, y, h):
                     any_spot = True
                     if math.isfinite(d):
                         cands.append((ring, d, k, (x, y, math.remainder(h, 2 * math.pi))))

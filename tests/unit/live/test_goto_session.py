@@ -127,9 +127,15 @@ def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_ph
     handed(a2, s2, send2)
     send2("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.06)
     send2("child", "lease_release", 0.5)
+    gen = a2.control_gen
     s2.step(0.5, a2)
     assert s2.goal is None and s2.ended == {"goal_id": "g1", "end": "arrived", "reason": None, "why": None, "error_m": 0.06,
-                                            "warning": None}
+                                            "control_gen": gen, "warning": None}
+    # it stays the end's own: another page's lease given back meanwhile moves the generation on, not this
+    send2("page", "lease_request", 0.6)
+    send2("page", "lease_release", 0.7)
+    s2.step(0.7, a2)
+    assert a2.control_gen > gen and s2.view()["ended"]["control_gen"] == gen
 
 
 def test_no_new_goal_while_the_truck_is_handed_over():
@@ -292,6 +298,43 @@ def test_the_status_carries_the_looks_fix_for_the_permit_and_a_new_goal_drops_it
         assert s.fix["status"] == "refused" and s.fix["corr"] is None  # unreadable: FREE off, as a refused look
     assert s._status({**st, "fix": ok}) == (None, {})
     assert s._status(st) == (None, {}) and s.fix["look_id"] == "k3"  # a status without a fix keeps it
+
+
+def test_a_goal_carries_the_boxes_to_go_round_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    box = [3.0, 0.5, 0.1, 0.295, 0.455]
+    for bad in ([box] * 5, [[1.0, 2.0]], [[3.0, 0.5, 0.1, 0.0, 0.4]], [[3.0, 0.5, 0.1, 9.0, 0.4]], [[3.0, None, 0.1, 0.3, 0.4]], "x", {}):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=bad)["reason"] == "invalid", bad
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=[box])["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == [box]
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == []  # the next goal's own, none
+
+
+def test_a_goal_carries_the_loaded_trucks_outline_and_its_way_back_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    for bad in (dict(outline=[1.35, 0.17]), dict(outline=[1.35, 0.17, 0.0]), dict(outline=[2.5, 0.17, 0.36]), dict(outline=[1.35, None, 0.36]),
+                dict(outline="x"), dict(back_m=-0.1), dict(back_m=2.5), dict(back_m=None), dict(back_m="1")):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", **bad)["reason"] == "invalid", bad
+    assert s.outline() is None
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", outline=[1.35, 0.17, 0.36], back_m=0.75)["t"] == "ack"
+    assert s.outline() == s.view()["goal"]["outline"] == [1.35, 0.17, 0.36] and s.view()["goal"]["back_m"] == 0.75
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.outline() is None and s.view()["goal"]["back_m"] == 0.0  # the next goal's own: the empty truck
+
+
+def test_an_ended_goal_leaves_where_the_client_stands_and_not_its_snap():
+    """What tools/hwday/pallet_put.py goes on from once the drive is over."""
+    a, s, send = setup()
+    handed(a, s, send)
+    send("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.06, pose=[4.05, -0.03, 0.02])
+    send("child", "lease_release", 0.5)
+    s.step(0.5, a)
+    v = s.view()
+    assert v["snap"] is None and v["goal"] is None and v["ended"]["goal_id"] == v["status"]["goal_id"] == "g1"
+    assert v["status"]["pose"] == [4.05, -0.03, 0.02]
 
 
 LOST = {"status": "refused", "reason": "few_inliers"}

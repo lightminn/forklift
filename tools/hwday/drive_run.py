@@ -63,6 +63,11 @@ S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
 # once the run is at its speed. Judged before each command; then the run ends.
 BLIND_START_M, BLIND_CRAWL_M, BLIND_ROLL_M, BLIND_STOP_M = 0.35, 0.20, 0.10, 0.05  # each wheel's
 ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 a second come)
+# The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
+# this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
+KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
+KEPT_ON_M = 0.10  # m rolled since the last such stop, back and forth alike: counted anew
+HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
 
 class Client(s.Client):
@@ -99,9 +104,14 @@ class Client(s.Client):
 
     def made_at(self):
         """No later than when the newest state was made: its odometry's stamp (the console and this script share the
-        Jetson's monotonic clock); without an odometry pose, when the state came."""
-        odom = (self.state.get("pose") or {}).get("odom") or {}
-        return self.state_at if odom.get("stamp_s") is None else min(self.state_at, odom["stamp_s"])
+        Jetson's monotonic clock); without an odometry pose, when the state came. The bridge keeps the odometry from
+        advancing while its delay bound is over the budget (and stops the truck), the counts still new: then by the
+        pose's age in the state, which gives when the state was made."""
+        pose = self.state.get("pose") or {}
+        stamp = (pose.get("odom") or {}).get("stamp_s")
+        if stamp is None:
+            return self.state_at
+        return min(self.state_at, max(stamp, stamp + (pose.get("age_s") or 0.0) - HELD_STATE_S))
 
     def speed(self):
         """The mean wheel speed over the newest 0.3 s of states (m/s, forward positive), from the counts."""
@@ -138,7 +148,7 @@ class Client(s.Client):
         await self.send({"t": "teleop", "session_epoch": self.epoch, "lease_id": self.lease, "control_gen": self.gen,
                          "arm_gen": self.arm_gen, "seq": self.seq, "echo": self.echo(), "mode": "direct",
                          "deadman": bool(live), "speed_ratio": ratio, "curvature_ratio": float(curvature_ratio),
-                         "lift_dir": 0, "drive_input_released": ratio == 0.0, "lift_input_released": True})
+                         "lift_dir": int(lift), "drive_input_released": ratio == 0.0, "lift_input_released": lift == 0})
 
 
 class Drive:
@@ -151,6 +161,11 @@ class Drive:
         self.last_s = 0.0
         self.t0 = None
         self.cmd = 0.0
+        # the bridge's own stops, when the run goes on after the newest, whether it is starting again after one, and
+        # whether a wheel already stood under the drive before it
+        self.kept, self.kept_at, self.kept_until, self.again_from, self.owed = 0, 0.0, 0.0, False, False
+        self.roll_out = 0.0  # m past the caps a stop under way may still roll without the run failing for it
+        self.rolled = 0.0  # m rolled either way, both wheels' mean
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
@@ -159,17 +174,24 @@ class Drive:
         self.off_max = 0.0
         self.apart = 0.15  # m the wheels' difference may be off what the steering explains, before 0.10 of the way
 
+    def see(self, q):
+        """For another script: the measured motor angle (rad) at each command, standing or rolling."""
+
+    def bend(self):
+        """1/m the truck turns by at the measured steering, or None: what the wheels' difference is judged against."""
+        return self.st.map.curvature(self.c.q())
+
     def begin(self):
         self.c.base, self.c.track_s = self.c.counts(), []
         self.t0 = self.sent_at = time.monotonic()
 
-    def limits(self):
+    def limits(self, stopping=False):
         """The travelled distance (magnitude of the mean); ends the run over a cap or on wheels that disagree."""
         left, right = self.c.travel()
         mean, side = abs(left + right) / 2.0, max(abs(left), abs(right))
         step = (left + right) / 2.0 - self.last_s
         self.last_s += step
-        k = self.st.map.curvature(self.c.q())
+        k = self.bend()
         self.expect += (0.0 if k is None else k) * self.c.track * step
         age = time.monotonic() - self.c.made_at()
         if self.cmd > 0.0 and age > ROLL_STATE_OLD_S:
@@ -179,6 +201,9 @@ class Drive:
         more = [max(ahead, b if self.started else 0.0) for b in self.blind]
         gone = mean
         mean, side = mean + sum(more) / 2.0, max(abs(left) + more[0], abs(right) + more[1])
+        if stopping and (mean > self.mean_cap or side > self.side_cap):
+            self.v = self.trim = 0.0  # nothing more is driven; whether it went too far is the counts'
+            mean, side = gone - self.roll_out, max(abs(left), abs(right)) - self.roll_out
         if mean > self.mean_cap or side > self.side_cap:
             raise End(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
         if time.monotonic() - self.t0 > self.time_cap:
@@ -191,7 +216,8 @@ class Drive:
         """One command: ``want`` m/s along ``way`` (>= 0), the steering at ``deg``."""
         c = self.c
         c.check()
-        s_m = self.limits()
+        self.see(c.q())
+        s_m = self.limits(stopping=want <= 0.0)
         if self.band is not None:
             self.off_max = max(self.off_max, abs(math.degrees(c.q())))
             if self.off_max > self.band:
@@ -206,14 +232,32 @@ class Drive:
         for w, x in enumerate(c.travel()):
             self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
+                self.rolled += abs(x - self.moved[w]) / 2.0
                 self.moved[w], self.blind[w] = x, 0.0
+        sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
+        if want > 0.0 and self.started and self.cmd > 0.0 and not sends:
+            why = (c.state.get("why") or {}).get("text")
+            if self.rolled - self.kept_at > KEPT_ON_M:
+                self.kept = 0
+            self.kept, self.kept_at, self.kept_until, self.again_from = self.kept + 1, self.rolled, now + KEPT_S, True
+            self.owed = max(self.blind) > 0.02
+            c.put("kept", n=self.kept, why=why)
+            if self.kept > KEPT_MAX:
+                raise End(f"나아가지 못하고 브리지가 {self.kept}번째 세움: {why}")
+            say(f"  브리지가 차를 세움({why}) — 잠깐 섰다가 이어 갑니다")
+        if now < self.kept_until:
+            want, self.v, blind = 0.0, 0.0, self.blind
+            self.again()
+            self.blind = blind  # a wheel that did not count before the stop is still to count
         self.sent_at = now
-        self.started = self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
+        started, self.started = self.started, self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
+        if self.started and not started:
+            self.again_from = self.owed = False
         blind = max(self.blind)
         bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
         rolling = want >= V  # else the crawl
         if want > 0.0:
-            if blind > (BLIND_START_M if not self.started else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
+            if blind > (BLIND_START_M if not self.started and not self.owed else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
                 raise End(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
                 raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
@@ -230,6 +274,8 @@ class Drive:
                 self.trim = max(TRIM_LO, min(TRIM_HI, self.trim))
             else:
                 self.trim *= max(0.0, 1.0 - dv / (self.v + dv))  # it goes with the wanted speed
+            if self.again_from and not sends:  # not taken up yet, or stopped again on the way up
+                self.v, self.trim = min(self.v, KEPT_ASK), min(self.trim, 0.0)
             cmd = max(0.0, min(cmd_max, self.v + self.trim))
         self.cmd = cmd
         c.hold = self.st.ratio(deg)
@@ -319,6 +365,7 @@ class Drive:
         there, low, high = None, q0, q0
         while True:
             c.check()
+            self.see(c.q())
             now, q = time.monotonic(), math.degrees(c.q())
             low, high = min(low, q), max(high, q)
             on = 7.0 * (now - t0) >= abs(deg - q0)
@@ -334,8 +381,10 @@ class Drive:
         end = time.monotonic() + 1.0
         while time.monotonic() < end:
             c.check()
+            self.see(c.q())
             await c.teleop(c.hold, live=True)
             await asyncio.sleep(SEND_S)
+        self.see(c.q())
         held = math.degrees(c.q())
         c.put("aimed", target_deg=deg, from_deg=q0, stood_deg=q, held_deg=held, low_deg=low, high_deg=high, cmd_deg=cmd,
               push_deg=math.degrees(push.top), took_s=now - t0)
@@ -721,6 +770,9 @@ async def to_the_end(coro):
         raise asyncio.CancelledError
 
 
+before = None  # another script's: what it does before this run takes the lease and arms (it leaves c.first_gen to go on from)
+
+
 async def main_async(a, log):
     sys.path.insert(0, str(Path(a.repo) / "src"))
     from forklift_core.plant.real_vehicle import load_real_vehicle
@@ -751,6 +803,8 @@ async def main_async(a, log):
                 raise End("바퀴 엔코더 둘 다 읽혀야 함(거리 상한)")
             if "unobserved" in states:
                 say("  이 세션에서 바퀴가 아직 안 굴렀음: 카운트가 안 늘면 곧 끝냅니다")
+            if before is not None:
+                await before(c, a)
             holder = (c.state.get("lease") or {}).get("holder")
             if holder is not None:
                 raise End(f"조종권을 {holder} 가 쥐고 있음 — 콘솔 화면에서 조종권을 반납한 뒤 다시 실행")
