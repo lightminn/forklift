@@ -142,14 +142,16 @@ def _observe(model, tmp_path, seconds, *, lose_bridge_at=None):
 def test_the_observe_run_records_the_real_slam_source_diagnostic(model, tmp_path):
     rows, bridge, slam, stopped, lid, _n = _observe(model, tmp_path, 6.0)
     assert stopped
-    assert lid.timing_basis is None  # no bound yet: diagnostic
+    assert lid.timing_basis == "engineering"  # the bound holds for arrival-stamped frames of its own source only
     assert bridge.error is None and slam.fatal is None, (bridge.error, slam.fatal)
     # per frame (7a-3 plan 3): every frame diagnostic, with its reason
     assert slam.counts["frames_diagnostic"] > 7 and slam.counts["frames_measured"] == 0
-    assert slam.counts["diagnostic_no_time_bound"] == slam.counts["frames_diagnostic"]
+    assert slam.counts["diagnostic_not_arrival_stamped"] == slam.counts["frames_diagnostic"], dict(slam.counts)
     # the header names the bound's basis as configured, never whether a frame used it
-    assert ro._timing_header(lid) == {"first_beam_err_s": None, "timing_basis": None, "timing_decision": None,  # noqa: SLF001
-                                      "timing_doc": None, "applies_to": None}
+    head = ro._timing_header(lid)  # noqa: SLF001
+    assert (head["first_beam_err_s"], head["timing_basis"]) == (0.013, "engineering")
+    assert head["timing_decision"] == lid.timing_decision and head["timing_doc"] == lid.timing_doc
+    assert dict(head["applies_to"]) == dict(lid.applies_to)
     kinds = [g[1] for g in bridge.got]
     assert kinds[0] == "Hello" and kinds.count("RealScan") > 7, (kinds[:3], dict(slam.src.counts), dict(slam.counts),
                                                                 [r for r in rows if r["t"] == "slam_scan"][:2])
@@ -157,7 +159,7 @@ def test_the_observe_run_records_the_real_slam_source_diagnostic(model, tmp_path
     ev = [r for r in rows if r["t"] == "slam_event"]
     sent = [e for e in ev if e["event"] == "scan_sent"]
     replies = [e for e in ev if e["event"] == "reply"]
-    assert sent and all(e["measured"] is False for e in sent)  # diagnostic: no first-beam bound yet
+    assert sent and all(e["measured"] is False for e in sent)  # diagnostic: no bound for these frames
     assert all("odom_from_base" in e for e in sent)
     assert replies and all(not e["passed"] for e in replies)
     assert {e["why"] for e in replies} <= {"start_check", "diagnostic"} and "diagnostic" in {e["why"] for e in replies}
