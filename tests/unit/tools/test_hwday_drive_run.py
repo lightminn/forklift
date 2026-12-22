@@ -209,6 +209,15 @@ def test_the_start_after_the_bridges_own_stop_is_a_start_and_ends_on_a_wheel_tha
     assert least < float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) < most
 
 
+def test_a_start_in_the_crawl_has_the_crawls_own_way(run, monkeypatch):
+    """The mock of 12-23: wheels that let go 4 mm at a time in a leg's last cm; two presses together came to the start's 0.15 m."""
+    c, drive = run
+    monkeypatch.setattr(d, "BLIND_START_M", 0.15)
+    with pytest.raises(s.End, match="카운트가 안 늘음") as e:
+        ticks(drive, 3000, want=d.CRAWL)
+    assert 0.18 < float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) < 0.22
+
+
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):
     c, drive = run
 

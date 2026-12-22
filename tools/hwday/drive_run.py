@@ -299,10 +299,8 @@ class Drive:
             if self.started and rolling and bad and blind > BLIND_ROLL_M and min(self.blind) <= 0.02:
                 raise End(f"한쪽 바퀴만 카운트가 안 늘음 — 엔코더를 봅니다: {bad}")  # not begun again by itself
             most = BLIND_ROLL_M if rolling else BLIND_CRAWL_M
-            if self.again_from:  # a start like the first; a stop is counted (KEPT_MAX) only once the wheels turned again
-                most = max(BLIND_START_M, most)
-            elif not self.started:
-                most = BLIND_START_M
+            if not self.started:  # after a bridge's stop too, which is counted (KEPT_MAX) only once the wheels turned again
+                most = max(BLIND_START_M, most)  # a start in the crawl is no shorter than the crawl
             if blind > most:
                 raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
