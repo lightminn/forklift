@@ -841,6 +841,7 @@ class Bridge:
                     msg["survey"]["explore"] = True
                     msg["survey"]["zone"] = self.survey_zone
                     msg["survey"]["explore_end"] = self.arbiter.explore_end  # the explorer's word on its position
+                    msg["survey"]["explore_pose"] = self.arbiter.explore_pose  # odom: it does not match its looks
             if self.degrade:
                 # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
                 msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",

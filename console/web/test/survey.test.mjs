@@ -83,3 +83,11 @@ test("an autonomous survey that ended unsure of its position says so; a sure one
   assert.deepEqual(card({ uncertain: false, path_since_match_m: 0.4 }).problems, []);
   assert.deepEqual(card(null).problems, []);
 });
+
+test("an autonomous survey that does not match its looks says so; one that does says nothing", () => {
+  const card = (explore_pose) => surveyCard(view({ state: "started", explore: true, explore_pose }), { hasLease: true });
+  assert.equal(card("odom").problems.length, 1);
+  assert.match(card("odom").problems[0], /정합 없이/);
+  assert.deepEqual(card("match").problems, []);
+  assert.deepEqual(card(null).problems, []);
+});

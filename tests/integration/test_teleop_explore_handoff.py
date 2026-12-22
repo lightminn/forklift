@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
-from test_teleop_bridge import CastFeed, bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+from test_teleop_bridge import LIDAR, CastFeed, bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
 
 import rt_evidence  # noqa: E402 -- a spoiled attempt's line in the run's evidence file
 
@@ -60,7 +60,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
 
     base.mkdir(parents=True)
     feed = CastFeed(_room())
-    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+    permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=bscan_t.VEH.teleop_speed_limit_mps)
     feed.permit = permit
     site = base / "site_record.yaml"
@@ -180,7 +180,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
                                                   [x.get("permit_block") for x in r.recs if x.get("permit_block")][-3:])
     # the field sheet's command, so the real default: the standing-look match (lead decision 2026-12-13)
     assert rep["handoff"] and rep["pose_frame"] == "match" and rep["start_t"]["restarts"] is not None
-    assert rep["lidar_mount"] == [bscan_t.MOUNT[0], bscan_t.MOUNT[1], bscan_t.MOUNT[3]]
+    assert rep["lidar_mount"] == [LIDAR.mount[0], LIDAR.mount[1], LIDAR.mount[3]]
     assert rep["planner_curvature_inv_m"] == pytest.approx(tb.planner_curvature(r.b.vehicle))
     gotos = [leg for leg in rep["legs"] if leg["kind"] == "goto"]
     assert gotos and rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived", (

@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "tests" / "unit" / "survey"))
 
 import explore_scenes  # noqa: E402
 import live_console_probe as lcp  # noqa: E402
-from room_sim import LIDAR_X_M, Room  # noqa: E402
+from room_sim import MOUNT, Room, laser_pose  # noqa: E402
 
 ODOM_AT_START = (5.0, -2.0, 0.7)  # the start's odometry pose: the odometry frame is not the site frame
 MAP_OFFSET = (100.0, 100.0)  # the map pose the state carries (truth here, offset): the explorer's by default
@@ -56,6 +56,8 @@ class Clock:
 
 
 class FakeVehicle:
+    mount = (0.22, 0.0, 0.0)  # the Isaac runner's LiDAR, which its state does not say (the probe's own default)
+
     def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False,
                  blank_on_move=False, valid_every=1, stamps=True, odom_yaw_bias_per_m=0.0,
                  map_jumps=(), scan_id_mod=None):
@@ -114,11 +116,9 @@ class FakeVehicle:
         else:
             key = tuple(round(v, 6) for v in self.true)
             if key not in self._cache:
-                self._cache = {key: self.room.scan(self.true)}
+                self._cache = {key: self.room.scan(self.true, mount=self.mount)}
             _, r, a0, da = self._cache[key]
-        lidar = self._odom((self.true[0] + LIDAR_X_M * math.cos(self.true[2]),
-                            self.true[1] + LIDAR_X_M * math.sin(self.true[2]), 0.0))
-        lidar = (lidar[0], lidar[1], self._odom(self.true)[2])
+        lidar = self._odom(laser_pose(self.true, self.mount))
         sid = self.scan_id if self.scan_id_mod is None else self.scan_id % self.scan_id_mod
         head = {"t": "scan", "scan_id": sid, "angle_min_rad": a0, "angle_increment_rad": da,
                 "stamp_s": self.clock.t, "odom_pose": {"x_m": lidar[0], "y_m": lidar[1], "yaw_rad": lidar[2]}}
@@ -376,6 +376,8 @@ class HandoffVehicle(FakeVehicle):
     the odometry's (no map pose in a real survey) with its restart count and the path it drove; the survey gives the
     site record's zone; the LiDAR mount comes from the bridge."""
 
+    mount = MOUNT  # the real truck's, said in the state
+
     def __init__(self, room, clock, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, driven_scale=1.0,
                  self_mask=None, **kw):
         self.self_mask = self_mask  # ``self_mask``: [(lo, hi)] rad the bridge reports, and a phantom return in them
@@ -383,6 +385,7 @@ class HandoffVehicle(FakeVehicle):
         if zone is not None:
             self.survey["zone"] = [float(v) for v in zone]
         self.holder, self.handoff, self.restarts, self.script, self.released = "page", None, 0, list(script), []
+        self.asked = []  # what each lease request carried
         self.said = []  # what each lease release said of the position
         self.lease_requests, self.timed, self.lost_until = [], [], -1.0
         self.driven, self._last_odom, self.driven_scale = 0.0, None, float(driven_scale)
@@ -400,7 +403,7 @@ class HandoffVehicle(FakeVehicle):
             "odom": {**o, "restarts": self.restarts, "driven_m": self.driven}}
         self.state["survey"] = dict(self.survey, marked=list(self.survey["marked"]))
         self.state["lease"] = {"holder": self.holder, "handoff": self.handoff}
-        self.state["lidar_mount"] = {"x_m": LIDAR_X_M, "y_m": 0.0, "yaw_rad": 0.0}
+        self.state["lidar_mount"] = {"x_m": self.mount[0], "y_m": self.mount[1], "yaw_rad": self.mount[2]}
         if self.self_mask is not None:
             self.state["lidar_mount"]["self_mask_rad"] = [list(m) for m in self.self_mask]
 
@@ -447,6 +450,7 @@ class HandoffVehicle(FakeVehicle):
     async def request(self, kind, timeout=5.0, **fields):
         if kind == "lease_request":
             self.lease_requests.append(self.clock.t)
+            self.asked.append(fields)
             if self.holder is not None:
                 return {"t": "reject", "reason": "lease_held"}
             if fields.get("handoff") == "explore" and self.handoff != "explore":
@@ -506,7 +510,7 @@ def test_the_real_handover_starts_at_m3_after_the_page_gives_up_the_lease_and_re
     assert rep["start_t"]["frame"] == "odom" and np.allclose(rep["start_t"]["pose"], ODOM_AT_START, atol=1e-6)
     assert rep["start_t"]["restarts"] == 0
     assert np.allclose(rep["handover_site"], (4.0, 0.0, 0.0), atol=1e-6)
-    assert rep["lidar_mount"] == [LIDAR_X_M, 0.0, 0.0]
+    assert rep["lidar_mount"] == list(MOUNT)
     assert v.lease_requests and min(v.lease_requests) >= 10.0  # nothing asked while the page held it
     assert not [c for c in v.timed if c[0] < min(v.lease_requests)]  # no command at all while the page held it
     assert rep["end"] in ("complete", "partial"), (rep["end"], rep.get("events", [])[-4:])
@@ -575,7 +579,7 @@ def test_the_site_records_zone_is_the_explorers(monkeypatch):
 def test_an_odometry_pose_gone_mid_leg_ends_the_survey(monkeypatch):
     # the bridge's history cleared (no pose, no restart count for a while): the same break as a restart -- the
     # explorer does not drive on through it on its last command (Codex PR-4b r1 P2-5)
-    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (27.0, "lose", 5.0)]
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "lose", 5.0)]
     room, v = _handoff(monkeypatch, script)
     rep = v.report["explore"]
     assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
@@ -588,6 +592,28 @@ def test_an_odometry_pose_gone_mid_leg_ends_the_survey(monkeypatch):
     # the path since the last match says nothing once the odometry it was summed on is gone
     assert v.said == [rep["position"]] and rep["position"]["uncertain"]
     assert "odometry_broken" in rep["position"]["why"] and rep["position"]["path_since_match_m"] is None
+
+
+@pytest.mark.parametrize("pose, warned", [("odom", True), ("match", False), (None, False)])
+def test_a_survey_that_does_not_match_its_looks_says_so_from_its_start(monkeypatch, capsys, pose, warned):
+    # None: the option left out, the real survey's own default
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "restart")]
+    room, v = _handoff(monkeypatch, script, explore_pose=pose)
+    assert v.asked[-1] == {"handoff": "explore", "explore_pose": pose or "match"}
+    assert any(w["warning"] == "no_matching" for w in v.report["explore"]["warnings"]) == warned
+    assert ("does not match its looks" in capsys.readouterr().err) == warned
+
+
+def test_the_explorer_is_told_the_sector_its_own_body_hides_in_the_trucks_frame(monkeypatch):
+    import forklift_core.survey.explore as xp
+
+    made = []
+    real = xp.Explorer.__init__
+    monkeypatch.setattr(xp.Explorer, "__init__", lambda self, *a, **k: real(self, *a, **k) or made.append(self))
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "restart")]
+    room, v = _handoff(monkeypatch, script, self_mask=[(3.0, 3.2)])
+    lo, hi = made[0].cfg.blind_rad[0]
+    assert (lo, hi) == pytest.approx((3.0 + MOUNT[2], 3.2 + MOUNT[2]))
 
 
 def test_a_survey_with_no_scan_at_all_ends_unsure_of_its_position(monkeypatch):
@@ -615,10 +641,10 @@ def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_hom
     # Codex PR-4b r2 P2-3: the cap is read from the odometry's own path while a goto drives, not only at its end --
     # the goto stops there and the explorer's next decision is the way home (a return is never cut). The explorer
     # budgets each goto by its plan, so the cap is crossed mid-leg only when the odometry counts more than the plan:
-    # here twice (with 30 m the same run drives two gotos to their ends; with 10 m the second, 5.25 m planned, stops)
+    # here twice (from the truck's own LiDAR place the first goto is 4.8 m planned: 9.6 m counted, past the 8 m)
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
     # (the odometry pose: with the match, a look stop cuts each leg every 3 m before the cap is crossed mid-leg)
-    room, v = _handoff(monkeypatch, script, path_m=10.0, driven_scale=2.0, explore_pose="odom")
+    room, v = _handoff(monkeypatch, script, path_m=8.0, driven_scale=2.0, explore_pose="odom")
     rep = v.report["explore"]
     cut = [leg for leg in rep["legs"] if leg["end"] == "path_budget"]
     assert cut and all(leg["kind"] == "goto" for leg in cut), [(x["kind"], x["end"]) for x in rep["legs"]]
@@ -768,7 +794,7 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     # PR-4c Isaac crate match runs: the runner's media scan numbers repeat (the length of a log the live spool drains
     # every 10 s); by the number alone, late in the survey every scan at a stand was "used before" and it ended
     # no_scans. Known by number and stamp, the survey goes on and no scan feeds the map twice
-    # (looks every 3 m: at 1 m this room's way home is found by no plan from the stand by the crate)
+    # (looks every 3 m: at 1 m no cluster left has a plan from the stand by the crate, and the survey ends partial)
     room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", scan_id_mod=12, look_every_m=3.0)
     rep = v.report["explore"]
     assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
