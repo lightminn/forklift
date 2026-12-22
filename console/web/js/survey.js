@@ -17,6 +17,60 @@ const STATE_TEXT = {
   ended: ["조사 끝", ""],
 };
 
+// Why the explorer ended (its report's `explore.end`; live_console_probe.py explore_scenario, survey/explore.py) in the
+// operator's words; an end not listed is shown as it is.
+const EXPLORE_END_KO = {
+  aborted: "더 갈 길을 찾지 못함", return_failed: "시작 T 로 돌아오는 길을 찾지 못함",
+  no_scans: "멈춰 선 자리에서 쓸 수 있는 스캔이 없음", match_lost: "라이다로 위치를 맞추지 못함",
+  t_reference_unmatched: "시작 T 에서 본 모습과 지금 자리가 맞지 않음", left_teleop: "조종이 끊김(STOP 또는 조종권 회수)",
+  odometry_restart: "바퀴로 잰 위치가 끊김", no_odometry_pose: "바퀴로 잰 위치가 없음", teleop_refused: "수동 조종으로 들어가지 못함",
+  state_stale: "차 상태가 오지 않음", teleop_not_entered: "수동 조종으로 들어가지 못함",
+  no_start_pose: "[조사 시작] 뒤 2 초 동안 멈춘 위치를 재지 못함", odometry_restart_at_start: "시작 위치를 재는 동안 바퀴 위치가 끊김",
+  survey_started_before_explorer: "[조사 시작] 이 먼저 눌림", survey_not_started: "오래 기다려도 조사가 시작되지 않음",
+  handoff_timeout: "오래 기다려도 [자동 탐사] 가 눌리지 않음", survey_without_zone: "현장 기록에 구역이 없음",
+  closed: "콘솔 연결이 끊김", not_started: "프로그램을 켜지 못함", exited: "프로그램이 도중에 꺼짐",
+};
+
+function exploreEndText(x) {
+  const end = String(x.end ?? "").replace(/^drive:/, "");
+  const text = EXPLORE_END_KO[end] ?? (end || "이유 모름");
+  return end === "exited" && Number.isInteger(x.code) ? `${text} (exit ${x.code})` : text;
+}
+
+// The explorer this console started (state.survey.explorer, tools/explorer_child.py): how far it is, or why it ended.
+// null: none was started (a survey by hand, or an explorer run from a terminal).
+export function explorerLine(survey) {
+  const x = survey?.explorer;
+  if (!x || typeof x !== "object") return null;
+  const state = survey.state ?? "ready";
+  if (x.state === "ended") {
+    if (x.end === "survey_ended_before_handoff" || x.end === "survey_ended_before_start") {
+      return { cls: "", text: "자동 탐사 없이 조사를 끝냈습니다" };
+    }
+    const back = x.handed_back === false ? " · 조종권을 돌려받았는지 확인하지 못했습니다" : "";
+    const finish = "조종 권한을 잡고 시작 T 에 맞춘 뒤 2 초 멈췄다가 [조사 끝]";
+    if (x.end === "complete" || x.end === "partial") {
+      const sure = survey.explore_end?.uncertain !== true;
+      const what = x.end === "complete" ? "자동 탐사 끝" : "자동 탐사 끝(구역을 다 보지는 못함)";
+      return { cls: back || !sure ? "warn" : "ok",
+               text: `${what}${sure ? " · 시작 T 로 돌아왔습니다" : ""}${state === "started" ? ` · ${finish}` : ""}${back}` };
+    }
+    const next = state === "ready" ? "[조사 시작] 을 누르면 손으로 조사합니다. 자동으로 하려면 위에서 [조사 모드] 를 다시 누르세요"
+      : state === "started" ? finish : "";
+    return { cls: "warn", text: `자동 탐사가 멈췄습니다: ${exploreEndText(x)}${next ? ` · ${next}` : ""}${back}` };
+  }
+  if (state !== "ready" && state !== "started") return null;
+  if (x.state === "starting") {
+    return x.holds_start === false
+      ? { cls: "warn", text: "자동 탐사 프로그램이 아직 붙지 않았습니다 · 지금 [조사 시작] 을 누르면 손으로 조사합니다" }
+      : { cls: "", text: "자동 탐사 준비 중 · 준비되면 [조사 시작] 을 누를 수 있습니다" };
+  }
+  if (x.state === "driving") return { cls: "ok", text: "자동 탐사 중 · 멈추려면 STOP" };
+  if (state === "ready") return { cls: "ok", text: "자동 탐사 준비됨 · 시작 T 에 세우고 [조사 시작]" };
+  return x.state === "attached" ? { cls: "", text: "자동 탐사가 시작 위치를 재는 중 · 그대로 두세요" }
+    : { cls: "", text: "표시를 모두 찍으면 [자동 탐사] 를 누를 수 있습니다" };
+}
+
 // the recorder's view and the page's own time of the start's ack (performance.now() ms, or null)
 // pending: a press sent and not answered yet -- every button waits (a redraw never moves a second click onto another)
 // hubBuild: the console hub can build this folder (its survey settings are on, PR-E)
@@ -29,7 +83,11 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   const marked = new Set(Array.isArray(survey.marked) ? survey.marked : []);
   const buttons = [];
   const can = hasLease && !pending;
-  if (state === "ready") buttons.push({ kind: "survey_start", label: "조사 시작", enabled: can });
+  const explorer = survey.explorer && typeof survey.explorer === "object" ? survey.explorer : null;
+  if (state === "ready") {
+    // an explorer attached after the start does nothing: the bridge holds the start until it is there (a minute at most)
+    buttons.push({ kind: "survey_start", label: "조사 시작", enabled: can && explorer?.holds_start !== true });
+  }
   if (state === "started") {
     // every mark keeps its place (a pressed one stays, disabled): a quick second click never lands on [조사 끝]
     for (const id of ids) {
@@ -39,7 +97,9 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
     // the autonomous survey (plan 2026-10-27 A-v6 PR-4b): after the last mark the page gives up the lease and the
     // explorer client takes it; always in its place (enabled once every mark is in) so no click lands elsewhere
     if (survey.explore === true && ids.length > 0) {
-      buttons.push({ kind: "explore_handoff", label: "자동 탐사", enabled: can && ids.every((id) => marked.has(id)) });
+      // one this console started must be there to take the truck; one run from a terminal is not known here
+      buttons.push({ kind: "explore_handoff", label: "자동 탐사",
+                     enabled: can && ids.every((id) => marked.has(id)) && (!explorer || explorer.state === "waiting") });
     }
     buttons.push({ kind: "survey_end", label: "조사 끝", enabled: can });
   }
@@ -82,7 +142,7 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   return {
     visible: true, state, text, cls, buttons, wait, folder: String(survey.folder ?? ""),
     hint: state === "started" ? STILL_HINT : null,
-    counts: lines.join(" · "), problems, result,
+    counts: lines.join(" · "), problems, result, explorer: explorerLine(survey),
     lease: hasLease ? null : "조종 권한을 받아야 누를 수 있습니다",
   };
 }

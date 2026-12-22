@@ -28,6 +28,7 @@ sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 from test_teleop_bridge import LIDAR, CastFeed, bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
 
+import explorer_child  # noqa: E402
 import rt_evidence  # noqa: E402 -- a spoiled attempt's line in the run's evidence file
 
 # the field template's zone and room (config/real/site/line_site_record_explore.template.yaml, field sheet 4b: 9 x 6 m
@@ -46,9 +47,10 @@ def _room():
     return walls + BLOCKS
 
 
-def _attempt(run, base: Path) -> dict:  # noqa: F811
+def _attempt(run, base: Path, *, started_by_bridge: bool = False) -> dict:  # noqa: F811
     """One run of the scenario in ``base``: the bridge, its server and media in this process, the explorer and the
-    page in their own; returns what the judgement reads (the reports, the bridge's records, the MCU's stop, the
+    page in their own (``started_by_bridge``: the explorer as ``--start-explorer`` starts it, tools/explorer_child.py,
+    the bridge's cycle hearing its steps); returns what the judgement reads (the reports, the bridge's records, the MCU's stop, the
     cycle timing)."""
     import teleop_media
 
@@ -116,11 +118,23 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
         cli_loop(r.b, stop.is_set)  # the CLI's loop with its collector setting, as main runs it
 
     cycler, explorer, page, out, page_out = threading.Thread(target=loop, daemon=True), None, None, b"", b""
+    child = None
     try:
         cycler.start()
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]))
-        explorer = subprocess.Popen(probe_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        time.sleep(4.0)  # the explorer attached and sees the survey ready
+        if started_by_bridge:
+            child = explorer_child.ExplorerChild(probe_cmd, report=report_path)
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setenv("PYTHONPATH", env["PYTHONPATH"])  # the child takes this process's environment
+                child.start()
+            explorer, r.b.explorer = child.proc, child
+            end = time.monotonic() + 60.0
+            while child.state == "starting" and time.monotonic() < end:
+                time.sleep(0.05)
+            assert child.state == "attached", child.view()
+        else:
+            explorer = subprocess.Popen(probe_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            time.sleep(4.0)  # the explorer attached and sees the survey ready
         # the page once the rate is verified (the explorer's ARM needs it), its own process as the browser is
         end = time.monotonic() + 120.0
         while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
@@ -128,12 +142,13 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
         page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "explore_handoff_page.py"),
                                  str(port), str(page_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
-            out, _ = explorer.communicate(timeout=480.0)
+            out = explorer.communicate(timeout=480.0)[0] or b""  # (the bridge's child writes to this terminal)
         except subprocess.TimeoutExpired:
             explorer.kill()
-            out, _ = explorer.communicate()
+            out = explorer.communicate()[0] or b""
             raise AssertionError(("the explorer did not end within 480 s", out[-2000:])) from None
         page_out, _ = page.communicate(timeout=30.0)
+        time.sleep(0.2)  # a few cycles: the bridge hears the explorer's end
     finally:
         for proc in (explorer, page):
             if proc is not None and proc.poll() is None:
@@ -149,7 +164,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     assert page.returncode == 0 and page_path.is_file(), (page.returncode, page_out[-3000:])
     gaps = [((b - a) / 1e6, d / 1e6) for (a, _), (b, d) in zip(timing[:-1], timing[1:], strict=True)]
     worst = sorted(gaps, reverse=True)[:5]
-    return {"r": r, "permit": permit, "rules": rules, "report": json.loads(report_path.read_text()),
+    return {"r": r, "explorer": None if child is None else child.view(), "permit": permit, "rules": rules, "report": json.loads(report_path.read_text()),
             "page": json.loads(page_path.read_text()), "mcu_stops": mcu_stops,
             "timing": {"cycles": len(timing), "over_40ms": sum(1 for g, _ in gaps if g > 40.0),
                        "worst_gap_and_cycle_ms": [(round(g, 1), round(d, 1)) for g, d in worst],
@@ -165,11 +180,12 @@ def _stalled(a: dict) -> bool:
     return late or any(rec.get("stop") == "loop_slow" for rec in a["r"].recs)
 
 
-def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("started_by_bridge", [False, True], ids=["terminal", "bridge"])
+def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, tmp_path, started_by_bridge):  # noqa: F811
     # one retry when the wall clock spoiled the run (a stall the scheduler overshot, as the other realtime harnesses
     # retry; written to the run's evidence file); any other failure fails at once
     for k in range(2):
-        a = _attempt(run, tmp_path / f"attempt{k}")
+        a = _attempt(run, tmp_path / f"attempt{k}", started_by_bridge=started_by_bridge)
         if not _stalled(a):
             break
         rt_evidence.retry("explore_handoff_stall", final=k == 1, mcu_stop=a["mcu_stops"][:1], timing=a["timing"])
@@ -192,6 +208,9 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     assert gotos and rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived", (
         rep["end"], rep.get("summary"), rep.get("events", [])[-10:], rep.get("handover_site"))
     assert rep["paused"]["t"] == "ack" and rep["lease_release"]["t"] == "ack"
+    if started_by_bridge:  # the hub's 자동 탐사: what the survey card is told
+        assert a["explorer"] == {"state": "ended", "end": rep["end"], "code": 0, "handed_back": True,
+                                 "holds_start": False, "late": False}
     x, y, _ = permit.pose
     home = rep["start_t"]["pose"]
     assert ((x - home[0]) ** 2 + (y - home[1]) ** 2) ** 0.5 <= 0.4

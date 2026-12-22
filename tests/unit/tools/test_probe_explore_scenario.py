@@ -6,7 +6,9 @@ returns to the start and ends the session; the truth path never touches a wall."
 
 import asyncio
 import concurrent.futures
+import json
 import math
+import os
 import struct
 import sys
 from pathlib import Path
@@ -498,7 +500,7 @@ HANDOFF_ROOM = ((5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9))
 
 
 def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0,
-             explore_pose=None, handoff=True, **kw):
+             explore_pose=None, handoff=True, status_fd=None, **kw):
     room = Room(*explore_scenes.ROOM_SITE, boxes=HANDOFF_ROOM)
     clock = Clock()
     v = HandoffVehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale, **kw)
@@ -520,7 +522,7 @@ def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE
                            explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=handoff,
                            explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6,
                            explore_look_every_m=1.0,
-                           explore_return_look_every_m=3.0)
+                           explore_return_look_every_m=3.0, status_fd=status_fd)
     try:
         asyncio.run(run())
     finally:
@@ -563,6 +565,28 @@ def test_no_handover_no_lease(monkeypatch, script, state, why):
     rep = v.report["explore"]
     assert rep["end"] == why and v.lease_requests == [] and v.released == []
     assert v.holder == ("page" if not any(s[1] == "drop" for s in script) else None)
+
+
+@pytest.mark.parametrize("script, state, steps", [
+    ([(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "restart")], "ready",
+     ["attached", "waiting", "driving", ("ended", "drive:odometry_restart", True)]),
+    ([(1.0, "start"), (3.0, "m3", 4.0, 0.0, 0.0)], "ready",
+     ["attached", "waiting", ("ended", "handoff_timeout", None)]),  # it never had the truck: nothing to hand back
+    ([], "started", [("ended", "survey_started_before_explorer", None)]),
+])
+def test_the_bridge_that_started_the_explorer_hears_how_far_it_is(monkeypatch, script, state, steps):
+    """``--status-fd`` (tools/explorer_child.py): one line a step, the last with why it ended and whether the truck
+    was handed back."""
+    r, w = os.pipe()
+    try:
+        room, v = _handoff(monkeypatch, script, survey_state=state, status_fd=w)
+    finally:
+        os.close(w)
+        with os.fdopen(r) as f:
+            said = [json.loads(x) for x in f]
+    assert [(m["explorer"], m["end"], m.get("handed_back")) if m["explorer"] == "ended" else m["explorer"]
+            for m in said] == steps
+    assert said[-1]["end"] == v.report["explore"]["end"]
 
 
 def test_the_real_survey_is_never_explored_without_the_handover(monkeypatch):

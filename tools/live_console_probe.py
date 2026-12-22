@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -1930,6 +1931,16 @@ def place_rel(rel, rear) -> list:
             for u, v, length, width, yaw in rel]
 
 
+def explorer_status(args, state: str, **fields) -> None:
+    """One JSON line of how far the explorer is, for the bridge that started it (tools/explorer_child.py); nothing
+    without ``--status-fd``, and a bridge that is gone stops nothing here."""
+    fd = getattr(args, "status_fd", None)
+    if fd is None:
+        return
+    with contextlib.suppress(OSError):
+        os.write(fd, (json.dumps({"explorer": state, **fields}) + "\n").encode())
+
+
 async def explore_scenario(p: Probe, args):
     """Plan 2026-10-27 A-v6 (PR-2a): the autonomous survey's explorer drives the survey epoch as an automatic operator.
 
@@ -2137,7 +2148,12 @@ async def explore_scenario(p: Probe, args):
             if not (isinstance(z, list) and len(z) == 4 and z[0] < z[1] and z[2] < z[3]):
                 return None, None, "survey_without_zone"  # the site record's zone is the explorer's (r1 P1-2)
             if sv.get("state") == "ready":
+                if not seen_ready:
+                    explorer_status(args, "attached")
                 seen_ready = True
+                for kept in (getattr(p, "states", None), getattr(p, "frames", None)):
+                    if kept:
+                        del kept[:-600]  # started with the console it may wait here for hours
             elif sv.get("state") == "started":
                 if not seen_ready:
                     return None, None, "survey_started_before_explorer"
@@ -2219,7 +2235,10 @@ async def explore_scenario(p: Probe, args):
                     rep["t_reference"] = None
                     rep["warnings"].append({"warning": "no_t_reference", "at": "start_t",
                                             "reason": "no_scans" if res is None else res.reason})
+            explorer_status(args, "waiting")
             end = await wait_handoff()
+            if end is None:
+                explorer_status(args, "driving")
         limits = (p.state or {}).get("limits") or {}
     else:
         odoms, until = [], time.monotonic() + 2.0
@@ -2503,9 +2522,13 @@ async def explore_scenario(p: Probe, args):
         # in its own process: in a thread here it held this loop, and with it the lease, up to 0.5 s at a time
         async def held_at_zero(fn):
             job = asyncio.get_running_loop().run_in_executor(None, fn)
-            while not job.done() and p.closed_code is None:
-                await p.teleop(0.0, 0.0, True)
-                await asyncio.sleep(0.05)
+            try:
+                while not job.done() and p.closed_code is None:
+                    await p.teleop(0.0, 0.0, True)
+                    await asyncio.sleep(0.05)
+            except BaseException:  # SIGTERM too: the loop's end waits for the thread, the thread for this process
+                apart.close()
+                raise
             return job.result() if job.done() else None
 
         if apart.process.is_alive():
@@ -2766,6 +2789,8 @@ async def explore_scenario(p: Probe, args):
         # plan 6.3-3: the operator takes the truck back ([조종 권한]), checks the T and presses [조사 끝]
         rep["lease_release"] = await p.request("lease_release", **({"explore_end": rep["position"]}
                                                                     if "position" in rep else {}))
+    explorer_status(args, "ended", end=str(rep["end"]), **({} if not (handoff and p.lease_id is not None) else {
+        "handed_back": all((rep.get(k) or {}).get("t") == "ack" for k in ("paused", "lease_release"))}))
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")
         p.report["session_end"] = await p.request_until_standing("session_end")
@@ -3651,6 +3676,8 @@ def main():
                          "gave it up ([자동 탐사]) and given back at the end; the operator ends the survey")
     ap.add_argument("--explore-handoff-wait-s", type=float, default=3600.0,
                     help="--explore-handoff: the longest wait for the start and for the handover (wall s)")
+    ap.add_argument("--status-fd", type=int, default=None,
+                    help="explore scenario: how far it is, one JSON line a step on this fd (tools/explorer_child.py)")
     ap.add_argument("--explore-inset-per-m", type=float, default=0.0,
                     help="the odometry guard: the zone inset grown per metre driven (PR-4b; 0 = off)")
     ap.add_argument("--explore-inset-max-m", type=float, default=0.3,
