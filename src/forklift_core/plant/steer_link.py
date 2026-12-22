@@ -34,9 +34,10 @@ class SteerLink:
 
     def __post_init__(self):
         for b in (self.up, self.down):
-            if (b.ndim != 2 or b.shape[1] != 2 or not 2 <= len(b) <= 8 or not np.all(np.diff(b[:, 0]) > 0)
+            if (b.ndim != 2 or b.shape[1] != 2 or not 2 <= len(b) <= 8 or not np.all(np.isfinite(b))
+                    or not np.all(np.diff(b[:, 0]) > 0)
                     or not np.all(np.diff(b[:, 1]) > 0)):
-                raise ValueError("steer link: each branch 2-8 points (q, wheel), q and wheel strictly increasing")
+                raise ValueError("steer link: each branch 2-8 finite points (q, wheel), q and wheel strictly increasing")
         # over the mechanism, the end slopes' continuations included: the difference of two piecewise-linear branches
         # is piecewise linear, so its knots (both branches') and the range's ends decide it exactly (Codex A r2 P2-3)
         for q in check_points(self.up, self.down):
