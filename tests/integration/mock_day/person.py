@@ -29,6 +29,7 @@ for p in ("src", "tests/integration", "tests/integration/mock_day"):
 
 from test_console_hub_hil import Page  # noqa: E402 -- the page's side of console/1
 import logins  # noqa: E402
+import rt_evidence  # noqa: E402
 from world import TRUTH  # noqa: E402
 
 from forklift_core.live.model_peer import model_peer_refusal  # noqa: E402
@@ -82,6 +83,10 @@ class Person(Page):
             return TRUTH.unpack(os.pread(fd, TRUTH.size, 0))
         finally:
             os.close(fd)
+
+    def looks(self, op: dict) -> str:
+        """The answer to the truck's question from where the forks really stand (the model's plant starts them at 0)."""
+        return rt_evidence.answer_at(op, self.truth()[5])
 
     async def request(self, kind: str, /, **fields) -> str:
         """``Page.request`` with a message field of its own called ``kind`` (operator_answer)."""
@@ -373,7 +378,7 @@ async def operate(port: int, out: Path, log: dict) -> None:
             if op is not None and op["serial"] not in answered:
                 p.saw("the truck asks", kind=op["kind"], truth=p.truth()[1:6])
                 await asyncio.sleep(1.0)  # the person looks
-                r = await p.press("operator_answer", must=False, kind=op["kind"], serial=op["serial"], verdict="confirm")
+                r = await p.press("operator_answer", must=False, kind=op["kind"], serial=op["serial"], verdict=p.looks(op))
                 if r["t"] == "ack" or r.get("reason") in ("stale_operator_request", "no_operator_request"):
                     answered.add(op["serial"])
             if now[1] in ("cancelled", "failed") or (now[1] == "idle" and now[3] == "LATCHED"):
