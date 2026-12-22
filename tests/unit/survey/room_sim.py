@@ -154,6 +154,8 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
             c, s_ = math.cos(yaw), math.sin(yaw)
             ds = math.hypot(bx, by)
             tp.append((x + c * bx - s_ * by, y + s_ * bx + c * by, yaw + dyaw + heading_bias_per_m * ds))
+        for i, q in enumerate(poses):
+            ex.drove(q, max(0, i - 1))  # the plan's point it left last
         seg = float(np.hypot(np.diff(poses[:, 0]), np.diff(poses[:, 1])).sum())
         path.extend(tp[1:])
         driven += seg
@@ -161,7 +163,7 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
         true = tp[-1]
         look()
         legs += 1 if seg > 0 else 0
-        ex.report("look" if cut else "arrived")
+        ex.report("look" if cut else "arrived", seg)
     return ex, path, legs
 
 
