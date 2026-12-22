@@ -65,18 +65,25 @@ leg() {  # $1 the name, the rest the command
   tell "$name: $([ "$rc" = 0 ] && echo 끝남 || echo 실패) · $(grep -E '간 거리|중단' "$OUT/leg" | tail -1 | sed 's/^ *//') · $(grep '^\[.*기록 ' "$OUT/leg" | tail -1 | sed 's/.*기록 //')"
   [ "$rc" = 0 ] || end "$name 이(가) 안 됨"
   grep -q '정리: disarm ack, lease_release ack' "$OUT/leg" || end "무장 해제나 조종권 반납이 확인되지 않음: 콘솔에서 보세요"
-  gen="$(console)" || end "$name 뒤 콘솔이 STOP 이거나 안 붙음"
+  gen="$(console "$(grep '^\[.*기록 ' "$OUT/leg" | tail -1 | sed 's/.*기록 //')")" || end "$name 뒤 STOP 이나 모드 변경이 있었거나 콘솔에 안 붙음"
 }
-console() {  # the console's control generation, standing idle: a STOP, or one cleared since, makes it another
+console() {  # the console's control generation, standing idle: a STOP, or one cleared since, makes it another. $1: the log
+  # of the leg just ended, whose hand-back it must follow with nothing between (PAUSED's generation, one more for the lease)
   local path
   "$PY" "$HERE/drive_run.py" back 0.5 --dry-run --repo "$REPO" --port "$PORT" --log-dir "$OUT/log" > "$OUT/dry" 2>&1 || return 1
   path="$(grep '^\[.*기록 ' "$OUT/dry" | tail -1 | sed 's/.*기록 //')"
-  "$PY" - "$path" <<'PYEND'
+  "$PY" - "$path" ${1:+"$1"} <<'PYEND'
 import json, sys
-last = [r for r in map(json.loads, open(sys.argv[1], encoding="utf-8")) if r.get("e") == "state"][-1]
-if last["mode"] == "STOPPED" or last["armed"]:
+idle, *leg = [[json.loads(x) for x in open(p, encoding="utf-8")] for p in sys.argv[1:]]
+idle = [r for r in idle if r.get("e") == "state"]
+gen = idle[-1]["control_gen"]
+if any(r["mode"] == "STOPPED" or r["armed"] or r["control_gen"] != gen for r in idle):
     sys.exit(1)
-print(last["control_gen"])
+if leg:
+    back = [r["msg"]["control_gen"] for r in leg[0] if r.get("e") == "reply" and r["msg"].get("of") == "mode_request" and r["msg"]["t"] == "ack"]
+    if not back or gen != back[-1] + 1:
+        sys.exit(1)
+print(gen)
 PYEND
 }
 unstopped() {  # each leg is a new connection, which would take a cleared STOP for the ordinary start
@@ -116,7 +123,9 @@ no_ruler
 tell "자로 재세요. 포크 곁에서 모두 물러난 뒤: echo \"왼쪽 오른쪽\" > $RULER"
 gaps=""
 for ((i = 0; i < ${RULER_S:-1800}; i++)); do
-  gaps="$(grep -m1 -xE '[0-9]+ +[0-9]+' "$RULER" 2>/dev/null)" && break
+  gaps="$(cat "$RULER" 2>/dev/null)"
+  [[ "$gaps" =~ ^[0-9]+\ +[0-9]+$ ]] && break  # the whole file: one line, two numbers
+  gaps=""
   sleep 1
 done
 [ -n "$gaps" ] || end "자로 잰 두 값(mm)이 안 옴"

@@ -1,5 +1,5 @@
 """tools/hwday/pallet_far_record.sh on the real console bridge, the real legs and the model MCU; the camera is a stand-in that
-answers with where the wheels' counts put the truck. Once through; and a STOP cleared at the ruler, which ends it."""
+answers with where the wheels' counts put the truck. Once through; and a STOP at the ruler, which ends it (a cleared one: the unit tests)."""
 
 import asyncio
 import json

@@ -17,7 +17,7 @@ TOOL = '''import json, os, signal, sys, time
 from pathlib import Path
 me, args, d = Path(__file__).name, sys.argv[1:], Path(os.environ["FAKE"])
 looks = Path(os.environ["LOOKS"])
-said = " ".join(x for i, x in enumerate(args) if x not in ("--repo", "--looks", "--out") and (not i or args[i-1] not in ("--repo", "--looks", "--out")))
+said = " ".join(x for i, x in enumerate(args) if not {x, args[i-1] if i else ""} & {"--repo", "--looks", "--out", "--port"})
 def log(what):
     with open(d / "calls", "a") as f: f.write(what + "\\n")
 if me == "pallet_cam.py" and "--ask" in args:
@@ -51,7 +51,10 @@ if os.environ.get("SLOW") == said:
 fail = os.environ.get("FAIL") == said
 print("   [12:00:00.000] " + ("중단: mode STOPPED" if fail else "간 거리 +12.0 cm"))
 print("[12:00:00.000] 정리: disarm ack, lease_release " + ("reject" if os.environ.get("KEPT") == said else "ack"))
-print("[12:00:00.000] 기록 /x/y.jsonl")
+g = int((d / "gen").read_text()) if (d / "gen").exists() else 1
+(d / "gen").write_text(str(g + 3 + (os.environ.get("CLEARED") == said)))  # the lease and PAUSED, the lease given back
+(d / "leg.jsonl").write_text(json.dumps({"e": "reply", "msg": {"t": "ack", "of": "mode_request", "control_gen": g + 2}}) + "\\n")
+print(f"[12:00:00.000] 기록 {d / 'leg.jsonl'}")
 sys.exit(fail)
 '''
 
@@ -112,6 +115,7 @@ def test_the_whole_order(run):
     (dict(ASKS="ok ok blind"), "ask"),
     (dict(FAIL="back 0.3"), "back 0.3"),
     (dict(KEPT="deep"), "deep"),
+    (dict(CLEARED="deep"), "deep"),  # stopped and cleared right after it gave the lease back
     (dict(FRAMES="12"), "record"),
 ])
 def test_a_refusal_or_a_stop_ends_it_there(run, env, last):
@@ -137,14 +141,15 @@ def test_an_old_ruler_does_not_start_it(run):
     assert code == 1 and "out" not in calls
 
 
-@pytest.mark.parametrize("said", [{"stopped": ""}, {"gen": "3"}], ids=["stopped", "stopped and cleared"])
+@pytest.mark.parametrize("said", [{"stopped": ""}, {"gen": "99"}], ids=["stopped", "stopped and cleared"])
 def test_a_stop_at_the_ruler_ends_it_cleared_or_not(run, said):
     code, calls, text = run(at_ruler=said)
     assert code == 1 and "out" not in calls and "STOP" in text
 
 
-def test_only_two_numbers_let_it_out(run):
-    code, calls, _ = run(ruler="아직\n")
+@pytest.mark.parametrize("said", ["아직\n", "아직\n120 98\n", "120 98\n1 2\n", "120\n"])
+def test_only_two_numbers_let_it_out(run, said):
+    code, calls, _ = run(ruler=said)
     assert code == 1 and "out" not in calls
 
 
