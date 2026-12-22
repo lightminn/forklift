@@ -163,15 +163,27 @@ def test_only_a_pressed_stop_is_the_console_stop(cycle, seen):
     assert bool(judge(console_stop(**cycle))["items"]["console_stop"]) is seen
 
 
-def test_a_silence_is_a_pull_only_when_the_board_or_the_link_or_the_person_says_so():
-    hole = {"disconnected": False, "faults": ["LIFT_SENSOR_INVALID"]}
-    out = judge(usb_pull(**hole))
+@pytest.mark.parametrize("disconnected", [True, False])
+def test_a_silence_is_a_pull_only_when_the_board_says_so(disconnected):
+    """Codex stack r1-r2 P1: a DISARM (the STOP's, the arm button's) reached the board and the cable went before a STATE
+    said so. The board keeps COMMAND_TIMEOUT until the next ARM: without it the command loss was never tried."""
+    out = judge(usb_pull(disconnected=disconnected, faults=["LIFT_SENSOR_INVALID"]))
     assert out["items"]["command_loss"] == [] and out["unexplained_silences"][0]["silent_s"] > 5
-    assert judge(usb_pull(**hole), usb_pulled=True)["items"]["command_loss"][0]["by"] == "said"
-    assert judge(usb_pull(**{**hole, "disconnected": True}))["items"]["command_loss"][0]["by"] == "usb_lost"
-    # a hole while the board drives on is nobody's stop, whatever is said
-    on = [({**r, "mode": "ARMED"} if is_state(r) else r) for r in usb_pull(**hole)]
-    out = judge(on, usb_pulled=True)
+    (e,) = judge(usb_pull(disconnected=disconnected))["items"]["command_loss"]
+    assert e["by"] == "command_timeout" and e["pass"]
+
+
+def test_the_day_is_not_passed_by_a_pull_after_a_disarm():
+    first = (console_stop() + shifted(body(usb_pull(faults=["LIFT_SENSOR_INVALID"])), 20.0, arm=1)
+             + shifted(body(power_cut()), 60.0, arm=2))
+    out = judge(first, after_power(first), power_cut_stopped=True)
+    assert out["missing"] == ["command_loss"] and out["pass"] is False
+
+
+def test_a_hole_while_the_board_drives_on_is_nobodys_stop():
+    on = [({**r, "mode": "ARMED"} if is_state(r) else r)
+          for r in usb_pull(disconnected=False, faults=["LIFT_SENSOR_INVALID"])]
+    out = judge(on)
     assert out["items"]["command_loss"] == [] and out["unexplained_silences"][0]["still_armed"]
 
 
@@ -495,7 +507,8 @@ def test_the_option_turns_exactly_those_into_warnings(site, tmp_path):
 @pytest.mark.parametrize("change, why", [
     ({"pass": False, "missing": ["power_cut"]}, "failed"), ({"board_serial": "F" * 24}, "board_serial"),
     ({"product": "another"}, "product"), ({"schema": "x"}, "schema"),
-    ({"schema": "attended_stop_check/3"}, "schema")])  # /3 passed one stop as two, and 12 cm on with 4 cm back
+    ({"schema": "attended_stop_check/3"}, "schema"),  # /3 passed one stop as two, and 12 cm on with 4 cm back
+    ({"schema": "attended_stop_check/5"}, "schema")])  # /4, /5: a DISARM just before the pull passed as the lost command
 def test_a_stop_check_that_failed_or_is_another_boards_or_days_refuses(site, tmp_path, change, why):
     f = undone(site)
     refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path, **change), now=NOW)
@@ -742,12 +755,11 @@ def test_the_check_tool_reads_the_records_and_writes_the_days_file(asc, tmp_path
     text = capsys.readouterr().out
     assert "콘솔 정지" in text and "14.1 cm" in text and "--power-cut-stopped" in text
 
-    # a pull neither the board nor the link shows is asked for on the same line
+    # a silence the board's watchdog did not end is told, and is no pull
     hole = tmp_path / "hole.jsonl"
     hole.write_text("".join(json.dumps(r) + "\n" for r in usb_pull(disconnected=False, faults=["LIFT_SENSOR_INVALID"])))
-    assert asc.main([str(hole), "--out", str(out)]) == 2 and "--usb-pulled" in capsys.readouterr().out
-    assert asc.main([str(hole), "--out", str(out), "--usb-pulled"]) == 2
-    assert "명령 끊김(USB 뽑기)" in capsys.readouterr().out and json.loads(out.read_text())["items"]["command_loss"]
+    assert asc.main([str(hole), "--out", str(out)]) == 2 and "선만 다시 뽑습니다" in capsys.readouterr().out
+    assert json.loads(out.read_text())["items"]["command_loss"] == []
     unnamed = tmp_path / "unnamed.jsonl"
     unnamed.write_text("".join(json.dumps(r) + "\n" for r in rows_of(QUIET, named=False)))
     assert asc.main([str(unnamed), "--out", str(out)]) == 2 and "일련번호" in capsys.readouterr().out
