@@ -10,7 +10,7 @@ from forklift_core.plant import record_sync as rs
 
 def test_loop_gaps_and_notes_drain_as_rows_and_the_queue_is_bounded():
     p = rs.PauseProbe(maxlen=3)
-    reads = iter([(0, 0, 0, 0), (10_000_000, 1_000_000, 0, 1_000_000), (80_000_000, 4_000_000, 50_000_000, 6_000_000)])
+    reads = iter([(0, 0, 0, 0), (1_000_000, 0, 1_000_000, 10_100_000), (4_000_000, 50_000_000, 6_000_000, 80_050_000)])
     p._sched.read = lambda: next(reads)
     p.loop_start(0)
     p.loop_tick(10_000_000)  # 10 ms: no pause
@@ -18,7 +18,7 @@ def test_loop_gaps_and_notes_drain_as_rows_and_the_queue_is_bounded():
     p.note("fsync", 5, 25.0)
     rows = p.drain()
     assert rows == [{"t": "pause", "kind": "loop_gap", "host_ns": 10_000_000, "ms": 70.0,
-                     "sched_ms": 70.0, "cpu_ms": 3.0, "wait_ms": 50.0, "process_cpu_ms": 5.0},
+                     "read_ms": 0.1, "cpu_ms": 3.0, "wait_ms": 50.0, "process_cpu_ms": 5.0},
                     {"t": "pause", "kind": "fsync", "host_ns": 5, "ms": 25.0}]
     assert p.drain() == []
     for i in range(10):
@@ -149,7 +149,7 @@ def test_a_gap_another_process_took_the_cpu_for_is_a_wait():
 
     import pytest
 
-    if rs.SchedClock().read()[2] is None:
+    if rs.SchedClock().read()[1] is None:
         pytest.skip("this kernel does not tell the run-queue wait")
     before = os.sched_getaffinity(0)
     cpu = min(before)
@@ -182,7 +182,7 @@ def test_a_kernel_without_the_wait_says_none():
         buf.value = b"0 0 0\n"
         return 6
     c._pread = zeros
-    now, cpu, wait, proc = c.read()
+    cpu, wait, proc, now = c.read()
     assert wait is None and now > 0 and cpu > 0 and proc > 0
 
 
@@ -209,3 +209,21 @@ def test_the_read_never_hands_the_interpreter_to_a_busy_thread():
         on = False
         t.join()
     assert sorted(took)[len(took) * 9 // 10] < 1.0, sorted(took)[-20:]  # os.pread: about 5 ms, the switch interval
+
+
+def test_a_stop_inside_either_sample_leaves_the_shares_unknown():
+    """Codex loop-gap r2 P2-2: the wait before the gap's own first sample ended belongs to no one side."""
+    import pytest
+
+    late_first = [(0, 0, 0, 0), (0, 62_000_000, 0, 72_000_000), (0, 62_000_000, 0, 72_300_000)]
+    late_last = [(0, 0, 0, 0), (0, 0, 0, 10_100_000), (0, 0, 0, 90_000_000)]
+    for reads, late in ((late_first, 62.0), (late_last, 17.7)):
+        p = rs.PauseProbe()
+        it = iter(reads)
+        p._sched.read = lambda it=it: next(it)
+        p.loop_start(0)
+        p.loop_tick(10_000_000)
+        p.loop_tick(72_300_000)
+        row = p.drain()[-1]
+        assert row["read_ms"] == pytest.approx(late)
+        assert row["cpu_ms"] is row["wait_ms"] is row["process_cpu_ms"] is None
