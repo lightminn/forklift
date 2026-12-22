@@ -103,14 +103,12 @@ def _grid():
     truths = {"": {}, "_link+": dict(gain=0.15, offset_deg=1.0), "_link-": dict(gain=-0.15, offset_deg=-1.0)}
     out = []
     for link in ("loose", "fixed"):
-        for way in ("open", "learned", "held"):
+        for way in ("open", "learned", "closed", "held"):
             for t, kw in truths.items():
                 out.append(Case(f"{link}_{way}{t}", link=link, way_in=way, **kw))
                 one = out[-1]
                 out += [replace(one, name=f"{one.name}_stop20", gap_stop=0.020),
                         replace(one, name=f"{one.name}_watch10", watch=0.010),
-                        replace(one, name=f"{one.name}_looks3", near_looks=3),
-                        replace(one, name=f"{one.name}_stop20_watch10", gap_stop=0.020, watch=0.010),
                         replace(one, name=f"{one.name}_stop20_watch15", gap_stop=0.020, watch=0.015),
                         replace(one, name=f"{one.name}_stop25_watch15_looks3", gap_stop=0.025, watch=0.015, near_looks=3)]
         base = Case("", link=link, way_in="learned", gain=-0.15, offset_deg=-1.0, gap_stop=0.020, watch=0.015)
@@ -430,7 +428,7 @@ def main(argv=None) -> int:
         med = lambda k: round(float(np.median([r[k] for r in ins])), 2) if ins else None  # noqa: E731, B023
         print(f"{n:24s} in {len(ins)}/{len(mine)} {ends} drives {med('drives')} (max {max(r['drives'] for r in mine)}) looks "
               f"{med('looks')} backed out {sum(r['outs'] for r in mine)} in {sum(r['outs'] > 0 for r in mine)} runs t {med('t_s')} s back {med('back_m')} m worst gap min "
-              f"{min((r['worst_gap_mm'] for r in ins), default=None)} mm", flush=True)
+              f"{min((r['worst_gap_mm'] for r in ins if r['worst_gap_mm'] is not None), default=None)} mm", flush=True)
     return 0
 
 
