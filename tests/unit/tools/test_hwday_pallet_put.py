@@ -399,6 +399,22 @@ def test_a_way_out_the_program_was_killed_on_goes_on_from_where_the_wheels_say(r
     assert rig.began == pytest.approx((x - 0.50, 0.0, 0.0))
 
 
+def test_a_way_out_says_on_the_way_how_far_it_is(rig, monkeypatch):
+    seen = []
+
+    async def roll(self, leg, cmd, way, arrived, watch=None):
+        self.pose = (self.pose[0] - 0.4, 0.0, 0.0)
+        await asyncio.sleep(0.7)
+        seen.append((pp.pg.noted(rig.a)["pose"][0], self.pose[0]))
+        self.pose = (-(pp.CLEAR_TIP_M + self.shape.axle_tip), 0.0, 0.0)
+        return "arrived"
+
+    monkeypatch.setattr(pp.pg.Go, "roll", roll)
+    rig.a.kind = "out"
+    rig.run()
+    assert all(a == pytest.approx(b) for a, b in seen) and pp.pg.noted(rig.a)["out"]
+
+
 def test_a_way_out_that_never_got_clear_is_begun_again(rig, monkeypatch):
     was, n = pp.pg.Go.roll, []
 

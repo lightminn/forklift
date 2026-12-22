@@ -261,8 +261,16 @@ async def withdraw(c, go):
     sh = go.shape
     go.watch.least = go.room0  # what the pick left beside the blades; centred where nothing says
     say("포크를 곧게 뺍니다", big=True)
-    here = lambda: dict(pose=list(go.pose), counts=go.c.counts(), boot=pg.boot(go.a), down=True, leaving=True)  # noqa: E731
-    pg.note(go.a, **here())  # should this program be killed on the way
+    boot = pg.boot(go.a)
+    here = lambda: dict(pose=list(go.pose), counts=list(go.last), boot=boot, down=True, leaving=True)  # noqa: E731
+    pg.note(go.a, **here())
+
+    async def told():
+        while True:  # should this program be killed on the way, or the power go: from here, not all the way once more
+            await asyncio.sleep(0.5)
+            pg.note(go.a, **here())
+
+    telling = asyncio.create_task(told())
     try:
         if not await go.back_out():
             raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
@@ -278,6 +286,8 @@ async def withdraw(c, go):
     except BaseException:  # a STOP too: where it stands now and that the forks are down, for the next out
         pg.note(go.a, **here())
         raise
+    finally:
+        telling.cancel()
     pg.note(go.a, pose=None, down=True, out=True)  # kept, so that a round broken off right here does not do it again
 
 

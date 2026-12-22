@@ -119,6 +119,7 @@ def go_on(path, r, a, run=child):
             keep(path, r)
             break
         while True:
+            r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where the drive to it found it on the map
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
             print(f"\n=== {stage}: {SAID[stage]} ===", flush=True)
             if not console_there(a.port):
@@ -127,7 +128,6 @@ def go_on(path, r, a, run=child):
                 return 1
             t0 = time.time()
             code = run(cmd)
-            r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where it was on the map
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
             keep(path, r)
             if code != AGAIN_CODE or tries >= AGAIN:
