@@ -10,6 +10,9 @@ steer_lift_run.py's client (its generation chain, watch, STOP and release rules)
   drive_run.py s8 1..3         0-S8: crawl to 0 deg, stand, mark, 3 m, stand, mark (tools/real_calibrate.py wheel-radius);
                                --mark FIFO RECORD writes the two Enters into the bridge's terminal and reads them back
   drive_run.py zero 1          only the crawl that brings the steering to 0 (before k)
+  drive_run.py sweep DEG       the steering swept while rolling, one way per leg: standing to -DEG, forward while it turns
+                               to +DEG, backward while it turns back; --legs (4), --per-m deg a metre (10), --down: from
+                               +DEG first; 5..18 deg. A leg is 2 x DEG / per-m long and a little more, 3.8 m at most
   drive_run.py k 1..4          0-K: steering off, 3 s straight at the duty cap 0.11, 0.10, 0.08, 0.06
 
 Limits: the wheels' counts (the mean of the two and the larger one) and the time; over either: speed 0, then disarmed.
@@ -47,6 +50,9 @@ STEER_OFF_DEG, STEER_FREE_M = 4.0, 0.40
 OVERSPEED = 0.30
 K_CAPS, K_CMD, K_S, K_ACC, K_M = (0.11, 0.10, 0.08, 0.06), 0.28, 3.0, 0.5, 1.0  # 0-K; K_CMD asks more than any cap gives
 K_STEER_DEG = 3.0
+# A sweep: the command runs ahead of the measured angle's place by SWEEP_LEAD_DEG, at the end of a leg up to BIAS_MAX_DEG
+# past it. The wheels then turn much less than the motor says (the loose link), so they may disagree with it more.
+SWEEP_LEAD_DEG, SWEEP_MOST_M, SWEEP_APART_M, SWEEP_STUCK_M = 2.0, 3.8, 0.45, 1.2
 S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
 # How far the wheels may be driven (command x time) while no count moves: to break a stand loose and in the crawl, and
 # once the run is at its speed. Judged before each command; then the run ends.
@@ -146,6 +152,7 @@ class Drive:
         self.stand = None  # the wheels' travel where the truck came to stand; None once it is asked to roll
         self.band = None  # deg: the steering's allowed distance from 0 now (s8, between its marks)
         self.off_max = 0.0
+        self.apart = 0.15  # m the wheels' difference may be off what the steering explains, before 0.10 of the way
 
     def begin(self):
         self.c.base, self.c.track_s = self.c.counts(), []
@@ -171,7 +178,7 @@ class Drive:
             raise End(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
         if time.monotonic() - self.t0 > self.time_cap:
             raise End(f"시간 상한 {self.time_cap:.0f} s")
-        if abs((right - left) - self.expect) > 0.15 + 0.10 * mean:
+        if abs((right - left) - self.expect) > self.apart + 0.10 * mean:
             raise End(f"좌우 바퀴 차이가 큼: 왼 {left:+.2f} 오 {right:+.2f} m (조향으로 설명되는 차 {self.expect:+.2f})")
         return gone
 
@@ -298,6 +305,36 @@ class Drive:
             f"{math.degrees(c.q()):+.1f}°", big=True)
         return cmd
 
+    async def sweep(self, to, way, per_m):
+        """One leg: rolls along ``way`` while the steering turns to ``to`` deg, ``per_m`` deg a metre; ends once the measured
+        angle is there (or stands short of it at the command's end); returns (its way in m, the last command)."""
+        c = self.c
+        mean = lambda: sum(c.travel()) / 2.0  # noqa: E731
+        self.way, self.stand, at, q0 = way, None, mean(), math.degrees(c.q())
+        left, right = c.travel()
+        self.expect, self.apart = right - left, SWEEP_APART_M
+        turn = math.copysign(1.0, to - q0)
+        most = min(SWEEP_MOST_M, abs(to - q0) / per_m + 0.8)
+        last_q, moved_at = q0, 0.0
+        c.put("sweep_begin", to_deg=to, way=way, q_rad=c.q(), travel=c.travel())
+        say(f"{'앞으로' if way > 0 else '뒤로'} 구르며 조향 {q0:+.0f}° → {to:+.0f}°", big=True)
+        while True:
+            gone = abs(mean() - at)
+            cmd = min(SWEEP_LEAD_DEG + per_m * gone, abs(to - q0) + BIAS_MAX_DEG) * turn + q0
+            await self.tick(V, cmd)
+            q = math.degrees(c.q())
+            if (q - to) * turn >= -0.5 or gone >= most - self.v * self.v / (2.0 * ACC):
+                break
+            if abs(q - last_q) > 0.5:
+                last_q, moved_at = q, gone
+            elif gone - moved_at > SWEEP_STUCK_M:
+                raise End(f"{SWEEP_STUCK_M:.1f} m 구르는 동안 조향이 {q:+.1f}° 에서 안 움직임 (명령 {cmd:+.1f}°)")
+        await self.halt(cmd, 1.0)
+        gone = abs(mean() - at)
+        c.put("sweep_end", to_deg=to, way=way, q_rad=c.q(), cmd_deg=cmd, gone_m=gone, travel=c.travel())
+        say(f"  {gone:.2f} m 굴림, 조향 {math.degrees(c.q()):+.1f}° · 출발점에서 {mean():+.2f} m")
+        return gone, cmd
+
     async def halt(self, cmd, seconds):
         """Down to 0 and ``seconds`` of standing, the steering command kept (let go, it springs back 4-7 deg)."""
         while self.v > 1e-6:
@@ -393,6 +430,22 @@ async def run_s8(c, d, a):
     say("줄자로 재세요: 도착 눈금 − 출발 눈금 (뒷바퀴 접지 중심)", big=True)
 
 
+async def run_sweep(c, st, d, a):
+    end = a.number if a.down else -a.number
+    d.time_cap = a.legs * (d.mean_cap / V * 1.5 + 8.0) + 20.0
+    c.put("sweep", amplitude_deg=a.number, legs=a.legs, per_m=a.per_m, down=a.down)
+    await still(c, a.still)
+    await st.go(end, max(2.0, abs(end - math.degrees(c.q())) / 7.0), f"선 채로 {end:+.0f}°", hold_s=0.7)
+    d.begin()
+    await countdown_hold(c)
+    for leg in range(a.legs):
+        if leg:
+            d.again()
+        end = -end
+        _, cmd = await d.sweep(end, 1 if leg % 2 == 0 else -1, a.per_m)
+    await still(c, a.still)
+
+
 def k_ready(c):
     """The steering is switched off by the next ARM and stays where it is: only with a read angle near 0."""
     what, q = c.state["parts"].get("steering"), c.q()
@@ -449,6 +502,9 @@ def plan(a):
         return f"curveback {n}/4 ({9 if n % 2 else -9:+d}° 그대로 후진)", CURVEBACK_M + CURVE_CRAWL_M
     if a.kind == "curve":
         return f"curve {n}/4 ({9 if n % 2 else -9:+d}°, {'0°' if n <= 2 else '23°'} 에서)", V * a.seconds + CURVE_CRAWL_M
+    if a.kind == "sweep":
+        far = min(SWEEP_MOST_M, 2.0 * n / a.per_m + 0.8)
+        return f"sweep ±{n:g}° ({a.legs}번, {'오른쪽' if not a.down else '왼쪽'} 끝에서, 1 m 에 {a.per_m:g}°)", far
     return f"back {n} m", float(n)
 
 
@@ -466,6 +522,8 @@ async def run(c, st, a):
     say(f"{name}: 최대 {d.mean_cap:.2f} m, {d.time_cap:.0f} s, {V} m/s {'후진' if way < 0 else '전진'}")
     if a.kind == "k":
         return await run_k(c, d, a)
+    if a.kind == "sweep":
+        return await run_sweep(c, st, d, a)
     if a.kind == "zero":
         await st.go(0.0, 1.5, "선 채로 0° 로", hold_s=0.5)
         d.begin()
@@ -653,8 +711,8 @@ async def main_async(a, log):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=("play", "straight", "curve", "back", "curveback", "s8", "k", "zero"))
-    ap.add_argument("number", type=float, help="the run's number; for back the metres")
+    ap.add_argument("kind", choices=("play", "straight", "curve", "back", "curveback", "s8", "k", "zero", "sweep"))
+    ap.add_argument("number", type=float, help="the run's number; for back the metres, for sweep the degrees")
     ap.add_argument("--seconds", type=float, default=15.0)
     ap.add_argument("--mark", nargs=2, metavar=("FIFO", "RECORD"), help="s8: where the bridge's terminal reads from, and "
                     "the record its markers go to")
@@ -662,6 +720,9 @@ def main():
     ap.add_argument("--pre", type=float, default=14.0, help="straight: the side to come from, deg commanded (the field "
                     "sheet's 6 comes back less than the wheels' 6-8 deg of play)")
     ap.add_argument("--still", type=float, default=20.0)
+    ap.add_argument("--legs", type=int, default=4, help="sweep: legs, forward and backward by turns")
+    ap.add_argument("--per-m", type=float, default=10.0, help="sweep: deg of the motor a metre")
+    ap.add_argument("--down", action="store_true", help="sweep: from the left end first")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
     ap.add_argument("--port", type=int, default=8765)
@@ -671,6 +732,11 @@ def main():
     if a.kind == "back":
         if not 0.2 <= a.number <= 3.5:
             ap.error("back takes 0.2 to 3.5 m")
+    elif a.kind == "sweep":
+        if not 5.0 <= a.number <= 18.0 or not 1 <= a.legs <= 8 or not 5.0 <= a.per_m <= 25.0:
+            ap.error("sweep: 5..18 deg, --legs 1..8, --per-m 5..25")
+        if 2.0 * a.number / a.per_m > SWEEP_MOST_M - 0.8:
+            ap.error(f"sweep: a leg of {2.0 * a.number / a.per_m:.1f} m is over {SWEEP_MOST_M - 0.8:.1f}: a larger --per-m")
     else:
         if a.number not in range(1, {"play": 7, "s8": 4, "zero": 2}.get(a.kind, 5)):
             ap.error("no such run number")
