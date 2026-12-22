@@ -145,11 +145,14 @@ console's session has the bridge's fix; the core gets its own test and change.
 - r6: three P2, taken: a DRIVE written but not confirmed as the wait begins excuses nothing; a target the table answers with
   the reading itself asks nothing; the zero-wheel DRIVE that steers is tested through the loop. Its P1 is not this table's:
   a DRIVE confirmed by two STATEs ends the watch and the next hold starts it anew where the motor then is, so waits and
-  hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Left to its own
-  change: the hand-over has to end the watch before the standing steer may begin.
+  hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Fixed in 3a
+  (lead, 2026-12-22), which works on the same stage: the hand-over has to end the watch before the standing steer may
+  begin. **It has to be in main before the operation first carries on the truck.** The goto, drive_run and pallet_go drive
+  through the teleop bridge, which has neither this wait nor this watch.
 - r7: one P2, taken: a DRIVE that keeps the steering used up what the DRIVEs before let the motor do, and the hold taken
   after it was not the reference again.
-- r8: one P2 on that, taken: only the DRIVE confirmed before the wait keeps it open, not one taken during the watch.
+- r8 and r9: one P2 each on that, both taken: the frames written before the wait's first hold keep it open, confirmed by
+  then or not, and one written during the watch does not.
 - Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
   lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
   motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.

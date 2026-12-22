@@ -145,6 +145,18 @@ def test_the_hold_is_the_reference_again_after_a_state_that_names_the_drive_befo
     assert w.state(hold, 0.0) is None and w.state(hold, -0.008) == "steer"
 
 
+def test_the_hold_is_the_reference_too_when_a_drive_written_before_it_is_confirmed_after(monkeypatch):
+    """Codex 2a r9 P2: no STATE lost, only the time between a write and the STATE that names it."""
+    w = watch(monkeypatch)
+    drive = w.write("drive", 0.032, 0.1)
+    w.state(drive, 0.032)
+    keep = w.write("drive", 0.032, asks=False)
+    w.state(drive, 0.024)
+    hold = w.write("hold", 0.024)
+    assert w.state(keep, 0.024) is None and w.state(hold, 0.024) is None
+    assert w.state(hold, 0.048) == "steer"
+
+
 def test_a_drive_that_keeps_the_steering_ends_what_the_one_before_asked(monkeypatch):
     """Codex 2a r8 P2: two holds lost around it; the motor back at 0 then creeps under it, and a hold is written there."""
     w = watch(monkeypatch)
