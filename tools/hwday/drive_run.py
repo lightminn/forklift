@@ -63,6 +63,7 @@ S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
 # once the run is at its speed. Judged before each command; then the run ends.
 BLIND_START_M, BLIND_CRAWL_M, BLIND_ROLL_M, BLIND_STOP_M = 0.35, 0.20, 0.10, 0.05  # each wheel's
 ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 a second come)
+KEPT_S = 1.0  # a rolling run the bridge itself keeps at 0 this long ends (its permit closed: a late clock bound 0.5 s)
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
 
@@ -157,6 +158,7 @@ class Drive:
         self.last_s = 0.0
         self.t0 = None
         self.cmd = 0.0
+        self.kept = 0.0  # s the bridge has kept a rolling run at 0
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
@@ -217,8 +219,13 @@ class Drive:
                 self.aim_ok = now
             elif now - self.aim_ok > 0.5:
                 raise End(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
+        # what the bridge sends, not what it is asked: at 0 nothing is driven, so no wheel is blocked
+        kept = self.started and self.cmd > 0.0 and (c.state.get("applied") or {}).get("speed_mps") == 0.0
+        self.kept = self.kept + now - self.sent_at if kept else 0.0
+        if self.kept > KEPT_S:
+            raise End(f"브리지가 {self.kept:.1f} s 세워 둠: {(c.state.get('why') or {}).get('text')}")
         for w, x in enumerate(c.travel()):
-            self.blind[w] += self.cmd * (now - self.sent_at)
+            self.blind[w] += 0.0 if kept else self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
                 self.moved[w], self.blind[w] = x, 0.0
         self.sent_at = now

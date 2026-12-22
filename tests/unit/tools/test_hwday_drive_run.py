@@ -36,6 +36,7 @@ class Truck(d.Client):
     def __init__(self):
         super().__init__(None, None)
         self.m, self.ok, self.age, self.sent = [0.0, 0.0], [True, True], 0.0, []
+        self.applied = None  # m/s the bridge says it sends, or None: a state without it
         self.held = 0.0  # s the bridge has kept its odometry from advancing, in the newest state
         self.base, self.m_per_count, self.track = [0, 0], [1e-4, 1e-4], 0.53
 
@@ -44,7 +45,7 @@ class Truck(d.Client):
         now = time.monotonic() - self.age
         wheels = [{"count": round(x / 1e-4), "state": "ok" if ok else "unconfirmed", "reason": None if ok else "still"}
                   for x, ok in zip(self.m, self.ok, strict=True)]
-        return {"parts": {"mt": {"wheels": wheels}}, "steering_rad": [0.0], "limits": {},
+        return {"parts": {"mt": {"wheels": wheels}}, "applied": {"speed_mps": self.applied}, "steering_rad": [0.0], "limits": {},
                 "pose": {"source": "slam", "age_s": self.held, "odom": {"stamp_s": now - self.held}}}
 
     @state.setter
@@ -80,7 +81,9 @@ def run(monkeypatch):
     return c, drive
 
 
-def ticks(drive, n, want=d.V, step=None):
+def ticks(drive, n, want=None, step=None):
+    want = d.V if want is None else want  # insert_run, imported by another file's tests, lowers it
+
     async def go():
         for _ in range(n):
             if step is not None:
@@ -122,6 +125,23 @@ def test_counts_that_stop_while_rolling_end_it_before_a_tenth_of_a_metre_more(ru
     with pytest.raises(s.End, match="카운트가 안 늘음"):
         ticks(drive, 400)
     assert max(c.sent) <= d.V + 0.02  # no push upwards while blind
+
+
+def test_a_short_stop_of_the_bridges_own_is_no_blocked_wheel(run, monkeypatch):
+    """The bridge keeps the speed at 0 (its permit): nothing is driven, so no metre of it goes blind; for a second."""
+    c, drive = run
+    drive.started, c.m, drive.moved = True, [0.5, 0.5], [0.5, 0.5]
+    drive.expect, drive.last_s = 0.0, 0.5
+    monkeypatch.setattr(d, "KEPT_S", 0.5)
+    c.applied = 0.0
+    ticks(drive, 25)
+    assert max(drive.blind) == 0.0 and drive.kept > 0.2
+    c.applied = 0.1
+    ticks(drive, 1)
+    assert drive.kept == 0.0 and max(drive.blind) > 0.0  # driven again: the wheels are to count
+    c.applied = 0.0
+    with pytest.raises(s.End, match="브리지가"):
+        ticks(drive, 400)
 
 
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):
