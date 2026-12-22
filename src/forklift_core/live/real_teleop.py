@@ -1016,6 +1016,10 @@ class TeleopBridge:
         # drive to a spot (plan D6): (q -> (k_lo, k_hi)) the curvatures the wheels may hold behind the loose steering
         # link; its band joins both permit checks' arcs. Set by the bridge with --drive-map only.
         self.link_band = None
+        # steer_link.WheelSplit: the rear wheels' speeds split for the turn the measured steering makes. The bridge sets
+        # it; closed-loop sessions only (a DEGRADE session's open-loop duties do not work against each other)
+        self.wheel_split = None
+        self._split_k: float | None = None  # this cycle's, None: the command's own curvature
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
@@ -2129,6 +2133,7 @@ class TeleopBridge:
             self._drop_offer()
             return 0.0  # arming: the host owns the zero; STOPPING/unauthorized: observe only
         q_meas = reading.steering_rad
+        self._split_k = None if self.wheel_split is None else self.wheel_split.curvature(q_meas)
         # a teleop command counts until its deadline, not at it (Codex re-review P2: the arbiter expires only past
         # the deadline -- at it, the old steering target must not be renewed)
         active = a.teleop is not None and int(a.teleop["deadline"] * 1e9) - now_ns >= MIN_LIFE_NS
@@ -2439,7 +2444,9 @@ class TeleopBridge:
                 self._stop(now_ns, f"port_refused:{raw.reason}", rec)
                 self._disarm(now_ns, "port_refused", rec)
                 return 0.0
-            drive = self.kin.finalize(raw, q_cmd)
+            drive = self.kin.finalize(raw, q_cmd, self._split_k)
+            if self._split_k is not None:
+                rec["wheel_split_inv_m"] = round(self._split_k, 4)
             speed = drive.speed_mps
         expires = self._deadline_ns(now_ns, follow)  # an active teleop command, wheels or steering only
         tele = self.arbiter.teleop
