@@ -45,6 +45,9 @@ class SeenObstacles:
         self._since = np.where(through, np.where(fresh, scan.stamp_s, self._since), self._since)
         self._last = np.where(through, scan.stamp_s, self._last)
         self._since[cut] = self._last[cut] = np.nan
+        # given back here, not at the grid: what the next scan of the same batch sees must not change it
+        held = ~(self._last - self._since >= QUIET_S)  # nan: held
+        self._cells, self._since, self._last = self._cells[held], self._since[held], self._last[held]
 
     def take(self, epoch, snap) -> np.ndarray:
         """The grid made of the scans looked at so far: the mask, on it, of the cells kept occupied."""
@@ -58,7 +61,7 @@ class SeenObstacles:
         kept = np.zeros(snap.state.shape, dtype=bool)
         since, last = np.full(snap.state.shape, np.nan), np.full(snap.state.shape, np.nan)
         i, j = at[inside].T
-        kept[i, j] = ~(self._last[inside] - self._since[inside] >= QUIET_S)  # nan: kept
+        kept[i, j] = True
         since[i, j], last[i, j] = self._since[inside], self._last[inside]
         occupied = snap.state == OCCUPIED
         kept = kept & (snap.state != FREE) | occupied
@@ -72,9 +75,9 @@ class SeenObstacles:
 
 
 def _looks(scan, cells, res) -> tuple:
-    """Per odometry-frame cell: whether one of ``scan``'s beams went through it (across its inscribed circle, within
-    the beam's reach) with nothing coming back up to its far side; and whether the beam there was the truck's own or
-    came back before that."""
+    """Per odometry-frame cell, on the beams of ``scan`` that cross its inscribed circle: whether there is one and all
+    went on past the cell within their reach with nothing coming back before its far side; and whether one was the
+    truck's own or came back before that."""
     x, y, yaw = scan.odom_rear
     mx, my, myaw = scan.laser_in_rear
     dx = (cells[:, 0] + 0.5) * res - (x + mx * math.cos(yaw) - my * math.sin(yaw))
@@ -85,18 +88,32 @@ def _looks(scan, cells, res) -> tuple:
         none = np.zeros(len(cells), dtype=bool)
         return none, none.copy()
     order = np.argsort(beams)
-    beams = beams[order]
-    want = np.mod(np.arctan2(dy, dx) - yaw - myaw, 2 * math.pi)
-    k = np.searchsorted(beams, want)
-    sides = np.stack(((k - 1) % len(beams), k % len(beams)))
-    off = np.abs(np.mod(beams[sides] - want + math.pi, 2 * math.pi) - math.pi)
-    n = order[np.where(off[0] <= off[1], sides[0], sides[1])]
-    off = off.min(axis=0)
-    crosses = (off < math.pi / 2) & (np.sin(off) * far <= res / 2)
-    limit = np.inf if scan.limit_m is None else np.asarray(scan.limit_m)[n]
-    r = np.asarray(scan.ranges_m)[n]
-    cut = np.asarray(scan.self_hit)[n] | (np.isfinite(r) & (r < far + res / 2))
-    return crosses & ~cut & (far + res / 2 <= limit), crosses & cut
+    ranges = np.asarray(scan.ranges_m, dtype=float)
+    ends = np.where(np.asarray(scan.self_hit), 0.0, np.where(np.isfinite(ranges), ranges, np.inf))
+    reach = np.full(len(beams), np.inf) if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float)
+    turn = 2 * math.pi
+    circle = np.concatenate((beams[order] - turn, beams[order], beams[order] + turn))
+    half = np.arcsin(np.minimum(1.0, res / 2 / np.maximum(far, 1e-9)))
+    want = np.mod(np.arctan2(dy, dx) - yaw - myaw, turn)
+    lo, hi = np.searchsorted(circle, want - half), np.searchsorted(circle, want + half, side="right")
+    crossed = hi > lo
+    beyond = far + res / 2
+    cut = crossed & (_least(np.tile(ends[order], 3), lo, hi) < beyond)
+    return crossed & ~cut & (_least(np.tile(reach[order], 3), lo, hi) >= beyond), cut
+
+
+def _least(values, lo, hi) -> np.ndarray:
+    """The least of ``values[lo:hi]`` per pair (inf where empty), from the least of every power-of-two run."""
+    n = np.maximum(hi - lo, 1)
+    level = np.floor(np.log2(n)).astype(int)
+    runs = [values]
+    for k in range(int(level.max(initial=0))):
+        last = runs[-1]
+        runs.append(np.minimum(last, np.concatenate((last[2 ** k:], np.full(2 ** k, np.inf)))))
+    table = np.stack(runs)
+    lo_ = np.minimum(lo, len(values) - 1)
+    out = np.minimum(table[level, lo_], table[level, np.maximum(lo_, hi - 2 ** level)])
+    return np.where(hi > lo, out, np.inf)
 
 
 __all__ = ["LOOK_GAP_S", "QUIET_S", "SeenObstacles"]

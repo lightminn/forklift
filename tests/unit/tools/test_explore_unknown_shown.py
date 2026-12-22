@@ -122,6 +122,11 @@ def test_a_kept_obstacle_is_given_back_only_after_three_seconds_of_looking_throu
     assert looks([(0.1 * i, 0.5 if i % 10 == 0 else NOTHING, False) for i in range(60)])
 
 
+def test_given_back_is_given_back_whatever_the_next_scan_of_the_batch_sees():
+    # Codex: three seconds full, then a nearer thing: with a grid between the two or not, the same
+    assert not looks([(0.1 * i, NOTHING, False) for i in range(35)] + [(3.5, 0.5, False)])
+
+
 def test_a_silent_spell_is_no_look():
     assert looks([(0.1 * i, NOTHING, False) for i in range(5)] + [(3.7, NOTHING, False)])
 
@@ -150,19 +155,28 @@ def test_the_answer_does_not_hang_on_how_the_worker_batches():
     assert w.permit._kept[t_cell(w, 1.7, 0.0)]  # noqa: SLF001
 
 
-def test_a_cell_no_beam_crosses_is_not_looked_through():
+def test_every_beam_across_a_cell_counts_and_only_those():
+    # against the geometry itself: sparse beams, some of them the truck's own or cut near, a reach of 4.6 m
     from forklift_core.perception.obstacle_grid import ObstacleScan
     from forklift_core.perception.seen_obstacles import _looks
 
-    angles = np.linspace(-np.pi, np.pi, 397, endpoint=False)
-    scan = ObstacleScan(0.0, "s", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), angles, np.full(397, np.nan),
-                        np.zeros(397, dtype=bool))
-    cells = np.stack(np.meshgrid(np.arange(60, 100), np.arange(-20, 20)), axis=-1).reshape(-1, 2)
-    through, _ = _looks(scan, cells, 0.05)
-    c = (cells + 0.5) * 0.05
-    along = c[:, None, 0] * np.cos(angles) + c[:, None, 1] * np.sin(angles)
-    beside = np.abs(c[:, None, 1] * np.cos(angles) - c[:, None, 0] * np.sin(angles))
-    assert np.array_equal(through, ((along > 0) & (beside <= 0.025)).any(axis=1)) and through.any() and not through.all()
+    rng = np.random.default_rng(3)
+    cells = np.stack(np.meshgrid(np.arange(-100, 100, 3), np.arange(-100, 100, 3)), axis=-1).reshape(-1, 2)
+    for n in (397, 1440):
+        angles = np.linspace(-np.pi, np.pi, n, endpoint=False) + 0.003
+        ranges = np.where(rng.random(n) < 0.05, rng.uniform(0.3, 4.0, n), np.where(rng.random(n) < 0.5, np.nan, 9.0))
+        own = rng.random(n) < 0.01
+        scan = ObstacleScan(0.0, "s", (0.3, -0.2, 0.4), (0.21, 0.0, np.pi), angles, ranges, own,
+                            limit_m=np.full(n, 4.6))
+        through, cut = _looks(scan, cells, 0.05)
+        o = np.array([0.3 + 0.21 * np.cos(0.4), -0.2 + 0.21 * np.sin(0.4)])
+        d, a = (cells + 0.5) * 0.05 - o, angles + 0.4 + np.pi
+        along = d[:, None, 0] * np.cos(a) + d[:, None, 1] * np.sin(a)
+        across = (along > 0) & (np.abs(d[:, None, 1] * np.cos(a) - d[:, None, 0] * np.sin(a)) <= 0.025)
+        beyond = np.hypot(*d.T)[:, None] + 0.025
+        bad = across & (own | (np.nan_to_num(ranges, nan=np.inf) < beyond))
+        assert np.array_equal(cut, bad.any(axis=1)) and cut.any()
+        assert np.array_equal(through, across.any(axis=1) & ~cut & (beyond[:, 0] <= 4.6)) and through.any()
 
 
 def test_a_kept_obstacle_stays_where_it_is_while_the_truck_drives_on():
