@@ -64,8 +64,9 @@ S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
 BLIND_START_M, BLIND_CRAWL_M, BLIND_ROLL_M, BLIND_STOP_M = 0.35, 0.20, 0.10, 0.05  # each wheel's
 ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 a second come)
 # The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
-# this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often a run.
+# this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
 KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
+KEPT_ON_M = 0.10  # m gone since the last such stop: counted anew
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
 
@@ -162,7 +163,7 @@ class Drive:
         self.cmd = 0.0
         # the bridge's own stops, when the run goes on after the newest, whether it is starting again after one, and
         # whether a wheel already stood under the drive before it
-        self.kept, self.kept_until, self.again_from, self.owed = 0, 0.0, False, False
+        self.kept, self.kept_at, self.kept_until, self.again_from, self.owed = 0, None, 0.0, False, False
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
@@ -230,11 +231,14 @@ class Drive:
         sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
         if want > 0.0 and self.started and self.cmd > 0.0 and not sends:
             why = (c.state.get("why") or {}).get("text")
-            self.kept, self.kept_until, self.again_from = self.kept + 1, now + KEPT_S, True
+            at = sum(c.travel()) / 2.0
+            if self.kept_at is not None and abs(at - self.kept_at) > KEPT_ON_M:
+                self.kept = 0
+            self.kept, self.kept_at, self.kept_until, self.again_from = self.kept + 1, at, now + KEPT_S, True
             self.owed = max(self.blind) > 0.02
             c.put("kept", n=self.kept, why=why)
             if self.kept > KEPT_MAX:
-                raise End(f"브리지가 {self.kept}번째 세움: {why}")
+                raise End(f"나아가지 못하고 브리지가 {self.kept}번째 세움: {why}")
             say(f"  브리지가 차를 세움({why}) — 잠깐 섰다가 이어 갑니다")
         if now < self.kept_until:
             want, self.v, blind = 0.0, 0.0, self.blind
