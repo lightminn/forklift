@@ -47,7 +47,7 @@ from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
-from forklift_core.plant.steer_push import SteerPush
+from forklift_core.plant.steer_push import SteerPush, slew_start
 from forklift_core.safety.arbiter import DEFERRED, Feedback
 from forklift_core.safety.truth_access import SafetySpeed
 
@@ -4571,7 +4571,8 @@ class RealLoop:
         wheels = None if self._steer_wanted is None else self.kin.steering_targets(self._steer_wanted)
         if wheels is not None and math.isfinite(q):
             goal = self.kin.play.motor_target(wheels[0], q)
-            low = high = min(max(goal, low), high)
+            from_ = slew_start(last, goal, q)  # as the core slews it
+            low = high = min(max(goal, from_ - step), from_ + step)
             # 3b: with what is added to it, standing or driven (the permission decides which)
             both = [self._push_cut(low, self._push_step(copy.copy(self._leg_push()), self._push_t, goal, q, driven))
                     for driven in (True, False)]

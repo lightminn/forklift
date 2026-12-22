@@ -208,3 +208,31 @@ def test_waits_in_between_do_not_make_the_push_a_move_of_the_axis_own(monkeypatc
     monkeypatch.setattr(r.loop, "_backoff_steer", between)
     until_moving(r)
     assert ends(r)[-1]["status"] == "steered"
+
+
+@pytest.mark.parametrize("behind", [-0.05, 0.05])
+def test_the_slew_goes_on_from_the_motor_when_its_old_angle_lies_the_other_way(monkeypatch, behind):
+    """Codex on 3b, round 2: the slew went on from an old angle 2.8 deg behind the motor -- driving off, an angle to be
+    kept was turned by a degree, and one to be turned up was first turned down."""
+    r = leg(monkeypatch)
+    sent, seen = r.loop._steer_sent, []  # noqa: SLF001
+
+    def looked(now_ns, want, speed):
+        asked, q = r.core.steer_asked, r.loop._measured_steering()  # noqa: SLF001
+        if asked is not None and asked["t"] == r.loop._t(now_ns):  # noqa: SLF001
+            told = r.loop._steer_told  # noqa: SLF001
+            seen.append((asked["motor_rad"] - q, want - q, told is None or told[0] - 1e-9 <= want <= told[1] + 1e-9))
+        return sent(now_ns, want, speed)
+
+    monkeypatch.setattr(r.loop, "_steer_sent", looked)
+    goal = [0.0]
+    monkeypatch.setattr(r.loop.kin.play, "motor_target", lambda wheel, q: q + goal[0])
+    for goal[0] in (0.0, -math.copysign(0.03, behind)):
+        for _ in range(5):
+            r.loop.steering_command = r.loop.steering_command * 0.0 + r.mcu.q + behind
+            r.tick()
+        assert len(seen) >= 5
+        for want_way, sent_way, told in seen:
+            assert told
+            assert sent_way == pytest.approx(0.0, abs=1e-9) if goal[0] == 0.0 else want_way * sent_way > 0.0
+        seen.clear()

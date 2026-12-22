@@ -22,6 +22,13 @@ GAP_S = 0.5  # not asked for this long (no state, no arm): the standing time sta
 BACK_RAD_S, HELD_RAD_S = math.radians(20.0), math.radians(1.0)
 
 
+def slew_start(last: float, goal: float, q: float) -> float:
+    """Where the slew to ``goal`` goes on from: the angle last sent, or the motor's own ``q`` when that angle lies on its
+    other side than ``goal``, or ``q`` is what is to be kept -- going on from there first turned a motor that had
+    stopped short back the way it came (Codex on 3b, round 2)."""
+    return q if goal == q or (goal - q) * (last - q) < 0.0 else last
+
+
 class SteerPush:
     """One leg's steering. ``step`` gives the motor angle to command for the wanted one; ``as_is``: standing, it came no
     nearer with the addition given and is within AS_IS_RAD -- to be driven as it stands. Over once the wheels are driven,

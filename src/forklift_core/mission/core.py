@@ -70,6 +70,7 @@ from forklift_core.control import RearAxlePathTracker, TrackerConfig
 from forklift_core.plant.kinematics import AckermannKinematics
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
 from forklift_core.plant.real_play import condition_of
+from forklift_core.plant.steer_push import slew_start
 from forklift_core.control.steering_play import SteeringPlayLearner
 from forklift_core.safety.truth_access import SafetySpeed, TruthAccessViolation
 from forklift_core.control import cusp_stall as CUSP_STALL
@@ -8591,7 +8592,7 @@ class MissionCore:
         target = float(np.asarray(target_steering, dtype=float)[0])
         motor = play.motor_target(target, q)
         self.steer_asked = {"t": t, "target_rad": target, "motor_rad": float(motor),
-                            "moves": float(motor) != q}
+                            "moves": float(motor) != q, "q_rad": q}
         return np.array([motor])
 
     def real_play_gate(self, t: float, requested_speed: float) -> bool:
@@ -9735,6 +9736,9 @@ class MissionCore:
             drive = kin.stopped(steering_command)
         else:
             drive = kin.command(wheel_speed, wheel_curvature)
+        asked_ = getattr(self, "steer_asked", None)
+        if asked_ is not None and asked_["t"] == t and getattr(play, "everywhere", False):
+            steering_command[0] = slew_start(float(steering_command[0]), asked_["motor_rad"], asked_["q_rad"])
         kin.slew_steering(steering_command, target_steering, dt)
         drive = kin.finalize(drive, steering_command)
         # Plan D8 S4a-1 ⓪: what the wheels and steering run this tick, for the recorder --
