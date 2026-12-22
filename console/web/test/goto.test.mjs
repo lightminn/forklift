@@ -193,8 +193,8 @@ test("the page's manual teleop stops only while the goto client drives the hande
 test("a truck kept standing says which side is in the way", () => {
   const base = { goal: goal({ handed: true }), snap: snap(), status: { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null } };
   assert.equal(gotoCard(view({ ...base, held: null }), { sent: "g1" }).top, null);
-  assert.match(gotoCard(view({ ...base, held: { side: "behind", blocked: "unknown" } }), { sent: "g1" }).top, /^뒤쪽이 막혀 출발하지 못.*모르는 칸/);
-  assert.match(gotoCard(view({ ...base, held: { side: "ahead", blocked: "occupied" } }), { sent: "g1" }).top, /^앞쪽이 막혀 .*장애물/);
+  assert.match(gotoCard(view({ ...base, held: { side: "behind", blocked: "unknown" } }), { sent: "g1" }).top, /^뒤로 출발하지 못.*모르는 칸/);
+  assert.match(gotoCard(view({ ...base, held: { side: "ahead", blocked: "occupied" } }), { sent: "g1" }).top, /^앞으로 출발하지 못.*장애물.*원격조종/);
 });
 
 test("the survey fallback's cells show as a warning while the truck drives", () => {

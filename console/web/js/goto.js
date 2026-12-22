@@ -160,6 +160,7 @@ export const REASON_TEXT = {
   place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 다시 [이동]",
   // a leg's end (goto_drive.py, survey_tour.py's TourDriver)
   stalled: "한동안 나아가지 못해 멈췄습니다 · 차 앞뒤를 막은 것이 있으면 치우고 다시 [이동]",
+  way_blocked: "길이 막혀 갈 길을 못 찾았습니다 · 막은 것을 치우거나 다른 곳을 찍어 다시 [이동]",
   steer_timeout: "조향이 목표 각도까지 돌지 않았습니다 · 바퀴가 걸렸는지 보고 다시 [이동]",
   stop_timeout: "방향을 바꾸려는데 차가 멈춘 것으로 확인되지 않았습니다 · 차가 선 뒤 다시 [이동]",
   not_standing: "차가 멈춘 것으로 확인되지 않아 끝냈습니다 · 차가 선 뒤 다시 [이동]",
@@ -260,8 +261,11 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
     if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
-    // a standing truck starts one way only when the other way is open for a little too: say which side is in the way
-    if (g.held) top = `${g.held.side === "behind" ? "뒤쪽" : "앞쪽"}이 막혀 출발하지 못하고 있습니다 · ${g.held.blocked === "occupied" ? "장애물" : "비었는지 모르는 칸"}`;
+    // the way it wants to go does not open from where it stands; too near to back off by itself (Codex 2026-12-22)
+    if (g.held) {
+      const what = g.held.blocked === "occupied" ? "장애물이 너무 가깝습니다" : "차 옆에 비었는지 모르는 칸이 있습니다";
+      top = `${g.held.side === "behind" ? "뒤로" : "앞으로"} 출발하지 못하고 있습니다 · ${what} · 계속 서 있으면 [취소] 뒤 원격조종으로 조금 떼어 놓으세요`;
+    }
     // plan (a): cells beside the truck with no fresh scan evidence, judged on the survey map instead
     const fb = g.permit_fallback ?? null;
     if (fb?.unseen_blocks === false) {
