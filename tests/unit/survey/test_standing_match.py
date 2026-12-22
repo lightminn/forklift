@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from room_sim import FOOTPRINT, LIDAR_X_M, Room, run  # noqa: E402
+from room_sim import FOOTPRINT, MOUNT, Room, run  # noqa: E402
 from test_explore import ROOMS, factory, zone_of  # noqa: E402
 
 from forklift_core.survey.explore import ExploreConfig  # noqa: E402
@@ -21,7 +21,6 @@ from forklift_core.survey.standing_match import (  # noqa: E402
     correction_of,
 )
 
-MOUNT = (LIDAR_X_M, 0.0, 0.0)
 REAL_ROOM = Room(-1.0, 7.0, -2.5, 2.5, boxes=[(5.0, 5.4, 1.5, 2.5), (1.5, 2.5, -2.5, -1.7)])
 REAL_ZONE = (-1.0, 7.0, -2.5, 2.5)
 

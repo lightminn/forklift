@@ -1948,6 +1948,7 @@ async def explore_scenario(p: Probe, args):
 
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.hybrid_astar import PlannerConfig
+    from forklift_core.survey.decide_apart import DecideApart, Lost
     from forklift_core.survey.explore import ExploreConfig, Explorer, from_site, to_site
     from forklift_core.survey.standing_match import correction_of
 
@@ -2009,6 +2010,12 @@ async def explore_scenario(p: Probe, args):
 
     pose_of = map_of if explore_pose == "map" else matched_of if explore_pose == "match" else odom_of
     rep["warnings"] = []
+    if handoff and explore_pose != "match":
+        # chosen on the command line: the odometry's drift is never seen, so home and the walls are only its word -- told
+        # here, in the report and on the page's survey card (the lease request carries it)
+        rep["warnings"].append({"warning": "no_matching", "pose": explore_pose})
+        print("probe: this survey does not match its looks (--explore-pose odom): the truck cannot tell when its "
+              "position is wrong -- watch it, and check it against the start T by eye", file=sys.stderr, flush=True)
     odom_path = [0.0, None]  # the odometry path summed from the states (Isaac's state has no driven_m)
 
     def track_odom(s):
@@ -2167,7 +2174,7 @@ async def explore_scenario(p: Probe, args):
             free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
             if ids and set(ids) <= set(sv.get("marked") or []) and free and p.standing(p.state):
                 # the arbiter checks the handover again at the grant (r2 P1): this state may be stale by then
-                lease_ = await p.request("lease_request", handoff="explore")
+                lease_ = await p.request("lease_request", handoff="explore", explore_pose=explore_pose)
                 if lease_ is not None and lease_.get("t") == "ack":
                     p.lease_id = lease_.get("lease_id")
                     p.report["session"]["lease_id"] = p.lease_id
@@ -2260,6 +2267,8 @@ async def explore_scenario(p: Probe, args):
         mount = mount_of(p.state)
         rep["handover_site"], rep["lidar_mount"] = list(here_), None if mount is None else list(mount)
         extra_ = {} if mount is None else {"lidar_ahead_m": mount[0]}
+        turn_ = 0.0 if mount is None else mount[2]  # the mask is told in the scan's frame, the explorer's in the truck's
+        extra_["blind_rad"] = tuple((lo + turn_, hi + turn_) for lo, hi in mask_of(p.state))
         ex = Explorer(zone_, here_, Footprint(*args.explore_footprint), planner,
                       ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
                                     plan_deadline_s=args.explore_plan_deadline_s,
@@ -2491,13 +2500,25 @@ async def explore_scenario(p: Probe, args):
         return counted if free else len(used)
 
     async def decide(rear, elapsed, driven):
-        job = asyncio.get_running_loop().run_in_executor(None, lambda: ex.decide(rear, elapsed, driven))
-        while not job.done() and p.closed_code is None:
-            await p.teleop(0.0, 0.0, True)
-            await asyncio.sleep(0.05)
-        return job.result() if job.done() else None
+        # in its own process: in a thread here it held this loop, and with it the lease, up to 0.5 s at a time
+        async def held_at_zero(fn):
+            job = asyncio.get_running_loop().run_in_executor(None, fn)
+            while not job.done() and p.closed_code is None:
+                await p.teleop(0.0, 0.0, True)
+                await asyncio.sleep(0.05)
+            return job.result() if job.done() else None
+
+        if apart.process.is_alive():
+            try:
+                return await held_at_zero(lambda: apart.decide(ex, rear, elapsed, driven))
+            except Lost as exc:
+                rep["warnings"].append({"warning": "decide_process_lost", "reason": str(exc)})
+                print(f"probe: {exc}: the planning goes on in this process and may lose the lease on a slow computer",
+                      file=sys.stderr, flush=True)
+        return await held_at_zero(lambda: ex.decide(rear, elapsed, driven))
 
     if end is None:
+        apart = DecideApart()
         t0, driven, blind_since = time.monotonic(), 0.0, None
         # the real bridge counts the odometry's own path (pose.odom.driven_m): from the handover on, that is what the
         # guard and the path cap read; elsewhere each leg's planned length or its progress, as before
@@ -2721,6 +2742,7 @@ async def explore_scenario(p: Probe, args):
                     rep["legs"][-1]["permit_region"] = {"rects": len(region),
                                                          "held": ex.hold_region(place_rel(region, then_), now_)}
         rep["summary"] = ex.summary()
+        apart.close()
     rep["end"] = end or ex.end
     if explore_pose == "match" and (not handoff or p.lease_id is not None or "handover_site" in rep):
         # the truck may say it is home by its odometry alone: told on this terminal, in the report and on the page's

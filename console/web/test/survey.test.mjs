@@ -74,6 +74,13 @@ test("the autonomous survey's [자동 탐사]: in its place before the end, enab
   assert.deepEqual(surveyRequest({ survey: "explore_handoff" }), { kind: "lease_release", fields: { handoff: "explore" } });
 });
 
+test("while the explorer drives, the card says unseen floor does not hold the truck", () => {
+  const card = (on) => surveyCard(view({ state: "started", explore: true, explore_unseen_shown: on }), { hasLease: false });
+  assert.deepEqual(card(true).problems, ["라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요"]);
+  assert.deepEqual(card(false).problems, []);
+  assert.deepEqual(card(undefined).problems, []);
+});
+
 test("an autonomous survey that ended unsure of its position says so; a sure one or none says nothing", () => {
   const card = (explore_end) => surveyCard(view({ state: "started", explore: true, explore_end }), { hasLease: true });
   assert.deepEqual(card({ uncertain: true, path_since_match_m: 12.84 }).problems,
@@ -81,5 +88,13 @@ test("an autonomous survey that ended unsure of its position says so; a sure one
   assert.deepEqual(card({ uncertain: true, path_since_match_m: null }).problems,
     ["위치 불확실 · 차가 시작 T 에 섰는지 눈으로 확인하고 맞추세요"]);
   assert.deepEqual(card({ uncertain: false, path_since_match_m: 0.4 }).problems, []);
+  assert.deepEqual(card(null).problems, []);
+});
+
+test("an autonomous survey that does not match its looks says so; one that does says nothing", () => {
+  const card = (explore_pose) => surveyCard(view({ state: "started", explore: true, explore_pose }), { hasLease: true });
+  assert.equal(card("odom").problems.length, 1);
+  assert.match(card("odom").problems[0], /정합 없이/);
+  assert.deepEqual(card("match").problems, []);
   assert.deepEqual(card(null).problems, []);
 });

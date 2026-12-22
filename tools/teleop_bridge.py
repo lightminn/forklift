@@ -94,6 +94,8 @@ CYCLE_S = 0.02
 COMMAND_MAX_AGE_S = 1.0
 
 NO_STATE_HINT_S = 2.0  # no STATE this long: tell the operator (no automatic USB reset, lead 2026-11-12)
+HAND_SURVEY_NOTE = "장애물 판정은 표시만 · 멈추지 않음(사람 판단)"
+EXPLORE_UNSEEN_NOTE = "라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요"
 NO_STATE_HINT = "MCU STATE 없음 — USB 가 멈췄으면 주 전원을 재투입하세요(자동 리셋 없음)"
 # the clock rate check out of range (RATE_OUT): on 2026-12-08 the cause was the Jetson's own CLOCK_MONOTONIC, slewed by
 # systemd-timesyncd for minutes after its first sync, not the MCU's crystal. The verdict is unchanged; only the advice.
@@ -375,6 +377,9 @@ class Bridge:
         # last mark -- the page gives up the lease and the explorer client takes it; the bridge only says so
         self.survey_explore = False
         self.survey_zone = None  # the site record's zone the explorer must keep to (the record the survey copied)
+        # the hand-driven survey's rule holds until the explorer has the lease and after it (``_explore_step``)
+        self.survey_by_hand = bool(survey_advisory) and not degrade
+        self.explore_unseen_shown = False  # the explorer drives past what the LiDAR has not seen (lead 2026-12-22)
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
         self.start_notes: list[str] = []  # what the start went on past (a configuration changed while starting)
@@ -668,6 +673,20 @@ class Bridge:
                 self.record.put_row({"t": "goto", "host_ns": now_ns, **e})
         self._goto_ev = len(self.goto.events)
 
+    def _explore_step(self, now_ns: int) -> None:
+        """Before the core's cycle: whose rule the floor permit goes by in a ``--survey-explore`` session. A person
+        drives the marks: the hand-driven survey's rule. The explorer holds the lease: the permit is obeyed, and only
+        what the LiDAR saw is in it (``ScanPermit.set_explorer``). With ``--obstacle-stop`` neither."""
+        on = self.survey_by_hand and self.arbiter.lease is not None and self.arbiter.lease_handoff == "explore"
+        if on == self.explore_unseen_shown:
+            return
+        self.explore_unseen_shown = on
+        self.core.survey_advisory = not on
+        if self.scan_permit is not None and hasattr(self.scan_permit, "set_explorer"):
+            self.scan_permit.set_explorer(on)
+        if self.record is not None:
+            self.record.put_row({"t": "explore_policy", "host_ns": now_ns, "unseen_shown": on})
+
     def _survey_request(self, kind, msg, now_mono):
         """The arbiter's survey callback: the recorder answers (its view in the reply). The bridge's clock, else the
         arbiter's time."""
@@ -790,6 +809,8 @@ class Bridge:
             self._register_frames()  # teleop console (e) design 1: before the decision reads frame echoes
         if self.goto is not None:
             self._goto_step(now_ns)
+        if self.survey_explore:
+            self._explore_step(now_ns)
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
@@ -875,7 +896,9 @@ class Bridge:
                 if self.survey_explore:
                     msg["survey"]["explore"] = True
                     msg["survey"]["zone"] = self.survey_zone
+                    msg["survey"]["explore_unseen_shown"] = self.explore_unseen_shown
                     msg["survey"]["explore_end"] = self.arbiter.explore_end  # the explorer's word on its position
+                    msg["survey"]["explore_pose"] = self.arbiter.explore_pose  # odom: it does not match its looks
             if self.degrade:
                 # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
                 msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",
@@ -1170,6 +1193,10 @@ class Bridge:
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
         notes += self.start_notes
+        if self.explore_unseen_shown:
+            notes.append(EXPLORE_UNSEEN_NOTE)
+        elif self.survey_by_hand:
+            notes.append(HAND_SURVEY_NOTE)
         for what, why in self.display_off.items():
             notes.append(f"{DISPLAY_LABEL.get(what, what)} 표시 꺼짐({why}) — 조종은 그대로")
         if self.site_note is not None:
@@ -1943,7 +1970,8 @@ def _main(argv, stop_asked: dict) -> int:
     ap.add_argument("--obstacle-stop", action="store_true",
                     help="DEGRADE and a survey driven by hand: a judged obstacle stops the truck (plan 2.6, 2.8) "
                          "instead of only being shown -- the default since 2026-12-08 is the person's judgement first "
-                         "(user); a --survey-explore session always stops")
+                         "(user). In a --survey-explore session the explorer always stops for a seen obstacle; with this "
+                         "switch it is also held by what the LiDAR has not seen, as before 2026-12-22")
     ap.add_argument("--duty-cap", type=float, default=rt.DUTY_CAP_DEFAULT,
                     help=f"DEGRADE: the open-loop duty cap at start ({rt.DUTY_CAP_RANGE[0]}-{rt.DUTY_CAP_RANGE[1]}, "
                          f"default {rt.DUTY_CAP_DEFAULT}; the console changes it)")
@@ -2033,6 +2061,11 @@ def _main(argv, stop_asked: dict) -> int:
     if args.survey_explore and (args.survey is None or not args.scan_socket):
         print("--survey-explore needs --survey and the scan permit (--scan-socket): the explorer drives on its scans",
               file=sys.stderr)
+        return 2
+    if args.survey_explore and args.profile:
+        # the profile rewrites the commands' ratios: the explorer's held zeros would drive (Codex 2026-12-22, as
+        # --drive-map's)
+        print("--survey-explore takes no --profile", file=sys.stderr)
         return 2
     surveying = args.survey is not None or args.survey_supplement is not None
     if surveying and drive_meta is not None:
@@ -2200,8 +2233,9 @@ def _main(argv, stop_asked: dict) -> int:
                 lidar_note = "socket_bind_failed"
                 if record is not None:
                     record.put_row({"t": "lidar_unconfigured", "why": lidar_note, "detail": str(exc)})
-        # the person at the controls of a survey judges the obstacles; the explorer and a profile have no such person
-        by_hand = surveying and not (args.survey_explore or args.profile or args.obstacle_stop)
+        # the person at the controls of a survey judges the obstacles, up to the hand-over in an exploring one
+        # (``Bridge._explore_step``); a profile has no such person
+        by_hand = surveying and not (args.profile or args.obstacle_stop)
         if scan_sock is not None:
             import bridge_scan
 
@@ -2241,8 +2275,6 @@ def _main(argv, stop_asked: dict) -> int:
                             map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core)
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
-        if bridge.core.survey_advisory:
-            bridge.start_notes.append("장애물 판정은 표시만 · 멈추지 않음(사람 판단)")
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:
             # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the
