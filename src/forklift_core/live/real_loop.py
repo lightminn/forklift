@@ -867,6 +867,11 @@ class RealLoop:
         if why == "wait:slam_stale":
             # plan 2.4: the wait's timer from where it is first met (the write boundary's observed instant there)
             self._stale_wait_note(int(now_ns if observed_ns is None else observed_ns))
+            if self._lift_needs_no_pose():
+                # the rest of the readiness as with a fresh answer: anything else that waits or latches still does
+                fresh = dataclasses.replace(self.evidence, slam=lambda n: dataclasses.replace(
+                    self.evidence.slam(n), pose_reply_ns=n))
+                why = ra.auto_ready_refusal(now_ns, stage, fresh, bypass=self._tick_bypass)
         if stage == "drive" and not ra.latches(why):
             # P4b-2 §2 item 9 (None without a claim): a failed record latches ahead of an ordinary wait (Codex
             # P4b-2b-2 round 1 P2-2); its own wait only when nothing else is in the way
@@ -4929,7 +4934,8 @@ class RealLoop:
             self._motion_hold_tick(t, rec, written_)
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
-        held_ = bool(self._stale_read or self._stale_wait is not None)  # a wait first met at the send too
+        # a wait first met at the send too, not one the lift went on in
+        held_ = bool(self._stale_read or self._stale_wait is not None) and rec.branch != "auto"
         core.lift_stale_tick(t, held_)
         if self._lift_back is not None:
             self._lift_back["held"] = held_
@@ -6629,6 +6635,10 @@ class RealLoop:
         ramp_hold = layer_stop is not None or self._stale_read or self._rate_hold is not None \
             or self._start_retry is not None or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
+        if (self._stale_read and ready_wait is None and layer_stop is None and self._rate_hold is None
+                and self._start_retry is None and not paused_ and not plan_wait_
+                and permit.state in (ra.READY, ra.DRIVING) and self._lift_needs_no_pose()):
+            core.lift_on_while_stale(TICK_S)
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
         if (ms.phase == "insert" and stepped_ and not self._insert_moving and self._raised_insert_lift_off()
@@ -7818,6 +7828,14 @@ class RealLoop:
             return False
         w = self._stale_wait
         return w is None or (w["mission_id"] == cmds.mission_id and w["epoch"] == self.epoch)
+
+    def _lift_needs_no_pose(self) -> bool:
+        """The lift and the lowering with the wheels asked nothing and standing by their encoders: the forks go on while
+        the SLAM answer is late (lead 2026-12-23; its 5 s end stays). Wheels that slip hold them again."""
+        state = self.core.state
+        return (self.core.ms.phase in ("lift", "lower") and self.core.commands.status == "running"
+                and float(state.get("command_speed", 0.0)) == 0.0 and not state.get("outstanding_motion")
+                and self._wheels_stand())
 
     def _stale_wait_note(self, observed_ns: int) -> None:
         if self._stale_wait is not None:
