@@ -171,8 +171,9 @@ class Floor:
         self.landed = self.since is not None and now[1] - self.since >= self.tl.HELD_US
 
     def short_m(self):
-        """How far above the floor it stands by the count, the count's own error off it; 0: the floor."""
-        return self.held_m if self.held_m - self.est.error_m > ROOM_ABOVE_M else 0.0
+        """How far above the floor it stands by the count; 0: the floor. The count's own error is not taken off: from high up that
+        would pass a jam for the floor, and a floor taken for a jam only has the person look and run ``out``."""
+        return self.held_m if self.held_m > ROOM_ABOVE_M else 0.0
 
 
 @contextlib.contextmanager

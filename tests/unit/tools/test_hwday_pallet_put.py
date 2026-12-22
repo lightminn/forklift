@@ -213,15 +213,15 @@ def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):
     assert len(lift.presses) == 1 and lift.h > 0.03
 
 
-@pytest.mark.parametrize("floor, stuck", [(0.0, False), (0.030, True), (0.022, True)])
-def test_forks_held_with_the_pallet_still_up_are_not_backed_out(tmp_path, monkeypatch, floor, stuck):
+@pytest.mark.parametrize("cm, floor, stuck", [(6.0, 0.0, False), (6.0, 0.030, True), (6.0, 0.015, True), (20.0, 0.030, True), (20.0, 0.0, False)])
+def test_forks_held_with_the_pallet_still_up_are_not_backed_out(tmp_path, monkeypatch, cm, floor, stuck):
     """Codex 2026-12-22: the count runs on for the 0.15 s it takes to tell a held motor, by then 1 cm under where it stands."""
-    lift = Lift(tmp_path, floor=floor)
+    lift = Lift(tmp_path, high=cm / 100, floor=floor)
     if stuck:
         with pytest.raises(pp.End, match="위에서 걸린"):
-            lowered(monkeypatch, lift)
+            lowered(monkeypatch, lift, cm)
     else:
-        lowered(monkeypatch, lift)
+        lowered(monkeypatch, lift, cm)
 
 
 def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):

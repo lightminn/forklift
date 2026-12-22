@@ -459,8 +459,9 @@ async def raise_forks(c, st, a, go):
     deep = -go.shape.tip(go.pose)
     if deep < go.shape.insert - IN_M:
         raise End(f"포크가 {deep * 100:.1f} cm 만 들어가 있어 들지 않음")
-    if deep > go.shape.depth:
-        raise End(f"포크 끝이 팔레트 뒤로 {(deep - go.shape.depth) * 100:.1f} cm 나와 있어 들지 않음 — 뒤에 무엇이 있는지 보세요")
+    out = deep + max(map(abs, go.shape.blades_at)) * abs(math.sin(go.pose[2])) - go.shape.depth  # of the deeper tip
+    if out > 0.0:
+        raise End(f"포크 끝이 팔레트 뒤로 {out * 100:.1f} cm 나와 있어 들지 않음 — 뒤에 무엇이 있는지 보세요")
     t, rise = lift_table(a), a.lift_cm / 100.0
     left = t.floor_delay_s + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
     c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
