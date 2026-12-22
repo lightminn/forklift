@@ -159,6 +159,9 @@ class Drive:
         self.off_max = 0.0
         self.apart = 0.15  # m the wheels' difference may be off what the steering explains, before 0.10 of the way
 
+    def see(self, q):
+        """For another script: the measured motor angle (rad) at each command, standing or rolling."""
+
     def begin(self):
         self.c.base, self.c.track_s = self.c.counts(), []
         self.t0 = self.sent_at = time.monotonic()
@@ -191,6 +194,7 @@ class Drive:
         """One command: ``want`` m/s along ``way`` (>= 0), the steering at ``deg``."""
         c = self.c
         c.check()
+        self.see(c.q())
         s_m = self.limits()
         if self.band is not None:
             self.off_max = max(self.off_max, abs(math.degrees(c.q())))
@@ -319,6 +323,7 @@ class Drive:
         there, low, high = None, q0, q0
         while True:
             c.check()
+            self.see(c.q())
             now, q = time.monotonic(), math.degrees(c.q())
             low, high = min(low, q), max(high, q)
             on = 7.0 * (now - t0) >= abs(deg - q0)
