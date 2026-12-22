@@ -30,7 +30,7 @@ if me == "pallet_cam.py" and "--ask" in args:
     sys.exit(how != "ok")
 if me == "pallet_cam.py":
     if "--max-s" in args:
-        log("record"); print("프레임 210 저장"); sys.exit(0)
+        log("record"); print(f"프레임 {os.environ.get('FRAMES', '210')} 저장"); sys.exit(0)
     log("cam on")
     def stop(*_): raise KeyboardInterrupt
     signal.signal(signal.SIGINT, stop)
@@ -40,12 +40,17 @@ if me == "pallet_cam.py":
     except KeyboardInterrupt:
         log("cam off"); print("프레임 99 저장"); sys.exit(0)
 if "--dry-run" in args:
+    p = Path(args[args.index("--log-dir") + 1]) / f"{time.monotonic_ns()}.jsonl"
+    n = int((d / "gen").read_text()) if (d / "gen").exists() else 1
+    p.write_text(json.dumps({"e": "state", "mode": "STOPPED" if (d / "stopped").exists() else "PAUSED", "armed": False, "control_gen": n}) + "\\n")
+    print(f"[12:00:00.000] 기록 {p}")
     sys.exit(0)
 log(said)
 if os.environ.get("SLOW") == said:
     time.sleep(1.0); print("도는 중", flush=True); time.sleep(0.3); log("given back")
 fail = os.environ.get("FAIL") == said
 print("   [12:00:00.000] " + ("중단: mode STOPPED" if fail else "간 거리 +12.0 cm"))
+print("[12:00:00.000] 정리: disarm ack, lease_release " + ("reject" if os.environ.get("KEPT") == said else "ack"))
 print("[12:00:00.000] 기록 /x/y.jsonl")
 sys.exit(fail)
 '''
@@ -62,7 +67,7 @@ def run(tmp_path):
     looks.mkdir()
     (looks / "teach.json").write_text("{}")
 
-    def go(what="go", ruler=True, **env):
+    def go(what="go", ruler=True, at_ruler=None, **env):
         said = [None]
 
         def person():  # writes the ruler's two numbers once it is asked for
@@ -70,7 +75,9 @@ def run(tmp_path):
             while ruler and time.monotonic() < end and said[0] is None:
                 log = looks / "far_record.log"
                 if log.exists() and "자로 재세요" in log.read_text():
-                    (looks / "ruler").write_text("120 98\n")
+                    for name, text in (at_ruler or {}).items():
+                        (tmp_path / name).write_text(text)
+                    (looks / "ruler").write_text(ruler if isinstance(ruler, str) else "120 98\n")
                     return
                 time.sleep(0.05)
 
@@ -104,6 +111,8 @@ def test_the_whole_order(run):
     (dict(FAIL="out"), "out"),
     (dict(ASKS="ok ok blind"), "ask"),
     (dict(FAIL="back 0.3"), "back 0.3"),
+    (dict(KEPT="deep"), "deep"),
+    (dict(FRAMES="12"), "record"),
 ])
 def test_a_refusal_or_a_stop_ends_it_there(run, env, last):
     code, calls, text = run(**env)
@@ -126,6 +135,27 @@ def test_an_old_ruler_does_not_start_it(run):
     (run.looks / "ruler").write_text("1 2\n")
     code, calls, _ = run(ruler=False)
     assert code == 1 and "out" not in calls
+
+
+@pytest.mark.parametrize("said", [{"stopped": ""}, {"gen": "3"}], ids=["stopped", "stopped and cleared"])
+def test_a_stop_at_the_ruler_ends_it_cleared_or_not(run, said):
+    code, calls, text = run(at_ruler=said)
+    assert code == 1 and "out" not in calls and "STOP" in text
+
+
+def test_only_two_numbers_let_it_out(run):
+    code, calls, _ = run(ruler="아직\n")
+    assert code == 1 and "out" not in calls
+
+
+def test_an_old_ruler_that_stays_stops_it_before_the_first_leg(run):
+    (run.looks / "ruler").write_text("1 2\n")
+    fake = run.tmp / "bin"
+    fake.mkdir()
+    (fake / "mv").write_text("#!/bin/sh\nexit 1\n")
+    (fake / "mv").chmod(0o755)
+    code, calls, _ = run(PATH=f"{fake}:{os.environ['PATH']}")
+    assert code == 1 and "near" not in calls
 
 
 def test_check_moves_nothing(run):
