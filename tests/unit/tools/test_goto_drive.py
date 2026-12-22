@@ -176,7 +176,7 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
         async def look_(why):
             return look
 
-        return SimpleNamespace(look=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
+        return SimpleNamespace(look=look_, look_again=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
                                in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0, rivals=rivals)
 
     end = lambda c, leg="stalled": asyncio.run(gd.GotoClient.fail_limit_end(c, t, False, leg))  # noqa: E731
@@ -433,7 +433,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async"):
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "look_again"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
@@ -487,3 +487,76 @@ def test_a_motor_that_stops_short_of_its_command_does_not_keep_the_truck_standin
     assert at["x"] == pytest.approx(0.5, abs=0.15)
     said = [w for w in c.report["goto"]["warnings"] if w["warning"] == "steer_short"]
     assert bool(said) == warned and all(w["stood_deg"] == start for w in said)
+
+
+def test_a_new_session_begins_where_the_last_one_left_the_truck(tmp_path):
+    """Truck day 2026-12-22: every restart asked for the truck back at the survey's start."""
+    from types import SimpleNamespace
+
+    here = tmp_path / "goto_here.json"
+    assert gd.here_seed(here, "m1") == []
+    c = SimpleNamespace(args=SimpleNamespace(here=here), localized=False, dmap=SimpleNamespace(map_id="m1"),
+                        belief=SimpleNamespace(pose=lambda s: (2.0, 1.0, 0.5)), report={"goto": {}})
+    gd.keep_here(c, {})
+    assert not here.exists()  # not localized: nothing to keep
+    c.localized = True
+    gd.keep_here(c, {})
+    assert gd.here_seed(here, "m1") == [("here", (2.0, 1.0, 0.5))]
+    assert gd.here_seed(here, "another map") == []
+    here.write_text('{"rear": [1.0, 0.0, 0.1]}')  # by hand, for the map in use
+    assert gd.here_seed(here, "m1") == [("here", (1.0, 0.0, 0.1))]
+    here.write_text('{"rear": [1.0, null, 0.1]}')
+    assert gd.here_seed(here, "m1") == []
+
+
+def _look_client(answers, **kw):
+    """A client whose looks answer in turn; ``refused_row`` counts as GotoClient.look counts it."""
+    from types import SimpleNamespace
+
+    c = SimpleNamespace(refused_row=0, p=SimpleNamespace(closed_code=None), state=lambda: {}, in_control=lambda s: True,
+                        **kw)
+    c.asked = 0
+
+    async def look(where):
+        st = answers[min(c.asked, len(answers) - 1)]
+        c.asked += 1
+        c.refused_row = 0 if st == "accepted" else c.refused_row + 1
+        return st
+
+    c.look = look
+    return c
+
+
+@pytest.mark.parametrize(("answers", "said", "asked", "row"), [
+    (["refused", "accepted"], "accepted", 2, 0),
+    (["no_scans", "refused", "accepted"], "accepted", 3, 0),
+    (["refused"], "refused", gd.LOOK_TRIES, 1),
+])
+def test_a_refused_look_is_taken_again_from_the_same_stand(answers, said, asked, row):
+    """goto_run2, 2026-12-22: one refused look ended a goal. A stand looks up to LOOK_TRIES times and counts once."""
+    import asyncio
+
+    c = _look_client(answers)
+    assert asyncio.run(gd.GotoClient.look_again(c, "goal")) == said
+    assert (c.asked, c.refused_row) == (asked, row)
+
+
+def test_the_goto_looks_as_far_as_the_room_and_fits_the_map_once(monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from forklift_core.localization import scan_match
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.survey import standing_match
+
+    x = np.arange(0.0, 6.0, 0.05)
+    walls = np.vstack((np.column_stack((x, 0 * x)), np.column_stack((0 * x, x))))
+    made = []
+    monkeypatch.setattr(standing_match, "_normals", lambda ref: made.append(1) or scan_match._normals(ref))
+    c = SimpleNamespace(matcher=None, footprint=Footprint(1.29, 0.17, 0.36), mount=lambda: None,
+                        dmap=SimpleNamespace(wall_points=lambda: walls))
+    m = gd.GotoClient.ensure_matcher(c)
+    assert m.cfg.range_max_m == 14.0 and len(made) == 1  # before the first look
+    m._fitted()
+    assert gd.GotoClient.ensure_matcher(c) is m and len(made) == 1

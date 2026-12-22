@@ -880,6 +880,12 @@ class ScanPermit:
             return None
         stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
         standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
+        if not self.hold and self.unseen_shown:
+            # a goto starts and creeps at small duties: a wheel misses a count for a STATE now and then (2.5 mm of the
+            # other's roll at most, 2026-12-21/22), and a hold for each threw the scans away for 0.3 s, which zeroed the
+            # target a dozen times over 5.5 m. A dead encoder is the MT rule's there (teleop_parts: 29 mm of the other
+            # wheel, or both still under duty), which stops the drive.
+            return None
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
@@ -1019,7 +1025,7 @@ class ScanPermit:
         (an answer kept from one grid is never given for another)."""
         if self.fb_snap is not None and self.fb_on and self.fb_lease_ok():  # (a): the lease at the call itself
             return self.fb_snap, (("fb", self._fb_ver), float(self.fb_snap.stamp_s), self.generation)
-        snap = self._seen_only(self.snapshot) if self.explorer else self.snapshot
+        snap = self._seen_only(self.snapshot) if self.explorer or self.unseen_shown else self.snapshot
         return snap, (id(snap), float(snap.stamp_s), self.generation)
 
     def _answer(self, curvatures, direction, check_speed) -> tuple:
@@ -1030,7 +1036,7 @@ class ScanPermit:
         why = self.health()
         if why is not None:
             return (0.0, why), None
-        if self.explorer and not self.snapshot.scans_used:
+        if (self.explorer or self.unseen_shown) and not self.snapshot.scans_used:
             return (0.0, "no_scan_in_grid"), None  # every scan of it was too old when it was made: nothing seen
         snap, key = self._grid_for_answer()
         sub = self.fb_snap is not None and snap is self.fb_snap
@@ -1143,6 +1149,7 @@ class ScanPermit:
         self.fb_cfg, self.fb_map = cfg, dmap
         g = self.layer.grid.config
         self.fb_seen = SeenMemory(g.resolution_m, g.x_min_m, g.y_min_m, self.pose, path_m=cfg.memory_path_m)
+        self._keep_seen = self._keep_seen or not cfg.unseen_blocks
 
     def put_fix(self, fix: dict | None) -> None:
         """The goto client's newest look as a fix ({look_id, status, corr, restarts, driven_m, stamp_s}): an accepted
@@ -1183,6 +1190,8 @@ class ScanPermit:
 
     def _fb_substitute(self) -> None:
         self.fb_snap = None
+        if self.unseen_shown:
+            return self._walls_step()
         c = self.fb_counts
         c["free"] = c["occupied"] = c["refused"] = 0
         if not self.fb_on or self.snapshot is None:
@@ -1227,6 +1236,43 @@ class ScanPermit:
                             round(self.snapshot.origin_y_m + (j + 0.5) * res, 3)) for i, j, v in sub.cells
                            if v == 2}  # OCCUPIED
 
+    @property
+    def unseen_shown(self) -> bool:
+        """The goto client drives past what the LiDAR has not seen (lead 2026-12-22, a person beside it with STOP)."""
+        return self.fb_on and not self.fb_cfg.unseen_blocks
+
+    def _walls_step(self) -> None:
+        """This cycle's grid of a goto that unseen cells do not hold: the cells seen occupied and, while the look's fix
+        holds, the survey map's walls where the LiDAR sees nothing. Made anew with a new grid or another fix."""
+        c, snap = self.fb_counts, self.snapshot
+        c["free"] = c["refused"] = 0
+        fix, w = self.fb_corr, self.wheel_pose.view()
+        off = ("no_snapshot" if snap is None else "no_fix" if fix is None else "no_wheel" if w is None
+               else "encoder_restart" if w.get("restarts") != fix.get("restarts") else self._fb_free_off(w, fix))
+        c["off"] = off
+        key = (snap, None if off else fix["look_id"])
+        if self._fb_prev is not None and self._fb_prev[0][0] is snap and self._fb_prev[0][1] == key[1]:
+            self.fb_snap = self._fb_prev[1]
+            return
+        c["occupied"], self._fb_occ_xy, self._fb_prev = 0, set(), None
+        if snap is None:
+            return
+        view = self._seen_only(snap)
+        if off is None:
+            from forklift_core.survey import permit_fallback as pf
+
+            t = pf.map_from_layer(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])), self.pose)
+            walls = pf.map_walls(snap, self.pose, self.layer.footprints(False)[0], self.fb_map, t)
+            walls &= view.state != OCCUPIED
+            c["occupied"] = int(walls.sum())
+            if c["occupied"]:
+                view = replace(view, state=np.where(walls, OCCUPIED, view.state).astype(view.state.dtype))
+                self._fb_occ_xy = {(round(snap.origin_x_m + (i + 0.5) * snap.resolution_m, 3),
+                                    round(snap.origin_y_m + (j + 0.5) * snap.resolution_m, 3))
+                                   for i, j in np.argwhere(walls)}
+        self._fb_ver += 1
+        self.fb_snap, self._fb_prev = view, (key, view)
+
     def _fb_annotate(self, block):
         """A block on cells the survey made OCCUPIED says how many (``map_cells``): the goto client's reverse
         avoidance reads it as it reads ``unknown`` (Codex design r3 P2-1)."""
@@ -1263,12 +1309,14 @@ class ScanPermit:
     def fallback_view(self) -> dict | None:
         """The state's and the record's (a) counts while the goto drives, else None. ``estimated``: the look bounds
         the margins rest on are not measured (the console says so)."""
-        return {**self.fb_counts, "estimated": self.fb_cfg.estimated} if self.fb_on else None
+        return ({**self.fb_counts, "estimated": self.fb_cfg.estimated, "unseen_blocks": self.fb_cfg.unseen_blocks}
+                if self.fb_on else None)
 
     def fallback_settings(self) -> dict | None:
         """The bounds in use with their sources, for the record (one row per goto)."""
         c = self.fb_cfg
-        return None if c is None else {"enabled": c.enabled, "band_m": c.band_m, "path_max_m": c.path_max_m,
+        return None if c is None else {"enabled": c.enabled, "unseen_blocks": c.unseen_blocks,
+                                       "band_m": c.band_m, "path_max_m": c.path_max_m,
                                        "memory_path_m": c.memory_path_m,
                                        "estimated": c.estimated, "bounds": c.bounds}
 

@@ -107,18 +107,38 @@ def test_a_small_duty_alone_does_not_unconfirm_one_wheel():
 
 
 def test_the_other_wheel_moving_unconfirms_the_still_one():
-    """(b): the other wheel moves >= 200 counts in 0.3 s under same-sign duty while this one stays."""
+    """(b): the other wheel rolls 15000 counts (29 mm) under same-sign duty while this one counts nothing."""
     tr = MtTracker(PartsConfig())
     c = observed(tr)
-    drive(tr, 30, 340, 0, 7, 420, 420, c=c)  # R: 7 counts / 10 ms -> 217 in 0.31 s; L under 0.05
+    c = drive(tr, 30, 340, 0, 400, 420, 420, c=c)  # R: 400 counts / 10 ms; L under 0.05, so (a) does not apply
+    assert tr.status(0).state == "ok"  # 12400 counts
+    drive(tr, 350, 420, 0, 400, 420, 420, c=c)
     assert tr.status(0).state == "unconfirmed" and tr.status(0).reason == "other_moved"
     assert tr.status(1).state == "ok"
+
+
+def test_a_slow_roll_of_the_other_wheel_adds_up():
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    c = drive(tr, 30, 1450, 0, 100, 420, 420, c=c)
+    assert tr.status(0).state == "ok"
+    drive(tr, 1460, 1600, 0, 100, 420, 420, c=c)
+    assert tr.status(0).reason == "other_moved"
+
+
+def test_backlash_on_one_side_is_no_fault():
+    """goto_run3, 2026-12-22 (3671.158 s): the left count stood for 0.3 s while the right rolled 1.7 mm (860 counts) at
+    a duty of 0.037, short of a gear change; the former 200 counts stopped the drive."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    drive(tr, 30, 340, 0, 28, 308, 365, c=c)
+    assert tr.status(0).state == "ok" and tr.measured()
 
 
 def test_the_other_wheel_moving_under_opposite_duty_is_not_b():
     tr = MtTracker(PartsConfig())
     c = observed(tr)
-    drive(tr, 30, 340, 0, 7, -420, 420, c=c)
+    drive(tr, 30, 440, 0, 400, -420, 420, c=c)
     assert tr.status(0).state == "ok"
 
 
@@ -135,9 +155,9 @@ def test_unconfirmed_is_released_when_the_count_moves_again():
     """A slow turn's inner wheel stood, then turns again: unconfirmed, then ok (never missing)."""
     tr = MtTracker(PartsConfig())
     c = observed(tr)
-    cl, cr = drive(tr, 30, 340, 0, 7, 420, 420, c=c)
+    cl, cr = drive(tr, 30, 430, 0, 400, 420, 420, c=c)
     assert tr.status(0).state == "unconfirmed"
-    tr.on_state(state(350, cl + 3, cr + 7, 420, 420))
+    tr.on_state(state(440, cl + 3, cr + 7, 420, 420))
     assert tr.status(0).state == "ok" and tr.measured()
 
 

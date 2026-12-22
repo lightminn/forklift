@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from forklift_core.localization.scan_match import match_scans, transform_points
+from forklift_core.localization.scan_match import _normals, match_scans, transform_points
 from forklift_core.planning.geometry import Footprint
 
 
@@ -44,6 +44,7 @@ class StandingMatchConfig:
     bound_max_m: float = 0.6
     bound_max_rad: float = math.radians(10.0)
     max_correspondence_m: float = 0.3
+    max_iterations: int = 40
     # this much odometry path without an accepted match and the explorer goes home (Codex r1 P2-3: refusals in a row
     # leave the odometry to drift unchecked)
     lost_m: float = 10.0
@@ -82,6 +83,7 @@ class StandingMatcher:
         self.cfg = config or StandingMatchConfig()
         self.reference = np.zeros((0, 2))
         self._cells: set = set()
+        self._fit: tuple | None = None  # (reference, its normals, its nearest-point query)
         self.driven_at_accept = 0.0
         self.counts = {"first": 0, "accepted": 0, "refused": 0}
         self.frozen = False  # drive-to-spot plan D1: a reference preset from a built map never grows
@@ -124,6 +126,18 @@ class StandingMatcher:
                 keep.append(i)
         if keep:
             self.reference = np.vstack((self.reference, points[keep]))
+
+    def fit(self) -> None:
+        """The reference's fit made now, before the first look."""
+        if len(self.reference) >= 10:
+            self._fitted()
+
+    def _fitted(self) -> tuple:
+        """(normals, nearest) of the reference, computed once per reference: a look solves up to 17 times against it, and
+        each solve computed the normals again (a look took over 30 s on the Jetson, 2026-12-22)."""
+        if self._fit is None or self._fit[0] is not self.reference:
+            self._fit = (self.reference, _normals(self.reference), self._nearest())
+        return self._fit[1:]
 
     def _nearest(self):
         try:
@@ -197,11 +211,11 @@ class StandingMatcher:
             return LookMatch("first", "ok", believed, (0.0, 0.0, 0.0),
                              {"points": int(len(live)), "reference": int(len(self.reference))}, live, float(driven_m))
         cfg = self.cfg
-        nearest = self._nearest()
+        normals, nearest = self._fitted() if len(self.reference) >= 10 else (None, None)
 
         def solve(start):
             return match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
-                               nearest=nearest)
+                               max_iterations=cfg.max_iterations, normals=normals, nearest=nearest)
 
         m = solve(believed)
         spread = []

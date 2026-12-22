@@ -41,6 +41,7 @@ class FallbackConfig:
     margin_max_m: float  # a cell whose margin passes this is not freed
     path_max_m: float  # no cell is freed this far past the look
     memory_path_m: float = math.inf  # a cell seen OCCUPIED is never freed for this much driving after
+    unseen_blocks: bool = True  # the strict permit; False: only what was seen, and the map's walls, hold the truck
     estimated: bool = False  # m0 or theta0 not measured: the console says so, the fallback runs all the same
     bounds: dict | None = field(default=None, compare=False)  # the settings' values and sources, for the record
 
@@ -78,6 +79,7 @@ def load_config(path, *, real: bool) -> FallbackConfig:
                           bias_inv_m=kept["bias_inv_m"]["value"], margin_max_m=kept["margin_max_m"],
                           path_max_m=_number(raw["path_max_m"], "path_max_m"),
                           memory_path_m=_number(raw["memory_path_m"], "memory_path_m"),
+                          unseen_blocks=_flag(raw.get("unseen_blocks", False), "unseen_blocks"),
                           estimated=not (kept["m0_m"]["measured"] and kept["theta0_deg"]["measured"]), bounds=kept)
 
 
@@ -223,6 +225,37 @@ def substitute(snapshot, pose, footprint, own_footprint, cfg: FallbackConfig, dm
     out = dataclasses.replace(snapshot, state=state, free_stamp=stamp)
     return Substitution(out, int((new_state == FREE).sum()), int((new_state == OCCUPIED).sum()), refused,
                         tuple((int(a), int(b), int(v)) for a, b, v in zip(ci, cj, new_state[changed], strict=True)))
+
+
+WALL_REACH_M = 2.5  # round the rear axle: past the outline's front corner (1.34) and any stop arc at the table's speed
+
+
+def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
+    """(nx, ny) bool: the UNKNOWN cells near the truck whose centre lies on a wall of the survey map. What the LiDAR
+    sees there now is its own; a wall drawn under the outline where the truck stands is the position's error."""
+    out = np.zeros(snapshot.state.shape, dtype=bool)
+    res = float(snapshot.resolution_m)
+    i0, j0 = (max(0, int(math.floor((p - WALL_REACH_M - o) / res)))
+              for p, o in ((pose[0], snapshot.origin_x_m), (pose[1], snapshot.origin_y_m)))
+    n = int(math.ceil(2 * WALL_REACH_M / res)) + 1
+    i, j = np.nonzero(snapshot.state[i0:i0 + n, j0:j0 + n] == UNKNOWN)
+    i, j = i + i0, j + j0
+    x = snapshot.origin_x_m + (i + 0.5) * res
+    y = snapshot.origin_y_m + (j + 0.5) * res
+    tx, ty, tt = t_map_layer
+    c, s = math.cos(tt), math.sin(tt)
+    d = np.asarray(dmap.data)
+    mr = float(dmap.resolution_m)
+    col = np.floor((tx + x * c - y * s - float(dmap.origin[0])) / mr).astype(int)
+    row = np.floor((ty + x * s + y * c - float(dmap.origin[1])) / mr).astype(int)
+    on = (col >= 0) & (row >= 0) & (col < d.shape[1]) & (row < d.shape[0])
+    on[on] = d[row[on], col[on]] >= OCCUPIED_MIN
+    out[i[on], j[on]] = True
+    if on.any():
+        under, _ = shape_cells(snapshot, pose, footprint, 0.0)
+        under = under[((under >= 0) & (under < out.shape)).all(axis=1)] if len(under) else under
+        out[under[:, 0], under[:, 1]] = False
+    return out
 
 
 MEMORY_CELLS = 3200  # a side of the seen memory: 160 m at 0.05 m, its pages taken as they are written

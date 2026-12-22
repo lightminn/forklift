@@ -5,10 +5,12 @@ masked as the A2 behind the body) never sees the strip behind it, so a strict re
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
-from test_bridge_scan import REPO, VEH, World
+from test_bridge_scan import BOX_AHEAD, REPO, VEH, World
+from test_explore_unknown_shown import far_unseen
 from test_bridge_scan_degrade import DWorld
 
 from forklift_core.perception.obstacle_grid import UNKNOWN
@@ -122,7 +124,8 @@ def test_past_the_path_cap_nothing_is_freed():
 
 def test_the_real_trucks_estimated_bounds_open_the_band_and_say_so():
     """Lead decision 2026-12-22: not measured is a warning and a record, never a refusal."""
-    w = goto_world(cfg=pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True))
+    w = goto_world(cfg=replace(pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True),
+                               unseen_blocks=True))
     w.permit.put_fix(fix(w.permit))
     v = w.permit.fallback_view()
     assert v["off"] is None and v["free"] > 0 and v["refused"] == 0 and v["estimated"] is True
@@ -566,3 +569,108 @@ def test_no_fallback_without_a_drive_map():
     w.step(35)
     assert w.permit.fallback_view() is None and w.permit.fb_seen is None
     assert w.ask(-1) == (0.0, "unknown")
+
+
+# ------------------------------------------------------------------ what was not seen is shown (lead 2026-12-22)
+SHOWN = replace(CFG, unseen_blocks=False)
+
+
+def shown_world(boxes=(), walls=(), *, fixed=True, override=far_unseen):
+    """As the truck in its room: nothing past 3 m returns, the rear masked."""
+    w = World(boxes, mask=REAR_MASK)
+    w.override = override
+    w.permit.set_link(steer_link.load(), VEH.steering.wheelbase_m)
+    w.permit.set_fallback(SHOWN, survey(walls))
+    w.step(5)
+    w.permit.set_strict(True)
+    w.step(35)
+    if fixed:
+        w.permit.put_fix(fix(w.permit))
+        w.step(1, scans=False)
+    return w
+
+
+def test_the_shipped_setting_lets_a_goto_past_what_was_not_seen():
+    cfg = pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True)
+    assert cfg.enabled and cfg.unseen_blocks is False
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_what_was_not_seen_does_not_hold_a_goto(fixed):
+    """With a fix or without one: a look refused, or the fix gone, is a warning."""
+    w = shown_world(fixed=fixed)
+    for d in (1, -1):
+        lim, why = w.ask(d)
+        assert lim >= 0.13 and why == "ok", (d, lim, why)
+    v = w.permit.fallback_view()
+    assert v["unseen_blocks"] is False and v["off"] == (None if fixed else "no_fix")
+
+
+def test_a_seen_obstacle_holds_a_goto_also_after_its_returns_are_gone():
+    w = shown_world([BOX_AHEAD], fixed=False)
+    assert w.ask(1) == (0.0, "occupied") and w.ask(-1)[0] > 0.0
+    w.override = lambda a, r: np.where(np.abs(a) < 0.52, np.nan, far_unseen(a, r))
+    w.step(100)
+    assert w.ask(1) == (0.0, "occupied")
+
+
+def test_an_obstacle_seen_past_unseen_floor_is_not_hidden_by_it():
+    clear, held = shown_world().ask(1, 0.5)[0], shown_world([(2.0, 2.3, -0.2, 0.2)]).ask(1, 0.5)[0]
+    assert 0.0 < held < clear
+
+
+def test_an_obstacle_seen_while_a_person_drove_holds_the_goto():
+    w = World([BOX_AHEAD], mask=REAR_MASK)
+    w.permit.set_link(steer_link.load(), VEH.steering.wheelbase_m)
+    w.permit.set_fallback(SHOWN, survey())
+    w.step(35)
+    w.override = lambda a, r: np.where(np.abs(a) < 0.52, np.nan, far_unseen(a, r))
+    w.permit.set_strict(True)
+    w.step(35)
+    assert w.ask(1) == (0.0, "occupied")
+
+
+def test_a_survey_wall_the_lidar_does_not_see_holds_only_with_a_fix():
+    wall = [(1.33, 1.45, -0.6, 0.6)]  # just ahead of the fork tips (1.29): glass
+    blind = lambda a, r: np.where(np.abs(a) < 0.9, np.nan, far_unseen(a, r))  # noqa: E731
+    w = shown_world(walls=wall, override=blind)
+    assert w.ask(1) == (0.0, "occupied") and w.permit.answers[1][2]["map_cells"] > 0
+    assert w.permit.fallback_view()["occupied"] > 0 and w.ask(-1)[0] > 0.0
+    w.permit.put_fix(fix(w.permit, "L2", status="refused"))
+    w.step(1, scans=False)
+    assert w.ask(1)[0] >= 0.13 and w.permit.fallback_view()["off"] == "look_refused"
+
+
+def test_a_survey_wall_drawn_under_the_standing_truck_does_not_hold_it():
+    w = shown_world(walls=[(1.05, 1.15, -0.6, 0.6)], override=lambda a, r: np.where(np.abs(a) < 0.9, np.nan, r))
+    under = w.permit.fallback_view()["occupied"]
+    assert under > 0  # the part beside the outline stays a wall
+    assert w.ask(1)[0] > 0.0
+
+
+def test_a_silent_scan_still_holds_a_goto():
+    w = shown_world()
+    assert w.ask(1)[0] > 0.0
+    w.step(40, scans=False)
+    lim, why = w.ask(1)
+    assert lim == 0.0 and why.startswith("sensor_silent")
+
+
+def test_the_grid_goes_back_to_the_sessions_own_after_the_goto():
+    w = shown_world()
+    w.permit.set_strict(False)
+    assert not w.permit.unseen_shown and w.permit.fallback_view() is None
+
+
+def test_a_missed_count_does_not_throw_a_gotos_scans_away():
+    """goto_run3, 2026-12-22: a wheel that counted nothing over one STATE at a small duty started a scan hold, whose end
+    cleared the pose history -- 0.3 s without a placed scan, and the target at zero a dozen times over 5.5 m."""
+    w = goto_world(DWorld, cfg=SHOWN)
+    w.permit.put_fix(fix(w.permit))
+    used, restarts = w.permit.status()["scans_used"], w.permit.restarts
+    for _ in range(20):
+        w.dstep(4, speed=0.1, duty=(400, 400))
+        w.dstep(1, duty=(400, 400))
+    s = w.permit.status()
+    assert not s["hold"] and w.permit.restarts == restarts
+    assert s["scans_used"] - used >= 15 and not s["dropped"].get("hold")

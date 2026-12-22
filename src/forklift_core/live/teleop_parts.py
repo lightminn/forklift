@@ -18,7 +18,6 @@ valid MT readings). Nothing here stops the truck: it only says what a speed may 
 
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 
 from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, wheel_count_delta
@@ -38,8 +37,11 @@ class PartsConfig:
     mt_installed: tuple[bool, bool] = (True, True)
     duty_min: float = 0.05  # (a): a duty at least this strong turns a free wheel
     still_s: float = 0.5  # (a), (c)
-    other_window_s: float = 0.3  # (b)
-    other_counts: int = 200  # (b)
+    # (b) the other wheel rolled this far, by one sign of the duties, while this one counted nothing. 15000 is about
+    # 29 mm at the wheel (0.127 m, gear ratio 100). On the truck a good wheel stood while the other rolled 2.5 mm at most
+    # over the 83 m of loops and the gotos of 2026-12-21/22 (backlash, friction at small duties); the former 200 counts in 0.3 s (0.4 mm)
+    # stopped the first long goto just before a gear change.
+    other_counts: int = 15000
     t_coast_s: float = 1.0  # both duties zero this long: the wheels have stopped (model tau 0.05 s x 20)
     t_pol_settle_s: float = 0.5  # the same-sign duty held this long before a count increment is judged
     # counts rolled back, net, in one settled stretch: the wheel's polarity is reversed. 2000 is 4-5 mm at the wheel
@@ -95,7 +97,8 @@ class MtTracker:
         self._last_t: float | None = None
         self._zero_since: float | None = None  # both duties zero continuously since
         self._both_since: float | None = None  # both duties nonzero continuously since
-        self._hist: deque = deque()  # (t, counts, vehicle duties) over the (b) window
+        self._other_from: list = [None, None]  # per wheel (b): the other's count where this one last counted
+        self._signs: tuple | None = None  # the duties' signs at the last STATE
         self.w = [_Wheel(), _Wheel()]
 
     def set_off(self, off: tuple[bool, bool]) -> None:
@@ -115,7 +118,7 @@ class MtTracker:
                 self.w[w].count = counts[w]
                 self.w[w].restart(t)
             self._last_t, self._zero_since, self._both_since = None, None, None
-            self._hist.clear()
+            self._other_from, self._signs = [None, None], None
         elif self._last_t is not None and t <= self._last_t:
             return  # a STATE already taken (the CLI feeds it twice) or an older one
         # an MT's missing (diagnosis bit, polarity) holds for the arming it was seen in; leaving it (DISARMED, FAULT)
@@ -132,7 +135,7 @@ class MtTracker:
             for wh in self.w:
                 wh.restart(t)
             self._zero_since = self._both_since = None
-            self._hist.clear()
+            self._other_from, self._signs = [None, None], None
         flags = s.fault_flags
         for w in (0, 1):
             if flags & FaultFlag.ENCODER_GAP or flags & _WHEEL_BITS[w]:
@@ -156,9 +159,12 @@ class MtTracker:
         both = duty[0] != 0.0 and duty[1] != 0.0
         self._zero_since = (self._zero_since if self._zero_since is not None else t) if zero else None
         self._both_since = (self._both_since if self._both_since is not None else t) if both else None
-        self._hist.append((t, counts, duty))
-        while len(self._hist) > 1 and self._hist[1][0] <= t - c.other_window_s:
-            self._hist.popleft()
+        signs = (_sign(duty[0]), _sign(duty[1]))
+        driven_alike = signs[0] != 0 and signs[0] == signs[1]
+        for w in (0, 1):
+            if not driven_alike or signs != self._signs or deltas[w] != 0 or self._other_from[w] is None:
+                self._other_from[w] = counts[1 - w] if driven_alike else None
+        self._signs = signs
         self._last_t = t
         self._judge_moving(t, duty)
 
@@ -190,27 +196,15 @@ class MtTracker:
                 continue
             if wh.big_since is not None and t - max(wh.still_since, wh.big_since) >= c.still_s - 1e-9:
                 wh.unconfirmed = "still_under_duty"
-            elif self._other_moved(w, t):
+            elif self._other_moved(w):
                 wh.unconfirmed = "other_moved"
             elif (self._both_since is not None and other.unconfirmed in (None, "both_still")
                   and t - max(wh.still_since, other.still_since, self._both_since) >= c.still_s - 1e-9):
                 wh.unconfirmed = other.unconfirmed = "both_still"
 
-    def _other_moved(self, w: int, t: float) -> bool:
-        c = self.cfg
-        if len(self._hist) < 2:
-            return False
-        t0, counts0, _ = self._hist[0]
-        if t - t0 < c.other_window_s - 1e-9 or self.w[w].still_since > t0:
-            return False
-        signs = {(_sign(d[w]), _sign(d[1 - w])) for _, _, d in self._hist}
-        if len(signs) != 1:
-            return False
-        sw, so = signs.pop()
-        if sw == 0 or sw != so:
-            return False
-        moved = wheel_count_delta(self._hist[-1][1][1 - w], counts0[1 - w])
-        return abs(moved) >= c.other_counts
+    def _other_moved(self, w: int) -> bool:
+        at = self._other_from[w]
+        return at is not None and abs(wheel_count_delta(self.w[1 - w].count, at)) >= self.cfg.other_counts
 
     # ------------------------------------------------------------------ the reading
     def status(self, w: int) -> WheelStatus:
