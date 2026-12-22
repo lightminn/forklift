@@ -88,7 +88,7 @@ def test_the_parsed_owner_configs_come_from_the_kept_bytes(tmp_path):
         Path(f).write_text("garbage: [")  # the disk changes; the kept bytes are what is parsed
     cfgs = rr.owner_configs(files)
     assert cfgs.imu.accel_hz == 200 and cfgs.approval is None and cfgs.camera is not None
-    assert cfgs.gap_max_s == pytest.approx(0.05) and cfgs.depth.receive_gap_s > 0
+    assert cfgs.gap_max_s == pytest.approx(0.1) and cfgs.depth.receive_gap_s > 0
 
 
 # --- imu_delay_diag rows (5b-2 plan step 6) ---------------------------------------------------------------------------

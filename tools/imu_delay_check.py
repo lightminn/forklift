@@ -6,7 +6,9 @@ run's own diagnostic delay spread passed half the bound. This reads the record's
 one verdict:
 
 - ``exceeded``: a row says the spread passed half the bound, or the bound broke (``clock_mismatch``) -- set
-  ``basis: null`` before the next run and tell the lead;
+  ``basis: null`` before the next run and tell the lead
+  (under ``basis: stand`` only a broken bound says so: that bound was chosen with the spread known, and the remedy is
+  another ``real_calibrate.py imu-stand``);
 - ``not_exceeded``: the final row and every periodic row stayed within it;
 - ``undecidable``: the record cannot tell -- no ``end`` row, its ``record_incomplete`` set, no final diag row, no judged
   sample, or a row that cannot be read.

@@ -656,6 +656,9 @@ class RunPaths:
     full_transport: bool = False
     # map placement D8: an operating run goes on to the next pallet unless it is told to end after its first transport
     one_mission: bool = False
+    # lead 2026-12-22 (``--attended``): the decision the attended first tries run under, and the day's stop check
+    attended: str | None = None
+    stop_check: Path | None = None
     # PR-c1 C5 (Cx2-P2-2): the synthetic HIL run keeps the layer file's inside-body value (HIL only)
     layer_file_inside_free: bool = False
     # B3 (docs/plans/2026-12-11-real-insert-depth-observe.md): the insert-depth check observed (off | observe), a run
@@ -671,6 +674,9 @@ class RunPaths:
     # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg stands and steers before it drives off when
     # the steering is more than the creep threshold away (on | off; off by default, lead 2026-12-19)
     cusp_presteer: str = "off"
+    # docs/validation/2026-12-22-low-speed-start/README.md: the wheels' start on the real truck (on | off): its least
+    # speed until both turn, the wheel watch and the stall windows from then
+    wheel_start: str = "on"
     # docs/design/2026-12-22-c-relook-mission-path.md: a C observation not read is looked at again from the same stand,
     # then after up to two straight moves the loop makes itself, confirmed with the B start (on | off; off by default)
     c_relook: str = "off"
@@ -1546,13 +1552,16 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
     (a) a verified approval with a basis -- a measured bound alone does not qualify the owner face
     (``imu_delay_bound_unapproved``); (b) the opened owner approvable and its fingerprint the approval's
     (``imu_delay_bound_not_for_profile``); (c) the opened serial = ``depth.yaml mount.record``'s serial =
-    ``safety_watch.yaml imu.level_ref_for``'s serial, and the two mount records equal (``imu_level_ref_not_for_device``);
+    ``safety_watch.yaml imu.level_ref_for``'s serial, and the two mount records equal (``imu_level_ref_not_for_device``)
+    -- or, with no camera mount measured, a level reference taken by ``imu-stand`` on that serial (the tilt needs the
+    direction of gravity in the IMU, not where the camera sits); an ``imu-stand`` reference and a ``stand`` approval
+    are one stand's (a later stand that got only its bound written leaves the older reference behind);
     (d) the watch side as for every IMU (measured level provenance, the running watch the judged one:
     ``imu_watch_unqualified``); (e) started, then ``fits_watch`` at the opened accel rate (``imu_profile_unfit``: stopped
     again). The source reads the owner's loss probe."""
     import yaml
 
-    from forklift_core.safety.real_watch import imu_level_ref_for
+    from forklift_core.safety.real_watch import LEVEL_WITHOUT_MOUNT, imu_level_ref_for
     from forklift_core.sensors.depth_cfg import mount_record
 
     files = prep.owner_files
@@ -1568,7 +1577,14 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
         mount = mount_record(depth_raw)
         level = imu_level_ref_for(cfgs.watch_data)
         if ((depth_raw or {}).get("mount") or {}).get("measured") is not True:
-            mount = None  # an old pair left behind an unmeasured mount is no mount (imu-level refuses it too: r1 P2-3)
+            # an old pair left behind an unmeasured mount is no mount (imu-level refuses it too: r1 P2-3); with no
+            # pair at all, the stand's own reference for this serial is what there is to compare
+            stood = mount is None and level is not None and level[1] == LEVEL_WITHOUT_MOUNT
+            mount = level if stood else None
+        source = str((cfgs.watch_data["imu"].get("provenance") or {}).get("source"))
+        if approval.basis == "stand" and source.startswith("real_calibrate:imu-stand:") \
+                and source != approval.decision_id:
+            level = None
     except (ValueError, TypeError, AttributeError):
         mount = level = None
     serial = owner.get("serial")
@@ -2069,7 +2085,9 @@ def real_preconditions(prep, host, transport) -> list:
         changed_calib = False
     facts.vehicle_calibration_id = prep.vehicle.calibration_id
     prep.lift_by_time = facts.lift_by_time
-    out = rp.operating_preconditions(facts)
+    out, attended = rp.operating_preconditions(facts), []
+    if getattr(p, "attended", None) is not None:
+        out, attended = rp.attended_split(facts, out, p.attended, p.stop_check, now=time.time())
     c11_lift = ((facts.record or {}).get("items") or {}).get("lift")
     if prep.lift_inputs is not None:
         prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=not facts.lift_by_time)
@@ -2085,7 +2103,7 @@ def real_preconditions(prep, host, transport) -> list:
                               "pick_surface_m": float(prep.lift.plan.pick_m),
                               **({"drop_surface_m": float(prep.lift.plan.drop_m)} if prep.lift.plan.drop_m > 0.0 else {})}
     prep.precondition_warnings = [{**w, "applied": applied_value(prep, w["file"], w["key"])}
-                                  for w in rp.operating_warnings(facts)]
+                                  for w in rp.operating_warnings(facts) + attended]
     if changed_calib:
         out.append("precondition:files_changed:vehicle_calibration")
     # the judgement's bytes are the ones the run loaded (Codex unlock U1 review P1-2)
@@ -2644,6 +2662,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
         wire_timed_lift(loop, prep, sources)
+        if getattr(prep.paths, "wheel_start", "on") == "on":
+            from forklift_core.live.wheel_start import WheelStart
+
+            loop.wheel_start = WheelStart(wheel_radius_m=params.radius_m, counts_per_rev=params.counts_per_rev)
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
         core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
         loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
@@ -2937,7 +2959,7 @@ LOOP_MODULES = (
     "forklift_core.control.restart_confirm", "forklift_core.control.start_release", "forklift_core.control.stop_sweep",
     "forklift_core.live.c_region", "forklift_core.live.insert_depth_real", "forklift_core.live.inside_free_gate",
     "forklift_core.live.real_cusp", "forklift_core.live.real_layer", "forklift_core.live.real_recognition", "forklift_core.live.recognition_worker",
-    "forklift_core.localization.insert_depth", "forklift_core.mission.occupied_dumps",
+    "forklift_core.localization.insert_depth", "forklift_core.localization.near_numba", "forklift_core.mission.occupied_dumps",
     "forklift_core.perception.blade_way", "forklift_core.perception.bundled_decision",
     "forklift_core.perception.bundled_pallet", "forklift_core.perception.floor_refit",
     "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",
@@ -3340,6 +3362,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
+            "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
             **({} if linked_play(getattr(prep, "kin", None)) is None else {"steer_link": prep.kin.play.link.spec()}),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,

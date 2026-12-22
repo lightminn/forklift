@@ -466,8 +466,9 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
 - 5 s 연속 정지 구간을 받는다. `exit 0` 이면 기록됐고 2 면 거부(아무것도 안 씀), 4·5 는 기록 뒤 후처리 실패다
   (`real_calibrate.py` 640–651·717–719). 출력의 `voids:` 줄을 0 절 표와 대조한다.
 - 다시 장착했으면 `invalidate-mount` → 재장착 → `camera-mount` → `imu-level` 순서다(`real_calibrate.py` 11–12).
-- 기본 구성에서는 `imu-level` 보다 앞에서 `imu:unqualified`(C7: `imu.yaml` 지연 상한)로 먼저 걸린다. 둘 다 세션 `imu` 우회가
-  있다.
+- `imu-level` 만으로는 `imu:unqualified` 가 풀리지 않는다(C7 은 `imu.yaml` 지연 상한도 본다). **짧은 길은 `imu-stand` 하나다**(2026-12-22):
+  평평한 바닥에 약 10 초 세워 두면 수평 기준과 지연 상한을 함께 쓴다. 수평계와 `camera-mount` 는 필요 없다. 이 절처럼 0 절의 결속
+  항목보다 먼저 한다([근거와 하는 법](../validation/2026-12-22-imu-standing-tilt.md)). 안 되면 세션 `imu` 우회가 있다.
 
 ## 5. 총괄 결정 (2026-12-08)
 

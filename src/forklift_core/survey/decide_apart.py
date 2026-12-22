@@ -24,7 +24,9 @@ class Lost(RuntimeError):
 def _serve(conn) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C is the client's to answer
     import forklift_core.survey.explore  # noqa: F401 -- the planner's imports before the first question
+    from forklift_core import kernels
 
+    kernels.prefer_fast()  # its own process: the client's choice does not reach it (the distance table 4 times faster)
     conn.send("ready")
     while True:
         try:
