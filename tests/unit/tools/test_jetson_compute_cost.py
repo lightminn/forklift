@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -245,8 +246,18 @@ def test_mock_runs_only_the_operating_half(tmp_path):
     assert "JOB_EXIT 0" in st and state.read_text().strip() == "active"
 
 
-def test_mock_is_refused_as_run_is(tmp_path):
-    p = tool(tmp_path, "mock")
+def test_close_runs_only_the_close_starts_plan(tmp_path):
+    job, env, calls, state = job_env(tmp_path)
+    subprocess.run(["bash", str(job)], env={**env, "STEPS": "close"}, capture_output=True, timeout=120,
+                   stdin=subprocess.DEVNULL)
+    st = (tmp_path / "ccost/S/status").read_text()
+    assert [x for x in st.splitlines() if x.startswith("step")] == ["steps close", "step plan_close"], st
+    assert "JOB_EXIT" in st and state.read_text().strip() == "active"
+
+
+@pytest.mark.parametrize("mode", ["mock", "close"])
+def test_a_short_run_is_refused_as_run_is(tmp_path, mode):
+    p = tool(tmp_path, mode)
     assert p.returncode == 2 and "run prep first" in p.stdout
 
 

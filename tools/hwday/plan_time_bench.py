@@ -2,9 +2,11 @@
 the try 0.02 rad inside it first on every leg, as the run does (real_run.planning_settings). An empty 8 x 5 m zone, the
 bundled pallet; an easy place, and one near the zone's edge whose carry is searched twice (``searched_twice``: the first
 try finds no way, the range's end is searched after it; a laptop's 29 s). A measurement only: no pass or fail -- these
-plans have no time limit of their own (docs/plans/2026-12-18-stop-replans-by-place.md).
+plans have no time limit of their own (docs/plans/2026-12-18-stop-replans-by-place.md). ``close``: the pallet's front
+25 cm before the fork tips, as the run's own plan job answers it -- its first plan backs up inside the lead and the
+approach is planned once more (tests/integration/test_real_run_operating_bundle2.py).
 
-    python tools/hwday/plan_time_bench.py [--json OUT] [--places easy,edge]
+    python tools/hwday/plan_time_bench.py [--json OUT] [--places easy,edge,close]
 """
 
 from __future__ import annotations
@@ -22,17 +24,26 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from forklift_core.live import real_run as rr  # noqa: E402
-from forklift_core.planning import placement_check as pc  # noqa: E402
-from forklift_core.planning.geometry import Bounds  # noqa: E402
+from forklift_core.mission.core import MissionCore  # noqa: E402
+from forklift_core.planning import placement_check as pc, plan_worker  # noqa: E402
+from forklift_core.planning.geometry import Bounds, Pose2D  # noqa: E402
 from forklift_core.planning.grid_collision import OccupancyGrid  # noqa: E402
-from forklift_core.planning.pallet_mission import make_transport_planner_config, margin_record  # noqa: E402
+from forklift_core.planning.pallet_mission import (  # noqa: E402
+    PalletSite,
+    TransportScenario,
+    make_transport_planner_config,
+    margin_record,
+)
 from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: E402
 
 DEPTH_M, WIDTH_M = 0.295, 0.455
 BOUNDS = Bounds(-1.0, 7.0, -2.5, 2.5)
+# that test's zone and pallet: its carry is searched four times before a way is found, a laptop's 29 s
+CLOSE_BOUNDS, CLOSE_TEST_M = Bounds(-1.5, 6.0, -2.5, 2.5), (0.6, 0.4)
 DOWN = -math.pi / 2
 PLACES = {"easy": ((3.6, 0.0, 0.0), (4.0, -1.5, DOWN)),
-          "edge": ((5.4, -1.7, 0.0), (4.0, -1.5, DOWN))}
+          "edge": ((5.4, -1.7, 0.0), (4.0, -1.5, DOWN)),
+          "close": ((1.84, 0.0, 0.0), (4.0, -1.5, DOWN))}
 
 
 def plan(pallet, drop, geometry, occupancy, cap, margin):
@@ -49,6 +60,25 @@ def plan(pallet, drop, geometry, occupancy, cap, margin):
             "searched_twice": sorted(n for n, v in legs.items() if v and not v["margin_attempt"]["adopted"])}
 
 
+def empty_grid(bounds):
+    shape = (round((bounds.x_max_m - bounds.x_min_m) / 0.05), round((bounds.y_max_m - bounds.y_min_m) / 0.05))
+    return OccupancyGrid(bounds.x_min_m, bounds.y_min_m, 0.05, np.zeros(shape, bool))
+
+
+def close(pallet, drop, geometry, cap, margin):
+    """The run's plan job for a start this close: ``plan_transport`` and, inside the lead, the approach once more."""
+    start, lead = Pose2D(0.0, 0.0, 0.0), geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
+    world = TransportScenario(0, start, PalletSite(*pallet), PalletSite(*drop), (), CLOSE_BOUNDS)
+    config = make_transport_planner_config(curvature_limit_inv_m=cap, margin_ratio=margin)
+    begun = time.monotonic()
+    got = plan_worker._run("plan_transport", {  # noqa: SLF001 -- the worker's own job, in this process
+        "args": (world, config), "kwargs": {"geometry": geometry, "return_to": start, "occupancy": empty_grid(CLOSE_BOUNDS),
+                                       "trace": []},
+        "lead_retry": {"lead_m": lead, "straight_m": lead + MissionCore.LEAD_RETRY_MARGIN_M}})
+    return {"s": round(time.monotonic() - begun, 2), "found": bool(got["result"].success),
+            "why": str(got["result"].status), "approach_again": got.get("lead_retry", {}).get("taken")}
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--json", type=Path)
@@ -59,10 +89,15 @@ def main(argv=None) -> int:
     geometry = rr.mission_geometry(chassis_model_path(vehicle_yaml).parent / "forklift.urdf", DEPTH_M, WIDTH_M)
     low, high = vehicle.auto_command_curvature_range
     cap = min(-float(low), float(high))
-    shape = (round((BOUNDS.x_max_m - BOUNDS.x_min_m) / 0.05), round((BOUNDS.y_max_m - BOUNDS.y_min_m) / 0.05))
-    empty = OccupancyGrid(BOUNDS.x_min_m, BOUNDS.y_min_m, 0.05, np.zeros(shape, bool))
+    empty = empty_grid(BOUNDS)
     share, rows = rr.planning_margin_ratio(vehicle.steering, cap), []
     for name in a.places.split(","):
+        if name == "close":
+            for size in ((DEPTH_M, WIDTH_M), CLOSE_TEST_M):
+                sized = rr.mission_geometry(chassis_model_path(vehicle_yaml).parent / "forklift.urdf", *size)
+                rows.append({"place": name, "pallet_m": size, "margin_ratio": share, **close(*PLACES[name], sized, cap, share)})
+                print(json.dumps(rows[-1]), flush=True)
+            continue
         for margin in (None, share):  # no room; the run's own
             rows.append({"place": name, "margin_ratio": margin, **plan(*PLACES[name], geometry, empty, cap, margin)})
             print(json.dumps(rows[-1]), flush=True)
