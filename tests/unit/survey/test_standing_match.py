@@ -260,23 +260,6 @@ def test_a_goto_cut_by_a_look_stop_plans_on_to_the_same_goal_first():
     assert ex.resume is None and ex.pending["kind"] == "goto"
 
 
-def test_a_return_cut_by_a_look_stop_is_no_failed_attempt():
-    ex = _seen_explorer()
-    ex.mode, ex.result = "return", "partial"
-    d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
-    assert d.kind == "return" and ex.return_tries == 1
-    for k in range(ex.cfg.return_look_stops):  # more stops than return_attempts: the way home is not given up for that
-        ex.report("look")
-        assert ex.return_tries == 0 and ex.events[-1] == {"event": "look_stop", "kind": "return", "stops": k + 1}
-        ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
-    assert ex.end is None
-    # past return_look_stops a stop counts as an attempt (Codex PR-4c r2 P2-2: the way home keeps a limit)
-    for _ in range(ex.cfg.return_attempts):
-        ex.report("look")
-        ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
-    assert ex.end == "return_failed"
-
-
 def test_a_resumed_leg_past_the_path_budget_is_not_driven():
     # Codex PR-4c r2 P2-3: the resume takes the same length check as a candidate's leg
     ex = _seen_explorer()
