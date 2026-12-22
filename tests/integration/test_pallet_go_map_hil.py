@@ -114,7 +114,7 @@ class LateClock:
         tip = cam.shape.tip(cam.pose)
         if len(self.at) < 2 and tip < (0.60, -0.10)[len(self.at)]:
             self.until = time.monotonic() + 0.5
-            self.at.append(tip)
+            self.at.append((tip, time.monotonic_ns()))
 
 
 @pytest.mark.parametrize(("friction", "late"), [(None, False), (STIFF, False), (STIFF, True)],
@@ -125,7 +125,11 @@ def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, m
     a, cam = go(run, tmp_path, until="lift", friction=friction, late=clock)
     assert a["page"]["code"] == 0, a["page"]["out"]
     if late:
-        assert len(clock.at) == 2 and a["page"]["out"].count("브리지가 차를 세움") >= 2, (clock.at, a["page"]["out"])
+        log = [json.loads(x) for f in (tmp_path / "logs").glob("*.jsonl") for x in f.read_text().splitlines()]
+        kept = [e["mono_ns"] for e in log if e["e"] == "kept"]
+        assert len(clock.at) == 2 and clock.at[1][0] > -0.15, clock.at
+        for _, at in clock.at:  # each of the two was met by the run's own stop
+            assert any(0 < k - at < 0.7e9 for k in kept), (clock.at, kept)
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02) and cam.worst > 0.0
     assert _touched(a["truth_path"]) is None
     lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")

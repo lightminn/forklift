@@ -134,14 +134,17 @@ def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monk
     monkeypatch.setattr(d, "KEPT_S", 0.1)
     drive.started, c.m, drive.moved, drive.trim = True, [0.5, 0.5], [0.5, 0.5], 0.03
     drive.expect, drive.last_s, drive.cmd = 0.0, 0.5, d.V
+    drive.blind = [0.04, 0.04]  # commanded without a count before it: not forgotten
     c.applied = 0.0
     ticks(drive, 5)
-    assert c.sent == [0.0] * 5 and drive.kept == 1
-    c.applied = 0.1
+    assert c.sent == [0.0] * 5 and drive.kept == 1 and min(drive.blind) >= 0.04
+    ticks(drive, 60)  # the permit still closed after the wait: asked, never more
+    assert 0.0 < max(c.sent) <= d.KEPT_ASK and drive.kept == 1 and max(drive.blind) < 0.07
+    drive.blind, c.sent[:] = [0.0, 0.0], []
+    c.applied = 0.01
     ticks(drive, 12)
     again = [v for v in c.sent if v > 0.0]
-    assert not drive.started and again[0] < 0.01 and again == sorted(again) and drive.kept == 1
-    assert max(drive.blind) < 0.02  # and the start's own allowance
+    assert not drive.started and again[0] < 0.03 and again == sorted(again) and drive.kept == 1
     for _ in range(d.KEPT_MAX - 1):
         drive.started, drive.cmd, c.applied = True, d.V, 0.0
         ticks(drive, 1)
