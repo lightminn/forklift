@@ -381,6 +381,7 @@ def _drive_client(monkeypatch, errors, motor=None):
             return (0.5, 0.0), None
 
     def plan(start, goal, *a, **k):
+        c.grids.append(k["occupancy"].occupied)
         x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
                                poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
@@ -432,21 +433,22 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.lead_m, c.truth = 0.0, []
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
-    c.G, c.planner, c.track_k, c.grid, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None, None
+    c.G, c.planner, c.track_k, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None
+    c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "look_again"):
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "map_for", "look_again"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
     return c, at
 
 
-def _go(c, x):
+def _go(c, x, **goal):
     import asyncio
 
-    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None}, {"pose": [x, 0.0, 0.0]}))
+    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None, **goal}, {"pose": [x, 0.0, 0.0]}))
     return c.report["goto"]["goals"][-1]
 
 
@@ -457,6 +459,13 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     rec = _go(c, 0.8)
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
+
+
+def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypatch):
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
+    assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
+    assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
 
 
 def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):
