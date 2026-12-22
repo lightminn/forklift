@@ -332,6 +332,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         return BApproach(plan, straight, warn, geo, d_now)
 
     props = scenario_props(scenario)
+    more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
+    if more is not None:
+        names = {o.name for o in others}
+        others = (*others, *(o for o in more.on("approach") if o.name not in names))
+        truck_parts = truck_parts or more.parts
     if relook_m is not None:
         return _relook_straight(start, float(relook_m), props, pickup_obstacle, scenario, geo,
                                 pickup_bounds if pickup_bounds is not None else scenario.bounds,
@@ -357,11 +362,6 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             return done(MissionPlan(False, f"approach:{tail.status}"))
         return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
 
-    more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
-    if more is not None:
-        names = {o.name for o in others}
-        others = (*others, *(o for o in more.on("approach") if o.name not in names))
-        truck_parts = truck_parts or more.parts
     if not others:
         return way()
     if not truck_parts:
