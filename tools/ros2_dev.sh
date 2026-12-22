@@ -33,7 +33,7 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
         echo "no such device: '${device}'" >&2
         exit 2
     fi
-    mkdir -p "${sock_dir}"
+    mkdir -p -m 700 "${sock_dir}"  # made here: ours alone, whatever the umask (tools/scan_service.py make_scan_dir)
     # the image config/real/lidar.yaml scan_image names for this machine (7a-3 plan 5: the one place it is written)
     case "$(uname -m)" in
         x86_64) arch=amd64 ;;

@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from room_sim import FOOTPRINT, LIDAR_X_M, Room, run  # noqa: E402
-from test_explore import factory  # noqa: E402
+from test_explore import ROOMS, factory, zone_of  # noqa: E402
 
 from forklift_core.survey.explore import ExploreConfig  # noqa: E402
 from forklift_core.survey.standing_match import (  # noqa: E402
@@ -323,3 +323,36 @@ def test_a_frozen_reference_from_the_map_matches_and_never_grows():
     assert len(m.reference) == n and m.driven_at_accept == 0.5
     m.reset()
     assert len(m.reference) == n  # a frozen reference is the map's: reset does not drop it
+
+
+def test_a_survey_that_ends_on_refused_looks_or_a_long_unmatched_path_says_its_position_is_uncertain():
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    assert m.position_end(0.0, None)["uncertain"]  # never a look taken
+    m.look((0.5, 0.0, 0.0), scans_at(REAL_ROOM, (0.5, 0.0, 0.0)), 0.0)
+    assert not m.position_end(2.9, "accepted")["uncertain"]
+    assert m.position_end(0.5, "refused") == {"uncertain": True, "why": ["last_look_refused"],
+                                              "path_since_match_m": 0.5, "last_look": "refused"}
+    assert m.position_end(3.1, "accepted")["why"] == ["long_since_match"]
+    # the odometry the path is summed on is gone, or the start T was never looked at: unsure whatever the looks said
+    assert m.position_end(0.4, "accepted", odometry_broken=True) == {
+        "uncertain": True, "why": ["odometry_broken"], "path_since_match_m": None, "last_look": "accepted"}
+    assert m.position_end(0.4, "accepted", start_seen=False)["why"] == ["no_start_reference"]
+
+
+@pytest.mark.parametrize("deg_per_m", [0.0, 1.5])
+def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
+    """The first leg between the pillars (2.7 m) showed so much not seen before that the look after it was refused even
+    without drift (inliers 0.51-0.53 of the 0.6 wanted), every later one too, and the survey was given up after ten
+    metres (2026-12-22). A metre apart the looks overlap enough: matched, complete, and home in truth."""
+    cfg = ExploreConfig(plan_deadline_s=5.0, return_deadline_s=25.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6,
+                        path_budget_m=30.0, home_in_bounds=True)
+    room, start = ROOMS["pillars"]
+    looks = []
+    ex, path, _ = run(room, zone_of(room), start, factory(cfg), heading_bias_per_m=math.radians(deg_per_m),
+                      matcher=StandingMatcher(FOOTPRINT, MOUNT), looks=looks, look_every_m=1.0,
+                      return_look_every_m=3.0)
+    assert ex.end == "complete", ex.events[-5:]
+    assert not room.overlaps(path)
+    refused = sum(s == "refused" for *_, s in looks)
+    assert refused <= 1, refused
+    assert math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= 0.1

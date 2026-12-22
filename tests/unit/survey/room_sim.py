@@ -79,13 +79,14 @@ class Room:
 
 
 def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bias_per_m=0.0, mast_deg=0.0,
-        matcher=None, looks=None, look_every_m=None):
+        matcher=None, looks=None, look_every_m=None, return_look_every_m=None):
     """Drive the explorer to its end in ``room``; returns (explorer, driven path poses, believed-vs-true drift).
 
     ``matcher`` (a ``standing_match.StandingMatcher``, PR-4c): each look's scans are matched first and the believed
     pose moves to the matched one when the match is taken; ``looks`` (a list) collects each look's (true, believed
     before, believed after, status); ``look_every_m`` cuts a leg longer than it by more than a metre at that length
-    to look again (reported ``look``), as the probe's match mode does."""
+    to look again (reported ``look``), as the probe's match mode does; ``return_look_every_m`` the same on the way home
+    (none: as on the way out)."""
     ex = explorer_factory(zone, start, home)
     true = tuple(start)
     believed = tuple(start)
@@ -99,7 +100,10 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
             m = matcher.look(believed, scans, driven)
             believed, status = m.rear, m.status
             if matcher.lost(driven):
-                ex.go_home("match_lost", driven_m=driven)
+                if ex.mode == "explore":
+                    ex.go_home("match_lost", driven_m=driven)
+                elif status == "refused":
+                    ex.end = "match_lost"  # on the way home: the probe stops here and the operator takes the truck
         if looks is not None:
             looks.append((true, before, believed, status))
         for r, a0, da in scans:
@@ -110,6 +114,10 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
 
     look()
     for step in range(max_steps):
+        if matcher is not None and ex.end is None and matcher.lost(driven):
+            look()  # the probe looks again before it decides: sent home lost, it drives nothing on a second refusal
+        if ex.end == "match_lost":
+            break
         d = ex.decide(believed, now_s=step * 30.0, driven_m=driven)
         if d.kind == "done":
             break
@@ -119,14 +127,21 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
         poses = np.asarray(d.plan.poses)
         cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(poses[:, 0]), np.diff(poses[:, 1])))))
         cut = False
-        if look_every_m is not None and cum[-1] > look_every_m + 1.0:
+        every = look_every_m if d.kind == "goto" or return_look_every_m is None else return_look_every_m
+        if every is not None and cum[-1] > every + 1.0:
             room_ok = ex.room_checker(believed)
-            for i in range(int(np.searchsorted(cum, look_every_m)), len(poses)):
+            for i in range(int(np.searchsorted(cum, every)), len(poses)):
                 if cum[-1] - cum[i] <= 1.0:
                     break
-                if room_ok(poses[i], 0.10):  # a stop with room about it, as the probe takes
+                # a stop with room about it, past twice the spacing with the plan's own clearance, as the probe takes
+                if room_ok(poses[i], 0.10 if cum[i] < 2 * every else 0.0):
                     poses, cut = poses[:i + 1], True
                     break
+        if matcher is not None:  # ten metres without an accepted match: stop there and look, wherever it stands
+            left = matcher.driven_at_accept + matcher.cfg.lost_m - driven
+            i = max(1, int(np.searchsorted(cum, left)))
+            if i < len(poses) - 1:
+                poses, cut = poses[:i + 1], True
         # the truck drives the plan's increments in its own body frame; a heading bias adds bias x |ds| to the true
         # heading at every increment, so the error accumulates over legs (the believed pose follows the plan)
         tp = [true]

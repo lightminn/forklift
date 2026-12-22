@@ -73,3 +73,13 @@ test("the autonomous survey's [자동 탐사]: in its place before the end, enab
   assert.equal(surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2", "M3"] })).buttons[3].enabled, false);
   assert.deepEqual(surveyRequest({ survey: "explore_handoff" }), { kind: "lease_release", fields: { handoff: "explore" } });
 });
+
+test("an autonomous survey that ended unsure of its position says so; a sure one or none says nothing", () => {
+  const card = (explore_end) => surveyCard(view({ state: "started", explore: true, explore_end }), { hasLease: true });
+  assert.deepEqual(card({ uncertain: true, path_since_match_m: 12.84 }).problems,
+    ["위치 불확실 (마지막 확인 뒤 12.8 m 이동) · 차가 시작 T 에 섰는지 눈으로 확인하고 맞추세요"]);
+  assert.deepEqual(card({ uncertain: true, path_since_match_m: null }).problems,
+    ["위치 불확실 · 차가 시작 T 에 섰는지 눈으로 확인하고 맞추세요"]);
+  assert.deepEqual(card({ uncertain: false, path_since_match_m: 0.4 }).problems, []);
+  assert.deepEqual(card(null).problems, []);
+});
