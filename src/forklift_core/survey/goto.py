@@ -426,15 +426,29 @@ SEARCH = {"match_range_m": 8.0, "yaw_step_rad": math.radians(1.0), "clearance_m"
 SEARCH_S = 15.0  # a search still running after this finds nothing
 
 
+def look_settings(path) -> tuple[int, float]:
+    """``config/real/goto_look.yaml``: (standing scans a look takes, the whole map's heading step in rad)."""
+    import yaml
+
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
+    if not isinstance(raw, dict) or raw.get("schema") != "goto_look/1" or set(raw) != {"schema", "scans", "map_yaw_step_deg"}:
+        raise ValueError(f"{path}: not a goto_look/1 file")
+    n, step = raw["scans"], raw["map_yaw_step_deg"]
+    if type(n) is not int or not 1 <= n <= 10 or type(step) not in (int, float) or not 0.5 <= step <= 5.0:
+        raise ValueError(f"{path}: scans 1-10, map_yaw_step_deg 0.5-5")
+    return n, math.radians(step)
+
+
 class MapSearch:
     """Where on the whole map a look's points fit, with no word of where the truck was (``global_match``): neither the
     encoders nor the matches so far can pull it aside."""
 
-    def __init__(self, dmap: DriveMap, mount: tuple) -> None:
+    def __init__(self, dmap: DriveMap, mount: tuple, yaw_step_rad: float = SEARCH["yaw_step_rad"]) -> None:
         from forklift_core.localization import global_match as gm
         from forklift_core.localization.slam_map import Grid
 
-        self.gm, self.cfg = gm, gm.MatchConfig(**SEARCH)
+        self.gm, self.cfg = gm, gm.MatchConfig(**{**SEARCH, "yaw_step_rad": float(yaw_step_rad)})
         self.grid = Grid(np.asarray(dmap.data), tuple(float(v) for v in dmap.origin), float(dmap.resolution_m))
         self.index = gm.MapIndex(self.grid, self.cfg)
         self.mount = tuple(float(v) for v in mount)

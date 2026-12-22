@@ -354,6 +354,7 @@ class GotoClient:
         self.status_task = None  # the last progress report (sent off the leg loop, Codex BC r1 P2-15)
         self.save = None  # main's report writer
         self.live, self.live_told, self.live_n = None, False, 0  # the place corrected while driving
+        self.look_scans, self.map_yaw_step = G.look_settings(args.look_config)
         self.search = None  # goto.MapSearch: the whole map asked where the truck is
         self.doubt: str | None = None  # why the place driven by may not be the truck's, until a look is accepted
         self.stood_at = None  # (map <- encoders, restarts) of the last accepted look: the encoders' place
@@ -421,10 +422,10 @@ class GotoClient:
             return None
         return r, float(head["angle_min_rad"]), float(head["angle_increment_rad"])
 
-    async def stand_scans(self, limit=3, wait_s=3.0):
+    async def stand_scans(self, limit=None, wait_s=3.0):
         """Plan D2: the scans taken while the truck stands -- standing for LOOK_STAND_S over three new states, then the
         scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
-        p = self.p
+        p, limit = self.p, limit or getattr(self, "look_scans", 3)
         since, seqs, stamp, w0, upto = None, set(), None, None, None
         stop_by = time.monotonic() + 10.0
         while time.monotonic() < stop_by and p.closed_code is None:
@@ -613,9 +614,10 @@ class GotoClient:
         path = self.belief.path_m
         believed = self.belief.pose(at)
         got = await self.look_shown(m, scans, at, path, rec) if self.shown is not None else None
+        far = everywhere or getattr(self, "doubt", None) == FAR
         if got is not None:
             res, others = got.result, got.rivals
-        elif believed is None:
+        elif believed is None and not (far and self.localized):
             # before the first accepted look the survey's seeds (D8); after an encoder restart the last belief (the
             # truck stood or crept since -- the matcher's bound says how far it may be)
             seeds = (self.seeds_now(at) if not self.localized or self.belief.last is None
@@ -632,9 +634,8 @@ class GotoClient:
                 rec.setdefault("reason", "not_chosen" if any(r.status == "accepted" for _n, r in got.tried)
                                else got.tried[0][1].reason)  # why, for the page: the first seed's
         else:
-            far = everywhere or getattr(self, "doubt", None) == FAR
             res = None if far else await self.off_loop(lambda: m.look(believed, scans, path, commit=False))
-            rec["believed"] = [round(v, 4) for v in believed]
+            rec["believed"] = None if believed is None else [round(v, 4) for v in believed]
             others, whole = [], whole or far
             if res is not None and res.status == "accepted" and self.ruled_out(res.rear):
                 res = dataclasses.replace(res, status="refused", reason="not_chosen")  # slid to one of those places
@@ -706,7 +707,9 @@ class GotoClient:
         """The look asked of the whole map (``goto.localize_map``) and of the ``named`` places; None when it holds
         nowhere. Its places and how well each fits are kept in ``rec``."""
         if getattr(self, "search", None) is None:
-            self.search = await self.off_loop(lambda: self.G.MapSearch(self.dmap, m.mount))
+            step = getattr(self, "map_yaw_step", None)
+            self.search = await self.off_loop(lambda: self.G.MapSearch(
+                self.dmap, m.mount, **({} if step is None else {"yaw_step_rad": step})))
             if self.search is None:
                 return None  # the session closed meanwhile
         t0 = time.monotonic()
@@ -749,11 +752,12 @@ class GotoClient:
 
     async def look_again(self, where: str, everywhere: bool = False) -> str:
         """A look, and up to LOOK_TRIES - 1 more from the same stand while none is accepted: one refusal does not give a
-        goal up (lead 2026-12-22). The stand counts once in ``refused_row``. ``everywhere``: ``look``'s."""
+        goal up (lead 2026-12-22). The stand counts once in ``refused_row``. ``everywhere``: ``look``'s, for each of
+        them (Codex loc r2 P1-1: the first got no scans, and the next took the old place alone)."""
         row = self.refused_row
         for k in range(LOOK_TRIES):
             # what does not hold is asked of the whole map once a stand: it takes seconds
-            st = await self.look(where, whole=k == LOOK_TRIES - 1, everywhere=everywhere and k == 0)
+            st = await self.look(where, whole=k == LOOK_TRIES - 1, everywhere=everywhere)
             self.live_stood(st)
             if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
                 return st
@@ -910,7 +914,7 @@ class GotoClient:
                 next_look = 0.0
             if not self.localized or self.belief.pose(s) is None:
                 if self.standing(s) and time.monotonic() >= next_look:
-                    st = await self.look("start")
+                    st = await self.look("start", everywhere=self.localized)  # the encoders restarted: anywhere
                     self.live_stood(st)
                     await self.report_localize()
                     next_look = time.monotonic() + (1.0 if st == "accepted" else 2.0)
@@ -949,6 +953,12 @@ class GotoClient:
         self.report["close_code"] = p.closed_code
 
     # ------------------------------------------------------------------ driving
+    def lost(self, st: str) -> bool:
+        """Whether the goal ends here: its looks refused time and again, the way since the last one held too long, or
+        the matches and the encoders apart (``live_fix.FAR``) with no look to say which (Codex loc r2 P1-3)."""
+        return self.refused_row >= 3 or (st != "accepted" and (
+            getattr(self, "doubt", None) == FAR or self.belief.path_m - self._accepted_path() + 0.5 > LOST_M))
+
     async def fail_limit_end(self, target, has_heading: bool, leg_end: str) -> tuple:
         """``(end, reason, warning)`` once LEG_FAILS_MAX legs in a row got nowhere: arrived short only on a fresh
         standing look inside the promise, never on the encoders' dead reckoning alone (Codex E r4 P1-1: wheels that
@@ -957,7 +967,7 @@ class GotoClient:
         s = self.state()
         if not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
             return "stopped", "left_teleop", None
-        if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
+        if self.lost(st):
             return "failed", "lost", None  # the main loop's own loss rule (Codex E r5 P2-3)
         got = arrival(self.belief.pose(s), target, has_heading, leg_end) if st == "accepted" else None
         if got is not None and self.rivals:
@@ -1071,7 +1081,7 @@ class GotoClient:
                 # lost and found at more than one place: the operator says which, before the truck goes on
                 end, reason = "failed", "place_ambiguous"
                 break
-            if self.refused_row >= 3 or (st != "accepted" and self.belief.path_m - self._accepted_path() + 0.5 > LOST_M):
+            if self.lost(st):
                 end, reason = "failed", "lost"
                 break
             if pose is None:
@@ -1318,6 +1328,7 @@ def main(argv=None) -> int:
     ap.add_argument("--footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36), metavar=("FRONT", "REAR", "HALF"))
     ap.add_argument("--clearance-m", type=float, default=0.10)
     ap.add_argument("--cruise-mps", type=float, default=0.20)
+    ap.add_argument("--look-config", type=Path, default=REPO / "config" / "real" / "goto_look.yaml")
     ap.add_argument("--look-m", type=float, default=2.5)
     ap.add_argument("--look-deg", type=float, default=35.0)
     ap.add_argument("--live-fix", action=argparse.BooleanOptionalAction, default=True,
