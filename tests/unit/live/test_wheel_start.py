@@ -348,3 +348,11 @@ def test_another_boot_or_a_disarm_starts_over():
     stand(ws, 0.02, 0.5, 0.06, at=(9_000_000, -5))
     ws.reset()
     assert ws.phase == IDLE and not ws.watch_waits()
+
+
+@pytest.mark.parametrize("speed", (8.7e-18, -1.7e-18, 0.0))
+def test_a_slews_residual_is_no_request_to_start(speed):
+    """The tick a leg ends: 0.06 m/s down at 0.3 m/s^2 leaves 8.7e-18, and the next leg is 1 m long."""
+    start = WheelStart(wheel_radius_m=(0.0635, 0.0635), counts_per_rev=(4096, 4096))
+    assert start.command(speed, left_m=1.0, cap_mps=0.15) == speed
+    assert start.command(0.003, left_m=1.0, cap_mps=0.15) == pytest.approx(0.09)  # the first tick of a real one
