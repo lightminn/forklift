@@ -1,0 +1,100 @@
+"""tools/hwday/pallet_round.py: the stages in order, what is done kept, gone on with where it stood."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools" / "hwday"))
+import pallet_round as pr  # noqa: E402
+
+START = ["start", "--pallet", "5.4", "0.3", "20", "--drop", "2", "-1", "-90"]
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr.time, "sleep", lambda s: None)
+    did, codes = [], []
+
+    def run(cmd):
+        did.append([x for x in cmd if not x.startswith(("--port", "--repo", "--looks", "--runs-dir", "--log-dir"))])
+        return codes.pop(0) if codes else 0
+
+    def call(*argv):
+        did.clear()
+        return pr.main([*argv, "--looks", str(tmp_path)], run)
+
+    return call, did, codes, tmp_path
+
+
+def short(did):
+    return [" ".join(x) for x in did]
+
+
+def test_the_whole_round_in_one_go(rig):
+    call, did, _, _ = rig
+    assert call(*START) == 0
+    assert short(did) == ["pallet_go.py go --pallet 5.4 0.3 20 --until there", "pallet_go.py align --go-on --until in", "pallet_go.py lift --lift-cm 6",
+                          "pallet_put.py put --at 2 -1 -90 --until there --lift-cm 6", "pallet_put.py down --lift-cm 6"]
+    assert call("next") == 0 and did == []
+
+
+def test_the_scripts_take_the_arguments_they_are_given():
+    from tools.hwday import pallet_put
+
+    r = {"pallet": [1.0, 2.0, 3.0], "drop": [-1.0, -2.0, -3.0], "lift_cm": 6.0}
+    for stage in ("carry", "down"):
+        pallet_put.parsed(pr.command(stage, r, {})[1:])
+    pallet_put.parsed(pr.command("down", r, {"down": True})[1:])
+    assert pallet_put.parsed(pr.command("down", r, {"height_m": 0.031})[1:]).lift_cm == pytest.approx(3.1)
+
+
+def test_paused_it_ends_after_every_stage_and_goes_on_with_the_next(rig):
+    call, did, _, _ = rig
+    stood = []
+    assert call(*START, "--pause") == 0
+    stood += short(did)
+    for _ in range(6):
+        assert call("next") == 0 and len(did) == 1
+        stood += short(did)
+    assert [x.split("--until ")[-1] for x in stood[:4]] == ["there", "far", "near", "in"] and "down" in stood[-1]
+    assert call("next") == 0 and did == []
+
+
+def test_it_goes_on_with_the_stage_it_stood_at(rig):
+    call, did, codes, at = rig
+    codes[:] = [0, 1]
+    assert call(*START) == 1 and json.loads((at / "round.json").read_text())["done"] == ["goto"]
+    assert call("next", "--drop", "3", "0", "0") == 0
+    assert short(did)[0] == "pallet_go.py align --go-on --until in" and "--at 3 0 0" in short(did)[2]
+
+
+def test_only_an_end_of_the_legs_own_is_begun_again_and_twice_at_most(rig):
+    call, did, codes, _ = rig
+    codes[:] = [0, 3, 3, 0]
+    assert call(*START) == 0 and [x.split()[1] for x in short(did)] == ["go", "align", "align", "align", "lift", "put", "down"]
+    codes[:] = [3, 3, 3]
+    assert call(*START) == 3 and len(did) == 3
+    codes[:] = [130]
+    assert call("next") == 130 and len(did) == 1
+
+
+def test_a_lowering_broken_off_goes_on_from_its_height_and_forks_on_the_floor_only_come_out(rig):
+    call, did, codes, at = rig
+    codes[:] = [0, 0, 0, 0, 1]
+    call(*START)
+    (at / "on_forks.json").write_text(json.dumps({"height_m": 0.031, "down": False}))
+    codes[:] = [1]
+    assert call("next") == 1 and short(did) == ["pallet_put.py down --lift-cm 3.1"]
+    (at / "on_forks.json").write_text(json.dumps({"height_m": 0.0, "down": True}))
+    assert call("next") == 0 and short(did) == ["pallet_put.py out"]
+
+
+def test_from_a_stage_somebody_names(rig):
+    call, did, _, _ = rig
+    call(*START)
+    assert call("next", "--from", "carry") == 0 and len(did) == 2
+    with pytest.raises(SystemExit):
+        call("start", "--pallet", "1", "2", "3")

@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Hardware day: the assignment's whole round, one command: over the map to the pallet, look, align, forks in, up, over the
+map to the drop place, down, straight back out. It runs pallet_go.py and pallet_put.py a stage at a time and keeps what is
+done in LOOKS/round.json, so that whatever ended it, ``next`` goes on with the stage it stood at.
+
+  pallet_round.py start --pallet X Y YAW --drop X Y YAW [--lift-cm 6] [--pause]
+                            the pallet's and the drop place's front face on the map (m) and the way the forks point (deg)
+  pallet_round.py next      go on (one stage with --pause, else to the end)
+  pallet_round.py next --from STAGE     from that stage instead (somebody has looked)
+  pallet_round.py next --drop X Y YAW   another drop place, from here on
+  pallet_round.py show      what is done
+
+Stages: goto far near in lift carry down. --pause ends after each one, and the two looks ``far`` and ``near`` stand alone;
+without it they are part of ``in``. ``down`` lowers and backs out; with the forks already on the floor it only backs out.
+The console in goto mode and pallet_cam.py have to run. A stage that ended without a STOP, a current or a lost place is
+begun again twice from where the truck stands. Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
+import argparse
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STAGES = ("goto", "far", "near", "in", "lift", "carry", "down")
+LOOKED_AT = ("far", "near")  # stages of their own only with --pause
+AGAIN, AGAIN_CODE = 2, 3  # drive_run.Again
+SAID = {"goto": "팔레트 앞까지 이동", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
+        "carry": "싣고 놓을 자리로", "down": "내리고 빼기"}
+LOOK = {"goto": "차가 팔레트를 보고 섰는지", "far": "읽은 거리와 각도가 실제와 맞는지", "near": "포크가 구멍과 나란한지, 옆 틈",
+        "in": "포크가 구멍 안에 있는지, 팔레트가 밀리지 않았는지", "lift": "팔레트가 바닥에서 떴는지, 기울지 않았는지",
+        "carry": "내려놓을 바닥이 비었는지", "down": "팔레트가 바로 놓였는지"}
+
+
+def command(stage, r, on_forks):
+    """The script and its arguments for ``stage`` of the round ``r``."""
+    go, put, high = "pallet_go.py", "pallet_put.py", f"{r['lift_cm']:g}"
+    if stage == "goto":
+        return [go, "go", "--pallet", *(f"{v:g}" for v in r["pallet"]), "--until", "there"]
+    if stage in ("far", "near", "in"):
+        return [go, "align", "--go-on", "--until", stage]
+    if stage == "lift":
+        return [go, "lift", "--lift-cm", high]
+    if stage == "carry":
+        return [put, "put", "--at", *(f"{v:g}" for v in r["drop"]), "--until", "there", "--lift-cm", high]
+    if on_forks.get("down"):
+        return [put, "out"]
+    left = on_forks.get("height_m")  # of a lowering that was broken off
+    return [put, "down", "--lift-cm", high if left is None else f"{max(2.0, min(22.0, left * 100)):.1f}"]
+
+
+def stages(r):
+    return [x for x in STAGES if r["pause"] or x not in LOOKED_AT]
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def keep(path, r):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(r, ensure_ascii=False, indent=1))
+    os.replace(tmp, path)
+
+
+def show(r):
+    done = [x for x in stages(r) if x in r["done"]]
+    left = [x for x in stages(r) if x not in r["done"]]
+    print(f"팔레트 {r['pallet']} → 놓을 곳 {r['drop']}, {r['lift_cm']:g} cm 들기" + (", 단계마다 멈춤" if r["pause"] else ""))
+    print(f"  끝난 단계: {' '.join(done) or '-'} · 다음: {left[0] + ' (' + SAID[left[0]] + ')' if left else '없음(다 끝남)'}")
+    for t in r["tries"][-8:]:
+        print(f"  {t['stage']:6s} {t['s']:6.0f} s  {'됨' if t['code'] == 0 else '안 됨(' + str(t['code']) + ')'}")
+
+
+def child(cmd):
+    """The stage's script as a child of this one; Ctrl+C and a kill go on to it, and its own way out is waited for."""
+    p = subprocess.Popen([sys.executable, str(HERE / cmd[0]), *cmd[1:]])
+    was = {x: signal.signal(x, lambda n, _: p.send_signal(n) if p.poll() is None else None) for x in (signal.SIGTERM, signal.SIGHUP)}
+    was[signal.SIGINT] = signal.signal(signal.SIGINT, lambda *_: None if sys.stdin.isatty() else p.send_signal(signal.SIGINT))
+    try:
+        return p.wait()
+    finally:
+        for x, how in was.items():
+            signal.signal(x, how)
+
+
+def go_on(path, r, a, run=child):
+    passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
+    while left := [x for x in stages(r) if x not in r["done"]]:
+        stage, tries = left[0], 0
+        while True:
+            cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
+            print(f"\n=== {stage}: {SAID[stage]} ===", flush=True)
+            t0 = time.time()
+            code = run(cmd)
+            r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
+            keep(path, r)
+            if code != AGAIN_CODE or tries >= AGAIN:
+                break
+            tries += 1
+            print(f"--- {stage} 를 선 자리에서 다시 합니다 ({tries}/{AGAIN})", flush=True)
+            time.sleep(1.0)
+        if code != 0:
+            print(f"\n{stage} 에서 섰습니다. 보고 나서 이어 가기: pallet_round.py next", flush=True)
+            return code
+        r["done"].append(stage)
+        keep(path, r)
+        if r["pause"]:
+            break
+    left = [x for x in stages(r) if x not in r["done"]]
+    if left:
+        print(f"\n{r['done'][-1]} 끝. 볼 것: {LOOK[r['done'][-1]]}. 이어 가기: pallet_round.py next ({SAID[left[0]]})", flush=True)
+    else:
+        print(f"\n한 바퀴 끝 ({sum(t['s'] for t in r['tries']):.0f} s)", flush=True)
+    return 0
+
+
+def parsed(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("kind", choices=("start", "next", "show"))
+    ap.add_argument("--pallet", nargs=3, type=float, metavar=("X", "Y", "YAW"))
+    ap.add_argument("--drop", nargs=3, type=float, metavar=("X", "Y", "YAW"))
+    ap.add_argument("--lift-cm", type=float, default=6.0)
+    ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
+    ap.add_argument("--from", dest="stage", choices=STAGES)
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--repo", default=str(HERE.parents[1]))
+    ap.add_argument("--looks", type=Path, default=Path.home() / "hwday_looks")
+    ap.add_argument("--runs-dir", default=os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
+    ap.add_argument("--log-dir", default=str(Path.home() / "hwday_logs"))
+    a = ap.parse_args(argv)
+    if a.kind == "start" and (a.pallet is None or a.drop is None):
+        ap.error("start takes --pallet X Y YAW and --drop X Y YAW")
+    if a.kind != "start" and a.pallet is not None or a.kind != "next" and a.stage:
+        ap.error("--pallet goes with start, --from with next")
+    if not all(map(math.isfinite, [*(a.pallet or ()), *(a.drop or ())])) or not 2.0 <= a.lift_cm <= 22.0:
+        ap.error("finite places and --lift-cm 2 to 22")
+    return a
+
+
+def main(argv=None, run=child):
+    a = parsed(argv)
+    a.looks.mkdir(parents=True, exist_ok=True)
+    path = a.looks / "round.json"
+    if a.kind == "start":
+        for old in ("on_forks.json", "where.json"):
+            (a.looks / old).unlink(missing_ok=True)
+        r = {"at": time.time(), "pallet": a.pallet, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "done": [], "tries": []}
+    else:
+        r = read(path)
+        if not r:
+            print("시작한 바퀴가 없음 — pallet_round.py start 부터")
+            return 2
+        r["pause"] = r["pause"] if a.pause is None else a.pause
+        r["drop"] = a.drop or r["drop"]
+        if a.stage:
+            r["done"] = list(STAGES[:STAGES.index(a.stage)])
+    if a.kind == "show":
+        show(r)
+        return 0
+    keep(path, r)
+    show(r)
+    return go_on(path, r, a, run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

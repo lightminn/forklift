@@ -417,3 +417,43 @@ def test_a_near_look_has_a_rough_place_where_the_sure_one_is(look2):
     s, rows = look2
     rows = [{**r, "far": r["faces"]} for r in rows]
     assert pl.rough(rows, (0.0, 0.0, 0.0), s)["face"] == pytest.approx(pl.judge(rows, (0.0, 0.0, 0.0), s)["face"], abs=0.02)
+
+
+def _wide(s, *reads):
+    return [{"faces": [], "far": [(s["lens_x"] + d, y, np.radians(w), "unconfirmed", True, ["deck_span_long", "opening_not_through"], span)
+                                  for d, y, w, span in frame]} for frame in reads]
+
+
+def test_a_deck_read_too_wide_from_afar_counts_only_where_the_pallet_is_taken_to_be():
+    """2026-12-22 at 1.72 m: 34 of 53 frames read the 45.5 cm deck 48.5-50 cm wide, the place as good as the others'."""
+    s = pl.setup(REPO)
+    rows = _wide(s, [(1.72, 0.0, 1.0, 0.49)], [(1.73, 0.01, -1.0, 0.495)], [])
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s) is None
+    got = pl.rough(rows, (0.0, 0.0, 0.0), s, (s["lens_x"] + 1.5, 0.3, 0.2))
+    assert got["reads"] == got["wide"] == 2 and got["span_m"] == pytest.approx(0.4925) and not got["beside"]
+    for off in ((1.0, 0.0, 0.0), (1.72, 0.7, 0.0), (1.72, 0.0, 0.6)):
+        assert pl.rough(rows, (0.0, 0.0, 0.0), s, (s["lens_x"] + off[0], *off[1:])) is None, off
+    g = {**pl.judge(rows, (0.0, 0.0, 0.0), s), "rough": got}
+    assert not g["ok"] and g["stops"] == ["not_read"]  # never a word on going in
+
+
+def test_a_deck_wider_than_its_edges_blur_is_told():
+    s = pl.setup(REPO)
+    rows = _wide(s, [(1.5, 0.0, 0.0, 0.60)], [(1.5, 0.0, 0.0, 0.61)])
+    got = pl.rough(rows, (0.0, 0.0, 0.0), s, (s["lens_x"] + 1.5, 0.0, 0.0))
+    assert got["beside"] and "붙어" in pl.lines({**pl.judge(rows, (0.0, 0.0, 0.0), s), "rough": got})[0]
+
+
+def test_the_far_reader_gives_the_wide_decks_and_the_near_one_does_not(monkeypatch):
+    from forklift_core.perception import bundled_decision as bd
+    from tools import recognition_margin as rm
+
+    f, real = rm.load(), bd.read_frame
+
+    def read(scene, spec, *, stage, **k):
+        got = real(scene, spec, stage=stage, **k)
+        return dataclasses.replace(got, entries=tuple(dataclasses.replace(e, evidence_only=True, reasons=("deck_span_long",)) for e in got.entries))
+
+    monkeypatch.setattr(bd, "read_frame", read)
+    got = pl.one((str(REPO), f.sets["look2"][0], f.scale, f.k, True))
+    assert got["faces"] == [] and got["far"] and got["far"][0][5] == ["deck_span_long"] and 0.40 < got["far"][0][6] < 0.50

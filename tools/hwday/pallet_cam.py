@@ -133,7 +133,7 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
         move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
         g = pl.judge(rows, move, a.setup)
         if asked.get("far"):  # pallet_go.py's looks: the rough place too
-            g["rough"] = pl.rough(rows, move, a.setup)
+            g["rough"] = pl.rough(rows, move, a.setup, asked.get("expect"))
         good = [r for r in rows if "rot" in r]
         g.update({"from": begun}, id=me, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
                  took_s=round(time.monotonic() - t0, 1),

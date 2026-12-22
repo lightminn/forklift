@@ -40,6 +40,11 @@ WORKERS, NICE = 3, 10
 # one surely, and all of those by the B stage's rules; the medians 1 cm aside, 3 to 8 cm farther and up to 10 deg off): a rough place to drive toward, never one to go in on
 FAR_LENS_M, FAR_SIDE_M = 1.8, 0.60  # the lens to the face at most (nothing reads at 2 m), and to either side
 FAR_AGREE = (0.10, 0.06, 8.0)
+# a deck read wider than the reader's 3 cm over (its edges blur: 48-50 cm of 45.5 at 1.45 and 1.72 m, 2026-12-22, 2/5 and
+# 3/4 of what is read there, the place as good as the others') counts only for the rough place, this near where the
+# pallet is taken to be (a person's mark: 0.3 m and 15 deg off, and the drive's own); WIDE_M over its width, something
+# may stand against it, which moves the middle: told, and looked at again from nearer as every rough place is
+WIDE, WIDE_NEAR, WIDE_M = "deck_span_long", (0.60, 0.60, 30.0), 0.06
 SOFT = {"opening_blocked", "opening_unobserved", "lane_unobserved", "exterior_unobserved"}  # not a doubt about the pallet
 
 
@@ -98,15 +103,15 @@ def one(task):
     m = s["mount"]
     scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
                        RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
-    def faces_at(stage):
+    def faces_at(stage, wide=False):
         got = bd.read_frame(scene, s["spec"], stage=stage, params=s["cfg"]["params"], b_openings_through=True)
-        return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons)) for e in got.entries
-                     if not e.evidence_only and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
+        return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in got.entries
+                     if (not e.evidence_only or wide and WIDE in e.reasons) and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     read, faces = faces_at("C")
     on_floor, fl = floor_refit.refit(scene)
     rot, t = np.asarray(on_floor.base_from_optical.rotation, float), np.asarray(on_floor.base_from_optical.translation_m)
     n = rot[2]  # base_link's up in the camera's axes
-    more = {"far": faces or faces_at("B")[1]} if far and far[0] else {}  # C reads from 0.5-0.7 m, B up to 1.5 m
+    more = {"far": faces or faces_at("B", wide=True)[1]} if far and far[0] else {}  # C reads from 0.5-0.7 m, B up to 1.5 m
     return {"faces": faces, **more, "low": (bw.low_points(on_floor) * 1000).round().astype(int).tolist(),
             "floor_found": bool(fl.found), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
@@ -191,27 +196,42 @@ def judge(rows, move, s=None):
     return out
 
 
-def rough(rows, move, s=None):
+def rough(rows, move, s=None, expect=None):
     """The pallet's rough place from afar ({face, reads, lens_to_face_m, spread_m_m_deg}), any read of it counted, sure or
-    not, but one whose reasons say it is no pallet; None when under two frames with one read agree. To drive toward and look again: ``judge`` alone says go in."""
+    not, but one whose reasons say it is no pallet; None when under two frames with one read agree. To drive toward and look again: ``judge`` alone says go in.
+    ``expect``: the face (x, y, yaw) where the pallet is taken to stand, near which a deck read too wide counts too
+    (``wide``: in how many of the reads; ``span_m``: how wide, their median)."""
     from forklift_core.perception.bundled_decision import NON_PALLET
 
     s = s or _SETUP or setup()
-    faces = []
+    faces, spans, wide = [], [], []
+
+    def expected(f):
+        if WIDE not in f[5]:
+            return True
+        at = moved(move, f[:3])
+        return expect is not None and all(abs(v) <= m for v, m in zip(
+            (at[0] - expect[0], at[1] - expect[1], math.degrees(at[2] - expect[2])), WIDE_NEAR, strict=True))
     for r in rows:
-        near = [f for f in r.get("far", []) if abs(f[1]) < FAR_SIDE_M and abs(f[2]) < math.radians(30)
+        near = [f for f in r.get("far", []) if expected(f) and abs(f[1]) < FAR_SIDE_M and abs(f[2]) < math.radians(30)
                 and 0.0 < f[0] - s["lens_x"] < FAR_LENS_M and not set(f[5]) & set(NON_PALLET)]
         if len(near) == 1:
             faces.append(moved(move, near[0][:3]))
+            spans.append(near[0][6] if len(near[0]) > 6 and near[0][6] is not None else math.nan)
+            wide.append(WIDE in near[0][5])
     if len(faces) < 2:
         return None
     a = np.array(faces)
-    a = a[(np.abs(a - np.median(a, 0)) <= [FAR_AGREE[0], FAR_AGREE[1], math.radians(FAR_AGREE[2])]).all(1)]
+    agree = (np.abs(a - np.median(a, 0)) <= [FAR_AGREE[0], FAR_AGREE[1], math.radians(FAR_AGREE[2])]).all(1)
+    a, spans = a[agree], np.array(spans)[agree]
     if len(a) < 2:
         return None
+    span = None if np.isnan(spans).all() else float(np.nanmedian(spans))
     x, y, w = (float(v) for v in np.median(a, 0))
     return {"face": [x, y, w], "reads": len(a), "lens_to_face_m": x - s["lens_x"] - move[0],
-            "spread_m_m_deg": [float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1])), float(np.degrees(np.ptp(a[:, 2])))]}
+            "spread_m_m_deg": [float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1])), float(np.degrees(np.ptp(a[:, 2])))],
+            "wide": int(np.array(wide)[agree].sum()), "span_m": span,
+            "beside": span is not None and span > float(s["spec"].deck_width_m) + WIDE_M}
 
 
 def lines(g):
@@ -224,6 +244,8 @@ def lines(g):
     if "face" not in g and far:
         head += (f" · 대강의 자리(들어가는 데 못 씀): 렌즈→앞면 {far['lens_to_face_m']:.2f} m · 좌우 {far['face'][1]*100:+.0f} cm(+왼쪽) · "
                  f"각 {math.degrees(far['face'][2]):+.0f}°")
+        if far.get("beside"):
+            head += f" · 주의: 앞면이 {far['span_m'] * 100:.0f} cm 로 넓게 읽힘, 옆에 무엇이 붙어 있을 수 있음"
     return [head, *g["say"], *[f"  못 읽은 이유: {w}" for w in g["not_read"]]]
 
 

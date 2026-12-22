@@ -17,7 +17,8 @@ from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 
 STAND_TIP_M = 0.28  # the tips before the face at the stand (the lens at 0.61 m, the 2026-12-21 first stand)
-STAND_MAX_TIP_M = 0.36  # the way in starts no farther than this
+FAR_MORE_M = 0.10  # a rough look's stand is this much farther off: it reads the face up to 7 cm too far (2026-12-22, 1.72 m)
+STAND_MAX_TIP_M = 0.43  # the way in starts no farther than this: from the rough look's stand too, once a look there is sure
 NEAR_TIP_M = 0.13  # and stands once more here to look (nearer, the camera loses the floor)
 NEAR_BAND_M = 0.05  # within this past NEAR_TIP_M it is that stand
 GAP_GO_M, GAP_NEAR_M = 0.015, 0.020  # m beside the blades a straight way in leaves: to start from the stand; to go on in
@@ -35,7 +36,9 @@ STEER_STOP_RAD, STEER_DRIVE_RAD = math.radians(6.0), math.radians(3.0)  # goto_d
 STOOD_S, STILL_MPS = 1.0, 0.012  # the tracker asked nothing for this long: the leg is over; standing
 PAST_DEG, PAST_MORE_DEG, PAST_TRIES, CAME_BACK_DEG = 6.0, 3.0, 3, 4.0  # deg of the motor past the straight angle to the
 # left first, farther each time; and back from there at least: the play takes 2.0 to 2.6 (12-21, 12-22), a stand is 0.7 off
-NEARER_M, BACK_M, NEARER_LENS_M = 0.20, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
+NEARER_M, BACK_M, NEARER_LENS_M = 0.30, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
+UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar only: on by this
+NO_PATHS = 2  # no plan from here: back by BACK_M and looked at anew, so often
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,13 @@ def from_face(face, rear_x_m: float) -> tuple[float, float, float]:
     x, y, w = face
     dx, dy, c, s = rear_x_m - x, -y, math.cos(w), math.sin(w)
     return c * dx + s * dy, -s * dx + c * dy, -w
+
+
+def to_face(p, rear_x_m: float) -> tuple[float, float, float]:
+    """``from_face`` the other way: where the face stands in base_link seen from ``p``."""
+    x, y, w = p
+    c, s = math.cos(w), math.sin(w)
+    return rear_x_m - x * c - y * s, x * s - y * c, -w
 
 
 def carried(p, left_m: float, right_m: float, track_m: float) -> tuple[float, float, float]:
@@ -153,8 +163,8 @@ class WayOut:
 class Loop:
     """What next (D3-D5), each answer one step the caller does and reports back:
     ("look",) | ("shift", m) | ("drive",) | ("in", the tips' distance before the face to end at) | ("back",) | ("end", why).
-    ``why``: in, not_read, rounds, person (the steering or the way back is not to be trusted), short, or what the drive
-    said."""
+    ``why``: in, not_read, rounds, play (the steering's play not pushed out, so often; the blades out), person (the way
+    back is not to be trusted, the blades in), short, or what the drive said."""
 
     shape: Shape = field(default_factory=Shape)
     gap_go: float = GAP_GO_M
@@ -164,6 +174,7 @@ class Loop:
     drives: int = 0
     outs: int = 0
     missed: int = 0
+    no_paths: int = 0
     read: bool = False
     said: str = ""  # the numbers behind the last answer
 
@@ -172,7 +183,7 @@ class Loop:
         if not read:
             self.missed += 1
             self.said = f"not read {self.missed} times on end, the lens {self.shape.lens(p):.2f} m off"
-            if self.missed > (6 if self.read else 3):
+            if self.missed > (6 if self.read else 4):
                 return "end", "not_read"
             if self.missed % 2:
                 return ("look",)
@@ -188,6 +199,8 @@ class Loop:
         if self.drives >= self.rounds:
             return "end", "rounds"
         self.drives += 1
+        if not sure and STAND_TIP_M < tip <= STAND_TIP_M + FAR_MORE_M + 0.05 and gap > 0.0:
+            return "shift", UNSURE_NEARER_M  # a plan would end where it stands
         return ("drive",)
 
     def still_go(self, p, goal: float) -> bool:
@@ -196,22 +209,28 @@ class Loop:
         return self.shape.way_in_gap(p) >= (self.gap_near if goal < 0.0 and self.near else self.gap_go)
 
     def drove(self, how: str):
-        return ("end", how) if how.startswith("no_path") else ("look",)
+        if not how.startswith("no_path"):
+            return ("look",)
+        self.no_paths += 1
+        return ("end", how) if self.no_paths > NO_PATHS else ("shift", -BACK_M)
 
     def went_in(self, how: str, p, goal: float):
         """``how``: arrived, closing (the watch), play (the play not pushed out before it), moved (the truck did while the
-        steering was set), or what stopped it."""
-        if how == "play":
-            return "end", "person"
-        if how == "moved":
+        steering was set), over (its way used up), steer (the steering left its angle), or what stopped it."""
+        if how in ("play", "moved") or goal > 0.0 and how in ("over", "steer"):
             self.outs += 1
-            return ("end", "rounds") if self.outs > self.rounds else ("look",)
+            return ("end", "play" if how == "play" else "rounds") if self.outs > self.rounds else ("look",)
         if how == "closing":
             self.outs += 1
             return ("back",)
         if goal > 0.0:
             return ("look",)
-        return "end", "in" if p[0] + self.shape.axle_tip >= self.shape.insert - 0.03 else f"short:{how}"
+        if p[0] + self.shape.axle_tip >= self.shape.insert - 0.03:
+            return "end", "in"  # however the leg ended: the forks are as deep as they were to go
+        if how in ("over", "steer"):
+            self.outs += 1
+            return ("back",)
+        return "end", f"short:{how}"
 
     def backed(self, clear: bool):
         if not clear:
@@ -221,11 +240,12 @@ class Loop:
 
 def plan_to_stand(p, sure: bool, bounds: Bounds, footprint: Footprint, k_max: float, shape: Shape = BUNDLED, *,
                   straights=STRAIGHTS_M, plan_s: float = 20.0):
-    """(poses, directions, curvatures) to the stand STAND_TIP_M before the face, its end straight and forward; or
+    """(poses, directions, curvatures) to the stand STAND_TIP_M before the face, its end straight and forward (FAR_MORE_M
+    farther off after a rough look); or
     "no_path:..." . The pallet is in the way, larger after a rough look; ``k_max``: 1/m the steering holds."""
     cfg = PlannerConfig(curvature_limit_inv_m=0.84 * k_max, clearance_m=0.08, max_expansions=20000, primitive_length_m=0.3,
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp", yaw_resolution_rad=math.radians(5.0))
-    stand, pad, why = -(STAND_TIP_M + shape.axle_tip), 0.0 if sure else FAR_PAD_M, "no_path"
+    stand, pad, why = -(STAND_TIP_M + (0.0 if sure else FAR_MORE_M) + shape.axle_tip), 0.0 if sure else FAR_PAD_M, "no_path"
     pallet = [Rectangle(shape.depth / 2, 0.0, shape.depth + 2 * pad, shape.width + 2 * pad, 0.0)]
     for straight in straights:
         plan = plan_hybrid_astar(Pose2D(*p), Pose2D(stand - straight, 0.0, 0.0), pallet, footprint, bounds, cfg,

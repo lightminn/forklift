@@ -59,7 +59,7 @@ class Drive(d.Drive):
         if self.t0 is not None and not self.loose and min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.003:
             self.loose, self.trim = True, min(self.trim, 0.0)
         if self.way and self.steer_at is not None and abs(math.degrees(c.q()) - self.steer_at) > STEER_ROLL:
-            raise End(f"조향이 {math.degrees(c.q()):+.1f}° 로 {self.steer_at:+.1f}° 에서 벗어남")
+            raise d.Off(f"조향이 {math.degrees(c.q()):+.1f}° 로 {self.steer_at:+.1f}° 에서 벗어남")
         if self.amps is not None:
             self.amps.check()
         return await super().tick(want, deg, d.CMD_MAX if cmd_max is None else cmd_max)

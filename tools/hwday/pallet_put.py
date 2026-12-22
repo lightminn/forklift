@@ -84,7 +84,7 @@ async def goto(c, a):
             f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
         return await must(kind, **f)
 
-    mine = {"camera_on": lambda a: None, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf),
+    mine = {"camera_on": lambda a: None, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh)
@@ -228,6 +228,7 @@ async def lower(c, st, a):
         pass
     finally:
         floor.close()
+        pg.note(a, height_m=floor.held_m, down=floor.landed and floor.short_m() == 0.0, left_s=None)
     c.put("lowered", landed=floor.landed, blind=floor.blind, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
           rows=floor.rows, top_ma=floor.top_ma, press=c.press)
     look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
@@ -257,7 +258,10 @@ async def withdraw(c, go):
     try:
         clear = await go.back_out()
     finally:  # however it ended, a STOP too: where it stands now, for the next out
-        pg.on_forks(go.a, go.pose, clear=sh.tip(go.pose) > 0.0)
+        if sh.tip(go.pose) > 0.0:
+            pg.on_forks(go.a, clear=True)
+        else:
+            pg.on_forks(go.a, go.pose)
     if not clear:
         raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
     x1 = -(CLEAR_TIP_M + sh.axle_tip)

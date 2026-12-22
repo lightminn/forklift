@@ -70,6 +70,20 @@ KEPT_ON_M = 0.10  # m rolled since the last such stop, back and forth alike: cou
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
 
+class Again(End):
+    """An end that nothing but the leg's own going caused: no STOP, no current, no lost place. The same stage may be begun
+    again from where the truck stands (pallet_round.py does)."""
+    code = 3
+
+
+class Over(Again):
+    """The leg's way is used up."""
+
+
+class Off(Again):
+    """The steering left the angle the leg goes at."""
+
+
 class Client(s.Client):
     def __init__(self, ws, log):
         super().__init__(ws, log)
@@ -195,7 +209,7 @@ class Drive:
         self.expect += (0.0 if k is None else k) * self.c.track * step
         age = time.monotonic() - self.c.made_at()
         if self.cmd > 0.0 and age > ROLL_STATE_OLD_S:
-            raise End(f"구르는 중 상태가 {age:.2f} s 안 옴")
+            raise Again(f"구르는 중 상태가 {age:.2f} s 안 옴")
         # driven since that state, or since a wheel stopped counting
         ahead = max(self.cmd, abs(self.c.speed())) * age
         more = [max(ahead, b if self.started else 0.0) for b in self.blind]
@@ -205,9 +219,9 @@ class Drive:
             self.v = self.trim = 0.0  # nothing more is driven; whether it went too far is the counts'
             mean, side = gone - self.roll_out, max(abs(left), abs(right)) - self.roll_out
         if mean > self.mean_cap or side > self.side_cap:
-            raise End(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
+            raise Over(f"거리 상한: 평균 {mean:.2f} m(상한 {self.mean_cap:.2f}), 한쪽 {side:.2f} m(상한 {self.side_cap:.2f})")
         if time.monotonic() - self.t0 > self.time_cap:
-            raise End(f"시간 상한 {self.time_cap:.0f} s")
+            raise Again(f"시간 상한 {self.time_cap:.0f} s")
         if abs((right - left) - self.expect) > self.apart + 0.10 * mean:
             raise End(f"좌우 바퀴 차이가 큼: 왼 {left:+.2f} 오 {right:+.2f} m (조향으로 설명되는 차 {self.expect:+.2f})")
         return gone
@@ -228,7 +242,7 @@ class Drive:
             if s_m <= STEER_FREE_M or abs(off) <= STEER_OFF_DEG:
                 self.aim_ok = now
             elif now - self.aim_ok > 0.5:
-                raise End(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
+                raise Off(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
         for w, x in enumerate(c.travel()):
             self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
@@ -243,7 +257,7 @@ class Drive:
             self.owed = max(self.blind) > 0.02
             c.put("kept", n=self.kept, why=why)
             if self.kept > KEPT_MAX:
-                raise End(f"나아가지 못하고 브리지가 {self.kept}번째 세움: {why}")
+                raise Again(f"나아가지 못하고 브리지가 {self.kept}번째 세움: {why}")
             say(f"  브리지가 차를 세움({why}) — 잠깐 섰다가 이어 갑니다")
         if now < self.kept_until:
             want, self.v, blind = 0.0, 0.0, self.blind
@@ -258,7 +272,7 @@ class Drive:
         rolling = want >= V  # else the crawl
         if want > 0.0:
             if blind > (BLIND_START_M if not self.started and not self.owed else BLIND_ROLL_M if rolling else BLIND_CRAWL_M):
-                raise End(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
+                raise Again(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
                 raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
         elif bad or blind > BLIND_STOP_M:
@@ -832,7 +846,7 @@ async def main_async(a, log):
         except End as exc:
             c.put("end", why=str(exc))
             say(f"중단: {exc}", big=True)
-            return 1
+            return getattr(exc, "code", 1)
         finally:
             await to_the_end(way_out(c, c.undo))
             reader.cancel()
