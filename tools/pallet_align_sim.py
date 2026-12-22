@@ -67,6 +67,7 @@ READ_YAW = math.radians(30.0)
 READ_VIEW = math.tan(math.radians(25.0))  # the whole 0.455 m face inside the depth view (69 deg wide at the least)
 V, V_BACK = 0.10, 0.10  # m/s, insert_run.py's
 BRAKE = 0.135  # m/s2 on the straight legs: the 2026-12-21 way in rolled 36-39 mm on after its stop from 0.10 m/s
+TODAY = Path(__file__).resolve().parents[1] / "docs/validation/2026-12-22-pallet-align/steer_link_sweep.yaml"
 AGAIN_DEG = 1.0  # deg over 0.5 m: the three rolls' bends lie within this, or three more are rolled (six: 1.5 times)
 TAPE_M = 0.010  # m at the tips, the rolls' mean: the encoders against the tape
 LEARN_M = 0.10  # m of still rolls the table's straight angle weighs as much as (its 1 deg against the walk below)
@@ -85,6 +86,7 @@ class Case:
     way_in: str = "closed"  # open: the motor at 0; closed: followed to the near look, then straight on; held: followed
     # all the way in on the encoders' pose since the last look; table: the motor still at the table's straight angle,
     # always come to from the left; learned: that angle moved by what the still rolls turned by the encoders, by length
+    today: bool = False  # the truth is the 2026-12-22 sweep's own table, the client's stays the 12-21 one
     before: bool = True  # learned: the three 0.5 m rolls of the plan's 4-3 before the first drive, and their verdict
     again_deg: float = 0.36  # deg of the wheel, 1 sigma: how differently it settles each time the standing motor comes
     # to an angle (2026-12-22 and 12-21 rolls at +-9 deg, three each)
@@ -151,6 +153,15 @@ def _grid():
                 replace(base, name=f"{link}_not_before", before=False),
                 replace(base, name=f"{link}_not_before_link+", before=False, gain=0.15, offset_deg=1.0),
                 replace(base, name=f"{link}_rev_flip", rev_flip=True)]
+    day = Case("", way_in="learned", today=True, again_deg=0.42, gap_stop=0.020, watch=0.015)  # that sweep's repeat
+    out += [replace(day, name=f"today_{w}", way_in=w) for w in ("open", "table", "learned", "closed", "held")]
+    out += [replace(day, name=f"today_{n}", **kw) for n, kw in (
+        ("learned_not_before", dict(before=False)), ("learned_10mm_only", dict(gap_stop=0.010, watch=None)),
+        ("table_10mm_only", dict(way_in="table", gap_stop=0.010, watch=None)), ("wide", dict(side0=0.30, yaw0_deg=15.0)),
+        ("again0", dict(again_deg=0.0)), ("again0.7", dict(again_deg=0.7)), ("bias2x", dict(bias_m=0.010, bias_deg=0.6)),
+        ("side_window0.3", dict(read_side=0.30)), ("lens1.2", dict(lens0=1.20)), ("side0.8", dict(side_room=0.8)),
+        ("back0.6", dict(back_room=0.6)), ("far_poor", dict(far_m=0.08, far_deg=8.0, far_read=0.5)),
+        ("rev_flip", dict(rev_flip=True)), ("enc_walk0.7", dict(enc_walk_deg=0.7)), ("no_push", dict(push=False)))]
     return {c.name: c for c in out}
 
 
@@ -194,6 +205,7 @@ class Run:
         link = link_of(case.link)
         g = gl.Case(case.name, q_max_deg=30.0, enc_bias=case.enc, enc_gain=case.enc_gain, link_gain_err=case.gain,
                     link_offset_deg=case.offset_deg)
+        self.truth = sl.load(TODAY) if case.today else link
         lens = case.lens0 + self.rng.uniform(-case.side0, case.side0)
         self.truck = gl.Truck(link, g, -(lens + AXLE_LENS), self.rng.uniform(-case.side0, case.side0),
                               math.radians(self.rng.uniform(-case.yaw0_deg, case.yaw0_deg)))
@@ -305,7 +317,7 @@ class Run:
 
     def steer(self, q, tol=1.0):
         self.push = SteerPush()  # a new leg's
-        self.truck.truth_link = gl.perturbed(self.truck.link, self.c.gain, self.c.offset_deg + self.noise.normal(0, self.c.again_deg))
+        self.truck.truth_link = gl.perturbed(self.truth, self.c.gain, self.c.offset_deg + self.noise.normal(0, self.c.again_deg))
         for _ in range(int(20.0 / gl.DT)):
             self.tick(0.0, q)
             if abs(self.truck.q - q) < math.radians(tol) or self.push.as_is:
