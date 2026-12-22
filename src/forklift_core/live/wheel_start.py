@@ -19,7 +19,8 @@ starts:
   ``start_max_s`` of asking went by; or when it rolled ``against_m`` back, turned before or not. What it let the other
   wheel roll and its duty's time are kept over the waits between starts the same way, until it turns. At a slow speed
   that duty is no sign while the wheel **creeps** under it (``creep_share`` of the way asked in that time): after a curve
-  the two wheels' duties push against each other, up to the board's limit, with both turning.
+  the two wheels' duties push against each other, up to the board's limit, with both turning. One that crept
+  ``creep_max_m`` in all and has still not turned only rocks to and fro.
 
 A wheel standing again while a slow speed is asked of it (up to ``slow_mps``, where the wheel watch sees nothing) starts
 over. So does one found standing within ``restart_s`` of asking more again, after a stop or a slow stretch: the wheels
@@ -58,6 +59,7 @@ class StartConfig:
     dead_s: float = 0.3
     creep_m: float = 0.0001  # the least way under that duty that counts as a creep ...
     creep_share: float = 0.05  # ... and its part of the way asked, up to slow_mps (a mock day's leg end: 0.25-0.3)
+    creep_max_m: float = 0.004  # twice turned_m: a creep may be rolled back by 2 mm in all
     start_max_s: float = 5.0  # a start asked at more than slow_mps this long without both turning
     end_left_m: float = 0.005  # nothing extra inside the leg's last 5 mm ...
     end_decel_mps2: float = 0.3  # ... and before it no more than stops there at this
@@ -159,11 +161,12 @@ class WheelStart:
             self._low = [self._pos[i] * sign for i in (0, 1)]
             self._other_from = list(self._other)
             self._duty = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]  # per wheel, under dead_duty or more: time, way, way asked
+            self._crept = [0.0, 0.0]  # the ways that counted as a creep, in all
         else:
             for i in (0, 1):
                 if self._turned[i] is None:
                     continue  # it never turned since an earlier start this way: that start's evidence goes on
-                self._low[i], self._duty[i] = self._pos[i] * sign, (0.0, 0.0, 0.0)
+                self._low[i], self._duty[i], self._crept[i] = self._pos[i] * sign, (0.0, 0.0, 0.0), 0.0
                 self._other_from[i] = self._adv[i][2]  # the other's roll since this one last advanced
         self.phase, self.sign, self.trip, self._ran = STARTING, sign, None, None
         self._began, self._asked_s = t, 0.0
@@ -190,8 +193,11 @@ class WheelStart:
             if duty >= c.dead_duty:
                 held, way, asked = self._duty[i]
                 held, way, asked = held + dt, way + self._rolled[i] * self.sign, asked + abs(self._each[i]) * dt
-                creeps = asked <= c.slow_mps * held + 1e-9 and way >= max(c.creep_m, c.creep_share * asked)
-                self._duty[i] = (0.0, 0.0, 0.0) if held >= c.dead_s - 1e-9 and creeps else (held, way, asked)
+                if (held >= c.dead_s - 1e-9 and asked <= c.slow_mps * held + 1e-9
+                        and way >= max(c.creep_m, c.creep_share * asked) and self._crept[i] + way < c.creep_max_m):
+                    self._crept[i] += way
+                    held = way = asked = 0.0
+                self._duty[i] = held, way, asked
             why = ("against" if against else
                    "board_stuck" if int(state.fault_flags) & _STUCK[i] else
                    "other_rolled" if share >= c.other_m else

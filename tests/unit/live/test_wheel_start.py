@@ -305,6 +305,20 @@ def test_a_rock_that_drifts_back_is_no_way_gained():
     assert found and found[0] < 1.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
 
 
+@pytest.mark.parametrize("back", ["low_duty", "wait"])
+def test_a_rock_driven_forth_and_let_back_is_no_way_gained_for_ever(back):
+    """Codex 2026-12-23: 0.23 mm forth under a duty that counts, back under one that does not: it never gets on."""
+    ws, found = start_(), None
+    for k in range(1000):
+        forth = k % 20 < 10
+        n = 12 * (k % 20 + 1) if forth else 12 * (19 - k % 20)
+        dead = ws.step(state(1 + k / 100, 0.0025 * k / 100 / R / (2 * math.pi) * CPR, n,
+                             (0.1, 0.16 if forth else 0.14 if back == "low_duty" else 0.0)),
+                       0.0 if back == "wait" and not forth else 0.01)
+        found = found or (dead and (k / 100, dead))
+    assert found and found[0] < 5.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
+
+
 def test_a_long_stand_at_a_low_duty_does_not_count_against_the_creep_after_it():
     ws, x, out = start_(), 0.0, []
     for k in range(400):
