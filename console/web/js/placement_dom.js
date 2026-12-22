@@ -1,7 +1,7 @@
 // Wiring of the map placement (docs/plans/2026-12-17-map-placement.md 3): the pointer on the map, the "what to do now"
 // card and its buttons. The decisions are placement.js's, the drawing placement_draw.js's; the requests are the
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
-import { answerKey, startFields, submitRevision } from "./realpanel.js";
+import { answerKey, askAgainText, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
 import { bindPickHeight, bindSupportSize, heightFields, heightRefusal, raisedDrops, spotOf } from "./pickheight.js";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
@@ -20,7 +20,7 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, spots: {}, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
+  const s = { arm: null, drag: null, local: null, spots: {}, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null, sure: null };
   const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
   // only a status that came under this lease counts, as on the operating panel
@@ -162,6 +162,12 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (["confirm", "reject", "lift_down", "lift_up"].includes(name)) {
       const key = answerKey(st);
       if (!key) return undefined;
+      const again = name === "confirm" ? askAgainText(st) : null;
+      if (again && s.sure !== JSON.stringify(key)) {
+        s.sure = JSON.stringify(key);
+        return say(again);
+      }
+      if (again) say("");
       return ask("operator_answer", { kind: key.kind, serial: key.serial, verdict: name });
     }
     return undefined;

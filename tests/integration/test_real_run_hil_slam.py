@@ -25,6 +25,7 @@ import yaml
 pytest.importorskip("websockets")
 
 from fake_slam_bridge import FakeBridge  # noqa: E402
+import rt_evidence  # noqa: E402
 from test_real_run_hil import Console, Runner, complete, end_of, events, explained, mcu_model  # noqa: E402,F401
 
 SILENT_AT_MS, SILENT_MS = 9000, 400  # a same-boot STATE gap past the odometry's 0.2 s: a relocalization generation
@@ -120,7 +121,7 @@ def _operator_start(c, timeout=15.0):
         time.sleep(0.3)
 
 
-def _mission(c):
+def _mission(c, run):
     r = c.ask("check_bypass", check="d5_pocket", on=True)
     assert r["t"] == "ack", r
     c.wait(lambda s: "d5_pocket" in s["bypassed"], 5)
@@ -135,7 +136,8 @@ def _mission(c):
     s = c.wait(lambda s: s["operator_request"] is not None or s["permit"]["state"] == "LATCHED", 120)
     op = s["operator_request"]
     assert op is not None, s
-    r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+    r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+              verdict=rt_evidence.looked_at(run.out / "axis.log", op))
     assert r["t"] == "ack", r
     c.wait(lambda s: s["permit"]["state"] == "LATCHED", 120)
 
@@ -154,7 +156,7 @@ def test_s10_a_runs_to_the_lift_on_the_real_slam_source(mcu_model, tmp_path):
         c = Console(run.port)
         try:
             _lease(c)
-            _mission(c)
+            _mission(c, run)
         finally:
             code = _finish(run, c, bridge)
         rows = run.rows()

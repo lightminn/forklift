@@ -20,6 +20,7 @@ AT_GOAL_M = 0.004  # no press for less: a tick's worth of travel either way
 RELEASE_US = 150_000  # H off this long between two presses: the board has had a frame without the bit
 PRESS_US = 3_200_000  # a press asked for this long has ended on the board (its cap is 3 s), seen or not
 EXTRA_PRESSES = 4  # presses the board ended early, over the ones the time needs
+TIME_FACTOR = 2.0  # a drive asked for this much longer than its height needs at the measured speed is over
 KEEP_STATES = 1000
 # A lowering ends when something holds the motor: the H current stays this high this long. Truck 2026-12-21 at duty 0.6:
 # 0.6 A on the way down (2.4 A for the first 0.1 s), 5.4 A on the floor. Below about duty 0.35 a held motor draws less
@@ -86,7 +87,27 @@ class TimedLift:
         if d is not None and d["ended"]:
             moved = self.est.moved_m
             d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
-                     ended=False)
+                     ended=False, cut_us=None, spent_us=0)
+            d["cap_us"] = self._cap_us(d)
+
+    def let_go(self) -> None:
+        """This tick's frame holds the axes for the loop's own reasons (a late map, a slow tick, the wheels): a press it
+        ends is not one the board ended, and the time until the next :meth:`step` is not the drive's."""
+        d = self._drive
+        if d is None or d["ended"]:
+            return
+        d["held"] = True
+        if d["phase"] == "press" and not d["sent"]:  # refused at its first byte: asked for afresh, soft start and all
+            d.update(phase="release", presses=d["presses"] - 1)
+
+    def wrote(self, press: bool) -> None:
+        """A drive or a hold went out whole, with a press or without. Only a hold that went out ends a press."""
+        d = self._drive
+        if d is not None and d["phase"] == "press":
+            if press:
+                d["sent"] = True
+            elif d["sent"] and (d["ran"] or d["cut_us"] is None):  # not run yet: the first hold is what may overtake it
+                d["cut_us"] = d["at_us"]
 
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
         """Every STATE, in order."""
@@ -145,15 +166,26 @@ class TimedLift:
             need = need * LOWER_FACTOR + LOWER_EXTRA_S * speed  # to the floor whatever the errors of both ways
         each = max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
         self.short = False
-        return {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
-                "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
-                "ended": False, "held_us": None, "seen_us": None}
+        d = {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
+             "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
+             "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
+             "sent": False, "spent_us": 0, "at_us": now_us}
+        d["cap_us"] = self._cap_us(d)
+        return d
+
+    def _cap_us(self, d: dict) -> int:
+        """The time a drive may be asked for in all: from the height left and the measured speed, with every press's
+        start and the gap before it (held ticks apart: :meth:`let_go`)."""
+        return round(1e6 * (TIME_FACTOR * max(0.0, d["need_m"]) / d["speed"] + d["max"] * self.table.start_delay_s)
+                     + d["max"] * 2 * RELEASE_US)
 
     def _track(self, d: dict, state) -> None:
         """One STATE of the drive under way."""
+        now, on = int(state.mcu_time_us), int(state.duty_e4[H_CHANNEL]) != 0
+        last, d["at_us"] = d.get("at_us", now), now
         if d["ended"]:
             return
-        now, on = int(state.mcu_time_us), int(state.duty_e4[H_CHANNEL]) != 0
+        d["spent_us"] += 0 if d["held"] else max(0, now - last)
         if d["phase"] == "press" and d["way"] < 0 and self._held(d, state, on):
             d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
             self.short = d["goal"] > 0.0 or self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M
@@ -161,14 +193,18 @@ class TimedLift:
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)
             elif (d["ran"] and not on) or now - d["since_us"] >= PRESS_US:
-                d.update(phase="release", since_us=now)  # the board ended it, or a hold went between
+                # the board ended it, or a hold of the loop's that went out just before: that one is not counted
+                ours = not on and d["cut_us"] is not None and now - d["cut_us"] <= RELEASE_US
+                d.update(phase="release", since_us=now, presses=d["presses"] - ours, cut_us=None)
+            elif not d["ran"] and not on and d["cut_us"] is not None and now - d["cut_us"] >= RELEASE_US:
+                d.update(phase="release", since_us=d["cut_us"], presses=d["presses"] - 1)  # the hold overtook it
             d["ran"] = d["ran"] or on
         if d["phase"] in ("release", "off"):
             if on:
                 d["since_us"] = now
-            elif d["phase"] == "off":
+            elif d["phase"] == "off" or self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d["ended"] = True
-            elif d["presses"] >= d["max"]:
+            elif d["presses"] >= d["max"] or d["spent_us"] >= d["cap_us"]:
                 d["ended"], self.short = True, True
 
     @staticmethod
@@ -193,16 +229,21 @@ class TimedLift:
             return None
         goal, now = self._goal(goal_m), int(state.mcu_time_us)
         d = self._drive
+        if d is not None:
+            d["held"] = False
         if d is None or d["goal"] != goal:
             d = self._drive = self._start(goal, now)
             if int(state.duty_e4[H_CHANNEL]) == 0:
                 d["since_us"] = now - RELEASE_US  # nothing was running: the first press needs no gap
         if d["ended"] or d["phase"] == "off":
             return None
+        if d["phase"] == "press" and not d["ran"] and d["cut_us"] is not None:
+            return None  # a hold followed it before the motor was seen on: it shows itself, or begins afresh
         if d["phase"] == "release":
             if int(state.duty_e4[H_CHANNEL]) != 0 or now - d["since_us"] < RELEASE_US:
                 return None
-            d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1, held_us=None, seen_us=None)
+            d.update(phase="press", since_us=now, ran=False, sent=False, presses=d["presses"] + 1, cut_us=None,
+                     held_us=None, seen_us=None)
         return self.press.frame(d["way"], (now - d["since_us"]) * 1e-6)
 
     def done(self, goal_m: float, way: int) -> bool:
@@ -216,6 +257,6 @@ class TimedLift:
         return (goal - self.est.height_m) * way <= AT_GOAL_M
 
     def limit_s(self) -> float:
-        """The longest the drive under way may take: every press it may make, with the gaps."""
+        """The longest the drive under way may be asked for (its last press ends at most :data:`PRESS_US` later)."""
         d = self._drive
-        return 0.0 if d is None else d["max"] * (PRESS_US + RELEASE_US) * 1e-6
+        return 0.0 if d is None else (d["cap_us"] + PRESS_US) * 1e-6

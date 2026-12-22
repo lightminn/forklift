@@ -7,6 +7,7 @@ import gzip
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -176,3 +177,25 @@ def test_the_axis_log_is_read_to_its_last_whole_row(tmp_path):
         rt_evidence.axis_lines(log)
     log.write_text("")
     assert rt_evidence.axis_lines(log) == []
+
+
+@pytest.mark.parametrize("kind, surface, height, verdict", [
+    ("lifted", {}, 0.10, "confirm"), ("lifted", {}, 0.0, "reject"), ("settled", {}, 0.0, "confirm"),
+    ("settled", {}, 0.122, "reject"), ("withdrawn", {}, 0.122, "confirm"),
+    ("lifted", {"pick_surface_m": 0.13}, 0.24, "confirm"), ("lifted", {"pick_surface_m": 0.13}, 0.135, "reject"),
+    ("settled", {"drop_surface_m": 0.10}, 0.10, "confirm"), ("settled", {"drop_surface_m": 0.10}, 0.15, "reject")])
+def test_the_tests_operator_answers_from_the_forks_true_height(tmp_path, kind, surface, height, verdict):
+    """Lead 2026-12-23 (HIL 1166799): a pallet 12 cm up was confirmed as down, and the forks were pulled out of it."""
+    axis, later = tmp_path / "axis.log", 60 * S
+    row = lambda h, ns: f"1 1000000 1 {0.05 + h:.6f} 0.000000 0.000000 0.000000 {ns} 0\n"  # noqa: E731
+    axis.write_text(row(0.0, 1) + row(0.3, 2) * 200 + row(height, time.monotonic_ns() + later) + "9 9")
+    assert rt_evidence.looked_at(axis, {"kind": kind, "serial": 1, **surface}) == verdict
+
+
+def test_the_tests_operator_does_not_answer_from_an_old_row(tmp_path, monkeypatch):
+    axis = tmp_path / "axis.log"
+    axis.write_text("1 1000000 1 0.000000 0.000000 0.000000 0.000000 5 0\n" * 3)
+    clock = iter(range(100))
+    monkeypatch.setattr(rt_evidence.time, "monotonic", lambda: next(clock))
+    with pytest.raises(AssertionError, match="stands still"):
+        rt_evidence.looked_at(axis, {"kind": "settled"})

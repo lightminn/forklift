@@ -20,6 +20,7 @@ pytest.importorskip("websockets")
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
+import rt_evidence  # noqa: E402
 from test_real_run_hil import (  # noqa: E402,F401 -- mcu_model is the module's fixture
     Runner, events, explained, mcu_model, start_s10)
 from test_real_run_hil_transport import (  # noqa: E402
@@ -50,7 +51,8 @@ def reach(c, run, phase, timeout_s=400) -> None:
         op = None if c.status is None else c.status.get("operator_request")
         if op is not None and op["serial"] not in seen:
             seen.add(op["serial"])
-            c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+            c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                  verdict=rt_evidence.looked_at(run.out / "axis.log", op))
         assert run.proc.poll() is None and (c.status is None or c.status["permit"]["state"] != "LATCHED"), c.status
         time.sleep(0.05)
     raise AssertionError(f"no {phase}: {phase_now(run)}")

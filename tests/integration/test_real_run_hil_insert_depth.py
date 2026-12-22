@@ -26,7 +26,7 @@ def _s10(model, out: Path, extra=()):
     run = Runner(model, out, duration_s=120, extra_args=extra)
     c = Console(run.port)
     try:
-        start_s10(c)
+        start_s10(c, run)
         c.wait(lambda s: s["permit"]["state"] == "LATCHED", 60)
     finally:
         c.close()
