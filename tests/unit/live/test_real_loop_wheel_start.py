@@ -86,10 +86,12 @@ def test_the_mission_drives_to_the_lift_on_sticking_wheels(breaks, cap):
     assert starts and all(len(x["wheels"]) == 2 for x in starts)
     assert not [x for x in r.rows if x["t"] == "wheel_dead"]
     raised = [x for x in r.rows if x["t"] == "frame_queued" and x.get("wheel_start")]
-    drives = [x["speed_mps"] for x in r.rows if x["t"] == "frame_queued" and x["purpose"] == "drive"]
-    top = 0.09 if cap is None else cap
-    assert raised and max(x["speed_mps"] for x in raised) == pytest.approx(top)
-    assert max(drives) <= 0.1 + 1e-9 if cap is None else max(drives) <= cap + 1e-9
+    drives = [x["speed_mps"] for x in r.rows if x["t"] == "frame_queued" and x["purpose"] == "drive"
+              and not x.get("wheel_start")]
+    # lead 2026-12-22: 0.09 at the start in a supervised mission too; every other DRIVE keeps that mission's cap
+    assert raised and max(x["speed_mps"] for x in raised) == pytest.approx(0.09)
+    assert max(drives) <= (0.1 if cap is None else cap) + 1e-9
+    assert len(raised) < 0.5 * len(drives)  # the start alone, not the way
 
 
 def test_without_it_the_wheel_watch_ends_a_normal_start():
@@ -103,10 +105,21 @@ def test_without_it_the_wheel_watch_ends_a_normal_start():
 def test_a_dead_wheel_is_still_the_emergency(dead):
     r = rig(StickyWheel(0.06), StickyWheel(0.06, **dead), speed_cap=0.06)
     rec = run(r, lifting(r))
-    assert (rec.branch, rec.reason) == ("emergency", "watch:watch_wheel")
+    # at the start's 0.09 the board's own ENCODER_STUCK comes first, and that flag breaks the odometry too
+    assert rec.branch == "emergency" and rec.reason in ("watch:watch_wheel", "odometry_break"), rec
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
     (row,) = [x for x in r.rows if x["t"] == "wheel_dead"]
-    assert row["wheel"] == 1 and row["bypassed"] is False
+    assert row["wheel"] == 1 and row["bypassed"] is False and row["other_m"] < 0.05
+
+
+@pytest.mark.parametrize("breaks", [(0.045, 0.10), (0.10, 0.045)])
+def test_a_supervised_start_on_unlike_wheels_turns_the_truck_little(breaks):
+    """Lead 2026-12-22: with the start held to that mission's 0.06 m/s one wheel rolled 53 mm before the other."""
+    r = rig(*(StickyWheel(b) for b in breaks), speed_cap=0.06)
+    rec = run(r, lifting(r))
+    assert rec.branch != "emergency", (rec, r.rows[-3:])
+    starts = [x for x in r.rows if x["t"] == "wheel_start"]
+    assert starts and max(abs(w["other_m"]) for x in starts for w in x["wheels"]) < 0.03, starts
 
 
 def test_the_operators_bypass_of_the_wheel_watch_covers_the_start_too():
@@ -160,8 +173,9 @@ def test_a_start_does_not_carry_on_when_the_mission_asks_nothing_any_more():
     assert all(abs(w.read - b) * VEH.wheel_radius_m[0] < 0.002 for w, b in zip(r.mcu.wheels, before))
 
 
-def test_the_permissions_own_limit_bounds_the_start():
-    r = rig(StickyWheel(0.10), StickyWheel(0.10))
+@pytest.mark.parametrize("cap", [None, 0.06])
+def test_the_permissions_own_limit_bounds_the_start(cap):
+    r = rig(StickyWheel(0.10), StickyWheel(0.10), speed_cap=cap)
     r.core.obstacle["layer"].limit = lambda *a, **k: (0.04, "slowed")
     for _ in range(300):
         r.tick()

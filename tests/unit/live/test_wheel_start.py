@@ -98,13 +98,15 @@ def drive(speed, wheels, *, with_start, seconds=8.0, raised=True, waits=False, c
     return out
 
 
+CAPS = (0.06, 0.15)  # a permission that slows the start; the approved cap (a supervised mission's start too)
 NORMAL = [(0.045, 0.045), (0.045, 0.065), (0.06, 0.076), (0.076, 0.076), (0.08, 0.10), (0.10, 0.10)]
 
 
 @pytest.mark.parametrize("breaks", NORMAL)
 @pytest.mark.parametrize("speed", [0.015, 0.03, 0.06, 0.12, -0.06])
-def test_a_normal_start_is_no_fault(speed, breaks):
-    got = drive(speed, [StickyWheel(b) for b in breaks], with_start=True, cap=0.06 if abs(speed) <= 0.06 else 0.15)
+@pytest.mark.parametrize("cap", CAPS)
+def test_a_normal_start_is_no_fault(speed, breaks, cap):
+    got = drive(speed, [StickyWheel(b) for b in breaks], with_start=True, cap=cap)
     assert got["watch"] is None and got["dead"] is None and got["starts"], got
     assert got["moved"] < 1.1, got  # crept speeds too: they are asked at the start's
 
@@ -115,9 +117,10 @@ TURN = 0.3616 * 0.265
 
 @pytest.mark.parametrize("breaks", [*NORMAL, (0.045, 0.095), (0.095, 0.045)])
 @pytest.mark.parametrize("speed", [0.015, 0.053, 0.06, 0.12])
-def test_a_normal_start_on_a_curve_is_no_fault(speed, breaks):
+@pytest.mark.parametrize("cap", CAPS)
+def test_a_normal_start_on_a_curve_is_no_fault(speed, breaks, cap):
     """The inner wheel is asked less and breaks away later while the outer one rolls (Codex r1 P2-4)."""
-    got = drive(speed, [StickyWheel(b) for b in breaks], with_start=True, cap=0.06 if speed <= 0.06 else 0.15,
+    got = drive(speed, [StickyWheel(b) for b in breaks], with_start=True, cap=cap,
                 turn=TURN)
     assert got["watch"] is None and got["dead"] is None and got["starts"], got
 
@@ -168,12 +171,13 @@ def test_a_start_cut_by_waits_goes_on_and_is_no_fault(breaks):
 
 @pytest.mark.parametrize("breaks", [*NORMAL, (0.06, 0.09), (0.09, 0.09)])
 @pytest.mark.parametrize("speed", [0.03, 0.06, 0.08])
-def test_a_restart_after_a_stop_of_any_length_is_no_fault(speed, breaks):
+@pytest.mark.parametrize("cap", CAPS)
+def test_a_restart_after_a_stop_of_any_length_is_no_fault(speed, breaks, cap):
     """The wheels coast to a stand in 0.1-0.2 s: a stop about that long ends with them standing or nearly, and going on
     is a start like any other (seen on a permission of 0 for 0.26-0.38 s)."""
     for n in range(1, 31, 2):
         got = drive(speed, [StickyWheel(b) for b in breaks], with_start=True, seconds=5.5,
-                    cap=0.06 if speed <= 0.06 else 0.15, hold=(3.0, 3.0 + n / 50))
+                    cap=cap, hold=(3.0, 3.0 + n / 50))
         assert got["watch"] is None and got["dead"] is None, (n / 50, got)
 
 
@@ -223,11 +227,12 @@ def test_waits_over_and_over_do_not_hide_a_dead_wheel(kw, on, off):
 
 @pytest.mark.parametrize("speed", [0.015, 0.06, 0.12])
 @pytest.mark.parametrize("which", ["encoder", "motor", "both_encoders", "both_motors"])
-def test_a_dead_wheel_or_encoder_is_still_a_fault(speed, which):
+@pytest.mark.parametrize("cap", CAPS)
+def test_a_dead_wheel_or_encoder_is_still_a_fault(speed, which, cap):
     dead = {"encoder": 1, "motor": 1, "both_encoders": 2, "both_motors": 2}[which]
     kw = {"encoder": False} if "encoder" in which else {"motor": False}
     wheels = [StickyWheel(0.06, **kw), StickyWheel(0.06, **(kw if dead == 2 else {}))]
-    got = drive(speed, wheels, with_start=True, cap=0.06 if speed <= 0.06 else 0.15)
+    got = drive(speed, wheels, with_start=True, cap=cap)
     assert got["dead"] is not None and got["dead"][0] < 2.0 and got["dead"][1]["wheel"] == 0, got
     assert got["dead"][1]["why"] in ("other_rolled", "board_stuck", "duty"), got
 

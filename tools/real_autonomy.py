@@ -1923,8 +1923,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "threshold away stands and steers first, at most 10 s, then goes on with a warning "
                          "(docs/plans/2026-12-19-cusp-presteer.md; off by default)")
     ap.add_argument("--wheel-start", choices=("on", "off"), default="on",
-                    help="--run: from a stand the drive asks 0.09 m/s (0.06 in a supervised mission) until both wheels "
-                         "turn, and the wheel watch and the stall windows count from there "
+                    help="--run: from a stand the drive asks 0.09 m/s (a supervised mission too, its 0.06 from there "
+                         "on) until both wheels turn, and the wheel watch and the stall windows count from there "
                          "(docs/validation/2026-12-22-low-speed-start/README.md; on by default, off as before)")
     ap.add_argument("--c-relook", choices=("on", "off"), default="off",
                     help="--run --client real: a C observation that did not read the pallet is made once more from the "

@@ -1906,6 +1906,7 @@ class RealLoop:
                 or self._declared() or self.core.mission_kind in ("B", "C")):  # 10b-2: B at A's supervised cap
             # 10b-3b-2: C too -- its check is always the bypass form on the confirmed c_region, whatever the session
             # toggle, and its depth is the spec's (``depth_estimated``: the insert at 0.06 m/s)
+            # (a start from a stand alone may ask more: ``_start_speed``)
             return self._b_speed_cap()  # 5d: the D5 bypass keeps the insertion's low speed
         return self.max_speed_mps
 
@@ -8465,11 +8466,11 @@ class RealLoop:
 
     def _start_speed(self, now_ns: int, speed: float) -> float:
         """The DRIVE's speed while the wheels are not both turning yet: at least the start's, within the permission's
-        own limit of this tick and the run's own cap (0.06 m/s in a supervised mission: there the board's PI alone
-        raises the duty past the friction, within a second on the recorded one)."""
+        own limit of this tick and the approved cap. A supervised mission's own 0.06 m/s (``_speed_cap``) does not hold
+        it (lead 2026-12-22, for the start alone): held there, one wheel rolled up to 75 mm before the other turned."""
         tracker = self.core.trackers.get(self.core.ms.phase)
         left = getattr(tracker, "leg_remaining_m", None)
-        cap = self._speed_cap()
+        cap = self.max_speed_mps
         limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
         if limit is not None and limit[0] == self._t(now_ns):
             cap = min(cap, float(limit[1]))

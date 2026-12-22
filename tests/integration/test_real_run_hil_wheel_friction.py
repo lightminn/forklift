@@ -39,7 +39,11 @@ def judge_starts(rows) -> None:
     assert max(s["s"] for s in starts) < 3.0, starts
     assert not events(rows, "wheel_dead"), events(rows, "wheel_dead")[:1]
     raised = [q for q in events(rows, "frame_queued") if q.get("wheel_start")]
-    assert all(abs(q["speed_mps"]) <= 0.06 + 1e-9 for q in raised), raised[:1]  # the bypassed check's cap
+    # the bypassed check's cap is 0.06; a start alone may ask 0.09 (lead 2026-12-22)
+    assert raised and all(abs(q["speed_mps"]) <= 0.09 + 1e-9 for q in raised), raised[:1]
+    others = [q for q in events(rows, "frame_queued") if q.get("purpose") == "drive" and not q.get("wheel_start")]
+    assert others and all(abs(q["speed_mps"]) <= 0.06 + 1e-9 for q in others), \
+        max(others, key=lambda q: abs(q["speed_mps"]), default=None)
     stood = [s for r in events(rows, "mission_result") for s in r.get("stop_replans", []) if s.get("reason") in STALLS]
     # an end stall arrives and a creep given back goes on, both with a warning (as the swing creep's HIL judges them)
     stood += [w for w in events(rows, "warning") if w.get("kind") in ("mid_leg_stall", "swing_creep_stalled")]
@@ -89,5 +93,6 @@ def test_a_wheel_that_never_counts_still_stops_the_run(mcu_model, tmp_path):
     rows = run.rows()
     dead = events(rows, "wheel_dead")
     assert dead and dead[0]["wheel"] == 1 and dead[0]["other_m"] <= 0.075, dead[:1]
-    assert "watch_wheel" in " ".join(str(d["reason"]) for d in events(rows, "stop_decision")), \
-        events(rows, "stop_decision")[:3]
+    # the board's own ENCODER_STUCK may come first at the start's 0.09 m/s: that flag breaks the odometry too
+    why = " ".join(str(d["reason"]) for d in events(rows, "stop_decision"))
+    assert "watch_wheel" in why or "odometry_break" in why, events(rows, "stop_decision")[:3]
