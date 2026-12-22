@@ -363,6 +363,21 @@ def test_a_not_localized_declaration_latches_manual_only():
     assert st["manual_only"] == m and st["manual_only_blocking"] is True
 
 
+@pytest.mark.parametrize("reason", [None, "slam_map_differs: the loaded map shows 0.938 of the survey's occupied cells"])
+def test_a_ready_that_says_the_map_differs_goes_on_with_a_warning(reason):
+    r = rig()
+    gen = open_generation(r)
+    src = seeding(r)
+    stand(r)
+    ask(r, "relocalize_declare", generation=gen)
+    r.tick(5)
+    src.end("ready", reason)
+    run_until(r, lambda rec: status(r)["state"] != "waiting", 60)
+    assert status(r)["state"] == "declared" and r.loop.manual_only is None
+    rows = [w for w in r.loop.warnings if w["kind"] == "slam_map_differs"]
+    assert [w["detail"] for w in rows] == ([] if reason is None else [reason])
+
+
 def test_the_latch_blocks_the_three_start_boundaries_with_the_slam_bypass_off():
     r = rig()
     _not_localized(r)

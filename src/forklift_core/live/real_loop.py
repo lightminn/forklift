@@ -3482,6 +3482,8 @@ class RealLoop:
             self.reloc_events.append({"t": float(t), "event": "manual_only", **self.manual_only})
             # refusal bundle 1 (plan 2.2): kept for the session -- the line says to end it and start again
             self.warn(t, "slam_not_localized", {"seed_id": a.get("seed_id"), "attempt": a["attempt"]})
+        if end is not None and end[0] == "ready" and end[1]:
+            self.warn(t, "slam_map_differs", {"detail": str(end[1]), "attempt": a["attempt"]})  # the bridge's own words
         self._attempt_end(t, "confirmed" if a["kind"] == "confirm" else "declared", None)
 
     def _f1_judge(self, t: float, a: dict) -> None:
