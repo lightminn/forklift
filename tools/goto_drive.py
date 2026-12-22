@@ -110,6 +110,18 @@ REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refus
 BLOCKED_LEGS_MAX = 6  # this many legs of one goal the permit held to a stand: the truck is given back (30 s each)
 BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not start the truck (the bridge asks at 0.051)
 
+BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
+# standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
+
+
+def held_way(permit, command) -> int | None:
+    """The gear (1 or -1) ``command`` asks for when ``permit`` holds that very way to a stand for something seen in it."""
+    intent, pm = (command or {}).get("intent") or 0.0, permit or {}
+    way, limit = 1 if intent > 0 else -1, pm.get("limit_mps")
+    held = (intent and pm.get("direction") == way and pm.get("blocked") == "occupied" and limit is not None
+            and limit < BLOCKED_LIMIT_MPS and not (way == -1 and pm.get("map_cells")))
+    return way if held else None
+
 
 def blocked_way(events, command) -> int | None:
     """The gear (1 or -1) a stalled leg was held in by something seen in its way, for the next plans to leave out
@@ -117,16 +129,9 @@ def blocked_way(events, command) -> int | None:
     None for anything else -- the other way's word (the permit of a cycle is its strictest answer, whichever way), a
     permit that would have let it go, a backing block on unseen cells (``backing_refused_unseen``). ``command``: the
     leg's last (``last_command``)."""
-    intent = (command or {}).get("intent") or 0.0
     for e in reversed(events or []):
-        if e.get("event") != "stalled":
-            continue
-        pm, way = e.get("permit") or {}, 1 if intent > 0 else -1
-        limit = pm.get("limit_mps")
-        if (intent and pm.get("direction") == way and pm.get("blocked") == "occupied" and limit is not None
-                and limit < BLOCKED_LIMIT_MPS and not (way == -1 and pm.get("map_cells"))):
-            return way
-        return None
+        if e.get("event") == "stalled":
+            return held_way(e.get("permit"), command)
     return None
 
 
@@ -991,6 +996,7 @@ class GotoClient:
         rec.update(live_fix=live is not None,
                    live_ready=live is not None and live.off is None and live.matcher.ready, began_s=time.monotonic(), stands=0)
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
+        waits_out = False
         bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
         while end is None and p.closed_code is None:
             st = await self.look_again("goal")
@@ -1029,6 +1035,7 @@ class GotoClient:
                     Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, cost, occupancy=self.grid,
                     deadline=time.monotonic() + self.args.plan_s, barred=left_out))
                 if plan is not None and plan.success:
+                    waits_out = bool(bars) and not left_out  # no way round: the leg stands as long as any other
                     bars = list(left_out)
                     break
             if plan is None or not plan.success:
@@ -1049,6 +1056,7 @@ class GotoClient:
             self.push, self.going, short = SteerPush(), False, False
             waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
+            held_at, early = None, False  # since when the permit holds this leg's way; ended for it before --stall-s
             # a correction taken on the way the bridge has not acknowledged; the one in the report out; the last one tried
             fix_out = fix_sent = fix_tried = None
             fix_at = 0.0
@@ -1098,6 +1106,12 @@ class GotoClient:
                         "wanted_deg": round(math.degrees(self.q_sent), 2),
                         "stood_deg": round(math.degrees(sum(q) / len(q)), 2),
                         "push_deg": round(math.degrees(self.push.push), 2)})
+                if waits_out or held_way(s.get("permit"), held) is None or abs(s.get("rear_axle_speed_mps") or 0.0) > 0.01:
+                    held_at = None
+                elif held_at is None:
+                    held_at = time.monotonic()
+                early = held_at is not None and time.monotonic() - held_at >= BLOCKED_STALL_S
+                driver.stall_s = 0.0 if early else self.args.stall_s
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done
@@ -1174,7 +1188,8 @@ class GotoClient:
                 live.drop()  # an answer still out is of a leg that is over
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
-            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + 1
+            # (one ended early for what blocks it is no such try: its way may be driven again, for as long as before)
+            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not (early and leg_end == "stalled"))
             # a stand at the goal the look then puts elsewhere is driven on from, but not for ever (lead 2026-12-22)
             goal_stands += leg_end == "at_goal"
             if leg_end == "state_stale":

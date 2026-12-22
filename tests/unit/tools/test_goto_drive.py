@@ -1239,3 +1239,63 @@ def test_unseen_backing_and_a_blocked_way_keep_their_own_rules(monkeypatch):
     rec = _go(c, 0.8)
     assert rec["end"] == "arrived" and [len(b) for b in c.plans] == [0, 1, 1]
     assert c.costs[1] < gd.REVERSE_AVOID_PENALTY == c.costs[2]
+
+
+def _early_client(monkeypatch, no_way_with_bars=False, opens_s=None, permit=None):
+    """``_blocked_client`` on the real tour driver, a leg's own 30 s run as 3 s and the early end as 0.5 s: the permit in
+    the state holds the way ahead (until ``opens_s`` after the start)."""
+    import survey_tour
+
+    real = survey_tour.TourDriver
+    c = _blocked_client(monkeypatch, no_way_with_bars=no_way_with_bars)
+    t0, state = time.monotonic(), c.state
+    c.stood, c.legs = [], []
+
+    class Driver(real):
+        def __init__(self, poses, directions, *a, **k):
+            super().__init__(poses, directions, *a, **k)
+            c.legs.append(int(directions[0]))
+            c.stood.append(time.monotonic())
+
+        def step(self, now, s):
+            got = super().step(now, s)
+            if got[1] is not None:
+                c.stood[-1] = time.monotonic() - c.stood[-1]
+            return got
+
+    shut = lambda: opens_s is None or time.monotonic() - t0 < opens_s  # noqa: E731
+    c.shut_now = lambda: bool(c.legs) and c.legs[-1] == 1 and shut()
+    c.state = lambda: {**state(), "permit": _stall(1, **(permit or {}))["permit"] if c.shut_now() else
+                       {"limit_mps": 0.15, "direction": None, "blocked": None}}
+    c.args.stall_s = 3.0
+    monkeypatch.setattr(gd, "BLOCKED_STALL_S", 0.5)
+    monkeypatch.setattr(survey_tour, "TourDriver", Driver)
+    return c
+
+
+def test_a_leg_held_by_something_in_its_way_is_planned_round_after_a_few_seconds(monkeypatch):
+    """Lead 2026-12-22: 30 s of standing looks like a fault; who walks by is gone in 5 s."""
+    c = _early_client(monkeypatch)
+    rec = _go(c, 0.8)
+    assert c.legs[:2] == [1, -1] and rec["legs"][0]["end"] == "stalled" and rec["legs"][0]["blocked_way"]
+    assert 0.4 <= c.stood[0] <= 1.5
+
+
+def test_with_no_way_round_a_leg_waits_as_long_as_before(monkeypatch):
+    """Nothing is won by an early end there: a person in a corridor for 20 s must not use up the goal's tries."""
+    c = _early_client(monkeypatch, no_way_with_bars=True)
+    rec = _go(c, 0.8)
+    assert c.legs == [1] * (1 + gd.LEG_FAILS_MAX) and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+    assert c.stood[0] <= 1.5 and min(c.stood[1:]) >= 2.9
+
+
+def test_a_leg_held_by_anything_else_waits_as_long_as_before(monkeypatch):
+    c = _early_client(monkeypatch, permit={"limit_mps": 0.12})
+    _go(c, 0.8)
+    assert min(c.stood) >= 2.9
+
+
+def test_a_way_that_opens_in_time_is_driven_on(monkeypatch):
+    c = _early_client(monkeypatch, opens_s=0.3)
+    rec = _go(c, 0.8)
+    assert c.legs == [1] and rec["end"] == "arrived"

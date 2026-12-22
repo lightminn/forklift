@@ -39,9 +39,14 @@ Map and scan agree on where the corner is (one simulated room). What the steerin
 3. The bar stands at the pose the next look gives, not at the one the leg believed it stopped at.
 4. The bars last for the goal: leaving out the next start alone would let a plan back off 0.5 m and come forward again.
 5. No plan with the bars: they are forgotten and it is planned once more (lead: it may have been a person who walked on).
-6. `BLOCKED_LEGS_MAX` = 6 legs of one goal held that way end it, each stands 30 s. That and three in a row without progress
+6. `BLOCKED_LEGS_MAX` = 6 legs of one goal held that way end it. That and three in a row without progress
    end as `way_blocked`, after the look that says whether the truck has arrived all the same.
-7. Each leg's record keeps its bar (`blocked_way`).
+7. A leg held that way for `BLOCKED_STALL_S` = 5 s, standing, ends then instead of after `--stall-s` (30 s): 30 s looks like
+   a fault to the user, and who walks by is gone in 5 s (lead 2026-12-22, a chosen value, not a measured one). Only where a
+   way round is still to be tried: a leg driven because there was none waits its 30 s, and the early end does not count
+   towards the three in a row -- a person standing in a corridor gets the time they had. The 30 s stays for every other
+   reason. In the recorded stalls the permit read `occupied` at 0-0.019 m/s without a break.
+8. Each leg's record keeps its bar (`blocked_way`).
 
 What it does not keep: a goal reached today only because the same way was tried again and opened now takes the way round
 first; more than six holds at different places end a goal that might have gone on.
