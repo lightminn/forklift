@@ -62,6 +62,7 @@ class Client:
         self.hold_of = lambda q: 0.0
         self.first_gen = None  # the very first state's: a STOP after it is never cleared here, --rearm or not
         self.press = None  # a lift press's (begin ns, end ns, seconds)
+        self.cut = None  # why it ended before its time
 
     def put(self, kind, **f):
         self.log.write(json.dumps({"wall_ms": int(time.time() * 1000), "mono_ns": time.monotonic_ns(), "e": kind, **f},
@@ -333,7 +334,7 @@ async def run_lift(c, st, way, seconds):
         await c.neutral(0.1)
     hold = c.hold  # the steering stays where it was at the arming, during the press too
     say(f"승강 {name} {seconds} s 누름 (올림 duty {view().get('duty', '-')})", big=True)
-    t0, began = time.monotonic(), None
+    t0, began, c.cut = time.monotonic(), None, None  # c.cut: what ended the press before its time
     try:
         # from the start the console shows, and never longer than that from the first message asking for it
         while time.monotonic() - t0 < seconds + PRESS_LATE_S and (began is None or time.monotonic() - began < seconds):
@@ -346,7 +347,8 @@ async def run_lift(c, st, way, seconds):
                     began = time.monotonic()
                     c.put("press_begin", way=way)
             elif began is not None:
-                say(f"보드나 콘솔이 먼저 끊음 ({time.monotonic() - began:.2f} s): {view().get('why')}")
+                c.cut = view().get("why")
+                say(f"보드나 콘솔이 먼저 끊음 ({time.monotonic() - began:.2f} s): {c.cut}")
                 break
             await asyncio.sleep(0.02)
     finally:

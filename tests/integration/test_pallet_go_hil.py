@@ -75,16 +75,16 @@ class Camera:
 
 
 def lifted_6cm(record):
-    """What the board itself drove the lift with: one way, up by the file's sign, for 6 cm's time, and then off."""
+    """What the board itself drove the lift with: one way, up by the file's sign, for 6 cm's time in all, and then off."""
     from forklift_core.plant.lift_timed import load_lift_timed
 
     rows = [json.loads(x) for x in record.read_text().splitlines() if '"t": "state"' in x]
     lift = [(r["host_ns"] / 1e9, r["duty_e4"][3]) for r in rows]
-    at = [i for i, (_, duty) in enumerate(lift) if duty]
-    on = lift[at[0]:at[-1] + 1]  # without a break: a 0 between fails the direction below
     t = load_lift_timed(REPO / "config/real/lift_timed.yaml")
-    assert all(duty and (duty < 0) is t.reverse for _, duty in on) and rows[-1]["duty_e4"][3] == 0
-    assert on[-1][0] - on[0][0] == pytest.approx(t.floor_delay_s + 0.06 / t.up_mps, abs=0.15)
+    assert all((duty < 0) is t.reverse for _, duty in lift if duty) and rows[-1]["duty_e4"][3] == 0
+    # in pieces where the bridge's late state cut the press: what it drove in all
+    on = sum(b - a for (a, x), (b, y) in zip(lift[:-1], lift[1:], strict=True) if x and y)
+    assert on == pytest.approx(t.floor_delay_s + 0.06 / t.up_mps, abs=0.15)
 
 
 @pytest.mark.parametrize("start", [(1.50, 0.12, 6.0)], ids=["left"])

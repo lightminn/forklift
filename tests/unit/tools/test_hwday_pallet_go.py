@@ -240,7 +240,7 @@ def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, c
 
     async def run_lift(c, st, way, seconds):
         presses.append((way, seconds))
-        c.press = (0, 0, seconds * held)
+        c.press, c.cut = (0, 0, seconds * held), None
 
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
     go.pose, go.a.lift_cm, go.c.state = (deep - go.shape.axle_tip, 0.0, 0.0), cm, {"battery": {"v": None}}
@@ -278,6 +278,27 @@ def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut, driven,
         with pytest.raises(pg.End, match="시작되지"):
             asyncio.run(pg.raise_forks(go.c, None, go.a, go))
     assert did.count("press") == presses and "press press" not in " ".join(did)
+
+
+@pytest.mark.parametrize("why, cuts, goes_on", [("state_delay_over_budget", 1, True), ("state_delay_over_budget", 3, True),
+                                                ("state_delay_over_budget", 4, False), ("overcurrent", 1, False), (None, 1, False)])
+def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go, monkeypatch, why, cuts, goes_on):
+    asked, up = [], []
+
+    async def run_lift(c, st, way, seconds):
+        short = len(asked) < cuts
+        asked.append(seconds)
+        up.append(0.11 if short else seconds)
+        c.press, c.cut = (0, 0, up[-1]), why if short else None
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
+    if not goes_on:
+        with pytest.raises(pg.End, match="먼저 끊김"):
+            asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+        return
+    asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    assert sum(up) == pytest.approx(asked[0], abs=0.02) and len(asked) == cuts + 1
 
 
 @pytest.mark.parametrize("hole, duty, want", [
