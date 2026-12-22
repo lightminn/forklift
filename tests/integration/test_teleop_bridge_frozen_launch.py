@@ -102,12 +102,20 @@ def test_every_console_launch_runs_the_bridge_loop_frozen(tmp_path, monkeypatch,
             assert argv[argv.index("--survey-explore") + 1] == "--start-explorer"
         args = argv[1:]
         args[args.index("--port") + 1] = "0"
-        seen = []
+        seen, explorers, ports = [], [], []
+        import explorer_child
+
+        def argv_of(port, report):  # a stand-in that waits: the real one is test_explorer_child.py's
+            ports.append(port)
+            return [sys.executable, "-c", "import time; time.sleep(60)"]
+
+        monkeypatch.setattr(explorer_child, "explorer_argv", argv_of)
         real_freeze, real_run = tb.freeze_startup, tb.run
         monkeypatch.setattr(tb, "freeze_startup", lambda: (seen.append("freeze"), real_freeze())[1])
 
         def probe(bridge, **kw):
             seen.append(("run", kw.get("keep_frozen"), gc.get_freeze_count() > 0))
+            explorers.append((bridge.explorer, None if bridge.explorer is None else bridge.explorer.proc.poll()))
             return real_run(bridge, **kw)
 
         monkeypatch.setattr(tb, "run", probe)
@@ -117,6 +125,12 @@ def test_every_console_launch_runs_the_bridge_loop_frozen(tmp_path, monkeypatch,
             gc.unfreeze()  # the tests after this one in the process collect as usual
         assert code == 0
         assert seen == ["freeze", ("run", True, True)]
+        ((explorer, code_then),) = explorers
+        if launch == "hub_explore":  # started before the loop on the console's own port, ended with the session
+            assert explorer is not None and code_then is None and ports and ports[0] > 0
+            assert explorer.proc.returncode is not None and explorer.end == "console_closed"
+        else:
+            assert explorer is None and not ports
     finally:
         os.close(hub_r)
         os.close(hub_w)

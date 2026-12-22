@@ -224,12 +224,13 @@ def test_the_real_explorer_attaches_and_gives_its_reason(rig, monkeypatch):
         server.stop()
 
 
-def test_a_stopped_explorer_leaves_no_planner_behind(tmp_path):
+@pytest.mark.parametrize("how", ["sigterm", "stop"])
+def test_a_stopped_explorer_leaves_no_planner_behind(tmp_path, how):
     """SIGTERM while it plans: the client's loop ends only when the waiting thread does, and that one only with the
-    planning process (survey/decide_apart.py)."""
+    planning process (survey/decide_apart.py). The truck's STOP while it plans: the plan is given up, not waited for."""
     code = tmp_path / "planning.py"
     code.write_text(f"""
-import asyncio, os, signal, sys, time
+import asyncio, contextlib, os, signal, sys, time
 sys.path[:0] = [{str(REPO / 'tools')!r}, {str(REPO / 'src')!r}]
 import ast, inspect
 import live_console_probe as lcp
@@ -250,18 +251,22 @@ tree = ast.parse(open(lcp.__file__).read())
 fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "held_at_zero")
 
 if __name__ == "__main__":
-    ns = {{"asyncio": asyncio, "p": P(), "apart": DecideApart()}}
+    since = time.monotonic()
+    ns = {{"asyncio": asyncio, "contextlib": contextlib, "p": P(), "apart": DecideApart(),
+          "taken_back": lambda: {how!r} == "stop" and time.monotonic() - since > 2.0}}
     exec(compile(ast.Module([fn], []), "probe", "exec"), ns)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(124))
     print(ns["apart"].process.pid, flush=True)
-    asyncio.run(ns["held_at_zero"](lambda: ns["apart"].decide(Slow())))
+    answer = asyncio.run(ns["held_at_zero"](lambda: ns["apart"].decide(Slow())))
+    sys.exit(3 if answer is None else 4)
 """)
     proc = subprocess.Popen([sys.executable, str(code)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
         planner = int(proc.stdout.readline())
-        time.sleep(1.0)
-        proc.terminate()
-        assert proc.wait(5.0) == 124
+        if how == "sigterm":
+            time.sleep(1.0)
+            proc.terminate()
+        assert proc.wait(8.0) == (124 if how == "sigterm" else 3)
         with pytest.raises(ProcessLookupError):
             os.kill(planner, 0)
     finally:

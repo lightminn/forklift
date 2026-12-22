@@ -2321,6 +2321,10 @@ async def explore_scenario(p: Probe, args):
         rep["teleop"] = entered
         if not entered or entered.get("t") != "ack":
             end = "teleop_refused"
+            if handoff and p.closed_code is not None:
+                end = "closed"
+            elif handoff and (entered or {}).get("reason") in ("stopped_locked", "no_lease"):
+                end = "left_teleop"  # a STOP, or the lease taken back, before it could start
         else:
             arm = await p.request("arm")
             p.arm_gen = (arm or {}).get("arm_gen", 0)
@@ -2350,6 +2354,12 @@ async def explore_scenario(p: Probe, args):
             return True
         holder, mine = (s.get("lease") or {}).get("holder"), getattr(p, "client_id", None)
         return holder is not None and (mine is None or holder == mine)
+
+    def taken_back():
+        """The real survey's STOP, or its lease gone: the explorer is through and gives the truck back at once. (The
+        sim's explorer asks for a lost lease again and drives on.)"""
+        return handoff and not in_control(p.state)
+
     # the start T's reference: pending until a look at the handover meets it (or it is given up there)
     t_ref = ["pending" if (rep.get("t_reference") or {}).get("status") == "first" else None]
 
@@ -2515,6 +2525,8 @@ async def explore_scenario(p: Probe, args):
                              "origin_off": [round(v, 4) for v in origin_off] if skipped["origin"] else None,
                              "stamp_s": stand_stamp, "site": None if stand_pose is None or not still
                              else [round(v, 4) for v in to_site(stand_pose, start_t)], "match": match_rec})
+        if halt[0] is None and taken_back():
+            halt[0] = "left_teleop"
         # a refused look's scans count no evidence toward min_scans, but they were taken: the explorer decides on
         return counted if free else len(used)
 
@@ -2526,6 +2538,11 @@ async def explore_scenario(p: Probe, args):
                 while not job.done() and p.closed_code is None:
                     await p.teleop(0.0, 0.0, True)
                     await asyncio.sleep(0.05)
+                    if taken_back() and apart.process.is_alive():
+                        apart.close()  # nobody waits for this plan any more: its thread ends (Lost) with the process
+                        with contextlib.suppress(Exception):
+                            await job
+                        return None
             except BaseException:  # SIGTERM too: the loop's end waits for the thread, the thread for this process
                 apart.close()
                 raise
@@ -2571,11 +2588,14 @@ async def explore_scenario(p: Probe, args):
                 end = "no_odometry_pose"
                 break
             d = await decide(rear, time.monotonic() - t0, driven)
-            if d is None:
+            if d is None and p.closed_code is not None:
                 end = "closed"
                 break
             if restarted(p.state):  # the odometry restarted while it decided: its answer is on the old origin (r2)
                 end = "odometry_restart"
+                break
+            if d is None or taken_back():
+                end = "left_teleop"
                 break
             if d.kind == "done":
                 break
@@ -2645,6 +2665,9 @@ async def explore_scenario(p: Probe, args):
                 if restarted(p.state):
                     leg_end = "odometry_restart"
                     break
+                if not driver.departed and taken_back():
+                    leg_end = "left_teleop"  # the driver waits for TELEOP before it departs: a STOP then is no wait
+                    break
                 track_odom(p.state)
                 believes(p.state)
                 if (permit_region_rel(p.state, (0.0, 0.0, 0.0)) and driver.replan_request is None
@@ -2702,6 +2725,8 @@ async def explore_scenario(p: Probe, args):
                     p.arm_gen, driver.arm_gen = driver.arm_gen, None
                 if command is not None:
                     await p.teleop(*command, True)
+            if leg_end is None:
+                leg_end = "closed"  # the loop ends by itself only with the connection
             # the permit's hold the leg stopped on (PR-4d): its last state on occupied cells, within the stall's last
             # seconds -- an older block that cleared before an unrelated tracker failure is not it (r1 P2-2)
             stop_block = held_block[0] if held_block[0] is not None and time.monotonic() - held_block[0][0] <= max(
@@ -2766,6 +2791,8 @@ async def explore_scenario(p: Probe, args):
                                                          "held": ex.hold_region(place_rel(region, then_), now_)}
         rep["summary"] = ex.summary()
         apart.close()
+        if end is None and ex.end is None:
+            end = "closed"
     rep["end"] = end or ex.end
     if explore_pose == "match" and (not handoff or p.lease_id is not None or "handover_site" in rep):
         # the truck may say it is home by its odometry alone: told on this terminal, in the report and on the page's
@@ -2789,8 +2816,11 @@ async def explore_scenario(p: Probe, args):
         # plan 6.3-3: the operator takes the truck back ([조종 권한]), checks the T and presses [조사 끝]
         rep["lease_release"] = await p.request("lease_release", **({"explore_end": rep["position"]}
                                                                     if "position" in rep else {}))
+    # the lease alone says who has the truck: a STOP refuses the PAUSED (stopped_locked), and a lease that ran out is not
+    # the explorer's to give back
+    let_go = rep.get("lease_release") or {}
     explorer_status(args, "ended", end=str(rep["end"]), **({} if not (handoff and p.lease_id is not None) else {
-        "handed_back": all((rep.get(k) or {}).get("t") == "ack" for k in ("paused", "lease_release"))}))
+        "handed_back": let_go.get("t") == "ack" or let_go.get("reason") == "no_lease"}))
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")
         p.report["session_end"] = await p.request_until_standing("session_end")

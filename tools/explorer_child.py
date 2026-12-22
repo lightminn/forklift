@@ -49,7 +49,7 @@ class ExplorerChild:
         self.argv, self.report, self.record, self.clock = list(argv), report, record, clock
         self.attach_limit_ns = int(attach_limit_s * 1e9)
         self.state, self.end, self.code = "starting", None, None
-        self.handed_back: bool | None = None  # PAUSED taken and the lease released, as the explorer saw the answers
+        self.handed_back: bool | None = None  # the explorer no longer holds the lease, by the console's answer
         self.late = False  # not attached within the limit: [조사 시작] no longer waits for it
         self.proc = None
         self._fd = -1

@@ -403,7 +403,9 @@ class HandoffVehicle(FakeVehicle):
     (t, "m3", x, y, yaw) the operator's drive to M3 (the truck put there, odometry following the truth), (t, "marks")
     every mark in, (t, "release") the page gives up the lease with [자동 탐사] (the arbiter's handoff "explore"),
     (t, "drop") the lease freed otherwise (a plain release, a dropped page), (t, "restart") the odometry's history
-    begins again, (t, "lose", s) no odometry pose for s seconds (the bridge's history cleared). The state's pose is
+    begins again, (t, "lose", s) no odometry pose for s seconds (the bridge's history cleared), (t, "stop") the STOP
+    (the mode locked, the lease kept; "moving" after it: once the truck drives), (t, "expire") the explorer's lease run out, (t, "close") the connection gone.
+    The state's pose is
     the odometry's (no map pose in a real survey) with its restart count and the path it drove; the survey gives the
     site record's zone; the LiDAR mount comes from the bridge."""
 
@@ -451,7 +453,7 @@ class HandoffVehicle(FakeVehicle):
 
     def advance(self, dt):
         for step in list(self.script):
-            if self.clock.t >= step[0]:
+            if self.clock.t >= step[0] and (step[-1] != "moving" or abs(self.v) > 0.1):
                 self.script.remove(step)
                 kind = step[1]
                 if kind == "start":
@@ -472,7 +474,16 @@ class HandoffVehicle(FakeVehicle):
                 elif kind == "lose":
                     self.lost_until = self.clock.t + step[2]
                     self.restarts += 1  # as the bridge: every break of its history counts (bridge_scan.py)
+                elif kind == "stop":
+                    self.stop()
+                elif kind == "expire":
+                    self.holder, self.mode, self.armed = None, "PAUSED", False
+                elif kind == "close":
+                    self.closed_code = 1006
         super().advance(dt)
+
+    def stop(self):
+        self.mode, self.armed, self.stopped_at = "STOPPED", False, self.clock.t
 
     async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
         self.timed.append((self.clock.t, float(speed), float(curvature)))
@@ -488,6 +499,10 @@ class HandoffVehicle(FakeVehicle):
                 return {"t": "reject", "reason": "no_handoff"}  # the arbiter's check at the grant
             self.holder, self.handoff, self.lease_id = "explorer", None, "L"
             return {"t": "ack", "lease_id": "L"}
+        if kind == "mode_request" and self.mode == "STOPPED":
+            return {"t": "reject", "reason": "stopped_locked"}  # the arbiter's: PAUSED and TELEOP alike
+        if kind == "lease_release" and self.holder != "explorer":
+            return {"t": "reject", "reason": "no_lease"}
         if kind == "lease_release":
             self.released.append(self.clock.t)
             self.said.append(fields.get("explore_end"))
@@ -587,6 +602,78 @@ def test_the_bridge_that_started_the_explorer_hears_how_far_it_is(monkeypatch, s
     assert [(m["explorer"], m["end"], m.get("handed_back")) if m["explorer"] == "ended" else m["explorer"]
             for m in said] == steps
     assert said[-1]["end"] == v.report["explore"]["end"]
+
+
+TO_M3 = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+
+
+def _told(monkeypatch, script, **kw):
+    """The handover run and what its explorer said last."""
+    r, w = os.pipe()
+    try:
+        _room, v = _handoff(monkeypatch, script, status_fd=w, **kw)
+    finally:
+        os.close(w)
+        with os.fdopen(r) as f:
+            said = [json.loads(x) for x in f]
+    return v, said[-1]
+
+
+def test_a_stop_during_a_leg_ends_it_and_the_truck_is_handed_back(monkeypatch):
+    # after a STOP the arbiter refuses PAUSED (stopped_locked): the lease alone says who has the truck
+    v, last = _told(monkeypatch, [*TO_M3, (18.0, "stop", "moving")])
+    rep = v.report["explore"]
+    assert rep["legs"][-1]["end"] == "left_teleop" and rep["paused"]["reason"] == "stopped_locked"
+    assert last == {"explorer": "ended", "end": "drive:left_teleop", "handed_back": True}
+    assert v.released and v.released[-1] - v.stopped_at < 2.0
+
+
+def test_a_lost_lease_is_not_the_explorers_to_give_back(monkeypatch):
+    v, last = _told(monkeypatch, [*TO_M3, (18.0, "expire")])
+    assert v.report["explore"]["lease_release"]["reason"] == "no_lease" and last["handed_back"] is True
+
+
+@pytest.mark.parametrize("nth", [1, 3])
+def test_a_stop_while_it_decides_gives_the_truck_back_at_once(monkeypatch, nth):
+    """The truck stands and the explorer plans: a STOP then ended only 20 s after the plan came back, as a TELEOP not
+    entered, the lease kept all that time."""
+    seen = []
+
+    class Stops(InlineApart):
+        def decide(self, ex, *args):
+            answer = super().decide(ex, *args)
+            seen.append(answer.kind)
+            if len(seen) == nth:
+                vehicle[0].stop()
+                vehicle[0]._publish()  # noqa: SLF001
+            return answer
+
+    vehicle = []
+
+    class Kept(HandoffVehicle):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            vehicle.append(self)
+
+    monkeypatch.setattr(decide_apart, "DecideApart", Stops)
+    monkeypatch.setattr(sys.modules[__name__], "HandoffVehicle", Kept)
+    v, last = _told(monkeypatch, TO_M3)
+    assert len(seen) == nth and last["end"] == "left_teleop" and last["handed_back"] is True
+    assert v.released[-1] - v.stopped_at < 2.0
+
+
+@pytest.mark.parametrize("pose", ["match", "odom"])
+def test_a_stop_while_it_looks_gives_the_truck_back(monkeypatch, pose):
+    v, last = _told(monkeypatch, [*TO_M3, (10.6, "stop")], explore_pose=pose)
+    assert not v.report["explore"]["legs"] and last["end"] == "left_teleop" and last["handed_back"] is True
+    assert v.released[-1] - v.stopped_at < 5.0
+
+
+@pytest.mark.parametrize("at", [10.6, 18.0])
+def test_a_connection_gone_is_said_as_one(monkeypatch, at):
+    v, last = _told(monkeypatch, [*TO_M3, (at, "close")])
+    assert last["end"].removeprefix("drive:") == "closed" and last["handed_back"] is False
+    assert v.report["explore"]["end"] == last["end"]
 
 
 def test_the_real_survey_is_never_explored_without_the_handover(monkeypatch):

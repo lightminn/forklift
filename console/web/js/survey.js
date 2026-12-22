@@ -22,7 +22,7 @@ const STATE_TEXT = {
 const EXPLORE_END_KO = {
   aborted: "더 갈 길을 찾지 못함", return_failed: "시작 T 로 돌아오는 길을 찾지 못함",
   no_scans: "멈춰 선 자리에서 쓸 수 있는 스캔이 없음", match_lost: "라이다로 위치를 맞추지 못함",
-  t_reference_unmatched: "시작 T 에서 본 모습과 지금 자리가 맞지 않음", left_teleop: "조종이 끊김(STOP 또는 조종권 회수)",
+  t_reference_unmatched: "시작 T 에서 본 모습과 지금 자리가 맞지 않음", left_teleop: "조종이 끊김(STOP·정지 또는 조종권 회수)",
   odometry_restart: "바퀴로 잰 위치가 끊김", no_odometry_pose: "바퀴로 잰 위치가 없음", teleop_refused: "수동 조종으로 들어가지 못함",
   state_stale: "차 상태가 오지 않음", teleop_not_entered: "수동 조종으로 들어가지 못함",
   no_start_pose: "[조사 시작] 뒤 2 초 동안 멈춘 위치를 재지 못함", odometry_restart_at_start: "시작 위치를 재는 동안 바퀴 위치가 끊김",
