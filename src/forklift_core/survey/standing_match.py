@@ -360,12 +360,12 @@ class StandingMatcher:
             if lim_rad >= 2 * cfg.starts_rad:
                 edges += [(0.0, 0.0, lim_rad), (0.0, 0.0, -lim_rad)]
             starts = [(believed[0] + dx, believed[1] + dy, believed[2] + dth) for dx, dy, dth in edges]
-            # nothing about ``also`` was matched yet: from it, the starts by it and half way to the bound too
-            for q in places[1:]:
-                near_ = [(0.0, 0.0, 0.0), *((s * cfg.starts_m, 0.0, 0.0) for s in (-1.0, 1.0)),
-                         *((0.0, s * cfg.starts_m, 0.0) for s in (-1.0, 1.0))]
-                half = [(dx / 2, dy / 2, 0.0) for dx, dy, dth in edges if not dth]
-                starts += [(q[0] + dx, q[1] + dy, q[2] + dth) for dx, dy, dth in (*near_, *half, *edges)]
+            # nothing about ``also`` was matched yet, and it may be off along and turned at once (Codex #1094 r2 P1): from
+            # it, half way to the bound and at the bound, each at five headings
+            ring = [(0.0, 0.0), *((f * lim_m * math.cos(k * math.pi / 4), f * lim_m * math.sin(k * math.pi / 4))
+                                  for f in (0.5, 1.0) for k in range(8))]
+            starts += [(q[0] + dx, q[1] + dy, q[2] + f * lim_rad)
+                       for q in places[1:] for dx, dy in ring for f in (0.0, -0.5, 0.5, -1.0, 1.0)]
             for start in starts:
                 o = solve(start)
                 if (o.accepted or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
