@@ -483,17 +483,18 @@ def test_a_motor_that_backs_away_between_drives_and_waits_is_stopped_the_second_
     w.state(w.write("hold", 0.0), 0.0)
     for q in (0.04, 0.08, 0.12):
         assert w.state(w.write("drive", q), q) is None
-    q, ask, waits = 0.12, 0.12, 0
-    for k in range(60):
-        read, q = q, q - 0.01
-        if k % (drives + 2) < drives:
-            ask += 0.02
-            seq = w.write("drive", ask)
-        else:
-            waits += k % (drives + 2) == drives
-            seq = w.write("hold", read)
-        if w.state(seq, q) == "steer":
-            break
-    else:
-        raise AssertionError("never stopped")
-    assert waits <= 2 and q > 0.0, (waits, q)
+    ask = 0.12
+    for k in range(drives):  # backing 0.03 under them
+        ask += 0.02
+        assert w.state(w.write("drive", ask), 0.12 - 0.03 * (k + 1) / drives) is None
+    assert w.loop._axis is None and w.loop._stand is not None  # noqa: SLF001
+    first = w.write("hold", 0.09)
+    assert w.state(first, 0.09) is None and w.state(first, 0.075) is None
+    for _ in range(3):
+        ask += 0.02
+        assert w.state(w.write("drive", ask), 0.075) is None
+    assert w.loop._axis is None  # noqa: SLF001
+    for k in range(drives):  # and again
+        ask += 0.02
+        assert w.state(w.write("drive", ask), 0.075 - 0.015 * (k + 1) / drives) is None
+    assert w.state(w.write("hold", 0.06), 0.06) == "steer"
