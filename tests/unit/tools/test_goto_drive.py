@@ -202,8 +202,9 @@ def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal()
     assert gd.backing_refused_unseen([ev("permit_blocked", 1, "occupied"), ev("stalled", -1, "unknown")])
     assert not gd.backing_refused_unseen([ev("stalled", -1, "occupied")]) and not gd.backing_refused_unseen([])
     assert not gd.backing_refused_unseen([ev("permit_blocked", -1, "unknown")])  # no stall: nothing
-    from forklift_core.planning.hybrid_astar import PlannerConfig
     import dataclasses
+
+    from forklift_core.planning.hybrid_astar import PlannerConfig
 
     cfg = dataclasses.replace(PlannerConfig(), reverse_penalty=gd.REVERSE_AVOID_PENALTY)
     assert cfg.reverse_penalty == gd.REVERSE_AVOID_PENALTY > PlannerConfig().reverse_penalty

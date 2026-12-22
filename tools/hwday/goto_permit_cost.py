@@ -10,9 +10,10 @@ where ``config/real/lidar.yaml`` puts it with the front half round in view, and 
 ``off``: the fallback disabled and the whole surroundings seen, so its arcs are walked as far. Each line is the time of
 one cycle's substitution and answers together. The layer's own refresh runs in its worker and is not in it.
 
-The last line says OVER when ``on`` takes more than one 20 ms cycle at its 99th percentile (an estimate of what is too
-much, on the short side: the loop stops the truck at three 40 ms gaps in a second). Then set ``enabled: false`` in
-``config/real/goto_permit_fallback.yaml`` and start the console again: the goto goes on, stopping short of some spots.
+The loop stops the truck (``loop_slow``) at three cycles over 40 ms within a second. The last line says OVER when the
+third longest ``on`` cycle of any second passes 25 ms: the other 15 ms are an estimate for the rest of the loop, not
+measured here. Then set ``enabled: false`` in ``config/real/goto_permit_fallback.yaml`` and start the console again:
+the goto goes on, stopping short of some spots.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 for p in (REPO / "tools" / "hwday", REPO / "tools", REPO / "src"):
     sys.path.insert(0, str(p))
 
-CYCLE_MS = 20.0
+BUDGET_MS, SECOND = 25.0, 50  # a second is 50 cycles
 SPEED = 0.13
 ARCS = {"narrow": [-0.05, 0.0, 0.05], "wide": [round(-0.45 + 0.05 * k, 2) for k in range(11)]}
 
@@ -40,7 +41,13 @@ def run(kind: str, cycles: int) -> dict:
     import permit_install_bench as room
 
     from forklift_core.live import real_teleop as rt
-    from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, RejectReason, StateFlag
+    from forklift_core.mcu_link.messages import (
+        FaultFlag,
+        McuState,
+        Mode,
+        RejectReason,
+        StateFlag,
+    )
     from forklift_core.plant.bringup import Sample
     from forklift_core.plant.real_vehicle import load_real_vehicle
     from forklift_core.sensors import scan_feed as sf
@@ -109,7 +116,8 @@ def run(kind: str, cycles: int) -> dict:
             limits.append(min(a[0] for a in answers))
             free.append((permit.fallback_view() or {}).get("free", 0))
         out[name] = {"arcs": len(curvs), "p50": float(np.percentile(ms, 50)), "p99": float(np.percentile(ms, 99)),
-                     "max": max(ms), "free": int(np.median(free)), "open": float(np.mean(np.array(limits) > 0.0))}
+                     "max": max(ms), "third": max(sorted(ms[k:k + SECOND])[-3] for k in range(max(1, len(ms) - SECOND))),
+                     "free": int(np.median(free)), "open": float(np.mean(np.array(limits) > 0.0))}
     return out
 
 
@@ -127,8 +135,9 @@ def main(argv=None) -> int:
             print(f"{kind:3s} {name:6s} arcs {r['arcs']:2d}  p50 {r['p50']:6.2f} ms  p99 {r['p99']:6.2f}  max "
                   f"{r['max']:6.2f}  survey cells {r['free']:3d}  let go {100 * r['open']:.0f} %")
             if kind == "on":
-                worst = max(worst, r["p99"])
-    print(f"GOTO_PERMIT_COST {'OVER' if worst > CYCLE_MS else 'OK'} on p99 {worst:.1f} ms of a {CYCLE_MS:.0f} ms cycle")
+                worst = max(worst, r["third"])
+    print(f"GOTO_PERMIT_COST {'OVER' if worst > BUDGET_MS else 'OK'}: third longest cycle of the worst second "
+          f"{worst:.1f} ms, limit {BUDGET_MS:.0f}")
     return 0
 
 

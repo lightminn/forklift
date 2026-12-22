@@ -33,8 +33,15 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
-from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
-from test_teleop_bridge import bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+from test_bringup_tool import (
+    mcu_model,  # noqa: E402,F401 -- the module-scoped model build
+)
+from test_teleop_bridge import (  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
+    bscan_t,
+    cli_loop,
+    run,
+    tb,
+)
 
 sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
 import drive_map_fixture as fx  # noqa: E402

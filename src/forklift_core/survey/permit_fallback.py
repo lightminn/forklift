@@ -128,6 +128,17 @@ def _wholly_inside(snapshot, cells, pose, shape) -> np.ndarray:
     return inside
 
 
+def _sums(dmap) -> tuple:
+    """(walls, unknown): (h + 1, w + 1) running sums of the survey map's cells, kept with the map."""
+    kept = getattr(dmap, "_fallback_sums", None)
+    if kept is None:
+        d = np.asarray(dmap.data)
+        kept = tuple(np.pad(np.cumsum(np.cumsum(k, axis=0, dtype=np.int32), axis=1), ((1, 0), (1, 0)))
+                     for k in (d >= OCCUPIED_MIN, d < 0))
+        object.__setattr__(dmap, "_fallback_sums", kept)  # a frozen dataclass: its data does not change
+    return kept
+
+
 def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_layer, *, free_ok: bool,
                path_m: float, seen_occupied=None, lost: tuple = (0.0, 0.0)) -> Substitution:
     """The snapshot with the band's UNKNOWN cells given the survey's value (module doc). ``pose``: the rear axle in
@@ -183,20 +194,22 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
                 near |= ~ok  # past the memory's window: not known, so not freed
     else:
         near = np.zeros(len(cells), dtype=bool)
+    # how many walls and unknowns each window holds, from the map's running sums (a loop over the cells took 2-4 ms)
+    walls, unknown = _sums(dmap)
+    a0, a1 = np.clip(r0, 0, h), np.clip(r1 + 1, 0, h)
+    b0, b1 = np.clip(c0, 0, w), np.clip(c1 + 1, 0, w)
+    a1, b1 = np.maximum(a0, a1), np.maximum(b0, b1)
+
+    def count(t):
+        return t[a1, b1] - t[a0, b1] - t[a1, b0] + t[a0, b0]
+
+    occupied = count(walls) > 0
+    known_free = ~occupied & ((a1 - a0) * (b1 - b0) > 0) & (count(unknown) == 0)  # else survey unknown: stays UNKNOWN
+    may = in_map & in_zone & ~near & (m <= cfg.margin_max_m) & bool(free_ok and path_m <= cfg.path_max_m)
     new_state = np.full(len(cells), UNKNOWN, dtype=np.uint8)
-    refused = 0
-    for k in range(len(cells)):
-        win = d[max(r0[k], 0):min(r1[k], h - 1) + 1, max(c0[k], 0):min(c1[k], w - 1) + 1]
-        if win.size and (win >= OCCUPIED_MIN).any():
-            new_state[k] = OCCUPIED
-            continue
-        if not win.size or (win < 0).any():
-            continue  # survey unknown (or nothing of the map): stays UNKNOWN
-        if not (free_ok and in_map[k] and in_zone[k] and not near[k] and m[k] <= cfg.margin_max_m
-                and path_m <= cfg.path_max_m):
-            refused += 1
-            continue
-        new_state[k] = FREE
+    new_state[occupied] = OCCUPIED
+    new_state[known_free & may] = FREE
+    refused = int((known_free & ~may).sum())
     changed = new_state != UNKNOWN
     if not changed.any():
         return Substitution(snapshot, 0, 0, refused)

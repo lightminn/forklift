@@ -59,8 +59,11 @@ Only while the goto client holds the lease, checked at the permit call itself (t
      Only an ack within 10 s counts. A busy bridge or no answer is asked again until then, standing; `invalid` or a
      lost lease ends it at once. Without an ack the goal ends `failed` / `fix_not_sent`.
    - `ambiguous`: the start look holds at another place of the map too (implementation round 2 P1-1). The client
-     keeps every such place and matches each again at every later look, until one is left. Until then FREE is off and
-     the page says so. The truck still drives on the first place; choosing one on the map is a follow-up PR.
+     keeps every such place and matches each again at every later look, until one is left. A place the scans fit but
+     the matcher refused for how far or how surely (`bound`, `not_unique`, `ambiguous`) counts too (round 3 P1-2).
+     Until one is left FREE is off, the page says so, and no arrival is said: a goal reached ends `failed` /
+     `place_ambiguous`. The truck still drives on the first place; choosing one on the map is a follow-up PR, and no
+     goto runs on the real truck before it (lead 2026-12-22).
    - A refused look sends a fix with status `refused` and no `corr`, which turns the FREE fallback off until the next
      accepted look.
    - The bridge keeps only the lease holder's latest fix. FREE needs all of:
@@ -214,10 +217,9 @@ Found beside them: the bundle's key held an `id()` that a later snapshot could r
 taken before a coast but answered after it cleared the coast (now judged by the look's own stamp). The `released`
 check asks the permit a second time, so it runs in the HIL only.
 
-**Cost, on against off.** The substitution takes about 1.3 ms a cycle on the laptop. One permit question a
-direction, over 500 cycles with the bridge's own numba kernels (p50 / p99 ms, forward): on 0.4 / 4.6; off and blind
-0.3 / 2.9, where the walk ends at the first unknown cell; off with the whole surroundings seen 0.3 / 3.7. So on costs
-what any permitted arc costs. Not measured on the Jetson.
+**Cost, on against off** (`tools/hwday/goto_permit_cost.py`, laptop, numba, the memory full; one cycle's substitution
+and both directions' answers, p50 / p99 ms): COST_TABLE Not measured on the Jetson, which is slower: the same command is
+in the truck-day order sheet, before the first goto, with `enabled: false` as the way out if it says OVER.
 
 **Round 2** (Codex, 2 P1 + 5 P2), all taken:
 
@@ -247,6 +249,43 @@ Both collision cases are tests that fail on the code before the fix (145037ae8, 
 pass after: `test_what_was_seen_behind_before_the_goto_took_the_truck_is_not_freed` (before: 0.085 m/s allowed over the
 cell), `test_a_look_that_holds_at_two_places_frees_nothing_until_one_is_left` and, on the client's side,
 `test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left`.
+
+**Round 3** (Codex on 7fc681995, 3 P1 + 3 P2):
+
+| finding | change |
+|---|---|
+| P1-1 counts lost on one wheel for 80 ms turned the frame 0.7 deg, and FREE stayed on | the distance a wheel may have rolled uncounted adds to `m0`, and over the track to `theta0`, until the next look; a start from rest adds nothing |
+| P1-2 the true place, 0.04 deg past the matcher's bound, was dropped and the wrong one stood alone | a place the scans fit stays a rival whatever the bound says |
+| P1-3 5 m of driving forgets a mark although the truck came back to the same spot | open: the lead's decision |
+| P2-1 an arrival was said while two places held | `failed` / `place_ambiguous` |
+| P2-2 `at_goal` legs reset the fail count: no end | `GOAL_STANDS_MAX` = 3 stands the look denies end the goal, `failed` / `goal_missed` |
+| P2-3 a pass 9.5-10 cm aside was missed | the nearest point is kept once inside 0.10 m, and going away ends the leg past it too |
+
+The lead's question on the stand at the nearest point is answered by
+`test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from` (0.25 m short at the look: driven on, two
+starts, arrived) and `test_stands_at_the_goal_that_every_look_denies_end_the_goal` (three stands, then the reason).
+
+**The HIL saw more than the truck does.** Up to 7fc681995 its LiDAR stood where the bridge tests' stand-in does and
+looked all round, so the runs above tried the fallback on less than the truck needs. It now stands where
+`config/real/lidar.yaml` puts it and sees the front half round only. With that all three cases failed on the laptop
+(`stalled`, no `loop_slow`, no cycle over 40 ms): behind the body nothing is seen past the band, a reverse arc runs out
+of known cells at 0.10 m, and its limit falls to 0.019 m/s, too little to start. Standing, the permit is asked both
+ways, so the forward start is held too. The limits over 0.39 m of driving past a look, both bounds alike, cap 0.22 or
+0.30 alike (lowest / median m/s):
+
+| `band_m` | reverse, 3 arcs | reverse, 11 arcs | forward, 11 arcs |
+|---|---|---|---|
+| 0.10 | 0.054 / 0.085 | 0.019 / 0.054 | 0.054 / 0.085 |
+| 0.15 | 0.114 / 0.155 | 0.085 / 0.114 | 0.054 / 0.085 |
+| 0.20 | 0.155 / 0.155 | 0.141 / 0.155 | 0.054 / 0.085 |
+| 0.30, 0.40 | 0.155 / 0.155 | 0.155 / 0.155 | 0.054 / 0.085 |
+
+**A `loop_slow` stop, once, cause not established** (laptop, 2026-12-22: three gaps over 40 ms, longest 48.1 ms). The
+check behind `released` cost 3 ms a cycle then and was moved out of the cycle; no stop came since, which does not show
+that it was the cause.
+
+**What the tests do not do**: the test that a mark is forgotten after 5 m raises the driven distance only; the truck
+does not really drive that far in it.
 
 **The memory's cost does not grow as it fills** (laptop, p50 / p99 ms): adding a snapshot 0.36 / 0.43 empty and
 0.36 / 0.39 with 248,000 marks after 2,000 scans over 40 m; reading its window 0.055 / 0.07 both. It is a fixed array;
