@@ -30,6 +30,7 @@ from test_goto_drive_hil import (  # noqa: F401
     run,
 )
 from test_pallet_go_map_hil import (
+    ROOM,
     Eye,
     before,
     cleared,
@@ -60,7 +61,7 @@ ROUNDS = {
 }
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
@@ -101,7 +102,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         return p
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(hil, "BLOCKS", cleared(face, mark, goes))
+        mp.setattr(hil, "BLOCKS", cleared(face, mark, goes, room=room))
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
             a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
@@ -277,6 +278,31 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     assert a["page"]["code"] == 1 and ev["done"][-1] == "carry" and ev["tries"][-1][2] == 1, ev
     assert ev["tries"][-2][0] == "carry" and back > -0.02, (ev, back)  # one try only
     assert "사람이 봅니다" in a["page"]["out"] and ev["touched"] is None, ev
+
+
+@pytest.mark.slow
+def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goes_on(run, tmp_path):  # noqa: F811
+    """The map alone cannot say which way round the truck stands: nothing drives until a person has picked it."""
+    picked = []
+
+    def then(k):
+        async def go():
+            p = await page(k.port, "person")
+            while k.p.poll() is None:
+                at = ((p.state.get("goto") or {}).get("localize") or {}).get("candidates") or ()
+                if at:
+                    x, y, w = k.truth.now()
+                    best = min(at, key=lambda c: math.hypot(c[0] - x, c[1] - y) + abs(math.remainder(c[2] - w, 2 * math.pi)))
+                    r = await p.request("goto_place", place_id=f"person-{len(picked)}", pose=list(best), choose=True)
+                    picked.append((len(at), [round(best[0] - x, 3), round(best[1] - y, 3)], r.get("t"), r.get("reason"), len(stages(k))))
+                    await asyncio.sleep(2.0)
+                await asyncio.sleep(0.2)
+            await p.ws.close()
+        asyncio.run(go())
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
+    print("PICKED", picked, flush=True)
+    assert any(t == "ack" and done >= 3 for *_, t, _why, done in picked), picked  # before the carry
+    judge(a, cam, ev)
 
 
 def press_stop(k, when, *, clear_s=None):

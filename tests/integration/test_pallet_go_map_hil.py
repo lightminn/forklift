@@ -77,11 +77,16 @@ def off(face, ahead, aside, deg):
     return on(face, (ahead, aside, math.radians(deg)))
 
 
-def cleared(*faces):
+# goto's room and three blocks by its walls: with those before the pallet cleared it was the same turned round, and the look at
+# the whole map asked a person which of the two places it was (tests/integration/test_pallet_round_hil.py has that one too)
+ROOM = [*hil.BLOCKS, *hil.FAR_BLOCKS[2:], (-6.0, -5.2, 0.8, 2.8)]
+
+
+def cleared(*faces, room=ROOM):
     """The room's blocks less those on the floor before one of ``faces``: the person cleared it, as the script asks. The
     align itself knows nothing of the map."""
     out = []
-    for block in hil.BLOCKS:
+    for block in room:
         grid = np.stack(np.meshgrid(np.linspace(*block[:2], 9), np.linspace(*block[2:], 9)), -1).reshape(-1, 2)
         own = [seen_from(f, (*q, 0.0)) for f in faces for q in grid]
         if not any(FLOOR[0] <= x <= FLOOR[1] and FLOOR[2] <= y <= FLOOR[3] for x, y, _ in own):
@@ -835,5 +840,5 @@ def test_the_eye_reads_what_stands_there(tmp_path):
 
 
 def test_only_what_stands_on_the_floor_before_the_pallet_is_cleared():
-    assert cleared(FACE) == hil.BLOCKS[1:]
-    assert cleared((30.0, 30.0, 0.0)) == hil.BLOCKS
+    assert cleared(FACE) == ROOM[1:]
+    assert cleared((30.0, 30.0, 0.0)) == ROOM
