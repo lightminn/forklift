@@ -517,6 +517,7 @@ class RealLoop:
         # instant, absolute deadline) and this tick's choice of a closed pose read
         self._stale_wait: dict | None = None
         self._stale_read = False
+        self._steer_wanted: float | None = None  # this tick's path curvature, once the tracker gave it
         self._processed_rx_ns: int | None = None  # the receipt bound of the newest processed reply passed this epoch
         self._stale_tick_ns: int | None = None  # the tick a wait ended in: that tick's collection still sees it open
         self._restored_open = False  # a field recovery restored from an open record of an earlier claim
@@ -4518,16 +4519,21 @@ class RealLoop:
 
     def steer_reach(self) -> tuple:
         """The motor angles the permit's stop arc must cover with the measured play table: where it was read (NaN when it
-        was not), where every DRIVE that may still act sends it, and what this tick may turn it from the last one
-        written -- the permit is asked before the steering is slewed (2b, Codex r1-r2)."""
+        was not), where every DRIVE that may still act sends it, and what this tick turns it to from the last one
+        written: the permit is asked before the steering is slewed, but the path's request already says to where (either
+        way without one; 2b, Codex r1-r3)."""
         s, now = self.host.state, int(self.clock())
         read = s is not None and not int(s.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID)
         q = float(s.steering_rad) if read else math.nan
         last = q if self.steering_command is None else float(self.steering_command[0])
         step, most = self.kin.steering_rate_rad_s * TICK_S, max(self.kin.play.q_max, abs(last))
+        low, high = max(last - step, -most), min(last + step, most)
+        wheels = None if self._steer_wanted is None else self.kin.steering_targets(self._steer_wanted)
+        if wheels is not None and math.isfinite(q):
+            low = high = min(max(self.kin.play.motor_target(wheels[0], q), low), high)
         return (q, *(float(f.steering[0]) for f in (self.book.confirmed, *self.book.frames)
                      if f is not None and f.steering and int(f.expires_ns) > now),
-                max(last - step, -most), min(last + step, most))
+                last, low, high)
 
     def _measured_steering(self):
         s = self.host.state
@@ -6080,6 +6086,7 @@ class RealLoop:
         self._slam_step(now_ns, t, self.loaded())
         self._hold_extract_grant(t)
         # a lost scan source latches below (the watchdog): the pose it aged is not read open ahead of that
+        self._steer_wanted = None
         self._stale_read = self._stale_wait_read(now_ns, t, stale_out_) or self._start_pose_old(now_ns, t) or (
             self.real_layer is not None and self.real_layer.source_ended)
         if core.slam is not None:
@@ -6614,6 +6621,7 @@ class RealLoop:
             # for the confirmed standstill that sets it -- on wait frames (below), wheels 0 at once, so nothing of the
             # new segment goes out under the old setting (Codex PR-1b r1-r3 P2)
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+        self._steer_wanted = float(curvature)  # ``steer_reach``: what a DRIVE of this tick would steer to
         # the wheels' curvature: through the play compensation's wheel estimate when it is on (PR-1b)
         kappa = float(self.kin.held_wheel_curvature((self._measured_steering() or 0.0,)) or 0.0)
         obstacle_hold = obstacle_zero_ = False

@@ -74,7 +74,7 @@ key. Three places refuse or misread a table today (Codex r2): `real_autonomy` wa
   with and the measured angle's whole range, not fixed at one number. Wider, warned,
   never refused. If narrow places cost too much on the HIL, the width of the cycle's own angle is the next step.
   As built: worked out for each ask -- both branches at the motor's measured angle, at every angle a DRIVE that may still
-  act sent it to, at what this tick may turn (0.02 rad) and between them, each by the table's uncertainty; the history does
+  act sent it to, at what this tick turns it to (0.02 rad at most, toward the path's request) and between them, each by the table's uncertainty; the history does
   not take a branch out, since the floor may push a standing wheel across the play. The widening grows from 0 where the truck stands to its whole at the arc's end,
   and is the stop arc's alone: the path check keeps its outline. At 0.12 m/s it is about 10 mm going straight, 27 to
   32 mm in a right turn (0.15 m/s: 13, 34 to 40), empty; an angle not read counts as any within +-30 deg.
@@ -151,3 +151,5 @@ console's session has the bridge's fix; the core gets its own test and change.
 - r2: that P1 closed; two P2, both taken. The last DRIVE written is not the only one that may still act: every angle of the
   book's (the one the MCU confirmed and those out) counts, and what this tick may still turn, 0.02 rad either way of the
   last one, since the permit is asked before the steering is slewed.
+- 2b r3: no new P1; one P2, taken. The tick's turn counted either way kept a truck standing beside an unknown cell although
+  its straight request turned nothing: it now counts only toward the motor angle the path's request gives.

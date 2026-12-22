@@ -179,7 +179,15 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     assert lay.wheel_band() == play.curvature_band(math.radians(12.5) - step, math.radians(12.5) + step)
     run.loop.book.frames = [Frame(8, None, None, now + 10**9, 0.0, 0.0, (math.radians(-9.0),), 0.0, True)]
     assert lay.wheel_band() == play.curvature_band(math.radians(-9.0), math.radians(12.5) + step)
+    run.loop.book.frames = [Frame(8, None, None, now + 10**9, 0.0, 0.0, (math.radians(-9.0),), 0.0, False)]
+    assert lay.wheel_band()[0] == play.curvature_band(math.radians(-9.0))[0]  # a standing DRIVE turns the motor too
     run.loop.book.frames = []
+    # the path's request known: only that way, and not at all where the wheels already are (Codex 2b r3)
+    run.loop._steer_wanted = 0.3
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(12.5) + step)
+    run.loop._steer_wanted = prep.kin.cfg.steering.curvature(play.wheel(math.radians(12.5)))
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5))
+    run.loop._steer_wanted = None
     run.loop.steering_command = np.array([math.radians(30.0)])  # no new target goes past the cut
     assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(30.0))
     run.loop.host.state.fault_flags = int(FaultFlag.STEER_SENSOR_INVALID)
@@ -208,3 +216,18 @@ def test_a_strong_trucks_scans_are_placed_at_the_operating_speed():
     args = dict(dt=0.01, n=50, steering_rad=est, curvature=strong)
     assert not any(y for _, y in _yaw_oks(est, 0.12, 0.225, 0.3616, **args))
     assert all(y for _, y in _yaw_oks(est, 0.12, 0.225, strong, **args))
+
+
+def test_the_ticks_own_steering_is_inside_what_the_permit_was_asked_with(base_prep):
+    """Real slews from the last angle written, over the motor's range and the path's curvatures: the frame's angle is
+    one of ``steer_reach``'s or between them."""
+    prep = _linked(base_prep)
+    run, _ = _assemble(prep)
+    kin, loop = prep.kin, run.loop
+    for q in np.radians([-28.0, -9.0, -0.7, 2.2, 12.5, 29.5]):
+        for k in (-0.36, -0.1, 0.0, 0.05, 0.36):
+            loop.host = SimpleNamespace(state=SimpleNamespace(steering_rad=float(q), fault_flags=0))
+            loop.steering_command, loop._steer_wanted = np.array([float(q)]), k
+            reach, sent = loop.steer_reach(), np.array([float(q)])
+            kin.slew_steering(sent, np.array([kin.play.motor_target(kin.steering_targets(k)[0], float(q))]), 0.02)
+            assert min(reach) - 1e-12 <= sent[0] <= max(reach) + 1e-12
