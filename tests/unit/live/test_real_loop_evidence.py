@@ -1,6 +1,8 @@
 """Codex 4c impl round 1 (P1-6, P1-14): the stand and the odometry the loop reports -- no stand from samples the
 link stopped delivering, an encoder cut or an MCU reboot breaks the odometry, a reboot asks for a relocalization."""
 
+import pytest
+
 from forklift_core.live import real_autonomy as ra
 from forklift_core.mcu_link.messages import FaultFlag
 
@@ -51,6 +53,23 @@ def test_an_encoder_cut_while_driving_is_the_emergency_branch():
     rec = r.tick()
     assert (rec.branch, rec.reason) == ("emergency", "odometry_break")
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+
+
+@pytest.mark.parametrize("bits, side", [(FaultFlag.ENCODER_STUCK_L, "l"), (FaultFlag.ENCODER_STUCK_R, "r"),
+                                        (FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R, "lr")])
+def test_a_wheel_the_board_saw_not_turning_is_named_in_the_end(bits, side):
+    """Lead 2026-12-23: the end says the wheel did not turn, not that the position broke."""
+    r = Rig(frames=True)
+    r.start()
+    r.submit()
+    for _ in range(4000):
+        if r.tick().permit == ra.DRIVING:
+            break
+    r.mcu.faults = bits
+    rec = r.tick()
+    assert (rec.branch, rec.reason) == ("emergency", f"odometry_break:wheel_stuck_{side}")
+    r.tick(5)
+    assert r.core.commands.end_reason == f"real:odometry_break:wheel_stuck_{side}"
 
 
 def test_an_mcu_reboot_asks_for_a_relocalization_and_drops_the_old_samples():
