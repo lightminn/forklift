@@ -62,6 +62,7 @@ class Client:
         self.hold_of = lambda q: 0.0
         self.first_gen = None  # the very first state's: a STOP after it is never cleared here, --rearm or not
         self.press = None  # a lift press's (begin ns, end ns, seconds)
+        self.cut = None  # why it ended before its time
 
     def put(self, kind, **f):
         self.log.write(json.dumps({"wall_ms": int(time.time() * 1000), "mono_ns": time.monotonic_ns(), "e": kind, **f},
@@ -319,6 +320,10 @@ async def own_stop(c, label):
     await c.arm()
 
 
+class NotBegun(End):
+    """A press the console never showed active: the lift did not move, and it may be pressed again after a release."""
+
+
 async def run_lift(c, st, way, seconds):
     d, key, name = (1, "raise", "올림") if way == "up" else (-1, "lower", "내림")
     view = lambda: (((c.state.get("parts") or {}).get("lift_jog") or {}).get(key) or {})  # noqa: E731
@@ -329,20 +334,21 @@ async def run_lift(c, st, way, seconds):
         await c.neutral(0.1)
     hold = c.hold  # the steering stays where it was at the arming, during the press too
     say(f"승강 {name} {seconds} s 누름 (올림 duty {view().get('duty', '-')})", big=True)
-    t0, began = time.monotonic(), None
+    t0, began, c.cut = time.monotonic(), None, None  # c.cut: what the console showed when the press ended before its time
     try:
         # from the start the console shows, and never longer than that from the first message asking for it
         while time.monotonic() - t0 < seconds + PRESS_LATE_S and (began is None or time.monotonic() - began < seconds):
             c.check()
             if began is None and time.monotonic() - t0 > 1.0:
-                raise End(f"누름이 시작되지 않음: {view().get('why')}")
+                raise NotBegun(f"누름이 시작되지 않음: {view().get('why')}")
             await c.teleop(hold, live=True, lift=d)
             if view().get("active"):
                 if began is None:
                     began = time.monotonic()
                     c.put("press_begin", way=way)
             elif began is not None:
-                say(f"보드나 콘솔이 먼저 끊음 ({time.monotonic() - began:.2f} s): {view().get('why')}")
+                c.cut = view().get("why")
+                say(f"보드나 콘솔이 먼저 끊음 ({time.monotonic() - began:.2f} s): {c.cut}")
                 break
             await asyncio.sleep(0.02)
     finally:
@@ -350,7 +356,7 @@ async def run_lift(c, st, way, seconds):
             await c.teleop(hold, live=False)
         c.press = None if began is None else (int(began * 1e9), time.monotonic_ns(), time.monotonic() - began)
     if began is None:
-        raise End(f"누름이 시작되지 않음: {view().get('why')}")
+        raise NotBegun(f"누름이 시작되지 않음: {view().get('why')}")
     held = time.monotonic() - began
     c.put("press_end", way=way, held_s=held)
     say(f"놓음: {held:.2f} s 누름", big=True)
@@ -395,6 +401,33 @@ def press_rows(rec, from_ns, to_ns):
                 if from_ns <= m["host_ns"] <= to_ns:
                     rows.append(m)
     return rows
+
+
+def press_cut(rec, since_ns, way="up"):
+    """(what the bridge itself wrote as the reason at the cycle that ended the press made since then, s the board drove
+    the lift in it), from the record's last 6 MB (about 30 s). None: the record does not say both -- not every one of
+    the board's numbered states (one per 10 ms) from before the press to after its end is there."""
+    rows, cycles, d = [], [], 1 if way == "up" else -1
+    with open(rec, "rb") as f:
+        f.seek(max(0, rec.stat().st_size - 6_000_000))
+        for raw in f:
+            if b'"t": "state"' in raw or b'"lower_why"' in raw:
+                try:
+                    m = json.loads(raw)
+                except ValueError:
+                    continue  # the first, cut line or the one being written
+                (rows if m.get("t") == "state" else cycles).append(m)
+    rows = [m for m in rows if m["host_ns"] >= since_ns - 100_000_000]
+    cycles = [m["lift"] for m in cycles if m["now_ns"] >= since_ns]
+    on = [m["mode"] in ("raise", "lower") for m in cycles]  # the motor's way: this truck's goes up on "lower"
+    first = next((i for i, m in enumerate(cycles) if on[i] and m["dir"] == d), None)
+    after = None if first is None else next((m for m, o in zip(cycles[first:], on[first:], strict=True) if not o), None)
+    if after is None or not rows or rows[0]["host_ns"] > since_ns or rows[-1]["duty_e4"][3] or any(
+            m["boot_id"] != o["boot_id"] or (m["state_slot"] - o["state_slot"]) % 65536 != 1
+            for o, m in zip(rows, rows[1:], strict=False)):
+        return None
+    drove = sum((m["mcu_time_us"] - o["mcu_time_us"]) % 2**32 for o, m in zip(rows, rows[1:], strict=False) if o["duty_e4"][3])
+    return after["lower_why"], drove / 1e6
 
 
 def press_report(a, began_ns, ended_ns, held_s):

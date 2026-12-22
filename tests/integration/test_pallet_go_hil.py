@@ -1,5 +1,5 @@
 """tools/hwday/pallet_go.py on the real console bridge and the model MCU with the measured loose steering link: from 1.5 m
-before the pallet, off to the side and turned, to the forks in it. The camera is a stand-in that answers each look with where
+before the pallet, off to the side and turned, to the forks in it and up. The camera is a stand-in that answers each look with where
 the truck truly is (its wheels' counts carried from the start), roughly from afar, as pallet_look.py does."""
 
 import asyncio
@@ -38,12 +38,13 @@ class Camera:
         self.pa, self.shape, self.looks, self.page = pa, pa.Shape(), looks, page
         self.pose, self.last, self.track = start, None, float(car.track_m)
         self.k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
-        self.rear_x, self.asked, self.worst = -pl.setup(REPO)["rear_x"], [], None
+        self.rear_x, self.asked, self.worst, self.deepest = -pl.setup(REPO)["rear_x"], [], None, 0.0
 
     def follow(self):
         now = [w["count"] for w in self.page.state["parts"]["mt"]["wheels"]]
         if self.last is not None and now != self.last:
             self.pose = self.pa.carried(self.pose, *((n - o) * k for n, o, k in zip(now, self.last, self.k, strict=True)), self.track)
+            self.deepest = max(self.deepest, -self.shape.tip(self.pose))
             room = self.shape.room(self.pose)
             if room is not None and abs(self.pose[1]) < 0.3:
                 self.worst = room if self.worst is None else min(self.worst, room)
@@ -73,8 +74,21 @@ class Camera:
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.parametrize("start", [(1.50, 0.12, 6.0)], ids=["left"])
-def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start):  # noqa: F811
+def lifted_6cm(record):
+    """What the board itself drove the lift with: one way, up by the file's sign, for 6 cm's time in all, and then off."""
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    rows = [json.loads(x) for x in record.read_text().splitlines() if '"t": "state"' in x]
+    lift = [(r["host_ns"] / 1e9, r["duty_e4"][3]) for r in rows]
+    t = load_lift_timed(REPO / "config/real/lift_timed.yaml")
+    assert all((duty < 0) is t.reverse for _, duty in lift if duty) and rows[-1]["duty_e4"][3] == 0
+    # in pieces where the bridge's late state cut the press: what it drove in all
+    on = sum(b - a for (a, x), (b, y) in zip(lift[:-1], lift[1:], strict=True) if x and y)
+    assert on == pytest.approx(t.floor_delay_s + 0.06 / t.up_mps, abs=0.15)
+
+
+@pytest.mark.parametrize("start, late", [((1.50, 0.12, 6.0), None), ((0.50, 0.0, 0.0), "0.4")], ids=["left", "raise-cut-once"])
+def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late):  # noqa: F811
     from forklift_core.plant import steer_link as sl
 
     lens, y, deg = start
@@ -85,6 +99,8 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     (tmp_path / "mcu").write_text("")
     env = dict(os.environ, HUB_MCU_MODEL=str(mcu_model), HUB_RECORD=str(runs / "teleop.jsonl"),
                FORKLIFT_STATE_DIR=str(tmp_path / "state"), HUB_MODEL_ARGS=f"--steer-link {sl.load(use='loose').model_arg()}")
+    if late is not None:
+        env["HUB_LATE_IN_RAISE"] = late  # the bridge itself ends the first press then: it goes on with the rest
 
     async def go():
         hub = ch.Hub({"teleop": CHILD}, device=str(tmp_path / "mcu"), child_port=free_port(), web_root=None,
@@ -105,7 +121,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
                 cam = Camera(looks, page, (-(lens + 0.959), y, math.radians(deg)))
                 tasks.append(asyncio.create_task(cam.run()))
                 p = await asyncio.create_subprocess_exec(
-                    sys.executable, str(REPO / "tools/hwday/pallet_go.py"), "align", "--port", str(port), "--repo", str(REPO),
+                    sys.executable, str(REPO / "tools/hwday/pallet_go.py"), "align", "--until", "lift", "--port", str(port), "--repo", str(REPO),
                     "--looks", str(looks), "--runs-dir", str(tmp_path / "runs"), "--log-dir", str(tmp_path / "logs"),
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
                 text = (await p.communicate())[0].decode()
@@ -123,4 +139,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     print(text, cam.asked, cam.pose, cam.worst)
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
-    assert cam.worst > 0.0 and cam.asked[0][0] > 1.4 and cam.asked[-1][0] < 0.52
+    assert cam.deepest <= 0.29
+    lifted_6cm(runs / "teleop.jsonl")
+    assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1 and cam.asked[-1][0] < 0.52
+    assert late is None or "남은 시간을 이어 누릅니다" in text

@@ -189,11 +189,13 @@ class TruthFeed:
 
 
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,
-             view: str = "round", friction: str | None = None) -> dict:  # noqa: F811
+             view: str = "round", friction: str | None = None,
+             drive=None) -> dict:  # noqa: F811
     """One run. ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
-    (or ``browser/stop`` appears)."""
+    (or ``browser/stop`` appears). ``drive``: another program in goto_page.py's place, ``drive(port, truth)`` its Popen
+    (tests/integration/test_pallet_go_map_hil.py), with the bridge's record in ``base/runs/one/teleop.jsonl``."""
     import teleop_media
     import teleop_site_map
 
@@ -223,11 +225,17 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     feed.permit = permit
     goto = GotoSession(map_id=map_id, zone=ZONE, child_token=TOKEN)
     stuck = [] if friction is None else ["--steer-friction", friction, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
-    r = run("--steer-link", link.model_arg(), *stuck, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
+    # the truck's board of 2026-12-21 for ``drive``: the lift's sensor invalid, the open-loop press allowed
+    press = [] if drive is None else ["--kth-invalid-at-ms", "H:500", "--lift-open", "0.02:0.02"]
+    r = run("--steer-link", link.model_arg(), *stuck, *press, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
     assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real)
+    if drive is not None:
+        (base / "runs" / "one").mkdir(parents=True)
+        r.b.core.lift_open_board = True
+        record = r.b.record = open(base / "runs" / "one" / "teleop.jsonl", "w", buffering=1)
     permit.fb_asked = []
     let_go = []  # the questions the survey let go in the direction their cycle then drove
     store = MediaStore()
@@ -339,15 +347,18 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                 time.sleep(0.1)
             page_path.write_text(json.dumps({"browser": True}))
         else:
-            page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
-                                     str(page_path), str(goal[0]), str(goal[1]), "none"],
-                                    env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            page = drive(port, truth) if drive is not None else subprocess.Popen(
+                [sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port), str(page_path),
+                 str(goal[0]), str(goal[1]), "none"], env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
                 page_out, _ = page.communicate(timeout=600.0)
             except subprocess.TimeoutExpired:
                 page.kill()
                 page_out, _ = page.communicate()
+            if drive is not None:
+                time.sleep(1.0)
+                page_path.write_text(json.dumps({"code": page.returncode, "out": page_out.decode()}))
         final_truth = truth.now()
     finally:
         if gc_seen in gc.callbacks:
@@ -370,6 +381,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             cycler.join(timeout=5.0)
         server.stop()
         media.stop()
+        if drive is not None:
+            r.b.record = None
+            record.close()
     assert page_path.is_file(), page_out[-3000:]
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
