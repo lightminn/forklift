@@ -44,6 +44,7 @@ SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned fr
 GOTO_S = 900.0
 ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
 # the truck's own front is still 5.6 cm off the face
+ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
 PRESS_S, IN_M = 2.5, 0.04  # one press of the lift at most; the forks this near their depth before they go up
 
 
@@ -437,11 +438,29 @@ def lift_driven(a, since_ns, until_ns):
     return False if whole else None
 
 
+def on_forks(a, pose=None, *, clear=False):
+    """Where the pallet's face stands to the truck that has its forks in it (the last pose in its frame), kept for the way out
+    of it: written with ``pose``, taken away with ``clear``, read otherwise -- None: nothing says, or not of the last hours."""
+    kept = a.looks / "on_forks.json"
+    if clear:
+        kept.unlink(missing_ok=True)
+    elif pose is not None:
+        kept.write_text(json.dumps({"at": time.time(), "pose": list(pose)}))
+    else:
+        try:
+            m = json.loads(kept.read_text())
+            return tuple(map(float, m["pose"])) if time.time() - m["at"] < ON_FORKS_S else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+
 async def raise_forks(c, st, a, go):
     """D9: by drive time, off the floor, only with the forks as deep as they were to go."""
     deep = -go.shape.tip(go.pose)
     if deep < go.shape.insert - IN_M:
         raise End(f"포크가 {deep * 100:.1f} cm 만 들어가 있어 들지 않음")
+    if deep > go.shape.depth:
+        raise End(f"포크 끝이 팔레트 뒤로 {(deep - go.shape.depth) * 100:.1f} cm 나와 있어 들지 않음 — 뒤에 무엇이 있는지 보세요")
     t, rise = lift_table(a), a.lift_cm / 100.0
     left = t.floor_delay_s + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
     c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
@@ -491,7 +510,10 @@ async def run(c, st, a):
     say(f"{plan(a)[0]}. 앞면에서 앞으로 {FLOOR[0]} m · 좌우 {FLOOR[1]} m 를 비우고, 포크가 바닥까지 내려가 있어야 합니다. 라이다는 낮은 물건을 못 봅니다")
     try:
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
+        on_forks(a, clear=True)
         end = await go.run()
+        if end == "in":
+            on_forks(a, go.pose)
     finally:
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
     c.put("result", end=end, pose=go.pose, said=go.loop.said, drives=go.loop.drives, outs=go.loop.outs)

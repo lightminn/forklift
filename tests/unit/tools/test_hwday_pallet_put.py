@@ -213,6 +213,17 @@ def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):
     assert len(lift.presses) == 1 and lift.h > 0.03
 
 
+@pytest.mark.parametrize("floor, stuck", [(0.0, False), (0.030, True), (0.022, True)])
+def test_forks_held_with_the_pallet_still_up_are_not_backed_out(tmp_path, monkeypatch, floor, stuck):
+    """Codex 2026-12-22: the count runs on for the 0.15 s it takes to tell a held motor, by then 1 cm under where it stands."""
+    lift = Lift(tmp_path, floor=floor)
+    if stuck:
+        with pytest.raises(pp.End, match="위에서 걸린"):
+            lowered(monkeypatch, lift)
+    else:
+        lowered(monkeypatch, lift)
+
+
 def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):
     from forklift_core.plant.lift_timed import load_lift_timed
 
@@ -249,6 +260,9 @@ def rig(tmp_path, monkeypatch):
         r.go, r.watch, x = self, watch or r.watch, self.pose[0]
         r.began = r.began or self.pose
         assert way == -1 and cmd == r.cmd
+        if getattr(r, "stop", False):
+            self.pose = (x - 0.10, *self.pose[1:])
+            raise pp.End("STOP")
         while not arrived(self.pose, 0.0):
             x -= 0.005
             self.pose = (x, 0.0, 0.0)
@@ -269,6 +283,33 @@ def test_down_and_straight_out_until_a_turn_is_clear_of_it(rig):
     sh = rig.go.shape
     inside = lambda y: (sh.insert - sh.axle_tip, y, 0.0)  # noqa: E731
     assert not rig.watch.step(inside(0.018), 0.0) and rig.watch.step(inside(0.022), 0.0)  # drifting aside in the pocket ends it
+
+
+@pytest.mark.parametrize("y, deg", [(0.012, 0.0), (0.030, 0.0), (-0.010, 0.8)])
+def test_the_way_out_begins_where_the_pick_left_the_forks(rig, y, deg):
+    """Codex 2026-12-22: 30 mm aside at the pick, a drift of 18 mm more would have been let into the pallet."""
+    pick = (0.27 - pp.shape(rig.a).axle_tip, y, math.radians(deg))
+    pp.pg.on_forks(rig.a, pick)
+    rig.run()
+    assert rig.began == pytest.approx(pick) and pp.pg.on_forks(rig.a) is None  # out of it: gone
+    sh, on = rig.go.shape, math.copysign(0.001, y)
+    drift = next(i * 0.001 for i in range(60) if rig.watch.step((pick[0], y + i * on, pick[2]), 0.0))
+    left = sh.room((pick[0], y + (drift - 0.001) / 0.001 * on, pick[2]))
+    assert left >= 0.0059 and sh.room(pick) - left <= 0.0205
+
+
+def test_an_old_pick_says_nothing_and_a_stop_on_the_way_out_keeps_where_it_stood(rig):
+    pose = (0.27 - pp.shape(rig.a).axle_tip, 0.012, 0.0)
+    pp.pg.on_forks(rig.a, pose)
+    kept = rig.tmp / "on_forks.json"
+    m = json.loads(kept.read_text())
+    kept.write_text(json.dumps({**m, "at": m["at"] - pp.pg.ON_FORKS_S - 1.0}))
+    assert pp.pg.on_forks(rig.a) is None
+    kept.write_text(json.dumps(m))
+    rig.stop = True
+    with pytest.raises(pp.End, match="STOP"):
+        rig.run()
+    assert pp.pg.on_forks(rig.a) == pytest.approx((pose[0] - 0.10, 0.012, 0.0))
 
 
 @pytest.mark.parametrize("kind,until,did", [("down", "down", ["straight", "lower"]), ("put", "there", []), ("out", "out", ["straight", "roll", "roll"])])

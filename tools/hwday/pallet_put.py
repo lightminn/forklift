@@ -39,6 +39,8 @@ CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes r
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
+ROOM_ABOVE_M = 0.0125  # above the blades in the bundled pallet's openings: held further above the floor than this, the pallet may
+# still be up on something, or on the blades
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
 
@@ -139,6 +141,7 @@ class Floor:
         self.est = lt.LiftTimedEstimator(table, duty_sign=duty_sign)
         self.est.set_height(height_m)
         self.landed, self.blind, self.last, self.since, self.at = False, False, None, None, 0.0
+        self.held_m = height_m  # the count where the current went up: the motor turns no more from there, the count does
 
     def close(self):
         if self.f:
@@ -162,13 +165,14 @@ class Floor:
         self.top_ma = max(self.top_ma, ma if on else 0)
         whole = self.last is not None and self.last[0] == now[0] and 0 <= now[1] - self.last[1] <= self.lt.REPORT_GAP_US
         self.since = None if not on or ma < self.tl.HELD_MA else self.since if whole and self.since is not None else now[1]
+        if self.since is None or self.since == now[1]:
+            self.held_m = self.est.height_m
         self.last = now
         self.landed = self.since is not None and now[1] - self.since >= self.tl.HELD_US
 
     def short_m(self):
         """How far above the floor it stands by the count, the count's own error off it; 0: the floor."""
-        over = self.est.height_m - self.est.error_m
-        return self.est.height_m if over > self.tl.SHORT_OF_FLOOR_M else 0.0
+        return self.held_m if self.held_m - self.est.error_m > ROOM_ABOVE_M else 0.0
 
 
 @contextlib.contextmanager
@@ -231,21 +235,27 @@ async def lower(c, st, a):
                   f"{whole:.1f} s 내렸지만 바닥에 닿은 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
     if floor.short_m() > 0.0:
         raise End(f"바닥보다 약 {floor.short_m() * 100:.0f} cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. {look}")
-    say(f"바닥에 닿음 (세어 온 높이 {floor.est.height_m * 100:.1f} cm, 전류 {floor.top_ma / 1000:.1f} A)", big=True)
+    say(f"바닥에 닿음 (세어 온 높이 {floor.held_m * 100:.1f} cm, 전류 {floor.top_ma / 1000:.1f} A)", big=True)
 
 
-def inside(go):
-    """The truck from here on by the wheels' counts, off where it stands now: in the pockets' middle, the forks as deep as they go."""
+def inside(go, kept):
+    """The truck from here on by the wheels' counts, off where it stands now: as pallet_go left it in the pallet (``kept``), or, where
+    nothing says, in the pockets' middle, the forks as deep as they go."""
     go.see(go.c.q())
-    go.pose = (go.shape.insert - go.shape.axle_tip, 0.0, 0.0)
+    go.pose = kept or (go.shape.insert - go.shape.axle_tip, 0.0, 0.0)
+    go.room0 = go.shape.room(go.pose)
 
 
 async def withdraw(c, go):
     """Straight back with the steering where it stands: out of the pallet as Go backs out, and on until a turn is clear of it."""
     sh = go.shape
-    go.watch.least = sh.side_room  # taken as centred, as go.pose is
+    go.watch.least = go.room0  # what the pick left beside the blades; centred where nothing says
     say("포크를 곧게 뺍니다", big=True)
-    if not await go.back_out():
+    try:
+        clear = await go.back_out()
+    finally:  # however it ended, a STOP too: where it stands now, for the next out
+        pg.on_forks(go.a, go.pose, clear=sh.tip(go.pose) > 0.0)
+    if not clear:
         raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
     x1 = -(CLEAR_TIP_M + sh.axle_tip)
     leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
@@ -276,13 +286,16 @@ async def run(c, st, a):
 
     moved()
     try:
-        inside(go)
+        kept = pg.on_forks(a)
+        if kept is None:
+            say("집을 때의 옆 틈 기록이 없어 포크가 구멍 가운데 있다고 봅니다 — 빼는 동안 포크 옆을 더 가까이 보세요")
+        inside(go, kept)
         go.hold_cmd = await go.straight()  # before the lowering: the truck may shift a little as the wheel turns
         if go.hold_cmd is None:
             raise End("조향 유격을 못 밀어 곧게 뺄 수 없음 — " + ("포크는 그대로 둡니다" if a.kind == "out" else "내리지 않았습니다"))
         if a.kind != "out":
             await lower(c, st, a)
-            inside(go)  # till now the pallet went along on the forks; on the floor (out) what the turning wheel shifted counts
+            inside(go, kept)  # till now the pallet went along on the forks; on the floor (out) what the turning wheel shifted counts
         if a.until == "out":
             await withdraw(c, go)
     finally:

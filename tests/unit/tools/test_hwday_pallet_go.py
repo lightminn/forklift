@@ -270,6 +270,12 @@ def test_what_names_no_one_pallet_is_refused(monkeypatch, argv):
         pg.main()
 
 
+def test_forks_out_behind_the_pallet_do_not_lift_it(go):
+    go.pose = (go.shape.depth + 0.004 - go.shape.axle_tip, 0.0, 0.0)
+    with pytest.raises(pg.End, match="뒤로 0.4 cm"):
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+
+
 @pytest.mark.parametrize("deep,cm,held,said", [(0.27, 6.0, 1.0, None), (0.22, 6.0, 1.0, "들지 않음"), (0.27, 6.0, 0.5, "먼저 끊김"),
                                                 (0.27, 18.0, 1.0, None), (0.27, 22.0, 1.0, "승강 끝")])
 def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, cm, held, said):

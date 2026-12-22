@@ -191,6 +191,7 @@ async def run(c, st, a):
     r.amps.check()
     try:
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": a.kind}))
+        (a.looks / "on_forks.json").unlink(missing_ok=True)  # pallet_go.on_forks: no longer how it stands
         await r.roll(0.0, cmd, way, metres=far + COAST)
     finally:
         gone = sum(c.travel()) / 2.0
