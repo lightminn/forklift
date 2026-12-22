@@ -37,6 +37,7 @@ from drive_run import End, say  # noqa: E402
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
+LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
@@ -49,8 +50,11 @@ def shape(a):
 
 def outline(sh):
     """[front, rear, half width] (m, from the rear axle) of the truck with the pallet up: the deck as shallow on the blades
-    as raise_forks lets it up. To the sides it stays inside the truck's own; what lies on it is taken to stay on the deck."""
-    return [round(sh.axle_tip + sh.depth - (sh.insert - pg.IN_M), 3), REAR_M, HALF_M]
+    as raise_forks lets it up, and as skew as its pockets let them stand in it. To the sides it stays inside the truck's own;
+    what lies on it is taken to stay on the deck."""
+    deep = sh.insert - pg.IN_M
+    skew = math.atan2(sh.side_room - ASIDE_M, deep)
+    return [round(sh.axle_tip - deep + sh.depth * math.cos(skew) + sh.width / 2 * math.sin(skew), 3), REAR_M, HALF_M]
 
 
 def standing(at, sh):
@@ -114,8 +118,8 @@ async def ready(c, a):
         pg.lift_table(a)
 
 
-class Landed(Exception):
-    """The forks stand on something: the press ends."""
+class Enough(Exception):
+    """The press ends: the forks stand on something, or nothing says any more whether they do."""
 
 
 class Floor:
@@ -133,7 +137,7 @@ class Floor:
         self.tl, self.lt, self.volts, self.rest, self.rows, self.top_ma = tl, lt, volts, b"", 0, 0
         self.est = lt.LiftTimedEstimator(table, duty_sign=duty_sign)
         self.est.set_height(height_m)
-        self.landed, self.last, self.since = False, None, None
+        self.landed, self.blind, self.last, self.since, self.at = False, False, None, None, 0.0
 
     def close(self):
         if self.f:
@@ -152,7 +156,7 @@ class Floor:
     def row(self, m):
         h, now = self.lt.H_CHANNEL, (m["boot_id"], m["mcu_time_us"])
         self.est.feed(SimpleNamespace(**m), loaded=True, volts=self.volts)
-        ma, self.rows = abs(m["current_ma"][h]), self.rows + 1
+        ma, self.rows, self.at = abs(m["current_ma"][h]), self.rows + 1, m["host_ns"] / 1e9  # as insert_run.Amps: this machine's clock
         on = m["duty_e4"][h] != 0 and "CURRENT_SENSE_INVALID" not in m["fault_flags"]
         self.top_ma = max(self.top_ma, ma if on else 0)
         whole = self.last is not None and self.last[0] == now[0] and 0 <= now[1] - self.last[1] <= self.lt.REPORT_GAP_US
@@ -169,7 +173,7 @@ class Floor:
 @contextlib.contextmanager
 def held(c, floor):
     """The steering kept on its command all through the lowering -- let go it springs back, and the way out would not be
-    straight -- and the press ended where the forks stand."""
+    straight -- and the press ended where the forks stand, or where their current is no longer told."""
     teleop, check = c.teleop, c.check
 
     async def still(_, *, live, **f):
@@ -178,8 +182,9 @@ def held(c, floor):
     def watched():
         check()
         floor.read()
-        if floor.landed:
-            raise Landed
+        floor.blind = floor.rows > 0 and time.monotonic() - floor.at > LATE_S
+        if floor.landed or floor.blind:
+            raise Enough
 
     c.teleop, c.check = still, watched
     try:
@@ -197,21 +202,29 @@ async def lower(c, st, a):
     floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
     left = whole = t.lower_s(high, loaded=True, volts=volts)
     c.put("lower", height_m=high, press_s=whole, volts=volts)
-    cut = None
+    cut, end = None, time.monotonic() + FIRST_ROW_S
     try:
         with held(c, floor):
+            while not floor.rows:  # no current told: the floor would not be felt
+                c.check()
+                if time.monotonic() > end:
+                    raise End("승강 전류 기록이 안 들어와 바닥에 닿는 것을 알 수 없음(콘솔 기록이 꺼졌는지, --runs-dir 이 맞는지) — 내리지 않았습니다")
+                await c.teleop(c.hold, live=True)
+                await asyncio.sleep(d.SEND_S)
             while left > 0.02 and cut is None:
                 one = round(min(pg.PRESS_S, left), 2)
                 await s.run_lift(c, st, "down", one)
                 cut = c.press[2] if c.press[2] < one - 0.1 else None
                 left -= one
-    except Landed:
+    except Enough:
         pass
     finally:
         floor.close()
-    c.put("lowered", landed=floor.landed, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
+    c.put("lowered", landed=floor.landed, blind=floor.blind, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
           rows=floor.rows, top_ma=floor.top_ma, press=c.press)
     look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
+    if not floor.landed and floor.blind:
+        raise End(f"누르는 동안 승강 전류 기록이 끊겨 멈춤 — {look}")
     if not floor.landed:
         raise End(f"내리기가 {cut:.2f} s 만에 끊김 — {look}" if cut is not None else
                   f"{whole:.1f} s 내렸지만 바닥에 닿은 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
@@ -220,12 +233,17 @@ async def lower(c, st, a):
     say(f"바닥에 닿음 (세어 온 높이 {floor.est.height_m * 100:.1f} cm, 전류 {floor.top_ma / 1000:.1f} A)", big=True)
 
 
+def inside(go):
+    """The truck from here on by the wheels' counts, off where it stands now: in the pockets' middle, the forks as deep as they go."""
+    go.see(go.c.q())
+    go.pose = (go.shape.insert - go.shape.axle_tip, 0.0, 0.0)
+
+
 async def withdraw(c, go):
     """Straight back with the steering where it stands: out of the pallet as Go backs out, and on until a turn is clear of it."""
     sh = go.shape
-    go.see(c.q())
     # where the pick left the blades is known no better than its own gap watch: that much room less than a centred blade's
-    go.pose, go.watch.least = (sh.insert - sh.axle_tip, 0.0, 0.0), sh.side_room - ASIDE_M + go.pa.BACK_WORSE_M
+    go.watch.least = sh.side_room - ASIDE_M + go.pa.BACK_WORSE_M
     say("포크를 곧게 뺍니다", big=True)
     if not await go.back_out():
         raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
@@ -258,11 +276,13 @@ async def run(c, st, a):
 
     moved()
     try:
+        inside(go)
         go.hold_cmd = await go.straight()  # before the lowering: the truck may shift a little as the wheel turns
         if go.hold_cmd is None:
             raise End("조향 유격을 못 밀어 곧게 뺄 수 없음 — " + ("포크는 그대로 둡니다" if a.kind == "out" else "내리지 않았습니다"))
         if a.kind != "out":
             await lower(c, st, a)
+            inside(go)  # till now the pallet went along on the forks; on the floor (out) what the turning wheel shifted counts
         if a.until == "out":
             await withdraw(c, go)
     finally:

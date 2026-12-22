@@ -7,6 +7,7 @@ import importlib.util
 import json
 import math
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,8 +28,13 @@ AT = [4.0, 1.0, 90.0]
 def test_the_loaded_outline_is_the_shallowest_pallet_past_the_tips_and_no_wider_than_the_truck():
     sh = pp.shape(SimpleNamespace(setup=SETUP))
     front, rear, half = pp.outline(sh)
-    assert front == pytest.approx(1.29 + 0.295 - 0.235, abs=0.01) and (rear, half) == (0.17, 0.36)
-    assert sh.width / 2 + sh.side_room < half
+    assert (rear, half) == (0.17, 0.36)
+    # as shallow as raise_forks lifts it, turned until 15 mm are left beside the blades
+    for deg in range(-7, 8):
+        w = math.radians(deg)
+        corners = [(1.29 - 0.235 + x * math.cos(w) - y * math.sin(w), x * math.sin(w) + y * math.cos(w)) for x in (0.0, 0.295) for y in (-0.2275, 0.2275)]
+        assert max(x for x, _ in corners) <= front and max(abs(y) for _, y in corners) + sh.side_room < half
+    assert front == pytest.approx(1.376, abs=0.005)
 
 
 # ---------------------------------------------------------------- the drive over the map
@@ -106,16 +112,16 @@ def test_forks_said_higher_than_the_lift_goes_end_it_before_it_drives():
 # ---------------------------------------------------------------- the lowering
 class Lift:
     """The console's press and the board's rows of it: forks ``high`` m up go down at ``mps``, stand at ``floor`` m, and
-    draw ``held_ma`` there; ``cut``: the board ends the press after so long."""
+    draw ``held_ma`` there; ``cut``: the board ends the press after so long; ``mute_at`` s: the record stops there."""
 
-    def __init__(self, tmp_path, *, high=0.06, mps=0.0705, floor=0.0, held_ma=5400, cut=None, faults=()):
+    def __init__(self, tmp_path, *, high=0.06, mps=0.0705, floor=0.0, held_ma=5400, cut=None, faults=(), mute_at=None):
         (tmp_path / "one").mkdir()
         self.path = tmp_path / "one" / "teleop.jsonl"
         self.path.write_text("")
         self.runs, self.h, self.mps, self.floor, self.held_ma, self.cut, self.faults = tmp_path, high, mps, floor, held_ma, cut, list(faults)
         self.us, self.presses, self.sent, self.press = 0, [], [], None
         self.hold, self.state, self.put = 0.123, {"battery": {"v": 12.05}}, lambda *a, **k: None
-        self.stop_at = None
+        self.stop_at, self.mute_at = None, mute_at
 
     def check(self):
         if self.stop_at is not None and self.us >= self.stop_at * 1e6:
@@ -123,6 +129,16 @@ class Lift:
 
     async def teleop(self, ratio, *, live, lift=0, speed=0.0):
         self.sent.append((ratio, live, lift))
+        if not self.presses:  # before a press: the board's rows come all the same
+            self.row(0, 0)
+
+    def row(self, duty, ma):
+        if self.mute_at is not None and self.us >= self.mute_at * 1e6:
+            time.sleep(0.005)
+            return
+        with open(self.path, "a") as f:
+            f.write(json.dumps({"t": "state", "host_ns": time.monotonic_ns(), "boot_id": 1, "mcu_time_us": self.us, "arm_gen": 3,
+                                "duty_e4": [0, 0, 0, duty], "current_ma": [0, 0, 0, ma], "fault_flags": self.faults}) + "\n")
 
     async def run_lift(self, c, st, way, seconds):
         self.presses.append((way, seconds))
@@ -133,9 +149,7 @@ class Lift:
                 self.us += 10_000
                 self.h = max(self.floor, self.h - self.mps * 0.01)
                 ma = self.held_ma if self.h <= self.floor else 600
-                with open(self.path, "a") as f:  # reverse: true -- the board raises to bring them down
-                    f.write(json.dumps({"t": "state", "boot_id": 1, "mcu_time_us": self.us, "arm_gen": 3, "duty_e4": [0, 0, 0, 6000],
-                                        "current_ma": [0, 0, 0, ma], "fault_flags": self.faults}) + "\n")
+                self.row(6000, ma)  # reverse: true -- the board raises to bring them down
                 c.check()
         finally:
             await c.teleop(0.9, live=False)
@@ -171,6 +185,22 @@ def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again
     assert "pallet_put.py out" in str(e.value) and "pallet_put.py down --lift-cm" in str(e.value)  # down already, or still up
 
 
+def test_nothing_is_pressed_while_the_lifts_current_is_not_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp, "FIRST_ROW_S", 0.1)
+    lift = Lift(tmp_path, mute_at=0.0)
+    with pytest.raises(pp.End, match="내리지 않았습니다"):
+        lowered(monkeypatch, lift)
+    assert not lift.presses
+
+
+def test_a_record_that_stops_ends_the_press_and_the_next_is_not_begun(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp, "LATE_S", 0.1)
+    lift = Lift(tmp_path, high=0.20, mute_at=0.5)
+    with pytest.raises(pp.End, match="기록이 끊겨"):
+        lowered(monkeypatch, lift, 20.0)
+    assert len(lift.presses) == 1 and lift.us < 1.5e6
+
+
 def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):
     lift = Lift(tmp_path)
     lift.stop_at = 0.3
@@ -183,7 +213,7 @@ def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):
     from forklift_core.plant.lift_timed import load_lift_timed
 
     floor = pp.Floor(tmp_path, load_lift_timed(REPO / "config/real/lift_timed.yaml"), 1, 0.06, None)
-    row = lambda us, ma: dict(boot_id=1, mcu_time_us=us, arm_gen=3, duty_e4=[0, 0, 0, 6000], current_ma=[0, 0, 0, ma], fault_flags=[])  # noqa: E731
+    row = lambda us, ma: dict(host_ns=0, boot_id=1, mcu_time_us=us, arm_gen=3, duty_e4=[0, 0, 0, 6000], current_ma=[0, 0, 0, ma], fault_flags=[])  # noqa: E731
     for us in (0, 10_000, 400_000, 410_000):
         floor.row(row(us, 5400))
     assert not floor.landed
@@ -198,10 +228,11 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(pp.ir, "Amps", lambda runs: SimpleNamespace(top=0.0, rows=1, check=lambda: None))
     did, c = [], SimpleNamespace(counts=lambda: [1000, 1000], m_per_count=[1e-4, 1e-4], track=0.30, q=lambda: 0.0, put=lambda *a, **k: None)
     a = SimpleNamespace(repo=str(REPO), setup=SETUP, runs_dir=str(tmp_path), looks=tmp_path, kind="down", until="out", lift_cm=6.0, at=None)
-    r = SimpleNamespace(did=did, c=c, a=a, tmp=tmp_path, cmd=1.2, ends="arrived", low=None)
+    r = SimpleNamespace(did=did, c=c, a=a, tmp=tmp_path, cmd=1.2, ends="arrived", low=None, aside=0.0, began=None)
 
     async def straight(self):
         did.append("straight")
+        self.pose = (self.pose[0], self.pose[1] + r.aside, self.pose[2])
         return r.cmd
 
     async def lower(*_):
@@ -212,6 +243,7 @@ def rig(tmp_path, monkeypatch):
     async def roll(self, leg, cmd, way, arrived, watch=None):
         did.append(("roll", cmd, way, round(leg.mean_cap, 2)))
         r.go, r.watch, x = self, watch or r.watch, self.pose[0]
+        r.began = r.began or self.pose
         assert way == -1 and cmd == r.cmd
         while not arrived(self.pose, 0.0):
             x -= 0.005
@@ -240,6 +272,13 @@ def test_it_ends_where_it_is_told(rig, kind, until, did):
     rig.a.kind, rig.a.until, rig.a.at = kind, until, AT if kind == "put" else None
     rig.run()
     assert [x if isinstance(x, str) else x[0] for x in rig.did] == did
+
+
+@pytest.mark.parametrize("kind,y", [("out", 0.012), ("down", 0.0)])
+def test_what_the_turning_wheel_shifted_counts_only_with_the_pallet_on_the_floor(rig, kind, y):
+    rig.a.kind, rig.aside = kind, 0.012
+    rig.run()
+    assert rig.began == pytest.approx((rig.go.shape.insert - rig.go.shape.axle_tip, y, 0.0))
 
 
 def test_a_steering_that_never_came_straight_ends_it_with_the_pallet_still_up(rig):
