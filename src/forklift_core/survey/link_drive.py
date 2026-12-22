@@ -82,7 +82,7 @@ def turn_cap_mps(steer: ClientSteer, steering, turn, k_wheel_target: float) -> f
     qs = [q for q in (steering.angle(k) for k in ks) if q is not None]
     if not qs:
         return 0.0  # beyond the table: no placed scan at any speed
-    k = steering.curvature_bound(qs, float(turn["margin_rad"]))
+    k = steering.curvature_bound(qs, float(turn["margin_rad"]) + float(turn.get("gain", 0.0)) * max(abs(q) for q in qs))
     k = float(turn["kappa_map_inv_m"]) if k is None else min(float(k), float(turn["kappa_map_inv_m"]))
     if k <= 1e-9:
         return None
