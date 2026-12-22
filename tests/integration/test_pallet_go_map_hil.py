@@ -389,7 +389,7 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, 
 def judge(a, cam, job, end, *, why=GIVEN_UP):
     """``end``: in; out (stopped by one of its reasons ``why``, a pattern); either. Nothing touched in any; the truck
     disarmed, the lease given back. Returns how it ended."""
-    out, ends = a["page"]["out"], {0: "in", 1: "out"}.get(a["page"]["code"])
+    out, ends = a["page"]["out"], {0: "in", 1: "out", 3: "out"}.get(a["page"]["code"])  # 3: out too, what pallet_round.py begins again by itself
     rt_evidence._line({"pallet_go": ends}, {"asked": end, "why": re.findall(r"중단: (.*)", out)[-1:], "steps": " ".join(job.did()),
                                             "truth": a["truth"], "touched": a["room"] or a["struck"]})
     assert job.failed is None, (job.failed, out)
@@ -495,12 +495,13 @@ def test_marks(run, tmp_path, err):  # noqa: F811
 @pytest.mark.slow
 def test_mark_at_the_floors_edge(run, tmp_path):  # noqa: F811
     """It should go in, and does not yet: the truck stands on the floor, but the first look's 4 cm and 3 deg put the plan's
-    start off it, and one plan refused ends the run (``no_path:invalid_start``, pallet_align.Loop.drove). An open shortfall:
-    xfailed on that end alone, after one look and one plan; a touch or any other end fails, and it passes once it goes in."""
+    start off it, and the third plan refused ends the run, 0.3 m back after each before (``no_path:invalid_start``,
+    pallet_align.Loop.drove). An open shortfall: xfailed on that end alone; a touch or any other end fails, and it passes once
+    it goes in."""
     a, cam, job = go(run, tmp_path, until="in", mark=off(FACE, *EDGE), friction=STIFF)
     if judge(a, cam, job, "either", why="끝: no_path:(?:invalid_start|no_path) ") == "out":
-        assert job.did() == ["look", "drive"], a["page"]["out"]
-        pytest.xfail("marked 0.3 m aside and 15 deg to the same side: ended with no_path after one look")
+        assert job.did().count("drive") == 3 and "in" not in job.did(), a["page"]["out"]
+        pytest.xfail("marked 0.3 m aside and 15 deg to the same side: ended with no_path after three plans")
 
 
 # ------------------------------------------------------------------------------------------ the camera and the steering
