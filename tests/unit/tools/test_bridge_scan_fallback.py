@@ -13,6 +13,7 @@ from test_bridge_scan_degrade import DWorld
 
 from forklift_core.perception.obstacle_grid import UNKNOWN
 from forklift_core.safety.teleop_drive import BundlePermit
+from forklift_core.plant import steer_link
 from forklift_core.survey import permit_fallback as pf
 from forklift_core.survey.goto import DriveMap
 
@@ -45,6 +46,7 @@ def goto_world(cls=World, walls=(), cfg=CFG, advisory=None, **kw):
         w.permit.mask = [(math.radians(a), math.radians(b)) for a, b in REAR_MASK]
     if advisory is not None:
         w.permit.advisory_only = w.permit.place_any_motion = advisory
+    w.permit.set_link(steer_link.load(), VEH.steering.wheelbase_m)  # as the bridge does with a drive map
     w.permit.set_fallback(cfg, survey(walls))
     w.step(5) if cls is World else w.dstep(5)
     w.permit.set_strict(True)
@@ -353,6 +355,57 @@ def test_one_wheels_counts_gone_from_the_start_are_told_by_the_other_wheel(sign)
     assert p.fallback_view()["off"] is None  # the other wheel first by 1.2 mm: the truck's own starts reach 2.5 mm
     for v in (0.06, 0.08, 0.10, 0.12):
         w.dstep(1, speed=v * sign, duty=(int(400 * sign),) * 2)
+    assert p.fallback_view()["off"] == "counts_lost"
+
+
+def lame(w, left, right, n=1):
+    """STATEs in which the left wheel counts at ``left`` m/s and the right (and the truck) at ``right``."""
+    for _ in range(n):
+        w.counts[0] += left * 0.02 / VEH.wheel_radius_m[0] * VEH.counts_per_wheel_rev[0] / (2 * math.pi)
+        w.frozen = {0}
+        w.dstep(1, speed=right, duty=(400, 400))
+        w.frozen = set()
+
+
+def test_one_wheels_counts_back_in_part_are_told_too():
+    """Codex impl r7 P1-1: gone for 0.1 s of a start (4 mm), then 0.01 m/s of the real speed for 0.2 s: 25 mm short."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    lame(w, 0.0, 0.016)
+    lame(w, 0.0, 0.03)
+    assert p.fallback_view()["off"] is None
+    for v in (0.04, 0.06, 0.08, 0.1, 0.12, 0.12):
+        lame(w, 0.01, v)
+    assert p.fallback_view()["off"] == "counts_lost"
+
+
+def test_one_wheels_small_losses_add_up():
+    """Codex impl r7 P1-1: 0.18 s of one wheel gone at 0.025 m/s, 4.5 mm, again and again under one fix."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    start(w)
+    w.dstep(1, speed=0.05, duty=(400, 400))
+    w.dstep(3, speed=0.025, duty=(400, 400))
+    off = []
+    for _ in range(3):
+        lame(w, 0.0, 0.025, 9)
+        w.dstep(32, speed=0.025, duty=(400, 400))
+        off.append(p.fallback_view()["off"])
+    assert off[0] is None and off[-1] == "counts_lost"
+
+
+def test_a_turn_within_the_steerings_band_keeps_the_fix():
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    start(w)
+    p._curvature_band = lambda s: (0.2, 0.4)  # turning left: the left wheel rolls 0.81-0.90 of the right
+    lame(w, 0.085, 0.1, 40)
+    assert p.fallback_view()["off"] is None
+    p._curvature_band = lambda s: (-0.1, 0.1)  # the same counts with the steering straight
+    lame(w, 0.085, 0.1, 60)
     assert p.fallback_view()["off"] == "counts_lost"
 
 

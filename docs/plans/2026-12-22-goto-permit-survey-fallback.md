@@ -121,15 +121,16 @@ Only while the goto client holds the lease, checked at the permit call itself (t
    - `band_m: 0.15` round the checked outline (lead 2026-12-22). Basis: the 2026-12-21 survey's own scans, STATEs, map
      and zone through the bridge's permit code, the loose steering link and the real settings
      (`tools/hwday/goto_start_replay.py`; 414 moments, 0.5 s apart). A start one way counts only when the other way
-     allows the encoders' speed error of that moment too (0.052 m/s with a STATE as late as the budget allows), as the
-     bridge wants it (section 6). The look is taken as new and exact. Inside the zone, five stands and 87 moments moving:
+     allows the encoders' speed error of that moment too (0.052 m/s straight, 0.057 turned right, 0.060 left, with the
+     oldest STATE the bridge still reads), as the bridge wants it (section 6). The look is taken as new and exact.
+     With the whole outline inside the zone, five stands and 86 moments moving; turned is forward / reverse:
 
-     | band | stands that start | moving, straight | moving, turned right / left |
-     |---|---|---|---|
-     | no map | 0 of 5 | 0 % | 0 / 0 % |
-     | 0.10 | 5 of 5 | 90 % | 64 / 78 % |
-     | 0.12 | 5 of 5 | 90 % | 90 / 90 % |
-     | **0.15** | 5 of 5 | 90 % | 90 / 90 % |
+     | band | stands that start at every steering, both ways | moving, straight | turned right | turned left |
+     |---|---|---|---|---|
+     | no map | 0 of 5 | 0 % | 0 / 0 % | 0 / 0 % |
+     | 0.10 | 2 of 5 | 91 % | 23 / 43 % | 14 / 43 % |
+     | 0.12 | 3 of 5 | 91 % | 71 / 81 % | 57 / 80 % |
+     | **0.15** | 5 of 5 | 91 % | 91 / 91 % | 91 / 91 % |
 
      (One moment of 112 at the second stand, the truck just setting off, does not start.) The sixth stand lay 0.16 m
      outside the survey's zone: the goto client does not start there at all. Round the body alone (0.10) three of the
@@ -363,16 +364,27 @@ same laptop. It is not counted; on ws1 the same would stop the merge.
 
 | finding | change |
 |---|---|
-| P1-1 one wheel's counts gone from rest and back in small steps: 26 mm short, 2.9 deg, nothing noticed | the other wheel's roll during the stand tells: over 5 mm is `counts_lost`; the coming-back speed is also held against the time since the stand |
+| P1-1 one wheel's counts gone from rest and back in small steps: 26 mm short, 2.9 deg, nothing noticed | one wheel is held against the other (round 7's rule below); the coming-back speed is also held against the time since the stand |
 | P1-2 with `--no-degrade` no count was checked | the check runs in both |
 | P2-1..3 the start replay left out the steering link, used one fixed speed error and took the whole map for the zone | the link, each moment's own error with the oldest STATE and scan times, the survey's zone; the table above is the new one |
 | P2-4 the HIL took an edge just met for no touch | it is a touch |
 | P3 the page could name a side while the truck only turned its wheels | only while a speed is asked for |
 
-What the rule rests on: in the truck's records of 2026-12-21 (five files, 380,000 STATEs) every stand under duty began
-under 0.02 m/s, came back under 0.005 m/s, and the other wheel rolled 2.5 mm at most meanwhile. Run over them it fires
-twice on a brisk ordinary start (FREE then waits for the next look), and otherwise only where the wheels stood under duty
-past 0.55 s. What it can miss: 16 mm of a stand that begins slowly, and under 5 mm of one wheel, about 0.5 deg.
+**Round 7** (Codex on 564f89b54, 1 P1 + 4 P2):
+
+| finding | change |
+|---|---|
+| P1-1 counts back in part (25 mm short, 2.7 deg), or 4.5 mm lost six times under one fix, passed a check that looked only while the wheel stood | what a wheel rolls less than the other wheel and the steering link's band explain is summed all the time, and paid back only by driving inside the band; over 8 mm (0.9 deg) is `counts_lost` |
+| P2-1, 2 the replay's turned cases took the link's middle curvature and the recorded steering's speed error | the bridge's own curvature at the motor angle, and each steering's own error |
+| P2-3 the replay's oldest STATE was already stale on the bridge's clock, and the permit was asked 20 ms earlier | the RAW clock's budget, the longest wait still read, both asked at that time |
+| P2-4 the replay held the rear axle against the zone | the whole outline, as the goto client does |
+
+The numbers under the count rule, from the truck's records of 2026-12-21 (five files, 380,000 STATEs): a stand under duty
+began under 0.02 m/s and came back under 0.005 m/s; in the survey and the S8 drive one wheel never fell 8 mm short, once
+fires on a brisk start and five times where the wheels stood under duty past 0.55 s. In the two steering tests (48 m,
+the loose link worked hard) it fires 17 times, where one wheel rolled by itself; steady turns stay in the band. A
+fire costs the map's free cells until the next look, nothing else. What it can miss: under 8 mm of one wheel, and both
+wheels' counts lost alike and slowly (forward only, inside m0).
 
 **Why a standing truck is asked both ways**: at rest the encoders' speed has an error band that holds both signs, so the
 direction rule (`real_teleop.direction_limits`, the operating core's too) wants the other direction to allow that error

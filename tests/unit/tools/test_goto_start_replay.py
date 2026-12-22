@@ -25,11 +25,11 @@ def test_every_stand_in_the_zone_starts_at_every_steering_with_the_map_and_none_
     # the sixth stood 0.16 m outside the survey's zone, where the goto client does not start (out_of_zone)
     assert [r["in_zone"] for r in rows] == [True] * 5 + [False]
     for row in rows[:5]:
-        assert row["standing"] and row["off"] is None and 0.02 < row["error_mps"] < 0.08, row
-        assert all(gs.may_start(v, d, row["error_mps"]) for v in row["limits"].values() for d in (1, -1)), row
+        assert row["standing"] and row["off"] is None and all(0.02 < v < 0.08 for v in row["error_mps"].values()), row
+        assert all(gs.may_start(v, d, row["error_mps"][s]) for s, v in row["limits"].items() for d in (1, -1)), row
     for stand in stands:
         bare = last_moment(stand, fallback=False)
-        assert not any(gs.may_start(v, d, bare["error_mps"]) for v in bare["limits"].values() for d in (1, -1)), bare
+        assert not any(gs.may_start(v, d, bare["error_mps"][s]) for s, v in bare["limits"].items() for d in (1, -1)), bare
 
 
 def test_a_start_needs_the_other_way_to_allow_the_speed_error():
@@ -41,7 +41,7 @@ def test_a_start_needs_the_other_way_to_allow_the_speed_error():
 
 def test_the_summary_counts_stands_and_moving_moments():
     def row(t, driven, standing, limit):
-        return {"t_s": t, "driven_m": driven, "standing": standing, "in_zone": True, "error_mps": 0.03,
+        return {"t_s": t, "driven_m": driven, "standing": standing, "in_zone": True, "error_mps": dict.fromkeys(gs.STEERS, 0.03),
                 "limits": {s: (limit, limit) for s in gs.STEERS}}
 
     rows = [row(0, 0.0, True, 0.1), row(1, 0.0, True, 0.1), row(2, 0.5, False, 0.0), row(3, 1.0, True, 0.0),

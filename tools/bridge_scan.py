@@ -63,7 +63,9 @@ MOTION_GAP_S = 0.05
 # (a) counts lost at speed: above the 0.019 m/s the truck's records reach before a stand under duty (2026-12-21). At
 # this speed a stand of the longest age that keeps the fix (0.55 s) hides 16 mm
 STAND_SPEED_MPS = 0.03
-STAND_OTHER_M = 0.005  # the other wheel's roll during one wheel's stand: 2.5 mm at most there; 5 mm turn it 0.5 deg
+SHORT_ROLL_M = 0.008  # one wheel short of what the steering lets it roll: 0.9 deg of heading. The records' drives reach it
+# nowhere (survey, S8); the steering tests only where one wheel rolled by itself
+ANY_CURVATURE_INV_M = 1.0  # past the tightest turn (0.65 1/m), for a steering that is not read
 STAND_WATCH_S = 0.1  # how long after a stand the coming-back speed is still read (counts may come back in steps)
 REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
 T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
@@ -404,8 +406,8 @@ class ScanPermit:
         self.fb_void: str | None = None
         self._fb_void_s = -math.inf  # ... and its STATE's time: a look taken before it is no proof after it
         self._speed = [0.0, 0.0]  # each wheel's speed in the last interval it counted, or rested, in
-        # a wheel that stands or stood under duty: (s stood, m the other wheel rolled meanwhile, s since it counts again)
-        self._stand: list = [None, None]
+        self._stand: list = [None, None]  # a wheel that stands or stood under duty: (s stood, s since it counts again)
+        self._short = [0.0, 0.0]  # m each wheel rolled less than the other and the steering explain
         self._count_prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the STATE before, _count_step's
         self._counts_lost = False  # this STATE's: a wheel's counts stood, or came back, at speed
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
@@ -709,36 +711,58 @@ class ScanPermit:
                    - COUNT_MARGIN_MPS)
 
     def _count_step(self, s) -> bool:
-        """(a): whether a wheel in use rolled uncounted, once a STATE, DEGRADE or not. A stand under duty is a start or a
-        stop -- the 2026-12-21 truck records: under 0.02 m/s before it, under 0.005 m/s after, the other wheel rolling
-        2.5 mm at most meanwhile -- or a wheel whose counts dropped out: how far it rolled is then not known, and a few
-        mm of one wheel turn the frame, so the fix waits for the next look (Codex impl r3-r6 P1)."""
+        """(a): whether a wheel in use rolled uncounted, once a STATE, DEGRADE or not (Codex impl r3-r7 P1): how far it
+        rolled is then not known, a few mm of one wheel turn the frame, and the fix waits for the next look. Two readings
+        of the counts:
+        - one wheel against the other: what it rolled less than the steering lets it, summed; ordinary driving within the
+          steering's band pays it back.
+        - a wheel's own speed round a stand under duty, for both wheels' counts gone at once: a start or a stop is slow at
+          both ends (the 2026-12-21 truck records: under 0.02 m/s before it, under 0.005 m/s after)."""
         now = (s.boot_id, int(s.mcu_time_us), (int(s.wheel_count_left), int(s.wheel_count_right)),
                (int(s.duty_e4[0]), int(s.duty_e4[1])))
         prev, self._count_prev = self._count_prev, now
         dt = 0.0 if prev is None or prev[0] != s.boot_id else (now[1] - prev[1]) / 1e6
         if dt <= 0.0:
-            self._stand = [None, None]
+            self._stand, self._short = [None, None], [0.0, 0.0]
             return False
         dc = [wheel_count_delta(now[2][w], prev[2][w]) for w in (0, 1)]
         roll = [dc[w] * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w]
                 for w in (0, 1)]
         lost = False
+        if len(self.used_wheels) == 2:
+            half = self.vehicle.track_m / 2.0
+            band = self._curvature_band(s)
+            for w, side in ((0, -1.0), (1, 1.0)):
+                least = min((1.0 + side * k * half) / (1.0 - side * k * half) for k in band)
+                other = roll[1 - w]
+                self._short[w] = max(0.0, self._short[w] + least * abs(other) - math.copysign(1.0, other) * roll[w])
+            if max(self._short) > SHORT_ROLL_M:
+                lost, self._short = True, [0.0, 0.0]
+        else:
+            self._short = [0.0, 0.0]
         for w in (0, 1):
             was, self._speed[w] = self._speed[w], abs(roll[w]) / dt
             if w not in self.used_wheels:
                 self._stand[w] = None
             elif dc[w] == 0 and (now[3][w] or prev[3][w]):
-                stood, other, _back = self._stand[w] or (0.0, 0.0, None)
-                stood, other = stood + dt, other + (roll[1 - w] if 1 - w in self.used_wheels else 0.0)
-                self._stand[w] = (stood, other, 0.0)
-                lost |= (was > STAND_SPEED_MPS or abs(other) > STAND_OTHER_M
-                         or stood > self.layer.permission.config.evidence_max_age_s)
+                stood = (self._stand[w] or (0.0, None))[0] + dt
+                self._stand[w] = (stood, 0.0)
+                lost |= was > STAND_SPEED_MPS or stood > self.layer.permission.config.evidence_max_age_s
             elif self._stand[w] is not None:  # from a stand no wheel gains more than the axle can
-                stood, other, back = self._stand[w]
+                stood, back = self._stand[w]
                 lost |= self._speed[w] > STAND_SPEED_MPS + min(was + self.wheel_accel * dt, self.wheel_accel * (back + dt))
-                self._stand[w] = (stood, other, back + dt) if back + dt <= STAND_WATCH_S else None
+                self._stand[w] = (stood, back + dt) if back + dt <= STAND_WATCH_S else None
         return lost
+
+    def _curvature_band(self, s) -> tuple[float, float]:
+        """The curvatures the wheels may hold now: the loose link's band at the motor angle, or every one the truck has."""
+        q = float(s.steering_rad)
+        if (self.steer_link is None or not math.isfinite(q)
+                or int(s.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID)):
+            return -ANY_CURVATURE_INV_M, ANY_CURVATURE_INV_M
+        from forklift_core.plant.steer_link import wheel_curvature_band
+
+        return wheel_curvature_band(self.steer_link, q, self._link_base)
 
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count

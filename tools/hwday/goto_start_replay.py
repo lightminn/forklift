@@ -36,8 +36,11 @@ import bridge_scan as bs  # noqa: E402
 from hwday.scan_permit_check import standing  # noqa: E402
 from teleop_site_map import rear_offset_from  # noqa: E402
 
+from forklift_core.hostclock import ELAPSED_SCALE  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.mcu_link.messages import FaultFlag  # noqa: E402
+from forklift_core.planning.geometry import Bounds, Footprint  # noqa: E402
+from forklift_core.planning.grid_collision import make_checker  # noqa: E402
 from forklift_core.plant import steer_link  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
@@ -51,10 +54,10 @@ EVERY_S, WARM_S = 0.5, 3.0  # one question this often, the first after the grid 
 STAND_M = 0.01  # moved less than this in the last second: standing
 STAND_APART_M = 0.02  # driven this far between two standing moments: another stand
 BASE_TO_REAR_M = -rear_offset_from(REPO / "config" / "real" / "vehicle.yaml")  # a survey node's base to the rear axle
+GOTO_FOOTPRINT = (1.29, 0.17, 0.36)  # goto_drive.py --footprint: front, rear, half width of the rear axle, m
 STEERS = {"straight": None, "right": -0.25, "left": 0.25}  # the curvature asked for, 1/m (None: the steering as it is)
 STATE_FIELDS = ("mcu_time_us", "boot_id", "fault_flags", "wheel_count_left", "wheel_count_right",
                 "wheel_rate_left_rad_s", "wheel_rate_right_rad_s", "steering_rad")
-STATE_AGE_S = 0.02  # a STATE's wait in the bridge at most: one cycle
 
 
 class _Feed:
@@ -95,13 +98,16 @@ def _state(d):
     return dataclasses.replace(standing(int(d["mcu_time_us"])), **d)
 
 
-def arcs_at(q: float, kappa: float | None, link, vehicle) -> list[float]:
-    """The curvatures the bridge asks at the measured motor angle ``q``, or once the steering stands at the angle for
-    ``kappa``: the arc bundle, widened by the link's band there (real_teleop ``_link_arcs``)."""
+def motor_at(q: float, kappa: float | None, link, base: float) -> float:
+    """The measured motor angle ``q``, or the one the client turns to for the curvature ``kappa``."""
+    return q if kappa is None else steer_link.inverse(link.up if kappa > 0 else link.down, math.atan(kappa * base))
+
+
+def arcs_at(q: float, link, vehicle) -> list[float]:
+    """The curvatures the bridge asks with the steering standing at the motor angle ``q``: the arc bundle, widened by the
+    link's band there (real_teleop ``_link_arcs``)."""
     base = vehicle.steering.wheelbase_m
-    if kappa is not None:
-        q = steer_link.inverse(link.up if kappa > 0 else link.down, math.atan(kappa * base))
-    k = math.tan(steer_link.middle(link, q)) / base
+    k = vehicle.steering.curvature(q)  # what the bridge's kinematics reads at the measured and the commanded angle
     ks = [*bundle(k, k, TeleopLimits().curvature_margin_inv_m), *steer_link.wheel_curvature_band(link, q, base)]
     return bundle(min(ks), max(ks))
 
@@ -115,8 +121,11 @@ def replay(events, dmap, nodes, *, band_m: float | None = None, fallback: bool =
     link, speed = steer_link.load(), rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", vehicle)
     p = bs.ScanPermit(feed, mount=(0.21, 0.0, 1.05, math.pi), config_path=layer_config or REPO / "config/real/obstacle_layer_real.yaml",
                       vehicle=vehicle, v_max_mps=rt.vehicle_max_axle_mps(vehicle), worker=bs.InlineLayer(),
-                      degrade=True, advisory_only=True)  # the console's session; the goto's strict switch below
+                      raw_link=True, degrade=True, advisory_only=True)  # the console's session; the goto's strict switch below
     p.set_link(link, vehicle.steering.wheelbase_m)
+    # the oldest STATE the bridge still reads a speed from: it waited this long, on the slewed clock's worst reading
+    wait_ns = int((speed.max_age_s - p.state_delay_s) / ELAPSED_SCALE * 1e9) - 1000
+    zone_free = make_checker((), Footprint(*GOTO_FOOTPRINT), Bounds(*dmap.zone), None)
     cfg = pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True)
     if band_m is not None:
         cfg = dataclasses.replace(cfg, band_m=float(band_m))
@@ -145,7 +154,7 @@ def replay(events, dmap, nodes, *, band_m: float | None = None, fallback: bool =
         if ns < next_ns or p.snapshot is None or not w:
             continue
         next_ns = ns + int(EVERY_S * 1e9)
-        p.poll(ns)
+        p.poll(ns + wait_ns)
         a = np.array(wheels)
         node = max((n for n in nodes if n[0] <= ns / 1e9), default=nodes[0], key=lambda n: n[0])
         at = a[min(len(a) - 1, int(np.searchsorted(a[:, 0], node[0])))]
@@ -155,11 +164,15 @@ def replay(events, dmap, nodes, *, band_m: float | None = None, fallback: bool =
         back = a[int(np.searchsorted(a[:, 0], a[-1, 0] - 1.0))]
         row = {"t_s": ns / 1e9, "pose": [float(v) for v in pf.compose(corr, tuple(a[-1, 1:]))], "driven_m": w["driven_m"],
                "standing": bool(np.hypot(*(a[-1, 1:3] - back[1:3])) < STAND_M), "limits": {}, "why": {}, "blocked": {},
-               "off": (p.fallback_view() or {}).get("off"), "in_zone": _in_zone(dmap.zone, corr, a[-1, 1:])}
-        got_speed = rt.encoder_speed(samples, ns + int(STATE_AGE_S * 1e9), speed, lambda q: True, p.state_delay_s)
-        row["error_mps"] = round(got_speed.speed.bound_mps, 4) if got_speed.speed.valid else None
+               "off": (p.fallback_view() or {}).get("off"), "error_mps": {}}
+        row["in_zone"] = bool(zone_free.free(tuple(row["pose"]), 0.0))  # the whole outline, as the client asks
         for name, kappa in STEERS.items():
-            arcs = arcs_at(float(item["steering_rad"]), kappa, link, vehicle)
+            q = motor_at(float(item["steering_rad"]), kappa, link, vehicle.steering.wheelbase_m)
+            turned = [Sample(x.host_ns, dataclasses.replace(x.state, steering_rad=q)) for x in samples]
+            read = rt.encoder_speed(turned, ns + wait_ns, speed, lambda _q: True, p.state_delay_s,
+                                    elapsed_scale=ELAPSED_SCALE)
+            row["error_mps"][name] = round(read.speed.bound_mps, 4) if read.speed.valid else None
+            arcs = arcs_at(q, link, vehicle)
             got = {}
             for d in (1, -1):
                 got[d], why = p(arcs, d, 0.13)
@@ -171,11 +184,6 @@ def replay(events, dmap, nodes, *, band_m: float | None = None, fallback: bool =
             row["limits"][name] = (round(float(got[1]), 3), round(float(got[-1]), 3))
         rows.append(row)
     return rows
-
-
-def _in_zone(zone, corr, wheel) -> bool:
-    x, y, _ = pf.compose(corr, tuple(wheel))
-    return bool(zone[0] <= x <= zone[1] and zone[2] <= y <= zone[3])
 
 
 def may_start(limits, direction: int, error_mps: float | None) -> bool:
@@ -199,13 +207,15 @@ def stands_of(rows) -> list[list[dict]]:
 
 def summary(rows) -> dict:
     """``error_mps`` of a moving moment holds its own speed: a start asks a standing truck, so the standing moments'
-    median is used there. ``stands_with_a_start``: some steering and direction starts at every moment of the stand."""
+    median is used there. ``stands_with_a_start``: inside the zone, some steering and direction starts at every moment."""
     stands, moving = stands_of(rows), [r for r in rows if not r["standing"]]
-    rest = [r["error_mps"] for r in rows if r["standing"] and r["error_mps"] is not None]
-    rest = float(np.median(rest)) if rest else None
+    rest = {}
+    for s in STEERS:
+        read = [r["error_mps"][s] for r in rows if r["standing"] and r["error_mps"][s] is not None]
+        rest[s] = float(np.median(read)) if read else None
 
     def starts(r, steer, d):
-        return may_start(r["limits"][steer], d, r["error_mps"] if r["standing"] else rest)
+        return may_start(r["limits"][steer], d, (r["error_mps"] if r["standing"] else rest)[steer])
 
     def ratio(part, steer, d):
         return round(float(np.mean([starts(r, steer, d) for r in part])), 3) if part else None
@@ -215,7 +225,7 @@ def summary(rows) -> dict:
             "stands_in_zone": [all(r["in_zone"] for r in p) for p in stands],
             "stand_starts": {f"{s}{d:+d}": [ratio(p, s, d) for p in stands] for s, d in cases},
             "moving_starts": {f"{s}{d:+d}": ratio(moving, s, d) for s, d in cases},
-            "stands_with_a_start": sum(all(any(starts(r, s, d) for s, d in cases) for r in p)
+            "stands_with_a_start": sum(all(r["in_zone"] and any(starts(r, s, d) for s, d in cases) for r in p)
                                        for p in stands)}
 
 
