@@ -83,11 +83,12 @@ def wheel_curvature_band(link: SteerLink, q: float, wheelbase_m: float) -> tuple
     return min(ks), max(ks)
 
 
-def load(path: Path | str = DEFAULT_PATH) -> SteerLink:
+def load(path: Path | str = DEFAULT_PATH, use: str | None = None) -> SteerLink:
+    """The table the file's ``use`` names; ``use`` given: that one whatever the file says (a test's loose truck)."""
     doc = yaml.safe_load(Path(path).read_text())
     if doc.get("unit") != "deg":
         raise ValueError("steer link: unit must be deg")
-    use = doc.get("use", "loose")
+    use = doc.get("use", "loose") if use is None else use
     if use == "rigid":
         return rigid()
     if use != "loose":

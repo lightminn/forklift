@@ -147,7 +147,7 @@ def test_one_line_turns_the_table_to_a_rigid_link(tmp_path):
     p = tmp_path / "steer_link.yaml"
     p.write_text(text.replace("\nuse: loose", "\nuse: rigid"))
     link = sl.load(p)
-    assert link.label == "유격 없음"
+    assert link.label == "유격 없음" and sl.load(p, use="loose").label == "수리 전 12-21"
     for start in (-5.3, 0.0, 8.0):
         c = sl.ClientSteer(link, wheelbase_m=0.66, q_max_rad=math.radians(30.0))
         c.observe(math.radians(start))
