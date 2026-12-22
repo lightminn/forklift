@@ -38,8 +38,6 @@ FILE = "drive_map.json"
 
 MASK_KIND = "survey_mask/1"  # tools/real_survey_erase.py's
 AREA_ZONE_ONLY = "drive_area_zone_only"  # the warning: what the build erased is not known, the survey zone it is
-AREA_MARGIN = "drive_area_margin"  # the warning: which cells it emptied is not known, the mask's are grown by
-MARGIN_M = 0.10
 
 
 def _finite_list(v, n: int) -> bool:
@@ -89,9 +87,8 @@ def judge_build(folder, k: int, read_bundle) -> dict:
         start = None
     out.update(zone=zone, start_pose=start, end_pose=_end_pose(folder, k, report),
                refusals=refusals, warnings=list(warnings), drivable=not refusals)
-    got = _erased(report_path, report)
-    if not refusals and (got is None or got["margin"]):
-        out["warnings"].append({"what": AREA_ZONE_ONLY if got is None else AREA_MARGIN, "source": "drive_map"})
+    if not refusals and _erased(report_path, report) is None:
+        out["warnings"].append({"what": AREA_ZONE_ONLY, "source": "drive_map"})
     return out
 
 
@@ -99,14 +96,12 @@ def _sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _erased(report_path: Path, report: dict) -> dict | None:
-    """What the build erased, None when the report binds no readable mask: ``squares`` [((n, 2) centres in the map's
-    frame, side)] -- the mask's dilated cells -- with one of
-
-    - ``cells``: (n, 2) (row, col) of the final grid, the ones the erase check found emptied (its ``removed``);
-    - a build from before it wrote those: where its supplement could clear and what it cleared besides, as squares, and
-      ``margin``: the mask's cells grown by MARGIN_M. A cell is emptied only where a masked beam ended, so it lies by
-      the mask but for the graph's move since (ws1 24624: 5-12 mm; lab1_s1 2026-12-22: 1 of 139 cells, next to it)."""
+def _erased(report_path: Path, report: dict):
+    """What the build erased, None when that is not known: ``(xy, side, cells)`` -- the mask's dilated cells, (n, 2)
+    centres in the map's frame and their side, and (n, 2) (row, col) of the final grid the erase check found emptied
+    (its ``removed``, which every build writes since 2026-12-23). A build from before is known only when it erased
+    nothing: with a mask, or with a supplement drive to clear by, a place it emptied can lie clear of every cell its
+    report names (Codex area r2 P1: a stretch of wall far from the mask), so the truck keeps to the survey zone there."""
     m = re.fullmatch(r"site_survey_b([0-9]+)\.json", report_path.name)
     if m is None:
         return None
@@ -125,18 +120,12 @@ def _erased(report_path: Path, report: dict) -> dict | None:
     except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return None
     xy = (np.concatenate(named) if named else np.zeros((0, 2), np.int64)) * res
-    out = {"squares": [(xy, res)], "cells": None, "margin": False}
     with contextlib.suppress(ValueError, TypeError, OverflowError):
         if isinstance(erase.get("removed"), list):
-            out["cells"] = np.asarray(erase["removed"], dtype=np.int64).reshape(-1, 2)
-            return out
-    with contextlib.suppress(ValueError, TypeError, KeyError):
-        near = [p for f in erase.get("suspects_before") or [] for p in f["cells"]]
-        for points, side in ((near, 3 * res), (erase.get("supplement_cleared_other") or [], res)):
-            out["squares"].append((np.asarray(points, dtype=float).reshape(-1, 2), side))
-    if len(xy):
-        out["margin"], out["squares"][0] = True, (xy, res + 2 * MARGIN_M)
-    return out
+            return xy, res, np.asarray(erase["removed"], dtype=np.int64).reshape(-1, 2)
+    if len(xy) or any(erase.get(name) is not None for name in ("suspects_before", "supplement_cleared_other")):
+        return None
+    return xy, res, np.zeros((0, 2), np.int64)
 
 
 def drive_area(meta: dict, path, data, origin, res: float) -> tuple:
@@ -167,16 +156,16 @@ def report_area(report_path, report: dict, zone, data, origin, res: float) -> tu
     h, w = np.asarray(data).shape
     ox, oy, r = float(origin[0]), float(origin[1]), float(res)
     erased = np.zeros((h, w), dtype=bool)
-    for xy, side in got["squares"]:  # every cell one overlaps
-        lo = np.floor((xy - side / 2 - (ox, oy)) / r + 1e-6).astype(np.int64)
-        hi = np.ceil((xy + side / 2 - (ox, oy)) / r - 1e-6).astype(np.int64)
-        for (c0, r0), (c1, r1) in zip(lo, hi, strict=True):
-            erased[max(r0, 0):max(r1, 0), max(c0, 0):max(c1, 0)] = True
-    cells = got["cells"]
-    if cells is not None:
-        cells = cells[((cells >= 0) & (cells < (h, w))).all(axis=1)]
-        erased[cells[:, 0], cells[:, 1]] = True
-    cx, cy = ox + (np.arange(w) + 0.5) * r, oy + (np.arange(h) + 0.5) * r
+    xy, side, cells = got
+    lo = np.floor((xy - side / 2 - (ox, oy)) / r + 1e-6).astype(np.int64)  # every cell one overlaps
+    hi = np.ceil((xy + side / 2 - (ox, oy)) / r - 1e-6).astype(np.int64)
+    for (c0, r0), (c1, r1) in zip(lo, hi, strict=True):
+        erased[max(r0, 0):max(r1, 0), max(c0, 0):max(c1, 0)] = True
+    cells = cells[((cells >= 0) & (cells < (h, w))).all(axis=1)]
+    erased[cells[:, 0], cells[:, 1]] = True
+    # which cells are the zone's, as the build counts them (survey_erase.Lattice.centres: a Karto cell's centre is at
+    # origin + index x res), so none it emptied just outside the zone is left out here
+    cx, cy = ox + np.arange(w) * r, oy + np.arange(h) * r
     erased[np.ix_((cy >= zone[2]) & (cy <= zone[3]), (cx >= zone[0]) & (cx <= zone[1]))] = False
     return (ox, ox + w * r, oy, oy + h * r), erased
 

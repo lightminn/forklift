@@ -96,25 +96,35 @@ def area_of_blob(tmp_path):
 
 
 @pytest.mark.parametrize("removed", [None, [("a", 1)]])
-def test_a_build_that_does_not_say_what_it_emptied_has_its_mask_grown_and_the_whole_map_with_a_warning(tmp_path, removed):
+def test_a_build_that_does_not_say_what_it_emptied_keeps_the_survey_zone_with_a_warning(tmp_path, removed):
+    """Codex area r2 P1: a wall it emptied away from its mask would be driven over as free floor."""
     r, (zone, erased), *_ = area(tmp_path, erased=[BLOB], removed=removed)
-    assert r["drivable"] and [w["what"] for w in r["warnings"]] == [dmf.AREA_MARGIN]
-    assert zone == pytest.approx((-3.02, 8.98, -4.01, 3.99))
-    assert erased[at(5.8, 0.0)] and erased[at(6.0, 0.2)] and not erased[at(5.7, 0.0)]  # 0.10 m more each way
+    assert r["drivable"] and [w["what"] for w in r["warnings"]] == [dmf.AREA_ZONE_ONLY]
+    assert zone == tuple(fx.ZONE) and erased is None
 
 
-def test_a_build_from_before_with_nothing_masked_has_nothing_to_grow(tmp_path):
+def test_a_build_from_before_that_erased_nothing_has_the_whole_map(tmp_path):
     r, (zone, erased), *_ = area(tmp_path, removed=None)
     assert r["warnings"] == [] and zone[1] == pytest.approx(8.98) and not erased.any()
 
 
-def test_where_a_supplement_of_a_build_from_before_could_clear_is_blocked(tmp_path):
-    """The main map's suspects and their neighbours, and what the supplement cleared besides, are in its report."""
+@pytest.mark.parametrize("name", ["suspects_before", "supplement_cleared_other"])
+def test_a_build_from_before_with_a_supplement_keeps_the_survey_zone(tmp_path, name):
     rep = fx.report()
-    x, y = ORIGIN[0] + 200 * RES, ORIGIN[1] + 120 * RES  # a Karto cell's centre: cell (120, 200)
-    rep["erase"].update(suspects_before=[{"cells": [[x, y]]}], supplement_cleared_other=[[x, y - 1.0]])
-    _r, (_zone, erased), *_ = area(tmp_path, rep=rep, removed=None)
-    assert erased[119:122, 199:202].all() and erased[100, 200] and not erased[110, 200]
+    rep["erase"][name] = []
+    r, (zone, erased), *_ = area(tmp_path, rep=rep, removed=None)
+    assert zone == tuple(fx.ZONE) and erased is None and [w["what"] for w in r["warnings"]] == [dmf.AREA_ZONE_ONLY]
+
+
+def test_a_cell_emptied_at_the_zones_edge_is_the_zones_as_the_build_counts_it(tmp_path):
+    """Codex area r2 P2: a Karto cell's centre is origin + index x res; half a cell more took one just outside the
+    zone's near edge for the zone's, and left it free."""
+    x0 = fx.ZONE[0]
+    col = int(np.ceil((x0 - ORIGIN[0]) / RES)) - 1  # its centre by the build's count is short of the zone's edge
+    assert ORIGIN[0] + col * RES < x0 < ORIGIN[0] + (col + 0.5) * RES
+    row = at(0.0, 0.0)[0]
+    _r, (_zone, erased), *_ = area(tmp_path, erased=[BLOB], removed=[(row, col), (row, col + 1)])
+    assert erased[row, col] and not erased[row, col + 1]
 
 
 def test_the_area_has_one_id_and_any_other_area_another(tmp_path):
