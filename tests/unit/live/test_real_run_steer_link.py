@@ -177,7 +177,8 @@ def test_the_core_keeps_what_was_asked_and_the_motor_target():
     core._real_play_motor = lambda *args: MissionCore._real_play_motor(core, *args)
     ask = kin.cfg.steering.angle(0.2)
     out = MissionCore._real_play_target(core, 3.0, kin.play, np.array([ask]), np.array([math.radians(-9.0)]), 0.1, False)
-    assert core.steer_asked == {"t": 3.0, "target_rad": pytest.approx(ask), "motor_rad": pytest.approx(float(out[0]))}
+    assert core.steer_asked == {"t": 3.0, "target_rad": pytest.approx(ask), "motor_rad": pytest.approx(float(out[0])),
+                                "moves": True}
     MissionCore._real_play_target(core, 3.02, kin.play, np.array([ask]), np.array([0.0]), 0.1, True)  # held: none asked
     assert core.steer_asked is None
 

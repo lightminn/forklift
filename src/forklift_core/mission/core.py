@@ -8575,7 +8575,8 @@ class MissionCore:
         (``steer_asked``; None on a held tick, docs/plans/2026-12-22-operating-link-play.md 2a)."""
         target = float(np.asarray(target_steering, dtype=float)[0])
         motor = play.motor_target(target, q)
-        self.steer_asked = {"t": t, "target_rad": target, "motor_rad": float(motor)}
+        self.steer_asked = {"t": t, "target_rad": target, "motor_rad": float(motor),
+                            "moves": float(motor) != q}
         return np.array([motor])
 
     def real_play_gate(self, t: float, requested_speed: float) -> bool:

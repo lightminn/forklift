@@ -4561,8 +4561,8 @@ class RealLoop:
         if self._axis is None:
             self._axis = {"h0": float(frame.lift_m), "q0": float(frame.steering[0]), "end_pending": False,
                           "seq": int(frame.seq) & 0xFFFF,
-                          "acting": [float(f.steering[0]) for f in (self.book.confirmed, *self.book.frames)
-                                     if f is not None and f.kind == "drive" and f.written_ns is not None]}
+                          "acting": [float(f.steering[0]) for f in (self.book.confirmed,)
+                                     if f is not None and f.kind == "drive"]}
             # 6a-2b (design 2 (가)): the span the HIL judge reads, from the frame's own sample
             self._emit({"t": "axis_watch", "event": "start", "ns": int(self.clock()), "seq": int(frame.seq) & 0xFFFF,
                         "h0": self._axis["h0"], "q0": self._axis["q0"]})
@@ -4575,8 +4575,8 @@ class RealLoop:
         watch's tolerance. Then: from where the motor had come to, to what the frame the STATE names asks (the one before
         too on the STATE that names it first) -- never one the MCU has not taken -- closing behind the motor. A hold
         (and a DRIVE that keeps the steering) asks its own angle only after a DRIVE that steers, and only as far as those
-        let the motor go; holds alone keep the first angle. The DRIVEs still acting as the wait began count until its
-        first STATE (docs/plans/2026-12-22-operating-link-play.md 2a, Codex r1-r5)."""
+        let the motor go; holds alone keep the first angle. The DRIVE confirmed as the wait began counts until its
+        first STATE (docs/plans/2026-12-22-operating-link-play.md 2a, Codex r1-r6)."""
         a = self._axis
         if self._link_play() is None:
             return a["q0"], a["q0"]
@@ -8535,8 +8535,10 @@ class RealLoop:
             # layer's own stop from a later one
             queued["why"] = getattr(self, "_hold_why", None)
         self._emit(queued)
-        asked = getattr(self.core, "steer_asked", None) if self._link_play() is not None else {"t": self._t(now_ns)}
-        asks = asked is not None and asked["t"] == self._t(now_ns)
+        asks = True
+        if self._link_play() is not None:
+            asked = getattr(self.core, "steer_asked", None)
+            asks = asked is not None and asked["t"] == self._t(now_ns) and asked["moves"]
         self.book.queued(Frame(int(seq) & 0xFFFF, None if s is None else s.boot_id, None if s is None else s.arm_gen,
                                now_ns + int(DRIVE_LIFE_S * 1e9), float(speed), float(kappa), tuple(steering),
                                float(lift), bool(movable), kind, queued_ns=int(now_ns), asks_steer=asks))

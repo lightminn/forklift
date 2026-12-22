@@ -135,13 +135,50 @@ def test_a_drive_that_keeps_the_steering_takes_over_no_move_between_waits(monkey
     assert trip == "steer" and 0.020 < q < 0.030
 
 
+def test_a_drive_the_mcu_had_not_confirmed_as_the_wait_began_excuses_nothing(monkeypatch):
+    """Codex 2a r6 P2-1: written, lost on the way; the first STATE still names the one before it."""
+    w = watch(monkeypatch)
+    first = w.write("drive", 0.0, 0.1)
+    w.state(first, 0.0)
+    w.write("drive", 0.020, 0.1)
+    w.write("hold", 0.0)
+    assert w.state(first, 0.025) == "steer"
+
+
+def test_a_target_that_leaves_the_motor_where_it_is_asks_nothing(monkeypatch):
+    """Codex 2a r6 P2-2, P2-3: the table answers the reading itself where the wheels already are; and a DRIVE of zero
+    wheels that steers does ask."""
+    table(monkeypatch)
+    r = driving()
+    r.tick(3)
+    now, core = r.now, r.core
+    t, q = r.loop._t(now), float(r.mcu.state().steering_rad)  # noqa: SLF001
+
+    def booked(seq, motor):
+        core.steer_asked = {"t": t, "target_rad": 0.0, "motor_rad": motor, "moves": motor != q}
+        r.loop._book(now, seq, 0.0, 0.0, (motor,), 0.0, True, "drive")  # noqa: SLF001
+        return r.loop.book.frames[-1].asks_steer
+
+    assert booked(901, q) is False and booked(902, q + 0.03) is True
+    play = rig.KIN.play
+    at = play.wheel(q)
+    core._real_play_motor(t, play, (rig.KIN.cfg.steering.angle(rig.KIN.cfg.steering.curvature(at)),), q)  # noqa: SLF001
+    assert core.steer_asked["moves"] is False
+    core._real_play_motor(t, play, (0.3,), q)  # noqa: SLF001
+    assert core.steer_asked["moves"] is True
+
+
 def test_the_loops_drives_say_whether_they_steer(monkeypatch):
-    """Followed: asked; held by the obstacle's stop with the wheels at zero: not."""
+    """Through the loop's own ticks: turned to a curve, asked; straight with the wheels there already or held, not."""
     table(monkeypatch)
     r = driving()
     frame = lambda: next(f for f in (*r.loop.book.frames[::-1], r.loop.book.confirmed) if f and f.kind == "drive")  # noqa: E731
     r.tick(3)
-    assert frame().speed_mps != 0.0 and frame().asks_steer
+    assert frame().speed_mps != 0.0 and not frame().asks_steer
+    real = r.core._real_play_target  # noqa: SLF001
+    monkeypatch.setattr(r.core, "_real_play_target", lambda t, p, _target, *a: real(t, p, (0.3,), *a))
+    r.tick(1)
+    assert frame().asks_steer
     monkeypatch.setattr(r.core, "_real_play_target", lambda t, p, target, *a: setattr(r.core, "steer_asked", None) or target)
     r.tick(3)
     assert not frame().asks_steer

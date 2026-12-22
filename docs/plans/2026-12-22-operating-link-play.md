@@ -142,6 +142,11 @@ console's session has the bridge's fix; the core gets its own test and change.
   hold's reading as if it asked it, so a wait and such a DRIVE in turn followed a creeping motor: a frame now says whether
   its tick steered, and one that did not counts as a hold. And with the STATEs lost as the wait begins, the first one names
   the hold while the motor was still on its way to the last DRIVE's angle: the DRIVEs acting then count until that STATE.
+- r6: three P2, taken: a DRIVE written but not confirmed as the wait begins excuses nothing; a target the table answers with
+  the reading itself asks nothing; the zero-wheel DRIVE that steers is tested through the loop. Its P1 is not this table's:
+  a DRIVE confirmed by two STATEs ends the watch and the next hold starts it anew where the motor then is, so waits and
+  hand-over DRIVEs in turn follow a creeping motor (0.08 rad in 40 STATEs, no stop, without the table too). Left to its own
+  change: the hand-over has to end the watch before the standing steer may begin.
 - Left as it is (r4 P2): what the motor did under the hold since the last STATE received -- 10 ms, up to 50 with STATEs
   lost -- is judged with the DRIVE that STATE names first. It is excused only toward the angle the DRIVE asks, where the
   motor is sent anyway; judging it by the hold would stop a normal start when a STATE is lost.
