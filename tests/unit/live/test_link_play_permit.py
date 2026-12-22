@@ -223,7 +223,8 @@ def _operating_grid(prep, play, budget_s=None):
                                     scan_period_s=period, state_delay_s=mono_budget_s(rr.RUN_STATE_DELAY_S),
                                     v_scan_mps=1.5 * 0.15, kappa_max_inv_m=play.curvature_max(0.3616), hall=hall)
     load = prep.geometry.loaded_footprint
-    return grid, math.hypot(load.front_m, load.half_width_m) + perm.stopping.distance_m(0.15)
+    ahead = perm.stopping.distance_m(0.15) + perm.step_m  # what a leg's entry asks (RealLayer.next_leg_blocked)
+    return grid, math.hypot(load.front_m + ahead, load.half_width_m) + grid.half_diagonal_m
 
 
 @pytest.mark.parametrize("budget_s", [None, 0.20])  # the file's, and the bridge's: a slower Jetson keeps it
