@@ -636,8 +636,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     stops = [rec["stop"] for rec in recs if rec.get("stop")]
     helped = [rec["wheel_assist"] for rec in recs if rec.get("wheel_assist")]
     track = a["truth_path"]
-    raw = (time.monotonic_ns() - time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)) / 1e9  # the records' clock -> the truth's
-    lims = [(rec["now_ns"] / 1e9 + raw, rec["wheel_assist"]["lim_mps"]) for rec in recs
+    lims = [(rec["now_ns"] / 1e9, rec["wheel_assist"]["lim_mps"]) for rec in recs
             if "lim_mps" in (rec.get("wheel_assist") or {})]
     fast, over = 0.0, -1.0  # the fastest over 20 ms while helped or within 0.3 s of it; the most past that time's permit
     for q, b in zip(track[:-20:5], track[20::5], strict=False):
