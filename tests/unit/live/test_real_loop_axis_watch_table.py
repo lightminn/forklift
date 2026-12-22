@@ -473,3 +473,28 @@ def test_the_loop_itself_keeps_the_stand_until_the_truck_drives():
         if r.loop._axis is None:  # noqa: SLF001
             break
     assert r.loop._axis is None and r.loop._stand is None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("drives", (1, 3))
+def test_a_motor_that_backs_away_between_drives_and_waits_is_stopped_the_second_time(monkeypatch, drives):
+    """Codex 3a impl r1-r2: a wait is held at the angle read, which may lie behind where the motor had come to; it may be
+    sent back there, so the reading alone does not tell it from a creep. Once in a stand: the next wait is not taken."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    for q in (0.04, 0.08, 0.12):
+        assert w.state(w.write("drive", q), q) is None
+    ask = 0.12
+    for k in range(drives):  # backing 0.03 under them
+        ask += 0.02
+        assert w.state(w.write("drive", ask), 0.12 - 0.03 * (k + 1) / drives) is None
+    assert w.loop._axis is None and w.loop._stand is not None  # noqa: SLF001
+    first = w.write("hold", 0.09)
+    assert w.state(first, 0.09) is None and w.state(first, 0.075) is None
+    for _ in range(3):
+        ask += 0.02
+        assert w.state(w.write("drive", ask), 0.075) is None
+    assert w.loop._axis is None  # noqa: SLF001
+    for k in range(drives):  # and again
+        ask += 0.02
+        assert w.state(w.write("drive", ask), 0.075 - 0.015 * (k + 1) / drives) is None
+    assert w.state(w.write("hold", 0.06), 0.06) == "steer"
