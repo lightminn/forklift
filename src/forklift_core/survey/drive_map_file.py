@@ -13,10 +13,15 @@ against that report each time it is read.
 - ``report_problem(meta, path)``: the file's report still the bytes it names, and its map id, zone and start the
   report's (a file with a widened zone, or bound to another build, is refused -- the build may have erased obstacles
   outside the zone it was made for).
+- ``drive_area(meta, path, data, origin, res)``: where the truck may be sent on that map: all of it, the cells the
+  build erased outside the survey zone named (docs/plans/2026-12-22-drive-area-whole-map.md). The file is unchanged:
+  its zone stays the report's, and what was erased is read from the report and the build's own ``mask.json``, bound by
+  it. ``report_area`` is the same from a report alone, ``area_id`` the one id of an area.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -25,8 +30,14 @@ import re
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 FORMAT = "drive_map/1"
 FILE = "drive_map.json"
+
+
+MASK_KIND = "survey_mask/1"  # tools/real_survey_erase.py's
+AREA_ZONE_ONLY = "drive_area_zone_only"  # the warning: what the build erased is not known, the survey zone it is
 
 
 def _finite_list(v, n: int) -> bool:
@@ -76,7 +87,96 @@ def judge_build(folder, k: int, read_bundle) -> dict:
         start = None
     out.update(zone=zone, start_pose=start, end_pose=_end_pose(folder, k, report),
                refusals=refusals, warnings=list(warnings), drivable=not refusals)
+    if not refusals and _erased(report_path, report) is None:
+        out["warnings"].append({"what": AREA_ZONE_ONLY, "source": "drive_map"})
     return out
+
+
+def _sha256(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _erased(report_path: Path, report: dict):
+    """What the build erased, None when that is not known: ``(xy, side, cells)`` -- the mask's dilated cells, (n, 2)
+    centres in the map's frame and their side, and (n, 2) (row, col) of the final grid the erase check found emptied
+    (its ``removed``, which every build writes since 2026-12-23). A build from before is known only when it erased
+    nothing: with a mask, or with a supplement drive to clear by, a place it emptied can lie clear of every cell its
+    report names (Codex area r2 P1: a stretch of wall far from the mask), so the truck keeps to the survey zone there."""
+    m = re.fullmatch(r"site_survey_b([0-9]+)\.json", report_path.name)
+    if m is None:
+        return None
+    k = int(m.group(1))
+    try:
+        erase = report["erase"]
+        evidence = erase["evidence"]
+        raw = (report_path.parent / f"b{k}" / "mask.json").read_bytes()
+        if _sha256(raw) != evidence["mask_sha256"]:
+            return None
+        mask = json.loads(raw.decode("utf-8"))
+        res = float(mask["res"])
+        if mask["kind"] != MASK_KIND or mask["build"] != k or not 0.0 < res < 1.0:
+            return None
+        named = [np.asarray(c, dtype=np.int64).reshape(-1, 2) for c in mask["dilated"].values()]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return None
+    xy = (np.concatenate(named) if named else np.zeros((0, 2), np.int64)) * res
+    with contextlib.suppress(ValueError, TypeError, OverflowError):
+        if isinstance(erase.get("removed"), list):
+            return xy, res, np.asarray(erase["removed"], dtype=np.int64).reshape(-1, 2)
+    if len(xy) or any(erase.get(name) is not None for name in ("suspects_before", "supplement_cleared_other")):
+        return None
+    return xy, res, np.zeros((0, 2), np.int64)
+
+
+def drive_area(meta: dict, path, data, origin, res: float) -> tuple:
+    """``(zone, erased)`` for a DriveMap of the file's bundle grid (``report_area`` of the report it names); the survey
+    zone and None when that report is not the one bound."""
+    zone = tuple(float(v) for v in meta["zone"])
+    report_path = Path(str(meta.get("report") or ""))
+    if not report_path.is_absolute():
+        report_path = Path(path).resolve().parent / report_path
+    try:
+        raw = report_path.read_bytes()
+        report = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return zone, None
+    if _sha256(raw) != meta.get("report_sha256") or not isinstance(report, dict):
+        return zone, None
+    return report_area(report_path, report, zone, data, origin, res)
+
+
+def report_area(report_path, report: dict, zone, data, origin, res: float) -> tuple:
+    """``(zone, erased)``: the whole grid and the (rows, cols) bool of its cells the build erased something from
+    (``_erased``), those with their centre in the survey zone left out (they stay as the map has them); the survey zone
+    and None when what was erased is not known."""
+    zone = tuple(float(v) for v in zone)
+    got = _erased(Path(report_path), report)
+    if got is None:
+        return zone, None
+    h, w = np.asarray(data).shape
+    ox, oy, r = float(origin[0]), float(origin[1]), float(res)
+    erased = np.zeros((h, w), dtype=bool)
+    xy, side, cells = got
+    lo = np.floor((xy - side / 2 - (ox, oy)) / r + 1e-6).astype(np.int64)  # every cell one overlaps
+    hi = np.ceil((xy + side / 2 - (ox, oy)) / r - 1e-6).astype(np.int64)
+    for (c0, r0), (c1, r1) in zip(lo, hi, strict=True):
+        erased[max(r0, 0):max(r1, 0), max(c0, 0):max(c1, 0)] = True
+    cells = cells[((cells >= 0) & (cells < (h, w))).all(axis=1)]
+    erased[cells[:, 0], cells[:, 1]] = True
+    # which cells are the zone's, as the build counts them (survey_erase.Lattice.centres: a Karto cell's centre is at
+    # origin + index x res), so none it emptied just outside the zone is left out here
+    cx, cy = ox + np.arange(w) * r, oy + np.arange(h) * r
+    erased[np.ix_((cy >= zone[2]) & (cy <= zone[3]), (cx >= zone[0]) & (cx <= zone[1]))] = False
+    return (ox, ox + w * r, oy, oy + h * r), erased
+
+
+def area_id(map_id: str, zone, erased) -> str:
+    """One id for where the truck may be sent on a map: the bridge's permit, its goto client's plan and the page's
+    picture each read the area from the files, and the bridge takes only what has its own."""
+    h = hashlib.sha256(json.dumps([str(map_id), [float(v) for v in zone], erased is not None]).encode())
+    if erased is not None:
+        h.update(np.packbits(np.asarray(erased, dtype=bool)).tobytes())
+    return h.hexdigest()
 
 
 def _end_pose(folder: Path, k: int, report: dict):

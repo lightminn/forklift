@@ -3,11 +3,13 @@
 bridge's scan permit with the survey-map fallback (docs/plans/2026-12-22-goto-permit-survey-fallback.md 2.6): every
 half second, may the truck start forward or backward, straight or turned?
 
-    python tools/hwday/goto_start_replay.py <practice_map/raw> [--out rows.json]
+    python tools/hwday/goto_start_replay.py <survey folder | practice_map/raw> [--out rows.json]
 
 A standing truck may start one way only when the other way allows the encoders' speed error too (the bridge's direction
 rule), so both are asked; the error is that moment's own STATEs', as old as the bridge's budget lets one be. The
-odometry and the arcs go through the loose steering link and the map's zone is the survey's own, as in a goto session.
+odometry and the arcs go through the loose steering link, and the area is the one a goto on this map drives on (the
+whole map but what the build erased, ``drive_map_file.report_area``; the survey zone, said on stderr, without the
+build's mask).
 Limits: the look is taken as exact and new at every moment (path 0); the steering is asked at three places, not swept;
 the survey kept the scans' first-beam times, and they are given as the driver's call times, the oldest they can be;
 the duties are 0, as a goto stands -- the survey's driver held a duty on a standing truck, and the bridge drops the
@@ -47,6 +49,7 @@ from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
 from forklift_core.safety.teleop_drive import TeleopLimits, bundle  # noqa: E402
 from forklift_core.sensors import scan_feed  # noqa: E402
 from forklift_core.survey import permit_fallback as pf  # noqa: E402
+from forklift_core.survey.drive_map_file import report_area  # noqa: E402
 from forklift_core.survey.goto import DriveMap  # noqa: E402
 
 START_MPS = 0.02  # a limit under this starts nothing
@@ -70,7 +73,9 @@ class _Feed:
 
 
 def load_survey(raw: Path):
-    """(events, map, nodes): events (host ns, STATE fields or a raw scan frame) in time order, nodes (s, x, y, yaw)."""
+    """(events, map, nodes): events (host ns, STATE fields or a raw scan frame) in time order, nodes (s, x, y, yaw).
+    The map and the nodes beside the record (a practice map's raw folder), else where the newest report's build left
+    them."""
     ev = []
     with open(raw / "survey.jsonl", encoding="utf-8") as f:
         for line in f:
@@ -82,14 +87,20 @@ def load_survey(raw: Path):
                 d["fault_flags"] = sum(int(FaultFlag[name]) for name in d["fault_flags"])
                 ev.append((int(d["host_ns"]), {k: d[k] for k in STATE_FIELDS}))
     ev.sort(key=lambda e: e[0])
-    with np.load(raw / "map.npz") as z:
-        data, o, res = z["data"], z["origin"], float(z["resolution_m"])
-    reports = sorted(raw.glob("site_survey_*.json"))
+    reports = sorted(raw.glob("site_survey_*.json"), key=lambda p: (len(p.name), p.name))  # b10 after b9
     if not reports:
         raise SystemExit(f"goto_start_replay: no site_survey_*.json in {raw}: the map's zone is not known")
-    zone = tuple(float(v) for v in json.loads(reports[-1].read_text(encoding="utf-8"))["zone"])
-    dmap = DriveMap(data, tuple(float(v) for v in o), res, zone)
-    with open(raw / "nodes.csv", encoding="utf-8") as f:
+    left = raw / reports[-1].stem.removeprefix("site_survey_") / "final" / "readback"
+    flat = (raw / "map.npz").exists()
+    with np.load((raw if flat else left) / "map.npz") as z:
+        data, o, res = z["data"], z["origin"], float(z["resolution_m"])
+    report = json.loads(reports[-1].read_text(encoding="utf-8"))
+    zone, erased = report_area(reports[-1], report, report["zone"], data, o, res)
+    if erased is None:
+        print(f"goto_start_replay: what the build erased is not known here: judged on the survey zone {list(zone)}",
+              file=sys.stderr)
+    dmap = DriveMap(data, tuple(float(v) for v in o), res, zone, erased=erased)
+    with open((raw if flat else left / "dump") / "nodes.csv", encoding="utf-8") as f:
         nodes = [tuple(float(r[k]) for k in ("stamp_s", "x", "y", "yaw")) for r in csv.DictReader(f)]
     return ev, dmap, nodes
 
@@ -232,7 +243,7 @@ def summary(rows) -> dict:
 def save_stands(path: Path, events, dmap, rows, seconds: float) -> int:
     """The last ``seconds`` of every stand, with the truck's place on the map and the map round them."""
     out = {"map_data": dmap.data, "map_origin": np.array(dmap.origin), "map_res": dmap.resolution_m,
-           "map_zone": np.array(dmap.zone)}
+           "map_zone": np.array(dmap.zone), **({} if dmap.erased is None else {"map_erased": dmap.erased})}
     stands = stands_of(rows)
     for i, stand in enumerate(stands):
         end = int(stand[-1]["t_s"] * 1e9)
@@ -253,7 +264,8 @@ def load_stands(path: Path):
     """(events, map, nodes) of each stand ``save_stands`` kept."""
     with np.load(path) as z:
         dmap = DriveMap(z["map_data"], tuple(float(v) for v in z["map_origin"]), float(z["map_res"]),
-                        tuple(float(v) for v in z["map_zone"]))
+                        tuple(float(v) for v in z["map_zone"]),
+                        erased=z["map_erased"] if "map_erased" in z.files else None)
         n = sum(k.endswith("_node") for k in z.files)
         for i in range(n):
             blob, ev, at = z[f"s{i}_scan"].tobytes(), [], 0
@@ -268,7 +280,8 @@ def load_stands(path: Path):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("raw", type=Path, help="a practice_map survey's raw folder (survey.jsonl, map.npz, nodes.csv)")
+    ap.add_argument("raw", type=Path, help="a survey folder with its build, or a practice_map's raw folder "
+                                           "(survey.jsonl, map.npz, nodes.csv, site_survey_b<k>.json)")
     ap.add_argument("--band-m", type=float, help="instead of the settings file's")
     ap.add_argument("--layer-config", type=Path, help="instead of config/real/obstacle_layer_real.yaml")
     ap.add_argument("--no-fallback", action="store_true")
