@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "tests" / "unit" / "survey"))
 
 import explore_scenes  # noqa: E402
 import live_console_probe as lcp  # noqa: E402
-from room_sim import LIDAR_X_M, Room  # noqa: E402
+from room_sim import MOUNT, Room, laser_pose  # noqa: E402
 
 ODOM_AT_START = (5.0, -2.0, 0.7)  # the start's odometry pose: the odometry frame is not the site frame
 MAP_OFFSET = (100.0, 100.0)  # the map pose the state carries (truth here, offset): the explorer's by default
@@ -116,9 +116,7 @@ class FakeVehicle:
             if key not in self._cache:
                 self._cache = {key: self.room.scan(self.true)}
             _, r, a0, da = self._cache[key]
-        lidar = self._odom((self.true[0] + LIDAR_X_M * math.cos(self.true[2]),
-                            self.true[1] + LIDAR_X_M * math.sin(self.true[2]), 0.0))
-        lidar = (lidar[0], lidar[1], self._odom(self.true)[2])
+        lidar = self._odom(laser_pose(self.true))
         sid = self.scan_id if self.scan_id_mod is None else self.scan_id % self.scan_id_mod
         head = {"t": "scan", "scan_id": sid, "angle_min_rad": a0, "angle_increment_rad": da,
                 "stamp_s": self.clock.t, "odom_pose": {"x_m": lidar[0], "y_m": lidar[1], "yaw_rad": lidar[2]}}
@@ -397,7 +395,7 @@ class HandoffVehicle(FakeVehicle):
             "odom": {**o, "restarts": self.restarts, "driven_m": self.driven}}
         self.state["survey"] = dict(self.survey, marked=list(self.survey["marked"]))
         self.state["lease"] = {"holder": self.holder, "handoff": self.handoff}
-        self.state["lidar_mount"] = {"x_m": LIDAR_X_M, "y_m": 0.0, "yaw_rad": 0.0}
+        self.state["lidar_mount"] = {"x_m": MOUNT[0], "y_m": MOUNT[1], "yaw_rad": MOUNT[2]}
         if self.self_mask is not None:
             self.state["lidar_mount"]["self_mask_rad"] = [list(m) for m in self.self_mask]
 
@@ -500,7 +498,7 @@ def test_the_real_handover_starts_at_m3_after_the_page_gives_up_the_lease_and_re
     assert rep["start_t"]["frame"] == "odom" and np.allclose(rep["start_t"]["pose"], ODOM_AT_START, atol=1e-6)
     assert rep["start_t"]["restarts"] == 0
     assert np.allclose(rep["handover_site"], (4.0, 0.0, 0.0), atol=1e-6)
-    assert rep["lidar_mount"] == [LIDAR_X_M, 0.0, 0.0]
+    assert rep["lidar_mount"] == list(MOUNT)
     assert v.lease_requests and min(v.lease_requests) >= 10.0  # nothing asked while the page held it
     assert not [c for c in v.timed if c[0] < min(v.lease_requests)]  # no command at all while the page held it
     assert rep["end"] in ("complete", "partial"), (rep["end"], rep.get("events", [])[-4:])

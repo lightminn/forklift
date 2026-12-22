@@ -9,10 +9,22 @@ import numpy as np
 
 from forklift_core.planning.geometry import Bounds, Footprint
 from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
+from forklift_core.sensors import bench_lidar
+from forklift_core.sensors.lidar_cfg import load_lidar_config
 
 FOOTPRINT = Footprint(1.29, 0.17, 0.36)  # pallet_mission's unloaded footprint (forks included)
-LIDAR_X_M = 0.22  # the scan origin ahead of the rear axle (config/real/lidar.yaml mount, provisional)
+LIDAR = load_lidar_config()  # the truck's own: where it stands, how it is turned and what the body hides
+MOUNT = (LIDAR.mount[0], LIDAR.mount[1], LIDAR.mount[3])  # x, y, yaw from the rear axle
+LIDAR_X_M = MOUNT[0]
 MAST_X_M = 0.85  # an assumed self-hit target (the mast) in front of the LiDAR, inside the outline
+
+
+
+def laser_pose(rear):
+    """The LiDAR's pose with the rear axle at ``rear``."""
+    x, y, yaw = rear
+    c, s = math.cos(yaw), math.sin(yaw)
+    return x + MOUNT[0] * c - MOUNT[1] * s, y + MOUNT[0] * s + MOUNT[1] * c, yaw + MOUNT[2]
 
 
 class Room:
@@ -37,8 +49,7 @@ class Room:
         return res
 
     def scan(self, rear, beams=400, range_max=12.0, nan_every=37, mast_deg=0.0):
-        x, y, yaw = rear
-        lx, ly = x + LIDAR_X_M * math.cos(yaw), y + LIDAR_X_M * math.sin(yaw)
+        lx, ly, yaw = laser_pose(rear)
         a = -math.pi + 2 * math.pi * np.arange(beams) / beams
         t = np.arange(1, int(range_max / 0.01)) * 0.01
         px = lx + np.cos(yaw + a)[:, None] * t[None, :]
@@ -47,9 +58,11 @@ class Room:
         first = np.where(hit.any(axis=1), hit.argmax(axis=1), -1)
         r = np.where(first >= 0, t[np.maximum(first, 0)], np.inf)
         if mast_deg > 0:  # an assumed self-hit band in front of the LiDAR (the real self_mask_deg is empty)
-            mast = np.abs(a) < math.radians(mast_deg)
-            r[mast] = (MAST_X_M - LIDAR_X_M) / np.cos(a[mast])
+            ahead = np.remainder(a + MOUNT[2] + math.pi, 2 * math.pi) - math.pi  # as seen from the truck
+            mast = np.abs(ahead) < math.radians(mast_deg)
+            r[mast] = (MAST_X_M - LIDAR_X_M) / np.cos(ahead[mast])
         r[::nan_every] = np.nan
+        r = bench_lidar.blank(a, r, LIDAR, bench_lidar.place_gaps())
         return (lx, ly, yaw), r, -math.pi, 2 * math.pi / beams
 
     def checker(self, bounds=None, fp=FOOTPRINT):
@@ -104,9 +117,7 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
             looks.append((true, before, believed, status))
         for r, a0, da in scans:
             # the ranges are the true ones; the explorer places them at its believed pose
-            bx, by, byaw = believed
-            lidar = (bx + LIDAR_X_M * math.cos(byaw), by + LIDAR_X_M * math.sin(byaw), byaw)
-            ex.observe(lidar, r, a0, da, believed, free=status != "refused")
+            ex.observe(laser_pose(believed), r, a0, da, believed, free=status != "refused")
 
     look()
     for step in range(max_steps):
@@ -183,10 +194,11 @@ def coverage(room, ex, view_m=6.0, sample_m=0.25, headings=8, mast_deg=0.0):
     t = np.arange(1, int(view_m / 0.02)) * 0.02
     a = np.linspace(-math.pi, math.pi, 360, endpoint=False)
     rays = a[np.abs(a) >= math.radians(mast_deg)] if mast_deg > 0 else a  # the test LiDAR's own blind band
+    rays = rays[np.isfinite(bench_lidar.blank(rays - MOUNT[2], np.ones(rays.size), LIDAR, bench_lidar.place_gaps()))]
     poses = [(xs[i], ys[j], w) for i, j in zip(*np.nonzero(reach), strict=True) for w in fit_yaws[i, j]]
     poses.append(tuple(ex.start))  # the real start pose itself
     for x, y, w in poses:  # from the LiDAR of each pose that fits, as Room.scan casts
-        _see(room, m, seen, x + LIDAR_X_M * math.cos(w), y + LIDAR_X_M * math.sin(w), w + rays, t)
+        _see(room, m, seen, *laser_pose((x, y, w))[:2], w + rays, t)
     truth_free = ~room.blocked(m.cx, m.cy)
     denom = seen & truth_free & m.in_zone
     known = ex.map.states() == 1
