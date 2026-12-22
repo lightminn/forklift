@@ -794,9 +794,6 @@ class Bridge:
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
             fbv = self.scan_permit.fallback_view() if hasattr(self.scan_permit, "fallback_view") else None
-            if fbv is not None:
-                self.scan_permit.note_applied((rec.get("applied") or {}).get("speed_mps"))
-                fbv = self.scan_permit.fallback_view()
             if fbv != self._fb_seen_view:
                 self._fb_seen_view = fbv
                 rec["permit_fallback"] = fbv  # plan (a) 2.7: once per change

@@ -8,6 +8,7 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
@@ -224,7 +225,7 @@ def _fix_client(replies):
     c = _client(_state(1.0, 0.5, 0.2, restarts=2, driven=3.5))
     sent, zeros = [], []
 
-    async def status(gid, phase, **f):
+    async def status(gid, phase, timeout=5.0, **f):
         sent.append((gid, phase, f))
         return replies.pop(0) if len(replies) > 1 else replies[0]
 
@@ -238,8 +239,7 @@ def _fix_client(replies):
 
 def test_each_look_sends_its_fix_until_the_bridge_has_it():
     """Plan (a) 2.4: the accepted look's corr / restarts / the encoders' own path at the look. A busy bridge or no
-    answer keeps the older fix, so it is sent again, standing (Codex impl r1 P1-1); ``invalid`` is an answer: the
-    bridge took it as a refused look."""
+    answer keeps the older fix, so it is sent again, standing (Codex impl r1 P1-1)."""
     import asyncio
 
     c, sent, zeros = _fix_client([{"t": "reject", "reason": "busy"}, None, {"t": "ack"}])
@@ -252,12 +252,10 @@ def test_each_look_sends_its_fix_until_the_bridge_has_it():
     gid, phase, f = sent[-1]
     assert (gid, phase) == ("g1", "looking") and f["fix"]["driven_m"] == 3.5 and f["fix"]["restarts"] == 2
     assert f["pose"] == pytest.approx([4.0, 1.0, 0.5])
-    c, sent, _ = _fix_client([{"t": "reject", "reason": "invalid"}])
-    c.last_fix = {"look_id": "k2", "status": "refused"}
-    assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is True and len(sent) == 1
 
 
-@pytest.mark.parametrize("reply, most", [({"t": "reject", "reason": "busy"}, 99), ({"t": "reject", "reason": "stale_lease"}, 1)])
+@pytest.mark.parametrize("reply, most", [({"t": "reject", "reason": "busy"}, 99), ({"t": "reject", "reason": "stale_lease"}, 1),
+                                         ({"t": "reject", "reason": "invalid"}, 1)])
 def test_a_fix_the_bridge_never_takes_ends_the_wait(monkeypatch, reply, most):
     import asyncio
 
@@ -266,3 +264,77 @@ def test_a_fix_the_bridge_never_takes_ends_the_wait(monkeypatch, reply, most):
     c.last_fix = {"look_id": "k1", "status": "refused"}
     assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is False
     assert 1 <= len(sent) <= most
+
+
+def test_an_ack_past_the_deadline_is_late(monkeypatch):
+    """Codex impl r2 P2-2."""
+    import asyncio
+
+    monkeypatch.setattr(gd, "FIX_ACK_S", 0.01)
+    c, sent, _ = _fix_client([{"t": "ack"}])
+    waits = []
+
+    async def slow(gid, phase, timeout=5.0, **f):
+        waits.append(timeout)
+        await asyncio.sleep(0.03)
+        return {"t": "ack"}
+
+    c.status, c.last_fix = slow, {"look_id": "k1", "status": "refused"}
+    assert asyncio.run(gd.GotoClient.send_fix(c, "g1")) is False and waits[0] <= 0.05
+
+
+def _two_bays():
+    """Two alike rooms 4 m apart joined by a passage, a post behind the end's truck only (Codex impl r2 P1-1)."""
+    from room_sim import Room
+
+    half = [(2.2, 2.6, -1.4, -1.0), (1.0, 1.3, 0.9, 1.4)]
+    boxes = half + [(x0, x1, y0 + 4.0, y1 + 4.0) for x0, x1, y0, y1 in half]
+    return Room(-2.0, 4.0, -1.8, 5.8, boxes=boxes + [(-1.0, 4.0, 1.8, 2.2)])
+
+
+def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
+    """Codex impl r2 P1-1, a collision: the truck stands at the survey's end, the scans are accepted at its start too,
+    and the start -- the first seed -- was taken for the truth with the survey's free cells of the wrong place."""
+    import asyncio
+
+    from room_sim import FOOTPRINT, LIDAR_X_M
+
+    from forklift_core.survey import goto as G
+    from forklift_core.survey.standing_match import StandingMatcher
+
+    rm = _two_bays()
+    dmap = G.DriveMap(np.where(rm.occ.T, 100, 0).astype(np.int8), (rm.x0, rm.y0, 0.0), rm.res, (-2, 4, -1.8, 5.8), "s")
+    m = StandingMatcher(FOOTPRINT, (LIDAR_X_M, 0.0, 0.0))
+    m.preset(dmap.wall_points())
+    at = _state(0.0, 0.0, 0.0)
+    c = _client(at)
+    c.G, c.matcher, c.rivals, c.localized, c.refused_row = G, m, [], False, 0
+    c.report, c._last_stamps = {"goto": {"looks": []}}, None
+    c.ensure_matcher = lambda: m
+    c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0)), ("end", (0.0, 4.0, 0.0))]
+
+    async def off_loop(fn):
+        return fn()
+
+    c.off_loop = off_loop
+
+    def look(truth):
+        async def stand():
+            return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * 3, at
+
+        c.stand_scans = stand
+        assert asyncio.run(gd.GotoClient.look(c, "start")) == "accepted"
+        return c.last_fix
+
+    fx = look((0.0, 4.0, 0.0))
+    assert fx["ambiguous"] is True and len(c.rivals) == 1
+    assert look((0.0, 4.0, 0.0))["ambiguous"] is True  # still both: still said
+    # the other place no longer holds the scans: a wall there the truck does not see
+    was = m.look
+
+    def one_left(believed, scans, driven, commit=True):
+        res = was(believed, scans, driven, commit=commit)
+        return res if believed[1] < 2.0 else type(res)("refused", "far", believed, (0, 0, 0))
+
+    m.look = one_left
+    assert look((0.0, 4.0, 0.0))["ambiguous"] is False and c.rivals == []

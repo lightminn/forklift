@@ -38,14 +38,14 @@ def _pose(v, n=3):
 
 
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
-               "stamp_s": None}
+               "stamp_s": None, "ambiguous": None}
 FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information", "shift_m", "turn_rad",
              "path_since_accept_m", "spread_m", "spread_rad")
 
 
 def _fix(v) -> dict | None:
     """A goto_status ``fix`` (plan (a) 2.4): {look_id, status accepted|refused, corr [x, y, yaw], restarts, driven_m,
-    stamp_s (the look's wheel state) -- accepted only}; None when malformed. ``stats``, the match's own numbers, is
+    stamp_s (the look's wheel state), ambiguous (it holds at another place of the map too) -- accepted only}; None when malformed. ``stats``, the match's own numbers, is
     kept for the record (the real truck's looks gather there; nothing decides on it)."""
     if not isinstance(v, dict) or not (isinstance(v.get("look_id"), str) and 0 < len(v["look_id"]) <= 32):
         return None
@@ -56,10 +56,10 @@ def _fix(v) -> dict | None:
     corr, rs, dm = _pose(v.get("corr")), v.get("restarts"), v.get("driven_m")
     st = v.get("stamp_s")
     if (v.get("status") != "accepted" or corr is None or not _finite(dm) or not _finite(st)
-            or not (rs is None or _finite(rs))):
+            or not (rs is None or _finite(rs)) or not isinstance(v.get("ambiguous"), bool)):
         return None
     return {"look_id": v["look_id"], "status": "accepted", "corr": corr, "restarts": rs, "driven_m": float(dm),
-            "stamp_s": float(st), "stats": stats}
+            "stamp_s": float(st), "ambiguous": v["ambiguous"], "stats": stats}
 
 
 @dataclass

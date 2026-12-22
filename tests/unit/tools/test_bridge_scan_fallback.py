@@ -8,16 +8,17 @@ import math
 
 import numpy as np
 import pytest
-from test_bridge_scan import REPO, World
+from test_bridge_scan import CURVS, REPO, World
 from test_bridge_scan_degrade import DWorld
 
 from forklift_core.perception.obstacle_grid import UNKNOWN
+from forklift_core.safety.teleop_drive import BundlePermit
 from forklift_core.survey import permit_fallback as pf
 from forklift_core.survey.goto import DriveMap
 
 REAR_MASK = [(-180.0, -100.0), (100.0, 180.0)]  # beams behind the mount: the body hides them
 CFG = pf.FallbackConfig(enabled=True, band_m=0.10, m0_m=0.05, theta0_rad=math.radians(1.5), bias_inv_m=0.028,
-                        margin_max_m=0.15, path_max_m=1.5)
+                        margin_max_m=0.15, path_max_m=1.5, memory_path_m=5.0)
 
 
 def survey(walls=()):
@@ -35,7 +36,7 @@ def fix(p, look="L1", status="accepted"):
     """The goto client's fix at the bridge's own wheel odometry (map <- wheel = identity)."""
     w = p.wheel_pose.view()
     return {"look_id": look, "status": status, "corr": [0.0, 0.0, 0.0] if status == "accepted" else None,
-            "restarts": w["restarts"], "driven_m": w["driven_m"], "stamp_s": w["stamp_s"]}
+            "restarts": w["restarts"], "driven_m": w["driven_m"], "stamp_s": w["stamp_s"], "ambiguous": False}
 
 
 def goto_world(cls=World, walls=(), cfg=CFG, advisory=None, **kw):
@@ -45,7 +46,6 @@ def goto_world(cls=World, walls=(), cfg=CFG, advisory=None, **kw):
     if advisory is not None:
         w.permit.advisory_only = w.permit.place_any_motion = advisory
     w.permit.set_fallback(cfg, survey(walls))
-    w.permit.fb_check_released = True
     w.step(5) if cls is World else w.dstep(5)
     w.permit.set_strict(True)
     (w.step if cls is World else w.dstep)(35)
@@ -109,6 +109,35 @@ def test_the_real_trucks_estimated_bounds_open_the_band_and_say_so():
     assert said["bounds"]["which"] == "real" and said["bounds"]["m0_m"]["source"]
 
 
+def test_the_stand_before_a_wheel_starts_keeps_the_survey_free():
+    """Laptop and ws1 HIL 2026-12-22 [turned]: the duty is on a STATE or two before the wheels turn, at every start.
+    Taken for a break of the odometry it closed FREE for the whole goal; closed during the stand alone, a truck held on
+    the band could never start. The layer keeps its frame through it (plan 2.6), and so does the fix."""
+    w = goto_world(DWorld)
+    w.permit.put_fix(fix(w.permit))
+    w.frozen = {0, 1}
+    w.dstep(5, speed=0.05, duty=(400, 400))
+    assert w.permit.hold and w.permit.fallback_view()["off"] is None and w.ask(-1)[0] > 0.0
+    w.frozen = set()
+    w.dstep(10, speed=0.05, duty=(400, 400))
+    assert not w.permit.hold and w.permit.fallback_view()["off"] is None and w.ask(-1)[0] > 0.0
+
+
+def test_a_long_stand_under_duty_voids_the_fix_until_a_new_look():
+    """Longer than the permit's own evidence age no scan was placed on what the wheels say: where the truck is is not
+    known until it looks again."""
+    w = goto_world(DWorld)
+    w.permit.put_fix(fix(w.permit))
+    w.frozen = {0, 1}
+    w.dstep(35, speed=0.05, duty=(400, 400))
+    assert w.permit.hold and w.permit.fallback_view()["off"] == "hold"
+    w.frozen = set()
+    w.dstep(35, speed=0.05, duty=(400, 400))
+    assert not w.permit.hold and w.permit.fallback_view()["off"] == "hold" and w.ask(-1)[0] == 0.0
+    w.permit.put_fix(fix(w.permit, "L2"))
+    assert w.permit.fallback_view()["off"] is None
+
+
 def test_a_hold_and_then_a_coast_void_the_fix_until_a_new_look():
     w = goto_world(DWorld)
     w.permit.put_fix(fix(w.permit))
@@ -116,7 +145,7 @@ def test_a_hold_and_then_a_coast_void_the_fix_until_a_new_look():
     assert w.permit.fallback_view()["off"] is None
     w.frozen = {0, 1}
     w.dstep(5, speed=0.1, duty=(400, 400))  # counts stand under duty: a hold
-    assert w.permit.hold and w.permit.fallback_view()["off"] == "hold"
+    assert w.permit.hold
     w.dstep(60, duty=(0, 0))  # past t_coast: a coast, a new layer
     assert not w.permit.hold and w.permit.fallback_view()["off"] in ("coast", "no_snapshot")
     w.frozen = set()
@@ -149,32 +178,84 @@ def test_one_wheels_dropout_turns_free_off_for_the_rest_of_the_goto():
     assert w.permit.fallback_view()["off"] is None and w.ask(-1)[0] > 0.0
 
 
-def hall_ij(mem, x, y):
-    return int((x - mem.x0) / mem.res), int((y - mem.y0) / mem.res)
+def mem_ij(mem, x, y):
+    return math.floor((x - mem.x0) / mem.res), math.floor((y - mem.y0) / mem.res)
+
+
+def near(mem, i, j):
+    return mem.occ_s[i - 2:i + 3, j - 2:j + 3].any()
 
 
 def test_the_memory_is_gathered_by_the_worker_kept_through_a_coast_and_never_freed():
     box = (1.6, 1.9, -0.2, 0.2)  # ahead, in view
     w = goto_world(DWorld, boxes=[box])
     mem = w.permit.fb_seen
-    i, j = hall_ij(mem, 1.62, 0.0)
-    assert mem.cells[i - 2:i + 3, j - 2:j + 3].any()
+    i, j = mem_ij(mem, 1.62, 0.0)
+    assert near(mem, i, j)
     w.frozen = {0, 1}
     w.dstep(5, speed=0.1, duty=(400, 400))
     w.dstep(60, duty=(0, 0))
-    assert w.permit.fb_seen is mem and mem.cells[i - 2:i + 3, j - 2:j + 3].any()  # the coast kept it
-    # a remembered cell in the band behind the truck is never freed by the survey
-    bi, bj = hall_ij(mem, w.permit.pose[0] - 0.22, 0.0)
-    mem.cells[bi, bj] = True
+    assert w.permit.fb_seen is mem and near(mem, i, j)  # the coast kept it
     w.frozen = set()
     w.dstep(35)
     w.permit.put_fix(fix(w.permit, "L2"))
-    w.dstep(1, scans=False)
+    assert w.ask(-1)[0] > 0.0
+    # a remembered cell in the band behind the truck is never freed by the survey
+    bi, bj = mem_ij(mem, w.permit.pose[0] - 0.22, 0.0)
+    mem.occ_s[bi, bj], mem.occ_path[bi, bj] = 1.0, w.permit.driven_m
+    w.permit._fb_step()
     fb, src = w.permit.fb_snap, w.permit.snapshot
     assert fb is not None and w.permit.fallback_view()["free"] > 0
-    si = int(round((mem.x0 + bi * mem.res - src.origin_x_m) / src.resolution_m))
-    sj = int(round((mem.y0 + bj * mem.res - src.origin_y_m) / src.resolution_m))
+    si, sj = (int(round((mem.x0 + bi * mem.res - src.origin_x_m) / src.resolution_m)),
+              int(round((mem.y0 + bj * mem.res - src.origin_y_m) / src.resolution_m)))
     assert src.state[si, sj] == UNKNOWN and fb.state[si, sj] == UNKNOWN
+    assert w.ask(-1)[0] == 0.0
+
+
+BEHIND = (-0.45, -0.20, -0.10, 0.10)  # 3 cm behind the rear face
+
+
+def handed_over(manual=0, speed=0.0):
+    """A person drives with the LiDAR seeing a thing 3 cm behind the truck (put there after the survey, whose map is
+    free there); then its returns are gone (``manual`` more steps at ``speed``), and the goto takes the truck."""
+    w = World(boxes=[BEHIND])  # the whole round in view
+    w.permit.set_fallback(CFG, survey())
+    w.step(25)
+    assert w.ask(-1) == (0.0, "occupied")
+    w.permit.mask = [(math.radians(a), math.radians(b)) for a, b in REAR_MASK]
+    w.boxes = [b for b in w.boxes if b != BEHIND]
+    w.step(manual, speed=speed)
+    w.permit.set_strict(True)
+    w.step(35)
+    w.permit.put_fix(fix(w.permit))
+    return w
+
+
+def test_what_was_seen_behind_before_the_goto_took_the_truck_is_not_freed():
+    """Codex impl r2 P1-2, a collision: the goto began with an empty memory and reversed into it."""
+    w = handed_over()
+    assert w.permit.fallback_view()["off"] is None and w.permit.fallback_view()["free"] > 0
+    assert w.ask(-1) == (0.0, "unknown")
+
+
+def test_a_long_drive_by_hand_lets_go_of_what_it_saw_long_ago():
+    """The lead's check 2026-12-22: the encoders drift, so marks kept for ever would block free places. Back at the
+    same odometry pose after more than the memory's path, the band opens again."""
+    w = handed_over()
+    m = w.permit.fb_seen
+    assert w.ask(-1)[0] == 0.0
+    w.permit.driven_m += CFG.memory_path_m + 0.01  # the path of a long manual drive that came back here
+    w.permit._fb_step()
+    assert w.ask(-1)[0] > 0.0 and m.occ_s.any()
+
+
+def test_a_look_that_holds_at_two_places_frees_nothing_until_one_is_left():
+    """Codex impl r2 P1-1, a collision: with the wrong place's free cells the truck reversed into a post."""
+    w = goto_world()
+    w.permit.put_fix({**fix(w.permit), "ambiguous": True})
+    assert w.permit.fallback_view()["off"] == "ambiguous" and w.ask(-1) == (0.0, "unknown")
+    w.permit.put_fix(fix(w.permit, "L2"))
+    assert w.ask(-1)[0] > 0.0
 
 
 OFF = pf.FallbackConfig(**{**CFG.__dict__, "enabled": False})
@@ -204,7 +285,7 @@ def test_the_truck_given_back_is_judged_as_if_the_fallback_had_never_been(adviso
     assert a.permit.fb_snap is not None and b.permit.fb_snap is None
     for w in twins:
         w.permit.set_strict(False)
-    assert a.permit.fb_snap is None and a.permit.fallback_view() is None and a.permit.fb_seen is None
+    assert a.permit.fb_snap is None and a.permit.fallback_view() is None
     assert a.permit.advisory_only == b.permit.advisory_only == advisory
     assert a.permit.place_any_motion == b.permit.place_any_motion == advisory
     for n in range(12):
@@ -241,37 +322,20 @@ def test_every_new_substitution_has_its_own_cache_key():
     assert len(set(seen)) == 4
 
 
-def test_a_release_counts_only_when_the_cycle_drives_that_way():
+def test_a_measurement_keeps_each_question_the_survey_let_go_and_operation_keeps_none():
+    """The source's own answer to it is asked after the run (HIL): inside a cycle it cost 3 ms a cycle and slowed the
+    loop it measured."""
     w = goto_world()
     w.permit.put_fix(fix(w.permit))
+    assert w.permit.fb_asked is None and w.ask(-1)[0] > 0.0  # operation: nothing kept
+    w.permit.fb_asked = []
     assert w.ask(-1)[0] > 0.0
-    w.permit.note_applied(0.0)
-    w.permit.note_applied(0.05)  # forward: not the released direction
-    assert w.permit.fallback_view()["released"] == 0
-    w.permit.note_applied(-0.05)
-    assert w.permit.fallback_view()["released"] == 1 and w.permit.fb_releases[-1][1] == -1
-
-
-def test_the_sources_arcs_are_installed_and_advanced_with_the_live_ones():
-    """Codex impl r1 P2-6: a release compares the two snapshots at the same poses."""
-    w = goto_world()
-    w.permit.put_fix(fix(w.permit))
+    (ns, sign, src, last_s, args), = w.permit.fb_asked
+    assert (ns, sign) == (w.permit.now_ns, -1) and src is w.permit.snapshot and args["pose"] == w.permit.pose
+    assert BundlePermit(w.permit.layer.permission.config).limit(src, "now", ns / 1e9, last_s, **args) == (0.0, "unknown")
+    w.permit.put_fix(fix(w.permit, "L2", "refused"))
     w.ask(-1)
-    w.step(4, scans=False, speed=0.17)
-    w.ask(-1)
-    live, src = w.permit.bundle._cache[-1], w.permit._fb_src_bundle._cache[-1]
-    assert w.permit.driven_m > 0.0
-    for f in ("pose", "driven", "driven_m"):
-        if hasattr(live, f):
-            assert getattr(live, f) == getattr(src, f), f
-
-
-def test_the_released_check_is_off_in_operation():
-    w = goto_world()
-    w.permit.fb_check_released = False
-    w.permit.put_fix(fix(w.permit))
-    assert w.ask(-1)[0] > 0.0 and not w.permit._fb_src_bundle._cache
-    assert World(mask=REAR_MASK).permit.fb_check_released is False
+    assert len(w.permit.fb_asked) == 1  # held: nothing let go
 
 
 def test_no_fallback_without_a_drive_map():

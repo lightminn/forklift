@@ -180,7 +180,7 @@ def settings():
                 "theta0_deg": {"value": th, "measured": False, "source": "b"},
                 "bias_inv_m": {"value": 0.028, "measured": True, "source": "c"}, "margin_max_m": cap}
 
-    return {"enabled": True, "band_m": 0.10, "path_max_m": 1.5,
+    return {"enabled": True, "band_m": 0.10, "path_max_m": 1.5, "memory_path_m": 5.0,
             "bounds": {"model": bounds(0.05, 1.5, 0.15), "real": bounds(0.08, 2.0, 0.22)}}
 
 
@@ -260,14 +260,33 @@ def test_a_survey_wall_only_touching_the_grown_square_blocks():
     assert out.snapshot.state[i, j] == FREE
 
 
+def memory(at=(0.0, 0.0), path_m=5.0):
+    return pf.SeenMemory(RES, -20.0, -20.0, at, path_m=path_m)
+
+
 @pytest.mark.parametrize("at", [(0.0, 0.0), (21.0, -33.0)])
-def test_the_memory_lies_around_where_the_goto_began_and_past_it_nothing_is_freed(at):
+def test_the_memory_lies_around_where_the_session_began_and_past_it_nothing_is_freed(at):
     """Codex impl r1 P1-3: an odometry far from its start still remembers."""
-    mem = pf.SeenMemory((800, 800), -20.0, -20.0, RES, center=at)
+    mem = memory(at)
     snap = live(origin=(at[0] - 2.0, at[1] - 2.0))
     snap.state[10, 20] = OCCUPIED
-    mem.add(snap)
-    got = mem.window(live(origin=(at[0] - 2.0, at[1] - 2.0)))
+    mem.add(snap, 0.0, clears=False)
+    got = mem.window(snap, 0.0)
     assert got[10, 20] and got.sum() == 1
-    off = mem.window(live(origin=(at[0] + 18.0, at[1])))  # half past the area's 20 m
+    off = mem.window(live(origin=(at[0] + 78.0, at[1])), 0.0)  # half past the area's 80 m
     assert off[41:].all() and not off[:39].any()
+
+
+def test_a_mark_goes_when_a_strict_scan_sees_the_cell_free_after_it_and_past_its_path():
+    mem = memory()
+    snap = live()
+    snap.state[10, 20] = OCCUPIED
+    mem.add(snap, 1.0, clears=True)
+    seen_free = live(state_fill=FREE, stamp=11.0)
+    mem.add(seen_free, 1.0, clears=False)  # the advisory session's FREE clears nothing
+    assert mem.window(snap, 1.0)[10, 20]
+    mem.add(live(state_fill=FREE, stamp=10.05), 1.0, clears=True)  # FREE evidence (9.95) older than the mark (10.0)
+    assert mem.window(snap, 1.0)[10, 20]
+    assert mem.window(snap, 6.0)[10, 20] and not mem.window(snap, 6.01)[10, 20]
+    mem.add(seen_free, 1.0, clears=True)
+    assert not mem.window(snap, 1.0)[10, 20]

@@ -257,27 +257,44 @@ def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: flo
 
 @dataclass
 class Localized:
-    """``localize``'s answer: the seed that held (None: none did), its match, and every (seed, match) tried."""
+    """``localize``'s answer: the seed that held (None: none did), its match, every (seed, match) tried, and
+    ``rivals``: the rear poses of the other places of the map the same scans were accepted at."""
 
     seed: str | None
     result: object | None
     tried: list = field(default_factory=list)
+    rivals: list = field(default_factory=list)
+
+
+SAME_PLACE_M, SAME_PLACE_RAD = 0.15, math.radians(3.0)  # two accepted matches nearer than this are one place
+
+
+def same_place(a, b) -> bool:
+    return (math.hypot(a[0] - b[0], a[1] - b[1]) <= SAME_PLACE_M
+            and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= SAME_PLACE_RAD)
 
 
 def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True) -> Localized:
     """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
-    the rear axle); the first accepted is committed and named. None held: nothing committed -- the operator places
-    the truck on the map (or moves it to the start) and it is tried again. ``commit`` False: the caller commits once
-    it checked the truck stood still meanwhile (Codex BC r2 P1-8)."""
-    tried = []
+    the rear axle); the first accepted is committed and named, and the others are tried too: one accepted somewhere else
+    is a rival (Codex impl r2 P1-1: two alike places both held, and the first was taken for the truth). None held:
+    nothing committed -- the operator places the truck on the map (or moves it to the start) and it is tried again.
+    ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8)."""
+    tried, held, rivals = [], None, []
     for name, pose in seeds:
         res = matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False)
         tried.append((name, res))
-        if res.status == "accepted":
-            if commit:
-                matcher.commit(res)
-            return Localized(name, res, tried)
-    return Localized(None, None, tried)
+        if res.status != "accepted":
+            continue
+        if held is None:
+            held = (name, res)
+        elif not any(same_place(res.rear, p) for p in [held[1].rear, *rivals]):
+            rivals.append(tuple(res.rear))
+    if held is None:
+        return Localized(None, None, tried)
+    if commit:
+        matcher.commit(held[1])
+    return Localized(held[0], held[1], tried, rivals)
 
 
 def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:
@@ -285,6 +302,28 @@ def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:
     if math.hypot(pose[0] - goal[0], pose[1] - goal[1]) > ARRIVE_M:
         return False
     return not goal_has_heading or abs(math.remainder(pose[2] - goal[2], 2 * math.pi)) <= ARRIVE_RAD
+
+
+PASS_M = 0.10  # a leg ends at its nearest to the goal inside this: what is left of ARRIVE_M is for the stop and the look
+
+
+@dataclass
+class GoalPass:
+    """Whether a leg has reached the goal on its way (HIL 2026-12-22 [turned]: the truck drove over the goal within a
+    few millimetres, followed the rest of its path past it to back in again, and stood 0.2 m on before an obstacle its
+    permit would not start toward). ``step`` True: inside PASS_M, the heading too when one was given, and no nearer
+    than before."""
+
+    goal: tuple
+    has_heading: bool
+    best_m: float = math.inf
+
+    def step(self, pose: tuple) -> bool:
+        d = math.hypot(pose[0] - self.goal[0], pose[1] - self.goal[1])
+        if d > PASS_M or not arrived(pose, self.goal, self.has_heading):
+            return False
+        self.best_m = min(self.best_m, d)
+        return d <= 0.02 or d > self.best_m + 0.005
 
 
 @dataclass

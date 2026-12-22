@@ -9,6 +9,11 @@ enabled: true
 band_m: 0.10
 # No cell is freed this far past the last accepted look (the client looks about every 1 m of path).
 path_max_m: 1.5
+# A cell the LiDAR saw OCCUPIED -- while a person drove too -- is not freed for this much driving after it was last
+# seen. An estimate on the long side: the encoder curvature bias below (0.028 1/m) puts a mark 0.35 m aside after 5 m
+# (b s^2 / 2), the truck's half width, so past it a mark no longer says which side of the truck the object is on. From
+# leaving the LiDAR's view to lying in the band behind the body takes about 1.2 m of driving.
+memory_path_m: 5.0
 # The error margin per cell: m0 + theta0 (s + r) + b s^2/2 + b s r (s: path since the last accepted look, r: rear
 # axle to the cell's farthest corner). The survey must be free over the cell grown by the margin, so a larger bound
 # asks for more free survey, never less. A cell whose margin passes margin_max_m is not freed.

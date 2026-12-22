@@ -94,9 +94,11 @@ class LayerJob:
     input_ns: int  # the cycle time they were handed over
     now_s: float  # the refresh's time (the cycle's, at the handover)
     pose: tuple  # the truck's pose then (the refresh's path ahead)
-    # drive to a spot (a): the cells seen OCCUPIED since the goto took the truck (permit_fallback.SeenMemory), added
-    # here with every snapshot the worker makes (not only the ones the cycle reads); None outside a goto
+    # drive to a spot (a): the cells seen OCCUPIED in a drive-map session (permit_fallback.SeenMemory), added here with
+    # every snapshot the worker makes (not only the ones the cycle reads); None in any other session
     memory: object = None
+    memory_clears: bool = False  # this layer's scans are placed strictly: a cell it sees FREE again is forgotten
+    driven_m: float = 0.0  # the path the truck has driven by then
 
 
 @dataclass(frozen=True)
@@ -126,7 +128,7 @@ def run_jobs(jobs) -> LayerResult | None:
     layer.refresh(last.now_s, (0.0, 0.0, 0.0), 0, current_pose=last.pose, path_ahead=np.array([last.pose]),
                   loaded=False, direction=0)
     if last.memory is not None:
-        last.memory.add(layer.snapshot)  # before the result is published
+        last.memory.add(layer.snapshot, last.driven_m, clears=last.memory_clears)  # before the result is published
     return LayerResult(gen, layer.snapshot, dict(layer.last_scan_s), last.input_ns,
                        (time.perf_counter() - t0) * 1e3, n)
 
@@ -338,6 +340,8 @@ class ScanPermit:
         self.degrade = bool(degrade)
         self.t_coast_s = float(t_coast_s)
         self.hold = False  # a driven wheel's counts stood: no scan goes into the layer (the session long)
+        self.held_s = 0.0  # how long the hold in progress, or the one just ended, has stood (from the STATE before it)
+        self._hold_from_us = 0
         self.holds = 0
         self._hold_wheels: set[int] = set()  # the wheels whose counts stood under duty in this hold
         self._hold_counted: set[int] = set()  # of those, the ones that counted again since they last stood
@@ -396,13 +400,12 @@ class ScanPermit:
         self._fb_prev = None  # (source snapshot, cells, substituted snapshot): kept while unchanged
         self._fb_ver = 0  # one number per substituted snapshot: the bundle's cache key (an id is used again)
         self._fb_restarts = 0  # the wheel pose's restarts when the goto took the truck
-        self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "released": 0, "off": None}
-        self._fb_pending: dict[int, bool] = {}
-        # the released check asks the source snapshot too, about the permit's own cost again: a measurement (the HIL
-        # turns it on), off in operation
-        self.fb_check_released = False
-        self.fb_releases: deque = deque(maxlen=8192)  # (cycle ns, +1 / -1) of each release counted
-        self.fb_ms: deque = deque(maxlen=8192)  # the fallback's own time per cycle (the released check not in it)
+        self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "off": None}
+        # a measurement's list (the HIL sets one; None in operation): each question a substitution let go, as (cycle
+        # ns, direction, source snapshot, its scan times, the question) -- judged on the source after the run, never
+        # inside a cycle
+        self.fb_asked: list | None = None
+        self.fb_ms: deque = deque(maxlen=8192)  # the fallback's own time per cycle
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -412,7 +415,6 @@ class ScanPermit:
                                       loaded=self.footprint, body_front_m=self.body_front_m,
                                       rear_axle_x_in_base_m=0.0, noise_seed=0, blades_rear_m=())
         self.bundle = BundlePermit(self.layer.permission.config)
-        self._fb_src_bundle = BundlePermit(self.layer.permission.config)  # (a)'s released check, never the live cache
         self.generation += 1
         # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
@@ -510,17 +512,21 @@ class ScanPermit:
         timed = not self.delay_over  # its measurement time is proven within the budget (Codex #869 r5 P1)
         if delay_s is None:
             delay_s = self.state_delay_s
-        if step.continuity_broken or restart == "moved" or (self.degrade and self.odo_reason is not None):
+        t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
+        if step.continuity_broken or (self.degrade and self.odo_reason is not None):
             self.fb_broken = True  # (a): the odometry frame the memory and the fix rest on did not carry over
         elif restart == "coast":
             self.fb_void = "coast"  # a hold ended without the motion confirmed: the fix waits for the next look
+            self._fb_void_s = t
+        elif (self.hold or restart == "moved") and self.held_s > self.layer.permission.config.evidence_max_age_s:
+            # (a): the stand before a start (the duty on, the wheels not turning yet) keeps the frame, as the layer
+            # does; past the permit's own evidence age no scan backs it, and the fix waits for the next look
+            self.fb_void = "hold"
+            self._fb_void_s = t
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
             self._new_layer()
-        t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
-        if restart == "coast":
-            self._fb_void_s = t
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
         # both wheels trusted at both ends only -- the steering's validity does not enter it
         self.wheel_pose.update(boot_id=int(s.boot_id), mcu_time_us=int(s.mcu_time_us),
@@ -535,7 +541,6 @@ class ScanPermit:
             d = math.hypot(new[0] - self.pose[0], new[1] - self.pose[1])
             if d > 0.0:
                 self.bundle.advance(d)
-                self._fb_src_bundle.advance(d)
                 self.driven_m += d
         self.pose = new
         if restart == "moved":
@@ -666,21 +671,14 @@ class ScanPermit:
             # the arcs installed under the other policy go, with the fallback or without it: the first answer after
             # is asked at the truck's own pose either way (Codex impl r1 P2-8)
             self.bundle.forget()
-        # (a): a goto starts with no fix and an empty memory; off drops both with the fallback
+        # (a): a goto starts with no fix; what the session saw OCCUPIED before it stays known (Codex impl r2 P1-2)
         self.fb_on = bool(on) and self.fb_cfg is not None
         self.fb_fix = self.fb_corr = self.fb_void = None
-        self.fb_broken, self.fb_snap, self._fb_prev, self._fb_pending = False, None, None, {}
+        self.fb_broken, self.fb_snap, self._fb_prev = False, None, None
         if self.fb_on:
-            from forklift_core.survey.permit_fallback import SeenMemory
-
-            g = self.layer.grid.config
-            self.fb_seen = SeenMemory(g.shape, g.x_min_m, g.y_min_m, g.resolution_m, center=self.pose)
             self._fb_restarts = self.wheel_pose.restarts
-            self.fb_releases.clear()
             self.fb_ms.clear()
-        else:
-            self.fb_seen = None
-        self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "released": 0, "off": None}
+        self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "off": None}
 
     def command_cap_mps(self) -> float:
         """The teleop command cap a judging permit keeps the scans placed under: the table's speed less the gate's
@@ -701,11 +699,14 @@ class ScanPermit:
             # a reboot: the old boot's count evidence and its MCU clock do not carry over; a hold stays until the
             # wheels count in the new boot or t_coast on its own clock (Codex impl review round 3 P2-7)
             self._hold_counted, self._zero_since_us = set(), None
+            self._hold_from_us = int(s.mcu_time_us)
         zero = duty == (0, 0)
         self._zero_since_us = (self._zero_since_us if self._zero_since_us is not None else int(s.mcu_time_us)) \
             if zero else None
         if prev is None or prev[0] != s.boot_id:
             return None
+        if self.hold:
+            self.held_s = (int(s.mcu_time_us) - self._hold_from_us) / 1e6
         dc = [wheel_count_delta(counts[w], prev[2][w]) for w in (0, 1)]
         # a missing MT's counts standing under duty are no evidence (the odometry does not rest on it, lead
         # 2026-12-09): only the wheels in use hold the scans
@@ -723,6 +724,8 @@ class ScanPermit:
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
+                self._hold_from_us = prev[1]
+                self.held_s = (int(s.mcu_time_us) - prev[1]) / 1e6
                 self._hold_counted = set()
             return None
         # a wheel no longer in use (its MT now missing) neither keeps the hold nor releases it (Codex odo r1 P2-2):
@@ -812,11 +815,10 @@ class ScanPermit:
             # the layer is the worker's from here: the scans and one refresh there, the cycle goes on
             self._pending.append(self.now_ns)
             self.worker.submit(LayerJob(self.layer, self.generation, tuple(batch), self.now_ns, self.now_ns / 1e9,
-                                        tuple(self.pose), self.fb_seen if self.fb_on else None))
+                                        tuple(self.pose), self.fb_seen, self.fb_on, self.driven_m))
             self._take()  # an inline worker has published already
         self._lagging = bool(self._pending) and self._read_ns() - self._pending[0] > self.layer_budget_s * 1e9
         self.lag_events += self._lagging or self._late
-        self._fb_pending = {}
         self._fb_step()
 
     def _read_ns(self) -> int:
@@ -867,23 +869,12 @@ class ScanPermit:
         fp, own = self.layer.footprints(False, direction)
         args = dict(pose=self.pose, curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
                     footprint=fp, own_footprint=own)
-        had = self.bundle._cache.get(direction)
         out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, **args)
         block = self.bundle.last_block
         if sub:
             block = self._fb_annotate(block)
-            if self.fb_check_released and out[0] > 0.0 and self.fb_counts["free"] > 0:
-                # released (plan 3): the source snapshot alone, at the same pose, curvatures and check speed, in a
-                # bundle of its own installed at the same poses as the live one (Codex impl r1 P2-6); counted by
-                # note_applied only when the cycle really drives this direction
-                src = self.snapshot
-                if self.bundle._cache.get(direction) is not had:
-                    self._fb_src_bundle._cache.pop(direction, None)
-                o = self._fb_src_bundle.limit(src, (id(src), float(src.stamp_s), self.generation),
-                                              self.now_ns / 1e9, self.snap_last_s, **args)
-                b = self._fb_src_bundle.last_block
-                if o[0] <= 0.0 and b is not None and b.get("blocked") == "unknown":
-                    self._fb_pending[1 if direction >= 0 else -1] = True
+            if self.fb_asked is not None and out[0] > 0.0 and self.fb_counts["free"] > 0:
+                self.fb_asked.append((self.now_ns, 1 if direction >= 0 else -1, self.snapshot, self.snap_last_s, args))
         return out, block
 
     def permit_block(self, reason) -> dict | None:
@@ -977,8 +968,13 @@ class ScanPermit:
 
     # ------------------------------------------------------------------ drive to a spot (a): the survey fallback
     def set_fallback(self, cfg, dmap) -> None:
-        """The settings (permit_fallback.load_config) and the survey map: a drive-map session only."""
+        """The settings (permit_fallback.load_config) and the survey map: a drive-map session only. What the scans see
+        OCCUPIED is remembered from here on, whoever drives."""
+        from forklift_core.survey.permit_fallback import SeenMemory
+
         self.fb_cfg, self.fb_map = cfg, dmap
+        g = self.layer.grid.config
+        self.fb_seen = SeenMemory(g.resolution_m, g.x_min_m, g.y_min_m, self.pose, path_m=cfg.memory_path_m)
 
     def put_fix(self, fix: dict | None) -> None:
         """The goto client's newest look as a fix ({look_id, status, corr, restarts, driven_m, stamp_s}): an accepted
@@ -991,23 +987,16 @@ class ScanPermit:
                 self.fb_void = None
         self._fb_step()  # this cycle's answers are the new fix's, never the last one's (Codex impl r1 P2-5)
 
-    def note_applied(self, speed_mps) -> None:
-        """The cycle's submitted speed: a nonzero one in a direction a substituted answer let go that the source
-        snapshot held on ``unknown`` counts one release (plan 3)."""
-        if speed_mps is not None and speed_mps != 0.0 and self._fb_pending.get(1 if speed_mps > 0 else -1):
-            self.fb_counts["released"] += 1
-            self.fb_releases.append((self.now_ns, 1 if speed_mps > 0 else -1))
-
     def _fb_free_off(self, w, fix) -> str | None:
         """Why FREE is not substituted now (None: it may be)."""
         if self.fb_broken:
             return "continuity"
-        if self.hold:
-            return "hold"
         if self.fb_void is not None:
             return self.fb_void
         if self.fb_fix is not fix:
             return "look_refused"
+        if fix.get("ambiguous"):
+            return "ambiguous"  # the look holds at another place of the map too (Codex impl r2 P1-1)
         path = float(w["driven_m"]) - float(fix["driven_m"])
         if not (0.0 <= path <= self.fb_cfg.path_max_m):
             return "path"
@@ -1038,7 +1027,8 @@ class ScanPermit:
         off = self._fb_free_off(w, fix)
         path = max(0.0, float(w["driven_m"]) - float(fix["driven_m"]))
         sub = pf.substitute(self.snapshot, self.pose, self.layer.footprints(False)[1], self.fb_cfg, self.fb_map, t,
-                            free_ok=off is None, path_m=path, seen_occupied=self.fb_seen.window(self.snapshot))
+                            free_ok=off is None, path_m=path,
+                            seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m))
         c["free"], c["occupied"], c["refused"], c["off"] = sub.free, sub.occupied, sub.refused, off
         if sub.snapshot is self.snapshot:
             self._fb_prev = None
@@ -1073,6 +1063,7 @@ class ScanPermit:
         """The bounds in use with their sources, for the record (one row per goto)."""
         c = self.fb_cfg
         return None if c is None else {"enabled": c.enabled, "band_m": c.band_m, "path_max_m": c.path_max_m,
+                                       "memory_path_m": c.memory_path_m,
                                        "estimated": c.estimated, "bounds": c.bounds}
 
     def record_view(self) -> dict:

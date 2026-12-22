@@ -28,12 +28,17 @@ Only while the goto client holds the lease, checked at the permit call itself (t
    uses: rectangles grown per axis, so a cell centre up to `band_m` + half a cell from a side (0.125 m) and about
    0.177 m at a corner. The cells wholly inside the outline are exempt today and stay so.
 2. **Never substituted FREE**:
-   - a cell the LiDAR saw OCCUPIED in any snapshot the layer worker produced since the goto took the lease, dilated
-     by one cell. Keys are odometry-frame cells, gathered in the worker for every snapshot it makes, not only the ones
-     `_answer` reads (Codex r2 P1-3). They survive a `coast` new layer, because the odometry frame is kept. A real
-     continuity break (encoder restart, the hold's `moved`, a DEGRADE odometry reason) cannot carry them, so it turns
-     the FREE fallback off for the rest of that goal. A survey FREE never releases an obstacle that was seen and then
-     hidden in the blind strip, or that aged out after 0.35 s;
+   - a cell the LiDAR saw OCCUPIED in any snapshot the layer worker produced since the drive map was put on,
+     **whoever drove then** (implementation round 2 P1-2: an operator passes an obstacle, it slips into the blind
+     strip, then the goto takes the truck), dilated by one cell. Keys are odometry-frame cells, gathered in the worker
+     for every snapshot it makes, not only the ones `_answer` reads (Codex r2 P1-3). They survive a `coast` new
+     layer, because the odometry frame is kept. A real continuity break (encoder restart, a DEGRADE odometry
+     reason) cannot carry them, so it turns the FREE fallback off for the rest of that goal. A
+     survey FREE never releases an obstacle that was seen and then hidden in the blind strip, or that aged out after
+     0.35 s. A mark goes away in two ways only: fresh FREE evidence newer than the mark, on the strict permit's rule,
+     or `memory_path_m` = 5.0 m of driving since it was last seen. The 5 m is an estimate on the long side, not a
+     measurement: with the curvature bias `b` the odometry is b·s²/2 = 0.35 m aside after 5 m, about the truck's half
+     width, so an older mark no longer says which cell it is about;
    - a cell whose error margin (5) exceeds `margin_max_m`;
    - a cell whose grown square (cell square + margin) reaches outside the survey zone or the map array (Codex P1-4).
 3. **What a candidate becomes.** Take every survey cell overlapping the live cell's square in map coordinates, grown
@@ -50,8 +55,12 @@ Only while the goto client holds the lease, checked at the permit call itself (t
    - `T_map<-layer = corr ∘ T_wheel<-rear(now) ∘ inverse(T_layer<-rear(now))`. Both poses are this cycle's rear
      axle: `wheel_pose.view()` and the permit's pose, updated from the same STATE.
    - `corr` reaches the bridge as a **fix**, sent after every standing look in a `goto_status` the client awaits the
-     ack of before its next drive command: `{look_id, status, corr, restarts, driven_m, stamp_s}`. A busy bridge or
-     no answer is asked again for 10 s, standing; then the goal ends `failed` / `fix_not_sent`.
+     ack of before its next drive command: `{look_id, status, corr, restarts, driven_m, stamp_s, ambiguous, stats}`.
+     Only an ack within 10 s counts. A busy bridge or no answer is asked again until then, standing; `invalid` or a
+     lost lease ends it at once. Without an ack the goal ends `failed` / `fix_not_sent`.
+   - `ambiguous`: the start look holds at another place of the map too (implementation round 2 P1-1). The client
+     keeps every such place and matches each again at every later look, until one is left. Until then FREE is off and
+     the page says so. The truck still drives on the first place; choosing one on the map is a follow-up PR.
    - A refused look sends a fix with status `refused` and no `corr`, which turns the FREE fallback off until the next
      accepted look.
    - The bridge keeps only the lease holder's latest fix. FREE needs all of:
@@ -59,9 +68,13 @@ Only while the goto client holds the lease, checked at the permit call itself (t
      - `wheel_pose.view()` not None;
      - `wheel_pose.restarts == fix.restarts`, and no restart since the goto began (one wheel's dropout too);
      - the path since the fix (the bridge's `wheel_pose` `driven_m` minus the fix's) at most `path_max_m`;
-     - no scan hold in progress, and no `coast` since the fix. A hold means a wheel's counts stood while it was
-       driven, so where the truck is is unknown; a `coast` ends a hold without confirming motion. Either one voids the
-       fix until the next accepted look (Codex r3 P1-1). The OCCUPIED memory is kept through both.
+     - no scan hold longer than the permit's evidence age (`evidence_max_age_s`, 0.55 s) and no `coast` since the
+       fix. A `coast` ends a hold without confirming motion; a long hold leaves no scan placed on what the wheels say.
+       Either one voids the fix until the next accepted look (Codex r3 P1-1). The OCCUPIED memory is kept through
+       both. **A shorter hold that ends with the wheels counting (`moved`) changes nothing**: at every start the duty
+       is on for a STATE or two before the wheels turn, the layer keeps its frame through it, and so does the fix. The
+       first version took `moved` for a continuity break and turned FREE off for the whole goal at its first start
+       (HIL ws1 30932 `[turned]` and the laptop's repeat of it: `off: continuity` 20 ms after the first command).
 5. **The error margin per cell** (Codex P1-2, r2): `m = m0 + θ0·(s + r) + b·s²/2 + b·s·r`, with:
    - `s` = path since the fix;
    - `r` = the distance from the rear axle to the cell square's farthest corner;
@@ -93,7 +106,17 @@ Only while the goto client holds the lease, checked at the permit call itself (t
        from ordinary drives; no extra measurement is asked of anyone.
    - **The cap must let the band through**: with the real bounds a cap of 0.15 m frees the band beside the rear axle
      to 0.8 m past a look, and the farthest corner (r = 1.21 m) only to 0.4 m. 0.22 m covers the client's whole look
-     spacing, 1.0 m plus 0.1 m to stop (0.215 m there). A unit test holds the settings file to it.
+     spacing, 1.0 m plus 0.1 m to stop (0.215 m there). A unit test holds the settings file to it. Band cells freed
+     of 246, every one unknown live and free in the survey:
+
+     | past the look | 0 m | 0.5 m | 1.0 m | 1.1 m | 1.5 m |
+     |---|---|---|---|---|---|
+     | real bounds, cap 0.15 | 246 | 196 | 22 | 2 | 0 |
+     | real bounds, cap 0.22 | 246 | 246 | 246 | 246 | 144 |
+     | model bounds, cap 0.15 | 246 | 246 | 236 | 178 | 50 |
+
+     The rule itself is unchanged: the whole square grown by the margin must be free in the survey, so a larger cap
+     lets a less certain cell through only where the survey is free that much further around it.
 6. **Settings** (`config/real/goto_permit_fallback.yaml`, its own file: the obstacle-layer file is hashed by survey
    bundles):
    - `band_m: 0.10`. Basis: the 352 `unknown` records of eight HIL runs list up to 20 refused cells each, and every
@@ -137,8 +160,9 @@ The permission core (`drive_permission.py`) is not changed.
     truck's bounds (`[turned-real-bounds]`). Each run must show:
     - `released > 0`. `released` counts only cycles that sent the MCU a nonzero speed in a direction whose answer
       used FREE substitutions, after every direction asked that cycle and the final steering check passed. For each
-      such cycle the bridge evaluates the source snapshot once, with a separate permit bundle (never the live one's
-      cache) at the same pose, curvature and check speed; `released` counts the cycles where that answer is `unknown` /
+      such cycle the source snapshot is asked the same question anew, with a permit bundle of its own, at the same
+      pose, curvature and check speed -- after the run, from the questions kept (asked inside the cycle it cost 3 ms
+      a cycle and slowed the loop it measured); `released` counts the cycles where that answer is `unknown` /
       0 (Codex r2 P2-4, r3 P2-2);
     - movement in that direction after it;
     - no `loop_slow` stop and no MCU fault stop, with no second attempt; the cycles over 40 ms are only counted;
@@ -194,3 +218,36 @@ check asks the permit a second time, so it runs in the HIL only.
 direction, over 500 cycles with the bridge's own numba kernels (p50 / p99 ms, forward): on 0.4 / 4.6; off and blind
 0.3 / 2.9, where the walk ends at the first unknown cell; off with the whole surroundings seen 0.3 / 3.7. So on costs
 what any permitted arc costs. Not measured on the Jetson.
+
+**Round 2** (Codex, 2 P1 + 5 P2), all taken:
+
+| finding | change |
+|---|---|
+| P1-1 two alike places: the first accepted seed frees the cells of the wrong one | `localize` tries every seed; the other places are kept and matched again at each look; `ambiguous` keeps FREE off |
+| P1-2 what was seen before the goto took the truck was not remembered | one memory for the drive-map session, whoever drives, with a path range |
+| P2 `invalid` counted as a delivery | only an ack does |
+| P2 an ack after the deadline counted | late, so not delivered |
+| P2 `released` compared arcs kept from an older pose | the source bundle starts anew at each question |
+| P2 the HIL's truth was stamped when read | each tick at its own CLOCK_MONOTONIC |
+| P2 the HIL read a fault stop from the cycle's last STATE only | from every STATE the host took |
+
+**Found by the HIL** (ws1 30932 on 145037ae8: `[open]` and `[turned-real-bounds]` passed, `[turned]` stood 0.21 m off;
+the laptop repeated it), both of them faults the real truck would have met too:
+
+- the stand before a start (`moved`) turned FREE off for the whole goal: section 2.4;
+- the arrival was judged at a leg's end only. In three runs the truck drove over the goal within 5 mm and 0.1 deg by
+  its own odometry, followed the rest of its path past it to back in again, and stood 0.2 m on, 0.35 m before a block,
+  with 0.02 m/s allowed: too little to start. `GoalPass` now ends a leg at its nearest to the goal inside 0.10 m (the
+  heading too when one was given), and the standing look there judges the arrival.
+
+After both, on the laptop: `[turned]` 0.011 m and `[turned-real-bounds]` 0.013 m off by the truth, 198 and 223 cycles
+driven on the survey's FREE alone, 0.85 m and 0.89 m moved in them, no cycle over 40 ms (longest 19.7 and 14.9 ms).
+
+Both collision cases are tests that fail on the code before the fix (145037ae8, run with the same test files) and
+pass after: `test_what_was_seen_behind_before_the_goto_took_the_truck_is_not_freed` (before: 0.085 m/s allowed over the
+cell), `test_a_look_that_holds_at_two_places_frees_nothing_until_one_is_left` and, on the client's side,
+`test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left`.
+
+**The memory's cost does not grow as it fills** (laptop, p50 / p99 ms): adding a snapshot 0.36 / 0.43 empty and
+0.36 / 0.39 with 248,000 marks after 2,000 scans over 40 m; reading its window 0.055 / 0.07 both. It is a fixed array;
+the adding runs in the layer worker, the reading in the cycle.

@@ -39,6 +39,7 @@ class FallbackConfig:
     bias_inv_m: float  # the encoder curvature bias the error grows with since the look
     margin_max_m: float  # a cell whose margin passes this is not freed
     path_max_m: float  # no cell is freed this far past the look
+    memory_path_m: float = math.inf  # a cell seen OCCUPIED is never freed for this much driving after
     estimated: bool = False  # m0 or theta0 not measured: the console says so, the fallback runs all the same
     bounds: dict | None = field(default=None, compare=False)  # the settings' values and sources, for the record
 
@@ -75,6 +76,7 @@ def load_config(path, *, real: bool) -> FallbackConfig:
                           m0_m=kept["m0_m"]["value"], theta0_rad=math.radians(kept["theta0_deg"]["value"]),
                           bias_inv_m=kept["bias_inv_m"]["value"], margin_max_m=kept["margin_max_m"],
                           path_max_m=_number(raw["path_max_m"], "path_max_m"),
+                          memory_path_m=_number(raw["memory_path_m"], "memory_path_m"),
                           estimated=not (kept["m0_m"]["measured"] and kept["theta0_deg"]["measured"]), bounds=kept)
 
 
@@ -207,50 +209,61 @@ def substitute(snapshot, pose, own_footprint, cfg: FallbackConfig, dmap, t_map_l
                         tuple((int(a), int(b), int(v)) for a, b, v in zip(ci, cj, new_state[changed], strict=True)))
 
 
+MEMORY_CELLS = 3200  # a side of the seen memory: 160 m at 0.05 m, its pages taken as they are written
+
+
 class SeenMemory:
-    """The cells seen OCCUPIED since the goto took the truck, over an area of the layer's hall size around where it
-    took it (odometry frame; the odometry of a session driven by hand first may lie anywhere, Codex impl r1 P1-3):
-    the published snapshots are windows that move with the truck, so each is placed by its own origin. ``add`` runs
-    on the layer worker before a result is published; ``window`` gives the part under a snapshot (rows = x), every
-    cell past the area as remembered (nothing is freed there)."""
+    """When, and at what driven path, each cell was last seen OCCUPIED in this drive-map session, over MEMORY_CELLS a side around where it began
+    (odometry frame) -- while a person drives too, so what was seen before the goto took the truck is known to it
+    (Codex impl r2 P1-2). The published snapshots are windows that move with the truck, each placed by its own origin.
+    ``add`` runs on the layer worker before a result is published; ``window`` gives the part under a snapshot
+    (rows = x), every cell past the area as remembered (nothing is freed there). A mark counts for ``path_m`` of
+    driving after it was last seen: past that the odometry no longer says where it lies beside the truck."""
 
-    def __init__(self, shape, x_min_m: float, y_min_m: float, resolution_m: float, center=None) -> None:
-        self.cells = np.zeros(tuple(shape), dtype=bool)
-        self.x0, self.y0, self.res = float(x_min_m), float(y_min_m), float(resolution_m)
-        if center is not None:  # moved by whole cells: the snapshots' own grid
-            self.x0 += round((float(center[0]) - self.x0) / self.res - shape[0] / 2) * self.res
-            self.y0 += round((float(center[1]) - self.y0) / self.res - shape[1] / 2) * self.res
-
-    def _offset(self, snapshot):
-        if abs(float(snapshot.resolution_m) - self.res) > 1e-9:
-            return None
-        return (int(round((float(snapshot.origin_x_m) - self.x0) / self.res)),
-                int(round((float(snapshot.origin_y_m) - self.y0) / self.res)))
+    def __init__(self, resolution_m: float, x_min_m: float, y_min_m: float, center, *, path_m: float,
+                 cells: int = MEMORY_CELLS) -> None:
+        self.occ_s = np.zeros((cells, cells))  # the stamp of the newest snapshot that saw it OCCUPIED; 0: none did
+        self.occ_path = np.zeros((cells, cells))  # the path driven by then
+        self.path_m = float(path_m)
+        self.res = float(resolution_m)
+        # on the snapshots' own grid (x_min_m, y_min_m: any of its corners)
+        self.x0 = float(x_min_m) + (round((float(center[0]) - float(x_min_m)) / self.res) - cells // 2) * self.res
+        self.y0 = float(y_min_m) + (round((float(center[1]) - float(y_min_m)) / self.res) - cells // 2) * self.res
 
     def _slices(self, snapshot):
-        off = self._offset(snapshot)
-        if off is None:
+        if abs(float(snapshot.resolution_m) - self.res) > 1e-9:
             return None
+        ox = int(round((float(snapshot.origin_x_m) - self.x0) / self.res))
+        oy = int(round((float(snapshot.origin_y_m) - self.y0) / self.res))
         nx, ny = snapshot.state.shape
-        hx, hy = self.cells.shape
-        i0, j0 = max(off[0], 0), max(off[1], 0)
-        i1, j1 = min(off[0] + nx, hx), min(off[1] + ny, hy)
+        hx, hy = self.occ_s.shape
+        i0, j0 = max(ox, 0), max(oy, 0)
+        i1, j1 = min(ox + nx, hx), min(oy + ny, hy)
         if i1 <= i0 or j1 <= j0:
             return None
-        return (slice(i0, i1), slice(j0, j1)), (slice(i0 - off[0], i1 - off[0]), slice(j0 - off[1], j1 - off[1]))
+        return (slice(i0, i1), slice(j0, j1)), (slice(i0 - ox, i1 - ox), slice(j0 - oy, j1 - oy))
 
-    def add(self, snapshot) -> None:
+    def add(self, snapshot, driven_m: float, *, clears: bool) -> None:
+        """``clears``: a cell seen FREE by a scan newer than its last OCCUPIED is forgotten -- strict snapshots only
+        (their scans are placed within the table's speed and turn; the advisory session's are not)."""
         s = self._slices(snapshot)
-        if s is not None:
-            hall, win = s
-            np.logical_or(self.cells[hall], snapshot.state[win] == OCCUPIED, out=self.cells[hall])
+        if s is None:
+            return
+        area, win = s
+        seen, state = self.occ_s[area], snapshot.state[win]
+        if clears:
+            with np.errstate(invalid="ignore"):
+                seen[(state == FREE) & (snapshot.free_stamp[win] > seen)] = 0.0
+        occ = state == OCCUPIED
+        seen[occ] = float(snapshot.stamp_s)
+        self.occ_path[area][occ] = float(driven_m)
 
-    def window(self, snapshot) -> np.ndarray:
+    def window(self, snapshot, driven_m: float) -> np.ndarray:
         """(nx, ny) bool under ``snapshot``; past the area, or under a snapshot of another resolution, every cell
         counts as remembered (nothing is freed rather than a misplaced or missing memory)."""
         out = np.ones(snapshot.state.shape, dtype=bool)
         s = self._slices(snapshot)
         if s is not None:
-            hall, win = s
-            out[win] = self.cells[hall]
+            area, win = s
+            out[win] = (self.occ_s[area] > 0.0) & (float(driven_m) - self.occ_path[area] <= self.path_m)
         return out
