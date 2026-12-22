@@ -57,3 +57,23 @@ def test_the_wall_gap_is_the_bodys():
     assert gs.wall_gap_m((0.0, 0.0, math.pi), box) == pytest.approx(1.5 - 0.17)
     assert gs.wall_gap_m((0.4, 0.0, 0.0), box) < 0.0
     assert gs.wall_gap_m((0.0, 0.0, 0.0), ((0.5, 0.6, -1.0, 1.0),)) < 0.0  # a thin wall across it, no corner inside
+
+
+def test_a_correction_of_the_place_is_no_way_driven_past_the_goal(monkeypatch):
+    """As ``goto_drive.drive``: a place corrected farther from the goal while the truck stands beside it moves the nearest it
+    was with it; the leg is not over for that (seed 3's straight was, 8 cm short)."""
+    from forklift_core.survey import goto
+    from forklift_core.survey.link_drive import LOOKAHEAD_M
+
+    ended = []
+
+    class Pass(goto.GoalPass):
+        def step(self, pose):
+            over = super().step(pose)
+            d = math.hypot(pose[0] - self.goal[0], pose[1] - self.goal[1])
+            ended.extend([(self.best_m, d)] if over and d > 0.02 else [])
+            return over
+
+    monkeypatch.setattr(goto, "GoalPass", Pass)
+    got = gs.follow(gs.ROUTES["straight_6m"], 3, sl.load(), turn=None, driver_args={"lookahead_m": LOOKAHEAD_M})
+    assert ended == [] and got["end"] == "arrived"

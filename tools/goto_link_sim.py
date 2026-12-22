@@ -516,9 +516,12 @@ def follow(route: Route, seed: int, link: sl.SteerLink, *, driver_args: dict, tu
             while len(late) > 1 and late[1][0] <= t - STATE_LATE_S:
                 late.pop(0)
             q, v_seen, w_seen = late[0][1:] if late else (motor.q, v, wheels)
+            before = compose(corr, w_seen)
             if fixes and fixes[0][0] <= t:
                 corr = fixes.pop(0)[1](corr)
             pose = compose(corr, w_seen)
+            if math.isfinite(passing.best_m):  # the correction is no way driven past the goal (goto_drive.drive)
+                passing.best_m += math.dist(pose[:2], target[:2]) - math.dist(before[:2], target[:2])
             state = {"state_seq": n, "mode": "TELEOP", "armed": True, "rear_axle_speed_mps": v_seen, "steering_rad": [q, q],
                      "applied": {"speed_mps": applied, "curvature_inv_m": kappa}, "scan_turn": turn,
                      "limits": {"forward_mps": 0.5, "reverse_mps": 0.25, "curvature_inv_m": MAP_CURVATURE},
