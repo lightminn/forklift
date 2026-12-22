@@ -48,13 +48,14 @@ LATE_S = 1.0                   # the currents' newest row may be this old
 class Drive(d.Drive):
     """The push that broke the wheels loose is let go at their first counts; the steering and the currents are watched."""
     loose, amps = False, None
+    steer_at = 0.0  # deg: the angle the leg goes at, STEER_ROLL off it ends the leg; None: a leg that steers
 
     async def tick(self, want, deg, cmd_max=None):
         c = self.c
-        if self.t0 is not None and not self.loose and min(abs(x) for x in c.travel()) > 0.003:
+        if self.t0 is not None and not self.loose and min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.003:
             self.loose, self.trim = True, min(self.trim, 0.0)
-        if self.way and abs(math.degrees(c.q())) > STEER_ROLL:
-            raise End(f"조향이 {math.degrees(c.q()):+.1f}° 로 0° 에서 벗어남")
+        if self.way and self.steer_at is not None and abs(math.degrees(c.q()) - self.steer_at) > STEER_ROLL:
+            raise End(f"조향이 {math.degrees(c.q()):+.1f}° 로 {self.steer_at:+.1f}° 에서 벗어남")
         if self.amps is not None:
             self.amps.check()
         return await super().tick(want, deg, d.CMD_MAX if cmd_max is None else cmd_max)

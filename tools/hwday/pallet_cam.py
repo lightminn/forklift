@@ -121,7 +121,7 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
     me, i, scale, t0, kept = asked["id"], dev["intrinsics"], dev["depth_scale_m"], time.monotonic(), a.out / "teach.json"
     try:
         k = tuple(float(i[x]) for x in ("fx", "fy", "ppx", "ppy"))
-        rows = list(pool.map(pl.one, [(str(a.repo), z, scale, k) for z, _ in frames]))
+        rows = list(pool.map(pl.one, [(str(a.repo), z, scale, k, bool(asked.get("far"))) for z, _ in frames]))
         head = []
         if asked["teach"]:
             try:
@@ -132,6 +132,8 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
             put(kept, json.dumps({"move": move, "taped": asked["teach"], "at": time.time()}))
         move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
         g = pl.judge(rows, move, a.setup)
+        if asked.get("far"):  # pallet_go.py's looks: the rough place too
+            g["rough"] = pl.rough(rows, move, a.setup)
         good = [r for r in rows if "rot" in r]
         g.update({"from": begun}, id=me, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
                  took_s=round(time.monotonic() - t0, 1),
