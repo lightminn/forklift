@@ -57,9 +57,11 @@ GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
 # the steering drive's dry friction as the MCU model's --steer-friction takes it (duty: up / down, x while rolling), from
 # the 2026-12-21 truck's standing moves (docs/validation/2026-12-22-steer-short/standing_moves.csv: how far short of its
-# command the motor stood, x kp 5): the median and the worst each way. The rolling share is assumed, not measured. The
-# motor starts where a 0 command left it, coming from the right.
-STIFF, STIFFEST, STEER_START_RAD = "0.36:0.22:0.25", "0.47:0.42:0.25", math.radians(-5.3)
+# command the motor stood, x kp 5): the median and the worst each way. Rolling, most of that day's steady stretches
+# stood within 0.7-1.2 deg of the command (a quarter of the friction), the worst 2.4-2.8 deg after 8-17 s (half:
+# STIFFEST_ROLLING). The motor starts where a 0 command left it, coming from the right.
+STIFF, STIFFEST, STIFFEST_ROLLING = "0.36:0.22:0.25", "0.47:0.42:0.25", "0.47:0.42:0.5"
+STEER_START_RAD = math.radians(-5.3)
 # the real truck's LiDAR, its place by config/real/lidar.yaml. It looks all round (yaw_deg 180 there is how it is
 # mounted, no limit of its view). "measured": the directions it returned little from in the 2026-12-21 practice survey
 # (2462 scans, truck frame, 5 deg bins: straight behind 0-13 % of the beams in most, front left 22-65 %; the lead's
@@ -209,7 +211,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     drive_map.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "bundle", "map_id": map_id,
                                              "zone": ZONE, "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))},
                                             base)))
-    link = sl.load()
+    link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)
     feed = TruthFeed(truth, view)
@@ -453,6 +455,7 @@ def _moved_after_release(a: dict) -> float:
     pytest.param((2.0, 0.0), True, STIFF, id="stiff-2m"),
     pytest.param((1.0, 0.0), True, STIFFEST, id="stiffest-1m"),
     pytest.param((2.0, 0.0), True, STIFFEST, id="stiffest-2m"),
+    pytest.param((2.0, 0.0), True, STIFFEST_ROLLING, id="stiffest-rolling-2m"),
     pytest.param(GOAL_TURNED, True, STIFF, id="stiff-turned")])
 def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal, real, friction,  # noqa: F811
                                                                  view):
@@ -466,6 +469,7 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
            "mcu": a["mcu_stops"], "timing": a["timing"], "slow": a["slow"][-200:],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
+    (tmp_path / "path.json").write_text(json.dumps(a["truth_path"], default=str))
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
     assert not [rec["stop"] for rec in a["r"].recs if rec.get("stop") == "loop_slow"], (a["timing"], a["slow"][-12:])
     assert not a["mcu_stops"], (a["mcu_stops"], a["timing"])
