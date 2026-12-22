@@ -293,7 +293,7 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     assert sum(n for n, *_ in did) == 1, did
     assert a["page"]["code"] == 1 and ev["done"][-1] == "carry" and ev["tries"][-1][2] == 1, ev
     assert ev["tries"][-2][0] == "carry" and back > -0.02, (ev, back)  # one try only
-    ended = [x for x in ev["why"] if "다시 밀어도 바퀴가 섬" in x or "바퀴 전류" in x]
+    ended = [x for x in ev["why"] if re.search(r"다시 밀어도 바퀴가 섬|바퀴 전류 [\d.]+ A 가 [\d.]+ s 넘게 이어짐", x)]
     assert len(ev["why"]) == len(ended) == 1 and ev["touched"] is None, ev
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
