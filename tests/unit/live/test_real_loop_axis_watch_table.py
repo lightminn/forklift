@@ -11,6 +11,7 @@ from test_real_loop_cusp_presteer import moving
 from test_real_loop_stop_replan import drives_since
 
 from forklift_core.live import real_loop as rl
+from forklift_core.live.output_book import Frame
 from forklift_core.plant import steer_link
 from forklift_core.plant.link_play import LinkPlay
 
@@ -20,31 +21,108 @@ def table(monkeypatch):
     monkeypatch.setattr(rig.KIN, "play", play)
 
 
-def watched(r, q0, sent=()):
-    r.loop._axis = {"h0": float(r.mcu.lift), "q0": q0, "end_pending": False, "seq": 1}  # noqa: SLF001
-    for q in sent:
-        r.loop._axis_sent(q)  # noqa: SLF001
-    return r
+class Watch:
+    """The watch over frames really booked and STATEs naming them, in the loop's order (judge, book, end)."""
+
+    def __init__(self, r):
+        self.r, self.seq, self.loop = r, 100, r.loop
+        self.loop.book.frames, self.loop.book.confirmed, self.loop._axis = [], None, None  # noqa: SLF001
+        self.loop._axis_trip = None  # noqa: SLF001
+
+    def write(self, kind, q, speed=0.0):
+        self.seq += 1
+        st = self.r.mcu.state()
+        f = Frame(self.seq, st.boot_id, st.arm_gen, 1 << 62, speed, 0.0, (q,), float(self.r.mcu.lift), True, kind,
+                  written_ns=self.r.now)
+        self.loop.book.queued(f)
+        if kind == "hold":
+            self.loop._axis_start(f)  # noqa: SLF001
+        return self.seq
+
+    def state(self, seq, q):
+        """The trip after a STATE that names ``seq``; the watch may have ended."""
+        st = replace(self.r.mcu.state(), steering_rad=q, last_rx_seq=seq)
+        self.loop._axis_judge(st)  # noqa: SLF001
+        self.loop.book.on_state(st, self.r.now + 1)
+        self.loop._axis_end(st, self.r.now + 1)  # noqa: SLF001
+        return self.loop._axis_trip  # noqa: SLF001
 
 
-def judged(r, q):
-    r.loop._axis_trip = None  # noqa: SLF001
-    r.loop._axis_judge(replace(r.mcu.state(), steering_rad=q))  # noqa: SLF001
-    return r.loop._axis_trip  # noqa: SLF001
+def watch(monkeypatch, with_table=True):
+    if with_table:
+        table(monkeypatch)
+    return Watch(driving())
 
 
-def test_what_was_asked_since_the_hold_is_no_move_of_its_own_and_past_it_is(monkeypatch):
-    table(monkeypatch)
-    r = watched(driving(), 0.0, sent=(0.032, 0.052))
-    assert judged(r, 0.021) is None and judged(r, 0.052 + 0.019) is None
-    assert judged(r, 0.052 + 0.021) == "steer" and judged(r, -0.021) == "steer"
+@pytest.mark.parametrize("speed", (0.1, 0.0))
+def test_a_move_a_taken_drive_asked_is_no_move_of_its_own_and_past_it_is(monkeypatch, speed):
+    """Held at 0 and again at +0.012, then +0.032 asked (driving, or a lift's zero wheels) and turned to."""
+    for q, want in ((0.025, None), (0.051, None), (0.053, "steer"), (-0.021, "steer")):
+        w = watch(monkeypatch)
+        w.state(w.write("hold", 0.0), 0.0)
+        w.state(w.write("hold", 0.012), 0.012)
+        assert w.state(w.write("drive", 0.032, speed), q) == want, q
+        monkeypatch.undo()
 
 
-def test_before_any_drive_and_without_the_table_the_watch_is_as_it_was(monkeypatch):
-    r = watched(driving(), 0.0, sent=(0.05,))
-    assert judged(r, 0.021) == "steer"
-    table(monkeypatch)
-    assert judged(watched(r, 0.0), 0.021) == "steer"
+def test_a_drive_the_mcu_has_not_taken_excuses_nothing(monkeypatch):
+    """Codex 2a r3 P1-1: written, but the STATE still names the hold; and with two written only the first taken."""
+    w = watch(monkeypatch)
+    hold = w.write("hold", 0.0)
+    assert w.state(hold, 0.016) is None
+    first = w.write("drive", 0.020, 0.1)
+    assert w.state(hold, 0.025) == "steer"
+    w = Watch(w.r)
+    w.state(w.write("hold", 0.0), 0.0)
+    first = w.write("drive", 0.020, 0.1)
+    w.write("drive", 0.060, 0.1)
+    assert w.state(first, 0.045) == "steer"
+
+
+def test_a_wait_again_watches_from_its_own_hold_and_no_wider(monkeypatch):
+    """Codex 2a r3 P1-2: a drive taken once, then a wait again before the watch ended: the hold's own angle is watched, and
+    what the drive asked is no longer free once the motor came back."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    assert w.state(w.write("drive", 0.020, 0.1), 0.0) is None
+    hold = w.write("hold", 0.0)
+    assert w.loop._axis is not None and w.state(hold, 0.0) is None  # noqa: SLF001
+    assert w.state(hold, 0.025) == "steer"
+
+
+def test_a_wait_again_further_over_the_play_is_not_stopped(monkeypatch):
+    """The motor on its way at the wait: held where it was read, still a little past it when the hold is taken."""
+    w = watch(monkeypatch)
+    w.state(w.write("hold", 0.0), 0.0)
+    drive = w.write("drive", 0.040, 0.1)
+    assert w.state(drive, 0.015) is None
+    hold = w.write("hold", 0.015)
+    assert w.state(hold, 0.038) is None and w.state(hold, 0.016) is None
+    assert w.state(hold, 0.034) is None and w.state(hold, 0.037) == "steer"
+
+
+def test_a_motor_still_turning_to_the_last_drive_as_the_wait_begins_is_not_stopped(monkeypatch):
+    """The drive before the wait still acts until the hold is taken; from there the way back only."""
+    w = watch(monkeypatch)
+    drive = w.write("drive", 0.060, 0.1)
+    w.state(drive, 0.0)
+    hold = w.write("hold", 0.010)
+    assert w.state(drive, 0.045) is None and w.state(hold, 0.048) is None and w.state(hold, 0.012) is None
+    assert w.state(hold, 0.033) == "steer"
+
+
+def test_holds_alone_keep_the_first_angle(monkeypatch):
+    w = watch(monkeypatch)
+    for q in (0.0, 0.008, 0.016):
+        assert w.state(w.write("hold", q), q) is None
+    w.write("drive", 0.030, 0.1)  # never taken
+    assert w.state(w.write("hold", 0.019), 0.021) == "steer"
+
+
+def test_without_the_table_the_watch_is_as_it_was(monkeypatch):
+    w = watch(monkeypatch, with_table=False)
+    w.state(w.write("hold", 0.0), 0.0)
+    assert w.state(w.write("drive", 0.032, 0.1), 0.021) == "steer"
 
 
 @pytest.mark.parametrize("alternate", (False, True))

@@ -13,6 +13,7 @@ import pytest
 from forklift_core import kernels
 from forklift_core.control.drive_permission import DrivePermission, arc_poses, in_shape
 from forklift_core.live import real_run as rr
+from forklift_core.live.output_book import Frame
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.perception.obstacle_grid import OCCUPIED
 from forklift_core.plant import steer_link as sl
@@ -164,10 +165,23 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     run, events = _assemble(prep)
     play, lay = prep.kin.play, run.loop.real_layer
     assert lay.wheel_band() == play.curvature_band(math.nan)  # nothing read yet: any angle
+    step = 0.02  # rad: what this tick may turn (Codex 2b r2 P2-2)
     run.loop.host = SimpleNamespace(state=SimpleNamespace(steering_rad=math.radians(12.5), fault_flags=0))
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5))
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5) - step, math.radians(12.5) + step)
     run.loop.steering_command = np.array([math.radians(14.2)])  # still being turned to (Codex 2b r1 P2)
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(14.2))
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(14.2) + step)
+    # a DRIVE back to +12.5 deg written, the one to +14.2 still the MCU's (r2 P2-1); then its time is over
+    run.loop.steering_command = np.array([math.radians(12.5)])
+    now = int(run.loop.clock())
+    run.loop.book.confirmed = Frame(7, None, None, now + 10**9, 0.0, 0.0, (math.radians(14.2),), 0.0, True)
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5) - step, math.radians(14.2))
+    run.loop.book.confirmed.expires_ns = now - 1
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5) - step, math.radians(12.5) + step)
+    run.loop.book.frames = [Frame(8, None, None, now + 10**9, 0.0, 0.0, (math.radians(-9.0),), 0.0, True)]
+    assert lay.wheel_band() == play.curvature_band(math.radians(-9.0), math.radians(12.5) + step)
+    run.loop.book.frames = []
+    run.loop.steering_command = np.array([math.radians(30.0)])  # no new target goes past the cut
+    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(30.0))
     run.loop.host.state.fault_flags = int(FaultFlag.STEER_SENSOR_INVALID)
     assert lay.wheel_band() == play.curvature_band(math.nan)
     assert run.loop.kappa_max == pytest.approx(play.curvature_max(0.3616)) and run.loop.kappa_max > 0.5

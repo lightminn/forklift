@@ -2463,11 +2463,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         if linked_play(kin) is not None:
             def wheel_band():
-                # the motor where it is and where the last DRIVE written sent it, still on its way (Codex 2b r1 P2)
-                state, sent = box["loop"].host.state, box["loop"].steering_command
-                read = state is not None and not int(state.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID)
-                return kin.play.curvature_band(float(state.steering_rad) if read else math.nan,
-                                               *(() if sent is None else (float(sent[0]),)))
+                return kin.play.curvature_band(*box["loop"].steer_reach())
 
             layer.wheel_band = wheel_band
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None
