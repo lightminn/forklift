@@ -639,7 +639,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     fast = max((math.hypot(b[1][0] - q[1][0], b[1][1] - q[1][1]) / (b[0] - q[0])
                 for q, b in zip(track[:-50:10], track[50::10], strict=False) if b[0] > q[0]), default=0.0)
     why = {"stops": stops, "ended": ended, "helped": helped[-3:], "most_duty": max((max(h["duty"]) for h in helped), default=0.0),
-           "fastest_mps": round(fast, 3), "truth": a["truth"], "timing": a["timing"], "mcu": a["mcu_stops"]}
+           "fastest_mps": round(fast, 3), "lim_mps": max((h.get("lim_mps", 0.0) for h in helped), default=None), "truth": a["truth"], "timing": a["timing"], "mcu": a["mcu_stops"]}
     print(json.dumps(why, default=str))
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     assert "loop_slow" not in stops and not a["mcu_stops"], why
@@ -647,7 +647,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
         assert ended["end"] == "failed" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
         return
     assert ended["end"] == "arrived" and "wheel_stalled" not in stops and "speed_invalid" not in stops, why
-    assert why["most_duty"] > 0.0 and fast < 0.2, why
+    assert why["most_duty"] > 0.0 and fast <= why["lim_mps"] + 0.005, why
 
 
 @pytest.mark.parametrize("gap", [0.50])
