@@ -110,8 +110,9 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False) -> dict:  # no
     port = server.start()
     stop, mcu_stops, timing, rules = threading.Event(), [], [], set()
     report_path, page_path = base / "explore_report.json", base / "page_report.json"
-    # the field sheet's command (4b) with a shorter handover wait and wall-time budget: its own process, as on the
-    # truck -- in this process its planning held the GIL past a DRIVE's life (73 ms gap, COMMAND_TIMEOUT, 2026-12-12)
+    # the field sheet's command (4b) with a shorter handover wait, wall-time budget and path (30 m, the truck's is 80:
+    # 40 m of this room took over 500 s): its own process, as on the truck -- in this process its planning held the GIL
+    # past a DRIVE's life (73 ms gap, COMMAND_TIMEOUT, 2026-12-12)
     probe_cmd = [sys.executable, str(REPO / "tools" / "live_console_probe.py"), "--port", str(port), "--report",
                  str(report_path), "--scenario", "explore", "--explore-handoff", "--explore-inset-per-m", "0.05",
                  "--explore-inset-max-m", "0.6", "--explore-path-m", "30", "--explore-handoff-wait-s", "180",
