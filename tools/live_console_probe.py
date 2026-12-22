@@ -2010,6 +2010,12 @@ async def explore_scenario(p: Probe, args):
 
     pose_of = map_of if explore_pose == "map" else matched_of if explore_pose == "match" else odom_of
     rep["warnings"] = []
+    if handoff and explore_pose != "match":
+        # chosen on the command line: the odometry's drift is never seen, so home and the walls are only its word -- told
+        # here, in the report and on the page's survey card (the lease request carries it)
+        rep["warnings"].append({"warning": "no_matching", "pose": explore_pose})
+        print("probe: this survey does not match its looks (--explore-pose odom): the truck cannot tell when its "
+              "position is wrong -- watch it, and check it against the start T by eye", file=sys.stderr, flush=True)
     odom_path = [0.0, None]  # the odometry path summed from the states (Isaac's state has no driven_m)
 
     def track_odom(s):
@@ -2168,7 +2174,7 @@ async def explore_scenario(p: Probe, args):
             free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
             if ids and set(ids) <= set(sv.get("marked") or []) and free and p.standing(p.state):
                 # the arbiter checks the handover again at the grant (r2 P1): this state may be stale by then
-                lease_ = await p.request("lease_request", handoff="explore")
+                lease_ = await p.request("lease_request", handoff="explore", explore_pose=explore_pose)
                 if lease_ is not None and lease_.get("t") == "ack":
                     p.lease_id = lease_.get("lease_id")
                     p.report["session"]["lease_id"] = p.lease_id
@@ -2261,6 +2267,8 @@ async def explore_scenario(p: Probe, args):
         mount = mount_of(p.state)
         rep["handover_site"], rep["lidar_mount"] = list(here_), None if mount is None else list(mount)
         extra_ = {} if mount is None else {"lidar_ahead_m": mount[0]}
+        turn_ = 0.0 if mount is None else mount[2]  # the mask is told in the scan's frame, the explorer's in the truck's
+        extra_["blind_rad"] = tuple((lo + turn_, hi + turn_) for lo, hi in mask_of(p.state))
         ex = Explorer(zone_, here_, Footprint(*args.explore_footprint), planner,
                       ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
                                     plan_deadline_s=args.explore_plan_deadline_s,

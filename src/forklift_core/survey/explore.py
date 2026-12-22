@@ -27,7 +27,10 @@ floor pallets, which the field procedure clears from the zone (plan 6.5).
   planned without a leg is remembered while the truck stands (cleared when a leg is taken), so the next decision
   goes on with the next ones. A plan shorter than
   ``min_leg_m`` is no leg, one longer than the path budget left is not taken (every candidate tried and only such
-  legs found -> "partial"). Score = unknown cells a
+  legs found -> "partial"). A cluster whose ring round the centroid holds no goal, or none a plan reaches (a long
+  frontier's centroid lies off the floor), takes goals from where the truck can stand instead: a ``stand_step_m``
+  lattice over the known free floor, the poses nearest the cluster's own cells first, at most ``max_stands`` scored and
+  ``max_plans_per_cluster`` offered. Score = unknown cells a
   ray cast from the pose sees (stopped at occupied, ``view_range_m``) / (straight distance + 1 m); candidates seeing
   fewer than ``min_gain_cells`` are dropped. At most ``max_plans`` candidates are planned per decision, best first.
 - **Failure and parking**: a cluster whose every candidate has been planned without a leg, whose drive stalled, or whose arrival
@@ -102,6 +105,8 @@ class ExploreConfig:
     standoff_m: tuple = (1.0, 1.5, 2.0, 2.5, 3.0)
     bearings: int = 8
     turn_cost_m: float = 2.0
+    stand_step_m: float = 0.3  # the lattice of standing places for a cluster its ring gives no goal (2026-12-22)
+    max_stands: int = 60  # positions scored per cluster and decision (about 1 ms each on the laptop)
     min_scans: int = 2
     home_tol_m: float = 0.3
     home_tol_rad: float = 0.17
@@ -111,6 +116,9 @@ class ExploreConfig:
     # axle, the LiDAR 0.22 m behind a wall's face line, saw nothing new twice and parked its cluster)
     lidar_ahead_m: float = 0.22
     view_rays: int = 180
+    # the LiDAR's own-hit sectors ((from, to) rad about the truck's heading, from <= to): a goal is not sent to see
+    # what the truck's own body hides there (2026-12-22; the real truck's mask is empty so far)
+    blind_rad: tuple = ()
     min_gain_cells: int = 20
     max_plans: int = 12
     max_plans_per_cluster: int = 4
@@ -480,10 +488,14 @@ class Explorer:
         win = (states[i0:i1, j0:j1] == UNKNOWN) & self.map.in_zone[i0:i1, j0:j1] & grown
         return int(win.sum())
 
-    def _gain(self, states: np.ndarray, x: float, y: float) -> int:
+    def _gain(self, states: np.ndarray, x: float, y: float, yaw: float | None = None) -> int:
+        """The in-zone unknown cells seen from (x, y); with ``yaw``, not through the LiDAR's blind sectors."""
         cfg = self.cfg
         t = np.arange(1, int(cfg.view_range_m / (cfg.resolution_m / 2))) * (cfg.resolution_m / 2)
         a = np.linspace(-math.pi, math.pi, cfg.view_rays, endpoint=False)
+        if yaw is not None:
+            for lo, hi in cfg.blind_rad:
+                a = a[np.mod(a - yaw - lo + 1e-9, 2 * math.pi) > hi - lo + 2e-9]  # both ends hidden, rounding or not
         px = x + np.cos(a)[:, None] * t[None, :]
         py = y + np.sin(a)[:, None] * t[None, :]
         ix, iy = self.map.cell(px, py)
@@ -561,6 +573,43 @@ class Explorer:
                 return d
         return self._return(states, rear)
 
+    def _score(self, states: np.ndarray, rear: tuple, goal: tuple, gain_rear: int) -> tuple | None:
+        """``(score, gain)`` of a goal pose, None when it sees too little: the gain is the smaller of the views from the
+        rear axle (``gain_rear``) and from the LiDAR's own place ahead of it, over the way there and the turn."""
+        cfg, (gx, gy, yaw) = self.cfg, goal
+        ahead = cfg.lidar_ahead_m
+        gain = gain_rear if gain_rear < cfg.min_gain_cells or (ahead == 0 and not cfg.blind_rad) else min(
+            gain_rear, self._gain(states, gx + ahead * math.cos(yaw), gy + ahead * math.sin(yaw), yaw))
+        if gain < cfg.min_gain_cells:
+            return None
+        turn = abs(math.remainder(yaw - rear[2], 2 * math.pi)) / math.pi
+        return gain / (math.hypot(gx - rear[0], gy - rear[1]) + 1.0 + cfg.turn_cost_m * turn), gain
+
+    def _stands(self, states: np.ndarray, rear: tuple, members: np.ndarray, checker) -> list:
+        """Goals for a cluster from where the truck can stand: ``(score, key, pose, gain)``, the best
+        ``max_plans_per_cluster`` of the ``max_stands`` standing positions nearest the cluster's cells."""
+        cfg, b = self.cfg, self.bounds
+        cells = np.column_stack((self.map.x0 + (members[:, 0] + 0.5) * cfg.resolution_m,
+                                 self.map.y0 + (members[:, 1] + 0.5) * cfg.resolution_m))
+        gx, gy = (a.ravel() for a in np.meshgrid(np.arange(b.x_min_m, b.x_max_m, cfg.stand_step_m),
+                                                 np.arange(b.y_min_m, b.y_max_m, cfg.stand_step_m), indexing="ij"))
+        gap = np.sqrt(((gx[:, None] - cells[None, :, 0]) ** 2 + (gy[:, None] - cells[None, :, 1]) ** 2).min(axis=1))
+        out, scored = [], 0
+        for i in np.argsort(gap, kind="stable"):
+            if scored >= cfg.max_stands or gap[i] > cfg.view_range_m:
+                break
+            x, y, gain_rear = float(gx[i]), float(gy[i]), None
+            for yaw in (rear[2], rear[2] + math.pi, rear[2] + math.pi / 2, rear[2] - math.pi / 2):
+                if not checker.free((x, y, yaw), self.planner.clearance_m):
+                    continue
+                if gain_rear is None:
+                    gain_rear, scored = self._gain(states, x, y), scored + 1
+                hit = self._score(states, rear, (x, y, yaw), gain_rear)
+                if hit is not None:
+                    out.append((hit[0], self._key(members), (x, y, yaw), hit[1]))
+        out.sort(key=lambda r: -r[0])
+        return out[:cfg.max_plans_per_cluster]
+
     def _explore(self, states: np.ndarray, rear: tuple, budget_left_m: float) -> Decision | None:
         cfg = self.cfg
         free_now = self.free_cells(states)
@@ -579,9 +628,11 @@ class Explorer:
             return None
         grid = self.planning_grid(states)
         checker = make_checker((), self.footprint, self.bounds, grid)
-        cands = []
+        cands, stood = [], set()  # stood: the clusters with their standing places offered
+        groups: dict = {}  # frontiers whose centroids fall on one key are one cluster: tried, failed and parked together
         for m in clusters:
             key = self._key(m)
+            groups.setdefault(key, []).append(m)
             c = (self.map.x0 + (m[:, 0].mean() + 0.5) * cfg.resolution_m,
                  self.map.y0 + (m[:, 1].mean() + 0.5) * cfg.resolution_m)
             for k in range(cfg.bearings):
@@ -598,29 +649,34 @@ class Explorer:
                             continue
                         if gain_rear is None:
                             gain_rear = self._gain(states, gx, gy)
-                        gain = gain_rear if gain_rear < cfg.min_gain_cells or cfg.lidar_ahead_m == 0 else min(
-                            gain_rear, self._gain(states, gx + cfg.lidar_ahead_m * math.cos(yaw),
-                                                  gy + cfg.lidar_ahead_m * math.sin(yaw)))
-                        if gain < cfg.min_gain_cells:
-                            continue
-                        turn = abs(math.remainder(yaw - rear[2], 2 * math.pi)) / math.pi
-                        cost = math.hypot(gx - rear[0], gy - rear[1]) + 1.0 + cfg.turn_cost_m * turn
-                        cands.append((gain / cost, key, (gx, gy, yaw), gain))
+                        hit = self._score(states, rear, (gx, gy, yaw), gain_rear)
+                        if hit is not None:
+                            cands.append((hit[0], key, (gx, gy, yaw), hit[1]))
+        for key, ms in groups.items():
+            ring = [g for _, k_, g, _ in cands if k_ == key]
+            if all(self._goal_key(g) in self.tried_goals.get(key, ()) for g in ring):
+                # none on the ring, or none a plan reaches: from where the truck can stand
+                stood.add(key)
+                cands += self._stands(states, rear, np.concatenate(ms), checker)
         cands.sort(key=lambda r: -r[0])
         offered = {key for _, key, _, _ in cands}
         tried: dict = {}
         plans = 0
+        planned: dict = {}  # the lattice is one for all clusters: a pose offered by two is planned once a decision
         untried_left = False
         exhausted: list = []  # clusters whose every candidate has now been planned without a leg
         for key in dict.fromkeys(k for _, k, _, _ in cands):  # clusters in their best candidate's order
             done = self.tried_goals.setdefault(key, set())
             mine = [c for c in cands if c[1] == key and self._goal_key(c[2]) not in done]
             for score, _, goal, gain in mine[:cfg.max_plans_per_cluster]:
-                if plans >= cfg.max_plans:
-                    break
-                plans += 1
+                same = tuple(round(v, 6) for v in goal)
+                if same not in planned:
+                    if plans >= cfg.max_plans:
+                        break
+                    plans += 1
+                    planned[same] = self._plan(rear, goal, grid)
                 done.add(self._goal_key(goal))  # the next decision goes on with the candidates after it (P2-1)
-                plan = self._plan(rear, goal, grid)
+                plan = planned[same]
                 if plan.success and (plan.length_m < cfg.min_leg_m or len(plan.poses) < 2):
                     tried.setdefault(key, []).append("zero_length")  # a stand-in-place answer is no leg
                     continue
@@ -640,14 +696,13 @@ class Explorer:
                     self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score,
                                 length_m=float(plan.length_m), budget_left_m=float(budget_left_m))
                     return Decision("goto", plan=self._prefix_leg(plan), cluster=key, note={"gain": gain})
-            if any(self._goal_key(c[2]) not in done for c in mine):
-                untried_left = True
+            if any(self._goal_key(c[2]) not in done for c in mine) or key not in stood:
+                untried_left = True  # (the ring used up: its standing places are the next decision's)
             else:
                 exhausted.append(key)
         # nothing planned this time. A cluster with no candidate, or whose every candidate has now been planned
         # without a leg, counts one failure (and starts its candidates over); one with candidates left does not.
-        for m in clusters:
-            key = self._key(m)
+        for key in groups:
             if key not in offered:
                 self._fail(key, "no_candidate", free_now)
             elif key in exhausted and key not in self.budget_limited:
@@ -657,7 +712,7 @@ class Explorer:
                     # -- the region is gone at the next decision (Codex PR-4d r1 P2-6)
                     continue
                 self._fail(key, "plan_failed", free_now)
-        limited = self.budget_limited & {self._key(m) for m in clusters}
+        limited = self.budget_limited & set(groups)
         if limited and not untried_left and not self._held_now:
             # (a detour round the permit's region past the budget does not end the exploring: the next decision,
             # without it, plans again -- Codex PR-4d r2 P2-5)

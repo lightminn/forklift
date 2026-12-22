@@ -58,6 +58,10 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   if (rxError) problems.push(`스캔 수신 오류 ${rxError}`);
   // the explorer drives: what the LiDAR has not seen does not hold the truck (tools/teleop_bridge.py's words)
   if (survey.explore_unseen_shown === true) problems.push("라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요");
+  // an explorer started without matching its looks never notices that its position is wrong
+  if (survey.explore_pose === "odom") {
+    problems.push("정합 없이 자동 탐사 중 · 위치가 어긋나도 알 수 없습니다. 차를 지켜보고, 끝나면 시작 T 와 맞는지 눈으로 확인하세요");
+  }
   // the autonomous survey ended without knowing where the truck stands (its last looks were refused): "home" is only
   // the odometry's word, so the operator looks at the T
   if (survey.explore_end?.uncertain === true) {
