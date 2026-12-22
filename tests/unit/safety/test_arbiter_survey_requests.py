@@ -4,7 +4,7 @@ reliable requests -- no answer, nothing reaches a callback. On, they are leased 
 only (a resend gets the stored result, never a second mark), answered by ``survey_request``."""
 
 import pytest
-from test_arbiter_bench_requests import req, tokened_lease
+from test_arbiter_bench_requests import EPOCH, req, tokened_lease
 from test_arbiter_lease import arbiter, lease
 
 from forklift_core.safety.arbiter import SURVEY_LEASED
@@ -73,3 +73,54 @@ def test_no_callback_is_unsupported():
     a = arbiter(survey_requests=True)
     lease_id = tokened_lease(a)
     assert req(a, "survey_start", lease_id, "S1", 0.1, seq=1)["reason"] == "unsupported"
+
+
+def explorer_lease(a):
+    """The page's lease handed over with [자동 탐사] and taken by the explorer."""
+    page = tokened_lease(a)
+    assert req(a, "lease_release", page, "S1", 0.1, seq=1, handoff="explore")["t"] == "ack"
+    a.connect("explorer", 0.2, conn_id="c2")
+    return a.handle("explorer", {"t": "lease_request", "request_id": "E1", "session_epoch": EPOCH,
+                                 "handoff": "explore"}, 0.2, conn_id="c2")["lease_id"]
+
+
+def explorer_release(a, lease_id, said, **fields):
+    return a.handle("explorer", {"t": "lease_release", "request_id": "E2", "session_epoch": EPOCH,
+                                 "lease_id": lease_id, "control_gen": a.control_gen, "explore_end": said, **fields},
+                    0.3, conn_id="c2")
+
+
+def test_the_explorers_word_on_its_position_is_kept_until_the_next_handover():
+    a, _ = survey()
+    said = {"uncertain": True, "path_since_match_m": 12.8, "last_look": "refused"}
+    assert explorer_release(a, explorer_lease(a), said)["t"] == "ack"
+    assert a.explore_end == {"uncertain": True, "path_since_match_m": 12.8}
+    assert [e for e in a.events if e["event"] == "explore_end"] == [{"t": 0.3, "event": "explore_end", **a.explore_end}]
+    a.connect("page2", 0.5)
+    page = a.handle("page2", {"t": "lease_request", "request_id": "P1", "session_epoch": EPOCH}, 0.5)["lease_id"]
+    # the page's own release neither clears nor replaces it; the next handover does
+    msg = {"t": "lease_release", "session_epoch": EPOCH, "lease_id": page, "control_gen": a.control_gen,
+           "explore_end": {"uncertain": False}}
+    assert a.handle("page2", {**msg, "request_id": "P2"}, 0.6)["t"] == "ack" and a.explore_end["uncertain"] is True
+
+
+def test_a_new_handover_clears_the_last_surveys_word():
+    a, _ = survey()
+    a.explore_end = {"uncertain": True, "path_since_match_m": 3.0}
+    explorer_lease(a)
+    assert a.explore_end is None
+
+
+@pytest.mark.parametrize("said", [None, "yes", {}, {"uncertain": 1}, {"path_since_match_m": 3.0}])
+def test_a_release_that_says_nothing_readable_of_the_position_still_releases(said):
+    a, _ = survey()
+    assert explorer_release(a, explorer_lease(a), said)["t"] == "ack"
+    assert a.explore_end is None and a.lease is None
+
+
+@pytest.mark.parametrize("path", [10**310, float("nan"), "3", True, None])
+def test_a_path_that_is_no_number_is_left_out_of_the_note(path):
+    a, _ = survey()
+    said = {"uncertain": True, "path_since_match_m": path}
+    assert explorer_release(a, explorer_lease(a), said)["t"] == "ack"
+    assert a.explore_end == {"uncertain": True, "path_since_match_m": None}

@@ -47,6 +47,8 @@ class StandingMatchConfig:
     # this much odometry path without an accepted match and the explorer goes home (Codex r1 P2-3: refusals in a row
     # leave the odometry to drift unchecked)
     lost_m: float = 10.0
+    # past this much path without one a survey that ends says so to the operator (``position_end``)
+    sure_path_m: float = 3.0
     # the match from the believed pose and from it moved by these (each axis both ways): every one the matcher accepts
     # must end within agree_m / agree_rad of the believed start's, or the look is refused as not_unique (Codex r1
     # P2-1: one start and the smallest eigenvalue do not tell a repeated pattern's wrong lock)
@@ -159,6 +161,23 @@ class StandingMatcher:
             if not self.frozen:
                 self._add(transform_points(res.points, res.rear))
             self.driven_at_accept = float(res.driven_m)
+
+    def position_end(self, driven_m: float, last_status: str | None, *, odometry_broken: bool = False,
+                     start_seen: bool = True) -> dict:
+        """Whether the truck knows where it stands when a survey ends: ``uncertain`` when its last look was refused, or
+        it drove more than ``sure_path_m`` since the last accepted one (or never had one) -- the odometry alone holds
+        the pose then, and a truck that says it is home may stand elsewhere. ``odometry_broken``: its history began
+        again or went away, so neither the pose nor the path since holds; ``start_seen`` false: no look was taken at
+        the start T, and what was driven before the first one is in every pose. Told to the operator, nothing stops."""
+        path = max(0.0, float(driven_m) - self.driven_at_accept)
+        why = [name for name, held in (
+            ("odometry_broken", odometry_broken),
+            ("never_matched", not (self.counts["first"] or self.counts["accepted"])),
+            ("no_start_reference", not start_seen),
+            ("last_look_refused", last_status == "refused"),
+            ("long_since_match", not odometry_broken and path > self.cfg.sure_path_m)) if held]
+        return {"uncertain": bool(why), "why": why, "last_look": last_status,
+                "path_since_match_m": None if odometry_broken else round(path, 2)}
 
     def look(self, believed_rear: tuple, scans, driven_m: float, *, commit: bool = True) -> LookMatch:
         """One standing look at ``believed_rear`` after ``driven_m`` of odometry path in all; ``commit`` False leaves
