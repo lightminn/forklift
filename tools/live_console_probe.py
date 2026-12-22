@@ -2443,6 +2443,15 @@ async def explore_scenario(p: Probe, args):
         handover's looks say."""
         return t_ref[0] == "placed" and not off_stand(stand_, hand["placed"]["odom"])
 
+    def keep_placed():
+        """The stand the drive's look placed ends with the first motion seen or the first leg, back at the same odometry
+        or not (Codex r3, r4 P2). Before a leg the handover must then meet the start T after all, as from a stand
+        never matched; after one its look is one like any other."""
+        o_ = odom_of(p.state)
+        if t_ref[0] == "placed" and (rep["legs"] or not (p.state and p.standing(p.state)) or o_ is None
+                                     or off_stand(o_, hand["placed"]["odom"])):
+            t_ref[0] = "met" if rep["legs"] else "pending"
+
     async def look():
         # plan 6.2 (Codex PR-2a rounds 1-2): standing confirmed for 0.5 s (none within 10 s: no scans), then up to three
         # scans not used before, each acquired since the stand began (its stamp_s against the state's odometry stamp,
@@ -2456,6 +2465,7 @@ async def explore_scenario(p: Probe, args):
         while time.monotonic() < stop_by and p.closed_code is None:
             await p.teleop(0.0, 0.0, True)
             path_now()
+            keep_placed()
             if p.state and p.standing(p.state) and odom_of(p.state) is not None and pose_of(p.state) is not None:
                 if still_since is None:
                     still_since, seqs = time.monotonic(), set()
@@ -2482,6 +2492,7 @@ async def explore_scenario(p: Probe, args):
                 await p.teleop(0.0, 0.0, True)
                 if steer is not None:
                     steer.observe(p.state)
+                keep_placed()
                 if not (p.state and p.standing(p.state)):
                     still = False
                     break
@@ -2535,16 +2546,13 @@ async def explore_scenario(p: Probe, args):
             scans_ = [(masked_ranges(body, head), float(head["angle_min_rad"]), float(head["angle_increment_rad"]),
                        scan_rel(so, stand, m_)) for _sid, so, head, body in picked]
             believed, path_ = to_site(stand_pose, start_t), path_now()
-            if t_ref[0] == "placed" and off_stand(stand, hand["placed"]["odom"]):
-                # not that stand any more (Codex r3 P2): before the first leg the handover must meet the start T after
-                # all, as from a stand never matched; later its look is one like any other
-                t_ref[0] = "met" if rep["legs"] else "pending"
             job = asyncio.get_running_loop().run_in_executor(
                 None, lambda: matcher().look(believed, scans_, path_, commit=False))
             while not job.done() and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
                 if steer is not None:
                     steer.observe(p.state)
+                keep_placed()
                 await asyncio.sleep(0.05)
             res = job.result() if job.done() else None
             o_now = odom_of(p.state)

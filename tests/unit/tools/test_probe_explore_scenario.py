@@ -1039,9 +1039,11 @@ def test_a_truck_already_matched_at_m3_explores_although_the_handovers_own_looks
     assert any(w["warning"] == "match_refused" for w in rep["warnings"])
 
 
-def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tries(monkeypatch):
+@pytest.mark.parametrize("back", [False, True])
+def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tries(monkeypatch, back):
     """Codex r3 P2: 3 cm on from the stand the drive's look placed, nothing places what is seen here; refused looks took
-    no scan and were no refusal of the start T's reference either, so the truck stood there for the whole budget."""
+    no scan and were no refusal of the start T's reference either, so the truck stood there for the whole budget.
+    ``back`` (r4 P2): 3 cm on and back while the first look gathers its scans is not that stand either."""
     from forklift_core.survey import standing_match
 
     real, made = standing_match.StandingMatcher.look, []
@@ -1051,13 +1053,22 @@ def test_a_truck_that_crept_after_its_match_gives_up_after_the_handovers_own_tri
             super().__init__(*a, **k)
             made.append(self)
 
-        async def request(self, kind, timeout=5.0, **fields):
-            if kind == "arm" and not getattr(self, "crept", False):
+        crept = False
+
+        def step(self, m):
+            self.true, self.odom_rel = compose(self.true, (m, 0.0, 0.0)), compose(self.odom_rel, (m, 0.0, 0.0))
+
+        def advance(self, dt):
+            super().advance(dt)
+            if self.holder == "explorer" and self.clock.t > 11.0 and not self.crept:
                 self.crept = True
-                self.true = compose(self.true, (0.03, 0.0, 0.0))
-                self.odom_rel = compose(self.odom_rel, (0.03, 0.0, 0.0))
+                self.step(0.03)
+                if back:  # seen moving once, then where it was
+                    self.v = 0.05
                 self._publish()
-            return await super().request(kind, timeout, **fields)
+                if back:
+                    self.v = 0.0
+                    self.step(-0.03)
 
     def look(self, believed, scans, driven_m, commit=True):
         res = real(self, believed, scans, driven_m, commit=commit)

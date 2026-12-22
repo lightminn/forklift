@@ -22,6 +22,12 @@ the standing scans matched 0.23 of their points at 8 m and 0.43 at 14 m, of the 
    reference is a map without beams and its judgement is unchanged.
 3. `hand_look`: while the operator drives to M3, a stand 0.5 m or more from the last matched one is matched, up to three
    tries, and joins the reference when accepted. A refused one changes nothing and takes none of the handover's tries.
+   The looks are matched one after another in the drive's order and belong to the odometry they were taken at, so a match
+   slower than the stand still counts; the lease is asked once they are answered. A look that breaks is recorded as
+   `failed` and the next ones go on.
+4. `rival_share` (0.75, with `count_by_wall`): a place elsewhere whose share is at least this much of the taken one's
+   speaks against it, also when it is not good enough to be taken itself (short of information, below 0.6, or never
+   settled). In a room that repeats, the true place was such a one and the wrong place stood alone.
 
 ## Measured on the two real records
 
@@ -36,3 +42,15 @@ track; wrong: past 20 cm or 2 degrees. The SLAM track comes from the same scans,
 None of lab1's 47 wrong ones was taken by any of the three; the highest shares were 0.44, 0.51 and 0.59. All 47 came
 from starts moved on purpose. Counting only what was visible before was not taken: Codex built a case from the lab1 record
 0.89 m off that it accepts at 0.71 (points pushed behind a wall leave the denominator); by wall it is refused at 0.55.
+
+The handover itself, 40 random choices of three scans at each stand (`T` to `M3`, the code as merged):
+
+| | lab1 | practice, 12-21 |
+|---|---|---|
+| before (8 m, M3 alone) | 0/40 | 40/40 |
+| 14 m, by points | 21/40 | 40/40 |
+| 14 m, by points, then 8 m again | 21/40 | 40/40 |
+| this change | 40/40 | 40/40 |
+
+On lab1 the lowest share taken is 0.66. With M3 alone, without the stands on the way, 14 m by wall reaches 19/40: the
+stands are needed.
