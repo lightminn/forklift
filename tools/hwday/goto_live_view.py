@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One line for each goal of a goto session: the place corrected on its way (plan 2026-12-22-goto-live-fix.md).
 
-    python tools/hwday/goto_live_view.py <record folder>     # goto_drive.json, and teleop.jsonl for the gaps between its state rows
+    python tools/hwday/goto_live_view.py <record folder>     # goto_drive.json, and teleop.jsonl for the loop's cycles
 
 The switch, read as each goal begins (no restart), beside the drive map:
     touch <drive map folder>/goto_live_fix_off      # off: stand and look every 2.5 m
@@ -16,21 +16,19 @@ from pathlib import Path
 
 
 def cycles(record: Path) -> list:
-    """(host s, ms since the cycle before) of the record's state rows: the STATEs one 50 Hz cycle read
-    share their time."""
-    out, last = [], None
+    """(monotonic s, cycle_gap_ms) of the bridge's loop: its cycle rows, the ones without a "t"."""
+    out = []
     if record.is_file():
         with record.open(encoding="utf-8") as f:
             for line in f:
-                if '"t": "state"' not in line:
+                if '"cycle_gap_ms"' not in line:
                     continue
                 try:
-                    t = int(json.loads(line)["host_ns"]) / 1e9
+                    row = json.loads(line)
+                    if "t" not in row:
+                        out.append((int(row["now_ns"]) / 1e9, float(row["cycle_gap_ms"])))
                 except (ValueError, KeyError, TypeError):
                     continue  # the last line of a session cut off
-                if last is not None and t > last:
-                    out.append((t, 1e3 * (t - last)))
-                last = t
     return out
 
 
@@ -66,7 +64,7 @@ def lines(report: dict, gaps: list) -> list[str]:
                      f"{max((r.get('turn_deg', 0.0) for r in rows), default=0.0):.2f} deg")
         during = [v for t, v in gaps if t0 <= t <= t1]
         if during:
-            text += (f" | 상태 간격 p50 {pct(during, 0.5):.1f} p99 {pct(during, 0.99):.1f} 최대 {max(during):.1f} ms, "
+            text += (f" | 주기 p50 {pct(during, 0.5):.1f} p99 {pct(during, 0.99):.1f} 최대 {max(during):.1f} ms, "
                      f"40 ms 넘음 {sum(v > 40.0 for v in during)}")
         out.append(text)
     out += [f"달리며 보정 꺼짐: {w.get('why')}" for w in g.get("warnings") or [] if w.get("warning") == "live_fix_off"]

@@ -55,6 +55,9 @@ class WheelTrail:
         while self._rows[-1][0] - self._rows[0][0] > self.keep_s:
             self._rows.popleft()
 
+    def last(self) -> tuple | None:
+        return self._rows[-1][1:] if self._rows else None
+
     def at(self, t: float) -> tuple | None:
         """The pose at ``t``; None outside the trail, across a gap or an encoder restart."""
         rows = self._rows
@@ -135,7 +138,6 @@ class LiveFix:
         self._gen = 0
         self._out = None  # the question out: (tag, asked at, the encoders at the scan, stamp, map <- encoders then)
         self._big = None  # a large correction the next match may repeat: map <- encoders
-        self._far = 0  # matches in a row too far from the last standing look
         self._next = 0.0
         self._last_stamp = -math.inf
         self._born = None  # the first step or idle turn
@@ -149,7 +151,7 @@ class LiveFix:
         """The leg is over, or a standing look says where the truck is: no answer still out counts, and no scan of
         before (its place is in no trail any more)."""
         self._gen += 1
-        self._big, self._far, self.trail = None, 0, WheelTrail()
+        self._big, self.trail = None, WheelTrail()
 
     def idle(self, now: float) -> None:
         """No leg is driven: the process is heard all the same (built, or ended)."""
@@ -187,7 +189,20 @@ class LiveFix:
         except (OSError, EOFError):
             self._end("process_ended")
             return None
+        if self._look is not None and self._look[1] == restarts and self.trail.last() is not None:
+            # a heading pulled aside takes the place on out as the truck drives, matches or none: it stands while a
+            # standing look can still say the truck is where the encoders had it (Codex r3, r4 P1)
+            w = self.trail.last()
+            if self._from_look(compose(said["corr"] if said and "corr" in said else corr, w[:3]), w)[2]:
+                return {"look": "far_from_look"}
         return said
+
+    def _from_look(self, rear, w) -> tuple:
+        """(m, rad, too far) of ``rear`` from where the encoders at ``w`` carried the last standing look."""
+        d = max(0.0, w[4] - self._look[2])
+        far, turn = apart(rear, compose(self._look[0], w[:3]))
+        return far, turn, (far > min(FAR_M, _BOUND.bound_m + _BOUND.bound_per_m * d)
+                           or turn > min(FAR_RAD, _BOUND.bound_rad + _BOUND.bound_rad_per_m * d))
 
     def _ask(self, now, corr, restarts, scans) -> None:
         if self._look is None or self._look[1] != restarts:
@@ -231,15 +246,12 @@ class LiveFix:
         # the matches together are held to what the encoders may have drifted since the truck last stood and looked:
         # a wall pattern that pulls the same way each time is not followed for ever (review 2026-12-22). The next
         # standing look is held to the same distance, so it can say the truck is where the encoders had it
-        d = max(0.0, w[4] - self._look[2])
-        far, far_turn = apart(rear, compose(self._look[0], w[:3]))
-        row.update(from_look_m=round(far, 4), from_look_deg=round(math.degrees(far_turn), 3), path_m=round(d, 3))
-        if (far > min(FAR_M, _BOUND.bound_m + _BOUND.bound_per_m * d)
-                or far_turn > min(FAR_RAD, _BOUND.bound_rad + _BOUND.bound_rad_per_m * d)):
-            row["taken"], self._big, self._far = "far_from_look", None, self._far + 1
-            # driven on, a heading pulled aside takes the place out of what a standing look can bring back
-            return {"look": "far_from_look"} if self._far >= 2 else None
-        self._far = 0
+        far, far_turn, over = self._from_look(rear, w)
+        row.update(from_look_m=round(far, 4), from_look_deg=round(math.degrees(far_turn), 3),
+                   path_m=round(max(0.0, w[4] - self._look[2]), 3))
+        if over:
+            row["taken"], self._big = "far_from_look", None
+            return None
         new = compose(rear, _inv(w[:3]))
         if off > STEP_M or turn > STEP_RAD:
             if self._big is not None:

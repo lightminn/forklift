@@ -23,13 +23,14 @@ def test_each_goal_is_one_line_with_its_own_matches_and_gaps(tmp_path, capsys):
     (tmp_path / "goto_drive.json").write_text(json.dumps({"goto": {"goals": goals, "live": live, "warnings": [
         {"warning": "live_fix_off", "why": "no_answer"}]}}))
     with open(tmp_path / "teleop.jsonl", "w") as f:
-        for t in (20.0, 20.0, 20.02, 20.02, 20.07, 80.0):
+        for t, gap in ((20.0, 20.0), (20.02, 20.0), (20.07, 50.0), (65.0, 90.0), (80.0, 20.0)):
+            f.write(json.dumps({"now_ns": int(t * 1e9), "cycle_gap_ms": gap}) + "\n")
             f.write(json.dumps({"t": "state", "host_ns": int(t * 1e9)}) + "\n")
-        f.write('{"t": "state", "host_')
+        f.write('{"now_ns": 1, "cycle_gap_ms')
     assert view.main([str(tmp_path)]) == 0
     one, two, off = capsys.readouterr().out.strip().split("\n")
     assert "켬" in one and "받아들임 2/3" in one and "최대 900 ms" in one and "횟수 0" in one and "5.0 cm" in one
-    assert "p50 50.0" in one or "p50 20.0" in one  # the pairs of one cycle are no gap of 0
+    assert "주기 p50 20.0" in one
     assert "최대 50.0 ms, 40 ms 넘음 1" in one
     assert "끔" in two and "failed(lost)" in two and "횟수 3" in two and "받아들임" not in two
     assert off.endswith("no_answer")

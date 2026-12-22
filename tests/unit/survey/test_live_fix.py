@@ -144,14 +144,17 @@ def test_a_large_correction_that_does_not_come_again_is_forgotten():
     assert [r["taken"] for r in d.fix.rows] == ["waits", "yes", "waits", "waits", "yes"]
 
 
-@pytest.mark.parametrize("pull", [(0.0, 0.04, 0.0), (0.0, 0.08, 0.0), (0.0, 0.02, math.radians(0.4))])
-def test_matches_that_pull_the_same_way_stand_the_truck_where_a_look_can_still_bring_it_back(pull):
+@pytest.mark.parametrize(("pull", "silent"), [((0.0, 0.02, math.radians(0.4)), False),
+                                              ((0.0, 0.02, math.radians(0.4)), True)])
+def test_matches_that_pull_the_same_way_stand_the_truck_where_a_look_can_still_bring_it_back(pull, silent):
     """Codex r1-r3: 0.04 m to the same side a second was followed 0.58 m off in 6 m, and on without an end; with 0.4 deg
     too the place went on out by itself, 0.84 m by the next stand."""
     d = Drive(pull)
     while not (d.said and "look" in d.said[-1]):
         d.run(0.05)
         assert d.t < 300.0
+        if silent and any(r["taken"] == "far_from_look" for r in d.fix.rows):
+            d.m.say = None  # and no match after the first one refused (Codex r4: 0.69 m by the 2.5 m stand)
     assert d.said[-1] == {"look": "far_from_look"}
     b, w = StandingMatchConfig(), d.wheel()
     d_m, d_rad = lf.apart(compose(d.corr, w[:3]), w[:3])  # the encoders' place, the truth here
@@ -159,12 +162,18 @@ def test_matches_that_pull_the_same_way_stand_the_truck_where_a_look_can_still_b
     assert d_rad <= min(b.bound_max_rad, b.bound_rad + b.bound_rad_per_m * w[4])
 
 
-def test_one_match_far_from_the_look_does_not_stand_the_truck():
+@pytest.mark.parametrize("pull", [0.04, 0.08])
+def test_matches_that_pull_the_place_alone_the_same_way_are_not_followed_past_the_limit(pull):
+    d = Drive((0.0, pull, 0.0)).run(120.0)
+    assert 0.3 < d.corr[1] <= lf.FAR_M and not any("look" in g for g in d.said)
+
+
+def test_matches_far_from_the_look_do_not_stand_the_truck_by_themselves():
     d = Drive()
-    says = iter([0.0, 0.3, 0.0, 0.3, 0.0])
+    says = iter([0.0, 0.3, 0.3, 0.3, 0.0])
     d.m.say = lambda b: (b[0], next(says), 0.0)
     d.run(4.6)
-    assert [r["taken"] for r in d.fix.rows] == ["yes", "far_from_look", "yes", "far_from_look", "yes"]
+    assert [r["taken"] for r in d.fix.rows] == ["yes", "far_from_look", "far_from_look", "far_from_look", "yes"]
     assert not any("look" in g for g in d.said)
 
 
