@@ -7,8 +7,9 @@ anything.
 What a record shows, read off the truck's own (2026-12-21 and -22, ``tests/fixtures/attended_stop``):
 
 - a console STOP: the first cycle row whose ``mode`` is STOPPED, without ``stop`` (that field is a stop the bridge took
-  itself: ``mcu_stopping``, ``speed_invalid``, ...); its reason in ``stopped_by`` since this check exists. The row before
-  it still commands a speed (``target_mps``): one pressed after the drive was let go shows nothing.
+  itself: ``mcu_stopping``, ``speed_invalid``, ...), its reason in ``stopped_by`` a pressed one. The row before it still
+  commands a speed (``target_mps``): one pressed after the drive was let go shows nothing. Nor does one the board did
+  not stop for: it left ARMED under COMMAND_TIMEOUT or unseen in a silence, which is a lost command.
 - a lost command: the board leaves ARMED under COMMAND_TIMEOUT, its STATEs going on or missing meanwhile. A silence it
   came back from without that flag is one only with the link's own ``disconnected``, or the person's word
   (``usb_pulled``): a gap in the record looks the same.
@@ -92,8 +93,8 @@ class _Record:
                 self.ended = True
             elif kind is None and "now_ns" in r:  # one cycle of the bridge
                 if r.get("mode") == "STOPPED" and mode != "STOPPED" and r.get("stop") is None \
-                        and str(r.get("stopped_by", "stop:")).startswith("stop:"):
-                    self.stops.append((len(self.states), target is None or abs(target) > 0.0))
+                        and str(r.get("stopped_by")).startswith("stop:"):
+                    self.stops.append((len(self.states), abs(target or 0.0) > 0.0))
                 mode, target = r.get("mode"), r.get("target_mps")
                 if "disconnected" in (r.get("link_events") or ()):
                     self.lost.append(len(self.states))
@@ -173,7 +174,7 @@ def _after(kind, rec: _Record, i: int, stop_model, **kw) -> dict:
         far = max((rec.distance(before, x) for x in s[i:] if x.boot == before.boot), default=None)
         return _event(kind, rec, before, stop_model, **{**kw, "distance_m": None if far is None else round(far, 4),
                                                         "pass": False, "why": "not_stopped"})
-    d = rec.distance(before, s[k])
+    d = max(rec.distance(before, x) for x in s[i:k + 1])  # the farthest it went, not where it rolled back to
     seen = "time_s" if s[i].ns - before.ns <= GAP_NS or k > i else "time_at_most_s"  # it stood somewhere in the gap
     out = _event(kind, rec, before, stop_model, **{seen: round((s[k].ns - before.ns) / 1e9, 3), **kw,
                                                    "distance_m": round(d, 4)})
@@ -198,16 +199,24 @@ def _since_command(rec: _Record, i: int) -> dict:
     return {"since_command_s": round((before.ns - ns) / 1e9, 3), "since_command_m": round(rec.distance(a, before), 4)}
 
 
+def _board_gave_up(s, i: int) -> bool:
+    """Whether the board, driven at the STATE before ``i``, left ARMED for want of commands or unseen in a silence."""
+    k = next((k for k in range(i, len(s)) if s[k].mode != "ARMED" or s[k].boot != s[i - 1].boot), None)
+    return k is not None and ("COMMAND_TIMEOUT" in s[k].faults and "COMMAND_TIMEOUT" not in s[i - 1].faults
+                              or s[k].ns - s[k - 1].ns > GAP_NS)
+
+
 def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped: bool) -> tuple:
     """``(events, silences nothing explains, stops that show nothing and why)`` of one record."""
     s = rec.states
     out, idle = [], []
     for i, held in rec.stops:
         if 0 < i < len(s) and _driving(s[i - 1]):
-            if held:
+            why = "released" if not held else "board_gave_up" if _board_gave_up(s, i) else None
+            if why is None:
                 out.append(_after("console_stop", rec, i, stop_model))
             else:
-                idle.append({"kind": "console_stop", "why": "released", "wall": rec.wall(s[i - 1].ns)})
+                idle.append({"kind": "console_stop", "why": why, "wall": rec.wall(s[i - 1].ns)})
     unexplained, best = [], None
     for i in range(1, len(s)):
         a, b = s[i - 1], s[i]

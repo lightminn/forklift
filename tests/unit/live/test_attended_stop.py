@@ -5,6 +5,7 @@ what no truck record holds yet (a STOP while rolling, a cable pulled, the power 
 
 import gzip
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def console_stop(**cycle):
     for r in rows_of(QUIET):
         if is_state(r):
             if r["mode"] == "STOPPING":
-                rows.append({**pressed, "now_ns": r["host_ns"], **cycle})
+                rows.append({**pressed, "now_ns": r["host_ns"], "stopped_by": "stop:console", **cycle})
             rows.append({**r, "fault_flags": ["LIFT_SENSOR_INVALID"]})
         elif r.get("stop") != "mcu_stopping":
             rows.append(r)
@@ -156,7 +157,7 @@ def test_the_days_three_stops_are_read_from_the_records():
     assert cut["distance_m"] is None and cut["said_stopped"] and cut["speed_mps"] == pytest.approx(0.4415, abs=1e-3)
 
 
-@pytest.mark.parametrize("cycle, seen", [({"stopped_by": "stop:console"}, True), ({}, True),
+@pytest.mark.parametrize("cycle, seen", [({}, True), ({"stopped_by": None}, False),
                                          ({"stopped_by": "goto_watch_lost"}, False), ({"stop": "overspeed"}, False)])
 def test_only_a_pressed_stop_is_the_console_stop(cycle, seen):
     assert bool(judge(console_stop(**cycle))["items"]["console_stop"]) is seen
@@ -182,6 +183,34 @@ def test_a_stop_pressed_after_the_drive_was_let_go_is_not_counted():
     last["target_mps"] = -0.0
     out = judge(rows)
     assert out["items"]["console_stop"] == [] and [g["why"] for g in out["not_counted"]] == ["released"]
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_one_stop_is_not_both_the_consoles_and_the_lost_commands(silent):
+    """Codex attended r2 P1-1: the STOP pressed as the commands were lost (or with the cable already out) stopped
+    nothing: the board gave up by itself."""
+    rows = usb_pull() if silent else rows_of(QUIET)
+    i = next(k for k, r in enumerate(rows) if is_state(r) and r["mode"] == "STOPPING") if not silent else next(
+        k for k, r in enumerate(rows) if "link_events" in r)
+    press = {**next(r for r in console_stop() if r.get("mode") == "STOPPED"), "now_ns": rows[i - 1].get(
+        "host_ns", rows[i - 1].get("now_ns", 0)) + 1}
+    rows = [r for r in rows[:i] + [press] + rows[i:] if r.get("stop") != "mcu_stopping"]
+    out = judge(rows)
+    assert len(out["items"]["command_loss"]) == 1 and out["items"]["console_stop"] == []
+    assert [g["why"] for g in out["not_counted"]] == ["board_gave_up"]
+
+
+def test_a_truck_that_went_too_far_and_rolled_back_went_too_far():
+    """Codex attended r2 P1-2: 12 cm on and 4 cm back is 12 cm, however short it stood where it was farthest."""
+    rows = stretched(console_stop(), 1.0, 0.3)
+    i = next(k for k, r in enumerate(rows) if is_state(r) and r["mode"] == "STOPPING")
+    left = next(r for r in reversed(rows[:i]) if is_state(r))["wheel_count_left"]
+    way = [min(0.12, 0.002 * k) - min(0.04, 0.002 * max(0, k - 60)) for k in range(1, 160)]
+    after = [{**rows[i], "host_ns": rows[i]["host_ns"] + k * S // 100,
+              "wheel_count_left": left + round(d / (2 * math.pi * 0.127) * 409600)} for k, d in enumerate(way)]
+    after = [{**r, "wheel_count_right": rows[i]["wheel_count_right"]} for r in after]
+    (e,) = judge(rows[:i] + after)["items"]["console_stop"]
+    assert e["why"] == "too_far" and e["distance_m"] == pytest.approx(0.12, abs=1e-3)
 
 
 def test_a_power_cut_is_the_persons_word_and_the_boards_new_boot():
@@ -573,13 +602,40 @@ def test_the_check_tool_picks_the_days_records_from_the_consoles_folder(asc, tmp
         "teleop_20261222_4", "teleop_19700101_3", "teleop_20261222_2"]
     capsys.readouterr()
     monkeypatch.setattr(asc.time, "time", lambda: NOW + 13 * 3600)
-    assert asc.main(argv) == 2 and "12 시간보다 오래됐" in capsys.readouterr().out
+    assert asc.main(argv) == 2 and "지난 12 시간의 기록이" in capsys.readouterr().out
+    # an earlier pass does not outlive a check that could not be made (Codex attended r2 P2-7)
+    assert st.refusal(out, {"usb_serial": SERIAL, "usb_product": PRODUCT}, NOW)[0] == "failed"
+    named = [str(tmp_path / n / "teleop.jsonl") for n in list(runs)[1:]]
+    assert asc.main(named + argv[1:]) == 2 and "12 시간보다 오래됐" in capsys.readouterr().out
     monkeypatch.setattr(asc.time, "time", lambda: 40.0)
     assert asc.main(argv) == 2 and "시계가 아직" in capsys.readouterr().out
-    monkeypatch.setattr(asc.time, "time", lambda: NOW)
-    (tmp_path / "teleop_20261222_2/teleop.jsonl").unlink()
-    (tmp_path / "teleop_20261221_1/teleop.jsonl").unlink()
-    assert asc.main(argv) == 2 and "전원이 꺼지며 끝난 기록이" in capsys.readouterr().out
+
+
+def test_the_folder_gives_the_record_closed_during_the_check_and_todays_alone_without_a_cut(asc, tmp_path):
+    """Codex attended r2 P2-5, P2-6: the console closed its record between the pull and the cut; and a main power whose
+    loss the board on USB lived through leaves no record without its footer."""
+    import os
+
+    def put(name, boot, mono_s, end, *, footer):
+        p = tmp_path / name / "teleop.jsonl"
+        p.parent.mkdir()
+        rows = [{"t": "header", "host_boot_id": boot, "start_mono_ns": 0}, {"t": "state", "host_ns": mono_s * S}]
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows + [FOOTER] * footer) + '{"t": "st' * (not footer))
+        os.utime(p, (NOW + end, NOW + end))
+
+    def names():
+        return [p.parent.name for p in asc.records_in(tmp_path, "now")]
+
+    with pytest.raises(st.Unreadable, match="no_records"):
+        names()
+    put("yesterday", "old", 50, -20 * 3600, footer=False)
+    put("closed_today", "now", 100, -60, footer=True)
+    put("open", "now", 200, 0, footer=False)
+    assert names() == ["open", "closed_today"]
+    put("cut", "first", 9000, -600, footer=False)
+    put("turned_over", "first", 8800, -800, footer=True)
+    put("morning", "first", 3000, -6600, footer=True)
+    assert names() == ["open", "closed_today", "cut", "turned_over"]
 
 
 def test_the_check_tool_reads_the_records_and_writes_the_days_file(asc, tmp_path, capsys):

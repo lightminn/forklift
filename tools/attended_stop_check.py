@@ -4,8 +4,9 @@ hand. The distances and times are the wheels' own counts (C13's evidence of the 
 
     python tools/attended_stop_check.py ~/teleop_runs --out stop_check.json --power-cut-stopped
 
-A folder gives its records from the last one a power cut ended (no footer, another boot of this host) to the newest;
-records given by name are read too. Run it on the truck's computer, whose clock dates its own records.
+A folder gives its records of the last 12 hours from the newest back to the last one a power cut ended (no footer,
+another boot of this host), and those that boot ended in the quarter hour before it; records given by name are read too.
+Run it on the truck's computer, whose clock dates its own records.
 What no record can show the person says here, in this one line:
 ``--power-cut-stopped``: I switched the main power off while the truck rolled, and saw the wheels stand.
 ``--usb-pulled``: I pulled the USB cable while it rolled -- asked for only when the output says the record cannot tell.
@@ -28,6 +29,7 @@ from forklift_core.live import attended_stop  # noqa: E402
 
 NAMES = {"console_stop": "콘솔 정지", "command_loss": "명령 끊김(USB 뽑기)", "power_cut": "주 전원 끄기"}
 NOT_COUNTED = {"released": "R2 를 놓은 뒤에 눌러 세지 않음 — R2 를 누른 채 STOP 을 다시",
+               "board_gave_up": "보드가 STOP 이 아니라 명령이 끊겨 스스로 선 것이라 세지 않음 — 명령이 이어질 때 STOP 을 다시",
                "stood": "꺼지기 전에 차가 이미 서 있어 세지 않음 — 굴러가는 중에 다시"}
 OLD = {"old": f"셋 가운데 하나가 {attended_stop.MAX_AGE_S / 3600:.0f} 시간보다 오래됐거나 시각이 앞섬 — 그것을 다시 합니다"}
 WHY = {"too_far": "너무 멀리 감(10 cm)", "moved_again": "선 뒤 다시 움직임", "not_stopped": "선 모습이 기록에 없음",
@@ -36,7 +38,8 @@ UNREADABLE = {"no_header": "원격조종 기록이 아님(첫 줄이 header 가 
               "board_unnamed": "보드 일련번호가 없는 기록이 있음(고치기 전 콘솔로 찍은 기록, 또는 USB 정보를 못 읽음)",
               "two_boards": "보드나 이미지가 둘 이상 섞여 있음",
               "undated": "기록의 시각을 알 수 없음(시계가 맞기 전에 끝난 기록) — 그 기록을 빼거나, 셋을 다시 합니다",
-              "no_cut_record": "전원이 꺼지며 끝난 기록이 이 폴더에 없음 — 기록을 이름으로 줍니다"}
+              "no_records": "지난 12 시간의 기록이 이 폴더에 없음"}
+BEFORE_CUT_NS = 900 * 10**9  # the check takes 8 minutes: the console closed or turned its record over during it
 
 
 def read_rows(path: Path):
@@ -52,21 +55,42 @@ def read_rows(path: Path):
                 bad = i + 1
 
 
+def _ends(path: Path) -> tuple:
+    """``(host boot, whether it has a footer, its last monotonic ns)`` of a record, by its first and last lines."""
+    with path.open("rb") as f:
+        head = json.loads(f.readline())
+        f.seek(max(0, path.stat().st_size - 16384))
+        tail = f.read().splitlines()
+    last, ended = head.get("start_mono_ns") or 0, False
+    for line in tail:
+        try:
+            r = json.loads(line)
+            last = max(last, int(r.get("host_ns") or r.get("now_ns") or r.get("end_mono_ns") or 0))
+        except (ValueError, TypeError, AttributeError):
+            continue  # the piece the tail began in, or the line the power cut short
+        ended = ended or r.get("t") == "footer"
+    return head.get("host_boot_id"), ended, last
+
+
 def records_in(folder: Path, boot) -> list:
-    """The folder's records from the newest back to the one a power cut ended."""
-    out = []
+    """The folder's records of the check (module docstring)."""
+    out, cut = [], None
+    since = time.time() - attended_stop.MAX_AGE_S
     for p in sorted(folder.glob("*/teleop.jsonl"), key=lambda q: q.stat().st_mtime, reverse=True):
-        with p.open("rb") as f:
-            try:
-                head = json.loads(f.readline())
-            except ValueError:
-                continue  # cut in its first line: nothing in it
-            f.seek(max(0, p.stat().st_size - 4096))
-            ended = any(x.startswith(b'{"t": "footer"') for x in f.read().splitlines())
+        if p.stat().st_mtime < since:
+            break
+        try:
+            of, ended, last = _ends(p)
+        except (ValueError, TypeError, AttributeError):
+            continue  # cut in its first line: nothing in it
+        if cut is not None and (of != cut[0] or cut[1] - last > BEFORE_CUT_NS):
+            break
         out.append(p)
-        if not ended and head.get("host_boot_id") != boot:
-            return out
-    raise attended_stop.Unreadable("no_cut_record")
+        if cut is None and not ended and of != boot:
+            cut = of, last
+    if not out:
+        raise attended_stop.Unreadable("no_records")
+    return out
 
 
 def lines_of(check: dict) -> list:
@@ -106,6 +130,12 @@ def lines_of(check: dict) -> list:
     return out
 
 
+def write(out: Path, check: dict) -> None:
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps(check, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, out)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("records", nargs="+", type=Path, help="the console's record folder (~/teleop_runs), or records")
@@ -122,6 +152,8 @@ def main(argv=None) -> int:
     from forklift_core.plant.real_vehicle import load_real_vehicle
     from forklift_core.plant.record_writer import host_boot_id
 
+    # nothing of an earlier check stands from here on: one that cannot be made is written as not made
+    write(a.out, {"schema": attended_stop.SCHEMA, "pass": False, "why": "not_judged"})
     if time.time() < attended_stop.CLOCK_SET_S:
         print("확인할 수 없음: 이 컴퓨터의 시계가 아직 맞지 않음 — 망에 붙어 시계가 맞은 뒤(date 로 확인) 다시")
         return 2
@@ -141,9 +173,7 @@ def main(argv=None) -> int:
         print(f"확인할 수 없음: {UNREADABLE.get(str(err.args[0]) if err.args else '', err)}")
         return 2
     check["records"] = [{"path": str(r), "sha256": hashlib.sha256(r.read_bytes()).hexdigest()} for r in records]
-    tmp = a.out.with_name(a.out.name + ".tmp")
-    tmp.write_text(json.dumps(check, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, a.out)
+    write(a.out, check)
     print("\n".join(lines_of(check)))
     # what the operating run will say of this file on this board: never a pass here and a refusal there
     why, _ = attended_stop.refusal(a.out, {"usb_serial": check["board_serial"], "usb_product": check["product"]}, time.time())
