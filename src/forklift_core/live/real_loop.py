@@ -4567,6 +4567,14 @@ class RealLoop:
         else:
             self._axis["end_pending"] = False
 
+    def _axis_sent(self, q: float) -> None:
+        """A normal DRIVE written while the watch is on, with the measured play table: leaving a wait, the same wheels may
+        ask the motor over the play, more than the watch's tolerance. What was asked of the motor since the hold is no
+        move of its own (docs/plans/2026-12-22-operating-link-play.md 2a, Codex r1-r2)."""
+        if self._axis is not None and self._link_play() is not None:
+            lo, hi = self._axis.get("asked", (self._axis["q0"], self._axis["q0"]))
+            self._axis["asked"] = (min(lo, float(q)), max(hi, float(q)))
+
     def _axis_judge(self, state) -> None:
         a = self._axis
         if a is None or self._axis_trip is not None:
@@ -4588,8 +4596,10 @@ class RealLoop:
                     "steer": float(state.steering_rad), "mcu_us": int(state.mcu_time_us), "span": a.get("seq")})
         if math.isfinite(lift_of(self, state)) and float(lift_of(self, state)) - a["h0"] > WAIT_LIFT_RISE_M:
             self._axis_trip = "lift"
-        elif math.isfinite(state.steering_rad) and abs(float(state.steering_rad) - a["q0"]) > WAIT_STEER_MOVE_RAD:
-            self._axis_trip = "steer"
+        elif math.isfinite(state.steering_rad):
+            q, (lo, hi) = float(state.steering_rad), a.get("asked", (a["q0"], a["q0"]))
+            if max(q - hi, lo - q) > WAIT_STEER_MOVE_RAD:
+                self._axis_trip = "steer"
 
     def _axis_end(self, state, rx_ns: int) -> None:
         """The watch ends once the MCU confirmed the exact seq of a normal DRIVE of this boot and arm generation (the
@@ -6599,18 +6609,15 @@ class RealLoop:
             if (core.commands.mission_id != after_["mission"] or tr_now_ is None or tr_now_ is not after_["tracker"]
                     or int(tr_now_.leg_index) != after_["leg"]):
                 self._presteer_after = after_ = None
-        if ((after_ is not None or self._link_play() is not None) and self._axis is not None
-                and requested_speed != 0.0 and not obstacle_hold
+        if (after_ is not None and self._axis is not None and requested_speed != 0.0 and not obstacle_hold
                 and not dwell_hold and not plan_wait_ and not paused_ and self._presteer_would_trip(curvature)):
             # docs/plans/2026-12-19-cusp-presteer.md 4 (Codex r7-r8 P1): a leg the stage steered, back from a wait whose
             # axis watch is on (before or after its first move: the steering may still be on its way) -- the permission
             # allowed the move, so this tick's frame is the hand-over (wheels 0 at the held steering) that ends the
-            # watch; the next tick drives. Kept for the whole leg. With the measured play table after any wait: the
-            # motor crosses the play for the same wheels, which the watch would take for a move of its own (2a r1 P2)
+            # watch; the next tick drives. Kept for the whole leg.
             requested_speed, dwell_hold = 0.0, True
             core.standing_steer_t, self._steer_frame_ns = t, int(now_ns)
-            if after_ is not None:
-                self._presteer_frame = (int(now_ns), after_["leg"], "hand", after_["stage_s"])
+            self._presteer_frame = (int(now_ns), after_["leg"], "hand", after_["stage_s"])
         if paused_:
             pt_ = core.paused_tick(t, rear, kappa, self.loaded())
             rear, obstacle_hold = pt_.rear, pt_.obstacle_hold
@@ -9025,6 +9032,8 @@ class RealLoop:
                 steer = self._steer_of.get(int(seq) & 0xFFFF)
                 if steer is not None:
                     self.steering_command = steer.copy()  # the next slew starts from what was written (P2-5)
+                    if booked is not None and booked.kind == "drive":
+                        self._axis_sent(float(steer[0]))
         self._first_drive_started()  # 10b-2: the first moving frame's first byte out starts its watch
         t_w = self._t(now_ns)
         for kind_w, val_w in after:

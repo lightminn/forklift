@@ -216,7 +216,7 @@ def test_each_cycle_and_each_drive_carry_the_steering_with_a_table_alone(monkeyp
 
 
 def test_what_is_recorded_is_what_was_asked_and_what_was_sent(monkeypatch):
-    """The motor at -9 deg asked for +0.2 1/m: the wheels' ask, the motor's target past the play and the slewed angle on
+    """+0.2 1/m asked while driving: the wheels' ask, the motor's target past the play and the slewed angle on
     the wire are three different numbers, each recorded as itself."""
     from forklift_core.live import real_autonomy as ra
     from forklift_core.mcu_link.messages import Drive
