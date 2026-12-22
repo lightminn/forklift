@@ -900,8 +900,10 @@ def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truc
     async def look(where):
         return "refused"
 
-    async def report_localize(snap=None):
+    async def report_localize(snap=None, timeout=5.0):
         order.append(("localize", c.localized))
+        assert timeout < 1.0  # an answer that never comes does not keep the lease
+        raise ConnectionError  # nor a send that fails
 
     async def request(what, *a, **k):
         order.append(what)

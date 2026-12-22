@@ -404,7 +404,8 @@ test("a lost truck found again says so and keeps why the last goal ended; anothe
 
 test("the bridge's stop reads in its words with what to do, an unknown code in a sentence that keeps it", () => {
   const top = (reason, why = null) => gotoCard(view({ ended: { goal_id: "g1", end: "stopped", reason, why, error_m: null } })).top;
-  assert.equal(top("speed_invalid", "속도 측정 무효"), "속도 측정 무효 · 차와 주변을 보고 재무장한 뒤 다시 [이동]");
+  assert.equal(top("speed_invalid", "속도 측정 무효"), "속도 측정 무효 · 화면 맨 위의 정지 안내대로 한 뒤 다시 [이동]");
+  assert.doesNotMatch(top("mcu_estop", "비상정지"), /재무장/); // released first: the top line says how
   assert.equal(top("goto_watch_lost", "이동을 누른 화면의 감시 신호가 끊김"), reasonText("goto_watch_lost"));
   assert.equal(top("tracker_failed:off_path"), reasonText("tracker_failed"));
   assert.match(top("brand_new"), /모르는 이유로 .*brand_new.*확인하세요/);

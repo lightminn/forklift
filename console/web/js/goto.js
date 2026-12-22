@@ -173,9 +173,10 @@ export const REASON_TEXT = {
 };
 export const reasonText = (code) => (code ? REASON_TEXT[code] ?? REASON_TEXT[String(code).split(":")[0]]
   ?? `모르는 이유로 멈춰 있습니다(${code}) · 차와 주변을 확인하세요` : null);
-// Why a goal ended: the client's own codes, else the bridge's stop in its words (stop_why.py) and what to do then.
+// Why a goal ended: the client's own codes, else the bridge's stop in its words (stop_why.py); what to do about that
+// one (a fault to clear, an e-stop to release, a re-arm) is the top line's to say.
 export const endText = (ended) => (!ended?.reason ? null
-  : ended.why && !REASON_TEXT[ended.reason] ? `${ended.why} · 차와 주변을 보고 재무장한 뒤 다시 [이동]` : reasonText(ended.reason));
+  : ended.why && !REASON_TEXT[ended.reason] ? `${ended.why} · 화면 맨 위의 정지 안내대로 한 뒤 다시 [이동]` : reasonText(ended.reason));
 // ends after which the truck's place is looked for anew
 const LOST_ENDS = ["lost", "no_belief", "not_standing", "state_stale", "encoders_restarted"];
 export const WARNING_TEXT = {

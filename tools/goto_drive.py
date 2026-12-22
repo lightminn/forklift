@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import collections
 import dataclasses
 import json
@@ -668,7 +669,7 @@ class GotoClient:
         return False
 
     # ------------------------------------------------------------------ the observer part
-    async def report_localize(self, snap=None):
+    async def report_localize(self, snap=None, timeout=5.0):
         s = self.state()
         pose = self.belief.pose(s)
         st = "none" if not self.localized else "accepted" if pose is not None else "lost"
@@ -681,7 +682,7 @@ class GotoClient:
             self.drawn = [*zip(fields["candidates"], [self.belief, *self.rivals], strict=True), *self.drawn][:64]
         if snap is not None:
             fields["snap"] = snap
-        return await self.send("goto_localize", **fields)
+        return await self.send("goto_localize", timeout=timeout, **fields)
 
     async def snap_for(self, goal: dict):
         pose = self.belief.pose(self.state())
@@ -1056,7 +1057,9 @@ class GotoClient:
                           reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose),
                           warning=warning)
         if not self.localized:
-            await self.report_localize()  # before the goal ends on the page: it must not read as found meanwhile
+            # before the goal ends on the page: it must not read as found meanwhile. The truck is given back either way
+            with contextlib.suppress(Exception):
+                await self.report_localize(timeout=0.3)
         if p.closed_code is None and p.lease_id is not None:
             await p.request("lease_release")
 
