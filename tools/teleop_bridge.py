@@ -73,7 +73,7 @@ from forklift_core.plant.lift_timed import LiftPress, parse_lift_press  # noqa: 
 from forklift_core.plant.markers import marker_input_state, marker_reader  # noqa: E402
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
-from forklift_core.plant.record_sync import KeptFrozen  # noqa: E402
+from forklift_core.plant.record_sync import FSYNC_EVERY_S, KeptFrozen  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
 from forklift_core.plant.real_vehicle import (  # noqa: E402
     chassis_model_path,
@@ -2176,7 +2176,7 @@ def _main(argv, stop_asked: dict) -> int:
         except FileExistsError:
             print(f"the record {args.record} exists: give a new path", file=sys.stderr)
             return 2
-        record = RecordWriter(sink)
+        record = RecordWriter(sink, sync_every_s=FSYNC_EVERY_S)
         marks = None
         if args.markers or args.profile:
             # Enter marks events (--markers) or starts the trial (--profile): whether it can, in the record (R2-1)

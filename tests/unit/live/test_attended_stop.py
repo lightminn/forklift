@@ -91,11 +91,13 @@ def usb_pull(*, disconnected=True, faults=("COMMAND_TIMEOUT", "LIFT_SENSOR_INVAL
     return before + shifted(stood, 5.0, fault_flags=list(faults))
 
 
-def power_cut(*, tail_lost=False):
-    """A record that ends while the truck rolls (``tail_lost``: its last seconds never reached the disk) ..."""
+def power_cut(*, stood_s=None):
+    """A record that ends while the truck rolls (``stood_s``: so long after it stood) ..."""
     rows = rows_of(QUIET)
     cut = next(i for i, r in enumerate(rows) if is_state(r) and r["mode"] == "STOPPING")
-    return rows_of(DISARMED)[:30] if tail_lost else rows[:cut]
+    if stood_s is None:
+        return rows[:cut]
+    return rows + shifted([r for r in rows if is_state(r)][-2:], stood_s)
 
 
 def after_power(rows, seconds=600.0):
@@ -151,7 +153,7 @@ def test_the_days_three_stops_are_read_from_the_records():
     assert pull["by"] == "command_timeout" and pull["time_s"] is None and pull["time_at_most_s"] > 5
     assert pull["distance_m"] == pytest.approx(0.141, abs=0.005)
     cut, = out["items"]["power_cut"]
-    assert cut["distance_m"] is None and cut["said_stopped"] and cut["rolling_in_record"]
+    assert cut["distance_m"] is None and cut["said_stopped"] and cut["speed_mps"] == pytest.approx(0.4415, abs=1e-3)
 
 
 @pytest.mark.parametrize("cycle, seen", [({"stopped_by": "stop:console"}, True), ({}, True),
@@ -172,18 +174,92 @@ def test_a_silence_is_a_pull_only_when_the_board_or_the_link_or_the_person_says_
     assert out["items"]["command_loss"] == [] and out["unexplained_silences"][0]["still_armed"]
 
 
-@pytest.mark.parametrize("tail_lost", [False, True])
-def test_a_power_cut_is_the_persons_word_and_the_boards_new_boot(tail_lost):
-    first = power_cut(tail_lost=tail_lost)
+def test_a_stop_pressed_after_the_drive_was_let_go_is_not_counted():
+    """Review 2026-12-22 P3: R2 released, STOP while the truck still rolls: it was slowing down by itself."""
+    rows = console_stop()
+    i = next(k for k, r in enumerate(rows) if r.get("mode") == "STOPPED")
+    last = next(r for r in reversed(rows[:i]) if "now_ns" in r)
+    last["target_mps"] = -0.0
+    out = judge(rows)
+    assert out["items"]["console_stop"] == [] and [g["why"] for g in out["not_counted"]] == ["released"]
+
+
+def test_a_power_cut_is_the_persons_word_and_the_boards_new_boot():
+    first = power_cut()
     second = after_power(first)
-    cut = judge(first, second, power_cut_stopped=True)["items"]["power_cut"]
-    assert [e["pass"] for e in cut] == [True] and cut[0]["rolling_in_record"] is not tail_lost
+    (cut,) = judge(first, second, power_cut_stopped=True)["items"]["power_cut"]
+    assert cut["pass"] and cut["reset_cause"] == "SOFTWARE"  # the later record's, shown and not judged
     unsaid = judge(first, second)
-    assert unsaid["pass"] is False and [e["why"] for e in unsaid["items"]["power_cut"]] == ([] if tail_lost else ["not_said"])
+    assert unsaid["pass"] is False and [e["why"] for e in unsaid["items"]["power_cut"]] == ["not_said"]
     same = [({**r, "boot_id": first[-1].get("boot_id", 2956638788)} if is_state(r) else r) for r in second]
     assert judge(first, same, power_cut_stopped=True)["missing"][-1] == "power_cut"  # the record only ended
     closed = [*first, {"t": "footer", "dropped": 0}]
     assert judge(closed, second, power_cut_stopped=True)["missing"][-1] == "power_cut"  # the console was closed first
+
+
+@pytest.mark.parametrize("stood_s, seen", [(1.0, True), (60.0, False)])
+def test_a_truck_switched_off_standing_is_no_power_cut(stood_s, seen):
+    """Review 2026-12-22 P3: said or not, the record's end shows whether it rolled within the last seconds."""
+    first = power_cut(stood_s=stood_s)
+    out = judge(first, after_power(first), power_cut_stopped=True)
+    assert bool(out["items"]["power_cut"]) is seen
+    assert [g["why"] for g in out["not_counted"]] == ([] if seen else ["stood"])
+
+
+# --- the Jetson's clock: 1970 after every power loss until the network sets it ---------------------------------------
+FOOTER = {"t": "footer", "dropped": 0}
+
+
+def starts_at(rows, wall):
+    return [{**rows[0], "start_wall": wall}, *rows[1:]]
+
+
+def last_ns(rows):
+    return max(r.get("host_ns") or r.get("now_ns") or 0 for r in rows)
+
+
+def ends_at(rows):
+    """The file's last write, by the clock that has been set meanwhile."""
+    return WALL0 + (last_ns(rows) - rows_of(QUIET)[0]["start_mono_ns"]) / S
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("told_by", ["here", "mtime", "sibling"])
+def test_a_record_started_before_the_clock_was_set_comes_after_the_one_the_cut_ended(closed, told_by):
+    """Review 2026-12-22 P1: the console starts at 1970 after the power cut; its record was sorted first and the cut
+    was dated 1970 or not found."""
+    first, second = whole_day()
+    after = WALL0 + 600.0  # when the second record began
+    second = starts_at(second, 35.0) + ([FOOTER] if closed else [])
+    records, now = [first, second], {}
+    if told_by == "here":
+        now["here"] = ("after", after + 100.0, second[0]["start_mono_ns"] + 100 * S)
+    elif told_by == "mtime":
+        end = after + (last_ns(second) - second[0]["start_mono_ns"]) / S
+        now["mtimes"] = [lambda: 0.0, lambda: end]
+    else:  # the console started again once the clock was right
+        records.append([{**second[0], "start_wall": after + 50.0, "start_mono_ns": last_ns(second) + S},
+                        *shifted(second[1:30], 200.0)])
+    out = judge(*records, power_cut_stopped=True, **now)
+    assert out["pass"], out
+    assert out["items"]["power_cut"][0]["wall"] == pytest.approx(ends_at(first), abs=1.0)
+
+
+def test_the_stops_of_a_session_begun_before_the_clock_was_set_are_dated_by_its_last_write(site, tmp_path):
+    first, second = whole_day()
+    out = judge(starts_at(first, 35.0), second, power_cut_stopped=True, mtimes=[lambda: ends_at(first), lambda: 0.0])
+    walls = [e["wall"] for k in st.KINDS for e in out["items"][k]]
+    assert out["pass"] and all(WALL0 < w <= ends_at(first) for w in walls)
+    f = undone(site)
+    assert rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path, out), now=NOW)[0] == []
+    with pytest.raises(st.Unreadable, match="undated"):
+        judge(starts_at(first, 35.0), second, power_cut_stopped=True)
+
+
+def test_a_check_read_before_the_clock_is_set_says_so(site, tmp_path):
+    f = undone(site)
+    refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path), now=90.0)
+    assert refused == ["precondition:C2:s5_safety:stop_check:clock"]
 
 
 @pytest.mark.parametrize("samples, seen", [(1, False), (10_000, True)])
@@ -462,10 +538,51 @@ def test_no_other_run_drops_the_options_without_a_word(tool, capsys, branch, opt
     assert json.loads(capsys.readouterr().out)["refused"] == ["attended_only_on_the_operating_run"]
 
 
-def test_the_check_tool_reads_the_records_and_writes_the_days_file(tmp_path, capsys):
+@pytest.fixture
+def asc(monkeypatch):
     sys.path.insert(0, str(REPO / "tools"))
-    import attended_stop_check as asc
+    import attended_stop_check
 
+    monkeypatch.setattr(attended_stop_check.time, "time", lambda: NOW)
+    return attended_stop_check
+
+
+def test_the_check_tool_picks_the_days_records_from_the_consoles_folder(asc, tmp_path, capsys, monkeypatch):
+    """Review 2026-12-22 P1 (c): the console was started again after the clock was set, so the record the cut ended is
+    not among the two newest; and what the operating run would refuse is not called a pass here."""
+    import os
+
+    monkeypatch.setattr("forklift_core.plant.record_writer.host_boot_id", lambda: "after")
+    monkeypatch.setattr(asc.time, "monotonic_ns", lambda: 0)
+    first, second = whole_day()
+    begun = WALL0 + 600.0
+    second = starts_at(second, 35.0)
+    third = [{**second[0], "start_wall": begun + 300.0, "start_mono_ns": last_ns(second) + S},
+             *shifted(second[1:30], 200.0)]
+    runs = {"teleop_20261221_1": (rows_of(STATIC, named=False), WALL0 - 9000), "teleop_20261222_2": (first, ends_at(first)),
+            "teleop_19700101_3": (second + [FOOTER], begun + 200), "teleop_20261222_4": (third, begun + 400)}
+    for name, (rows, end) in runs.items():
+        p = tmp_path / name / "teleop.jsonl"
+        p.parent.mkdir()
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        os.utime(p, (end, end))
+    out = tmp_path / "check.json"
+    argv = [str(tmp_path), "--out", str(out), "--power-cut-stopped"]
+    assert asc.main(argv) == 0
+    assert [Path(r["path"]).parent.name for r in json.loads(out.read_text())["records"]] == [
+        "teleop_20261222_4", "teleop_19700101_3", "teleop_20261222_2"]
+    capsys.readouterr()
+    monkeypatch.setattr(asc.time, "time", lambda: NOW + 13 * 3600)
+    assert asc.main(argv) == 2 and "12 시간보다 오래됐" in capsys.readouterr().out
+    monkeypatch.setattr(asc.time, "time", lambda: 40.0)
+    assert asc.main(argv) == 2 and "시계가 아직" in capsys.readouterr().out
+    monkeypatch.setattr(asc.time, "time", lambda: NOW)
+    (tmp_path / "teleop_20261222_2/teleop.jsonl").unlink()
+    (tmp_path / "teleop_20261221_1/teleop.jsonl").unlink()
+    assert asc.main(argv) == 2 and "전원이 꺼지며 끝난 기록이" in capsys.readouterr().out
+
+
+def test_the_check_tool_reads_the_records_and_writes_the_days_file(asc, tmp_path, capsys):
     files = []
     for i, rows in enumerate(whole_day()):
         files.append(tmp_path / f"r{i}.jsonl")

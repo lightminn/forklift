@@ -139,6 +139,19 @@ def test_a_row_accepted_just_before_close_is_written_and_a_row_being_written_cou
     gate.set()
 
 
+def test_a_synced_record_reaches_the_disk_while_it_runs_and_never_after_its_close(tmp_path, monkeypatch):
+    """2026-12-22: the main power is cut under a running teleop record, whose last seconds are what is read of it."""
+    from forklift_core.plant import record_sync as rs
+
+    f, synced = open(tmp_path / "r.jsonl", "x", encoding="utf-8"), []  # noqa: SIM115 -- the writer closes it
+    fd, twice = f.fileno(), threading.Event()
+    monkeypatch.setattr(rs.os, "fsync", lambda d: (synced.append((d, f.closed)), len(synced) > 1 and twice.set()))
+    w = RecordWriter(f, sync_every_s=0.01)
+    assert twice.wait(5.0)
+    assert w.close({"end": 1})["finished"] and not w._sync._thread.is_alive()
+    assert set(synced) == {(fd, False)}
+
+
 def test_a_lazy_row_is_made_on_the_writer_thread_and_an_fsync_writer_syncs_before_closing(tmp_path, monkeypatch):
     """Real survey plan 2.1: a survey's rows (state with conn/delay, a base64 scan) are built off the caller's loop;
     its record reaches the disk before the close returns. Without ``fsync`` nothing changes."""

@@ -443,6 +443,22 @@ def test_a_parts_file_that_does_not_parse_stops_before_the_record_is_made(tmp_pa
     assert not rec.exists()
 
 
+def test_the_record_of_a_session_is_kept_on_disk_while_it_runs(tmp_path, monkeypatch):
+    """2026-12-22: the attended stop check reads the record that the main power cut ended."""
+    class Made(Exception):
+        pass
+
+    def writer(sink, **kw):
+        sink.close()
+        raise Made(kw)
+
+    monkeypatch.setattr(tb, "start_kernels", lambda: {"mode": "python", "warm_up_s": 0.0, "cache": None})
+    monkeypatch.setattr(tb, "RecordWriter", writer)
+    with pytest.raises(Made) as made:
+        tb.main(["--device", "/dev/null", "--port", "0", "--record", str(tmp_path / "r.jsonl"), "--duration-s", "0.1"])
+    assert made.value.args[0] == {"sync_every_s": 0.2}
+
+
 def test_the_bridge_takes_the_parts_it_is_given():
     """The parts the CLI read once go to the bridge as they are: the file is not read again."""
     good = tb.load_parts(tb.TELEOP_PARTS_YAML, duty_sign=tb.load_real_vehicle(tb.VEHICLE_YAML).wheel_duty_sign)

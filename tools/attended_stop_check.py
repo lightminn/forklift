@@ -2,9 +2,10 @@
 on the console, the commands lost (the MCU's USB cable pulled) and the main power switched off, each while driving by
 hand. The distances and times are the wheels' own counts (C13's evidence of the day); nobody measures anything by hand.
 
-    python tools/attended_stop_check.py RECORD.jsonl [RECORD.jsonl ...] --out stop_check.json --power-cut-stopped
+    python tools/attended_stop_check.py ~/teleop_runs --out stop_check.json --power-cut-stopped
 
-Give every record of the check: the one the power cut ended and the one after it, which shows the board started anew.
+A folder gives its records from the last one a power cut ended (no footer, another boot of this host) to the newest;
+records given by name are read too. Run it on the truck's computer, whose clock dates its own records.
 What no record can show the person says here, in this one line:
 ``--power-cut-stopped``: I switched the main power off while the truck rolled, and saw the wheels stand.
 ``--usb-pulled``: I pulled the USB cable while it rolled -- asked for only when the output says the record cannot tell.
@@ -26,11 +27,16 @@ sys.path.insert(0, str(REPO / "src"))
 from forklift_core.live import attended_stop  # noqa: E402
 
 NAMES = {"console_stop": "콘솔 정지", "command_loss": "명령 끊김(USB 뽑기)", "power_cut": "주 전원 끄기"}
+NOT_COUNTED = {"released": "R2 를 놓은 뒤에 눌러 세지 않음 — R2 를 누른 채 STOP 을 다시",
+               "stood": "꺼지기 전에 차가 이미 서 있어 세지 않음 — 굴러가는 중에 다시"}
+OLD = {"old": f"셋 가운데 하나가 {attended_stop.MAX_AGE_S / 3600:.0f} 시간보다 오래됐거나 시각이 앞섬 — 그것을 다시 합니다"}
 WHY = {"too_far": "너무 멀리 감(10 cm)", "moved_again": "선 뒤 다시 움직임", "not_stopped": "선 모습이 기록에 없음",
        "not_said": "기록만으로는 알 수 없음. 굴러가는 중에 주 전원을 껐고 바퀴가 서는 것을 봤으면 --power-cut-stopped 를 붙여 다시"}
 UNREADABLE = {"no_header": "원격조종 기록이 아님(첫 줄이 header 가 아님)", "no_states": "보드 상태가 한 줄도 없음",
               "board_unnamed": "보드 일련번호가 없는 기록이 있음(고치기 전 콘솔로 찍은 기록, 또는 USB 정보를 못 읽음)",
-              "two_boards": "보드나 이미지가 둘 이상 섞여 있음"}
+              "two_boards": "보드나 이미지가 둘 이상 섞여 있음",
+              "undated": "기록의 시각을 알 수 없음(시계가 맞기 전에 끝난 기록) — 그 기록을 빼거나, 셋을 다시 합니다",
+              "no_cut_record": "전원이 꺼지며 끝난 기록이 이 폴더에 없음 — 기록을 이름으로 줍니다"}
 
 
 def read_rows(path: Path):
@@ -44,6 +50,23 @@ def read_rows(path: Path):
                 yield json.loads(line)
             except ValueError:
                 bad = i + 1
+
+
+def records_in(folder: Path, boot) -> list:
+    """The folder's records from the newest back to the one a power cut ended."""
+    out = []
+    for p in sorted(folder.glob("*/teleop.jsonl"), key=lambda q: q.stat().st_mtime, reverse=True):
+        with p.open("rb") as f:
+            try:
+                head = json.loads(f.readline())
+            except ValueError:
+                continue  # cut in its first line: nothing in it
+            f.seek(max(0, p.stat().st_size - 4096))
+            ended = any(x.startswith(b'{"t": "footer"') for x in f.read().splitlines())
+        out.append(p)
+        if not ended and head.get("host_boot_id") != boot:
+            return out
+    raise attended_stop.Unreadable("no_cut_record")
 
 
 def lines_of(check: dict) -> list:
@@ -62,11 +85,16 @@ def lines_of(check: dict) -> list:
                 how.append("설정한 정지 거리보다 김")
             if e.get("since_command_s") is not None:
                 how.append(f"마지막 명령 뒤 {e['since_command_s']:.2f} s·{e['since_command_m'] * 100:.0f} cm 더 간 다음")
-            if e.get("rolling_in_record") is False:
-                how.append("굴러가던 마지막 몇 초는 기록에 남지 않아 사람의 말로 인정")
+            if kind == "power_cut":
+                how.append("선 것은 사람이 봄" if e["said_stopped"] else "선 것을 사람이 말해야 함")
+                if e.get("reset_cause") not in (None, "POWER"):
+                    how.append(f"보드가 적은 다시 켜진 까닭은 전원이 아니라 {e['reset_cause']}")
             at = time.strftime("%H:%M:%S", time.localtime(e["wall"]))
             out.append(f"{NAMES[kind]} {at}: {'통과' if e['pass'] else '실패 — ' + WHY.get(e['why'], str(e['why']))}"
                        f" ({' · '.join(how)})")
+    for g in check["not_counted"]:
+        if g["kind"] in check["missing"]:
+            out.append(f"  {NAMES[g['kind']]} {time.strftime('%H:%M:%S', time.localtime(g['wall']))}: {NOT_COUNTED[g['why']]}")
     if "power_cut" in check["missing"]:
         out.append("  주 전원: 전원을 다시 켠 뒤의 기록까지 주고, 굴러가는 중에 껐고 서는 것을 봤으면 --power-cut-stopped 를 붙입니다")
     if "command_loss" in check["missing"]:
@@ -80,7 +108,7 @@ def lines_of(check: dict) -> list:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("records", nargs="+", type=Path)
+    p.add_argument("records", nargs="+", type=Path, help="the console's record folder (~/teleop_runs), or records")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--vehicle", type=Path, default=REPO / "config/real/vehicle.yaml")
     p.add_argument("--layer", type=Path, default=REPO / "config/real/obstacle_layer_real.yaml")
@@ -92,24 +120,37 @@ def main(argv=None) -> int:
     import yaml
 
     from forklift_core.plant.real_vehicle import load_real_vehicle
+    from forklift_core.plant.record_writer import host_boot_id
 
+    if time.time() < attended_stop.CLOCK_SET_S:
+        print("확인할 수 없음: 이 컴퓨터의 시계가 아직 맞지 않음 — 망에 붙어 시계가 맞은 뒤(date 로 확인) 다시")
+        return 2
+    here = (host_boot_id(), time.time(), time.monotonic_ns())
     v = load_real_vehicle(a.vehicle)
     model = yaml.safe_load(a.layer.read_text(encoding="utf-8"))["permission"]
     model = {k: float(model[k]) for k in ("latency_s", "decel_mps2")}
     try:
-        check = attended_stop.judge([read_rows(r) for r in a.records], radius_m=v.wheel_radius_m,
+        records = list(dict.fromkeys(q.resolve() for r in a.records for q in
+                                     (records_in(r, here[0]) if r.is_dir() else [r])))
+        print("읽는 기록:", *records, sep="\n  ")
+        check = attended_stop.judge([read_rows(r) for r in records], mtimes=[lambda r=r: r.stat().st_mtime for r in records],
+                                    here=here, radius_m=v.wheel_radius_m,
                                     counts_per_rev=v.counts_per_wheel_rev, stop_model=model,
                                     usb_pulled=a.usb_pulled, power_cut_stopped=a.power_cut_stopped)
     except (OSError, ValueError, KeyError) as err:
         print(f"확인할 수 없음: {UNREADABLE.get(str(err.args[0]) if err.args else '', err)}")
         return 2
-    check["records"] = [{"path": str(r), "sha256": hashlib.sha256(r.read_bytes()).hexdigest()} for r in a.records]
+    check["records"] = [{"path": str(r), "sha256": hashlib.sha256(r.read_bytes()).hexdigest()} for r in records]
     tmp = a.out.with_name(a.out.name + ".tmp")
     tmp.write_text(json.dumps(check, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, a.out)
     print("\n".join(lines_of(check)))
-    print(f"오늘의 정지 확인: {'통과' if check['pass'] else '통과 못 함'} → {a.out}")
-    return 0 if check["pass"] else 2
+    # what the operating run will say of this file on this board: never a pass here and a refusal there
+    why, _ = attended_stop.refusal(a.out, {"usb_serial": check["board_serial"], "usb_product": check["product"]}, time.time())
+    if why in OLD:
+        print(OLD[why])
+    print(f"오늘의 정지 확인: {'통과' if why is None else '통과 못 함'} → {a.out}")
+    return 0 if why is None else 2
 
 
 if __name__ == "__main__":
