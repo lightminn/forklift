@@ -54,13 +54,16 @@ def test_a_stand_just_before_the_gear_change_goes_on_without_a_replan(mcu_model,
 def judge(rows, code) -> None:
     held, let_go = events(rows, "inject_block"), events(rows, "inject_unblock")
     assert len(held) == len(let_go) == 1, (held, let_go)
+    assert let_go[0]["stopped"], "inconclusive: the leg ended in its window, no stand was made"
     results = events(rows, "mission_result")
     assert results and (results[-1]["outcome"], results[-1]["reason"]) == ("done", "complete"), results[-1:]
     assert code == 0, code
-    mine = [r for r in results[-1].get("cusp_releases", []) if r["reason"] == "no_progress"
-            and (r["phase"], r["leg"]) == (held[0]["phase"], held[0]["leg"])]
+    # the stop the held wheels made is the first after them, and the decision is that very stop's
+    stop = next(s for s in events(rows, "cusp_stall") if s["ns"] >= held[0]["ns"])
+    assert (stop["reason"], stop["phase"], stop["leg"]) == ("no_progress", held[0]["phase"], held[0]["leg"]), stop
+    mine = [r for r in results[-1].get("cusp_releases", []) if r["stop_t"] == stop["time_s"]]
     print("LEG_END_STAND", held, mine)
     assert len(mine) == 1 and (mine[0]["decision"], mine[0]["why"]) == ("released", None), mine
     assert WINDOW_M < mine[0]["remaining_m"] <= CUSP_M, mine
-    assert not [s for s in results[-1].get("stop_replans", []) if s["phase"] == held[0]["phase"]
-                and s["reason"] == "no_progress"], results[-1]["stop_replans"]
+    again = [s for s in results[-1].get("stop_replans", []) if stop["time_s"] <= s["time_s"] <= mine[0]["t"] + 2.0]
+    assert not again, again

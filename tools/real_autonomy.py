@@ -1387,7 +1387,7 @@ class Injector:
     def __init__(self, items, run, record, model_pid=None) -> None:
         self.todo, self.run, self.record, self.model_pid = list(items), run, record, model_pid
         self.push_armed, self.pushed = False, False  # axis_push: SIGUSR1 to the model at the next holding frame
-        self.block_armed, self.blocked, self.block_stopped = False, False, False  # leg_end_block
+        self.block_armed, self.blocked, self.block_stopped = False, None, False  # leg_end_block; the held (tracker, leg)
         self.t0 = None  # the first moving DRIVE's write (host ns)
         self.tx_cut = self.tx_keep = False
         self.partial_armed = False
@@ -1440,22 +1440,25 @@ class Injector:
 
     def _leg_end_block(self, now_ns: int) -> None:
         core = self.run.loop.core
-        if self.blocked:
+        phase = getattr(core.ms, "phase", None)
+        if self.blocked is not None:
             stop = getattr(core.hooks.cusp_monitor(), "stop", None)
             self.block_stopped = self.block_stopped or stop is not None
-            if self.block_stopped and stop is None:  # settled (let go before, the wheels' leftover duty rolls on)
+            tracker = core.trackers.get(phase)
+            passed = tracker is not self.blocked[0] or int(tracker.leg_index) != self.blocked[1]
+            # settled, or the leg ended without a stop (let go sooner, the wheels' leftover duty rolls the truck on)
+            if stop is None and (self.block_stopped or passed):
                 os.kill(self.model_pid, signal.SIGUSR2)
-                self.block_armed = self.blocked = False
-                self.record.put({"t": "inject_unblock", "ns": int(now_ns)})
+                self.block_armed, self.blocked = False, None
+                self.record.put({"t": "inject_unblock", "ns": int(now_ns), "stopped": self.block_stopped})
             return
-        phase = getattr(core.ms, "phase", None)
         tracker = core.trackers.get(phase) if phase in core.STOP_REPLAN_PHASES else None
         if tracker is None or int(tracker.leg_end_index) >= len(tracker.path_arrays()[0]) - 1:
             return  # no gear change ends this leg
         left = float(tracker.leg_remaining_m())
         if left <= LEG_END_BLOCK_M:
             os.kill(self.model_pid, signal.SIGUSR2)
-            self.blocked = True
+            self.blocked = (tracker, int(tracker.leg_index))
             self.record.put({"t": "inject_block", "ns": int(now_ns), "phase": phase, "leg": int(tracker.leg_index),
                              "remaining_m": left})
 
