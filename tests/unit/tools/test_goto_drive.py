@@ -1341,7 +1341,7 @@ def test_a_stand_the_client_itself_kept_says_nothing_of_the_way(monkeypatch):
             self.n += 1
             if self.n == 4 and not gap:
                 gap["from"] = time.monotonic()
-            if self.n == 6 and len(c.legs) == 1:  # the 5th is the last state before the gap
+            if gap and time.monotonic() - gap["from"] >= 0.5 and len(c.legs) == 1:  # the first state after it
                 self.events.append(_stall(1))
                 return (0.0, 0.0), "stalled"
             return (0.5, 0.0), None
