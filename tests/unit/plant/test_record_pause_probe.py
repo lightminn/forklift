@@ -10,12 +10,15 @@ from forklift_core.plant import record_sync as rs
 
 def test_loop_gaps_and_notes_drain_as_rows_and_the_queue_is_bounded():
     p = rs.PauseProbe(maxlen=3)
+    reads = iter([(0, 0, 0), (1_000_000, 0, 1_000_000), (4_000_000, 50_000_000, 6_000_000)])
+    p._sched.read = lambda: next(reads)
     p.loop_start(0)
     p.loop_tick(10_000_000)  # 10 ms: no pause
     p.loop_tick(80_000_000)  # 70 ms: a pause from 10 ms
     p.note("fsync", 5, 25.0)
     rows = p.drain()
-    assert rows == [{"t": "pause", "kind": "loop_gap", "host_ns": 10_000_000, "ms": 70.0},
+    assert rows == [{"t": "pause", "kind": "loop_gap", "host_ns": 10_000_000, "ms": 70.0,
+                     "cpu_ms": 3.0, "wait_ms": 50.0, "process_cpu_ms": 5.0},
                     {"t": "pause", "kind": "fsync", "host_ns": 5, "ms": 25.0}]
     assert p.drain() == []
     for i in range(10):
@@ -114,3 +117,65 @@ def test_final_rows_stay_last_with_pauses_pending(tmp_path):
         rec.close()
     kinds = [json.loads(line)["t"] for line in (rec.dir / "run.jsonl").read_text().splitlines()]
     assert kinds == ["state", "pause", "result"]
+
+
+def _gap(work):
+    p = rs.PauseProbe()
+    p.loop_start()
+    p.loop_tick()
+    work()
+    p.loop_tick()
+    rows = [r for r in p.drain() if r["kind"] == "loop_gap"]
+    assert rows
+    return rows[-1]
+
+
+def test_a_gap_tells_its_own_work_from_its_sleep():
+    def busy():
+        end = time.thread_time() + 0.06
+        while time.thread_time() < end:
+            pass
+
+    ran, slept = _gap(busy), _gap(lambda: time.sleep(0.06))
+    assert ran["cpu_ms"] >= 55 and ran["process_cpu_ms"] >= 55
+    assert slept["cpu_ms"] < 20 and slept["ms"] >= 60
+
+
+def test_a_gap_another_process_took_the_cpu_for_is_a_wait():
+    """The loop's thread shares one CPU with three busy processes (as pinned, so on any host)."""
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+
+    if rs.SchedClock().read()[1] is None:
+        pytest.skip("this kernel does not tell the run-queue wait")
+    before = os.sched_getaffinity(0)
+    cpu = min(before)
+    kids = []
+    try:
+        os.sched_setaffinity(0, {cpu})
+        kids = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(3)]
+        time.sleep(0.3)
+
+        def busy():
+            end = time.thread_time() + 0.05
+            while time.thread_time() < end:
+                pass
+
+        row = _gap(busy)
+    finally:
+        os.sched_setaffinity(0, before)
+        for k in kids:
+            k.kill()
+            k.wait()
+    assert row["wait_ms"] > 25 and row["cpu_ms"] < 0.8 * row["ms"], row
+
+
+def test_a_kernel_without_the_wait_says_none(monkeypatch):
+    c = rs.SchedClock()
+    c.read()
+    monkeypatch.setattr(rs.os, "pread", lambda *a: b"0 0 0\n")
+    cpu, wait, proc = c.read()
+    assert wait is None and cpu > 0 and proc > 0

@@ -20,10 +20,41 @@ SLOW_GC_MS = 5.0
 LOOP_GAP_MS = 30.0
 
 
+class SchedClock:
+    """The calling thread's CPU time, its wait on the run queue (Linux schedstat) and the whole process's CPU time, in ns
+    (~1.5 us a read, the file kept open). The wait is None where the kernel does not tell it (then the line is all 0)."""
+
+    def __init__(self) -> None:
+        self._tid: int | None = None
+        self._fd: int | None = None
+
+    def read(self) -> tuple[int, int | None, int]:
+        tid = threading.get_native_id()
+        if tid != self._tid:
+            if self._fd is not None:
+                os.close(self._fd)
+            self._tid, self._fd = tid, None
+            try:
+                self._fd = os.open(f"/proc/self/task/{tid}/schedstat", os.O_RDONLY)
+            except OSError:
+                pass
+        wait = None
+        if self._fd is not None:
+            try:
+                ran, waited, _n = (int(v) for v in os.pread(self._fd, 96, 0).split())
+                wait = waited if ran else None
+            except (OSError, ValueError):
+                pass
+        return time.thread_time_ns(), wait, time.process_time_ns()
+
+
 class PauseProbe:
     """Pauses of this process, kept as (kind, host_ns at the start, ms, detail) until a record drains them: fsyncs
     and record writes past their thresholds (reported by PeriodicSync and the writers), garbage collections past
-    SLOW_GC_MS (gc.callbacks, installed once) and gaps of a main loop past LOOP_GAP_MS (``loop_tick``). No lock: a
+    SLOW_GC_MS (gc.callbacks, installed once) and gaps of a main loop past LOOP_GAP_MS (``loop_tick``). A gap tells where
+    its time went: ``cpu_ms`` (the loop thread ran: our own code), ``wait_ms`` (ready but not given a CPU: other
+    processes), and with neither the thread slept or waited -- ``process_cpu_ms`` well past ``cpu_ms`` is then this
+    process's other threads (the interpreter lock), else I/O or a lock. The gap holds the cycle's own sleep too. No lock: a
     deque's append and popleft are atomic, and a collection may run its callback in the middle of a drain on the same
     thread (Codex pause-probe r1 P1: a lock there deadlocks the control loop). A bounded queue: an undrained probe
     never grows."""
@@ -33,6 +64,8 @@ class PauseProbe:
         self._gc_start: int | None = None
         self._gc_installed = False
         self._loop_last: int | None = None
+        self._sched = SchedClock()
+        self._sched_last: tuple | None = None
 
     def install_gc(self) -> None:
         if not self._gc_installed:
@@ -56,13 +89,17 @@ class PauseProbe:
     def loop_start(self, now_ns: int | None = None) -> None:
         """A loop begins: the time before it is no gap (bringup's waits are separate loops)."""
         self._loop_last = time.monotonic_ns() if now_ns is None else int(now_ns)
+        self._sched_last = self._sched.read()
 
     def loop_tick(self, now_ns: int | None = None) -> None:
         """Called once per main-loop cycle: a gap past LOOP_GAP_MS since the last call is a pause."""
         now = time.monotonic_ns() if now_ns is None else int(now_ns)
         last, self._loop_last = self._loop_last, now
+        was, self._sched_last = self._sched_last, self._sched.read()  # every cycle: a gap's own share needs its start
         if last is not None and (now - last) / 1e6 >= LOOP_GAP_MS:
-            self.note("loop_gap", last, (now - last) / 1e6)
+            self.note("loop_gap", last, (now - last) / 1e6, None if was is None else {
+                k: None if a is None or b is None else round((b - a) / 1e6, 2)
+                for k, a, b in zip(("cpu_ms", "wait_ms", "process_cpu_ms"), was, self._sched_last, strict=True)})
 
     def pending(self) -> bool:
         return bool(self._q)
