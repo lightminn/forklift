@@ -443,3 +443,11 @@ def test_its_own_look_ended_without_the_stand_goes_to_the_person():
     r = b_done()
     end = relook_through(r, [False, True], on_tick=drop_stand)
     assert end["state"] == "person" and end["why"] == "handoff_gone", end
+
+
+def test_the_handoffs_record_row_is_told_by_its_kind():
+    """The operating HIL of the relook (2026-12-22): the handoff's own ``t`` (the mission's end) took the row's kind, so
+    the run record had no ``b_handoff`` row."""
+    r = b_done()
+    (row,) = [e for e in r.got if e.get("t") == "b_handoff"]
+    assert row["ended_s"] == r.loop.recognition.handoff["t"] and row["b_register_serial"] == r.reg["register_serial"]

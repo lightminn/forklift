@@ -702,6 +702,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         insert_depth_check=args.insert_depth_check,
                         insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
                         swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer,
+                        c_relook=args.c_relook,
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
@@ -1890,6 +1891,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run: in transport and return_home, a new leg whose steering is more than the creep "
                          "threshold away stands and steers first, at most 10 s, then goes on with a warning "
                          "(docs/plans/2026-12-19-cusp-presteer.md; off by default)")
+    ap.add_argument("--c-relook", choices=("on", "off"), default="off",
+                    help="--run --client real: a C observation that did not read the pallet is made once more from the "
+                         "same stand, then after up to two straight moves the truck makes itself (0.10 m, then 0.20 m the "
+                         "other way; 5 s shown before each), confirmed together with the B start "
+                         "(docs/design/2026-12-22-c-relook-mission-path.md; off by default)")
     ap.add_argument("--one-mission", action="store_true",
                     help="--run --client real: end after the first completed transport (an unattended run); without it "
                          "the console takes the next pallet until --duration-s or a signal")

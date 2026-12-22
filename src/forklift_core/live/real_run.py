@@ -342,7 +342,8 @@ REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp mon
 
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
-                 insert_follow: bool = True, swing_creep: bool = False, cusp_presteer: bool = False) -> dict:
+                 insert_follow: bool = True, swing_creep: bool = False, cusp_presteer: bool = False,
+                 c_relook: bool = False) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -390,7 +391,10 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             # carries no key, so the options are as before)
             **({"real_swing_creep": True} if swing_creep else {}),
             # docs/plans/2026-12-19-cusp-presteer.md: stand and steer at a new transport / return leg (off: no key)
-            **({"real_cusp_presteer": True} if cusp_presteer else {})}
+            **({"real_cusp_presteer": True} if cusp_presteer else {}),
+            # docs/design/2026-12-22-c-relook-mission-path.md: a C not read looked at again, then up to two straight moves
+            # (off: no key)
+            **({"real_c_relook": True} if c_relook else {})}
 
 
 BUNDLED_MEASUREMENTS = REPO / "config/real/bundled_pallet_measurements.yaml"
@@ -630,6 +634,9 @@ class RunPaths:
     # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg stands and steers before it drives off when
     # the steering is more than the creep threshold away (on | off; off by default, lead 2026-12-19)
     cusp_presteer: str = "off"
+    # docs/design/2026-12-22-c-relook-mission-path.md: a C observation not read is looked at again from the same stand,
+    # then after up to two straight moves the loop makes itself, confirmed with the B start (on | off; off by default)
+    c_relook: str = "off"
     # docs/plans/2026-12-17-lift-by-drive-time.md: the lift's speed by drive time, for a truck without its encoder
     lift_timed: Path = REPO / "config/real/lift_timed.yaml"
 
@@ -2441,7 +2448,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                        lead_retry=sources.client is Client.REAL,
                                        insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off",
                                        swing_creep=getattr(prep.paths, "swing_creep", "on") == "on",
-                                       cusp_presteer=getattr(prep.paths, "cusp_presteer", "off") == "on"),
+                                       cusp_presteer=getattr(prep.paths, "cusp_presteer", "off") == "on",
+                                       c_relook=getattr(prep.paths, "c_relook", "off") == "on"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
@@ -3265,6 +3273,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
+            "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
                      "load, real sensor delay or USB timing)", **(extra or {})}
