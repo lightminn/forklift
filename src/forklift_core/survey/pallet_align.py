@@ -25,8 +25,8 @@ GAP_WATCH_M = 0.015  # on the way in: under this 5 cm on, it is left
 BACK_WORSE_M = 0.020  # backing out: this much less room than the way in had, and it stands for a person. The counts alone
 # lose up to 14 mm there as the wheels take up their play (12-21, 12-22 records); 5 mm stood for that half the time
 BACK_LEAST_M = 0.003  # ... and under this much in any case: the stop's own way is already looked ahead at
-BACK_FIRST_M = 0.010  # the same before it is 10 cm out, where nothing says yet how much it turns: 0.08 /m takes 10 mm over
-# the counts' step (to 25 mm in the records) and the way the stop itself needs (Codex 2026-12-22)
+BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet how much it turns: 0.08 /m takes 5 mm on the
+# way the stop itself needs; the counts' longest steps (25 mm) come on top and are left to the person (plan D5)
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
 ROUNDS = 5  # drives to the stand at most, and ways in left
