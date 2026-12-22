@@ -10,7 +10,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 // mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
 export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
   const s = { pick: null, last: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null,
-    shown: null, noneRight: false, askedGo: false }; // the truck's place: being dragged, "not where it is drawn", [이동] came first
+    shown: null, dropped: false, noneRight: false, askedGo: false }; // the truck's place: being dragged, "not where it is drawn", [이동] came first
   // [팔레트 찍기]: on (the map's presses mark), the press under way {from, xy, mapId, pallet, lost}, the pallet marked {pallet, mapId},
   // the last press let go without a drag. The mark stays through goals, STOP and a new session until [팔레트 지우기], a new
   // mark or another map.
@@ -86,11 +86,17 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
       if (r?.t === "ack") log(choose ? "차가 있는 자리를 골랐습니다" : "차가 있는 자리를 보냈습니다 · 그 둘레에서 위치를 맞추는 중");
     }).finally(() => { s.pending = false; });
   }
+  // what a press means changes: the one under way is dropped -- nothing sent, picked or marked, and still no click on the map
+  const dropPress = () => {
+    s.dropped = Boolean(s.press || k.press || s.dropped);
+    [s.press, s.shown, k.press] = [null, null, null];
+  };
   $("goto-buttons").addEventListener("click", (e) => {
     const kind = e.target?.dataset?.goto;
     if (kind === "go") go();
     else if (kind === "confirm") confirm();
     else if (kind === "none-right") {
+      dropPress();
       s.noneRight = !s.noneRight; // pressed again: taken back
       if (s.noneRight) [k.on, s.picking] = [false, true]; // the next press says where the truck is, not a pallet's
     }
@@ -98,12 +104,14 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     e.target?.blur?.();
   });
   $("goto-pickmode").addEventListener("click", (e) => {
+    dropPress();
     s.picking = k.on ? true : !s.picking; // from the pallet's mode it goes back to picking the spot
-    [k.on, k.press, k.short] = [false, null, false];
+    [k.on, k.short] = [false, false];
     e.target?.blur?.();
   });
   $("goto-markmode").addEventListener("click", (e) => {
-    [k.on, k.press, k.short] = [!k.on, null, false];
+    dropPress();
+    [k.on, k.short] = [!k.on, false];
     e.target?.blur?.();
   });
   $("goto-mark-clear").addEventListener("click", (e) => {
@@ -196,6 +204,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   };
   const pointer = {
     down(at, w, h) {
+      s.dropped = false;
       if (g() && k.on && mapShown()) return marking.down(at, w, h); // the button says what a press is: a pallet's, before the truck's place
       if (place.down(at, w, h)) return true;
       if (!picking()) return false;
@@ -205,7 +214,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     },
     move(at, w, h) {
       if (k.press) return marking.move(at);
-      if (!s.press) return false;
+      if (!s.press) return s.dropped;
       if (s.press.what) {
         place.move(at, w, h);
         return true;
@@ -221,7 +230,11 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     },
     up(at, w, h, { cancelled }) {
       if (k.press) return marking.up(at, { cancelled });
-      if (!s.press) return false;
+      if (!s.press) {
+        const was = s.dropped;
+        s.dropped = false;
+        return was;
+      }
       if (s.press.what) {
         place.up(at, w, h, cancelled);
         return true;
@@ -257,7 +270,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     }
     const modeButton = $("goto-pickmode");
     modeButton.setAttribute("aria-pressed", String(s.picking && !k.on));
-    modeButton.textContent = k.on ? (mode() === "show" ? "차 자리 찍기로" : "갈 곳 찍기로")
+    modeButton.textContent = k.on ? (mode() ? "차 자리 찍기로" : "갈 곳 찍기로")
       : !s.picking ? "지도 옮기기" : mode() === "show" ? "차 자리 찍기 (차 앞쪽으로 끌기)" : "찍기 (끌면 방향)";
     modeButton.hidden = !pickOpen(g()) && !mode();
     renderMark();

@@ -776,21 +776,21 @@ class GotoClient:
         if pose is None:
             return None
         xy, yaw = goal["goal"], goal.get("yaw")
-        def snapped(heading, **kw):
-            # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
-            return self.G.snap_goal(self.map_for(goal), self.G.grown(self.footprint, goal.get("outline")), self.planner, pose,
-                                    tuple(xy), heading, clearance_m=self.planner.clearance_m,
-                                    back_m=float(goal.get("back_m") or 0.0), **kw)
-
-        sn = await self.off_loop(lambda: snapped(yaw))
+        # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
+        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal), self.G.grown(self.footprint, goal.get("outline")),
+                                                          self.planner, pose, tuple(xy), yaw, clearance_m=self.planner.clearance_m,
+                                                          back_m=float(goal.get("back_m") or 0.0)))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
         length = None if sn.plan is None else float(sn.plan.length_m)
         free = None
-        if yaw is not None and length is not None and length > math.dist(pose[:2], sn.pose[:2]) + FREE_SAVES_M:
+        pallets = goal.get("avoid") or goal.get("outline") or goal.get("back_m")  # a pallet tool's goal: no press on the map makes it
+        if yaw is not None and not pallets and length is not None and length > math.dist(pose[:2], sn.pose[:2]) + FREE_SAVES_M:
             # the heading asked costs a detour: what the same spot is without one, for the page to say
-            got = await self.off_loop(lambda: snapped(None, budget_s=FREE_BUDGET_S))
+            got = await self.off_loop(lambda: self.G.snap_goal(self.dmap, self.footprint, self.planner, pose, tuple(xy),
+                                                               None, clearance_m=self.planner.clearance_m,
+                                                               budget_s=FREE_BUDGET_S))
             if got is not None and got.plan is not None and got.plan.length_m <= length - FREE_SAVES_M:
                 free = float(got.plan.length_m)
         return {"goal_id": goal["goal_id"], "pose": None if sn.pose is None else [float(v) for v in sn.pose],

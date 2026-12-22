@@ -117,7 +117,7 @@ const SHOW_HINT = "지도에서 차가 있는 자리(차 한가운데)를 누른
 export const lookText = (look) => LOOK_TEXT[look?.status === "refused" ? look.reason : look?.status] ?? "스캔이 지도와 맞지 않습니다";
 
 // The top line and the lines about the truck's own place; null: nothing to say.
-function placeWords(g, { noneRight, askedGo }) {
+function placeWords(g, { noneRight, askedGo, marking }) {
   const mode = placeMode(g, { noneRight });
   const loc = g.localize ?? null;
   const look = loc?.look ?? null;
@@ -130,9 +130,11 @@ function placeWords(g, { noneRight, askedGo }) {
     if (!look.held_shown) return { warning: "알려준 자리가 아닌 곳에서 위치가 잡혔습니다 · 지도에 그려진 차 자리가 맞는지 보세요" };
     return { lines: [`알려준 자리에서 ${fmtM(look.moved_m)} 떨어진 곳으로 위치를 잡았습니다`] };
   }
+  if (mode === "choose" && place?.choose) return { top: "고른 자리로 위치를 맞추는 중입니다" };
+  // the map's presses mark a pallet now: a drag asked for here would be one
+  if (marking) return { top: "차 위치를 아직 모릅니다 · 지금 지도를 누르면 팔레트가 찍힙니다 · 차 자리를 알려주려면 [차 자리 찍기로]" };
   if (mode === "choose") {
     const n = loc.candidates.length;
-    if (place?.choose) return { top: "고른 자리로 위치를 맞추는 중입니다" };
     return { top: `${askedGo ? "아직 출발하지 않았습니다 · " : ""}지도에 맞는 자리가 ${n}곳입니다 · 차가 실제로 있는 자리를 누르세요` };
   }
   if (loc.status === "accepted") return { top: SHOW_HINT }; // the truck is not where it is drawn
@@ -211,7 +213,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   let chip = ["", "대기"];
   const mine = Boolean(goal && sent && goal.goal_id === sent);
   const mode = placeMode(g, { noneRight });
-  const place = placeWords(g, { noneRight, askedGo });
+  const place = placeWords(g, { noneRight, askedGo, marking });
   const ended = g.ended ?? null;
   if (!goal) {
     if (ended) {

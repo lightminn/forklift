@@ -905,14 +905,15 @@ def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
     assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
 
 
-@pytest.mark.parametrize("yaw, asked_m, free_m, said", [
-    (0.0, 12.4, 4.6, 4.6),   # the heading asked costs a detour: both lengths
-    (0.0, 12.4, 12.2, None),  # hardly shorter without it
-    (0.0, 12.4, None, None),  # none found without it in the time
-    (0.0, 3.2, 1.0, None),    # about straight there: not looked for
-    (None, 12.4, 4.6, None),  # a plain click asked for no heading
+@pytest.mark.parametrize("yaw, asked_m, free_m, said, carried", [
+    (0.0, 12.4, 4.6, 4.6, {}),   # the heading asked costs a detour: both lengths
+    (0.0, 12.4, 12.2, None, {}),  # hardly shorter without it
+    (0.0, 12.4, None, None, {}),  # none found without it in the time
+    (0.0, 3.2, 1.0, None, {}),    # about straight there: not looked for
+    (None, 12.4, 4.6, None, {}),  # a plain click asked for no heading
+    (0.0, 12.4, 4.6, None, {"back_m": 0.75}),  # a pallet tool's goal: a press on the map would drop what it carries
 ])
-def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, asked_m, free_m, said):
+def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, asked_m, free_m, said, carried):
     """User's page note 2026-12-22: the card says how long the way is, and what it would be with no heading asked."""
     import asyncio
     from types import SimpleNamespace
@@ -921,26 +922,22 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
 
     def snap_goal(dmap, fp, planner, pose, xy, heading, **k):
         asked.append(heading)
-        assert (dmap, fp, k["back_m"]) == ("round the pallet", "loaded", 0.75)  # either way: with what this goal carries
         length = asked_m if len(asked) == 1 else free_m
         plan = None if length is None else SimpleNamespace(length_m=length, poses=np.zeros((5, 3)))
         return SimpleNamespace(pose=None if plan is None else (*xy, 0.0), moved_m=0.0, reason=None, plan=plan)
 
     c = _client(_state(0.0, 0.0, 0.0))
     c.belief.set((0.0, 0.0, 0.0), c.state())
-    box = [[3.0, 1.0, 0.0, 0.3, 0.45]]
-    c.dmap = SimpleNamespace(avoiding=lambda boxes, pad: "round the pallet" if boxes == box else "the map")
-    c.footprint, c.planner = None, SimpleNamespace(clearance_m=0.1)
-    c.G = SimpleNamespace(snap_goal=snap_goal, AVOID_PAD_M=0.25, grown=lambda fp, outline: "loaded" if outline else fp)
+    c.dmap, c.footprint, c.planner = SimpleNamespace(avoiding=lambda boxes, pad: None), None, SimpleNamespace(clearance_m=0.1)
+    c.G = SimpleNamespace(snap_goal=snap_goal, AVOID_PAD_M=0.25, grown=lambda fp, outline: fp)
 
     async def off_loop(fn):
         return fn()
 
     c.off_loop, c.map_for = off_loop, lambda goal: gd.GotoClient.map_for(c, goal)
-    snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, "avoid": box,
-                                                     "outline": [1.35, 0.17, 0.36], "back_m": 0.75}))
+    snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
-    assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 else [yaw])
+    assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
 
 
 def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truck_back(monkeypatch):

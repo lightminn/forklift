@@ -688,6 +688,7 @@ test("marking a pallet while the truck's place is asked: the map marks until the
     m.session.state = { goto: lost() };
     click("goto-markmode");
     assert.equal(els["goto-pickmode"].textContent, "차 자리 찍기로");
+    assert.match(ui.top(), /누르면 팔레트가 찍힙니다/); // not "drag the truck's place": that drag would be a pallet
     drag([200, 150], [260, 150]);
     assert.equal(sentReqs.length, 0); // a pallet, not the truck's place
     assert.deepEqual(ui.drawing().pallet.at, [0, 0]);
@@ -702,5 +703,30 @@ test("marking a pallet while the truck's place is asked: the map marks until the
     drag([200, 150], [260, 150]);
     assert.deepEqual([sentReqs[1][0], sentReqs[1][1].choose], ["goto_place", false]);
     assert.deepEqual(ui.drawing().pallet.at, [0, 0]); // the mark stays
+  });
+});
+
+test("a press under way when the map's presses change their meaning is dropped, and is no click on the map", async () => {
+  await page(async ({ els, m, ui, click, drag, sentReqs }) => {
+    const held = (button) => {
+      ui.pointer.down({ x: 200, y: 150 }, W, H);
+      ui.pointer.move({ x: 240, y: 150 }, W, H);
+      click(...button);
+      assert.equal(ui.pointer.move({ x: 260, y: 150 }, W, H), true);
+      assert.equal(ui.pointer.up({ x: 260, y: 150 }, W, H, { cancelled: false }), true);
+      assert.equal(ui.pointer.up({ x: 260, y: 150 }, W, H, { cancelled: false }), false); // that one press only
+      ui.render();
+    };
+    m.session.state = { goto: lost() };
+    held(["goto-markmode"]); // the truck's place, turned into marking
+    assert.equal(sentReqs.length, 0);
+    assert.equal(els["goto-mark-args"].textContent, "");
+    held(["goto-pickmode"]); // a pallet, turned back
+    assert.equal(sentReqs.length, 0);
+    assert.equal(ui.drawing().pallet, null);
+    m.session.state = { goto: two() };
+    click("goto-markmode");
+    held(["goto-buttons", { dataset: { goto: "none-right" } }]);
+    assert.deepEqual([sentReqs.length, ui.drawing().pallet], [0, null]);
   });
 });
