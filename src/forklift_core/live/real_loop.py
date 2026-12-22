@@ -4929,7 +4929,7 @@ class RealLoop:
             self._motion_hold_tick(t, rec, written_)
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
-        core.lift_stale_tick(t, bool(self._stale_read))
+        core.lift_stale_tick(t, bool(self._stale_read or self._stale_wait is not None))  # also met first at the send
         rec.phase, rec.permit = core.ms.phase, permit.state
         rec.steer = self._steer_row(t)
         self.records.append(rec)
@@ -8448,8 +8448,9 @@ class RealLoop:
                                "raised_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
             self._clock_without(self._lift_back["since"], t, now_ns)
-            self._lift_back.update(sank_m=0.0, key=float(t), raised_s=self._lift_back["raised_s"] + t - self._lift_back["since"],
-                                   since=None)  # one limit for one height, however often it is held again
+            since_ = self._lift_back["since"]
+            self._lift_back.update(sank_m=0.0, key=float(t), since=None, raised_s=self._lift_back["raised_s"] + t - since_
+                                   - self.core.lift_held_s(since_, t))  # one limit for one height, however often it is held again
 
     def _lift_back_begin(self, t: float) -> None:
         """At the resume: the raise of forks that sank begins, or is not needed (or not this stage's)."""
@@ -8523,7 +8524,9 @@ class RealLoop:
         if self.core.withdraw_guard is not None:  # the guard's own limit does not count the raise
             self.core.withdraw_guard["since"] += t - max(back.get("t", 0.0), back["since"])
         back["t"] = float(t)
-        if not reached and back["raised_s"] + t - back["since"] < self.core.LIFT_REACH_LIMIT_S:
+        # as the stages' own reach limit: without what the lift was held for the SLAM
+        held = self.core.lift_held_s(back["since"], t)
+        if not reached and back["raised_s"] + t - back["since"] - held < self.core.LIFT_REACH_LIMIT_S:
             self._wait_reason = None  # what held before the loss is not asked here: it would hold the forks too
             return True
         if not reached:

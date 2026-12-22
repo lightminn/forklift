@@ -8673,14 +8673,22 @@ class MissionCore:
 
     def _lift_over(self, since: float, t: float, limit_s: float) -> str | None:
         """``"timeout"``: the lift had ``limit_s`` to move since ``since`` and is not there; ``"slam_stale"``: it was
-        held longer than ``LIFT_STALE_LIMIT_S`` in all for want of a fresh SLAM pose. None: it may go on."""
+        held longer than ``LIFT_STALE_LIMIT_S`` in all since the stage began for want of a fresh SLAM pose. None: it
+        may go on."""
+        if self.lift_held_s(self.ms.phase_started, t) > self.LIFT_STALE_LIMIT_S:
+            return "slam_stale"
+        return "timeout" if self.commands.work_elapsed(since, t) - self.lift_held_s(since, t) > limit_s else None
+
+    def lift_held_s(self, since: float, t: float) -> float:
+        """The work time in [since, t] of this stage the lift was held for the SLAM, up to now: what the last tick
+        said holds until this one (Codex r1 P2-3)."""
         kept = getattr(self, "_lift_stale", None)
-        spans = kept["spans"] if kept is not None and kept["stage"] == self.ms.phase_started else ()
-        whole = self.commands.work_elapsed(since, t)
-        moved = self.commands.work_elapsed(since, t, spans) if spans else whole
-        if moved > limit_s:
-            return "timeout"
-        return "slam_stale" if whole - moved > self.LIFT_STALE_LIMIT_S else None
+        if kept is None or kept["stage"] != self.ms.phase_started:
+            return 0.0
+        spans = kept["spans"] if kept["from"] is None else [*kept["spans"], [kept["from"], float(t)]]
+        work = self.commands.work_elapsed
+        return work(since, t) - work(since, t, spans) if spans else 0.0
+
     # refusal bundle 4 item 3: a raise standing still within LIFT_RESIDUAL_STILL_M over LIFT_RESIDUAL_STILL_S of
     # observed STATEs, above the floor band and away from its target, is the residual mode (a warning and the operator
     # check at that height). Its own names: the raised stages' LIFT_STILL_S (0.2 s) is another rule (Codex r4 P2-1).
@@ -9983,13 +9991,22 @@ class MissionCore:
     STAND_STEPS = 12  # of the next leg's check in one control tick
     STAND_MOVED = 0.005  # m, rad: the stand's pose moved this much: the check starts over
 
+    def _others_on(self, way):
+        """The registered pallets and the supports, which the LiDAR passes over, met by the truck's parts (and the
+        carried pallet) along ``way`` as the transport's and the return's plans judge them: one a step."""
+        from forklift_core.planning.pallet_mission import others_blocking
+
+        kind = {"transport": "transport", "return_home": "return"}[self.ms.phase]
+        return others_blocking(kind, self.hooks.grid_world(self.options.scenario), self.geometry, way)
+
     def _real_stand_decide(self, t: float, rear, tracking):
         """The real truck stood before a gear change, just outside the tracker's 8 mm window (``no_progress``; HIL
         31606: 8.0-8.5 mm left, then 5.4 s of stand and replan each): within the cusp's own acceptance (3 cm, 0.05 rad)
         the next leg starts from where it stands, as at every gear change, once that leg passes its checks from there
         -- ``next_leg_steps`` (the steering, the other pallets and the field) over the ticks of the stand, then the
-        obstacle map's newest snapshot. Otherwise the stop's own rule replans it as before. Transport and return_home
-        only: never at a pallet (B's stand, C's insert). The row goes to ``state["cusp_releases"]``."""
+        obstacle map's newest snapshot. A pose correction after the release is met as at every gear change. Otherwise
+        the stop's own rule replans it as before. Transport and return_home only: never at a pallet (B's stand, C's
+        insert). The row goes to ``state["cusp_releases"]``."""
         from forklift_core.control import escape as esc
 
         ready, ms = self.real_cusp_ready, self.ms
@@ -10022,9 +10039,19 @@ class MissionCore:
             except StopIteration as done:
                 why, check["way"] = done.value
                 if why is None:
-                    return tracking  # the obstacle map on the next tick, alone
+                    check["others"] = self._others_on(check["way"])
+                    return tracking  # those and the obstacle map from the next tick on, one a tick
             if check["way"] is None:
                 return tracking
+            if why is None and check["others"] is not None:
+                try:
+                    next(check["others"])
+                    return tracking
+                except StopIteration as done:
+                    check["others"] = None
+                    if done.value is None:
+                        return tracking
+                    why = f"other_pallet:{done.value}"
             if why is None:
                 layer = (self.obstacle or {}).get("layer")
                 _, directions, _ = tracker.path_arrays()

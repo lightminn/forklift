@@ -145,6 +145,30 @@ def test_forks_that_stay_down_are_told_and_the_mission_goes_on():
     assert "operator_wait_lift_not_restored" in [w["kind"] for w in r.loop.warnings]
 
 
+def test_the_raise_after_a_wait_is_not_counted_while_the_slam_holds_it():
+    """Codex 2026-12-23 r1 P2-5: the holds for a fresh SLAM pose are no time to raise."""
+    r = carrying()
+    cut(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    seconds(r, 0.5)
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    seconds(r, 1.0)
+    for _ in range(2):
+        r.slam.auto = False
+        run_until(r, lambda rec: r.loop._stale_wait is not None, 60)  # noqa: SLF001
+        seconds(r, 3.0)
+        r.slam.auto = True
+        run_until(r, lambda rec: r.loop._stale_wait is None, 60)  # noqa: SLF001
+        seconds(r, 1.0)
+    seconds(r, 4.0)  # over 12 s on the clock, about 7 s to move
+    assert "operator_wait_lift_not_restored" not in [w["kind"] for w in r.loop.warnings]
+    seconds(r, 5.0)
+    assert "operator_wait_lift_not_restored" in [w["kind"] for w in r.loop.warnings]
+
+
 def test_forks_going_down_in_the_lowering_are_no_warning():
     r = at("lower")
     cut(r)

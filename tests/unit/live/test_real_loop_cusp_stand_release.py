@@ -96,6 +96,34 @@ def test_the_other_pallets_and_the_field_are_checked_along_the_next_leg(monkeypa
     run_until(r, lambda rec: any(p == "return_home" for p, _, _ in r.stop_asked))
 
 
+@pytest.mark.parametrize("phase, y, why", [
+    ("return_home", 0.0, "other_pallet:P9"), ("return_home", 3.0, None), ("transport", 0.0, "other_pallet:P9"),
+    # beside the empty truck (0.2 m wide of its middle), under the carried pallet's side alone
+    ("transport", 0.5, "other_pallet:P9"), ("return_home", 0.5, None)])
+def test_a_pallet_the_lidar_passes_over_is_checked_along_the_next_leg(monkeypatch, phase, y, why):
+    """Codex r1 P1: the grid world keeps the registered pallets and the supports beside the props."""
+    from dataclasses import replace
+
+    from forklift_core.planning.other_pallets import OtherPallet, OthersOnRoute, load_part
+
+    r, done = cusp_run(monkeypatch, phase)
+    world, empty = r.core.hooks.grid_world, (0.6, 0.2, 0.2, 0.0)
+    front = load_part(r.core.geometry)[0] if phase == "transport" else empty[0]
+    asked = []
+
+    def with_pallet(scenario):
+        # its near edge 0.1 m before the truck's (or the load's) front at the cusp: the next leg drives 0.3-0.6 m to it
+        cusp = {"return_home": -0.6, "transport": 1.2}[phase]
+        asked.append(scenario)
+        other = OtherPallet("P9", cusp + front + 0.1 + 0.2, y, 0.0, 0.4, 0.4)
+        return replace(world(scenario), others=OthersOnRoute((other,), (empty,)))
+
+    run_until(r, lambda rec: done)
+    monkeypatch.setattr(r.core.hooks, "grid_world", with_pallet)
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    assert asked and r.core.state["cusp_releases"][0]["why"] == why
+
+
 def test_a_miss_beyond_the_cusps_acceptance_is_a_replan(monkeypatch):
     from dataclasses import replace
 

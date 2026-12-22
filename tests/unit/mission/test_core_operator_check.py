@@ -291,3 +291,27 @@ def test_a_stage_keeps_only_its_own_held_time():
     core.lift_and_timers(55.0, 0.01)
     with pytest.raises(Failed, match="Lift did not reach its position"):
         core.lift_and_timers(65.1, 0.01)
+
+
+def test_the_held_time_is_closed_before_the_limit_is_read():
+    """Codex r1 P2-3: the loop says a tick was held at its end, so the tick that comes back is judged first."""
+    core, hooks, _ = make(lift=0.005)
+    core.lift_and_timers(5.0, 0.01)
+    for k in range(10):
+        core.lift_stale_tick(15.0 + k / 10, True)
+    core.lift_and_timers(16.0, 0.01)  # 11 s on the clock, the last of them held
+    core.lift_stale_tick(16.0, False)
+    with pytest.raises(Failed, match="Lift did not reach its position"):
+        core.lift_and_timers(16.2, 0.01)
+
+
+def test_the_30_s_are_the_stages_from_its_beginning():
+    """Codex r1 P2-4: held already before the reach time began (the ramp's 4.5 s) counts; past it the end says so."""
+    core, hooks, _ = make(lift=0.005)
+    core.ms.phase_started = 0.0
+    for k in range(41):
+        core.lift_stale_tick(k / 10, k < 40)
+    core.lift_and_timers(5.0, 0.01)
+    held(core, [(5.0 + 5 * k, 9.0 + 5 * k) for k in range(7)])  # 28 s, 32 in all
+    with pytest.raises(Failed, match="SLAM position too old"):
+        core.lift_and_timers(39.1, 0.01)
