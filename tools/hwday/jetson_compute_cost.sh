@@ -107,7 +107,7 @@ collect() {
   [[ -s "$RUN/plan_time.txt" ]] && tee -a "$log" < "$RUN/plan_time.txt"
   echo "$st" | grep -q '^steps mock$' || /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/plan_time.json" 2>/dev/null \
     || echo "plan_time.json missing or broken (no plan times)" | tee -a "$log"
-  if echo "$st" | grep -q '^steps close$' && ! /home/light/anaconda3/bin/python -c 'import json,sys; rows = json.load(open(sys.argv[1]))["rows"]; sys.exit(not rows or any("s" not in r for r in rows))' "$RUN/plan_time.json" 2>/dev/null; then
+  if echo "$st" | grep -q '^steps close$' && ! /home/light/anaconda3/bin/python -c 'import json,sys; rows = json.load(open(sys.argv[1]))["rows"]; sys.exit(not rows or not all(type(r.get("s")) in (int, float) and 0 <= r["s"] < 1e9 for r in rows))' "$RUN/plan_time.json" 2>/dev/null; then
     echo "plan_time.json missing or broken: nothing was measured (its text: $RUN/plan_time.txt)" | tee -a "$log"; return 1
   fi
   [[ -s "$RUN/mock_timing.txt" ]] && grep '^SLAM start' "$RUN/mock_timing.txt" | tee -a "$log"

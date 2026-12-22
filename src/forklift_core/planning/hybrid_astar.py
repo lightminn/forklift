@@ -409,6 +409,7 @@ def _advance(pose, distance_m, curvature):
 
 
 # The six motions every expansion tries, in the order it tries them: (direction, steering), steering x the curvature limit.
+DEADLINE_EVERY = 256  # the search reads its clock at every this many opened nodes
 PRIMITIVES = tuple((direction, steering) for direction in (1, -1) for steering in (0, -1, 1))
 
 
@@ -722,7 +723,7 @@ def plan_hybrid_astar(
         return replace(_failure(status, expanded, tuple(counts)), root_shot=root_shot)
 
     while queue and expanded < config.max_expansions:
-        if deadline is not None and expanded % 256 == 0 and time.monotonic() > deadline:
+        if deadline is not None and expanded % DEADLINE_EVERY == 0 and time.monotonic() > deadline:
             determinism.timed_out("hybrid_astar")  # a deterministic run ends here (plan D6)
             return fallback("timeout")
         if passed_over is not None and expanded - passed_over[3] >= config.shot_cap_patience:
@@ -855,19 +856,17 @@ def reconnect(trail, failed: PlanResult, tried, goal, obstacles, footprint, boun
         raise ValueError("a search with shot_cap_m opens other nodes at another interval")
     checker = make_checker(obstacles, footprint, bounds, occupancy)
     goal_pose = (goal.x_m, goal.y_m, _wrap(goal.yaw_rad))
-    every, begun = config.analytic_expansion_interval, 0
-    for i in range(every, len(trail) + every, every):
-        if deadline is not None and time.monotonic() > deadline:  # at the entry too, as the search reads its clock
+    every = config.analytic_expansion_interval
+    for begun in range(0, len(trail), DEADLINE_EVERY):  # the clock read where the search reads it
+        if deadline is not None and time.monotonic() > deadline:
             determinism.timed_out("hybrid_astar")
             return _failure("timeout", begun, trail[begun - 1][1] if begun else (0, 0, 0))
-        if i > len(trail):
-            break
-        node, counts = trail[i - 1]
-        begun = i
-        if i == 1 or any(i % n == 0 for n in tried):
-            continue
-        connector, _, _, _ = _connection(node.pose, goal_pose, node.direction, checker, config, None,
-                                         leg=node.leg if config.short_cusp_arc_m > 0 else None)
-        if connector is not None:
-            return _result(node, connector, i, config, counts)
+        for i in range(begun + every - begun % every, min(begun + DEADLINE_EVERY, len(trail)) + 1, every):
+            if i == 1 or any(i % n == 0 for n in tried):
+                continue
+            node, counts = trail[i - 1]
+            connector, _, _, _ = _connection(node.pose, goal_pose, node.direction, checker, config, None,
+                                             leg=node.leg if config.short_cusp_arc_m > 0 else None)
+            if connector is not None:
+                return _result(node, connector, i, config, counts)
     return failed

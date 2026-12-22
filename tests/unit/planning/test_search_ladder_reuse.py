@@ -5,6 +5,8 @@ before the pallet (2026-12-22). The answer is the re-searched one's, field by fi
 import dataclasses
 import math
 import random
+import time
+import types
 
 import numpy as np
 import pytest
@@ -53,6 +55,32 @@ def test_a_step_entered_past_its_deadline_times_out_however_few_nodes_were_kept(
     got = hybrid_astar.reconnect(trail, first, (8,), goal, [], FOOT, ZONE,
                                  dataclasses.replace(cfg, analytic_expansion_interval=4), deadline=0.0)
     assert (got.success, got.status, got.expanded_nodes) == (False, "timeout", 0)
+
+
+@pytest.mark.parametrize("most, late, status, expanded", [
+    (5, 1, "expansion_limit", 5),  # Codex r2: the clock ran out in the last shot -- the search does not look again
+    (300, 1, "timeout", 256),
+])
+def test_the_clock_is_read_where_a_fresh_search_reads_it(monkeypatch, most, late, status, expanded):
+    clock, start, goal = [0.0], Pose2D(0.0, 0.0, 0.0), Pose2D(2.0, 1.0, 0.0)
+    cfg, trail = config(max_expansions=most, ladder_steps=2, xy_resolution_m=0.1, yaw_resolution_rad=math.pi / 36), []
+    monkeypatch.setattr(hybrid_astar, "_connection", lambda *a, **k: (None, None, None, None))  # no shot connects
+    first = hybrid_astar.plan_hybrid_astar(start, goal, [], FOOT, ZONE, cfg, trail=trail)
+    assert len(trail) == most
+    monkeypatch.setattr(hybrid_astar, "time", types.SimpleNamespace(monotonic=lambda: clock[0], perf_counter=time.perf_counter))
+    shots = []
+
+    def shot(*a, **k):
+        shots.append(1)
+        clock[0] = 10.0 if len(shots) >= late else 0.0
+        return None, None, None, None
+
+    monkeypatch.setattr(hybrid_astar, "_connection", shot)
+    denser = dataclasses.replace(cfg, analytic_expansion_interval=4)
+    again = hybrid_astar.reconnect(trail, first, (8,), goal, [], FOOT, ZONE, denser, deadline=5.0)
+    clock[0], shots = 0.0, []
+    fresh = hybrid_astar.plan_hybrid_astar(start, goal, [], FOOT, ZONE, denser, deadline=5.0)
+    assert (again.status, again.expanded_nodes) == (fresh.status, fresh.expanded_nodes) == (status, expanded)
 
 
 @pytest.mark.parametrize("most", [60, 150])

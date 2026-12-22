@@ -256,7 +256,8 @@ def test_close_runs_only_the_close_starts_plan(tmp_path):
 
 
 @pytest.mark.parametrize("measured, ok", [('{"rows": [{"s": 1}]}', True), ('{"rows": []}', False),
-                                          ('{"rows": [{}]}', False), ("", False)])
+                                          ('{"rows": [{}]}', False), ('{"rows": [{"s": null}]}', False),
+                                          ('{"rows": [{"s": NaN}]}', False), ("", False)])
 def test_a_close_run_without_its_times_is_no_success(tmp_path, measured, ok):
     # Codex 2026-12-22 P2: its only result was missing with a warning alone
     text = SCRIPT.read_text()
