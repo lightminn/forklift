@@ -56,7 +56,7 @@ async def teleop_stream(p, rep: dict) -> None:
         await asyncio.sleep(TELEOP_PERIOD_S)
 
 
-REST_M, NEAR_M = 0.058, 0.012  # m on the rear encoders: a whole nudge rests 0.055-0.062 ahead
+REST_M, NEAR_M, COAST_M = 0.058, 0.012, 0.02  # m on the rear encoders: a whole nudge rests 0.055-0.062 ahead
 
 
 async def rest(p):
@@ -94,9 +94,9 @@ async def nudge(p) -> dict:
         d = 1 if w < REST_M else -1
         for _ in range(100):  # 5 s at most
             w = (wheel_of(p.state or {}) or [None])[0]
-            if w is None or (REST_M - w) * d <= NEAR_M:
+            if w is None or (REST_M - w) * d <= COAST_M:
                 break
-            await p.teleop(0.2 * d, 0.0, True)
+            await p.teleop(0.1 * d, 0.0, True)
             await asyncio.sleep(0.05)
         got["rests"].append(await rest(p))
     got["paused"] = await p.request("mode_request", to="PAUSED")

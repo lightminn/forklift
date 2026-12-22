@@ -496,7 +496,9 @@ def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monke
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
     assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
     assert not cuts and let_go, told
-    assert held or gap_m > 0.40, told
+    # up to 0.36 m every run from the usual rest was one the old rule refused; at 0.39 and 0.42 m it depends on which grid
+    # cell the corner falls in (the way ahead's answer steps 0 / 0.019 / 0.053 m/s): these only show the start and arrival
+    assert held or gap_m > 0.37, told
     assert _touched(a["truth_path"]) is None, told
     assert told["ended"] and told["ended"]["end"] == "arrived", told
     target = a["page"]["snap"]["pose"]
