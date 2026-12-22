@@ -465,6 +465,9 @@ def holding_spans_within_the_bound(rows, out, end):
     for start, end_ns in spans:
         s_ns = start["ns"]
         own = [j for j in judges if j.get("span") == start["seq"]]  # by seq: the closing STATE's judgement too
+        # a wait for the SLAM takes the lift on (lead 2026-12-23): the rise is over what those frames asked
+        start = {**start, "h0": max([start["h0"], *(r["h0"] for r in events(rows, "axis_lift")
+                                                    if r["span"] == start["seq"])])}
         last_own = max((j["ns"] for j in own), default=end_ns)
         dec = [d for d in decisions if s_ns <= d <= max(end_ns, last_own)]
         # the host's judgements up to the DISARM decision if one ended it, else all of the span's (round 7 P2-2)

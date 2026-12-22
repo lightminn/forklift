@@ -2029,6 +2029,12 @@ class MissionCore:
         self.transition("withdraw", t)
         return False
 
+    def lift_on_while_stale(self, dt: float) -> None:
+        """One step of the lift's ramp and nothing else, to the goal the last whole step of this stage took: the wheels
+        stand and the SLAM answer is late (lead 2026-12-23). The verdicts and the next stage wait for a fresh pose."""
+        step = float(self.settings["lift_rate_mps"]) * dt
+        self.ms.lift_command += min(max(float(self.lift_goal_m) - self.ms.lift_command, -step), step)
+
     def lift_and_timers(self, t: float, dt: float) -> bool:
         """The lift target's ramp and the timed transitions (lift, lower, settle, home settle). True ends the
         mission loop."""
