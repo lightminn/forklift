@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import multiprocessing
 import signal
+import threading
 import traceback
 
 
@@ -53,26 +54,25 @@ class DecideApart:
 
     def decide(self, ex, *args, limit_s: float = LIMIT_S):
         """``ex.decide(*args)``, with ``ex`` brought to what the decision left (its ``events`` stay the same list).
-        ``Lost``: the process ended or said nothing for ``limit_s`` (it is ended then), ``ex`` is as it was."""
+        ``Lost``: the process ended, or was ended for no answer within ``limit_s``; ``ex`` is as it was."""
+        late = threading.Timer(limit_s, self.process.kill)  # whatever this waits in then ends with the process
+        late.daemon = True
+        late.start()
         try:
             if not self._ready:
-                self._ready = self._hear(limit_s) == "ready"
+                self._ready = self._conn.recv() == "ready"
             self._conn.send((ex, args))
-            decision, left, error = self._hear(limit_s)
+            decision, left, error = self._conn.recv()
         except (EOFError, OSError) as exc:
-            raise Lost(f"the deciding process ended ({type(exc).__name__})") from exc
+            raise Lost(f"the deciding process ended ({type(exc).__name__}; {limit_s:g} s at most)") from exc
+        finally:
+            late.cancel()
         if error is not None:
             raise RuntimeError(f"Explorer.decide failed in its process:\n{error}")
         events = ex.events
         events[:] = left["events"]
         vars(ex).update({**left, "events": events})
         return decision
-
-    def _hear(self, limit_s: float):
-        if not self._conn.poll(limit_s):
-            self.close()
-            raise Lost(f"the deciding process said nothing for {limit_s:g} s")
-        return self._conn.recv()
 
     def close(self) -> None:
         self.process.kill()  # a decide waiting in a thread ends with it (``Lost``)

@@ -3,6 +3,8 @@ client's own loop up to 0.5 s at a time on a slow node, twice past the lease's 1
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -53,8 +55,16 @@ class Slow:
 
 def test_one_that_says_nothing_is_ended_and_a_close_ends_the_wait(apart):
     apart.decide(Kept(), 0.0)
-    with pytest.raises(da.Lost, match="said nothing"):
+    with pytest.raises(da.Lost):
         apart.decide(Slow(), 60.0, limit_s=0.2)
+    stopped = da.DecideApart()
+    stopped.decide(Kept(), 0.0)
+    os.kill(stopped.process.pid, signal.SIGSTOP)  # it reads nothing: the sending itself waits
+    room, start = ROOMS["dead_end"]
+    t0 = time.monotonic()
+    with pytest.raises(da.Lost):
+        stopped.decide(_looked(room, start), start, 0.0, 0.0, limit_s=0.2)
+    assert time.monotonic() - t0 < 5.0
     other = da.DecideApart()
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(other.decide, Slow(), 60.0)
@@ -72,11 +82,18 @@ class Kept:
         return "ok"
 
 
-def test_the_process_ends_with_a_client_that_was_killed():
-    code = ("import os\nfrom forklift_core.survey.decide_apart import DecideApart\n"
-            "if __name__ == '__main__':\n    a = DecideApart()\n    print(a.process.pid, flush=True)\n    os._exit(9)\n")
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30.0)  # its pipe too: ends
-    pid, end = int(out.stdout), time.monotonic() + 15.0
+def test_the_process_ends_with_a_client_that_was_killed_in_a_decision(tmp_path):
+    (tmp_path / "slow_decider.py").write_text(
+        "import os, sys, time\n\n\nclass Slow:\n    events = []\n\n    def decide(self):\n"
+        "        print(os.getpid(), flush=True)\n        time.sleep(2.0)\n        return 'late'\n")
+    code = ("from slow_decider import Slow\nfrom forklift_core.survey.decide_apart import DecideApart\n"
+            "if __name__ == '__main__':\n    DecideApart().decide(Slow())\n")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), *sys.path])}
+    client = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    pid = int(client.stdout.readline())  # it is deciding
+    client.kill()
+    _, err = client.communicate(timeout=20.0)  # the pipes it was given end with it
+    end = time.monotonic() + 5.0
     while Path(f"/proc/{pid}").exists() and time.monotonic() < end:
         time.sleep(0.05)
-    assert not Path(f"/proc/{pid}").exists()
+    assert not Path(f"/proc/{pid}").exists() and "Traceback" not in err, err
