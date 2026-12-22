@@ -867,7 +867,7 @@ class RealLoop:
         if why == "wait:slam_stale":
             # plan 2.4: the wait's timer from where it is first met (the write boundary's observed instant there)
             self._stale_wait_note(int(now_ns if observed_ns is None else observed_ns))
-            if self._lift_needs_no_pose():
+            if self._lift_needs_no_pose(now_ns):
                 # the rest of the readiness as with a fresh answer: anything else that waits or latches still does
                 fresh = dataclasses.replace(self.evidence, slam=lambda n: dataclasses.replace(
                     self.evidence.slam(n), pose_reply_ns=n))
@@ -6637,7 +6637,7 @@ class RealLoop:
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         if (self._stale_read and ready_wait is None and layer_stop is None and self._rate_hold is None
                 and self._start_retry is None and not paused_ and not plan_wait_
-                and permit.state in (ra.READY, ra.DRIVING) and self._lift_needs_no_pose()):
+                and permit.state in (ra.READY, ra.DRIVING) and self._lift_needs_no_pose(now_ns)):
             core.lift_on_while_stale(TICK_S)
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
@@ -7829,10 +7829,12 @@ class RealLoop:
         w = self._stale_wait
         return w is None or (w["mission_id"] == cmds.mission_id and w["epoch"] == self.epoch)
 
-    def _lift_needs_no_pose(self) -> bool:
+    def _lift_needs_no_pose(self, ns: int) -> bool:
         """The lift and the lowering with the wheels asked nothing and standing by their encoders: the forks go on while
-        the SLAM answer is late (lead 2026-12-23; its 5 s end stays). Wheels that slip hold them again."""
+        the SLAM answer is late (lead 2026-12-23; its 5 s end stays, at the send too). Wheels that slip hold them again."""
         state = self.core.state
+        if self._stale_wait is not None and int(ns) >= self._stale_wait["deadline_ns"]:
+            return False
         return (self.core.ms.phase in ("lift", "lower") and self.core.commands.status == "running"
                 and float(state.get("command_speed", 0.0)) == 0.0 and not state.get("outstanding_motion")
                 and self._wheels_stand())

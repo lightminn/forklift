@@ -95,6 +95,25 @@ def test_a_lease_gone_at_the_send_holds_the_lift():
     assert r.mcu.lift == pytest.approx(h, abs=1e-3)
 
 
+def test_nothing_moves_the_lift_past_the_waits_own_end():
+    """Codex r2 P1-1: a tick begun before the 5 s end and sent after it."""
+    r = late("lift")
+    r.core.settings.update(lift_target_m=0.20, lift_rate_mps=0.02)  # the truck's: still rising at the end
+    end = r.loop._stale_wait["deadline_ns"]  # noqa: SLF001
+    run_until(r, lambda rec: r.now + r.step_ns >= end - 2 * MS, 400)
+    r.now = end - 2 * MS - r.step_ns
+    r.tick_cost_ns = 8 * MS
+    k = len(r.transport.sent)
+    before = r.mcu.lift_target
+    assert before < 0.19
+    r.tick()
+    assert r.now < end < r.now + r.tick_cost_ns, "the tick does not span the end"
+    assert all(float(m.lift_m) <= before + 1e-6 for m in drives(r, k)), (before, drives(r, k))
+    r.tick_cost_ns = 0
+    r.tick(3)
+    assert "slam_stale_timeout" in str(r.core.commands.end_reason)
+
+
 def test_a_rise_after_the_slip_is_still_an_axis_moving_by_itself():
     """Codex r1 P1-2: the hold after the slip is watched from its own height."""
     r = late("lower")
