@@ -41,6 +41,7 @@ from test_goto_drive_hil import (  # noqa: F401
     _attempt,
     _moved_from,
     _touched,
+    bscan_t,
     mcu_model,
     run,
 )
@@ -88,42 +89,40 @@ def cleared(*faces):
     return out
 
 
+def _met(p, mine, theirs):
+    """Per pose of ``p`` (n x 3): whether the truck's rectangle ``mine`` (x0, x1, y0, y1 from the rear axle) meets
+    ``theirs`` of the pallet's frame, by separating axes: exact, an edge met is a touch."""
+    c, s = np.cos(p[:, 2])[:, None], np.sin(p[:, 2])[:, None]
+    (ax, ay), (bx, by) = ((np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1])) for x0, x1, y0, y1 in (mine, theirs))
+    px, py = p[:, :1] + c * ax - s * ay, p[:, 1:2] + s * ax + c * ay
+    dx, dy = bx - p[:, :1], by - p[:, 1:2]
+    hit = np.ones(len(p), dtype=bool)
+    for q, lo, hi in ((px, *theirs[:2]), (py, *theirs[2:]), (dx * c + dy * s, *mine[:2]), (dy * c - dx * s, *mine[2:])):
+        hit &= (q.max(axis=1) >= lo) & (q.min(axis=1) <= hi)
+    return hit
+
+
 def struck(path, faces, shape):
-    """The first (s, pose in the pallet's frame, what) where the truck meets the pallet over the true ``path``; ``faces``:
-    (from when, the pallet's face or None: taken away). The blades may be behind the face in the openings only."""
-    blade = [(a, e) for a in np.linspace(BLADE_FROM_M, shape.axle_tip, 36) for e in np.linspace(-BLADE_HALF_M, BLADE_HALF_M, 5)]
-    blades = [(a, at + e) for at in shape.blades_at for a, e in blade]
-    body = [(a, b) for a in np.linspace(hil.BODY[0], BLADE_FROM_M, 40) for b in (hil.BODY[2], hil.BODY[3])]
-    body += [(a, b) for b in np.linspace(hil.BODY[2], hil.BODY[3], 30) for a in (hil.BODY[0], BLADE_FROM_M)]
+    """The first (s, pose in the pallet's frame, what) where the truck meets the pallet over the true ``path``, every tick
+    of it; ``faces``: (from when, the pallet's face or None: taken away). The blades may be behind the face in the openings
+    only: what is beside each is solid, as deep as the pallet."""
     half, open_half = shape.width / 2.0, shape.side_room + BLADE_HALF_M
-    deck = [(a, b) for a in np.linspace(0.0, shape.depth, 10) for b in np.linspace(-half, half, 14)]
-    path = [*path[::10], path[-1]]  # every 10 ms
+    edges = [-half, *(e for at in sorted(shape.blades_at) for e in (at - open_half, at + open_half)), half]
+    solid = [(0.0, shape.depth, y0, y1) for y0, y1 in zip(edges[::2], edges[1::2], strict=True)]
+    blades = [(BLADE_FROM_M, shape.axle_tip, at - BLADE_HALF_M, at + BLADE_HALF_M) for at in shape.blades_at]
+    body, deck = (hil.BODY[0], BLADE_FROM_M, *hil.BODY[2:]), (0.0, shape.depth, -half, half)
     for (t0, face), (t1, _) in zip(faces, [*faces[1:], (math.inf, None)], strict=True):
         part = [(t, q) for t, q in path if t0 <= t < t1]
         if face is None or not part:
             continue
-        t, p = np.array([q[0] for q in part]), np.array([q[1] for q in part])
-        dx, dy, w = p[:, 0] - face[0], p[:, 1] - face[1], p[:, 2] - face[2]
-        x, y = dx * math.cos(face[2]) + dy * math.sin(face[2]), dy * math.cos(face[2]) - dx * math.sin(face[2])
-        c, s = np.cos(w), np.sin(w)
-
-        def there(points, x=x, y=y, c=c, s=s):
-            a, b = np.array(points).T
-            return x[:, None] + np.outer(c, a) - np.outer(s, b), y[:, None] + np.outer(s, a) + np.outer(c, b)
-
-        def inside(px, py):
-            return (px >= 0.0) & (px <= shape.depth) & (np.abs(py) <= half)
-
-        px, py = there(blades)
-        beside = inside(px, py) & (np.min([np.abs(py - at) for at in shape.blades_at], axis=0) > open_half)
-        dax, day = np.array(deck).T[0] - x[:, None], np.array(deck).T[1] - y[:, None]
-        ax, ay = dax * c[:, None] + day * s[:, None], day * c[:, None] - dax * s[:, None]
-        under = (ax >= hil.BODY[0]) & (ax <= BLADE_FROM_M) & (ay >= hil.BODY[2]) & (ay <= hil.BODY[3])
-        hits = [(beside.any(axis=1), "blade"), (inside(*there(body)).any(axis=1) | under.any(axis=1), "body")]
+        p = np.array([q for _, q in part], float)
+        dx, dy, c, s = p[:, 0] - face[0], p[:, 1] - face[1], math.cos(face[2]), math.sin(face[2])
+        own = np.column_stack((dx * c + dy * s, dy * c - dx * s, p[:, 2] - face[2]))
+        hits = [(np.any([_met(own, b, w) for b in blades for w in solid], axis=0), "blade"), (_met(own, body, deck), "body")]
         first = [(int(np.argmax(h)), what) for h, what in hits if h.any()]
         if first:
             k, what = min(first)
-            return float(t[k]), (float(x[k]), float(y[k]), float(w[k])), what
+            return float(part[k][0]), tuple(map(float, own[k])), what
     return None
 
 
@@ -136,7 +135,7 @@ class Eye(Camera):
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
                  fail=(), near_refused=0):
         super().__init__(looks, None, None)
-        self.truth, self.ends = truth, threading.Event()
+        self.truth, self.ends, self.late = truth, threading.Event(), None
         self.faces = [(0.0, face)]  # (since when, where): a pallet moved, or None: taken away
         self.near, self.far, self.refuse, self.fail, self.near_refused = near, far, refuse, fail, near_refused
         self.noise, self.rng = noise, np.random.default_rng(seed)
@@ -195,6 +194,8 @@ class Eye(Camera):
     def loop(self):
         while not self.ends.wait(0.02):
             self.follow()
+            if self.late is not None:
+                self.late(self)
             (self.looks / "live.jpg").write_text("x")
             if (self.looks / "ask.json").exists():
                 self.answer()
@@ -206,7 +207,7 @@ class Job:
 
     def __init__(self, port, truth, cam, feed, proc, logs):
         self.port, self.truth, self.cam, self.feed, self.proc, self.logs = port, truth, cam, feed, proc, logs
-        self.at = self.got = self.failed = None  # when the thing was done, what came of it, what went wrong here
+        self.asked = self.at = self.got = self.failed = None  # when it was asked, when the thing was done, what came of it, what went wrong here
         self.least = math.inf  # the tips before the face, at the deepest, while ``backing_out`` looked
         self._off, self._rest, self._rows = 0, b"", []
 
@@ -263,6 +264,7 @@ def press_stop(job, when):
     async def go():
         p = await page(job.port, "person")
         await asyncio.to_thread(job.until, when)
+        job.asked = time.monotonic()
         job.got = await p.request("stop", source="key")
         job.at = time.monotonic()
         await p.ws.close()
@@ -271,7 +273,8 @@ def press_stop(job, when):
 
 def take_the_lease(job, keep):
     """Another page asks for the lease from the moment the drive has arrived, and has it before the script asks again;
-    ``keep``: until the script is over, or given back at once."""
+    ``keep``: until the script is over; else given back at once, the script held (SIGSTOP) until its state shows nobody:
+    it then asks as if nobody had come between, and only the control generation tells it."""
     async def go():
         p = await page(job.port, "other")
         while (((p.state or {}).get("goto") or {}).get("status") or {}).get("phase") != "arrived":
@@ -285,7 +288,16 @@ def take_the_lease(job, keep):
             r = await p.request("lease_request")
         p.lease_id, job.at = r["lease_id"], time.monotonic()
         if not keep:
-            await p.request("lease_release")
+            job.proc.send_signal(signal.SIGSTOP)
+            try:
+                back = await p.request("lease_release")
+                assert (back or {}).get("t") == "ack", back
+                end = time.monotonic() + 1.0
+                while ((p.state or {}).get("lease") or {}).get("holder") is not None and time.monotonic() < end:
+                    await asyncio.sleep(0.005)
+                await asyncio.sleep(0.2)  # some states more, for the script to find
+            finally:
+                job.proc.send_signal(signal.SIGCONT)
         while job.proc.poll() is None:
             await asyncio.sleep(0.05)
         await asyncio.sleep(0.3)
@@ -298,10 +310,10 @@ def take_the_lease(job, keep):
 
 # ------------------------------------------------------------------------------------------------------------- the run
 def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, view="round", real=False, stop_at=None, then=None,  # noqa: F811
-       **eye):
+       late=None, **eye):
     """One run of ``pallet_go.py go`` to the pallet at ``face``, marked at ``mark`` (None: right). ``wheel_deg``: the
-    model's front wheel stands this far left of the table every client steers by. ``then(job)``: what else happens.
-    Returns (_attempt's, the camera, the job)."""
+    model's front wheel stands this far left of the table every client steers by. ``then(job)``: what else happens;
+    ``late(camera)``: called as the camera follows the truck. Returns (_attempt's, the camera, the job)."""
     def off_the_table(*args, **kw):
         from forklift_core.plant import steer_link as sl
 
@@ -324,6 +336,7 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, 
 
     def drive(port, truth):
         cam = Eye(looks, truth, face, **eye)
+        cam.late = late
         job = Job(port, truth, cam, feeds[0], None, base / "logs")
         jobs.append(job)
         threading.Thread(target=cam.loop, daemon=True).start()
@@ -384,10 +397,34 @@ def judge(a, cam, job, end, *, why=GIVEN_UP):
     return ends
 
 
-@pytest.mark.parametrize("friction", [None, STIFF], ids=["free", "stiff"])  # stiff: the motor stands short, as the truck's
-def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, friction):  # noqa: F811
-    a, cam, job = go(run, tmp_path, until="lift", friction=friction)
+class LateClock:
+    """The bridge's delay bound over its budget for half a second, as it came by itself in runs of 2026-12-22: the permit
+    closes and the odometry stands. Once on the way to the pallet and once with the tips 10 cm in its pockets."""
+
+    def __init__(self, monkeypatch):
+        self.until, self.at = 0.0, []
+        budget = property(lambda p: 0.0 if time.monotonic() < self.until else p.__dict__["_budget"],
+                          lambda p, v: p.__dict__.__setitem__("_budget", v))
+        monkeypatch.setattr(bscan_t.bs.ScanPermit, "state_delay_s", budget, raising=False)
+
+    def __call__(self, cam):
+        tip = cam.shape.tip(cam.pose)
+        if len(self.at) < 2 and tip < (0.60, -0.10)[len(self.at)]:
+            self.until = time.monotonic() + 0.5
+            self.at.append((tip, time.monotonic_ns()))
+
+
+@pytest.mark.parametrize(("friction", "late"), [(None, False), (STIFF, False), (STIFF, True)],
+                         ids=["free", "stiff", "stiff-late"])  # stiff: the motor stands short, as the truck's
+def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, monkeypatch, friction, late):  # noqa: F811
+    clock = LateClock(monkeypatch) if late else None
+    a, cam, job = go(run, tmp_path, until="lift", friction=friction, late=clock)
     judge(a, cam, job, "in")
+    if late:
+        kept = [e["mono_ns"] for e in job.rows() if e["e"] == "kept"]
+        assert len(clock.at) == 2 and clock.at[1][0] > -0.15, clock.at
+        for _, at in clock.at:  # each of the two was met by the run's own stop
+            assert any(0 < k - at < 0.7e9 for k in kept), (clock.at, kept)
     assert cam.worst > 0.0
     lifted_6cm(tmp_path / "a" / "runs" / "one" / "teleop.jsonl")
     goal = [e for e in a["goto_events"] if e["event"] == "goal"][0]
@@ -451,9 +488,10 @@ def test_marks(run, tmp_path, err):  # noqa: F811
 def test_mark_at_the_floors_edge(run, tmp_path):  # noqa: F811
     """It should go in, and does not yet: the truck stands on the floor, but the first look's 4 cm and 3 deg put the plan's
     start off it, and one plan refused ends the run (``no_path:invalid_start``, pallet_align.Loop.drove). An open shortfall:
-    xfailed on that end alone, whatever it touches or any other end fails, and it passes once it goes in."""
+    xfailed on that end alone, after one look and one plan; a touch or any other end fails, and it passes once it goes in."""
     a, cam, job = go(run, tmp_path, until="in", mark=off(FACE, *EDGE), friction=STIFF)
-    if judge(a, cam, job, "either", why="끝: no_path") == "out":
+    if judge(a, cam, job, "either", why="끝: no_path:(?:invalid_start|no_path) ") == "out":
+        assert job.did() == ["look", "drive"], a["page"]["out"]
         pytest.xfail("marked 0.3 m aside and 15 deg to the same side: ended with no_path after one look")
 
 
@@ -499,7 +537,7 @@ def test_wheel_off_the_table(run, tmp_path, deg, end):  # noqa: F811
 
 def again_after_the_way_out(job):
     did = job.did()
-    return "back" in did and did[-1] in ("in", "drive") and did.index("back") < len(did) - 1
+    return "back" in did and "look" in did[did.index("back"):] and did[-1] in ("in", "drive")
 
 
 @pytest.mark.slow
@@ -514,7 +552,8 @@ def test_backs_out_before_it_touches_and_tries_again(run, tmp_path, deg):  # noq
     inside, back = rolled[k - 1], rolled[k]
     assert inside["how"] == "closing" and cam.shape.tip(inside["pose"]) < 0.0, inside
     assert back["how"] == "arrived" and cam.shape.tip(back["pose"]) == pytest.approx(0.28, abs=0.03), back
-    assert cam.worst > 0.0
+    did = job.did()
+    assert did[did.index("back") + 1] == "look" and cam.worst > 0.0, did
 
 
 # ---------------------------------------------------------------------------------------------------------- STOP, the lease
@@ -539,7 +578,7 @@ def backing_out(job):
     """3 cm back from the deepest, the blades still in the pallet or at it."""
     tip = job.cam.shape.tip(job.cam.pose)
     job.least = min(job.least, tip)
-    return job.doing("back") and tip > job.least + 0.03
+    return job.doing("back") and job.least < 0.0 and tip > job.least + 0.03
 
 
 def forks_going_up(job):
@@ -580,13 +619,15 @@ def test_stop_while_the_forks_go_up(run, tmp_path):  # noqa: F811
     judge(a, cam, job, "out", why=f"{STOPPED}|승강이 먼저 끊김")
     assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED"
     rows = [json.loads(x) for x in (tmp_path / "a" / "runs" / "one" / "teleop.jsonl").read_text().splitlines() if '"t": "state"' in x]
-    on = [m["host_ns"] / 1e9 for m in rows if m["duty_e4"][3]]
-    assert on and on[0] < job.at and on[-1] < job.at + 0.3 and on[-1] - on[0] < 1.0, (on[:1], on[-1:], job.at)
-    assert rows[-1]["host_ns"] / 1e9 > on[-1] + 0.5  # watched for that long after
+    lift = [(m["host_ns"] / 1e9, m["duty_e4"][3]) for m in rows]
+    on = [t for t, duty in lift if duty]
+    assert on and on[0] < job.asked - 0.2 and on[-1] < job.at + 0.3 and on[-1] - on[0] < 1.0, (on[:1], on[-1:], job.asked, job.at)
+    assert all(duty for t, duty in lift if on[0] <= t <= job.asked), lift  # it was going up until the STOP was asked for
+    assert lift[-1][0] > on[-1] + 0.5  # and watched for that long after
     assert _moved_from(a["truth_path"], job.at)[0] < 0.01
 
 
-LEASE = "쥐고 있음|lease_request 거부|조종권을 받는 사이 STOP 이나 모드 변경"
+HELD, CAME_BETWEEN = "쥐고 있음|lease_request 거부", "조종권을 받는 사이 STOP 이나 모드 변경"
 
 
 @pytest.mark.slow
@@ -595,15 +636,17 @@ def test_lease_taken_right_after_the_arrival(run, tmp_path):  # noqa: F811
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=lambda job: take_the_lease(job, True))
     assert job.failed is None, (job.failed, a["page"]["out"])
     assert job.got == "other", (job.got, a["page"]["out"])
-    judge(a, cam, job, "out", why=LEASE)
+    judge(a, cam, job, "out", why=HELD)
     assert not cam.asked and _moved_from(a["truth_path"], job.at)[0] < 0.01
 
 
 @pytest.mark.slow
 def test_lease_taken_and_given_back_right_after_the_arrival(run, tmp_path):  # noqa: F811
-    """Not aligned either: the control generation is no longer the one the bridge ended the drive with."""
+    """Not aligned either: it gets the lease, on a control generation that is not the one the bridge ended the drive with.
+    Refused for any other reason the run has not shown that, and fails."""
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=lambda job: take_the_lease(job, False))
-    judge(a, cam, job, "out", why=LEASE)
+    judge(a, cam, job, "out", why=CAME_BETWEEN)
+    assert [m["ended"]["end"] for m in job.rows() if m["e"] == "goto_ended"] == ["arrived"]
     assert not cam.asked and _moved_from(a["truth_path"], job.at)[0] < 0.01
 
 
@@ -758,6 +801,10 @@ def test_struck_tells_the_openings_from_the_pallet(tmp_path):
     assert struck(way(0.0, 0.0, deep + 0.10), faces, shape)[2] == "body"  # the carriage against the face
     assert struck(way(0.45, 0.0, 3.0), faces, shape)[2] == "body"  # past it, too near
     assert struck(way(0.75, 0.0, 3.0), faces, shape) is None
+    # a turned blade 0.05 mm over an opening's edge at the face: the room by its centre line is still 0.1 mm (Codex)
+    turned = (-1.0253701, -0.152146, math.radians(6.0))
+    assert shape.room(turned) > 0.0 and struck([(0.0, on(FACE, turned))], faces, shape)[2] == "blade"
+    assert struck([(0.0, on(FACE, (turned[0], turned[1] + 2e-4, turned[2])))], faces, shape) is None
     # a pallet moved into the way after the truck was in, and one taken away
     path = way(0.0, 0.0, deep)
     end = path[-1][0] + 0.01

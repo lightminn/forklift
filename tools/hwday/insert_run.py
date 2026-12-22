@@ -50,6 +50,10 @@ class Drive(d.Drive):
     loose, amps = False, None
     steer_at = 0.0  # deg: the angle the leg goes at, STEER_ROLL off it ends the leg; None: a leg that steers
 
+    def again(self):
+        super().again()
+        self.loose = False
+
     async def tick(self, want, deg, cmd_max=None):
         c = self.c
         if self.t0 is not None and not self.loose and min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.003:

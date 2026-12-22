@@ -63,6 +63,9 @@ S8_BAND_DEG = 1.0  # wheel-radius refuses a run whose steering left +-1 deg
 # once the run is at its speed. Judged before each command; then the run ends.
 BLIND_START_M, BLIND_CRAWL_M, BLIND_ROLL_M, BLIND_STOP_M = 0.35, 0.20, 0.10, 0.05  # each wheel's
 ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 a second come)
+# The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
+# this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often a run.
+KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
 
 
@@ -157,6 +160,8 @@ class Drive:
         self.last_s = 0.0
         self.t0 = None
         self.cmd = 0.0
+        # the bridge's own stops, when the run goes on after the newest, and whether the bridge has yet to send again
+        self.kept, self.kept_until, self.asking = 0, 0.0, False
         self.moved, self.blind = [0.0, 0.0], [0.0, 0.0]  # per wheel: its distance when it last moved, metres commanded since
         self.started, self.stood = False, [0.0, 0.0]  # both wheels have turned since they stood at ``stood``
         self.aim, self.aim_ok = None, 0.0  # deg: the run's steering target, and when the steering was last near it
@@ -217,6 +222,19 @@ class Drive:
                 self.aim_ok = now
             elif now - self.aim_ok > 0.5:
                 raise End(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
+        sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
+        if want > 0.0 and self.started and self.cmd > 0.0 and not sends:
+            why = (c.state.get("why") or {}).get("text")
+            self.kept, self.kept_until, self.asking = self.kept + 1, now + KEPT_S, True
+            c.put("kept", n=self.kept, why=why)
+            if self.kept > KEPT_MAX:
+                raise End(f"브리지가 {self.kept}번째 세움: {why}")
+            say(f"  브리지가 차를 세움({why}) — 잠깐 섰다가 이어 갑니다")
+        if now < self.kept_until:
+            want, self.v, blind = 0.0, 0.0, self.blind
+            self.again()
+            self.blind = blind  # a wheel that did not count before the stop is still to count
+        self.asking = self.asking and (now < self.kept_until or not sends)
         for w, x in enumerate(c.travel()):
             self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
@@ -244,6 +262,8 @@ class Drive:
                 self.trim = max(TRIM_LO, min(TRIM_HI, self.trim))
             else:
                 self.trim *= max(0.0, 1.0 - dv / (self.v + dv))  # it goes with the wanted speed
+            if self.asking:
+                self.v, self.trim = min(self.v, KEPT_ASK), min(self.trim, 0.0)
             cmd = max(0.0, min(cmd_max, self.v + self.trim))
         self.cmd = cmd
         c.hold = self.st.ratio(deg)

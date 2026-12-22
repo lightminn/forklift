@@ -68,7 +68,8 @@ def pytest_collection_modifyitems(config, items):
     # is asked for (-m slow asks for them too); the full run's realtime stage, which names every file, says -m realtime
     asked = config.option.markexpr
     named = {Path(str(arg).split("::")[0]).name for arg in config.args}
-    left = [i for i in items if i.get_closest_marker("slow") and "slow" not in asked and (asked or i.path.name not in named)]
+    wanted = "slow" in asked and "not slow" not in asked
+    left = [i for i in items if i.get_closest_marker("slow") and not wanted and (asked or i.path.name not in named)]
     if left:
         config.hook.pytest_deselected(items=left)
         items[:] = [i for i in items if i not in left]
