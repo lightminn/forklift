@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,11 +22,26 @@ import bringup  # noqa: E402
 import rehearsal_bench  # noqa: E402
 import teleop_bridge as tb  # noqa: E402
 
+from forklift_core.live import model_peer  # noqa: E402
+
+sys.path.append(str(Path(__file__).resolve().parent / "mock_day"))
+import logins  # noqa: E402
+
 pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="the bench refuses root")
 
 
+@pytest.fixture(autouse=True)
+def _no_logins(monkeypatch):
+    """An ssh login to the shared test host while a model is up is left out of the model-peer scan, as in the mock day
+    (ws1 31607: one sshd of the account refused a start, and pytest failed every later one with it). For these tests
+    only; the tools' own check is not changed."""
+    every = model_peer.SystemProc.pids
+    monkeypatch.setattr(model_peer.SystemProc, "pids",
+                        lambda self: [p for p in every(self) if not logins.is_login(self, p)])
+
+
 @pytest.fixture
-def bench(mcu_model, tmp_path):  # noqa: F811
+def bench(_no_logins, mcu_model, tmp_path):  # noqa: F811
     proc, path, record = rehearsal_bench.start("drive", tmp_path / "reh", mcu_model.parent, [], 30000)
     yield proc, path, record
     if proc.poll() is None:
@@ -47,6 +63,33 @@ def test_a_record_on_the_bench_is_marked_and_refused_for_measurement(bench, tmp_
     assert bringup.main(["clock", "--record", str(out), "--allow-synthetic"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["not_for_judgement"] is True and report["result"] == "ok"
+
+
+@pytest.mark.parametrize("parent_uid, refusal", [(0, None), (None, "peer_scan_incomplete")])
+def test_only_a_login_that_came_after_the_model_is_left_out(bench, monkeypatch, parent_uid, refusal):
+    """An unreadable sshd younger than the model: of root's login service it is left out, of anyone else it refuses."""
+    _proc, _path, record = bench
+    late = subprocess.Popen(["sleep", "30"])
+    real = {name: getattr(model_peer.SystemProc, name) for name in ("fds", "comm", "uid")}
+
+    def fds(self, pid):
+        if pid == late.pid:
+            raise PermissionError(13, "Permission denied")
+        return real["fds"](self, pid)
+
+    def comm(self, pid):
+        return "sshd" if pid in (late.pid, os.getpid()) else real["comm"](self, pid)
+
+    def uid(self, pid):
+        return parent_uid if pid == os.getpid() and parent_uid is not None else real["uid"](self, pid)
+
+    for name, fake in (("fds", fds), ("comm", comm), ("uid", uid)):
+        monkeypatch.setattr(model_peer.SystemProc, name, fake)
+    try:
+        assert model_peer.model_peer_refusal(record["pts"], record) == refusal
+    finally:
+        late.kill()
+        late.wait(timeout=5)
 
 
 def test_markers_asked_for_without_a_terminal_are_said_and_recorded(bench, tmp_path, capsys):
