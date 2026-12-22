@@ -629,6 +629,15 @@ def test_the_real_handover_starts_at_m3_after_the_page_gives_up_the_lease_and_re
     assert len(v.released) == 1 and v.holder is None  # handed back to the operator
 
 
+def test_the_survey_starts_at_the_t_without_a_mark(monkeypatch):
+    # the truck, 2026-12-22 auto1: the marks only measure the map against the tape
+    room, v = _handoff(monkeypatch, [(1.0, "start"), (5.0, "release")])
+    rep = v.report["explore"]
+    assert rep["end"] in ("complete", "partial") and rep["legs"] and len(v.lease_requests) == 1, rep["end"]
+    assert len(rep["t_reference"]["scans"]) > 3  # a denser start than one look's three
+    assert not [w for w in rep["warnings"] if w["warning"] == "t_reference_unmatched"]
+
+
 @pytest.mark.parametrize("script, state, why", [
     ([], "started", "survey_started_before_explorer"),
     ([(1.0, "start"), (3.0, "m3", 4.0, 0.0, 0.0)], "ready", "handoff_timeout"),

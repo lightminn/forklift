@@ -1851,6 +1851,9 @@ T_REFERENCE_TRIES = 3
 EXPLORE_MATCH_RANGE_M = 14.0  # how far the survey's standing looks match (the map still marks to 8 m)
 HAND_LOOK_EVERY_M = 0.5  # the operator's drive to M3: a stand this far from the last matched one is matched too
 HAND_LOOK_TRIES = 3  # looks from one of those stands
+# the start T's look: three scans draw a wide room's far walls too thinly to match against (the truck, 2026-12-22 auto1:
+# M1-M3 all refused on a reference of three, taken on one of ten); the 2 s stand holds about 24
+START_LOOK_SCANS = 15
 
 
 def leg_outcome(leg_end, off_m: float, best_m: float, *, blocked_retreat: bool = False) -> str:
@@ -2258,7 +2261,7 @@ async def explore_scenario(p: Probe, args):
         return end_
 
     async def watch_handoff():
-        """Plan 6.3-2: every mark in, the lease given up by the page ([자동 탐사]) and the truck standing -- then the
+        """Plan 6.3-2: every mark in or none, the lease given up by the page ([자동 탐사]) and the truck standing -- then the
         lease is the explorer's. The survey ended meanwhile, or the time is up: no handover."""
         stop_by = time.monotonic() + args.explore_handoff_wait_s
         while p.closed_code is None and time.monotonic() < stop_by:
@@ -2272,7 +2275,9 @@ async def explore_scenario(p: Probe, args):
             free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
             # the drive's looks are answered before the lease is asked: the handover's place rests on them
             matching = hand["job"] is not None and not hand["job"].done()
-            if ids and set(ids) <= set(sv.get("marked") or []) and free and not matching and p.standing(p.state):
+            # the marks only measure the map against the tape: all of them, or none (the survey then starts at the T)
+            marked_ = set(sv.get("marked") or [])
+            if (not marked_ or set(ids) <= marked_) and free and not matching and p.standing(p.state):
                 # the arbiter checks the handover again at the grant (r2 P1): this state may be stale by then
                 lease_ = await p.request("lease_request", handoff="explore", explore_pose=explore_pose)
                 if lease_ is not None and lease_.get("t") == "ack":
@@ -2313,7 +2318,7 @@ async def explore_scenario(p: Probe, args):
                 # the standing-look match's first reference at the start T itself, from the scans the observer took
                 # while the truck stood there (Codex PR-4c plan r1 P2-5: a reference begun at M3 would keep the T -> M3
                 # drift in the whole map, the zone and the way home); none, and M3 begins it (a warning)
-                t_scans = stand_scans(start_t, start_window[0])
+                t_scans = stand_scans(start_t, start_window[0], limit=START_LOOK_SCANS)
                 res = matcher().look((0.0, 0.0, 0.0), [x[1:] for x in t_scans], path_now()) if t_scans else None
                 rep["t_reference"] = None if res is None else {
                     "scans": [x[0] for x in t_scans], "status": res.status, "reason": res.reason, **res.stats}

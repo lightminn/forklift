@@ -67,6 +67,9 @@ test("the autonomous survey's [자동 탐사]: in its place before the end, enab
   const early = surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2"] }), { hasLease: true });
   assert.deepEqual(early.buttons.map((b) => b.kind), ["survey_mark", "survey_mark", "survey_mark", "explore_handoff", "survey_end"]);
   assert.equal(early.buttons[3].enabled, false);
+  // no mark at all: the survey starts at the T (the marks only measure the map against the tape)
+  assert.equal(surveyCard(view({ state: "started", explore: true, marked: [] }), { hasLease: true }).buttons[3].enabled, true);
+  assert.equal(early.buttons[3].enabled, false);
   const ready = surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2", "M3"] }), { hasLease: true });
   assert.equal(ready.buttons[3].enabled, true);
   assert.equal(ready.buttons[3].label, "자동 탐사");

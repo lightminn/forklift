@@ -70,7 +70,7 @@ export function explorerLine(survey) {
   if (x.state === "driving") return { cls: "ok", text: "자동 탐사 중 · 멈추려면 STOP" };
   if (state === "ready") return { cls: "ok", text: "자동 탐사 준비됨 · 시작 T 에 세우고 [조사 시작]" };
   return x.state === "attached" ? { cls: "", text: "자동 탐사가 시작 위치를 재는 중 · 그대로 두세요" }
-    : { cls: "", text: "표시를 모두 찍으면 [자동 탐사] 를 누를 수 있습니다" };
+    : { cls: "", text: "[자동 탐사] 를 누르면 여기서 바로 출발합니다 · 표시는 줄자로 채점할 때만 찍습니다" };
 }
 
 // the recorder's view and the page's own time of the start's ack (performance.now() ms, or null)
@@ -97,11 +97,11 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
       buttons.push({ kind: "survey_mark", mark: id, label: done ? `${id} ✓` : `${id} 도착`, enabled: can && !done });
     }
     // the autonomous survey (plan 2026-10-27 A-v6 PR-4b): after the last mark the page gives up the lease and the
-    // explorer client takes it; always in its place (enabled once every mark is in) so no click lands elsewhere
+    // explorer client takes it; always in its place (enabled with no mark in or all of them) so no click lands elsewhere
     if (survey.explore === true && ids.length > 0) {
       // one this console started must be there to take the truck; one run from a terminal is not known here
       buttons.push({ kind: "explore_handoff", label: "자동 탐사",
-                     enabled: can && ids.every((id) => marked.has(id)) && (!explorer || explorer.state === "waiting") });
+                     enabled: can && (marked.size === 0 || ids.every((id) => marked.has(id))) && (!explorer || explorer.state === "waiting") });
     }
     buttons.push({ kind: "survey_end", label: "조사 끝", enabled: can });
   }
