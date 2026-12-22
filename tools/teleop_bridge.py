@@ -1843,17 +1843,19 @@ def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
 GOTO_DRIVE = REPO / "tools" / "goto_drive.py"
 
 
-def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None, *, explore: bool = False) -> bool:
+def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None, *, explore: bool = False,
+                     link=None) -> bool:
     """Drive to a spot (plan D3/D6) and the autonomous survey (``explore``, plan 2026-12-22-explore-steer-link): with a
     drive map or in a ``--survey-explore`` session only, the permit reads the loose link (config/real/steer_link.yaml,
     the table the goto client steers by) -- its odometry turns on the link's wheel, and both arc checks of the core
-    cover the wheels' band behind the link (Codex BC r1 P1-4); every other session keeps the rigid reading. True when
-    it was set."""
+    cover the wheels' band behind the link (Codex BC r1 P1-4); every other session keeps the rigid reading. ``link``: the table
+    already read (the survey header's). True when it was set."""
     if (drive_meta is None and not explore) or scan_permit is None:
         return False
     from forklift_core.plant import steer_link
 
-    link = steer_link.load(link_path) if link_path else steer_link.load()
+    if link is None:
+        link = steer_link.load(link_path) if link_path else steer_link.load()
     base = vehicle.steering.wheelbase_m
     scan_permit.set_link(link, base)
     if core is not None:
@@ -2074,6 +2076,11 @@ def _main(argv, stop_asked: dict) -> int:
         # --drive-map's)
         print("--survey-explore takes no --profile", file=sys.stderr)
         return 2
+    explore_link = None
+    if args.survey_explore:
+        from forklift_core.plant import steer_link
+
+        explore_link = steer_link.load()  # read once: the record's header and the drive are of one table
     surveying = args.survey is not None or args.survey_supplement is not None
     if surveying and drive_meta is not None:
         print("--drive-map is not a survey drive", file=sys.stderr)
@@ -2198,9 +2205,7 @@ def _main(argv, stop_asked: dict) -> int:
                 "chassis_urdf": _file_identity(chassis_model_path(VEHICLE_YAML).parent / "forklift.urdf")}
         if args.survey_explore:
             # the table this session's odometry turns on: the map build runs the same one over the record
-            from forklift_core.plant import steer_link
-
-            head["steer_link"] = steer_link.load().spec()
+            head["steer_link"] = explore_link.spec()
         try:
             if args.survey is not None:
                 survey = SurveyRecorder.open(args.bundle_root, args.survey, site_record=args.site_record,
@@ -2285,7 +2290,8 @@ def _main(argv, stop_asked: dict) -> int:
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None,
                         goto=None if drive_meta is None else GotoSession(
                             map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
-        goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore))
+        goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
+                         link=explore_link)
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:

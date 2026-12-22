@@ -116,15 +116,21 @@ class LinkOdometry:
 
     def __init__(self, link: SteerLink, steering) -> None:
         self.link, self.steering, self.wheel = link, steering, None
+        self._before: float | None = None  # the wheel before the last reading (``undo``)
 
     def valid(self, q: float) -> bool:
         return math.isfinite(q) and self.steering.curvature(q) is not None
 
     def measured(self, q: float) -> None:
+        self._before = self.wheel
         self.wheel = middle(self.link, q) if self.wheel is None else self.link.step(self.wheel, q)
 
     def lost(self) -> None:
-        pass
+        self._before = self.wheel
+
+    def undo(self) -> None:
+        """The last reading was of an old STATE: as if it had not come."""
+        self.wheel = self._before
 
     def odometry_angle(self, q: float) -> float:
         """The steering-map angle of the wheel's curvature; an unreadable steering stays as it is."""

@@ -31,7 +31,7 @@ sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 from test_teleop_bridge import LIDAR, CastFeed, bscan_t, cli_loop, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
 
-from test_goto_drive_hil import STEER_START_RAD, STIFF, Truth  # noqa: E402
+from test_goto_drive_hil import STEER_START_RAD, STIFF, Truth, _touched  # noqa: E402
 
 import rt_evidence  # noqa: E402 -- a spoiled attempt's line in the run's evidence file
 
@@ -53,17 +53,6 @@ class TruthCast(CastFeed):
 
     def where(self):
         return self.truth.now()
-
-
-def _touched(track) -> list | None:
-    """The first true pose whose outline meets a wall or a block."""
-    e = np.array([(x, y) for x in np.linspace(-0.17, 1.29, 30) for y in (-0.36, 0.36)]
-                 + [(x, y) for x in (-0.17, 1.29) for y in np.linspace(-0.36, 0.36, 15)])
-    for x, y, yaw in track[::5]:
-        px, py = x + math.cos(yaw) * e[:, 0] - math.sin(yaw) * e[:, 1], y + math.sin(yaw) * e[:, 0] + math.cos(yaw) * e[:, 1]
-        if any(((px > a) & (px < b) & (py > c) & (py < d)).any() for a, b, c, d in _room()):
-            return [x, y, yaw]
-    return None
 
 
 def _room():
@@ -103,7 +92,9 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     # the arbiter routes the survey requests from its construction; the marks by the hand-driven survey's rule, as the CLI
     # the truck of 2026-12-22: the steering link's play and a motor held by its friction, the bridge reading the table as
     # the CLI's --survey-explore does (PLAY=before: the drive as it was, for the comparison)
-    loose = [] if PLAY == "rigid" else ["--steer-link", steer_link.load(use="loose").model_arg(), "--steer-friction",
+    # (rigid: no play, given so that the axis log has the wheel's own angle, which Truth reads)
+    loose = ["--steer-play", "0:0"] if PLAY == "rigid" else [
+        "--steer-link", steer_link.load(use="loose").model_arg(), "--steer-friction",
                                           STIFF, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
     r = run(*loose, "--axis-log", str(base / "axis.log"), scan_permit=permit, survey=survey, survey_advisory=True)
     if PLAY == "after":
@@ -191,7 +182,7 @@ def _attempt(run, base: Path) -> dict:  # noqa: F811
     worst = sorted(gaps, reverse=True)[:5]
     return {"r": r, "permit": permit, "rules": rules, "report": json.loads(report_path.read_text()),
             "page": json.loads(page_path.read_text()), "mcu_stops": mcu_stops, "truth": truth.now(),
-            "touched": _touched(list(truth.poses)), "record": survey.folder / "survey.jsonl",
+            "touched": _touched(truth.track(), _room() + bscan_t.WALLS), "record": survey.folder / "survey.jsonl",
             "timing": {"cycles": len(timing), "over_40ms": sum(1 for g, _ in gaps if g > 40.0),
                        "worst_gap_and_cycle_ms": [(round(g, 1), round(d, 1)) for g, d in worst],
                        "longest_cycle_ms": round(max((d for _, d in timing), default=0) / 1e6, 1)}}

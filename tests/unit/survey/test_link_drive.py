@@ -121,3 +121,20 @@ def test_the_wheel_an_odometry_turns_on_is_the_bridges():
         want, permit._link_wheel = bs.ScanPermit._through_link(permit, q)
         assert odo.odometry_angle(q) == pytest.approx(want)
     assert not odo.valid(math.nan) and math.isnan(odo.odometry_angle(math.nan))
+
+
+def test_an_old_state_leaves_the_odometrys_wheel_where_it_was():
+    """A reconnect's old STATE (Codex r2 P2-4): the bridge drops it before the link's history, the build does too."""
+    from types import SimpleNamespace
+
+    from forklift_core.live.odom_history import odometry_step
+
+    odo = sl.LinkOdometry(sl.load(use="loose"), STEER)
+    reasons = iter(["ok", "ok", "time_not_increasing", "ok"])
+    base = SimpleNamespace(update=lambda *a, **k: SimpleNamespace(reason=next(reasons), continuity_broken=False))
+    seen = []
+    for deg in (0.0, -9.0, -16.08, -9.0):
+        odometry_step(base, SimpleNamespace(fault_flags=0, steering_rad=math.radians(deg), mcu_time_us=0, boot_id=1,
+                                            wheel_count_left=0, wheel_count_right=0), odo)
+        seen.append(math.degrees(odo.wheel))
+    assert seen[2] == pytest.approx(seen[1]) and seen[3] == pytest.approx(seen[1])

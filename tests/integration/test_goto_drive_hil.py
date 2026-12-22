@@ -406,13 +406,13 @@ def _releases(let_go, config) -> list:
 BODY = (-0.17, 1.29, -0.36, 0.36)  # tail to fork tips, the half width (rear-axle frame)
 
 
-def _touched(path) -> tuple | None:
+def _touched(path, walls=None) -> tuple | None:
     """The first (pose, box) where the body's rectangle meets one of the room's walls or blocks (separating axes)."""
     p = np.array([q for _, q in path])
     c, s = np.cos(p[:, 2]), np.sin(p[:, 2])
     bx, by = np.array([BODY[0], BODY[1], BODY[1], BODY[0]]), np.array([BODY[2], BODY[2], BODY[3], BODY[3]])
     px, py = p[:, :1] + np.outer(c, bx) - np.outer(s, by), p[:, 1:2] + np.outer(s, bx) + np.outer(c, by)
-    for x0, x1, y0, y1 in boxes():
+    for x0, x1, y0, y1 in boxes() if walls is None else walls:
         dx, dy = np.array([x0, x1, x1, x0]) - p[:, :1], np.array([y0, y0, y1, y1]) - p[:, 1:2]
         lon, lat = dx * c[:, None] + dy * s[:, None], -dx * s[:, None] + dy * c[:, None]
         hit = np.ones(len(p), dtype=bool)

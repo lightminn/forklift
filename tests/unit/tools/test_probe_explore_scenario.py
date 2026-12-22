@@ -520,15 +520,18 @@ class LooseVehicle(HandoffVehicle):
         link = steer_link.load(use="loose")
         self.link, self.table, self.short = link, table, tuple(math.radians(s) for s in short_deg)
         self.err, self.q = tuple(math.radians(e) for e in err_deg), 0.0
-        self.q_cmd = self.drift = 0.0
+        self.q_cmd = self.kappa = self.drift = 0.0
         self.wheel = steer_link.middle(link, 0.0)
         self.seen = steer_link.ClientSteer(link, wheelbase_m=STEERING.wheelbase_m, q_max_rad=self.END)
         super().__init__(*a, **kw)
         self.survey.update({"steer_table": link.label} if table else {})
 
     def _steer(self, h, tk):
-        want = self.q_cmd if not (self.armed and self.mode == "TELEOP") else max(-self.END, min(self.END, STEERING.angle(
-            max(-LOOSE_K, min(LOOSE_K, self.command[1] * LOOSE_K)))))
+        want = self.q_cmd
+        if self.armed and self.mode == "TELEOP":  # the core's 0.5 1/m a second, then the bridge's 1 rad/s
+            k = max(-LOOSE_K, min(LOOSE_K, self.command[1] * LOOSE_K))
+            self.kappa += max(-0.5 * h, min(0.5 * h, k - self.kappa))
+            want = max(-self.END, min(self.END, STEERING.angle(self.kappa)))
         self.q_cmd += max(-1.0 * h, min(1.0 * h, want - self.q_cmd))  # the bridge's slew
         off = self.q_cmd - self.q
         hold = self.short[0 if off > 0 else 1] * (self.ROLL if abs(self.v) > 0.02 else 1.0)
