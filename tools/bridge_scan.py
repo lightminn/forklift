@@ -31,6 +31,7 @@ from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, AgeErrorTable
 from forklift_core.perception.seen_obstacles import SeenObstacles
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
+from forklift_core.plant.steer_link import GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD
 from forklift_core.safety.teleop_drive import BundlePermit
 from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 from forklift_core.survey.goto import WheelCountPose
@@ -657,7 +658,7 @@ class ScanPermit:
                 # (1 -+ kappa track/2) of the axle -- bounded as the inner wheel at the curvature the measured steering
                 # allows over the backlash and the interval (the gate's own width); an unread steering takes the map's
                 # largest (merge with #869: the mean with a frozen count read half the speed)
-                k = veh.steering.curvature_bound([float(steer)], STEERING_BACKLASH_RAD + self.steer_rate * dt) \
+                k = veh.steering.curvature_bound([float(steer)], self._play_margin([steer]) + self.steer_rate * dt) \
                     if math.isfinite(float(steer)) else None
                 if k is None:
                     k = max(abs(c) for c in veh.steering.curvature_range)
@@ -695,11 +696,18 @@ class ScanPermit:
         if gap > MOTION_GAP_S or any(any(math.isnan(q) for q in m[1]) or not m[3] for m in win):
             return None  # a gap, a steering that cannot be read or a STATE whose time is not proven
         edge = max(0.0, hi - win[-1][0])  # the tail after the newest STATE
-        k = self.vehicle.steering.curvature_bound(
-            [q for m in win for q in m[1]], STEERING_BACKLASH_RAD + self.steer_rate * max(gap, edge))
+        qs = [q for m in win for q in m[1]]
+        k = self.vehicle.steering.curvature_bound(qs, self._play_margin(qs) + self.steer_rate * max(gap, edge))
         k = self.kappa_map if k is None else min(float(k), self.kappa_map)
         # never cut at v_max: a bound (Codex #869 r5 P1)
         return max(m[2] for m in win) + self.accel * edge, (max(m[2] for m in win) + self.accel * edge) * k
+
+    def _play_margin(self, qs) -> float:
+        """How far the wheels may be off the steering angles ``qs`` the gate reads. On the table (``set_link``) they are
+        the wheels' own, the play in them: what is left is the table's uncertainty, not the backlash a second time."""
+        if self.steer_link is None:
+            return STEERING_BACKLASH_RAD
+        return GAIN_UNCERTAINTY * max(abs(float(q)) for q in qs) + OFFSET_UNCERTAINTY_RAD
 
     def set_link(self, link, wheelbase_m: float) -> None:
         """Drive to a spot (plan D3/D6): the odometry turns on the wheel the steering table says the measured motor
@@ -722,12 +730,17 @@ class ScanPermit:
         q = self.odo.cfg.steering.angle(math.tan(wheel) / self._link_base)
         return (math.nan if q is None else q), wheel
 
-    def turn_view(self) -> dict:
+    def turn_view(self) -> dict | None:
         """What a placed scan allows while turning (Codex BC r1 P2-11): a scan is placed while (v + lag) x k stays under
-        the table's yaw rate, k the steering's bound with ``margin_rad`` -- the goto client slows its turns by it."""
+        the table's yaw rate, k the steering's bound with ``margin_rad`` and ``gain`` of the angle (``_play_margin``) -- the
+        goto client slows its turns by it. None: scans are placed at any turn (``poll``), no turn is slowed for them."""
+        if self.place_any_motion:
+            return None
+        linked = self.steer_link is not None
         return {"yaw_rate_max_rad_s": float(self.timing["yaw_rate_max_rad_s"]),
                 "lag_mps": self.accel * (MOTION_GAP_S + self.state_delay_s),
-                "margin_rad": STEERING_BACKLASH_RAD + self.steer_rate * MOTION_GAP_S,
+                "margin_rad": (OFFSET_UNCERTAINTY_RAD if linked else STEERING_BACKLASH_RAD) + self.steer_rate * MOTION_GAP_S,
+                "gain": GAIN_UNCERTAINTY if linked else 0.0,
                 "kappa_map_inv_m": float(self.kappa_map)}
 
     def set_strict(self, on: bool) -> None:
