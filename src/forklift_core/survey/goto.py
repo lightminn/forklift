@@ -170,7 +170,7 @@ def easy_heading(start: tuple, x: float, y: float, k_max: float) -> float | None
     d2 = dx * dx + dy * dy
     if d2 < 1e-12 or 2.0 * abs(dy) > k_max * d2:
         return None
-    return start[2] + 2.0 * math.atan2(dy, dx)
+    return start[2] + math.remainder(2.0 * math.atan2(dy, dx), 2.0 * math.pi)  # reversing: the small turn
 
 
 def gear_changes(plan) -> int:
