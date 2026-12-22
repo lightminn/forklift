@@ -109,7 +109,9 @@ def pushed(r, want, q, speed=0.0, *, dt_s=0.02, moves=True):
     r.now += int(dt_s * 1e9)
     t = r.loop._t(r.now)  # noqa: SLF001
     r.loop._measured_steering = lambda: q  # noqa: SLF001
-    r.core.steer_asked = {"t": t, "target_rad": want, "motor_rad": want, "moves": True} if moves else None
+    # a table that keeps the angle answers with the motor's own (``_real_play_motor``)
+    goal = want if moves else q
+    r.core.steer_asked = {"t": t, "target_rad": goal, "motor_rad": goal, "moves": goal != q}
     r.loop._steer_told = None  # noqa: SLF001
     return r.loop._steer_sent(r.now, want, speed)  # noqa: SLF001
 
@@ -124,7 +126,25 @@ def standing(r, want, q, seconds=2.0, **kw):
 def test_a_standing_motor_is_pushed_and_a_frame_that_keeps_the_steering_is_not(monkeypatch):
     r = leg(monkeypatch)
     assert standing(r, 0.10, 0.05) > 0.10 + 1.0 * DEG
-    assert pushed(r, 0.10, 0.05, moves=False) == 0.10
+    r.core.steer_asked = None
+    assert r.loop._steer_sent(r.now, 0.10, 0.0) == 0.10  # noqa: SLF001
+
+
+@pytest.mark.parametrize("speed", [0.0, 0.05])
+def test_an_angle_the_table_keeps_is_sent_without_what_was_added_before(monkeypatch, speed):
+    """Codex on 3b: 3.6 deg of a standing addition turned the motor away from an angle that was to be kept."""
+    r = leg(monkeypatch)
+    assert standing(r, 0.10, 0.05) > 0.10 + 1.0 * DEG
+    assert pushed(r, 0.05, 0.05, speed, moves=False) == 0.05
+
+
+def test_driving_off_the_other_way_leaves_the_standing_addition(monkeypatch):
+    r = leg(monkeypatch)
+    assert standing(r, -0.10, -0.05) < -0.10 - 1.0 * DEG
+    assert pushed(r, 0.02, -0.05, 0.05) == pytest.approx(0.02, abs=0.05 * DEG)  # at once, not at 20 deg/s
+    r = leg(monkeypatch)
+    out = standing(r, -0.10, -0.05)
+    assert out < pushed(r, -0.10, -0.05, 0.05) < -0.10 - 1.0 * DEG  # the same way: it goes back as before
 
 
 def test_another_leg_begins_without_the_push_of_the_one_before(monkeypatch):

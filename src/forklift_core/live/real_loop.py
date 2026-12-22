@@ -4595,7 +4595,10 @@ class RealLoop:
     @staticmethod
     def _push_step(push: SteerPush, t: float, goal: float, q: float, driven: bool) -> float:
         """The addition for a motor read at ``q`` on its way to ``goal``: judged on the goal, not on the slewed angle, which
-        every wait puts back to where the motor was read -- each time a new move, and never a motor that stopped."""
+        every wait puts back to where the motor was read -- each time a new move, and never a motor that stopped. An
+        addition for another way than the goal's goes at once when driving, and any when the angle read is to be kept."""
+        if goal == q or (driven and (goal - q) * push.push < 0.0):
+            push.push = 0.0
         push.step(t, goal, q, driven)
         return push.push
 
