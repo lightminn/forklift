@@ -402,6 +402,41 @@ def test_what_the_drive_before_the_stand_asked_does_not_excuse_a_later_creep(mon
 
 
 @pytest.mark.parametrize("with_table", (True, False))
+def test_a_turn_asked_twice_whose_first_no_state_names_is_a_turn(monkeypatch, with_table):
+    """The fix's r3 P2: both taken between two STATEs; the second, at the first's angle, keeps no steering."""
+    w = watch(monkeypatch, with_table)
+    w.state(w.write("hold", 0.030), 0.030)
+    assert w.state(w.write("hold", 0.016), 0.016) is None
+    w.write("drive", 0.0)
+    again = w.write("drive", 0.0)
+    assert [w.state(again, q) for q in (0.016, 0.014)] == [None, None]
+    assert w.state(w.write("drive", 0.0), 0.006) is None
+    assert w.state(w.write("hold", 0.006), 0.006) is None
+
+
+@pytest.mark.parametrize("with_table", (True, False))
+def test_a_turn_asked_again_and_cut_by_a_wait_does_not_excuse_a_later_creep(monkeypatch, with_table):
+    """The fix's r3 P2: straight asked standing, asked again, a wait at 0.060; the motor rests there, then creeps on."""
+    w = watch(monkeypatch, with_table)
+    w.state(w.write("hold", 0.080), 0.080)
+    for _ in range(2):
+        w.state(standing_drive(w, 0.080, with_table), 0.080)
+    for q in (0.070, 0.060):
+        assert w.state(w.write("drive", 0.0), q) is None
+    hold = w.write("hold", 0.060)
+    assert [w.state(hold, 0.060) for _ in range(5)] == [None] * 5
+    q, trip = 0.060, None
+    for k in range(40):
+        seq = standing_drive(w, w.last[0], with_table) if k % 2 == 0 else w.write("hold", q)
+        for _ in range(2):
+            q -= 0.002
+            trip = trip or w.state(seq, q)
+        if trip:
+            break
+    assert trip == "steer" and 0.030 < q < 0.040
+
+
+@pytest.mark.parametrize("with_table", (True, False))
 def test_a_reverse_asked_after_the_settling_of_the_wait_is_not_stopped(monkeypatch, with_table):
     """0.030 settling to 0.016 in the wait, the hand-over, a hold in place of the first DRIVE, then straight asked."""
     w = watch(monkeypatch, with_table)

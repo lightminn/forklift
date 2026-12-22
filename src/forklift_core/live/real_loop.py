@@ -4589,6 +4589,7 @@ class RealLoop:
         own = (frame.boot_id, frame.arm_gen)
         if self._stand is None or self._stand["own"] != own:
             self._stand = {"own": own, **self._axis_from(frame)}
+        self._stand["turning"] = False
 
     def _axis_from(self, frame) -> dict:
         """What ``_axis_span`` starts from at the position-holding ``frame``."""
@@ -4601,12 +4602,15 @@ class RealLoop:
         then its span goes on whatever watches begin and end in it. Waits and zero-wheel DRIVEs in turn began the watch
         anew each time, and a motor turning by itself was never stopped (docs/plans/2026-12-22-operating-link-play.md 2a,
         Codex r6 P1). Without the table the book does not tell a DRIVE that keeps the steering: it is the one at the angle
-        written last."""
+        written last, unless that was a turn, which it then asks again."""
+        s = self._stand
         if float(frame.speed_mps) != 0.0:
             self._stand = None
-        elif self._link_play() is None and last is not None and \
-                abs(float(frame.steering[0]) - float(last[0])) <= 1e-9:
-            frame.asks_steer = False
+        elif s is not None:
+            if last is None or abs(float(frame.steering[0]) - float(last[0])) > 1e-9:
+                s["turning"] = True
+            if self._link_play() is None:
+                frame.asks_steer = s["turning"]
 
     def _axis_span(self, state, a) -> tuple[float, float]:
         """The motor angles this STATE may show without a move of the axis' own, ``a`` the watch's or the stand's own
