@@ -164,6 +164,7 @@ def test_matches_that_pull_the_same_way_stand_the_truck_for_the_whole_map(pull, 
     assert d.said[-1] == {"look": lf.FAR}
     if then == "matches":  # the match that would take it there is never driven by, nor told (Codex loc r1 P1-3)
         assert far <= lf.FAR_M and turn <= lf.FAR_RAD
+        assert [r["taken"] for r in d.fix.rows][-1] == "far" and "used" not in d.fix.rows[-1]  # nor kept as taken
     assert far <= lf.FAR_M + 0.06 and turn <= lf.FAR_RAD + math.radians(0.5)  # and it went no further than that
 
 

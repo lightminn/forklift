@@ -59,6 +59,8 @@ BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), 
 GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
 GOAL_FAR = (5.0, 2.7)  # the longest way in the room
+# BLOCKS without the two beside the way to GOAL_FAR, and two by the walls: the room is no longer the same turned round
+FAR_BLOCKS = [*BLOCKS[2:], (-5.8, -4.6, -4.8, -3.4), (-1.2, 0.8, 3.9, 4.8)]
 # the steering drive's dry friction as the MCU model's --steer-friction takes it (duty: up / down, x while rolling), from
 # the 2026-12-21 truck's standing moves (docs/validation/2026-12-22-steer-short/standing_moves.csv: how far short of its
 # command the motor stood, x kp 5): the median and the worst each way. Rolling, most of that day's steady stretches
@@ -771,12 +773,12 @@ def _arrived_by_the_truth(a: dict, tmp_path) -> dict:
     return got
 
 
-@pytest.mark.parametrize("turned_more", [0.022, -0.022])
+@pytest.mark.parametrize("turned_more", [0.03, -0.03])
 def test_wheels_that_say_another_way_do_not_lose_the_truck(run, tmp_path, monkeypatch, turned_more):  # noqa: F811
     """2026-12-22 on the truck: after 8.2 m the wheels' place was 0.55 m and 9.3 deg off, every match on the way within
     0.1 m of the walls was thrown away for being that far from it, and the goal ended lost. The boxes beside the way are
     left out: the permit holds the truck between them, whatever it knows of its place."""
-    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", BLOCKS[2:])
+    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", FAR_BLOCKS)
     a = _attempt(run, tmp_path / "attempt", GOAL_FAR, wheel_err=(1.03, turned_more, True))
     got = _arrived_by_the_truth(a, tmp_path)
     ok = [q for q in got["looks"] if q["status"] == "accepted"]

@@ -190,8 +190,10 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
         async def look_(why):
             return look
 
-        return SimpleNamespace(look=look_, look_again=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
-                               in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0, rivals=rivals)
+        c = SimpleNamespace(look=look_, look_again=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
+                            in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0, rivals=rivals)
+        c.lost = lambda st: gd.GotoClient.lost(c, st)
+        return c
 
     end = lambda c, leg="stalled": asyncio.run(gd.GotoClient.fail_limit_end(c, t, False, leg))  # noqa: E731
     assert end(client("accepted", (3.7, -1.28, 0.0))) == ("arrived", None, "short")
@@ -403,6 +405,8 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
     assert "candidates" not in c.said and c.said["pose"][:2] == pytest.approx([0.3, 4.0], abs=0.05)
     assert c.said["taken"] == "p1"
     c.seeds_now = lambda s: [("start", (0.3, 0.0, 0.0))]
+    # the whole map is asked after a restart: the other bay turned round fits too, ruled out here as well
+    c.not_here.append(gd.compose((1.7, 0.0, math.pi), gd.invert(c.belief.last)))
     for localized in (True, False):  # a restart alone, then after a lost goal too: the survey's start is asked again
         c.localized = localized
         assert look((0.3, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1 + (not localized))) == "accepted"
@@ -751,6 +755,64 @@ def test_a_goal_asks_the_whole_map_before_its_first_plan_alone(monkeypatch):
     assert len(asked) >= 2 and asked[0] is True and not any(asked[1:])
 
 
+def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_encoders_restarted():
+    """Codex loc r2 P1-1, P1-2: either way the old place alone was asked, 4 m from the truck, and sure."""
+    import asyncio
+    import types
+    from types import SimpleNamespace
+
+    c, look = _bays_client()
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals = []
+    assert look((0.0, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1), everywhere=True) == "accepted"
+    q = c.report["goto"]["looks"][-1]
+    assert q["map"] == "ok" and min(math.dist(p[:2], (0.0, 4.0)) for p in [c.belief.last, *(b.last for b in c.rivals)]) < 0.05
+    asked = []
+
+    async def says(where, whole=True, everywhere=False):
+        asked.append(everywhere)
+        return "no_scans" if len(asked) == 1 else "accepted"
+
+    d = SimpleNamespace(refused_row=0, look=says, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None),
+                        in_control=lambda s: True, state=lambda: {})
+    d.look_again = types.MethodType(gd.GotoClient.look_again, d)
+    assert asyncio.run(d.look_again("goal", everywhere=True)) == "accepted" and asked == [True, True]
+
+
+def test_no_goal_sets_out_from_a_place_not_seen(monkeypatch):
+    """Codex loc r3 P1-1: three looks with no scans, and it drove off from where it had been."""
+    c, _ = _drive_client(monkeypatch, [0.0])
+
+    async def none(where, whole=True, everywhere=False):
+        return "no_scans"
+
+    c.look = none
+    rec = _go(c, 1.0)
+    assert (rec["end"], rec["reason"], rec["legs"]) == ("failed", "lost", [])
+
+
+def test_encoders_restarted_on_the_way_ask_the_whole_map_unasked():
+    """Codex loc r3 P1-2: a leg ended by the restart; the look after it is no goal's first."""
+    c, look = _bays_client()
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals = []
+    look((0.0, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1))
+    q = c.report["goto"]["looks"][-1]
+    assert q["map"] == "ok" and "last" in {n for n, *_ in q["map_tried"]}
+
+
+def test_a_doubt_no_look_settles_ends_the_goal():
+    """Codex loc r2 P1-3: the correction past the limit thrown away, the one before it is inside: driven on by it."""
+    from types import SimpleNamespace
+
+    from forklift_core.survey.live_fix import FAR
+
+    c = SimpleNamespace(refused_row=1, doubt=FAR, belief=SimpleNamespace(path_m=3.0), _accepted_path=lambda: 3.0)
+    assert gd.GotoClient.lost(c, "refused") and not gd.GotoClient.lost(c, "accepted")
+    c.doubt = "matches_refused"
+    assert not gd.GotoClient.lost(c, "refused")
+
+
 def test_one_of_several_places_is_not_kept_for_the_next_session(tmp_path):
     c, look = _bays_client()
     c.args.here = tmp_path / "goto_here.json"
@@ -855,7 +917,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "look_again", "live_stood",
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "look_again", "live_stood",
                  "corrected_m"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
