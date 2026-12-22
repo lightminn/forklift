@@ -382,11 +382,14 @@ def test_a_preset_map_is_counted_as_before():
     assert out[0] == out[1]
 
 
-def test_a_repeat_of_the_room_is_refused_when_the_true_place_only_lacks_information():
+@pytest.mark.parametrize("wall, tooth, true, believed", [
+    ((3.6, 3.7), (3.0, 3.6), 4.0, 3.6),  # the true place 0.64 on the walls, short of information
+    ((2.8, 2.9), (2.0, 2.8), 4.5, 4.1),  # the true place 0.59, the wrong one 0.63
+])
+def test_a_repeat_of_the_room_is_refused_although_the_true_place_is_not_taken_itself(wall, tooth, true, believed):
     """Teeth every 0.48 m along one side: counted by wall the look agreed on a place 0.52 m off from every start, and
-    the true one, 0.64 of its points on the walls, was no rival because it fell just short of the information wanted
-    (Codex explore-handover-match r1 P1)."""
-    teeth = [(-22, 22, -10.1, -10), (-22, 22, 3.6, 3.7)] + [(x, x + .05, 3, 3.6) for x in np.arange(-5.76, 22, .48)]
+    the true one was no rival because it was just not good enough to be taken (Codex explore-handover-match r1, r2)."""
+    teeth = [(-22, 22, -10.1, -10), (-22, 22, *wall)] + [(x, x + .05, *tooth) for x in np.arange(-5.76, 22, .48)]
     m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
 
     def looked(at):
@@ -394,7 +397,7 @@ def test_a_repeat_of_the_room_is_refused_when_the_true_place_only_lacks_informat
         return [(r, -math.pi, 2 * math.pi / 720)] * 3
 
     m.look((0.0, 0.0, 0.0), looked((0.0, 0.0, 0.0)), 0.0)
-    res = m.look((3.6, 0.0, 0.0), looked((4.0, 0.0, 0.0)), 3.6)
+    res = m.look((believed, 0.0, 0.0), looked((true, 0.0, 0.0)), believed)
     assert res.status == "refused" and res.reason == "ambiguous", (res.reason, res.rear)
 
 

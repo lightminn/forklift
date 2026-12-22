@@ -52,6 +52,7 @@ class StandingMatchConfig:
     inlier_m: float = 0.05
     min_inlier_fraction: float = 0.6
     beam_gaps: float = 1.5
+    rival_share: float = 0.75  # by wall: a place with this much of the taken one's share makes it ambiguous
     max_iterations: int = 40
     # this much odometry path without an accepted match and the explorer goes home (Codex r1 P2-3: refusals in a row
     # leave the odometry to drift unchecked)
@@ -274,8 +275,19 @@ class StandingMatcher:
             return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
                            reason="few_inliers" if few else m.reason)
 
+        def near_as_good(o):
+            """Counted by wall, a place nearly as well on the walls as the one to be taken speaks against it too, not
+            good enough to be taken itself or not: in a repeated room the true one was such a place, short of
+            information or 0.59 on the walls, and the wrong one stood alone (Codex r1 P1, r2 P1: 0.52 m off)."""
+            return (cfg.count_by_wall and o.reason in ("degenerate", "few_inliers")
+                    and o.inlier_fraction >= cfg.rival_share * m.inlier_fraction)
+
+        def elsewhere(pose):
+            return (math.hypot(pose[0] - m.pose[0], pose[1] - m.pose[1]) > cfg.agree_m
+                    or abs(math.remainder(pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)
+
         m = solve(believed)
-        spread = []
+        spread, near = [], []
         if m.accepted:
             for k, step in ((0, cfg.starts_m), (1, cfg.starts_m), (2, cfg.starts_rad)):
                 for sign in (-1.0, 1.0):
@@ -285,6 +297,8 @@ class StandingMatcher:
                     if o.accepted:
                         spread.append((math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]),
                                        abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi))))
+                    elif near_as_good(o):
+                        near.append(o.pose)
         dyaw = math.remainder(m.pose[2] - believed[2], 2 * math.pi)
         corr = (m.pose[0] - believed[0], m.pose[1] - believed[1], dyaw)
         d = max(0.0, float(driven_m) - self.driven_at_accept)
@@ -296,7 +310,7 @@ class StandingMatcher:
             return (math.hypot(pose[0] - believed[0], pose[1] - believed[1]) <= lim_m
                     and abs(math.remainder(pose[2] - believed[2], 2 * math.pi)) <= lim_rad)
 
-        rivals = []
+        rivals = [pose for pose in near if within(pose) and elsewhere(pose)]
         if m.accepted and cfg.rivals and not spread_off(spread, cfg):
             edges = []
             if lim_m >= 2 * cfg.starts_m:
@@ -309,13 +323,7 @@ class StandingMatcher:
             for dx, dy, dth in edges:
                 start = (believed[0] + dx, believed[1] + dy, believed[2] + dth)
                 o = solve(start)
-                # counted by wall, a place as well on the walls but short of information speaks against it too: in a
-                # repeated room the true one was such a place, and the wrong one stood alone (Codex P1, 0.52 m off)
-                also = o.accepted or (cfg.count_by_wall and o.reason == "degenerate"
-                                      and o.inlier_fraction >= cfg.min_inlier_fraction)
-                if (also and within(o.pose)
-                        and (math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]) > cfg.agree_m
-                             or abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)):
+                if (o.accepted or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
                     rivals.append(o.pose)
         stats = {"points": int(len(live)), "reference": int(len(self.reference)),
                  "inlier_fraction": round(m.inlier_fraction, 4), "median_residual_m": round(m.median_residual_m, 5),
