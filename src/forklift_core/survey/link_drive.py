@@ -83,7 +83,9 @@ def turn_cap_mps(steer: ClientSteer, steering, turn, k_wheel_target: float) -> f
     k = float(turn["kappa_map_inv_m"]) if k is None else min(float(k), float(turn["kappa_map_inv_m"]))
     if k <= 1e-9:
         return None
-    return max(0.0, TURN_SHARE * float(turn["yaw_rate_max_rad_s"]) / k - float(turn["lag_mps"]))
+    most, lag = float(turn["yaw_rate_max_rad_s"]) / k, float(turn["lag_mps"])
+    # TURN_SHARE's own margin gives way before the slowest speed the truck rolls at does
+    return max(0.0, TURN_SHARE * most - lag, min(MIN_ROLL_MPS, most - lag))
 
 
 def motor_command(steer: ClientSteer, push: SteerPush, steering, state, k_wheel: float, going: bool,
