@@ -194,7 +194,7 @@ test("while the goto reverses the page asks a person to watch behind", () => {
   const st = { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null };
   const base = { goal: goal({ handed: true }), snap: snap(), status: st, permit_fallback: { free: 12, off: null } };
   const back = gotoCard(view({ ...base, reversing: true }), { sent: "g1" });
-  assert.match(back.warning, /뒤는 라이다가 못 봅니다/);
+  assert.match(back.warning, /바로 뒤는 라이다에 안 보일 수 있습니다/);
   assert.ok(back.lines.some((l) => /12칸을 지도 값으로/.test(l))); // the other warning still said
   assert.doesNotMatch(gotoCard(view({ ...base, reversing: false }), { sent: "g1" }).warning, /후진/);
 });

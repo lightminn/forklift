@@ -565,8 +565,12 @@ class DrivePermission:
         return poses, np.array(arc, dtype=float), pads
 
     def _margins_flat(self, svals, pads, extra_margin_m: float, extra_ramp_m):
-        """``_margin`` of every check."""
+        """``_margin`` of every check, by the same rounding."""
         cfg = self.config
+        given = (cfg.envelope_offset_m, cfg.envelope_ramp_m, extra_margin_m, extra_ramp_m or 0.0)
+        if not all(isinstance(v, (int, float)) and v == v for v in given):  # a NaN or a narrower float: one by one
+            return np.array([self._margin(s, pad, extra_margin_m, extra_ramp_m)
+                             for s, pad in zip(svals.tolist(), pads.tolist(), strict=True)], dtype=float)
         ramp = np.minimum(1.0, svals / cfg.envelope_ramp_m) if cfg.envelope_ramp_m > 0 else 1.0
         margins = cfg.envelope_offset_m * ramp + pads
         if extra_margin_m:

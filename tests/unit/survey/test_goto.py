@@ -2,6 +2,7 @@
 arrival and the rear encoders' odometry."""
 
 import math
+import types
 
 import numpy as np
 import pytest
@@ -297,3 +298,22 @@ def test_a_leg_ends_at_its_nearest_to_the_goal():
     assert [p.step((x, -1.102, 0.5)) for x in (3.57, 3.60, 3.64)] == [False, False, True]  # 9.8 cm aside
     p = goto.GoalPass(goal, True)
     assert not p.step((3.6, -1.2, 0.0)) and p.step((3.6, -1.2, -0.75))  # a heading given: reached with it only
+
+
+def test_scans_with_too_little_in_view_do_not_prove_a_place_wrong():
+    """Codex impl r4 P1-2: the true place's match fell just short of the information asked (49.94 of 50), was dropped,
+    and the wrong place's free cells let the truck back towards a post."""
+    def res(reason):
+        return types.SimpleNamespace(status="refused", reason=reason, rear=(1.0, 2.0, 0.0), correction=(0.01, 0.0, 0.0))
+    assert goto.fits_at(res("degenerate")) == pytest.approx((1.01, 2.0, 0.0))
+    assert goto.fits_at(res("few_inliers")) is None and goto.fits_at(res("large_residual")) is None
+
+
+def test_a_drive_maps_cells_are_its_own_and_do_not_change():
+    """Codex impl r4 P2-2: sums read from the map once stayed when its cells were changed."""
+    cells = np.zeros((40, 40), dtype=np.int8)
+    m = goto.DriveMap(cells, (0.0, 0.0, 0.0), 0.05, (0.1, 1.9, 0.1, 1.9))
+    cells[5, 5] = 100
+    assert m.data[5, 5] == 0
+    with pytest.raises(ValueError):
+        m.data[5, 5] = 100

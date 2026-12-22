@@ -49,9 +49,11 @@ class DriveMap:
     map_id: str = ""
 
     def __post_init__(self):
-        d = np.asarray(self.data)
+        d = np.array(self.data)  # its own, and closed: what is read from it once (the permit's sums) stays true
         if d.ndim != 2 or not d.size:
             raise ValueError("drive map: a 2-D grid")
+        d.setflags(write=False)
+        object.__setattr__(self, "data", d)
         if abs(float(self.origin[2])) > 1e-9:
             raise ValueError("drive map: a rotated grid origin is not supported")
         x0, x1, y0, y1 = (float(v) for v in self.zone)
@@ -274,12 +276,12 @@ def same_place(a, b) -> bool:
             and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= SAME_PLACE_RAD)
 
 
-UNSETTLED = ("bound", "not_unique", "ambiguous")  # refused with the scans fitting the map all the same
+UNSETTLED = ("bound", "not_unique", "ambiguous", "degenerate")  # refused with the scans fitting the map all the same
 
 
 def fits_at(res) -> tuple | None:
     """Where a match's scans fit the map: accepted, or refused only for how far or how surely (``UNSETTLED``) -- no
-    proof the truck is not there (Codex impl r3 P1-2: the true place 0.04 deg past the bound was dropped, and the
+    proof the truck is not there (degenerate: too little in view to hold it still, Codex impl r4 P1-2; r3 P1-2: the true place 0.04 deg past the bound was dropped, and the
     wrong one left alone); None when they do not fit."""
     if res.status == "accepted":
         return tuple(float(v) for v in res.rear)

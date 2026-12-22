@@ -98,7 +98,7 @@ REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refus
 
 def backing_refused_unseen(events) -> bool:
     """Whether a stalled leg was held reversing into cells the live scan never saw (the strict permit's "unknown"
-    behind the truck: the 180 deg LiDAR does not see there; 2026-12-22 HIL: the final correction planned in reverse,
+    behind the truck, no fresh scan evidence there; 2026-12-22 HIL: the final correction planned in reverse,
     refused every time 0.10 m behind the outline, the truck left 0.18-0.24 m off)."""
     for e in reversed(events or []):
         if e.get("event") != "stalled":

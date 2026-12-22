@@ -35,7 +35,7 @@
 | 5 | 허브 재설치와 콘솔 시작 | `HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | 표 3 행·7 행 `PASS` |
 | 6 | 보드의 보정 ID | 콘솔에서 무장 한 번 뒤 Jetson: 「쓰는 법」의 `R=…`·`P=…` 두 줄을 치고 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `0xad0ea53`(`hex()` 가 맨 앞 0 을 뺀다) |
 | 7 | 지도 찍어 이동의 계산 시간(1 분 안쪽, 모터·포트를 열지 않는다). **지도 찍어 이동을 처음 쓰기 전에 꼭** | Jetson, 콘솔을 켠 채 무장하지 않고: `PYTHONPATH=src .venv/bin/python tools/hwday/goto_permit_cost.py` | 끝 줄이 `GOTO_PERMIT_COST OK`. 출력 전부를 총괄에. `OVER` 면 Jetson 의 `config/real/goto_permit_fallback.yaml` 에서 `enabled: true` 를 `enabled: false` 로 바꾸고 콘솔을 다시 켠다(이동은 되고, 목표 앞에서 더 일찍 멈출 수 있다) |
-| 8 | 첫 지도 찍어 이동(goto) | 콘솔의 이동 카드. **첫 goto 는 뒤를 보는 사람 한 명, STOP 확인 뒤.** 후진할 때 뒤는 라이다가 못 본다 | 도착 또는 멈춘 이유와 남은 거리가 화면에 나온다 |
+| 8 | 첫 지도 찍어 이동(goto) | 콘솔의 이동 카드. **첫 goto 는 뒤를 보는 사람 한 명, STOP 확인 뒤.** 바로 뒤(+155°~−150°)는 12-21 방에서 자리에 따라 라이다 값이 거의 없었다 | 도착 또는 멈춘 이유와 남은 거리가 화면에 나온다 |
 
 **2 가 `jsync: refused` 로 멈추면** 이름이 나온 파일은 아직 커밋되지 않은 값이다. `JSYNC_OVERWRITE_CONFIG=1` 로 넘기지 말고 총괄에 보낸다.
 아래 설정 파일 넷은 넣었던 내용이 main 이력에 있어 동기가 막히지 않고, 코드 다섯은 대신하는 PR 이 main 에 있다. 모두 그대로 덮는다.

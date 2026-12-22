@@ -34,7 +34,7 @@ def test_the_checks_and_margins_over_arrays_are_the_ones_found_one_by_one():
         one, (poses, svals, pads) = p._checks(samples, arc, shape), p._checks_flat(samples, arc, shape)
         assert bits([c[0] for c in one]) == bits(poses) and bits([c[1] for c in one]) == bits(svals)
         assert bits([c[2] for c in one]) == bits(pads), k
-        for extra, ramp in ((0.0, None), (0.07, None), (0.07, 0.4)):
+        for extra, ramp in ((0.0, None), (0.07, None), (0.07, 0.4), (0.07, math.nan), (0.07, np.float32(0.2))):
             assert bits([p._margin(s, pad, extra, ramp) for _, s, pad in one]) == bits(
                 p._margins_flat(svals, pads, extra, ramp)), (k, extra, ramp)
 

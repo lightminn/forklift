@@ -6,7 +6,9 @@ docs/plans/2026-12-22-goto-permit-survey-fallback.md 6). Under a minute; no port
 
 The real bridge's permit (``tools/bridge_scan.ScanPermit``, the operating kernels) drives 0.13 m/s through a fixed
 synthetic room and is asked both ways every cycle, as when the last speed and the asked one differ. ``on``: the LiDAR
-where ``config/real/lidar.yaml`` puts it with the front half round in view, and the settings of ``config/real/goto_permit_fallback.yaml``, the memory of seen obstacles full.
+where ``config/real/lidar.yaml`` puts it with only the front half round given (the real one looks all round: more is
+left to the survey here than there), the settings of ``config/real/goto_permit_fallback.yaml``, the memory of seen
+obstacles full.
 ``off``: the fallback disabled and the whole surroundings seen, so its arcs are walked as far. Each line is the time of
 one cycle's STATE and scan step, substitution and answers together, begun every 20 ms as the loop does (without the rest
 between, a processor kept busy looks faster than it is), the layer refreshed by its own worker thread beside it.

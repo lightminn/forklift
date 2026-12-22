@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 import pytest
-from test_bridge_scan import REPO, World
+from test_bridge_scan import REPO, VEH, World
 from test_bridge_scan_degrade import DWorld
 
 from forklift_core.perception.obstacle_grid import UNKNOWN
@@ -272,17 +272,69 @@ def test_counts_lost_on_one_wheel_widen_the_margin_until_the_next_look():
     p.put_fix(fix(p))
     w.dstep(2, duty=(400, 400))  # the duty on before the wheels turn
     w.dstep(10, speed=0.08, duty=(400, 400))
-    assert p.lost_log[-1][1:] == (0.0, 0.0) and p.fallback_view()["off"] is None
+    assert max(p.lost_log[-1][1:]) < 0.002 and p.fallback_view()["off"] is None  # a jump to 0.08 m/s
+    base = p.lost_log[-1]
     before = p.fallback_view()["free"]
     w.frozen = {0}
     w.dstep(4, speed=0.08, duty=(400, 400))
     w.frozen = set()
     w.dstep(3, speed=0.08, duty=(400, 400))
-    left, right = (p.lost_log[-1][k] - p.lost_log[0][k] for k in (1, 2))
-    assert left == pytest.approx(4 * 0.02 * 0.08, rel=0.2) and right == 0.0 and not p.hold
+    left, back, right, _ = (b - a for a, b in zip(base[1:], p.lost_log[-1][1:], strict=True))
+    assert left == pytest.approx(4 * 0.02 * 0.08, rel=0.2) and right == back == 0.0 and not p.hold
     assert p.fallback_view()["free"] < before  # the far cells' margin passes the cap
     p.put_fix(fix(p, "L2"))  # the look has it in its match
     assert p.lost_log[-1] == p.lost_log[0]
+
+
+def test_counts_gone_on_both_wheels_from_the_start_are_told_by_the_speed_they_come_back_at():
+    """Codex impl r4 P1-1: both wheels' counts stood for the first 160 ms of a start in reverse while the truck gained
+    0.8 m/s2; 9.9 mm of it were taken for none. An ordinary start, its wheels resting as long, adds next to nothing."""
+    def start(gone):
+        w = goto_world(DWorld, advisory=False)
+        p = w.permit
+        p.put_fix(fix(p))
+        moved, v = 0.0, 0.0
+        for k in range(12):
+            w.frozen = {0, 1} if gone and k < 8 else set()
+            if gone or k >= 8:
+                v += 0.8 * 0.02
+                moved += v * 0.02 if gone and k < 8 else 0.0
+            w.dstep(1, speed=-v, duty=(-400, -400))
+        return p.lost_since_look(), moved
+    (lost, turn), moved = start(True)
+    assert lost >= moved > 0.01 and turn <= lost / VEH.track_m + 1e-9
+    assert start(False)[0][0] < 0.004
+
+
+def test_one_wheel_short_driving_on_and_the_other_backing_turn_the_frame_alike():
+    """Codex impl r4 P1-1: the longer wheel's alone gave half the heading error."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    for v, gone in ((0.08, {0}), (-0.08, {1})):
+        w.frozen = set()
+        w.dstep(5, speed=v, duty=(400, 400) if v > 0 else (-400, -400))
+        w.frozen = gone
+        w.dstep(6, speed=v, duty=(400, 400) if v > 0 else (-400, -400))
+        w.frozen = set()
+        w.dstep(3, speed=v, duty=(400, 400) if v > 0 else (-400, -400))
+    lost, turn = p.lost_since_look()
+    assert turn >= 2 * 6 * 0.02 * 0.08 / VEH.track_m * 0.9 and turn > 1.5 * lost / VEH.track_m
+
+
+def test_an_older_look_after_a_newer_one_is_not_taken():
+    """Codex impl r4 P2-3: what was lost between the two was no longer known."""
+    w = goto_world()
+    old = fix(w.permit)
+    w.permit.put_fix(old)
+    w.step(10)
+    new = fix(w.permit, "L2")
+    w.permit.put_fix(new)
+    w.permit.put_fix({**old})
+    assert w.permit.fb_corr is new and w.permit.fallback_view()["off"] == "look_refused"
+    assert w.ask(-1) == (0.0, "unknown")
+    w.permit.put_fix(fix(w.permit, "L3"))
+    assert w.ask(-1)[0] > 0.0
 
 
 def test_the_lost_distance_adds_to_the_position_and_the_heading_error():

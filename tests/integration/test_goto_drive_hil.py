@@ -57,10 +57,13 @@ BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), 
 # (PR (a)) makes pass
 GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
-# the real truck's LiDAR: its place by config/real/lidar.yaml, and the front half round only -- the mast hides the rest,
-# so nothing beside or behind the truck past it is ever seen (a full round from the bridge tests' stand-in mount until
-# 2026-12-22: the fallback was then tried on less than the truck needs)
+# the real truck's LiDAR, its place by config/real/lidar.yaml. It looks all round (yaw_deg 180 there is how it is
+# mounted, no limit of its view). "measured": the directions it returned little from in the 2026-12-21 practice survey
+# (2462 scans, truck frame, 5 deg bins: straight behind 0-13 % of the beams in most, front left 22-65 %; the lead's
+# limits joined with the bins' own) give nothing at all, so the cells there stay unknown. They are places with
+# no return, not the truck hiding them: they move as the truck does; only -165..-160 deg stayed empty at every place
 MOUNT = (*yaml.safe_load((REPO / "config" / "real" / "lidar.yaml").read_text())["mount"]["xyz"], 0.0)
+UNSEEN_DEG = {"round": (), "measured": ((155.0, 180.0), (-180.0, -150.0), (30.0, 65.0))}
 ZONE = [-4.0, 6.0, -4.0, 4.0]  # x0, x1, y0, y1
 
 
@@ -159,8 +162,9 @@ class Truth:
 class TruthFeed:
     """The scan permit's feed: a scan every 100 ms cast from the true pose against the room."""
 
-    def __init__(self, truth: Truth) -> None:
+    def __init__(self, truth: Truth, view: str = "round") -> None:
         self.truth, self.permit, self.last, self.k = truth, None, None, 0
+        self.unseen = [(math.radians(a), math.radians(b)) for a, b in UNSEEN_DEG[view]]
 
     def poll(self):
         now = time.monotonic_ns()
@@ -168,14 +172,16 @@ class TruthFeed:
             return []
         self.last = now
         angles, ranges = bscan_t.cast(self.truth.now(), MOUNT, boxes())
-        ranges = np.where(np.abs(angles) <= math.pi / 2, ranges, np.nan)
+        for lo, hi in self.unseen:
+            ranges = np.where((angles >= lo) & (angles <= hi), np.nan, ranges)
         self.k += 1
         return [bscan_t.scan(self.k, now, ranges, angles)]
 
 
-def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False) -> dict:  # noqa: F811
-    """One run. ``real``: the survey fallback on the real truck's look bounds. ``browser``: the demo (PR-F) -- the console page itself is served (console/web) with the drive map
-    shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
+def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,
+             view: str = "round") -> dict:  # noqa: F811
+    """One run. ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
+    demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
     (or ``browser/stop`` appears)."""
     import teleop_media
@@ -198,7 +204,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     link = sl.load()
     axis = base / "axis.log"
     truth = Truth(axis, 0.66)
-    feed = TruthFeed(truth)
+    feed = TruthFeed(truth, view)
     # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
     # change a policy that is really there
     # the layer as the synthetic HIL runs it (config/real/obstacle_layer_real.yaml's own note): a cell wholly inside
@@ -409,11 +415,12 @@ def _moved_after_release(a: dict) -> float:
     return out
 
 
+@pytest.mark.parametrize("view", ["round", "measured"])
 @pytest.mark.parametrize("goal, real", [pytest.param(GOAL_OPEN, False, id="open"),
                                         pytest.param(GOAL_TURNED, False, id="turned"),
                                         pytest.param(GOAL_TURNED, True, id="turned-real-bounds")])
-def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal, real):  # noqa: F811
-    a = _attempt(run, tmp_path / "attempt", goal, real=real)
+def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, goal, real, view):  # noqa: F811
+    a = _attempt(run, tmp_path / "attempt", goal, real=real, view=view)
     print(json.dumps({"timing": a["timing"], "mcu_stops": a["mcu_stops"]}))
     page, client = a["page"], a["client"]
     goals = (client.get("goto") or {}).get("goals") or []
