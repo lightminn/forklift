@@ -124,7 +124,8 @@ def test_the_loaded_truck_drives_to_the_drop_place_on_the_loaded_outline(run, tm
     assert goal["outline"] == pytest.approx([1.40, 0.17, 0.36], abs=0.005) and goal["avoid"] == []
     x, y, yaw = a["truth"]
     assert math.hypot(x - (4.0 - 1.015), y) < 0.25 and abs(yaw) < math.radians(15)
-    said = [json.loads(line) for f in (base / "logs").glob("*_pallet_put_*.jsonl") for line in f.read_text().splitlines() if '"place"' in line]
+    said = [e for f in (base / "logs").glob("*_pallet_put_*.jsonl") for line in f.read_text().splitlines()
+            if (e := json.loads(line)).get("e") == "place"]
     assert len(said) == 1 and said[0]["by"] == "arrived"  # where the client believes it stands, near the truth
     assert math.dist(said[0]["face"][:2], (x + 1.015 * math.cos(yaw), y + 1.015 * math.sin(yaw))) < 0.15
     assert _touched(a["truth_path"]) is None
