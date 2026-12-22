@@ -13,6 +13,8 @@ What a record shows, read off the truck's own (2026-12-21 and -22, ``tests/fixtu
 - a lost command: the board leaves ARMED under COMMAND_TIMEOUT, its STATEs going on or missing meanwhile. A silence it
   came back from without that flag is one only with the link's own ``disconnected``, or the person's word
   (``usb_pulled``): a gap in the record looks the same. One the link lost and the board stayed ARMED through failed.
+  With a STOP pressed in that arming before the link was seen lost, only the flag tells (the board keeps it until the
+  next ARM, ``drive.c`` ARM_CLEARS): without it the STOP's DISARM ended the arming.
 - a power cut: the record ends without its footer while the truck rolls (it is on disk to its last fraction of a second,
   ``RecordWriter`` ``sync_every_s``) and the board starts anew after it. Its counts went with the power, so a person says
   that the wheels stood (``power_cut_stopped``). The new start's ``reset_cause`` is shown, not judged: POWER after a real
@@ -34,7 +36,7 @@ from pathlib import Path
 
 from forklift_core.mcu_link.messages import wheel_count_delta
 
-SCHEMA = "attended_stop_check/4"  # a change of the judgement is a new one: an earlier pass is not taken over
+SCHEMA = "attended_stop_check/5"  # a change of the judgement is a new one: an earlier pass is not taken over
 KINDS = ("console_stop", "command_loss", "power_cut")
 DRIVING_MPS = 0.05  # slower than this a stop shows nothing
 LIMIT_M = 0.10  # the floor stops' own limit (order sheet 1.5), at the check's speed; above 0.2 m/s the stop model's
@@ -94,7 +96,7 @@ class _Record:
             elif kind is None and "now_ns" in r:  # one cycle of the bridge
                 if r.get("mode") == "STOPPED" and mode != "STOPPED" and r.get("stop") is None \
                         and str(r.get("stopped_by")).startswith("stop:"):
-                    self.stops.append((len(self.states), abs(target or 0.0) > 0.0))
+                    self.stops.append((len(self.states), abs(target or 0.0) > 0.0, len(self.states) not in self.lost))
                 mode, target = r.get("mode"), r.get("target_mps")
                 if "disconnected" in (r.get("link_events") or ()):
                     self.lost.append(len(self.states))
@@ -106,7 +108,7 @@ class _Record:
         """``other`` goes on where this one ended: the console turned its record over, or was started again."""
         n = len(self.states)
         self.states += other.states
-        self.stops += [(n + i, held) for i, held in other.stops]
+        self.stops += [(n + i, held, linked) for i, held, linked in other.stops]
         self.lost += [n + i for i in other.lost]
         self.commands += [(n + i, ns) for i, ns in other.commands]
         self.ended = other.ended
@@ -220,11 +222,19 @@ def _board_gave_up(s, i: int) -> bool:
                               or s[k].ns - s[k - 1].ns > GAP_NS)
 
 
+def _stop_sent(rec: _Record, i: int) -> bool:
+    """Whether a STOP was pressed in the arming the silence before ``i`` began in, with the link not yet seen lost: its
+    DISARM may have reached the board, which then says so only in the first STATE after."""
+    s, a = rec.states, rec.states[i - 1]
+    return any(linked and 0 < k <= i and (s[k - 1].boot, s[k - 1].arm) == (a.boot, a.arm)
+               for k, _held, linked in rec.stops)
+
+
 def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped: bool) -> tuple:
     """``(events, silences nothing explains, stops that show nothing and why)`` of one record."""
     s = rec.states
     out, idle = [], []
-    for i, held in rec.stops:
+    for i, held, _linked in rec.stops:
         if 0 < i < len(s) and _driving(s[i - 1]):
             why = "released" if not held else "board_gave_up" if _board_gave_up(s, i) else None
             if why is None:
@@ -243,7 +253,9 @@ def _record_events(rec: _Record, stop_model, usb_pulled: bool, power_cut_stopped
             by = "command_timeout" if "COMMAND_TIMEOUT" in b.faults and "COMMAND_TIMEOUT" not in a.faults else (
                 None if not silent or b.mode == "ARMED" else
                 "usb_lost" if i in rec.lost else "said" if usb_pulled else None)
-            if by is not None:
+            if by in ("usb_lost", "said") and _stop_sent(rec, i):
+                idle.append({"kind": "command_loss", "why": "stop_pressed", "wall": rec.wall(a.ns)})
+            elif by is not None:
                 out.append(_after("command_loss", rec, i, stop_model, by=by, **_since_command(rec, i)))
             elif silent and i in rec.lost and b.mode == "ARMED":
                 out.append(_event("command_loss", rec, a, stop_model, by="usb_lost", distance_m=round(rec.distance(a, b), 4),
