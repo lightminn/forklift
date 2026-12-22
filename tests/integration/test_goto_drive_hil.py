@@ -46,6 +46,8 @@ from test_teleop_bridge import (  # noqa: E402,F401,F811 -- the end-to-end harne
 sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
 import drive_map_fixture as fx  # noqa: E402
 
+from forklift_core.survey.standing_match import compose  # noqa: E402
+
 TOKEN = "hil-goto-token-0123456789abcdef"  # this test's own; the bridge makes a random one
 RES = 0.05
 # blocks beside the way and about the room (rear-axle frame of the start): the room alone is a box
@@ -55,6 +57,7 @@ BLOCKS = [(2.0, 2.6, 1.6, 2.4), (4.6, 5.0, -3.6, -2.8), (-2.5, -1.9, 2.5, 3.3), 
 # which the strict permit's survey-map fallback (PR (a)) opens
 GOAL_OPEN = (3.0, 0.0)
 GOAL_TURNED = (3.6, -1.2)
+GOAL_FAR = (5.0, 2.7)  # the longest way in the room
 # the steering drive's dry friction as the MCU model's --steer-friction takes it (duty: up / down, x while rolling), from
 # the 2026-12-21 truck's standing moves (docs/validation/2026-12-22-steer-short/standing_moves.csv: how far short of its
 # command the motor stood, x kp 5): the median and the worst each way. Rolling, most of that day's steady stretches
@@ -114,8 +117,12 @@ def write_bundle(folder: Path) -> str:
 class Truth:
     """The model's axis log (a plain file it appends to) integrated on the MCU clock, the wheel's own angle."""
 
-    def __init__(self, path: Path, wheelbase_m: float) -> None:
+    def __init__(self, path: Path, wheelbase_m: float, wheel_err: tuple = (1.0, 0.0)) -> None:
+        """``wheel_err`` (scale, 1/m): what the wheels say of the way is out by this much of its length, and of its
+        curvature: the truck really goes so much further, and turns so much more a metre, than they say."""
         from forklift_core.plant.real_vehicle import load_real_vehicle
+
+        self.err = wheel_err
 
         self.path, self.base = path, float(wheelbase_m)
         self.r = load_real_vehicle(tb.VEHICLE_YAML).wheel_radius_m
@@ -146,7 +153,8 @@ class Truth:
                     t_us, wl, wr, wheel = int(f_[0]), float(f_[5]), float(f_[6]), float(f_[9])
                     v = (wl * self.r[0] + wr * self.r[1]) / 2
                     if self.last is not None:
-                        self.pose = advance_arc(*self.pose, v * (t_us - self.last) * 1e-6, math.tan(wheel) / self.base)
+                        self.pose = advance_arc(*self.pose, self.err[0] * v * (t_us - self.last) * 1e-6,
+                                                math.tan(wheel) / self.base + self.err[1])
                     self.last = t_us
                     self.rows += 1
                     self.times.append(int(f_[7]) / 1e9)  # the tick's own CLOCK_MONOTONIC (Codex impl r2 P2-4)
@@ -156,6 +164,11 @@ class Truth:
     def now(self):
         with self.lock:
             return self.pose
+
+    def carry(self, by: tuple) -> None:
+        """The truck lifted and put down ``by`` from where it stood: no wheel turned."""
+        with self.lock:
+            self.pose = compose(self.pose, by)
 
     def track(self) -> list:
         """(host monotonic s, true pose) of every tick."""
@@ -205,8 +218,9 @@ class TruthFeed:
 
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
              view: str = "round", friction: str | None = None, swept: bool = False,
-             yaw: float | None = None) -> dict:
-    """One run. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
+             yaw: float | None = None, wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None) -> dict:
+    """One run. ``wheel_err``: ``Truth``'s. ``carried``: once the client knows where the truck is it is put down so far
+    from there, before the page clicks. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
     (or ``browser/stop`` appears)."""
@@ -229,7 +243,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                                             base)))
     link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
-    truth = Truth(axis, 0.66)
+    truth = Truth(axis, 0.66, wheel_err)
     feed = TruthFeed(truth, view, swept)
     # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
     # change a policy that is really there
@@ -357,6 +371,12 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                 time.sleep(0.1)
             page_path.write_text(json.dumps({"browser": True}))
         else:
+            if carried is not None:
+                end = time.monotonic() + 240.0
+                while (goto.localize or {}).get("status") != "accepted" and time.monotonic() < end:
+                    time.sleep(0.1)
+                time.sleep(1.0)
+                truth.carry(carried)
             page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
                                      str(page_path), str(goal[0]), str(goal[1]), "none" if yaw is None else str(yaw)],
                                     env={k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
@@ -643,6 +663,54 @@ def test_a_way_the_permit_held_is_left_out_of_the_next_plan(run, tmp_path, monke
     # it was held ahead, and the next leg began the other way: without either this run said nothing of the change
     assert legs[0]["blocked_way"] and legs[0]["blocked_way"][3] == 1 and legs[1]["gear"] == -1, why
 
+
+def _inverse(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (-c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2])
+
+
+def _arrived_by_the_truth(a: dict, tmp_path) -> dict:
+    """What every drive must have done, its place lost sight of or not; the client's own record of it."""
+    got = a["client"].get("goto") or {}
+    goals, looks, live = got.get("goals") or [], got.get("looks") or [], got.get("live") or []
+    slim = [{k: v for k, v in q.items() if k != "scans_mm"} for q in looks]
+    (tmp_path / "why.json").write_text(json.dumps({
+        "page": a["page"], "goals": goals, "looks": slim, "live": live, "warnings": got.get("warnings"), "events": a["goto_events"],
+        "mcu": a["mcu_stops"], "timing": a["timing"], "truth": a["truth"], "client_out": str(a["client_out"])}, default=str))
+    said = [(q["where"], q["status"], q.get("reason"), q.get("seed"), q.get("pose")) for q in slim]
+    print(json.dumps({"looks": said, "live": [q["taken"] for q in live], "truth": a["truth"], "timing": a["timing"],
+                      "ends": [(g["end"], g["reason"], [leg["end"] for leg in g["legs"]]) for g in goals]}))
+    assert not [rec["stop"] for rec in a["r"].recs if rec.get("stop") == "loop_slow"], a["timing"]
+    assert not a["mcu_stops"], (a["mcu_stops"], a["timing"])
+    assert goals and goals[-1]["end"] == "arrived", (said, a["page"].get("view"))
+    assert _touched(a["truth_path"]) is None, _touched(a["truth_path"])
+    x, y, _ = a["truth"]
+    target = goals[-1]["target"]
+    assert math.hypot(x - target[0], y - target[1]) <= 0.15, (a["truth"], target)
+    for q in live:
+        if q["taken"] == "yes":
+            t = a["truth_at"](q["stamp_s"])
+            assert math.dist(q["rear"][:2], t[:2]) <= 0.05 and abs(math.remainder(q["rear"][2] - t[2], math.tau)) <= math.radians(1.0), (q, t)
+    return got
+
+
+@pytest.mark.parametrize("turned_more", [0.035, -0.035])
+def test_wheels_that_say_another_way_do_not_lose_the_truck(run, tmp_path, turned_more):  # noqa: F811
+    """2026-12-22 on the truck: after 8.2 m the wheels' place was 0.55 m and 9.3 deg off, every match on the way within
+    0.1 m of the walls was thrown away for being that far from it, and the goal ended lost."""
+    a = _attempt(run, tmp_path / "attempt", GOAL_FAR, wheel_err=(1.03, turned_more))
+    got = _arrived_by_the_truth(a, tmp_path)
+    ok = [q for q in got["looks"] if q["status"] == "accepted"]
+    wheels = compose(compose(ok[0]["pose"], _inverse(ok[0]["wheel"][:3])), ok[-1]["wheel"][:3])
+    off, turn = math.dist(wheels[:2], a["truth"][:2]), abs(math.remainder(wheels[2] - a["truth"][2], math.tau))
+    print(json.dumps({"wheels_off_m": round(off, 3), "wheels_off_deg": round(math.degrees(turn), 2)}))
+    assert off >= 0.55 and turn >= math.radians(9.3), (off, math.degrees(turn))  # the case was as bad as the truck's
+
+
+def test_a_truck_put_down_elsewhere_finds_itself_and_drives(run, tmp_path):  # noqa: F811
+    """2026-12-22: the truck moved by hand, its place was looked for only where it had been."""
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, carried=(-1.6, -1.4, 0.9))
+    _arrived_by_the_truth(a, tmp_path)
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
