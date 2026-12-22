@@ -72,3 +72,21 @@ def test_the_goto_waits_a_second_at_a_gear_change(monkeypatch):
     monkeypatch.setattr(st.TourDriver, "__init__", init)
     assert _go(c, 0.5)["end"] == "arrived"
     assert asked and all(k["cusp_release_s"] == gd.CUSP_RELEASE_S == 1.0 for k in asked)
+
+
+def test_after_a_release_the_next_leg_waits_for_its_steering():
+    """Released early is not driven off early: the truck stands until the wheels are where the way back asks them."""
+    driver = st.TourDriver(*path(2.0, -2.0), waypoints=None, cusp_release_s=1.0)
+    _, names, _ = stand_short(driver, 2.0, 0.12, 6.0)
+    assert names == ["cusp_released"]
+    seq, t = 1000, driver.last_state_wall
+    for _ in range(30):  # 3 s, the wheels still straight
+        seq, t = seq + 1, t + 0.1
+        (speed, turn), end = driver.step(t, state(seq, 2.0, 0.12))
+        assert speed == 0.0 and end is None
+    asked = driver.last_cmd.curvature_inv_m
+    assert abs(asked) > driver.steer_tolerance and turn != 0.0
+    for _ in range(3):
+        seq, t = seq + 1, t + 0.1
+        (speed, _), end = driver.step(t, state(seq, 2.0, 0.12, k=asked))
+    assert speed < 0.0 and end is None
