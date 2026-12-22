@@ -703,6 +703,19 @@ def test_a_one_cell_pillar_is_found_at_any_turn_between_the_grids():
             assert got.any(), (deg, dx)
 
 
+def test_a_wall_just_ahead_of_the_tips_holds_in_the_cell_they_reach_into():
+    """Codex truck r2 P1-2: the tips at 1.301, a one-cell map wall from 1.305 on."""
+    w = shown_world(override=lambda a, r: np.full_like(np.asarray(r, float), np.nan))
+    snap, fp = w.permit.snapshot, w.permit.layer.footprints(False)[0]
+    for res in (0.05, 0.02):
+        n = int(round(16.0 / res))
+        data = np.zeros((n, n), dtype=np.int8)
+        data[n // 2 + int(round(0.15 / res)), n // 2 + int(round(1.30 / res))] = 100
+        dmap = DriveMap(data, (-7.995, -8.0, 0.0), res, (-7.5, 7.5, -7.5, 7.5))
+        for x in (0.009, 0.011):
+            assert pf.map_walls(snap, (x, 0.0, 0.0), fp, dmap, (0.0, 0.0, 0.0)).any(), (res, x)
+
+
 def test_both_wheels_breaking_loose_together_keep_a_gotos_fix():
     """goto_run5 and 6, 2026-12-22: friction holds the truck under a growing duty, then both wheels jump to 0.1 m/s
     within a STATE or two. That is a start, not counts gone: the survey's walls go on holding."""

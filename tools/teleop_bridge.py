@@ -650,6 +650,8 @@ class Bridge:
         if strict != self.goto_strict:
             self.goto_strict = strict
             self.core.strict = strict
+            if getattr(self.core, "mt", None) is not None:
+                self.core.mt.goto = strict
             self.core.limit_mps = min(self.overspeed_mps, self.strict_overspeed_mps) if strict else self.overspeed_mps
             lim = self.strict_limits if strict else self.limits
             self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)

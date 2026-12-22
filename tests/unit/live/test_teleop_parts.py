@@ -87,13 +87,13 @@ def test_not_installed_and_off_wheels_are_missing_even_when_counts_wobble():
     assert tr2.status(0).reason == "off" and not tr2.measured()
 
 
-def test_a_still_wheel_under_duty_is_unconfirmed_after_a_second_and_a_half():
-    """(a): |duty| >= 0.05 with the counts unchanged for 1.5 s; not before."""
+def test_a_still_wheel_under_duty_is_unconfirmed_after_half_a_second():
+    """(a): |duty| >= 0.05 with the counts unchanged for 0.5 s; not before."""
     tr = MtTracker(PartsConfig())
     c = observed(tr)
-    cl, cr = drive(tr, 30, 1520, 0, 0, 600, 0, c=c)  # only L driven; duty since 30 ms, 1.49 s
+    cl, cr = drive(tr, 30, 520, 0, 0, 600, 0, c=c)  # only L driven; duty since 30 ms, 0.49 s
     assert tr.status(0).state == "ok"
-    tr.on_state(state(1540, cl, cr, 600, 0))
+    tr.on_state(state(540, cl, cr, 600, 0))
     assert tr.status(0).state == "unconfirmed" and tr.status(0).reason == "still_under_duty"
     assert tr.status(1).state == "ok" and not tr.measured()
 
@@ -143,10 +143,10 @@ def test_the_other_wheel_moving_under_opposite_duty_is_not_b():
 
 
 def test_both_still_under_duty_is_c():
-    """(c): both duties nonzero, both counts unchanged for 1.5 s (small duty: (a) does not apply)."""
+    """(c): both duties nonzero, both counts unchanged for 0.5 s (small duty: (a) does not apply)."""
     tr = MtTracker(PartsConfig())
     c = observed(tr)
-    drive(tr, 30, 1540, 0, 0, 400, 400, c=c)
+    drive(tr, 30, 540, 0, 0, 400, 400, c=c)
     assert [tr.status(w).reason for w in (0, 1)] == ["both_still", "both_still"]
     assert not tr.measured()
 
@@ -164,11 +164,11 @@ def test_unconfirmed_is_released_when_the_count_moves_again():
 def test_unconfirmed_is_released_after_t_coast_of_zero_duty_not_at_once():
     tr = MtTracker(PartsConfig())
     c = observed(tr)
-    cl, cr = drive(tr, 30, 1540, 0, 0, 400, 400, c=c)
+    cl, cr = drive(tr, 30, 540, 0, 0, 400, 400, c=c)
     assert tr.status(0).state == "unconfirmed"
-    drive(tr, 1550, 2540, 0, 0, 0, 0, c=(cl, cr))  # 0.99 s of zero duty
+    drive(tr, 550, 1540, 0, 0, 0, 0, c=(cl, cr))  # 0.99 s of zero duty
     assert tr.status(0).state == "unconfirmed"
-    tr.on_state(state(2560, cl, cr))  # 1.01 s
+    tr.on_state(state(1560, cl, cr))  # 1.01 s
     assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
 
 
@@ -380,3 +380,13 @@ def test_a_repeated_or_older_state_is_ignored():
     tr.on_state(state(530, cl, cr, 800, 800))  # the same STATE again
     tr.on_state(state(520, cl - 30, cr + 30, 800, 800))  # an older one
     assert tr.view() == before
+
+
+def test_a_goto_waits_longer_on_friction_than_a_person():
+    """goto_run5, 2026-12-22: both wheels stood 0.5 s at a small duty 0.6 m short of the goal and ended the drive."""
+    tr = MtTracker(PartsConfig())
+    tr.goto = True
+    c = drive(tr, 30, 1520, 0, 0, 400, 400, c=observed(tr))
+    assert tr.measured()
+    drive(tr, 1530, 1560, 0, 0, 400, 400, c=c)
+    assert [tr.status(w).reason for w in (0, 1)] == ["both_still", "both_still"]
