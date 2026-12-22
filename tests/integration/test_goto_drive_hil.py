@@ -409,7 +409,7 @@ def _touched(path) -> tuple | None:
         lon, lat = dx * c[:, None] + dy * s[:, None], -dx * s[:, None] + dy * c[:, None]
         hit = np.ones(len(p), dtype=bool)
         for q, lo, hi in ((px, x0, x1), (py, y0, y1), (lon, BODY[0], BODY[1]), (lat, BODY[2], BODY[3])):
-            hit &= (q.max(axis=1) > lo) & (q.min(axis=1) < hi)
+            hit &= (q.max(axis=1) >= lo) & (q.min(axis=1) <= hi)  # an edge met is a touch
         if hit.any():
             return tuple(p[int(np.argmax(hit))]), (x0, x1, y0, y1)
     return None

@@ -6,8 +6,12 @@ half second, may the truck start forward or backward, straight or turned?
     python tools/hwday/goto_start_replay.py <practice_map/raw> [--out rows.json]
 
 A standing truck may start one way only when the other way allows the encoders' speed error too (the bridge's direction
-rule), so both are asked. Limits: the look is taken as exact and new at every moment (path 0); the steering is asked at
-three places, not swept. ``--save-stands`` keeps the last seconds of every stand (the fixture of
+rule), so both are asked; the error is that moment's own STATEs', as old as the bridge's budget lets one be. The
+odometry and the arcs go through the loose steering link and the map's zone is the survey's own, as in a goto session.
+Limits: the look is taken as exact and new at every moment (path 0); the steering is asked at three places, not swept;
+the survey kept the scans' first-beam times, and they are given as the driver's call times, the oldest they can be;
+the duties are 0, as a goto stands -- the survey's driver held a duty on a standing truck, and the bridge drops the
+scans under one -- so the wheels' count checks are not what this shows. ``--save-stands`` keeps the last seconds of every stand (the fixture of
 tests/unit/tools/test_goto_start_replay.py). Nothing is sent to a truck."""
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ from hwday.scan_permit_check import standing  # noqa: E402
 from teleop_site_map import rear_offset_from  # noqa: E402
 
 from forklift_core.live import real_teleop as rt  # noqa: E402
+from forklift_core.mcu_link.messages import FaultFlag  # noqa: E402
+from forklift_core.plant import steer_link  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
 from forklift_core.safety.teleop_drive import TeleopLimits, bundle  # noqa: E402
@@ -45,9 +51,10 @@ EVERY_S, WARM_S = 0.5, 3.0  # one question this often, the first after the grid 
 STAND_M = 0.01  # moved less than this in the last second: standing
 STAND_APART_M = 0.02  # driven this far between two standing moments: another stand
 BASE_TO_REAR_M = -rear_offset_from(REPO / "config" / "real" / "vehicle.yaml")  # a survey node's base to the rear axle
-STEERS = {"straight": (0.0, 0.0), "right": (-0.45, -0.20), "left": (0.20, 0.45)}  # curvature ends, 1/m
-STATE_FIELDS = ("mcu_time_us", "boot_id", "wheel_count_left", "wheel_count_right", "wheel_rate_left_rad_s",
-                "wheel_rate_right_rad_s", "steering_rad")
+STEERS = {"straight": None, "right": -0.25, "left": 0.25}  # the curvature asked for, 1/m (None: the steering as it is)
+STATE_FIELDS = ("mcu_time_us", "boot_id", "fault_flags", "wheel_count_left", "wheel_count_right",
+                "wheel_rate_left_rad_s", "wheel_rate_right_rad_s", "steering_rad")
+STATE_AGE_S = 0.02  # a STATE's wait in the bridge at most: one cycle
 
 
 class _Feed:
@@ -69,28 +76,34 @@ def load_survey(raw: Path):
                 ev.append((int(d["host_recv_ns"]), base64.b64decode(d["frame"])))
             elif '"t": "state"' in line:
                 d = json.loads(line)
+                d["fault_flags"] = sum(int(FaultFlag[name]) for name in d["fault_flags"])
                 ev.append((int(d["host_ns"]), {k: d[k] for k in STATE_FIELDS}))
     ev.sort(key=lambda e: e[0])
     with np.load(raw / "map.npz") as z:
         data, o, res = z["data"], z["origin"], float(z["resolution_m"])
-    h, w = data.shape
-    dmap = DriveMap(data, tuple(float(v) for v in o), res, (o[0], o[0] + w * res, o[1], o[1] + h * res))
+    reports = sorted(raw.glob("site_survey_*.json"))
+    if not reports:
+        raise SystemExit(f"goto_start_replay: no site_survey_*.json in {raw}: the map's zone is not known")
+    zone = tuple(float(v) for v in json.loads(reports[-1].read_text(encoding="utf-8"))["zone"])
+    dmap = DriveMap(data, tuple(float(v) for v in o), res, zone)
     with open(raw / "nodes.csv", encoding="utf-8") as f:
         nodes = [tuple(float(r[k]) for k in ("stamp_s", "x", "y", "yaw")) for r in csv.DictReader(f)]
     return ev, dmap, nodes
 
 
-def speed_error_mps(vehicle) -> float:
-    """What a standing truck's encoders cannot tell from motion: two equal STATEs 20 ms apart, 20 ms old."""
-    p = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", vehicle)
-    st = _state(dict(mcu_time_us=1_000_000, boot_id=1, wheel_count_left=0, wheel_count_right=0,
-                     wheel_rate_left_rad_s=0.0, wheel_rate_right_rad_s=0.0, steering_rad=0.0))
-    two = [Sample(0, st), Sample(20_000_000, dataclasses.replace(st, mcu_time_us=1_020_000))]
-    return rt.encoder_speed(two, 40_000_000, p, lambda q: True, 0.0).speed.bound_mps
-
-
 def _state(d):
     return dataclasses.replace(standing(int(d["mcu_time_us"])), **d)
+
+
+def arcs_at(q: float, kappa: float | None, link, vehicle) -> list[float]:
+    """The curvatures the bridge asks at the measured motor angle ``q``, or once the steering stands at the angle for
+    ``kappa``: the arc bundle, widened by the link's band there (real_teleop ``_link_arcs``)."""
+    base = vehicle.steering.wheelbase_m
+    if kappa is not None:
+        q = steer_link.inverse(link.up if kappa > 0 else link.down, math.atan(kappa * base))
+    k = math.tan(steer_link.middle(link, q)) / base
+    ks = [*bundle(k, k, TeleopLimits().curvature_margin_inv_m), *steer_link.wheel_curvature_band(link, q, base)]
+    return bundle(min(ks), max(ks))
 
 
 def replay(events, dmap, nodes, *, band_m: float | None = None, fallback: bool = True, warm_s: float = WARM_S,
@@ -99,24 +112,27 @@ def replay(events, dmap, nodes, *, band_m: float | None = None, fallback: bool =
     reverse)} m/s, ``blocked`` the first cell in the way of each."""
     vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     feed, judge = _Feed(), scan_feed.ScanFeed()
+    link, speed = steer_link.load(), rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", vehicle)
     p = bs.ScanPermit(feed, mount=(0.21, 0.0, 1.05, math.pi), config_path=layer_config or REPO / "config/real/obstacle_layer_real.yaml",
-                      vehicle=vehicle, v_max_mps=rt.vehicle_max_axle_mps(vehicle), worker=bs.InlineLayer())
+                      vehicle=vehicle, v_max_mps=rt.vehicle_max_axle_mps(vehicle), worker=bs.InlineLayer(),
+                      degrade=True, advisory_only=True)  # the console's session; the goto's strict switch below
+    p.set_link(link, vehicle.steering.wheelbase_m)
     cfg = pf.load_config(REPO / "config" / "real" / "goto_permit_fallback.yaml", real=True)
     if band_m is not None:
         cfg = dataclasses.replace(cfg, band_m=float(band_m))
     if fallback:
         p.set_fallback(cfg, dmap)
-    rows, wheels, next_ns, strict = [], [], None, False
+    rows, wheels, samples, next_ns, strict = [], [], [], None, False
     for ns, item in events:
         if isinstance(item, bytes):
             scan, _ = judge.judge(item, ns)
-            if scan is not None:  # as the driver's raw topic: stamped when the driver took it, 85 ms after the sweep began
+            if scan is not None:
                 meta = {k: v for k, v in scan.meta.items()
                         if k not in ("stamp_kind", "first_beam_mono_ns", "last_beam_mono_ns")}
-                feed.q.append(dataclasses.replace(scan, meta=meta, stamp_mono_ns=int(scan.stamp_mono_ns + 85_000_000),
-                                                  stamp_to_recv_ns=max(0, int(scan.stamp_to_recv_ns) - 85_000_000)))
+                feed.q.append(dataclasses.replace(scan, meta=meta))
             continue
-        p.on_state(Sample(ns, _state(item)), delay_s=0.0)
+        samples = [*samples[-8:], Sample(ns, _state(item))]
+        p.on_state(samples[-1], delay_s=p.state_delay_s)
         w = p.wheel_pose.view()
         if w:
             wheels.append((ns / 1e9, w["x_m"], w["y_m"], w["yaw_rad"]))
@@ -138,23 +154,33 @@ def replay(events, dmap, nodes, *, band_m: float | None = None, fallback: bool =
                    "driven_m": w["driven_m"], "stamp_s": w["stamp_s"], "ambiguous": False})
         back = a[int(np.searchsorted(a[:, 0], a[-1, 0] - 1.0))]
         row = {"t_s": ns / 1e9, "pose": [float(v) for v in pf.compose(corr, tuple(a[-1, 1:]))], "driven_m": w["driven_m"],
-               "standing": bool(np.hypot(*(a[-1, 1:3] - back[1:3])) < STAND_M), "limits": {}, "blocked": {},
-               "off": (p.fallback_view() or {}).get("off")}
-        for name, ends in STEERS.items():
-            arcs = bundle(*ends, TeleopLimits().curvature_margin_inv_m)
+               "standing": bool(np.hypot(*(a[-1, 1:3] - back[1:3])) < STAND_M), "limits": {}, "why": {}, "blocked": {},
+               "off": (p.fallback_view() or {}).get("off"), "in_zone": _in_zone(dmap.zone, corr, a[-1, 1:])}
+        got_speed = rt.encoder_speed(samples, ns + int(STATE_AGE_S * 1e9), speed, lambda q: True, p.state_delay_s)
+        row["error_mps"] = round(got_speed.speed.bound_mps, 4) if got_speed.speed.valid else None
+        for name, kappa in STEERS.items():
+            arcs = arcs_at(float(item["steering_rad"]), kappa, link, vehicle)
             got = {}
             for d in (1, -1):
-                got[d] = float(p(arcs, d, 0.13)[0])
+                got[d], why = p(arcs, d, 0.13)
+                row["why"][f"{name}{d:+d}"] = why
                 cells = (p.answers[d][2] or {}).get("cells_xy_m")
                 if cells:
                     row["blocked"][f"{name}{d:+d}"] = [round(v, 3) for v in pf.compose(
                         pf.invert(tuple(p.pose)), (*cells[0], 0.0))[:2]]
-            row["limits"][name] = (round(got[1], 3), round(got[-1], 3))
+            row["limits"][name] = (round(float(got[1]), 3), round(float(got[-1]), 3))
         rows.append(row)
     return rows
 
 
-def may_start(limits, direction: int, error_mps: float) -> bool:
+def _in_zone(zone, corr, wheel) -> bool:
+    x, y, _ = pf.compose(corr, tuple(wheel))
+    return bool(zone[0] <= x <= zone[1] and zone[2] <= y <= zone[3])
+
+
+def may_start(limits, direction: int, error_mps: float | None) -> bool:
+    if error_mps is None:
+        return False
     ahead, other = (limits[0], limits[1]) if direction > 0 else (limits[1], limits[0])
     return ahead >= START_MPS and other >= error_mps
 
@@ -171,17 +197,25 @@ def stands_of(rows) -> list[list[dict]]:
     return [s for s in out if len(s) > 1]
 
 
-def summary(rows, error_mps: float) -> dict:
+def summary(rows) -> dict:
+    """``error_mps`` of a moving moment holds its own speed: a start asks a standing truck, so the standing moments'
+    median is used there. ``stands_with_a_start``: some steering and direction starts at every moment of the stand."""
     stands, moving = stands_of(rows), [r for r in rows if not r["standing"]]
+    rest = [r["error_mps"] for r in rows if r["standing"] and r["error_mps"] is not None]
+    rest = float(np.median(rest)) if rest else None
+
+    def starts(r, steer, d):
+        return may_start(r["limits"][steer], d, r["error_mps"] if r["standing"] else rest)
 
     def ratio(part, steer, d):
-        return round(float(np.mean([may_start(r["limits"][steer], d, error_mps) for r in part])), 3) if part else None
+        return round(float(np.mean([starts(r, steer, d) for r in part])), 3) if part else None
 
     cases = [(s, d) for s in STEERS for d in (1, -1)]
-    return {"asked": len(rows), "stands": len(stands), "moving_asked": len(moving), "speed_error_mps": round(error_mps, 4),
+    return {"asked": len(rows), "stands": len(stands), "moving_asked": len(moving), "speed_error_mps": rest,
+            "stands_in_zone": [all(r["in_zone"] for r in p) for p in stands],
             "stand_starts": {f"{s}{d:+d}": [ratio(p, s, d) for p in stands] for s, d in cases},
             "moving_starts": {f"{s}{d:+d}": ratio(moving, s, d) for s, d in cases},
-            "stands_with_a_start": sum(all(any(may_start(r["limits"][s], d, error_mps) for s, d in cases) for r in p)
+            "stands_with_a_start": sum(all(any(starts(r, s, d) for s, d in cases) for r in p)
                                        for p in stands)}
 
 
@@ -238,7 +272,7 @@ def main(argv=None) -> int:
     if not rows:
         print("goto_start_replay: no moment to ask (no scans or STATEs?)", file=sys.stderr)
         return 1
-    print(json.dumps(summary(rows, speed_error_mps(load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml"))), indent=1))
+    print(json.dumps(summary(rows), indent=1))
     if args.out:
         args.out.write_text(json.dumps(rows))
     if args.save_stands:

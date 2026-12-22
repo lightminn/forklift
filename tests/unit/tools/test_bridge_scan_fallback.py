@@ -78,8 +78,9 @@ def test_the_side_that_keeps_a_standing_truck_from_starting_is_told_after_two_se
     p.answers = {1: ahead}
     p.note_held(2_500_000_000, 0.0, 0.028)
     assert p.held_view() is not None  # a moment between two tries
-    p.note_held(3_200_000_000, 0.0, 0.028)
-    assert p.held_view() is None  # nothing in the way for a second
+    p.answers = {1: ahead, -1: behind}
+    p.note_held(3_600_000_000, 0.0, 0.028, asked=False)
+    assert p.held_view() is None  # nothing asked for a second: the wheels turn first
     p.answers = {1: ahead, -1: behind}
     p.note_held(4_000_000_000, 0.0, 0.028), p.note_held(7_000_000_000, 0.0, 0.028)
     p.note_held(7_020_000_000, 0.03, 0.028)
@@ -338,6 +339,34 @@ def test_counts_gone_from_the_start_are_told_by_the_speed_they_come_back_at(step
         w.dstep(1, speed=-v, duty=(-400, -400))
     w.dstep(1, speed=-0.08, duty=(-400, -400))
     assert p.fallback_view()["off"] == "counts_lost"
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_one_wheels_counts_gone_from_the_start_are_told_by_the_other_wheel(sign):
+    """Codex impl r6 P1-1: the left counts gone from rest and back in small steps, 26 mm short, 2.9 deg of heading."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.put_fix(fix(p))
+    w.frozen = {0}
+    for v in (0.02, 0.04):
+        w.dstep(1, speed=v * sign, duty=(int(400 * sign),) * 2)
+    assert p.fallback_view()["off"] is None  # the other wheel first by 1.2 mm: the truck's own starts reach 2.5 mm
+    for v in (0.06, 0.08, 0.10, 0.12):
+        w.dstep(1, speed=v * sign, duty=(int(400 * sign),) * 2)
+    assert p.fallback_view()["off"] == "counts_lost"
+
+
+def test_counts_gone_turn_free_off_without_degrade_too():
+    """Codex impl r6 P1-2: --no-degrade has no scan hold, the fix still waits for the next look."""
+    w = goto_world(DWorld, advisory=False)
+    p = w.permit
+    p.degrade = False
+    p.put_fix(fix(p))
+    start(w)
+    assert p.fallback_view()["off"] is None
+    w.frozen = {0}
+    w.dstep(1, speed=0.08, duty=(400, 400))
+    assert not p.hold and p.fallback_view()["off"] == "counts_lost"
 
 
 def test_an_older_look_after_a_newer_one_is_not_taken():

@@ -5,7 +5,7 @@ enabled: true
 # The outline the permit checks (fork tips 1.29, rear 0.17, half width 0.36) grown by this, cells overlapping it
 # (per-axis growth: a cell centre up to band_m + 0.025 from a side). Round the body alone (front 0.94) the 2026-12-21
 # survey's scans left the cells beside the forks unknown, and 3 of its 6 stands without a start. 0.15: at 0.10 a cell
-# 3 mm past the band held a turned start, on the HIL and at 30 % of the survey's moving moments (plan 2.6).
+# 3 mm past the band held a turned start on the HIL, and fewer of the survey's moving moments start (plan 2.6).
 band_m: 0.15
 # No cell is freed this far past the last accepted look (the client looks about every 1 m of path).
 path_max_m: 1.5

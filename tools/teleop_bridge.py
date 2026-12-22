@@ -800,7 +800,8 @@ class Bridge:
             if self.goto_strict and hasattr(self.scan_permit, "note_held"):
                 rd = self.core.reading
                 self.scan_permit.note_held(now_ns, float((rec.get("applied") or {}).get("speed_mps") or 0.0),
-                                           rd.speed.bound_mps if rd is not None and rd.speed.valid else 0.0)
+                                           rd.speed.bound_mps if rd is not None and rd.speed.valid else 0.0,
+                                           asked=bool((self.arbiter.teleop or {}).get("speed_ratio")))
             aged = getattr(self.scan_permit, "fb_aged", None)
             while aged:  # a remembered obstacle past the 5 m limit beside a freed cell: one row (lead 2026-12-22)
                 row = aged.pop(0)

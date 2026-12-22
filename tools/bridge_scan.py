@@ -63,6 +63,7 @@ MOTION_GAP_S = 0.05
 # (a) counts lost at speed: above the 0.019 m/s the truck's records reach before a stand under duty (2026-12-21). At
 # this speed a stand of the longest age that keeps the fix (0.55 s) hides 16 mm
 STAND_SPEED_MPS = 0.03
+STAND_OTHER_M = 0.005  # the other wheel's roll during one wheel's stand: 2.5 mm at most there; 5 mm turn it 0.5 deg
 STAND_WATCH_S = 0.1  # how long after a stand the coming-back speed is still read (counts may come back in steps)
 REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
 T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
@@ -403,7 +404,9 @@ class ScanPermit:
         self.fb_void: str | None = None
         self._fb_void_s = -math.inf  # ... and its STATE's time: a look taken before it is no proof after it
         self._speed = [0.0, 0.0]  # each wheel's speed in the last interval it counted, or rested, in
-        self._stand: list = [None, None]  # a wheel that stood under duty: s since its counts came back
+        # a wheel that stands or stood under duty: (s stood, m the other wheel rolled meanwhile, s since it counts again)
+        self._stand: list = [None, None]
+        self._count_prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the STATE before, _count_step's
         self._counts_lost = False  # this STATE's: a wheel's counts stood, or came back, at speed
         self.fb_broken = False  # a real continuity break in this goto: no FREE for the rest of it
         self.fb_seen = None
@@ -511,6 +514,7 @@ class ScanPermit:
         self._link_wheel = link_wheel  # the link's history moves only with a STATE the odometry took (Codex BC r1)
         self._ok_prev, self._late_prev = (s.boot_id, ok), late
         self.used_wheels = () if ref_only or cut else wheels if use is None else (use,)
+        self._counts_lost = self._count_step(s)
         if self.degrade:
             self.odo_reason = step.reason if step.continuity_broken or step.reason in (
                 "steering_invalid", "encoder_continuity") else None
@@ -704,11 +708,42 @@ class ScanPermit:
         return max(0.0, float(self.timing["v_table_mps"]) - self.accel * (MOTION_GAP_S + self.state_delay_s)
                    - COUNT_MARGIN_MPS)
 
+    def _count_step(self, s) -> bool:
+        """(a): whether a wheel in use rolled uncounted, once a STATE, DEGRADE or not. A stand under duty is a start or a
+        stop -- the 2026-12-21 truck records: under 0.02 m/s before it, under 0.005 m/s after, the other wheel rolling
+        2.5 mm at most meanwhile -- or a wheel whose counts dropped out: how far it rolled is then not known, and a few
+        mm of one wheel turn the frame, so the fix waits for the next look (Codex impl r3-r6 P1)."""
+        now = (s.boot_id, int(s.mcu_time_us), (int(s.wheel_count_left), int(s.wheel_count_right)),
+               (int(s.duty_e4[0]), int(s.duty_e4[1])))
+        prev, self._count_prev = self._count_prev, now
+        dt = 0.0 if prev is None or prev[0] != s.boot_id else (now[1] - prev[1]) / 1e6
+        if dt <= 0.0:
+            self._stand = [None, None]
+            return False
+        dc = [wheel_count_delta(now[2][w], prev[2][w]) for w in (0, 1)]
+        roll = [dc[w] * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w]
+                for w in (0, 1)]
+        lost = False
+        for w in (0, 1):
+            was, self._speed[w] = self._speed[w], abs(roll[w]) / dt
+            if w not in self.used_wheels:
+                self._stand[w] = None
+            elif dc[w] == 0 and (now[3][w] or prev[3][w]):
+                stood, other, _back = self._stand[w] or (0.0, 0.0, None)
+                stood, other = stood + dt, other + (roll[1 - w] if 1 - w in self.used_wheels else 0.0)
+                self._stand[w] = (stood, other, 0.0)
+                lost |= (was > STAND_SPEED_MPS or abs(other) > STAND_OTHER_M
+                         or stood > self.layer.permission.config.evidence_max_age_s)
+            elif self._stand[w] is not None:  # from a stand no wheel gains more than the axle can
+                stood, other, back = self._stand[w]
+                lost |= self._speed[w] > STAND_SPEED_MPS + min(was + self.wheel_accel * dt, self.wheel_accel * (back + dt))
+                self._stand[w] = (stood, other, back + dt) if back + dt <= STAND_WATCH_S else None
+        return lost
+
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
         increment holds the scans; the counts moving again release it ("moved": the layer stays, the history starts
         again), both duties zero for ``t_coast_s`` release it with a new layer ("coast")."""
-        self._counts_lost = False
         counts = (int(s.wheel_count_left), int(s.wheel_count_right))
         duty = (int(s.duty_e4[0]), int(s.duty_e4[1]))
         prev, self._prev = self._prev, (s.boot_id, int(s.mcu_time_us), counts, duty)
@@ -738,24 +773,6 @@ class ScanPermit:
             return None
         stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
         standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
-        # (a): a stand is a start or a stop, slow at both of its ends (every one of the 12-21 truck records: under 0.02
-        # m/s before, 0.005 after), or a wheel whose counts dropped out while it rolled: how far and which way is then
-        # not known, and one wheel's few mm turn the frame (Codex impl r3-r5 P1) -- the fix waits for the next look
-        dt = (int(s.mcu_time_us) - prev[1]) / 1e6
-        for w in (0, 1):
-            if w not in used or dt <= 0.0:
-                self._stand[w] = None
-                continue
-            v = abs(dc[w]) * 2 * math.pi * self.vehicle.wheel_radius_m[w] / self.vehicle.counts_per_wheel_rev[w] / dt
-            was, self._speed[w] = self._speed[w], v
-            if w in standing:
-                self._counts_lost |= was > STAND_SPEED_MPS
-                self._stand[w] = 0.0
-            elif self._stand[w] is not None:  # from a stand no wheel gains more than the axle can
-                self._counts_lost |= v > was + self.wheel_accel * dt + STAND_SPEED_MPS
-                self._stand[w] += dt
-                if self._stand[w] > STAND_WATCH_S:
-                    self._stand[w] = None
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
@@ -1100,14 +1117,16 @@ class ScanPermit:
         n = sum((round(float(x), 3), round(float(y), 3)) in self._fb_occ_xy for x, y in cells)
         return {**block, "map_cells": n} if n else block
 
-    def note_held(self, now_ns: int, applied_mps: float, error_mps: float) -> None:
+    def note_held(self, now_ns: int, applied_mps: float, error_mps: float, asked: bool = True) -> None:
         """Which side keeps a standing truck from starting, once a cycle: a side with a cell in the way allowing less
         than the encoders' speed error. Not always the side asked for: a standing truck starts forward only when
-        backward allows that error too. Kept over 1 s without an answer (a stop between two tries)."""
+        backward allows that error too. ``asked``: a speed is asked for (a truck turning its wheels first is not
+        held). Kept over 1 s without an answer (a stop between two tries)."""
         self._held, was = None, self._held
         if applied_mps:
             return
-        sides = {d: a for d, a in self.answers.items() if a[1] < error_mps and (a[2] or {}).get("cells_xy_m")}
+        sides = {d: a for d, a in self.answers.items()
+                 if asked and a[1] < error_mps and (a[2] or {}).get("cells_xy_m")}
         if sides:
             d = min(sides, key=lambda k: sides[k][1])
             since = was[1] if was is not None and was[0] == d else now_ns

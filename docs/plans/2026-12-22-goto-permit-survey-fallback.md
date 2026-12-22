@@ -9,7 +9,7 @@ last approach) is not done.
 While the goto client holds the lease the bridge's permit is strict: every cell a stop arc sweeps must be freshly FREE
 on the live scan. Next to the truck there are always cells no beam cleared: directions with no return (a far wall), and
 the edge the pose error takes off what was cleared. On the 2026-12-21 survey drive the strict permit would not have let
-the truck start at any of its six stands (section 2.6). On the HIL the last 0.1-0.3 m of an approach is refused on
+the truck start at any of its stands (section 2.6). On the HIL the last 0.1-0.3 m of an approach is refused on
 `unknown` with the stop arc at 0 m:
 
 - 8 laptop/ws1 HIL runs of the goto drive (hilB-G, hilO1-2, ws1 30919): 352 `permit_blocked`/`stalled` records with
@@ -118,26 +118,28 @@ Only while the goto client holds the lease, checked at the permit call itself (t
      lets a less certain cell through only where the survey is free that much further around it.
 6. **Settings** (`config/real/goto_permit_fallback.yaml`, its own file: the obstacle-layer file is hashed by survey
    bundles):
-   - `band_m: 0.15` round the checked outline (lead 2026-12-22). Basis: the 2026-12-21 survey's own scans, STATEs and
-     map through the bridge's permit code and the real settings (`tools/hwday/goto_start_replay.py`; 414 moments, 0.5 s
-     apart: six stands, 91 moments moving). A start one way counts only when the other way allows the encoders' speed
-     error too (0.028 m/s), as the bridge wants it (section 6). The look is taken as new and exact:
+   - `band_m: 0.15` round the checked outline (lead 2026-12-22). Basis: the 2026-12-21 survey's own scans, STATEs, map
+     and zone through the bridge's permit code, the loose steering link and the real settings
+     (`tools/hwday/goto_start_replay.py`; 414 moments, 0.5 s apart). A start one way counts only when the other way
+     allows the encoders' speed error of that moment too (0.052 m/s with a STATE as late as the budget allows), as the
+     bridge wants it (section 6). The look is taken as new and exact. Inside the zone, five stands and 87 moments moving:
 
-     | band | stands with a start | moving, straight | moving, turned right / left |
+     | band | stands that start | moving, straight | moving, turned right / left |
      |---|---|---|---|
-     | no map | 0 of 6 | 0 % | 0 / 0 % |
-     | 0.10, round the body | 3 of 6 | 36 % | 26 / 22 % (*) |
-     | 0.10 | 6 of 6 | 100 % | 70 / 71 % |
-     | 0.12 | 6 of 6 | 100 % | 95 / 100 % |
-     | **0.15** | 6 of 6 | 100 % | 95 / 100 % |
+     | no map | 0 of 5 | 0 % | 0 / 0 % |
+     | 0.10 | 5 of 5 | 90 % | 64 / 78 % |
+     | 0.12 | 5 of 5 | 90 % | 90 / 90 % |
+     | **0.15** | 5 of 5 | 90 % | 90 / 90 % |
 
-     (*) an earlier script: `inside_free_observed` on, no memory of seen obstacles, the arcs a little otherwise.
+     (One moment of 112 at the second stand, the truck just setting off, does not start.) The sixth stand lay 0.16 m
+     outside the survey's zone: the goto client does not start there at all. Round the body alone (0.10) three of the
+     six stands had no start, by an earlier and kinder script.
 
      At 0.10 the turned HIL goal in the sparse view stood for good on one cell 0.298 m behind the axle, 3 mm past the
      band. 0.15 is what the HIL then arrived with. Limits of this record: one room, driven out and back once; two of the
-     six stands hold 277 of the 323 standing moments; steering at three places, not swept; the band was chosen on the same data it is
-     checked on. The replay runs again on every new survey (truck-day order sheet), and the six stands are a unit test
-     (`tests/unit/tools/test_goto_start_replay.py`).
+     stands hold 277 of the 323 standing moments; steering at three places, not swept; the band was chosen on the same
+     data it is checked on. The replay runs again on every new survey (truck-day order sheet), and the stands are a unit
+     test (`tests/unit/tools/test_goto_start_replay.py`).
      **Risk: a person or a thing that came behind the truck after the survey, in a direction with no return, is not
      known to the permit.** What stands against it: the reverse speed stays inside what the permit allows over the known
      cells; anything the LiDAR saw OCCUPIED within the last 5 m of driving is not freed; the page counts the cells judged
@@ -325,7 +327,7 @@ is ws1's), no stop, longest cycle 15.5 ms:
 | turned, real bounds | 0.015 m | 0.015 m |
 
 It reads the truck's own layer file as it is; until 2026-12-22 it turned `inside_free_observed` on, which the truck has
-off. (On the survey record the two gave the same starts.) What still differs from the truck:
+off. (On the survey record the two gave the same starts, by the earlier script.) What still differs from the truck:
 
 - the scans have no range noise and no motion within a turn, come 20 ms old (the truck's 85 ms) and see only the room's
   boxes; the scan code is the test's own (`MOUNT`, `UNSEEN_DEG`, `TruthFeed`), the LiDAR's place `lidar.yaml`'s;
@@ -357,14 +359,25 @@ same laptop. It is not counted; on ws1 the same would stop the merge.
 | P2-2 the HIL's touch check looked at points 5 cm apart | the exact overlap of the body and each box |
 | P2-3 the HIL did not show the screen taking the truck back | the page takes the lease again after the end |
 
-The speeds in that rule come from the truck's records of 2026-12-21: every stand under duty began under 0.02 m/s and came
-back under 0.005 m/s, so 0.03 m/s takes no ordinary start or stop for a loss. What it can miss: a stand that begins
-slower, at most 16 mm in the 0.55 s a hold may last before it ends FREE by itself.
+**Round 6** (Codex on 8151a74c4, 2 P1 + 4 P2):
+
+| finding | change |
+|---|---|
+| P1-1 one wheel's counts gone from rest and back in small steps: 26 mm short, 2.9 deg, nothing noticed | the other wheel's roll during the stand tells: over 5 mm is `counts_lost`; the coming-back speed is also held against the time since the stand |
+| P1-2 with `--no-degrade` no count was checked | the check runs in both |
+| P2-1..3 the start replay left out the steering link, used one fixed speed error and took the whole map for the zone | the link, each moment's own error with the oldest STATE and scan times, the survey's zone; the table above is the new one |
+| P2-4 the HIL took an edge just met for no touch | it is a touch |
+| P3 the page could name a side while the truck only turned its wheels | only while a speed is asked for |
+
+What the rule rests on: in the truck's records of 2026-12-21 (five files, 380,000 STATEs) every stand under duty began
+under 0.02 m/s, came back under 0.005 m/s, and the other wheel rolled 2.5 mm at most meanwhile. Run over them it fires
+twice on a brisk ordinary start (FREE then waits for the next look), and otherwise only where the wheels stood under duty
+past 0.55 s. What it can miss: 16 mm of a stand that begins slowly, and under 5 mm of one wheel, about 0.5 deg.
 
 **Why a standing truck is asked both ways**: at rest the encoders' speed has an error band that holds both signs, so the
 direction rule (`real_teleop.direction_limits`, the operating core's too) wants the other direction to allow that error
 speed, or it holds at 0. That is a real protection and stays. It is what held the turned goal in the sparse view: 0.051
-m/s allowed ahead, 0.019 behind, the error 0.028. An earlier stall with 0.085 m/s allowed backward looks like the same
+m/s allowed ahead, 0.019 behind, the error about 0.03. An earlier stall with 0.085 m/s allowed backward looks like the same
 rule and was not checked; it has not come back at 0.15.
 
 **A `loop_slow` stop, once, cause not established** (laptop, 2026-12-22: three gaps over 40 ms, longest 48.1 ms). The
