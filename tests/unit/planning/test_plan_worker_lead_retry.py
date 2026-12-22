@@ -28,9 +28,10 @@ def plan(tail_m, success=True, reverse=True):
 def run(monkeypatch, answers, **payload):
     asked = []
 
-    def planner(world, config, *, geometry, trace):
+    def planner(world, config, *, geometry, trace, legs_of=None):
         asked.append(geometry.alignment_straight_m)
-        trace.append({"try": len(asked)})
+        assert legs_of is (answers[0] if len(asked) == 2 else None)
+        trace.append({"stage": "approach_search", "try": len(asked)})
         return answers[len(asked) - 1]
 
     monkeypatch.setattr(pm, "plan_transport", planner)
@@ -42,13 +43,13 @@ def run(monkeypatch, answers, **payload):
 def test_a_first_plan_clear_of_the_lead_is_the_answer_as_before(monkeypatch):
     first = plan(1.2)
     got, asked = run(monkeypatch, [first], lead_retry=LEAD)
-    assert got == {"result": first, "trace": [{"try": 1}]} and asked == [0.8]
+    assert got == {"result": first, "trace": [{"stage": "approach_search", "try": 1}]} and asked == [0.8]
 
 
 def test_a_reverse_inside_the_lead_is_planned_once_more_with_the_longer_straight(monkeypatch):
     first, second = plan(0.85), plan(1.05)
     got, asked = run(monkeypatch, [first, second], lead_retry=LEAD)
-    assert got["result"] is second and asked == [0.8, 1.01] and got["trace"] == [{"try": 2}]
+    assert got["result"] is second and asked == [0.8, 1.01] and [r["try"] for r in got["trace"]] == [2]
     assert got["lead_retry"] == {**LEAD, "status": "success", "taken": True}
 
 
@@ -56,7 +57,7 @@ def test_a_reverse_inside_the_lead_is_planned_once_more_with_the_longer_straight
 def test_a_second_plan_that_does_not_clear_the_lead_leaves_the_first_to_be_refused(monkeypatch, second, status):
     first = plan(0.85)
     got, _ = run(monkeypatch, [first, second], lead_retry=LEAD)
-    assert got["result"] is first and got["trace"] == [{"try": 1}]
+    assert got["result"] is first and [r["try"] for r in got["trace"]] == [1]
     assert got["lead_retry"] == {**LEAD, "status": status, "taken": False}
 
 
@@ -78,10 +79,10 @@ def test_the_longer_straight_and_the_near_grid_help_together(monkeypatch, far):
     grid = OccupancyGrid(0.0, 0.0, 0.05, np.ones((2, 2), bool), near=np.zeros((2, 2), bool))
     asked = []
 
-    def planner(world, config, *, geometry, trace, occupancy):
+    def planner(world, config, *, geometry, trace, occupancy, legs_of=None):
         straight, grown = geometry.alignment_straight_m, bool(occupancy.occupied.any())
         asked.append((straight, grown))
-        trace.append(asked[-1])
+        trace.append({"stage": "approach_search", "asked": asked[-1]})
         if grown and straight in far:
             return plan(0.0, success=False)
         return plan(0.85 if straight == 0.8 else 1.05)
@@ -90,5 +91,67 @@ def test_the_longer_straight_and_the_near_grid_help_together(monkeypatch, far):
     got = plan_worker._run("plan_transport", {"args": ("world", "cfg"), "lead_retry": LEAD,  # noqa: SLF001
                                              "kwargs": {"geometry": Geometry(), "trace": [], "occupancy": grid}})
     assert asked == [x for s in (0.8, 1.01) for x in ((s, True), *(((s, False),) if s in far else ()))]
-    assert got["result"].success and got["lead_retry"]["taken"] and got["trace"] == [(1.01, 1.01 not in far)]
+    assert got["result"].success and got["lead_retry"]["taken"] and [r["asked"] for r in got["trace"]] == [(1.01, 1.01 not in far)]
     assert got.get("near_growth") == ("approach:no_path" if 1.01 in far else None)
+
+
+def test_a_later_leg_refused_on_the_grown_grid_is_not_asked_there_again(monkeypatch):
+    # the first plan's transport failed on the grown grid: the same legs would again, so the longer approach goes
+    # straight to the near grid the first plan came from, onto its legs
+    import numpy as np
+
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    grid = OccupancyGrid(0.0, 0.0, 0.05, np.ones((2, 2), bool), near=np.zeros((2, 2), bool))
+    asked, first, refused = [], plan(0.85), SimpleNamespace(success=False, status="transport:invalid_goal")
+
+    def planner(world, config, *, geometry, trace, occupancy, legs_of=None):
+        grown = bool(occupancy.occupied.any())
+        asked.append((geometry.alignment_straight_m, grown, legs_of is first))
+        trace.extend([{"stage": "approach_search", "try": len(asked)}] + ([] if legs_of else [{"stage": "transport_search"}]))
+        return refused if grown else plan(1.05) if geometry.alignment_straight_m > 1.0 else first
+
+    monkeypatch.setattr(pm, "plan_transport", planner)
+    got = plan_worker._run("plan_transport", {"args": ("world", "cfg"), "lead_retry": LEAD,  # noqa: SLF001
+                                             "kwargs": {"geometry": Geometry(), "trace": [], "occupancy": grid}})
+    assert asked == [(0.8, True, False), (0.8, False, False), (1.01, False, True)] and got["lead_retry"]["taken"]
+    assert got["near_growth"] == "transport:invalid_goal"
+    assert got["trace"] == [{"stage": "approach_search", "try": 3}, {"stage": "transport_search"}]
+
+
+@pytest.fixture(scope="module")
+def close_start():
+    """The pallet's front 25 cm before the fork tips, the first plan backs up inside the lead (test_real_run_operating_
+    bundle2): (args, kwargs, lead_retry) as the known pallet's preparation asks."""
+    import dataclasses
+
+    from forklift_core.planning.geometry import Bounds, Pose2D
+
+    geometry = pm.SyntheticMissionGeometry()
+    start, bounds = Pose2D(0.0, 0.0, 0.0), Bounds(-3.0, 8.0, -4.0, 4.0)
+    pick = pm.PalletSite(geometry.approach_offset_m + 0.15, 0.0, 0.0)
+    world = pm.TransportScenario(0, start, pick, pm.PalletSite(5.0, -2.0, -1.5708), (), bounds)
+    lead = geometry.alignment_straight_m + 0.2
+    return ((world, pm.make_transport_planner_config()), {"geometry": geometry, "return_to": start},
+            {"lead_m": lead, "straight_m": lead + 0.01}, dataclasses)
+
+
+def test_the_second_try_plans_the_approach_alone_and_the_answer_is_the_whole_second_plan(monkeypatch, close_start):
+    # the straight before the pocket enters no leg after the approach: planned again whole it took the same time twice
+    # (28.9 s + 33.1 s on a laptop, 2026-12-22)
+    import numpy as np
+
+    args, kwargs, lead, dataclasses = close_start
+    longer = dataclasses.replace(kwargs["geometry"], alignment_straight_m=lead["straight_m"])
+    trace = []
+    whole = pm.plan_transport(*args, **{**kwargs, "geometry": longer}, trace=trace)
+    searches, real = [], pm._transport_search
+    monkeypatch.setattr(pm, "_transport_search", lambda *a, **k: searches.append(1) or real(*a, **k))
+    got = plan_worker._run("plan_transport", {"args": args, "kwargs": {**kwargs, "trace": []},  # noqa: SLF001
+                                             "lead_retry": lead})
+    assert got["lead_retry"]["taken"] and len(searches) == 1
+    for leg in ("approach", "insert", "extract", "transport", "withdraw", "return_home"):
+        a, b = getattr(got["result"], leg), getattr(whole, leg)
+        assert np.array_equal(a.poses, b.poses) and np.array_equal(a.directions, b.directions), leg
+    assert [(r["stage"], r["status"], r["length_m"]) for r in got["trace"]] == \
+        [(r["stage"], r["status"], r["length_m"]) for r in trace]

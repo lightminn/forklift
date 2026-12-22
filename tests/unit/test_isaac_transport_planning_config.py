@@ -141,9 +141,9 @@ def test_all_runner_planning_calls_use_the_recorded_config(
     received = []
     real_plan = pallet_mission.plan_hybrid_astar
 
-    def capture(*args):
+    def capture(*args, **kw):
         received.append(args[-1])
-        return real_plan(*args)
+        return real_plan(*args, **kw)
 
     monkeypatch.setattr(pallet_mission, "plan_hybrid_astar", capture)
     namespace.update(
