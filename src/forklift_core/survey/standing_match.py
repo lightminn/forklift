@@ -18,12 +18,14 @@ dropped before anything else.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from forklift_core.localization.scan_match import _normals, match_scans, transform_points
 from forklift_core.planning.geometry import Footprint
+
+UNSETTLED_RESIDUAL_M = 0.03  # match_scans' own limit on the median residual, which it does not say of an unsettled match
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,15 @@ class StandingMatchConfig:
     bound_max_m: float = 0.6
     bound_max_rad: float = math.radians(10.0)
     max_correspondence_m: float = 0.3
+    # which of a look's points count as seen before (the matcher's 0.6): those within 5 cm of a reference point, or by
+    # wall -- 5 cm across the reference's surface, and along it no farther than ``beam_gaps`` of the beams that drew it
+    # stand apart there (half a degree is 9 cm at 10 m). By points, a third of the right matches of the lab1 survey were
+    # taken at 14 m, by wall two thirds, no wrong one either way (docs/plans/2026-12-22-explore-handover-match.md)
+    count_by_wall: bool = False
+    inlier_m: float = 0.05
+    min_inlier_fraction: float = 0.6
+    beam_gaps: float = 1.5
+    rival_share: float = 0.75  # by wall: a place with this much of the taken one's share makes it ambiguous
     max_iterations: int = 40
     # this much odometry path without an accepted match and the explorer goes home (Codex r1 P2-3: refusals in a row
     # leave the odometry to drift unchecked)
@@ -73,6 +84,7 @@ class LookMatch:
     correction: tuple  # (dx, dy, dyaw) from the believed rear to the matched one (the match's own when refused)
     stats: dict = field(default_factory=dict)
     points: np.ndarray | None = field(default=None, repr=False)  # the look's thinned points, rear frame
+    along: np.ndarray | None = field(default=None, repr=False)  # how far along a wall each still speaks for it (m)
     driven_m: float = 0.0
 
 
@@ -90,7 +102,7 @@ class StandingMatcher:
         self.fp = footprint
         self.mount = tuple(float(v) for v in mount)
         self.cfg = config or StandingMatchConfig()
-        self.reference = np.zeros((0, 2))
+        self.reference, self._along = np.zeros((0, 2)), np.zeros(0)
         self._cells: set = set()
         self._fit: tuple | None = None  # (reference, its normals, its nearest-point query)
         self.driven_at_accept = 0.0
@@ -102,7 +114,12 @@ class StandingMatcher:
         rear-axle frame: finite, within the range limits, outside the truck's grown footprint. ``rel`` (x, y, yaw), if
         given, is the rear axle the scan was taken at in the stand's rear frame (its own odometry origin: the scans of
         one stand differ by up to 2 cm / 0.01 rad, 8 cm at 8 m -- Codex r2 P2-6)."""
-        cfg, out = self.cfg, []
+        return self._points(scans)[0]
+
+    def _points(self, scans) -> tuple[np.ndarray, np.ndarray]:
+        """:meth:`rear_points`, and how far along a wall square to its beam each point speaks for the wall:
+        ``beam_gaps`` of its own scan's beams at its range."""
+        cfg, out, along = self.cfg, [], []
         mx, my, myaw = self.mount
         for scan in scans:
             ranges, a0, da = scan[:3]
@@ -115,22 +132,42 @@ class StandingMatcher:
             body = (px <= fp.front_m + g) & (px >= -fp.rear_m - g) & (np.abs(py) <= fp.half_width_m + g)
             pts = np.column_stack((px[~body], py[~body]))
             out.append(pts if rel is None else transform_points(pts, tuple(float(v) for v in rel)))
-        return np.concatenate(out) if out else np.zeros((0, 2))
+            along.append(cfg.beam_gaps * abs(float(da)) * r[ok][~body])
+        return (np.concatenate(out), np.concatenate(along)) if out else (np.zeros((0, 2)), np.zeros(0))
+
+    def _first(self, points: np.ndarray) -> np.ndarray:
+        """The index of one point per ``thin_m`` cell (the first)."""
+        keys = np.floor(points / self.cfg.thin_m).astype(np.int64).reshape(-1, 2)
+        return np.sort(np.unique(keys, axis=0, return_index=True)[1])
 
     def _thin(self, points: np.ndarray) -> np.ndarray:
         """One point per ``thin_m`` cell (the first): the live look at the reference's density, so the scans of one
         stand put together do not count their information several times (Codex r1 P2-1)."""
-        if not len(points):
-            return points
-        keys = np.floor(points / self.cfg.thin_m).astype(np.int64)
-        _, first = np.unique(keys, axis=0, return_index=True)
-        return points[np.sort(first)]
+        return points[self._first(points)] if len(points) else points
 
     def look_points(self, scans) -> np.ndarray:
         """A look's points as the match takes them: the rear-axle frame, thinned."""
         return self._thin(self.rear_points(scans))
 
-    def _add(self, points: np.ndarray) -> None:
+    def _share_by_wall(self, live: np.ndarray, pose: tuple, normals, nearest) -> float:
+        """The share of a look's points on the reference's surfaces (``count_by_wall``)."""
+        if not len(live):
+            return 0.0
+        ref, moved, cfg = self.reference, transform_points(live, pose), self.cfg
+        if normals is None:
+            normals = _normals(ref)
+        if nearest is None:
+            d2 = ((moved[:, None, :] - ref[None, :, :]) ** 2).sum(-1)
+            j = d2.argmin(1)
+            d = np.sqrt(d2[np.arange(len(moved)), j])
+        else:
+            d, j = nearest(moved)
+            d, j = np.asarray(d), np.minimum(np.asarray(j), len(ref) - 1)
+        across = np.abs(((moved - ref[j]) * normals[j]).sum(1))
+        beside = np.sqrt(np.maximum(0.0, d * d - across * across))
+        return float(((d < cfg.inlier_m) | ((across < cfg.inlier_m) & (beside <= self._along[j]))).mean())
+
+    def _add(self, points: np.ndarray, along: np.ndarray | None = None) -> None:
         keys = np.floor(points / self.cfg.thin_m).astype(np.int64)
         keep = []
         for i, k in enumerate(map(tuple, keys)):
@@ -139,6 +176,7 @@ class StandingMatcher:
                 keep.append(i)
         if keep:
             self.reference = np.vstack((self.reference, points[keep]))
+            self._along = np.append(self._along, np.zeros(len(keep)) if along is None else along[keep])
 
     def fit(self) -> None:
         """The reference's fit made now, before the first look."""
@@ -172,7 +210,7 @@ class StandingMatcher:
     def preset(self, points) -> None:
         """Drive-to-spot plan D1: a fixed reference (the built map's wall points, the map frame); accepted looks are
         matched against it and never join it, and ``reset`` keeps it."""
-        self.reference, self._cells = np.zeros((0, 2)), set()
+        self.reference, self._along, self._cells = np.zeros((0, 2)), np.zeros(0), set()
         self._add(self._thin(np.asarray(points, dtype=float).reshape(-1, 2)))
         self.frozen = True
 
@@ -180,7 +218,7 @@ class StandingMatcher:
         """Forget the reference (the next look begins it again); a preset one stays."""
         if self.frozen:
             return
-        self.reference, self._cells = np.zeros((0, 2)), set()
+        self.reference, self._along, self._cells = np.zeros((0, 2)), np.zeros(0), set()
 
     def commit(self, res: LookMatch) -> None:
         """Take a look's answer: an accepted (or first) look's points join the reference at its rear axle and the
@@ -189,7 +227,7 @@ class StandingMatcher:
         self.counts[res.status] += 1
         if res.status in ("first", "accepted") and res.points is not None:
             if not self.frozen:
-                self._add(transform_points(res.points, res.rear))
+                self._add(transform_points(res.points, res.rear), res.along)
             self.driven_at_accept = float(res.driven_m)
 
     def position_end(self, driven_m: float, last_status: str | None, *, odometry_broken: bool = False,
@@ -218,23 +256,47 @@ class StandingMatcher:
         return res
 
     def _look(self, believed_rear: tuple, scans, driven_m: float) -> LookMatch:
-        live = self.look_points(scans)
+        live, along = self._points(scans)
+        first = self._first(live) if len(live) else np.zeros(0, dtype=int)
+        live, along = live[first], along[first]
         believed = tuple(float(v) for v in believed_rear)
         if not len(self.reference):
             if len(live) < 10:
                 return LookMatch("refused", "too_few_points", believed, (0.0, 0.0, 0.0), {"points": int(len(live))},
-                                 live, float(driven_m))
+                                 live, along, float(driven_m))
             return LookMatch("first", "ok", believed, (0.0, 0.0, 0.0),
-                             {"points": int(len(live)), "reference": int(len(self.reference))}, live, float(driven_m))
+                             {"points": int(len(live)), "reference": int(len(self.reference))}, live, along, float(driven_m))
         cfg = self.cfg
         normals, nearest = self._fitted() if len(self.reference) >= 10 else (None, None)
 
         def solve(start):
-            return match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
-                               max_iterations=cfg.max_iterations, normals=normals, nearest=nearest)
+            floor = 0.0 if cfg.count_by_wall else cfg.min_inlier_fraction
+            m = match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
+                            max_iterations=cfg.max_iterations, normals=normals, nearest=nearest, inlier_m=cfg.inlier_m,
+                            min_inlier_fraction=floor)
+            if not cfg.count_by_wall:
+                return m
+            share = self._share_by_wall(live, m.pose, normals, nearest)
+            few = m.accepted and share < cfg.min_inlier_fraction
+            return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
+                           reason="few_inliers" if few else m.reason)
+
+        def near_as_good(o):
+            """Counted by wall, a place nearly as well on the walls as the one to be taken speaks against it too, not
+            good enough to be taken itself or not: in a repeated room the true one was such a place, short of
+            information, 0.59 on the walls, or going round within 0.3 mm without settling, and the wrong one stood
+            alone (Codex r1-r3 P1: 0.52-0.59 m off)."""
+            settled = o.reason in ("degenerate", "few_inliers")
+            unsettled = o.reason in ("not_converged", "wide_cycle") and o.median_residual_m <= UNSETTLED_RESIDUAL_M
+            return (cfg.count_by_wall and (settled or unsettled)
+                    and o.inlier_fraction >= cfg.rival_share * m.inlier_fraction)
+
+        def elsewhere(pose):
+            return (math.hypot(pose[0] - m.pose[0], pose[1] - m.pose[1]) > cfg.agree_m
+                    or abs(math.remainder(pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)
 
         m = solve(believed)
-        spread = []
+        spread, near = [], []
         if m.accepted:
             for k, step in ((0, cfg.starts_m), (1, cfg.starts_m), (2, cfg.starts_rad)):
                 for sign in (-1.0, 1.0):
@@ -244,6 +306,8 @@ class StandingMatcher:
                     if o.accepted:
                         spread.append((math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]),
                                        abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi))))
+                    elif near_as_good(o):
+                        near.append(o.pose)
         dyaw = math.remainder(m.pose[2] - believed[2], 2 * math.pi)
         corr = (m.pose[0] - believed[0], m.pose[1] - believed[1], dyaw)
         d = max(0.0, float(driven_m) - self.driven_at_accept)
@@ -255,7 +319,7 @@ class StandingMatcher:
             return (math.hypot(pose[0] - believed[0], pose[1] - believed[1]) <= lim_m
                     and abs(math.remainder(pose[2] - believed[2], 2 * math.pi)) <= lim_rad)
 
-        rivals = []
+        rivals = [pose for pose in near if within(pose) and elsewhere(pose)]
         if m.accepted and cfg.rivals and not spread_off(spread, cfg):
             edges = []
             if lim_m >= 2 * cfg.starts_m:
@@ -268,9 +332,7 @@ class StandingMatcher:
             for dx, dy, dth in edges:
                 start = (believed[0] + dx, believed[1] + dy, believed[2] + dth)
                 o = solve(start)
-                if (o.accepted and within(o.pose)
-                        and (math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]) > cfg.agree_m
-                             or abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)):
+                if (o.accepted or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
                     rivals.append(o.pose)
         stats = {"points": int(len(live)), "reference": int(len(self.reference)),
                  "inlier_fraction": round(m.inlier_fraction, 4), "median_residual_m": round(m.median_residual_m, 5),
@@ -292,8 +354,8 @@ class StandingMatcher:
         else:
             reason = "ok"
         if reason != "ok":
-            return LookMatch("refused", reason, believed, corr, stats, live, float(driven_m))
-        return LookMatch("accepted", "ok", tuple(float(v) for v in m.pose), corr, stats, live, float(driven_m))
+            return LookMatch("refused", reason, believed, corr, stats, live, along, float(driven_m))
+        return LookMatch("accepted", "ok", tuple(float(v) for v in m.pose), corr, stats, live, along, float(driven_m))
 
 
 def spread_off(spread: list, cfg: StandingMatchConfig) -> bool:
