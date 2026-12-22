@@ -156,7 +156,7 @@ def reach(x, up, down, held, rows, q, at):
 
 def table_points(x, y, span):
     """The branch over its measured reach: its two ends and the knots between, [[motor, wheel] deg]."""
-    qs = [span[0], *(k for k in x if span[0] + 1.0 < k < span[1] - 1.0), span[1]]
+    qs = [span[0], *(k for k in x if span[0] + 2.0 < k < span[1] - 2.0), span[1]]
     return [[float(v), float(_at(x, y, v))] for v in qs]
 
 
