@@ -163,15 +163,27 @@ def test_only_a_pressed_stop_is_the_console_stop(cycle, seen):
     assert bool(judge(console_stop(**cycle))["items"]["console_stop"]) is seen
 
 
-def test_a_silence_is_a_pull_only_when_the_board_or_the_link_or_the_person_says_so():
-    hole = {"disconnected": False, "faults": ["LIFT_SENSOR_INVALID"]}
-    out = judge(usb_pull(**hole))
+@pytest.mark.parametrize("disconnected", [True, False])
+def test_a_silence_is_a_pull_only_when_the_board_says_so(disconnected):
+    """Codex stack r1-r2 P1: a DISARM (the STOP's, the arm button's) reached the board and the cable went before a STATE
+    said so. The board keeps COMMAND_TIMEOUT until the next ARM: without it the command loss was never tried."""
+    out = judge(usb_pull(disconnected=disconnected, faults=["LIFT_SENSOR_INVALID"]))
     assert out["items"]["command_loss"] == [] and out["unexplained_silences"][0]["silent_s"] > 5
-    assert judge(usb_pull(**hole), usb_pulled=True)["items"]["command_loss"][0]["by"] == "said"
-    assert judge(usb_pull(**{**hole, "disconnected": True}))["items"]["command_loss"][0]["by"] == "usb_lost"
-    # a hole while the board drives on is nobody's stop, whatever is said
-    on = [({**r, "mode": "ARMED"} if is_state(r) else r) for r in usb_pull(**hole)]
-    out = judge(on, usb_pulled=True)
+    (e,) = judge(usb_pull(disconnected=disconnected))["items"]["command_loss"]
+    assert e["by"] == "command_timeout" and e["pass"]
+
+
+def test_the_day_is_not_passed_by_a_pull_after_a_disarm():
+    first = (console_stop() + shifted(body(usb_pull(faults=["LIFT_SENSOR_INVALID"])), 20.0, arm=1)
+             + shifted(body(power_cut()), 60.0, arm=2))
+    out = judge(first, after_power(first), power_cut_stopped=True)
+    assert out["missing"] == ["command_loss"] and out["pass"] is False
+
+
+def test_a_hole_while_the_board_drives_on_is_nobodys_stop():
+    on = [({**r, "mode": "ARMED"} if is_state(r) else r)
+          for r in usb_pull(disconnected=False, faults=["LIFT_SENSOR_INVALID"])]
+    out = judge(on)
     assert out["items"]["command_loss"] == [] and out["unexplained_silences"][0]["still_armed"]
 
 
@@ -198,33 +210,6 @@ def test_one_stop_is_not_both_the_consoles_and_the_lost_commands(silent):
     out = judge(rows)
     assert len(out["items"]["command_loss"]) == 1 and out["items"]["console_stop"] == []
     assert [g["why"] for g in out["not_counted"]] == ["board_gave_up"]
-
-
-@pytest.mark.parametrize("disconnected", [True, False])
-@pytest.mark.parametrize("states_before", [0, 2])
-@pytest.mark.parametrize("flags, counted", [(["LIFT_SENSOR_INVALID"], False),
-                                            (["COMMAND_TIMEOUT", "LIFT_SENSOR_INVALID"], True)])
-def test_a_stop_pressed_just_before_the_pull_leaves_no_lost_command(disconnected, states_before, flags, counted):
-    """Codex stack r1 P1: the STOP's DISARM reached the board and the cable went before a STATE said so. The board keeps
-    COMMAND_TIMEOUT until the next ARM, so without it the command loss was never tried."""
-    rows = usb_pull(disconnected=disconnected, faults=flags)
-    last = [k for k, r in enumerate(rows) if is_state(r) and r["mode"] == "ARMED"][-1 - states_before]
-    press = {**next(r for r in console_stop() if r.get("mode") == "STOPPED"), "now_ns": rows[last]["host_ns"] + 1}
-    rows = rows[:last + 1] + [press] + [{**r, "mode": "STOPPED"} if "now_ns" in r else r for r in rows[last + 1:]]
-    first = console_stop() + shifted(body(rows), 20.0, arm=1) + shifted(body(power_cut()), 60.0, arm=2)
-    out = judge(first, after_power(first), power_cut_stopped=True, usb_pulled=True)
-    assert out["pass"] is counted and out["missing"] == ([] if counted else ["command_loss"])
-    assert [g["why"] for g in out["not_counted"] if g["kind"] == "command_loss"] == ([] if counted else ["stop_pressed"])
-
-
-def test_a_stop_pressed_with_the_cable_already_out_leaves_the_pull():
-    """Nothing reached the board after the link was seen lost: the pull is what stopped it, flag or none."""
-    rows = usb_pull(faults=["LIFT_SENSOR_INVALID"])
-    i = next(k for k, r in enumerate(rows) if "link_events" in r)
-    press = {**next(r for r in console_stop() if r.get("mode") == "STOPPED"), "now_ns": rows[i]["now_ns"] + 1}
-    rows = [r if "now_ns" not in r or r.get("mode") != "STOPPED" else {**r, "mode": "DRIVE"} for r in rows]
-    out = judge(rows[:i + 1] + [press] + rows[i + 1:])
-    assert [e["by"] for e in out["items"]["command_loss"]] == ["usb_lost"] and out["items"]["command_loss"][0]["pass"]
 
 
 @pytest.mark.parametrize("next_state", [{}, {"mode": "DISARMED", "fault_flags": []}])
@@ -769,12 +754,11 @@ def test_the_check_tool_reads_the_records_and_writes_the_days_file(asc, tmp_path
     text = capsys.readouterr().out
     assert "콘솔 정지" in text and "14.1 cm" in text and "--power-cut-stopped" in text
 
-    # a pull neither the board nor the link shows is asked for on the same line
+    # a silence the board's watchdog did not end is told, and is no pull
     hole = tmp_path / "hole.jsonl"
     hole.write_text("".join(json.dumps(r) + "\n" for r in usb_pull(disconnected=False, faults=["LIFT_SENSOR_INVALID"])))
-    assert asc.main([str(hole), "--out", str(out)]) == 2 and "--usb-pulled" in capsys.readouterr().out
-    assert asc.main([str(hole), "--out", str(out), "--usb-pulled"]) == 2
-    assert "명령 끊김(USB 뽑기)" in capsys.readouterr().out and json.loads(out.read_text())["items"]["command_loss"]
+    assert asc.main([str(hole), "--out", str(out)]) == 2 and "선만 다시 뽑습니다" in capsys.readouterr().out
+    assert json.loads(out.read_text())["items"]["command_loss"] == []
     unnamed = tmp_path / "unnamed.jsonl"
     unnamed.write_text("".join(json.dumps(r) + "\n" for r in rows_of(QUIET, named=False)))
     assert asc.main([str(unnamed), "--out", str(out)]) == 2 and "일련번호" in capsys.readouterr().out

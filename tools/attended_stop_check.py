@@ -8,9 +8,8 @@ A folder gives its records of the last 12 hours from the newest back to the last
 another boot of this host), and those that boot ended in the quarter hour before it, none from before the newest one's
 board or image; records given by name are read too.
 Run it on the truck's computer, whose clock dates its own records.
-What no record can show the person says here, in this one line:
+What no record can show the person says here:
 ``--power-cut-stopped``: I switched the main power off while the truck rolled, and saw the wheels stand.
-``--usb-pulled``: I pulled the USB cable while it rolled -- asked for only when the output says the record cannot tell.
 Exit 0 when all three stops were made and passed, 2 otherwise; the file is written either way."""
 
 from __future__ import annotations
@@ -31,7 +30,6 @@ from forklift_core.live import attended_stop  # noqa: E402
 NAMES = {"console_stop": "콘솔 정지", "command_loss": "명령 끊김(USB 뽑기)", "power_cut": "주 전원 끄기"}
 NOT_COUNTED = {"released": "R2 를 놓은 뒤에 눌러 세지 않음 — R2 를 누른 채 STOP 을 다시",
                "board_gave_up": "보드가 STOP 이 아니라 명령이 끊겨 스스로 선 것이라 세지 않음 — 명령이 이어질 때 STOP 을 다시",
-               "stop_pressed": "선을 뽑기 바로 전에 STOP 을 눌러 무엇이 세웠는지 알 수 없어 세지 않음 — STOP 을 누르지 말고 다시 뽑기",
                "stood": "꺼지기 전에 차가 이미 서 있어 세지 않음 — 굴러가는 중에 다시"}
 OLD = {"old": f"셋 가운데 하나가 {attended_stop.MAX_AGE_S / 3600:.0f} 시간보다 오래됐거나 시각이 앞섬 — 그것을 다시 합니다"}
 WHY = {"too_far": "너무 멀리 감(10 cm)", "moved_again": "선 뒤 다시 움직임", "not_stopped": "선 모습이 기록에 없음",
@@ -145,9 +143,9 @@ def lines_of(check: dict) -> list:
     if "command_loss" in check["missing"]:
         for g in check["unexplained_silences"]:
             at = time.strftime("%H:%M:%S", time.localtime(g["wall"]))
-            out.append(f"  {at} 부터 {g['silent_s']:.1f} s 동안 보드 상태가 비었지만 USB 를 뽑은 것인지 기록이 빈 것인지 "
-                       + ("알 수 없고, 보드는 계속 무장이었습니다" if g["still_armed"] else
-                          "알 수 없습니다. 이때 뽑았으면 --usb-pulled 를 붙여 다시"))
+            out.append(f"  {at} 부터 {g['silent_s']:.1f} s 동안 보드 상태가 비었지만 "
+                       + ("보드는 계속 무장이었습니다" if g["still_armed"] else
+                          "보드가 명령이 끊겨 선 것이 아닙니다. STOP 이나 무장 버튼을 누르지 말고 선만 다시 뽑습니다"))
     return out
 
 
@@ -165,8 +163,6 @@ def main(argv=None) -> int:
     p.add_argument("--layer", type=Path, default=REPO / "config/real/obstacle_layer_real.yaml")
     p.add_argument("--power-cut-stopped", action="store_true",
                    help="the person: the main power was switched off while the truck rolled, and the wheels stood")
-    p.add_argument("--usb-pulled", action="store_true",
-                   help="the person: the USB cable was pulled while it rolled (where the record cannot tell)")
     a = p.parse_args(argv)
     import yaml
 
@@ -189,7 +185,7 @@ def main(argv=None) -> int:
         check = attended_stop.judge([read_rows(r) for r in records], mtimes=[lambda r=r: r.stat().st_mtime for r in records],
                                     here=here, radius_m=v.wheel_radius_m,
                                     counts_per_rev=v.counts_per_wheel_rev, stop_model=model,
-                                    usb_pulled=a.usb_pulled, power_cut_stopped=a.power_cut_stopped)
+                                    power_cut_stopped=a.power_cut_stopped)
     except (OSError, ValueError, KeyError) as err:
         print(f"확인할 수 없음: {UNREADABLE.get(str(err.args[0]) if err.args else '', err)}")
         return 2
