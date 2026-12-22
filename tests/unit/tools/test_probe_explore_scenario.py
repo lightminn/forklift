@@ -662,6 +662,58 @@ def test_a_stop_while_it_decides_gives_the_truck_back_at_once(monkeypatch, nth):
     assert v.released[-1] - v.stopped_at < 2.0
 
 
+class ThreadedExecutor(concurrent.futures.ThreadPoolExecutor):
+    """As ``InlineExecutor`` for a real thread's future: ``run_in_executor`` wants a pool."""
+
+
+def test_a_stop_ends_a_survey_whose_planning_process_died(monkeypatch):
+    """The planning process gone, the decision runs in this process's thread, which nothing can end: a STOP then does
+    not wait for it, and one pressed as the process died starts no second plan."""
+    import threading
+
+    planned, release, vehicle = [], threading.Event(), []
+
+    class Dead(InlineApart):
+        process = SimpleNamespace(is_alive=lambda: False)
+
+    def slow(self, *a):
+        planned.append(a)
+        vehicle[0].stop()
+        release.wait(30.0)  # past the STOP: the scenario ends first, or this test fails on its times
+        return SimpleNamespace(kind="wait")
+
+    class Kept(HandoffVehicle):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            vehicle.append(self)
+
+        async def request(self, kind, *a, **k):
+            if kind == "lease_release":
+                release.set()
+            return await super().request(kind, *a, **k)
+
+    from forklift_core.survey import explore
+
+    monkeypatch.setattr(explore.Explorer, "decide", slow)
+    monkeypatch.setattr(decide_apart, "DecideApart", Dead)
+    monkeypatch.setattr(sys.modules[__name__], "HandoffVehicle", Kept)
+    monkeypatch.setattr(sys.modules[__name__], "InlineExecutor", ThreadedExecutor)
+    v, last = _told(monkeypatch, TO_M3)
+    assert len(planned) == 1 and last["end"] == "left_teleop" and last["handed_back"] is True
+    assert v.released[-1] - v.stopped_at < 2.0
+
+    class Dies(InlineApart):
+        def decide(self, *a):
+            vehicle[-1].stop()
+            vehicle[-1]._publish()  # noqa: SLF001
+            raise decide_apart.Lost("the deciding process ended")
+
+    planned.clear()
+    monkeypatch.setattr(decide_apart, "DecideApart", Dies)
+    v, last = _told(monkeypatch, TO_M3)
+    assert not planned and last["end"] == "left_teleop"
+
+
 @pytest.mark.parametrize("pose", ["match", "odom"])
 def test_a_stop_while_it_looks_gives_the_truck_back(monkeypatch, pose):
     v, last = _told(monkeypatch, [*TO_M3, (10.6, "stop")], explore_pose=pose)

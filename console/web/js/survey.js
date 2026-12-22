@@ -50,10 +50,12 @@ export function explorerLine(survey) {
     const back = x.handed_back === false ? " · 조종권을 돌려받았는지 확인하지 못했습니다" : "";
     const finish = "조종 권한을 잡고 시작 T 에 맞춘 뒤 2 초 멈췄다가 [조사 끝]";
     if (x.end === "complete" || x.end === "partial") {
-      const sure = survey.explore_end?.uncertain !== true;
+      // its word on the position comes with the lease it gives back; none came (the lease ran out): not told as home
+      const sure = survey.explore_end?.uncertain === false;
+      const look = !sure && survey.explore_end?.uncertain !== true ? " · 위치를 맞췄는지 전해지지 않았습니다. 시작 T 와 맞는지 눈으로 확인하세요" : "";
       const what = x.end === "complete" ? "자동 탐사 끝" : "자동 탐사 끝(구역을 다 보지는 못함)";
       return { cls: back || !sure ? "warn" : "ok",
-               text: `${what}${sure ? " · 시작 T 로 돌아왔습니다" : ""}${state === "started" ? ` · ${finish}` : ""}${back}` };
+               text: `${what}${sure ? " · 시작 T 로 돌아왔습니다" : look}${state === "started" ? ` · ${finish}` : ""}${back}` };
     }
     const next = state === "ready" ? "[조사 시작] 을 누르면 손으로 조사합니다. 자동으로 하려면 위에서 [조사 모드] 를 다시 누르세요"
       : state === "started" ? finish : "";

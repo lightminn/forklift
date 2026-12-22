@@ -128,7 +128,7 @@ that report, and starts the teleop console with `--drive-map`) and [이동 모�
 starts the explorer (`tools/live_console_probe.py --scenario explore --explore-handoff`, the field sheet's arguments) as
 its own child and ends it with the mode, so no second terminal is needed. [조사 시작] waits until the explorer is
 attached (a minute at most, then the survey goes on by hand); M1–M3 are driven by hand as before, then [자동 탐사]. The
-survey card says how far it is and why it ended; its report is `explore.json` beside the session's record. The
+survey card says how far it is and why it ended; its report is `teleop_explore.json` beside the session's record. The
 teleop start script takes the variant's arguments from `CONSOLE_HUB_TELEOP_ARGS` (one JSON list). The operating
 registry and `current_site.json` are not touched. The real truck's goto final approach still waits on the obstacle
 layer's 4b check (`inside_free_observed`), as the operating loop does.

@@ -29,9 +29,10 @@ LINE_MAX = 4096
 
 
 def report_path(record, survey_folder) -> Path:
-    """Beside the session's record; without one beside the survey folder, never in it (the build reads that one)."""
+    """Beside the session's record and named by it (the bridge never opens a record twice); without one beside the survey folder, never in it (the build reads that one)."""
     if record:
-        return Path(record).resolve().parent / "explore.json"
+        record = Path(record).resolve()
+        return record.with_name(f"{record.stem}_explore.json")
     folder = Path(survey_folder).resolve()
     return folder.parent / f"{folder.name}_explore.json"
 

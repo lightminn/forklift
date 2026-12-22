@@ -126,12 +126,17 @@ test("[자동 탐사] needs the explorer waiting for the truck", () => {
 
 test("why the explorer ended, in the operator's words, with what to do next", () => {
   const end = (e, over = {}, sv = {}) => explorerLine(view({ state: "started", explorer: explorer({ state: "ended", end: e, ...over }), ...sv }));
-  const done = end("complete", { handed_back: true });
+  const home = { explore_end: { uncertain: false } };
+  const done = end("complete", { handed_back: true }, home);
   assert.equal(done.cls, "ok");
   assert.equal(done.text, "자동 탐사 끝 · 시작 T 로 돌아왔습니다 · 조종 권한을 잡고 시작 T 에 맞춘 뒤 2 초 멈췄다가 [조사 끝]");
   const unsure = end("complete", { handed_back: true }, { explore_end: { uncertain: true } });
   assert.equal(unsure.cls, "warn");
   assert.doesNotMatch(unsure.text, /돌아왔습니다/); // the position line says to look
+  const untold = end("complete", { handed_back: true }); // its lease ran out: its word on the position never came
+  assert.equal(untold.cls, "warn");
+  assert.doesNotMatch(untold.text, /돌아왔습니다/);
+  assert.match(untold.text, /시작 T 와 맞는지 눈으로 확인하세요/);
   assert.match(end("partial").text, /다 보지는 못함/);
   assert.match(end("partial", { handed_back: false }).text, /확인하지 못했습니다/);
   assert.match(end("drive:left_teleop").text, /^자동 탐사가 멈췄습니다: 조종이 끊김\(STOP/);
@@ -140,5 +145,5 @@ test("why the explorer ended, in the operator's words, with what to do next", ()
   assert.match(end("some_new_end").text, /some_new_end/);
   assert.match(end("not_started", {}, { state: "ready" }).text, /\[조사 모드\]/);
   assert.equal(end("survey_ended_before_handoff", {}, { state: "ended" }).text, "자동 탐사 없이 조사를 끝냈습니다");
-  assert.equal(end("complete", {}, { state: "ended" }).text, "자동 탐사 끝 · 시작 T 로 돌아왔습니다");
+  assert.equal(end("complete", {}, { state: "ended", ...home }).text, "자동 탐사 끝 · 시작 T 로 돌아왔습니다");
 });

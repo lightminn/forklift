@@ -2538,11 +2538,12 @@ async def explore_scenario(p: Probe, args):
                 while not job.done() and p.closed_code is None:
                     await p.teleop(0.0, 0.0, True)
                     await asyncio.sleep(0.05)
-                    if taken_back() and apart.process.is_alive():
-                        apart.close()  # nobody waits for this plan any more: its thread ends (Lost) with the process
-                        with contextlib.suppress(Exception):
-                            await job
-                        return None
+                    if taken_back():  # nobody waits for this plan any more
+                        if apart.process.is_alive():
+                            apart.close()  # its thread ends (Lost) with the process
+                            with contextlib.suppress(Exception):
+                                await job
+                        return None  # (planning in this process: its thread runs out by itself, its answer dropped)
             except BaseException:  # SIGTERM too: the loop's end waits for the thread, the thread for this process
                 apart.close()
                 raise
@@ -2555,6 +2556,8 @@ async def explore_scenario(p: Probe, args):
                 rep["warnings"].append({"warning": "decide_process_lost", "reason": str(exc)})
                 print(f"probe: {exc}: the planning goes on in this process and may lose the lease on a slow computer",
                       file=sys.stderr, flush=True)
+                if taken_back():
+                    return None
         return await held_at_zero(lambda: ex.decide(rear, elapsed, driven))
 
     if end is None:
