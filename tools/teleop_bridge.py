@@ -860,10 +860,7 @@ class Bridge:
             msg["escape_offer"] = self.core.offer_view()
             msg["escape"] = self.core.escape_view()
             if self.goto is not None:
-                t = self.arbiter.teleop
-                # the goto asks for reverse: the page asks a person to watch behind the truck
-                msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict,
-                               "reversing": bool(self.goto_strict and t and float(t.get("speed_ratio") or 0.0) < 0.0)}
+                msg["goto"] = {**self.goto.view(self.arbiter), "strict": self.goto_strict}
                 if self.scan_permit is not None and hasattr(self.scan_permit, "fallback_view"):
                     msg["goto"]["permit_fallback"] = self.scan_permit.fallback_view()
             if self.survey is not None:

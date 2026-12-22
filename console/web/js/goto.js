@@ -107,14 +107,9 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
     // plan (a): cells beside the truck the LiDAR cannot see, judged on the survey map instead
     const fb = g.permit_fallback ?? null;
-    if (fb && fb.free > 0) warning ??= `라이다가 못 보는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
+    if (fb && fb.free > 0) warning ??= `지금 라이다 값이 없는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
     // the look holds at another place of the map too: the survey's free cells are not used until one is left
     else if (fb?.off === "ambiguous") warning ??= "지도에 비슷한 자리가 또 있어 지도 값을 쓰지 않습니다 · 목표 앞에서 멈출 수 있습니다";
-    if (g.reversing === true) {
-      // straight behind the LiDAR returned little in the 2026-12-21 survey (it depends on the place)
-      if (warning) lines.push(warning);
-      warning = "후진 중 · 바로 뒤는 라이다에 안 보일 수 있습니다. 사람이 봐 주세요";
-    }
     if (!mine) lines.push("다른 화면이 보낸 이동입니다");
   } else if (!snap) {
     chip = ["", "갈 자리 찾는 중"];

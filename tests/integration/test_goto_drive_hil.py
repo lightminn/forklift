@@ -152,6 +152,16 @@ class Truth:
         with self.lock:
             return self.pose
 
+    def path(self) -> list:
+        """The true poses about every 0.1 s, the last one too."""
+        with self.lock:
+            out, last = [], -math.inf
+            for t, p in zip(self.times, self.poses, strict=True):
+                if t - last >= 0.1:
+                    out.append(p)
+                    last = t
+            return out + self.poses[-1:]
+
     def at(self, t_s: float):
         """The true pose at host monotonic ``t_s`` (the last tick at or before it)."""
         with self.lock:
@@ -370,7 +380,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     assert page_path.is_file(), page_out[-3000:]
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
-            "truth": final_truth, "truth_rows": truth.rows, "truth_at": truth.at, "mcu_stops": mcu_stops,
+            "truth": final_truth, "truth_rows": truth.rows, "truth_at": truth.at, "truth_path": truth.path(), "mcu_stops": mcu_stops,
             "strict": strict_seen,
             "permit": permit_seen,
             "trail": trail, "goto_events": list(goto.events), "client_out": out[-3000:],
@@ -397,6 +407,17 @@ def _releases(let_go, config) -> list:
         if limit <= 0.0 and b.last_block is not None and b.last_block.get("blocked") == "unknown":
             out[(ns, sign)] = True
     return sorted(out)
+
+
+def _touched(path) -> tuple | None:
+    """The first (pose, box) where the body's outline reaches into the room's walls or blocks."""
+    lx, ly = np.meshgrid(np.linspace(-0.17, 1.29, 60), np.linspace(-0.36, 0.36, 30))
+    for x, y, th in path:
+        px, py = x + lx * math.cos(th) - ly * math.sin(th), y + lx * math.sin(th) + ly * math.cos(th)
+        for x0, x1, y0, y1 in boxes():
+            if ((px > x0) & (px < x1) & (py > y0) & (py < y1)).any():
+                return (x, y, th), (x0, x1, y0, y1)
+    return None
 
 
 def _moved_after_release(a: dict) -> float:
@@ -435,7 +456,23 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
     assert not a["mcu_stops"], (a["mcu_stops"], a["timing"])
     assert page.get("ready") and page["snap"].get("pose") is not None, why
     assert page["release"]["t"] == "ack" and page.get("handed"), why
-    assert page.get("ended_seen") and page["view"]["ended"]["end"] == "arrived", why
+    # the body (forks 1.29 m ahead, tail 0.17, half width 0.36) over the true path: nothing of the room touched
+    assert _touched(a["truth_path"]) is None, (_touched(a["truth_path"]), a["truth"])
+    assert page.get("ended_seen"), why
+    ended = page["view"]["ended"]
+    if view == "measured" and ended["end"] != "arrived":
+        # a stress run (lead 2026-12-22): those directions were far walls in one room, so a truck that does not get
+        # there is no failure -- it stands, says why, and the screen has it again
+        x, y, _ = a["truth"]
+        t = page["snap"]["pose"]
+        print(json.dumps({"stress": "not arrived", "ended": ended, "left_m": round(math.hypot(x - t[0], y - t[1]), 3),
+                          "fallback_ms_max": a["fallback_ms"][-1] if a["fallback_ms"] else None, **a["timing"]}))
+        assert ended["end"] == "failed" and ended.get("reason"), ended
+        p = a["truth_path"]
+        assert math.hypot(p[-1][0] - p[-2][0], p[-1][1] - p[-2][1]) < 0.002, p[-3:]
+        assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None
+        return
+    assert ended["end"] == "arrived", why
     # the strict permit while the client drove (plan D6), the operator's own advisory before and after
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)], a["strict"]
     assert a["r"].b.goto_strict is False and a["r"].b.arbiter.lease is None

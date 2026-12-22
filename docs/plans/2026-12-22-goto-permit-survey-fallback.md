@@ -128,15 +128,14 @@ Only while the goto client holds the lease, checked at the permit call itself (t
      2026-12-22, on the wrong premise of section 6 "the LiDAR's view".)
      **Risk: a person or a thing that came behind the truck after the survey, in a direction with no return, is not
      known to the permit.** What stands against it: the reverse speed stays inside what the permit allows over the known
-     cells; anything the LiDAR saw OCCUPIED within the last 5 m of driving is not freed; the page says "바로 뒤는 라이다에 안
-     보일 수 있습니다. 사람이 봐 주세요" while the goto reverses (no confirmation step); the first goto on the truck has one
-     person watching behind (truck-day order sheet);
+     cells; anything the LiDAR saw OCCUPIED within the last 5 m of driving is not freed; the page counts the cells judged on the map while there are any; the first goto on the
+     truck has one person watching behind (truck-day order sheet);
    - `m0`, `b`, `margin_max_m`, `path_max_m`, each with its basis;
    - `enabled: true`. `false` gives today's strict permit exactly.
 7. **Seen.** Per permit answer the counts substituted FREE, OCCUPIED, and refused by rule 2:
    - a record row `permit_fallback` when they change;
    - the state's `goto.permit_fallback`;
-   - a page warning line while FREE > 0 ("지도 값으로 판단한 칸 N"), under the reversing warning when both hold;
+   - a page warning line while FREE > 0 ("지금 라이다 값이 없는 차 옆 N칸을 지도 값으로 판단 중");
    - a record row `goto_memory_aged` when a remembered obstacle past the 5 m limit lies on or beside a freed cell, each
      mark once, with where it lies and how much driving ago it was seen.
 8. **Cost** (Codex P2-2). The substitution is computed once per cycle, not per permit call. The substituted
