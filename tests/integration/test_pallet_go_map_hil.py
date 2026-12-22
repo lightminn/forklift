@@ -594,14 +594,15 @@ def forks_going_up(job):
     return bool(began) and time.monotonic() > began[0] + 0.4  # of 1.3 s
 
 
-STOPS = {"on-the-map": (on_the_map, "이동이 도착으로 끝나지 않음"), "at-the-look": (at_the_look, STOPPED),
+STOPS = {"on-the-map": (on_the_map, "사람이 할 일: 앞뒤를 보고, 화면에서 정지를 풀고"), "at-the-look": (at_the_look, STOPPED),
          "to-the-stand": (to_the_stand, STOPPED), "forks-in": (forks_in, STOPPED)}
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("when, why", STOPS.values(), ids=STOPS)
 def test_stop(run, tmp_path, when, why):  # noqa: F811
-    """Stopped where it was, by the person's STOP; nothing arms it or clears the STOP after."""
+    """Stopped where it was, by the person's STOP; nothing arms it or clears the STOP after. On the map it waits 3 min for the
+    person to clear it, and stands all the while."""
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=lambda job: press_stop(job, lambda: when(job)))
     judge(a, cam, job, "out", why=why)
     assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED"
