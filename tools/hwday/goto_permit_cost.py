@@ -42,8 +42,8 @@ for p in (REPO / "tools" / "hwday", REPO / "tools", REPO / "src"):
 CYCLE_S = 0.02
 BUDGET_MS, SECOND = 25.0, 50  # a second is 50 cycles
 SPEED = 0.13
-ARCS = {"narrow": [-0.05, 0.0, 0.05], "wide": [round(-0.45 + 0.05 * k, 2) for k in range(11)],
-        "widest": [round(-0.45 + 0.05 * k, 2) for k in range(19)]}  # the most one answer took on the truck, 2026-12-22
+# both ways are asked: wide is 22 arcs a cycle, the most a cycle of the truck installed was 19 (2026-12-22)
+ARCS = {"narrow": [-0.05, 0.0, 0.05], "wide": [round(-0.45 + 0.05 * k, 2) for k in range(11)]}
 
 
 def run(kind: str, cycles: int) -> dict:
