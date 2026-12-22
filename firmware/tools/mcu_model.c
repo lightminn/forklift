@@ -80,6 +80,7 @@
    values, rad/s; host-mono-ns this host's CLOCK_MONOTONIC at the tick; pushed 1 on the tick a SIGUSR1 push of
    --axis-push-lift-m / --axis-push-steer-rad was applied in, else 0); with --steer-play a 10th field, the plant's
    wheel steering angle.
+   SIGUSR2 (a test injection): the drive wheels stand, whatever the duty, until the next SIGUSR2.
    --steer-play UP:DOWN[:W0] (real play PR-2b, docs/plans/2026-12-12-real-play-compensation.md section 6): a fixed
    steering dead band -- the KTH reads the motor, the wheel stays within [motor - UP, motor + DOWN] and starts W0 off
    the motor (-UP <= W0 <= DOWN; 0 <= UP, DOWN < 0.5 rad).
@@ -167,6 +168,7 @@ typedef struct {
 static board B;
 static volatile sig_atomic_t stop_requested;
 static volatile sig_atomic_t push_requested; /* 6a-2b: SIGUSR1 -- push the plant's axes once (a test injection) */
+static volatile sig_atomic_t wheels_blocked; /* SIGUSR2 -- something holds the drive wheels until the next one */
 static double push_lift_m, push_steer_rad;   /* --axis-push-lift-m / --axis-push-steer-rad */
 static double push_lift_left; /* lift L2a-1: the multi-turn lift's push still to apply */
 
@@ -180,6 +182,12 @@ static void on_push(int sig)
 {
     (void)sig;
     push_requested = 1;
+}
+
+static void on_block(int sig)
+{
+    (void)sig;
+    wheels_blocked = !wheels_blocked;
 }
 
 static uint64_t mono_ns(void)
@@ -383,7 +391,16 @@ static const fw_hal HAL = {
 static void step_plant(double dt)
 {
     double lift0 = B.p.lift_m;
-    plant_step(&B.p, &B.applied, dt);
+    if (wheels_blocked) { /* no duty turns them: the plant's own dry friction, past every duty for this step */
+        double was[2] = {B.p.wheel_break[0], B.p.wheel_break[1]};
+        B.p.wheel_break[0] = B.p.wheel_break[1] = 2.0;
+        B.p.wheel_rad_s[0] = B.p.wheel_rad_s[1] = 0.0;
+        plant_step(&B.p, &B.applied, dt);
+        B.p.wheel_break[0] = was[0];
+        B.p.wheel_break[1] = was[1];
+    } else {
+        plant_step(&B.p, &B.applied, dt);
+    }
     if (B.open_up > 0.0) {
         double d = B.p.lift_m - lift0; /* the plant's own step: which way, and how hard */
         double duty = d / (PLANT_LIFT_M_S_PER_DUTY * dt);
@@ -708,6 +725,7 @@ int main(int argc, char **argv)
     push_steer_rad = strtod(arg_str(argc, argv, "--axis-push-steer-rad")
                             ? arg_str(argc, argv, "--axis-push-steer-rad") : "0", NULL);
     signal(SIGUSR1, on_push);
+    signal(SIGUSR2, on_block);
 
     static drive_config cfg;
     static fw_app app;

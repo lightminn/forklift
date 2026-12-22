@@ -1358,7 +1358,8 @@ def _write(record: dict, out: Path | None, exclusive: bool = False) -> bool:
 
 
 # --- the HIL run (design 10.3) ---------------------------------------------------------------------------------------
-INJECTIONS = ("scan", "scan_lost", "slam", "tx", "tx_keep", "tx_partial", "tx_release", "axis_push")
+INJECTIONS = ("scan", "scan_lost", "slam", "tx", "tx_keep", "tx_partial", "tx_release", "axis_push", "leg_end_block")
+LEG_END_BLOCK_M = 0.012  # leg_end_block: this much left to a gear change, over the tracker's 8 mm window
 
 
 def parse_injections(items) -> list:
@@ -1379,11 +1380,14 @@ class Injector:
     through the closing too (an undelivered closing DISARM); ``tx_partial`` arms a condition: the first moving normal
     DRIVE written after a DRIVE the model took (the STATE's ``last_rx_seq`` naming a DRIVE this run wrote) gets its
     first 4 bytes out, and the rest of that frame only meets EAGAIN until ``tx_release`` -- the poison and the DISARM
-    after its abandonment pass."""
+    after its abandonment pass. ``leg_end_block`` holds the model's wheels (SIGUSR2) once, the first time after it that
+    a transport or return leg has ``LEG_END_BLOCK_M`` or less left to its gear change, and lets them go once the
+    loop's stop for it is settled (the next leg, or a new path)."""
 
     def __init__(self, items, run, record, model_pid=None) -> None:
         self.todo, self.run, self.record, self.model_pid = list(items), run, record, model_pid
         self.push_armed, self.pushed = False, False  # axis_push: SIGUSR1 to the model at the next holding frame
+        self.block_armed, self.blocked, self.block_stopped = False, None, False  # leg_end_block; the held (tracker, leg)
         self.t0 = None  # the first moving DRIVE's write (host ns)
         self.tx_cut = self.tx_keep = False
         self.partial_armed = False
@@ -1434,7 +1438,33 @@ class Injector:
             self.t0 = int(written_ns)
             self.record.put({"t": "inject_t0", "ns": self.t0, "seq": int(seq) & 0xFFFF})
 
+    def _leg_end_block(self, now_ns: int) -> None:
+        core = self.run.loop.core
+        phase = getattr(core.ms, "phase", None)
+        if self.blocked is not None:
+            stop = getattr(core.hooks.cusp_monitor(), "stop", None)
+            self.block_stopped = self.block_stopped or stop is not None
+            tracker = core.trackers.get(phase)
+            passed = tracker is not self.blocked[0] or int(tracker.leg_index) != self.blocked[1]
+            # settled, or the leg ended without a stop (let go sooner, the wheels' leftover duty rolls the truck on)
+            if stop is None and (self.block_stopped or passed):
+                os.kill(self.model_pid, signal.SIGUSR2)
+                self.block_armed, self.blocked = False, None
+                self.record.put({"t": "inject_unblock", "ns": int(now_ns), "stopped": self.block_stopped})
+            return
+        tracker = core.trackers.get(phase) if phase in core.STOP_REPLAN_PHASES else None
+        if tracker is None or int(tracker.leg_end_index) >= len(tracker.path_arrays()[0]) - 1:
+            return  # no gear change ends this leg
+        left = float(tracker.leg_remaining_m())
+        if left <= LEG_END_BLOCK_M:
+            os.kill(self.model_pid, signal.SIGUSR2)
+            self.blocked = (tracker, int(tracker.leg_index))
+            self.record.put({"t": "inject_block", "ns": int(now_ns), "phase": phase, "leg": int(tracker.leg_index),
+                             "remaining_m": left})
+
     def tick(self, now_ns: int) -> None:
+        if self.block_armed and self.model_pid is not None:
+            self._leg_end_block(now_ns)
         while self.t0 is not None and self.todo and now_ns >= self.t0 + self.todo[0][1] * 1_000_000:
             name, ms = self.todo.pop(0)
             src = self.run.sources
@@ -1454,6 +1484,8 @@ class Injector:
                 self.released = True
             elif name == "axis_push":
                 self.push_armed = True
+            elif name == "leg_end_block":
+                self.block_armed = True
             loop = self.run.loop
             self.record.put({"t": "inject", "name": name, "ms": ms, "ns": int(now_ns),
                              "last_scan_s": dict(self.run.layer.last_scan_s),
@@ -1885,7 +1917,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "LiDAR cast from the wheel-side truth; the end row's hil_wheel_truth is the loop's pose gap")
     ap.add_argument("--hil-inject", action="append", default=None,
                     help="tests only: name:ms after the first moving DRIVE written "
-                         "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push)")
+                         "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push|leg_end_block)")
     ap.add_argument("--hil-rate-rho", type=float, default=None,
                     help=f"--hil: the MCU clock-rate guard's bound (default {HIL_RATE_RHO}; the operating run's is "
                          "0.001 and refuses this argument)")
