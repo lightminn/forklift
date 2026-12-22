@@ -298,16 +298,21 @@ def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut, driven,
 
 @pytest.mark.parametrize("why, cuts, goes_on", [("state_delay_over_budget", 1, True), ("state_delay_over_budget", 3, True),
                                                 ("state_delay_over_budget", 4, False), ("overcurrent", 1, False), (None, 1, False)])
-def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go, monkeypatch, why, cuts, goes_on):
+def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go, monkeypatch, tmp_path, why, cuts, goes_on):
+    """By the time the board drove, 80 ms more than the page saw, and by the reason the bridge wrote, not the one shown."""
     asked, up = [], []
 
     async def run_lift(c, st, way, seconds):
         short = len(asked) < cuts
         asked.append(seconds)
-        up.append(0.11 if short else seconds)
-        c.press, c.cut = (0, 0, up[-1]), why if short else None
+        up.append(0.19 if short else seconds)
+        c.press, c.cut = (0, 0, 0.11 if short else seconds), "release_first" if short else None
 
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "teleop.jsonl").write_text("")
+    go.a.runs_dir = str(tmp_path)
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(pg.s, "press_cut", lambda rec, since: None if why is None else (why, 0.19))
     go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
     if not goes_on:
         with pytest.raises(pg.End, match="먼저 끊김"):
@@ -315,6 +320,23 @@ def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go
         return
     asyncio.run(pg.raise_forks(go.c, None, go.a, go))
     assert sum(up) == pytest.approx(asked[0], abs=0.02) and len(asked) == cuts + 1
+
+
+@pytest.mark.parametrize("hole, last, want", [((), "keep", ("state_delay_over_budget", 0.19)), ((60,), "keep", None),
+                                              (range(0, 20), "keep", None), ((), "lower", None)])
+def test_what_cut_a_press_and_how_long_it_drove_are_the_bridges_and_the_boards(tmp_path, hole, last, want):
+    """The first reason, not the later ones; not without every state, nor while the bridge still raises."""
+    t0 = 5_000_000_000
+    rows = [{"t": "state", "boot_id": 7, "state_slot": (65500 + i) % 65536, "host_ns": t0 + i * 10_000_000,
+             "mcu_time_us": (2**32 - 300_000 + i * 10_000) % 2**32, "duty_e4": [0, 0, 0, 6000 if 25 <= i < 44 else 0]}
+            for i in range(101) if i not in hole]
+    why = {21: "state_delay_over_budget"}
+    rows += [{"now_ns": t0 + i * 20_000_000, "lift": {"mode": "lower" if 11 <= i < 21 else last if i >= 21 else "keep", "dir": 1,
+                                                      "lower_why": None if 11 <= i < 21 else why.get(i, "release_first")}}
+             for i in range(50)]
+    (tmp_path / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
+    got = pg.s.press_cut(tmp_path / "teleop.jsonl", t0 + 150_000_000)
+    assert got == (want if want is None else (want[0], pytest.approx(want[1])))
 
 
 @pytest.mark.parametrize("hole, duty, want", [

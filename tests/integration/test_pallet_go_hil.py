@@ -87,8 +87,8 @@ def lifted_6cm(record):
     assert on == pytest.approx(t.floor_delay_s + 0.06 / t.up_mps, abs=0.15)
 
 
-@pytest.mark.parametrize("start", [(1.50, 0.12, 6.0)], ids=["left"])
-def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start):  # noqa: F811
+@pytest.mark.parametrize("start, late", [((1.50, 0.12, 6.0), None), ((0.50, 0.0, 0.0), "0.4")], ids=["left", "raise-cut-once"])
+def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late):  # noqa: F811
     from forklift_core.plant import steer_link as sl
 
     lens, y, deg = start
@@ -99,6 +99,8 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     (tmp_path / "mcu").write_text("")
     env = dict(os.environ, HUB_MCU_MODEL=str(mcu_model), HUB_RECORD=str(runs / "teleop.jsonl"),
                FORKLIFT_STATE_DIR=str(tmp_path / "state"), HUB_MODEL_ARGS=f"--steer-link {sl.load(use='loose').model_arg()}")
+    if late is not None:
+        env["HUB_LATE_IN_RAISE"] = late  # the bridge itself ends the first press then: it goes on with the rest
 
     async def go():
         hub = ch.Hub({"teleop": CHILD}, device=str(tmp_path / "mcu"), child_port=free_port(), web_root=None,
@@ -139,4 +141,5 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start): 
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
     assert cam.deepest <= 0.29
     lifted_6cm(runs / "teleop.jsonl")
-    assert cam.worst > 0.0 and cam.asked[0][0] > 1.4 and cam.asked[-1][0] < 0.52
+    assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1 and cam.asked[-1][0] < 0.52
+    assert late is None or "남은 시간을 이어 누릅니다" in text
