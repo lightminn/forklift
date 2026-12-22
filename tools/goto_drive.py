@@ -533,6 +533,7 @@ class GotoClient:
         row = self.refused_row
         for _ in range(LOOK_TRIES):
             st = await self.look(where)
+            self.live_stood(st)
             if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
                 return st
         self.refused_row = row + 1
@@ -571,6 +572,7 @@ class GotoClient:
         m = self.matcher
         self.live = LiveFix(MatchApart(m.fp, m.mount, m.cfg, m.reference))
         self.report["goto"]["live"] = self.live.rows
+        self.live_stood("accepted")  # the look that said where it is came before the process
 
     def live_stood(self, status: str) -> None:
         """A standing look's answer, whether the goal is corrected on its way or not: the next one may be."""
@@ -821,7 +823,6 @@ class GotoClient:
             if not told:  # no leg is driven on a look the bridge's permit does not know
                 end, reason = "failed", "fix_not_sent"
                 break
-            self.live_stood(st)
             pose = self.belief.pose(s)
             got = arrival(pose, target, has_heading, last_leg_end) if st == "accepted" else None
             if got is not None and self.rivals:

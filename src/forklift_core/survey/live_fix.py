@@ -28,6 +28,8 @@ STEP_M, STEP_RAD = 0.10, math.radians(3.0)  # a correction up to this is driven 
 SAME_M, SAME_RAD = 0.05, math.radians(1.5)  # a larger one is believed when the next match says the same
 GAIN = 0.5  # of a match's correction taken: one scan is off by some cm (1.7 median, 4.8 most)
 _BOUND = StandingMatchConfig()  # what the encoders may drift from a standing look (measured: under half of it)
+# ... and never more than this, inside the next standing look's own limit (0.6 m, 10 deg); measured: 0.33 m, 3.2 deg
+FAR_M, FAR_RAD = _BOUND.bound_max_m - 0.10, _BOUND.bound_max_rad - math.radians(2.0)
 
 
 def _inv(a):
@@ -133,6 +135,7 @@ class LiveFix:
         self._gen = 0
         self._out = None  # the question out: (tag, asked at, the encoders at the scan, stamp, map <- encoders then)
         self._big = None  # a large correction the next match may repeat: map <- encoders
+        self._far = 0  # matches in a row too far from the last standing look
         self._next = 0.0
         self._last_stamp = -math.inf
         self._born = None  # the first step or idle turn
@@ -146,7 +149,7 @@ class LiveFix:
         """The leg is over, or a standing look says where the truck is: no answer still out counts, and no scan of
         before (its place is in no trail any more)."""
         self._gen += 1
-        self._big, self.trail = None, WheelTrail()
+        self._big, self._far, self.trail = None, 0, WheelTrail()
 
     def idle(self, now: float) -> None:
         """No leg is driven: the process is heard all the same (built, or ended)."""
@@ -231,10 +234,12 @@ class LiveFix:
         d = max(0.0, w[4] - self._look[2])
         far, far_turn = apart(rear, compose(self._look[0], w[:3]))
         row.update(from_look_m=round(far, 4), from_look_deg=round(math.degrees(far_turn), 3), path_m=round(d, 3))
-        if (far > min(_BOUND.bound_max_m, _BOUND.bound_m + _BOUND.bound_per_m * d)
-                or far_turn > min(_BOUND.bound_max_rad, _BOUND.bound_rad + _BOUND.bound_rad_per_m * d)):
-            row["taken"], self._big = "far_from_look", None
-            return None
+        if (far > min(FAR_M, _BOUND.bound_m + _BOUND.bound_per_m * d)
+                or far_turn > min(FAR_RAD, _BOUND.bound_rad + _BOUND.bound_rad_per_m * d)):
+            row["taken"], self._big, self._far = "far_from_look", None, self._far + 1
+            # driven on, a heading pulled aside takes the place out of what a standing look can bring back
+            return {"look": "far_from_look"} if self._far >= 2 else None
+        self._far = 0
         new = compose(rear, _inv(w[:3]))
         if off > STEP_M or turn > STEP_RAD:
             if self._big is not None:

@@ -540,8 +540,10 @@ def test_a_refused_look_is_taken_again_from_the_same_stand(answers, said, asked,
     """goto_run2, 2026-12-22: one refused look ended a goal. A stand looks up to LOOK_TRIES times and counts once."""
     import asyncio
 
-    c = _look_client(answers)
+    c, told = _look_client(answers), []
+    c.live_stood = told.append
     assert asyncio.run(gd.GotoClient.look_again(c, "goal")) == said
+    assert told == [answers[min(i, len(answers) - 1)] for i in range(asked)]  # each to the matching on the way
     assert (c.asked, c.refused_row) == (asked, row)
 
 
@@ -712,3 +714,20 @@ def test_a_stand_counts_for_the_next_goal_with_the_switch_off_too(monkeypatch, t
     rec = _go(c, 1.0)
     assert rec["live_fix"] is False and not any(told) and "stood" in c.live.calls
     assert len(c.live.answers) == 9
+
+
+def test_the_matching_begins_with_the_look_that_was_before_it(monkeypatch):
+    """Codex r3 P2: the first look came before the process; with the goal's own look refused no match was asked for."""
+    from types import SimpleNamespace
+
+    from forklift_core.survey import live_fix
+
+    made = SimpleNamespace(ready=True)
+    monkeypatch.setattr(live_fix, "MatchApart", lambda *a: made)
+    b = gd.Belief()
+    b.set((1.0, 0.0, 0.0), _state(0.0, 0.0, 0.0, driven=0.3))
+    c = SimpleNamespace(live=None, args=SimpleNamespace(live_fix=True), belief=b, report={"goto": {}},
+                        matcher=SimpleNamespace(fp=None, mount=None, cfg=None, reference=None))
+    c.live_stood = lambda st: gd.GotoClient.live_stood(c, st)
+    gd.GotoClient.start_live(c)
+    assert c.live._look == (b.corr, b.restarts, 0.3)
