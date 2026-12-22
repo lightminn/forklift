@@ -419,7 +419,17 @@ def sweep_margin_m(clearance_m: float, ds: float, radius_m: float, curvature: fl
     return clearance_m + ds / 2 * (1 + radius_m * abs(curvature))
 
 
-def _sample_arc(pose, length, direction, curvature, checker, config):
+BARRED_M, BARRED_RAD = 0.15, pi / 18  # how near a barred pose counts as going through it
+
+
+def _through_bar(pose, direction, barred) -> bool:
+    return any(direction == d and hypot(pose[0] - x, pose[1] - y) <= BARRED_M and abs(_wrap(pose[2] - yaw)) <= BARRED_RAD
+               for x, y, yaw, d in barred)
+
+
+def _sample_arc(pose, length, direction, curvature, checker, config, barred=()):
+    if barred and _through_bar(pose, direction, barred):
+        return None  # from inside it too: a look may put the truck a few cm past where it was blocked
     count_samples = max(1, ceil(length / config.collision_step_m))
     ds = length / count_samples
     margin = sweep_margin_m(config.clearance_m, ds, checker.radius_m, curvature)
@@ -429,6 +439,8 @@ def _sample_arc(pose, length, direction, curvature, checker, config):
         if not checker.free(midpoint, margin):
             return None
         samples.append(_advance(pose, direction * ds * (index + 1), curvature))
+        if barred and _through_bar(samples[-1], direction, barred):
+            return None
     if not checker.free(samples[-1], config.clearance_m):
         return None
     return samples
@@ -496,7 +508,7 @@ def _dubins_words(start, goal, curvature):
     return candidates
 
 
-def _connection(pose, goal, previous_direction, checker, config, cap_length=None, leg=None):
+def _connection(pose, goal, previous_direction, checker, config, cap_length=None, leg=None, barred=()):
     """(connector, its cost) for the cheapest collision-free goal shot no longer than
     cap_length (None: any length), and (over, its cost) for the cheapest collision-free
     one longer than the cap -- None where there is none. Cost is the candidates' own:
@@ -549,7 +561,7 @@ def _connection(pose, goal, previous_direction, checker, config, cap_length=None
         for direction, curvature, length in segments:
             if length < 1e-10:
                 continue
-            arc = _sample_arc(current, length, direction, curvature, checker, config)
+            arc = _sample_arc(current, length, direction, curvature, checker, config, barred)
             if arc is None:
                 break
             samples.extend(arc)
@@ -650,6 +662,7 @@ def plan_hybrid_astar(
     deadline=None,
     obstacle_field=None,
     trail=None,
+    barred: Sequence[tuple[float, float, float, int]] = (),
 ) -> PlanResult:
     """Plan bounded, collision-checked forward/reverse motion in a static map.
 
@@ -662,6 +675,9 @@ def plan_hybrid_astar(
     resolution and clearance (obstacle_heuristic_field) -- several searches to one
     goal share it (pallet_mission's return turnaround); the result is the same.
     trail optionally takes every expanded node in order, for ``reconnect``.
+    barred optionally names ways not to take (docs/plans/2026-12-22-goto-blocked-way.md): (x_m, y_m, yaw_rad, gear), a
+    pose the truck was blocked at and the gear, 1 or -1, it drove. No motion in that gear starts or comes within BARRED_M
+    and BARRED_RAD of it, the goal's own connection included. ``reconnect`` does not know them: not for a barred trail.
 
     Invalid colliding endpoints return invalid_start/invalid_goal. Exhaustion
     returns no_path or expansion_limit; neither proves physical infeasibility.
@@ -670,6 +686,9 @@ def plan_hybrid_astar(
     config = config if config is not None else PlannerConfig()
     start_pose = (start.x_m, start.y_m, _wrap(start.yaw_rad))
     goal_pose = (goal.x_m, goal.y_m, _wrap(goal.yaw_rad))
+    barred = tuple(barred)
+    if any(len(bar) != 4 or not all(isfinite(v) for v in bar) or bar[3] not in (1, -1) for bar in barred):
+        raise ValueError("a barred way is (x_m, y_m, yaw_rad, 1 or -1)")
     checker = make_checker(obstacles, footprint, bounds, occupancy)
     if not checker.free(start_pose, config.clearance_m):
         return _failure("invalid_start")
@@ -745,7 +764,8 @@ def plan_hybrid_astar(
                 else hypot(node.pose[0] - goal_pose[0], node.pose[1] - goal_pose[1]) + config.shot_cap_m
             )
             connector, _, over, over_cost = _connection(
-                node.pose, goal_pose, node.direction, checker, config, cap_length, leg=node.leg if rule else None
+                node.pose, goal_pose, node.direction, checker, config, cap_length, leg=node.leg if rule else None,
+                barred=barred,
             )
             if connector is not None:
                 if expanded == 1:
@@ -767,6 +787,7 @@ def plan_hybrid_astar(
                 curvature,
                 checker,
                 config,
+                barred,
             )
             if samples is None:
                 continue
@@ -803,7 +824,7 @@ def plan_hybrid_astar(
             k = config.curvature_limit_inv_m
             for first_dir, first_steer in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
                 second_dir, second_steer = -first_dir, -first_steer
-                first = _sample_arc(node.pose, length, first_dir, first_steer * k, checker, config)
+                first = _sample_arc(node.pose, length, first_dir, first_steer * k, checker, config, barred)
                 if first is None:
                     continue
                 cost1 = node.cost + length * (
@@ -812,7 +833,7 @@ def plan_hybrid_astar(
                 cost1 += config.steering_change_penalty_m * abs(first_steer - node.steering)
                 if node.direction and node.direction != first_dir:
                     cost1 += config.gear_change_penalty_m
-                second = _sample_arc(first[-1], length, second_dir, second_steer * k, checker, config)
+                second = _sample_arc(first[-1], length, second_dir, second_steer * k, checker, config, barred)
                 if second is None:
                     continue
                 counts[4] += 1
