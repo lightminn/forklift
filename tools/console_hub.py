@@ -21,7 +21,7 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
 - **A child that ends by itself.** teleop and bench start again after 3 s, at most 10 times in 120 s (as their units
   did); operating never (an operating run's end is its result).
 - **A child that is stuck** (teleop: its loop has not turned for 3 s though its page answers). Shown at once
-  (``child.stuck``); 2 s later its threads' stacks go to the log (SIGUSR1), it is ended (SIGTERM, 3 s, SIGKILL) and the
+  (``child.stuck``); 2 s later its main thread's stack goes to the log (SIGUSR1), it is ended (SIGTERM, 3 s, SIGKILL) and the
   same mode starts again behind its hand-over gate, inside the same restart limit. A mode switch asked meanwhile ends
   it as fast.
 - ``GET /hub/status`` answers the hub's state as JSON. The WebSocket ``/hub/api`` pushes it on every change and takes
@@ -137,7 +137,7 @@ class Child:
         self.code: int | None = None
         self.verdict_text = ""
         self.stuck: dict | None = None  # {"since", "age_s", "why"} while its main loop does not turn
-        self.stacks = False  # it writes its threads' stacks on SIGUSR1
+        self.stacks = False  # it writes its main thread's stack on SIGUSR1
         self.board: dict | None = None  # the last board state its loop took in, by its own word
         self.survey_folder: str | None = None  # the folder a survey child records into (its start line; PR-E)
 
