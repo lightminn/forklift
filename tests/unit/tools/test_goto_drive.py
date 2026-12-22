@@ -803,6 +803,30 @@ def _repeats(room):
 def test_the_next_repeat_the_matches_went_to_is_not_taken_as_the_only_place(room, wheels, belief):
     """#1094 r1/r2 P1 on this client: under ``FAR_M`` from the encoders the look asked about the belief alone, and the
     next repeat, 0.7 or 1.05 m off, was the only place."""
+    c, look, true = _repeated_client(room, wheels, belief)
+    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
+    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+    assert look((0.0, 0.0, 0.0), whole=True) == "accepted" and c.last_fix["ambiguous"]
+    assert "map" in c.report["goto"]["looks"][-1]  # with the rivals: ``drive`` ends the goal, the operator says which
+    assert any(abs(b.last[0] - true) < 0.05 for b in c.rivals)
+
+
+@pytest.mark.parametrize("wheels,belief,path,searched", [
+    (0.83, 0.97, 4.5, True),  # Codex loc r5 P1-1: one place by ``same_place``, two to search about
+    (0.53, 1.00, 4.5, False),  # P1-2: the search of the whole map ran out of time
+    (0.53, 1.00, 4.5, None),  # ... on the look that asks it from the first
+    (0.53, 1.00, 0.70, True)])  # P1-3: 0.47 m from the encoders after 0.70 m, the truth 1 cm past their bound
+def test_no_way_through_a_look_leaves_the_wrong_repeat_alone(monkeypatch, wheels, belief, path, searched):
+    c, look, true = _repeated_client("waves", (wheels, 0.0, 0.0), (belief, 0.0, 0.0), path)
+    if not searched:
+        monkeypatch.setattr("forklift_core.survey.goto.SEARCH_S", 0.0)
+    assert look((0.0, 0.0, 0.0), whole=True, everywhere=searched is None) == "accepted"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["map"] == ("ok" if searched else "timeout")
+    assert c.last_fix["ambiguous"] and any(abs(b.last[0] - true) < 0.05 for b in c.rivals), rec
+
+
+def _repeated_client(room, wheels, belief, path=4.5):
     from room_sim import FOOTPRINT, MOUNT
     from test_standing_match import _Points
 
@@ -815,12 +839,8 @@ def test_the_next_repeat_the_matches_went_to_is_not_taken_as_the_only_place(room
     m._add(ref)
     m.live = live
     c.matcher, c.ensure_matcher, c.localized, c.search = m, lambda: m, True, None
-    c.belief.corr, c.belief.restarts, c.belief.path_m, c.stood_at = belief, 0, 4.5, (wheels, 0)
-    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
-    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
-    assert look((0.0, 0.0, 0.0), whole=True) == "accepted" and c.last_fix["ambiguous"]
-    assert "map" in c.report["goto"]["looks"][-1]  # with the rivals: ``drive`` ends the goal, the operator says which
-    assert any(abs(b.last[0] - true) < 0.05 for b in c.rivals)
+    c.belief.corr, c.belief.restarts, c.belief.path_m, c.stood_at = belief, 0, path, (wheels, 0)
+    return c, look, true
 
 
 def test_no_goal_sets_out_from_a_place_not_seen(monkeypatch):

@@ -210,6 +210,18 @@ def here_seed(path, map_id) -> list:
     return [("here", rear)] if good else []
 
 
+def beside(a, b) -> bool:
+    """Two places so near that a search about one is a search about the other."""
+    return math.dist(a[:2], b[:2]) <= 0.01 and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= math.radians(0.2)
+
+
+def beyond_bound(m, a, b, driven_m: float) -> bool:
+    """``a`` further from ``b`` than the matcher lets the encoders be out at ``driven_m``."""
+    c, d = m.cfg, max(0.0, float(driven_m) - m.driven_at_accept)
+    return (math.dist(a[:2], b[:2]) > min(c.bound_max_m, c.bound_m + c.bound_per_m * d)
+            or abs(math.remainder(a[2] - b[2], 2 * math.pi)) > min(c.bound_max_rad, c.bound_rad + c.bound_rad_per_m * d))
+
+
 class Belief:
     """map <- rear: the last accepted match's pose carried by the rear encoders (plan D1/D2). ``path_m`` sums the
     encoders' path across their restarts (the matcher's budget); a restart since the match leaves no belief."""
@@ -617,6 +629,16 @@ class GotoClient:
         far = everywhere or getattr(self, "doubt", None) == FAR or (believed is None and self.localized)  # restarted
         w, stood = wheel_of(at), getattr(self, "stood_at", None)
         wheels = compose(stood[0], w[:3]) if stood is not None and w is not None and stood[1] == w[3] else None
+        # where the matches on the way moved the belief off the encoders' place, that is searched for rivals too: in a
+        # repeated room they may have followed the next repeat, the true one about the encoders (#1094 r1 P1). Further
+        # off than the encoders may be after this path, the matches are not believed on their own: the whole map
+        also = None if wheels is None or believed is None or beside(believed, wheels) else wheels
+        far = far or also is not None and beyond_bound(m, believed, also, path)
+
+        def about():
+            return m.look(believed, scans, path, commit=False, also=also)
+
+        near = None
         if got is not None:
             res, others = got.result, got.rivals
         elif believed is None and not self.localized:
@@ -634,10 +656,7 @@ class GotoClient:
                 rec.setdefault("reason", "not_chosen" if any(r.status == "accepted" for _n, r in got.tried)
                                else got.tried[0][1].reason)  # why, for the page: the first seed's
         else:
-            # where the matches on the way moved the belief off the encoders' place, that is searched for rivals too: in
-            # a repeated room they may have followed the next repeat, the true one about the encoders (#1094 r1 P1)
-            also = None if wheels is None or believed is None or self.G.same_place(believed, wheels) else wheels
-            res = None if far else await self.off_loop(lambda: m.look(believed, scans, path, commit=False, also=also))
+            res = near = None if far else await self.off_loop(about)
             rec["believed"] = None if believed is None else [round(v, 4) for v in believed]
             others, whole = [], whole or far
             if res is not None and res.status == "accepted" and self.ruled_out(res.rear):
@@ -649,8 +668,13 @@ class GotoClient:
             named += [("last", self.belief.last)] if believed is None and self.belief.last is not None else []
             on_map = await self.look_map(m, named, scans, path, rec)
             if on_map is not None:
-                res, others = on_map.result, on_map.rivals
+                res, others = on_map.result, list(on_map.rivals)
                 rec.pop("reason", None)
+                if near is None and believed is not None and not any(
+                        n == "map" and st == "accepted" for n, st, *_ in rec["map_tried"]):
+                    near = await self.off_loop(about)  # the search said nothing: what is about the two places at least
+                # what the look about the belief held against it stays, found by the search or not (Codex loc r5 P1-2)
+                others += [q for q in map(tuple, near.stats.get("rivals") or ()) if not self.ruled_out(q)] if near else []
         if res is not None and res.status == "accepted" and self.rivals:
             # the same scans from where the truck would be if it had begun at the other place: one they no longer fit,
             # or come together with this one, is settled
