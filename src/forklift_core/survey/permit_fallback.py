@@ -131,12 +131,14 @@ def _wholly_inside(snapshot, cells, pose, shape) -> np.ndarray:
 
 
 def _sums(dmap) -> tuple:
-    """(walls, unknown): (h + 1, w + 1) running sums of the survey map's cells, kept with the map."""
+    """(walls, unknown): (h + 1, w + 1) running sums of the survey map's cells, kept with the map. A cell the build
+    erased something from is unknown: something stood there."""
     kept = getattr(dmap, "_fallback_sums", None)
     if kept is None:
         d = np.asarray(dmap.data)
+        gone = getattr(dmap, "erased", None)
         kept = tuple(np.pad(np.cumsum(np.cumsum(k, axis=0, dtype=np.int32), axis=1), ((1, 0), (1, 0)))
-                     for k in (d >= OCCUPIED_MIN, d < 0))
+                     for k in (d >= OCCUPIED_MIN, (d < 0) if gone is None else (d < 0) | (gone & (d < OCCUPIED_MIN))))
         object.__setattr__(dmap, "_fallback_sums", kept)  # a frozen dataclass: its data does not change
     return kept
 

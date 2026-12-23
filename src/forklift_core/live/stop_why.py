@@ -52,6 +52,7 @@ STOP_TEXT: dict[str, str] = {
     "mcu_arm_refused": "보드가 무장을 거부",
     "steering_invalid": "조향 측정 무효",
     "speed_invalid": "속도 측정 무효",
+    "wheel_stalled": "바퀴가 안 돌아감 · 걸린 것이 있는지 보세요",
     "overspeed": "속도 초과",
     "loop_slow": "브리지 주기가 느림",
     "clock_rate": "보드 시계 비율이 벗어남",

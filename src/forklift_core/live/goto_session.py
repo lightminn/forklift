@@ -46,12 +46,13 @@ def _pose(v, n=3):
 
 def _look(v) -> dict | None:
     """The client's last standing look, for the page's words: ``status`` (the look's own), ``reason``, ``place_id`` (the
-    shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there)."""
+    shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there);
+    ``corrected_m``: how far the whole map put the truck from where it was drawn."""
     if not isinstance(v, dict) or not isinstance(v.get("status"), str):
         return None
     text = {k: v[k] if isinstance(v.get(k), str) else None for k in ("reason", "place_id")}
     return {"status": v["status"], **text, "held_shown": v.get("held_shown") is True,
-            "moved_m": float(v["moved_m"]) if _finite(v.get("moved_m")) else None}
+            **{k: float(v[k]) if _finite(v.get(k)) else None for k in ("moved_m", "corrected_m")}}
 
 
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
@@ -95,9 +96,15 @@ class Goal:
 
 
 class GotoSession:
-    def __init__(self, *, map_id: str, zone, child_token: str) -> None:
+    def __init__(self, *, map_id: str, zone, child_token: str, erased: int | None = 0,
+                 area_id: str | None = None) -> None:
         self.map_id = str(map_id)
         self.zone = [float(v) for v in zone]
+        # how many of the map's cells no path goes through as something was erased there; None: not known, and the zone
+        # is the site record's
+        self.erased = None if erased is None else int(erased)
+        self.area_id = area_id  # the zone and those cells as the bridge read them (DriveMap.area_id): the client's too
+        self.refused: str | None = None  # why the client with the token is not bound
         self._token = str(child_token)
         self.child: str | None = None  # the client id the token was last seen from
         self.child_conn: str | None = None  # ... and its connection (a new connection of that id must show the token)
@@ -168,11 +175,15 @@ class GotoSession:
             return "not_goto_client", {}
         if kind == "goto_localize":
             if msg.get("map_id") != self.map_id:
+                self.refused = "wrong_map"
                 return "wrong_map", {}  # a client of another map (plan D5: bound to the bridge's map_id)
+            if msg.get("area_id") != self.area_id:
+                self.refused = "wrong_area"  # its plan and the bridge's permit would go by different areas
+                return "wrong_area", {}
             conn = arbiter.conns.get(client_id)
             if (self.child, self.child_conn) != (client_id, conn) and arbiter.lease_handoff == "goto":
                 return "goto_busy", {}  # another connection drives under the token: no rebinding mid-drive
-            self.child, self.child_conn = client_id, conn
+            self.child, self.child_conn, self.refused = client_id, conn, None
             return self._localize(msg)
         # goto_status: the goto lease's holder only
         if not (arbiter.lease is not None and arbiter.lease.client_id == client_id and arbiter.lease_handoff == "goto"):
@@ -349,7 +360,8 @@ class GotoSession:
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
         g = self.goal
         child = self.child is not None if arbiter is None else self.child_here(arbiter)
-        return {"map_id": self.map_id, "zone": self.zone, "child": child,
+        return {"map_id": self.map_id, "zone": self.zone, "erased": self.erased, "child": child,
+                "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw,
                                                  "confirmed": g.confirmed, "handed": g.handed},

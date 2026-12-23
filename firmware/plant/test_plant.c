@@ -226,6 +226,47 @@ static void steer_friction_holds_the_motor(void)
     }
 }
 
+/* The wheels under load: friction takes its duty, a heavier stretch stops them at the duty that turned them, a standing
+   wheel needs a little more, and the current is the held motor's then. */
+static void wheel_load_stops_and_lets_go(void)
+{
+    drive_config c = config();
+    c.duty_sign[0] = c.duty_sign[1] = 1;
+    plant p;
+    plant_init(&p, &c);
+    p.wheel_load = true;
+    p.wheel_run[0] = p.wheel_run[1] = 0.04;
+    p.wheel_extra[0] = 0.05;
+    p.load_at = 1.0;
+    p.load_len = 0.5;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    out.duty[0] = out.duty[1] = -0.08f;
+    for (int k = 0; k < 1000; k++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(fabs(p.wheel_rad_s[1] + 0.04 / PLANT_WHEEL_BACK_DUTY) < 1e-3);
+    for (int k = 0; k < 3000; k++) {
+        plant_step(&p, &out, 1e-3);
+        if (p.wheel_travel >= p.load_at && p.wheel_travel < p.load_at + 0.05) {
+            CHECK(p.wheel_rad_s[0] <= 0.0); /* friction never turns it back */
+        }
+        if (p.wheel_travel > 1.3 && p.wheel_travel < 1.45) {
+            CHECK(p.wheel_rad_s[0] == 0.0 && p.wheel_rad_s[1] < -0.5);
+            CHECK(fabs(p.wheel_amps[0] - 0.08 * PLANT_WHEEL_A_PER_DUTY) < 1e-3);
+        }
+    }
+    CHECK(p.wheel_travel > 1.5 && p.wheel_rad_s[0] < -0.5); /* past the stretch it turns again */
+    p.wheel_travel = 1.0;
+    p.wheel_rad_s[0] = 0.0;
+    out.duty[0] = -0.095f; /* over the friction, inside the standing one */
+    plant_step(&p, &out, 1e-3);
+    CHECK(p.wheel_rad_s[0] == 0.0);
+    out.duty[0] = -0.1f;
+    plant_step(&p, &out, 1e-3);
+    CHECK(p.wheel_rad_s[0] < 0.0);
+}
+
 /* Real play PR-2b: a fixed steering dead band between the motor (the KTH axis) and the wheel -- the wheel stays put
    until the motor has taken up the play on that side, then follows it h_up below (turning up) or h_down above. With
    no play the wheel is the motor. */
@@ -370,6 +411,7 @@ int main(void)
     a_slow_wheel_stands_with_duty_left();
     a_held_wheel_counts_nothing_beside_a_link();
     steer_friction_holds_the_motor();
+    wheel_load_stops_and_lets_go();
     steer_play_dead_band();
     steer_link_branches_and_rolling();
     drv_spi_registers();

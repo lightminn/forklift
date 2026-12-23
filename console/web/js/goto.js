@@ -121,7 +121,11 @@ function placeWords(g, { noneRight, askedGo }) {
     return { top: "알려준 자리에서 위치를 맞추는 중입니다 · 차를 세워 두세요" };
   }
   if (!mode) {
-    if (loc?.status !== "accepted" || !look || !look.place_id || !Number.isFinite(look.moved_m)) return null;
+    if (loc?.status !== "accepted" || !look) return null;
+    if (!look.place_id || !Number.isFinite(look.moved_m)) {
+      // the whole map put the truck elsewhere than where it was drawn (goto_drive.py corrected_m)
+      return look.corrected_m >= 0.005 ? { lines: [`위치를 ${fmtM(look.corrected_m)} 고쳤습니다`] } : null;
+    }
     if (!look.held_shown) return { warning: "알려준 자리가 아닌 곳에서 위치가 잡혔습니다 · 지도에 그려진 차 자리가 맞는지 보세요" };
     return { lines: [`알려준 자리에서 ${fmtM(look.moved_m)} 떨어진 곳으로 위치를 잡았습니다`] };
   }
@@ -140,7 +144,7 @@ export const REASON_TEXT = {
   // the client's localization (goto_localize)
   not_localized: "아직 지도에서 위치를 못 잡았습니다 · 차를 세워 두세요",
   encoders_restarted: "엔코더가 다시 시작됐습니다 · 차를 세워 두면 다시 맞춥니다",
-  out_of_zone: "차가 지도 구역 밖입니다 · 손으로 구역 안에 옮기세요",
+  out_of_zone: "차가 이동할 수 있는 구역(점선) 밖입니다 · 손으로 구역 안에 옮기세요",
   wheels_unobserved: "바퀴 엔코더를 아직 확인하지 못했습니다 · 손으로 조금 앞뒤로 움직인 뒤 [이동]",
   // the snap (D4)
   no_spot: "그 근처에 차가 설 수 있는 자리가 없습니다",
@@ -154,7 +158,7 @@ export const REASON_TEXT = {
   arm_refused: "차가 무장을 받지 않았습니다 · 위쪽의 무장 대기 이유를 확인하고 다시 [이동]",
   fix_not_sent: "차에 위치 맞춤 결과를 전하지 못해 멈췄습니다 · 다시 [이동]을 눌러 보세요",
   goal_missed: "목표에 섰다가 다시 확인한 위치가 세 번 모두 목표와 달라 멈췄습니다 · 남은 거리를 확인하세요",
-  place_ambiguous: "지도에 비슷한 자리가 또 있어 도착인지 확인하지 못했습니다 · 차가 선 자리를 직접 확인하세요",
+  place_ambiguous: "지도에 맞는 자리가 둘 이상이라 멈췄습니다 · 차가 실제로 있는 자리를 지도에서 고르세요",
   left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다 · 다시 가려면 [이동]",
   goto_watch_lost: "[이동]을 누른 화면의 감시 신호가 끊겨 멈췄습니다 · 그 화면을 앞에 띄우고 재무장한 뒤 다시 [이동]",
   place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 다시 [이동]",
@@ -203,6 +207,11 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
   let top = null;
   let warning = null;
   let chip = ["", "대기"];
+  if (g.refused && g.child !== true) {
+    // the goto client read another map or drive area than the bridge: the files changed as the session began
+    return { visible: true, chip: ["crit", "이동할 수 없음"], lines, buttons, warning,
+             top: "지도 파일이 바뀌었습니다 · [이동 모드]를 다시 누르세요" };
+  }
   const mine = Boolean(goal && sent && goal.goal_id === sent);
   const mode = placeMode(g, { noneRight });
   const place = placeWords(g, { noneRight, askedGo });
@@ -246,6 +255,8 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
       buttons.push({ kind: "none-right", label: noneRight ? back : say, enabled: Boolean(hasLease && !pending) });
     }
     if (!hasLease) lines.push("조종 권한을 받아야 [이동]을 누를 수 있습니다");
+    if (g.erased === null) lines.push("지운 물건의 기록이 없어 현장 기록의 구역 안에서만 이동합니다 · 넓히려면 지도를 다시 만드세요");
+    if (g.erased > 0) lines.push("점으로 채운 자리는 조사 때 있던 물건을 지운 곳이라 지나가지 않습니다");
     if (g.steer_table) lines.push(`조향 표: ${g.steer_table}`);
     return { visible: true, chip, top, lines, buttons, warning };
   }
@@ -275,12 +286,14 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     if (fb && fb.free > 0) warning ??= `지금 라이다 값이 없는 차 옆 ${fb.free}칸을 지도 값으로 판단 중${fb.estimated ? " · 맞춤 오차는 추정값" : ""}`;
     // the look holds at another place of the map too: the survey's free cells are not used until one is left
     else if (fb?.off === "ambiguous") warning ??= "지도에 비슷한 자리가 또 있어 지도 값을 쓰지 않습니다 · 목표 앞에서 멈출 수 있습니다";
+    if (place?.lines) lines.push(...place.lines);
     if (!mine) lines.push("다른 화면이 보낸 이동입니다");
   } else if (!snap) {
     chip = ["", "갈 자리 찾는 중"];
   } else if (!snap.pose) {
     chip = ["crit", "갈 수 없음"];
     top = reasonText(snap.reason);
+    if (g.erased > 0) lines.push("점으로 채운 자리는 조사 때 있던 물건을 지운 곳이라 지나가지 않습니다");
     lines.push(pick ? "새로 찍은 곳으로 [이동]" : "지도에서 다른 곳을 누르세요");
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(g.ready && pick && hasLease && !pending) });
   } else if (snap.confirm && !goal.confirmed) {

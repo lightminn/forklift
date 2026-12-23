@@ -827,7 +827,7 @@ def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_b
     assert arb.config.teleop_limits is own and arb.drive.limits is own
 
 
-def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys):
+def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys, monkeypatch):
     """Drive to a spot (plan D7): its map needs the scan permit, a readable drive_map/1 file and no second map."""
     dm = tmp_path / "drive_map.json"
     sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
@@ -835,6 +835,12 @@ def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys):
 
     dm.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": fx.MAP, "zone": [-1, 4, -1, 3],
                                       "start_pose": [0.34, 0.0, 0.0]}, tmp_path)))
+    import numpy as np
+    import teleop_site_map
+
+    # the map itself reads (the drive area is worked out as the bridge starts): what refuses is the arguments
+    monkeypatch.setattr(teleop_site_map, "read_bundle",
+                        lambda folder, map_id: (map_id, np.zeros((80, 100), np.int8), (-1.0, -1.0, 0.0), 0.05))
     sock = str(tmp_path / "s.sock")
     assert tb.main(["--device", "pty", "--drive-map", str(dm)]) == 2
     assert "needs the scan permit" in capsys.readouterr().err

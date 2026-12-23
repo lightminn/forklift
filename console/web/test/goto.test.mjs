@@ -417,3 +417,37 @@ test("the card says how long the way is, and how short without the heading asked
   assert.ok(lines({ length_m: 3.5, free_m: null }).includes("길 3.50 m"));
   assert.ok(!lines({}).some((l) => l.startsWith("길 "))); // an older client
 });
+
+test("a place the whole map corrected is said, standing and on the way", () => {
+  const loc = { ...LOC, candidates: [], look: { status: "accepted", place_id: null, held_shown: false, moved_m: null, corrected_m: 0.8 } };
+  assert.ok(gotoCard(view({ localize: loc }), {}).lines.includes("위치를 80 cm 고쳤습니다"));
+  const way = view({ localize: loc, goal: goal({ handed: true }), snap: snap(), status: { phase: "driving", remaining_m: 1 } });
+  assert.ok(gotoCard(way, { sent: "g1" }).lines.includes("위치를 80 cm 고쳤습니다"));
+  const not = { ...loc, look: { ...loc.look, corrected_m: null } };
+  assert.ok(!gotoCard(view({ localize: not }), {}).lines.some((l) => l.includes("고쳤습니다")));
+});
+
+test("a map with erased places says what the dots are, before a drive and where no way was found", () => {
+  const dots = (c) => c.lines.some((l) => l.startsWith("점으로 채운 자리"));
+  assert.ok(dots(gotoCard(view({ erased: 40 }), { hasLease: true })));
+  assert.ok(dots(gotoCard(view({ erased: 40, goal: goal(), snap: snap({ pose: null, reason: "no_path" }) }), { hasLease: true, sent: "g1" })));
+  assert.ok(!dots(gotoCard(view({ erased: 0 }), { hasLease: true })));
+  assert.ok(!dots(gotoCard(view(), { hasLease: true }))); // an older bridge
+});
+
+test("without the record of what was erased the page says the zone is all there is", () => {
+  const zoned = (c) => c.lines.some((l) => l.includes("현장 기록의 구역 안에서만"));
+  assert.ok(zoned(gotoCard(view({ erased: null }), { hasLease: true })));
+  assert.ok(!zoned(gotoCard(view({ erased: 0 }), { hasLease: true })));
+  assert.ok(!zoned(gotoCard(view(), { hasLease: true }))); // an older bridge
+});
+
+test("a client that read another map or drive area: why nothing can start and what to do, no buttons", () => {
+  for (const refused of ["wrong_map", "wrong_area"]) {
+    const c = gotoCard(view({ child: false, ready: false, localize: null, refused }), { hasLease: true, pick: { xy: [1, 1], yaw: null } });
+    assert.equal(c.chip[0], "crit");
+    assert.match(c.top, /이동 모드.*다시/);
+    assert.deepEqual(c.buttons, []);
+  }
+  assert.ok(gotoCard(view({ refused: null }), { hasLease: true }).buttons.length > 0);
+});

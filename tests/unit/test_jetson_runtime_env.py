@@ -48,14 +48,17 @@ WITHOUT = {
     ("src/forklift_core/survey/standing_match.py", "scipy"): "not asked while numba works; near_numba",
     ("src/forklift_core/localization/insert_depth.py", "scipy"): "near_numba, the same neighbours",
     ("src/forklift_core/live/read_pool.py", "threadpoolctl"): "the BLAS thread count is recorded as unknown",
-    ("src/forklift_core/localization/global_match.py", "scipy"): "NOT_ON_TRUCK",
+    ("src/forklift_core/localization/global_match.py", "scipy"): "the same distances by numpy (_wall_distance)",
     ("src/forklift_core/localization/relocalization_samples.py", "scipy"): "NOT_ON_TRUCK",
     ("tools/insert_depth_bench.py", "scipy"): "its version is recorded as missing",
     ("tools/global_match_eval.py", "scipy"): "a check of the simulation's places (tools/f1_place_eval.py)",
 }
-# the start relocalization (global_match and what is built on it) stops with ModuleNotFoundError on the Jetson. Nothing
-# on the truck starts one; the truck's modules take these two pose helpers from the same file and nothing else
+# the start relocalization (what is built on global_match) stops with ModuleNotFoundError on the Jetson. Nothing on the
+# truck starts one; the truck's modules take these two pose helpers from the same file and nothing else. The drive to a
+# spot searches the whole map by global_match itself, which works without scipy
+# (tests/unit/localization/test_global_match.py::test_without_scipy_the_search_reads_the_same_map)
 POSE_HELPERS = {"base_from_rear", "rear_from_base"}
+WITHOUT_SCIPY = {("src/forklift_core/survey/goto.py", "global_match")}
 RELOCALIZATION = {"global_match", "local_match", "relocalization_samples", "start_reloc", "twin_check", "pose_check"}
 
 # the files the programs load by path and not by import: {file that loads: what it loads}. The check scripts of past
@@ -199,7 +202,7 @@ def test_the_truck_starts_no_relocalization(reached):
     taken = {(str(path.relative_to(REPO)), name)
              for path in reached[0] if path.parent != package and path not in simulation
              for name in _relocalizing(path)}
-    assert not taken, f"{sorted(taken)}: needs a distance transform the Jetson has"
+    assert taken == WITHOUT_SCIPY, f"{sorted(taken ^ WITHOUT_SCIPY)}: needs a distance transform the Jetson has"
 
 
 def test_the_compiled_kernels_ask_numba_for_nothing_of_scipys():
