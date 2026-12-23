@@ -386,12 +386,14 @@ def test_degrade_has_no_teleop_speed_cap_and_judging_teleop_keeps_its_own(run):
                                        degrade_wheel_mps=rt.vehicle_max_wheel_mps(veh),
                                        degrade_phys_mps=rt.vehicle_physical_wheel_mps(veh))
     assert r.b.cap == vmax == pytest.approx(1.27)
-    assert r.b.limits.direct_forward_mps == r.b.limits.direct_reverse_mps == pytest.approx(1.016)  # the cap is 0.80
+    assert r.b.limits.direct_forward_mps == r.b.limits.direct_reverse_mps == pytest.approx(1.27)  # the full duty
     assert r.b.core.limit_mps == pytest.approx(bound) and bound > rt.vehicle_physical_wheel_mps(veh) > 2.1
     assert r.b.strict_overspeed_mps == 0.5  # drive to a spot keeps its own
     # the operator's open-loop duty cap is the speed's limit: at its top (1.0 / kff 0.1 x radius = 1.27 m/s) the
-    # command reaches the vehicle's maximum
-    r.b._parts_request("duty_cap_set", {"value": 1.0}, 0.0)  # noqa: SLF001 -- as the console asks
+    # command reaches the vehicle's maximum; lowered and raised again on the console it goes along
+    r.b._parts_request("duty_cap_set", {"value": 0.8}, 0.0)  # noqa: SLF001 -- as the console asks
+    assert r.b.arbiter.drive.limits.direct_forward_mps == pytest.approx(1.016)
+    r.b._parts_request("duty_cap_set", {"value": 1.0}, 0.0)  # noqa: SLF001
     assert r.b.core.duty_cap == 1.0 and r.b.arbiter.drive.limits.direct_forward_mps == pytest.approx(1.27)
     r.to_ready()
     n = len(r.dev.sent)
