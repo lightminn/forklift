@@ -2921,16 +2921,27 @@ class MissionCore:
     KNOWN_FRAME_MAX_AGE_S = 0.5  # the first depth frame's age at most when it is taken
     KNOWN_FRAME_WAIT_S = 5.0  # standing for it at most (work time), as a pocket stop
 
+    B_HOLD_M = 0.70  # B's last straight on the wheels alone (lead 2026-12-23)
+    B_HOLD_WHOLE_M = 1.2  # a way this short fits in one hold (1.5 m) with room to stop
+
+    def _b_held_whole(self) -> bool:
+        """The B under way passes close beside another pallet on a way short enough for one hold: it keeps the
+        correction it was planned on. A passing one taken just before the hold turned a fork into a pallet the plan had
+        left 27 mm to (Codex PR 1110 round 2 P1); a longer way cannot be driven on the wheels at all."""
+        path = self.paths.get("approach")
+        return ("other_pallet_close" in (self.b_plan or {}).get("warnings", ()) and path is not None
+                and float(path.length_m) <= self.B_HOLD_WHOLE_M)
+
     def late_approach_hold(self, kind: str | None = None) -> bool:
         """``known_approach_late_hold`` (the real truck; mock day 2026-12-17): an A mission's registered pallet is a map
         pose, not a capture made with one correction, so its approach follows the map's corrections like a transport
         and the hold begins where the first pocket frame's stand is asked (``follow``: the D5 straight plus its lead).
         The dead reckoning is then that straight and the insert (about 1.43 m) at any distance to the pallet. B's stand
-        is a map pose too, and its way round to a turned pallet is many times the hold's 1.5 m: it holds for the same
-        last straight (plan 2026-12-23-c-start-from-stand). A C plan was accepted on a hold over its whole approach:
+        is a map pose too, and its way round to a turned pallet is many times the hold's 1.5 m: it holds for the last
+        ``B_HOLD_M`` (plan 2026-12-23-c-start-from-stand), or all of a short way close beside another pallet. A C plan was accepted on a hold over its whole approach:
         it holds from the start as before. ``kind``: the mission a plan is asked for, which the core has not taken."""
         return bool(getattr(self.options, "known_approach_late_hold", False)) and (
-            (kind or self.mission_kind) == "B"
+            kind == "B" or (self.mission_kind == "B" and not self._b_held_whole())
             or (self.mission_kind == "A" and self.state.get("planning_target_source") == "operator_input"))
 
     def _known_first_frame(self, t: float, rear, speed_):
@@ -4114,8 +4125,8 @@ class MissionCore:
             and self.slam["tracker"].mode == "tracking"
             and self.trackers[ms.phase].remaining_to_goal_m()
             <= max(0.5 + signed_speed**2 / (2 * self.settings["drive_acceleration_mps2"]),
-                   self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
-                   if ms.phase == "approach" and self.late_approach_hold() else 0.0)
+                   0.0 if ms.phase != "approach" or not self.late_approach_hold() else self.B_HOLD_M
+                   if self.mission_kind == "B" else self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M)
         )
 
     def follow(self, t: float, rear, signed_speed: float, dt: float) -> SimpleNamespace:

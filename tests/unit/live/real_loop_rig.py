@@ -770,7 +770,8 @@ class Rig:
             pend = self.core.pending
             if self.core.commands.status == "preparing" and self.jobs.submitted and pend is not None \
                     and pend.job not in self.jobs.answers:
-                self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": []})
+                self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": [],
+                                                      **({} if self.b_answer is None else {"b": self.b_answer})})
             elif (pend is not None and pend.site == "withdraw" and pend.job not in self.jobs.answers
                   and pend.answer is None):  # an answer kept until the stand is confirmed is not asked again
                 # transport plan PR-b 1: the worker's own withdraw job, or a blocked one the test asks for, held back
@@ -806,6 +807,7 @@ class Rig:
                                                           "trace": [], **self._extra()})
         return rec
 
+    b_answer = None  # tests: what the worker says of a B's way beside its plan
     withdraw_blocked = None  # tests: stage -> True to answer that withdraw check as blocked
     withdraw_hold_ticks = 0  # tests: the ticks a withdraw check's answer is held back
 

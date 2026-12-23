@@ -386,7 +386,7 @@ def test_b_follows_the_map_to_its_last_straight_and_its_place_does_not_jump_as_t
     rows = drive_drifting(r)
     assert r.core.commands.status == "done", r.core.commands.end_reason
     k = next(i for i, row in enumerate(rows) if row[0] == "holding")
-    assert rows[k][4] == pytest.approx(r.core.geometry.alignment_straight_m + r.core.KNOWN_FRAME_LEAD_M, abs=0.03)
+    assert rows[k][4] == pytest.approx(0.70, abs=0.03)  # (its own figure, not A's 0.80 m straight and its lead)
     assert rows[k - 1][1][0] > 0.05  # the map's corrections were followed on the way
     a_scan_m = 0.0002 * 12  # what the correction gains between two scans' answers
     for was, now in zip(rows[:k + 1], rows[1:k + 2]):  # the hold's first tick and the one after it among them
@@ -395,7 +395,23 @@ def test_b_follows_the_map_to_its_last_straight_and_its_place_does_not_jump_as_t
         assert abs(math.remainder(now[2][2] - was[2][2], math.tau)) < 1e-3
     held = [row for row in rows[k:] if row[0] == "holding"]
     assert {row[1] for row in held} == {rows[k][1]}  # nothing newer goes in until it is over
-    assert max(row[5] for row in held) < 1.0 < ra.HOLD_MAX_M
+    assert max(row[5] for row in held) < 0.8 < ra.HOLD_MAX_M
+
+
+@pytest.mark.parametrize("more_m, close, whole", [(0.3, True, True), (0.3, False, False), (2.0, True, False)])
+def test_a_short_way_close_beside_another_pallet_is_driven_on_one_correction(more_m, close, whole):
+    """Codex PR 1110 round 2 P1: a passing 30 mm correction taken just before the hold steered a fork into a pallet 27 mm
+    beside the lane. A way short enough for the hold keeps the correction it was planned on, as before; a longer one
+    could not be driven so at all."""
+    r = far_rig(more_m)
+    got = r.plan
+    r.b_answer = {"warnings": ["other_pallet_close"] if close else []}
+    b_submitted(r)
+    rows = drive_drifting(r)
+    assert r.core.commands.status == "done", (r.core.commands.end_reason, got.approach.length_m)
+    first = rows[1]
+    assert (first[0] == "holding") is whole, first
+    assert (len({row[1] for row in rows[1:]}) == 1) is whole
 
 
 def test_after_a_long_way_the_handoffs_face_is_where_the_map_has_the_pallet():
