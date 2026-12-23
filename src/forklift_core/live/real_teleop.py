@@ -2032,10 +2032,13 @@ class TeleopBridge:
         the lease stay and the arbiter's latch lifts at the confirmed stand -- whoever drives sends ``arm`` again, no
         person presses. For the link, a late cycle, a lost speed; never for the operator's STOP, the e-stop, a driver
         fault, an overcurrent, the steering past its end or a wheel that is held (``_stop``)."""
-        if self.arbiter.mode != "TELEOP":
+        if self.arbiter.mode not in ("TELEOP", "PAUSED"):
             self._stop(now_ns, why, rec)
             return
-        self.arbiter._preempt(now_ns / 1e9, why)
+        if self.arbiter.mode == "TELEOP":
+            self.arbiter._preempt(now_ns / 1e9, why)
+        # PAUSED: the lease ran out in the same silence (its holder's commands stopped for both). It is disarmed and
+        # latched until the stand already; STOPPED would lock out the one the lease is kept or offered for
         self.seen_control_gen = self.arbiter.control_gen
         self.port.new_control_generation()
         rec.setdefault("pause", why)

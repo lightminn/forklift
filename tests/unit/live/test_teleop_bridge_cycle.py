@@ -1121,6 +1121,28 @@ def test_the_boards_command_timeout_goes_on_by_itself():
     goes_on(r)
 
 
+@pytest.mark.parametrize("bit", (FaultFlag(0), FaultFlag.OVERCURRENT_L))
+def test_the_lease_run_out_in_the_cycle_the_board_timed_out_locks_nobody_out(bit):
+    """Whoever drives silent past the lease (an explorer's process standing still): the board's timeout and the lease's
+    end came in one cycle, and that was STOPPED -- a person's -- where the lease is kept and offered again."""
+    from dataclasses import replace
+
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    r.mcu.deaf, r.mcu.expiry_faults = True, FaultFlag.COMMAND_TIMEOUT | bit
+
+    def expires(r):
+        if r.host.state.mode == Mode.STOPPING and r.arbiter.lease is not None:
+            r.arbiter.lease = replace(r.arbiter.lease, renewed_mono=-1e9)
+
+    while r.arbiter.lease is not None:
+        r.cycle(echo=False, teleop={"speed_ratio": 0.5}, before=expires)
+    r.mcu.deaf = False
+    assert not r.arbiter.armed and r.recs[-1].get("stop" if bit else "pause") == "mcu_stopping", r.recs[-1]
+    r.run(60)
+    assert r.arbiter.mode == ("STOPPED" if bit else "PAUSED")
+
+
 @pytest.mark.parametrize("bit", (FaultFlag.OVERCURRENT_L, FaultFlag.DRIVER_FAULT_R, FaultFlag.ESTOP_INPUT,
                                  FaultFlag.STEER_OUT_OF_RANGE, FaultFlag.CYCLE_OVERRUN))
 def test_a_stop_of_the_boards_own_beside_the_timeout_stays_a_persons(bit):
