@@ -342,6 +342,22 @@ def test_a_longer_way_than_the_rest_of_the_cut_leg_is_not_taken(monkeypatch):
         assert "rest_kept" not in [e["event"] for e in ex.events] and again.plan.length_m == pytest.approx(2.7 * left)
 
 
+def test_the_way_home_is_never_the_rest_of_a_leg_to_a_cluster():
+    """Codex P1: the time ran out at a look stop near the leg's end, the way home was longer than the rest of the leg,
+    and the truck drove to the cluster as its return."""
+    ex = _seen_explorer()
+    d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(d.plan.poses[:, :2], axis=0).T))]
+    i = int(np.searchsorted(s, s[-1] - 0.8))
+    ex.report("look", float(s[i]))
+    assert ex.cut is not None
+    home = ex.decide(tuple(d.plan.poses[i]), ex.cfg.time_budget_s + 1.0, float(s[i]))
+    assert home.kind == "return" and math.dist(home.plan.poses[-1][:2], ex.home[:2]) <= 0.15
+    # cut in its turn, the rest of the way home is its own
+    ex.report("look", 0.5)
+    assert ex.cut is not None and ex.cut_kind == "return"
+
+
 def _no_room(at):
     """A checker that finds the poses about ``at`` taken."""
     from types import SimpleNamespace

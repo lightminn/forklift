@@ -368,6 +368,7 @@ class Explorer:
         self.trail_at: tuple | None = None  # where the truck last was, up to a step past the trail's newest
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
         self.cut: PlanResult | None = None  # what was left of the leg a look stop cut: driven on when nothing shorter is found
+        self.cut_kind: str | None = None  # "goto" or "return": the way home is no rest of a leg to a cluster (Codex P1)
         # the permit's region round a stalled leg (PR-4d): in force from the next decision until the leg planned with
         # it ends (look stops and the backoff leg are steps of that leg), dropped by a decision that drives nothing
         self.held_rects: list = []
@@ -559,7 +560,7 @@ class Explorer:
             # partial) -- only if this plan fails does the explorer choose again
             r, self.resume = self.resume, None
             grid = self.planning_grid(states)
-            plan = self._no_longer(self._plan(rear, r["goal"], grid, self.cfg.plan_deadline_s), rear, grid)
+            plan = self._no_longer(self._plan(rear, r["goal"], grid, self.cfg.plan_deadline_s), rear, grid, "goto")
             budget_left = self.cfg.path_budget_m - driven_m
             if plan.success and (plan.length_m < self.cfg.min_leg_m or len(plan.poses) < 2
                                  or self._driven_length_m(plan) > budget_left):
@@ -751,7 +752,7 @@ class Explorer:
             return Decision("done", end=self.end)
         self.return_tries += 1
         for goal in ((h[0], h[1], h[2]),):
-            plan = self._no_longer(self._plan(rear, goal, grid, self.cfg.return_deadline_s), rear, grid)
+            plan = self._no_longer(self._plan(rear, goal, grid, self.cfg.return_deadline_s), rear, grid, "return")
             if plan.success:
                 self.pending = {"kind": "return", "left_m": float(plan.length_m), "plan": plan}
                 self._event("return", length_m=float(plan.length_m), try_=self.return_tries)
@@ -823,8 +824,9 @@ class Explorer:
         is a leg cut short on purpose to look and match (PR-4c) -- neither a cluster's failure nor a return attempt.
         ``driven_m``: how far along the leg's plan the truck came."""
         p, self.pending = self.pending, None
-        self.cut = (self._rest(p["plan"], driven_m) if outcome == "look" and p is not None and "plan" in p
-                    and not p.get("prefix") else None)
+        self.cut = self.cut_kind = None
+        if outcome == "look" and p is not None and "plan" in p and not p.get("prefix"):
+            self.cut, self.cut_kind = self._rest(p["plan"], driven_m), p["kind"]
         if not (outcome == "look" or (p is not None and p.get("prefix") and outcome == "arrived")):
             self._drop_region(f"leg:{outcome}")  # the leg planned round the region ended (PR-4d)
         if p is not None and p.get("retreat"):
@@ -886,12 +888,12 @@ class Explorer:
         return replace(plan, status="rest", poses=poses[i:], directions=gears, curvatures_inv_m=kappa,
                        length_m=float(s[-1] - s[i]), start_backoff=None)
 
-    def _no_longer(self, plan: PlanResult, rear: tuple, grid: OccupancyGrid) -> PlanResult:
+    def _no_longer(self, plan: PlanResult, rear: tuple, grid: OccupancyGrid, kind: str) -> PlanResult:
         """The plan made after a look stop, or the rest of the leg that stop cut when the plan is much longer (or none) and the rest is
         still free: the search finds a way, not the shortest (demonstration mock 2026-12-23: from 3.3 m before its goal
         an 8.7 m way turned back; the truck went to and fro over the same 1 m for 7 minutes)."""
         rest, self.cut = self.cut, None
-        if (rest is None or (plan.success and plan.length_m <= REST_TIMES * rest.length_m + REST_SLACK_M)
+        if (rest is None or self.cut_kind != kind or (plan.success and plan.length_m <= REST_TIMES * rest.length_m + REST_SLACK_M)
                 or math.dist(rest.poses[0][:2], rear[:2]) > REST_OFF_M
                 or abs(math.remainder(float(rest.poses[0][2]) - rear[2], 2 * math.pi)) > REST_OFF_RAD):
             return plan
