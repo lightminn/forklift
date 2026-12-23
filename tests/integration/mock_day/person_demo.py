@@ -80,6 +80,8 @@ async def survey(port, out, log):
         x, y, yaw = p.truth()[1:4]
         p.saw("the explorer ended", explorer=ex(), explore_end=sv().get("explore_end"), s=round(time.monotonic() - t0, 1),
               x=round(x, 3), y=round(y, 3), yaw_deg=round(math.degrees(yaw), 1))
+        if ex().get("end") not in ("complete", "partial"):
+            raise Stopped(f"the explorer stopped: {ex().get('end')}")  # by hand on the truck; here it is what is looked for
         await p.until(lambda: ((p.state or {}).get("lease") or {}).get("holder") is None, 30, "the lease did not come back")
         await p.press("lease_request")
         await asyncio.sleep(3.0)

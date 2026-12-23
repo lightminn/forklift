@@ -127,11 +127,16 @@ kill -0 "$HUB" || { echo "the hub did not stay up"; cat "$J/log/hub.log"; exit 1
 PYTHONPATH=$ROOT/src "$MOCK_DAY_PY" "$HERE/demo_eye.py" "$W" "$HOME/hwday_looks" > "$J/log/eye.log" 2>&1 & pids+=($!)
 
 p() { local name=$1; shift; step "$name" run "$HERE/person_demo.py" "$name" "$PORT" "$W" "$@"; }
-p survey_mode
-p survey
-p build
-p drive
-p roll
+if [ -n "${PLAYWRIGHT_CORE:-}" ]; then  # the same presses on the console's own page, in a Chrome with no window (the laptop)
+  step page env HOME="$J/chrome" node "$HERE/demo_page.mjs" "$PORT" "$W" demo
+else
+  p survey_mode
+  p survey
+  p build
+  p drive
+  p roll
+fi
+sleep "${MOCK_PAUSE_S:-0}"  # the demonstration waits 30 s here: the pallet is put down
 p put "${at[@]}"
 MARK=$(run -c 'import sys; v = [float(x) for x in sys.argv[1:]]; print(*(f"{a + b:.2f}" for a, b in zip(v[:3], v[3:])))' ${at[@]} $OFF)
 read -r -a mark <<< "$MARK"
