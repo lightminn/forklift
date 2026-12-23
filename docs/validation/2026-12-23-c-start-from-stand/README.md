@@ -64,3 +64,15 @@ The pallet square to the truck's start:
 
 Times are from the run's start. The forks stood 0.239 m before the face when the insert began: 0.10 m clearance, 0.087 m
 stop arc and 0.052 m of the outline's front.
+
+The pallet turned 25 deg to the truck's start (UBAI n115, twice; the first run's truck finished, its test then read B's
+result for C's and was mended):
+
+| B's way | B's time | lift begun | ended `s10_lifted` | aside at the lift | turned |
+|---:|---:|---:|---:|---:|---:|
+| 9.4 m, eight gear changes | 314 s | 383.9 s | 394.3 s | 0.2 mm | 0.02 deg |
+| 9.4 m, eight gear changes | | 382.7 s | 393.2 s | 0.2 mm | 0.02 deg |
+
+B's way is slow, 3 cm/s: about 17 % of its control ticks stand for ground the LiDAR has not seen yet (`hold:unknown`).
+The model's wheels do not slip, so the SLAM had nothing to correct here; what B and C do with a drifting wheel place is
+in the unit tests (`test_real_loop_b_mission.py`).

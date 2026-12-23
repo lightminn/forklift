@@ -1,6 +1,6 @@
 """B to its stand, C read there and C's own mission in to the lift on the operating run, with the measured steering table
 (plan docs/plans/2026-12-23-c-start-from-stand.md): C's plan starts from where C is read, the pallet square to the truck's
-start."""
+start or turned."""
 
 import json
 import math
@@ -13,7 +13,7 @@ from relook_hil import DEPTH, pallet_centre, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 
-@pytest.mark.parametrize("yaw_deg", [0.0])
+@pytest.mark.parametrize("yaw_deg", [0.0, 25.0])
 def test_c_goes_in_and_lifts_from_where_b_ends(mcu_model, tmp_path, yaw_deg):
     with relooking(mcu_model, tmp_path, linked=True, yaw_deg=yaw_deg, duration_s=900 if yaw_deg else 300) as r:
         r.b_driven()

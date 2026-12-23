@@ -116,6 +116,30 @@ def _corners(rear, footprint) -> np.ndarray:
     return np.array([(x + c * u - s * v, y + s * u + c * v) for u, v in pts])
 
 
+def _all_corners(poses, footprint) -> np.ndarray:
+    """``_corners`` of every (x, y, yaw) of ``poses``, (n, 4, 2): the way's checks run inside a control tick."""
+    p = np.asarray(poses, float).reshape(-1, 3)
+    c, s = np.cos(p[:, 2:]), np.sin(p[:, 2:])
+    u = np.array((footprint.front_m, footprint.front_m, -footprint.rear_m, -footprint.rear_m))
+    v = np.array((footprint.half_width_m, -footprint.half_width_m, -footprint.half_width_m, footprint.half_width_m))
+    return np.stack((p[:, :1] + c * u - s * v, p[:, 1:2] + s * u + c * v), axis=-1)
+
+
+def _apart_at_least(poses, footprint, r: Rectangle) -> np.ndarray:
+    """A lower bound of each pose's outline's distance to ``r``: the widest gap along either's two axes (<= 0: none)."""
+    p = np.asarray(poses, float).reshape(-1, 3)
+    c, s = math.cos(r.yaw_rad), math.sin(r.yaw_rad)
+    d = _all_corners(p, footprint) - (r.x_m, r.y_m)
+    a, b = c * d[..., 0] + s * d[..., 1], -s * d[..., 0] + c * d[..., 1]
+    q = _rect_corners(r)[None] - p[:, None, :2]
+    c, s = np.cos(p[:, 2:]), np.sin(p[:, 2:])
+    u, v = c * q[..., 0] + s * q[..., 1], -s * q[..., 0] + c * q[..., 1]
+    hl, hw = r.length_m / 2, r.width_m / 2
+    return np.max((a.min(1) - hl, -hl - a.max(1), b.min(1) - hw, -hw - b.max(1),
+                   u.min(1) - footprint.front_m, -footprint.rear_m - u.max(1),
+                   v.min(1) - footprint.half_width_m, -footprint.half_width_m - v.max(1)), axis=0)
+
+
 def _rect_corners(r: Rectangle) -> np.ndarray:
     c, s = math.cos(r.yaw_rad), math.sin(r.yaw_rad)
     hl, hw = r.length_m / 2, r.width_m / 2
@@ -166,8 +190,9 @@ def fork_clearance(rear, footprint, hull: Rectangle) -> float:
 def hull_clear_of_reach(poses, footprint, hull: Rectangle, reach_m: float) -> bool:
     """Every pose's outline farther from the target rectangle than ``reach_m`` (the transmit sweep's hull test at
     each pose; Codex 10b-2 impl round 4 P2)."""
-    rc = _rect_corners(hull)
-    return all(polygon_distance(_corners(p, footprint), rc) > float(reach_m) for p in np.asarray(poses, float))
+    poses, rc = np.asarray(poses, float), _rect_corners(hull)
+    near = poses[~(_apart_at_least(poses, footprint, hull) > float(reach_m) + 1e-9)]  # the others are clear without it
+    return all(polygon_distance(_corners(p, footprint), rc) > float(reach_m) for p in near)
 
 
 HULL_REACH_ROOM_M = 0.002  # the search's checks step along the way; the adoption looks at every pose
@@ -234,12 +259,10 @@ def b_envelope(start, stand, footprint, *, start_tol_m: float, grow_m: float) ->
 def path_inside(poses, footprint, area: Rectangle, margin_m: float = 0.0) -> bool:
     """Every pose's outline inside ``area`` shrunk by ``margin_m``."""
     hl, hw = area.length_m / 2 - margin_m, area.width_m / 2 - margin_m
-    for p in np.asarray(poses, float):
-        for q in _corners(p, footprint):
-            a, b = _local(area, q)
-            if abs(a) > hl + 1e-9 or abs(b) > hw + 1e-9:
-                return False
-    return True
+    c, s = math.cos(area.yaw_rad), math.sin(area.yaw_rad)
+    d = _all_corners(poses, footprint) - (area.x_m, area.y_m)
+    return bool((np.abs(c * d[..., 0] + s * d[..., 1]) <= hl + 1e-9).all()
+                and (np.abs(-s * d[..., 0] + c * d[..., 1]) <= hw + 1e-9).all())
 
 
 def path_deviation(poses, rear) -> tuple[float, float]:
@@ -273,7 +296,7 @@ def widened_area(area, poses, footprint, grow_m: float = 0.0):
     path that visits its own extremum still clears the per-piece sweep (Codex 10b-2 impl round 2 P2-4) -- one
     rectangle, drawn with the preview."""
     g = max(0.0, float(grow_m))
-    pts = np.vstack([_corners(p, footprint) for p in np.asarray(poses, float)])
+    pts = _all_corners(poses, footprint).reshape(-1, 2)
     c, s = math.cos(area.yaw_rad), math.sin(area.yaw_rad)
     a_p = (pts[:, 0] - area.x_m) * c + (pts[:, 1] - area.y_m) * s
     l_p = -(pts[:, 0] - area.x_m) * s + (pts[:, 1] - area.y_m) * c

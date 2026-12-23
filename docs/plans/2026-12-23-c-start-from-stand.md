@@ -42,11 +42,28 @@ Found when the HIL's pallet was turned 25 deg.
    (`_b_deviation`). The limits (0.10 m, 5 deg) are unchanged. The same fault could also pass a truck turned as another
    leg is.
 
-## Next, in its own pull request
+## B follows the SLAM up to its last straight
 
-B holds one SLAM correction from its start, and a hold ends the mission after 1.5 m. The way to the turned pallet is
-9-10 m in the HIL's room. The lead agreed (2026-12-23) that B follows the SLAM up to its last straight, as A does since
-2026-12-17. The turned pallet's HIL through to the lift belongs there.
+B held one SLAM correction from its start, and a hold ends the mission after 1.5 m. The way to the turned pallet is
+9-10 m in the HIL's room. The lead agreed (2026-12-23) that B follows the SLAM as A does since 2026-12-17, and holds only
+for its last 0.70 m (`late_approach_hold`, `B_HOLD_M`). The 1.5 m limit is unchanged. On the truck the wheels' place was
+0.55 m and 9 deg off after 8 m, so a longer hold is worse.
+
+Close beside another pallet (`other_pallet_close`) a way of at most 1.5 m, one hold's, keeps one correction from its start, as before:
+a passing wrong correction just before the hold can turn a fork into that pallet (reviewer's figures: a 30 mm one uses up
+27 mm). A longer way beside a pallet follows the SLAM and has that risk; the plan's warning says so.
+
+What it needs beside the rule:
+
+- **C looks for the pallet where the map has it.** B's face is kept in the odometry of the reading. C's window about it
+  is +-0.10 m; after a long way the wheels' drift alone puts it outside. At B's end the face is put into the odometry of
+  then (`settle_odom`), from its place in the map. The pallets B saw beside it go with it.
+- **B's own plans on the way** (a stop's replan) keep those pallets where they stood beside the target in the map.
+- **The truck's place does not jump when the hold begins**: the correction applied on that tick stays, and newer ones wait
+  for the hold's end. Tested with the wheels drifting all the way.
+- **A long way is accepted within a control tick.** The checks of the whole way measured every pose by itself: for 950
+  poses 183 ms on a slow UBAI node, now 0.5 ms with the same answers. On the HIL the tick was 60 ms, the truck was
+  stopped `loop_slow` before it moved, and the operator had to arm it again.
 
 ## Not changed
 
