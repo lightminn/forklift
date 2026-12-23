@@ -215,6 +215,7 @@ class McuLinkHost:
         self._accepted_ids: set = set()  # the STATEs this host accepted during the current on_bytes call
         self.bench_state_of: McuState | None = None  # the accepted STATE the kept BENCH_STATE came with
         self._conn_first_flags: StateFlag | None = None  # the build bits of this connection's first valid STATE
+        self.revoked_why: str | None = None  # what took the newest authorization away
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.1): the (boot_id, arm_gen) the MCU
         # armed for this host's last DEGRADE ARM, and whether that arming's steering is unknown (cut, off or NaN:
         # steering 0); both end with the arming (the revoke) or the next request (Codex impl review P1-3)
@@ -375,6 +376,7 @@ class McuLinkHost:
         if reason == "stale":
             self.stales += 1
         if self._auth != _NONE:
+            self.revoked_why = reason
             # a DEGRADE arming's revoke names whether its zero was seen: before it, the board's own command expiry
             # (STOPPING) is an ARM that never took (Codex impl review round 3 P2-5); a plain arming's as before
             degrade = self.authorized and bool(((self._arm or {}).get("flags") or 0) & ARM_DEGRADE)
@@ -786,6 +788,7 @@ class McuLinkHost:
             return Blocked("outbox_full")
         self._auth_gen += 1
         self._auth = _ARM_PENDING
+        self.revoked_why = None
         self.degrade_arming, self._steer_zero = None, False
         self._arm = {"boot": s.boot_id, "prev_gen": s.arm_gen, "gen": None, "reject_at_request": s.reject_reason,
                      "flags": flags,

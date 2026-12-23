@@ -74,6 +74,7 @@ WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
 LET_GO = ("tick_late", "measurement_stale", "evidence_slow")  # the send's own lateness: the board's command runs out behind it
+REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
 LOOP_SLOW = "wait:loop_slow"  # the truck stands for the program's slow ticks (docs/plans/2026-12-17-short-stall-hold.md)
 OPERATOR_LOST = "wait:operator_lost"  # the lost operator is waited for, armed and standing (plan 2026-12-17)
 # after the operator's wait, no raise back here: the stage's own ramp takes the forks to their height, or (insert) the
@@ -574,6 +575,7 @@ class RealLoop:
         self._slow_times: collections.deque = collections.deque()  # when the starts were slow in a row, the window's
         self._late_lift: tuple | None = None  # (since when the obstacle map is late, the lift measured then)
         self._slow_hold: dict | None = None  # the hold open on the newest of them: its ``slow_hold`` row
+        self._lift_seen, self._lift_was = None, None  # the measured lift at this tick's and the last tick's start
         self._let_go: dict | None = None  # the board let go and the mission stands for the new ARM
         self.serial = 0
         self.steering_command = None
@@ -5376,6 +5378,7 @@ class RealLoop:
             # tick before was as late itself
             self.slow_starts = self.slow_starts + 1 if interval > SLOW_TICK_S else 0
             late_, self._sent_late = interval > LATE_TICK_S or self._sent_late, False
+            self._lift_seen, self._lift_was = self._measured_lift(), self._lift_seen
             slow_ = self._slow_start(now_ns, t) if late_ or self.slow_starts >= SLOW_STARTS else None
             if slow_ is not None:
                 rec.branch, rec.reason = "emergency", slow_
@@ -6079,8 +6082,8 @@ class RealLoop:
                     "cause_why": None if cause is None else str(cause[1])})
 
     def _emergency(self, now_ns: int, reason: str) -> None:
-        if str(reason).removeprefix("first_byte:") in LET_GO and self.permit.state in (ra.READY, ra.DRIVING) \
-                and self._may_rearm(now_ns):
+        if str(reason).removeprefix("first_byte:") in LET_GO \
+                and (self.permit.state in (ra.READY, ra.DRIVING) or self.permit.state == ra.ARMING and self.permit.rearming) and self._may_rearm(now_ns):
             self._mark_stop()
             self._bind_permit(now_ns)
             self.permit.let_go(now_ns, str(reason))
@@ -7995,7 +7998,7 @@ class RealLoop:
         ws1 job 29826: a pause of the SLAM's answers before the start cancelled the mission). Between the adoption and
         the ARM the start's own retry waits (row 10)."""
         status, permit = self.core.commands.status, self.permit.state
-        return (status == "running" and permit in (ra.READY, ra.DRIVING)) or (
+        return (status == "running" and (permit in (ra.READY, ra.DRIVING) or self.permit.rearming)) or (
             status in ("accepted", "preparing") and permit == ra.OFF)
 
     def _stale_wait_eligible(self) -> bool:
@@ -8592,7 +8595,8 @@ class RealLoop:
             return False
         if cmds.status != "running" or a.mode != "AUTO" or self._s10_stopping or self.closing or self.fatal_source is not None \
                 or self.core.end_release_due is not None or getattr(self.transport, "lost", None) is not None \
-                or (self._let_go is not None and self._let_go["boot"] != int(s.boot_id)):
+                or (self._let_go is not None and self._let_go["boot"] != int(s.boot_id)) \
+                or not self.host.authorized and str(getattr(self.host, "revoked_why", None) or "").startswith(REVOKED_FOR_GOOD):
             return False
         if fz is not None and (fz.b or {}).get("relook_m") is not None \
                 or fz is not None and fz.kind in ("B", "C") and fd is None and self._moved_for != cmds.mission_id \
@@ -8603,7 +8607,7 @@ class RealLoop:
         times = self._slow_times
         while times and times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
             times.popleft()
-        return len(times) + 1 < self.SLOW_HOLDS_MAX
+        return len(times) + (self._slow_hold is None) < self.SLOW_HOLDS_MAX
 
     def _let_go_seen(self, now_ns: int, t: float) -> None:
         """Opens the mission's stand as the permit goes to REARMING, and ends it for good on what a person clears."""
@@ -8613,7 +8617,9 @@ class RealLoop:
             return
         if self._let_go is None:
             self._let_go = {"boot": int(self.host.state.boot_id), "asks": 0, "why": None}
-            self._slow_times.append(int(now_ns))
+            self._insert_moving = False  # its next moving frame is a resume, whatever the board was told in between
+            if self._slow_hold is None:  # one stand, one count
+                self._slow_times.append(int(now_ns))
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
                 self._slow_hold_open(now_ns, t, len(self._slow_times), "board_let_go")
@@ -8624,7 +8630,7 @@ class RealLoop:
         """Standing in REARMING: the new ARM once the ticks are in time again, the operator holds the truck, and it stands
         with everything a first ARM asks for."""
         permit, w = self.permit, self._let_go
-        if permit.state != ra.REARMING or w is None:
+        if permit.state != ra.REARMING or w is None or not self._may_rearm(now_ns):  # a cancel or a pause of this very tick
             return
         why, base = permit.rearm_refusal(now_ns), None
         if why is None and self._slow_times and now_ns - max(self._slow_times[-1], (self._slow_hold or {}).get("slow_ns", 0)) \
@@ -8739,6 +8745,8 @@ class RealLoop:
             late, since = self._late_lift, getattr(self.real_layer, "overdue_since", None)
             # the truck may stand for a late map already: the height of that wait's first tick, whichever wait opens
             height = late[1] if late is not None and since is not None and late[0] == since else self._measured_lift()
+            if self._lift_was is not None and self.core.ms.phase not in LOWERING and (height is None or self._lift_was > height):
+                height = self._lift_was  # it sank within the late tick itself
             self._lift_back = {"height_m": height, "sank_m": 0.0, "since": None, "key": float(t),
                                "raised_s": 0.0, "slam_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
@@ -9178,10 +9186,10 @@ class RealLoop:
                 if self.fatal_source is not None:
                     return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b: SourceFatal at the gate's read
                 imu_trip = self.imu_watch.judge(ns)
-            if int(self.clock()) > ns:
-                return "evidence_slow", "alarm"
             if imu_trip is not None:
                 return f"send:watch:{imu_trip}", "alarm"
+            if int(self.clock()) > ns:
+                return "evidence_slow", "alarm"
             if (self.imu_backlog or self.imu_gen_unknown) and self.imu_watch is not None \
                     and not self._bypassed("imu") and why is None:
                 # 6a-2b (design 10.8): only after SourceFatal, the watch's trips and every alarm before it -- the read
@@ -9211,6 +9219,8 @@ class RealLoop:
                                                 or self.core.obstacle.get("layer") is not self.real_layer):
                 return "send:obstacle_layer_off", "alarm"  # design 3 at the write too (Codex 5a impl round 5 P1)
             rearm_ = permit.rearming
+            if rearm_ and frame.kind == "ARM" and not self._may_rearm(now_ns):
+                return "authorization_revoked", "alarm"
             if self.operating:
                 # U3b-1 (plan 2.2, 2.4): the run's deadline and stop at the write itself (a DISARM is never judged
                 # here); the start before every ARM sent, its retries included, whatever the start_pose bypass

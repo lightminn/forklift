@@ -7,7 +7,7 @@ import pytest
 from forklift_core.live import real_autonomy as ra
 from forklift_core.mcu_link.messages import FaultFlag
 
-from test_real_loop_operator_wait import STAGES, at, drives, run_until, seconds, still
+from test_real_loop_operator_wait import STAGES, at, carrying, drives, run_until, seconds, sink, still
 from test_real_loop_slow_hold import late_start, late_work, rows
 
 
@@ -152,3 +152,76 @@ def test_letting_go_again_and_again_is_a_computer_too_slow():
             r.tick(5)
     r.tick(2)
     assert r.core.commands.status != "running"
+
+
+# --- Codex, 2026-12-24 --------------------------------------------------------------------------------------------------
+def test_another_s_arming_is_not_a_want_of_commands():
+    r = at("transport")
+    r.mcu.gen += 1
+    r.tick(5)
+    assert r.permit.host.revoked_why == "arm_gen_changed"
+    assert r.core.commands.status != "running" and not rearms(r)
+
+
+def test_a_cancel_of_the_very_tick_comes_before_the_arm():
+    r = at("transport")
+    late_start(r, 300)
+    seen, may = [], r.loop._pre_arm_refusal  # noqa: SLF001
+
+    def cancelled_now(now):
+        seen.append(may(now))
+        return seen[-1]
+
+    r.loop._pre_arm_refusal = cancelled_now  # noqa: SLF001
+    rearm_tick = r.loop._rearm_tick  # noqa: SLF001
+
+    def tick_(now):
+        if seen and seen[-1] is None or r.permit.rearm_refusal(now) is None:
+            r.core.commands.status = "cancelled"  # as the tick's own commands leave it
+        rearm_tick(now)
+
+    r.loop._rearm_tick = tick_  # noqa: SLF001
+    seconds(r, 2.0)
+    assert not rearms(r)
+
+
+def test_a_late_slam_answer_while_it_waits_keeps_its_five_seconds():
+    r = at("transport")
+    late_start(r, 300)
+    assert r.permit.state == ra.REARMING and r.loop._stale_wait_stage()  # noqa: SLF001
+
+
+def test_a_late_tick_in_the_new_arming_asks_again():
+    r = at("transport")
+    late_start(r, 300)
+    run_until(r, lambda rec: r.permit.state == ra.ARMING, 200)
+    late_work(r, 140)
+    assert r.core.commands.status == "running"
+    run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert rows(r)[-1]["why"] == "resumed"
+
+
+def test_a_stand_already_open_is_counted_once():
+    r = at("transport")
+    late_start(r)  # 62 ms: the hold alone
+    n = len(r.loop._slow_times)  # noqa: SLF001
+    late_start(r, 300)
+    assert r.permit.state == ra.REARMING and len(r.loop._slow_times) == n  # noqa: SLF001
+
+
+def test_forks_that_sank_within_the_late_tick_are_raised_again():
+    r = carrying()
+    want = r.core.ms.lift_command
+    sink(r, 0.012)
+    late_start(r, 300)
+    run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert rows(r)[-1]["why"] == "resumed" and r.loop._lift_back is not None  # noqa: SLF001
+    run_until(r, lambda rec: r.loop._lift_back is None, 400)  # noqa: SLF001
+    assert abs(r.mcu.lift - want) < 0.006
+
+
+def test_the_insert_goes_on_as_a_resume():
+    r = at("insert")
+    run_until(r, lambda rec: r.loop._insert_moving, 600)  # noqa: SLF001
+    late_start(r, 300)
+    assert not r.loop._insert_moving  # noqa: SLF001
