@@ -544,3 +544,90 @@ def test_the_relooks_move_is_sent_by_the_stops_own_shape_and_b_by_its_number():
 
     relook_through(r, [False, True], on_tick=driving)
     assert seen == [(None, "b_sweep_bound"), ("b_sweep_bound", "b_sweep_bound")]
+
+
+# --- sure of the place before the openings (docs/plans/2026-12-23-c-near-read.md 3, 4) --------------------------------
+def says(r, *by_moves):
+    """What the camera says of B's face after k moves: (reasons, blocked, frames of the three that show it)."""
+    from forklift_core.live import real_recognition as rr
+
+    def read(frames, spec, stage, params, through):
+        reasons, blocked, shown = by_moves[min((r.loop._relook or {}).get("moves", 0), len(by_moves) - 1)]  # noqa: SLF001
+        e = bd.Entry(r.reads.ahead, r.reads.side, r.reads.yaw, "unconfirmed" if reasons else "confirmed_shape", reasons,
+                     True, r.reads.ahead, blocked=blocked)
+        return [bd.FrameRead((e,) if k < shown else ()) for k in range(len(frames))]
+
+    r.loop.recognition.worker = rr.SyncWorker(read=read)
+
+
+SURE, UNSEEN = ((), False, 3), (("opening_unobserved",), False, 3)
+FEW, BLOCKED = ((), False, 1), (("opening_blocked",), True, 3)
+
+
+def test_a_place_read_in_few_frames_is_read_again_from_near():
+    r = b_done()
+    says(r, FEW, SURE)
+    end = relook_through(r, [True, True])
+    assert end["state"] == "read" and end["moves"] == 1 and end["steps"][0] > 0.03, end
+    assert [e["state"] for e in asked(r)] == ["waiting", "submitted", "moved", "observing", "read"]
+    assert asked(r)[0]["look_for"] == "place"
+
+
+def test_openings_not_seen_from_afar_are_looked_at_from_near_and_never_stop_it():
+    r = b_done()
+    says(r, UNSEEN, UNSEEN)
+    end = relook_through(r, [True, True, True])
+    assert end["state"] == "read" and end["moves"] == 1 and end["unsure"] == "openings", end
+    (c,) = [c for c in status(r)["candidates"] if c["stage"] == "C"]
+    assert c["registrable"] and "openings_unseen" in c["flags"] and c["confidence"] == "high", c
+
+
+def test_openings_seen_blocked_from_near_stop_it():
+    r = b_done()
+    says(r, BLOCKED, BLOCKED)
+    end = relook_through(r, [True, True, True])
+    assert end["state"] == "person" and end["why"] == "opening_blocked" and end["moves"] == 1, end
+
+
+def test_a_sure_place_b_did_not_see_through_is_read_at_once():
+    r = b_done()
+    says(r, (("b_openings_unverified",), False, 3))
+    show(r, True, 0.0)
+    c_at_stand(r, 30)
+    (c,) = [c for c in status(r)["candidates"] if c["stage"] == "C"]
+    assert c["registrable"] and c["confidence"] == "high" and not asked(r), (c, asked(r))
+
+
+def test_an_unsure_read_that_cannot_go_nearer_is_the_persons_to_register(monkeypatch):
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 5.0)
+    r = b_done()
+    says(r, FEW)
+    end = relook_through(r, [True])
+    assert end["state"] == "read" and end["moves"] == 0 and end["unsure"] == "place", end
+
+
+def test_the_way_is_judged_by_what_this_stand_saw_and_by_bs_range_when_it_saw_nothing(monkeypatch):
+    """Plan 3: B's range rectangle stands 0.2 m and more before the face. A read of this very stand, even of a few frames,
+    says where the pallet is within ``RELOOK_FALSE_M``: the lens comes to its place."""
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.60)
+    steps = {}
+    for name, said, readable in (("nothing", SURE, False), ("few", FEW, True)):
+        r = b_done()
+        says(r, said, SURE)
+        h = dict(r.loop.recognition.handoff)
+        steps[name] = relook_through(r, [readable, True])["steps"][0]
+        lens = h["b_face_base"][0] - r.loop.recognition.s.camera_xy[0]
+    assert steps["nothing"] < steps["few"] == pytest.approx(lens - 0.60, abs=0.006), (steps, lens)
+
+
+def test_without_the_option_a_c_is_decided_as_before():
+    r = b_done(rig_kw={"core_options": {}})
+    says(r, (("b_openings_unverified",), False, 3))
+    show(r, True, 0.0)
+    c_at_stand(r, 30)
+    (c,) = [c for c in status(r)["candidates"] if c["stage"] == "C"]
+    assert "c_unconfirmed" in c["flags"] and c["confidence"] == "low" and not asked(r)

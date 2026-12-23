@@ -112,6 +112,7 @@ class Frozen:
     # the first C's window on B's face (the decision's c_search_half_*). One definition for the read, the rivals
     # judged again and the register.
     relook_window: tuple | None = None
+    openings_apart: bool = False  # ``bundled_decision.c_decide``'s: a run whose C goes near to read (``real_c_relook``)
 
     def __post_init__(self):
         # frozen means frozen: a later change to the caller's decision dict must not reach a queued job (Codex P3)
@@ -171,6 +172,7 @@ class Result:
     frames: tuple = ()                            # B: (got, wanted)
     seen: tuple = ()                              # B: every pallet read, in range or not (``SeenPallet``)
     relook: bool = False  # C: a candidate for moving to look again (design 2.1); the loop's own checks decide
+    look_for: str | None = None  # C with ``openings_apart``: what the look again is for ("place" | "openings" | "blocked")
 
 
 @dataclass(frozen=True)
@@ -253,7 +255,8 @@ def _compute(fz: Frozen, *, read) -> Result:
     rng = c_range(fz, fz.correction)
     reads_map = [bd.moved(bd.moved(r, base), fz.correction) for r in reads]
     dec = bd.c_decide(reads_map, compose(fz.correction, b_face_odom(fz)), window, fz.decision, rng=rng,
-                      deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted, centre_depth_m=centre)
+                      deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted, centre_depth_m=centre,
+                      openings_apart=fz.openings_apart)
     frames = dec.frames
     if dec.status != "c_result":
         # nothing read, none of it held for not a pallet: moving may read it (design 2.1); two pallets never
@@ -274,7 +277,12 @@ def _compute(fz: Frozen, *, read) -> Result:
                      low=tuple(blade_way.moved(p, base).astype("f4") for p in low), low_seen=len(saw),
                      rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frame) for rv in dec.rivals))
     # the openings blocked in most reads: a candidate for moving (the loop asks its other register checks, 2.1)
-    return Result(fz, "c_result", (cand,), (), frames=frames, relook=c_gate(cand) == "opening_blocked")
+    blocked = c_gate(cand) == "opening_blocked"
+    look_for = None
+    if fz.openings_apart:
+        look_for = ("place" if set(cand.flags) & {"c_unconfirmed", "c_low_votes", "c_spread_wide"} else
+                    "blocked" if blocked else "openings" if "openings_unseen" in cand.flags else None)
+    return Result(fz, "c_result", (cand,), (), frames=frames, relook=blocked or look_for is not None, look_for=look_for)
 
 
 def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) -> bd.BDecision:
