@@ -36,6 +36,8 @@ TEST_RATE_RHO = 0.05
 class FakeMcu:
     """Just enough of the firmware's link behaviour for the bridge's cycle."""
 
+    expiry_faults = FaultFlag(0)  # the bits its command timeout comes with
+
     def __init__(self, flags=StateFlag.DRIVERS_READY):
         self.t_us, self.boot, self.gen, self.rx = 1_000_000, 0x5151, 0, 0
         self.mode, self.flags0 = Mode.DISARMED, flags
@@ -99,6 +101,7 @@ class FakeMcu:
                 self._arm_due = (n - 1, seq)
         if self.mode == Mode.ARMED and self.deadline_us is not None and self.t_us > self.deadline_us:
             self.mode, self.cmd, self.stop_until = Mode.STOPPING, (0.0, 0.0), self.t_us + 100_000
+            self.faults = FaultFlag(self.faults) | self.expiry_faults
         if self.mode == Mode.STOPPING and self.t_us >= self.stop_until:
             self.mode = Mode.DISARMED
         target = self.cmd if self.mode == Mode.ARMED else (0.0, 0.0)
@@ -261,6 +264,21 @@ def armed_rig(**kw):
     return r
 
 
+def goes_on(r, cycles=100):
+    """The pause lifts by itself at the confirmed stand; one ``arm`` and the truck drives. Nobody pressed anything."""
+    for _ in range(cycles):
+        if r.arbiter.preempt_latch is None and r.arbiter.stop_confirmed:
+            break
+        r.cycle()
+    assert r.arbiter.mode == "TELEOP" and r.arbiter.preempt_latch is None, (r.arbiter.mode, r.arbiter.preempt_latch)
+    r.arm()
+    assert r.bridge.phase == rt.READY and r.bridge.paused is None, (r.bridge.phase, r.recs[-1])
+    assert any(x.get("resumed") for x in r.recs[-15:])
+    n = len(r.sent)
+    r.run(10, teleop={"speed_ratio": 0.3})
+    assert r.nonzero_sent(n)
+
+
 # --- arming ------------------------------------------------------------------------------------------------------
 
 def test_an_operator_arm_arms_the_mcu_once_and_reaches_ready():
@@ -417,10 +435,11 @@ def test_a_reconnect_does_not_rearm():
     r = armed_rig()
     r.host.disconnected(r.now)
     r.run(3)
-    assert r.arbiter.mode == "STOPPED"
+    assert r.arbiter.mode == "TELEOP" and not r.arbiter.armed
     arms = r.mcu.arms
     r.run(30)
-    assert r.mcu.arms == arms
+    assert r.mcu.arms == arms  # whoever drives asks for the arm, the link does not
+    goes_on(r)
 
 
 # --- arming conditions ----------------------------------------------------------------------------------------------
@@ -491,16 +510,17 @@ def test_released_deadman_holds_the_measured_steering():
     assert last.left_wheel_rad_s == 0.0
 
 
-def test_a_port_refusal_disarms_and_stops():
+def test_a_port_refusal_disarms_and_goes_on_when_armed_again():
     r = armed_rig()
     from forklift_core.plant.port import PortResult
 
     r.port.command = lambda cmd, now_ns: PortResult("blocked", "outbox_full")
-    r.cycle(teleop={"speed_ratio": 1.0})
-    assert r.arbiter.mode == "STOPPED"
+    rec = r.cycle(teleop={"speed_ratio": 1.0})
+    assert rec["pause"] == "port_blocked:outbox_full" and r.arbiter.mode == "TELEOP" and not r.arbiter.armed
     r.port.command = RealPlantPort.command.__get__(r.port)
     r.cycle()
     assert any(isinstance(m, Disarm) for _t, m in r.sent)
+    goes_on(r)
 
 
 def test_an_unasked_backward_motion_cuts_a_forward_request():
@@ -684,9 +704,9 @@ def test_while_armed_the_drives_keep_the_anchor_fresh_without_pings():
     assert all(d is not None and d < 0.03 for d in delays), max(d or 1 for d in delays)
 
 
-def test_no_anchor_for_two_seconds_invalidates_the_speed_and_stops():
+def test_no_anchor_for_two_seconds_invalidates_the_speed_and_it_stands():
     """The MCU applies the DRIVEs but stops acknowledging them: after 2 s no anchor is recent enough -- no delay
-    bound, no safety speed, a STOP while driving."""
+    bound, no safety speed: it stands, disarmed, until the board acknowledges again and somebody arms."""
     r = armed_rig()
     r.run(5, teleop={"speed_ratio": 0.5})
     r.mcu.ack_frozen = True
@@ -698,12 +718,14 @@ def test_no_anchor_for_two_seconds_invalidates_the_speed_and_stops():
     stopped_at = None
     for _ in range(200):
         rec = r.cycle(teleop={"speed_ratio": 0.5})
-        if rec.get("stop"):
+        if rec.get("pause"):
             stopped_at = r.now
             break
-    assert rec["stop"] == "speed_invalid" and rec["speed_invalid"] == "no_delay_bound"
+    assert rec["pause"] == "speed_invalid" and rec["speed_invalid"] == "no_delay_bound"
     assert 2.0e9 <= stopped_at - t0 <= 2.2e9
     assert any(isinstance(m, Disarm) for _t, m in r.sent[-5:])
+    r.mcu.ack_frozen = False
+    goes_on(r)
 
 
 def test_an_older_state_after_a_reconnect_is_dropped_and_the_session_rechecked():
@@ -771,7 +793,7 @@ def _late_cycle(r, extra_ms, **kw):
     return r.cycle(**kw)
 
 
-def test_five_cycles_over_80_ms_within_a_second_stop_the_armed_truck():
+def test_five_cycles_over_80_ms_within_a_second_make_the_armed_truck_stand():
     r = armed_rig()
     r.run(5, teleop={"speed_ratio": 0.3})
     recs = [_late_cycle(r, 30, teleop={"speed_ratio": 0.3}) for _ in range(12)]  # 50 ms each: 41 ended a survey (2026-12-23)
@@ -779,7 +801,8 @@ def test_five_cycles_over_80_ms_within_a_second_stop_the_armed_truck():
     recs = [_late_cycle(r, 80, teleop={"speed_ratio": 0.3}) for _ in range(4)]
     assert not any(x.get("stop") for x in recs) and recs[-1]["cycle_gap_ms"] == pytest.approx(100.0)
     rec = _late_cycle(r, 80, teleop={"speed_ratio": 0.3})
-    assert rec.get("stop") == "loop_slow" and r.arbiter.mode == "STOPPED"
+    assert rec.get("pause") == "loop_slow" and r.arbiter.mode == "TELEOP" and not r.arbiter.armed
+    goes_on(r)
 
 
 def test_one_slow_cycle_is_carried_by_the_real_gap_not_stopped():
@@ -1030,3 +1053,139 @@ def test_straight_on_the_split_stays_small_and_a_missing_steering_leaves_the_com
         r.cycle(teleop={"speed_ratio": 1.0, "curvature_ratio": 0.0})
     assert abs(_rolled(r.nonzero_sent()[-1])[0]) < 0.06  # the table's own offset at motor 0
     assert r.bridge.wheel_split.curvature(None) is None and r.bridge.wheel_split.curvature(math.nan) is None
+
+
+# --- stops that pass (keep-going audit A2) -----------------------------------------------------------------------
+
+def _silent(r, ms, **kw):
+    """The board is not heard and hears nothing for ``ms``: the cable, or the Jetson late."""
+    out = []
+    for _ in range(ms // 20):
+        r.now += 20 * MS
+        r.mcu.advance(20_000)
+        r.host.tick(r.now)
+        r._pump()
+        r.echo()
+        out.append(r.bridge.cycle(r.now))
+        r.recs.append(out[-1])
+        while (f := r.host.next_frame(r.now)) is not None:
+            r.host.frame_written(f, r.now)
+    return out
+
+
+@pytest.mark.parametrize("ms", (60, 100, 300, 1000, 9000, 15_000, 60_000))
+def test_a_link_lost_for_a_while_stops_the_truck_and_it_goes_on_when_the_link_is_back(ms):
+    """One STATE's wait to a minute, over the ten seconds after which a truck not seen standing was a failed stop:
+    the board ends its own outputs, nobody presses, the driver's ``arm`` starts it again."""
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    _silent(r, ms)
+    assert r.arbiter.mode == "TELEOP" and not any(x.get("stop") for x in r.recs), [x.get("stop") for x in r.recs][-3:]
+    if ms >= 300:
+        assert r.mcu.mode in (Mode.STOPPING, Mode.DISARMED) and not r.arbiter.armed and r.bridge.paused is not None
+    arms = r.mcu.arms
+    r.run(30)
+    assert r.mcu.arms == arms  # it waits for whoever drives: the bridge never arms by itself
+    if not r.arbiter.armed:
+        goes_on(r)
+
+
+def test_a_gap_in_the_states_over_before_the_next_cycle_goes_on_too():
+    """Codex: 60 ms without a STATE, the board still ARMED on its last DRIVE, the link fresh again in the same read."""
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    r.now += 60 * MS
+    r.mcu.advance(60_000)
+    rec = r.cycle(teleop={"speed_ratio": 0.5})
+    assert not r.host.authorized and not rec.get("stop") and rec["pause"], rec
+    assert r.arbiter.mode == "TELEOP" and not r.arbiter.armed
+    goes_on(r)
+
+
+def _board_expires(r, extra=FaultFlag(0)):
+    """The board's own end for want of commands: only the outgoing half is lost, its STATEs keep coming."""
+    r.mcu.deaf, r.mcu.expiry_faults = True, FaultFlag.COMMAND_TIMEOUT | extra
+    for _ in range(40):
+        r.cycle(teleop={"speed_ratio": 0.5} if r.arbiter.armed else None)
+    r.mcu.deaf = False
+
+
+def test_the_boards_command_timeout_goes_on_by_itself():
+    """User 2026-12-24: the commands late once, the board stops at once as before; when it is well again the truck
+    goes on without a person."""
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    _board_expires(r)
+    assert r.arbiter.mode == "TELEOP" and not r.arbiter.armed and not any(x.get("stop") for x in r.recs)
+    assert r.bridge.paused["why"].startswith("mcu_stopping")
+    goes_on(r)
+
+
+@pytest.mark.parametrize("bit", (FaultFlag(0), FaultFlag.OVERCURRENT_L))
+def test_the_lease_run_out_in_the_cycle_the_board_timed_out_locks_nobody_out(bit):
+    """Whoever drives silent past the lease (an explorer's process standing still): the board's timeout and the lease's
+    end came in one cycle, and that was STOPPED -- a person's -- where the lease is kept and offered again."""
+    from dataclasses import replace
+
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    r.mcu.deaf, r.mcu.expiry_faults = True, FaultFlag.COMMAND_TIMEOUT | bit
+
+    def expires(r):
+        if r.host.state.mode == Mode.STOPPING and r.arbiter.lease is not None:
+            r.arbiter.lease = replace(r.arbiter.lease, renewed_mono=-1e9)
+
+    while r.arbiter.lease is not None:
+        r.cycle(echo=False, teleop={"speed_ratio": 0.5}, before=expires)
+    r.mcu.deaf = False
+    assert not r.arbiter.armed and r.recs[-1].get("stop" if bit else "pause") == "mcu_stopping", r.recs[-1]
+    r.run(60)
+    assert r.arbiter.mode == ("STOPPED" if bit else "PAUSED")
+
+
+@pytest.mark.parametrize("bit", (FaultFlag.OVERCURRENT_L, FaultFlag.DRIVER_FAULT_R, FaultFlag.ESTOP_INPUT,
+                                 FaultFlag.STEER_OUT_OF_RANGE, FaultFlag.CYCLE_OVERRUN))
+def test_a_stop_of_the_boards_own_beside_the_timeout_stays_a_persons(bit):
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    _board_expires(r, bit)
+    assert r.arbiter.mode == "STOPPED" and r.bridge.paused is None
+
+
+@pytest.mark.parametrize("mode", (Mode.ESTOP, Mode.FAULT))
+def test_an_estop_or_a_fault_while_it_waits_makes_it_a_persons(mode):
+    """The link lost, then the button pressed: released, the truck does not leave by itself."""
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    _silent(r, 400)
+    assert r.arbiter.mode == "TELEOP"
+    r.mcu.mode, r.mcu.faults = mode, FaultFlag.ESTOP_INPUT if mode == Mode.ESTOP else FaultFlag.OVERCURRENT_L
+    r.run(3)
+    assert r.arbiter.mode == "STOPPED"
+    r.mcu.mode, r.mcu.faults = Mode.DISARMED, FaultFlag(0)
+    r.run(60)
+    assert r.arbiter.mode == "STOPPED"
+
+
+def test_the_operators_stop_while_it_waits_is_kept():
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    _silent(r, 400)
+    r.say("stop")
+    r.run(60)
+    assert r.arbiter.mode == "STOPPED" and r.bridge.paused is None
+    r.arm()
+    assert not r.arbiter.armed
+
+
+def test_the_pause_is_told_and_so_is_the_going_on():
+    from forklift_core.live import stop_why
+
+    def line(**kw):
+        return stop_why.why_view(mcu_mode=Mode.DISARMED, fault_flags=0, mode="TELEOP", stop=None, arm_wait=None, **kw)
+
+    assert "스스로 이어 갑니다" in line(pause=("mcu_link", "auto"))["text"]
+    assert "무장하면 이어 갑니다" in line(pause=("mcu_link", "hand"))["text"]
+    assert line(pause=("mcu_link", "resumed"))["text"].startswith("통신이 돌아와 다시 출발합니다")
+    assert line(pause=("steering_invalid", "resumed"))["text"].startswith("다시 출발합니다")
+    assert line(pause=None) is None

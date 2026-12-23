@@ -542,8 +542,8 @@ def test_a_stop_on_the_loaded_drive_is_gone_on_from_once_a_person_has_cleared_it
     judge(a, cam, ev)
 
 
-def lifting(k, before_):
-    """Whether the board drives the lift in the stage after ``before_``, by the console's own record."""
+def driven(k, before_, motor=3):
+    """Whether the board drives the lift (or the wheel ``motor``) in the stage after ``before_``, by the console's own record."""
     def drives():
         if k.p.poll() is not None:
             return True
@@ -553,7 +553,7 @@ def lifting(k, before_):
         with open(rec, "rb") as f:
             f.seek(max(0, rec.stat().st_size - 20_000))
             rows = [x for x in f.read().split(b"\n")[1:-1] if b'"t": "state"' in x and b'"duty_e4"' in x]
-        return bool(rows) and json.loads(rows[-1])["duty_e4"][3] != 0
+        return bool(rows) and json.loads(rows[-1])["duty_e4"][motor] != 0
     return drives
 
 
@@ -582,10 +582,10 @@ def _runs(proc, looks):
 @pytest.mark.slow
 def test_a_link_silent_for_a_while_in_each_stage_is_nobodys_to_clear(run, tmp_path):  # noqa: F811
     """On the way in for long (the truck stands all that time), in the raise, the lowering and the way out for short: each stage is
-    begun again by itself and the round ends as ever."""
+    begun again by itself and the round ends as ever. The drives over the map have their own rule for a page gone silent."""
     def then(k):
         k.stood = []
-        for when, for_s in ((on_the_way(k, "goto"), 20.0), (lifting(k, "in"), 2.0), (lifting(k, "carry"), 2.0), (on_the_way(k, "down"), 2.0)):
+        for when, for_s in ((on_the_way(k, "goto"), 20.0), (driven(k, "in"), 2.0), (driven(k, "carry"), 2.0), (driven(k, "carry", motor=0), 2.0)):
             silent(k, when, for_s)
 
     a, cam, ev = round_(run, tmp_path, ROUNDS["0-near"], then=then, seed=8)

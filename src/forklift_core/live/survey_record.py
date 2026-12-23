@@ -50,6 +50,7 @@ MARKS = 3  # the site record's check marks (live/site_record.MARK_COUNT)
 MAX_ROWS = 4000  # the queue's bound: about 400 s of scans held if the disk stalls; beyond, rows drop and are counted
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")
 RECV_MAX = 1 << 16
+SYNC_EVERY_S = 1.0  # what a power cut may cost (``finish_cut`` ends the record where it stopped)
 END_TAIL_S = 0.5  # after survey_end: the longest wait for a STATE measured after the button (plan 2.2-4)
 
 
@@ -178,6 +179,77 @@ def _write_ok(path: Path) -> None:
         except OSError:
             pass
         raise
+
+
+CUT_NAME = "survey.cut.jsonl"  # the record as it was left, beside the one ``finish_cut`` ended
+
+
+def closed(path) -> bool:
+    """Whether a record's last row is its footer (with or without its ``.ok``): the recorder is done with it."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - (1 << 16)))
+            rows = f.read().split(b"\n")
+        return json.loads([r for r in rows if r.strip()][-1]).get("t") == "footer"
+    except (OSError, ValueError, IndexError, AttributeError):
+        return False
+
+
+def finish_cut(folder) -> dict | None:
+    """A survey whose record did not end cleanly (its console killed, the power lost, a row dropped, a failed sync) is
+    ended where it stopped, so that what was driven becomes a map: ``survey.jsonl`` written again with its whole rows,
+    a ``survey_end`` at the last time in it when there was none, and a clean footer that says so (``cut``); the
+    original stays as ``survey.cut.jsonl``. ``None`` when it ended cleanly already. ``ValueError``: being recorded, or
+    never started. The build tells it (``record_cut``); what is missing in it shows as any gap does."""
+    folder = Path(folder)
+    path, kept = folder / "survey.jsonl", folder / CUT_NAME
+    if survey_complete(path) is not None:
+        return None
+    lock = _lock_folder(folder)
+    tmp = folder / ".survey.finish.jsonl"
+    try:
+        if survey_complete(path) is not None:
+            return None
+        started = ended = False
+        torn = scans = marks = last_ns = 0
+        foot = None
+        with open(path, "rb") as f, open(tmp, "wb") as out:
+            for raw in f:
+                try:
+                    row = json.loads(raw)
+                    t = row["t"]
+                except (ValueError, KeyError, TypeError):
+                    torn += bool(raw.strip())
+                    continue
+                if t == "footer":
+                    foot = row
+                    continue
+                started, ended = started or t == "survey_start", ended or t == "survey_end"
+                scans += t == "survey_scan"
+                marks += t == "survey_mark"
+                last_ns = max(last_ns, int(row.get("host_ns") or 0), int(row.get("host_recv_ns") or 0))
+                out.write(raw if raw.endswith(b"\n") else raw + b"\n")
+            if not started:
+                raise ValueError(f"{folder.name} holds no survey: it was never started")
+            cut = {"end_added": not ended, "torn": torn, "footer": foot}
+            rows = [] if ended else [{"t": "survey_end", "host_ns": last_ns}]
+            rows.append({"t": "footer", "ended": True, "end_ns": last_ns, "scans": scans, "marks": marks,
+                         "scan_rx_error": None, "after_end_states": 0, "measured_after_end": False, "dropped": 0,
+                         "write_errors": 0, "cut": cut})
+            out.write("".join(json.dumps(r) + "\n" for r in rows).encode())
+            out.flush()
+            os.fsync(out.fileno())
+        if not kept.exists():  # a finish that stopped half-way leaves the first original
+            os.link(path, kept)
+        os.replace(tmp, path)
+        _fsync_dir(folder)
+        _write_ok(path)
+        _fsync_dir(folder)
+        return cut
+    finally:
+        tmp.unlink(missing_ok=True)
+        os.close(lock)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -376,7 +448,7 @@ class SurveyRecorder:
             raise
         writer = None
         try:  # the writer or the scan thread failing to start gives the record and the receiver back (Codex ④a impl r1)
-            writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
+            writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True, sync_every_s=SYNC_EVERY_S)
             writer.put_row({"t": "header", "schema": SCHEMA, **header,
                             "survey": {**survey, "scan_socket": None if scan_socket is None else str(scan_socket)}})
             return cls(path, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock,

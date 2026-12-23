@@ -120,14 +120,25 @@ test("the requests carry the variant and the folder", () => {
   assert.match(hubReplyText({ ok: false, why: "drive_map_refused:report_changed" }), /이동 지도/);
 });
 
-test("the survey card offers [지도 만들기] only on a complete record and only through the hub", () => {
+test("a survey cut by a stuck console: its map up to there is offered, though the next survey console runs", () => {
+  const cut = { mode: "teleop", stopped_at: 1, at: 2, survey_lost: true, folder: "room_s1" };
+  const s = st({ teleop_variant: { kind: "survey", name: "room" }, stuck_restart: cut }, {});
+  const f = surveyFlow(s, { clientId: "me" });
+  assert.match(f.build.line, /중간에 끊김 \(room_s1\)/);
+  assert.deepEqual([f.build.again.folder, f.build.again.disabled], ["room_s1", false]);
+  assert.match(hubView(s, { clientId: "me" }).why.text, /달린 데까지로 지도를/);
+  assert.equal(surveyFlow(st({ stuck_restart: { ...cut, folder: null } }, {}), { clientId: "me" }).build, null);
+});
+
+test("the survey card offers [지도 만들기] on an ended record, also one with rows missing, only through the hub", () => {
   const ended = { state: "ended", folder: "room_s1", mark_ids: ["M1"], marked: ["M1"], record: { complete: true } };
   const withHub = surveyCard(ended, { hasLease: true, hubBuild: true });
   assert.deepEqual(withHub.buttons, [{ kind: "hub_build", label: "지도 만들기", enabled: true }]);
   assert.match(withHub.result.text, /지도 만들기/);
   assert.deepEqual(surveyCard(ended, { hasLease: true }).buttons, []);
   const torn = surveyCard({ ...ended, record: { complete: false } }, { hasLease: true, hubBuild: true });
-  assert.deepEqual(torn.buttons, []);
+  assert.deepEqual(torn.buttons, withHub.buttons);
+  assert.match(torn.result.text, /빠진 데가/);
   assert.deepEqual(surveyRequest({ survey: "hub_build", folder: "room_s1" }),
                    { kind: "survey_build", hub: true, fields: { folder: "room_s1" } });
 });

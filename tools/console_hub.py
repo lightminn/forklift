@@ -527,10 +527,11 @@ class Hub:
             self.child = None
             self.lease_holder = None
             self.lease_ids.clear()
-            # a survey record without its [조사 끝] is never built (survey_complete): said, so it is driven again
+            # a survey record without its [조사 끝]: said, with its folder -- the page offers the map up to there
             lost = (self.variant or {}).get("kind") == "survey" and not (
                 c.survey_folder and self.builder is not None and await self.builder.complete(c.survey_folder))
-            self.stuck_restart = {"mode": c.mode, "stopped_at": c.stuck["since"], "at": time.time(), "survey_lost": lost}
+            self.stuck_restart = {"mode": c.mode, "stopped_at": c.stuck["since"], "at": time.time(), "survey_lost": lost,
+                                  "folder": c.survey_folder if lost else None}
             if self._closing or not self._restart_allowed(c, c.proc.returncode):
                 self.switching = None
                 self.changed()
@@ -758,23 +759,30 @@ class Hub:
         c = self.child
         return (c.survey_folder if c is not None else None) or ""
 
+    def _build_refusal(self, folder) -> str | None:
+        """``folder_refusal``; the record of a console that got stuck may be built while its successor runs."""
+        r = self.stuck_restart
+        cut = r is not None and r["survey_lost"] and folder == r.get("folder")
+        return self.builder.folder_refusal(folder, None if cut else self._current_survey())
+
     async def survey_build(self, folder, *, client_id=None, lease_id=None, epoch=None) -> tuple[bool, str | None]:
         """[지도 만들기]: the survey folder checked complete while its console still runs (only the folder the running
         survey records into, or any when no survey runs), the console stopped, the build started in the background
-        (one at a time; no switch or flash while it runs)."""
+        (one at a time; no switch or flash while it runs). A record nobody writes any more is built though it did not
+        end cleanly: the build ends it where it stopped."""
         if self.builder is None:
             return False, "survey_not_configured"
         if (refused := self._quick_refusal(client_id, lease_id, epoch)) is not None:
             return False, refused
-        if (refused := self.builder.folder_refusal(folder, self._current_survey())) is not None:
+        if (refused := self._build_refusal(folder)) is not None:
             return False, refused
         self.builder.reserved = True
         try:
             complete = await self.builder.complete(folder)  # off the event loop: the relays go on meanwhile
-            if not complete:
+            if not complete and folder == self._current_survey() and not await self.builder.closed(folder):
                 return False, "survey_not_ended"
             # what ran when the record was read must still run (a restart opens a new folder)
-            if (refused := self.builder.folder_refusal(folder, self._current_survey())) not in (None, "building"):
+            if (refused := self._build_refusal(folder)) not in (None, "building"):
                 return False, refused
             ok, refused = await self.switch("off", client_id=client_id, lease_id=lease_id, epoch=epoch,
                                             why="survey_build")
