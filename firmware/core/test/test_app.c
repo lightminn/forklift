@@ -57,7 +57,7 @@ static drive_config make_config(void)
     /* v2: a normal build with an e-stop pin; slew and encoder limits far from these tests'
        motions unless a test tightens them (synthetic values). */
     c.estop_wired = true;
-    c.wheel_duty_slew_per_s = 1000.0f;
+    c.wheel_duty_slew_per_s = c.wheel_duty_fall_per_s = 1000.0f;
     c.enc_gap_max_us = 20000;
     c.enc_phys_max_rad_s = 50.0f;
     c.enc_jump_rad_s = 100.0f;

@@ -584,11 +584,11 @@ static void lift_lower_refuses_wheel_targets(void)
 
 static void lift_lower_starts_with_the_wheels_at_zero(void)
 {
-    /* driving in DEGRADE (open loop, a slow slew), then L1 with zero targets: the slew limits only a rising duty, so
-       the wheels' applied duty is 0 in the tick the lowering starts -- H never runs beside a wheel (Codex L2a-2 r2
-       P1-1; a truck still rolling is the host's stand check) */
+    /* driving in DEGRADE (open loop, a slow slew), then L1 with zero targets: the press starts once the wheels' ramp is
+       down, its time with it -- H never runs beside a wheel (Codex L2a-2 r2 P1-1; a truck still rolling is the host's
+       stand check) */
     lower_world(1);
-    cfg.wheel_duty_slew_per_s = 5.0f; /* 0.005 per 1 ms cycle */
+    cfg.wheel_duty_slew_per_s = cfg.wheel_duty_fall_per_s = 5.0f; /* 0.005 per 1 ms cycle */
     uint16_t seq = dg_seq;
     for (int i = 0; i < 200; i++) {
         if (i % 20 == 0) {
@@ -600,7 +600,13 @@ static void lift_lower_starts_with_the_wheels_at_zero(void)
     CHECK(d.wheel_duty[0] > 0.0f && d.wheel_duty[1] > 0.0f);
     send(lower_msg(seq++, LOWER));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
-    CHECK(h_lowering());
+    int waited = 0;
+    while (!h_lowering() && waited < 100) {
+        CHECK(d.lower_on == 0);
+        tick();
+        waited++;
+    }
+    CHECK(waited > 5 && waited < 100 && d.lower_since_us == d.time_us);
     CHECK(out.duty[DRIVE_CH_L] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f);
     dg_seq = seq;
 }

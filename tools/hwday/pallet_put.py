@@ -71,25 +71,30 @@ def standing(at, sh):
     return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
 
 
+async def no_camera(*_):
+    """``pg.camera_on`` where nothing is looked at."""
+
+
 async def goto(c, a):
     """pallet_go.goto to the drop place: no camera, no pallet to go round (it is on the forks), the loaded outline and the
     way back out for the planner, the permit and the spot; a spot moved so far that the page would ask is not taken."""
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
-    a.pallet, must, spot = a.at, c.must, None
+    a.pallet, must = a.at, c.must
+    spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or standing(a.at, sh)  # a goal this stage left waiting: its own
 
     async def loaded(kind, **f):
         nonlocal spot
         if kind == "lease_release":
-            spot = list(c.state["goto"]["snap"]["pose"])  # the console forgets it as the goal ends
+            spot = (c.state["goto"].get("snap") or {}).get("pose") or spot  # the console forgets it as the goal ends
         if kind == "goto_set":
             if f.get("confirm"):
                 raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
             f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
         return await must(kind, **f)
 
-    mine = {"camera_on": lambda a: None, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
+    mine = {"camera_on": no_camera, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh)
@@ -135,7 +140,7 @@ async def go_home(c, a):
     back, and ``run`` backs a little (``a.back_m``) before the stage is begun again."""
     sh, drop, a.back_m = shape(a), a.pallet, 0.0
     x, y, deg = a.pallet = a.at
-    mine = {"camera_on": lambda a: None, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
+    mine = {"camera_on": no_camera, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
             "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
@@ -143,7 +148,7 @@ async def go_home(c, a):
     try:
         for k, v in mine.items():
             setattr(pg, k, v)
-        await pg.goto(c, a)
+        await pg.goto(c, a, wait=False)
     except pg.NoWay as why:
         n = int(pg.noted(a).get("backed") or 0)
         if why.reason == "no_spot" or n >= HOME_BACKS:
