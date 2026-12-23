@@ -90,7 +90,7 @@ def _client(state):
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     link = sl.load(use="loose")
-    c = SimpleNamespace(belief=gd.Belief(), at_belief=None, kept_path=0.0, shown=None, not_here=[], vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
+    c = SimpleNamespace(belief=gd.Belief(), at_belief=None, kept_path=0.0, drove_path=None, shown=None, not_here=[], vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
     c.state = lambda: state
@@ -348,7 +348,7 @@ def _bays_client():
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
-                 "corrected_m", "keep_place"):
+                 "corrected_m", "keep_place", "drove_here"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
 
@@ -1047,7 +1047,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
     for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "look_again", "live_stood",
-                 "corrected_m", "keep_place"):
+                 "corrected_m", "keep_place", "drove_here"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
@@ -1762,7 +1762,7 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
     c = _client(at)
     c.G, c.matcher, c.rivals, c.localized, c.refused_row = None, None, [], True, 0
     c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
-    c.keep_place = lambda m, res, others, *a: (None, others)
+    c.keep_place, c.drove_here = lambda m, res, others, *a: (None, others), lambda path: False
     c.belief.set((0.0, 0.0, 0.0), at)
     clock = [100.0]
     monkeypatch.setattr(gd, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]), "time": time.time}))

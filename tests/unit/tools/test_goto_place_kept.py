@@ -42,7 +42,7 @@ def _round(case: str, settled: int | None = 0):
         range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M, max_iterations=80))
     m.preset(dmap.wall_points())
     c.G, c.dmap, c.matcher, c.ensure_matcher = G, dmap, m, lambda: m
-    c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path = [], False, 0, None, None, 0.0
+    c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path, c.drove_path = [], False, 0, None, None, 0.0, None
     c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
     c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
@@ -50,7 +50,7 @@ def _round(case: str, settled: int | None = 0):
     # the survey's start at the rear axle, carried by the wheels and as surveyed
     c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track",
-                 "look_map", "corrected_m", "keep_place"):
+                 "look_map", "corrected_m", "keep_place", "drove_here"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
 
     async def off_loop(fn):
@@ -92,7 +92,8 @@ def test_a_place_the_wheels_cannot_have_come_to_is_not_asked_about():
         assert look(k) == "accepted" and c.rivals == [] and "candidates" not in c.said
         assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][k]), abs=0.02)
         assert c.said["look"]["kept"] == kept and c.last_fix["ambiguous"] is False
-    told, = c.report["goto"]["warnings"]
+        assert look(k) == "accepted" and c.rivals == []  # nor when a goal has the same stand looked at again (Codex P1)
+    told = c.report["goto"]["warnings"][0]
     assert told["why"] == "others_too_far" and math.dist(told["others"][0][:2], d["pose"][1][:2]) > 3.0
 
 
@@ -117,8 +118,8 @@ def test_it_is_asked_about_as_ever_unless_the_console_drove_there_from_one_place
 def test_a_place_the_scans_fit_with_too_little_in_view_is_kept():
     """0.998 of the look on the walls at the belief, and the truck stood there for two minutes refusing it."""
     c, look, d = _round("little_in_view")
-    was, fixed = c.belief.corr, c.belief.fix_driven
-    assert look(1) == "accepted" and c.belief.corr == was and c.refused_row == 0 and c.rivals == []
+    fixed = c.belief.fix_driven
+    assert look(1) == "accepted" and c.refused_row == 0 and c.rivals == []
     assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
     assert c.said["look"]["kept"] == "too_little_in_view" and c.said["status"] == "accepted"
     assert [w["why"] for w in c.report["goto"]["warnings"]] == ["too_little_in_view"]
@@ -136,6 +137,25 @@ def test_it_is_refused_as_ever_where_the_place_does_not_hold(why, monkeypatch):
         c.stood_at = (gd.compose((1.5, 0.0, 0.0), c.belief.corr), 0)
     st = look(1, everywhere=why != "map_not_asked", whole=why != "map_not_asked")
     assert st == "refused" and c.said["look"]["kept"] is None and c.refused_row == 1 and c.last_fix["status"] == "refused"
+
+
+def test_the_place_kept_is_where_the_scans_fit_not_the_encoders_own():
+    """Codex P2: the wheels 0.18 m out, and an arrival would be said there."""
+    c, look, d = _round("little_in_view")
+    c.belief.corr = gd.compose((0.18, 0.0, 0.0), c.belief.corr)
+    assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
+def test_places_kept_one_after_the_other_drive_on_and_end():
+    """Codex P1: past LOST_M since an accepted look, each leg ended in a look before it began, for good."""
+    c, look, d = _round("little_in_view")
+    accepted_path = types.MethodType(gd.GotoClient._accepted_path, c)
+    c.live_path = 0.0
+    c.belief.path_m += gd.LOST_M  # as after more way than one leg's budget
+    assert look(1) == "accepted" and c.belief.path_m - accepted_path() == 0.0
+    c.belief.path_m += c.matcher.cfg.lost_m
+    assert look(1) == "refused" and c.refused_row == 1  # and refused three times, the goal ends
 
 
 def test_a_seed_that_fits_far_worse_is_no_second_place_at_the_first_look():
