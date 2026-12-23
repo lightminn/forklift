@@ -372,11 +372,22 @@ def fits_at(res) -> tuple | None:
     return None
 
 
+def share_of(res) -> float:
+    """How much of the look lies on the map's walls at a match."""
+    return float(res.stats.get("inlier_fraction", 1.0))
+
+
+def as_good(res, best) -> bool:
+    """Whether ``res`` fits about as well as ``best``: only such a place is the operator's to tell from it (demonstration
+    mock 2026-12-23: the start taken as surveyed, 0.70 of the look on the walls against 1.00, had them asked)."""
+    return share_of(res) >= SHOWN_AS_GOOD * share_of(best)
+
+
 def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True, barred=None) -> Localized:
     """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
     the rear axle); the first accepted is committed and named, and the others are tried too: one that fits somewhere
     else (``fits_at``) is a rival (Codex impl r2 P1-1: two alike places both held, and the first was taken for the
-    truth). None held:
+    truth) -- one refused there only when it fits about as well (``as_good``). None held:
     nothing committed -- the operator places the truck on the map (or moves it to the start) and it is tried again.
     ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8).
     ``barred(rear)``: a place the operator said the truck is not at; tried, never held nor a rival."""
@@ -390,11 +401,11 @@ def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True, bar
         if held is None and res.status == "accepted":
             held = (name, res)
         else:
-            fits.append(at)
+            fits.append((at, res))
     if held is None:
         return Localized(None, None, tried)
-    for at in fits:
-        if not any(same_place(at, p) for p in [held[1].rear, *rivals]):
+    for at, res in fits:
+        if (res.status == "accepted" or as_good(res, held[1])) and not any(same_place(at, p) for p in [held[1].rear, *rivals]):
             rivals.append(at)
     if commit:
         matcher.commit(held[1])
