@@ -730,11 +730,16 @@ def test_looks_never_read(run, tmp_path, eye, then):  # noqa: F811
 
 
 @pytest.mark.slow
-def test_looks_that_fail(run, tmp_path):  # noqa: F811
-    """A look with no result of its own ends it there, nothing rolled for it."""
-    a, cam, job = go(run, tmp_path, until="in", friction=STIFF, fail=(0,))
-    judge(a, cam, job, "out", why="보기가 실패함")
-    assert len(cam.asked) == 1 and _moved_from(a["truth_path"], cam.at[0])[0] < 0.01
+@pytest.mark.parametrize("fail, end", [((0,), "in"), (range(10_000), "out")], ids=["once", "always"])
+def test_looks_that_fail(run, tmp_path, fail, end):  # noqa: F811
+    """A look with no result of its own is taken again where the truck stands, and it goes in; one that never has any ends it after
+    a minute, nothing rolled for it."""
+    a, cam, job = go(run, tmp_path, until="in", friction=STIFF, fail=fail)
+    judge(a, cam, job, end, why=None if end == "in" else "보기가 실패함")
+    if end == "in":
+        assert a["page"]["out"].count("보기가 실패함") == 1 and len(cam.at) >= 2
+    else:
+        assert len(cam.asked) > 5 and _moved_from(a["truth_path"], cam.at[0])[0] < 0.01
 
 
 def pushed_on_the_way(job):
