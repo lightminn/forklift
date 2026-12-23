@@ -40,6 +40,8 @@ import threading
 import time
 from multiprocessing.connection import Connection
 
+from forklift_core import own_cores
+
 BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS")
 DEFAULT_READ = "forklift_core.perception.bundled_decision:read_frame"
 WORKERS = 3          # lead 2026-12-07: three of the Jetson's six cores; teleop, the loop, the scan layer and SLAM keep 3
@@ -213,10 +215,11 @@ class ReadPool:
                     return
                 ours, theirs = socket.socketpair()
                 try:
-                    proc = subprocess.Popen(
-                        [sys.executable, "-c", _CHILD_CODE, str(theirs.fileno()), path, str(self.nice),
-                         self.read_target],
-                        pass_fds=(theirs.fileno(),), env=env, stdin=subprocess.DEVNULL, close_fds=True)
+                    with own_cores.elsewhere():  # off the control loop's cores
+                        proc = subprocess.Popen(
+                            [sys.executable, "-c", _CHILD_CODE, str(theirs.fileno()), path, str(self.nice),
+                             self.read_target],
+                            pass_fds=(theirs.fileno(),), env=env, stdin=subprocess.DEVNULL, close_fds=True)
                 except BaseException:
                     ours.close()
                     raise
