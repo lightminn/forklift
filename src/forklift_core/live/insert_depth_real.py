@@ -29,6 +29,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from forklift_core import own_cores
+
 LIFT_STILL_M = 0.002  # the STATE's lift resolution and its noise
 STILL_M = 1e-3
 STILL_RAD = 1e-3
@@ -299,7 +301,8 @@ class MatchWorker:
     def start(self) -> None:
         try:
             self._ex = self._factory()
-            self._warm = self._ex.submit(warm)
+            with own_cores.elsewhere():  # the first job starts the process: off the control loop's cores
+                self._warm = self._ex.submit(warm)
             self.state = "starting"
         except Exception as exc:  # noqa: BLE001 -- the check's failure, never the run's
             self.state, self.warm_info = "failed", {"error": type(exc).__name__}
