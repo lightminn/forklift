@@ -242,7 +242,7 @@ def main():
         ap.error("--teach goes with --ask")
     a.setup = pl.setup(a.repo)
     os.nice(pl.NICE)  # the console and the leg go first
-    apart = own_cores.keep_off()  # the reading processes and the camera's threads start with it
+    own_cores.keep_off(own_cores.CAMERA)  # the reading processes and the camera's threads start with it
     a.out.mkdir(parents=True, exist_ok=True)
     rec = a.rec / time.strftime("%Y%m%d_%H%M%S")
     rec.mkdir(parents=True)
@@ -264,7 +264,7 @@ def main():
         saved, reopened, rested, split_at = 0.0, 0, 0.0, -math.inf
         try:
             while time.monotonic() - t0 < a.max_s and writer.is_alive():
-                if apart and time.monotonic() - split_at > own_cores.AGAIN_S:
+                if own_cores.here() and time.monotonic() - split_at > own_cores.AGAIN_S:
                     split_at, moved = time.monotonic(), own_cores.split()
                     if moved:
                         print(f"콘솔 코어 나눔 {({k: sorted(v) for k, v in moved.items()})}", flush=True)
