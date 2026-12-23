@@ -295,13 +295,14 @@ def test_the_state_after_an_acknowledgement_is_bounded_by_the_round_trip():
 def out_of_step(late_ms=lambda k: 0.0, cycles=120):
     """The bound at each cycle, as the mock and the truck of 2026-12-23 read: a frame every 20 ms, a STATE every 10 ms, both of
     a cycle's read at that cycle. From the 25th on the board takes each frame up one STATE later: a new round trip gives
-    40 ms, not 20. ``late_ms(k)``: how much later than that the k-th read comes."""
+    40 ms, not 20. ``late_ms(k)``: how much later than that the k-th read comes; one behind it is read no earlier."""
     db = primed(NOW - 100_000_000, 10_000)
-    got = []
+    got, read = [], 0
     for k in range(cycles):
         now = NOW + k * 20_000_000
+        read = max(read, now + int(late_ms(k) * 1e6))
         for half in (0, 1):
-            s = _with(st(0, 0, 0), host_ns=now + int(late_ms(k) * 1e6), mcu_time_us=1_000_000 + (2 * k + half) * 10_000,
+            s = _with(st(0, 0, 0), host_ns=read, mcu_time_us=1_000_000 + (2 * k + half) * 10_000,
                       last_rx_seq=100 + k - (1 if half == 1 or k < 25 else 2))
             db.add(s)
         got.append(db.delay_s(s))
@@ -311,9 +312,9 @@ def out_of_step(late_ms=lambda k: 0.0, cycles=120):
 
 def test_a_good_round_trip_counts_for_the_two_seconds_it_is_good_for():
     """Such a stretch (up to 0.72 s in the mock's records) is no late STATE: the round trip from before it bounds them all."""
-    got = out_of_step()
-    assert max(got[10:120]) < 0.0205  # 1.9 s of it
-    assert max(out_of_step(cycles=160)[130:]) > 0.0299  # past the 2.0 s the good one no longer counts
+    got = out_of_step(cycles=160)
+    assert max(got[10:125]) < 0.0205  # the last good one came in the 24th cycle: 2.0 s, to the cycle
+    assert min(got[125:]) > 0.0299
 
 
 @pytest.mark.parametrize("first, last", [(60, 60), (60, 119), (30, 119)])
@@ -321,7 +322,9 @@ def test_a_state_that_is_late_is_over_the_limit_at_once_and_for_as_long_as_it_is
     """25 ms late, once or on and on: whatever anchors are kept, the bound is never under the delay there is."""
     got = out_of_step(lambda k: 25.0 if first <= k <= last else 0.0)
     assert min(got[first:last + 1]) > 0.030
-    assert max(got[10:first]) < 0.0205 and (last == 119 or max(got[last + 1:]) < 0.0205)
+    assert max(got[10:first]) < 0.0205
+    if last < 119:  # the next read is still 5 ms behind, the one after it is not
+        assert got[last + 1] == pytest.approx(0.025, abs=5e-4) and max(got[last + 2:]) < 0.0205
 
 
 def test_the_initial_seq_is_no_acknowledgement():
