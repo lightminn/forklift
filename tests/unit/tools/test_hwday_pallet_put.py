@@ -204,11 +204,12 @@ class Lift:
         self.us, self.presses, self.sent, self.press = 0, [], [], None
         self.hold, self.state, self.put = 0.123, {"battery": {"v": 12.05}}, lambda *a, **k: None
         self.stop_at, self.mute_at, self.cuts = None, mute_at, cuts  # presses the board ends, from the first
+        self.stop_as = pp.End
         self.unseen, self.slot = 0, 0  # of them, those the page never showed begun
 
     def check(self):
         if self.stop_at is not None and self.us >= self.stop_at * 1e6:
-            raise pp.End("멈춤 또는 모드 바뀜")
+            raise self.stop_as("멈춤 또는 모드 바뀜")
 
     async def teleop(self, ratio, *, live, lift=0, speed=0.0):
         self.sent.append((ratio, live, lift))
@@ -297,6 +298,17 @@ def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_pat
     done = min(cuts, 4) if floor else cuts
     assert len(lift.presses) >= done + 1 and set(asked) == {(lift.path, "down")}
     assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
+
+
+@pytest.mark.parametrize("floor, code", [(0.0, 4), (0.045, 1)])
+def test_a_lowering_a_passing_trouble_ended_is_begun_again_unless_the_motor_was_held(tmp_path, monkeypatch, floor, code):
+    lift = Lift(tmp_path, floor=floor)
+    lift.stop_at, lift.stop_as = 0.3, pp.s.Passing
+    with pytest.raises(pp.End) as e:
+        lowered(monkeypatch, lift)
+    assert getattr(e.value, "code", 1) == code and len(lift.presses) == 1
+    noted = json.loads((tmp_path / "on_forks.json").read_text())["height_m"]
+    assert code == 1 or noted == pytest.approx(lift.h, abs=0.004)  # from here on it is lowered
 
 
 def test_a_lowering_that_does_not_move_any_more_is_the_persons(tmp_path, monkeypatch):

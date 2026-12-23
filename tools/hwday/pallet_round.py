@@ -16,7 +16,8 @@ back ``out`` stand alone (each counts 3-2-1; without --pause there is one count,
 whether the loaded truck can stand at the drop place and back out of it; it says so before anything moves. ``down`` lowers and backs out; with the forks already on the floor it only backs out.
 The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
-begun again twice from where the truck stands. Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
+begun again from where the truck stands: five times for one of the leg's own, for 5 min for a trouble that passes by itself (a
+state that did not come, an arming that failed, a wheel's encoder in doubt). Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
 import argparse
 import json
 import math
@@ -33,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 STAGES = ("goto", "far", "near", "in", "lift", "carry", "down", "out", "home")
 LOOKED_AT = ("far", "near")  # stages of their own only with --pause
 AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
+PASSING_S, PASSING_CODE = 300.0, 4  # steer_lift_run.Passing: begun again for so long since the first of them in a stage
 SAID = {"goto": "팔레트 앞까지 이동", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
         "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기", "home": "출발 자리로 복귀"}
 LOWER = "바닥까지 내리기(빼기는 다음 단계)"  # down with --pause
@@ -133,7 +135,7 @@ def go_on(path, r, a, run=child):
     warned = False
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := left_of(r):
-        stage, tries = left[0], 0
+        stage, tries, troubled = left[0], 0, None  # troubled: when the first trouble that passes by itself ended it
         was = read(a.looks / "on_forks.json")
         if stage in ("down", "out") and was.get("out"):  # done, and ended before it was written here
             r["done"] += [x for x in left if x != "home"]
@@ -171,10 +173,17 @@ def go_on(path, r, a, run=child):
             code = run(cmd)
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
             keep(path, r)
-            if code != AGAIN_CODE or tries >= AGAIN:
+            if code == PASSING_CODE:
+                troubled = troubled or time.monotonic()
+                if (gone := time.monotonic() - troubled) >= PASSING_S:
+                    print(f"--- {stage}: {PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끝납니다", flush=True)
+                    break
+                print(f"--- 잠깐 이상으로 끝난 {stage} 를 선 자리에서 다시 합니다 ({gone:.0f} s 째)", flush=True)
+            elif code != AGAIN_CODE or tries >= AGAIN:
                 break
-            tries += 1
-            print(f"--- {stage} 를 선 자리에서 다시 합니다 ({tries}/{AGAIN})", flush=True)
+            else:
+                tries += 1
+                print(f"--- {stage} 를 선 자리에서 다시 합니다 ({tries}/{AGAIN})", flush=True)
             time.sleep(1.0)
         if code != 0:
             print(f"\n{stage} 에서 섰습니다. 보고 나서 이어 가기: pallet_round.py next", flush=True)

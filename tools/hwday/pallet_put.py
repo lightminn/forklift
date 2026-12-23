@@ -324,6 +324,11 @@ async def lower(c, st, a):
                 left -= one
     except Enough:
         pass
+    except s.Passing as why:
+        floor.read()
+        if floor.stood or floor.since is not None:  # it may stand on something: not lowered on by itself
+            raise End(f"{why} — 내리다 전류가 오른 뒤라 다시 내리지 않습니다") from None
+        raise
     finally:
         floor.close()
         pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0, left_s=None)

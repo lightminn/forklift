@@ -909,6 +909,24 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
         assert len(presses) == 3 and presses[2] == pytest.approx(0.4)
 
 
+@pytest.mark.parametrize("drove, left", [(0.48, 0.48), (None, 0.5)])
+def test_a_raise_a_passing_trouble_ended_leaves_what_the_board_did_not_drive(go, monkeypatch, drove, left):
+    """By the board's record, by what the page saw where that does not say."""
+    asked = []
+
+    async def run_lift(c, st, way, seconds):
+        asked.append(seconds)
+        c.press = (0, 0, 0.4)
+        raise pg.s.Passing("상태가 0.7 s 넘게 안 옴")
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, **k: drove)
+    go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
+    with pytest.raises(pg.s.Passing):
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    assert len(asked) == 1 and pg.noted(go.a)["left_s"] == pytest.approx(asked[0] - left, abs=0.011) and pg.noted(go.a)["press"] is None
+
+
 def test_a_truck_that_backed_out_of_the_pallet_after_the_board_began_again_does_not_lift(go, monkeypatch):
     go.a.kind, go.a.lift_cm = "lift", 10.0
     monkeypatch.setattr(pg, "Go", lambda *_: go)
