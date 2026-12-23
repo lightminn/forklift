@@ -348,12 +348,14 @@ class Bridge:
         # stay placed; an advisory-only one gives the limit back
         # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the wheel rate
         # limit, rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
-        # with it rather than going off -- in open loop it is the one encoder check left on a runaway past what the
-        # commands can ask (the assumed kff 0.1 is slower than the wheels read unloaded)
+        # to what the wheels' physical top speed may read (user 2026-12-23: duty 0.8 by hand read over the bound the
+        # commands gave and disarmed), so by hand no duty stops the truck for its speed; the goto client's strict
+        # bound below stays the vehicle limit
         self.cap, self.overspeed_mps = rt.teleop_speed_caps(
             self.vehicle.teleop_speed_limit_mps, self.params, degrade=bool(degrade), permit_cap_mps=permit_cap,
             degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle),
-            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle))
+            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle),
+            degrade_phys_mps=rt.vehicle_physical_wheel_mps(self.vehicle))
         # drive to a spot (Codex BC r2 P1-3, r3): while the goto client drives, the speeds are judging teleop's -- the
         # command cap under the vehicle limit by the encoder error width (and the scan permit's table), the overspeed
         # stop at the limit -- not DEGRADE's uncapped ones: the obstacle checks run at the cap, and at DEGRADE's
