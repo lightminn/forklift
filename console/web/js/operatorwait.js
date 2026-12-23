@@ -8,7 +8,8 @@ const IN_PALLET = ["insert", "withdraw"];
 const ASK_MS = 500;
 // kept for a person, without a limit: it did not pass by itself in time
 const KEPT = { loop_slow: "컴퓨터가 느려 차가 서 있습니다", computer_too_slow: "컴퓨터가 자꾸 느려져 차가 서 있습니다",
-  layer_latency_exceeded: "장애물 지도가 늦어 차가 서 있습니다", "layer:missing": "장애물 지도가 늦어 차가 서 있습니다" };
+  layer_latency_exceeded: "장애물 지도가 늦어 차가 서 있습니다", "layer:missing": "장애물 지도가 늦어 차가 서 있습니다",
+  moved_in_silence: "보드와 연결이 끊긴 동안 차가 움직여 서 있습니다" };
 // the connection, the control or its generation moved on under the request: asked again on the new one
 const MOVED = new Set(["stale_wait", "stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
 

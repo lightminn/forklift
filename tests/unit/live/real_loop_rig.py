@@ -362,7 +362,7 @@ class Rig:
         self.port = RealPlantPort(self.host, KIN, lift_motion_counts=True)
         self.mcu = FreshMcu()
         self.transport = FakeTransport(self.mcu)
-        self.odo = RealOdometry(VEH, max_gap_s=0.2)
+        self.odo = RealOdometry(VEH, max_gap_s=0.2, carry_gaps=True)
         self.reloc = reloc
         if reloc:
             from forklift_core.localization.slam_pose import SlamPoseTracker
