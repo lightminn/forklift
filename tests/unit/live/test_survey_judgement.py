@@ -49,6 +49,13 @@ def test_a_clean_report_is_registrable_without_warnings():
     assert judge(report()) == ([], [])
 
 
+@pytest.mark.parametrize("names, told", [(["odometry_break", "marks_unused"], ["odometry_break", "marks_unused"]),
+                                         (None, []), ([3, "start_moved"], ["start_moved"])])
+def test_a_drives_own_problems_are_a_warning_that_names_them(names, told):
+    r = report(ok=False, reasons=["survey_problems"], build_problems=names)
+    assert judge(r) == ([], [{"what": "survey_problems", "source": "survey", "reasons": told}])
+
+
 def test_quality_failures_bound_to_this_build_are_warnings_with_figures():
     r = report(ok=False, reasons=["fit_not_ok", "site_check_not_ok", "l4_not_passed", "erase_not_passed"])
     r["fit"].update(ok=False, transform=[0.12, 0.05, 0.1])
