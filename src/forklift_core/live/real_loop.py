@@ -4055,9 +4055,8 @@ class RealLoop:
         rec_, region = self.recognition, reg.extra["c_region"]
 
         def line_up(rear, gap_m):
-            half = float(rec_.s.spec.deck_depth_m) / 2.0
-            px, py, pyaw = (float(v) for v in reg.pose)
-            face = (px - half * math.cos(pyaw), py - half * math.sin(pyaw), pyaw)
+            # the pallet where it was read, under the correction the truck itself is put there by (as the transition's)
+            face = tuple(float(v) for v in compose(tuple(self.core._applied_now()), reg.candidate.face_odom))  # noqa: SLF001
             g = self.core.geometry_for_c()
             tip = float(g.axle_to_fork_tip_m)
             x, y, yaw = (float(v) for v in rear)
@@ -4088,10 +4087,15 @@ class RealLoop:
 
         return line_up
 
+    # what the encoders may read over the insert's own speed, as the send check takes their upper bound: 0.028 m/s at most
+    # in the HIL's inserts (2026-12-23). A bound past it is still the send check's to stop
+    INSERT_READ_OVER_MPS = 0.03
+
     def _c_straight_envelope(self) -> dict:
-        """``_c_envelope`` before there is a piece to judge: the insert's own speed, the wheels asked straight ahead."""
+        """``_c_envelope`` before there is a piece to judge: the insert's own speed as the encoders may read it, the wheels
+        asked straight ahead."""
         model = self._b_stop_model(mechanical=True)
-        v = float(self.core.options.speeds["insert"])
+        v = float(self.core.options.speeds["insert"]) + self.INSERT_READ_OVER_MPS
         play = self._link_play()
         wide = STEER_RESPONSE_NOMINAL_RAD + (0.0 if play is not None else STEERING_BACKLASH_RAD)
         ks = [self._link_curvature_max(0.0)] if play is not None else [self.kin.held_curvature((q,)) for q in (-wide, wide)]

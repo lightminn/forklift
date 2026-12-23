@@ -72,13 +72,15 @@ the straight starts at the stand (`MissionCore._c_straight_in`, `RealLoop._c_lin
 gap, the stand, the transition check, `blade_way`, the insert, the lift.
 
 - The checks the insert is asked before and at every DRIVE are asked first, where it begins and at its end: `fit_check` with
-  the recognition's own error and the stop from the insert's speed with the wheels straight, and the reach past a measured
+  the recognition's own error and the stop from the insert's speed as the encoders may read it (0.03 m/s over, 0.028 at
+  most in the HIL's inserts) with the wheels straight, and the reach past a measured
   usable depth. Not passed: the plan of today, not a truck stopped with its forks before the pallet. With the recognition's
   10 mm and 1.5 deg this asks for more than the 20 mm where the angle and the offset add up on the same side.
 - Less than 0.02 m before the approach's end, or 0.50 m and more: the plan of today.
 - Planned and failed, whatever the stage: the plan of today, once, with all its own retries.
-- Only a run that ends at the lift. Carried on, the load's place on the forks is reckoned as registered; that waits for its
-  own correction.
+- Only a run that ends at the lift. What stands in the way of one that carries on is the load after the insert, not the way
+  out: its outline and its place at the drop are reckoned as if it lay square and centred on the forks (`_pallet_at`),
+  and straight in it lies as far aside and as turned as it was taken. The real truck's C does not keep that.
 - Only with the relook on (`--c-relook on`).
 
 ## 6. The test bench
@@ -111,3 +113,6 @@ Round 2: P1 2, taken in: the first look's low returns are kept when the loop loo
 is held from its start.
 
 Round 3: P1 1, taken in: the looks from the same stand before the registered one count at C's adoption too.
+
+Codex, PR 2 round 1: no P1, P2 3, taken in: the envelope from the speed the encoders may read; the truck and the pallet
+under one correction; a straight way that failed is not tried again in the same mission.

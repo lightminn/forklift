@@ -12952,15 +12952,19 @@ class MissionCore:
                              targets_revision=targets_revision, kind="C")
         return None
 
+    _c_straight_failed = None  # the mission whose straight way in could not be planned
     C_STRAIGHT_IN_LEAST_M = 0.02  # less than this before the approach's end is no straight to drive
 
     def _c_straight_in(self, rear, c: dict) -> dict:
         """docs/plans/2026-12-23-c-near-read.md 5: the truck standing in line with the pallet goes straight in from there --
         the way is its own axis -- instead of backing up for C's ``C_ALIGNMENT_STRAIGHT_M``. ``c["line_up"]`` (the
         loop's: the pallet as registered, the blades' room, the checks the insert will be asked) says whether; only a run
-        that ends at the lift: carried on, the load's place on the forks is reckoned as registered. {"why": None | the
-        reason for the plan as ever, "target": [x, y, yaw] on the axis, "straight_m", what was judged}."""
+        that ends at the lift: carried on, the load's outline and its place at the drop are reckoned as if it lay square
+        and centred on the forks (``_pallet_at``), not with the offset it was taken with. {"why": None | the reason for the plan as ever, "target": [x, y, yaw] on the axis, "straight_m", what was judged}."""
         before = c.get("straight_in") or {}
+        if self._c_straight_failed is not None and self._c_straight_failed == self.commands.mission_id:
+            # failed once in this mission: a request made anew for a newer map knows nothing of it
+            return before if before.get("why") == "not_planned" else {"why": "not_planned"}
         if before.get("why") == "not_planned" or c.get("line_up") is None:
             return before or {"why": "off"}
         if not getattr(self.options, "s10_stop_at_lift", False):
@@ -13025,6 +13029,7 @@ class MissionCore:
         if res is not None and not res.success and (c.get("straight_in") or {}).get("target") is not None:
             c["straight_in"] = {**{k: v for k, v in c["straight_in"].items() if k not in ("target", "straight_m")},
                                 "why": "not_planned", "status": str(res.status)}
+            self._c_straight_failed = self.commands.mission_id
             retries.append({"rule": "straight_in_failed", "status": str(res.status)})
         elif res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
             # Codex 3b-1 impl r2 P2-1 / r3 P2: the shorter straight could not be planned -- C's own straight is asked

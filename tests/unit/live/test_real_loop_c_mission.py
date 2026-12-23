@@ -1030,3 +1030,49 @@ def test_the_planner_makes_the_straight_way_in_one_drive_forward(c_open):
     assert said["insert"]["status"] == "success", (res.status, trace)
     assert said["approach_search"]["length_m"] == pytest.approx(0.0, abs=1e-6)
     assert said["approach_straight"]["length_m"] == pytest.approx(kw["geometry"].alignment_straight_m, abs=1e-6)
+
+
+def test_the_stop_judged_beforehand_is_from_the_speed_the_wheels_may_read(c_open):
+    """Codex csi round 1 P2-1: the send check takes the encoders' upper bound (0.088 m/s read at a commanded 0.06 in the
+    HIL), so a truck chosen at 0.06 was stopped at its insert."""
+    r, _, _ = near()
+    env = r.loop._c_straight_envelope()  # noqa: SLF001
+    assert env["speed_mps"] == pytest.approx(r.core.options.speeds["insert"] + 0.03)
+    assert env["speed_mps"] >= 0.088
+
+
+def test_lined_up_is_judged_with_the_truck_and_the_pallet_under_one_correction(c_open, monkeypatch):
+    """P2-2: the pallet by the registration's correction and the truck by the one of now were 27 mm apart, read as 18."""
+    from forklift_core.live.recognition_worker import compose
+
+    r = c_rig(rig_kw={"core_options": {"real_c_relook": True}})
+    c_submitted(r)
+    fz, g = r.loop.frozen, r.core.geometry_for_c()
+    px, py, pyaw = fz.pose
+    back = 0.15 + g.axle_to_fork_tip_m + 0.33
+    stand = (px - back * math.cos(pyaw), py - back * math.sin(pyaw), pyaw)
+    was = fz.c["line_up"](stand, float(fz.c["approach_gap_m"]))
+    shift = (0.02, 0.03, 0.0)
+    applied = tuple(r.core._applied_now())  # noqa: SLF001
+    monkeypatch.setattr(r.core, "_applied_now", lambda: compose(shift, applied))
+    now = fz.c["line_up"](tuple(float(v) for v in compose(shift, stand)), float(fz.c["approach_gap_m"]))
+    for key in ("side_m", "yaw_deg", "gap_m", "tips_to_face_m"):
+        assert now[key] == pytest.approx(was[key], abs=1e-9), (key, was, now)
+
+
+def test_a_straight_way_that_failed_is_not_asked_again_when_the_map_moves_on(c_open):
+    """P2-3: the answer of today's plan dropped for a newer map: the request made anew starts from the frozen inputs, which
+    know nothing of the failure. A new mission may try it again."""
+    r, rear, asked = near()
+    prep = SimpleNamespace(ctx={"kind": "C", "inputs": asked[0][0], "targets_revision": None}, rear=rear)
+    assert r.core._c_replan(prep, _failed("insert:straight_collision"), 1.0)
+    fz = r.loop.frozen
+
+    def again():
+        inputs = {**asked[0][0], "c": dict(fz.c)}
+        r.core.c_mission_request(2.0, rear, inputs, fz.pose, None, inputs["c"])
+        return asked[-1][0]["c"]["straight_in"]["why"]
+
+    assert again() == "not_planned"
+    r.core.commands.mission_id = "another"
+    assert again() is None
