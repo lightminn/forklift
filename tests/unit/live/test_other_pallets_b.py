@@ -220,6 +220,56 @@ def test_a_moved_correction_moves_them_in_the_next_request():
     assert (o.x_m - first.x_m, o.y_m - first.y_m) == pytest.approx(corr[:2], abs=1e-6)
 
 
+def test_beside_a_b_that_follows_the_map_they_stay_where_they_stood_beside_it():
+    """The way is long and the wheels drift on it: B's target is a place in the map, and so are its neighbours."""
+    r = with_others(b_rig(rig_kw={"core_options": {"known_approach_late_hold": True}}), (1.75, 0.50))
+    b_submitted(r)
+    run_until(r, lambda: any(n == "plan_approach" for n, _ in r.jobs.submitted))
+    first = planned(r)[0]["kwargs"]["others"][0]
+    corr = (-0.30, 0.10, 0.05)
+    set_correction(r, corr)
+    asked = []
+    r.core.prepare_request = lambda t, rear, inputs, payload, **kw: asked.append(payload)
+    r.core.known_pallet_refusal = lambda: None
+    r.core.b_approach_request(1.0, (0.0, 0.0, 0.0), {"scenario": r.loop.base_scenario, "pickup_bounds": None},
+                              r.loop.frozen.pose, None, r.loop.frozen.b)
+    (o,) = asked[0]["kwargs"]["others"]
+    was = (first.x_m, first.y_m, first.yaw_rad)
+    assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx(was, abs=1e-9)
+    (o,) = r.loop.others_on_route().pallets  # a stop's replan asks here
+    assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx(was, abs=1e-9)
+    rec = r.loop.recognition
+    rec.settle_odom(corr)  # B's end: from here they are in the odometry of now, as C reads
+    (o,) = rec.others_for(PID, corr, r.core.geometry)
+    assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx(was, abs=1e-9)
+    (o,) = r.loop.others_on_route().pallets
+    assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx(was, abs=1e-9)
+
+
+def test_a_plan_asked_before_the_core_takes_the_b_puts_them_in_the_map_the_same_way():
+    """Codex PR 1110 round 1 P1: the core's kind is "A" until a B's plan is adopted, and again after its end -- when
+    C's relook move is asked, on the B's own list and after ``settle_odom``."""
+    r = with_others(b_rig(rig_kw={"core_options": {"known_approach_late_hold": True}}), (1.75, 0.50))
+    b_submitted(r)
+    run_until(r, lambda: any(n == "plan_approach" for n, _ in r.jobs.submitted))
+    first = planned(r)[0]["kwargs"]["others"][0]
+    was = (first.x_m, first.y_m, first.yaw_rad)
+    corr = (0.0, -0.10, 0.02)
+    set_correction(r, corr)
+    asked = []
+    r.core.prepare_request = lambda t, rear, inputs, payload, **kw: asked.append(payload)
+    r.core.known_pallet_refusal = lambda: None
+    r.core.mission_kind = "A"
+    for relook in ({}, {"relook_m": -0.10}):
+        r.core.b_approach_request(1.0, (0.0, 0.0, 0.0), {"scenario": r.loop.base_scenario, "pickup_bounds": None},
+                                  r.loop.frozen.pose, None, {**r.loop.frozen.b, **relook})
+        (o,) = asked[-1]["kwargs"]["others"]
+        assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx(was, abs=1e-9)
+        (o,) = r.loop.others_on_route().pallets
+        assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx(was, abs=1e-9)
+        r.loop.recognition.settle_odom(corr)
+
+
 def test_their_size_is_the_recognised_pallets_not_the_runs_target():
     r = with_others(b_rig(), (1.75, 0.50))
     for kind in list(r.core.targets.shapes):

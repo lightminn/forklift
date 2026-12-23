@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from forklift_core.live import recognition_worker as rw
@@ -568,6 +568,7 @@ class Recognition:
             self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
                            "face_odom": tuple(float(v) for v in cand.face_odom),
                            "deck_width_m": getattr(fz.spec, "deck_width_m", None),
+                           "correction": tuple(float(v) for v in view.correction),  # what puts them in the map
                            "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
         if self._emit is not None:
             ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
@@ -866,7 +867,8 @@ class Recognition:
         return tuple(float(v) for v in rw.compose(reg.correction, reg.result.frozen.start_ref_odom))
 
     def b_plan_inputs(self, pallet_id, geometry, footprint, pose, start_tol_m: float,
-                      stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05) -> dict | str:
+                      stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05,
+                      clearance_m: float = 0.0) -> dict | str:
         """B's ``plan_approach`` inputs or the refusal (plan 10b-2): the lens's stop, the lens-to-fork-tip distance,
         the range rectangle (a pallet picked by hand: the registered ``pose`` +- the observation's error) grown along /
         across by the clearance (``footprint``: the pallet's (depth, width)), the
@@ -874,8 +876,8 @@ class Recognition:
         warnings (``slam_bound_unqualified`` while the localization error is a planning value). The envelope is
         grown by ``stop_reach_m`` too, the transmit sweep's stopping reach, so the area the operator confirms is the
         one the sweep checks (Codex 10b-2 impl round 3 P2). The stand moves back along its heading until the fork
-        clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound) and the stop error plus
-        ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
+        clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound), what the search with its
+        own ``clearance_m`` takes (``stand_back``) and the stop error plus ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
         from forklift_core.planning import b_approach as ba
         from forklift_core.planning.geometry import Pose2D
 
@@ -922,13 +924,8 @@ class Recognition:
         stand = Pose2D(px - stand_off * math.cos(pyaw), py - stand_off * math.sin(pyaw), pyaw)
         warnings = [] if s.b_bounds.get("slam_pose_error_qualified") else ["slam_bound_unqualified"]
         need = max(float(s.b_bounds["stop_error_m"]) + float(fork_margin_m), float(hull_reach_m) + 0.005)
-        back = 0.0
-        for _ in range(8):  # the clearance grows about one for one along the heading; a few steps settle it
-            short = need - ba.fork_clearance(stand, geometry.unloaded_footprint, hull)
-            if short <= 0.0:
-                break
-            back += short
-            stand = Pose2D(stand.x_m - short * math.cos(pyaw), stand.y_m - short * math.sin(pyaw), pyaw)
+        stand, back = ba.stand_back(stand, geometry.unloaded_footprint, hull, need_m=need,
+                                    reach_m=float(hull_reach_m), clearance_m=float(clearance_m))
         if back > 0.0:
             warnings.append("b_stand_moved_back")
         start = Pose2D(*start_rear)
@@ -949,7 +946,8 @@ class Recognition:
                 "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
                 "bounds": dict(s.b_bounds), "stop_reach_m": reach, "hull_reach_m": float(hull_reach_m),
                 "stand_moved_back_m": back, "warnings": warnings, "hull_from": hull_from,
-                **({} if not others else {"others": others, "truck_parts": self._truck_parts(geometry)})}
+                **({} if not others else {"others": others, "others_correction": list(kept["correction"]),
+                                          "truck_parts": self._truck_parts(geometry)})}
 
     def _truck_parts(self, geometry) -> list:
         return truck_parts(geometry, self.s.fork_blades)
@@ -961,6 +959,20 @@ class Recognition:
                 "width_m": float(width_m if kept["deck_width_m"] is None else kept["deck_width_m"]),
                 "error_m": float(self.s.b_bounds["observed_pose_error_m"]),
                 "error_deg": float(self.s.b_bounds["observed_pose_error_deg"])}
+
+    def settle_odom(self, correction) -> tuple:
+        """B's registered face in the odometry of now: where the registration put it in the map, under ``correction``.
+        The way there may be long, and the wheels' drift on it is in the correction, not in the pallet's place. What B
+        saw beside it is moved the same way."""
+        reg = self.registration
+        shift = rw.compose(rw.inverse(correction), reg.correction)
+        if self.others is not None:
+            back = rw.compose(rw.inverse(correction), self.others["correction"])
+            self.others = {**self.others, "correction": tuple(float(v) for v in correction),
+                           "face_odom": rw.compose(back, self.others["face_odom"]),
+                           "rows": tuple(replace(o, face_odom=rw.compose(back, o.face_odom))
+                                         for o in self.others["rows"])}
+        return rw.compose(shift, reg.candidate.face_odom)
 
     def others_for(self, pallet_id: str, correction, geometry) -> list:
         """The pallets B saw beside ``pallet_id``, for any plan of its mission (other_pallets.OtherPallet). A row less

@@ -70,11 +70,11 @@ def test_a_correction_before_the_stand_is_followed_and_one_after_it_waits_for_th
 
 
 @pytest.mark.parametrize("kind, source, late", [
-    ("A", "operator_input", True), ("A", "observation", False), ("B", "operator_input", False),
+    ("A", "operator_input", True), ("A", "observation", False), ("B", "operator_input", True),
     ("C", "recognition_c", False)])
-def test_only_the_registered_a_approach_holds_late(kind, source, late):
-    """An observed pallet's estimate was made with the correction at its capture; B never docks and C accepted its
-    plan on a hold over the whole approach."""
+def test_only_an_approach_to_a_place_in_the_map_holds_late(kind, source, late):
+    """An observed pallet's estimate was made with the correction at its capture, and C accepted its plan on a hold over
+    the whole approach; B's stand is a place in the map."""
     r = rig(**LATE)
     r.core.mission_kind, r.core.state["planning_target_source"] = kind, source
     assert r.core.late_approach_hold() is late

@@ -686,6 +686,7 @@ class RealLoop:
         # 17-a (Codex plan r2 P1-1): the latest MCU time a frame moving the wheels may act to -- the stand-and-lift's
         # wheel stand counts STATEs after it (a lift step is no wheel motion); and where the stand restarts
         self._wheel_mcu_until: int | None = None
+        self._until_before: tuple | None = None  # (the last movable frame, both as they were before it)
         self._raise_from_us: int | None = None
         self._raise_reset = True
         self._watch_trip: str | None = None  # the safety watch's trip on a STATE of this tick
@@ -2683,6 +2684,9 @@ class RealLoop:
         why = rec_.registration_why(self._rec_view(at), token=False, stop=base is None)
         if why is not None:
             return f"rec_write:{why}"
+        why = self._c_face_nearer(fz) if fz.kind == "C" and fz.c is not None and base is None else None
+        if why is not None:
+            return why
         now_ = int(self.clock())
         if not rec_.token_ok(reg.candidate.token, now_, max(now_, int(limit_ns))):
             return "rec_write:camera_changed"  # read last (plan decision 2, Codex round 6 P1-2)
@@ -2724,6 +2728,8 @@ class RealLoop:
             return "stop_ended"
         return None
 
+    _b_followed: tuple | None = None  # (B's registration, whether its way followed the SLAM)
+
     def _b_done_note(self, t: float) -> None:
         """The B end (plan handoff): the settled odometry rear and the registered face in that base frame, kept until
         the DISARM and the hold release; dropped by a broken odometry or a new registration."""
@@ -2735,11 +2741,16 @@ class RealLoop:
             return
         reg = rec_.registration
         end = tuple(float(v) for v in self.odom_pose)
+        # B went to a place in the map; a relook's move, itself on one correction, stands where its B's way ended
+        kept = self._b_followed if (fz.b or {}).get("relook_m") is not None else None
+        followed = kept[1] if kept is not None and kept[0] == reg.register_serial else self.core.late_approach_hold()
+        self._b_followed = (reg.register_serial, followed)
         self._b_done = {"mission_id": self.core.commands.mission_id, "pallet_id": fz.pallet_id,
                         "b_register_serial": reg.register_serial, "b_candidate_id": reg.candidate.candidate_id,
                         "arrival_odom_rear": list(end),
                         "b_openings_through": bool(reg.candidate.openings_through), "odom_gen": self.odom_gen,
                         "handoff_gen": rec_.handoff_gen, "t": float(t),
+                        "followed": followed,
                         # the relocalization it was made under (Codex 10b-2 impl round 2 P2-5)
                         "reloc_key": list(self._rec_view(int(self.clock())).reloc_key)}
 
@@ -2961,14 +2972,19 @@ class RealLoop:
             self._b_done = None
             return
         view = self._rec_view(now_ns)
+        face_ = tuple(float(v) for v in rec_.registration.candidate.face_odom)
+        if d["followed"]:
+            if view.correction is None:
+                return
+            face_ = rec_.settle_odom(view.correction)
         # the face in base_link at the settled pose, not in the rear-axle frame (round 2 P2-5)
         off_ = float(self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m)
         base_ = rw.base_pose(end, off_)
-        rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear")},
+        rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear", "followed")},
                         "end_odom_rear": list(end),
-                        "b_face_base": list(rw.compose(rw.inverse(base_), tuple(rec_.registration.candidate.face_odom))),
+                        "b_face_base": list(rw.compose(rw.inverse(base_), face_)),
                         # B's face in odom frozen with its serial: every C's window anchor (Codex 10b-3a plan check P2)
-                        "b_face_odom": [float(v) for v in rec_.registration.candidate.face_odom],
+                        "b_face_odom": [float(v) for v in face_],
                         # the executor's run id, as in the run record, and the session epoch apart (round 4 P3)
                         "run_id": self.run_id, "session_epoch": int(self.link.a.session_epoch),
                         # the loop's MCU stand, no SLAM term (Codex 10b-3a impl round 1 P2-3)
@@ -3221,8 +3237,14 @@ class RealLoop:
                     self._relook_person(rl, "submit:unanswered")
                 return
             if got[-1].get("t") != "ack":
-                self._relook_person(rl, f"submit:{got[-1].get('reason')}")
+                why = str(got[-1].get("reason"))
+                rl.setdefault("asked_ns", int(rl["since_ns"]))
+                if why.startswith("not_ready:wait:") and int(now_ns) - rl["asked_ns"] <= int(RELOOK_HANDOFF_S * 1e9):
+                    rl.update(state="waiting", asked_why=why)  # a late map or tick passes by itself: asked again
+                    return
+                self._relook_person(rl, f"submit:{why}")
                 return
+            rl.pop("asked_ns", None)
             rl.update(state="moving", mission_id=got[-1].get("mission_id"))
             return
         if state == "moving":
@@ -3273,6 +3295,9 @@ class RealLoop:
         if not rl.get("due"):
             return
         now_ns = int(self.clock())
+        if now_ns - int(rl.get("asked_ns", now_ns)) > int(RELOOK_HANDOFF_S * 1e9):
+            self._relook_person(rl, f"submit:{rl.get('asked_why', 'not_ready:wait')}")
+            return
         why = self._relook_why(rl, now_ns)
         o, h = rec_.observe, rec_.handoff
         if why is None and (o is None or o.get("observe_id") != rl["observe_id"] or rec_.busy()):
@@ -3307,7 +3332,8 @@ class RealLoop:
             return
         rl.update(state="submitted", request_id=rid, stand_odom_rear=[float(v) for v in h["end_odom_rear"]],
                   handoff_gen=int(rec_.handoff_gen), since_ns=now_ns)
-        self._relook_note(rl, "submitted", step_m=rl["step_m"], request_id=rid)
+        if "asked_ns" not in rl:  # one row for one move, however often it is asked
+            self._relook_note(rl, "submitted", step_m=rl["step_m"], request_id=rid)
 
     def _relook_verdict(self, o: dict, now_ns: int) -> str | None:
         """None when the ended observation is one to look at again (design 2.1); "read" when it read the pallet; else
@@ -3350,22 +3376,29 @@ class RealLoop:
                 or (fd is not None and not fd["proven"] and fd["mission_id"] == core.commands.mission_id)
                 or not core.stop_replans_left("approach", core.hooks.rear()) or not self._b_off_path(rear)):
             return
-        from forklift_core.planning import b_approach as ba
-
-        ct, hd = ba.path_deviation(np.asarray(core.paths["approach"].poses, float), tuple(float(v) for v in rear))
+        ct, hd = self._b_deviation(rear)
         self._b_off_stop = {"phase": "approach", "leg": int(tracker.leg_index), "t": float(t), "reason": "b_off_path",
                             "failure": None, "remaining_m": float(tracker.remaining_to_goal_m()),
                             "position_error_m": float(ct), "yaw_error_rad": float(hd),
                             "gen": core.commands.mission_gen, "tracker": id(tracker)}
 
-    def _b_off_path(self, rear) -> bool:
+    def _b_deviation(self, rear) -> tuple[float, float]:
+        """``path_deviation`` of ``rear`` on the leg B drives now: a way that backs up and comes on passes the same ground
+        again turned otherwise, and the nearest segment of the whole path may be that later leg's."""
         from forklift_core.planning import b_approach as ba
 
+        poses = np.asarray(self.core.paths["approach"].poses, float)
+        tracker = self.core.trackers.get("approach")
+        if tracker is not None:
+            poses = poses[int(tracker.leg_start_index):int(tracker.leg_end_index) + 1]
+        return ba.path_deviation(poses, tuple(float(v) for v in rear))
+
+    def _b_off_path(self, rear) -> bool:
         bounds = (self.frozen.b or {}).get("bounds") or {}
         path = self.core.paths.get("approach")
         if path is None or rear is None or not bounds:
             return True
-        ct, hd = ba.path_deviation(np.asarray(path.poses, float), tuple(float(v) for v in rear))
+        ct, hd = self._b_deviation(rear)
         return ct > float(bounds["cross_track_max_m"]) or hd > math.radians(float(bounds["heading_max_deg"]))
 
     def _mission_start_unknown(self, rear) -> bool:
@@ -3795,7 +3828,11 @@ class RealLoop:
         if self._same_pallet[0] == mine:
             out = [o for o in out if o.name not in self._same_pallet[1]]
         if rec is not None:
-            out += rec.others_for(pid, tuple(core._applied_now() or (0.0, 0.0, 0.0)), g)  # noqa: SLF001
+            applied = tuple(core._applied_now() or (0.0, 0.0, 0.0))  # noqa: SLF001
+            kind = core.mission_kind if self.frozen is None else self.frozen.kind  # (the core takes it with its plan)
+            if rec.others is not None and kind == "B" and core.late_approach_hold("B"):
+                applied = rec.others["correction"]  # beside B's target, which is a place in the map
+            out += rec.others_for(pid, applied, g)
         supports = None if self.placement is None else self.placement.route_supports(self)
         if not out and supports is None:
             return None
@@ -3828,7 +3865,8 @@ class RealLoop:
 
     def c_planning_grids(self, c) -> dict:
         """10b-3b (plan "Grids"): a C mission's ``plan_transport`` grids, all from the one installed layer result:
-        the raw raster for the approach search and straight (the frozen ``c_region`` is the approach's obstacle),
+        the raw raster for the approach search and straight (nothing in it taken for the pallet's own; the pallet itself is
+        ``approach_rect``),
         ``exempt_region(raw, c_region)`` for the insert, and the planning snapshot (the lifted target's returns
         suppressed by ``pose_rect``) for the extract and every later stage. ``c_grid_not_ready`` (no grid-less C plan)
         when that result is not installed."""
@@ -3850,8 +3888,9 @@ class RealLoop:
     def _c_inputs_for(self, pallet_id, register_serial):
         """10b-3b: C's plan inputs from its registration (``Recognition.registration``, stage C, the submit's serial):
         the frozen region and outline, the spec's deck, C's straight and the approach gap -- max(physical: max(0.10,
-        along pose error + nominal ``e_along`` + stop error), grid: along pose error + the region's raster margin + the
-        stop arc at B's cap) -- and the warnings (the region's, ``c_odom_terms_nominal``, ``evidence_pending``)."""
+        along pose error + nominal ``e_along`` + stop error), grid: the approach's outline (``c_region.approach_rect``) +
+        the planner's clearance + the stop arc at B's cap) -- and the warnings (the region's, ``c_odom_terms_nominal``,
+        ``evidence_pending``)."""
         from forklift_core.live import c_region as cr
 
         rec_ = self.recognition
@@ -3867,15 +3906,24 @@ class RealLoop:
         measured = max(cr.APPROACH_GAP_M, along + stop_err)  # the same without the nominal odometry term
         model, v = self._b_stop_model(), self._b_speed_cap()
         arc = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"])) + float(model["margin_m"])
-        # the grid gap (Codex 3b-1 impl P2-1): the tips stand the planner's approach clearance and the stop arc in
-        # front of the frozen region's own front edge, measured from the registered face along its axis
+        # the tips stand the planner's approach clearance and the stop arc in front of the outline the approach keeps off,
+        # measured from the registered face along its axis. Not the region's: that holds the grid's spread of the pallet's
+        # own returns too (0.59 m), which no stand C is read from is out of (plan 2026-12-23-c-start-from-stand)
+        fzn = reg.result.frozen
+        ahead = float(fzn.rear_offset_m) + float(rec_.s.camera_xy[0])
+        lens = cr.lens_to_face_m(fzn.odom_rear, (ahead, float(rec_.s.camera_xy[1])), reg.candidate.face_odom)
+        keep = cr.approach_rect(fz["pose_rect"], lens, fz["recognition"][1])
+        nearer = self._c_nearer_m(reg)
+        cx, cy, length, width, ryaw = keep
+        keep = (cx - nearer / 2 * math.cos(ryaw), cy - nearer / 2 * math.sin(ryaw), length + nearer, width, ryaw)
         clearance = float(getattr(self.core.options.planner_config, "clearance_m", 0.0))
-        front = cr.region_front_offset_m(fz["rect"], reg.pose, float(rec_.s.spec.deck_depth_m))
+        front = cr.region_front_offset_m(keep, reg.pose, float(rec_.s.spec.deck_depth_m))
         grid = front + clearance + arc
         warnings = [w for w in fz.get("warnings", []) if w != "d7_budget"] + ["c_odom_terms_nominal"]
         if rec_.evidence_pending:
             warnings.append("evidence_pending")
         return {"region": [float(v_) for v_ in fz["rect"]], "pose_rect": [float(v_) for v_ in fz["pose_rect"]],
+                "approach_rect": [float(v_) for v_ in keep], "lens_to_face_m": lens, "face_nearer_m": nearer,
                 "deck_depth_m": float(rec_.s.spec.deck_depth_m), "deck_width_m": float(rec_.s.spec.deck_width_m),
                 "approach_gap_m": max(physical, grid), "approach_gap_measured_m": max(measured, grid),
                 "alignment_straight_m": self.core.C_ALIGNMENT_STRAIGHT_M,
@@ -3884,6 +3932,25 @@ class RealLoop:
                 "gap": {"physical_m": physical, "measured_m": measured, "grid_m": grid, "front_m": front,
                         "clearance_m": clearance, "stop_arc_m": arc},
                 "judge": self._c_judge(fz, stop_err), "warnings": warnings}
+
+    def _c_nearer_m(self, reg) -> float:
+        """How much nearer the registered outline reaches under the correction of now than where the registration put it
+        in the map, its corner when it turned too, past the drift it holds: the way there ends before the place in the
+        map, and the pallet is where the camera saw it from the wheels."""
+        from forklift_core.live import c_region as cr
+
+        now = self.core._applied_now()  # noqa: SLF001 -- what the approach is driven by
+        if now is None:
+            return 0.0
+        fz = reg.extra["c_region"]
+        nearer = cr.nearer_m(fz["pose_rect"], compose(now, invert(tuple(reg.correction))))
+        return max(0.0, nearer - max(float(fz["drift"][1]), cr.DRIFT_FLOOR_M))
+
+    def _c_face_nearer(self, fz) -> str | None:
+        """Before C's first DRIVE: the face nearer than its plan was made for by all the clearance the plan kept."""
+        reg = self.recognition.registration
+        room = float(getattr(self.core.options.planner_config, "clearance_m", 0.0))
+        return "rec_write:c_face_nearer" if self._c_nearer_m(reg) - float(fz.c["face_nearer_m"]) > room else None
 
     def _c_judge(self, fz: dict, stop_err: float):
         """10b-3b adoption judgement on the loop's inputs (Codex 3b-1 impl P2-4), called by the core with the adopted
@@ -5580,7 +5647,8 @@ class RealLoop:
             core.targets.shapes.get(getattr(pal_, "kind", None),
                                     (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
             (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M, stop_reach_m=self._b_preview_reach(),
-            hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M)
+            hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M,
+            clearance_m=float(getattr(core.options.planner_config, "clearance_m", 0.0)))
 
     def _b_hull_reach(self) -> float:
         """The sweep's reach against the hull near the stand (Codex 10b-2 impl rounds 4-5 P2): at the cap plus the
@@ -8879,6 +8947,7 @@ class RealLoop:
         if movable and s is not None:
             # its MCU deadline is at most the echo (this STATE's MCU time) plus the host's validity cap
             until = int(s.mcu_time_us) + int(self.host.cfg.cap_ms) * 1000
+            self._until_before = (seq, self._motion_mcu_until, self._wheel_mcu_until)
             self._motion_mcu_until = until if self._motion_mcu_until is None else max(self._motion_mcu_until, until)
             if float(speed) != 0.0:
                 self._wheel_mcu_until = until if self._wheel_mcu_until is None else max(self._wheel_mcu_until, until)
@@ -9368,6 +9437,11 @@ class RealLoop:
                     alarm.append(why)
                 elif cls == "wait":
                     waits.append(why)
+                    before_ = self._until_before
+                    if before_ is not None and before_[0] == int(frame.seq) & 0xFFFF:
+                        # no byte of it went out: the MCU never acts on it, and the stand it was asked from is not over
+                        # (UBAI 2026-12-23: one late first DRIVE ended B, ``rec_write:stop_changed``)
+                        self._motion_mcu_until, self._wheel_mcu_until = before_[1:]
             return ok
 
         if self.real_layer is not None and not self.closing and permit.anchor_disarm(now_ns):
