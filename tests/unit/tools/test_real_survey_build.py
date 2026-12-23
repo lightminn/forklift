@@ -132,13 +132,12 @@ def test_the_command_refuses_before_any_bridge_is_started(tmp_path, settings):
     assert rsb.main(["check", str(bad), "--laser=" + rsb.laser_arg(settings), *args]) == 2
 
 
-@pytest.mark.parametrize("case, why", [(("M1", "M1", "M3"), "mark_ids"), ((None, None, None), "mark_ids"),
-                                       ("index_twice", "mark_ids"), ("no_site_record", "site_record_unreadable"),
+@pytest.mark.parametrize("case, why", [(("M1", "M1", "M3"), None), ((None, None, None), None), ("index_twice", None),
+                                       ("no_site_record", "site_record_unreadable"),
                                        ("site_record_edited", "site_record_changed")])
-def test_a_survey_whose_marks_cannot_be_matched_is_refused_before_any_bridge(tmp_path, settings, case, why):
-    """Codex C2c review 2 P3: the presses name each of the folder's site record marks once, in rows indexed 1-3, and
-    the site record is the one the record was made with -- else ``check`` refuses before the first container (an old
-    record without ids too)."""
+def test_a_survey_of_another_site_record_is_refused_before_any_bridge(tmp_path, settings, case, why):
+    """Codex C2c review 2 P3: the site record is the one the record was made with -- else ``check`` refuses before the
+    first container. Marks that do not name each of its marks once are the fit's warning (keep-going audit B4)."""
     folder = _survey(tmp_path, settings, mark_ids=case if isinstance(case, tuple) else ("M1", "M2", "M3"))
     if case == "index_twice":
         rows = (folder / "survey.jsonl").read_text().splitlines()
@@ -152,8 +151,8 @@ def test_a_survey_whose_marks_cannot_be_matched_is_refused_before_any_bridge(tmp
         (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
     rc = rsb.main(["check", str(folder), "--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar",
                    str(LIDAR)])
-    assert rc == 2
-    assert why in [p[1] for p in rsb.check_site(folder)]
+    assert rc == (2 if why else 0)
+    assert [p[1] for p in rsb.check_site(folder)] == ([why] if why else [])
 
 
 def test_the_supplement_is_the_folders_second_record(tmp_path, settings):
@@ -292,6 +291,46 @@ def test_a_clean_run_is_bundled_with_its_forced_nodes(tmp_path, settings):
     assert forced["end"]["stamp_s"] == end["stamp_s"] and forced["end"]["graph_pose"] == pytest.approx(end["odom"])
     assert report["frame"] == "odometry_from_site_start_unfitted" and report["fit"] is None  # a first mapping
     assert report["records"] == man["survey"]["records"] and report["settings"] == rsb.settings_view(settings)
+
+
+@pytest.mark.parametrize("what", ["one_break", "many", "no_start_node", "not_complete", "supplement"])
+def test_a_map_that_came_out_is_used_with_the_drives_problems_told(tmp_path, settings, what):
+    """Keep-going audit B1: one STATE gap in the whole drive (``odometry_break``) and the build stopped at its first
+    pass, the map written and unused. Without the start's node, or on a drive cut short, it still does; and a
+    supplement's build keeps its rule (the main record's map is there)."""
+    folder, _ = _epoch(tmp_path, settings)
+    path = tmp_path / "drive" / "drive.json"
+    d = json.loads(path.read_text())
+    d.update(ok=False, problems=[[0, "odometry_break"]])
+    if what == "many":
+        d.update(problems=[[0, "odometry_break"], [0, "start_moved"], [0, "startup_not_still"], [0, "mark_2_not_still"]],
+                 unexpected_status=[7])
+    elif what == "not_complete":
+        d["complete"] = False
+    elif what == "supplement":
+        d["records"] = [*d["records"], {"name": "survey_sup1.jsonl", "sha256": "0" * 64}]
+    path.write_text(json.dumps(d))
+    if what == "no_start_node":
+        s = tmp_path / "drive" / "sends.jsonl"
+        s.write_text(s.read_text().replace('"start"', '"keyframe"'))
+        path.write_text(json.dumps({**d, "sends_sha256": hashlib.sha256(s.read_bytes()).hexdigest()}))
+    report = _bundle(tmp_path, folder, settings)
+    good = what in ("one_break", "many")
+    assert report["ok"] is good, report["finalize"]
+    if good:
+        man = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
+        assert report["bundle_written"] and man["build"]["ok"] and man["build"]["problems"] == report["problems"]
+    assert report["problems"] == (["odometry_break"] if what != "many" else [
+        "odometry_break", "start_moved", "startup_not_still", "mark_2_not_still", "unexpected_status"])
+
+
+def test_a_survey_with_problems_is_registrable_with_a_warning_that_names_them(tmp_path, settings):
+    folder, fit, final = _report_parts(tmp_path, settings)
+    final["problems"] = ["odometry_break", "start_moved"]
+    (tmp_path / "final.json").write_text(json.dumps(final))
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 1 and rep["registrable"] and rep["refusals"] == [] and rep["reasons"] == ["survey_problems"]
+    assert rep["warnings"] == [{"what": "survey_problems", "source": "survey", "reasons": ["odometry_break", "start_moved"]}]
 
 
 def test_a_second_mapping_is_bundled_as_site_fitted_with_its_fit(tmp_path, settings):
@@ -607,9 +646,9 @@ def test_the_fit_gives_the_start_for_the_second_mapping(tmp_path, settings):
 
 
 @pytest.mark.parametrize("what", ["first_build_not_ok", "not_a_first_build", "records_changed", "settings_changed",
-                                  "site_record_changed", "mark_ids", "forced_nodes"])
+                                  "site_record_changed", "forced_nodes"])
 def test_a_fit_is_made_only_from_a_good_first_build_of_this_survey(tmp_path, settings, what):
-    folder = _site_survey(tmp_path, settings, mark_ids=("M1", "M1", "M3") if what == "mark_ids" else ("M1", "M2", "M3"))
+    folder = _site_survey(tmp_path, settings)
     report = _first_report(folder, settings, (0.0, 0.0, 0.0))
     if what == "first_build_not_ok":
         report["ok"] = False
@@ -622,10 +661,29 @@ def test_a_fit_is_made_only_from_a_good_first_build_of_this_survey(tmp_path, set
     elif what == "site_record_changed":
         (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
     elif what == "forced_nodes":
-        del report["forced"]["nodes"]["mark_2"]
+        del report["forced"]["nodes"]["start"]
     rc, fit = _fit(tmp_path, folder, settings, report)
     assert rc == 2 and not fit["ok"] and what in [p[0] for p in fit["problems"]]
     assert "origin_rear" not in fit
+
+
+@pytest.mark.parametrize("what", ["one_not_still", "named_twice"])
+def test_marks_that_cannot_be_used_leave_the_map_on_the_start(tmp_path, settings, what):
+    """Keep-going audit B4: two of the three marks pressed well, and there was no map at all. The fit is then a survey's
+    without marks -- the map stays on the start as driven, a warning -- and the site check goes the same way."""
+    folder = _site_survey(tmp_path, settings, mark_ids=("M1", "M1", "M3") if what == "named_twice" else ("M1", "M2", "M3"))
+    report = _first_report(_site_survey(tmp_path / "good", settings), settings, (0.05, 0.0, 0.0))
+    report["records"] = rsb.check_records(rsb.survey_paths(folder), settings)[1]
+    if what == "one_not_still":
+        del report["forced"]["nodes"]["mark_2"]
+    rc, fit = _fit(tmp_path, folder, settings, report)
+    assert rc == 1 and fit["problems"] == [] and fit["why"] == "no_marks" and fit["transform"] == [0.0, 0.0, 0.0]
+    assert ("M2" in fit["marks_unused"]) and len(fit["origin_rear"]) == 3
+    final = {**report, "frame": "site_fitted", "map_id": "m" * 16, "fit": {
+        "origin_rear": fit["origin_rear"], "sha256": hashlib.sha256((tmp_path / "fit.json").read_bytes()).hexdigest()}}
+    rc, check = _site_check(tmp_path, folder, final, tmp_path / "fit.json")
+    assert rc == 1 and check["problems"] == [] and check["loo"]["why"] == check["direct"]["why"] == "no_marks"
+    assert check["marks_unused"] == fit["marks_unused"] and check["start"]["ok"]
 
 
 def _final_report(folder, settings, fit_path, graph_moves=None, **over):

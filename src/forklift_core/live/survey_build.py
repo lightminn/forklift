@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import itertools
 import math
 from collections import Counter
 from dataclasses import dataclass
@@ -62,6 +63,7 @@ STILL_YAW_RAD = math.radians(0.5)
 STILL_MIN_S = 1.0
 MARK_SEARCH_S = 5.0  # a mark's still is looked for this far either side of its button
 START_STILL_S = 2.0  # plan 2.1: the odometry does not move for 2 s after [survey start]
+STARTUP_LATE_NS = 10**9  # past the start still before scans outside it open the map: one received late may be the fifth
 STARTUP_SCANS = 5  # slam_toolbox processes the 1st and the 5th of its first five
 ODOM_MAX_GAP_S = 0.2  # real_run's RealOdometry
 PICK_SPAN = 200  # history entries handed to pick_odom from the scan's start on (4 s of 50 Hz STATEs)
@@ -434,6 +436,21 @@ class SurveyInputs:
             his = self._his = [[e[1] for e in tr.entries] for tr in self.tracks]
         return bisect.bisect_right(his[n], t_s)
 
+    def _from_start(self, cands):
+        """``(cands, lost)``: ``lost`` when the main record's start still holds no five scans (or there is no still), so
+        the start-up scans are the first after the button instead -- known before the first is passed over, since the
+        first is the map's start node."""
+        start = self.plans[0].start if self.plans else None
+        if start is None:
+            return cands, True
+        held, inside = [], 0
+        for c in cands:
+            held.append(c)
+            inside += c.n == 0 and start.covers(c.flo_ns, c.fhi_ns)
+            if inside >= STARTUP_SCANS or c.n > 0 or c.flo_ns > start.hi_ns + STARTUP_LATE_NS:
+                break
+        return itertools.chain(held, cands), inside < STARTUP_SCANS
+
     def sends(self, gate: KeyframeGate | None = None):
         """The bridge's scans in order (the second read). After it is exhausted, ``problems`` holds what the choice
         found: the start-up scans outside the start still, a still without a scan. Each run starts afresh (its own
@@ -446,9 +463,9 @@ class SurveyInputs:
         startup = 0
         done: set = set()
         unjoined: set = set()
-        startup_lost = False
+        cands, startup_lost = self._from_start(self.candidates())
         sid = 0
-        for c in self.candidates():
+        for c in cands:
             if c.n in done:
                 self.counts["after_end_node"] += 1
                 continue
@@ -470,12 +487,14 @@ class SurveyInputs:
                 continue
             plan, seen = self.plans[c.n], sent_roles[c.n]
             if startup < STARTUP_SCANS and (plan.start is None or not plan.start.covers(c.flo_ns, c.fhi_ns)):
-                # the start-up five are the first five wholly inside the main record's start still (plan 2.2-4): any
-                # other is passed over, the verdict waits for the end (a scan received out of order may still be the
-                # fifth; Codex C2a re-review 6, 7 P2)
+                # the start-up five are the first five wholly inside the main record's start still (plan 2.2-4). Past
+                # that still, or with none, the first scans there are open the map all the same (keep-going audit B1:
+                # a STATE gap or a nudge in the first 2 s left the whole survey without a map); each carries its own
+                # odometry pose, and the problem stays in the report
                 self.counts["startup_outside_still"] += 1
-                startup_lost = startup_lost or plan.start is None or c.flo_ns > plan.start.hi_ns
-                continue
+                if not startup_lost and plan.start is not None and c.flo_ns <= plan.start.hi_ns + STARTUP_LATE_NS:
+                    continue
+                startup_lost = True
             roles = []
             verdict = gate.classify(c.stamp_ns / 1e9, c.base)
             expect = verdict != "startup_drop"
@@ -483,7 +502,8 @@ class SurveyInputs:
                 roles.append("startup")
             # a forced node is a scan slam_toolbox processes, never one of its start-up drops (Codex C2a re-review 2
             # P2): the next scan in the still takes it; its whole first-beam interval lies in the still (re-review 5)
-            if expect and "start" not in seen and plan.start is not None and plan.start.covers(c.flo_ns, c.fhi_ns):
+            if expect and "start" not in seen and ((startup_lost and c.n == 0) or (
+                    plan.start is not None and plan.start.covers(c.flo_ns, c.fhi_ns))):
                 roles.append("start")
             for k, w in plan.marks.items():
                 if expect and f"mark_{k}" not in seen and w.covers(c.flo_ns, c.fhi_ns):
@@ -509,7 +529,7 @@ class SurveyInputs:
             if "end" in roles:
                 done.add(c.n)
             yield Send(dataclasses.replace(c.scan, scan_id=sid), c, tuple(roles), expect)
-        if startup < STARTUP_SCANS:
+        if startup_lost or startup < STARTUP_SCANS:
             self.problems.append((0, "startup_not_still" if startup_lost else "startup_short"))
         for n, plan in enumerate(self.plans):
             if n in unjoined:

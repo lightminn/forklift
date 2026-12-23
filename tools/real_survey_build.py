@@ -576,7 +576,7 @@ def record_mark_ids(path: Path) -> dict:
 
 def check_site(folder: Path) -> list:
     """The survey folder's site side, before any container (Codex C2c review 2 P3): its ``site_record.yaml`` loads, is
-    the one the main record was made with (the header's hash), and the presses name each of its marks once."""
+    the one the main record was made with (the header's hash). Marks it cannot use are the fit's warning."""
     from forklift_core.live.site_record import load_site_record
 
     folder = Path(folder)
@@ -589,23 +589,42 @@ def check_site(folder: Path) -> list:
     problems = []
     if (head.get("survey") or {}).get("site_record_sha256") != record.sha256:
         problems.append((0, "site_record_changed"))
-    try:
-        tape_points(record, record_mark_ids(folder / "survey.jsonl"))
-    except (OSError, ValueError) as exc:
-        problems.append((0, "mark_ids", str(exc)))
     return problems
+
+
+def marks_misnamed(record, mark_ids: dict) -> str | None:
+    """Why the pressed marks place nothing: they do not name each of the site record's marks once."""
+    named, known = [str(v) for v in mark_ids.values()], [m.id for m in record.marks]
+    if named and sorted(named) != sorted(known):
+        return f"the presses name {named}, not each of the site record's marks {sorted(known)} once"
+    return None
+
+
+def survey_marks(path: Path, record, forced: dict | None = None) -> tuple[dict, dict, str | None]:
+    """``(ids, tape, unused)``: the presses' names, the tape side of the fit, and why its marks are left out (None:
+    they are not) -- misnamed or unnamed presses, or, with ``forced`` (a pass's forced nodes), a mark without one."""
+    try:
+        ids = record_mark_ids(path)
+    except ValueError as exc:
+        return {}, tape_points(record, {}), str(exc)
+    unused = marks_misnamed(record, ids)
+    tape = tape_points(record, ids)
+    lost = [] if forced is None else [k for k in tape if k != survey_site.START and k not in forced]
+    if lost:  # a leave-one-out needs all three: a fit on two has nothing to check it
+        return ids, tape_points(record, {}), f"no still scan at {', '.join(str(ids[k]) for k in lost)}"
+    return ids, tape, unused
 
 
 def tape_points(record, mark_ids: dict) -> dict:
     """The fit's tape side (rear axle): the site record's start, and for each ``mark_<k>`` the site record's mark its
     press named (Codex C2c review 1 P2: the operator names the mark at the press, so the visiting order is free).
-    ValueError unless the presses name each of the record's marks once, or none was pressed (an autonomous survey from
-    the start T: the start alone, so the fit and the site check say ``no_marks`` and warn)."""
+    The start alone when none was pressed (an autonomous survey from the start T), or when the presses do not name each
+    of the record's marks once (keep-going audit B4: a map was refused for it; ``marks_unused`` says why): the fit and
+    the site check then say ``no_marks`` and warn."""
     by_id = {m.id: tuple(float(v) for v in m.pose) for m in record.marks}
-    named = list(mark_ids.values())
-    if named and (sorted(named, key=str) != sorted(by_id) or len(set(named)) != len(named)):
-        raise ValueError(f"the presses name {named}, not each of the site record's marks {sorted(by_id)} once")
     out = {survey_site.START: tuple(float(v) for v in record.start_rear)}
+    if marks_misnamed(record, mark_ids):
+        return out
     for key in sorted(mark_ids, key=lambda k: int(k.split("_")[1])):
         out[key] = by_id[mark_ids[key]]
     return out
@@ -627,7 +646,8 @@ def site_fit_report(report: dict, report_sha256: str, survey: Path, settings: Se
     start (rear axle) the second mapping places the odometry on -- the fitted transform applied to the taped start.
     Made only from a good first build of this survey (Codex C2c review 1 P2): the report ok with its bundle, itself
     unfitted, its records and settings still the folder's and these, the folder's site record the one the main record
-    was made with, every mark named once. ``problems`` lists what refused it (no ``origin_rear`` then)."""
+    was made with. ``problems`` lists what refused it (no ``origin_rear`` then); ``marks_unused``: why its marks place
+    nothing (``survey_marks``; the map then stays on the start as driven)."""
     from forklift_core.live.site_record import load_site_record
 
     survey = Path(survey)
@@ -654,15 +674,11 @@ def site_fit_report(report: dict, report_sha256: str, survey: Path, settings: Se
     out.update(site=record.site, site_record_sha256=record.sha256)
     if (head.get("survey") or {}).get("site_record_sha256") != record.sha256:
         problems.append(["site_record_changed"])
-    try:
-        ids = record_mark_ids(survey / "survey.jsonl")
-        tape = tape_points(record, ids)
-    except ValueError as exc:
-        problems.append(["mark_ids", str(exc)])
-        return out
+    forced = (report.get("forced") or {}).get("nodes") or {}
+    ids, tape, out["marks_unused"] = survey_marks(survey / "survey.jsonl", record, forced)
     out["marks"] = ids
     try:
-        graph = graph_points((report.get("forced") or {}).get("nodes") or {}, settings.rear_offset_m, keys=tuple(tape))
+        graph = graph_points(forced, settings.rear_offset_m, keys=tuple(tape))
     except (KeyError, TypeError, ValueError) as exc:
         problems.append(["forced_nodes", str(exc)])
         return out
@@ -708,13 +724,12 @@ def site_check_report(report: dict, survey: Path, fit_raw: bytes, settings: Sett
         problems.append(["site_record_changed"])
     out.update(site=record.site, site_record_sha256=record.sha256)
     try:
-        ids = record_mark_ids(survey / "survey.jsonl")
-        out["marks"] = ids
-        tape = tape_points(record, ids)
         forced = (report.get("forced") or {}).get("nodes") or {}
+        ids, tape, out["marks_unused"] = survey_marks(survey / "survey.jsonl", record, forced)
+        out["marks"] = ids
         graph = graph_points(forced, settings.rear_offset_m, keys=tuple(tape))
     except (KeyError, TypeError, ValueError) as exc:
-        problems.append(["forced_nodes" if "forced node" in str(exc) else "mark_ids", str(exc)])
+        problems.append(["forced_nodes", str(exc)])
         return out
     if problems:
         return out
@@ -1056,6 +1071,10 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     if not (final.get("ok") is True and final.get("bundle_written") is True and final.get("frame") == "site_fitted"
             and (final.get("fit") or {}).get("sha256") == fit_sha):
         reasons.append("final_build_not_ok")
+    build_problems = list(dict.fromkeys(str(w) for w in [
+        *(final.get("problems") or []), *(["marks_unused"] if fit.get("marks_unused") or site_check.get("marks_unused") else [])]))
+    if build_problems:
+        reasons.append("survey_problems")  # the drive's own, the map made in spite of them (keep-going audit B1)
     if fit.get("ok") is not True:
         reasons.append("fit_not_ok")  # the start placed past the operating start tolerance (2.2-6)
     paths = staged
@@ -1149,7 +1168,7 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
         end = graph_points(forced, settings.rear_offset_m, keys=("end",))["end"]
         end_ok = survey_site.start_check(end, tuple(float(v) for v in record.start_rear))["ok"]
     supplement_possible = bool(SUPPLEMENT_BUILDS and len(paths) == 1 and Path(str(paths[0]) + ".ok").is_file()
-                               and end_ok and reasons == ["erase_not_passed"] and erase_reasons == ["person_suspected"])
+                               and end_ok and [r for r in reasons if r != "survey_problems"] == ["erase_not_passed"] and erase_reasons == ["person_suspected"])
     return {"kind": SITE_REPORT_KIND, "judgement": JUDGEMENT, "ok": not reasons, "reasons": reasons,
             "site": record.site, "site_record_sha256": record.sha256, "map_id": map_id,
             "encoder_model": REAL_ENCODER_MODEL, "start_pose": None if start is None else [float(v) for v in start],
@@ -1157,6 +1176,7 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
             "config_sha256": {"lidar": settings.lidar_sha256, "chassis": settings.chassis_sha256},
             "vehicle_calibration_id": settings.calibration_id, "raw": raw, "scan_source": scans,
             "site_check": check, "l4": l4, "erase": erase,
+            "build_problems": build_problems,
             "fit": {"sha256": fit_sha, "ok": fit.get("ok"), "transform": fit.get("transform"),
                     "origin_rear": fit.get("origin_rear"), "first_map_id": fit.get("first_map_id"),
                     "limits": fit.get("limits")},
@@ -1754,12 +1774,20 @@ def _write_new(dest: Path, text: str) -> Path:
     return Path(name)
 
 
+def _problem_names(drive: dict, missing: list) -> list:
+    """The names of what went wrong in a pass's drive, each once (the end's stay out: they matter to a supplement)."""
+    names = [str(p[1]) for p in drive.get("problems") or []]
+    names += ["unexpected_status"] if drive.get("unexpected_status") else []
+    return list(dict.fromkeys(names + [f"{k}_not_in_the_graph" for k in missing]))
+
+
 def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: Path, readback: Path, slam_params: Path,
            image: str | None, settings: Settings, out: Path, report_out: Path | None = None) -> dict:
     """The report; the bundle in ``out`` only when the run finished clean and its graph is whole (``finalize``, and
     the nodes are the processed scans), the survey's records and the settings are those the drive sent with, and
     ``out`` does not exist yet (written beside it and renamed: it appears whole or not at all). The report is ok when,
-    besides, the drive was ok and every forced node is in the graph; the manifest carries that verdict too, so a
+    besides, the start's node is in the graph (a supplement build: the drive was ok and every forced node is);
+    ``problems`` names what went wrong in the drive, for the site report to warn with; the manifest carries that verdict too, so a
     bundle always says what it is. ``report_out``: the report, written whole before the bundle is published and then
     linked there without replacing anything (``report_written`` false when a file took the name meanwhile) -- a
     failure before the publication leaves neither.
@@ -1810,8 +1838,15 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
     publish = (finalize["ok"] and report["nodes"]["ok"] and report["this_pass"]["ok"] and not report["out_exists"]
                and not report["records_changed"] and not report["settings_changed"]
                and not report["pass_files_changed"])
-    verdict = {"ok": bool(drive_rep.get("ok") and report["forced"]["ok"]), "drive_ok": bool(drive_rep.get("ok")),
-               "forced_missing": report["forced"].get("missing", []),
+    # keep-going audit B1: a survey of one record whose map came out is used with its problems told -- a single STATE
+    # gap in the whole drive failed it; without the start's node nothing places the map. A supplement keeps the whole
+    # rule: the main record's map is there already.
+    missing = list(report["forced"].get("missing", []))
+    report["problems"] = _problem_names(drive_rep, missing)
+    clean = bool(drive_rep.get("ok") and report["forced"]["ok"])
+    verdict = {"ok": bool(clean or (optional and drive_rep.get("complete") and survey_site.START in report["forced"]["nodes"])),
+               "problems": report["problems"], "drive_ok": bool(drive_rep.get("ok")),
+               "forced_missing": missing,
                "end_problems": drive_rep.get("end_problems") or []}
     report["bundle_written"], report["ok"] = False, False
     tmp_bundle = tmp_report = None

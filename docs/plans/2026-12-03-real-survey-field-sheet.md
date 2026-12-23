@@ -213,6 +213,7 @@ cd ~/forklift && .venv/bin/python tools/real_survey_register.py "$SLAM_BUNDLE_RO
 |---|---|---|
 | `fit_not_ok`(시작 배치가 0.10 m·5° 를 넘음) | 경고와 함께 등록 | 그대로 써도 된다. 운행 때 재위치·임무 시작 검사에서 멈추면 시작 T 에 다시 세워 4 부터 다시 |
 | `site_check_not_ok`(표시 검사 0.10 m·3°, 또는 출발 검사 하나만 넘음) | 경고와 함께 등록 | 표시 T 가 기준선 위 거리에 있는지, 출발 테이프에 정확히 세웠는지 줄자로 확인한다. 고치려면 4 부터 다시 |
+| `survey_problems`(조사 중 짧은 이상. `build_problems` 에 이름: `odometry_break`·`start_moved`·`startup_not_still`·`mark_k_not_still`·`marks_unused` 등) | 경고와 함께 등록 | 화면에서 지도 모양이 방과 같은지 본다. 같으면 그대로 쓴다. 벽이 어긋나 있으면 4 부터 다시 |
 | `l4_not_passed`(`l4_failed`·`l4_unjudged`) | 경고와 함께 등록 | 첫 조사(`lidar.yaml` 미확정)는 `l4_unjudged` 일 수 있다 |
 | `check_plan_failed`(등록, `fix: move_layout`) | 경고와 함께 등록(총괄 결정 2026-12-08) | 배치 파일의 팔레트·하역 자리로 가는 기준 경로가 없다. 운영 실행은 켜지므로 화면의 지도에서 다른 자리에 놓는다. 배치 파일로 고치려면 현장 배치의 팔레트·하역 자리를 옮겨 적고 등록을 다시 한다(같은 지도·빌드, 재조사·재빌드 없음; 다음 `j` 에 새 S10-A). 운영 실행에는 **재등록 결과 줄의 `s10a`** 를 넘긴다(옛 S10-A 는 `s10a_mismatch`). 팔레트 자세가 바뀌었으면 C5 `scan_coverage` 를 새 배치에서 다시 확인해 증빙을 갱신한다 |
 | `fix: rebuild` | 거부 | [다시 만들기](재주행 없음, 약 2 분) |
