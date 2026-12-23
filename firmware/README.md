@@ -40,6 +40,14 @@ cmake --build build/mcu -j
 - 플래시는 USB-C ROM DFU 만 쓴다(사용자 결정 2026-11-12, WeAct 를 메인보드에서 뺀 상태): `STM32_Programmer_CLI -c port=usb1 -w fw.elf -v`.
 - pytest `tests/integration/test_firmware_cross.py` 가 크로스 빌드·크기·빌드 표시·TIM1 잠금(음성 대조 포함)·스택 상한을 본다(툴체인이 없으면 skip).
 
+### 손으로 몰 때 duty 1.0 까지 나가는 이미지인지 확인
+
+DEGRADE 무장의 바퀴 목표 상한(`open_loop_wheel_rad_s`)은 `vehicle.yaml` 값이 아니라서 보정 번호로는 새 이미지를 구별할 수 없다. 이 상한이 없는 이미지는 바퀴 목표를 8 rad/s(duty 0.80)에서 자른다. 호스트가 1.0 을 보내도 해는 없다.
+
+1. 콘솔 부품 표 아래의 "보드 …" 줄을 본다. USB 제품 이름이고 그 안의 12 자리가 빌드한 커밋이다(예: `forklift-mcu normal OPEN 058c95572f23 …`). 주행 기록에는 `usb_product` 행으로 남는다. 보드만 꽂아 `lsusb -v` 로도 볼 수 있다.
+2. 그 커밋에 상한이 있는지 본다: `git grep -c open_loop_wheel_rad_s <커밋> -- firmware/boards/weact_h743/src/board_config.c`. 한 줄이 나오면 1.0 까지 나가고, 아무것도 안 나오면 0.80 까지다.
+3. 달리면서는 콘솔의 "적용 duty L · R" 을 본다. 보드가 STATE 로 보낸, 실제로 건 값이다. duty 상한 1.00 으로 끝까지 밀었는데 0.80 에서 멈추면 옛 이미지다.
+
 ## 호스트 빌드·시험
 
 CMake ≥ 3.16 과 C11 컴파일러가 필요하다.
