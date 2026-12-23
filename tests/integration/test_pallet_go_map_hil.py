@@ -441,6 +441,33 @@ def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, m
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)]  # the strict permit for the drive over the map only
 
 
+class InTheWay:
+    """Something right across the way, from the truck's first 0.15 m on, for ``for_s``: the whole width of the room."""
+
+    def __init__(self, for_s):
+        self.for_s, self.came, self.gone, self.box = for_s, None, None, (2.6, 2.8, -4.0, 4.0)
+
+    def __call__(self, cam):
+        if self.came is None and cam.truth.now()[0] > 0.15:
+            hil.BLOCKS.append(self.box)
+            self.came = time.monotonic()
+        elif self.came is not None and self.gone is None and time.monotonic() - self.came > self.for_s:
+            hil.BLOCKS.remove(self.box)
+            self.gone = time.monotonic()
+
+
+@pytest.mark.slow
+def test_a_way_shut_for_a_while_is_waited_for(run, tmp_path):  # noqa: F811
+    """No way on for 45 s: the truck stands, asks again by itself, touches nothing and ends in the pallet as ever."""
+    shut = InTheWay(45.0)
+    a, cam, job = go(run, tmp_path, until="in", late=shut)
+    again = [e for e in job.rows() if e["e"] == "goto_again"]
+    stood = [p for t, p in a["truth_path"] if shut.gone - 20.0 < t < shut.gone]
+    print("SHUT", json.dumps({"again": [(e["why"], e["after_s"]) for e in again], "at": stood[-1] if stood else None}), flush=True)
+    judge(a, cam, job, "in")
+    assert again and max(math.dist(p[:2], stood[0][:2]) for p in stood) < 0.02 and max(p[0] for p in stood) + 1.29 < 2.6, (again, stood[-1])
+
+
 def test_ended_on_the_way_the_truck_stops_there(run, tmp_path):  # noqa: F811
     a, cam, _ = go(run, tmp_path, until="in", stop_at=1.0)
     assert a["page"]["code"] == 130 and not cam.asked, a["page"]["out"]

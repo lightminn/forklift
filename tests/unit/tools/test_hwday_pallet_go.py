@@ -665,6 +665,100 @@ def test_a_stop_after_a_lost_place_is_not_driven_on_from(tmp_path, monkeypatch):
     assert len(c.asked) == 3
 
 
+class Driving(Console):
+    """The drive over the map goes on until ``then`` says so: called at each look at the state."""
+
+    def __init__(self, then, **f):
+        super().__init__(**f)
+        self.other, self.then, self.gid, self.closed, self.state_at = False, then, None, False, pg.time.monotonic()
+
+    async def must(self, kind, **f):
+        r = await super().must(kind, **f)
+        if kind == "lease_release":
+            g = self.state["goto"]
+            self.gid = g["ended"]["goal_id"]
+            g["goal"], g["ended"] = {"goal_id": self.gid, "waiting": None}, None
+        return r
+
+    async def request(self, kind, **f):
+        self.asked.append((kind, f))
+        return {"t": "ack"}
+
+    def arrive(self):
+        self.state["goto"].update(goal=None, ended={"goal_id": self.gid, "end": "arrived", "reason": None, "error_m": 0.04, "control_gen": 12})
+
+    def check(self):
+        if self.gid is not None:
+            self.then(self)
+        if self.closed:
+            raise pg.s.Passing("콘솔 연결이 끊김")
+
+
+@pytest.mark.parametrize("how", ["ctrl_c", "too_long", "closed"])
+def test_a_drive_the_program_lets_go_of_is_cancelled_and_one_its_link_broke_off_is_kept(tmp_path, monkeypatch, how):
+    """The console keeps the goal and the truck waits for its page (feat/watch-waits): what is not meant to go on has to say so."""
+    t0 = []
+
+    def then(c):
+        t0.append(1)
+        if how == "ctrl_c" and len(t0) == 3:
+            asyncio.current_task().cancel()
+        c.closed = how == "closed" and len(t0) >= 3
+
+    monkeypatch.setattr(pg, "GOTO_S", 0.3 if how == "too_long" else 900.0)
+    c = Driving(then)
+    with pytest.raises({"ctrl_c": asyncio.CancelledError, "too_long": pg.End, "closed": pg.s.Passing}[how]):
+        there(tmp_path, c)
+    assert [f for k, f in c.asked if k == "stop"] == ([] if how == "closed" else [{"source": "goto_cancel", "wait_s": 1.5}])
+
+
+def test_the_time_a_goal_waits_for_its_page_does_not_count(tmp_path, monkeypatch):
+    monkeypatch.setattr(pg, "GOTO_S", 0.4)
+    t0 = pg.time.monotonic()
+
+    def then(c):
+        s_ = pg.time.monotonic() - t0
+        if c.state["goto"]["goal"] is not None:
+            c.state["goto"]["goal"]["waiting"] = {"why": "goto_watch_lost", "press": True} if s_ < 0.9 else None
+            if s_ > 1.1:
+                c.arrive()
+
+    assert there(tmp_path, Driving(then)).start is not None
+
+
+def test_a_gap_in_the_state_does_not_end_a_drive_another_program_makes(tmp_path):
+    n = []
+
+    def then(c):
+        n.append(1)
+        if len(n) == 8:
+            c.arrive()
+        elif len(n) > 2:
+            raise pg.s.Passing("상태가 0.7 s 넘게 안 옴")
+
+    assert there(tmp_path, Driving(then)).start is not None
+
+
+@pytest.mark.parametrize("mine", [True, False])
+def test_begun_again_it_watches_the_goal_it_left_waiting(tmp_path, monkeypatch, mine):
+    first = Driving(lambda c: setattr(c, "closed", True))
+    with pytest.raises(pg.s.Passing):
+        there(tmp_path, first)
+    f = next(f for k, f in first.asked if k == "goto_set")
+    c = Driving(lambda c: c.arrive())
+    c.gid = first.gid
+    c.state["lease"] = {"holder": "goto", "handoff": "goto"}
+    c.state["goto"]["goal"] = {"goal_id": first.gid, "goal": [f["goal"][0] + (0.0 if mine else 1.0), f["goal"][1]], "yaw": f["yaw"], "handed": True,
+                               "watcher": pg.s.ME, "waiting": {"why": "goto_page_gone", "press": False}}
+    monkeypatch.setattr(pg, "WAIT_S", 0.1)
+    if mine:
+        assert there(tmp_path, c).start is not None and c.asked == [] and c.first_gen == 12
+    else:  # another place's: not this stage's to go on with
+        c.then = lambda c: None
+        with pytest.raises(pg.End, match="쥐고"):
+            there(tmp_path, c)
+
+
 class Stopped(Console):
     """A STOP on the way: the page has the mode and the lease until ``looks`` more states were read, then the person has
     cleared it and given the lease back (never, with ``looks`` None)."""
