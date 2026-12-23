@@ -246,7 +246,7 @@ def test_the_drive_over_the_map_goes_round_the_pallet_and_ends_before_it(tmp_pat
     assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"] and c.asked[2][1] == {"handoff": "goto"}
     f, shape = c.asked[1][1], pg.shape_of(a.setup, __import__("forklift_core.survey.pallet_align", fromlist=["x"]))
     assert f["goal"] == pytest.approx([4.0, 1.0 - pg.BEFORE_M - shape.axle_lens]) and f["yaw"] == pytest.approx(math.pi / 2)
-    assert f["avoid"][0] == pytest.approx([4.0, 1.0 + 0.06 + (shape.depth - 0.06) / 2, math.pi / 2, shape.depth - 0.06, shape.width])
+    assert f["avoid"][0] == pytest.approx([4.0, 1.0 + shape.depth / 2, math.pi / 2, shape.depth, shape.width])
     assert a.start == pytest.approx((-(pg.BEFORE_M + shape.axle_lens), 0.0, 0.0), abs=1e-9)
     # nothing held, and the lease that follows is judged on the generation the goal ended with, not the state's: whoever
     # came between is found (Codex r1 P1)
@@ -259,23 +259,29 @@ def test_only_an_arrival_goes_on_to_the_align(tmp_path, end):
         there(tmp_path, Console(end=end))
 
 
-def test_the_goal_before_the_pallet_is_one_the_map_gives_and_its_look_a_sure_one(tmp_path):
-    """The client plans round the pallet's box larger by AVOID_PAD_M, with its clearance and SNAP_EXTRA_M: the goal itself keeps that."""
+def test_the_drive_over_the_map_ends_short_of_a_pallet_put_down_off_its_mark(tmp_path):
+    """The lidar does not see it: 0.3 m and 15 deg off its mark, and the drive itself 9 cm and 3 deg off."""
     from forklift_core.planning.geometry import (
         Bounds,
         Footprint,
         FootprintCollisionChecker,
         Rectangle,
     )
-    from forklift_core.survey import goto as g
 
     c = Console()
     there(tmp_path, c)
     f = c.asked[1][1]
     x, y, w, long, wide = f["avoid"][0]
-    pad = 2 * g.AVOID_PAD_M
-    room = FootprintCollisionChecker([Rectangle(x, y, long + pad, wide + pad, w)], Footprint(1.29, 0.17, 0.36), Bounds(-20, 20, -20, 20))
-    assert room.free((*f["goal"], f["yaw"]), 0.10 + g.SNAP_EXTRA_M) and pg.BEFORE_M < pg.SURE_LENS_M
+    for deg in (-15, 0, 15):
+        for at in range(0, 360, 15):
+            u, v = w + math.radians(deg), math.radians(at)
+            face = x - long / 2 * math.cos(w) + 0.3 * math.cos(v), y - long / 2 * math.sin(w) + 0.3 * math.sin(v)
+            box = Rectangle(face[0] + long / 2 * math.cos(u), face[1] + long / 2 * math.sin(u), long, wide, u)
+            room = FootprintCollisionChecker([box], Footprint(1.29, 0.17, 0.36), Bounds(-20, 20, -20, 20))
+            for off in range(0, 360, 45):
+                for turned in (-3, 3):
+                    p = f["goal"][0] + 0.09 * math.cos(math.radians(off)), f["goal"][1] + 0.09 * math.sin(math.radians(off))
+                    assert room.free((*p, f["yaw"] + math.radians(turned))), (deg, at, off, turned)
 
 
 def test_a_goal_the_map_moved_is_confirmed_where_it_can_be_aligned_from(tmp_path):
