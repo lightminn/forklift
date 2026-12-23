@@ -71,7 +71,7 @@ static drive_config make_config(void)
     /* v2: a normal build with an e-stop pin; slew and encoder limits far from these tests'
        motions unless a test tightens them (synthetic values). */
     c.estop_wired = true;
-    c.wheel_duty_slew_per_s = 1000.0f;
+    c.wheel_duty_slew_per_s = c.wheel_duty_fall_per_s = 1000.0f;
     c.enc_gap_max_us = 20000;
     c.enc_phys_max_rad_s = 50.0f;
     c.enc_jump_rad_s = 100.0f;
@@ -1746,6 +1746,9 @@ static void v2_config_and_init(void)
     CHECK(drive_config_valid(&c));
     c = make_config();
     c.wheel_duty_slew_per_s = 0.0f;
+    CHECK(!drive_config_valid(&c));
+    c = make_config();
+    c.wheel_duty_fall_per_s = 0.0f;
     CHECK(!drive_config_valid(&c));
 }
 
@@ -6094,8 +6097,178 @@ static void degrade_slew_and_sign(void)
     CHECK_NEAR(out.duty[DRIVE_CH_R], -0.005, 1e-6);
     dg_drive(10.0f, 10.0f, 0.0f, 19);
     CHECK_NEAR(out.duty[DRIVE_CH_L], 0.1, 1e-5);
-    send(drive_msg(dg_seq++, 0.0f, 0.0f, 0.0f, 150, echo_now())); /* a fall goes through at once */
+    send(drive_msg(dg_seq++, 0.0f, 0.0f, 0.0f, 150, echo_now())); /* down as fast as the fall's limit lets it, 1.0 a cycle here */
     CHECK(out.duty[DRIVE_CH_L] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f);
+}
+
+/* ---- letting go at full duty (user 2026-12-24) --------------------------------------------------------------------
+   The truck's drive motors as its records of 2026-12-23 have them: I = 26 A x duty - 2.33 A x wheel rad/s, the rotor's
+   time constant 18 ms at zero duty, and the truck's mass pulling on it through the tyres until they slip (3.3 A worth,
+   the most seen: driving backwards). */
+typedef struct {
+    double w, truck, peak;
+} let_go_motor;
+static let_go_motor lg[2];
+static link_msg lg_next; /* taken in the next tick */
+static bool lg_has;
+
+static void queue(link_msg m)
+{
+    lg_next = m;
+    lg_has = true;
+}
+
+static void lg_tick(void)
+{
+    for (int i = 0; i < 2; i++) {
+        double u = out.drvoff[i] ? 0.0 : (double)out.duty[i] * (double)cfg.duty_sign[i];
+        double amps = 0.0;
+        for (int k = 0; k < 10; k++) { /* 0.1 ms */
+            amps = out.drvoff[i] ? 0.0 : 26.0 * u - 2.33 * lg[i].w;
+            double pull = fmax(-3.3, fmin(3.3, (lg[i].truck - lg[i].w) * 8.0));
+            lg[i].w += (amps + pull) / (2.33 * 0.018) * 1e-4;
+            lg[i].truck -= pull * 8.35 * 1e-4;
+        }
+        lg[i].peak = fmax(lg[i].peak, fabs(amps));
+        in.adc_raw[i] = adc_for(fmin(fabs(amps), 15.7)); /* the ADC's end */
+    }
+    tick_msgs(&lg_next, lg_has ? 1 : 0);
+    lg_has = false;
+}
+
+/* The truck at full duty in DEGRADE, every constant the board's. */
+static void lg_world(float fall)
+{
+    boot(0);
+    cfg.wheel_duty_slew_per_s = 2.0f;
+    cfg.wheel_duty_fall_per_s = fall;
+    cfg.stop_grace_ms = 300;
+    cfg.wheel_pi.kff = 0.1f; /* 10 rad/s: duty 1.0 */
+    cfg.ipropi_ohm = 1000.0f;
+    cfg.duty_sign[DRIVE_CH_R] = -1;
+    for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+        cfg.overcurrent_a[ch] = 10.0f;
+    }
+    memset(lg, 0, sizeof lg);
+    dg_arm(LINK_ARM_DEGRADE);
+    for (int i = 0; i < 1500; i++) {
+        if (i % 20 == 0) {
+            queue(drive_msg(dg_seq++, 10.0f, 10.0f, 0.0f, 150, echo_now()));
+        }
+        lg_tick();
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK_NEAR(d.wheel_duty[0], 1.0, 1e-6);
+    CHECK(lg[0].w > 9.0);
+    lg[0].peak = lg[1].peak = 0.0;
+}
+
+static void lg_drive(float target, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (i % 20 == 0) {
+            queue(drive_msg(dg_seq++, target, target, 0.0f, 150, echo_now()));
+        }
+        float was = fabsf(d.wheel_duty[0]);
+        lg_tick();
+        if (d.mode == DRIVE_MODE_ARMED) {
+            CHECK(was - fabsf(d.wheel_duty[0]) <= cfg.wheel_duty_fall_per_s * 0.001f + 1e-6f);
+        }
+    }
+}
+
+static void letting_go_at_full_duty_stops_without_a_latch(void)
+{
+    lg_world(1000.0f); /* down in one cycle, the board until now: the user's stop */
+    lg_drive(0.0f, 60);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.fault_flags & (DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L) | DRIVE_FAULT_OVERCURRENT(DRIVE_CH_R)));
+
+    lg_world(5.0f);
+    lg_drive(0.0f, 100);
+    CHECK_NEAR(d.wheel_duty[0], 0.5, 1e-3);
+    CHECK_NEAR(out.duty[DRIVE_CH_R], -0.5, 1e-3);
+    lg_drive(0.0f, 101);
+    CHECK(d.wheel_duty[0] == 0.0f && d.wheel_duty[1] == 0.0f);
+    lg_drive(0.0f, 400);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK_EQ_U(d.latched & ~DG_PART_FAULTS, 0);
+    CHECK(lg[0].peak < 6.0 && lg[1].peak < 6.0);
+    CHECK(fabs(lg[0].w) < 0.5); /* it stands */
+}
+
+static void turning_about_at_full_duty_passes_through_zero(void)
+{
+    lg_world(1000.0f);
+    lg_drive(-10.0f, 60);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+
+    lg_world(5.0f);
+    lg_drive(-10.0f, 199);
+    CHECK(d.wheel_duty[0] > 0.0f && d.wheel_duty[0] < 0.01f);
+    lg_drive(-10.0f, 101); /* and grows the other way by the slew */
+    CHECK_NEAR(d.wheel_duty[0], -0.2, 0.005);
+    lg_drive(-10.0f, 1000);
+    CHECK_NEAR(d.wheel_duty[0], -1.0, 1e-6);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(lg[0].peak < 10.0);
+}
+
+static void a_lost_command_at_full_duty_ends_without_an_overcurrent(void)
+{
+    for (int ramp = 0; ramp < 2; ramp++) {
+        lg_world(ramp ? 5.0f : 1000.0f);
+        int t = 0;
+        while (d.mode == DRIVE_MODE_ARMED && t++ < 400) {
+            lg_tick();
+        }
+        CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
+        for (t = 0; t < 199; t++) {
+            lg_tick();
+        }
+        if (!ramp) { /* the latch that would have kept the restart by itself out */
+            CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+            continue;
+        }
+        CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
+        CHECK(d.wheel_duty[0] >= 0.0f && d.wheel_duty[0] < 0.01f);
+        for (t = 0; t < 150; t++) {
+            lg_tick();
+        }
+        CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* inside the grace the timeout always had */
+        CHECK(all_drvoff());
+        CHECK_EQ_U(d.fault_flags & (DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L) | DRIVE_FAULT_OVERCURRENT(DRIVE_CH_R)), 0);
+        CHECK(lg[0].peak < 6.0);
+    }
+}
+
+static void a_stop_at_full_duty_cuts_the_outputs_at_once(void)
+{
+    lg_world(5.0f);
+    queue(simple(LINK_DISARM, dg_seq++)); /* the operator's STOP */
+    lg_tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK(all_drvoff() && d.wheel_duty[0] == 0.0f);
+
+    lg_world(5.0f);
+    in.estop_active = true;
+    lg_tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ESTOP);
+    CHECK(all_drvoff());
+
+    lg_world(5.0f);
+    in.nfault_low[DRIVE_CH_L] = true;
+    lg_tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(out.drvoff[DRIVE_CH_L] && out.duty[DRIVE_CH_R] == 0.0f);
+
+    lg_world(5.0f); /* a wheel held fast: ten amperes over 20 ms stay the board's own stop */
+    for (int i = 0; i < 25 && d.mode == DRIVE_MODE_ARMED; i++) {
+        in.adc_raw[DRIVE_CH_L] = adc_for(12.0);
+        tick();
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(all_drvoff());
 }
 
 /* An MT gap or jump while disarmed (plan 2026-12-11-fw-minimal-stops rows 14, 16): reported, never latched -- either
@@ -6500,6 +6673,10 @@ static void degrade_tests(void)
     degrade_wheels_are_open_loop();
     degrade_reaches_the_full_duty();
     degrade_slew_and_sign();
+    letting_go_at_full_duty_stops_without_a_latch();
+    turning_about_at_full_duty_passes_through_zero();
+    a_lost_command_at_full_duty_ends_without_an_overcurrent();
+    a_stop_at_full_duty_cuts_the_outputs_at_once();
     degrade_arm_takes_a_part_fault();
     degrade_arm_takes_a_latched_kth_fault();
     degrade_arm_refuses_other_latches();
