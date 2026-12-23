@@ -296,6 +296,18 @@ def test_a_pallet_straight_ahead_is_marked_from_where_the_truck_stands(tmp_path)
     assert "3.0 m" in pg.plan(SimpleNamespace(kind="go", pallet=None, ahead=3.0, until="near", lift_cm=6.0))[0]
 
 
+def test_a_warned_person_is_not_counted_to_again():
+    """The steering is held as it stands, as the count's first line does."""
+    did = []
+
+    async def neutral(s):
+        did.append(s)
+
+    c = SimpleNamespace(q=lambda: 0.1, hold_of=lambda q: q * 2, hold=None, neutral=neutral)
+    asyncio.run(pg.warned(c))
+    assert c.hold == pytest.approx(0.2) and sum(did) <= 0.2
+
+
 @pytest.mark.parametrize("argv", [["go"], ["go", "--ahead", "0.5"], ["go", "--ahead", "nan"], ["align", "--ahead", "3"],
                                   ["go", "--ahead", "3", "--pallet", "1", "2", "3"]])
 def test_what_names_no_one_pallet_is_refused(monkeypatch, argv):
@@ -595,6 +607,100 @@ def test_the_drop_place_is_asked_for_before_anything_moves(tmp_path, snap, why):
     there(tmp_path, c, then=[2.0, -1.0, -90.0])
     first, second = (f for k, f in c.asked if k == "goto_set")
     assert first["outline"][0] > 1.35 and first["back_m"] > 0.7 and first["avoid"] == [] and second["avoid"] and "outline" not in second
+
+
+def near(tmp_path, monkeypatch, at, *, seen=None, fails=False, snap=(0.0, 0.0, 0.0), **f):
+    """The drive over the map asked for with the truck at ``at`` by the map in the frame of the pallet marked at (0, 0, 0);
+    ``seen``: the pose a look there reads (None: nothing)."""
+    c, looks = Console(localize={"status": "accepted", "pose": list(at)}, snap=snap), []
+    c.counts, c.m_per_count, c.track = lambda: [5, 5], None, None
+
+    async def ask(c, a, expect, wait):
+        looks.append(expect)
+        if fails:
+            raise pg.NoLook("x")
+        g = {"id": "look-1", "at": pg.time.time()}
+        from forklift_core.survey import pallet_align as pa
+        return g if seen is None else {**g, "face": list(pa.to_face(seen, -a.setup["rear_x"]))}
+
+    monkeypatch.setattr(pg, "ask", ask)
+    return c, looks, there(tmp_path, c, pallet=[0.0, 0.0, 0.0], **f)
+
+
+@pytest.mark.parametrize("snap", [(0.0, 0.0, 0.0), None])
+def test_a_pallet_read_from_where_the_truck_stands_needs_no_drive_over_the_map(tmp_path, monkeypatch, snap):
+    """The truck of 2026-12-23: the tips 0.4 m before the pallet turned by 23 deg, and the map had no way to 1.5 m before it."""
+    seen = (-1.61, 0.65, -0.39)
+    c, looks, a = near(tmp_path, monkeypatch, (-1.74, -0.01, 0.0), seen=seen, snap=snap)  # turned about its face where it stands
+    assert len(looks) == 1 and c.asked == [] and c.first_gen == 7
+    assert a.start == pytest.approx(seen) and a.look == "look-1"
+    kept = lambda: json.loads((tmp_path / "where.json").read_text())["look"]  # noqa: E731
+    monkeypatch.setattr(pg, "boot", lambda a: 1)
+    pg.keep_where(a, c, a.start)
+    assert kept() == "look-1"
+    c.counts = lambda: [6, 5]  # rolled since it was taken: not the next stage's any more
+    pg.keep_where(a, c, a.start)
+    assert kept() is None
+
+
+def test_where_the_truck_stood_before_the_round_is_kept_once(tmp_path):
+    c = Console(localize={"status": "accepted", "pose": [-6.0, 0.5, 0.1]})
+    there(tmp_path, c)
+    c = Console(localize={"status": "accepted", "pose": [0.0, 0.0, 0.0]})
+    home = lambda: json.loads((tmp_path / "home.json").read_text())["pose"]  # noqa: E731
+    assert home() == [-6.0, 0.5, 0.1]
+    there(tmp_path, c)
+    assert home() == [-6.0, 0.5, 0.1]
+
+
+def test_the_drop_place_is_asked_for_there_too_and_the_lease_given_back(tmp_path, monkeypatch):
+    async def drop_ahead(c, a, until):
+        c.asked.append(("drop", {}))
+
+    monkeypatch.setattr(pg, "drop_ahead", drop_ahead)
+    was = Console.must
+
+    async def must(self, kind, **f):
+        if kind != "lease_release":
+            return await was(self, kind, **f)
+        self.asked.append((kind, f))
+        self.state["control_gen"] = 9
+        return {}
+
+    monkeypatch.setattr(Console, "must", must)
+    c, _, a = near(tmp_path, monkeypatch, (-1.70, 0.1, 0.0), seen=(-1.7, 0.1, 0.0), then=[2.0, -1.0, -90.0])
+    assert [k for k, _ in c.asked] == ["lease_request", "drop", "lease_release"] and c.asked[2][1] == {}
+    assert c.lease is None and c.gen is None and c.first_gen == 9 and a.start[0] == pytest.approx(-1.7)
+
+
+@pytest.mark.parametrize("at, seen, fails, looks", [
+    ((-4.0, 0.0, 0.0), (-4.0, 0.0, 0.0), False, 0), ((-1.7, 1.2, 0.0), None, False, 0), ((-1.7, 0.1, 1.2), None, False, 0),  # too far, aside, turned
+    ((-1.7, 0.1, 0.0), None, False, 1), ((-1.7, 0.1, 0.0), None, True, 1),  # not read
+    ((-1.7, 0.1, 0.0), (-2.4, 0.1, 0.0), False, 1), ((-1.6, 0.0, 0.0), (-1.6, 0.125, 0.35), False, 1), ((-1.7, 0.1, 0.0), (-1.2, 0.1, 0.0), False, 1)])  # another one than marked; the forks in it
+def test_else_it_drives_over_the_map_as_ever(tmp_path, monkeypatch, at, seen, fails, looks):
+    c, did, a = near(tmp_path, monkeypatch, at, seen=seen, fails=fails)
+    assert len(did) == looks and [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
+    assert a.start[0] == pytest.approx(-(1.5 + 0.959), abs=1e-3) and getattr(a, "look", None) is None
+
+
+@pytest.mark.parametrize("change", [None, "moved", "old", "another"])
+def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
+    """Not looked twice from one place (8 to 16 s on the truck)."""
+    asked = []
+
+    async def ask(c, a, expect, wait):
+        asked.append(expect)
+        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((-1.6, 0.0, 0.0), go.rear_x))}
+
+    monkeypatch.setattr(pg, "ask", ask)
+    monkeypatch.setattr(pg.time, "sleep", lambda s: None)
+    del go.look
+    go.a.looks.joinpath("latest.json").write_text(json.dumps({"id": "look-1", "at": pg.time.time() - (500 if change == "old" else 5),
+                                                              "face": list(go.pa.to_face((-1.57, 0.01, 0.0), go.rear_x))}))
+    go.taken = ("another" if change == "another" else "look-1", [900, 1000] if change == "moved" else [1000, 1000])
+    assert asyncio.run(go.look()) and go.sure
+    assert len(asked) == (change is not None) and go.pose[0] == pytest.approx(-1.6 if change else -1.57)
+    assert asyncio.run(go.look()) and len(asked) == (change is not None) + 1  # once
 
 
 @pytest.mark.parametrize("reads, end", [([False, False, True], "far"), ([False] * 9, "not_read")])
