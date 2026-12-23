@@ -2416,7 +2416,9 @@ class RealLoop:
         operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over AUTO's
         command range widened by the nominal steering response -- B is driven in AUTO, whose commands stay inside
         it (since the 2026-12-08 truck night the map reaches the mechanism ends at +-45 deg for the teleop alone).
-        ``mechanical``: the whole map, for a check that has no measured angle to narrow it (lead 2026-12-09)."""
+        ``mechanical``: the whole map, for a check that has no measured angle to narrow it (lead 2026-12-09).
+        With the measured play table (docs/plans/2026-12-22-operating-link-play.md 5) the motor goes anywhere in its own
+        range for those commands, and the wheels' curvatures there are the table's, both sides of the play."""
         latency = float(self.host.cfg.cap_ms) / 1000.0 + float(self.host.cfg.state_max_age_s)
         decel = float(self.core.settings.get("drive_acceleration_mps2", 0.3))
         margin = 0.0
@@ -2433,11 +2435,25 @@ class RealLoop:
             st = self.host.state
             q = None if st is None or int(st.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID) \
                 else float(st.steering_rad)
-            auto = [steering.angle(float(k)) for k in self.kin.cfg.auto_command_curvature_range]
-            k_auto = None if q is None or None in auto else steering.curvature_bound(
-                [float(q), *auto], STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD)
+            play = self._link_play()
+            if play is not None:
+                k_auto = None if q is None else self._link_curvature_max(q, -play.q_max, play.q_max)
+            else:
+                auto = [steering.angle(float(k)) for k in self.kin.cfg.auto_command_curvature_range]
+                k_auto = None if q is None or None in auto else steering.curvature_bound(
+                    [float(q), *auto], STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD)
             kappa = kappa if k_auto is None else min(kappa, float(k_auto))
         return {"latency_s": latency, "decel_mps2": decel, "kappa_max_inv_m": kappa, "margin_m": margin}
+
+    def _link_curvature_max(self, *angles: float) -> float | None:
+        """The largest |curvature| the wheels may hold by the table with the motor anywhere between ``angles``, widened by
+        the axis' response alone: the play is in the table's band. None for an angle no steering has."""
+        play = self._link_play()
+        if not all(play.valid(float(a)) for a in angles):
+            return None
+        low, high = self.kin.cfg.steering.angle_range
+        return max(abs(float(k)) for k in play.curvature_band(max(min(angles) - STEER_RESPONSE_NOMINAL_RAD, low),
+                                                              min(max(angles) + STEER_RESPONSE_NOMINAL_RAD, high)))
 
     def _recognition_write_check(self, frame, limit_ns) -> tuple | None:
         """10b-2 (plan decision 2): the identity checks at a B/C mission's ARM and its first moving DRIVE (every
@@ -4159,7 +4175,8 @@ class RealLoop:
         the nominal ``STEER_RESPONSE_NOMINAL_RAD`` with the warning ``steer_response_nominal`` (lead rule 7a: an
         unmeasured input takes a stated nominal value and warns; Codex 3b-2 r2 keeps a P1 that a contact check needs a
         verified bound -- the lead's to decide) -- inside the mechanical range; without a measured angle, the
-        mechanical range's largest. ``stop_m`` adds the permission's margin along (the
+        mechanical range's largest. The angles are the motor's; with the measured play table the curvatures over them and
+        the middle are the table's (``_link_curvature_max``). ``stop_m`` adds the permission's margin along (the
         reach)."""
         model = self._b_stop_model(mechanical=True)  # narrowed below by the measured angle when there is one
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
@@ -4167,18 +4184,22 @@ class RealLoop:
         travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))
         kappa, basis, q_span = float(model["kappa_max_inv_m"]), "mechanical", None
         q_meas, q_cmd = self._measured_steering(), self._steer_of.get(int(booked.seq) & 0xFFFF)
-        k_meas = None if q_meas is None or not math.isfinite(q_meas) else self.kin.held_curvature((q_meas,))
-        k_cmd = None if q_cmd is None else self.kin.held_curvature(tuple(float(x) for x in q_cmd))
+        play = self._link_play()
+        held = self.kin.held_curvature if play is None else self.kin.held_wheel_curvature
+        k_meas = None if q_meas is None or not math.isfinite(q_meas) else held((q_meas,))
+        k_cmd = None if q_cmd is None else held(tuple(float(x) for x in q_cmd))
         if k_meas is not None:
             now_ns = int(self.clock())
             targets = [float(q_meas)] + ([] if q_cmd is None else [float(q_cmd[0])])
             for f in [*self.book.frames, self.book.confirmed]:
                 if f is not None and f.steering and int(f.expires_ns) > now_ns:
                     targets.append(float(f.steering[0]))
+            if play is not None:
+                targets.append(0.0)  # an axis let go by a disarm turns back to the middle while the truck rolls out
             lo_, hi_ = self.kin.cfg.steering.angle_range
-            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD - STEERING_BACKLASH_RAD, float(lo_))  # Codex #869 r4
-            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD, float(hi_))
-            ks = [self.kin.held_curvature((q,)) for q in (lo, hi)]
+            wide = STEER_RESPONSE_NOMINAL_RAD + (0.0 if play is not None else STEERING_BACKLASH_RAD)  # Codex #869 r4
+            lo, hi = max(min(targets) - wide, float(lo_)), min(max(targets) + wide, float(hi_))
+            ks = [self.kin.held_curvature((q,)) for q in (lo, hi)] if play is None else [self._link_curvature_max(*targets)]
             if all(k is not None for k in ks):
                 kappa, basis, q_span = min(kappa, max(abs(float(k)) for k in ks)), "steer_bound", [lo, hi]
         # the turn and the sideways move come from the travel itself; the permission's margin is a clearance kept, not
