@@ -15,6 +15,10 @@ from test_real_run_operating import (OperatingConsole, _bypass, _confirm_start, 
                                      _motion_bytes, operating)
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
 
+from forklift_core.plant import steer_link
+
+LINK = steer_link.DEFAULT_PATH
+
 LENS_BASE_X = 0.619  # depth.yaml's nominal mount, the one an unmeasured site recognises with
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
@@ -107,13 +111,15 @@ class Relook:
 
 
 @contextlib.contextmanager
-def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_read_min_m=0.0, duration_s=300, **run_kw):
+def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_read_min_m=0.0, duration_s=300, linked=False, **run_kw):
+    """``linked``: the truck's loose steering on the model, and the run steering through its measured table."""
     pallet = pallet_centre()
     site = owner_site(tmp_path / "site", pallet=pallet, pallet_size=(DEPTH, WIDTH))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "c_read_min_m": c_read_min_m, "log": str(tmp_path / "reads.jsonl")}
     with operating(mcu_model, tmp_path, site, duration_s=duration_s,
-                   extra_argv=(*owner_argv(site), "--c-relook", "on"),
+                   extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ())),
+                   model_args=("--steer-link", steer_link.load(LINK, use="loose").model_arg()) if linked else (),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1]), **run_kw) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)

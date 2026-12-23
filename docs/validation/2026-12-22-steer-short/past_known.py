@@ -3,7 +3,7 @@ records (every MCU STATE, 100 Hz), a disarm's coasting included. For the allowan
 (``STEER_RESPONSE_NOMINAL_RAD``).
 
 From each STATE rolling over 0.02 m/s: known are the angle read and the commands applied from then on while armed. The way:
-0.56 v + v^2 (0.56 s and 0.5 m/s^2, the operating permit's stop). What a bound needs is the turn at the stop, so the angle
+0.52 v + v^2 (0.52 s and 0.5 m/s^2, the operating permit's stop). What a bound needs is the turn at the stop, so the angle
 outside is weighed by the way driven under it: ``sum(outside ds) / way``.
 
 "any side": outside the known angles. "outward": outside them and the middle (0 deg), which is where an axis let go returns to.
@@ -47,7 +47,7 @@ def outside(rows):
     for i, (t0, boot, q0, c0, v0, armed) in enumerate(rows):
         if not armed or not abs(v0) >= 0.02 or not math.isfinite(q0):
             continue
-        way = 0.56 * abs(v0) + v0 * v0
+        way = 0.52 * abs(v0) + v0 * v0
         lo, hi = min(q0, q0 if c0 is None else c0), max(q0, q0 if c0 is None else c0)
         ds, sums, off, t = 0.0, [0.0, 0.0], False, t0
         for u in rows[i + 1:]:
@@ -57,23 +57,24 @@ def outside(rows):
             t, off = u[0], off or not u[5]
             if u[3] is not None:
                 lo, hi = min(lo, u[3]), max(hi, u[3])
-            ds += abs(u[4]) * dt
-            if ds > way:
-                break
+            step = min(abs(u[4]) * dt, way - ds)
+            ds += step
             for n, (a, b) in enumerate(((lo, hi), (min(lo, 0.0), max(hi, 0.0)))):
-                sums[n] += max(0.0, a - u[2], u[2] - b) * abs(u[4]) * dt
-        yield tuple(math.degrees(s / way) for s in sums) + (off,)
+                sums[n] += max(0.0, a - u[2], u[2] - b) * step
+            if ds >= way:
+                break
+        yield (boot, t0), tuple(math.degrees(s / way) for s in sums) + (off,)
 
 
 def main(root):
     seen, got = set(), {False: [], True: []}
     for path in sorted(glob.glob(root + "/**/teleop.jsonl", recursive=True)):
         rows = states(path)
-        key = (len(rows), rows[0][:2], rows[-1][:2]) if rows else None
-        if rows and "mock_day" not in path and key not in seen:  # copies once; no simulated truck
-            seen.add(key)
-            for a, b, off in outside(rows):
-                got[off].append((a, b))
+        if "mock_day" not in path:  # no simulated truck
+            for key, (a, b, off) in outside(rows):
+                if key not in seen:  # a record's copies once
+                    seen.add(key)
+                    got[off].append((a, b))
     for off, x in got.items():
         for n, name in enumerate(("any side", "outward")):
             v = sorted(r[n] for r in x)
