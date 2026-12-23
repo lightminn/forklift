@@ -254,6 +254,14 @@ def test_a_rough_look_goes_straight_on_to_where_it_is_read_surely():
     for p in (at(1.16, y=0.45), at(1.16, deg=20.0), at(0.39, y=0.06)):  # out of the lens's sight from there; near enough already
         assert pa.Loop(S).looked(True, p, False) == ("drive",)
     assert pa.Loop(S).looked(True, far, True) == ("drive",)
+    assert pa.Loop(S).looked(True, far, False, blocked=True) == ("drive",)  # a thing before the forks: planned, not straight at it
+
+
+def test_never_read_from_where_the_map_drive_ends_it_looks_from_farther_off_first():
+    """0.53 m aside with the lens 1.02 m off the pallet is out of the picture: nearer it only goes farther out."""
+    loop = pa.Loop(S)
+    p = at(1.023 - (S.axle_tip - S.axle_lens), y=0.53)
+    assert loop.looked(False, p, False) == ("look",) and loop.looked(False, p, False) == ("shift", -pa.BACK_M)
 
 
 def test_the_drive_to_line_up_is_faster_until_the_tips_are_near():

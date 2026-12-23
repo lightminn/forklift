@@ -741,7 +741,7 @@ class Go:
             if do[0] == "look":
                 say("서서 봅니다", big=True)
                 read = await self.look()
-                do = loop.looked(read, self.pose, self.sure)
+                do = loop.looked(read, self.pose, self.sure, "blade_way" in (self.seen.get("stops") or ()))
                 say(f"  {loop.said} → {' '.join(str(x) for x in do)}")
                 hard = [x for x in self.seen.get("stops") or () if x not in ("gap", "not_read")]
                 if self.a.until == "far" and read:
