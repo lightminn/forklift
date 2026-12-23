@@ -127,6 +127,13 @@ test("[자동 탐사] needs the explorer waiting for the truck", () => {
   assert.match(auto("started", { state: "driving" }, all).explorer.text, /멈추려면 STOP/);
 });
 
+test("a driving explorer that stands and waits says for what, and that it goes on by itself", () => {
+  const line = auto("started", { state: "driving", waits: "scans" }).explorer;
+  assert.equal(line.cls, "warn");
+  assert.equal(line.text, "자동 탐사가 멈춰 기다립니다: 라이다 스캔 · 돌아오면 스스로 이어 갑니다");
+  assert.match(auto("started", { state: "attached", waits: "pose" }).explorer.text, /바퀴로 잰 위치를 기다립니다/);
+});
+
 test("why the explorer ended, in the operator's words, with what to do next", () => {
   const end = (e, over = {}, sv = {}) => explorerLine(view({ state: "started", explorer: explorer({ state: "ended", end: e, ...over }), ...sv }));
   const home = { explore_end: { uncertain: false } };

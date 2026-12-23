@@ -62,7 +62,7 @@ class ExplorerChild:
         self.attach_limit_ns = int(attach_limit_s * 1e9)
         self.state, self.end, self.code = "starting", None, None
         self.handed_back: bool | None = None  # the explorer no longer holds the lease, by the console's answer
-        self.waits: str | None = None  # driving: what it stands and waits for (scans, pose, lease)
+        self.waits: str | None = None  # what it stands and waits for (scans, pose, lease)
         self.late = False  # not attached within the limit: [조사 시작] no longer waits for it
         self.proc = None
         self._fd = -1
@@ -142,7 +142,7 @@ class ExplorerChild:
                 self._ended(str(msg.get("end")))
             elif (msg["explorer"], msg.get("waits")) != (self.state, self.waits):
                 self.state, self.waits = msg["explorer"], msg.get("waits") if isinstance(msg.get("waits"), str) else None
-                self._row(**({} if self.state != "driving" else {"waits": self.waits}))
+                self._row(**({} if self.waits is None and self.state != "driving" else {"waits": self.waits}))
 
     def _ended(self, end: str) -> None:
         self.state, self.end, self.waits = "ended", end, None

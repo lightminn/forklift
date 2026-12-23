@@ -2222,6 +2222,7 @@ async def explore_scenario(p: Probe, args):
             why = "odometry_restart_at_start" if poses_ else "no_start_pose"
             if (survey_of(p.state) or {}).get("state") != "started":
                 break
+            explorer_status(args, "attached", waits="pose")
         return None, None, "closed" if p.closed_code is not None else why
 
     epoch, unplaced = [None], [False]  # the odometry history gone by; began again and no look accepted since

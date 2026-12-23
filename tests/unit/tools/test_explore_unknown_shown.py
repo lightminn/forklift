@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from forklift_core.perception.obstacle_grid import OCCUPIED
 
@@ -379,6 +380,54 @@ def test_the_rule_follows_the_explorers_lease():
     b.arbiter.lease, b.arbiter.lease_handoff = None, None
     b._explore_step(3)  # noqa: SLF001
     assert b.core.survey_advisory and b.scan_permit.calls == [True, False] and b.explore_unseen_shown is False
+
+
+@pytest.mark.parametrize("how, offered", [("expired", True), ("gone", True), ("released", False), ("stopped", False)])
+@pytest.mark.parametrize("advisory", [True, False])
+def test_an_explorers_lease_that_only_ran_out_is_offered_to_it_again(advisory, how, offered):
+    from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
+
+    tokens = iter(range(99))
+    b = bridge(survey_advisory=advisory)
+    a = b.arbiter = Arbiter(7, ArbiterConfig(lease_timeout_s=1.0), lambda: f"tok{next(tokens)}")
+    a.connect("ex", 0.0)
+    n = iter(range(1, 99))
+
+    def ask(who, kind, now, **f):
+        k = next(n)
+        return a.handle(who, {"t": kind, "request_id": f"r{k}", "session_epoch": a.session_epoch, **f,
+                              **({} if kind == "lease_request" else {"lease_id": a.lease.lease_id, "control_gen": a.control_gen})},
+                        now)
+
+    a.handoff = "explore"  # [자동 탐사]
+    got = ask("ex", "lease_request", 0.0, handoff="explore")
+    assert got["t"] == "ack", got
+    b._explore_step(1)  # noqa: SLF001
+    now = 0.1
+    if how == "expired":
+        now = a.config.lease_timeout_s + 0.5
+        a._expire(now)  # noqa: SLF001
+    elif how == "gone":
+        a.disconnect("ex", now)
+        a.connect("ex", now)
+    elif how == "released":
+        assert ask("ex", "lease_release", now)["t"] == "ack"
+    else:
+        a.stop(now, "stop:console")
+    assert a.lease is None
+    if how in ("expired", "gone"):
+        a.mode = "PAUSED"  # as it leaves TELEOP
+    b._explore_step(2)  # noqa: SLF001
+    b._explore_step(3)  # noqa: SLF001
+    got = ask("ex", "lease_request", now + 0.1, handoff="explore")
+    assert (got["t"] == "ack") == offered, got
+    if offered:  # and a page's plain request is still served once the reserve is over
+        a._expire(now + 5.0)  # noqa: SLF001
+        b._explore_step(4)  # noqa: SLF001
+        a.connect("page", now + 5.0)
+        assert ask("page", "lease_request", now + 5.0)["reason"] == "lease_reserved"
+        assert ask("page", "lease_request", now + 20.0)["t"] == "ack" and a.lease_handoff is None
+        assert ask("ex", "lease_request", now + 20.1, handoff="explore")["reason"] == "no_lease"
 
 
 def test_with_obstacle_stop_the_explorer_drives_as_before():
