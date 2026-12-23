@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 ALL, RUN = frozenset(range(6)), frozenset((1, 2))
 _took = False  # this process divided them: asked of nothing else later (a core may go meanwhile)
@@ -22,7 +22,7 @@ def _all_threads(cores: frozenset) -> None:
     for tid in os.listdir("/proc/self/task"):
         try:
             os.sched_setaffinity(int(tid), cores)
-        except OSError:  # a thread that ended meanwhile
+        except ProcessLookupError:  # a thread that ended meanwhile
             continue
 
 
@@ -31,7 +31,12 @@ def take() -> list | None:
     global _took
     if _whole() != ALL or os.sched_getaffinity(0) != ALL:
         return None
-    _all_threads(RUN)
+    try:
+        _all_threads(RUN)
+    except OSError:  # this computer does not let it: undivided, as before
+        with suppress(OSError):
+            _all_threads(ALL)
+        return None
     _took = True
     return sorted(RUN)
 
@@ -41,7 +46,8 @@ def give_back() -> None:
     global _took
     if _took:
         _took = False
-        _all_threads(ALL)
+        with suppress(OSError):
+            _all_threads(ALL)
 
 
 @contextmanager

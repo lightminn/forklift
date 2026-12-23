@@ -97,6 +97,22 @@ def test_a_start_already_held_to_the_runs_cores_is_left_alone(monkeypatch):
     assert put == []
 
 
+def test_cores_that_may_not_be_set_are_left_as_they_were(six, monkeypatch):
+    """Codex round 2: a computer that forbids it (EPERM) started before; it still does, undivided."""
+    put, real = [], os.sched_setaffinity
+
+    def forbidden(tid, cores):
+        put.append((tid, frozenset(cores)))
+        if len(put) == 2:
+            raise PermissionError(1, "not permitted")
+        real(tid, cores)
+
+    monkeypatch.setattr(oc.os, "sched_setaffinity", forbidden)
+    monkeypatch.setattr(oc.os, "listdir", lambda path: [str(os.getpid()), str(os.getpid())])
+    assert oc.take() is None and oc.others_text() is None
+    assert _cores(0) == six  # the thread already moved is back
+
+
 def test_a_core_gone_after_the_split_keeps_later_children_off_the_runs(six, monkeypatch):
     oc.take()
     monkeypatch.setattr(oc, "_whole", lambda: frozenset(sorted(six)[:-1]))
