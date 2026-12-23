@@ -33,6 +33,7 @@ import itertools
 import json
 import math
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -592,8 +593,10 @@ class TourDriver:
     return-home settings, the tour's own tolerances (a repositioning drive, not docking), closed on the state's map pose
     (the rear axle's SLAM estimate) and measured rear-axle speed, on each *new* state only.
 
-    - The tour starts at the first new state in TELEOP after ``start`` (an older PAUSED state is not a departure); none
-      within ``enter_s`` fails it.
+    - The tour starts at the first new state in TELEOP and armed after ``start`` (an older PAUSED state is not a
+      departure); no TELEOP within ``enter_s`` fails it. In TELEOP but not armed (a disarm between two legs, the caller's
+      own ``arm`` refused) it is armed again as after departure, ``rearm_retry_s`` after the first such state: the
+      caller's own ``arm`` may only not show yet.
     - The tracker's dt is the wall time between states times the declared factor, held to a physics step .. 0.15 s
       (states carry no sim time).
     - A gear cusp the tracker holds short of its tolerance (the teleop curvature slew leaves the axle off it) is
@@ -613,12 +616,13 @@ class TourDriver:
       not yet passed (``replan_request``; the caller plans and ``adopt``s it) -- as the runner replans a stalled leg.
       The Isaac tour of ws1 job 6826 left its path by 0.36 m 5.8 m in: a cusp left the axle off the path and the
       correction saturated the curvature the plant could not quite give.
-    - A disarm after departure (TELEOP, ``armed`` false: the teleop deadline expired, V-G2 attempt 2 SEED 1 -- a 1.46 s
+    - A disarm (TELEOP, ``armed`` false: the teleop deadline expired, V-G2 attempt 2 SEED 1 -- a 1.46 s
       wall pause, then every command refused until the session ended) is held at zero with the stall and steering
       clocks stopped; once the state confirms the stop (``stopped_confirmed``, ``feedback_ok``, no ``stop_latch``)
-      ``rearm_request`` asks the caller to send ``arm`` (``rearm_sent`` records the reply; one request per disarm unless
-      refused, then again after ``rearm_retry_s``), the leg starts again by steering standing once armed. More than
-      ``max_rearms`` requests, or ``rearm_wait_s`` disarmed, fails the tour (``disarmed``).
+      ``rearm_request`` asks the caller to send ``arm`` (``rearm_sent`` records the reply), the leg starts again by steering
+      standing once armed. Each request since the last progress doubles the wait to the next, from ``rearm_retry_s`` to
+      ``rearm_retry_max_s`` (an ``arm`` taken but not seen waits that long); no number of them ends the tour: only
+      ``rearm_wait_s`` spent disarmed since the last progress does (``disarmed``). The truck stands all that time.
     - ``driven`` keeps the state's map rear-axle pose every ``driven_spacing_m`` (with its ``state_seq`` and
       ``correction_version``): what a coverage-keeping replan counts as covered so far (a prediction -- the survey is
       judged on the final graph's nodes).
@@ -631,8 +635,8 @@ class TourDriver:
                  cruise_mps=0.30, stall_s=60.0, pacing_wait_s=900.0, stale_s=10.0, enter_s=20.0, release_s=3.0,
                  cusp_release_s=None, goal_slack_m=0.3, waypoints=None, max_replans=24, max_cross_track_m=0.5,
                  steer_tolerance=0.05,
-                 steer_wait_s=20.0, steer_settle_rad=0.01, stop_wait_s=30.0, replan_stall_s=20.0, max_rearms=5,
-                 rearm_wait_s=30.0, rearm_retry_s=1.0, driven_spacing_m=0.25, lookahead_m=0.28, goal_tolerance_m=GOAL_TOLERANCE_M):
+                 steer_wait_s=20.0, steer_settle_rad=0.01, stop_wait_s=30.0, replan_stall_s=20.0,
+                 rearm_wait_s=300.0, rearm_retry_s=1.0, rearm_retry_max_s=10.0, driven_spacing_m=0.25, lookahead_m=0.28, goal_tolerance_m=GOAL_TOLERANCE_M):
         self.forward, self.reverse, self.kappa = float(forward_mps), float(reverse_mps), float(kappa)
         self.cruise, self.max_cross_track_m = min(cruise_mps, self.forward), float(max_cross_track_m)
         self.lookahead_m, self.goal_tolerance_m = float(lookahead_m), float(goal_tolerance_m)
@@ -645,8 +649,10 @@ class TourDriver:
         self.steer_settle_rad, self._last_steer = float(steer_settle_rad), None
         self.stop_wait_s, self._stop_since = float(stop_wait_s), None
         self.replan_stall_s = float(replan_stall_s)
-        self.max_rearms, self.rearms = int(max_rearms), 0
+        self.rearms, self._rearms_idle = 0, 0  # all of them; those since the last progress
+        self.disarmed_idle = 0.0  # disarmed since the last progress
         self.rearm_wait_s, self.rearm_retry_s = float(rearm_wait_s), float(rearm_retry_s)
+        self.rearm_retry_max_s = float(rearm_retry_max_s)
         self.rearm_request = False  # the caller sends ``arm`` and reports it with ``rearm_sent``
         self._disarmed_since = self._arm_asked = self._disarm_gen = None
         self._arm_acked = False
@@ -725,6 +731,7 @@ class TourDriver:
     def rearm_sent(self, now: float, reply: dict | None) -> None:
         """The caller sent ``arm`` for ``rearm_request``; ``reply`` its ack or reject (None: no reply)."""
         self.rearms += 1
+        self._rearms_idle += 1
         self.rearm_request = False
         self._arm_asked = now
         self._arm_acked = bool(reply) and reply.get("t") == "ack"
@@ -735,34 +742,43 @@ class TourDriver:
     def _event(self, now, name, **fields):
         self.events.append({"wall": now, "event": name, "progress_m": self.best, **fields})
 
-    def _disarmed(self, now: float, s: dict, speed: float):
-        """A disarmed state after departure (see the class doc): zero, the clocks stopped, ``arm`` asked for once the
-        stop is confirmed."""
+    def _rearm_due(self, now: float) -> bool:
+        """Whether ``arm`` may be asked for (again): see the class doc."""
+        if self._arm_asked is None:
+            return True
+        if self._arm_acked:
+            wait = self.rearm_retry_max_s
+        else:
+            wait = min(self.rearm_retry_s * 2.0 ** min(max(self._rearms_idle - 1, 0), 16), self.rearm_retry_max_s)
+        return now - self._arm_asked >= wait - 1e-9
+
+    def _disarmed(self, now: float, dt_wall: float, s: dict, speed: float):
+        """A disarmed state (see the class doc): zero, the clocks stopped, ``arm`` asked for once the stop is confirmed."""
         new_gen = self._disarmed_since is not None and s.get("arm_gen") is not None \
             and self._disarm_gen is not None and s.get("arm_gen") != self._disarm_gen
         if self._disarmed_since is None or new_gen:
             # a first disarm -- or a new one: an arm taken (the generation moved) and lost again before an armed state
-            # showed (Codex F1-F3 recheck P2): asked for afresh, the rearm count kept
+            # showed (Codex F1-F3 recheck P2): asked for afresh
             self._disarmed_since, self._disarm_gen = now, s.get("arm_gen")
-            self._arm_asked, self._arm_acked, self.rearm_request = None, False, False
+            self._arm_acked, self.rearm_request = False, False
+            if self._rearms_idle == 0:  # else the last request's wait goes on: an arm lost at once each time
+                self._arm_asked = None if self.departed else now  # before departure the caller's own arm is out
             self._event(now, "disarmed", stop_kind=s.get("stop_kind"), reject=s.get("last_teleop_reject"),
-                        latch=s.get("stop_latch"), speed=speed, applied=s.get("applied"))
+                        latch=s.get("stop_latch"), speed=speed, applied=s.get("applied"),
+                        **({} if self.departed else {"departed": False}))
+        else:
+            self.disarmed_idle += dt_wall
         self.stand_since = None
         self.drivable_idle = self.pacing_idle = 0.0
         if self._steer_since is not None:
             self._steer_since = now
-        if now - self._disarmed_since > self.rearm_wait_s:
-            self._event(now, "rearm_timeout", disarmed_s=now - self._disarmed_since, rearms=self.rearms)
+        if self.disarmed_idle > self.rearm_wait_s:
+            self._event(now, "rearm_timeout", disarmed_s=self.disarmed_idle, rearms=self.rearms)
             self._failed = "disarmed"
             return (0.0, 0.0), "disarmed"
         ready = (bool(s.get("stopped_confirmed")) and bool(s.get("feedback_ok", True)) and s.get("stop_latch") is None
                  and abs(speed) < 0.03)
-        asked_again = self._arm_asked is not None and not self._arm_acked and now - self._arm_asked >= self.rearm_retry_s
-        if ready and (self._arm_asked is None or asked_again):
-            if self.rearms >= self.max_rearms:
-                self._event(now, "rearm_exhausted", rearms=self.rearms)
-                self._failed = "disarmed"
-                return (0.0, 0.0), "disarmed"
+        if ready and self._rearm_due(now):
             self.rearm_request = True
         return (0.0, 0.0), None
 
@@ -776,13 +792,14 @@ class TourDriver:
             return None, None
         dt_wall, self.last_state_wall, self.last_seq = now - self.last_state_wall, now, s.get("state_seq")
         if not self.departed:
-            if s.get("mode") != "TELEOP" or not s.get("armed", True):
+            if s.get("mode") != "TELEOP":
                 if now - self.started_wall > self.enter_s:
                     self._event(now, "teleop_not_entered", mode=s.get("mode"))
                     return None, "teleop_not_entered"
                 return None, None
-            self.departed = True
-            self._event(now, "departed")
+            if s.get("armed", True):
+                self.departed = True
+                self._event(now, "departed")
         if s.get("mode") != "TELEOP":
             self._event(now, "left_teleop", mode=s.get("mode"), stop_kind=s.get("stop_kind"))
             return None, "left_teleop"
@@ -801,11 +818,11 @@ class TourDriver:
         if not s.get("armed", True) or (self._disarmed_since is not None and self._disarm_gen is not None
                                          and s.get("arm_gen") == self._disarm_gen):
             # disarmed -- or armed in a state still of the disarmed generation (no new arm taken)
-            return self._disarmed(now, s, float(speed))
+            return self._disarmed(now, dt_wall, s, float(speed))
         if self._disarmed_since is not None:
             self.arm_gen = s.get("arm_gen")
             self._event(now, "rearmed", disarmed_s=now - self._disarmed_since, rearms=self.rearms, arm_gen=self.arm_gen)
-            self._disarmed_since = self._arm_asked = self._disarm_gen = None
+            self._disarmed_since = self._disarm_gen = None  # when the last arm was asked for stays: an arm lost at once
             self._arm_acked = self.rearm_request = False
             self._leg = None  # the leg starts again by steering standing
             self.stand_since = None
@@ -915,6 +932,7 @@ class TourDriver:
         self.command = (max(-1.0, min(1.0, cmd.speed_mps / cap)), max(-1.0, min(1.0, cmd.curvature_inv_m / self.kappa)))
         if progress > self.best + 0.05:
             self.best, self.drivable_idle, self.pacing_idle = progress, 0.0, 0.0
+            self.disarmed_idle, self._rearms_idle = 0.0, 0
         else:
             if pacing:
                 self.pacing_idle += dt_wall
@@ -935,6 +953,21 @@ class TourDriver:
                             status=cmd.status, drivable_idle_s=self.drivable_idle, pacing_idle_s=self.pacing_idle)
                 return (0.0, 0.0), "stalled"
         return self.command, None
+
+
+async def arm_if_asked(p, driver) -> None:
+    """The client ``p``'s part of the driver's ``rearm_request``: ``arm`` sent and its reply told, and the generation the
+    commands carry is the state's while it is armed (an ``arm`` whose answer was lost still armed the truck)."""
+    if driver.rearm_request:
+        arm = await p.request("arm")
+        if arm is not None and arm.get("t") == "ack":
+            p.arm_gen = arm.get("arm_gen", p.arm_gen)
+        driver.rearm_sent(time.monotonic(), arm)
+    if driver.arm_gen is not None:
+        p.arm_gen, driver.arm_gen = driver.arm_gen, None
+    s = getattr(p, "state", None) or {}
+    if s.get("armed") and s.get("arm_gen") is not None and s["arm_gen"] > p.arm_gen:
+        p.arm_gen = s["arm_gen"]
 
 
 def main(argv=None) -> int:

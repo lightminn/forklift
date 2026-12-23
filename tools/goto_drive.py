@@ -1176,9 +1176,12 @@ class GotoClient:
         if not entered or entered.get("t") != "ack":
             return "teleop_refused"
         arm = await p.request("arm")
+        p.arm_gen = (arm or {}).get("arm_gen", 0)
         if not arm or arm.get("t") != "ack":
-            return "arm_refused"
-        p.arm_gen = arm.get("arm_gen", 0)
+            # no end of the goal: a refusal passes, and the first leg's driver arms again (docs/validation/
+            # 2026-12-23-keep-going-audit.md item 4)
+            self.report["goto"]["warnings"].append({"warning": "arm_refused", "t": time.time(),
+                                                    "reason": (arm or {}).get("reason")})
         return None
 
     def in_control(self, s):
@@ -1186,7 +1189,7 @@ class GotoClient:
 
     async def drive(self, goal: dict, snap: dict):
         import numpy as np
-        from survey_tour import TourDriver
+        from survey_tour import TourDriver, arm_if_asked
 
         from forklift_core.planning.geometry import Pose2D
         from forklift_core.planning.hybrid_astar import plan_hybrid_astar
@@ -1353,13 +1356,7 @@ class GotoClient:
                 if self.belief.path_m - self._accepted_path() + v * v / 0.6 + 0.02 >= LOST_M:
                     leg_end = "look"  # stand and look before the loss budget runs out (PR-A, Codex A r3)
                     break
-                if driver.rearm_request:
-                    arm = await p.request("arm")
-                    if arm is not None and arm.get("t") == "ack":
-                        p.arm_gen = arm.get("arm_gen", p.arm_gen)
-                    driver.rearm_sent(time.monotonic(), arm)
-                if driver.arm_gen is not None:
-                    p.arm_gen, driver.arm_gen = driver.arm_gen, None
+                await arm_if_asked(p, driver)
                 if new is not None:
                     sent = new  # what the driver last decided: a disarm's zero stays zero until it decides again
                     # (Codex BC r2 P1-4 -- its own command keeps the pre-disarm one)
@@ -1428,6 +1425,9 @@ class GotoClient:
                 break
             if leg_end == "left_teleop":  # a STOP or a lost lease before any fail count (Codex E r4 P2-4)
                 end, reason = "stopped", leg_end
+                break
+            if leg_end == "disarmed":  # armed again and again for the driver's whole limit: no other leg changes that
+                end, reason = "failed", leg_end
                 break
             if fails >= LEG_FAILS_MAX or goal_stands >= GOAL_STANDS_MAX or blocked_legs >= BLOCKED_LEGS_MAX:
                 end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end, way is not None)
