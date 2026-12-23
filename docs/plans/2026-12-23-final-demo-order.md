@@ -60,6 +60,8 @@ ws1, `deploy/slurm/mock_demo.sbatch`, one run each. The room and the places are 
 | `b14bf9ccb_mockoff` | demo/fast, pallet 15 cm and 10° off its mark | 178 s | 42 s | stopped at the lift | forks 29 cm in; the same |
 | `18c2891c1_lift1` | demo/fast (3d751cc56) | 226 s | 44 s | 336 s | whole: put down 7.8 cm, 0.3° off; home 2.9 cm, 1.0° off; forks' least gap 3.9 cm |
 | `18c2891c1_off3` | the same, pallet 15 cm and 10° off its mark | 196 s | 49 s | 241 s | whole: put down 9.0 cm, 0.3° off; home 2.8 cm, 0.9° off; forks' least gap 2.2 cm |
+| `dd9126101_new4` | demo/fast (b5f953710, the truck's) | 266 s | 51 s | 152 s | whole: put down 6.4 cm, 0.9° off; home 3.1 cm, 0.4° off; forks' least gap 3.7 cm |
+| `d617c4f84_day3` | feat/demo-day | 263 s | 51 s | stopped after 694 s | eight line-ups, each short of the 10 mm beside the blades; `both_still` after `next`; the job's time ran out |
 
 The 903 s survey: the explorer looks every metre and then plans to the same goal afresh; a 4.4 m way on and an 8.7 m way back came by turns, and it went to and fro over one metre for 7 minutes. Keeping the rest of the cut leg when the new way is longer is not in: as tried, it broke three tests of `test_standing_match.py`.
 
