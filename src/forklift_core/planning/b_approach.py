@@ -513,9 +513,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
 def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, clearance_m, occupancy, others, truck_parts,
                      note, done):
-    """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back). The end it moves away from is
-    judged by the truck's own outline: straight on, that end only leaves what lies behind it (the clearance there kept a
-    truck with something 0.12 m behind it from going forward)."""
+    """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back). Straight ahead the tail only
+    passes where the body stood, so the way is judged from the rear axle on: the grown marks of something 0.12 m behind
+    the tail reached into it and kept the truck from going forward. Straight back the front keeps no clearance."""
     from forklift_core.planning import other_pallets as op
 
     if not math.isfinite(d) or d == 0.0:
@@ -523,8 +523,9 @@ def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, cl
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
         scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
     goal = Pose2D(start.x_m + d * math.cos(start.yaw_rad), start.y_m + d * math.sin(start.yaw_rad), start.yaw_rad)
-    fp, end = geo.unloaded_footprint, "rear_m" if d > 0 else "front_m"
-    fp = replace(fp, **{end: max(0.0, getattr(fp, end) - clearance_m)})  # grown again by the check's margin
+    fp = geo.unloaded_footprint
+    # (the check grows the shape by its margin again)
+    fp = replace(fp, rear_m=0.0) if d > 0 else replace(fp, front_m=max(0.0, fp.front_m - clearance_m))
     path = note("relook_straight", _straight_plan(start, goal, 1 if d > 0 else -1, props + [pallet], fp, bounds,
                                                   clearance_m, occupancy))
     if not path.success:
