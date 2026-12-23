@@ -10,7 +10,6 @@ import json
 import math
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -378,13 +377,21 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
 @pytest.mark.slow
 def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goes_on(run, tmp_path):  # noqa: F811
     """The map alone cannot say which way round the truck stands. With the wheels' place known the round says so itself
-    (``goto_drive.keep_place``); here the board is silent for 0.2 s once the pallet is up, so the wheels begin a new count and
-    no longer say where the truck is: nothing drives until a person has picked the place."""
+    (``goto_drive.keep_place``); here one reading of a wheel's encoder is bad once the pallet is up, so the wheels' place begins
+    anew and no longer says where the truck is: nothing drives until a person has picked it."""
     picked, rigs = [], []
 
     def kept_run(*args, **kw):
         rigs.append(run(*args, **kw))
         return rigs[-1]
+
+    def one_bad_reading(place):
+        taken = place.update
+
+        def update(**state):
+            place.update = taken
+            taken(**{**state, "both_ok": False})
+        place.update = update
 
     def then(k):
         async def go():
@@ -397,12 +404,7 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
                 if "lift" not in stages(k):
                     continue
                 if up is None:
-                    board = rigs[-1].model.proc
-                    board.send_signal(signal.SIGSTOP)
-                    try:
-                        await asyncio.sleep(0.2)
-                    finally:
-                        board.send_signal(signal.SIGCONT)
+                    one_bad_reading(rigs[-1].b.scan_permit.wheel_pose)
                     up = (time.monotonic(), k.truth.now())
                 if not at or (g.get("lease") or {}).get("holder") is not None:
                     continue
