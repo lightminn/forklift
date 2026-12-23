@@ -320,12 +320,16 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
   const dm = sv.drive_map ?? {};
   const drive = { disabled: held !== null || !dm.ready,
                   title: held ?? (dm.ready ? "" : "이동 지도가 아직 없음 · 조사 뒤 지도를 만드세요") };
+  // a failed build's folder built again. The hub turns a running mode off for it, as for [지도 만들기]: the label says so
+  const surveying = st.mode === "teleop" && st.child != null && st.teleop_variant?.kind === "survey";
+  const again = () => ({ label: st.child != null ? "모드를 끄고 다시 만들기" : "다시 만들기", disabled: held !== null || surveying, folder: b.folder,
+                         title: held ?? (surveying ? "조사 중에는 만들 수 없음 · 조사를 끝낸 뒤 누르세요" : "") });
   let build = null;
   if (running) {
     const s = Number.isFinite(b.started) ? Math.max(0, Math.round(nowS - b.started)) : null;
     const last = Array.isArray(b.tail) && b.tail.length ? ` · ${b.tail[b.tail.length - 1]}` : "";
     build = { tone: "wait", line: `지도 만드는 중 (${b.folder})${s === null ? "" : ` · ${s} s`}${last}`, warnings: [],
-              go: null };
+              go: null, again: null };
   } else if (b && b.state) {
     const r = b.result ?? {};
     const warnings = (r.warnings ?? []).map((w) => WARN_KO[w.what] ?? String(w.what));
@@ -333,11 +337,13 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
       build = { tone: "ok", line: `지도 완성 (${b.folder})${warnings.length ? " · 경고가 있습니다" : ""}`, warnings,
                 // the request names the build shown: the hub refuses another (Codex E r2 P2-8)
                 go: { label: "이 지도로 이동 모드", disabled: held !== null,
-                      build: { folder: r.folder, build: r.build, report_sha256: r.report_sha256 } } };
+                      build: { folder: r.folder, build: r.build, report_sha256: r.report_sha256 } },
+                again: null }; // a map to drive on: another build that fails would take its card
     } else {
       const first = (r.refusals ?? [])[0] ?? { what: b.reason ?? "no_report", fix: "rebuild" };
-      build = { tone: "bad", line: `지도를 만들지 못함 · ${first.what} · ${FIX_KO[first.fix] ?? first.fix ?? ""}`,
-                warnings, go: null };
+      build = { tone: "bad", line: `지도를 만들지 못함 (${b.folder}) · ${first.what}${ // building again is the button beside it
+        first.fix && first.fix !== "rebuild" ? ` · ${FIX_KO[first.fix] ?? first.fix}` : ""}`,
+                warnings, go: null, again: again() };
     }
   }
   return { site, survey, drive, build, nameOk: (name) => NAME_RE.test(String(name ?? "")) };
