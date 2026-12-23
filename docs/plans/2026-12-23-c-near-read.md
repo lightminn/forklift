@@ -34,11 +34,13 @@ One move, forward, to the lens at 0.68 m from the face; as far as the rules allo
 - The outline it keeps off: B's range rectangle, unless this stand's own look saw the pallet (a `c_result`, whatever its
   votes), then that reading's outline with its registration's own error, and at least 0.10 m and 5 deg of it: with few
   votes the spread says little, and a reading 0.10 m too far still leaves every stop off the pallet at 0.68 m (the tips
-  0.31 m before the face). Kept in odom, made anew by every look, put in the map by the correction of now.
+  0.31 m before the face). Another pallet seen too: B's rectangle, for which of them is the pallet is not known. Kept in odom, made anew by every
+  look, put in the map by the correction of now wherever it is asked (the plan, the adoption, every send), as the truck is.
+- Nothing at the blades' height in the forks' way there, by this very look's frames (`blade_way`), read or not.
 - Nothing seen: B's rectangle (0.27 m before the face). From B's stand on the truck (the lens at about 0.93 m) one move
   then reaches about 0.81 m, still past what was sure; what that look sees carries the second move.
 - The tips no nearer the face than 0.10 m, and the outline than the stop error and the fork margin, as B's end.
-- Less than 0.03 m to gain: the lens is at its place already: the old 0.10 m back, once. The way ahead is not free: the
+- Less than 0.03 m to gain: the lens is at its place already: the old 0.10 m back, once, if the same checks let it. The way ahead is not free: the
   person, with the reason.
 - At most two moves, the 5 s, the authority, STOP and the lease as before.
 
@@ -56,7 +58,7 @@ Two questions that were one: where the pallet is, and whether its openings are f
 |---|---|
 | place unsure, openings not seen or seen blocked: warn, record, go near, look again (`look_for`) | place unsure: read, with `unsure: place` and today's warnings; the person registers |
 | | not seen: read, with `unsure: openings`; the look before the insert (`blade_way`) still asks |
-| | seen blocked: the person, `opening_blocked` |
+| | seen blocked: the person at once, `opening_blocked`; another look from the same place may not see it again |
 
 ## 5. Straight in when lined up (PR 2)
 
@@ -90,3 +92,7 @@ Codex, design round 1 (2026-12-23): P1 4, P2 4, all taken in.
 | the vote changed with the option off | 4: `openings_apart` |
 | the target put on the truck's axis must not move the registered pallet | 5 (PR 2) |
 | 11 deg cannot be done in one hold | 6: with the relocalization and the C again |
+
+Codex, PR 1 round 1 (2026-12-23): P1 4, P2 2, all taken in: another pallet seen keeps B's rectangle; the look's own low
+returns are in the way; a candidate the register refuses moves nothing; the outline follows the correction of now; seen
+blocked with no way nearer ends at once; the step back is checked before it is planned.
