@@ -672,6 +672,8 @@ def test_looks_refused(run, tmp_path, eye):  # noqa: F811
     a, cam, job = go(run, tmp_path, until="in", friction=STIFF, **eye)
     judge(a, cam, job, "in")
     shifts = [m["what"][1] for m in job.rows() if m["e"] == "do" and m["what"][0] == "shift"]
+    if "near_refused" in eye:  # first straight on from the rough look, to where the near ones are then refused
+        assert 0.05 < shifts.pop(0) <= 0.45
     assert shifts and (shifts[0] == 0.3 if "refuse" in eye else 0.0 < shifts[0] <= 0.10), shifts
 
 
