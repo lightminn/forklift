@@ -90,7 +90,9 @@ CANCEL_SEND_S = 1.0  # a cancel decided -> its frame out whole
 VOID_WAIT_S = 5.0  # a cancel sent -> the bridge's void (stop, reap, graph)
 REPLY_WAIT_S = 1.0  # a scan to a localized instance -> its reply; the autonomy run gives its own (real_run.RUN_REPLY_WAIT_S)
 WRITE_WAIT_S = 1.0  # any frame, from its first write to its last byte
-LATE_S = 0.25  # a reply's receipt at most this after its first beam's earliest instant (design 6.1, 4)
+# a reply's receipt at most this after its first beam's earliest instant (design 6.1, 4). The Jetson's own answers took
+# up to 0.32 s beside the obstacle map, 18 % of them over the 0.25 before (2026-12-23, docs/design/2026-11-25-real-sources-pr7.md 4)
+LATE_S = 0.30
 REQUEST_S = 3.0  # a forced request's life from its acceptance (the confirmation's limit)
 ODOM_RETRY_NS = 20_000_000  # one tick: a scan whose odometry is not in yet is tried once more after this
 SEED_STILL_M = 0.01  # a seed's snapshot -> any odometry pose since beyond this is a move (provisional)
