@@ -36,6 +36,10 @@ int main(void)
        tests/unit/plant/test_real_vehicle.py), above the command limit; the gap keeps it unfolded. */
     CHECK(c->enc_jump_rad_s == FW_ENC_JUMP_RAD_S && c->enc_phys_max_rad_s == FW_ENC_JUMP_RAD_S);
     CHECK(c->enc_jump_rad_s > FW_MAX_WHEEL_RAD_S);
+    /* a DEGRADE arming by hand reaches the full duty; the closed loop keeps the vehicle's limit */
+    CHECK(c->max_wheel_rad_s == FW_MAX_WHEEL_RAD_S);
+    CHECK(fabsf(c->open_loop_wheel_rad_s * c->wheel_pi.kff - 1.0f) < 1e-6f);
+    CHECK(c->open_loop_wheel_rad_s < c->enc_jump_rad_s);
     CHECK(c->enc_gap_max_us == FW_ENC_GAP_MAX_US && c->enc_gap_max_us >= 2u * c->period_us);
     /* lift multi-turn plan 2.1/2.7: the counter's bounds are vehicle.yaml lift's, inside half a turn less the zero
        band in one gap (step bound and the motor's top speed), the late bound its own 3 ms; STATE's short id */
