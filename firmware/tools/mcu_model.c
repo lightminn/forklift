@@ -901,6 +901,18 @@ int main(int argc, char **argv)
         cfg.steer_pi = (pi_config){.kp = 8.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
         cfg.steer_rate_max = 3.0f;
     }
+    const char *steer_drive = arg_str(argc, argv, "--steer-drive"); /* another image's: 5:0.5 before 2026-12-23 */
+    if (steer_drive) {
+        double kp = 0.0, rate = 0.0;
+        int n = -1;
+        if (sscanf(steer_drive, "%lf:%lf%n", &kp, &rate, &n) != 2 || n <= 0 || steer_drive[n] != '\0' ||
+            !(kp > 0.0 && kp <= 20.0) || !(rate > 0.0 && rate <= 10.0)) {
+            fprintf(stderr, "--steer-drive KP:RATE: 0 < KP <= 20 per rad, 0 < RATE <= 10 rad/s\n");
+            return 2;
+        }
+        cfg.steer_pi = (pi_config){.kp = (float)kp, .out_max = 1.0f};
+        cfg.steer_rate_max = (float)rate;
+    }
     const char *wheel_friction = arg_str(argc, argv, "--wheel-friction");
     double wfric[4] = {0.0, 0.0, 0.03, PLANT_WHEEL_STANDS_RAD_S};
     if (wheel_friction) {

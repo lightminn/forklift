@@ -324,14 +324,15 @@ GOTO_YAW_BIN_RAD = math.radians(5.0)  # plan D3 after PR-A: 10 deg bins found no
 
 def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: float = 0.10,
                  max_expansions: int = 20000) -> tuple[PlannerConfig, float]:
-    """The planner the goto client plans with and the tracker's curvature limit (plan D3/D6): the curvature the
+    """The planner the goto client plans with and the tracker's curvature limit: the plan takes the curvature the
     steering table surely reaches at +-``q_max_rad`` (``steer_link.reach_curvature``: the weaker side less the table's
-    uncertainty) is the tracker's; the plan takes PLAN_SHARE of it, on 5 deg heading bins."""
-    from forklift_core.plant.steer_link import reach_curvature  # noqa: PLC0415
-    from forklift_core.survey.link_drive import PLAN_SHARE  # noqa: PLC0415
+    uncertainty), on 5 deg heading bins; the tracker all the table gives there. Truck 2026-12-23: planned at 0.25 1/m the
+    loaded 45 deg way took two gear changes, and with the tracker held at 0.30 (the motor at 24 of its 30 deg) it
+    drifted 6.6 cm out of the last arc; at the motor's 23.5 deg the wheels turned 0.29-0.32, the table's 0.29."""
+    from forklift_core.plant.steer_link import full_curvature, reach_curvature  # noqa: PLC0415
 
-    track_k = reach_curvature(link, float(q_max_rad), float(wheelbase_m))
-    cfg = PlannerConfig(curvature_limit_inv_m=PLAN_SHARE * track_k, clearance_m=float(clearance_m),
+    track_k = full_curvature(link, float(q_max_rad), float(wheelbase_m))
+    cfg = PlannerConfig(curvature_limit_inv_m=reach_curvature(link, float(q_max_rad), float(wheelbase_m)), clearance_m=float(clearance_m),
                         max_expansions=int(max_expansions), primitive_length_m=0.5,
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
                         yaw_resolution_rad=GOTO_YAW_BIN_RAD)
@@ -371,11 +372,22 @@ def fits_at(res) -> tuple | None:
     return None
 
 
+def share_of(res) -> float:
+    """How much of the look lies on the map's walls at a match."""
+    return float(res.stats.get("inlier_fraction", 1.0))
+
+
+def as_good(res, best) -> bool:
+    """Whether ``res`` fits about as well as ``best``: only such a place is the operator's to tell from it (demonstration
+    mock 2026-12-23: the start taken as surveyed, 0.70 of the look on the walls against 1.00, had them asked)."""
+    return share_of(res) >= SHOWN_AS_GOOD * share_of(best)
+
+
 def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True, barred=None) -> Localized:
     """Plan D8: the standing scans matched from each seed pose in turn (the survey's end node, then its start moved to
     the rear axle); the first accepted is committed and named, and the others are tried too: one that fits somewhere
     else (``fits_at``) is a rival (Codex impl r2 P1-1: two alike places both held, and the first was taken for the
-    truth). None held:
+    truth) -- one refused there only when it fits about as well (``as_good``). None held:
     nothing committed -- the operator places the truck on the map (or moves it to the start) and it is tried again.
     ``commit`` False: the caller commits once it checked the truck stood still meanwhile (Codex BC r2 P1-8).
     ``barred(rear)``: a place the operator said the truck is not at; tried, never held nor a rival."""
@@ -389,11 +401,11 @@ def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True, bar
         if held is None and res.status == "accepted":
             held = (name, res)
         else:
-            fits.append(at)
+            fits.append((at, res))
     if held is None:
         return Localized(None, None, tried)
-    for at in fits:
-        if not any(same_place(at, p) for p in [held[1].rear, *rivals]):
+    for at, res in fits:
+        if (res.status == "accepted" or as_good(res, held[1])) and not any(same_place(at, p) for p in [held[1].rear, *rivals]):
             rivals.append(at)
     if commit:
         matcher.commit(held[1])

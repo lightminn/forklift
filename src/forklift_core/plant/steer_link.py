@@ -76,6 +76,12 @@ def reach_curvature(link: SteerLink, q_max: float, wheelbase_m: float) -> float:
     return max(0.0, math.tan(wheel) / wheelbase_m)
 
 
+def full_curvature(link: SteerLink, q_max: float, wheelbase_m: float) -> float:
+    """The curvature the table gives at a motor command of +-``q_max``, on the weaker side: what the steering can be
+    asked for when the truck drifts off its path (``reach_curvature`` is what a path may count on)."""
+    return max(0.0, math.tan(min(link.branch(0, q_max), -link.branch(1, -q_max))) / wheelbase_m)
+
+
 def middle(link: SteerLink, q: float) -> float:
     """The middle of the band at q: the wheel when the side it rests on is not known."""
     return 0.5 * (link.branch(0, q) + link.branch(1, q))

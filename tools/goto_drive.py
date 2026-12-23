@@ -40,7 +40,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from forklift_core.plant.steer_push import SteerPush  # noqa: E402
 from forklift_core.survey.link_drive import (  # noqa: E402
-    SteerSettle, applied_through, motor_command, rolling, turn_cap_mps)
+    GOTO_CURVATURE_OFF_INV_M, GOTO_SETTLE_RAD, SteerSettle, applied_through, motor_command, rolling, turn_cap_mps)
 from forklift_core.survey.live_fix import FAR, MISSES  # noqa: E402
 
 TOKEN_ENV = "FORKLIFT_GOTO_TOKEN"
@@ -55,6 +55,7 @@ LOOK_RANGE_M = 14.0  # a wide room's walls: at 8 m the looks of 2026-12-22 were 
 LOOK_AGREE_M = 0.06  # the matcher's near starts agree this well (lead 2026-12-22; at 14 m 3 cm apart was refused)
 FREE_SAVES_M, FREE_BUDGET_S = 0.5, 2.0  # a way without the heading asked is told when this much shorter
 CUSP_RELEASE_S = 1.0  # standing at a gear change its tracker would not take: the next leg begins (goto_2355: 3.3 s)
+GOAL_TOLERANCE_M = 0.03  # a leg drives on until this near its end (at 0.10 the truck stood 4-9 cm short, 2026-12-23)
 LOOK_TRIES = 3  # looks from one stand before it counts as refused
 # with no goal, a match this often: while the operator drives, and while the truck stands (it may be carried)
 HAND_MOVING_S, HAND_STANDING_S = 1.0, 2.0
@@ -62,6 +63,10 @@ DOUBT_S = 5.0  # between the looks for a truck that may not be where it is drawn
 # rolled this far since its last standing look by anyone but a goal (the operator's hands, the pallet round's program,
 # whoever holds the lease), the truck is looked for again where it next stands: the next goal plans from a place seen
 ROLLED_M = 1.0
+HAND_M = 0.05  # wheel path with the truck disarmed that says somebody pushed it: more than a stop's last roll
+# the place the wheels carried is kept without an accepted match when this much of the look lies on the walls there: the
+# truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22)
+KEPT_SHARE = 0.8
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
 GOAL_STANDS_MAX = 3  # this many stands at the goal that the look then puts outside the promise -- give it back too
 
@@ -226,6 +231,7 @@ class Belief:
         self.corr = None  # map <- wheel odometry
         self.restarts = None
         self.path_m = 0.0
+        self.armed_m = self.hand_m = 0.0  # of it since the last settled place: with the drive armed, and without
         self._last = None  # (restarts, driven_m)
         self.last = None  # the last belief pose given (the seed after an encoder restart)
 
@@ -234,7 +240,12 @@ class Belief:
         if w is None:
             return
         if self._last is not None and self._last[0] == w[3]:
-            self.path_m += max(0.0, w[4] - self._last[1])
+            step = max(0.0, w[4] - self._last[1])
+            self.path_m += step
+            if s.get("armed") is True:
+                self.armed_m += step
+            else:
+                self.hand_m += step
         elif self._last is None:
             # first seen: the path the encoders already drove since their start counts too -- a truck nudged by hand
             # before the first look is still within the start seed's budget (HIL, DEGRADE's first wheel turn)
@@ -368,6 +379,9 @@ class GotoClient:
         self.disputed = False  # the last look was accepted away from the place they showed
         self.not_here: list = []  # map moves from the truck's place (``ruled_out``) to each one the operator ruled out
         self.matcher = None
+        self.drove_path = None  # the wheels' path where the last settled look found the truck driven to (``drove_here``)
+        self.at_belief = None  # the last whole-map look's match at the belief
+        self.kept_path = 0.0  # the wheels' path at the last look that kept the place (``keep_place``)
         self.refused_row = 0
         self.localized = False
         # the motor angle last wanted (plan D3: settled when the measured one is there); what is sent goes past it by
@@ -540,6 +554,8 @@ class GotoClient:
         (kept as moves of the map: two places alike stay as far apart wherever the truck stands), except nearer the
         place shown last."""
         self.place_id, pose = place["place_id"], tuple(float(v) for v in place["pose"])
+        self.belief.armed_m = self.belief.hand_m = 0.0
+        self.drove_path = None
         rec = {"wall": time.monotonic(), **place, "wheel": wheel_of(s)}
         self.report["goto"].setdefault("places", []).append(rec)
         self.snapped.clear()  # planned from another place
@@ -593,7 +609,7 @@ class GotoClient:
         r = looks[-1] if looks else None
         return None if r is None else {"status": r["status"], "reason": r.get("reason"), "place_id": r.get("place_id"),
                                        "held_shown": bool(r.get("held_shown")), "moved_m": r.get("shown_moved_m"),
-                                       "corrected_m": self.corrected_m()}
+                                       "corrected_m": self.corrected_m(), "kept": r.get("kept")}
 
     def corrected_m(self) -> float | None:
         """How far the last look found the truck from where it was drawn, for the page: said until the next goal's."""
@@ -708,14 +724,35 @@ class GotoClient:
             again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
             others = others + ([tuple(q) for q in at_] if again is None else
                                [q for q in map(self.G.fits_at, again) if q is not None])
+        drove = self.drove_here(path)
+        kept, others = self.keep_place(m, res, others, wheels, path, rec, drove)
         rec["match_s"] = round(time.monotonic() - matching, 2)  # the matching alone: the truck stands through it
         moved = wheel_of(self.state())
         w = wheel_of(at)
-        if res is not None and res.status == "accepted" and stood_still(w, moved):
+        if kept is not None and stood_still(w, moved):
+            # where the scans fit about the wheels' place, not the encoders' own guess (Codex P2: an arrival said 0.17 m
+            # off). No new reference: the path since the last accepted look goes on counting for the permit
+            since = self.belief.fix_driven
+            place = self.G.fits_at(kept)
+            self.belief.set(place, at)
+            self.belief.fix_driven = since
+            self.belief.pose(at)
+            self.doubt, self.refused_row, self.kept_path = None, 0, path
+            rec.pop("corrected_m", None)  # the map's other place, not taken
+            rec.update(status="accepted", pose=[round(v, 4) for v in place], also_at=[], **kept.stats)
+            self.last_fix = {"look_id": rec["look_id"], "status": "accepted",
+                             "corr": [float(v) for v in self.belief.corr], "restarts": self.belief.restarts,
+                             "driven_m": float(self.belief.fix_driven),
+                             "stamp_s": (at.get("odom_wheel") or {}).get("stamp_s"), "ambiguous": False,
+                             "stats": {k: v for k, v in kept.stats.items()
+                                       if isinstance(v, (int, float)) and math.isfinite(v)}}
+        elif kept is None and res is not None and res.status == "accepted" and stood_still(w, moved):
             self.doubt = None
             m.commit(res)  # only a look whose truck stood still is the matcher's new reference (Codex BC r1/r2)
             self.belief.set(res.rear, at)
             self.stood_at = (self.belief.corr, self.belief.restarts)
+            self.belief.armed_m = self.belief.hand_m = 0.0
+            self.drove_path = path if drove else None
             self.localized, self.refused_row = True, 0
             self.disputed = self.shown is not None and not rec.get("held_shown")
             if self.shown is not None:
@@ -745,11 +782,56 @@ class GotoClient:
                                        if isinstance(v, (int, float)) and math.isfinite(v)}}
         else:
             self.refused_row += 1
+            rec.pop("kept", None)
             rec.update(status="refused",
-                       reason="moved" if res is not None and res.status == "accepted"  # the truck, during the match
+                       reason="moved" if kept is not None or res is not None and res.status == "accepted"  # the truck, during the match
                        else rec.get("reason") or (None if res is None else res.reason))  # the shown place's first
         self.report["goto"]["looks"].append(rec)
         return rec["status"]
+
+    def drove_here(self, path: float) -> bool:
+        """Whether the console drove the truck to where it stands from the last settled place, nobody pushing it; so too
+        for another look from the same stand (Codex P1: the goal's own first look asked again)."""
+        b = self.belief
+        return (b.armed_m > 0.0 and b.hand_m <= HAND_M) or (self.drove_path is not None and path - self.drove_path <= HAND_M)
+
+    def keep_place(self, m, res, others: list, wheels, path: float, rec: dict, drove: bool) -> tuple:
+        """``(kept, others)`` (lead 2026-12-23): the wheels' place speaks where the scans alone leave the truck standing
+        (demonstration mock 2026-12-23, the pallet lifted and nobody at the page: 2 rounds of 5 ended there).
+
+        - ``others`` without the places the encoders cannot have come to, when the look holds where they say, or
+          ``kept`` when it holds only at such a place, clearly better or not at all: with the drive armed for the way
+          since the last settled look, not pushed by hand, and one place known before it. The first look of a session,
+          and the one after the operator's word, ask as ever.
+        - ``kept``: no match was accepted, and at the belief one was refused for too little in view alone
+          (``degenerate``) with KEPT_SHARE of the look on the walls. Not past the matcher's own ``lost_m`` (10 m)
+          without an accepted one.
+
+        Said in ``rec["kept"]`` and the report's warnings. A rival nearer than the encoders' bound is asked for still."""
+        believed = rec.get("believed")
+        if wheels is None or believed is None or not self.localized or self.shown is not None or self.rivals:
+            return None, others
+        held = res is not None and res.status == "accepted"
+
+        def warn(why, **f):
+            rec["kept"] = why
+            self.report["goto"]["warnings"].append({"warning": "place_kept", "why": why, "t": time.time(),
+                                                    "look_id": rec["look_id"], **f})
+
+        if held and not beyond_bound(m, res.rear, wheels, path):
+            far = [q for q in others if beyond_bound(m, q, wheels, path)] if drove else []
+            if far:
+                warn("others_too_far", others=[[round(float(v), 3) for v in q] for q in far])
+                others = [q for q in others if q not in far]
+            return None, others
+        near = self.at_belief if "map" in rec else None  # the whole map was asked first
+        if (near is None or near.status != "refused" or near.reason != "degenerate" or m.lost(path)
+                or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, self.G.fits_at(near), wheels, path)):
+            return None, others
+        if held and not (drove and self.G.as_good(near, res)):
+            return None, others
+        warn("too_little_in_view", share=self.G.share_of(near))
+        return near, []
 
     def shown_pose(self, s) -> tuple:
         """The place the operator showed, carried by the encoders since the press."""
@@ -772,6 +854,7 @@ class GotoClient:
         if got is None:
             return None
         got, status = got
+        self.at_belief = next((r for n, r in got.tried if n == "scan"), None)
         rec.update(map=status, map_s=round(time.monotonic() - t0, 2), map_tried=[
             [n, r.status, r.reason, r.stats.get("inlier_fraction"), [round(float(v), 3) for v in r.rear]]
             for n, r in got.tried])
@@ -988,7 +1071,8 @@ class GotoClient:
                     self.start_live()
                 else:
                     self.by_hand(s)
-                rolled = self.belief.path_m - self.matcher.driven_at_accept  # the last standing look's path
+                # the last standing look's path
+                rolled = self.belief.path_m - max(self.matcher.driven_at_accept, self.kept_path)
                 if ((self.doubt is not None or rolled >= ROLLED_M) and not g.get("goal")
                         and self.standing(s) and time.monotonic() >= next_doubt):
                     self.live_stood(await self.look("moved", everywhere=True))
@@ -1053,7 +1137,7 @@ class GotoClient:
         """The state the tour driver reads: the pose is the belief (map frame); the applied curvature is the wheel's
         estimate (what the steering settles on), not the motor's (plan D3)."""
         pose = self.belief.pose(s)
-        out = {**s, "applied": applied_through(self.steer, self.push, self.q_sent, s)}
+        out = {**s, "applied": applied_through(self.steer, self.push, self.q_sent, s, GOTO_SETTLE_RAD[0])}
         if pose is not None:
             out["pose"] = {**(s.get("pose") or {}), "x_m": pose[0], "y_m": pose[1], "yaw_rad": pose[2]}
         else:
@@ -1092,9 +1176,12 @@ class GotoClient:
         if not entered or entered.get("t") != "ack":
             return "teleop_refused"
         arm = await p.request("arm")
+        p.arm_gen = (arm or {}).get("arm_gen", 0)
         if not arm or arm.get("t") != "ack":
-            return "arm_refused"
-        p.arm_gen = arm.get("arm_gen", 0)
+            # no end of the goal: a refusal passes, and the first leg's driver arms again (docs/validation/
+            # 2026-12-23-keep-going-audit.md item 4)
+            self.report["goto"]["warnings"].append({"warning": "arm_refused", "t": time.time(),
+                                                    "reason": (arm or {}).get("reason")})
         return None
 
     def in_control(self, s):
@@ -1102,7 +1189,7 @@ class GotoClient:
 
     async def drive(self, goal: dict, snap: dict):
         import numpy as np
-        from survey_tour import TourDriver
+        from survey_tour import TourDriver, arm_if_asked
 
         from forklift_core.planning.geometry import Pose2D
         from forklift_core.planning.hybrid_astar import plan_hybrid_astar
@@ -1184,14 +1271,15 @@ class GotoClient:
                                 cusp_release_s=CUSP_RELEASE_S,
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
                                 cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None,
-                                lookahead_m=LOOKAHEAD_M)
+                                lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
+                                steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf)
             driver.start(time.monotonic())
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
             restarts0 = self.belief.restarts
             seq_seen, seq_at = None, time.monotonic()
             seq_was = seq_at
             held, passing = None, self.G.GoalPass(target, has_heading)
-            self.q_sent, sent, settle = None, None, SteerSettle()  # this leg's steering settles on its own target
+            self.q_sent, sent, settle = None, None, SteerSettle(*GOTO_SETTLE_RAD)  # this leg's steering settles on its own target
             self.push, self.going, short = SteerPush(), False, False
             waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
@@ -1268,13 +1356,7 @@ class GotoClient:
                 if self.belief.path_m - self._accepted_path() + v * v / 0.6 + 0.02 >= LOST_M:
                     leg_end = "look"  # stand and look before the loss budget runs out (PR-A, Codex A r3)
                     break
-                if driver.rearm_request:
-                    arm = await p.request("arm")
-                    if arm is not None and arm.get("t") == "ack":
-                        p.arm_gen = arm.get("arm_gen", p.arm_gen)
-                    driver.rearm_sent(time.monotonic(), arm)
-                if driver.arm_gen is not None:
-                    p.arm_gen, driver.arm_gen = driver.arm_gen, None
+                await arm_if_asked(p, driver)
                 if new is not None:
                     sent = new  # what the driver last decided: a disarm's zero stays zero until it decides again
                     # (Codex BC r2 P1-4 -- its own command keeps the pre-disarm one)
@@ -1344,6 +1426,9 @@ class GotoClient:
             if leg_end == "left_teleop":  # a STOP or a lost lease before any fail count (Codex E r4 P2-4)
                 end, reason = "stopped", leg_end
                 break
+            if leg_end == "disarmed":  # armed again and again for the driver's whole limit: no other leg changes that
+                end, reason = "failed", leg_end
+                break
             if fails >= LEG_FAILS_MAX or goal_stands >= GOAL_STANDS_MAX or blocked_legs >= BLOCKED_LEGS_MAX:
                 end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end, way is not None)
                 break
@@ -1375,7 +1460,7 @@ class GotoClient:
 
     def _accepted_path(self):
         m = self.matcher
-        return 0.0 if m is None else max(float(m.driven_at_accept), self.live_path)
+        return 0.0 if m is None else max(float(m.driven_at_accept), self.live_path, self.kept_path)
 
     async def hold_standing(self, limit_s):
         stop_by = time.monotonic() + limit_s
