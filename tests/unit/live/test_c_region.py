@@ -652,3 +652,11 @@ def test_the_approach_keeps_off_a_face_nearer_than_it_was_read(lens_m, short_m):
 def test_a_wide_along_spread_already_holds_the_nearer_face():
     rect = (0.0, 0.0, 0.4, 0.5, 0.0)
     assert cr.approach_rect(rect, 1.0, 0.05) == rect
+
+
+def test_the_lens_to_face_distance_is_the_lens_s_own_for_a_turned_pallet():
+    """Codex PR 1109 round 1: the axle's distance less the camera's place on it is short of a turned face."""
+    face = (2.009, 0.0, math.radians(9.0))
+    assert cr.lens_to_face_m((0.0, 0.0, 0.0), (0.959, 0.0), face) == pytest.approx(1.05 * math.cos(face[2]), abs=1e-9)
+    assert cr.lens_to_face_m((0.0, 0.0, 0.0), (0.959, 0.1), face) == pytest.approx(
+        1.05 * math.cos(face[2]) - 0.1 * math.sin(face[2]), abs=1e-9)

@@ -2683,6 +2683,9 @@ class RealLoop:
         why = rec_.registration_why(self._rec_view(at), token=False, stop=base is None)
         if why is not None:
             return f"rec_write:{why}"
+        why = self._c_face_nearer(fz) if fz.kind == "C" and fz.c is not None and base is None else None
+        if why is not None:
+            return why
         now_ = int(self.clock())
         if not rec_.token_ok(reg.candidate.token, now_, max(now_, int(limit_ns))):
             return "rec_write:camera_changed"  # read last (plan decision 2, Codex round 6 P1-2)
@@ -3880,9 +3883,12 @@ class RealLoop:
         # measured from the registered face along its axis. Not the region's: that holds the grid's spread of the pallet's
         # own returns too (0.59 m), which no stand C is read from is out of (plan 2026-12-23-c-start-from-stand)
         fzn = reg.result.frozen
-        lens = (-cr.relative_pose(fzn.odom_rear, reg.candidate.face_odom)[0] - float(fzn.rear_offset_m)
-                - float(rec_.s.camera_xy[0]))
+        ahead = float(fzn.rear_offset_m) + float(rec_.s.camera_xy[0])
+        lens = cr.lens_to_face_m(fzn.odom_rear, (ahead, float(rec_.s.camera_xy[1])), reg.candidate.face_odom)
         keep = cr.approach_rect(fz["pose_rect"], lens, fz["recognition"][1])
+        nearer = self._c_nearer_m(reg)
+        cx, cy, length, width, ryaw = keep
+        keep = (cx - nearer / 2 * math.cos(ryaw), cy - nearer / 2 * math.sin(ryaw), length + nearer, width, ryaw)
         clearance = float(getattr(self.core.options.planner_config, "clearance_m", 0.0))
         front = cr.region_front_offset_m(keep, reg.pose, float(rec_.s.spec.deck_depth_m))
         grid = front + clearance + arc
@@ -3890,7 +3896,7 @@ class RealLoop:
         if rec_.evidence_pending:
             warnings.append("evidence_pending")
         return {"region": [float(v_) for v_ in fz["rect"]], "pose_rect": [float(v_) for v_ in fz["pose_rect"]],
-                "approach_rect": [float(v_) for v_ in keep], "lens_to_face_m": lens,
+                "approach_rect": [float(v_) for v_ in keep], "lens_to_face_m": lens, "face_nearer_m": nearer,
                 "deck_depth_m": float(rec_.s.spec.deck_depth_m), "deck_width_m": float(rec_.s.spec.deck_width_m),
                 "approach_gap_m": max(physical, grid), "approach_gap_measured_m": max(measured, grid),
                 "alignment_straight_m": self.core.C_ALIGNMENT_STRAIGHT_M,
@@ -3899,6 +3905,24 @@ class RealLoop:
                 "gap": {"physical_m": physical, "measured_m": measured, "grid_m": grid, "front_m": front,
                         "clearance_m": clearance, "stop_arc_m": arc},
                 "judge": self._c_judge(fz, stop_err), "warnings": warnings}
+
+    def _c_nearer_m(self, reg) -> float:
+        """How much nearer the registered face stands under the correction of now than where the registration put it in
+        the map, past the drift its outline holds: the way there ends before the place in the map, and the pallet is
+        where the camera saw it from the wheels."""
+        from forklift_core.live import c_region as cr
+
+        now = self.core._applied_now()  # noqa: SLF001 -- what the approach is driven by
+        if now is None:
+            return 0.0
+        moved = cr.relative_pose(compose(now, reg.candidate.face_odom), compose(reg.correction, reg.candidate.face_odom))[0]
+        return max(0.0, -float(moved) - max(float(reg.extra["c_region"]["drift"][1]), cr.DRIFT_FLOOR_M))
+
+    def _c_face_nearer(self, fz) -> str | None:
+        """Before C's first DRIVE: the face nearer than its plan was made for by all the clearance the plan kept."""
+        reg = self.recognition.registration
+        room = float(getattr(self.core.options.planner_config, "clearance_m", 0.0))
+        return "rec_write:c_face_nearer" if self._c_nearer_m(reg) - float(fz.c["face_nearer_m"]) > room else None
 
     def _c_judge(self, fz: dict, stop_err: float):
         """10b-3b adoption judgement on the loop's inputs (Codex 3b-1 impl P2-4), called by the core with the adopted
@@ -5595,7 +5619,8 @@ class RealLoop:
             core.targets.shapes.get(getattr(pal_, "kind", None),
                                     (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
             (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M, stop_reach_m=self._b_preview_reach(),
-            hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M)
+            hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M,
+            clearance_m=float(getattr(core.options.planner_config, "clearance_m", 0.0)))
 
     def _b_hull_reach(self) -> float:
         """The sweep's reach against the hull near the stand (Codex 10b-2 impl rounds 4-5 P2): at the cap plus the

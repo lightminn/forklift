@@ -82,15 +82,18 @@ class Relook:
         if got[0].get("reason") == "b_plan_changed":  # the way leaves the area drawn: the operator confirms the way itself
             time.sleep(0.5)
             if c.status["permit"]["state"] == "LATCHED":  # a slow host may have stopped it meanwhile (nothing moves yet)
-                self.asked("rearm")
+                again = self.asked("rearm")
+                c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == again["control_gen"], 5)
             s = c.wait(lambda s: s.get("b_preview") is not None and (s.get("b_confirm") or {}).get("key"), 20)
             self.asked("operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
                        register_serial=reg["register_serial"], still_serial=s["still_serial"],
                        b_key=s["b_confirm"]["key"], b_preview=s["b_preview"]["hash"], relook=True)
             self.asked("mission_submit", pallet_id=PID, destination_id=DEST, targets_revision=reg["targets_revision"],
                        register_serial=reg["register_serial"])
-        # (a way to a turned pallet is 9-10 m with seven gear changes in this room)
-        self.until(lambda: self.rows("b_handoff") or self.rows("mission_result")[1:], 540, step=2.0)
+            # (a way to a turned pallet is 9-10 m with seven gear changes in this room; its end leaves the truck stopped.
+            # Waited for on the console's status: reading the growing record keeps the operator's signals waiting)
+            c.wait(lambda s: s["permit"]["state"] == "LATCHED", 540)
+        self.until(lambda: self.rows("b_handoff") or self.rows("mission_result")[1:], 30, step=2.0)
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 
@@ -116,7 +119,7 @@ class Relook:
         assert op is not None and op["kind"] == "lifted", (op, self.rows("mission_result")[1:], s["permit"])
         r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
         assert r["t"] == "ack", r
-        return self.until(lambda: self.rows("mission_result")[1:], 30)[0]
+        return self.until(lambda: [r for r in self.rows("mission_result") if r.get("c_mission")], 30)[-1]
 
     def rows(self, t):
         return _events(self.run.rows(), t)

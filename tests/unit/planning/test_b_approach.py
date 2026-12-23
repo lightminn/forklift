@@ -341,7 +341,8 @@ def test_a_way_to_a_turned_pallet_keeps_the_stop_reach_its_adoption_asks_for(tur
     start = Pose2D(0.0, 0.0, 0.0)
     scenario = TransportScenario(1, start, pal, PalletSite(-2.0, 0.0, 0.0), (), Bounds(-3.0, 4.5, -3.0, 3.0))
     config = make_transport_planner_config(curvature_limit_inv_m=0.30)
-    geo = dataclasses.replace(G, axle_to_fork_tip_m=1.29, unloaded_footprint=Footprint(1.29, 0.17, 0.36))
+    geo = dataclasses.replace(G, axle_to_fork_tip_m=1.29, unloaded_footprint=Footprint(1.29, 0.17, 0.36),
+                              pallet_depth_m=0.30, pallet_width_m=0.42)
     ask = dict(geometry=geo, target_pickup=pal, start_rear=start, c_stop_distance_m=0.886, lens_to_fork_tip_m=0.331)
     keep = ba.search_hull(hull, reach, min(config.clearance_m, (0.886 - 0.331) / 2))
     got = ba.plan_approach(scenario, config, pickup_obstacle=keep, **ask)
@@ -356,3 +357,24 @@ def test_a_reach_the_clearance_already_holds_leaves_the_hull_as_it_is():
     assert ba.search_hull(hull, 0.05, 0.10) == hull
     wide = ba.search_hull(hull, 0.286, 0.10)
     assert wide.length_m == pytest.approx(0.8 + 2 * 0.188) and wide.width_m == pytest.approx(1.4 + 2 * 0.188)
+
+
+def test_the_stand_a_turned_read_moves_back_to_is_one_the_search_takes():
+    """Codex PR 1109 round 1: the stand was moved back to the reach the adoption asks for alone, 4 mm nearer than the
+    search's own outline takes when the truck stands 4 deg to the range rectangle."""
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    t, reach = math.radians(4.0), 0.286
+    config = make_transport_planner_config(curvature_limit_inv_m=0.30)
+    fp = Footprint(1.29, 0.17, 0.36)
+    hull = ba.range_rectangle((2.859, 0.0, 0.0), 0.12, 15.0, 0.30, 0.42, grow_m=0.095, grow_lateral_m=0.30)
+    need = ba.stand_need(reach, config.clearance_m, t) + 0.001  # (b_plan_inputs' own millimetre past the touch)
+    stand = Pose2D(2.859 - 2.0 * math.cos(t), -2.0 * math.sin(t), t)
+    for _ in range(30):
+        gap = ba.fork_clearance(stand, fp, hull) - need
+        stand = Pose2D(stand.x_m + gap * math.cos(t), stand.y_m + gap * math.sin(t), t)
+    assert ba.fork_clearance(stand, fp, hull) == pytest.approx(need, abs=1e-6) and need > reach + 0.008
+    keep = ba.search_hull(hull, reach, config.clearance_m)
+    grown = Footprint(fp.front_m + config.clearance_m, fp.rear_m + config.clearance_m, fp.half_width_m + config.clearance_m)
+    assert ba.fork_clearance(stand, grown, keep) > 0.0  # not ``approach:straight_collision``
+    assert ba.stand_need(0.05, 0.10, 0.0) == pytest.approx(0.10)  # the search's own, a reach it holds already
