@@ -65,13 +65,13 @@ def test_parts_set_and_duty_cap_set_take_effect_with_no_confirmation():
     assert b.core.mt.status(0).reason == "off"
 
 
-def test_the_stick_asks_for_what_it_did_until_the_duty_cap_goes_over_080():
-    """Codex duty-full r1 P2: half a stick stays half of 8 rad/s; only a cap raised over 0.80 reaches further, to 10
-    rad/s at 1.0. The goto client's limits do not follow the cap, and the hand's come back with it."""
+def test_the_stick_reaches_the_full_duty_and_a_cap_under_080_leaves_it_at_8_rad_s():
+    """The full stick is 10 rad/s at the start's cap of 1.0 (user 2026-12-21, 12-23), half a stick half of it; lowered, the
+    stick follows the cap down to 0.80 (8 rad/s, what an older board applies) and no further. The goto client's limits do not follow the cap, and the hand's come back with it."""
     b, c, cycles = rig(degrade=True)
     leased(b, c, cycles)
     lim = lambda: b.arbiter.drive.limits  # noqa: E731
-    assert lim().direct_forward_mps == lim().direct_reverse_mps == lim().loaded_mps == pytest.approx(1.016)
+    assert lim().direct_forward_mps == lim().direct_reverse_mps == lim().loaded_mps == pytest.approx(1.27)
     for value, mps in ((0.3, 1.016), (1.0, 1.27), (0.9, 1.143), (0.8, 1.016)):
         c.request("duty_cap_set", value=value)
         cycles(1)
