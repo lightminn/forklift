@@ -34,6 +34,7 @@ FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far lo
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
 ROUNDS = 8  # drives to the stand at most, and ways in left
 V_MPS, ACCEL_MPS2 = 0.10, 0.30  # every leg's speed (insert_run.py's)
+FAST_MPS, SLOW_TIP_M = 0.18, 0.30  # the drive to line up, but V_MPS again with the tips this near to the face
 STEER_STOP_RAD, STEER_DRIVE_RAD = math.radians(6.0), math.radians(3.0)  # goto_drive.SteerSettle's two
 STOOD_S, STILL_MPS = 1.0, 0.012  # the tracker asked nothing for this long: the leg is over; standing
 PAST_DEG, PAST_MORE_DEG, PAST_TRIES, CAME_BACK_DEG = 6.0, 3.0, 3, 4.0  # deg of the motor past the straight angle to the
@@ -41,6 +42,8 @@ PAST_DEG, PAST_MORE_DEG, PAST_TRIES, CAME_BACK_DEG = 6.0, 3.0, 3, 4.0  # deg of 
 NEARER_M, BACK_M, NEARER_LENS_M = 0.30, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
 FAR_LENS_M, FAR_TO_M, FAR_STEP_M = 1.75, 1.45, 0.60  # nothing reads it from farther off than the first: on to the second, by the third at most
 UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar only: on by this
+SURE_TO_M, SURE_TIMES, SURE_SIDE_M = 0.74, 2, 0.25  # a rough look, the pallet ahead: straight on to the lens this near, so often, where
+# its face stands no farther across the truck's axis. The rough read is 6-12 cm off (the truck, 2026-12-23): a drive on it was always made twice
 NO_PATHS = 2  # no plan from here: back by BACK_M and looked at anew, so often
 
 
@@ -183,6 +186,7 @@ class Loop:
     missed: int = 0
     nearer: int = 0  # times on end it went on from farther than it is read from
     no_paths: int = 0
+    to_sure: int = 0  # times it went on to where the near reader reads it
     read: bool = False
     assumed: bool = False  # the pose is only where the truck should stand: never on by it before a look has read
     said: str = ""  # the numbers behind the last answer
@@ -217,6 +221,13 @@ class Loop:
             return "in", -self.shape.insert if at_near or not self.near else NEAR_TIP_M
         if not sure and 0.03 < tip - STAND_TIP_M <= FAR_MORE_M + 0.05 and gap > 0.0:
             return "shift", min(UNSURE_NEARER_M, tip - STAND_TIP_M)  # no drive: a plan would end where it stands
+        on = self.shape.lens(p) - SURE_TO_M
+        if not sure and on > 0.05 and self.to_sure < SURE_TIMES:
+            q = (p[0] + on * math.cos(p[2]), p[1] + on * math.sin(p[2]), p[2])
+            across = -q[1] * math.cos(q[2]) + q[0] * math.sin(q[2])  # the face's middle, from the truck's axis there
+            if abs(across) <= SURE_SIDE_M and self.shape.nearer_tip(q) > STAND_TIP_M:
+                self.to_sure += 1
+                return "shift", on
         if self.drives >= self.rounds:
             return "end", "rounds"
         self.drives += 1
@@ -285,15 +296,17 @@ def plan_to_stand(p, sure: bool, bounds: Bounds, footprint: Footprint, k_max: fl
 class Follow:
     """A planned leg followed on the pose the encoders carry: ``step`` gives what to command, or how it ended (arrived,
     failed, cusp, short: the tracker stands short of its tolerance and never moves again -- look again).
-    ``motor_for``: the motor angle for a curvature (steer_link.ClientSteer's); ``first`` the angle to stand at before it."""
+    ``motor_for``: the motor angle for a curvature (steer_link.ClientSteer's); ``first`` the angle to stand at before it.
+    ``tip``: a pose's way from the tips to the face (``Shape.tip``) -- within SLOW_TIP_M of it no faster than V_MPS."""
 
     def __init__(self, poses, directions, curvatures, k_max: float, motor_for, *, speed: float = V_MPS, accel: float = ACCEL_MPS2,
-                 settle: bool = True):
+                 settle: bool = True, tip=None):
         self.tracker = RearAxlePathTracker(poses, directions, curvatures, TrackerConfig(
             cruise_speed_mps=speed, max_curvature_inv_m=k_max, max_acceleration_mps2=accel, lookahead_m=0.28,
             position_tolerance_m=0.03, yaw_tolerance_rad=0.10, cusp_position_tolerance_m=0.10, cusp_yaw_tolerance_rad=0.10,
             cusp_brake_window_m=0.008, cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=STILL_MPS,
-            max_cross_track_error_m=0.5, max_reverse_speed_mps=V_MPS))
+            max_cross_track_error_m=0.5, max_reverse_speed_mps=speed))
+        self.tip, self.accel = tip, accel
         self.motor_for, self.settle, self.still, self.holding = motor_for, settle, 0.0, False
         self.first = float(curvatures[1] if len(curvatures) > 1 else 0.0)
 
@@ -314,4 +327,5 @@ class Follow:
         self.still = self.still + dt if abs(cmd.speed_mps) < 1e-3 and abs(v) < 1e-3 else 0.0
         if self.still > STOOD_S:
             return "short", 0.0, q
-        return None, 0.0 if self.holding else cmd.speed_mps, want
+        most = math.inf if self.tip is None else math.sqrt(V_MPS ** 2 + 2.0 * self.accel * max(0.0, self.tip(p) - SLOW_TIP_M))
+        return None, 0.0 if self.holding else max(-most, min(most, cmd.speed_mps)), want

@@ -48,7 +48,7 @@ from test_goto_drive_hil import (  # noqa: F401
 from test_pallet_go_hil import Camera, lifted_10cm
 
 FACE = (5.4, 0.3, 0.0)  # the pallet's: the goal about 3 m ahead of the start, 0.3 m aside
-BACK_M = 1.5 + 0.959  # the rear axle before the marked face where the drive over the map ends
+BACK_M = 1.5 + 0.959  # how far back from the marked face the tests give the rear axle's place (the drive over the map ends 0.75 m nearer since 2026-12-23)
 FLOOR = (-4.2, 0.8, -1.5, 1.5)  # what pallet_go.py asks to be cleared, in the pallet's frame
 BLADE_FROM_M, BLADE_HALF_M = 1.29 - 0.346, 0.0275  # the blades' root from the rear axle; half a blade's width
 STOPPED = "멈춤 또는 모드 바뀜"

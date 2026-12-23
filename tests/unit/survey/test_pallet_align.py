@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import pytest
 
 from forklift_core.planning.geometry import (
@@ -241,6 +242,36 @@ def test_the_gate_holds_again_once_the_steering_is_set():
     back = at(pa.NEAR_TIP_M + pa.NEAR_BAND_M + 0.002, y=near[1])  # rolled back out of the near stand's band by 2 mm
     assert loop.still_go(back, 0.13) and not loop.still_go(back, -0.275)
     assert loop.went_in("moved", near, -0.275) == ("look",) and loop.outs == 1
+
+
+def test_a_rough_look_goes_straight_on_to_where_it_is_read_surely():
+    """The truck of 2026-12-23: a drive on a rough read from 1.5 m ended 6-12 cm aside, and a second one followed in all four rounds."""
+    loop = pa.Loop(S)
+    far = at(1.16, y=-0.08, deg=5.0)
+    how, m = loop.looked(True, far, False)
+    assert how == "shift" and S.lens(far) - m == pytest.approx(pa.SURE_TO_M) and loop.drives == 0
+    assert loop.looked(True, at(0.60), False)[0] == "shift" and loop.looked(True, at(0.60), False) == ("drive",)  # twice at most
+    for p in (at(1.16, y=0.45), at(1.16, deg=20.0), at(0.45)):  # out of the lens's sight from there; near enough already
+        assert pa.Loop(S).looked(True, p, False) == ("drive",)
+    assert pa.Loop(S).looked(True, far, True) == ("drive",)
+
+
+def test_the_drive_to_line_up_is_faster_until_the_tips_are_near():
+    straight = np.column_stack((np.linspace(-3.0, -1.44, 40), np.zeros((40, 2))))
+    seen = {}
+    for way in (1, -1):
+        go = pa.Follow(straight[::way], np.full(40, way), np.zeros(40), 0.35, lambda k: 0.0, speed=pa.FAST_MPS, accel=0.10, tip=S.tip)
+        p, v, seen[way] = tuple(straight[::way][0]), 0.0, []
+        for _ in range(2000):
+            how, want, _ = go.step(p, v, 0.0, False, 0.05)
+            if how is not None:
+                break
+            v += max(-0.005, min(0.005, want - v))
+            p = (p[0] + v * 0.05, 0.0, 0.0)
+            seen[way].append((S.tip(p), abs(v)))
+        assert how == "arrived"
+        assert max(v for _, v in seen[way]) == pytest.approx(pa.FAST_MPS, abs=0.01)
+        assert max(v for t, v in seen[way] if t < pa.SLOW_TIP_M - 0.01) < pa.V_MPS + 0.01
 
 
 def test_the_path_is_followed_to_its_end():
