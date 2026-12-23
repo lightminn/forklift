@@ -927,7 +927,7 @@ async def raise_forks(c, st, a, go):
         except BaseException:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
             if c.press is not None:
                 drove = lift_drove(a, since, time.monotonic_ns(), last=PRESS_ROWS)
-                note(a, left_s=max(0.0, left - (c.press[2] + PAGE_S if drove is None else drove)), press=None)
+                note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
             raise
         # cut short and still armed, with nobody's STOP and no fault (each of them ends the run in ``check``): the rest is pressed
         if begun is not None or c.press[2] < one - 0.1:

@@ -625,9 +625,9 @@ def test_what_comes_late_is_waited_for_and_not_refused(stage, late):
     assert code == 0 and ran == [True] and page.asked[0][1] > 0.55
 
 
-def test_a_wheel_that_is_never_read_still_ends_it_before_the_lease(stage, monkeypatch):
+def test_a_wheel_that_is_never_read_ends_it_before_the_lease_to_be_begun_again(stage, monkeypatch):
     monkeypatch.setattr(d, "SETTLE_S", 0.3)
-    assert stage(Page(wheel=lambda t: "missing")) == (1, [], [])
+    assert stage(Page(wheel=lambda t: "missing")) == (s.Passing.code, [], [])
 
 
 def test_the_first_stage_waits_for_the_place_on_the_map_to_be_told_anew(stage):
