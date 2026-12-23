@@ -193,8 +193,9 @@ def test_the_demonstrations_round(run, tmp_path, name, monkeypatch):  # noqa: F8
     judge(*round_(run, tmp_path, ((x, y, math.degrees(w)), by, bend, load, "demo"), seed=seed, zone=[-5.9, 11.5, -2.9, 4.9], room=DEMO_BLOCKS))
 
 
-# the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had
-HERE = {"near-20": ((-0.65, 0.35, -20.0), (0.0, 0.0, 15.0), BEND, None, "beside"), "far-0": ((0.05, 0.08, 4.0), (0.1, 0.1, 0.0), -BEND, None, "beside")}
+# the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had. The
+# face's middle is 0.24 m beside the lens's axis at 0.8 m, 0.22 on the truck; at 0.48 (until 2026-12-23) no camera has it in the picture
+HERE = {"near-20": ((-0.51, 0.60, -20.0), (0.0, 0.0, 15.0), BEND, None, "beside"), "far-0": ((0.05, 0.08, 4.0), (0.1, 0.1, 0.0), -BEND, None, "beside")}
 
 
 @pytest.mark.slow
