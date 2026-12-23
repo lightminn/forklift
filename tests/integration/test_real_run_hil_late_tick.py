@@ -1,5 +1,6 @@
 """The HIL command line on a computer that stops for a moment (the runner's process is stopped and let go on, the MCU model and
-the SLAM go on): one late tick in each of four stages stands the truck and the full transport still runs to ``complete``; a
+the SLAM go on): one late tick in each of four stages stands the truck and the full transport still runs to ``complete``, also one
+so late that the board has let go by itself (the new ARM comes without a person); a
 runner late all the time ends within the slow hold's 10 s (sooner when its obstacle map is late for over 1 s) Its own file: the realtime shards are dealt by file.
 CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
@@ -40,20 +41,22 @@ from test_real_run_hil_transport import (  # noqa: E402
 )
 
 STAGES = ("insert", "lift", "transport", "return_home")
+LONG_S = 0.300  # the board's command has run out: it stops and disarms by itself
 STOP_S = 0.062  # the next start comes 62 to 82 ms after the one before: over the loop's 60, under the 88 the board's command lives
 
 
 class Stopper(threading.Thread):
-    """Stops the runner's process ``STOP_S`` long: once in each of ``stages``, 1 s after it drives there; or, ``every_s`` given,
+    """Stops the runner's process ``stop_s`` long: once in each of ``stages``, 1 s after it drives there; or, ``every_s`` given,
     again and again from the first of them on."""
 
-    def __init__(self, c, run, stages, every_s=None):
+    def __init__(self, c, run, stages, every_s=None, stop_s=STOP_S):
         super().__init__(daemon=True)
+        self.stop_s = stop_s
         self.c, self.run_, self.stages, self.every_s, self.at, self.over = c, run, list(stages), every_s, [], threading.Event()
 
     def pause(self, phase):
         os.kill(self.run_.proc.pid, signal.SIGSTOP)
-        time.sleep(STOP_S)
+        time.sleep(self.stop_s)
         os.kill(self.run_.proc.pid, signal.SIGCONT)
         self.at.append((phase, time.monotonic_ns()))
 
@@ -76,19 +79,20 @@ class Stopper(threading.Thread):
 def told(rows, stopper) -> list:
     holds = events(rows, "slow_hold")
     ivs = [r["interval_s"] for r in events(rows, "tick") if r.get("interval_s")]
-    print("LATE_TICKS", {"stops": [p for p, _ in stopper.at], "holds": [(h["event"], h.get("phase"), h.get("why")) for h in holds][:24],
+    print("LATE_TICKS", {"stops": [p for p, _ in stopper.at], "asked": sum(e.get("event") == "rearm_asked" for e in events(rows, "permit")), "holds": [(h["event"], h.get("phase"), h.get("why")) for h in holds][:24],
                          "longest_ms": round(1e3 * max(ivs), 1) if ivs else None}, flush=True)
     return holds
 
 
-def test_one_late_tick_in_each_of_four_stages_and_the_transport_completes(mcu_model, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("stop_s", [STOP_S, LONG_S])
+def test_one_late_tick_in_each_of_four_stages_and_the_transport_completes(mcu_model, tmp_path, stop_s):  # noqa: F811
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state), mode="default")
     opened_seen, code = False, None
     with session(run) as c, explained(run):
-        stopper = Stopper(c, run, STAGES)
+        stopper = Stopper(c, run, STAGES, stop_s=stop_s)
         start_s10(c, answer=False)
         stopper.start()
         t_end = time.monotonic() + 120
@@ -115,6 +119,7 @@ def test_one_late_tick_in_each_of_four_stages_and_the_transport_completes(mcu_mo
     assert sorted(p for p, _ in stopper.at) == sorted(STAGES)
     assert {h["phase"] for h in holds if h["event"] == "start"} >= set(STAGES), holds
     assert all(h["why"] == "resumed" for h in holds if h["event"] == "end"), holds
+    assert stop_s < LONG_S or sum(e.get("event") == "rearm_asked" for e in events(rows, "permit")) >= len(STAGES)
 
 
 def test_a_runner_late_all_the_time_ends_within_the_holds_ten_seconds(mcu_model, tmp_path):  # noqa: F811

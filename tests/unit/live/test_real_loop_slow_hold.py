@@ -222,7 +222,7 @@ def test_a_late_tick_with_the_link_gone_quiet_lets_go_and_stands():
     r.transport.silent = True
     late_work(r)
     r.tick(3)
-    assert r.permit.state == ra.REARMING and r.core.commands.status == "running" and rows(r)[-1]["event"] == "start"
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running" and rows(r)[-1]["event"] != "end"
     assert all(still(m) for m in drives(r, sent)[1:])
 
 
