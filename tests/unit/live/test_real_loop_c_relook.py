@@ -512,3 +512,35 @@ def test_a_relooks_move_hands_over_as_its_b_did(warnings, followed):
     assert end["state"] == "read" and end["moves"] == 1, end
     assert len([e for e in r.got if e.get("t") == "b_handoff"]) == handed + 1  # the move's own
     assert r.loop._b_followed == (r.reg["register_serial"], followed)  # noqa: SLF001
+
+
+def test_the_relooks_move_is_sent_by_the_stops_own_shape_and_b_by_its_number():
+    """Plan 2026-12-23-c-near-read 2: a hull ahead that no stop reaches, though the tips' swing sideways is longer."""
+    from forklift_core.planning import b_approach as ba
+
+    r, seen = b_done(), []
+
+    def driving(r_, rl):
+        loop = r_.loop
+        if seen or rl is None or rl.get("state") != "moving" or loop.frozen is None or loop._rear_now is None:  # noqa: SLF001
+            return
+        model, fp = loop._b_stop_model(), r_.core.geometry.unloaded_footprint  # noqa: SLF001
+        one = ba.sweep_reach(fp, speed_mps=0.12, **model)
+        kappa = model.pop("kappa_max_inv_m")
+        turn = ba.stop_way(speed_mps=0.12, **model) * kappa
+        shape = ba.stop_way(speed_mps=0.12, **model) + fp.half_width_m * math.sin(turn)
+        assert shape + 0.01 < one, (shape, one, kappa)
+        x, y, yaw = loop._rear_now  # noqa: SLF001
+        kept = dict(loop.frozen.b)
+        for gap in (shape + 0.005, shape - 0.03):
+            ahead = fp.front_m + gap + 0.25
+            hull = (x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), 0.5, 2.0, yaw)
+            loop.frozen.b.update(hull=hull, area=(x, y, 9.0, 9.0, yaw))
+            by_shape = loop._b_sweep_at(0.12)  # noqa: SLF001
+            del loop.frozen.b["relook_m"]
+            seen.append((by_shape, loop._b_sweep_at(0.12)))  # noqa: SLF001
+            loop.frozen.b.clear()
+            loop.frozen.b.update(kept)
+
+    relook_through(r, [False, True], on_tick=driving)
+    assert seen == [(None, "b_sweep_bound"), ("b_sweep_bound", "b_sweep_bound")]
