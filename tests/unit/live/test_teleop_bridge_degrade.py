@@ -224,6 +224,29 @@ def test_teleop_speed_caps_raise_the_bound_in_degrade_only():
     assert rt.teleop_speed_caps(v, PARAMS, degrade=False, degrade_max_mps=vmax) == (pytest.approx(plain), v)
 
 
+def test_the_full_duty_by_hand_is_never_an_overspeed():
+    """Truck 2026-12-23: duty 0.8 by hand ran 0.93-0.98 m/s, read a bound of 1.284 and disarmed at 1.267 (user: no
+    duty may disarm). The bound now clears the wheels' physical top speed; a judging permit's cap and judging teleop
+    keep theirs."""
+    v, vmax, wheel = VEH.teleop_speed_limit_mps, rt.vehicle_max_axle_mps(VEH), rt.vehicle_max_wheel_mps(VEH)
+    phys = rt.vehicle_physical_wheel_mps(VEH)
+    assert phys == pytest.approx(VEH.enc_jump_rad_s * max(VEH.wheel_radius_m)) and phys > 2.1
+    kw = dict(degrade_max_mps=vmax, degrade_wheel_mps=wheel)
+    _c, old = rt.teleop_speed_caps(v, PARAMS, degrade=True, **kw)
+    cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_phys_mps=phys, **kw)
+    assert old < 1.284 < bound and cap == vmax and bound == pytest.approx(rt.overspeed_bound_mps(phys, PARAMS))
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_phys_mps=phys, permit_cap_mps=0.206, **kw) == (
+        pytest.approx(0.206), v)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False, degrade_phys_mps=phys, **kw)[1] == v
+    for limit, stopped in ((old, True), (bound, False)):  # the wheels run well past what is commanded
+        r = armed(drig(cap=vmax, limit_mps=limit, duty_cap=0.8))
+        r.run(80, teleop=FWD)  # up to the 0.5 m/s this rig commands
+        assert not stops(r)
+        r.mcu.extra_rate = 8.5  # rad/s on top: about 1.58 m/s, near duty 1.0 unloaded
+        r.run(60, teleop=FWD)
+        assert ("overspeed" in stops(r)) is stopped, (limit, r.recs[-1]["speed"])
+
+
 def test_uncapped_teleop_limits_raise_every_speed_limit():
     from forklift_core.safety.teleop_drive import TeleopLimits
 

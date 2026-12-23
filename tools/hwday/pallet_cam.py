@@ -3,15 +3,21 @@
 picture; the pallet is read only when asked, while the truck stands (pallet_look.py's reader and judgement, the
 operating C's). Moved in from the 2026-12-21 truck day (plan docs/plans/2026-12-21-recognition-start-over-refusal.md 4.1).
 
-  pallet_cam.py                       record + http://127.0.0.1:8781 (Ctrl+C ends it; --max-s 900 at most)
+  pallet_cam.py                       record + http://127.0.0.1:8781 (Ctrl+C ends it; --max-s 3600 at most)
+  pallet_cam.py --save-fps 3          the same, 3 frames a second to the disk (4.6 MB/s, not 23) and every one of a look's
+  While LOOKS/rest.json is fresh (pallet_go.py's drive over the map keeps it so) the camera stays open and nothing is saved,
+  drawn or copied: the bridge's cycles were 44-50 ms with it on, standing (2026-12-22).
   pallet_cam.py --ask                 look now: the running process reads 8 new frames, LOOKS/latest.json as before
   pallet_cam.py --ask --teach "LG RG LT RT"   the same, set to the tape
 Exit of --ask: 0 = "들어가도 됩니다", 1 = not. LOOKS is ~/hwday_looks; the recording goes to
 ~/hwday_video/<time>/{z16.bin,rgb.bin,frames.jsonl,device.json} (people may be in its colour: it stays off the repo)."""
+import os
+
+for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):  # before numpy: each reading worker one thread, else a look takes four times as long
+    os.environ[_k] = "1"
 import argparse
 import json
 import math
-import os
 import queue
 import signal
 import sys
@@ -21,10 +27,21 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-import pallet_look as pl  # sets the one-thread BLAS before numpy
+import own_cores
+import pallet_look as pl
 
 HERE = Path(__file__).resolve().parent
 W, H, FPS, LOOK_N = 640, 480, 15, 8
+ASK_S = 120.0  # an answer at most
+REST_S = 3.0  # rest.json older than this: whoever drove is gone, the camera works again
+REOPENS = 3
+
+
+def resting(out):
+    try:
+        return time.time() - (out / "rest.json").stat().st_mtime < REST_S
+    except OSError:
+        return False
 
 
 def on_depth(z16, rgb, dev):
@@ -61,7 +78,7 @@ def ask(a):
         return 1
     me = f"{os.getpid()}-{time.time()}"
     put(a.out / "ask.json", json.dumps({"id": me, "teach": a.teach}))
-    end = time.monotonic() + 45.0
+    end = time.monotonic() + ASK_S
     while time.monotonic() < end:
         time.sleep(0.2)
         try:
@@ -71,7 +88,7 @@ def ask(a):
         if g.get("id") == me:
             print("\n".join(g["lines"]))
             return 0 if g["ok"] else 1
-    print("45 s 안에 답이 없음")
+    print(f"{ASK_S:.0f} s 안에 답이 없음")
     return 1
 
 
@@ -99,7 +116,11 @@ def show_all(state, dev, out):
     from PIL import Image
     while not state["end"]:
         t0, got = time.monotonic(), state["new"]
-        if got is not None:
+        if state.get("rest"):
+            if (out / "live.jpg").exists():
+                os.utime(out / "live.jpg")  # it runs: pallet_go.py looks at the picture's age
+            time.sleep(0.75)
+        elif got is not None:
             z, rgb = got
             im = Image.fromarray(pl.seen(z, dev["depth_scale_m"], on_depth(z, rgb, dev)))
             im.save(out / "live.tmp.jpg", quality=80)
@@ -121,7 +142,7 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
     me, i, scale, t0, kept = asked["id"], dev["intrinsics"], dev["depth_scale_m"], time.monotonic(), a.out / "teach.json"
     try:
         k = tuple(float(i[x]) for x in ("fx", "fy", "ppx", "ppy"))
-        rows = list(pool.map(pl.one, [(str(a.repo), z, scale, k) for z, _ in frames]))
+        rows = list(pool.map(pl.one, [(str(a.repo), z, scale, k, bool(asked.get("far"))) for z, _ in frames]))
         head = []
         if asked["teach"]:
             try:
@@ -132,6 +153,8 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
             put(kept, json.dumps({"move": move, "taped": asked["teach"], "at": time.time()}))
         move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
         g = pl.judge(rows, move, a.setup)
+        if asked.get("far"):  # pallet_go.py's looks: the rough place too
+            g["rough"] = pl.rough(rows, move, a.setup, asked.get("expect"))
         good = [r for r in rows if "rot" in r]
         g.update({"from": begun}, id=me, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
                  took_s=round(time.monotonic() - t0, 1),
@@ -175,6 +198,27 @@ def stream(a, rs=None):
             time.sleep(2.0)
 
 
+def shut(pipe, keep):
+    """The pipeline and its lock let go, whatever state they are in."""
+    for do in (pipe.stop, keep[0].release):
+        try:
+            do()
+        except RuntimeError:
+            pass
+
+
+def opened(a, tries=REOPENS):
+    """``stream``, again after a while when it fails: a D435i that was just let go, or its first option writes, sometimes do."""
+    for left in range(tries, -1, -1):
+        try:
+            return stream(a)
+        except RuntimeError as exc:
+            if not left:
+                raise
+            print(f"카메라를 못 엶, 5 초 뒤 다시 ({exc})", flush=True)
+            time.sleep(5.0)
+
+
 def stop(*_):
     raise KeyboardInterrupt
 
@@ -187,14 +231,18 @@ def main():
     ap.add_argument("--out", type=Path, default=pl.LOOKS)
     ap.add_argument("--rec", type=Path, default=Path.home() / "hwday_video")
     ap.add_argument("--port", type=int, default=8781)
-    ap.add_argument("--max-s", type=float, default=900.0)
+    ap.add_argument("--max-s", type=float, default=3600.0)
+    ap.add_argument("--save-fps", type=float, default=float(FPS), help="frames a second to the disk outside a look")
     a = ap.parse_args()
+    if not 0.1 <= a.save_fps <= FPS:
+        ap.error(f"--save-fps 0.1 to {FPS}")
     if a.ask:
         return ask(a)
     if a.teach:
         ap.error("--teach goes with --ask")
     a.setup = pl.setup(a.repo)
     os.nice(pl.NICE)  # the console and the leg go first
+    own_cores.keep_off(own_cores.CAMERA)  # the reading processes and the camera's threads start with it
     a.out.mkdir(parents=True, exist_ok=True)
     rec = a.rec / time.strftime("%Y%m%d_%H%M%S")
     rec.mkdir(parents=True)
@@ -202,7 +250,7 @@ def main():
         list(pool.map(math.sqrt, range(pl.WORKERS)))  # before the camera's threads
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # also when a shell started it in the background
             signal.signal(sig, stop)
-        pipe, dev, _keep = stream(a)
+        pipe, dev, held = opened(a)
         (rec / "device.json").write_text(json.dumps(dev, indent=1))
         (a.out / "ask.json").unlink(missing_ok=True)
         q, stats, state = queue.Queue(maxsize=90), {}, {"new": None, "end": False}
@@ -213,20 +261,47 @@ def main():
         print(f"저장 {rec}", flush=True)
         n = dropped = 0
         asked, some, begun, counts, job, t0, last, gaps = None, [], 0.0, None, None, time.monotonic(), None, []
+        saved, reopened, rested, split_at = 0.0, 0, 0.0, -math.inf
         try:
             while time.monotonic() - t0 < a.max_s and writer.is_alive():
-                got = pipe.wait_for_frames(5000)
+                if own_cores.here() and time.monotonic() - split_at > own_cores.AGAIN_S:
+                    split_at, moved = time.monotonic(), own_cores.split()
+                    if moved:
+                        print(f"콘솔 코어 나눔 {({k: sorted(v) for k, v in moved.items()})}", flush=True)
+                try:
+                    got = pipe.wait_for_frames(5000)
+                except RuntimeError as exc:  # no frame came
+                    reopened += 1
+                    if reopened > REOPENS:
+                        raise
+                    print(f"카메라가 끊김, 다시 엽니다 ({reopened}/{REOPENS}: {exc})", flush=True)
+                    shut(pipe, held)
+                    time.sleep(2.0)
+                    (pipe, dev_now, held), asked, some, last = opened(a), None, [], None
+                    dev.update(dev_now)
+                    continue
+                state["rest"] = asked is None and (job is None or not job.is_alive()) and not (a.out / "ask.json").exists() and resting(a.out)
+                if state["rest"]:
+                    if last is not None:
+                        print("쉼(지도 이동 중)", flush=True)
+                        rested, last = time.monotonic(), None
+                    continue
+                if rested:
+                    print(f"다시 저장 ({time.monotonic() - rested:.0f} s 쉼)", flush=True)
+                    rested = 0.0
                 now, d, c = time.monotonic_ns(), got.get_depth_frame(), got.get_color_frame()
                 if not d or not c:
                     continue
                 z, rgb = np.asanyarray(d.get_data()).copy(), np.asanyarray(c.get_data()).copy()
                 row = {"n": n, "wall": time.time(), "mono_ns": now, "depth_ts": d.get_timestamp(), "color_ts": c.get_timestamp(),
                        "depth_no": d.get_frame_number()}
-                try:
-                    q.put_nowait((row, z, rgb))
-                    n += 1
-                except queue.Full:
-                    dropped += 1
+                if asked is not None or now / 1e9 - saved >= 0.9 / a.save_fps:
+                    saved = now / 1e9
+                    try:
+                        q.put_nowait((row, z, rgb))
+                        n += 1
+                    except queue.Full:
+                        dropped += 1
                 state["new"] = (z, rgb)
                 if last is not None:
                     gaps.append((now - last) / 1e6)
@@ -246,7 +321,7 @@ def main():
             state["end"] = True
             q.put(None)
             writer.join(20)
-            pipe.stop()
+            shut(pipe, held)
             if gaps:
                 print(f"프레임 {stats.get('written')} 저장, 못 넣음 {dropped}, 프레임 간격 중앙 {np.median(gaps):.0f} ms 최대 {max(gaps):.0f} ms, {rec}", flush=True)
     return 0

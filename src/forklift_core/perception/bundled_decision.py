@@ -37,6 +37,7 @@ class Entry:
     blocked: bool = False        # the registration blockage of this read (``registration_blocked``)
     evidence_only: bool = False  # a failed fit with a finite face pose: never a vote, only a member's evidence
     blockage: tuple = ()         # ``opening_blockage`` of this read, for the record only (design 6.5)
+    deck_span_m: float | None = None  # how wide the deck was read; no rule here reads it
 
 
 @dataclass(frozen=True)
@@ -737,7 +738,8 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
         along = (fx - cam[0]) * math.cos(f.yaw_rad) + (fy - cam[1]) * math.sin(f.yaw_rad)
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
                           float(along), blocked=registration_blocked(c.evidence, params, stage=stage), evidence_only=not f.ok,
-                          blockage=opening_blockage(c.evidence)))
+                          blockage=opening_blockage(c.evidence),
+                          deck_span_m=None if f.deck_span_m is None else float(f.deck_span_m)))
     big = [o for o in found.failures if o.reason == "oversize" and o.centre_xy is not None]
     outlines = _outlines(scene, [o.centre_xy for o in big], found=found) if big else ()
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)

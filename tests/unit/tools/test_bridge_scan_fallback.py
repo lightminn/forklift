@@ -779,3 +779,20 @@ def test_a_map_wall_at_the_outline_is_judged_where_the_map_draws_it(res, cell, a
     data[n // 2, n // 2] = 100
     dmap = DriveMap(data, (cell[0] - n // 2 * res, cell[1] - n // 2 * res, 0.0), res, (-7.5, 7.5, -7.5, 7.5))
     assert pf.map_walls(snap, (axle, 0.0, 0.0), fp, dmap, (0.0, 0.0, 0.0)).any() == kept
+
+
+def test_the_permit_checks_the_loaded_trucks_outline_while_it_is_set():
+    """What the forks carry past the truck is part of it: the permit ahead ends that much sooner, the body's own cells and the
+    empty truck's outline afterwards are as they were."""
+    w = goto_world(cfg=SHOWN, boxes=[(1.62, 1.85, -0.2, 0.2)])
+    w.permit.put_fix(fix(w.permit))
+    w.step(1, scans=False)
+    empty, _ = w.ask(1)
+    fp, own = w.permit._footprints()
+    w.permit.set_outline([1.50, 0.10, 0.30])
+    loaded, own_after = w.permit._footprints()
+    assert (loaded.front_m, loaded.rear_m, loaded.half_width_m) == (1.50, fp.rear_m, fp.half_width_m) and own_after == own
+    w.step(40)
+    assert empty > 0.0 and w.ask(1)[0] < empty
+    w.permit.set_outline(None)
+    assert w.permit._footprints() == (fp, own)

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import hmac
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from forklift_core.live import stop_why
 
@@ -31,6 +31,9 @@ PATH_POINTS_MAX = 400  # the client's path in the state, at most this many point
 CANDIDATES_MAX = 8
 CHOICE_M, CHOICE_RAD = 0.3, math.radians(10.0)  # a choice names one of the places the client reported, this near
 LOCALIZE_STATUSES = ("none", "accepted", "refused", "lost")
+AVOID_MAX, AVOID_SIDE_M = 4, 3.0  # boxes a goal may name to be planned round, and the longest side of one
+OUTLINE_MAX = (2.0, 1.0, 1.0)  # m: the most a goal may say the loaded truck reaches: ahead, behind, to each side
+BACK_MAX_M = 2.0
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
 
 
@@ -44,14 +47,30 @@ def _pose(v, n=3):
     return None
 
 
+def _boxes(v) -> list | None:
+    """goto_set's ``avoid``: [[x, y, yaw, length, width], ...] in the map frame; None when malformed."""
+    if v is None:
+        return []
+    got = [_pose(b, 5) for b in v] if isinstance(v, list) and len(v) <= AVOID_MAX else [None]
+    return None if any(b is None or not (0.0 < b[3] <= AVOID_SIDE_M and 0.0 < b[4] <= AVOID_SIDE_M) for b in got) else got
+
+
+def _outline(v) -> list | None:
+    """goto_set's ``outline``: [front, rear, half width] from the rear axle (m) of the truck with what it carries; None
+    when malformed."""
+    got = _pose(v, 3)
+    return got if got is not None and all(0.0 < a <= b for a, b in zip(got, OUTLINE_MAX, strict=True)) else None
+
+
 def _look(v) -> dict | None:
     """The client's last standing look, for the page's words: ``status`` (the look's own), ``reason``, ``place_id`` (the
-    shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there)."""
+    shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there);
+    ``corrected_m``: how far the whole map put the truck from where it was drawn."""
     if not isinstance(v, dict) or not isinstance(v.get("status"), str):
         return None
     text = {k: v[k] if isinstance(v.get(k), str) else None for k in ("reason", "place_id")}
     return {"status": v["status"], **text, "held_shown": v.get("held_shown") is True,
-            "moved_m": float(v["moved_m"]) if _finite(v.get("moved_m")) else None}
+            **{k: float(v[k]) if _finite(v.get(k)) else None for k in ("moved_m", "corrected_m")}}
 
 
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
@@ -87,6 +106,9 @@ class Goal:
     yaw: float | None  # None: a plain click (no heading asked)
     setter: str  # the client id of the page that pressed [이동]
     setter_conn: str | None = None  # ... and its connection: a new connection of that id is not the pressing page
+    avoid: list = field(default_factory=list)  # boxes every plan of this goal goes round (a pallet the LiDAR passes over)
+    outline: list | None = None  # the truck's outline with what it carries (the planner's and the permit's); None: empty
+    back_m: float = 0.0  # way straight back the goal's spot keeps free
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
@@ -95,9 +117,15 @@ class Goal:
 
 
 class GotoSession:
-    def __init__(self, *, map_id: str, zone, child_token: str) -> None:
+    def __init__(self, *, map_id: str, zone, child_token: str, erased: int | None = 0,
+                 area_id: str | None = None) -> None:
         self.map_id = str(map_id)
         self.zone = [float(v) for v in zone]
+        # how many of the map's cells no path goes through as something was erased there; None: not known, and the zone
+        # is the site record's
+        self.erased = None if erased is None else int(erased)
+        self.area_id = area_id  # the zone and those cells as the bridge read them (DriveMap.area_id): the client's too
+        self.refused: str | None = None  # why the client with the token is not bound
         self._token = str(child_token)
         self.child: str | None = None  # the client id the token was last seen from
         self.child_conn: str | None = None  # ... and its connection (a new connection of that id must show the token)
@@ -168,11 +196,15 @@ class GotoSession:
             return "not_goto_client", {}
         if kind == "goto_localize":
             if msg.get("map_id") != self.map_id:
+                self.refused = "wrong_map"
                 return "wrong_map", {}  # a client of another map (plan D5: bound to the bridge's map_id)
+            if msg.get("area_id") != self.area_id:
+                self.refused = "wrong_area"  # its plan and the bridge's permit would go by different areas
+                return "wrong_area", {}
             conn = arbiter.conns.get(client_id)
             if (self.child, self.child_conn) != (client_id, conn) and arbiter.lease_handoff == "goto":
                 return "goto_busy", {}  # another connection drives under the token: no rebinding mid-drive
-            self.child, self.child_conn = client_id, conn
+            self.child, self.child_conn, self.refused = client_id, conn, None
             return self._localize(msg)
         # goto_status: the goto lease's holder only
         if not (arbiter.lease is not None and arbiter.lease.client_id == client_id and arbiter.lease_handoff == "goto"):
@@ -197,6 +229,10 @@ class GotoSession:
                 return "stale_snap", {}
             g.confirmed, g.confirmed_pose, g.watch_mono = True, list(sn["pose"]), now_mono
             return None, {"goto": self.view()}
+        avoid = _boxes(msg.get("avoid"))
+        outline, back = msg.get("outline"), msg.get("back_m", 0.0)
+        if avoid is None or (outline is not None and _outline(outline) is None) or not (_finite(back) and 0.0 <= back <= BACK_MAX_M):
+            return "invalid", {}
         if gid in self.used_ids:
             return "goal_id_used", {}
         if self.undecided():
@@ -204,10 +240,11 @@ class GotoSession:
         if self.place is not None:
             return "place_pending", {}
         self.used_ids.add(gid)
-        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn,
-                         stops_at_set=arbiter.stops, watch_mono=now_mono)
+        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
+                         outline=None if outline is None else _outline(outline), back_m=float(back), stops_at_set=arbiter.stops, watch_mono=now_mono)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
-        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw})
+        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
+                            "outline": self.goal.outline, "back_m": self.goal.back_m})
         return None, {"goto": self.view()}
 
     def _place(self, msg, now_mono, arbiter):
@@ -233,7 +270,7 @@ class GotoSession:
         self.place = {"place_id": pid, "pose": pose, "choose": choose, "denies": known and not choose}
         if self.goal is not None:
             # asked for from where the truck was thought to be: [이동] again, so no press on the map starts the truck
-            self._end(now_mono, "stopped", "place_changed")
+            self._end(now_mono, arbiter, "stopped", "place_changed")
         self.events.append({"t": now_mono, "event": "place", **self.place})
         return None, {"goto": self.view()}
 
@@ -311,31 +348,33 @@ class GotoSession:
         if arbiter.lease_handoff == "goto" and arbiter.lease is not None and arbiter.lease.client_id == self.child:
             g.handed = True
         if arbiter.stops != g.stops_at_set:
-            self._end(now_mono, "stopped", arbiter.stopped_for)
+            self._end(now_mono, arbiter, "stopped", arbiter.stopped_for)
             return None
         live = arbiter.handoff == "goto" or arbiter.lease_handoff == "goto"
         if arbiter.handoff == "goto" and not self.child_here(arbiter):
             # handed over to a client that is gone: the handover ends (the STOP clears it, Codex BC r2 P1-9)
-            self._end(now_mono, "stopped", "goto_client_gone")
+            self._end(now_mono, arbiter, "stopped", "goto_client_gone")
             return "goto_client_gone"
         if g.handed and not live:
             # the client gave the truck back (arrived, failed, or asked the operator to move it)
             st = self.status or {}
-            self._end(now_mono, st.get("phase") or "returned", st.get("reason"))
+            self._end(now_mono, arbiter, st.get("phase") or "returned", st.get("reason"))
             return None
         if live:
             gone = g.setter not in arbiter.clients or arbiter.conns.get(g.setter) != g.setter_conn
             if gone or g.watch_mono is None or now_mono - g.watch_mono > WATCH_LOST_S:
                 why = "goto_page_gone" if gone else "goto_watch_lost"
-                self._end(now_mono, "stopped", why)
+                self._end(now_mono, arbiter, "stopped", why)
                 return why
         return None
 
-    def _end(self, now_mono, how, why) -> None:
+    def _end(self, now_mono, arbiter, how, why) -> None:
         g = self.goal
         words = None if how != "stopped" or not why else stop_why.stop_text(why)
         self.ended = {"goal_id": g.goal_id, "end": how, "reason": why, "why": None if words == why else words,
                       "error_m": (self.status or {}).get("error_m"),
+                      # whoever goes on from here takes the lease on this generation, not on one read later (pallet_go.py)
+                      "control_gen": arbiter.control_gen,
                       "warning": (self.status or {}).get("warning")}  # "short": arrived inside the promise, held short
         self.events.append({"t": now_mono, "event": "goal_end", **self.ended})
         self.goal, self.snap = None, None
@@ -344,14 +383,20 @@ class GotoSession:
         """Plan D6: the strict permit while the goto client holds the lease; the operator's own stays advisory."""
         return arbiter.lease_handoff == "goto"
 
+    def outline(self) -> list | None:
+        """The goal's outline of the loaded truck, for the strict permit (None: the empty truck's)."""
+        return None if self.goal is None else self.goal.outline
+
     def view(self, arbiter=None) -> dict:
         """The state's goto card. With the arbiter: the client counts only while connected on its bound connection
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
         g = self.goal
         child = self.child is not None if arbiter is None else self.child_here(arbiter)
-        return {"map_id": self.map_id, "zone": self.zone, "child": child,
+        return {"map_id": self.map_id, "zone": self.zone, "erased": self.erased, "child": child,
+                "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
-                "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw,
+                "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
+                                                 "outline": g.outline, "back_m": g.back_m,
                                                  "confirmed": g.confirmed, "handed": g.handed},
                 "wheels_ok": bool(self.wheels_ok()),
                 "ready": child and self.localize is not None and self.localize.get("status") == "accepted"

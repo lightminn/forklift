@@ -36,6 +36,8 @@ class Truck(d.Client):
     def __init__(self):
         super().__init__(None, None)
         self.m, self.ok, self.age, self.sent = [0.0, 0.0], [True, True], 0.0, []
+        self.applied = None  # m/s the bridge says it sends, or None: a state without it
+        self.held = 0.0  # s the bridge has kept its odometry from advancing, in the newest state
         self.base, self.m_per_count, self.track = [0, 0], [1e-4, 1e-4], 0.53
 
     @property
@@ -43,8 +45,8 @@ class Truck(d.Client):
         now = time.monotonic() - self.age
         wheels = [{"count": round(x / 1e-4), "state": "ok" if ok else "unconfirmed", "reason": None if ok else "still"}
                   for x, ok in zip(self.m, self.ok, strict=True)]
-        return {"parts": {"mt": {"wheels": wheels}}, "steering_rad": [0.0], "limits": {},
-                "pose": {"source": "slam", "age_s": 0.0, "odom": {"stamp_s": now}}}
+        return {"parts": {"mt": {"wheels": wheels}}, "applied": {"speed_mps": self.applied}, "steering_rad": [0.0], "limits": {},
+                "pose": {"source": "slam", "age_s": self.held, "odom": {"stamp_s": now - self.held}}}
 
     @state.setter
     def state(self, _):
@@ -79,7 +81,9 @@ def run(monkeypatch):
     return c, drive
 
 
-def ticks(drive, n, want=d.V, step=None):
+def ticks(drive, n, want=None, step=None):
+    want = d.V if want is None else want  # insert_run, imported by another file's tests, lowers it
+
     async def go():
         for _ in range(n):
             if step is not None:
@@ -96,11 +100,37 @@ def test_the_distance_cap_counts_what_was_driven_since_the_state(run):
         drive.limits()
 
 
+def test_a_stop_is_not_over_the_cap_for_what_no_count_says_it_went(run):
+    """12-22: the way into the pallet stood at 36.1 cm of 37.2, 1.1 cm of commands since the last count: no failure."""
+    c, drive = run
+    drive.started, drive.cmd, drive.v, c.m, drive.moved, drive.blind = True, 0.05, 0.05, [0.99, 0.99], [0.99, 0.99], [0.02, 0.02]
+    asyncio.run(drive.halt(0.0, 0.05))
+    assert set(c.sent) == {0.0}  # but nothing more is driven
+
+
+def test_a_stop_over_the_cap_by_its_counts_is_a_failure(run):
+    c, drive = run
+    drive.cmd, drive.v, c.m = 0.05, 0.05, [1.01, 1.01]
+    with pytest.raises(s.End, match="거리 상한"):
+        asyncio.run(drive.halt(0.0, 0.05))
+
+
 def test_an_old_state_ends_a_rolling_run_whatever_the_pose_source(run):
     c, drive = run
     drive.cmd, c.age = 0.15, 0.4
     with pytest.raises(s.End, match="상태가"):
         drive.limits()
+
+
+def test_an_odometry_the_bridge_holds_is_no_missing_state(run):
+    """The bridge's own short stop (its delay bound over the budget, 0.3 s in the mock of 2026-12-22): the states come,
+    the odometry's stamp stands. The counts in them are new; what ends a longer stop is that they do not grow."""
+    c, drive = run
+    drive.cmd, c.held = 0.15, 0.4
+    drive.limits()
+    assert time.monotonic() - c.made_at() == pytest.approx(d.HELD_STATE_S, abs=0.02)
+    c.held = 0.03  # as ever: the odometry's own stamp
+    assert time.monotonic() - c.made_at() == pytest.approx(0.03, abs=0.02)
 
 
 def test_counts_that_stop_while_rolling_end_it_before_a_tenth_of_a_metre_more(run):
@@ -110,6 +140,82 @@ def test_counts_that_stop_while_rolling_end_it_before_a_tenth_of_a_metre_more(ru
     with pytest.raises(s.End, match="카운트가 안 늘음"):
         ticks(drive, 400)
     assert max(c.sent) <= d.V + 0.02  # no push upwards while blind
+
+
+def test_a_stop_of_the_bridges_own_is_followed_by_a_start_from_a_stand(run, monkeypatch):
+    """The bridge sends 0 (its permit) to a rolling truck: the run asks for 0 too, waits, and starts as from a stand --
+    neither a blocked wheel nor a push gathered while it stood; and not for ever."""
+    c, drive = run
+    monkeypatch.setattr(d, "KEPT_S", 0.1)
+    drive.started, c.m, drive.moved, drive.trim = True, [0.5, 0.5], [0.5, 0.5], 0.03
+    drive.expect, drive.last_s, drive.cmd = 0.0, 0.5, d.V
+    c.applied = 0.0
+    ticks(drive, 1)
+    assert drive.kept == 0  # one state may be over by the time it is read
+    c.sent.clear()
+    ticks(drive, 5)
+    assert c.sent == [0.0] * 5 and drive.kept == 1
+    ticks(drive, 60)  # the permit still closed after the wait: asked, never more
+    assert 0.0 < max(c.sent) <= d.KEPT_ASK and drive.kept == 1
+    c.applied = 0.01
+    ticks(drive, 20)
+    assert max(c.sent) > d.KEPT_ASK
+    c.applied, c.sent[:] = 0.0, []  # closed again before the wheels turned
+    ticks(drive, 40)
+    assert max(c.sent) <= d.KEPT_ASK and drive.trim <= 0.0
+    c.sent.clear()
+    c.applied = 0.01
+    ticks(drive, 12)
+    again = [v for v in c.sent if v > 0.0]
+    assert not drive.started and again[0] < 0.03 and again == sorted(again) and drive.kept == 1
+    def shut():
+        for _ in range(2):  # two states on end
+            drive.started, drive.cmd = True, d.V
+            ticks(drive, 1)
+
+    drive.mean_cap = drive.side_cap = 9.0  # not what ends it here
+    # stops with a way between them: as many as come, the leg's time ends it; back and forth too (the mock of 12-22)
+    for on, back in [(0.11, 0.0)] * (d.KEPT_MAX + 1) + [(0.06, -0.06)] * (d.KEPT_MAX + 1):
+        c.m, c.applied = [x + on for x in c.m], 0.01
+        ticks(drive, 1)
+        c.m = [x + back for x in c.m]
+        c.applied = 0.0
+        shut()
+        drive.kept_until = 0.0
+        assert drive.kept == 1
+    for n in range(d.KEPT_MAX - 1):
+        c.applied = 0.0
+        shut()
+        drive.kept_until = 0.0
+        assert drive.kept == n + 2
+    with pytest.raises(s.End, match="브리지가"):
+        shut()
+
+
+@pytest.mark.parametrize("want, before, least, most", [(d.V, 0.0, 0.13, 0.17), (d.V, 0.04, 0.13, 0.17), (d.CRAWL, 0.15, 0.18, 0.22)])
+def test_the_start_after_the_bridges_own_stop_is_a_start_and_ends_on_a_wheel_that_stands(run, monkeypatch, want, before, least, most):
+    """As insert_run and pallet_go set the limits: what was gathered before the stop and during it does not shorten the start
+    after it (the mock of 12-23: ended at 0.05 m, three times), and wheels that do not turn still end the run."""
+    c, drive = run
+    for k, v in (("KEPT_S", 0.05), ("BLIND_ROLL_M", 0.05), ("BLIND_START_M", 0.15)):
+        monkeypatch.setattr(d, k, v)
+    drive.started, c.m, drive.moved, drive.blind = True, [0.5, 0.5], [0.5, 0.5], [before, before]
+    drive.expect, drive.last_s, drive.cmd, c.applied = 0.0, 0.5, want, 0.0
+    ticks(drive, 8, want=want)
+    assert drive.kept == 1 and not drive.started
+    c.applied = 0.1
+    with pytest.raises(s.End, match="카운트가 안 늘음") as e:
+        ticks(drive, 3000, want=want)
+    assert least < float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) < most
+
+
+def test_a_start_in_the_crawl_has_the_crawls_own_way(run, monkeypatch):
+    """The mock of 12-23: wheels that let go 4 mm at a time in a leg's last cm; two presses together came to the start's 0.15 m."""
+    c, drive = run
+    monkeypatch.setattr(d, "BLIND_START_M", 0.15)
+    with pytest.raises(s.End, match="카운트가 안 늘음") as e:
+        ticks(drive, 3000, want=d.CRAWL)
+    assert 0.18 < float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) < 0.22
 
 
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):
@@ -387,3 +493,39 @@ def test_stand_does_not_roll_when_the_steering_sprang_back_over_the_countdown(ru
     monkeypatch.setattr(c, "q", lambda: math.radians(3.2))
     with pytest.raises(d.End, match="만 돌아옴"):
         asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=3, aim=0.9, still=0.0)))
+
+
+@pytest.mark.parametrize("why, code", [("diag", 3), ("polarity", 1), ("not_installed", 1)])
+def test_an_encoder_read_that_failed_once_is_begun_again_the_others_are_not(monkeypatch, why, code):
+    """The mock of 2026-12-23: ENCODER_GAP in the first drive to the pallet, gone with the next arming."""
+    c = d.Client(None, None)
+    monkeypatch.setattr(s.Client, "check", lambda self: None)
+    c.watching, c.base = True, [0, 0]
+    c.state = {"parts": {"mt": {"wheels": [{"count": 0, "state": "ok", "reason": None}, {"count": 0, "state": "missing", "reason": why}]}}}
+    with pytest.raises(s.End) as e:
+        c.check()
+    assert getattr(e.value, "code", 1) == code
+
+
+@pytest.mark.parametrize("push_on, need, through", [(0, 0.13, False), (6, 0.13, True), (6, 9.0, False)])
+def test_wheels_that_stand_under_the_drive_are_pushed_as_from_a_stand(run, monkeypatch, push_on, need, through):
+    """The truck, 2026-12-22: from 0.20 m on for 5 cm they need the duty of ``need`` m/s to turn, 0.10 is asked."""
+    monkeypatch.setattr(d, "V", 0.10)
+    monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
+    monkeypatch.setattr(d, "BLIND_START_M", 0.15)
+    c, drive = run
+    drive.v, drive.push_on, top = 0.10, push_on, []
+
+    def step():
+        v = c.sent[-1] if c.sent else 0.0
+        top.append(v)
+        if not 0.20 <= c.m[0] < 0.25 or v > need:
+            c.m = [x + v * 0.01 for x in c.m]
+
+    if through:
+        ticks(drive, 700, want=0.10, step=step)
+        assert c.m[0] > 0.4 and drive.pushes <= push_on
+    else:
+        with pytest.raises(d.Again, match="카운트가 안 늘음"):
+            ticks(drive, 4000, want=0.10, step=step)
+    assert max(top) <= 0.10 + d.TRIM_HI + 1e-9

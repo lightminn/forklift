@@ -432,3 +432,21 @@ def test_a_cancel_ends_the_request_without_a_confirmation(monkeypatch):
     match, decision = G.relocalize(grid, pts, G.MatchConfig(yaw_step_rad=math.radians(2.0)), e_min=0.8, r_max=0.9,
                                    r_struct=0.8, clock=_Clock(), cancel=lambda: flag["stop"])
     assert match.status == "cancelled" and not decision.confirmed and decision.reason == "cancelled"
+
+
+def test_without_scipy_the_search_reads_the_same_map(monkeypatch):
+    """The Jetson's goto client has no scipy: the distances by shifts of the grid are its, to the last bit that counts."""
+    import builtins
+
+    from forklift_core.localization import global_match as gm
+
+    rng = np.random.default_rng(3)
+    data = np.zeros((60, 47), dtype=np.int8)
+    data[rng.integers(0, 60, 40), rng.integers(0, 47, 40)] = 100
+    grid = gm.Grid(data, (-1.0, -2.0, 0.0), 0.05)
+    with_it = gm.likelihood_field(grid, 0.1), gm.candidate_cells(grid, 0.2)
+    real = builtins.__import__
+    monkeypatch.setattr(builtins, "__import__", lambda name, *a, **k: (_ for _ in ()).throw(ImportError(name))
+                        if name.startswith("scipy") else real(name, *a, **k))
+    assert np.abs(gm.likelihood_field(grid, 0.1) - with_it[0]).max() < 1e-6
+    assert (gm.candidate_cells(grid, 0.2) == with_it[1]).all()

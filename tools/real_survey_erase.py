@@ -765,7 +765,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
 
     # the masked scans at the final graph's poses give the final grid (Karto's own dims) -- else no block
     stamps = np.asarray(final.nodes["stamp_s"], float)
-    unmasked, masked, main_masked = [], [], []
+    unmasked, masked, main_masked, main_unmasked = [], [], [], []
     for (s, nan), r in zip(regenerated, rows, strict=True):
         if r.get("status") != "processed":
             continue
@@ -780,6 +780,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         masked.append(se.with_nan(scan, nan) if nan else scan)
         if s.candidate.n == 0:
             main_masked.append(masked[-1])
+            main_unmasked.append(scan)
     grid = final_b.karto_grid(res)
     dims = se.karto_dims(masked, laser, res)
     if (dims.width, dims.height) != (grid.width, grid.height) or \
@@ -862,8 +863,9 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         one["metrics_control"] = se.one_to_one_metrics(se.occupied(ref_c), se.known(ref_c), final_v, mask_l, zone_l,
                                                        lat, objects)
     kg = lat.karto_grid()
-    lost = se.zone_occupancy_lost(se.recount(kg, unmasked, laser), se.recount(kg, masked, laser), zone_l, mp, thr,
-                                  se.grid_cover(grid, lat), se.own_grid_occupied(unmasked, laser, res, mp, thr, lat))
+    held, after, cover = [se.recount(kg, unmasked, laser)], se.recount(kg, masked, laser), se.grid_cover(grid, lat)
+    lost = se.zone_occupancy_lost(held[0], after, zone_l, mp, thr, cover,
+                                  se.own_grid_occupied(unmasked, laser, res, mp, thr, lat))
     alignment = None
     if not empty:
         control = passes["control"]
@@ -883,8 +885,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         metrics_supplement["mask_residual"] = int((mask_l & se.occupied(final_v)).sum())
         metrics_supplement["against"] = "final"
         metrics_supplement["reasons"] = []
-        cleared = se.supplement_cleared_other(se.recount(kg, main_masked, laser), se.recount(kg, masked, laser),
-                                              allowed_l, mp, thr, se.grid_cover(grid, lat),
+        held += [se.recount(kg, main_masked, laser), se.recount(kg, main_unmasked, laser)]
+        cleared = se.supplement_cleared_other(held[1], after, allowed_l, mp, thr, cover,
                                               se.own_grid_occupied(main_masked, laser, res, mp, thr, lat))
         uncovered_m = se.match_cover(se.occupied(main_l) & zone_l, se.occupied(final_v), lat,
                                      exclude=allowed_l | mask_l, objects=objects,
@@ -914,6 +916,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
             "metrics_supplement": metrics_supplement, "alignment_main": alignment_main,
             "supplement_cleared_other": None if cleared is None else _xy(lat, cleared),
             "suspects_before": None if not sup else before,
+            # [row, col] of the final map: a goto does not take them for free floor (survey.drive_map_file.drive_area)
+            "removed": se.removed_cells(held, after, cover, mp, thr).tolist(),
             "evidence": {"mask_sha256": mask_sha, "final_map_id": final_b.map_id, "inputs": dict(sorted(inputs.items())),
                          "two_percent": {"kind": "first_fit", "map_id": fb.map_id},
                          "alignment": None if empty else {"kind": "control", "map_id": cb.map_id},

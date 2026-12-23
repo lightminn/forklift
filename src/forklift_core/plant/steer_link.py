@@ -145,6 +145,30 @@ class LinkOdometry:
         return math.nan if a is None else float(a)
 
 
+# the tightest turn the wheels are split for: at the mechanism ends (+-36 deg) the open-loop drives of 2026-12-22 (the
+# wheels not held to each other) rolled 0.51-0.59 1/m forward by their counts, both sides, and 0.58-0.64 in reverse;
+# the table's end slope, past its measured reach, says 0.48 left and 0.80 right
+SPLIT_MAX_INV_M = 0.55
+
+
+class WheelSplit:
+    """The curvature the two rear wheels' speeds are split for: the front wheels' behind the loose link at the
+    *measured* motor angle (the table's play operator), held to SPLIT_MAX_INV_M. The commanded angle's own curvature asks
+    1.5 1/m at full lock, where the truck rolls about 0.55: the inner wheel brakes and the outer one drives against it
+    (4.3-4.9 A, three current stops on 2026-12-22)."""
+
+    def __init__(self, link: SteerLink, wheelbase_m: float, max_inv_m: float = SPLIT_MAX_INV_M) -> None:
+        self.link, self.base, self.max = link, float(wheelbase_m), float(max_inv_m)
+        self.wheel: float | None = None
+
+    def curvature(self, q: float | None) -> float | None:
+        """After the motor was read at ``q``; None (the reading missing) leaves the split to the command's."""
+        if q is None or not math.isfinite(q):
+            return None
+        self.wheel = middle(self.link, q) if self.wheel is None else self.link.step(self.wheel, q)
+        return max(-self.max, min(self.max, math.tan(self.wheel) / self.base))
+
+
 def rigid() -> SteerLink:
     """A repaired link: the wheel at the motor angle, no play, over the mechanism."""
     ends = np.array([[-RANGE_RAD, -RANGE_RAD], [RANGE_RAD, RANGE_RAD]])

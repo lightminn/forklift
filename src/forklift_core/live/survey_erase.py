@@ -587,6 +587,17 @@ def zone_occupancy_lost(before: Counts, after: Counts, zone: np.ndarray, min_pas
     return np.argwhere(lost & np.asarray(zone, bool))
 
 
+def removed_cells(held, after: Counts, final_cover: np.ndarray, min_pass: int, threshold: float) -> np.ndarray:
+    """(row, col) on the final map's own grid of the cells any of ``held`` (counts at the final poses, on the lattice
+    ``final_cover`` is on) has occupied and ``after``, the final scans', has not: what the erasing emptied, whatever
+    cells the mask or the supplement was given (docs/plans/2026-12-22-drive-area-whole-map.md)."""
+    was = np.zeros(np.shape(final_cover), bool)
+    for counts in held:
+        was |= occupancy(counts, min_pass, threshold) == OCC
+    lost = was & (occupancy(after, min_pass, threshold) != OCC) & np.asarray(final_cover, bool)
+    return np.argwhere(lost) - np.argwhere(final_cover)[0]
+
+
 # --- fixed objects and the one-to-one cover (plan 2.3-4/6) ----------------------------------------------------------
 FOOTPRINT_MARGIN_M = 0.05
 

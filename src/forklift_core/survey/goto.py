@@ -21,6 +21,7 @@ from forklift_core.planning.hybrid_astar import (
     PlanResult,
     plan_hybrid_astar,
 )
+from forklift_core.survey.drive_map_file import area_id
 
 OCCUPIED_MIN = 50  # a bundle cell at or above this is a wall (the grid holds -1 unknown, 0..100)
 ARRIVE_M = 0.15  # plan D4: the arrival tolerance
@@ -33,6 +34,7 @@ SNAP_BUDGET_S = 8.0  # all candidates' planning together (Codex r2 P2; 5 s in th
 SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
+AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
@@ -42,14 +44,16 @@ SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at
 @dataclass(frozen=True)
 class DriveMap:
     """A built survey map for driving: the bundle grid (int8, rows = y, -1 unknown, 0..100), its origin (x, y, yaw;
-    yaw 0) and cell size, and the survey zone (x0, x1, y0, y1) every path and goal stays inside (plan D8: the build
-    may erase outside it)."""
+    yaw 0) and cell size, and the zone (x0, x1, y0, y1) every path and goal stays inside. ``erased``: (rows, cols) bool
+    of the cells the build took something out of outside the survey zone (``drive_map_file.drive_area``): no path goes
+    there and the permit's survey fallback does not call them free; the match and the drawn walls do not know them."""
 
     data: np.ndarray
     origin: tuple
     resolution_m: float
     zone: tuple
     map_id: str = ""
+    erased: np.ndarray | None = None
 
     def __post_init__(self):
         d = np.array(self.data)  # its own, and closed: what is read from it once (the permit's sums) stays true
@@ -57,6 +61,12 @@ class DriveMap:
             raise ValueError("drive map: a 2-D grid")
         d.setflags(write=False)
         object.__setattr__(self, "data", d)
+        if self.erased is not None:
+            e = np.array(self.erased, dtype=bool)
+            if e.shape != d.shape:
+                raise ValueError("drive map: the erased cells are not the grid's")
+            e.setflags(write=False)
+            object.__setattr__(self, "erased", e)
         if abs(float(self.origin[2])) > 1e-9:
             raise ValueError("drive map: a rotated grid origin is not supported")
         x0, x1, y0, y1 = (float(v) for v in self.zone)
@@ -69,18 +79,40 @@ class DriveMap:
         r = float(self.resolution_m)
         return np.column_stack((self.origin[0] + (cols + 0.5) * r, self.origin[1] + (rows + 0.5) * r))
 
+    @property
+    def area_id(self) -> str:
+        """The map, its zone and its erased cells as one id (``drive_map_file.area_id``)."""
+        return area_id(self.map_id, self.zone, self.erased)
+
     def grid(self) -> OccupancyGrid:
-        """The planner's cells: walls, unknown and everything outside the zone blocked (plan D4: the planner's own
-        OccupancyGrid takes nothing it is not told as occupied)."""
+        """The planner's cells: walls, unknown, erased and everything outside the zone blocked (plan D4: the planner's
+        own OccupancyGrid takes nothing it is not told as occupied)."""
         d = np.asarray(self.data)
         r = float(self.resolution_m)
         blocked = (d >= OCCUPIED_MIN) | (d < 0)
+        if self.erased is not None:
+            blocked |= self.erased
         h, w = d.shape
         cx = self.origin[0] + (np.arange(w) + 0.5) * r
         cy = self.origin[1] + (np.arange(h) + 0.5) * r
         x0, x1, y0, y1 = (float(v) for v in self.zone)
         outside = (cy[:, None] < y0) | (cy[:, None] > y1) | (cx[None, :] < x0) | (cx[None, :] > x1)
         return OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
+
+    def avoiding(self, boxes, pad_m: float) -> DriveMap:
+        """This map with ``boxes`` ([x, y, yaw, length, width], map frame) blocked too, larger by ``pad_m`` on every side:
+        what the LiDAR does not see and the survey does not hold (a pallet on the floor), for the plans alone."""
+        if not boxes:
+            return self
+        d, r = np.array(self.data), float(self.resolution_m)
+        cx = self.origin[0] + (np.arange(d.shape[1]) + 0.5) * r
+        cy = self.origin[1] + (np.arange(d.shape[0])[:, None] + 0.5) * r
+        for x, y, yaw, length, width in boxes:
+            c, s = math.cos(yaw), math.sin(yaw)
+            u, v = (cx - x) * c + (cy - y) * s, (cy - y) * c - (cx - x) * s
+            half = r / 2 * (abs(c) + abs(s))  # a turned cell's reach
+            d[(np.abs(u) <= length / 2 + pad_m + half) & (np.abs(v) <= width / 2 + pad_m + half)] = 100
+        return replace(self, data=d)
 
     def bounds(self) -> Bounds:
         x0, x1, y0, y1 = (float(v) for v in self.zone)
@@ -97,6 +129,15 @@ class Snap:
     plan: PlanResult | None = None
     confirm: bool = False  # moved over SNAP_CONFIRM_M: shown, a second press goes
     tried: int = 0
+
+
+def grown(footprint: Footprint, outline) -> Footprint:
+    """``footprint`` as large as ``outline`` ([front, rear, half width] from the rear axle, m; None: as it is) on every
+    side: what the forks carry past the truck. Never smaller than the truck."""
+    if outline is None:
+        return footprint
+    return Footprint(max(footprint.front_m, float(outline[0])), max(footprint.rear_m, float(outline[1])),
+                     max(footprint.half_width_m, float(outline[2])))
 
 
 def near_blocked(occ: np.ndarray, radius_cells: float) -> np.ndarray:
@@ -179,7 +220,7 @@ def gear_changes(plan) -> int:
 
 
 def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
-              yaw: float | None, *, clearance_m: float | None = None, budget_s: float = SNAP_BUDGET_S,
+              yaw: float | None, *, clearance_m: float | None = None, back_m: float = 0.0, budget_s: float = SNAP_BUDGET_S,
               plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
     """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
     unknown and the zone's edge, SNAP_EXTRA_M more) and a path reaches it, else the nearest such pose along rings of
@@ -188,7 +229,8 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     truck's own, then 8 directions; a path found that changes gears is held against up to SNAP_COMPARE - 1 more
     headings and the shortest wins, a gear change counted as SNAP_GEAR_M. Candidates are ordered by
     moved distance plus a quarter of that route's length; the planner runs on them in that order (at most ``max_plans``, all sharing
-    ``budget_s``) and the first path wins. Running out of time is "timeout", never "no path"; a spot no free-space
+    ``budget_s``) and the first path wins. ``back_m``: a spot also has this much way straight back free (a truck that
+    puts a pallet down there leaves it backwards). Running out of time is "timeout", never "no path"; a spot no free-space
     route reaches is not planned at all."""
     grid, bounds = dmap.grid(), dmap.bounds()
     margin = (planner.clearance_m if clearance_m is None else float(clearance_m)) + SNAP_EXTRA_M
@@ -200,6 +242,11 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
         i, j = int((x - grid.origin_x_m) / r), int((y - grid.origin_y_m) / r)
         ok = 0 <= i < field.shape[0] and 0 <= j < field.shape[1]
         return field[i, j] if ok else math.inf
+
+    backs = [0.0] if back_m <= 0.0 else [float(b) for b in np.linspace(0.0, back_m, int(math.ceil(back_m / SNAP_STEP_M)) + 1)]
+
+    def stands(x, y, h):
+        return all(checker.free((x - b * math.cos(h), y - b * math.sin(h), h), margin) for b in backs)
 
     deadline = clock() + float(budget_s)
     cx, cy = float(click_xy[0]), float(click_xy[1])
@@ -220,7 +267,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                     [arr, arr + math.pi] if arr is not None else []) + [float(start[2])] + [
                     k * math.pi / 4 for k in range(8)]
             for k, h in enumerate(heads):
-                if checker.free((x, y, h), margin):
+                if stands(x, y, h):
                     any_spot = True
                     if math.isfinite(d):
                         cands.append((ring, d, k, (x, y, math.remainder(h, 2 * math.pi))))
@@ -419,6 +466,91 @@ def localize_shown(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: fl
                 and not any(same_place(r.rear, p) for p in [best.rear, *rivals])):
             rivals.append(tuple(float(v) for v in r.rear))
     return Localized("shown", replace(best, driven_m=float(driven_m)), tried, rivals)
+
+
+SEARCH = {"match_range_m": 8.0, "yaw_step_rad": math.radians(1.0), "clearance_m": 0.2, "max_candidates": 6}
+SEARCH_S = 15.0  # a search still running after this finds nothing
+
+
+def look_settings(path) -> tuple[int, float]:
+    """``config/real/goto_look.yaml``: (standing scans a look takes, the whole map's heading step in rad)."""
+    import yaml
+
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
+    if not isinstance(raw, dict) or raw.get("schema") != "goto_look/1" or set(raw) != {"schema", "scans", "map_yaw_step_deg"}:
+        raise ValueError(f"{path}: not a goto_look/1 file")
+    n, step = raw["scans"], raw["map_yaw_step_deg"]
+    if type(n) is not int or not 1 <= n <= 10 or type(step) not in (int, float) or not 0.5 <= step <= 5.0:
+        raise ValueError(f"{path}: scans 1-10, map_yaw_step_deg 0.5-5")
+    return n, math.radians(step)
+
+
+class MapSearch:
+    """Where on the whole map a look's points fit, with no word of where the truck was (``global_match``): neither the
+    encoders nor the matches so far can pull it aside."""
+
+    def __init__(self, dmap: DriveMap, mount: tuple, yaw_step_rad: float = SEARCH["yaw_step_rad"]) -> None:
+        from forklift_core.localization import global_match as gm
+        from forklift_core.localization.slam_map import Grid
+
+        self.gm, self.cfg = gm, gm.MatchConfig(**{**SEARCH, "yaw_step_rad": float(yaw_step_rad)})
+        self.grid = Grid(np.asarray(dmap.data), tuple(float(v) for v in dmap.origin), float(dmap.resolution_m))
+        self.index = gm.MapIndex(self.grid, self.cfg)
+        self.mount = tuple(float(v) for v in mount)
+
+    def places(self, points, cancel=None) -> tuple:
+        """(the search's status, the rear poses best first). ``points`` (n, 2) in the rear-axle frame."""
+        mx, my = self.mount[:2]
+        p = np.asarray(points, dtype=float).reshape(-1, 2) - (mx, my)  # from the LiDAR, along the truck
+        p = p[np.hypot(p[:, 0], p[:, 1]) <= self.cfg.match_range_m]
+        r = self.gm.global_match(self.grid, p, self.cfg, index=self.index, clock=time.monotonic,
+                                 deadline=time.monotonic() + SEARCH_S, cancel=cancel)
+        out = []
+        for c in r.candidates:
+            x, y, yaw = (float(v) for v in c.pose)
+            cs, sn = math.cos(yaw), math.sin(yaw)
+            out.append((x - cs * mx + sn * my, y - sn * mx - cs * my, math.remainder(yaw, 2 * math.pi)))
+        return r.status, out
+
+
+def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, barred=None, cancel=None) -> tuple:
+    """(``Localized``, the search's status): the standing scans matched at the ``named`` places [(name, rear)] and at
+    each the whole map offers, every one held to the same: the matcher's own acceptance round it. Of the accepted the
+    one most points fit is held -- but the first named that fits about as well (SHOWN_AS_GOOD) keeps its place, a
+    clearly better one alone moves the truck --, and the others that fit about as well are rivals, for the operator to
+    say. Places the matcher brings together are one. A match that ran past its bound is asked once more from where it
+    came to; one refused all the same with its scans fitting there (``fits_at``) is never held but is a rival (Codex loc
+    r1 P1-2: the truck's own place dropped so, the wrong one was left alone). Nothing committed; ``barred`` as
+    ``localize``."""
+    status, found = search.places(matcher.rear_points(scans), cancel)
+
+    def look(p):
+        return matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False)
+
+    tried, ends = [], []  # every match, for the record; the last of each place asked
+    for n, p in [(n, tuple(float(v) for v in p)) for n, p in named] + [("map", p) for p in found]:
+        r = look(p)
+        tried.append((n, r))
+        if r.status == "refused" and r.reason == "bound":
+            r = look(fits_at(r))
+            tried.append(("map", r))
+        ends.append(r)
+    ok = [(n, r) for n, r in tried if r.status == "accepted" and not (barred is not None and barred(r.rear))]
+    if not ok:
+        return Localized(None, None, tried), status
+    most = max(r.stats["inlier_fraction"] for _n, r in ok)
+    good = [(n, r) for n, r in ok if r.stats["inlier_fraction"] >= SHOWN_AS_GOOD * most]
+    name, best = next(((n, r) for n, r in good if n != "map"),
+                      max(good, key=lambda nr: nr[1].stats["inlier_fraction"]))
+    rivals = []
+    for r in ends:
+        at = fits_at(r)
+        if at is None or (barred is not None and barred(at)) or r.stats.get("inlier_fraction", 1.0) < SHOWN_AS_GOOD * most:
+            continue
+        if not any(same_place(at, p) for p in [best.rear, *rivals]):
+            rivals.append(at)
+    return Localized(name, replace(best, driven_m=float(driven_m)), tried, rivals), status
 
 
 def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:

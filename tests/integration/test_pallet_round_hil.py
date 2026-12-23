@@ -1,0 +1,511 @@
+"""tools/hwday/pallet_round.py on the mock truck, the whole round: test_pallet_go_map_hil.py's room, camera and true pose, the
+lift as fast as the truck's with a floor that holds its motor, and what the truck did on 2026-12-22 put in: a turn its wheels
+do not tell (0.55 m and 9.3 deg off after 8 m), a steering motor that stands short, wheels that stand at a small duty.
+
+Not on it: the pallet's weight and its rubbing on the blades and the floor, the steering's 3 deg jump by itself, the camera's
+own trouble with a turned pallet (no recording of one yet). The pallet follows the true pose from raised to set down."""
+
+import asyncio
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import rt_evidence
+import test_goto_drive_hil as hil
+from test_goto_drive_hil import (  # noqa: F401
+    REPO,
+    STALL,
+    STIFF,
+    _attempt,
+    _touched,
+    mcu_model,
+    run,
+)
+from test_pallet_go_map_hil import (
+    ROOM,
+    Eye,
+    before,
+    cleared,
+    off,
+    on,
+    page,
+    rolled_a_little,
+    seen_from,
+    struck,
+)
+from test_pallet_put_hil import DOWN, HELD_A, UP, on_the_hub
+
+BEND = 0.0203  # 1/m: 9.3 deg in 8 m
+JUMP = 3.3  # deg: the motor's angle in 0.15 s while it drove (record speed_inv of 2026-12-22, MCU 6843.05 s: -15.9 to -19.2)
+DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
+LIFT = ("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
+# the goal before the pallet (rear axle: m, m, deg), the mark off it (m beyond, m left, deg), the turn the wheels do not tell,
+# the drive wheels' friction, the drop place
+ROUNDS = {
+    "0": ((2.9, -0.5, 0.0), (0.0, 0.0, 0.0), BEND, None, "turned"),
+    "0-near": ((0.8, 0.3, 0.0), (0.1, 0.1, 5.0), -BEND, None, "beside"),
+    "20-left": ((2.9, 0.9, 20.0), (0.0, 0.0, 0.0), -BEND, None, "turned"),
+    "20-right": ((2.9, -0.9, -20.0), (0.0, 0.0, 0.0), BEND, None, "beside"),
+    "30-left": ((2.9, 0.0, 30.0), (0.0, 0.0, -12.0), BEND, None, "turned"),
+    "30-right": ((2.9, -1.1, -30.0), (0.0, 0.0, 12.0), -BEND, None, "beside"),
+    "0-stall": ((2.9, -0.5, 0.0), (0.1, -0.1, 5.0), -BEND, STALL, "beside"),
+    "20-left-stall": ((2.9, 0.9, 20.0), (0.0, 0.0, -10.0), BEND, STALL, "turned"),
+}
+
+
+def loaded_room(path, faces, shape):
+    """(m, the pose) the least true room to the walls and blocks from raised to carried: the body's rectangle, its front the
+    pallet's far side. Told, not judged. None: never carried."""
+    if len(faces) < 3:
+        return None
+    p = np.array([q for t, q in path if faces[1][0] <= t < faces[2][0]], float)
+    x0, x1, y0, y1 = hil.BODY[0], max(hil.BODY[1], shape.axle_tip - shape.insert + shape.depth), *hil.BODY[2:]
+    c, s = np.cos(p[:, 2])[:, None], np.sin(p[:, 2])[:, None]
+
+    def far(x, y, a0, a1, b0, b1):
+        return np.hypot(np.maximum(np.maximum(a0 - x, x - a1), 0.0), np.maximum(np.maximum(b0 - y, y - b1), 0.0)).min(axis=1)
+
+    bx, by = np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1])
+    px, py, room = p[:, :1] + bx * c - by * s, p[:, 1:2] + bx * s + by * c, np.full(len(p), np.inf)
+    for a0, a1, b0, b1 in hil.boxes():  # apart, two rectangles are nearest at a corner of one of them
+        dx, dy = np.array([a0, a1, a1, a0]) - p[:, :1], np.array([b0, b0, b1, b1]) - p[:, 1:2]
+        room = np.minimum(room, np.minimum(far(px, py, a0, a1, b0, b1), far(dx * c + dy * s, dy * c - dx * s, x0, x1, y0, y1)))
+    k = int(np.argmin(room))
+    return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
+
+
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None, eye=()):  # noqa: F811
+    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``wait``: a
+    file by the looks each call after the first waits for, 60 s at most; ``eye``: the camera's other errors (``Eye``'s)."""
+    goal, wrong, bend, load, drop = case
+    face, drop = before(goal), DROPS[drop]
+    mark = off(face, *wrong)
+    looks, kept = base / "looks", {}
+    looks.mkdir(parents=True)
+    goes = (drop[0], drop[1], math.radians(drop[2]))
+
+    def drive(port, truth):
+        cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
+        threading.Thread(target=cam.loop, daemon=True).start()
+        asyncio.run(rolled_a_little(port))
+        where = ["--port", str(port), "--repo", str(REPO), "--looks", str(looks), "--runs-dir", str(base / "a" / "runs"), "--log-dir",
+                 str(base / "logs")]
+        first = ["--pallet", str(mark[0]), str(mark[1]), str(math.degrees(mark[2])), "--drop", *map(str, drop)]
+        argvs = [[sys.executable, str(REPO / "tools/hwday/pallet_round.py"), c[0], *(first if c[0] == "start" else ()), *c[1:], *where] for c in calls]
+        script = (f"import os, subprocess, sys, time\nfor k, a in enumerate({argvs!r}):\n    end = time.monotonic() + 60.0\n"
+                  f"    while k and {wait is not None} and not os.path.exists({str(looks / str(wait))!r}) and time.monotonic() < end:\n        time.sleep(0.05)\n"
+                  "    code = subprocess.run(a).returncode\nsys.exit(code)")
+        p = subprocess.Popen([sys.executable, "-u", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def pallet():  # with the truck from raised to about to be lowered
+            rel = None
+            while p.poll() is None:
+                try:
+                    done = json.loads((looks / "round.json").read_text())["done"]
+                except (OSError, ValueError):
+                    done = []
+                if "lift" in done and rel is None:
+                    rel = seen_from(truth.now(), cam.faces[-1][1])
+                    cam.place(None)
+                if "carry" in done and cam.faces[-1][1] is None:
+                    cam.place(on(truth.now(), rel))
+                time.sleep(0.02)
+        threading.Thread(target=pallet, daemon=True).start()
+        if then is not None:
+            kit = SimpleNamespace(p=p, looks=looks, logs=base / "logs", cam=cam, truth=truth, port=port, base=base, at=None)
+            kept["kit"] = kit
+            threading.Thread(target=then, args=(kit,), daemon=True).start()
+        return p
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hil, "BLOCKS", cleared(face, mark, goes, room=room))
+        mp.setattr(hil.tb, "open_press_board", lambda product: True)
+        try:
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
+                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
+        finally:
+            if "cam" in kept:
+                kept["cam"].ends.set()
+        touched, cam = _touched(a["truth_path"]), kept["cam"]
+        room_loaded = loaded_room(a["truth_path"], cam.faces, cam.shape)
+    state = json.loads((looks / "round.json").read_text())
+    hit, last = struck(a["truth_path"], cam.faces, cam.shape), cam.faces[-1][1]
+    put = None if len(cam.faces) < 3 else seen_from(goes, last)
+    away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
+    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "room_loaded": room_loaded,
+                "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x]}
+    rt_evidence._line({"pallet_round": a["page"]["code"]}, evidence)
+    print(a["page"]["out"])
+    print("ROUND", json.dumps(evidence, ensure_ascii=False, default=str), flush=True)
+    evidence["kit"] = kept.get("kit")
+    return a, cam, evidence
+
+
+def stages(k):
+    """The round's stages done, by its own file: none before it is there, or while it is being written."""
+    try:
+        return json.loads((k.looks / "round.json").read_text()).get("done", ())
+    except (OSError, ValueError):
+        return ()
+
+
+def judge(a, cam, ev):
+    assert ev["touched"] is None and a["page"]["code"] == 0, ev
+    assert ev["done"][-1] in ("down", "out") and ev["tips_away_m"] > 0.35, ev
+    x, y, w = ev["put_off"]
+    assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
+    assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ROUNDS)
+def test_round(run, tmp_path, name):  # noqa: F811
+    judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
+
+
+# what is to be driven first on the truck, from other places and with other noise: (round, its goal moved by m, m, deg, seed).
+# The tips stand 2.0 to 4.2 m before the face at the start. ("0-4m" stood 0.3 m farther on until 2026-12-23: the loaded truck's
+# front 11 cm from the zone's edge, where 10 are asked, and believed 2 cm on it had no way from where it stood)
+AGAIN = {"0-2m": ("0-near", (0.0, -0.4, 3.0), 11), "0-3m": ("0", (-1.0, 0.3, -4.0), 12), "0-4m": ("0", (-0.2, 0.2, 2.0), 13),
+         "30-a": ("30-right", (-0.3, 0.2, 3.0), 21), "30-b": ("30-right", (0.1, 0.1, -3.0), 22), "30-c": ("30-left", (-0.2, 0.2, -2.0), 23),
+         "stall-a": ("0-stall", (-0.9, 0.2, 3.0), 31), "stall-b": ("0-stall", (-0.4, -0.2, -3.0), 32), "stall-c": ("0-stall", (0.1, 0.3, 2.0), 33)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", AGAIN)
+def test_round_again(run, tmp_path, name):  # noqa: F811
+    of, by, seed = AGAIN[name]
+    goal, *rest = ROUNDS[of]
+    judge(*round_(run, tmp_path, (tuple(g + d for g, d in zip(goal, by, strict=True)), *rest), seed=seed))
+
+
+# the truck's own depth of 2026-12-22 with the lens 1.78 m before the pallet, the cloud turned 5 to 25 deg about the face: read
+# 6 cm too far, 2.4 cm aside and up to 8 deg off to the side the other rounds' 3 deg are not on (at 1.1 and 1.5 m: 4 deg at most)
+ASKEW = {"-8": {"far": (-0.06, 0.024, -8.0)}, "+8": {"far": (-0.06, -0.024, 8.0)}}  # the other side: its mirror
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("off", ASKEW)
+@pytest.mark.parametrize("name", ("30-left", "30-right"))
+def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name, off):  # noqa: F811
+    judge(*round_(run, tmp_path, ROUNDS[name], seed=41, eye=ASKEW[off]))
+
+
+@pytest.mark.slow
+def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
+    """The wheels' friction as different as on 2026-12-22 and nothing that holds them to each other (1.8 cm between them at a
+    start, 0.4 on the truck): it need not end the round, but touches nothing, and stands let go of where it ends."""
+    a, cam, ev = round_(run, tmp_path, ROUNDS["20-left-stall"], together=False)
+    assert ev["touched"] is None, ev
+    if a["page"]["code"] == 0:
+        judge(a, cam, ev)
+    else:
+        out = a["page"]["out"]
+        assert "중단: " in out and not re.search(r"중단: \w*(Error|Exception)\b|Traceback", out), out[-3000:]
+        assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
+
+
+@pytest.mark.slow
+def test_a_round_a_stage_at_a_time(run, tmp_path):  # noqa: F811
+    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], calls=(("start", "--pause"), *[("next",)] * 7), seed=3)
+    judge(a, cam, ev)
+    assert ev["done"] == ["goto", "far", "near", "in", "lift", "carry", "down", "out"], ev
+
+
+@pytest.mark.slow
+def test_a_round_broken_off_with_the_forks_half_in_goes_on(run, tmp_path):  # noqa: F811
+    """Ctrl+C in the pocket: ``next`` comes out of it, looks again and ends the round."""
+    def then(k):
+        while k.p.poll() is None and k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)) > -0.08:
+            time.sleep(0.02)
+        subprocess.run(["pkill", "-INT", "-f", f"pallet_go.py.*{k.looks}"], check=False)
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0"], calls=(("start",), ("next",)), then=then, seed=4)
+    judge(a, cam, ev)
+    assert any(code not in (0, 3) for _, _, code in ev["tries"]), ev  # it was broken off
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("deg", [JUMP, -JUMP], ids=["left", "right"])
+def test_a_steering_that_jumps_with_the_blades_in_the_pallet(run, tmp_path, deg):  # noqa: F811
+    """Once 5 cm in on the way in, once 5 cm back on the way out: it stands or comes back before a blade touches, and goes on."""
+    def jump(k):
+        subprocess.run(["pkill", "-USR1", "-f", f"mcu_model.*{k.base}"], check=False)
+        k.at = [*(k.at or ()), (time.monotonic(), k.cam.pose)]
+
+    def then(k):
+        tip = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0))  # noqa: E731
+        while k.p.poll() is None and tip() > -0.05:
+            time.sleep(0.01)
+        jump(k)
+        while k.p.poll() is None and "carry" not in stages(k):
+            time.sleep(0.05)
+        time.sleep(0.5)  # the pallet stands where it is put
+        deep = tip()
+        while k.p.poll() is None and tip() < deep + 0.05:
+            time.sleep(0.01)
+        jump(k)
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, seed=5, jump_deg=deg)
+    assert ev["kit"].at is not None and len(ev["kit"].at) == 2, ev
+    judge(a, cam, ev)
+
+
+WALL = ("--wheel-wall", "0.06")  # duty more than the friction the block takes: over what a start took, under what 4 A gives
+ROLLS = "0.044:0.0204:0:0:0:0"  # STALL's friction without its heavier stretch
+
+
+def meets(k):
+    subprocess.run(["pkill", "-USR2", "-f", f"mcu_model.*{k.base}"], check=False)
+    k.at = (time.monotonic(), k.truth.now())
+
+
+def pushed_m(a, k, s=20.0):
+    """m the true pose went on from where the block was met, the way it went then, in the ``s`` after."""
+    (x, y, w), path = k.at[1], [q for t, q in a["truth_path"] if k.at[0] <= t <= k.at[0] + s]
+    on_ = [(q[0] - x) * math.cos(w) + (q[1] - y) * math.sin(w) for q in path]
+    return max(on_), min(on_)
+
+
+def pushes(k, a):
+    """Of the legs after the block was met: [pushes made, the most asked (m/s) while the wheels stood, what its start took]. The
+    record's clock is this machine's monotonic one, as ``at``."""
+    legs = []
+    for f in sorted(k.logs.glob("*_pallet_*.jsonl")):
+        for x in map(json.loads, f.read_text().splitlines()):
+            if x["mono_ns"] / 1e9 < k.at[0]:
+                continue
+            if not legs:
+                legs.append([0, 0.0, None])
+            if x["e"] == "rolled":
+                legs[-1][2] = x["broke"]
+                legs.append([0, 0.0, None])
+            if x["e"] == "push":
+                legs[-1][0] += 1
+            elif x["e"] == "tick" and abs(x["speed"]) < 0.01:
+                legs[-1][1] = max(legs[-1][1], x["cmd"])
+    return legs
+
+
+@pytest.mark.slow
+def test_a_block_met_on_the_way_in_is_not_pushed(run, tmp_path):  # noqa: F811
+    """8 cm in the wheels stand against something: no more than the start's duty, out, a new look, and in again."""
+    def then(k):
+        while k.p.poll() is None and k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)) > -0.08:
+            time.sleep(0.01)
+        meets(k)
+    a, cam, ev = round_(run, tmp_path, (*ROUNDS["0"][:3], ROLLS, "turned"), then=then, seed=8, more=WALL)
+    on_, back = pushed_m(a, ev["kit"])
+    did = pushes(ev["kit"], a)
+    print("PUSHED", json.dumps({"on_m": on_, "back_m": back, "legs": did}), flush=True)
+    assert on_ < 0.015 and back < -0.05, (on_, back)
+    assert did[0][0] == 1 and did[0][1] <= max(did[0][2], 0.10) + 1e-6, did  # once, by no more than the start took
+    assert "물러나 다시 봅니다" in a["page"]["out"]
+    judge(a, cam, ev)
+
+
+@pytest.mark.slow
+def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  # noqa: F811
+    """5 cm out of the pallet set down something holds: pushed once, then a person's -- by the wheels that stood again, or
+    by the current's guard where the push draws 4 A before that; nothing begins it again."""
+    def then(k):
+        tip = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0))  # noqa: E731
+        while k.p.poll() is None and "carry" not in stages(k):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        deep = tip()
+        while k.p.poll() is None and tip() < deep + 0.05:
+            time.sleep(0.01)
+        meets(k)
+    a, _, ev = round_(run, tmp_path, (*ROUNDS["0"][:3], ROLLS, "turned"), then=then, seed=9, more=("--wheel-wall", "0.3"))
+    assert ev["kit"].at is not None, "no block was met"
+    on_, back = pushed_m(a, ev["kit"])
+    did = pushes(ev["kit"], a)
+    print("PUSHED", json.dumps({"on_m": on_, "back_m": back, "legs": did}), flush=True)
+    assert sum(n for n, *_ in did) == 1, did
+    assert a["page"]["code"] == 1 and ev["done"][-1] == "carry" and ev["tries"][-1][2] == 1, ev
+    assert ev["tries"][-2][0] == "carry" and back > -0.02, (ev, back)  # one try only
+    ended = [x for x in ev["why"] if re.search(r"다시 밀어도 바퀴가 섬|바퀴 전류 [\d.]+ A 가 [\d.]+ s 넘게 이어짐", x)]
+    assert len(ev["why"]) == len(ended) == 1 and ev["touched"] is None, ev
+    assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
+
+
+@pytest.mark.slow
+def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goes_on(run, tmp_path):  # noqa: F811
+    """The map alone cannot say which way round the truck stands: nothing drives until a person has picked it."""
+    picked = []
+
+    def then(k):
+        async def go():
+            p = await page(k.port, "person")
+            up = None  # since when, and where, the truck stands with the pallet up
+            while k.p.poll() is None and not picked:
+                await asyncio.sleep(0.1)
+                g = p.state or {}
+                at = ((g.get("goto") or {}).get("localize") or {}).get("candidates") or ()
+                if "lift" not in stages(k):
+                    continue
+                up = up or (time.monotonic(), k.truth.now())
+                if not at or (g.get("lease") or {}).get("holder") is not None:
+                    continue
+                await asyncio.sleep(3.0)  # a person looks first
+                r = await p.request("lease_request")
+                if r.get("t") != "ack":
+                    continue
+                p.lease_id, (x, y, w) = r["lease_id"], k.truth.now()
+                best = min(at, key=lambda c: math.hypot(c[0] - x, c[1] - y) + abs(math.remainder(c[2] - w, 2 * math.pi)))
+                said = await p.request("goto_place", place_id="person-1", pose=list(best), choose=True)
+                picked.append({"of": len(at), "off_m": math.hypot(best[0] - x, best[1] - y), "said": said.get("t"), "why": said.get("reason"),
+                               "up": up, "at": time.monotonic(), "done": list(stages(k))})
+                await p.request("lease_release")
+            await p.ws.close()
+        asyncio.run(go())
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
+    print("PICKED", json.dumps(picked), flush=True)
+    assert len(picked) == 1 and picked[0]["said"] == "ack" and picked[0]["of"] >= 2 and picked[0]["off_m"] < 0.15, picked
+    (since, (x, y, _)), until = picked[0]["up"], picked[0]["at"]
+    way = [math.hypot(q[0] - x, q[1] - y) for t, q in a["truth_path"] if since <= t <= until]
+    assert picked[0]["done"][-1] == "lift" and way and max(way) < 0.02, (picked, max(way, default=None))  # nothing drove before the pick
+    judge(a, cam, ev)
+
+
+def back_a_little(k, by_m=0.30):
+    """The person's part once the loaded truck found no way to begin with: the lease taken, straight back by ``by_m`` on the
+    console page, the lease given back; then ``next`` may go."""
+    def refused():
+        try:
+            last = json.loads((k.looks / "round.json").read_text())["tries"][-1:]
+        except (OSError, ValueError, KeyError):
+            last = []
+        return k.p.poll() is not None or bool(last) and last[0]["stage"] == "carry" and last[0]["code"] == 1
+
+    async def go():
+        p = await page(k.port, "person")
+        await asyncio.to_thread(lambda: [time.sleep(0.02) for _ in iter(refused, True)])
+        k.from_, k.at = k.truth.now(), time.monotonic()
+        p.lease_id = (await p.request("lease_request"))["lease_id"]
+        for _ in range(40):
+            if ((await p.request("mode_request", to="TELEOP")) or {}).get("t") == "ack":
+                break
+            await asyncio.sleep(0.25)
+        p.arm_gen = ((await p.request("arm")) or {}).get("arm_gen", 0)
+        end = time.monotonic() + 20.0
+        while math.dist(k.from_[:2], k.truth.now()[:2]) < by_m - 0.03 and time.monotonic() < end:
+            await p.teleop(-0.2, 0.0, True)
+            await asyncio.sleep(0.05)
+        for _ in range(20):
+            await p.teleop(0.0, 0.0, True)
+            await asyncio.sleep(0.05)
+        await p.request("mode_request", to="PAUSED")
+        await p.request("lease_release")
+        await asyncio.sleep(2.0)
+        k.to, k.backed = k.truth.now(), time.monotonic()
+        k.believed = (((p.state or {}).get("goto") or {}).get("localize") or {}).get("pose")
+        (k.looks / "backed").write_text("")
+        await p.ws.close()
+    asyncio.run(go())
+
+
+@pytest.mark.slow
+def test_a_loaded_truck_with_no_way_to_begin_with_is_backed_by_a_person_and_goes_on(run, tmp_path):  # noqa: F811
+    """The pallet 20 cm from the zone's edge: raised, the truck's front stands nearer the edge than the planner asks. A person
+    backs it 0.3 m and ``next`` carries on from there: knowing where it stands, on the loaded outline, the forks not moved."""
+    goal, *rest = ROUNDS["0"]
+    case = (tuple(g + d for g, d in zip(goal, (0.14, 0.2, 2.0), strict=True)), *rest)
+    a, cam, ev = round_(run, tmp_path, case, calls=(("start",), ("next",)), then=back_a_little, seed=13, wait="backed")
+    k, out = ev["kit"], a["page"]["out"]
+    assert "갈 길이 없음: no_path" in out and [t[2] for t in ev["tries"] if t[0] == "carry"] == [1, 0], (ev, out)
+    back = math.dist(k.from_[:2], k.to[:2])
+    off = None if k.believed is None else (math.dist(k.believed[:2], k.to[:2]), math.degrees(abs(math.remainder(k.believed[2] - k.to[2], 2 * math.pi))))
+    goals = json.loads(next((tmp_path / "a").rglob("goto_drive.json")).read_text())["goto"]["goals"]
+    rows = [json.loads(x) for f in (tmp_path / "a" / "runs").rglob("teleop.jsonl") for x in f.read_text().splitlines() if '"t": "state"' in x]
+    carried = cam.faces[2][0]
+    held = [q["duty_e4"][3] for q in rows if k.at <= q["host_ns"] / 1e9 < carried]
+    lowered = [json.loads(x) for f in (tmp_path / "logs").glob("*.jsonl") for x in f.read_text().splitlines() if '"e": "lower"' in x]
+    print("BACKED", json.dumps({"back_m": back, "believed_off_m_deg": off, "outline": goals[-1]["outline"], "avoid": goals[-1]["avoid"],
+                                "rows": len(held), "lift_driven": sum(map(bool, held)), "lower_from_m": [x["height_m"] for x in lowered]}), flush=True)
+    assert 0.2 < back < 0.45 and off is not None and off[0] < 0.10 and off[1] < 5.0, (back, off)
+    assert goals[-1]["outline"] == pytest.approx([1.42, 0.17, 0.36], abs=0.005) and goals[-1]["avoid"] == [], goals[-1]
+    assert len(held) > 100 and not any(held) and [x["height_m"] for x in lowered] == [pytest.approx(0.10)], (len(held), lowered)
+    judge(a, cam, ev)
+
+
+def press_stop(k, when, *, clear_s=None):
+    """STOP by another page's key once ``when()``; ``clear_s`` later that person clears it and gives the lease back."""
+    async def go():
+        p = await page(k.port, "person")
+        await asyncio.to_thread(lambda: [time.sleep(0.02) for _ in iter(when, True) if k.p.poll() is None])
+        k.said = await p.request("stop", source="key")
+        k.at = time.monotonic()
+        if clear_s is not None:
+            await asyncio.sleep(clear_s)
+            k.cleared = time.monotonic()
+            p.lease_id = (await p.request("lease_request"))["lease_id"]
+            k.said = await p.request("rearm")
+            await p.request("lease_release")
+        await p.ws.close()
+    asyncio.run(go())
+
+
+def on_the_way(k, before_, far=0.10):
+    """Whether the stage after ``before_`` has driven ``far`` m."""
+    at = []
+
+    def driving():
+        try:
+            done = json.loads((k.looks / "round.json").read_text())["done"]
+        except (OSError, ValueError):
+            return False
+        if not done or done[-1] != before_ or k.p.poll() is not None:
+            return k.p.poll() is not None
+        at.append(k.truth.now())
+        return math.dist(at[0][:2], at[-1][:2]) > far
+    return driving
+
+
+@pytest.mark.slow
+def test_stop_comes_first_and_next_moves_nothing_until_a_person_clears_it(run, tmp_path):  # noqa: F811
+    """STOP on another page while a stage drives: the truck stands, that call ends, and ``next`` is refused as it is."""
+    a, _, ev = round_(run, tmp_path, ROUNDS["0-near"], calls=(("start",), ("next",), ("next",)), then=lambda k: press_stop(k, on_the_way(k, "goto")),
+                      seed=6)
+    k, out = ev["kit"], a["page"]["out"]
+    assert (k.said or {}).get("t") == "ack" and a["page"]["code"] == 1 and out.count("STOP 상태") >= 2, (k.said, out)
+    assert ev["done"][-1] == "goto" and ev["touched"] is None, ev
+    moved, watched = hil._moved_from(a["truth_path"], k.at + 1.5)
+    assert moved < 0.01 and watched > 2.5, (moved, watched)  # two refused calls take 3 to 9 s
+    assert a["r"].b.arbiter.lease is None and not a["r"].b.arbiter.armed
+
+
+@pytest.mark.slow
+def test_a_stop_on_the_loaded_drive_is_gone_on_from_once_a_person_has_cleared_it(run, tmp_path):  # noqa: F811
+    """The pallet up: it stands for as long as the STOP is on, then goes to the same place by itself."""
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0-near"], then=lambda k: press_stop(k, on_the_way(k, "lift", 0.3), clear_s=12.0), seed=7)
+    k = ev["kit"]
+    moved, watched = hil._moved_from([x for x in a["truth_path"] if x[0] < k.cleared], k.at + 1.5)
+    assert (k.said or {}).get("t") == "ack" and moved < 0.01 and watched > 8.0, (k.said, moved, watched)
+    judge(a, cam, ev)
+
+
+def test_next_goes_on_after_the_console_was_started_again(mcu_model, tmp_path):  # noqa: F811
+    """Off and on between the forks in and the raise: the wheels count anew, the raise is done, and the next stage says what
+    is to be done for a drive over the map (this console has none)."""
+    async def first(hub, counts, looks):
+        (looks / "round.json").write_text(json.dumps({"at": time.time(), "pallet": [1.0, 0.0, 0.0], "drop": [2.0, 0.0, 0.0], "lift_cm": 10.0,
+                                                      "pause": False, "done": ["goto", "in"], "tries": []}))
+        (looks / "on_forks.json").write_text(json.dumps({"at": time.time(), "pose": [0.27 - 1.29, 0.0, 0.0], "counts": [c + 1000 for c in counts], "boot": 1,
+                                                         "left_s": None}))
+        assert (await hub.switch("off"))[0]
+        (tmp_path / "runs" / "one" / "teleop.jsonl").rename(tmp_path / "before.jsonl")  # each run of the console has its own
+        ok, why = await hub.switch("teleop")
+        assert ok, why
+
+    code, text, gone, lift = on_the_hub(mcu_model, tmp_path, HELD_A, "next", tool="pallet_round.py", first=first)
+    assert code == 1 and "lift: 들기" in text and "=== carry" in text and "콘솔이 지도 이동 모드가 아님" in text and "next" in text, text
+    assert abs(gone) < 0.02 and lift, text
+    assert json.loads((tmp_path / "looks" / "round.json").read_text())["done"][-1] == "lift"

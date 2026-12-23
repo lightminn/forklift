@@ -3,6 +3,7 @@ drive_map/1 file's checks. The client end to end is tests/integration/test_goto_
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import time
@@ -190,8 +191,10 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
         async def look_(why):
             return look
 
-        return SimpleNamespace(look=look_, look_again=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
-                               in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0, rivals=rivals)
+        c = SimpleNamespace(look=look_, look_again=look_, state=lambda: {}, belief=SimpleNamespace(pose=lambda s: pose, path_m=0.0),
+                            in_control=lambda s: control, refused_row=refused, _accepted_path=lambda: 0.0, rivals=rivals)
+        c.lost = lambda st: gd.GotoClient.lost(c, st)
+        return c
 
     end = lambda c, leg="stalled": asyncio.run(gd.GotoClient.fail_limit_end(c, t, False, leg))  # noqa: E731
     assert end(client("accepted", (3.7, -1.28, 0.0))) == ("arrived", None, "short")
@@ -202,6 +205,15 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
     assert end(client("accepted", (3.7, -1.28, 0.0), control=False)) == ("stopped", "left_teleop", None)
     assert end(client("refused", (3.7, -1.28, 0.0), refused=3)) == ("failed", "lost", None)
     assert end(client("accepted", (3.7, -1.28, 0.0), rivals=[1])) == ("failed", "place_ambiguous", None)
+    # short of the goal too (Codex on #1111): not "stalled at" a place that may be the wrong one
+    far = (1.0, -1.3, 0.0)
+    assert end(client("accepted", far, rivals=[1])) == ("failed", "place_ambiguous", None)
+    assert end(client("accepted", far, rivals=[1]), "at_goal") == ("failed", "place_ambiguous", None)
+    assert end(client("accepted", far, rivals=[1]), "steer_timeout") == ("failed", "steer_timeout", None)
+    assert end(client("no_scans", far, rivals=[1])) == ("failed", "stalled", None)  # no fresh look says so
+    blocked = lambda pose: asyncio.run(gd.GotoClient.fail_limit_end(client("accepted", pose, rivals=[1]), t, False, "stalled", True))  # noqa: E731
+    assert blocked(far) == ("failed", "way_blocked", None)  # what stands in the way is told
+    assert blocked((3.7, -1.28, 0.0)) == ("failed", "place_ambiguous", None)
 
 
 def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal():
@@ -310,7 +322,7 @@ def _two_bays():
 
 
 def _bays_client():
-    """GotoClient's looks and the operator's word on ``_two_bays``: ``look(truth, state)`` stands the truck at ``truth``
+    """GotoClient's looks and the operator's word on ``_two_bays``: ``look(truth, state, whole)`` stands the truck at ``truth``
     and answers the look's status."""
     import asyncio
     import types
@@ -327,14 +339,16 @@ def _bays_client():
     at = _state(0.0, 0.0, 0.0)
     c = _client(at)
     c.G, c.matcher, c.rivals, c.localized, c.refused_row = G, m, [], False, 0
-    c.report, c._last_stamps = {"goto": {"looks": []}}, None
+    c.doubt = None
+    c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.ensure_matcher = lambda: m
     c.seeds_now = lambda s: [("start", (0.0, 0.0, 0.0)), ("end", (0.0, 4.0, 0.0))]
 
     c.dmap, c.snapped, c.place_id, c.report["goto"]["looks"] = dmap, {}, None, []
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
-    for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track"):
+    for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
+                 "corrected_m"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
 
@@ -346,12 +360,12 @@ def _bays_client():
 
     c.off_loop, c.send = off_loop, send
 
-    def look(truth, s=at):
+    def look(truth, s=at, whole=False, everywhere=False):  # a stand's first tries; its last asks the whole map too
         async def stand():
             return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * 3, s
 
         c.stand_scans, c.state = stand, lambda: s
-        st = asyncio.run(gd.GotoClient.look(c, "start"))
+        st = asyncio.run(gd.GotoClient.look(c, "start", whole, everywhere))
         asyncio.run(c.report_localize())
         return st
 
@@ -375,8 +389,8 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
     # the other place no longer holds the scans: a wall there the truck does not see
     was = m.look
 
-    def one_left(believed, scans, driven, commit=True):
-        res = was(believed, scans, driven, commit=commit)
+    def one_left(believed, scans, driven, commit=True, also=None):
+        res = was(believed, scans, driven, commit=commit, also=also)
         return res if believed[1] < 2.0 else type(res)("refused", "far", believed, (0, 0, 0))
 
     m.look = one_left
@@ -391,6 +405,7 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
     assert [p[1] for p in c.said["candidates"]] == pytest.approx([0.0, 4.0], abs=0.05)
     from forklift_core.live.goto_session import GotoSession
 
+    assert c.said["map_id"] == "s" and c.said["area_id"] == c.dmap.area_id  # what the bridge holds against its own
     bridge = GotoSession(map_id="s", zone=(-2, 4, -1.8, 5.8), child_token="t")
     assert bridge._localize(json.loads(json.dumps(c.said))) == (None, {})  # as it reads the client's report
     assert bridge.undecided() and bridge.view()["localize"]["look"]["status"] == "accepted"
@@ -401,6 +416,8 @@ def test_the_operators_choice_between_two_places_holds_for_the_session():
     assert "candidates" not in c.said and c.said["pose"][:2] == pytest.approx([0.3, 4.0], abs=0.05)
     assert c.said["taken"] == "p1"
     c.seeds_now = lambda s: [("start", (0.3, 0.0, 0.0))]
+    # the whole map is asked after a restart: the other bay turned round fits too, ruled out here as well
+    c.not_here.append(gd.compose((1.7, 0.0, math.pi), gd.invert(c.belief.last)))
     for localized in (True, False):  # a restart alone, then after a lost goal too: the survey's start is asked again
         c.localized = localized
         assert look((0.3, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1 + (not localized))) == "accepted"
@@ -627,48 +644,297 @@ def test_a_look_from_the_belief_does_not_slide_to_a_place_ruled_out():
     assert look((0.0, 0.0, 0.0)) == "accepted"
 
 
-def test_the_place_the_matches_drove_by_is_looked_at_where_the_encoders_place_does_not_hold():
-    """2026-12-22 on the truck: the encoders 0.55 m and 9.5 deg out after 8 m, the matches put back for being that far
-    from them; the looks that followed were refused for good. The same standing look decides at the matches' place."""
+def test_a_look_its_belief_does_not_hold_for_finds_the_truck_on_the_whole_map():
+    """2026-12-22 on the truck: the encoders 0.55 m and 9.5 deg out after 8 m, and every look from them refused for good."""
+    c, look = _bays_client()
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals, c.stood_at = [], None
+    c.not_here = [gd.compose((0.0, 4.0, 0.0), gd.invert(c.belief.last))]  # chosen before: not in the other bay
+    c.belief.corr, c.belief.path_m = (0.0, 1.4, 0.35), 0.5
+    assert look((0.0, 0.0, 0.0)) == "refused" and "map" not in c.report["goto"]["looks"][-1]
+    assert look((0.0, 0.0, 0.0), whole=True) == "accepted"
+    q = c.report["goto"]["looks"][-1]
+    assert q["seed"] == "map" and q["corrected_m"] == pytest.approx(1.4, abs=0.05) and q["map"] == "ok"
+    assert [n for n, *_ in q["map_tried"]][0] == "scan" and all(len(t) == 5 for t in q["map_tried"])
+    assert c.belief.pose(c.state()) == pytest.approx((0.0, 0.0, 0.0), abs=0.05) and c.rivals == []
+    assert c.said["look"]["corrected_m"] == q["corrected_m"]
+
+
+def test_a_truck_found_in_one_of_two_alike_bays_is_the_operators_to_say():
+    """Put down in the other bay: both fit as well, and the page draws both; the one ruled out is not offered."""
+    c, look = _bays_client()
+    c.seeds_now = lambda s: []
+    assert look((0.0, 4.0, 0.0)) == "refused"
+    assert look((0.0, 4.0, 0.0), whole=True) == "accepted"
+    assert sorted(p[1] for p in c.said["candidates"]) == pytest.approx([0.0, 4.0], abs=0.05)
+    c.take_place({"place_id": "p1", "pose": max(c.said["candidates"], key=lambda q: q[1]), "choose": True}, c.state())
+    c.localized, c.belief.corr = False, None
+    c.belief.last = (1.0, 2.0, 1.0)
+    c.not_here = [gd.compose((2.0, 0.0, math.pi), gd.invert(c.belief.last))]  # the other bay turned round fits best
+    assert look((0.0, 4.0, 0.0), whole=True) == "accepted" and "candidates" not in c.said
+    assert c.said["pose"][1] == pytest.approx(4.0, abs=0.05)
+
+
+def test_a_belief_gone_far_from_the_encoders_is_asked_of_the_whole_map_at_once():
+    """``live_fix.FAR``: a look at the belief alone would say yes to matches that pulled it aside. Here it was right."""
+    from forklift_core.survey.live_fix import FAR
+
+    c, look = _bays_client()
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals, c.not_here = [], [gd.compose((0.0, 4.0, 0.0), gd.invert(c.belief.last))]
+    c.doubt, c.stood_at = FAR, ((0.4, 0.3, 0.16), 0)
+    assert look((0.0, 0.0, 0.0)) == "accepted" and c.doubt is None  # settled by it
+    q = c.report["goto"]["looks"][-1]
+    assert q["seed"] == "scan" and "corrected_m" not in q and {"scan", "wheels", "map"} <= {n for n, *_ in q["map_tried"]}
+
+
+def test_a_map_that_offers_nothing_leaves_the_place_the_scans_hold_with_a_warning():
+    """Lead rule 1: found nowhere on the whole map while the fine match holds where the truck is taken to be."""
+    c, look = _bays_client()
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals, c.doubt = [], "far_from_look"
+    c.search = type("S", (), {"places": lambda self, points, cancel=None: ("no_candidate", [])})()
+    assert look((0.0, 0.0, 0.0)) == "accepted" and c.report["goto"]["looks"][-1]["seed"] == "scan"
+    assert [w["warning"] for w in c.report["goto"]["warnings"]] == ["map_search_none"]
+    c.belief.corr = (0.0, 1.4, 0.35)
+    c.doubt, c.stood_at = "far_from_look", None
+    assert look((0.0, 0.0, 0.0)) == "refused"  # nor there: lost
+
+
+def test_a_truck_carried_to_a_place_like_it_is_not_taken_for_standing_where_it_was():
+    """Codex loc r1 P1-1: no wheel turned and the old place fits well enough (0.88): only the whole map says there is a
+    better one. Asked before a goal is planned, and where others left the truck."""
+    from forklift_core.survey.standing_match import StandingMatchConfig, StandingMatcher
+
+    c, look = _bays_client()
+    c.matcher = m = StandingMatcher(c.matcher.fp, c.matcher.mount, StandingMatchConfig(
+        range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M, max_iterations=80))
+    m.preset(c.dmap.wall_points())
+    c.ensure_matcher, c.seeds_now = lambda: m, lambda s: [("start", (0.0, 0.0, 0.0))]
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals = []
+    assert look((0.0, 4.0, 0.0)) == "accepted" and c.last_fix["ambiguous"] is False  # 4 m out, and sure of it
+    assert look((0.0, 4.0, 0.0), everywhere=True) == "accepted"
+    places = [c.belief.last, *(b.last for b in c.rivals)]
+    assert min(math.dist(p[:2], (0.0, 4.0)) for p in places) < 0.05
+    assert c.last_fix["ambiguous"] is True or c.belief.last[1] == pytest.approx(4.0, abs=0.05)
+
+
+def test_the_truck_driven_out_and_back_during_the_match_did_not_stand():
+    """Codex loc r1 P2-5: another program holds the lease; the ends alone say it stood."""
+    w = (1.0, 0.0, 0.1, 0, 5.0)
+    assert gd.stood_still(w, w) and gd.stood_still(w, (1.01, 0.0, 0.1, 0, 5.01))
+    assert not gd.stood_still(w, (1.0, 0.0, 0.1, 0, 5.4)) and not gd.stood_still(w, (1.0, 0.0, 0.12, 0, 5.0))
+    assert not gd.stood_still(w, (1.0, 0.0, 0.1, 1, 0.0)) and not gd.stood_still(w, None)
+
+
+@pytest.mark.parametrize(("true_fits", "rivals"), [(0.96, 1), (0.70, 0)])
+def test_the_trucks_own_place_refused_for_how_far_it_was_is_no_less_a_place(true_fits, rivals):
+    """Codex loc r1 P1-2: the truck's place 4.01 deg from what the map offered was dropped, the wrong one left alone."""
+    from types import SimpleNamespace
+
+    from forklift_core.survey import goto as G
+    from forklift_core.survey.standing_match import LookMatch
+
+    asked = []
+
+    def look(p, scans, driven, commit=False):
+        asked.append(p)
+        if p[1] < 2.0:
+            return LookMatch("accepted", "ok", p, (0.0, 0.0, 0.0), {"inlier_fraction": 0.85})
+        return LookMatch("refused", "bound", p, (0.0, 0.1, 0.07), {"inlier_fraction": true_fits})
+
+    m = SimpleNamespace(look=look, rear_points=lambda scans: None, driven_at_accept=0.0)
+    s = SimpleNamespace(places=lambda points, cancel=None: ("ok", [(0.0, 0.0, 0.0), (0.0, 4.0, 0.0)]))
+    got, _ = G.localize_map(m, s, [], scans=[], driven_m=0.0)
+    assert got.result.rear[1] == 0.0 and len(got.rivals) == rivals
+    assert (0.0, 4.1, 0.07) in asked  # and asked once more from where it came to
+    got, _ = G.localize_map(m, s, [], scans=[], driven_m=0.0, barred=lambda p: p[1] > 2.0)
+    assert got.rivals == []
+
+
+def test_a_goal_asks_the_whole_map_before_its_first_plan_alone(monkeypatch):
+    c, _ = _drive_client(monkeypatch, [0.3, 0.0])
+    asked, was = [], c.look
+
+    async def look(where, whole=True, everywhere=False):
+        asked.append(everywhere)
+        return await was(where, whole)
+
+    c.look = look
+    _go(c, 1.0)
+    assert len(asked) >= 2 and asked[0] is True and not any(asked[1:])
+
+
+def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_encoders_restarted():
+    """Codex loc r2 P1-1, P1-2: either way the old place alone was asked, 4 m from the truck, and sure."""
+    import asyncio
+    import types
+    from types import SimpleNamespace
+
     c, look = _bays_client()
     assert look((0.0, 0.0, 0.0)) == "accepted"
     c.rivals = []
-    c.belief.corr, c.belief.path_m = (0.0, 1.4, 0.35), 0.5  # the encoders' place, off
-    assert look((0.0, 0.0, 0.0)) == "refused" and "believed_matches" not in c.report["goto"]["looks"][-1]
-    c.given_up = ((0.06, -0.04, 0.03), 1)  # of before the encoders restarted: says nothing now
-    assert look((0.0, 0.0, 0.0)) == "refused" and "believed_matches" not in c.report["goto"]["looks"][-1]
-    c.given_up = ((0.06, -0.04, 0.03), 0)
-    assert look((0.0, 0.0, 0.0)) == "accepted" and c.given_up is None
-    assert c.belief.pose(c.state()) == pytest.approx((0.0, 0.0, 0.0), abs=0.05)
-    # one the operator ruled out is none; and their word ends it
-    c.rivals, c.belief.corr, c.belief.path_m, c.given_up = [], (0.0, 1.4, 0.35), 0.5, ((0.06, -0.04, 0.03), 0)
-    c.ruled_out = lambda pose: True
-    assert look((0.0, 0.0, 0.0)) == "refused" and c.given_up is not None
-    c.take_place({"place_id": "p1", "pose": [0.0, 0.0, 0.0]}, c.state())
-    assert c.given_up is None
+    assert look((0.0, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1), everywhere=True) == "accepted"
+    q = c.report["goto"]["looks"][-1]
+    assert q["map"] == "ok" and min(math.dist(p[:2], (0.0, 4.0)) for p in [c.belief.last, *(b.last for b in c.rivals)]) < 0.05
+    asked = []
+
+    async def says(where, whole=True, everywhere=False):
+        asked.append(everywhere)
+        return "no_scans" if len(asked) == 1 else "accepted"
+
+    d = SimpleNamespace(refused_row=0, look=says, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None),
+                        in_control=lambda s: True, state=lambda: {})
+    d.look_again = types.MethodType(gd.GotoClient.look_again, d)
+    assert asyncio.run(d.look_again("goal", everywhere=True)) == "accepted" and asked == [True, True]
 
 
-@pytest.mark.parametrize("wheels", [0.50, 0.53])
-def test_the_matches_place_is_not_taken_in_a_repeated_room_that_holds_the_encoders_place_too(wheels):
-    """Codex #1094 r1 P1: walls of a 0.70 m period, the truck at 0.30, the matches gone to the next repeat (1.00) and
-    put back: taken there as the only place, the truck drove on and arrived 0.7 m off."""
+def _repeats(room):
+    """(the map, the look's points, the truth's x): #1094's two repeated rooms, for ``_bays_client``."""
+    from test_standing_match import _square_wave
+
+    from forklift_core.survey import goto as G
+
+    if room == "waves":  # walls of a 0.70 m period
+        ref, true = np.vstack((_square_wave(1.5, 1, 0.70), _square_wave(-1.5, -1, 0.70))), 0.3
+        live = ref[np.abs(ref[:, 0] - true) < 3.0] - [true, 0.0]
+    else:  # posts 1.05 m apart, only the far ones seen
+        ring, true = np.arange(0, 6.28, 0.1), 0.0
+        ref = np.vstack([np.column_stack((k * 1.05 + 0.07 * np.cos(ring), y + 0.07 * np.sin(ring)))
+                         for k in range(-10, 11) for y in (-1.5, 1.5)])
+        live = ref[(np.abs(ref[:, 0]) < 8 * 1.05) & (np.abs(ref[:, 0]) > 4.5)]
+    data = np.zeros((221, 1101), np.int8)
+    data[((ref[:, 1] + 2.2) / 0.02).astype(int), ((ref[:, 0] + 11.0) / 0.02).astype(int)] = 100
+    return G.DriveMap(data, (-11.0, -2.2, 0.0), 0.02, (-11.0, 11.0, -2.2, 2.2), "r"), ref, live, true
+
+
+@pytest.mark.parametrize("room,wheels,belief", [
+    ("waves", (0.50, 0.0, 0.0), (1.00, 0.0, 0.05)), ("waves", (0.53, 0.0, 0.0), (1.03, 0.0, 0.05)),
+    ("waves", (0.53, 0.0, 0.0), (1.00, 0.0, 0.0)), ("posts", (0.5498, 0.0, 0.16), (1.05, 0.0, 0.025))])
+def test_the_next_repeat_the_matches_went_to_is_not_taken_as_the_only_place(room, wheels, belief):
+    """#1094 r1/r2 P1 on this client: under ``FAR_M`` from the encoders the look asked about the belief alone, and the
+    next repeat, 0.7 or 1.05 m off, was the only place."""
+    c, look, true = _repeated_client(room, wheels, belief)
+    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
+    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+    assert look((0.0, 0.0, 0.0), whole=True) == "accepted" and c.last_fix["ambiguous"]
+    assert "map" in c.report["goto"]["looks"][-1]  # with the rivals: ``drive`` ends the goal, the operator says which
+    assert any(abs(b.last[0] - true) < 0.05 for b in c.rivals)
+
+
+@pytest.mark.parametrize("wheels,belief,path,searched", [
+    (0.83, 0.97, 4.5, True),  # Codex loc r5 P1-1: one place by ``same_place``, two to search about
+    (0.53, 1.00, 4.5, False),  # P1-2: the search of the whole map ran out of time
+    (0.53, 1.00, 4.5, None),  # ... on the look that asks it from the first
+    (0.53, 1.00, 0.70, True)])  # P1-3: 0.47 m from the encoders after 0.70 m, the truth 1 cm past their bound
+def test_no_way_through_a_look_leaves_the_wrong_repeat_alone(monkeypatch, wheels, belief, path, searched):
+    c, look, true = _repeated_client("waves", (wheels, 0.0, 0.0), (belief, 0.0, 0.0), path)
+    if not searched:
+        monkeypatch.setattr("forklift_core.survey.goto.SEARCH_S", 0.0)
+    assert look((0.0, 0.0, 0.0), whole=True, everywhere=searched is None) == "accepted"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["map"] == ("ok" if searched else "timeout")
+    assert c.last_fix["ambiguous"] and any(abs(b.last[0] - true) < 0.05 for b in c.rivals), rec
+
+
+def test_a_belief_a_centimetre_off_the_encoders_is_held_to_their_bound_too():
+    """Codex loc r6 P1-1: 9 mm apart they were one place to search about, and the truth, 0.545 m from the encoders and
+    0.554 m from the belief, was past the bound of 0.55."""
+    c, look, true = _repeated_client("waves", (0.845, 0.0, 0.0), (0.854, 0.0, 0.0), 4.0)
+    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
+    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+
+
+def test_a_belief_beside_the_encoders_is_searched_about_along_and_turned_at_once():
+    """Codex loc r7 P1-2: far posts and their copy 0.50 m on and 9 deg round; belief and encoders 5 mm apart by the
+    copy. No start along or turned alone found the truth."""
     from room_sim import FOOTPRINT, MOUNT
-    from test_standing_match import _Points, _square_wave
+    from test_standing_match import _Points
+
+    from forklift_core.survey.standing_match import StandingMatchConfig
+
+    ring = np.arange(0, 6.28, 0.1)
+    live = np.vstack([np.column_stack((x + 0.08 * np.cos(ring), y + 0.08 * np.sin(ring)))
+                      for x in (-9, -7, -5, 5, 7, 9) for y in (-1.5, 1.5)])
+    k, s = math.cos(math.radians(9)), math.sin(math.radians(9))
+    m = _Points(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M,
+                                                      max_iterations=80))
+    m._add(np.vstack((live, live @ np.array([[k, s], [-s, k]]) + [0.5, 0.0])))
+    m.live = live
+    c, look = _bays_client()
+    c.matcher, c.ensure_matcher, c.localized = m, lambda: m, True
+    turn = math.radians(9)
+    c.belief.corr, c.belief.restarts, c.belief.path_m, c.stood_at = (0.5, 0.0, turn), 0, 8.18, ((0.495, 0.0, turn), 0)
+    assert look((0.0, 0.0, 0.0), whole=False) == "refused"
+    assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+
+
+@pytest.mark.parametrize("belief", [
+    (1.00, 0.0, 0.0), (1.70, 0.0, 0.0),  # 1.70: two repeats off
+    (1.00, 0.0, 0.8)])  # its own scans fit nothing there: that look sought no others
+def test_a_wrong_repeat_the_map_search_finds_alone_is_not_the_only_place(belief):
+    """Codex loc r6 P1-2: the map free about the next repeat alone, so the search offers no other; it was taken, with
+    the truth 0.23 m from the encoders."""
+    c, look, true = _repeated_client("waves", (0.53, 0.0, 0.0), belief, 4.5)
+    d, x = np.array(c.dmap.data), np.arange(c.dmap.data.shape[1]) * 0.02 - 11.0
+    d[(d != 100) & (np.abs(x - 1.0) > 0.2)[None, :]] = -1
+    c.dmap = dataclasses.replace(c.dmap, data=d)
+    assert look((0.0, 0.0, 0.0), whole=True, everywhere=True) == "accepted"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["map"] == "ok" and any(n == "map" and st == "accepted" for n, st, *_ in rec["map_tried"]), rec
+    assert c.last_fix["ambiguous"] and any(abs(b.last[0] - true) < 0.05 for b in c.rivals), rec
+
+
+def _repeated_client(room, wheels, belief, path=4.5):
+    from room_sim import FOOTPRINT, MOUNT
+    from test_standing_match import _Points
 
     from forklift_core.survey.standing_match import StandingMatchConfig
 
     c, look = _bays_client()
-    ref = np.vstack((_square_wave(1.5, 1, 0.70), _square_wave(-1.5, -1, 0.70)))
+    c.dmap, ref, live, true = _repeats(room)
     m = _Points(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M,
                                                       max_iterations=80))
     m._add(ref)
-    m.live = ref[np.abs(ref[:, 0] - 0.3) < 3.0] - [0.3, 0.0]
-    c.matcher, c.ensure_matcher, c.localized = m, lambda: m, True
-    c.belief.corr, c.belief.restarts, c.belief.path_m = (wheels, 0.0, 0.0), 0, 4.5
-    c.given_up = ((wheels + 0.5, 0.0, 0.05), 0)
-    assert look((0.0, 0.0, 0.0)) == "refused"
-    rec = c.report["goto"]["looks"][-1]
-    assert rec["matches_place"] == "ambiguous" and c.belief.pose(c.state())[0] == pytest.approx(wheels)
+    m.live = live
+    c.matcher, c.ensure_matcher, c.localized, c.search = m, lambda: m, True, None
+    c.belief.corr, c.belief.restarts, c.belief.path_m, c.stood_at = belief, 0, path, (wheels, 0)
+    return c, look, true
+
+
+def test_no_goal_sets_out_from_a_place_not_seen(monkeypatch):
+    """Codex loc r3 P1-1: three looks with no scans, and it drove off from where it had been."""
+    c, _ = _drive_client(monkeypatch, [0.0])
+
+    async def none(where, whole=True, everywhere=False):
+        return "no_scans"
+
+    c.look = none
+    rec = _go(c, 1.0)
+    assert (rec["end"], rec["reason"], rec["legs"]) == ("failed", "lost", [])
+
+
+def test_encoders_restarted_on_the_way_ask_the_whole_map_unasked():
+    """Codex loc r3 P1-2: a leg ended by the restart; the look after it is no goal's first."""
+    c, look = _bays_client()
+    assert look((0.0, 0.0, 0.0)) == "accepted"
+    c.rivals = []
+    look((0.0, 4.0, 0.0), _state(0.0, 0.0, 0.0, restarts=1))
+    q = c.report["goto"]["looks"][-1]
+    assert q["map"] == "ok" and "last" in {n for n, *_ in q["map_tried"]}
+
+
+def test_a_doubt_no_look_settles_ends_the_goal():
+    """Codex loc r2 P1-3: the correction past the limit thrown away, the one before it is inside: driven on by it."""
+    from types import SimpleNamespace
+
+    from forklift_core.survey.live_fix import FAR
+
+    c = SimpleNamespace(refused_row=1, doubt=FAR, belief=SimpleNamespace(path_m=3.0), _accepted_path=lambda: 3.0)
+    assert gd.GotoClient.lost(c, "refused") and not gd.GotoClient.lost(c, "accepted")
+    c.doubt = "matches_refused"
+    assert not gd.GotoClient.lost(c, "refused")
 
 
 def test_one_of_several_places_is_not_kept_for_the_next_session(tmp_path):
@@ -719,6 +985,8 @@ def _drive_client(monkeypatch, errors, motor=None):
             return (0.5, 0.0), None
 
     def plan(start, goal, *a, **k):
+        c.grids.append(k["occupancy"].occupied)
+        c.outlines.append(a[1] if len(a) > 1 else None)
         x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
                                poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
@@ -757,7 +1025,7 @@ def _drive_client(monkeypatch, errors, motor=None):
 
     looked = []
 
-    async def look(where):
+    async def look(where, whole=True, everywhere=False):
         off = errors[min(len(looked), len(errors) - 1)]
         looked.append(at["x"])
         c.belief.track(state())
@@ -765,26 +1033,30 @@ def _drive_client(monkeypatch, errors, motor=None):
         true = c.belief.pose(state())
         c.lead_m += off
         c.truth.append(true[0])
+        c.report["goto"]["looks"].append({"status": "accepted"})
         return "accepted"
 
-    c.lead_m, c.truth = 0.0, []
+    c.lead_m, c.truth, c.doubt = 0.0, [], None
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
-    c.G, c.planner, c.track_k, c.grid, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None, None
-    c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": []}}, 0, True, None
+    c.G, c.planner, c.track_k, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None
+    c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
+    c.outlines = []
+    c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "report_async", "look_again", "live_stood"):
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "look_again", "live_stood",
+                 "corrected_m"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
     return c, at
 
 
-def _go(c, x):
+def _go(c, x, **goal):
     import asyncio
 
-    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None}, {"pose": [x, 0.0, 0.0]}))
+    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None, **goal}, {"pose": [x, 0.0, 0.0]}))
     return c.report["goto"]["goals"][-1]
 
 
@@ -795,6 +1067,22 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     rec = _go(c, 0.8)
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
+
+
+def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypatch):
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
+    assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
+    assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
+
+
+def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.footprint = Footprint(1.29, 0.17, 0.36)
+    rec = _go(c, 1.0, outline=[1.35, 0.17, 0.36])
+    assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
 def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):
@@ -858,7 +1146,7 @@ def _look_client(answers, **kw):
                         **kw)
     c.asked = 0
 
-    async def look(where):
+    async def look(where, whole=True, everywhere=False):
         st = answers[min(c.asked, len(answers) - 1)]
         c.asked += 1
         c.refused_row = 0 if st == "accepted" else c.refused_row + (st == "refused")  # as GotoClient.look
@@ -935,14 +1223,15 @@ def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
     assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
 
 
-@pytest.mark.parametrize("yaw, asked_m, free_m, said", [
-    (0.0, 12.4, 4.6, 4.6),   # the heading asked costs a detour: both lengths
-    (0.0, 12.4, 12.2, None),  # hardly shorter without it
-    (0.0, 12.4, None, None),  # none found without it in the time
-    (0.0, 3.2, 1.0, None),    # about straight there: not looked for
-    (None, 12.4, 4.6, None),  # a plain click asked for no heading
+@pytest.mark.parametrize("yaw, asked_m, free_m, said, carried", [
+    (0.0, 12.4, 4.6, 4.6, {}),   # the heading asked costs a detour: both lengths
+    (0.0, 12.4, 12.2, None, {}),  # hardly shorter without it
+    (0.0, 12.4, None, None, {}),  # none found without it in the time
+    (0.0, 3.2, 1.0, None, {}),    # about straight there: not looked for
+    (None, 12.4, 4.6, None, {}),  # a plain click asked for no heading
+    (0.0, 12.4, 4.6, None, {"back_m": 0.75}),  # a pallet tool's goal: a press on the map would drop what it carries
 ])
-def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, asked_m, free_m, said):
+def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, asked_m, free_m, said, carried):
     """User's page note 2026-12-22: the card says how long the way is, and what it would be with no heading asked."""
     import asyncio
     from types import SimpleNamespace
@@ -957,15 +1246,16 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
 
     c = _client(_state(0.0, 0.0, 0.0))
     c.belief.set((0.0, 0.0, 0.0), c.state())
-    c.dmap, c.footprint, c.planner, c.G = None, None, SimpleNamespace(clearance_m=0.1), SimpleNamespace(snap_goal=snap_goal)
+    c.dmap, c.footprint, c.planner = SimpleNamespace(avoiding=lambda boxes, pad: None), None, SimpleNamespace(clearance_m=0.1)
+    c.G = SimpleNamespace(snap_goal=snap_goal, AVOID_PAD_M=0.25, grown=lambda fp, outline: fp)
 
     async def off_loop(fn):
         return fn()
 
-    c.off_loop = off_loop
-    snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw}))
+    c.off_loop, c.map_for = off_loop, lambda goal: gd.GotoClient.map_for(c, goal)
+    snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
-    assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 else [yaw])
+    assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
 
 
 def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truck_back(monkeypatch):
@@ -975,7 +1265,7 @@ def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truc
     c, _ = _drive_client(monkeypatch, [0.0])
     order = []
 
-    async def look(where):
+    async def look(where, whole=True, everywhere=False):
         return "refused"
 
     async def report_localize(snap=None, timeout=5.0):
@@ -1007,7 +1297,7 @@ class _Live:
 
     matcher = type("M", (), {"ready": True})
 
-    def step(self, now, corr, restarts, scans):
+    def step(self, now, corr, restarts, scans, every_s=1.0):
         if not self.answers or self.driven() < self.next:
             return None
         self.next += self.every
@@ -1129,30 +1419,23 @@ def test_the_matching_begins_with_the_look_that_was_before_it(monkeypatch):
     assert c.live._look == (b.corr, b.restarts, 0.3)
 
 
-def test_a_place_gone_too_far_is_put_back_before_the_look(monkeypatch):
-    """Codex r6 P1, r7 P2: the standing look is matched from the encoders' place, and refused, the truck drives on from
-    it, on the budget the standing look left."""
+def test_a_place_gone_too_far_from_the_encoders_stands_for_a_look_and_is_kept_till_then(monkeypatch):
+    """Truck day 2026-12-22: put back to the encoders' place, which was the wrong one, it was not found again."""
     def aside(corr, driven):
         return {**_taken(corr, driven), "corr": (0.0, 0.03, 0.0)}
 
-    c, at, told = _live_client(monkeypatch, [aside, lambda corr, d: {"look": "far_from_look", "back": (0.0, 0.0, 0.0)}],
-                               9.0)
+    c, at, told = _live_client(monkeypatch, [aside, lambda corr, d: {"look": "far_from_look"}], 9.0)
     seen, look = [], c.look_again
 
-    async def looked(where):
-        n = len(seen)
-        seen.append((c.belief.corr, c.live_path))
-        return "refused" if n == 1 else await look(where)  # the look at the start, this one, the arrival's
+    async def looked(where, whole=True, everywhere=False):
+        seen.append((c.belief.corr, c.doubt))
+        c.doubt = None
+        return await look(where)
 
     c.look_again = looked
-    began, step = [], c.live_step
-    c.live_step = lambda s: (began.append((len(seen), c.belief.corr, c.live_path)), step(s))[1]
     rec = _go(c, 3.0)
     assert [leg["end"] for leg in rec["legs"]] == ["look", "at_goal"] and rec["end"] == "arrived"
-    assert any(corr == (0.0, 0.03, 0.0) and path > 0.0 for n, corr, path in began if n == 1)  # the correction driven by
-    assert seen[1] == ((0.0, 0.0, 0.0), 0.0)
-    assert c.given_up == ((0.0, 0.03, 0.0), 0)  # the look asks there too
-    assert next((corr, path) for n, corr, path in began if n == 2) == ((0.0, 0.0, 0.0), 0.0)
+    assert seen[1] == ((0.0, 0.03, 0.0), "far_from_look")  # the matches' place, and why it is asked
 
 
 # docs/plans/2026-12-22-goto-blocked-way.md: the permit kept 0.22 m from a corner the plan passed at 0.10 m, and three plans in a
@@ -1267,8 +1550,8 @@ def test_the_bar_stands_where_the_next_look_puts_the_truck(monkeypatch):
     c = _blocked_client(monkeypatch)
     look, n = c.look, []
 
-    async def moved(where):
-        got = await look(where)
+    async def moved(where, whole=True, everywhere=False):
+        got = await look(where, whole)
         n.append(1)
         if len(n) == 2:
             c.lead_m = -0.12  # what this look finds out: 0.12 m further on
@@ -1494,7 +1777,7 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
         return fn()
 
     c.ensure_matcher, c.stand_scans, c.off_loop = fit, stand, off_loop
-    assert asyncio.run(gd.GotoClient.look(c, "start")) == "refused"
+    assert asyncio.run(gd.GotoClient.look(c, "start", whole=False)) == "refused"
     rec = c.report["goto"]["looks"][0]
     assert (rec["fit_s"], rec["match_s"]) == (5.0, 0.3)
 
@@ -1513,3 +1796,50 @@ def test_a_goto_on_the_plain_search_says_so(monkeypatch, capsys):
                         dmap=SimpleNamespace(wall_points=lambda: np.zeros((0, 2))), report={"goto": {"warnings": []}})
     assert gd.GotoClient.ensure_matcher(c) is c.matcher
     assert c.report["goto"]["warnings"] == [{"warning": "slow_search"}] and "numba" in capsys.readouterr().err
+
+
+def _moved_by_another(rolled, **live):
+    """``GotoClient.run`` for 1.5 s with the lease another program's: ``rolled`` m gone by 0.5 s, standing from then on."""
+    import asyncio
+    import types
+    from types import SimpleNamespace
+
+    looks, hand, t0 = [], [], time.monotonic()
+
+    async def nothing(*a, **k):
+        return None
+
+    async def look(where, whole=True, everywhere=False):
+        looks.append((where, c.standing(), everywhere))
+        c.belief.set((rolled, 0.0, 0.0), c.state())
+        c.matcher.driven_at_accept = c.belief.path_m
+        return "accepted"
+
+    def state():
+        go = min(1.0, (time.monotonic() - t0) / 0.5) * rolled
+        c.p.closed_code = 1000 if time.monotonic() - t0 > 1.5 else None
+        return {**_state(go, 0.0, 0.0, driven=go), "mode": "TELEOP", "lease": {"holder": "pallet_go"}, "goto": {"goal": None}}
+
+    c = _client(None)
+    c.p = SimpleNamespace(closed_code=None, open=nothing, open_media=nothing, until=nothing)
+    c.state, c.standing = state, lambda s=None: time.monotonic() - t0 > 0.6
+    c.belief.set((0.0, 0.0, 0.0), _state(0.0, 0.0, 0.0))
+    c.report, c.place_id, c.snapped, c.localized, c.doubt, c.rivals = {}, None, {}, True, None, []
+    c.matcher = SimpleNamespace(driven_at_accept=0.0)
+    c.live, c.args = SimpleNamespace(off=None, misses=live.get("misses", 0)), SimpleNamespace(live_fix=True, look_m=9.0)
+    c.look, c.report_localize, c.live_stood, c.track = look, nothing, lambda st: None, lambda s: c.belief.track(s)
+    c.live_step = lambda s, every_s: hand.append((every_s, s["lease"]["holder"]))
+    c.by_hand = types.MethodType(gd.GotoClient.by_hand, c)
+    asyncio.run(gd.GotoClient.run(c))
+    return looks, hand
+
+
+@pytest.mark.parametrize(("rolled", "misses", "looks"), [(1.4, 0, 1), (0.4, 0, 0), (0.4, 3, 1)])
+def test_a_truck_another_program_moves_is_followed_and_looked_for_where_it_stands(monkeypatch, rolled, misses, looks):
+    """The pallet round holds the lease and rolls 4-14 m (lead 2026-12-23): matched on the way, and one look at the
+    stand once it is over a metre from the last, or the matches were refused three times."""
+    monkeypatch.setattr(gd, "DOUBT_S", 0.1)  # found: not asked again at the same stand (Codex loc r1 P2-4)
+    seen, hand = _moved_by_another(rolled, misses=misses)
+    assert len(seen) >= looks and (looks or not seen) and all(q == ("moved", True, True) for q in seen)
+    assert misses or len(seen) == looks
+    assert {e for e, _h in hand} == {gd.HAND_MOVING_S, gd.HAND_STANDING_S} and {h for _e, h in hand} == {"pallet_go"}
