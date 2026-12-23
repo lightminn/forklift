@@ -49,7 +49,7 @@ from multiprocessing.connection import Connection, wait
 
 import numpy as np
 
-from forklift_core import determinism
+from forklift_core import determinism, own_cores
 
 
 def worker_env(mode: str) -> dict:
@@ -480,9 +480,10 @@ class PlanWorker:
             fds += [to_child_r, to_child_w]
             from_child_r, from_child_w = os.pipe()
             fds += [from_child_r, from_child_w]
-            proc = subprocess.Popen(
-                [sys.executable, "-m", "forklift_core.planning.plan_worker", str(to_child_r), str(from_child_w)],
-                pass_fds=(to_child_r, from_child_w), env=self.env, stdin=subprocess.DEVNULL)
+            with own_cores.elsewhere():  # off the control loop's cores
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "forklift_core.planning.plan_worker", str(to_child_r), str(from_child_w)],
+                    pass_fds=(to_child_r, from_child_w), env=self.env, stdin=subprocess.DEVNULL)
         except Exception as exc:  # noqa: BLE001 -- no process: its pipes closed, the same failure as not ready
             for fd in fds:
                 os.close(fd)

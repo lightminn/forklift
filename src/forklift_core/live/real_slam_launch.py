@@ -294,7 +294,7 @@ def create_argv(*, cli: list, name: str, label: str, image_id: str, laser: str, 
     """``docker create``: the container is made (and its ID known) before anything runs in it (Codex launcher round 2
     P2-1); the ID is the one it prints, checked against the daemon's listing (no ID file). No ``--rm``: the launcher
     keeps its log and removes it itself."""
-    limits = ["--cpuset-cpus", cpuset] if cpuset else (["--cpus", str(cpus)] if cpus else [])
+    limits = [*(["--cpuset-cpus", cpuset] if cpuset else []), *(["--cpus", str(cpus)] if cpus else [])]
     groups = [x for g in sorted(set(os.getgroups()) - {os.getgid()}) for x in ("--group-add", str(g))]
     return [*cli, "create", "--name", name, "--label", f"{LABEL_KEY}={label}", "--label", f"{OWNER_KEY}={owner()}", "--entrypoint", "", "--network", "none", *limits, "--memory", MEMORY,
             "-u", f"{os.getuid()}:{os.getgid()}", *groups,

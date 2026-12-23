@@ -686,6 +686,7 @@ class RealLoop:
         # 17-a (Codex plan r2 P1-1): the latest MCU time a frame moving the wheels may act to -- the stand-and-lift's
         # wheel stand counts STATEs after it (a lift step is no wheel motion); and where the stand restarts
         self._wheel_mcu_until: int | None = None
+        self._until_before: tuple | None = None  # (the last movable frame, both as they were before it)
         self._raise_from_us: int | None = None
         self._raise_reset = True
         self._watch_trip: str | None = None  # the safety watch's trip on a STATE of this tick
@@ -3236,8 +3237,14 @@ class RealLoop:
                     self._relook_person(rl, "submit:unanswered")
                 return
             if got[-1].get("t") != "ack":
-                self._relook_person(rl, f"submit:{got[-1].get('reason')}")
+                why = str(got[-1].get("reason"))
+                rl.setdefault("asked_ns", int(rl["since_ns"]))
+                if why.startswith("not_ready:wait:") and int(now_ns) - rl["asked_ns"] <= int(RELOOK_HANDOFF_S * 1e9):
+                    rl.update(state="waiting", asked_why=why)  # a late map or tick passes by itself: asked again
+                    return
+                self._relook_person(rl, f"submit:{why}")
                 return
+            rl.pop("asked_ns", None)
             rl.update(state="moving", mission_id=got[-1].get("mission_id"))
             return
         if state == "moving":
@@ -3288,6 +3295,9 @@ class RealLoop:
         if not rl.get("due"):
             return
         now_ns = int(self.clock())
+        if now_ns - int(rl.get("asked_ns", now_ns)) > int(RELOOK_HANDOFF_S * 1e9):
+            self._relook_person(rl, f"submit:{rl.get('asked_why', 'not_ready:wait')}")
+            return
         why = self._relook_why(rl, now_ns)
         o, h = rec_.observe, rec_.handoff
         if why is None and (o is None or o.get("observe_id") != rl["observe_id"] or rec_.busy()):
@@ -3322,7 +3332,8 @@ class RealLoop:
             return
         rl.update(state="submitted", request_id=rid, stand_odom_rear=[float(v) for v in h["end_odom_rear"]],
                   handoff_gen=int(rec_.handoff_gen), since_ns=now_ns)
-        self._relook_note(rl, "submitted", step_m=rl["step_m"], request_id=rid)
+        if "asked_ns" not in rl:  # one row for one move, however often it is asked
+            self._relook_note(rl, "submitted", step_m=rl["step_m"], request_id=rid)
 
     def _relook_verdict(self, o: dict, now_ns: int) -> str | None:
         """None when the ended observation is one to look at again (design 2.1); "read" when it read the pallet; else
@@ -8936,6 +8947,7 @@ class RealLoop:
         if movable and s is not None:
             # its MCU deadline is at most the echo (this STATE's MCU time) plus the host's validity cap
             until = int(s.mcu_time_us) + int(self.host.cfg.cap_ms) * 1000
+            self._until_before = (seq, self._motion_mcu_until, self._wheel_mcu_until)
             self._motion_mcu_until = until if self._motion_mcu_until is None else max(self._motion_mcu_until, until)
             if float(speed) != 0.0:
                 self._wheel_mcu_until = until if self._wheel_mcu_until is None else max(self._wheel_mcu_until, until)
@@ -9425,6 +9437,11 @@ class RealLoop:
                     alarm.append(why)
                 elif cls == "wait":
                     waits.append(why)
+                    before_ = self._until_before
+                    if before_ is not None and before_[0] == int(frame.seq) & 0xFFFF:
+                        # no byte of it went out: the MCU never acts on it, and the stand it was asked from is not over
+                        # (UBAI 2026-12-23: one late first DRIVE ended B, ``rec_write:stop_changed``)
+                        self._motion_mcu_until, self._wheel_mcu_until = before_[1:]
             return ok
 
         if self.real_layer is not None and not self.closing and permit.anchor_disarm(now_ns):
