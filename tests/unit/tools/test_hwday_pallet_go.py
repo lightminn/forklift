@@ -398,6 +398,43 @@ def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut, driven,
     assert did.count("press") == presses and "press press" not in " ".join(did)
 
 
+def test_a_press_cut_before_the_page_showed_it_goes_on_with_the_rest(go, monkeypatch, tmp_path):
+    """The mock of 2026-12-24: the board drove the lift for 80 ms, the bridge's late state cut it, and the page, a state
+    every 50 ms, had not shown the press begun. The record says how long it drove: the rest is pressed, nobody is asked."""
+    asked, drove = [], 0.08
+    (tmp_path / "run").mkdir()
+    go.a.runs_dir = str(tmp_path)
+
+    def record(t0):
+        """The board's states (one per 10 ms) and the bridge's cycles (20 ms): driven from +30 ms, cut at +110 ms."""
+        rows = [{"t": "state", "boot_id": 7, "state_slot": i, "host_ns": t0 + (i - 20) * 10_000_000, "mcu_time_us": i * 10_000,
+                 "duty_e4": [0, 0, 0, -4000 if 23 <= i < 31 else 0]} for i in range(60)]
+        for i in range(30):
+            on = 11 <= i < 15
+            why = None if on else "state_delay_over_budget" if 15 <= i < 23 else "release_first" if i >= 23 else "no_input"
+            rows.append({"now_ns": t0 + (i - 10) * 20_000_000, "cycle_gap_ms": 20.0,
+                         "lift": {"mode": "lower" if on else "keep", "dir": 1 if i >= 10 else 0, "lower_why": why}})
+        (tmp_path / "run" / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
+
+    async def run_lift(c, st, way, seconds):
+        asked.append(seconds)
+        if len(asked) == 1:
+            t0 = pg.time.monotonic_ns()
+            pg.time.sleep(0.4)
+            record(t0)
+            raise pg.s.NotBegun("누름이 시작되지 않음: release_first")
+        c.press = (0, 0, seconds)
+
+    async def neutral(_s):
+        pass
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(go.c, "neutral", neutral, raising=False)
+    go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
+    asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    assert len(asked) == 2 and asked[1] == pytest.approx(asked[0] - drove, abs=0.015)
+
+
 @pytest.mark.parametrize("why, cuts, goes_on", [("state_delay_over_budget", 1, True), ("state_delay_over_budget", 3, True),
                                                 ("state_delay_over_budget", 4, False), ("overcurrent", 1, False), (None, 1, False)])
 def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go, monkeypatch, tmp_path, why, cuts, goes_on):
