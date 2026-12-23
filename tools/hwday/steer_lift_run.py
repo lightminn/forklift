@@ -29,12 +29,21 @@ END_EVENTS = {"steering_stuck", "watch_stop", "loop_slow", "clock_rate", "mcu_st
 MAX_DEG = 23.0
 SEND_S = 0.05
 STATE_OLD_S = 0.7
+STANDS_S, ARMS_S, READY_S = 8.0, 3.0, 60.0  # waited for: the confirmed stand, the ARM taken, the board's own
+# a fault of these a person looks at; the others (a late command, an encoder's gap) are over by themselves or show again
+PERSONS_FAULTS = ("OVERCURRENT", "DRIVER_", "ESTOP", "OUT_OF_RANGE", "CYCLE_OVERRUN", "COMMISSION")
 FREE_S = 10.0  # the lift not to be pressed yet (the wheels settling, a stop of the bridge's own) is waited for so long
 PRESS_LATE_S = 0.25  # how much later than the first lift message the console may show the press begun
 
 
 class End(Exception):
     """The run ends here; the reason is printed."""
+
+
+class Passing(End):
+    """An end by a trouble that passes by itself -- a late link, an arming that failed, a reading in doubt: nobody has to clear
+    anything, and pallet_round.py begins the stage again from where the truck stands."""
+    code = 4
 
 
 def say(text, big=False):
@@ -113,7 +122,7 @@ class Client:
 
     async def request(self, kind, wait_s=3.0, **fields):
         self.rseq += 1
-        rid = f"{ME}-{kind}-{self.rseq}"
+        rid = f"{ME}-{os.getpid()}-{kind}-{self.rseq}"
         msg = {"t": kind, "request_id": rid, "session_epoch": self.epoch}
         if kind != "stop":
             msg.update(request_token=self.welcome["request_token"], request_seq=self.rseq)
@@ -127,7 +136,7 @@ class Client:
         end = time.monotonic() + wait_s
         while rid not in self.replies:
             if self.closed or time.monotonic() > end:
-                raise End(f"{kind} 에 답이 없음")
+                raise End(f"{kind} 에 답이 없음") if kind == "stop" else self.trouble(f"{kind} 에 답이 없음")
             await asyncio.sleep(0.01)
         r = self.replies[rid]
         if r["t"] == "ack" and isinstance(r.get("control_gen"), int):
@@ -146,26 +155,33 @@ class Client:
 
     def check(self):
         if self.closed:
-            raise End("콘솔 연결이 끊김")
+            raise Passing("콘솔 연결이 끊김")
         if time.monotonic() - self.state_at > STATE_OLD_S:
-            raise End(f"상태가 {STATE_OLD_S:.1f} s 넘게 안 옴")
+            raise Passing(f"상태가 {STATE_OLD_S:.1f} s 넘게 안 옴")
         if not self.watching:
             return
         s, why = self.state, (self.state.get("why") or {}).get("text") or ""
-        if s["control_gen"] != self.gen or s["mode"] != "TELEOP":
-            raise End(f"멈춤 또는 모드 바뀜: mode {s['mode']}, 제어 세대 {self.gen}→{s['control_gen']} · {why}")
-        if not s["armed"] or s["arm_gen"] != self.arm_gen or s.get("stop_latch"):
-            raise End(f"무장이 풀림: {s.get('stop_latch') or ''} {why}")
-        if (s.get("lease") or {}).get("holder") != ME:
-            raise End("조종권을 잃음")
-        new = self.faults() - self.base_faults - EXPECTED_FAULTS
-        if new:
+        holder, new = (s.get("lease") or {}).get("holder"), self.faults() - self.base_faults - EXPECTED_FAULTS
+        if any(k in f for f in new for k in PERSONS_FAULTS):
             raise End(f"결함: {', '.join(sorted(new))} · {why}")
+        if holder not in (ME, None):
+            raise End(f"조종권을 {holder} 가 가져감")
+        if s["control_gen"] != self.gen or s["mode"] != "TELEOP":
+            # STOPPED stays until a person clears it; the bridge's own letting go (a late link, the lease run out), latched
+            # until it stands, does not
+            raise (End if s["mode"] == "STOPPED" else Passing)(
+                f"멈춤 또는 모드 바뀜: mode {s['mode']}, 제어 세대 {self.gen}→{s['control_gen']} · {why}")
+        if not s["armed"] or s["arm_gen"] != self.arm_gen or s.get("stop_latch"):
+            raise Passing(f"무장이 풀림: {s.get('stop_latch') or ''} {why}")
+        if holder is None:
+            raise Passing("조종권이 만료됨")
+        if new:
+            raise Passing(f"결함: {', '.join(sorted(new))} · {why}")
         bad = [e for e in self.events if e.get("kind") in END_EVENTS]
         if bad:
             raise End(f"차가 알린 사건: {bad[0].get('kind')} {bad[0].get('reason')}")
         if self.steer and ((s.get("parts") or {}).get("steering", "ok") != "ok" or not s.get("steering_rad")):
-            raise End("조향 각도를 읽지 못함")
+            raise Passing("조향 각도를 읽지 못함")
 
     def q(self):
         v = (self.state or {}).get("steering_rad")
@@ -192,14 +208,20 @@ class Client:
 
     async def stands(self):
         """PAUSED -> TELEOP, which the console takes only once it has seen the truck stand."""
-        end = time.monotonic() + 8.0
+        end = time.monotonic() + STANDS_S
         while True:  # TELEOP waits for the confirmed stand
             r = await self.request("mode_request", to="TELEOP")
             if r["t"] == "ack":
                 break
-            if r.get("reason") not in ("not_stopped",) or time.monotonic() > end:
-                raise End(f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}")
+            late, why = time.monotonic() > end, f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}"
+            if r.get("reason") not in ("not_stopped",) or late:
+                raise self.trouble(why) if late else End(why)
             await asyncio.sleep(0.3)
+
+    def trouble(self, why):
+        """What a request that failed ends with: a person's where the bridge is STOPPED or somebody else has the lease meanwhile."""
+        s = self.state or {}
+        return (End if s.get("mode") == "STOPPED" or (s.get("lease") or {}).get("holder") not in (ME, None) else Passing)(why)
 
     async def arm(self):
         """PAUSED -> TELEOP -> armed and the board ready, on this script's own generation chain."""
@@ -207,12 +229,14 @@ class Client:
         await self.stands()
         self.hold = self.hold_of(self.q())  # else the console's own curvature runs to 0 while nothing is held
         await self.before_arm()
-        r = await self.must("arm")
+        r = await self.request("arm")
+        if r["t"] != "ack":
+            raise self.trouble(f"arm 거부: {r.get('reason')} {r.get('detail') or ''}")
         self.arm_gen, self.seq, asked = r["arm_gen"], 0, time.monotonic()
         while not (self.state["armed"] and self.state["arm_gen"] == self.arm_gen):
             self.check()
-            if time.monotonic() - asked > 3.0:
-                raise End(f"무장 안 됨: {(self.state.get('why') or {}).get('text')}")
+            if time.monotonic() - asked > ARMS_S:
+                raise self.trouble(f"무장 안 됨: {(self.state.get('why') or {}).get('text')}")
             await asyncio.sleep(0.02)
         self.base_faults, self.events, self.watching = self.faults(), [], True
         told, quiet = None, None
@@ -225,8 +249,8 @@ class Client:
             if waiting and text != told:
                 told = text
                 say(text)
-            if time.monotonic() - asked > 60.0:
-                raise End(f"60 s 안에 무장이 끝나지 않음: {text}")
+            if time.monotonic() - asked > READY_S:
+                raise self.trouble(f"{READY_S:.0f} s 안에 무장이 끝나지 않음: {text}")
             await asyncio.sleep(SEND_S)
         say(f"무장됨 (이미 있던 결함: {', '.join(sorted(self.base_faults)) or '없음'})")
 

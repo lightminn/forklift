@@ -52,7 +52,7 @@ class Console(GoConsole):
 
     async def must(self, kind, **f):
         r, g = await super().must(kind, **f), self.state["goto"]
-        if kind == "lease_release":
+        if kind == "lease_release" and f.get("handoff"):
             pose = None if self.at is None else [v + d for v, d in zip(g["snap"]["pose"], self.at, strict=True)]
             g.update(snap=None, goal=None, status={"goal_id": g["ended"]["goal_id"], "phase": self.end, "pose": pose})
         return r
@@ -98,7 +98,8 @@ def test_a_place_moved_a_little_is_taken_and_told(capsys):
 @pytest.mark.parametrize("c,why", [
     (dict(snap=(0.7, 0.0, 0.0)), "놓을 자리에 못 섬"), (dict(snap=None), "길이 없음"), (dict(map_id=None), "지도 이동"), (dict(end="failed"), "도착으로 끝나지"),
     (dict(end="stopped"), "도착으로 끝나지")])
-def test_a_place_not_reached_ends_it(c, why):
+def test_a_place_not_reached_ends_it(c, why, monkeypatch):
+    monkeypatch.setattr(pp.pg, "WAY_S", -1.0)
     was, c = pp.pg.marked, Console(**c)
     with pytest.raises(pp.End, match=why):
         there(c)
@@ -146,7 +147,8 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
         c = GoConsole(snap=None)
         a = home(tmp_path, c, away=(-(1.29 + 0.45), 0.0, 0.0) if n == 1 else None)
         assert a.back_m == pytest.approx(0.30) and [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
-        assert c.lease is None and c.first_gen == c.state["control_gen"] and pp.pg.noted(a)["backed"] == n
+        assert c.lease is None and c.first_gen == c.state["control_gen"] and (pp.pg.noted(a).get("backed") or 0) == n - 1
+        pp.pg.note(a, backed=n)  # as the way back is begun: one that never armed is not counted
     with pytest.raises(pp.End, match="0.90 m"):
         home(tmp_path, GoConsole(snap=None), away=None)
 
@@ -158,7 +160,7 @@ def test_backing_goes_straight_and_keeps_where_the_pallet_stands(rig):
     with pytest.raises(pp.d.Again):
         rig.run()
     m = pp.pg.noted(rig.a)
-    assert rig.did[0] == "straight" and rig.did[1][2] == -1 and m["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01) and m["backed"] == 1
+    assert rig.did[0] == "straight" and rig.did[1][2] == -1 and m["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01) and m["backed"] == 2
 
 
 def test_the_way_out_keeps_where_the_pallet_was_left(rig):
@@ -184,6 +186,24 @@ def test_backing_for_a_way_home_is_begun_again_and_keeps_where_the_pallet_stands
     assert did == [0.3]
 
 
+def test_no_way_for_the_loaded_truck_is_asked_for_again(monkeypatch):
+    monkeypatch.setattr(pp.pg, "REST_S", (0.01, 0.02))
+    c = Console(snap=None)
+    was, n = c.must, []
+
+    async def must(kind, **f):
+        if kind == "goto_set":
+            n.append(1)
+            c.snap_by = None if len(n) < 3 else (0.0, 0.0, 0.0)
+        r = await was(kind, **f)
+        c.state["lease"] = {"holder": None}
+        return r
+
+    c.must = must
+    there(c)
+    assert len(n) == 3 and [f for k, f in c.asked if k == "lease_release"] == [{}, {}, {"handoff": "goto"}]
+
+
 def test_forks_said_higher_than_the_lift_goes_end_it_before_it_drives():
     c = Console()
     with pytest.raises(pp.End, match="승강 끝"):
@@ -204,11 +224,12 @@ class Lift:
         self.us, self.presses, self.sent, self.press = 0, [], [], None
         self.hold, self.state, self.put = 0.123, {"battery": {"v": 12.05}}, lambda *a, **k: None
         self.stop_at, self.mute_at, self.cuts = None, mute_at, cuts  # presses the board ends, from the first
+        self.stop_as = pp.End
         self.unseen, self.slot = 0, 0  # of them, those the page never showed begun
 
     def check(self):
         if self.stop_at is not None and self.us >= self.stop_at * 1e6:
-            raise pp.End("멈춤 또는 모드 바뀜")
+            raise self.stop_as("멈춤 또는 모드 바뀜")
 
     async def teleop(self, ratio, *, live, lift=0, speed=0.0):
         self.sent.append((ratio, live, lift))
@@ -297,6 +318,30 @@ def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_pat
     done = min(cuts, 4) if floor else cuts
     assert len(lift.presses) >= done + 1 and set(asked) == {(lift.path, "down")}
     assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
+
+
+@pytest.mark.parametrize("floor, code", [(0.0, 4), (0.045, 1)])
+def test_a_lowering_a_passing_trouble_ended_is_begun_again_unless_the_motor_was_held(tmp_path, monkeypatch, floor, code):
+    lift = Lift(tmp_path, floor=floor)
+    lift.stop_at, lift.stop_as = 0.3, pp.s.Passing
+    with pytest.raises(pp.End) as e:
+        lowered(monkeypatch, lift)
+    assert getattr(e.value, "code", 1) == code and len(lift.presses) == 1
+    noted = json.loads((tmp_path / "on_forks.json").read_text())["height_m"]
+    assert code == 1 or noted == pytest.approx(lift.h, abs=0.004)  # from here on it is lowered
+
+
+def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    lift = Lift(tmp_path)
+    floor = pp.Floor(tmp_path, load_lift_timed(REPO / "config/real/lift_timed.yaml"), 1, 0.06, 12.0)
+    for ma, held in ((600, False), (5400, True), (600, True), *((600, None),) * 60, (600, False)):  # dropped for one row, not let go
+        lift.us += 10_000
+        lift.row(6000, ma)
+        floor.read()
+        assert held is None or floor.standing() is held
+    floor.close()
 
 
 @pytest.mark.parametrize("floor, presses", [(0.03, 1), (0.0, 2)])
@@ -597,3 +642,31 @@ def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
         asyncio.run(pp.ready(c, a))
     a.kind = "out"  # no lowering in it
     asyncio.run(pp.ready(c, a))
+
+
+def test_no_answer_on_the_way_home_is_asked_again_not_backed_for(tmp_path, monkeypatch):
+    """That the planner did not say is no way that is not there: nothing moves for it."""
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    a = home(tmp_path, c)
+    assert a.back_m == 0.0 and len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+def test_no_answer_to_a_loaded_goal_is_asked_again(monkeypatch):
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    assert there(c).placed == pytest.approx(AT, abs=0.002) and len([1 for k, _ in c.asked if k == "goto_set"]) == 2

@@ -34,7 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steer_lift_run as s
 from steer_lift_run import SEND_S, End, say
 
-s.ME = f"hwday-drive-{os.getpid()}"  # its own client: another script's connection under one name would take its lease away
+# its own client: another script's connection under one name would take its lease away. The stages of a round (pallet_round.py) come
+# one after another under the round's name: one begun again is still the page its goal over the map waits for
+s.ME = os.environ.get("HWDAY_ME") or f"hwday-drive-{os.getpid()}"
 
 V, ACC = 0.15, 0.10  # m/s, m/s^2 (up and down)
 # 0.04 m/s stuck and slipped on the truck (2026-12-21), so 0.09
@@ -106,8 +108,8 @@ class Client(s.Client):
             mt = self.state["parts"]["mt"]
             if any(w["state"] == "missing" for w in mt["wheels"]):
                 why = [w["reason"] for w in mt["wheels"] if w["state"] == "missing"]
-                # diag: one read of the board's own that failed, held for this arming only -- a new one starts over
-                raise (Again if set(why) == {"diag"} else End)(f"바퀴 엔코더를 믿을 수 없음: {why}")
+                # in doubt, not gone: what it was held for is over with the next arming, or shows again
+                raise s.Passing(f"바퀴 엔코더를 믿을 수 없음: {why}")
             v = self.speed()
             if abs(v) > OVERSPEED:
                 raise End(f"속도 {v:+.2f} m/s 가 한도 {OVERSPEED} 를 넘음")
@@ -311,7 +313,7 @@ class Drive:
             if blind > self.blind_most(rolling):
                 raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
-                raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
+                raise s.Passing(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
         elif bad or blind > BLIND_STOP_M:
             self.v = 0.0  # slowing down on a wheel that no longer counts, or already standing: nothing more is driven
         dv = ACC * SEND_S
@@ -841,7 +843,7 @@ async def settled(c, least_s=0.0):
         if (read or gone > SETTLE_S) and (free or gone > BACK_S) and gone >= least_s:
             return
         await asyncio.sleep(0.02)
-    raise End("콘솔 연결이 끊김")
+    raise s.Passing("콘솔 연결이 끊김")
 
 
 async def main_async(a, log):
@@ -858,7 +860,7 @@ async def main_async(a, log):
             end = time.monotonic() + 8.0
             while c.welcome is None or c.state is None or c.tick is None:
                 if c.closed or time.monotonic() > end:
-                    raise End("콘솔이 상태를 보내지 않음(텔레옵 모드인지 확인)")
+                    raise s.Passing("콘솔이 상태를 보내지 않음(텔레옵 모드인지 확인)")
                 await asyncio.sleep(0.05)
             await settled(c, PLACE_S if a.kind == "go" else 0.0)  # pallet_go.py go: marks where the truck and the pallet stand by it
             s.summary(c)
@@ -871,7 +873,7 @@ async def main_async(a, log):
                 raise End("텔레옵 콘솔이 아님")
             states = [w["state"] for w in mt.get("wheels", [])]
             if len(states) != 2 or "missing" in states:
-                raise End("바퀴 엔코더 둘 다 읽혀야 함(거리 상한)")
+                raise s.Passing("바퀴 엔코더 둘 다 읽혀야 함(거리 상한)")
             if "unobserved" in states:
                 say("  이 세션에서 바퀴가 아직 안 굴렀음: 카운트가 안 늘면 곧 끝냅니다")
             if before is not None:

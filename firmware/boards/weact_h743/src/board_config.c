@@ -194,6 +194,10 @@ static drive_config make(void)
     c.bench_build = false;
 #endif
     c.wheel_duty_slew_per_s = 2.0f; /* S1/S3 실측 대기 */
+    /* The truck's records of 2026-12-23: let go at duty 0.8 the brake current was 15.7 A (the ADC's end) and over 10 A
+       for 10-20 ms, 25 A at 1.0 by the motor's constants; at 5.0/s it stays under 6 A and full duty is down in 0.2 s,
+       inside stop_grace_ms (docs/validation/2026-12-24-duty-fall-ramp.md) */
+    c.wheel_duty_fall_per_s = 5.0f;
     /* Encoder fault detection (plan 3.3). The jump bound and the physical maximum are vehicle.yaml's
        encoder_jump_limit (2026-12-02 bench: L duty 1.0 unloaded, 13 V equivalent x 1.25); the gap limit
        is derived so the largest real step inside it stays unambiguous: 0.014 s x 17.01 rad/s x 409600 / 2pi
