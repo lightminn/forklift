@@ -107,6 +107,24 @@ def test_an_omitted_or_launch_bridge_is_started_after_the_scan_claim_and_before_
     assert code == 2 and end["reason"].startswith("device_unopenable")
 
 
+@pytest.mark.parametrize("extra, cores", [((), None), (("--slam-cores", "any"), None), (("--slam-cores", "3,4"), "3,4")])
+def test_the_launched_bridge_gets_the_cores_asked_for(tmp_path, monkeypatch, extra, cores):
+    from forklift_core import own_cores
+
+    monkeypatch.setattr(own_cores, "take", lambda: None)  # (this process's own cores stay)
+    monkeypatch.setattr(own_cores, "others_text", lambda: None)
+    order, _, _, _, rec = _body(tmp_path, monkeypatch, *extra)
+    assert order[1][1]["cpuset"] == cores
+    (row,) = [r for r in rec.rows if r["t"] == "own_cores"]
+    assert row["slam"] == cores
+
+
+def test_cores_that_are_no_list_are_refused_at_the_command_line(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        _args(tmp_path, "--slam-cores", "3-4")
+    assert "--slam-cores" in capsys.readouterr().err
+
+
 def test_a_refused_launch_never_opens_the_board_and_says_why(tmp_path, monkeypatch, capsys):
     order, code, end, held, rec = _body(tmp_path, monkeypatch, start=rsl.LaunchRefused("image_missing", "no tag"))
     assert [o[0] for o in order] == ["claim", "start"]

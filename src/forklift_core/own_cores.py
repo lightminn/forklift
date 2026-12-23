@@ -7,6 +7,7 @@ that does not have just those six cores to give: a laptop, a node, a share of on
 from __future__ import annotations
 
 import os
+import re
 from contextlib import contextmanager
 
 ALL, RUN = frozenset(range(6)), frozenset((1, 2))
@@ -50,4 +51,13 @@ def others_text() -> str | None:
     return ",".join(str(c) for c in sorted(ALL - RUN)) if _taken() else None
 
 
-__all__ = ["take", "elsewhere", "others_text"]
+def slam_text(asked: str) -> str | None:
+    """The SLAM bridge's cores as docker takes them (``--slam-cores``): ``others``, ``any`` (None), or a list."""
+    if asked in ("others", "any"):
+        return others_text() if asked == "others" else None
+    if not re.fullmatch(r"\d+(,\d+)*", asked):
+        raise ValueError(f"slam cores: others, any or a list such as 3,4: {asked!r}")
+    return asked
+
+
+__all__ = ["take", "elsewhere", "others_text", "slam_text"]

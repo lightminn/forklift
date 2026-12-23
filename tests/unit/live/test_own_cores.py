@@ -81,6 +81,16 @@ def test_another_computer_or_a_share_of_one_is_left_alone(monkeypatch, whole, no
     assert put == []
 
 
+def test_the_bridges_cores_are_a_setting(six):
+    """Where SLAM goes was not measured on the truck: any core, or the named ones, without a change of code."""
+    assert oc.slam_text("others") is None  # nothing taken on this computer: no core named
+    oc.take()
+    assert oc.slam_text("others") == oc.others_text() and oc.slam_text("any") is None and oc.slam_text("3,4") == "3,4"
+    for bad in ("", "3-4", "a", "3,,4", "3, 4"):
+        with pytest.raises(ValueError):
+            oc.slam_text(bad)
+
+
 def test_the_bridges_container_has_the_other_cores_and_still_no_more_than_two_of_them():
     from pathlib import Path
 

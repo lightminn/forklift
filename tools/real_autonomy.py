@@ -622,6 +622,13 @@ def _launches(args) -> bool:
     return getattr(args, "slam_bridge", None) in (None, SLAM_LAUNCH)
 
 
+def _slam_cores(text: str) -> str:
+    from forklift_core import own_cores
+
+    own_cores.slam_text(text)
+    return text
+
+
 def _slam_bridge(args, prep, held, end, record, stop, deadline) -> int | None:
     """Step 3c: ``held.slam_socket`` -- the launched bridge's (``held.slam_launch``, closed by the cleanup) or the given
     one (a warning row and screen line) -- or the exit code of a refused launch, which opens nothing."""
@@ -636,7 +643,7 @@ def _slam_bridge(args, prep, held, end, record, stop, deadline) -> int | None:
         return None
     try:
         held.slam_launch = rsl.start(prep, out_dir=Path(args.out_dir), timeout_s=max(0.001, _remaining(deadline)),
-                                     stop=stop, cpuset=own_cores.others_text())  # off the control loop's cores
+                                     stop=stop, cpuset=own_cores.slam_text(getattr(args, "slam_cores", "others")))
     except rsl.LaunchRefused as err:
         end["reason"] = f"refused:{[err.reason]}"
         end["refused"] = [err.reason]
@@ -742,7 +749,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     from forklift_core.mcu_link.build_policy import Client
 
     # before the preparation: it starts the plan worker, which goes to the other cores
-    record.put({"t": "own_cores", "run": own_cores.take(), "others": own_cores.others_text()})
+    record.put({"t": "own_cores", "run": own_cores.take(), "others": own_cores.others_text(),
+                "slam": own_cores.slam_text(getattr(args, "slam_cores", "others"))})
     # step 3: the preparation (the operating paths: the site record, the registry, the bundle root)
     paths = run_paths(args)
     try:
@@ -2011,6 +2019,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--slam-bridge", default=None,
                     help="--client real: omitted or 'launch' starts this run's own operating SLAM bridge; a path "
                          "attaches to a bridge started by hand (tools/real_slam_bridge.py)")
+    ap.add_argument("--slam-cores", type=_slam_cores, default="others",
+                    help="--client real, this run's own SLAM bridge: 'others' (default) the truck computer's cores the "
+                         "control loop does not have, 'any' every core, or a list such as 3,4 -- not measured on the "
+                         "truck yet")
     ap.add_argument("--record-recognition", action="store_true",
                     help="--run --client real only: keep every recognition observation's input (the window's depth "
                          "frames, stand pose, correction, range, decision values) and a result summary in "
