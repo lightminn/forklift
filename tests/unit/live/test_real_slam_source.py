@@ -246,6 +246,19 @@ def test_a_late_reply_is_dropped_and_its_request_goes_to_the_next_scan():
     assert out[0][0].attempt == 5
 
 
+@pytest.mark.parametrize(("after_ms", "taken"), [(280, True), (299, True), (301, False)])
+def test_a_reply_up_to_three_tenths_after_the_first_beam_is_taken(after_ms, taken):
+    """The Jetson's answers beside the obstacle map: 99 % within 0.28 s of the first beam (2026-12-23)."""
+    r = Rig()
+    r.started()
+    s = r.scan(lag_ms=30)
+    r.src.offer(s)
+    [sent] = [f for f in r.bridge.frames() if isinstance(f, rl.RealScan)]
+    r.now = s.flo_ns + (after_ms - 1) * MS  # the step below reads it 1 ms on
+    r.bridge.reply(sent)
+    assert len(r.step(1)) == int(taken) and r.src.counts["slam_late"] == int(not taken)
+
+
 def test_with_the_autonomy_runs_bound_a_reply_three_seconds_late_is_dropped_and_the_next_scans_is_taken():
     """Lead 2026-12-17: a pause of the answers is waited for (the loop holds the wheels from 0.5 s)."""
     from forklift_core.live.real_loop import RealLoop
