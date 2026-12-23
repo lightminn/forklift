@@ -225,3 +225,27 @@ def test_the_insert_goes_on_as_a_resume():
     run_until(r, lambda rec: r.loop._insert_moving, 600)  # noqa: SLF001
     late_start(r, 300)
     assert not r.loop._insert_moving  # noqa: SLF001
+
+
+@pytest.mark.parametrize("phase", ["insert", "lift", "transport"])
+def test_the_new_arm_goes_out_under_the_insert_record_this_mission_opened(phase, tmp_path, monkeypatch):
+    """The HIL, 2026-12-24: the real record's guard refused the ARM as another start's."""
+    import test_real_loop_operator_wait as ow
+    from test_real_loop_recovery_core import RecoveryWriter, _real_claim
+
+    _, own = _real_claim(tmp_path, "run-1")
+    made = ow.Rig
+
+    def rig(*a, **kw):
+        r = made(*a, **kw)
+        r.transport.ownership = own
+        r.transport._guard_args = lambda f: ("autonomy", {}) if f.kind in ("ARM", "DRIVE") else None  # noqa: SLF001
+        r.loop.recovery_writer = RecoveryWriter(sync=True)
+        return r
+
+    monkeypatch.setattr(ow, "Rig", rig)
+    r = at(phase)
+    assert own.record.status == "closed" and r.loop._insert_record["state"] == "durable"  # noqa: SLF001
+    late_start(r, 300)
+    run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert rows(r)[-1]["why"] == "resumed" and len(rearms(r)) == 1

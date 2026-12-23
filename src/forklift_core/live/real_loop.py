@@ -1181,8 +1181,13 @@ class RealLoop:
     def _record_kwargs(self, frame) -> dict:
         """§2 item 9: a DRIVE (never an ARM) of the mission whose record this claim made durable carries it -- the
         autonomy exception of the guard (insert, lift, S10's stop). The mission is the one the frame was booked for
-        (S10's stop is booked before the end clears the id); an unbooked frame (the host's zero) carries nothing."""
+        (S10's stop is booked before the end clears the id); an unbooked frame (the host's zero) carries nothing. The new
+        ARM after the board let go, and its zero, go on with that same mission: they carry it too."""
         ir = self._insert_record
+        if ir is not None and ir["state"] == "durable" and self.permit.rearming and self.core.commands.status == "running" \
+                and ir["mission_id"] == self.core.commands.mission_id \
+                and (frame.kind == "ARM" or frame.kind == "DRIVE" and self._booked_kind(frame) is None):
+            return {"recovery_id": ir["recovery_id"], "mission_id": ir["mission_id"]}
         if frame.kind != "DRIVE" or ir is None or ir["state"] != "durable" \
                 or self._frame_mission.get(int(frame.seq) & 0xFFFF) != ir["mission_id"]:
             return {}
