@@ -137,8 +137,15 @@ wider outline against today's, counted for the aisle and for the last straight b
 how far the steering really moves during the waits, against the watch's 0.02 rad (lead, 2026-12-22). The model's wheels share one speed and its
 current is 0, so the per-wheel stall and current tests stay separate. The launcher line for the truck comes after this.
 
-**5. B and C bounds from the table.** `_b_stop_model` assumes the old AUTO angle range (0.589 against the table's 0.787 1/m
-at -30 deg); `_c_envelope` needs the sent angle in `Frame.steering`. Before any B or C mission.
+**5. B and C bounds from the table.** B's stopping model took AUTO's curvature range through the steering map (0.589 1/m);
+with the table the motor goes to +-30 deg for the same commands and the strong side turns to 0.787. C's envelope took the map
+and the full play either way at the sent and read motor angles, wider than the table everywhere (0.35 against 0.21 at -5 deg):
+an insert could be refused for a turn the wheels cannot make. Both now ask the table's band (`LinkPlay.curvature_band`, that is
+`wheel_curvature_band`: both sides of the play, 15 % and 1 deg) over the same motor angles widened by the axis' response alone;
+B's over the motor's whole range and where it was read. Without a trusted angle: the whole map, as before. The truck's own way
+was inside B's old reach all along (at 0.06 m/s 2.95 cm against 3.22, now 3.77; the same share up to 0.15 m/s), because the
+reach is `s (1 + r kappa)` in every direction. The approach, the transport and the return ask the permit, which takes
+the band since 2b.
 
 **6. The held straight**, off by default.
 
