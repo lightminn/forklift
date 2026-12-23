@@ -358,7 +358,7 @@ class GotoClient:
         q_max = math.radians(args.q_max_deg)
         self.planner, self.track_k = G.goto_planner(link, q_max, wheelbase_m=base, clearance_m=args.clearance_m)
         self.steer = ClientSteer(link, wheelbase_m=base, q_max_rad=q_max)
-        self.grid, self.bounds = dmap.grid(), dmap.bounds()
+        self.bounds = dmap.bounds()
         self.belief = Belief()
         self.rivals: list = []  # Beliefs at the other places of the map the looks so far hold at too
         self.place_id = None  # the operator's last word on where the truck is, worked in (plan D8, ``take_place``)
@@ -926,19 +926,26 @@ class GotoClient:
             fields["snap"] = snap
         return await self.send("goto_localize", timeout=timeout, **fields)
 
+    def map_for(self, goal: dict):
+        """The map this goal is planned on: the survey's, with the goal's own boxes to go round."""
+        return self.dmap.avoiding(goal.get("avoid") or (), self.G.AVOID_PAD_M)
+
     async def snap_for(self, goal: dict):
         pose = self.belief.pose(self.state())
         if pose is None:
             return None
         xy, yaw = goal["goal"], goal.get("yaw")
-        sn = await self.off_loop(lambda: self.G.snap_goal(self.dmap, self.footprint, self.planner, pose,
-                                                          tuple(xy), yaw, clearance_m=self.planner.clearance_m))
+        # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
+        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal), self.G.grown(self.footprint, goal.get("outline")),
+                                                          self.planner, pose, tuple(xy), yaw, clearance_m=self.planner.clearance_m,
+                                                          back_m=float(goal.get("back_m") or 0.0)))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
         length = None if sn.plan is None else float(sn.plan.length_m)
         free = None
-        if yaw is not None and length is not None and length > math.dist(pose[:2], sn.pose[:2]) + FREE_SAVES_M:
+        pallets = goal.get("avoid") or goal.get("outline") or goal.get("back_m")  # a pallet tool's goal: no press on the map makes it
+        if yaw is not None and not pallets and length is not None and length > math.dist(pose[:2], sn.pose[:2]) + FREE_SAVES_M:
             # the heading asked costs a detour: what the same spot is without one, for the page to say
             got = await self.off_loop(lambda: self.G.snap_goal(self.dmap, self.footprint, self.planner, pose, tuple(xy),
                                                                None, clearance_m=self.planner.clearance_m,
@@ -1099,7 +1106,10 @@ class GotoClient:
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
         has_heading = goal.get("yaw") is not None
-        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "legs": [], "end": None}
+        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [],
+               "outline": goal.get("outline"), "legs": [], "end": None}
+        grid = self.map_for(goal).grid()  # for the first plan and every one after it
+        footprint = self.G.grown(self.footprint, goal.get("outline"))  # likewise
         self.report["goto"]["goals"].append(rec)
         await self.status(gid, "planning")
         why = await self.enter()
@@ -1154,7 +1164,7 @@ class GotoClient:
             costs = (planner,) if planner is self.planner else (planner, self.planner)
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in costs]:
                 plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost: plan_hybrid_astar(
-                    Pose2D(*pose), Pose2D(*target), (), self.footprint, self.bounds, cost, occupancy=self.grid,
+                    Pose2D(*pose), Pose2D(*target), (), footprint, self.bounds, cost, occupancy=grid,
                     deadline=time.monotonic() + self.args.plan_s, barred=left_out))
                 if plan is not None and plan.success:
                     waits_out = bool(bars) and not left_out  # no way round: the leg stands as long as any other

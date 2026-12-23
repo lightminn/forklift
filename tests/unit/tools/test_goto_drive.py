@@ -976,6 +976,8 @@ def _drive_client(monkeypatch, errors, motor=None):
             return (0.5, 0.0), None
 
     def plan(start, goal, *a, **k):
+        c.grids.append(k["occupancy"].occupied)
+        c.outlines.append(a[1] if len(a) > 1 else None)
         x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
                                poses=np.stack([x, 0 * x, 0 * x], axis=1), curvatures_inv_m=0 * x)
@@ -1028,11 +1030,13 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.lead_m, c.truth, c.doubt = 0.0, [], None
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
-    c.G, c.planner, c.track_k, c.grid, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None, None
+    c.G, c.planner, c.track_k, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None
+    c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
+    c.outlines = []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "look_again", "live_stood",
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "look_again", "live_stood",
                  "corrected_m"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
@@ -1040,10 +1044,10 @@ def _drive_client(monkeypatch, errors, motor=None):
     return c, at
 
 
-def _go(c, x):
+def _go(c, x, **goal):
     import asyncio
 
-    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None}, {"pose": [x, 0.0, 0.0]}))
+    asyncio.run(gd.GotoClient.drive(c, {"goal_id": "g1", "goal": [x, 0.0], "yaw": None, **goal}, {"pose": [x, 0.0, 0.0]}))
     return c.report["goto"]["goals"][-1]
 
 
@@ -1054,6 +1058,22 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     rec = _go(c, 0.8)
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
+
+
+def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypatch):
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
+    assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
+    assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
+
+
+def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.footprint = Footprint(1.29, 0.17, 0.36)
+    rec = _go(c, 1.0, outline=[1.35, 0.17, 0.36])
+    assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
 def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):
@@ -1194,14 +1214,15 @@ def test_time_without_a_new_state_is_not_waited_for_the_steering(monkeypatch):
     assert _go(c, 0.3)["end"] == "arrived" and went[0] > 6.0
 
 
-@pytest.mark.parametrize("yaw, asked_m, free_m, said", [
-    (0.0, 12.4, 4.6, 4.6),   # the heading asked costs a detour: both lengths
-    (0.0, 12.4, 12.2, None),  # hardly shorter without it
-    (0.0, 12.4, None, None),  # none found without it in the time
-    (0.0, 3.2, 1.0, None),    # about straight there: not looked for
-    (None, 12.4, 4.6, None),  # a plain click asked for no heading
+@pytest.mark.parametrize("yaw, asked_m, free_m, said, carried", [
+    (0.0, 12.4, 4.6, 4.6, {}),   # the heading asked costs a detour: both lengths
+    (0.0, 12.4, 12.2, None, {}),  # hardly shorter without it
+    (0.0, 12.4, None, None, {}),  # none found without it in the time
+    (0.0, 3.2, 1.0, None, {}),    # about straight there: not looked for
+    (None, 12.4, 4.6, None, {}),  # a plain click asked for no heading
+    (0.0, 12.4, 4.6, None, {"back_m": 0.75}),  # a pallet tool's goal: a press on the map would drop what it carries
 ])
-def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, asked_m, free_m, said):
+def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, asked_m, free_m, said, carried):
     """User's page note 2026-12-22: the card says how long the way is, and what it would be with no heading asked."""
     import asyncio
     from types import SimpleNamespace
@@ -1216,15 +1237,16 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
 
     c = _client(_state(0.0, 0.0, 0.0))
     c.belief.set((0.0, 0.0, 0.0), c.state())
-    c.dmap, c.footprint, c.planner, c.G = None, None, SimpleNamespace(clearance_m=0.1), SimpleNamespace(snap_goal=snap_goal)
+    c.dmap, c.footprint, c.planner = SimpleNamespace(avoiding=lambda boxes, pad: None), None, SimpleNamespace(clearance_m=0.1)
+    c.G = SimpleNamespace(snap_goal=snap_goal, AVOID_PAD_M=0.25, grown=lambda fp, outline: fp)
 
     async def off_loop(fn):
         return fn()
 
-    c.off_loop = off_loop
-    snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw}))
+    c.off_loop, c.map_for = off_loop, lambda goal: gd.GotoClient.map_for(c, goal)
+    snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
-    assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 else [yaw])
+    assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
 
 
 def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truck_back(monkeypatch):

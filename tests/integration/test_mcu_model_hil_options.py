@@ -481,3 +481,10 @@ def test_sigusr2_holds_the_loaded_wheels_too(mcu_model, tmp_path):
         assert again[-1].wheel_count_left - again[0].wheel_count_left > 300
     finally:
         m.close()
+
+
+@pytest.mark.parametrize("args", (("--wheel-wall", "0.06"), ("--wheel-load", "0.04:0.02:0:0:0:0", "--wheel-wall", "0"),
+                                  ("--wheel-load", "0.04:0.02:0:0:0:0", "--wheel-wall", "x")))
+def test_a_bad_wheel_wall_refuses_the_start(mcu_model, args):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--wheel-wall" in r.stderr
