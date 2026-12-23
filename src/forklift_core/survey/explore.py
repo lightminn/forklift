@@ -829,6 +829,15 @@ class Explorer:
             self.cut, self.cut_kind = self._rest(p["plan"], driven_m), p["kind"]
         if not (outcome == "look" or (p is not None and p.get("prefix") and outcome == "arrived")):
             self._drop_region(f"leg:{outcome}")  # the leg planned round the region ended (PR-4d)
+        if outcome == "paused" and p is not None and not p.get("retreat"):
+            # cut by the truck's own state (disarmed, the link, the lease), not by the way: no failure and no attempt;
+            # the next decision goes on to the same goal from where it stands
+            self._event("paused", kind=p["kind"])
+            if p["kind"] == "goto":
+                self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal")}
+            elif p["kind"] == "return":
+                self.return_tries = max(0, self.return_tries - 1)
+            return
         if p is not None and p.get("retreat"):
             # however far it got, the next decision looks for the way home from there (the retreats are counted)
             self._event("return_retreat_done", outcome=outcome)

@@ -31,6 +31,9 @@ const EXPLORE_END_KO = {
   closed: "콘솔 연결이 끊김", not_started: "프로그램을 켜지 못함", exited: "프로그램이 도중에 꺼짐",
 };
 
+// what a driving explorer stands and waits for (live_console_probe.py ``waiting``)
+const EXPLORE_WAITS_KO = { scans: "라이다 스캔", pose: "바퀴로 잰 위치", lease: "조종권과 수동 조종" };
+
 function exploreEndText(x) {
   const end = String(x.end ?? "").replace(/^drive:/, "");
   const text = EXPLORE_END_KO[end] ?? (end || "이유 모름");
@@ -67,6 +70,7 @@ export function explorerLine(survey) {
       ? { cls: "warn", text: "자동 탐사 프로그램이 아직 붙지 않았습니다 · 지금 [조사 시작] 을 누르면 손으로 조사합니다" }
       : { cls: "", text: "자동 탐사 준비 중 · 준비되면 [조사 시작] 을 누를 수 있습니다" };
   }
+  if (x.state === "driving" && x.waits) return { cls: "warn", text: `자동 탐사가 멈춰 기다립니다: ${EXPLORE_WAITS_KO[x.waits] ?? x.waits} · 돌아오면 스스로 이어 갑니다` };
   if (x.state === "driving") return { cls: "ok", text: "자동 탐사 중 · 멈추려면 STOP" };
   if (state === "ready") return { cls: "ok", text: "자동 탐사 준비됨 · 시작 T 에 세우고 [조사 시작]" };
   return x.state === "attached" ? { cls: "", text: "자동 탐사가 시작 위치를 재는 중 · 그대로 두세요" }
