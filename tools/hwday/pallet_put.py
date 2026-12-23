@@ -363,6 +363,7 @@ def parsed(argv=None):
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks are now, from the floor")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
+    ap.add_argument("--counted", action="store_true", help="somebody has been counted down to already: not again")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--repo", default=str(pl.REPO))
     ap.add_argument("--looks", type=Path, default=pl.LOOKS)
@@ -383,6 +384,8 @@ def parsed(argv=None):
 def main():
     a = parsed()
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "put" else ready, pg.Q_MAX_DEG
+    if a.counted:
+        s.countdown = pg.warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
     a.looks.mkdir(parents=True, exist_ok=True)

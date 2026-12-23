@@ -10,6 +10,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools" / "hwday"))
 import pallet_round as pr  # noqa: E402
 
+counted = []  # of each stage's call: told that somebody has been warned already
 START = ["start", "--pallet", "5.4", "0.3", "20", "--drop", "2", "-1", "-90"]
 
 
@@ -18,9 +19,11 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(pr.time, "sleep", lambda s: None)
     monkeypatch.setattr(pr, "console_there", lambda port: True)
     did, codes = [], []
+    counted.clear()
 
     def run(cmd):
-        did.append([x for x in cmd if not x.startswith(("--port", "--repo", "--looks", "--runs-dir", "--log-dir"))])
+        did.append([x for x in cmd if not x.startswith(("--port", "--repo", "--looks", "--runs-dir", "--log-dir", "--counted"))])
+        counted.append("--counted" in cmd)
         return codes.pop(0) if codes else 0
 
     def call(*argv):
@@ -40,6 +43,36 @@ def test_the_whole_round_in_one_go(rig):
     assert short(did) == ["pallet_go.py go --pallet 5.400 0.300 20.000 --then 2.000 -1.000 -90.000 --until there", "pallet_go.py align --go-on --until in", "pallet_go.py lift --lift-cm 10",
                           "pallet_put.py put --at 2.000 -1.000 -90.000 --until there --lift-cm 10", "pallet_put.py down --lift-cm 10"]
     assert call("next") == 0 and did == []
+
+
+def test_a_round_without_a_pause_counts_down_once_before_its_first_stage(rig, capsys):
+    """2026-12-23: 3-2-1 before each of the five stages took 15 s of a round."""
+    call, did, codes, _ = rig
+    codes[:] = [0, 3, 0, 1]
+    assert call(*START) == 1 and counted == [True] * 4
+    assert capsys.readouterr().out.count("3 ...") == 1
+    counted.clear()
+    assert call("next") == 0 and capsys.readouterr().out.count("3 ...") == 1 and all(counted)  # somebody went to look in between
+    counted.clear()
+    assert call(*START, "--pause") == 0 and counted == [False] and "3 ..." not in capsys.readouterr().out  # its stage counts itself
+
+
+def test_the_count_is_over_before_the_first_stage_runs(rig, monkeypatch):
+    _, did, _, at = rig
+    order = []
+    monkeypatch.setattr(pr, "count", lambda: order.append("count"))
+    pr.main([*START, "--looks", str(at)], lambda cmd: order.append(cmd[1]) or 0)
+    assert order == ["count", "go", "align", "lift", "put", "down"]
+
+
+def test_ctrl_c_in_the_count_drives_nothing(rig, monkeypatch):
+    call, did, _, _ = rig
+
+    def cut(s):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pr.time, "sleep", cut)
+    assert call(*START) == 130 and did == []
 
 
 def test_the_scripts_take_the_arguments_they_are_given():

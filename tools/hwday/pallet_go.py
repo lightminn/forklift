@@ -43,6 +43,11 @@ AHEAD_M = (1.5, 6.0)  # go --ahead: nearer, there is nothing to drive over the m
 BEFORE_M = 1.5  # the lens before the face where the drive over the map ends
 SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
+# by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
+# lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark
+NEAR = ((0.35, 1.9), 0.9, 40.0)
+SAME_M = 0.5  # what is read there is the marked pallet when it stands this near its mark
+TAKEN_S = 60.0  # that look is the align's first one too, this long, the truck not moved since
 # ends of the drive over the map that no STOP, no current and no lost place caused: gone on from where the truck stands
 GOTO_AGAIN, GOTO_TRIES = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent"), 2
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
@@ -58,6 +63,10 @@ TOUCH_M = 0.20  # the tips nearer the face than this, going on: wheels that stan
 SHALLOW_M = 0.03  # a blade no farther in comes straight back out the way it went in, whatever the counts say of the room
 STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
+
+
+class NoLook(End):
+    """The reading itself failed: nothing is said of the pallet."""
 
 
 class Stood(d.Again):
@@ -281,6 +290,75 @@ async def drop_ahead(c, a, until):
     say("  놓을 자리 확인: 설 수 있고 길이 있음" + (f" ({off:.2f} m 옮긴 자리)" if off > 0.05 else ""))
 
 
+async def warned(c):
+    """``s.countdown`` where somebody has been warned already (pallet_round.py's one count): the steering held as it stands."""
+    c.hold = c.hold_of(c.q())
+    await c.neutral(0.1)
+
+
+async def ask(c, a, expect, wait):
+    """The camera's look (latest.json) with the face expected at ``expect``; ``wait()`` runs until it is there."""
+    camera_on(a)
+    me = f"{os.getpid()}-{time.time()}"
+    tmp = a.looks / "ask.json.tmp"
+    tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": expect}))
+    os.replace(tmp, a.looks / "ask.json")
+    end, said = time.monotonic() + ASK_S, None
+    while said is None:
+        if time.monotonic() > end:
+            raise End(f"보기의 답이 {ASK_S:.0f} s 안에 없음")
+        c.check()
+        await wait()
+        await asyncio.sleep(SEND_S)
+        try:
+            said = json.loads((a.looks / "answer.json").read_text())
+        except (OSError, ValueError):
+            continue
+        said = said if said.get("id") == me else None
+    g = latest(a)
+    if g.get("id") != me:  # not a pallet unread: the reading itself failed, nothing is moved for it
+        raise NoLook("보기가 실패함: " + " / ".join(said.get("lines") or ["결과 파일이 이 보기의 것이 아님"]))
+    return g
+
+
+def latest(a):
+    try:
+        return json.loads((a.looks / "latest.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def within(p, shape, zone):
+    (near, far), side, deg = zone
+    return near <= shape.lens(p) <= far and abs(p[1]) <= side and abs(math.degrees(p[2])) <= deg
+
+
+async def here_already(c, a, shape, pa, p):
+    """The truck's pose to the pallet by a look from where it stands, ``p`` by the map; None: the drive over the map is needed."""
+    if not within(p, shape, NEAR):
+        return None
+    say("지도로는 이미 팔레트 앞입니다. 가기 전에 먼저 봅니다", big=True)
+    before = c.counts()
+
+    async def wait():
+        pass
+
+    try:
+        g = await ask(c, a, pa.to_face(p, -a.setup["rear_x"]), wait)
+    except NoLook as why:
+        say(f"  {why} — 지도로 갑니다")
+        return None
+    face = g.get("face") or (g.get("rough") or {}).get("face")
+    at = None if face is None else pa.from_face(face, -a.setup["rear_x"])
+    c.put("here_already", by_map=p, pose=at)
+    if at is None or c.counts() != before or math.dist(at[:2], p[:2]) > SAME_M or shape.nearer_tip(at) <= 0.0:
+        say("  여기서는 표시한 팔레트를 못 읽음 — 지도로 갑니다")
+        return None
+    say(f"  읽힘: 포크 끝이 앞면 앞 {shape.tip(at) * 100:.0f} cm, 옆 {at[1] * 100:+.0f} cm, {math.degrees(at[2]):+.0f}° — 지도로 가지 않고 바로 맞춥니다")
+    a.look, a.look_counts = g["id"], before
+    return at
+
+
 async def goto(c, a, tries=0):
     """The console page's own order (tests/integration/goto_page.py): the lease, the goal with the pallet to go round, the
     truck handed to goto_drive.py and watched until that goal ends. Only an arrival goes on, and the lease is then taken
@@ -316,6 +394,30 @@ async def goto(c, a, tries=0):
         (a.looks / "pallet.json").write_text(json.dumps({"at": time.time(), "pallet": a.pallet}))  # for the round's later stages
         say(f"차는 지도 ({x:.2f}, {y:.2f}) {a.pallet[2]:.0f}°, 팔레트 앞면은 그 앞 --pallet {a.pallet[0]:.2f} {a.pallet[1]:.2f} {a.pallet[2]:.0f}")
     goal, box = marked(a, shape)
+
+    def seen_from_face(at):
+        dx, dy = (at[i] - a.pallet[i] for i in (0, 1))
+        cw, sw = math.cos(goal[2]), math.sin(goal[2])
+        return dx * cw + dy * sw, dy * cw - dx * sw, math.remainder(at[2] - goal[2], 2 * math.pi)
+
+    stands = (view().get("localize") or {}).get("pose") if box is not None else None
+    here = None if stands is None else await here_already(c, a, shape, pa, seen_from_face(stands))
+    if here is not None:
+        if getattr(a, "then", None) is not None:
+            r = await c.must("lease_request")
+            c.lease = r["lease_id"]
+            if r.get("control_gen") != c.first_gen:
+                raise End("조종권을 받는 사이 STOP 이나 모드 변경이 있었음 — 다시 확인하고 실행")
+            await drop_ahead(c, a, until)
+            a.then = None
+            await c.must("lease_release")
+            c.lease = c.gen = None
+            await until(lambda _: holder(c) is None, 3.0, lambda: "조종권 반납이 화면에 안 나타남")
+            if c.state["mode"] == "STOPPED":
+                raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
+            c.first_gen = c.state["control_gen"]
+        a.start = here
+        return
     gid = f"{s.ME}-{time.time():.0f}"
     r = await c.must("lease_request")
     c.lease = r["lease_id"]
@@ -332,14 +434,8 @@ async def goto(c, a, tries=0):
     if snap.get("pose") is None:
         raise End(f"갈 길이 없음: {snap.get('reason')}")
 
-    def seen_from_face(at):
-        dx, dy = (at[i] - a.pallet[i] for i in (0, 1))
-        cw, sw = math.cos(goal[2]), math.sin(goal[2])
-        return dx * cw + dy * sw, dy * cw - dx * sw, math.remainder(at[2] - goal[2], 2 * math.pi)
-
     def in_reach(p):
-        (near, far), side, deg = SPOT
-        return near <= shape.lens(p) <= far and abs(p[1]) <= side and abs(math.degrees(p[2])) <= deg
+        return within(p, shape, SPOT)
     p = seen_from_face(snap["pose"])
     if not in_reach(p):
         raise End(f"팔레트 앞에 설 자리가 없어 옮겨진 자리에서는 못 맞춤: 앞면까지 {shape.lens(p):.2f} m, 옆 {p[1]:+.2f} m, {math.degrees(p[2]):+.0f}°")
@@ -435,6 +531,7 @@ class Go:
         self.last, self.watch = c.counts(), pa.WayIn(self.shape)
         self.looked_at = c.counts()  # where the last look was taken
         self.amps = ir.Amps(Path(a.runs_dir))
+        self.taken = (a.look, a.look_counts) if getattr(a, "look", None) else None  # (id, counts) of a look from here, not used yet
         self.hold_cmd = None  # deg: the command the steering stands on
 
     # ---------------------------------------------------------------- what is measured
@@ -447,31 +544,15 @@ class Go:
 
     async def look(self):
         """(read, sure) with the pose set from the camera, the truck standing and its steering held meanwhile."""
-        c, a, me, before = self.c, self.a, f"{os.getpid()}-{time.time()}", self.c.counts()
-        camera_on(a)
-        tmp = a.looks / "ask.json.tmp"
-        tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": self.pa.to_face(self.pose, self.rear_x)}))
-        os.replace(tmp, a.looks / "ask.json")
-        end, said = time.monotonic() + ASK_S, None
-        while said is None:
-            if time.monotonic() > end:
-                raise End(f"보기의 답이 {ASK_S:.0f} s 안에 없음")
-            c.check()
-            self.see(c.q())
-            await c.teleop(c.hold, live=True)
-            await asyncio.sleep(SEND_S)
-            try:
-                said = json.loads((a.looks / "answer.json").read_text())
-            except (OSError, ValueError):
-                continue
-            said = said if said.get("id") == me else None
-        g = {}
-        try:
-            g = json.loads((a.looks / "latest.json").read_text())
-        except (OSError, ValueError):
-            pass
-        if g.get("id") != me:  # not a pallet unread: the reading itself failed, nothing is moved for it
-            raise End("보기가 실패함: " + " / ".join(said.get("lines") or ["결과 파일이 이 보기의 것이 아님"]))
+        c, a, before = self.c, self.a, self.c.counts()
+        taken, self.taken = self.taken, None
+        g = latest(a) if taken is not None and list(taken[1]) == list(before) else {}
+        if taken is None or g.get("id") != taken[0] or time.time() - g.get("at", 0.0) > TAKEN_S:
+            async def wait():
+                self.see(c.q())
+                await c.teleop(c.hold, live=True)
+
+            g = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait)
         self.looked_at = before
         if self.moved():
             raise End("보는 동안 바퀴가 돌았음")
@@ -728,8 +809,10 @@ def boot(a):
 
 
 def keep_where(a, c, pose, assumed=False):
-    """The truck's pose in the pallet's frame at the end of a run, with the wheels' counts there: what ``--go-on`` begins with."""
-    (a.looks / "where.json").write_text(json.dumps({"at": time.time(), "pose": list(pose), "counts": c.counts(), "boot": boot(a), "assumed": assumed}))
+    """The truck's pose in the pallet's frame at the end of a run, with the wheels' counts there: what ``--go-on`` begins with, and
+    the look it is from where the align has not used it yet."""
+    (a.looks / "where.json").write_text(json.dumps({"at": time.time(), "pose": list(pose), "counts": c.counts(), "boot": boot(a), "assumed": assumed,
+                                                      "look": getattr(a, "look", None)}))
 
 
 def since(a, c, pa, m):
@@ -844,6 +927,8 @@ async def run(c, st, a):
         return await raise_forks(c, st, a, go)
     if a.go_on and getattr(a, "start", None) is None and (at := kept_where(a, c, go.pa)):
         go.pose, go.loop.assumed = at
+        m = json.loads((a.looks / "where.json").read_text())
+        go.taken = (m["look"], m["counts"]) if m.get("look") else None
     c.put("run", name=plan(a)[0], k_max=go.k, link=go.link.label if hasattr(go.link, "label") else None)
     say(f"{plan(a)[0]}. 앞면에서 앞으로 {FLOOR[0]} m · 좌우 {FLOOR[1]} m 를 비우고, 포크가 바닥까지 내려가 있어야 합니다. 라이다는 낮은 물건을 못 봅니다")
     try:
@@ -878,6 +963,7 @@ def main():
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks go up, from the floor")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
+    ap.add_argument("--counted", action="store_true", help="somebody has been counted down to already: not again")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--repo", default=str(pl.REPO))
     ap.add_argument("--looks", type=Path, default=pl.LOOKS)
@@ -898,6 +984,8 @@ def main():
         ap.error("--lift-cm takes 2 to 22")
     a.until = a.until or {"align": "in", "go": "lift", "lift": "lift"}[a.kind]
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "go" else ready, Q_MAX_DEG
+    if a.counted:
+        s.countdown = warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
     a.looks.mkdir(parents=True, exist_ok=True)

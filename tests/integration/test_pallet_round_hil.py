@@ -171,6 +171,21 @@ def test_round(run, tmp_path, name):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
 
 
+# the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had
+HERE = {"near-20": ((-0.65, 0.35, -20.0), (0.0, 0.0, 15.0), BEND, None, "beside"), "far-0": ((0.05, 0.08, 4.0), (0.1, 0.1, 0.0), -BEND, None, "beside")}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", HERE)
+def test_a_pallet_it_stands_before_already_is_not_driven_to(run, tmp_path, name):  # noqa: F811
+    """2026-12-23: turned by 23 deg, 0.4 m before the tips, no way over the map to 1.5 m before it."""
+    a, cam, ev = round_(run, tmp_path, HERE[name], seed=61)
+    out = a["page"]["out"]
+    assert "지도로 가지 않고 바로 맞춥니다" in out and out.count("3 ...") == 1, out[:3000]
+    assert out.split("=== carry")[0].count("이동: driving") == 0, out[:3000]
+    judge(a, cam, ev)
+
+
 # what is to be driven first on the truck, from other places and with other noise: (round, its goal moved by m, m, deg, seed).
 # The tips stand 2.0 to 4.2 m before the face at the start. ("0-4m" stood 0.3 m farther on until 2026-12-23: the loaded truck's
 # front 11 cm from the zone's edge, where 10 are asked, and believed 2 cm on it had no way from where it stood)

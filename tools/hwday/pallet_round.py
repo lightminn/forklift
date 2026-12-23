@@ -11,7 +11,7 @@ done in LOOKS/round.json, so that whatever ended it, ``next`` goes on with the s
   pallet_round.py show      what is done
 
 Stages: goto far near in lift carry down out. --pause ends after each one, and the two looks ``far`` and ``near`` and the way
-back ``out`` stand alone; without it they are part of ``in`` and of ``down``. ``goto`` first asks the map
+back ``out`` stand alone (each counts 3-2-1; without --pause there is one count, before the first stage); without it they are part of ``in`` and of ``down``. ``goto`` first asks the map
 whether the loaded truck can stand at the drop place and back out of it; it says so before anything moves. ``down`` lowers and backs out; with the forks already on the floor it only backs out.
 The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
@@ -118,7 +118,15 @@ def console_there(port, wait_s=20.0):
             time.sleep(0.5)
 
 
+def count():
+    """Once for all the stages of this call: somebody stands by before the truck first moves."""
+    for n in (3, 2, 1):
+        print(f"{n} ...", flush=True)
+        time.sleep(1.0)
+
+
 def go_on(path, r, a, run=child):
+    warned = False
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := left_of(r):
         stage, tries = left[0], 0
@@ -142,6 +150,11 @@ def go_on(path, r, a, run=child):
                 roll = "화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 " if stage in ("goto", "carry") else "차는 움직이지 말고 "
                 print(f"콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, {roll}이어 가기: pallet_round.py next", flush=True)
                 return 1
+            if not r["pause"]:
+                if not warned:
+                    count()
+                    warned = True
+                cmd.append("--counted")
             t0 = time.time()
             code = run(cmd)
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
@@ -216,7 +229,11 @@ def main(argv=None, run=child):
         return 0
     keep(path, r)
     show(r)
-    return go_on(path, r, a, run)
+    try:
+        return go_on(path, r, a, run)
+    except KeyboardInterrupt:  # between the stages: a stage of its own takes it itself
+        print("\n중단: Ctrl+C", flush=True)
+        return 130
 
 
 if __name__ == "__main__":
