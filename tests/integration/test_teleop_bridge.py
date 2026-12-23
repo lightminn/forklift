@@ -32,6 +32,7 @@ from forklift_core.sensors import bench_lidar  # noqa: E402
 from forklift_core.sensors.lidar_cfg import load_lidar_config  # noqa: E402
 from real_mcu_link import TtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
+import model_board  # noqa: E402
 import rt_evidence  # noqa: E402
 import importlib.util  # noqa: E402
 
@@ -165,7 +166,7 @@ class Run:
         # verifies in ~20 s. A widened rho (0.05 until 2026-11-16) verified early with a range deviation of up to 5 %,
         # and that deviation is the delay bound's drift coefficient: ws1 showed age stales of 51-53 ms made of anchor
         # 20.8 + offset 6.7 + drift 23.8 ms at k 0.046 (job 19326) -- a harness artifact, not the operating bound
-        self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile,
+        self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile, loaded=model_board.config(tb.load_config_once),
                            rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade, survey=survey,
                            # the harness keeps plan 2.6's obstacle stop unless a test asks for the 2026-12-08 advisory
                            obstacle_advisory=obstacle_advisory, goto=goto, survey_advisory=survey_advisory)
