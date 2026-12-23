@@ -432,7 +432,7 @@ class Bridge:
             a_.goto_request = lambda kind, msg, now, cid: goto.request(kind, msg, now, cid, a_)
             a_.goto_handoff_ok = lambda cid: goto.handoff_ok(cid, a_)
             a_.goto_taker_ok = lambda cid: goto.taker_ok(cid, a_)
-            a_.goto_watch = goto.watch
+            a_.goto_watch = lambda cid, msg, now: goto.watch(cid, msg, now, a_.conns.get(cid))
             # read when asked: the core is made below (Codex BC r1 P1-5: no handover before both MTs are measured)
             goto.wheels_ok = lambda: not self.core.degrade or self.core.mt.measured()
             if scan_permit is not None and hasattr(scan_permit, "fb_lease_ok"):

@@ -190,7 +190,7 @@ export const REASON_TEXT = {
   teleop_not_entered: "차가 원격 운전 모드로 들어가지 않았습니다 · 재무장한 뒤 다시 [이동]",
   tracker_failed: "계획한 길에서 벗어나 멈췄습니다 · 다시 [이동]을 누르면 선 자리에서 새로 계획합니다",
   goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈춰 기다립니다",
-  goto_time_over: "이동을 넘긴 지 30분이 지나도록 화면이 돌아오지 않아 끝냈습니다 · 재무장한 뒤 다시 [이동]",
+  goto_time_over: "30분을 기다려도 지켜보는 화면이 돌아오지 않아 끝냈습니다 · 재무장한 뒤 다시 [이동]",
   goto_client_gone: "이동 클라이언트가 끊겨 넘기지 못했습니다 · 콘솔을 다시 시작하세요",
 };
 export const reasonText = (code) => (code ? REASON_TEXT[code] ?? REASON_TEXT[String(code).split(":")[0]]

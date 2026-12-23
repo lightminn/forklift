@@ -80,7 +80,7 @@ STOP_TEXT: dict[str, str] = {
     # drive to a spot (goto_session)
     "goto_watch_lost": "이동을 누른 화면의 감시 신호가 끊김",
     "goto_page_gone": "이동을 누른 화면의 연결이 끊김",
-    "goto_time_over": "이동을 넘긴 지 30분이 지나도록 화면이 돌아오지 않음",
+    "goto_time_over": "30분을 기다려도 지켜보는 화면이 돌아오지 않음",
     "goto_client_gone": "이동 클라이언트가 끊김",
     # the safety watch (safety_watch.yaml)
     "watch_imu_gap": "기울기 센서 값이 끊김",

@@ -21,7 +21,7 @@ def setup():
     a.goto_request = lambda kind, msg, now, cid: s.request(kind, msg, now, cid, a)
     a.goto_handoff_ok = lambda cid: s.handoff_ok(cid, a)  # as the bridge wires it
     a.goto_taker_ok = lambda cid: s.taker_ok(cid, a)
-    a.goto_watch = s.watch
+    a.goto_watch = lambda cid, msg, now: s.watch(cid, msg, now, a.conns.get(cid))
     a.connect("page", 0.0)
     a.connect("child", 0.0)
     rid = itertools.count(1)
@@ -133,26 +133,28 @@ def test_the_watch_lost_or_the_page_gone_makes_the_truck_wait_with_its_goal():
     assert s2.step(0.2, a2) is None and s2.waits() == "goto_page_gone"
 
 
-@pytest.mark.parametrize("away_s", (0.1, 1.5, 5.0, 9.9))
+@pytest.mark.parametrize("away_s", (1.1, 1.5, 5.0, 9.9))
 def test_the_page_back_within_ten_seconds_is_enough(away_s):
     a, s, send = setup()
     handed(a, s, send)
     _watch(a, 1.0)
-    for k in range(int(away_s / 0.1)):
-        s.step(2.05 + 0.1 * k, a)
-    t = 2.05 + away_s
+    t = 1.0 + away_s
+    for k in range(1, int(away_s / 0.1)):
+        s.step(1.0 + 0.1 * k, a)
     _watch(a, t)
     assert s.step(t, a) is None and s.waits() is None and s.goal.lost_mono is None
 
 
-@pytest.mark.parametrize("away_s", (10.5, 60.0, 1700.0))
-def test_the_page_away_longer_is_asked_for_a_press_and_keeps_its_goal(away_s):
+@pytest.mark.parametrize("seen", (True, False), ids=("a step before it", "its watch first"))
+@pytest.mark.parametrize("away_s", (10.1, 60.0, 1700.0))
+def test_the_page_away_longer_is_asked_for_a_press_and_keeps_its_goal(away_s, seen):
     a, s, send = setup()
     handed(a, s, send)
     _watch(a, 1.0)
     s.step(2.05, a)
-    t = 2.05 + away_s
-    s.step(t, a)
+    t = 1.0 + away_s
+    if seen:
+        s.step(t, a)
     _watch(a, t)
     assert s.step(t, a) is None and s.waits() == "goto_watch_lost", "the page back does not start it by surprise"
     assert s.view()["goal"]["waiting"]["press"] is True
@@ -173,7 +175,8 @@ def test_another_page_may_press_and_watches_from_then_on():
     s.step(11.0, a)
     assert s.waits() == "goto_page_gone"
     _watch(a, 11.1, who="third", resume=True)
-    assert s.step(11.1, a) is None and s.waits() is None and s.view()["goal"]["setter"] == "third"
+    assert s.step(11.1, a) is None and s.waits() is None and s.view()["goal"]["watcher"] == "third"
+    assert s.view()["goal"]["setter"] == "page", "who takes the lease back at the end stays the same"
     s.step(12.5, a)
     assert s.waits() == "goto_watch_lost"  # it is watched as the first one was
 
@@ -184,7 +187,7 @@ def test_a_press_before_it_is_asked_for_is_only_a_watch_and_from_a_viewer_nothin
     s.step(2.05, a)
     _watch(a, 2.1, who="child", resume=True)
     s.step(2.1, a)
-    assert s.waits() == "goto_watch_lost" and s.goal.setter == "page"
+    assert s.waits() == "goto_watch_lost" and s.goal.watcher is None
     a.lease.renewed_mono = 20.0
     s.step(20.0, a)
     a.connect("viewer", 20.0, control=False)
@@ -193,14 +196,19 @@ def test_a_press_before_it_is_asked_for_is_only_a_watch_and_from_a_viewer_nothin
     assert s.waits() == "goto_watch_lost"
 
 
-def test_a_wait_past_the_goals_whole_limit_ends_it_and_a_watched_goal_has_none():
+def test_a_wait_past_its_limit_ends_the_goal_and_a_watched_one_has_none():
     from forklift_core.live.goto_session import GOAL_WAIT_S
 
     a, s, send = setup()
     handed(a, s, send)
-    _watch(a, GOAL_WAIT_S + 5.0)
-    assert s.step(GOAL_WAIT_S + 5.5, a) is None and s.goal is not None
-    assert s.step(GOAL_WAIT_S + 7.0, a) == "goto_time_over" and s.ended["reason"] == "goto_time_over"
+    t = 0.0
+    while t < GOAL_WAIT_S + 60.0:
+        t += 5.0
+        _watch(a, t)
+    assert s.step(t + 0.5, a) is None and s.waits() is None
+    assert s.step(t + 3.0, a) is None and s.waits() == "goto_watch_lost", "a drive that long goes on after a gap too"
+    assert s.step(t + GOAL_WAIT_S - 1.0, a) is None and s.goal is not None
+    assert s.step(t + GOAL_WAIT_S + 1.0, a) == "goto_time_over" and s.ended["reason"] == "goto_time_over"
 
 
 def test_a_stop_while_it_waits_ends_the_goal():
@@ -292,6 +300,9 @@ def test_the_pressing_page_reconnected_counts_from_its_first_watch_there():
     assert s.step(0.2, a) is None and s.waits() == "goto_watch_lost"
     _watch(a, 0.4)
     assert s.step(0.4, a) is None and s.waits() is None
+    a.connect("page", 0.5, conn_id="newer")
+    _watch(a, 0.5)  # heard there before the next step: nothing was missed
+    assert s.step(0.5, a) is None and s.waits() is None
 
 
 def test_no_handover_before_both_wheel_encoders_are_measured():
