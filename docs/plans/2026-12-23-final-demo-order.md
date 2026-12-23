@@ -49,3 +49,18 @@ cd ~/forklift && .venv/bin/python tools/hwday/pallet_round.py start --pallet 4.1
 멈추면 읽고 `pallet_round.py next`. 나온 말마다 할 일은 그날 총괄 순서표(pallet_round_runcard)의 6 절이다.
 
 ## 5. 모의 결과
+
+ws1, `deploy/slurm/mock_demo.sbatch`, one run each. The room and the places are the mock's; raw output under `/home/projects/forklift/test_runs/mock_demo/<commit>_<name>`.
+
+| run | code | survey | build | round | result |
+|---|---|---|---|---|---|
+| `334d70985_plan3` | feat/demo-day | 903 s | 99 s | stopped after 86 s | second line-up: a wheel did not start when backing off, `both_still`; not carried on |
+| `2ff37d78f_fast1` | demo/fast | 405 s | 57 s | stopped at the lift | forks 26 cm in; `board_no_raise`, the mock's board only (a pty has no product string), mended in `logins.py` |
+| `b14bf9ccb_mock1` | demo/fast | 265 s | 43 s | stopped at the lift | forks 28 cm in; the same |
+| `b14bf9ccb_mockoff` | demo/fast, pallet 15 cm and 10° off its mark | 178 s | 42 s | stopped at the lift | forks 29 cm in; the same |
+| `18c2891c1_lift1` | demo/fast (3d751cc56) | 226 s | 44 s | 336 s | whole: put down 7.8 cm, 0.3° off; home 2.9 cm, 1.0° off; forks' least gap 3.9 cm |
+| `18c2891c1_off3` | the same, pallet 15 cm and 10° off its mark | 196 s | 49 s | 241 s | whole: put down 9.0 cm, 0.3° off; home 2.8 cm, 0.9° off; forks' least gap 2.2 cm |
+
+The 903 s survey: the explorer looks every metre and then plans to the same goal afresh; a 4.4 m way on and an 8.7 m way back came by turns, and it went to and fro over one metre for 7 minutes. Keeping the rest of the cut leg when the new way is longer is not in: as tried, it broke three tests of `test_standing_match.py`.
+
+On the truck (the lead's report, demo/fast b5f953710, 2026-12-23 21:15-21:19): survey 275 s, then the whole round in 230 s, with one stop at the line-up (the wheel counts did not rise) that it retried by itself.
