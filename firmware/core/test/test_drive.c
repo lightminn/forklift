@@ -6206,12 +6206,28 @@ static void turning_about_at_full_duty_passes_through_zero(void)
     lg_world(5.0f);
     lg_drive(-10.0f, 199);
     CHECK(d.wheel_duty[0] > 0.0f && d.wheel_duty[0] < 0.01f);
-    lg_drive(-10.0f, 101); /* and grows the other way by the slew */
+    lg_drive(-10.0f, 1);
+    if (d.wheel_duty[0] > 0.0f) { /* the last of the float's dust */
+        lg_drive(-10.0f, 1);
+    }
+    CHECK(d.wheel_duty[0] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f); /* a cycle at 0 itself (Codex P2-1) */
+    lg_drive(-10.0f, 100); /* and grows the other way by the slew */
     CHECK_NEAR(d.wheel_duty[0], -0.2, 0.005);
     lg_drive(-10.0f, 1000);
     CHECK_NEAR(d.wheel_duty[0], -1.0, 1e-6);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     CHECK(lg[0].peak < 10.0);
+    for (int i = 0; i < 400 && d.wheel_duty[0] < 0.0f; i++) { /* and back */
+        lg_drive(10.0f, 1);
+    }
+    CHECK(d.wheel_duty[0] == 0.0f);
+
+    lg_world(5.0f); /* the cap halved under a wheel at full duty: down to it at the same rate */
+    cfg.open_loop_wheel_rad_s = cfg.max_wheel_rad_s = 5.0f;
+    lg_drive(5.0f, 50);
+    CHECK_NEAR(d.wheel_duty[0], 0.75, 0.01);
+    lg_drive(5.0f, 100);
+    CHECK_NEAR(d.wheel_duty[0], 0.5, 1e-6);
 }
 
 static void a_lost_command_at_full_duty_ends_without_an_overcurrent(void)

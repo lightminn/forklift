@@ -2860,9 +2860,11 @@ static void ramp_range(float prev, float step, float fall, float out_max, float 
 {
     slew_range(prev, step, out_max, lo, hi);
     if (prev > 0.0f) {
-        *lo = fmaxf(prev - fall, *lo);
+        *lo = fmaxf(prev - fall, 0.0f); /* one cycle at 0 before the other way */
+        *hi = fmaxf(*hi, *lo);          /* over a cap that came down: to it at the same rate */
     } else if (prev < 0.0f) {
-        *hi = fminf(prev + fall, *hi);
+        *hi = fminf(prev + fall, 0.0f);
+        *lo = fminf(*lo, *hi);
     }
 }
 
