@@ -28,15 +28,11 @@ def keep_off(cores=ALL - BRIDGE):
 
 
 def _script(args):
-    """The script a python runs, by its name; None: another program, or python with -c or -m."""
+    """The script a python runs, by its name, started as the console starts its own: ``python [-u] script ...``; else None."""
     if not args[0].rsplit(b"/", 1)[-1].startswith(b"python"):
         return None
-    for x in args[1:]:
-        if x in (b"-c", b"-m"):
-            return None
-        if not x.startswith(b"-"):
-            return x.rsplit(b"/", 1)[-1]
-    return None
+    rest = args[2:] if args[1:2] == [b"-u"] else args[1:]
+    return rest[0].rsplit(b"/", 1)[-1] if rest and not rest[0].startswith(b"-") else None
 
 
 def _tasks(root, pid):
