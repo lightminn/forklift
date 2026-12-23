@@ -297,6 +297,30 @@ def test_a_relook_straight_into_the_hull_is_refused_never_searched_round():
     assert not got.plan.success and got.plan.status == "approach:straight_collision"
 
 
+def test_what_a_relook_straight_leaves_behind_is_judged_by_the_trucks_own_outline():
+    """UBAI 2026-12-23: something 0.12 m behind the tail kept the truck from going forward, away from it. Beside it and
+    where it goes the clearance is as ever, and nothing may lie in the truck's own outline."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start, fp = _start_at(0.80, geo), geo.unloaded_footprint
+
+    def way(d, x_m, y_m=0.0):
+        thing = SimpleNamespace(rectangle=ba.Rectangle(start.x_m + x_m, start.y_m + y_m, 0.10, 0.10, 0.0),
+                                asset=SimpleNamespace(uri="box", height_m=1.5))
+        scen = replace(_scenario(start), props=(thing,))
+        return ba.plan_approach(scen, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP,
+                                lens_to_fork_tip_m=LENS_TO_TIP, relook_m=d).plan.success
+
+    behind = -fp.rear_m - 0.05  # the near face of a 0.10 m thing at the tail
+    assert way(0.10, behind - 0.02) and not way(0.10, behind + 0.01)
+    assert not way(-0.10, behind - 0.12)
+    ahead = fp.front_m + 0.05
+    assert way(-0.10, ahead + 0.02) and not way(0.10, ahead + 0.12)
+    assert not way(0.10, 0.0, fp.half_width_m + 0.05 + 0.02) and not way(-0.10, 0.0, fp.half_width_m + 0.05 + 0.02)
+
+
 def test_a_relook_straight_past_the_bounds_is_refused():
     geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
     start = _start_at(0.80, geo)

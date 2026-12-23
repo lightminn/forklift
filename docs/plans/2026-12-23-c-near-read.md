@@ -102,3 +102,6 @@ Round 2: P1 2, taken in: the first look's low returns are kept when the loop loo
 is held from its start.
 
 Round 3: P1 1, taken in: the looks from the same stand before the registered one count at C's adoption too.
+
+HIL 1169617: something 0.12 m behind the tail kept the truck from going forward (`straight_collision`). The end the
+straight moves away from is now judged by the truck's own outline; ahead and beside keep the clearance.
