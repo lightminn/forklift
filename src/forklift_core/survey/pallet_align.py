@@ -39,7 +39,7 @@ STEER_STOP_RAD, STEER_DRIVE_RAD = math.radians(6.0), math.radians(3.0)  # goto_d
 STOOD_S, STILL_MPS = 1.0, 0.012  # the tracker asked nothing for this long: the leg is over; standing
 PAST_DEG, PAST_MORE_DEG, PAST_TRIES, CAME_BACK_DEG = 6.0, 3.0, 3, 4.0  # deg of the motor past the straight angle to the
 # left first, farther each time; and back from there at least: the play takes 2.0 to 2.6 (12-21, 12-22), a stand is 0.7 off
-NEARER_M, BACK_M, NEARER_LENS_M = 0.30, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
+NEARER_M, BACK_M, NEARER_LENS_M = 0.30, 0.30, 1.2  # not read twice: on when the lens is farther off than this, else back
 FAR_LENS_M, FAR_TO_M, FAR_STEP_M = 1.75, 1.45, 0.60  # nothing reads it from farther off than the first: on to the second, by the third at most
 UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar only: on by this
 SURE_TO_M, SURE_TIMES, SURE_SIDE_M = 0.68, 2, 0.25  # a rough look, the pallet ahead: straight on to the lens this near, so often, where
@@ -191,8 +191,9 @@ class Loop:
     assumed: bool = False  # the pose is only where the truck should stand: never on by it before a look has read
     said: str = ""  # the numbers behind the last answer
 
-    def looked(self, read: bool, p, sure: bool):
-        """``p``: the pose after the look (carried on from the last one when not read); ``sure``: the near reader's."""
+    def looked(self, read: bool, p, sure: bool, blocked: bool = False):
+        """``p``: the pose after the look (carried on from the last one when not read); ``sure``: the near reader's;
+        ``blocked``: it saw a thing on the forks' way straight on."""
         if not read:
             lens = self.shape.lens(p)
             if lens > FAR_LENS_M and not self.assumed:
@@ -222,7 +223,7 @@ class Loop:
         if not sure and 0.03 < tip - STAND_TIP_M <= FAR_MORE_M + 0.05 and gap > 0.0:
             return "shift", min(UNSURE_NEARER_M, tip - STAND_TIP_M)  # no drive: a plan would end where it stands
         on = self.shape.lens(p) - SURE_TO_M
-        if not sure and on > 0.05 and self.to_sure < SURE_TIMES:
+        if not sure and not blocked and on > 0.05 and self.to_sure < SURE_TIMES:
             q = (p[0] + on * math.cos(p[2]), p[1] + on * math.sin(p[2]), p[2])
             across = -q[1] * math.cos(q[2]) + q[0] * math.sin(q[2])  # the face's middle, from the truck's axis there
             if abs(across) <= SURE_SIDE_M and self.shape.nearer_tip(q) > STAND_TIP_M:
