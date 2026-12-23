@@ -247,6 +247,12 @@ def far_corner_m(rect, point) -> float:
                for u in (-length / 2, length / 2) for v in (-width / 2, width / 2))
 
 
+def lens_to_face_m(rear, camera_xy, face) -> float:
+    """The lens's distance to the face's plane, along the face's axis: ``rear`` the axle's pose, ``camera_xy`` (m ahead,
+    m to the left) the lens from it."""
+    return -relative_pose(compose(rear, (float(camera_xy[0]), float(camera_xy[1]), 0.0)), face)[0]
+
+
 def approach_rect(rect, lens_to_face_m: float, along_m: float) -> tuple:
     """What the approach keeps the truck off: the outline under the pose's error (``pose_rect``), its near edge brought
     towards the truck by what a face read from ``lens_to_face_m`` may stand nearer (``READ_FAR_M``) past the reading's own
@@ -428,7 +434,7 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
             "warnings": [] if fits else ["d7_budget"]}
 
 
-__all__ = ["APPROACH_GAP_M", "approach_rect", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
+__all__ = ["APPROACH_GAP_M", "approach_rect", "lens_to_face_m", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
            "TRACKER_YAW_RAD", "c_budget", "fit_check", "physical_reach_m", "inside", "relative_pose", "transition_check", "region_front_offset_m", "compose", "drift_term", "far_corner_m", "grow", "level_top", "pose_error",
            "pose_rect",
            "raster_margin_m", "recognition_term"]

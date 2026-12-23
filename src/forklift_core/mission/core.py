@@ -2921,16 +2921,16 @@ class MissionCore:
     KNOWN_FRAME_MAX_AGE_S = 0.5  # the first depth frame's age at most when it is taken
     KNOWN_FRAME_WAIT_S = 5.0  # standing for it at most (work time), as a pocket stop
 
-    def late_approach_hold(self) -> bool:
+    def late_approach_hold(self, kind: str | None = None) -> bool:
         """``known_approach_late_hold`` (the real truck; mock day 2026-12-17): an A mission's registered pallet is a map
         pose, not a capture made with one correction, so its approach follows the map's corrections like a transport
         and the hold begins where the first pocket frame's stand is asked (``follow``: the D5 straight plus its lead).
         The dead reckoning is then that straight and the insert (about 1.43 m) at any distance to the pallet. B's stand
         is a map pose too, and its way round to a turned pallet is many times the hold's 1.5 m: it holds for the same
         last straight (plan 2026-12-23-c-start-from-stand). A C plan was accepted on a hold over its whole approach:
-        it holds from the start as before."""
+        it holds from the start as before. ``kind``: the mission a plan is asked for, which the core has not taken."""
         return bool(getattr(self.options, "known_approach_late_hold", False)) and (
-            self.mission_kind == "B"
+            (kind or self.mission_kind) == "B"
             or (self.mission_kind == "A" and self.state.get("planning_target_source") == "operator_input"))
 
     def _known_first_frame(self, t: float, rear, speed_):
@@ -12826,7 +12826,7 @@ class MissionCore:
             # under the correction of this request, as its grid: a later one asks again (Codex round 2 P1-1). A B that
             # follows the SLAM goes to a place in the map: they stay where they stood beside it, whatever the wheels
             # drift on the way
-            applied_ = tuple((b.get("others_correction") if self.late_approach_hold() else None)
+            applied_ = tuple((b.get("others_correction") if self.late_approach_hold("B") else None)
                              or self._applied_now() or (0.0, 0.0, 0.0))
             kwargs_.update(others=tuple(OtherPallet(o["name"], *(float(v) for v in compose(applied_, o["odom"])),
                                                     o["depth_m"], o["width_m"], o["error_m"], o["error_deg"])

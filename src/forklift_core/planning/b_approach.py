@@ -205,6 +205,13 @@ def search_hull(hull: Rectangle, reach_m: float, clearance_m: float) -> Rectangl
     return Rectangle(hull.x_m, hull.y_m, hull.length_m + 2 * more, hull.width_m + 2 * more, hull.yaw_rad)
 
 
+def stand_need(reach_m: float, clearance_m: float, yaw_rad: float) -> float:
+    """How far from the range rectangle a stand ``yaw_rad`` off its axis is taken by the search: ``search_hull``'s growth
+    and the clearance the search keeps round the truck's own outline, whose corner leans in on a turned one."""
+    more = max(0.0, float(reach_m) + HULL_REACH_ROOM_M - float(clearance_m))
+    return more + float(clearance_m) * (abs(math.cos(yaw_rad)) + abs(math.sin(yaw_rad)))
+
+
 def b_envelope(start, stand, footprint, *, start_tol_m: float, grow_m: float) -> Rectangle:
     """The confirmation's conservative swept area without the planner (plan 10b-2 "Before confirmation"): in the
     stand's heading frame, from behind the start (its tolerance) to in front of the stand, as wide as the truck

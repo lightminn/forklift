@@ -253,6 +253,41 @@ def test_a_c_plan_starts_from_where_c_is_read(at_real_layer, tips_m):
     assert tips == pytest.approx(c["approach_gap_m"], abs=0.01) and tips > c["gap"]["stop_arc_m"]
 
 
+def _corrected(r, nearer_m, aside_m=0.0):
+    """The SLAM's correction moved since the registration, so that the registered face stands ``nearer_m`` nearer."""
+    reg = r.loop.recognition.registration
+    x, y, yaw = reg.pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    shift = (-nearer_m * c - aside_m * s, -nearer_m * s + aside_m * c, 0.0)
+    r.core._applied_now = lambda: tuple(a + b for a, b in zip(reg.correction, shift))
+    return reg
+
+
+@pytest.mark.parametrize("nearer_m, more", [(0.0, 0.0), (0.005, 0.0), (-0.20, 0.0), (0.28, 0.28)])
+def test_a_correction_moved_since_the_registration_keeps_the_approach_off_the_face_of_now(c_open, nearer_m, more):
+    """Codex PR 1109 round 1 P1: the plan ends before the registered face in the map; under a later correction the
+    pallet itself stood nearer than that, and the approach alone drove the forks into it."""
+    r = c_rig()
+    c_submitted(r)
+    reg = r.loop.recognition.registration
+    before = r.loop._c_inputs_for(PID, reg.register_serial)
+    _corrected(r, nearer_m)
+    now = r.loop._c_inputs_for(PID, reg.register_serial)
+    allowed = max(float(reg.extra["c_region"]["drift"][1]), cr.DRIFT_FLOOR_M)  # what the outline holds already
+    grown = max(0.0, more - allowed)
+    assert now["approach_gap_m"] == pytest.approx(before["approach_gap_m"] + grown, abs=1e-6)
+    assert now["approach_rect"][2] == pytest.approx(before["approach_rect"][2] + grown, abs=1e-6)
+
+
+@pytest.mark.parametrize("nearer_m, why", [(0.03, None), (0.28, "rec_write:c_face_nearer")])
+def test_a_face_nearer_than_the_plan_left_room_for_stops_the_first_drive(c_open, nearer_m, why):
+    r = c_rig()
+    c_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None and r.loop.frozen.c is not None, limit=600)
+    _corrected(r, nearer_m)
+    assert r.loop._c_face_nearer(r.loop.frozen) == why
+
+
 @pytest.mark.parametrize("box, why", [
     ((0.35, 0.0, 0.03), "before the face, inside the region"),
     ((0.30, 0.25, 0.03), "beside the way in, inside the region"),
