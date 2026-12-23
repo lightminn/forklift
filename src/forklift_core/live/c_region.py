@@ -247,6 +247,19 @@ def far_corner_m(rect, point) -> float:
                for u in (-length / 2, length / 2) for v in (-width / 2, width / 2))
 
 
+def nearer_m(rect, moved) -> float:
+    """How much farther out (towards the truck, along ``rect``'s own axis) the rectangle reaches once ``moved`` (a map
+    pose change, x y yaw) has taken it: its near corner's, turned or not; <= 0 when it went away."""
+    cx, cy, length, width, yaw = (float(v) for v in rect)
+    c, s = math.cos(yaw), math.sin(yaw)
+    near = []
+    for u in (-length / 2, length / 2):
+        for v in (-width / 2, width / 2):
+            x, y, _ = compose(moved, (cx + c * u - s * v, cy + s * u + c * v, yaw))
+            near.append(c * (x - cx) + s * (y - cy))
+    return -length / 2 - min(near)
+
+
 def lens_to_face_m(rear, camera_xy, face) -> float:
     """The lens's distance to the face's plane, along the face's axis: ``rear`` the axle's pose, ``camera_xy`` (m ahead,
     m to the left) the lens from it."""
@@ -434,7 +447,7 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
             "warnings": [] if fits else ["d7_budget"]}
 
 
-__all__ = ["APPROACH_GAP_M", "approach_rect", "lens_to_face_m", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
+__all__ = ["APPROACH_GAP_M", "approach_rect", "lens_to_face_m", "nearer_m", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
            "TRACKER_YAW_RAD", "c_budget", "fit_check", "physical_reach_m", "inside", "relative_pose", "transition_check", "region_front_offset_m", "compose", "drift_term", "far_corner_m", "grow", "level_top", "pose_error",
            "pose_rect",
            "raster_margin_m", "recognition_term"]

@@ -3917,16 +3917,17 @@ class RealLoop:
                 "judge": self._c_judge(fz, stop_err), "warnings": warnings}
 
     def _c_nearer_m(self, reg) -> float:
-        """How much nearer the registered face stands under the correction of now than where the registration put it in
-        the map, past the drift its outline holds: the way there ends before the place in the map, and the pallet is
-        where the camera saw it from the wheels."""
+        """How much nearer the registered outline reaches under the correction of now than where the registration put it
+        in the map, its corner when it turned too, past the drift it holds: the way there ends before the place in the
+        map, and the pallet is where the camera saw it from the wheels."""
         from forklift_core.live import c_region as cr
 
         now = self.core._applied_now()  # noqa: SLF001 -- what the approach is driven by
         if now is None:
             return 0.0
-        moved = cr.relative_pose(compose(now, reg.candidate.face_odom), compose(reg.correction, reg.candidate.face_odom))[0]
-        return max(0.0, -float(moved) - max(float(reg.extra["c_region"]["drift"][1]), cr.DRIFT_FLOOR_M))
+        fz = reg.extra["c_region"]
+        nearer = cr.nearer_m(fz["pose_rect"], compose(now, invert(tuple(reg.correction))))
+        return max(0.0, nearer - max(float(fz["drift"][1]), cr.DRIFT_FLOOR_M))
 
     def _c_face_nearer(self, fz) -> str | None:
         """Before C's first DRIVE: the face nearer than its plan was made for by all the clearance the plan kept."""

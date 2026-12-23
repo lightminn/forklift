@@ -279,6 +279,23 @@ def test_a_correction_moved_since_the_registration_keeps_the_approach_off_the_fa
     assert now["approach_rect"][2] == pytest.approx(before["approach_rect"][2] + grown, abs=1e-6)
 
 
+def test_a_face_turned_by_the_later_correction_is_as_near_as_its_near_corner(c_open):
+    """Codex PR 1109 round 2: the face's middle kept its place, its corner came 40 mm nearer."""
+    from forklift_core.live.recognition_worker import compose, inverse
+
+    r = c_rig()
+    c_submitted(r)
+    reg = r.loop.recognition.registration
+    before = r.loop._c_inputs_for(PID, reg.register_serial)
+    face = compose(reg.correction, reg.candidate.face_odom)
+    turn = math.radians(9.0)
+    turned = compose((face[0], face[1], face[2] + turn), inverse(reg.candidate.face_odom))
+    r.core._applied_now = lambda: turned
+    now = r.loop._c_inputs_for(PID, reg.register_serial)
+    corner = before["pose_rect"][3] / 2 * math.sin(turn) - cr.DRIFT_FLOOR_M
+    assert now["approach_gap_m"] - before["approach_gap_m"] == pytest.approx(corner, abs=0.005) and corner > 0.02
+
+
 @pytest.mark.parametrize("nearer_m, why", [(0.03, None), (0.28, "rec_write:c_face_nearer")])
 def test_a_face_nearer_than_the_plan_left_room_for_stops_the_first_drive(c_open, nearer_m, why):
     r = c_rig()

@@ -196,6 +196,7 @@ def hull_clear_of_reach(poses, footprint, hull: Rectangle, reach_m: float) -> bo
 
 
 HULL_REACH_ROOM_M = 0.002  # the search's checks step along the way; the adoption looks at every pose
+HALF_STEP_M = 0.03  # half the search's step: its middle pose is checked that much wider and stands that much farther back
 
 
 def search_hull(hull: Rectangle, reach_m: float, clearance_m: float) -> Rectangle:
@@ -207,9 +208,11 @@ def search_hull(hull: Rectangle, reach_m: float, clearance_m: float) -> Rectangl
 
 def stand_need(reach_m: float, clearance_m: float, yaw_rad: float) -> float:
     """How far from the range rectangle a stand ``yaw_rad`` off its axis is taken by the search: ``search_hull``'s growth
-    and the clearance the search keeps round the truck's own outline, whose corner leans in on a turned one."""
+    and the clearance the search keeps round the truck's own outline, whose corner leans in on a turned one -- wider at
+    the middle of its last step."""
     more = max(0.0, float(reach_m) + HULL_REACH_ROOM_M - float(clearance_m))
-    return more + float(clearance_m) * (abs(math.cos(yaw_rad)) + abs(math.sin(yaw_rad)))
+    c, s = abs(math.cos(yaw_rad)), abs(math.sin(yaw_rad))
+    return more + float(clearance_m) * (c + s) + HALF_STEP_M * s
 
 
 def b_envelope(start, stand, footprint, *, start_tol_m: float, grow_m: float) -> Rectangle:

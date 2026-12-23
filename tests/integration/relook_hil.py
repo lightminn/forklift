@@ -93,7 +93,9 @@ class Relook:
             # (a way to a turned pallet is 9-10 m with seven gear changes in this room; its end leaves the truck stopped.
             # Waited for on the console's status: reading the growing record keeps the operator's signals waiting)
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 540)
-        self.until(lambda: self.rows("b_handoff") or self.rows("mission_result")[1:], 30, step=2.0)
+        # (a B that arrived hands over once the board has answered its DISARM, a tick or more after its result)
+        self.until(lambda: self.rows("b_handoff") or [r for r in self.rows("mission_result") if r.get("reason") not in
+                                                      ("b_plan_changed", "approach_only_done")], 30, step=2.0)
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 
