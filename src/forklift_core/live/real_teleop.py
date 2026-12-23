@@ -688,6 +688,14 @@ def vehicle_max_axle_mps(vehicle) -> float:
     return float(open_loop_vehicle(vehicle).wheel_rate_limit_rad_s) * min(float(r) for r in vehicle.wheel_radius_m)
 
 
+def hand_speed_mps(vehicle, duty_cap: float) -> float:
+    """The axle speed a full stick asks for by hand in a DEGRADE session: the wheel rate limit's until the operator raises
+    the duty cap over what that limit gives (0.80), then the cap's. So a stick half way gives what it gave before, and
+    only a raised cap reaches further (Codex duty-full r1 P2)."""
+    top = max(float(vehicle.wheel_rate_limit_rad_s), float(duty_cap) / open_loop_kff(vehicle))
+    return min(top * min(float(r) for r in vehicle.wheel_radius_m), vehicle_max_axle_mps(vehicle))
+
+
 def vehicle_max_wheel_mps(vehicle) -> float:
     """The fastest a wheel's rim can be asked to move in a DEGRADE session: the open-loop wheel rate on the larger wheel
     (the overspeed bound's wheel side; Codex no-cap r2 -- the radii are read per wheel)."""

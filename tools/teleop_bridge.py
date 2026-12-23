@@ -371,9 +371,7 @@ class Bridge:
         except (OSError, ValueError) as error:  # the loader turns every content fault into ValueError
             self.battery_scale = None
             print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
-        limits = (rt.uncapped_teleop_limits if degrade else rt.real_teleop_limits)(
-            TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
-        self.limits = limits
+        limits = self.limits = self._hand_limits(duty_cap, bool(degrade))
         self.strict_limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.strict_cap)
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
@@ -644,6 +642,18 @@ class Bridge:
                                   delay_bound_s=self.core.delay_s(state, received_ns))
         self.core.add_sample(sample)
 
+    def _hand_limits(self, duty_cap: float, degrade: bool) -> TeleopLimits:
+        """The session's own teleop limits (the goto client's are ``strict_limits``); DEGRADE's follow the duty cap over
+        0.80 (rt.hand_speed_mps)."""
+        base = TeleopLimits(**teleop_limit_overrides(self.kin))
+        if not degrade:
+            return rt.real_teleop_limits(base, self.cap)
+        return rt.uncapped_teleop_limits(base, min(self.cap, rt.hand_speed_mps(self.vehicle, rt.clamp_duty_cap(duty_cap))))
+
+    def _use_limits(self, lim: TeleopLimits) -> None:
+        self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
+        self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
+
     def _goto_step(self, now_ns: int) -> None:
         """Plan D5/D6, before the core's cycle: the pressing page's watch (a STOP when it is lost) and the permit's
         policy -- strict while the goto client holds the lease, the session's own otherwise."""
@@ -658,9 +668,7 @@ class Bridge:
             if getattr(self.core, "mt", None) is not None:
                 self.core.mt.goto = strict
             self.core.limit_mps = min(self.overspeed_mps, self.strict_overspeed_mps) if strict else self.overspeed_mps
-            lim = self.strict_limits if strict else self.limits
-            self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
-            self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
+            self._use_limits(self.strict_limits if strict else self.limits)
             outline = self.goto.outline() if strict else None
             if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
                 if hasattr(self.scan_permit, "set_outline"):
@@ -717,6 +725,9 @@ class Bridge:
             row = {"t": "parts_set", "host_ns": now_ns, "part": msg["part"], "off": msg["off"]}
         else:
             applied = self.core.set_duty_cap(msg["value"])
+            self.limits = self._hand_limits(applied, self.core.degrade)
+            if not self.goto_strict:
+                self._use_limits(self.limits)
             row = {"t": "duty_cap_set", "host_ns": now_ns, "value": msg["value"], "applied": applied}
         if self.record is not None:
             self.record.put_row(row)

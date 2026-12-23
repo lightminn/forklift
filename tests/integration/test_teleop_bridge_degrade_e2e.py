@@ -353,7 +353,7 @@ def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
     permit = bscan_t.bs.ScanPermit(feed, mount=LIDAR.mount, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
                                    v_max_mps=vmax, degrade=True, advisory_only=True)
     feed.permit = permit
-    assert permit.timing["v_table_mps"] == 0.3 and vmax == pytest.approx(1.016)  # 8 rad/s x 0.127 m
+    assert permit.timing["v_table_mps"] == 0.3 and vmax == pytest.approx(1.27)  # 10 rad/s x 0.127 m
     assert permit.command_cap_mps() == vmax
     r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
     # the vehicle's own maximum, the overspeed bound raised with it (user 2026-12-09, teleop_speed_caps)
@@ -385,12 +385,14 @@ def test_degrade_has_no_teleop_speed_cap_and_judging_teleop_keeps_its_own(run):
     _cap, bound = rt.teleop_speed_caps(veh.teleop_speed_limit_mps, r.b.params, degrade=True, degrade_max_mps=vmax,
                                        degrade_wheel_mps=rt.vehicle_max_wheel_mps(veh),
                                        degrade_phys_mps=rt.vehicle_physical_wheel_mps(veh))
-    assert r.b.cap == vmax == pytest.approx(1.27) and r.b.limits.direct_forward_mps == r.b.limits.direct_reverse_mps == vmax
+    assert r.b.cap == vmax == pytest.approx(1.27)
+    assert r.b.limits.direct_forward_mps == r.b.limits.direct_reverse_mps == pytest.approx(1.016)  # the cap is 0.80
     assert r.b.core.limit_mps == pytest.approx(bound) and bound > rt.vehicle_physical_wheel_mps(veh) > 2.1
     assert r.b.strict_overspeed_mps == 0.5  # drive to a spot keeps its own
     # the operator's open-loop duty cap is the speed's limit: at its top (1.0 / kff 0.1 x radius = 1.27 m/s) the
     # command reaches the vehicle's maximum
-    assert r.b.core.set_duty_cap(1.0) == 1.0
+    r.b._parts_request("duty_cap_set", {"value": 1.0}, 0.0)  # noqa: SLF001 -- as the console asks
+    assert r.b.core.duty_cap == 1.0 and r.b.arbiter.drive.limits.direct_forward_mps == pytest.approx(1.27)
     r.to_ready()
     n = len(r.dev.sent)
     r.cycles(90, teleop={"speed_ratio": 1.0})
