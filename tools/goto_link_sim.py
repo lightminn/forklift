@@ -392,6 +392,7 @@ ROUTES = {r.name: r for r in [
     Route("corner_wall", around=((4.7, 5.6, math.pi / 2), ((-2.0, 3.05, 1.6, 7.0), (5.6, 6.0, -2.0, 7.0)))),
     Route("corner_tight", around=((3.0, 3.2, math.pi / 2), ((-2.0, 1.95, 0.85, 3.6), (3.65, 4.2, -2.0, 6.0)))),  # gear changes
     Route("gear_change", ((1, K, 2.5), (-1, -K, 2.5))),
+    Route("turn_45", around=((2.532, 1.032, 0.787), ())),  # the loaded way of 2026-12-23 19:20
     Route("record_18m", ((-1, K, 3.59), (-1, -K, 5.68), (1, K, 8.81))),  # goto_2355's plan, replanned on its map
 ]}
 
@@ -478,21 +479,25 @@ def follow(route: Route, seed: int, link: sl.SteerLink, *, driver_args: dict, tu
     """One drive along ``route``; ``driver_args``: the tour driver's, ``turn``: the bridge's ``scan_turn`` (None: no cap).
     The truth's link by the seed: LINK_ERRORS."""
     sys.path.insert(0, str(REPO / "tools"))
-    from goto_drive import arrival, compose, invert
+    from goto_drive import GOAL_TOLERANCE_M, GOTO_CURVATURE_OFF_INV_M, arrival, compose, invert
     from survey_tour import TourDriver
 
     from forklift_core.plant.real_vehicle import load_real_vehicle
     from forklift_core.survey.goto import GoalPass
-    from forklift_core.survey.link_drive import LinkDrive
+    from forklift_core.plant.steer_link import full_curvature
+    from forklift_core.survey.link_drive import GOTO_SETTLE_RAD, LinkDrive
 
     rng = np.random.default_rng(1000 + seed)
     truth_link = perturbed(link, *LINK_ERRORS[seed % 3])
     bend = BEND_INV_M * (1 if seed % 2 else -1)
     poses, dirs, ks = route_path(route, link)
     steering = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml").steering
-    drive = LinkDrive(link, steering)
+    drive = LinkDrive(link, steering, settle=GOTO_SETTLE_RAD)
+    drive.track_k = full_curvature(link, drive.steer.q_max, drive.steering.wheelbase_m)  # the goto's (goto_planner)
     driver = TourDriver(poses, dirs, ks, forward_mps=0.5, reverse_mps=0.25, kappa=drive.track_k, cruise_mps=cruise_mps,
-                        stall_s=30.0, waypoints=None, **driver_args)
+                        stall_s=30.0, waypoints=None, **{"goal_tolerance_m": GOAL_TOLERANCE_M,
+                                                         "steer_tolerance": GOTO_CURVATURE_OFF_INV_M,
+                                                         "steer_settle_rad": math.inf, **driver_args})
     driver.start(0.0)
     target = tuple(float(v) for v in poses[-1])
     passing = GoalPass(target, True)

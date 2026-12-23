@@ -75,5 +75,25 @@ def test_a_correction_of_the_place_is_no_way_driven_past_the_goal(monkeypatch):
             return over
 
     monkeypatch.setattr(goto, "GoalPass", Pass)
-    got = gs.follow(gs.ROUTES["straight_6m"], 3, sl.load(), turn=None, driver_args={"lookahead_m": LOOKAHEAD_M})
+    got = gs.follow(gs.ROUTES["straight_6m"], 3, sl.load(), turn=None,
+                    driver_args={"lookahead_m": LOOKAHEAD_M, "goal_tolerance_m": 0.10})  # its end by the tracker alone
     assert ended == [] and got["end"] == "arrived"
+
+
+def test_the_loaded_turn_of_the_truck_is_one_arc_driven_without_standing():
+    """The truck's 45 deg way of 2026-12-23 19:20 took 47 s: two gear changes, 0.10 m/s while turning, 14 stands, and
+    7.8 cm off at its end. The same goal now: one gear, and on every link of LINK_ERRORS under 20 s and 5 cm."""
+    link = gs.sl.load()
+    poses, dirs, _ = gs.route_path(gs.ROUTES["turn_45"], link)
+    assert set(dirs) == {1}
+    for seed in range(6):
+        r = gs.follow(gs.ROUTES["turn_45"], seed, link, driver_args={"lookahead_m": 0.70, "cusp_release_s": 1.0}, turn=None)
+        assert r["arrived"] and r["total_s"] < 20.0 and r["stand_s"] < 4.0 and r["end_off_m"] < 0.05, r
+
+
+def test_a_straight_way_is_not_stood_on():
+    """1.5 m took the truck 22.7 s from its first motion, 9.8 s of it standing in 19 stands, 4.4 cm short."""
+    route = gs.Route("straight_1.5m", ((1, 0.0, 1.5),))
+    for seed in range(6):
+        r = gs.follow(route, seed, gs.sl.load(), driver_args={"lookahead_m": 0.70, "cusp_release_s": 1.0}, turn=None)
+        assert r["arrived"] and r["total_s"] < 13.0 and r["stand_s"] < 1.5 and r["end_off_m"] < 0.05, r
