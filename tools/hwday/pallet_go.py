@@ -770,28 +770,37 @@ class Go:
         return do[1]
 
 
-def lift_driven(a, since_ns, until_ns):
-    """Whether the board drove the lift between the two, by the console's own record; None: the record does not say --
-    none, or not every one of the board's numbered states (one per 10 ms) from before the first to after the second."""
-    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
-    rows = s.press_rows(found[0], since_ns - 100_000_000, time.monotonic_ns()) if found else []
-    if any(m["duty_e4"][3] for m in rows if m["host_ns"] >= since_ns):
-        return True
-    whole = rows and rows[0]["host_ns"] <= since_ns and rows[-1]["host_ns"] >= until_ns and all(
-        m["boot_id"] == o["boot_id"] and (m["state_slot"] - o["state_slot"]) % 65536 == 1 for o, m in zip(rows, rows[1:], strict=False))
-    return False if whole else None
+def newest(a):
+    """The console's own record being written, None: there is none."""
+    return next(iter(sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)), None)
 
 
-def lift_drove(a, since_ns, until_ns):
+def lift_drove(a, since_ns, until_ns, *, way="up", last=24_000_000):
     """s the board drove the lift between the two, by the newest record; None: it does not say (this machine began again, the
-    record was not kept, or it is older than the two minutes read)."""
-    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
-    until_ns = min(until_ns, time.monotonic_ns())
-    rows = s.press_rows(found[0], since_ns - 100_000_000, until_ns) if found else []
-    if not rows or rows[0]["host_ns"] > since_ns or rows[-1]["host_ns"] < until_ns - 300_000_000 or rows[-1]["duty_e4"][3] or any(m["boot_id"] != o["boot_id"] or (m["state_slot"] - o["state_slot"]) % 65536 != 1
-                                                        for o, m in zip(rows, rows[1:], strict=False)):
+    record was not kept, it is older than the ``last`` bytes read, or it drives still). In a hole of the record (a state is
+    numbered every 10 ms) the way up counts as driven all through beside a driven state, the way down only between two: it stops
+    short of the height sooner than past it, and the floor ends the way down."""
+    rec, until_ns = newest(a), min(until_ns, time.monotonic_ns())
+    rows = [] if rec is None else s.press_rows(rec, since_ns - 100_000_000, until_ns, last)
+    if not rows or rows[0]["host_ns"] > since_ns or rows[-1]["host_ns"] < until_ns - 300_000_000 or rows[-1]["duty_e4"][3]:
         return None
-    return sum((m["mcu_time_us"] - o["mcu_time_us"]) % 2**32 for o, m in zip(rows, rows[1:], strict=False) if o["duty_e4"][3]) / 1e6
+    drove = holes = 0
+    for o, m in zip(rows, rows[1:], strict=False):
+        if m["host_ns"] <= since_ns:
+            continue  # the press before this one
+        if m["boot_id"] != o["boot_id"]:
+            return None
+        us, was, now = (m["mcu_time_us"] - o["mcu_time_us"]) % 2**32, bool(o["duty_e4"][3]), bool(m["duty_e4"][3])
+        if (m["state_slot"] - o["state_slot"]) % 65536 != 1:
+            holes, was = holes + us, was or now if way == "up" else was and now
+        drove += us if was else 0
+    return None if holes > HOLE_S * 1e6 else drove / 1e6
+
+
+def press_cut(a, since_ns, shown, way="up"):
+    """Why a press ended before its time: the bridge's own word at that cycle, else what the page showed."""
+    rec = newest(a)
+    return ((rec and s.press_cut(rec, since_ns, way)) or (shown,))[0]
 
 
 def on_forks(a, pose=None, *, clear=False):
@@ -865,6 +874,12 @@ def kept_where(a, c, pa):
         return None
 
 
+STILL_S = 10.0  # a raise or a lowering whose lift is not driven for so long, pressed again and again, ends
+HOLE_S = 0.3  # of states missing in the record around a press, at most: with more it does not say how long the lift was driven
+PAGE_S = 0.1  # the page's states come so far apart: the lift may have been driven for so long after the last it was seen active
+PRESS_ROWS = 6_000_000  # bytes, about 30 s of the record: read while armed
+
+
 async def raise_forks(c, st, a, go):
     """D9: by drive time, off the floor, only with the forks as deep as they were to go."""
     deep = -go.shape.tip(go.pose)
@@ -889,36 +904,33 @@ async def raise_forks(c, st, a, go):
     if left is None:
         left = t.floor_delay_s + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
     c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
-    cuts = 0
+    moved = time.monotonic()  # when the lift was last driven
     while left > 0.02:
         one = round(min(PRESS_S, left), 2)
-        for n in range(3):
-            since, c.press = time.monotonic_ns(), None
-            note(a, left_s=left, press=[since, since + int((3.0 + one + s.PRESS_LATE_S + 1.0) * 1e9)])
-            try:
-                await s.run_lift(c, st, "up", one)
-                break
-            except s.NotBegun as why:  # a stop of the bridge's own right at the press
-                let_go = time.monotonic_ns() + 100_000_000  # and time for the release to reach the board
-                await c.neutral(0.5)
-                if n == 2 or lift_driven(a, since, let_go) is not False:
-                    raise
-                note(a, press=None)
-                say(f"  {why} — 놓았다가 다시 누릅니다")
-            except BaseException:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
-                if c.press is not None:
-                    note(a, left_s=max(0.0, left - c.press[2]), press=None)
-                raise
-        if c.press[2] < one - 0.1:
-            cuts += 1
-            found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
-            why, drove = (found and s.press_cut(found[0], since)) or (None, None)
-            c.put("press_cut", why=why, drove_s=drove, shown=c.cut)
-            note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
-            if why != "state_delay_over_budget" or cuts > 3:
-                raise End(f"승강이 먼저 끊김: {c.press[2]:.2f} s / {one:.2f} s ({why or c.cut})")
-            say(f"  상태가 늦어 브리지가 잠깐 끊음(보드 기록으로 {drove:.2f} s 올림) — 남은 시간을 이어 누릅니다")
-            one = drove
+        since, c.press, shown, begun = time.monotonic_ns(), None, None, None
+        note(a, left_s=left, press=[since, since + int((s.FREE_S + one + s.PRESS_LATE_S + 1.0) * 1e9)])
+        try:
+            await s.run_lift(c, st, "up", one)
+        except s.NotBegun as why:  # cut right at the press, before a state of the page (one per 0.1 s) showed it begun, or never begun
+            begun, shown = why, str(why)
+            await c.neutral(0.5)
+        except BaseException:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
+            if c.press is not None:
+                note(a, left_s=max(0.0, left - c.press[2]), press=None)
+            raise
+        # cut short and still armed, with nobody's STOP and no fault (each of them ends the run in ``check``): the rest is pressed
+        if begun is not None or c.press[2] < one - 0.1:
+            drove = lift_drove(a, since, time.monotonic_ns(), last=PRESS_ROWS)
+            why = press_cut(a, since, shown or c.cut)
+            c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut)
+            if drove is None and begun is not None:
+                raise begun
+            one = min(one, c.press[2] + PAGE_S) if drove is None else drove
+            if one <= 0.02 and time.monotonic() - moved > STILL_S:
+                raise End(f"승강이 {STILL_S:.0f} s 동안 안 움직임: {why}")
+            say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 올라감) — 남은 만큼 이어 누릅니다")
+        if one > 0.02:
+            moved = time.monotonic()
         left -= one
         note(a, left_s=max(0.0, left), press=None)
 
