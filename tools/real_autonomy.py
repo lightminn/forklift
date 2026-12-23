@@ -749,8 +749,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     from forklift_core.mcu_link.build_policy import Client
 
     # before the preparation: it starts the plan worker, which goes to the other cores
-    record.put({"t": "own_cores", "run": own_cores.take(), "others": own_cores.others_text(),
-                "slam": own_cores.slam_text(getattr(args, "slam_cores", "others"))})
+    cores = own_cores.take()
     # step 3: the preparation (the operating paths: the site record, the registry, the bundle root)
     paths = run_paths(args)
     try:
@@ -781,6 +780,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "slam_bridge": "launch" if _launches(args)
                                                            else "given",
                                                            "blas": {k: v for k, v in os.environ.items() if k.endswith("_NUM_THREADS")}}))
+    record.put({"t": "own_cores", "run": cores, "others": own_cores.others_text(),
+                "slam": own_cores.slam_text(getattr(args, "slam_cores", "others"))})
     _screen_lines(rr.run_warning_lines(prep))  # a warned survey map: one screen line each, the head row keeps figures
     # refusal bundle 2 (plan 2.2 path 2): the nominal-value warnings, one screen line each, before the board opens
     _screen_lines(rr.precondition_warning_lines(prep))
