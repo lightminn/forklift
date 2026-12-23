@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from forklift_core.live import recognition_worker as rw
@@ -568,6 +568,7 @@ class Recognition:
             self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
                            "face_odom": tuple(float(v) for v in cand.face_odom),
                            "deck_width_m": getattr(fz.spec, "deck_width_m", None),
+                           "correction": tuple(float(v) for v in view.correction),  # what puts them in the map
                            "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
         if self._emit is not None:
             ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
@@ -949,7 +950,8 @@ class Recognition:
                 "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
                 "bounds": dict(s.b_bounds), "stop_reach_m": reach, "hull_reach_m": float(hull_reach_m),
                 "stand_moved_back_m": back, "warnings": warnings, "hull_from": hull_from,
-                **({} if not others else {"others": others, "truck_parts": self._truck_parts(geometry)})}
+                **({} if not others else {"others": others, "others_correction": list(kept["correction"]),
+                                          "truck_parts": self._truck_parts(geometry)})}
 
     def _truck_parts(self, geometry) -> list:
         return truck_parts(geometry, self.s.fork_blades)
@@ -961,6 +963,20 @@ class Recognition:
                 "width_m": float(width_m if kept["deck_width_m"] is None else kept["deck_width_m"]),
                 "error_m": float(self.s.b_bounds["observed_pose_error_m"]),
                 "error_deg": float(self.s.b_bounds["observed_pose_error_deg"])}
+
+    def settle_odom(self, correction) -> tuple:
+        """B's registered face in the odometry of now: where the registration put it in the map, under ``correction``.
+        The way there may be long, and the wheels' drift on it is in the correction, not in the pallet's place. What B
+        saw beside it is moved the same way."""
+        reg = self.registration
+        shift = rw.compose(rw.inverse(correction), reg.correction)
+        if self.others is not None:
+            back = rw.compose(rw.inverse(correction), self.others["correction"])
+            self.others = {**self.others, "correction": tuple(float(v) for v in correction),
+                           "face_odom": rw.compose(back, self.others["face_odom"]),
+                           "rows": tuple(replace(o, face_odom=rw.compose(back, o.face_odom))
+                                         for o in self.others["rows"])}
+        return rw.compose(shift, reg.candidate.face_odom)
 
     def others_for(self, pallet_id: str, correction, geometry) -> list:
         """The pallets B saw beside ``pallet_id``, for any plan of its mission (other_pallets.OtherPallet). A row less

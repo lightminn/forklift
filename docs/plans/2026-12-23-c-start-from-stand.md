@@ -42,11 +42,21 @@ Found when the HIL's pallet was turned 25 deg.
    (`_b_deviation`). The limits (0.10 m, 5 deg) are unchanged. The same fault could also pass a truck turned as another
    leg is.
 
-## Next, in its own pull request
+## B follows the SLAM up to its last straight
 
-B holds one SLAM correction from its start, and a hold ends the mission after 1.5 m. The way to the turned pallet is
-9-10 m in the HIL's room. The lead agreed (2026-12-23) that B follows the SLAM up to its last straight, as A does since
-2026-12-17. The turned pallet's HIL through to the lift belongs there.
+B held one SLAM correction from its start, and a hold ends the mission after 1.5 m. The way to the turned pallet is
+9-10 m in the HIL's room. The lead agreed (2026-12-23) that B follows the SLAM as A does since 2026-12-17, and holds only
+for its last straight (`late_approach_hold`: the alignment straight + 0.20 m, 0.70 m for the bundled pallet). The 1.5 m
+limit is unchanged. On the truck the wheels' place was 0.55 m and 9 deg off after 8 m, so a longer hold is worse.
+
+What it needs beside the rule:
+
+- **C looks for the pallet where the map has it.** B's face is kept in the odometry of the reading. C's window about it
+  is +-0.10 m; after a long way the wheels' drift alone puts it outside. At B's end the face is put into the odometry of
+  then (`settle_odom`), from its place in the map. The pallets B saw beside it go with it.
+- **B's own plans on the way** (a stop's replan) keep those pallets where they stood beside the target in the map.
+- **The truck's place does not jump when the hold begins**: the correction applied on that tick stays, and newer ones wait
+  for the hold's end. Tested with the wheels drifting all the way.
 
 ## Not changed
 

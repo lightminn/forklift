@@ -2740,6 +2740,7 @@ class RealLoop:
                         "arrival_odom_rear": list(end),
                         "b_openings_through": bool(reg.candidate.openings_through), "odom_gen": self.odom_gen,
                         "handoff_gen": rec_.handoff_gen, "t": float(t),
+                        "followed": self.core.late_approach_hold(),  # B went to a place in the map
                         # the relocalization it was made under (Codex 10b-2 impl round 2 P2-5)
                         "reloc_key": list(self._rec_view(int(self.clock())).reloc_key)}
 
@@ -2961,14 +2962,19 @@ class RealLoop:
             self._b_done = None
             return
         view = self._rec_view(now_ns)
+        face_ = tuple(float(v) for v in rec_.registration.candidate.face_odom)
+        if d["followed"]:
+            if view.correction is None:
+                return
+            face_ = rec_.settle_odom(view.correction)
         # the face in base_link at the settled pose, not in the rear-axle frame (round 2 P2-5)
         off_ = float(self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m)
         base_ = rw.base_pose(end, off_)
-        rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear")},
+        rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear", "followed")},
                         "end_odom_rear": list(end),
-                        "b_face_base": list(rw.compose(rw.inverse(base_), tuple(rec_.registration.candidate.face_odom))),
+                        "b_face_base": list(rw.compose(rw.inverse(base_), face_)),
                         # B's face in odom frozen with its serial: every C's window anchor (Codex 10b-3a plan check P2)
-                        "b_face_odom": [float(v) for v in rec_.registration.candidate.face_odom],
+                        "b_face_odom": [float(v) for v in face_],
                         # the executor's run id, as in the run record, and the session epoch apart (round 4 P3)
                         "run_id": self.run_id, "session_epoch": int(self.link.a.session_epoch),
                         # the loop's MCU stand, no SLAM term (Codex 10b-3a impl round 1 P2-3)
@@ -3802,7 +3808,10 @@ class RealLoop:
         if self._same_pallet[0] == mine:
             out = [o for o in out if o.name not in self._same_pallet[1]]
         if rec is not None:
-            out += rec.others_for(pid, tuple(core._applied_now() or (0.0, 0.0, 0.0)), g)  # noqa: SLF001
+            applied = tuple(core._applied_now() or (0.0, 0.0, 0.0))  # noqa: SLF001
+            if rec.others is not None and core.mission_kind == "B" and core.late_approach_hold():
+                applied = rec.others["correction"]  # beside B's target, which is a place in the map
+            out += rec.others_for(pid, applied, g)
         supports = None if self.placement is None else self.placement.route_supports(self)
         if not out and supports is None:
             return None
