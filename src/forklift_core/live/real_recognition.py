@@ -866,7 +866,8 @@ class Recognition:
         return tuple(float(v) for v in rw.compose(reg.correction, reg.result.frozen.start_ref_odom))
 
     def b_plan_inputs(self, pallet_id, geometry, footprint, pose, start_tol_m: float,
-                      stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05) -> dict | str:
+                      stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05,
+                      clearance_m: float = 0.0) -> dict | str:
         """B's ``plan_approach`` inputs or the refusal (plan 10b-2): the lens's stop, the lens-to-fork-tip distance,
         the range rectangle (a pallet picked by hand: the registered ``pose`` +- the observation's error) grown along /
         across by the clearance (``footprint``: the pallet's (depth, width)), the
@@ -874,8 +875,8 @@ class Recognition:
         warnings (``slam_bound_unqualified`` while the localization error is a planning value). The envelope is
         grown by ``stop_reach_m`` too, the transmit sweep's stopping reach, so the area the operator confirms is the
         one the sweep checks (Codex 10b-2 impl round 3 P2). The stand moves back along its heading until the fork
-        clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound) and the stop error plus
-        ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
+        clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound), what the search with its
+        own ``clearance_m`` takes (``stand_back``) and the stop error plus ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
         from forklift_core.planning import b_approach as ba
         from forklift_core.planning.geometry import Pose2D
 
@@ -922,13 +923,8 @@ class Recognition:
         stand = Pose2D(px - stand_off * math.cos(pyaw), py - stand_off * math.sin(pyaw), pyaw)
         warnings = [] if s.b_bounds.get("slam_pose_error_qualified") else ["slam_bound_unqualified"]
         need = max(float(s.b_bounds["stop_error_m"]) + float(fork_margin_m), float(hull_reach_m) + 0.005)
-        back = 0.0
-        for _ in range(8):  # the clearance grows about one for one along the heading; a few steps settle it
-            short = need - ba.fork_clearance(stand, geometry.unloaded_footprint, hull)
-            if short <= 0.0:
-                break
-            back += short
-            stand = Pose2D(stand.x_m - short * math.cos(pyaw), stand.y_m - short * math.sin(pyaw), pyaw)
+        stand, back = ba.stand_back(stand, geometry.unloaded_footprint, hull, need_m=need,
+                                    reach_m=float(hull_reach_m), clearance_m=float(clearance_m))
         if back > 0.0:
             warnings.append("b_stand_moved_back")
         start = Pose2D(*start_rear)

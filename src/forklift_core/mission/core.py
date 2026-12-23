@@ -12793,9 +12793,11 @@ class MissionCore:
         return None
 
     def _b_approach_payload(self, inputs: dict, start: PlanningPose, world=None) -> dict:
-        """The ``plan_approach`` job of a B request: the range rectangle as the target obstacle on the mission grid of
-        now (no docking grid: B never enters the pallet), the pallets beside it under the correction of now."""
+        """The ``plan_approach`` job of a B request: the range rectangle (``search_hull``) as the target obstacle on the
+        mission grid of now (no docking grid: B never enters the pallet), the pallets beside it under the correction of
+        now."""
         hooks = self.hooks
+        from forklift_core.planning.b_approach import search_hull
         from forklift_core.planning.geometry import Rectangle
 
         b = inputs["b"]
@@ -12803,7 +12805,12 @@ class MissionCore:
         target = PlanningPose(float(pick[0]), float(pick[1]), float(pick[2]))
         grid_ = dict(hooks.grid_kwargs("mission", target))
         grid_.pop("docking_occupancy", None)
-        grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in b["hull"]))
+        hull_ = Rectangle(*(float(v) for v in b["hull"]))
+        if b.get("relook_m") is None:  # (the relook's straight has its own rules for how near it goes)
+            gap_ = float(b["c_stop_distance_m"]) - float(b["lens_to_fork_tip_m"])
+            hull_ = search_hull(hull_, float(b.get("hull_reach_m", 0.0)),
+                                min(float(self.options.planner_config.clearance_m), gap_ / 2))
+        grid_["pickup_obstacle"] = hull_
         kwargs_ = dict(geometry=self.geometry, target_pickup=target, start_rear=start,
                        pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]),
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
@@ -12881,10 +12888,10 @@ class MissionCore:
                           c: dict) -> str | None:
         """10b-3b: a C submit's whole mission plan (the worker's ``plan_transport``), asked as A's known start is
         (``known_pallet_refusal``, the frozen revision) on the C geometry -- the registered spec's deck depth and
-        width, C's final straight and approach gap -- with the frozen ``c_region`` as the approach's target obstacle
-        and the stage grids of ``hooks.c_grid_kwargs(c)`` (the raw raster for the approach, the region cleared for
+        width, C's final straight and approach gap -- with its outline (``approach_rect``) as the approach's target
+        obstacle and the stage grids of ``hooks.c_grid_kwargs(c)`` (the raw raster for the approach, the region cleared for
         the insert, the lifted target's returns only from the extract on). ``c``: ``region``, ``pose_rect``,
-        ``deck_depth_m``, ``deck_width_m``, ``approach_gap_m``, ``alignment_straight_m``, ``stop_error_m``,
+        ``approach_rect``, ``deck_depth_m``, ``deck_width_m``, ``approach_gap_m``, ``alignment_straight_m``, ``stop_error_m``,
         ``register_serial``, ``warnings``."""
         hooks, options, cmds = self.hooks, self.options, self.commands
         why = self.known_pallet_refusal()
@@ -12900,7 +12907,7 @@ class MissionCore:
         inputs = {**inputs, "known_pickup": [target.x_m, target.y_m, target.yaw_rad], "kind": "C", "c": dict(c)}
         geometry_ = self.c_geometry(c)
         grid_ = dict(hooks.c_grid_kwargs(c))
-        grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in c["region"]))
+        grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in c["approach_rect"]))
         kwargs_ = dict(geometry=geometry_, target_pickup=target,
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],

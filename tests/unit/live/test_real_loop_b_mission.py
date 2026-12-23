@@ -2,6 +2,10 @@
 B's own start reference, the bound operator confirmation, ``plan_approach``, the approach-only install, the end
 ``done / approach_only_done`` and A's speed cap."""
 
+import math
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
 from forklift_core.live import real_autonomy as ra
@@ -230,6 +234,24 @@ def test_the_b_mission_record_says_the_localization_bound_is_unqualified():
     assert ev["b"]["hull"] and ev["b"]["area"] and ev["b"]["bounds"]["cross_track_max_m"] == 0.10
 
 
+def test_the_search_is_asked_for_the_reach_the_adoption_asks_for():
+    """The search's rectangle is grown by what the stop's reach is more than its clearance; the adoption's, the gate's and
+    the record's stay the range rectangle itself (HIL 2026-12-23: a turned pallet's way was found, then refused)."""
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning.geometry import Rectangle
+
+    r = b_rig()
+    b_submitted(r)
+    r.tick(2)
+    b = r.loop.frozen.b
+    p = [p for name, p in r.jobs.submitted if name == "plan_approach"][-1]
+    asked, hull = p["kwargs"]["pickup_obstacle"], Rectangle(*b["hull"])
+    clearance = min(r.core.options.planner_config.clearance_m, (b["c_stop_distance_m"] - b["lens_to_fork_tip_m"]) / 2)
+    assert asked == ba.search_hull(hull, b["hull_reach_m"], clearance)
+    grown = asked.length_m - hull.length_m
+    assert grown == pytest.approx(2 * max(0.0, b["hull_reach_m"] + ba.HULL_REACH_ROOM_M - clearance))
+
+
 def test_a_stand_too_near_the_range_rectangle_is_b_fork_clearance():
     r = b_rig()
     r.plan = Plan(approach_to=r.stand_x + 0.15)  # the planned end 0.15 m past the stand: the tips at the rectangle
@@ -286,6 +308,36 @@ def test_a_sweep_reaching_the_rectangle_stops_the_moving_frame():
     assert r.core.commands.end_reason != "approach_only_done"
     assert any("b_sweep_bound" in str(getattr(rec, "reason", "")) for rec in r.loop.records), \
         [getattr(rec, "reason", None) for rec in r.loop.records[-5:]]
+
+
+def _back_and_across():
+    """Back 0.6 m straight, then forward over the same ground at a slant: the two legs cross 0.3 m behind the start."""
+    back = np.column_stack([-np.linspace(0.0, 0.6, 13), np.zeros(13), np.zeros(13)])
+    yaw = math.radians(20.0)
+    on = np.linspace(0.04, 0.8, 20)
+    fwd = np.column_stack([-0.6 + on * math.cos(yaw), -0.1092 + on * math.sin(yaw), np.full(20, yaw)])
+    return np.vstack([back, fwd]), np.r_[-np.ones(13, int), np.ones(20, int)]
+
+
+@pytest.mark.parametrize("leg, rear, off", [
+    (0, (-0.30, 0.0004, 0.004), False),  # on the leg driven; the later leg's segment is nearer there, 20 deg turned
+    (0, (-0.30, 0.0004, math.radians(20.0)), True),  # turned as that later leg is: not on the leg driven
+    (0, (-0.30, 0.12, 0.0), True),
+    (1, (-0.30, 0.0004, math.radians(20.0)), False),
+    (1, (-0.30, 0.0004, 0.004), True),
+])
+def test_bs_off_path_is_judged_on_the_leg_it_drives(leg, rear, off):
+    """A way that passes the same ground twice: the nearest segment of the whole path was another leg's, and a truck on
+    its path was ended ``b_off_path`` 4 cm after it set off (HIL 2026-12-23, a pallet turned 25 deg)."""
+    from forklift_core.live.real_loop import RealLoop
+
+    poses, directions = _back_and_across()
+    tracker = SimpleNamespace(leg_index=leg, leg_start_index=(0, 12)[leg], leg_end_index=(12, 32)[leg])
+    loop = SimpleNamespace(frozen=SimpleNamespace(b={"bounds": {"cross_track_max_m": 0.10, "heading_max_deg": 5.0}}),
+                           core=SimpleNamespace(paths={"approach": SimpleNamespace(poses=poses, directions=directions)},
+                                                trackers={"approach": tracker}))
+    loop._b_deviation = lambda r: RealLoop._b_deviation(loop, r)  # noqa: SLF001
+    assert RealLoop._b_off_path(loop, rear) is off  # noqa: SLF001
 
 
 def test_leaving_bs_cross_track_bound_ends_the_mission_b_off_path():
