@@ -47,8 +47,11 @@ _WHEEL_SPEED_BITS = (FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | Faul
 # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
 # wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
 # applies; the operator's duty cap (2.4) and its range
-DUTY_CAP_DEFAULT = 0.80  # user 2026-12-21: no duty cap of ours; the current (6 A, 0.5 s) and the times protect
-DUTY_CAP_RANGE = (0.05, 0.80)
+# user 2026-12-21: no duty cap of ours; the current (6 A, 0.5 s) and the times protect. Up to the full duty (user 2026-12-23)
+# on a board that takes it: the ones flashed before (up to 058c95572) clip a wheel at 8 rad/s, duty 0.80, whatever is asked
+# -- in a turn the outer wheel alone, so the start stays at what every board applies
+DUTY_CAP_DEFAULT = 0.80
+DUTY_CAP_RANGE = (0.05, 1.00)
 FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
 UNMEASURED = "unmeasured"
 # plan 2.6: the floor permit's reasons that say it cannot judge (no scan source, none yet, stale, slow, no layer, the
@@ -669,16 +672,26 @@ def overspeed_bound_mps(cap_mps: float, p: EncoderSpeedParams) -> float:
     return float(cap_mps) * (p.turn_factor + dk_b2) + p.worst_error() + p.axle_accel_mps2 * t * dk_b2
 
 
+def open_loop_vehicle(vehicle):
+    """``vehicle`` as a DEGRADE session commands it: its wheels run open loop, so a wheel may be asked for what the most
+    duty is (DUTY_CAP_RANGE over kff, 10 rad/s; the firmware's open_loop_wheel_rad_s), not only for the closed loop's
+    wheel rate limit (8). Its calibration id and feed-forward are the file's own. A drive to a spot in such a session
+    asks under 0.5 m/s, below both."""
+    kff = open_loop_kff(vehicle)
+    return replace(vehicle, wheel_rate_limit_rad_s=max(float(vehicle.wheel_rate_limit_rad_s), DUTY_CAP_RANGE[1] / kff),
+                   wheel_kff=kff)
+
+
 def vehicle_max_axle_mps(vehicle) -> float:
-    """The fastest rear-axle speed the commands can ask: the wheel rate limit (the firmware's max_wheel_rad_s) on the
-    smaller wheel, straight ahead. In a turn ``rear_drive_command`` lowers it so the outer wheel stays at the limit."""
-    return float(vehicle.wheel_rate_limit_rad_s) * min(float(r) for r in vehicle.wheel_radius_m)
+    """The fastest rear-axle speed a DEGRADE session's commands can ask: the open-loop wheel rate (``open_loop_vehicle``)
+    on the smaller wheel, straight ahead. In a turn ``rear_drive_command`` lowers it so the outer wheel stays at it."""
+    return float(open_loop_vehicle(vehicle).wheel_rate_limit_rad_s) * min(float(r) for r in vehicle.wheel_radius_m)
 
 
 def vehicle_max_wheel_mps(vehicle) -> float:
-    """The fastest a wheel's rim can be asked to move: the wheel rate limit on the larger wheel (the overspeed bound's
-    wheel side; Codex no-cap r2 -- the radii are read per wheel)."""
-    return float(vehicle.wheel_rate_limit_rad_s) * max(float(r) for r in vehicle.wheel_radius_m)
+    """The fastest a wheel's rim can be asked to move in a DEGRADE session: the open-loop wheel rate on the larger wheel
+    (the overspeed bound's wheel side; Codex no-cap r2 -- the radii are read per wheel)."""
+    return float(open_loop_vehicle(vehicle).wheel_rate_limit_rad_s) * max(float(r) for r in vehicle.wheel_radius_m)
 
 
 def vehicle_physical_wheel_mps(vehicle) -> float:

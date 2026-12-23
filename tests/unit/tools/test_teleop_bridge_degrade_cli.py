@@ -57,9 +57,9 @@ def test_parts_set_and_duty_cap_set_take_effect_with_no_confirmation():
     cycles(1)
     assert c.replies[-1]["t"] == "ack" and b.core.part_off["steering"] is True
     assert c.replies[-1]["parts"]["off"]["steering"] is True
-    c.request("duty_cap_set", value=0.95)
+    c.request("duty_cap_set", value=1.2)
     cycles(1)
-    assert c.replies[-1]["t"] == "ack" and b.core.duty_cap == 0.80
+    assert c.replies[-1]["t"] == "ack" and b.core.duty_cap == 1.00
     c.request("parts_set", part="mt_left", off=True)
     cycles(1)
     assert b.core.mt.status(0).reason == "off"
@@ -391,7 +391,7 @@ def test_the_header_records_the_cap_the_core_applies():
     """Codex impl review round 18 P2-2: a start cap outside the range is recorded as clamped, as the core applies
     it."""
     assert tb.teleop_identity(True, 0.01, None)["duty_cap"] == 0.05
-    assert tb.teleop_identity(True, 2.0, None)["duty_cap"] == 0.80
+    assert tb.teleop_identity(True, 2.0, None)["duty_cap"] == 1.00
     assert tb.teleop_identity(False, 0.01, None)["duty_cap"] is None
 
 

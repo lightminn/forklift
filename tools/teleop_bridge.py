@@ -346,8 +346,8 @@ class Bridge:
         # raises the bound by the encoder error width (~0.86 m/s at 0.5) -- the truck may run up to it before the
         # stop. A judging scan permit (A', lead 2026-12-09) keeps the commands under its table's speed so its scans
         # stay placed; an advisory-only one gives the limit back
-        # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the wheel rate
-        # limit, rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
+        # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the full duty,
+        # rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
         # to what the wheels' physical top speed may read (user 2026-12-23: duty 0.8 by hand read over the bound the
         # commands gave and disarmed), so by hand no duty stops the truck for its speed; the goto client's strict
         # bound below stays the vehicle limit
@@ -362,7 +362,9 @@ class Bridge:
         # 1.016 m/s their stop arc reached ~1.3 m past the forks into cells no scan had freed (HIL 2026-12-22)
         self.strict_cap, self.strict_overspeed_mps = rt.teleop_speed_caps(
             self.vehicle.teleop_speed_limit_mps, self.params, degrade=False, permit_cap_mps=permit_cap)
-        self.kin = RealKinematics(self.vehicle)
+        # DEGRADE's wheels run open loop: a wheel may be asked for the full duty (user 2026-12-23), not only for the wheel
+        # rate limit; everything else reads the vehicle as its file has it
+        self.kin = RealKinematics(rt.open_loop_vehicle(self.vehicle) if degrade else self.vehicle)
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:
             self.battery_scale = load_battery_scale(BATTERY_YAML)

@@ -89,6 +89,7 @@ static drive_config make(void)
     c.steer_rate_max = 0.5f; /* rad/s, S4 실측 대기 */
     c.lift_rate_max = 0.02f; /* m/s, S4 실측 대기 */
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
+    c.open_loop_wheel_rad_s = 1.0f / FW_WHEEL_KFF_DUTY_PER_RAD_S; /* DEGRADE by hand: up to the full duty (user 2026-12-23) */
     c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;        /* H: S3 실측 대기; M measured below; L, R below */
