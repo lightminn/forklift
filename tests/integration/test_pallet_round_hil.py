@@ -189,13 +189,14 @@ def test_round_again(run, tmp_path, name):  # noqa: F811
 
 # the truck's own depth of 2026-12-22 with the lens 1.78 m before the pallet, the cloud turned 5 to 25 deg about the face: read
 # 6 cm too far, 2.4 cm aside and up to 8 deg off to the side the other rounds' 3 deg are not on (at 1.1 and 1.5 m: 4 deg at most)
-ASKEW = {"far": (-0.06, 0.024, -8.0)}
+ASKEW = {"-8": {"far": (-0.06, 0.024, -8.0)}, "+8": {"far": (-0.06, -0.024, 8.0)}}  # the other side: its mirror
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ("30-left", "30-right", "20-left"))
-def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name):  # noqa: F811
-    judge(*round_(run, tmp_path, ROUNDS[name], seed=41, eye=ASKEW))
+@pytest.mark.parametrize("off", ASKEW)
+@pytest.mark.parametrize("name", ("30-left", "30-right"))
+def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name, off):  # noqa: F811
+    judge(*round_(run, tmp_path, ROUNDS[name], seed=41, eye=ASKEW[off]))
 
 
 @pytest.mark.slow
