@@ -211,6 +211,9 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
     assert end(client("accepted", far, rivals=[1]), "at_goal") == ("failed", "place_ambiguous", None)
     assert end(client("accepted", far, rivals=[1]), "steer_timeout") == ("failed", "steer_timeout", None)
     assert end(client("no_scans", far, rivals=[1])) == ("failed", "stalled", None)  # no fresh look says so
+    blocked = lambda pose: asyncio.run(gd.GotoClient.fail_limit_end(client("accepted", pose, rivals=[1]), t, False, "stalled", True))  # noqa: E731
+    assert blocked(far) == ("failed", "way_blocked", None)  # what stands in the way is told
+    assert blocked((3.7, -1.28, 0.0)) == ("failed", "place_ambiguous", None)
 
 
 def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal():

@@ -1024,7 +1024,7 @@ class GotoClient:
         return self.refused_row >= 3 or (st != "accepted" and (
             getattr(self, "doubt", None) == FAR or self.belief.path_m - self._accepted_path() + 0.5 > LOST_M))
 
-    async def fail_limit_end(self, target, has_heading: bool, leg_end: str) -> tuple:
+    async def fail_limit_end(self, target, has_heading: bool, leg_end: str, blocked: bool = False) -> tuple:
         """``(end, reason, warning)`` once LEG_FAILS_MAX legs in a row got nowhere: arrived short only on a fresh
         standing look inside the promise, never on the encoders' dead reckoning alone (Codex E r4 P1-1: wheels that
         slipped report a path the truck did not make); else failed with the last leg's end."""
@@ -1036,11 +1036,14 @@ class GotoClient:
             return "failed", "lost", None  # the main loop's own loss rule (Codex E r5 P2-3)
         got = arrival(self.belief.pose(s), target, has_heading, leg_end) if st == "accepted" else None
         # the scans fit another place too: short of the goal as well, or the caller goes on from a place that may be wrong
-        # (Codex on #1111). A leg that ended on the truck's own trouble keeps its reason
-        if st == "accepted" and self.rivals and (got is not None or leg_end in ("stalled", "at_goal")):
+        # (Codex on #1111). A leg that ended on the truck's own trouble or on
+        # something in the way (``blocked``) keeps its reason: neither is gone on from
+        if st == "accepted" and self.rivals and (got is not None or (leg_end in ("stalled", "at_goal") and not blocked)):
             return "failed", "place_ambiguous", None
         if got is not None:
             return got[0], None, got[1]
+        if leg_end == "stalled" and blocked:
+            return "failed", "way_blocked", None
         return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
     async def status(self, goal_id, phase, **f):
@@ -1342,9 +1345,7 @@ class GotoClient:
                 end, reason = "stopped", leg_end
                 break
             if fails >= LEG_FAILS_MAX or goal_stands >= GOAL_STANDS_MAX or blocked_legs >= BLOCKED_LEGS_MAX:
-                end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end)
-                if (end, reason) == ("failed", "stalled") and way is not None:
-                    reason = "way_blocked"
+                end, reason, warning = await self.fail_limit_end(target, has_heading, leg_end, way is not None)
                 break
             bp = self.belief.pose(self.state())
             # the truck stays drawn where the client believes it while it stands and looks (Codex E r4 P2-5)
