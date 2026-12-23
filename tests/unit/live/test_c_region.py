@@ -633,3 +633,22 @@ def test_the_fit_budget_covers_the_crossing_from_the_stop_pose_with_the_plane_mo
     assert got["budget_m"] >= crossing
     old = env[0] + math.tan(psi) * reach
     assert old < crossing  # the counterexample the old budget missed
+
+
+@pytest.mark.parametrize("lens_m, short_m", [(0.4, 0.022), (0.5, 0.022), (0.75, 0.0295), (1.0, 0.037), (1.1, 0.045)])
+def test_the_approach_keeps_off_a_face_nearer_than_it_was_read(lens_m, short_m):
+    """The camera reads the face farther than it stands, the more the farther off (README of 2026-12-23): the outline
+    the approach keeps clear of comes nearer by what the reading's own along term does not hold, and by nothing else."""
+    face, err = (2.0, 1.0, 0.4), (0.02, 0.025, 0.035)
+    rect = cr.pose_rect(face, 0.295, 0.455, lateral_m=err[0], along_m=err[1], yaw_rad=err[2])
+    got = cr.approach_rect(rect, lens_m, 0.015)
+    more = short_m - 0.015
+    c, s = math.cos(0.4), math.sin(0.4)
+    assert got[2] == pytest.approx(rect[2] + more) and (got[3], got[4]) == (rect[3], rect[4])
+    assert (got[0] - rect[0]) * c + (got[1] - rect[1]) * s == pytest.approx(-more / 2)  # the back edge where it was
+    assert -(got[0] - rect[0]) * s + (got[1] - rect[1]) * c == pytest.approx(0.0, abs=1e-12)
+
+
+def test_a_wide_along_spread_already_holds_the_nearer_face():
+    rect = (0.0, 0.0, 0.4, 0.5, 0.0)
+    assert cr.approach_rect(rect, 1.0, 0.05) == rect

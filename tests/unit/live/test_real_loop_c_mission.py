@@ -11,10 +11,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from forklift_core.live import c_region as cr
 from forklift_core.live import real_recognition as rreco
 from forklift_core.live.real_assembly import RealHooks, RealRequireFailed
 from forklift_core.live.wheel_start import WheelStart
-from forklift_core.planning.geometry import Rectangle
+from forklift_core.planning.geometry import Pose2D as PlanningPose, Rectangle
+from forklift_core.perception.obstacle_grid import snapshot_to_occupancy
 from forklift_core.planning.pallet_mission import plan_transport
 
 from real_loop_rig import VEH, Plan
@@ -72,7 +74,7 @@ def test_the_shut_switch_refuses_the_c_submit(monkeypatch):
 
 def test_a_c_submit_plans_the_whole_mission_on_the_c_geometry(c_open):
     """The worker's ``plan_transport`` on the C geometry (spec deck 0.30 x 0.42, C's 0.50 m straight, the gap rule)
-    with the frozen region as the approach's obstacle; the adopted mission is kind C from a recognition pose."""
+    with the registered outline as the approach's obstacle; the adopted mission is kind C from a recognition pose."""
     r = c_rig()
     reply = c_submitted(r)
     run_until(r, lambda: r.core.ms.phase == "approach", limit=200)
@@ -87,8 +89,12 @@ def test_a_c_submit_plans_the_whole_mission_on_the_c_geometry(c_open):
     assert g.approach_gap_m == pytest.approx(fz.c["approach_gap_m"]) and g.approach_gap_m >= 0.10
     gap = fz.c["gap"]
     assert fz.c["approach_gap_m"] == pytest.approx(max(gap["physical_m"], gap["grid_m"]))
-    region = r.loop.recognition.registration.extra["c_region"]["rect"]
-    assert kw["pickup_obstacle"] == Rectangle(*region) and fz.c["region"] == region
+    frozen = r.loop.recognition.registration.extra["c_region"]
+    # what the truck must not touch is the outline under the pose's error; the region is what the insert clears
+    lens = FACE_AHEAD_M - r.loop.recognition.s.camera_xy[0]
+    keep = cr.approach_rect(frozen["pose_rect"], lens, frozen["recognition"][1])
+    assert kw["pickup_obstacle"] == Rectangle(*fz.c["approach_rect"]) and fz.c["approach_rect"] == pytest.approx(keep)
+    assert keep[2] > frozen["pose_rect"][2] and fz.c["region"] == frozen["rect"]
     assert r.core.mission_kind == "C" and r.core.state["planning_target_source"] == "recognition_c"
     assert "c_odom_terms_nominal" in fz.c["warnings"]
 
@@ -187,6 +193,91 @@ def test_the_real_planner_plans_the_submitted_c_mission(c_open, real_layer):
     gap = r.loop.frozen.c["gap"]
     assert gap["grid_m"] == pytest.approx(gap["front_m"] + gap["clearance_m"] + gap["stop_arc_m"])
     assert gap["clearance_m"] == pytest.approx(r.core.options.planner_config.clearance_m)
+    c = r.loop.frozen.c
+    assert gap["front_m"] == pytest.approx(cr.region_front_offset_m(c["approach_rect"], r.loop.frozen.pose, 0.30))
+
+
+# the tips before the face where the lens reads C: the nearest the truck itself has read one surely (lens 0.60-0.70 m,
+# 2026-12-22), B's own stands, and the farthest C reads from (1.1 m)
+TIPS_M = (0.28, 0.37, 0.52, 0.57, 0.72)
+
+
+def _asked_from(r, tips_m, off=(0.0, 0.0), boxes=()):
+    """The submitted C plan's own arguments, the truck standing with its tips ``tips_m`` before the registered face,
+    ``off`` (m to the left, rad) off its axis; ``boxes``: (m before the face, m to the left, half side) occupied too."""
+    p = [p for name, p in r.jobs.submitted if name == "plan_transport"][-1]
+    x, y, yaw = r.loop.frozen.pose
+    c, s = math.cos(yaw), math.sin(yaw)
+
+    def at(before, left):
+        u = -0.30 / 2 - before
+        return x + u * c - left * s, y + u * s + left * c
+
+    rear = at(tips_m + r.core.geometry.axle_to_fork_tip_m, off[0])
+    grid = p["kwargs"]["occupancy"]
+    cells = np.array(grid.occupied)
+    for before, left, half in boxes:
+        bx, by = at(before, left)
+        (i0, j0), (i1, j1) = grid.cell_of(bx - half, by - half), grid.cell_of(bx + half, by + half)
+        cells[i0:i1 + 1, j0:j1 + 1] = True
+    return plan_transport(*p["args"], **{**p["kwargs"], "start_rear": PlanningPose(*rear, yaw + off[1]),
+                                         "occupancy": dataclasses.replace(grid, occupied=cells)})
+
+
+OPERATING_MARGIN_M = 0.594  # the grid's spread the operating run's own error table gives (HIL 2026-12-23); the rig's is 0.22
+
+
+@pytest.fixture
+def at_real_layer(c_open, monkeypatch):
+    own = cr.raster_margin_m
+    monkeypatch.setattr(cr, "raster_margin_m", lambda *a, **kw: {**own(*a, **kw), "margin_m": OPERATING_MARGIN_M})
+    r = c_rig(rig_kw={"real_layer": True})
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" or ended(r), limit=600)
+    assert not ended(r), r.core.commands.end_reason
+    return r
+
+
+@pytest.mark.parametrize("tips_m", TIPS_M)
+def test_a_c_plan_starts_from_where_c_is_read(at_real_layer, tips_m):
+    """The region the insert clears reaches past these stands, so as the approach's obstacle it refused every one
+    of them (``approach:invalid_start``, HIL 2026-12-23)."""
+    r = at_real_layer
+    c = r.loop.frozen.c
+    assert cr.region_front_offset_m(c["region"], r.loop.frozen.pose, 0.30) > 0.52  # as the operating run's
+    res = _asked_from(r, tips_m)
+    assert res.success, res.status
+    x, y, yaw = r.loop.frozen.pose
+    end = res.approach.poses[-1]
+    tips = x - 0.15 - (float(end[0]) + r.core.geometry.axle_to_fork_tip_m)
+    assert tips == pytest.approx(c["approach_gap_m"], abs=0.01) and tips > c["gap"]["stop_arc_m"]
+
+
+@pytest.mark.parametrize("box, why", [
+    ((0.35, 0.0, 0.03), "before the face, inside the region"),
+    ((0.30, 0.25, 0.03), "beside the way in, inside the region"),
+    ((-0.10, 0.30, 0.03), "beside the pallet"),
+])
+def test_a_thing_near_the_pallet_is_kept_clear_of_on_the_approach(at_real_layer, box, why):
+    """The approach's grid is the raw one: nothing in it is taken for the pallet's, inside the region or not."""
+    r = at_real_layer
+    kw = [p for name, p in r.jobs.submitted if name == "plan_transport"][-1]["kwargs"]
+    assert np.array_equal(np.asarray(kw["occupancy"].occupied), np.asarray(
+        snapshot_to_occupancy(r.loop.real_layer.installed_c_raw()[0]).occupied))
+    before, left, half = box
+    res = _asked_from(r, 0.57, boxes=(box,))
+    if box[:2] == (0.35, 0.0):
+        assert not res.success  # the tips' own place at the approach's end is past it
+    if not res.success:
+        assert res.status.startswith("approach"), (res.status, why)
+        return
+    hull = r.core.geometry.unloaded_footprint
+    x, y, yaw = r.loop.frozen.pose
+    bx, by = x - 0.15 - before, y + left
+    for px, py, pyaw in res.approach.poses:  # a way round it: the hull stays off it all along
+        u = (bx - px) * math.cos(pyaw) + (by - py) * math.sin(pyaw)
+        v = -(bx - px) * math.sin(pyaw) + (by - py) * math.cos(pyaw)
+        assert not (-hull.rear_m - half < u < hull.front_m + half and abs(v) < hull.half_width_m + half), (why, px, py)
 
 
 def _c_core(r):

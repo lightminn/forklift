@@ -170,6 +170,16 @@ def hull_clear_of_reach(poses, footprint, hull: Rectangle, reach_m: float) -> bo
     return all(polygon_distance(_corners(p, footprint), rc) > float(reach_m) for p in np.asarray(poses, float))
 
 
+HULL_REACH_ROOM_M = 0.002  # the search's checks step along the way; the adoption looks at every pose
+
+
+def search_hull(hull: Rectangle, reach_m: float, clearance_m: float) -> Rectangle:
+    """The range rectangle as B's search is given it: grown by what the stop's reach the adoption asks for
+    (``hull_clear_of_reach``) is more than the search's own clearance, so a way found is a way taken."""
+    more = max(0.0, float(reach_m) + HULL_REACH_ROOM_M - float(clearance_m))
+    return Rectangle(hull.x_m, hull.y_m, hull.length_m + 2 * more, hull.width_m + 2 * more, hull.yaw_rad)
+
+
 def b_envelope(start, stand, footprint, *, start_tol_m: float, grow_m: float) -> Rectangle:
     """The confirmation's conservative swept area without the planner (plan 10b-2 "Before confirmation"): in the
     stand's heading frame, from behind the start (its tolerance) to in front of the stand, as wide as the truck
