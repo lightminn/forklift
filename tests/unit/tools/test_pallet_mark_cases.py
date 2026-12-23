@@ -46,11 +46,11 @@ def test_the_table_is_what_pallet_go_makes_now():
 
 
 def test_the_first_cases_by_hand():
-    """Not by the same code: the lens 1.5 m before the face, the axle 0.959 m behind it, the deck 0.295 x 0.455."""
+    """Not by the same code: the lens 1.0 m before the face, the axle 0.959 m behind it, the deck 0.295 x 0.455."""
     at = {tuple(c["pallet"]): c for c in TABLE["cases"]}
-    _close(at[(0.0, 0.0, 0.0)]["goal"], [-2.459, 0.0, 0.0])
+    _close(at[(0.0, 0.0, 0.0)]["goal"], [-1.959, 0.0, 0.0])
     _close(at[(0.0, 0.0, 0.0)]["box"], [0.1475, 0.0, 0.0, 0.295, 0.455])
-    _close(at[(3.6, -1.2, 90.0)]["goal"][:2], [3.6, -3.659])
+    _close(at[(3.6, -1.2, 90.0)]["goal"][:2], [3.6, -3.159])
     _close(at[(3.6, -1.2, 90.0)]["box"][:2], [3.6, -1.0525])
 
 
