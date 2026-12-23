@@ -397,12 +397,15 @@ static void step_plant(double dt)
 {
     double lift0 = B.p.lift_m;
     if (wheels_blocked) { /* no duty turns them: the plant's own dry friction, past every duty for this step */
-        double was[2] = {B.p.wheel_break[0], B.p.wheel_break[1]};
+        double was[2] = {B.p.wheel_break[0], B.p.wheel_break[1]}, run[2] = {B.p.wheel_run[0], B.p.wheel_run[1]};
         B.p.wheel_break[0] = B.p.wheel_break[1] = 2.0;
+        B.p.wheel_run[0] = B.p.wheel_run[1] = 2.0; /* --wheel-load's friction is this one (read under wheel_load alone) */
         B.p.wheel_rad_s[0] = B.p.wheel_rad_s[1] = 0.0;
         plant_step(&B.p, &B.applied, dt);
         B.p.wheel_break[0] = was[0];
         B.p.wheel_break[1] = was[1];
+        B.p.wheel_run[0] = run[0];
+        B.p.wheel_run[1] = run[1];
     } else {
         plant_step(&B.p, &B.applied, dt);
     }
