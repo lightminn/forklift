@@ -4056,12 +4056,14 @@ class RealLoop:
 
         def line_up(rear, gap_m):
             # the pallet where it was read, under the correction the truck itself is put there by (as the transition's)
-            face = tuple(float(v) for v in compose(tuple(self.core._applied_now()), reg.candidate.face_odom))  # noqa: SLF001
+            applied = tuple(float(v) for v in self.core._applied_now())  # noqa: SLF001
+            face = tuple(float(v) for v in compose(applied, reg.candidate.face_odom))
             g = self.core.geometry_for_c()
             tip = float(g.axle_to_fork_tip_m)
             x, y, yaw = (float(v) for v in rear)
             along, side, turn = cr.relative_pose(rear, face)
-            out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None}
+            out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None,
+                   "applied": list(applied)}
             fit = self._c_fit(self._c_stop_error_m())
             if fit is None or not abs(math.degrees(turn)) < ft.YAW_MAX_DEG:
                 return {**out, "why": "gap"}
@@ -4170,17 +4172,19 @@ class RealLoop:
                       "usable_depth_m": usable, "support_predicted_m": target - along, "reach_m": reach}
             if usable is not None and reach > float(usable) + 1e-12:
                 return "past_forward_limit", warnings, record
-            way = record["blade_way"] = self._c_way_adopted(plan, blades, g)
+            way = record["blade_way"] = self._c_way_adopted(plan, blades, g, c.get("straight_in"))
             if way["warning"] is not None:
                 warnings.append(way["warning"])
             return way["why"], warnings, record
 
         return judge
 
-    def _c_way_adopted(self, plan, blades, geometry) -> dict:
+    def _c_way_adopted(self, plan, blades, geometry, straight_in=None) -> dict:
         """The blades' way along the adopted approach and insert, on the registered look's frames (plan 2026-12-21
         2.2): what the C look saw at the blades' height, carried into the map as the registration was. The looks the loop
-        took from this very stand before it count as well: one of them blocked is blocked."""
+        took from this very stand before it count as well: one of them blocked is blocked. ``straight_in``
+        (``MissionCore._c_straight_in``): its way starts from where the truck is, under the correction it was planned with,
+        not at the registered pose -- the points go by that one."""
         from forklift_core.live.recognition_worker import compose
         from forklift_core.perception import blade_way as bw
 
@@ -4191,7 +4195,8 @@ class RealLoop:
                 (getattr(getattr(plan, name, None), "poses", None) for name in ("approach", "insert")) if q is not None]
         if not low or blades is None or not path:
             return {**bw.judge((), seen=0), "detail": "not_looked"}
-        back = tuple(float(v) for v in reg.correction)  # the plan's target was registered with this one
+        way = straight_in if (straight_in or {}).get("target") is not None else {"applied": reg.correction}
+        back = tuple(float(v) for v in way["applied"])  # else the plan's target was registered with this one
 
         def counts(look):
             return bw.in_the_way([bw.moved(p, back) for p in look], np.concatenate(path), blades=blades,

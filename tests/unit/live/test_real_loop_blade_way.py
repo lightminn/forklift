@@ -401,3 +401,17 @@ def test_what_an_earlier_look_from_this_stand_saw_in_the_way_is_in_c_s_way_too(s
         assert clear.core.commands.end_reason == "blade_way_blocked", stages(clear)
     else:
         assert not ended(clear), clear.core.commands.end_reason
+
+
+def test_the_straight_way_in_is_looked_over_under_the_correction_it_was_planned_with():
+    """Codex csi round 2 P1: the straight goes from where the truck is now, on its own axis; the points carried by the
+    registration's correction lay beside it."""
+    r = _adopted(_rig((0.05, _blade(_rig()) + 0.30)))  # 0.30 m beside the left blade's way as registered
+    assert not ended(r), r.core.commands.end_reason
+    rec_, g = r.loop.recognition, r.core.geometry
+    blades = rec_.s.fork_blades
+    assert r.loop._c_way_adopted(r.plan, blades, g)["why"] is None
+    told = {"why": None, "target": [0.0, 0.0, 0.0], "straight_m": 0.1, "applied": [0.0, -0.30, 0.0]}
+    assert r.loop._c_way_adopted(r.plan, blades, g, told)["why"] == "blade_way_blocked"
+    # the plan of today keeps the registration's, whatever was tried before it
+    assert r.loop._c_way_adopted(r.plan, blades, g, {"why": "not_planned", "applied": [0.0, -0.30, 0.0]})["why"] is None
