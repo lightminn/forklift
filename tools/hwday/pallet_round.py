@@ -175,7 +175,7 @@ def go_on(path, r, a, run=child):
             keep(path, r)
             if code == PASSING_CODE:
                 troubled = troubled or time.monotonic()
-                if (gone := time.monotonic() - troubled) >= PASSING_S:
+                if (gone := time.monotonic() - troubled) + 1.0 >= PASSING_S:
                     print(f"--- {stage}: {PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끝납니다", flush=True)
                     break
                 print(f"--- 잠깐 이상으로 끝난 {stage} 를 선 자리에서 다시 합니다 ({gone:.0f} s 째)", flush=True)

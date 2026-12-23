@@ -841,7 +841,7 @@ async def settled(c, least_s=0.0):
         if (read or gone > SETTLE_S) and (free or gone > BACK_S) and gone >= least_s:
             return
         await asyncio.sleep(0.02)
-    raise End("콘솔 연결이 끊김")
+    raise s.Passing("콘솔 연결이 끊김")
 
 
 async def main_async(a, log):
@@ -858,7 +858,7 @@ async def main_async(a, log):
             end = time.monotonic() + 8.0
             while c.welcome is None or c.state is None or c.tick is None:
                 if c.closed or time.monotonic() > end:
-                    raise End("콘솔이 상태를 보내지 않음(텔레옵 모드인지 확인)")
+                    raise s.Passing("콘솔이 상태를 보내지 않음(텔레옵 모드인지 확인)")
                 await asyncio.sleep(0.05)
             await settled(c, PLACE_S if a.kind == "go" else 0.0)  # pallet_go.py go: marks where the truck and the pallet stand by it
             s.summary(c)

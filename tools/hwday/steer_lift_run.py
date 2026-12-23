@@ -136,7 +136,7 @@ class Client:
         end = time.monotonic() + wait_s
         while rid not in self.replies:
             if self.closed or time.monotonic() > end:
-                raise End(f"{kind} 에 답이 없음")
+                raise End(f"{kind} 에 답이 없음") if kind == "stop" else self.trouble(f"{kind} 에 답이 없음")
             await asyncio.sleep(0.01)
         r = self.replies[rid]
         if r["t"] == "ack" and isinstance(r.get("control_gen"), int):
@@ -172,7 +172,7 @@ class Client:
             raise (End if s["mode"] == "STOPPED" else Passing)(
                 f"멈춤 또는 모드 바뀜: mode {s['mode']}, 제어 세대 {self.gen}→{s['control_gen']} · {why}")
         if not s["armed"] or s["arm_gen"] != self.arm_gen or s.get("stop_latch"):
-            raise End(f"무장이 풀림: {s.get('stop_latch') or ''} {why}")
+            raise Passing(f"무장이 풀림: {s.get('stop_latch') or ''} {why}")
         if holder is None:
             raise Passing("조종권이 만료됨")
         if new:
@@ -213,14 +213,15 @@ class Client:
             r = await self.request("mode_request", to="TELEOP")
             if r["t"] == "ack":
                 break
-            late = time.monotonic() > end
+            late, why = time.monotonic() > end, f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}"
             if r.get("reason") not in ("not_stopped",) or late:
-                raise (Passing if late and self.state["mode"] != "STOPPED" else End)(f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}")
+                raise self.trouble(why) if late else End(why)
             await asyncio.sleep(0.3)
 
-    def unarmed(self, why):
-        """What an arming that failed ends with: a person's where somebody or the bridge has stopped it meanwhile."""
-        return (End if self.state["mode"] == "STOPPED" else Passing)(why)
+    def trouble(self, why):
+        """What a request that failed ends with: a person's where the bridge is STOPPED or somebody else has the lease meanwhile."""
+        s = self.state or {}
+        return (End if s.get("mode") == "STOPPED" or (s.get("lease") or {}).get("holder") not in (ME, None) else Passing)(why)
 
     async def arm(self):
         """PAUSED -> TELEOP -> armed and the board ready, on this script's own generation chain."""
@@ -230,12 +231,12 @@ class Client:
         await self.before_arm()
         r = await self.request("arm")
         if r["t"] != "ack":
-            raise self.unarmed(f"arm 거부: {r.get('reason')} {r.get('detail') or ''}")
+            raise self.trouble(f"arm 거부: {r.get('reason')} {r.get('detail') or ''}")
         self.arm_gen, self.seq, asked = r["arm_gen"], 0, time.monotonic()
         while not (self.state["armed"] and self.state["arm_gen"] == self.arm_gen):
             self.check()
             if time.monotonic() - asked > ARMS_S:
-                raise self.unarmed(f"무장 안 됨: {(self.state.get('why') or {}).get('text')}")
+                raise self.trouble(f"무장 안 됨: {(self.state.get('why') or {}).get('text')}")
             await asyncio.sleep(0.02)
         self.base_faults, self.events, self.watching = self.faults(), [], True
         told, quiet = None, None
@@ -249,7 +250,7 @@ class Client:
                 told = text
                 say(text)
             if time.monotonic() - asked > READY_S:
-                raise self.unarmed(f"{READY_S:.0f} s 안에 무장이 끝나지 않음: {text}")
+                raise self.trouble(f"{READY_S:.0f} s 안에 무장이 끝나지 않음: {text}")
             await asyncio.sleep(SEND_S)
         say(f"무장됨 (이미 있던 결함: {', '.join(sorted(self.base_faults)) or '없음'})")
 

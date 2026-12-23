@@ -146,7 +146,8 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
         c = GoConsole(snap=None)
         a = home(tmp_path, c, away=(-(1.29 + 0.45), 0.0, 0.0) if n == 1 else None)
         assert a.back_m == pytest.approx(0.30) and [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
-        assert c.lease is None and c.first_gen == c.state["control_gen"] and pp.pg.noted(a)["backed"] == n
+        assert c.lease is None and c.first_gen == c.state["control_gen"] and (pp.pg.noted(a).get("backed") or 0) == n - 1
+        pp.pg.note(a, backed=n)  # as the way back is begun: one that never armed is not counted
     with pytest.raises(pp.End, match="0.90 m"):
         home(tmp_path, GoConsole(snap=None), away=None)
 
@@ -158,7 +159,7 @@ def test_backing_goes_straight_and_keeps_where_the_pallet_stands(rig):
     with pytest.raises(pp.d.Again):
         rig.run()
     m = pp.pg.noted(rig.a)
-    assert rig.did[0] == "straight" and rig.did[1][2] == -1 and m["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01) and m["backed"] == 1
+    assert rig.did[0] == "straight" and rig.did[1][2] == -1 and m["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01) and m["backed"] == 2
 
 
 def test_the_way_out_keeps_where_the_pallet_was_left(rig):
@@ -309,6 +310,19 @@ def test_a_lowering_a_passing_trouble_ended_is_begun_again_unless_the_motor_was_
     assert getattr(e.value, "code", 1) == code and len(lift.presses) == 1
     noted = json.loads((tmp_path / "on_forks.json").read_text())["height_m"]
     assert code == 1 or noted == pytest.approx(lift.h, abs=0.004)  # from here on it is lowered
+
+
+def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    lift = Lift(tmp_path)
+    floor = pp.Floor(tmp_path, load_lift_timed(REPO / "config/real/lift_timed.yaml"), 1, 0.06, 12.0)
+    for ma, held in ((600, False), (5400, True), (600, True), *((600, None),) * 60, (600, False)):  # dropped for one row, not let go
+        lift.us += 10_000
+        lift.row(6000, ma)
+        floor.read()
+        assert held is None or floor.standing() is held
+    floor.close()
 
 
 @pytest.mark.parametrize("floor, presses", [(0.03, 1), (0.0, 2)])
