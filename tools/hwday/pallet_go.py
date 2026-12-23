@@ -1035,6 +1035,7 @@ def main():
         ap.error("--lift-cm takes 2 to 22")
     a.until = a.until or {"align": "in", "go": "lift", "lift": "lift"}[a.kind]
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "go" else ready, Q_MAX_DEG
+    d.arrived = lambda a: a.until == "there"
     if a.counted:
         s.countdown = warned
     own_cores.keep_off()
