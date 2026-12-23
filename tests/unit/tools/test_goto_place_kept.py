@@ -1,0 +1,145 @@
+"""Where the wheels carried the truck speaks when the scans alone leave it standing (lead 2026-12-23): the looks that ended
+three of the pallet round's mock runs with nobody at the page (tests/fixtures/goto_place/README.md)."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(REPO / "tools"), str(REPO / "tests" / "unit" / "tools")]
+
+import goto_drive as gd  # noqa: E402
+from test_goto_drive import _client  # noqa: E402
+
+from forklift_core.planning.geometry import Footprint  # noqa: E402
+from forklift_core.survey import goto as G  # noqa: E402
+from forklift_core.survey.standing_match import StandingMatchConfig, StandingMatcher  # noqa: E402
+
+ROUNDS = np.load(REPO / "tests" / "fixtures" / "goto_place" / "mock_rounds_2026_12_23.npz")
+MOUNT = (0.21, 0.0, 0.0)
+
+
+def _state(wheel, armed=True, **on):
+    x, y, yaw, restarts, driven = (float(v) for v in wheel)
+    return {"armed": armed, "odom_wheel": {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": 1.0, "restarts": int(restarts),
+                                           "driven_m": driven + on.get("more", 0.0)}}
+
+
+def _round(case: str, settled: int | None = 0):
+    """The client as it was after look ``settled`` of ``case`` (None: before any), and ``look(k)``: its k-th look, the way
+    there driven armed (``hand``: that many metres of it pushed with the drive off)."""
+    data = {k: ROUNDS[f"{case}_{k}"] for k in ("grid", "origin", "wheel", "pose", "scans")}
+    c = _client(None)
+    dmap = G.DriveMap(data["grid"], tuple(float(v) for v in data["origin"]), 0.05, (-5.9, 11.5, -2.9, 4.9), "s")
+    m = StandingMatcher(Footprint(1.29, 0.17, 0.36), MOUNT, StandingMatchConfig(
+        range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M, max_iterations=80))
+    m.preset(dmap.wall_points())
+    c.G, c.dmap, c.matcher, c.ensure_matcher = G, dmap, m, lambda: m
+    c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path = [], False, 0, None, None, 0.0
+    c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
+    c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
+    c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
+    c.in_zone = lambda pose: True
+    # the survey's start at the rear axle, carried by the wheels and as surveyed
+    c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]
+    for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track",
+                 "look_map", "corrected_m", "keep_place"):
+        setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+
+    async def off_loop(fn):
+        return fn()
+
+    async def send(kind, **f):
+        c.said = f
+
+    c.off_loop, c.send = off_loop, send
+    if settled is not None:
+        s = _state(data["wheel"][settled])
+        c.track(s)
+        c.belief.set(tuple(data["pose"][settled]), s)
+        c.belief.armed_m = 0.0
+        c.stood_at, c.localized = (c.belief.corr, c.belief.restarts), True
+        m.driven_at_accept = c.belief.path_m
+
+    def look(k, hand=0.0, everywhere=True, whole=True):
+        s = _state(data["wheel"][k])
+        if hand:
+            c.track(_state(data["wheel"][k], armed=False, more=hand - data["wheel"][k][4] + data["wheel"][settled][4]))
+        c.track(s)
+        scans = [(np.where(r > 0, r / 1e3, np.inf), -math.pi, math.radians(0.5), (0.0, 0.0, 0.0)) for r in data["scans"][k]]
+
+        async def stand():
+            return scans, s
+
+        c.stand_scans, c.state = stand, lambda: s
+        st = asyncio.run(gd.GotoClient.look(c, "moved", whole, everywhere))
+        asyncio.run(c.report_localize())
+        return st
+
+    return c, look, data
+
+
+def test_a_place_the_wheels_cannot_have_come_to_is_not_asked_about():
+    c, look, d = _round("another_place")
+    for k, kept in ((1, "others_too_far"), (2, None)):  # the second was asked about for the first one's sake alone
+        assert look(k) == "accepted" and c.rivals == [] and "candidates" not in c.said
+        assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][k]), abs=0.02)
+        assert c.said["look"]["kept"] == kept and c.last_fix["ambiguous"] is False
+    told, = c.report["goto"]["warnings"]
+    assert told["why"] == "others_too_far" and math.dist(told["others"][0][:2], d["pose"][1][:2]) > 3.0
+
+
+@pytest.mark.parametrize("why", ["pushed", "two_places_before", "shown"])
+def test_it_is_asked_about_as_ever_unless_the_console_drove_there_from_one_place(why):
+    c, look, d = _round("another_place")
+    hand = 0.0
+    if why == "pushed":
+        hand = 0.3
+    elif why == "two_places_before":
+        b = gd.Belief()
+        b.set((4.449, 1.657, 2.474), _state(d["wheel"][0]))
+        c.rivals = [b]
+    else:
+        c.take_place({"place_id": "p1", "pose": [float(v) for v in d["pose"][1]], "choose": False}, _state(d["wheel"][1]))
+        c.localized = False
+    assert look(1, hand=hand) == "accepted" and c.said["look"]["kept"] is None
+    if why != "shown":  # shown, only what is round the place they pressed is looked at
+        assert c.rivals and len(c.said["candidates"]) >= 2
+
+
+def test_a_place_the_scans_fit_with_too_little_in_view_is_kept():
+    """0.998 of the look on the walls at the belief, and the truck stood there for two minutes refusing it."""
+    c, look, d = _round("little_in_view")
+    was, fixed = c.belief.corr, c.belief.fix_driven
+    assert look(1) == "accepted" and c.belief.corr == was and c.refused_row == 0 and c.rivals == []
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+    assert c.said["look"]["kept"] == "too_little_in_view" and c.said["status"] == "accepted"
+    assert [w["why"] for w in c.report["goto"]["warnings"]] == ["too_little_in_view"]
+    # no fresh place: the path since the last one goes on counting, for the permit and for LOST_M
+    assert c.last_fix["status"] == "accepted" and c.last_fix["driven_m"] == fixed
+    assert c.matcher.driven_at_accept == pytest.approx(d["wheel"][0][4]) and c.kept_path == c.belief.path_m
+
+
+@pytest.mark.parametrize("why", ["few_on_the_walls", "far_from_the_wheels", "map_not_asked"])
+def test_it_is_refused_as_ever_where_the_place_does_not_hold(why, monkeypatch):
+    c, look, _ = _round("little_in_view")
+    if why == "few_on_the_walls":
+        monkeypatch.setattr(gd, "KEPT_SHARE", 0.999)
+    elif why == "far_from_the_wheels":
+        c.stood_at = (gd.compose((1.5, 0.0, 0.0), c.belief.corr), 0)
+    st = look(1, everywhere=why != "map_not_asked", whole=why != "map_not_asked")
+    assert st == "refused" and c.said["look"]["kept"] is None and c.refused_row == 1 and c.last_fix["status"] == "refused"
+
+
+def test_a_seed_that_fits_far_worse_is_no_second_place_at_the_first_look():
+    c, look, d = _round("first_look", settled=None)
+    assert look(0, everywhere=False) == "accepted" and c.rivals == [] and "candidates" not in c.said
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][0]), abs=0.02)
+    assert c.report["goto"]["looks"][0]["tried"][1][1:] == ("refused", "degenerate") and c.said["look"]["kept"] is None
