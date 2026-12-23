@@ -479,6 +479,7 @@ def parsed(argv=None):
 def main():
     a = parsed()
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, {"put": goto, "home": go_home}.get(a.kind, ready), pg.Q_MAX_DEG
+    d.arrived = lambda a: a.until == "there" or a.kind == "home" and a.back_m <= 0.0
     if a.counted:
         s.countdown = pg.warned
     own_cores.keep_off()

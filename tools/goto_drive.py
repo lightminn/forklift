@@ -96,11 +96,29 @@ def stood_still(w0, w1) -> bool:
             and math.hypot(w1[0] - w0[0], w1[1] - w0[1]) <= 0.02 and abs(math.remainder(w1[2] - w0[2], math.tau)) <= 0.01)
 
 
+HOLD_DISARMED_S = 300.0  # as the tour driver's rearm_wait_s
 FIX_ACK_S = 10.0  # a look's fix the bridge has not taken for this long ends the goal
 # the leg ends that mean "could not get closer": held by the permit, its plan driven to the end, or its nearest to the
 # goal passed -- never a device or control loss (steer_timeout, feedback_missing, disarmed, left_teleop, ...),
 # which a short arrival would hide (Codex E r4 P2-4)
 SHORT_ENDS = ("stalled", "arrived", "at_goal")
+
+
+class StandBy:
+    """A limit on coming to a stand. While the truck is disarmed in TELEOP there is no command to stop from, and with the
+    link lost nothing says whether it stands: that time is not of the limit, up to ``HOLD_DISARMED_S``."""
+
+    def __init__(self, limit_s: float) -> None:
+        self.last = time.monotonic()
+        self.by = self.last + limit_s
+        self.never = self.by + HOLD_DISARMED_S
+
+    def left(self, s: dict | None = None) -> bool:
+        now = time.monotonic()
+        if s is not None and s.get("mode") == "TELEOP" and not s.get("armed", True):
+            self.by += now - self.last
+        self.last = now
+        return now < min(self.by, self.never)
 
 
 def arrival(pose, target, has_heading: bool, last_leg_end) -> tuple | None:
@@ -465,8 +483,8 @@ class GotoClient:
         scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
         p, limit = self.p, limit or getattr(self, "look_scans", 3)
         since, seqs, stamp, w0, upto = None, set(), None, None, None
-        stop_by = time.monotonic() + 10.0
-        while time.monotonic() < stop_by and p.closed_code is None:
+        stand_by, s = StandBy(10.0), None
+        while stand_by.left(s) and p.closed_code is None:
             await self.hold_zero()
             s = self.state()
             w = wheel_of(s)
@@ -1463,10 +1481,11 @@ class GotoClient:
         return 0.0 if m is None else max(float(m.driven_at_accept), self.live_path, self.kept_path)
 
     async def hold_standing(self, limit_s):
-        stop_by = time.monotonic() + limit_s
-        while time.monotonic() < stop_by and self.p.closed_code is None:
+        stand_by, s = StandBy(limit_s), None
+        while stand_by.left(s) and self.p.closed_code is None:
             await self.hold_zero()
-            self.belief.track(self.state())
+            s = self.state()
+            self.belief.track(s)
             if self.standing():
                 return True
             await asyncio.sleep(0.05)
