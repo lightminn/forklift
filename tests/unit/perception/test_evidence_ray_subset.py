@@ -114,11 +114,25 @@ def test_the_on_path_computes_expected_returns_on_fewer_rays(monkeypatch):
     ("exterior_out_m", 0.30),
     ("lane_half_m", 0.12),       # the lane wider than the opening
     ("opening_margin_m", -0.04),
+    ("opening_margin_m", -0.20),  # the openings wider than the exterior strips
 ])
 def test_loader_accepted_band_values_keep_the_families_exact(field, value):
     params = dataclasses.replace(br.BundledParams(), **{field: value})
     _check(_scene(_spec(), face_x=0.8, yaw_deg=8.0, seed=3), "C", params)
     _check(_scene(_spec(), face_x=1.5, seed=3), "B", params)
+
+
+@pytest.mark.parametrize("quantile", [0.0, 5.0, 10.0, 37.5, 50.0, 100.0])
+def test_the_bins_quantiles_are_numpys(quantile):
+    rng = np.random.default_rng(3)
+    for n in (1, 2, 3, 40, 5000):
+        s, bins = rng.normal(1.0, 0.01, n).round(3), rng.integers(-40, 40, n)
+        want = np.zeros(n, bool)
+        for b in np.unique(bins):
+            at = np.nonzero(bins == b)[0]
+            want[at] = s[at] <= np.percentile(s[at], quantile) + 0.004
+        assert np.array_equal(br._binned_envelope(s, bins, 0.004, quantile), want)  # noqa: SLF001
+        assert np.array_equal(br._envelope(s, 0.004, quantile), s <= np.percentile(s, quantile) + 0.004)  # noqa: SLF001
 
 
 def test_odd_sized_frames_read_the_same():
