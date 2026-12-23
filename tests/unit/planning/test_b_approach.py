@@ -356,3 +356,29 @@ def test_a_reach_the_clearance_already_holds_leaves_the_hull_as_it_is():
     assert ba.search_hull(hull, 0.05, 0.10) == hull
     wide = ba.search_hull(hull, 0.286, 0.10)
     assert wide.length_m == pytest.approx(0.8 + 2 * 0.188) and wide.width_m == pytest.approx(1.4 + 2 * 0.188)
+
+
+def test_a_whole_ways_checks_answer_as_pose_by_pose_and_measure_only_the_near_ones(monkeypatch):
+    """They run inside a control tick: a 9 m way took 35-45 ms of it pose by pose (HIL 2026-12-23), and a tick over
+    60 ms stops the truck."""
+    fp, rng = Footprint(1.29, 0.17, 0.36), np.random.default_rng(3)
+    hull = ba.Rectangle(2.0, 0.3, 0.7, 0.8, 0.4)
+    seen = set()
+    for _ in range(400):
+        poses = np.column_stack((rng.uniform(-2, 5, 3), rng.uniform(-3, 3, 3), rng.uniform(-3.2, 3.2, 3)))
+        apart = [ba.polygon_distance(ba._corners(p, fp), ba._rect_corners(hull)) for p in poses]  # noqa: SLF001
+        assert (ba._apart_at_least(poses, fp, hull) <= np.array(apart) + 1e-9).all()  # noqa: SLF001
+        reach = float(rng.choice((0.0, 0.1, 0.286, min(apart), 0.999 * min(apart))))
+        clear = all(a > reach for a in apart)
+        assert ba.hull_clear_of_reach(poses, fp, hull, reach) is clear, (poses, reach, apart)
+        area = ba.Rectangle(1.5, 0.0, float(rng.uniform(6, 14)), float(rng.uniform(5, 12)), 0.2)
+        inside = all(abs(v) <= h - 0.2 + 1e-9 for p in poses for q in ba._corners(p, fp)  # noqa: SLF001
+                     for v, h in zip(ba._local(area, q), (area.length_m / 2, area.width_m / 2)))  # noqa: SLF001
+        assert ba.path_inside(poses, fp, area, margin_m=0.2) is inside
+        seen |= {("clear", clear), ("inside", inside)}
+    assert len(seen) == 4  # each answer came up
+    calls, exact = [], ba.polygon_distance
+    monkeypatch.setattr(ba, "polygon_distance", lambda *a: calls.append(1) or exact(*a))
+    way = [(x, 0.0, 0.0) for x in np.linspace(-9.0, 0.0, 900)]
+    assert ba.hull_clear_of_reach(way, fp, ba.Rectangle(2.0, 0.0, 0.7, 0.8, 0.1), 0.286) and len(calls) < 9
+    assert not ba.hull_clear_of_reach([(math.nan, 0.0, 0.0)], fp, hull, 0.1)

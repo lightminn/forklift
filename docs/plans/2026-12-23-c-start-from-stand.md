@@ -57,6 +57,9 @@ What it needs beside the rule:
 - **B's own plans on the way** (a stop's replan) keep those pallets where they stood beside the target in the map.
 - **The truck's place does not jump when the hold begins**: the correction applied on that tick stays, and newer ones wait
   for the hold's end. Tested with the wheels drifting all the way.
+- **A long way is accepted within a control tick.** The checks of the whole way measured every pose by itself: for 950
+  poses 183 ms on a slow UBAI node, now 0.5 ms with the same answers. On the HIL the tick was 60 ms, the truck was
+  stopped `loop_slow` before it moved, and the operator had to arm it again.
 
 ## Not changed
 
