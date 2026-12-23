@@ -338,6 +338,8 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
             row = {"scan_id": s.scan.scan_id, "stamp_s": s.scan.stamp_s, "record": s.candidate.n,
                    "roles": list(s.roles), "expect_pose": s.expect_pose, "measured": s.candidate.measured,
                    "odom": list(s.candidate.base), "rear": list(s.candidate.rear)}
+            if "start" in s.roles and s.candidate.n == 0 and inputs.start_base is not None:
+                row["start_odom"] = list(inputs.start_base)  # this scan is of after the truck drove on from the T
             scan = s.scan
             if laser is None:
                 laser = {"range_min_m": float(scan.range_min_m), "range_max_m": float(scan.range_max_m)}
@@ -534,6 +536,8 @@ def _forced_nodes(nodes: dict, rows: list, *, main_end_optional: bool = False) -
     """Each forced node's scan in the read-back graph, by stamp (plan 2.2-4: a forced scan the graph does not hold
     fails its mark), with its graph pose (base_link, the map frame) and the odometry it was sent with. The main
     record's end is left out of ``missing`` when it is optional (no supplement to place on it)."""
+    from forklift_core.localization.slam_pose import compose, invert
+
     stamps = np.asarray(nodes["stamp_s"], float)
     found, missing = {}, []
     for r in rows:
@@ -547,9 +551,13 @@ def _forced_nodes(nodes: dict, rows: list, *, main_end_optional: bool = False) -
                     missing.append(key)
                 continue
             i = int(hit[0])
+            pose, odom = [float(nodes["x"][i]), float(nodes["y"][i]), float(nodes["yaw"][i])], r["odom"]
             found[key] = {"scan_id": r["scan_id"], "stamp_s": r["stamp_s"], "node": int(nodes["unique_id"][i]),
-                          "graph_pose": [float(nodes["x"][i]), float(nodes["y"][i]), float(nodes["yaw"][i])],
-                          "odom": r["odom"]}
+                          "graph_pose": pose, "odom": odom}
+            if role == "start" and r.get("start_odom") is not None:
+                # the T is where the truck stood at the button, the way driven since back from the node (Codex)
+                found[key].update(graph_pose=[float(v) for v in compose(pose, compose(invert(odom), r["start_odom"]))],
+                                  odom=r["start_odom"], node_pose=pose, node_odom=odom)
     return {"ok": not missing, "nodes": found, "missing": missing}
 
 
@@ -1352,6 +1360,12 @@ def _build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, l
     if not (folder / "survey.jsonl").is_file() or not (folder / "site_record.yaml").is_file():
         return 2, {"ok": False, "reason": f"input_refused: not a survey folder {folder}", "report": None,
                    "build": None}
+    from forklift_core.live.survey_record import finish_cut
+
+    try:
+        finish_cut(folder)  # a record cut short is ended where it stopped (the report says record_cut)
+    except ValueError as exc:
+        return 2, {"ok": False, "reason": f"input_refused: {exc}", "report": None, "build": None}
     edit_raw = None
     if manual is not None:
         from forklift_core.live import site_record as sr
@@ -1786,7 +1800,7 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
     """The report; the bundle in ``out`` only when the run finished clean and its graph is whole (``finalize``, and
     the nodes are the processed scans), the survey's records and the settings are those the drive sent with, and
     ``out`` does not exist yet (written beside it and renamed: it appears whole or not at all). The report is ok when,
-    besides, the start's node is in the graph (a supplement build: the drive was ok and every forced node is);
+    besides, the start's node is in the graph and a supplement could be placed;
     ``problems`` names what went wrong in the drive, for the site report to warn with; the manifest carries that verdict too, so a
     bundle always says what it is. ``report_out``: the report, written whole before the bundle is published and then
     linked there without replacing anything (``report_written`` false when a file took the name meanwhile) -- a
@@ -1839,12 +1853,13 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
                and not report["records_changed"] and not report["settings_changed"]
                and not report["pass_files_changed"])
     # keep-going audit B1: a survey of one record whose map came out is used with its problems told -- a single STATE
-    # gap in the whole drive failed it; without the start's node nothing places the map. A supplement keeps the whole
-    # rule: the main record's map is there already.
+    # gap in the whole drive failed it; without the start's node nothing places the map. A supplement that could not be
+    # placed on the main record is none (that record's map is there already); its other problems are told as the main's.
     missing = list(report["forced"].get("missing", []))
     report["problems"] = _problem_names(drive_rep, missing)
     clean = bool(drive_rep.get("ok") and report["forced"]["ok"])
-    verdict = {"ok": bool(clean or (optional and drive_rep.get("complete") and survey_site.START in report["forced"]["nodes"])),
+    joined = "supplement_unjoinable" not in report["problems"]
+    verdict = {"ok": bool(clean or (joined and drive_rep.get("complete") and survey_site.START in report["forced"]["nodes"])),
                "problems": report["problems"], "drive_ok": bool(drive_rep.get("ok")),
                "forced_missing": missing,
                "end_problems": drive_rep.get("end_problems") or []}

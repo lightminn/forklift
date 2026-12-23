@@ -156,6 +156,24 @@ def test_a_survey_not_ended_is_not_built_and_its_console_keeps_running(tmp_path)
     run(go())
 
 
+def test_a_record_closed_but_not_clean_is_built(tmp_path, monkeypatch):
+    """A dropped row or a failed sync leaves the closed record without its .ok: the page said 'wait for it' for good."""
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle,
+                       env={"FAKE_SURVEY_RECORD": str(cfg.bundle_root / "room_s1" / "survey.jsonl")}) as r:
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            folder = survey_folder(cfg, ended=False)
+            await until(lambda: r.hub.child.survey_folder == folder)
+            (cfg.bundle_root / folder / "survey.jsonl").write_text('{}\n{"t": "footer", "dropped": 2}\n')
+            started = []
+            monkeypatch.setattr(r.hub.builder, "start", started.append)
+            assert await r.hub.survey_build(folder) == (True, None) and started == [folder]
+
+    run(go())
+
+
 def test_a_build_runs_after_the_console_stops_and_is_judged_by_its_report_not_its_exit_code(tmp_path, monkeypatch):
     cfg = config(tmp_path)
     log = tmp_path / "build.json"
@@ -337,7 +355,8 @@ def test_reading_the_record_does_not_hold_the_hubs_relays(tmp_path, monkeypatch)
                     ticks += 1
             t = asyncio.get_running_loop().create_task(ticker())
             await asyncio.sleep(0)  # the ticker runs first
-            assert await r.hub.survey_build(folder) == (False, "survey_not_ended")
+            monkeypatch.setattr(r.hub.builder, "start", lambda f: None)
+            assert await r.hub.survey_build(folder) == (True, None)  # nobody records it any more: the build ends it
             assert ticks == 15 and len(reads) == 1  # counted while the record was read (Codex E r3 P2-9)
             await t
             assert await r.hub.survey_build(folder, epoch=r.hub.epoch + 5) == (False, "stale_epoch")
@@ -419,7 +438,7 @@ def test_a_report_with_an_infinite_zone_is_refused_and_published_without_it(tmp_
     json.dumps(r, allow_nan=False)
 
 
-def test_a_survey_console_that_stuck_says_its_record_is_lost(tmp_path, monkeypatch):
+def test_a_survey_console_that_stuck_says_its_record_is_cut_and_its_map_can_be_made(tmp_path, monkeypatch):
     for name, v in (("STUCK_AGE_S", 0.3), ("STUCK_KILL_S", 0.1), ("STUCK_STOP_S", 0.5)):
         monkeypatch.setattr(ch, name, v)
     cfg = config(tmp_path)
@@ -430,10 +449,15 @@ def test_a_survey_console_that_stuck_says_its_record_is_lost(tmp_path, monkeypat
                             "FAKE_CHILD": "loop=1.0"}) as r:
             survey_folder(cfg, ended=False)
             assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            await until(lambda: r.hub.child.survey_folder == "room_s1")
             r.set_child("loop")
             await until(lambda: r.hub.stuck_restart is not None)
-            assert r.hub.stuck_restart["survey_lost"] is True
+            assert r.hub.stuck_restart["survey_lost"] is True and r.hub.stuck_restart["folder"] == "room_s1"
             await until(lambda: r.hub.child is not None and r.hub.child.listening)
             assert (await wait_args(r.hub))[:2] == ["--survey", "room"]  # the same mode again
+            r.hub.child.survey_folder = "room_s2"  # where the new one records
+            started = []
+            monkeypatch.setattr(r.hub.builder, "start", started.append)
+            assert await r.hub.survey_build("room_s1") == (True, None) and started == ["room_s1"]
 
     run(go())

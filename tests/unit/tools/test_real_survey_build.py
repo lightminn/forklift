@@ -293,11 +293,10 @@ def test_a_clean_run_is_bundled_with_its_forced_nodes(tmp_path, settings):
     assert report["records"] == man["survey"]["records"] and report["settings"] == rsb.settings_view(settings)
 
 
-@pytest.mark.parametrize("what", ["one_break", "many", "no_start_node", "not_complete", "supplement"])
+@pytest.mark.parametrize("what", ["one_break", "many", "no_start_node", "not_complete"])
 def test_a_map_that_came_out_is_used_with_the_drives_problems_told(tmp_path, settings, what):
     """Keep-going audit B1: one STATE gap in the whole drive (``odometry_break``) and the build stopped at its first
-    pass, the map written and unused. Without the start's node, or on a drive cut short, it still does; and a
-    supplement's build keeps its rule (the main record's map is there)."""
+    pass, the map written and unused. Without the start's node, or on a drive cut short, it still does."""
     folder, _ = _epoch(tmp_path, settings)
     path = tmp_path / "drive" / "drive.json"
     d = json.loads(path.read_text())
@@ -307,8 +306,6 @@ def test_a_map_that_came_out_is_used_with_the_drives_problems_told(tmp_path, set
                  unexpected_status=[7])
     elif what == "not_complete":
         d["complete"] = False
-    elif what == "supplement":
-        d["records"] = [*d["records"], {"name": "survey_sup1.jsonl", "sha256": "0" * 64}]
     path.write_text(json.dumps(d))
     if what == "no_start_node":
         s = tmp_path / "drive" / "sends.jsonl"
@@ -322,6 +319,61 @@ def test_a_map_that_came_out_is_used_with_the_drives_problems_told(tmp_path, set
         assert report["bundle_written"] and man["build"]["ok"] and man["build"]["problems"] == report["problems"]
     assert report["problems"] == (["odometry_break"] if what != "many" else [
         "odometry_break", "start_moved", "startup_not_still", "mark_2_not_still", "unexpected_status"])
+
+
+@pytest.mark.parametrize("why, good", [("odometry_break", True), ("supplement_unjoinable", False)])
+def test_a_supplement_build_goes_on_with_a_gap_and_stops_when_it_could_not_be_placed(tmp_path, settings, why, good):
+    """A gap of the main record, taken in its own build, does not fail the supplement drive made after it (Codex)."""
+    folder = _survey(tmp_path, settings)
+    ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_sup_header(settings),
+                    ok_marker=True)
+    _epoch(tmp_path, settings, folder=folder)
+    path = tmp_path / "drive" / "drive.json"
+    d = json.loads(path.read_text())
+    d.update(ok=False, problems=[[0 if good else 1, why]])
+    path.write_text(json.dumps(d))
+    report = _bundle(tmp_path, folder, settings)
+    assert len(d["records"]) == 2 and not report["records_changed"] and report["bundle_written"], report["finalize"]
+    assert report["ok"] is good and report["problems"] == [why]
+
+
+def test_a_first_scan_of_after_the_truck_drove_on_does_not_move_the_start(tmp_path, settings):
+    """Codex: no scan in the start's still and the first one 0.3 m on -- that node is the graph's, the T stays where
+    the truck stood at the button."""
+    nodes = {k: np.array(v) for k, v in {"unique_id": [0], "stamp_s": [5.0], "x": [1.0], "y": [2.0], "yaw": [np.pi / 2]}.items()}
+    row = {"scan_id": 1, "stamp_s": 5.0, "record": 0, "roles": ["start"], "status": "processed", "odom": [0.3, 0.0, 0.0]}
+    at = rsb._forced_nodes(nodes, [row])["nodes"]["start"]
+    assert at["graph_pose"] == [1.0, 2.0, np.pi / 2]
+    at = rsb._forced_nodes(nodes, [{**row, "start_odom": [0.0, 0.0, 0.0]}])["nodes"]["start"]
+    assert at["graph_pose"] == pytest.approx([1.0, 1.7, np.pi / 2]) and at["odom"] == [0.0, 0.0, 0.0]
+    assert at["node_pose"] == [1.0, 2.0, np.pi / 2]
+
+
+@pytest.mark.parametrize("what", ["no_end", "torn", "dropped"])
+def test_a_record_cut_short_is_built_up_to_there(tmp_path, settings, what):
+    """Keep-going audit B1: the console killed on the way (no end, a torn last line) or a row dropped: ``finish_cut``
+    ends it, the original stays, and the drive goes through with ``record_cut`` told."""
+    from forklift_core.live import survey_record as sv
+
+    folder = _survey(tmp_path, settings)
+    path = folder / "survey.jsonl"
+    path.with_name("survey.jsonl.ok").unlink()
+    lines = path.read_bytes().splitlines(keepends=True)
+    rows = [json.loads(x) for x in lines]
+    end = next(i for i, r in enumerate(rows) if r["t"] == "survey_end")
+    if what == "dropped":
+        left = b"".join(lines[:-1]) + (json.dumps({**rows[-1], "dropped": 3}) + "\n").encode()
+    else:
+        left = b"".join(lines[:end - 5]) + (lines[end - 5][:20] if what == "torn" else b"")
+    path.write_bytes(left)
+    assert sv.survey_complete(path) is None and sv.closed(path) is (what == "dropped")
+    cut = sv.finish_cut(folder)
+    assert cut["end_added"] is (what != "dropped") and cut["torn"] == (what == "torn")
+    assert (folder / sv.CUT_NAME).read_bytes() == left and sv.survey_complete(path) is not None
+    assert sv.finish_cut(folder) is None  # once
+    rep = _drive(tmp_path, settings, folder)
+    assert rep["complete"] and [0, "record_cut"] in rep["problems"], rep["problems"]
+    assert "start" in {f["role"] for f in rep["forced"]}
 
 
 def test_a_survey_with_problems_is_registrable_with_a_warning_that_names_them(tmp_path, settings):

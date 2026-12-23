@@ -36,7 +36,7 @@ for p in (REPO, REPO / "src", REPO / "tools"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from forklift_core.live.survey_record import NAME, survey_complete  # noqa: E402
+from forklift_core.live.survey_record import NAME, closed, survey_complete  # noqa: E402
 from forklift_core.survey import drive_map_file as dmf  # noqa: E402
 
 FOLDER = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]{0,47})_s(?P<n>[1-9][0-9]{0,5})")
@@ -209,6 +209,11 @@ class Builder:
         hashed whole; Codex E r2 P1-1)."""
         path = Path(self.cfg.bundle_root) / folder / "survey.jsonl"
         return (await asyncio.to_thread(lambda: survey_complete(path))) is not None
+
+    async def closed(self, folder: str) -> bool:
+        """The recorder is done with the record, cleanly or not: the build ends one that is not (``finish_cut``)."""
+        path = Path(self.cfg.bundle_root) / folder / "survey.jsonl"
+        return await asyncio.to_thread(lambda: closed(path))
 
     def argv(self, folder: str) -> list:
         return [*self.cfg.build_cmd, "all", str(Path(self.cfg.bundle_root) / folder), "--site-layout",

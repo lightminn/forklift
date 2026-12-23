@@ -109,7 +109,8 @@ export function stuckText(st) {
 export function restartText(r) {
   const d = new Date(r.at * 1000);
   return `차 프로그램이 멈춰서 ${d.getHours()}시 ${d.getMinutes()}분에 다시 켰음`
-    + (r.survey_lost ? " · 조사 기록이 끝맺지 못해 지도를 만들 수 없음 · 조사를 처음부터 다시 하세요"
+    + (r.survey_lost && r.folder ? " · 조사가 거기서 끊겼음 · 달린 데까지로 지도를 만들거나 조사를 다시 하세요"
+      : r.survey_lost ? " · 조사 기록이 끝맺지 못해 지도를 만들 수 없음 · 조사를 처음부터 다시 하세요"
                      : " · 차가 섰는지 보고 권한과 무장을 다시 잡으세요");
 }
 
@@ -346,6 +347,11 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
         first.fix && first.fix !== "rebuild" ? ` · ${FIX_KO[first.fix] ?? first.fix}` : ""}`,
                 warnings, go: null, again: again() };
     }
+  }
+  const cut = st.stuck_restart?.survey_lost ? st.stuck_restart.folder : null;
+  if (cut && !running) { // the survey of a console that got stuck: its map up to there
+    build = { tone: "bad", line: `조사가 중간에 끊김 (${cut})`, warnings: [], go: null,
+              again: { label: "모드를 끄고 여기까지로 지도 만들기", disabled: held !== null, folder: cut, title: held ?? "" } };
   }
   return { site, survey, drive, build, nameOk: (name) => NAME_RE.test(String(name ?? "")) };
 }

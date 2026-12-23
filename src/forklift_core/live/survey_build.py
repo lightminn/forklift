@@ -80,6 +80,7 @@ class Track:
     entries: tuple  # odom_entry tuples
     after_end: tuple  # ((t_s, raw pose, continuous, measured after the button), ...) up to the first measured one
     breaks: tuple  # ((ns, why), ...) inside the survey window
+    cut: bool = False  # the record did not end cleanly and was ended where it stopped (survey_record.finish_cut)
 
     def sec(self, ns: int) -> float:
         return (int(ns) - self.ref_ns) / 1e9
@@ -150,6 +151,7 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
     """A record's rows (an iterable, read once) -> its ``Track``; ``ValueError`` without one ``survey_start``."""
     steps = OdomSteps(vehicle, params, state_delay_s)
     ref = start = end = None
+    cut = False
     marks, entries, after, events = [], [], [], []
     for row in rows:
         t = row.get("t")
@@ -167,6 +169,8 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
             marks.append((int(row["index"]), int(row["host_ns"])))
         elif t == "survey_end":
             end = int(row["host_ns"])
+        elif t == "footer":
+            cut = bool(row.get("cut"))
         elif t == "state":
             sample = sample_from_row(row)
             host = int(sample.host_ns)
@@ -189,7 +193,7 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
     after = after[:k + 1] if k is not None else after
     hi = end if end is not None else math.inf
     return Track(ref, start, end, tuple(marks), tuple(entries), tuple(after),
-                 tuple(e for e in events if start <= e[0] <= hi))
+                 tuple(e for e in events if start <= e[0] <= hi), cut)
 
 
 def _near(a, b) -> bool:
@@ -352,13 +356,17 @@ class SurveyInputs:
         from forklift_core.live.survey_scans import iter_rows
 
         self.lidar_cfg, self.rear_offset_m, self.send_all = lidar_cfg, float(rear_offset_m), send_all
+        self.origin_rear = tuple(float(v) for v in origin_rear)
         self.problems: list = []
         self.counts: Counter = Counter()
+        self.start_base = None  # ``sends``: the base pose at the button, when the first scan is of later than its still
         self.records = list(records)
         self.tracks = [read_track(iter_rows(p), vehicle=vehicle, params=params, state_delay_s=state_delay_s)
                        for p in self.records]
         self.plans: list = []
         for n, tr in enumerate(self.tracks):
+            if tr.cut:
+                self.problems.append((n, "record_cut"))
             if tr.breaks:
                 self.problems.append((n, "odometry_break"))
             if n == 0:
@@ -464,6 +472,7 @@ class SurveyInputs:
         done: set = set()
         unjoined: set = set()
         cands, startup_lost = self._from_start(self.candidates())
+        self.start_base = tuple(base_from_rear(self.origin_rear, self.rear_offset_m)) if startup_lost else None
         sid = 0
         for c in cands:
             if c.n in done:
@@ -495,6 +504,7 @@ class SurveyInputs:
                 if not startup_lost and plan.start is not None and c.flo_ns <= plan.start.hi_ns + STARTUP_LATE_NS:
                     continue
                 startup_lost = True
+                self.start_base = tuple(base_from_rear(self.origin_rear, self.rear_offset_m))
             roles = []
             verdict = gate.classify(c.stamp_ns / 1e9, c.base)
             expect = verdict != "startup_drop"
