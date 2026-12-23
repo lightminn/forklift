@@ -15,62 +15,56 @@ The tips stand 374 mm ahead of the lens (the tape's 28 cm depth agrees with 28.8
 The check asks that no point of the truck can reach the pallet's outline while it stops. The reach was one number for
 every direction: the stopping way `s` times `1 + r k` (`r` the farthest corner from the rear axle, `k` the largest
 curvature the steering may take meanwhile). `s r k` is how far the tips swing *sideways*; it was counted as going
-forward. With the operating values (0.12 m/s, 0.30 s, 0.5 m/s2, 0.05 m margin) `s` = 100 mm, and:
+forward. With the operating values (0.52 s, 0.30 m/s2, the stop's margin in it, 0.12 m/s; k = 0.819 1/m with the
+steering table; half width 0.36 m) `s` = 136 mm: one number for all directions gives 286 mm, the outline really comes
+forward about 168 mm.
 
-| largest curvature | one number for all directions | how far the outline really comes forward |
-|---|---|---|
-| 0.48 1/m | 165 mm | 116 mm |
-| 0.90 1/m | 221 mm | 128 mm |
-| 1.43 1/m (with the steering table) | 293 mm | 138 mm |
+`b_approach.stop_shape_clear(poses, footprint, hull, s, k)` / `stop_shape_inside`: whatever the steering and the direction
+do on the way, the heading stays within `s k`, the rear axle within `s` along and `s^2 k / 2` across; the outline at every
+heading of that range, at the largest of each, is off the hull and inside the area. Same speed, delay, deceleration, margin
+and steering range: only the shape is the true one.
 
-`b_approach.stop_shape_clear(rear, footprint, hull, area, s, k)`: the outline at every arc of curvature -k..k and
-length 0..s, both ways, is off the hull and inside the area. Same speed, same delay, same deceleration, same margin, same
-steering range: only the shape is the true one. Separation is asked along one axis of the hull for all samples at once
-(stricter than pose by pose, and cheap: one matrix product a tick). Samples 17 x 9 x 2; what they miss is second order
-(under 0.2 mm), 1 mm is kept for it.
-
-It is used for C's relook move alone, at all four places that judge it: `_relook_forward_why`, the plan's adoption, the
-send check of every DRIVE (`_b_sweep_at`) and the area. B's own way keeps its rule.
+It is used for C's relook move alone, at the places that judge it: `_relook_forward`, the plan's adoption
+(`stop_shape` of the submit) and the send check of every DRIVE (`_b_sweep_at`). B's own way keeps its rule.
 
 ## 3. How far forward (PR 1)
 
 One move, forward, to the lens at 0.68 m from the face; as far as the rules allow when that is not all of it.
 
-- The outline it keeps off: B's range rectangle, unless this stand's own look saw the pallet (a `c_result` with
-  no rival, whatever its votes), then that reading's outline with its own error (`c_region.pose_rect` of a registration, grown to
-  what a reading at this distance has been off: 32 mm at 0.83 m) and the wheels' error of the move. Bound to the
-  observation, the stand and the camera token; anything newer drops it.
-- With B's rectangle (0.27 m before the face) and the tips 0.48 m before it, 0.21 - 0.138 = 0.07 m are left: the lens
-  comes to 0.78 m. A second move goes on from there on what that look saw. With a reading's outline the 0.17 m to 0.68 m
-  are free.
-- The tips no nearer the face than 0.10 m, the lens rule 0.68 m instead of 0.70 m less the stop error.
-- Less than 0.03 m to gain: no move. The lens is at the target already: the old 0.10 m back, once. The way ahead is not
-  free: the person, with the reason.
+- The outline it keeps off: B's range rectangle, unless this stand's own look saw the pallet (a `c_result`, whatever its
+  votes), then that reading's outline with its registration's own error, and at least 0.10 m and 5 deg of it: with few
+  votes the spread says little, and a reading 0.10 m too far still leaves every stop off the pallet at 0.68 m (the tips
+  0.31 m before the face). Kept in odom, made anew by every look, put in the map by the correction of now.
+- Nothing seen: B's rectangle (0.27 m before the face). From B's stand on the truck (the lens at about 0.93 m) one move
+  then reaches about 0.81 m, still past what was sure; what that look sees carries the second move.
+- The tips no nearer the face than 0.10 m, and the outline than the stop error and the fork margin, as B's end.
+- Less than 0.03 m to gain: the lens is at its place already: the old 0.10 m back, once. The way ahead is not free: the
+  person, with the reason.
 - At most two moves, the 5 s, the authority, STOP and the lease as before.
 
-## 4. Sure of the place, and the openings (PR 2)
+## 4. Sure of the place, and the openings (PR 1)
 
-Two questions that were one: where the pallet is, and whether its openings are free.
+Two questions that were one: where the pallet is, and whether its openings are free. Only in a run with the relook on
+(`Frozen.openings_apart`, from the first C): the option off decides as before.
 
-- *The place* is sure when 10 of 15 frames agree inside the spread limits and nothing but the openings speaks against the
-  read. `b_openings_unverified` (B did not see through them from afar) stays a warning and no longer takes a frame's
-  vote away: today it makes every C read unconfirmed, near ones too.
-- *The openings*: free / not seen (`opening_unobserved`, `lane_unobserved`) / seen blocked (`registration_blocked` in most frames).
+- *The place* is sure when 2/3 of the frames agree inside the spread limits and nothing but the openings speaks against
+  the read. `b_openings_unverified`, `opening_unobserved`, `lane_unobserved` and `opening_blocked` no longer take a frame's
+  vote for the place away.
+- *The openings*: free / not seen in most votes (`openings_unseen`, a warning) / seen blocked in most frames.
 
-| from far (lens past 0.70 m) | from near |
+| from far, a way forward left | as near as it goes |
 |---|---|
-| place unsure, or openings not seen, or seen blocked: warn, record, go near, look again | place unsure: today's warnings, the person registers |
-| | not seen: `openings_unseen` warned and recorded, goes on; the look before the insert (`blade_way`) still asks |
-| | seen blocked: stops (`opening_blocked`, as today) |
+| place unsure, openings not seen or seen blocked: warn, record, go near, look again (`look_for`) | place unsure: read, with `unsure: place` and today's warnings; the person registers |
+| | not seen: read, with `unsure: openings`; the look before the insert (`blade_way`) still asks |
+| | seen blocked: the person, `opening_blocked` |
 
-When no move is possible the far look counts as today.
-
-## 5. Straight in when lined up (PR 3)
+## 5. Straight in when lined up (PR 2)
 
 C's plan always drives to the start of a 0.50 m straight before the pallet: from 0.31 m it backs 0.43 m first, even when
 the truck stands in line. When the truck, going straight ahead from where it stands, enters with at least
 20 mm on the narrow side to the insertion depth (`fork_trial.insert_gap_m` of the measured pose at zero budget, both blades),
-its way is its own line: the target's pose is the pallet's centre put on the truck's axis with the truck's heading, and the
+(and the transition's and the send check's `fit_check` pass at the predicted stop envelope, the angle and the offset counted
+in the depth) its way is its own line: the target's pose is the pallet's centre put on the truck's axis with the truck's heading, and the
 straight starts at the stand. Everything after it is as today (the approach gap, the stand, the transition check, `blade_way`,
 the insert, the lift). The pallet's own outline stays the obstacle. The offset is kept (`c_mission.straight_in`: side,
 angle, room) and the drop's place takes it into account no more than today. Not lined up, or no such plan: the plan of today.
@@ -83,3 +77,16 @@ The HIL's lens is put 374 mm behind the tips as on the truck, and its camera is 
 offsets), and with nothing read at all (one or two moves, then the person; nothing past the rules).
 
 ## 7. Reviews
+
+Codex, design round 1 (2026-12-23): P1 4, P2 4, all taken in.
+
+| point | where |
+|---|---|
+| varying steering and reversing go past the constant arcs | 2: the box of heading, along and across |
+| a few votes may not replace B's rectangle by their own spread | 3: at least 0.10 m and 5 deg |
+| every frame blocked read as nothing and moved again near | 4: the vote for the place apart; blocked near ends it |
+| 20 mm at the start does not pass the send check of the insert | 5 |
+| half width and stop model were not the run's | 2, 3: the run's own values |
+| the vote changed with the option off | 4: `openings_apart` |
+| the target put on the truck's axis must not move the registered pallet | 5 (PR 2) |
+| 11 deg cannot be done in one hold | 6: with the relocalization and the C again |

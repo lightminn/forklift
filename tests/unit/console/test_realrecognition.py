@@ -87,7 +87,10 @@ out.retryLine = [R.retryLine(st), R.retryLine(rt("pending")), R.retryLine(rt("st
   R.retryLine({...st, c_retry: {record: null, last: {why: "exhausted", root_serial: 6, count: 2}, max: 2}})];
 const lk = (state, extra = {}) => R.relookLine({...st, c_relook: {state, moves: 0, steps: [], ...extra}});
 out.relookLine = [R.relookLine(st), lk("waiting", {step_m: -0.1, wait_s: 5}), lk("submitted", {step_m: 0.1}),
-  lk("moved", {step_m: -0.2, moves: 2}), lk("read", {moves: 1}), lk("person", {why: "relook_spent", moves: 2})];
+  lk("moved", {step_m: -0.2, moves: 2}), lk("read", {moves: 1}), lk("person", {why: "relook_spent", moves: 2}),
+  lk("waiting", {step_m: 0.17, look_for: "place"}), lk("waiting", {step_m: 0.17, look_for: "openings"}),
+  lk("read", {moves: 1, unsure: "openings"}), lk("read", {moves: 1, unsure: "place"}),
+  lk("person", {why: "hull_too_close", moves: 1}), lk("person", {why: "opening_blocked", moves: 1})];
 const old = {session_epoch: 3, revision: 10, pallet: "P1", serial: 6, stage: "C", pose: [1, 2, 3]};
 out.retryReg = [R.retryRegistered(rt("bound"), old, 3), R.retryRegistered(rt("bound"), null, 3),
   R.retryRegistered(rt("standing"), old, 3), R.retryRegistered(rt("bound"), {...old, serial: 9}, 3),
@@ -209,11 +212,16 @@ def test_the_c_hold_retry_line_follows_the_vehicles_retry_state(out):
 
 def test_the_relook_line_shows_the_move_before_it_leaves(out):
     """c-relook design 2.4: the direction and distance during the 5 s stand, the move, the C after it, the person."""
-    none, waiting, moving, moved, read, person = out["relookLine"]
+    none, waiting, moving, moved, read, person, *near = out["relookLine"]
     assert none == ""
     assert "뒤로 10 cm" in waiting and "5 초 뒤 출발" in waiting
     assert "앞으로 10 cm" in moving and "뒤로 20 cm" in moved and "이동 2/2" in moved
     assert "C 를 확인" in read and "relook_spent" in person
+    # plan 2026-12-23-c-near-read 4: why it goes nearer, and what the last look left unsure
+    place, openings, unseen, unsure, ahead, blocked = near
+    assert "앞으로 17 cm" in place and "자리가 확실하지 않아" in place and "구멍이 다 보이지 않아" in openings
+    assert "구멍을 다 보지 못했습니다" in unseen and "자리가 확실하지 않습니다" in unsure
+    assert "더 다가갈 자리가 없습니다" in ahead and "포크 구멍이 막혀 있습니다" in blocked
 
 
 def test_the_console_takes_the_vehicles_c_retry_registration(out):
