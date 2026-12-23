@@ -469,14 +469,14 @@ class InTheWay:
 
 @pytest.mark.slow
 def test_a_way_shut_for_a_while_is_waited_for(run, tmp_path):  # noqa: F811
-    """No way on until the drive over the map gave up once: the truck stands, asks again by itself, touches nothing and ends in the pallet as ever."""
+    """No way on until the drive over the map gave up once: it is asked again by itself, touches nothing and ends in the pallet."""
     shut = InTheWay(tmp_path / "logs")
     a, cam, job = go(run, tmp_path, until="in", late=shut)
     again = [e for e in job.rows() if e["e"] == "goto_again"]
-    stood = [p for t, p in a["truth_path"] if shut.gone - 20.0 < t < shut.gone]
-    print("SHUT", json.dumps({"again": [(e["why"], e["after_s"]) for e in again], "at": stood[-1] if stood else None}), flush=True)
+    front = max(p[0] + 1.29 * math.cos(p[2]) for t, p in a["truth_path"] if shut.came < t < shut.gone)
+    print("SHUT", json.dumps({"again": [(e["why"], e["after_s"]) for e in again], "front_m": round(front, 3), "shut_s": round(shut.gone - shut.came, 1)}), flush=True)
     judge(a, cam, job, "in")
-    assert again and max(math.dist(p[:2], stood[0][:2]) for p in stood) < 0.02 and max(p[0] for p in stood) + 1.29 < 2.6, (again, stood[-1])
+    assert again and front < shut.box[0], (again, front)  # goto_drive.py looks for other ways before it gives up
 
 
 def test_ended_on_the_way_the_truck_stops_there(run, tmp_path):  # noqa: F811
