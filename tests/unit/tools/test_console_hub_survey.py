@@ -210,7 +210,6 @@ def test_a_failed_build_is_made_again_from_the_same_folder(tmp_path, monkeypatch
             folder = survey_folder(cfg)
             build = lambda: r.hub.status()["survey"]["build"] or {}  # noqa: E731
             for mode, drivable in (("refused", False), ("refused", False), ("ok", True)):
-                r.hub.builder.result = None
                 monkeypatch.setenv("FAKE_BUILD", mode)
                 assert await r.hub.survey_build(folder) == (True, None)
                 await until(lambda: build().get("state") == "done")

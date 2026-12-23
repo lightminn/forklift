@@ -66,22 +66,23 @@ test("a finished build: a drivable map offers the drive mode with its warnings; 
   assert.equal(g.build.go, null);
 });
 
-test("a build that failed, or came with warnings, is made again from its own folder with one press", () => {
+test("a build that failed is made again from its own folder with one press", () => {
   const result = (r) => ({ state: "done", folder: "room_s1", started: 100, tail: [], exit: 1,
                            result: { folder: "room_s1", build: 1, warnings: [], refusals: [], ...r } });
   const bad = result({ drivable: false, refusals: [{ what: "hub_build_error", fix: "rebuild" }] });
   const off = { mode: "off", child: null };
   const again = surveyFlow(st(off, { build: bad }), { clientId: "me" }).build.again;
   assert.deepEqual(again, { label: "다시 만들기", disabled: false, folder: "room_s1", title: "" });
-  assert.equal(surveyFlow(st(off, { build: result({ drivable: true }) }), { clientId: "me" }).build.again, null);
+  // a map to drive on keeps its card, warnings or not: another build that failed would take it (Codex)
   const warned = result({ drivable: true, warnings: [{ what: "drive_area_zone_only" }] });
-  assert.equal(surveyFlow(st(off, { build: warned }), { clientId: "me" }).build.again.folder, "room_s1");
-  // not while a survey records, another page holds the truck or the hub is away; a plain console is no matter
+  assert.equal(surveyFlow(st(off, { build: warned }), { clientId: "me" }).build.again, null);
+  // not while a survey records, another page holds the truck or the hub is away; a running console is turned off for it, and
+  // the button says so
   const at = (over, opt = {}) => surveyFlow(st(over, { build: bad }), { clientId: "me", ...opt }).build.again;
   assert.equal(at({ teleop_variant: { kind: "survey", name: "room2" } }).disabled, true);
   assert.equal(at({ lease_holder: "other" }).disabled, true);
   assert.equal(at(off, { live: false }).disabled, true);
-  assert.equal(at({}).disabled, false);
+  assert.deepEqual([at({}).disabled, at({}).label], [false, "모드를 끄고 다시 만들기"]);
   const running = { state: "running", folder: "room_s1", started: 100, tail: [], exit: null, result: null };
   assert.equal(surveyFlow(st(off, { build: running }), { clientId: "me" }).build.again, null);
 });

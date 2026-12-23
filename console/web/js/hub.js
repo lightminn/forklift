@@ -320,9 +320,9 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
   const dm = sv.drive_map ?? {};
   const drive = { disabled: held !== null || !dm.ready,
                   title: held ?? (dm.ready ? "" : "이동 지도가 아직 없음 · 조사 뒤 지도를 만드세요") };
-  // the same survey folder built again: a build that failed, or one with warnings (its record stays as it is)
+  // a failed build's folder built again. The hub turns a running mode off for it, as for [지도 만들기]: the label says so
   const surveying = st.mode === "teleop" && st.child != null && st.teleop_variant?.kind === "survey";
-  const again = () => ({ label: "다시 만들기", disabled: held !== null || surveying, folder: b.folder,
+  const again = () => ({ label: st.child != null ? "모드를 끄고 다시 만들기" : "다시 만들기", disabled: held !== null || surveying, folder: b.folder,
                          title: held ?? (surveying ? "조사 중에는 만들 수 없음 · 조사를 끝낸 뒤 누르세요" : "") });
   let build = null;
   if (running) {
@@ -338,7 +338,7 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
                 // the request names the build shown: the hub refuses another (Codex E r2 P2-8)
                 go: { label: "이 지도로 이동 모드", disabled: held !== null,
                       build: { folder: r.folder, build: r.build, report_sha256: r.report_sha256 } },
-                again: warnings.length ? again() : null };
+                again: null }; // a map to drive on: another build that fails would take its card
     } else {
       const first = (r.refusals ?? [])[0] ?? { what: b.reason ?? "no_report", fix: "rebuild" };
       build = { tone: "bad", line: `지도를 만들지 못함 (${b.folder}) · ${first.what}${ // building again is the button beside it
