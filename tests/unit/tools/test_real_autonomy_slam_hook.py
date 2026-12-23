@@ -111,7 +111,6 @@ def test_an_omitted_or_launch_bridge_is_started_after_the_scan_claim_and_before_
 def test_the_launched_bridge_gets_the_cores_asked_for(tmp_path, monkeypatch, extra, cores):
     from forklift_core import own_cores
 
-    monkeypatch.setattr(own_cores, "take", lambda: None)  # (this process's own cores stay)
     monkeypatch.setattr(own_cores, "others_text", lambda: None)
     order, _, _, _, rec = _body(tmp_path, monkeypatch, *extra)
     assert order[1][1]["cpuset"] == cores

@@ -411,6 +411,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     sys.path.insert(0, str(REPO / "tools"))
     import real_loop_transport as rlt
 
+    from forklift_core import own_cores
     from forklift_core.live import real_run as rr
     from forklift_core.live.real_assembly import AssemblyRefused
 
@@ -436,7 +437,8 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
         end = {"t": "end", "reason": None, "opened": []}
         held = SimpleNamespace(run_id=run_id, tr=None, fd_closed=False, server=None, run=None, sources=None,
                                slam_launch=None, slam_socket=None, scan_path=None, scan_receiver=None, prep=None, trace=None, owner_hold=None,
-                               owner_face=None, duration=None, body_code=None, final=None)
+                               owner_face=None, duration=None, body_code=None, final=None,
+                               cores=own_cores.take())  # before the preparation: it starts the plan worker
         code = EXIT_FAILED
         try:
             code = _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
@@ -459,6 +461,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
         final = getattr(held, "final", None) or rr.final_verdict(code, ok, end)
         return final["exit"]
     finally:
+        own_cores.give_back()
         for s, h in old.items():
             signal.signal(s, h)
 
@@ -748,8 +751,6 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     from forklift_core.live.real_loop import real_host
     from forklift_core.mcu_link.build_policy import Client
 
-    # before the preparation: it starts the plan worker, which goes to the other cores
-    cores = own_cores.take()
     # step 3: the preparation (the operating paths: the site record, the registry, the bundle root)
     paths = run_paths(args)
     try:
@@ -780,7 +781,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "slam_bridge": "launch" if _launches(args)
                                                            else "given",
                                                            "blas": {k: v for k, v in os.environ.items() if k.endswith("_NUM_THREADS")}}))
-    record.put({"t": "own_cores", "run": cores, "others": own_cores.others_text(),
+    record.put({"t": "own_cores", "run": getattr(held, "cores", None), "others": own_cores.others_text(),
                 "slam": own_cores.slam_text(getattr(args, "slam_cores", "others"))})
     _screen_lines(rr.run_warning_lines(prep))  # a warned survey map: one screen line each, the head row keeps figures
     # refusal bundle 2 (plan 2.2 path 2): the nominal-value warnings, one screen line each, before the board opens

@@ -17,6 +17,7 @@ def six(monkeypatch):
     monkeypatch.setattr(oc, "ALL", frozenset(had))
     monkeypatch.setattr(oc, "RUN", frozenset([min(had)]))
     monkeypatch.setattr(oc, "_whole", lambda: frozenset(had))
+    monkeypatch.setattr(oc, "_took", False)
     yield frozenset(had)
     for tid in os.listdir("/proc/self/task"):
         try:
@@ -48,6 +49,8 @@ def test_every_thread_of_the_run_goes_and_a_later_one_with_it(six):
         assert _cores(0) == six - oc.RUN
     assert _cores(0) == oc.RUN
     assert oc.others_text() == ",".join(str(c) for c in sorted(six - oc.RUN))
+    oc.give_back()
+    assert _cores(0) == six and oc.others_text() is None
 
 
 def test_the_readers_the_planner_and_the_depth_check_run_on_the_other_cores(six):
@@ -79,6 +82,26 @@ def test_another_computer_or_a_share_of_one_is_left_alone(monkeypatch, whole, no
     with oc.elsewhere():
         pass
     assert put == []
+
+
+def test_a_start_already_held_to_the_runs_cores_is_left_alone(monkeypatch):
+    """Codex round 1: a service allowed cores 1,2 only took nothing, yet its children were sent to cores it has not."""
+    put = []
+    monkeypatch.setattr(oc, "_took", False)
+    monkeypatch.setattr(oc.os, "cpu_count", lambda: 6)
+    monkeypatch.setattr(oc.os, "sched_getaffinity", lambda tid: {1, 2})
+    monkeypatch.setattr(oc.os, "sched_setaffinity", lambda tid, cores: put.append(cores))
+    assert oc.take() is None and oc.others_text() is None
+    with oc.elsewhere():
+        pass
+    assert put == []
+
+
+def test_a_core_gone_after_the_split_keeps_later_children_off_the_runs(six, monkeypatch):
+    oc.take()
+    monkeypatch.setattr(oc, "_whole", lambda: frozenset(sorted(six)[:-1]))
+    with oc.elsewhere():
+        assert _cores(0) == six - oc.RUN
 
 
 def test_the_bridges_cores_are_a_setting(six):

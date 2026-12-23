@@ -11,32 +11,43 @@ import re
 from contextlib import contextmanager
 
 ALL, RUN = frozenset(range(6)), frozenset((1, 2))
+_took = False  # this process divided them: asked of nothing else later (a core may go meanwhile)
 
 
 def _whole() -> frozenset:
     return frozenset(range(os.cpu_count() or 0))
 
 
-def take() -> list | None:
-    """Every thread of this process, and those it makes from here on, onto the run's cores. They, or None: left alone."""
-    if _whole() != ALL or os.sched_getaffinity(0) != ALL:
-        return None
+def _all_threads(cores: frozenset) -> None:
     for tid in os.listdir("/proc/self/task"):
         try:
-            os.sched_setaffinity(int(tid), RUN)
+            os.sched_setaffinity(int(tid), cores)
         except OSError:  # a thread that ended meanwhile
             continue
+
+
+def take() -> list | None:
+    """Every thread of this process, and those it makes from here on, onto the run's cores. They, or None: left alone."""
+    global _took
+    if _whole() != ALL or os.sched_getaffinity(0) != ALL:
+        return None
+    _all_threads(RUN)
+    _took = True
     return sorted(RUN)
 
 
-def _taken() -> bool:
-    return _whole() == ALL and os.sched_getaffinity(0) == RUN
+def give_back() -> None:
+    """The run is over: a process that goes on (a test's) has every core again."""
+    global _took
+    if _took:
+        _took = False
+        _all_threads(ALL)
 
 
 @contextmanager
 def elsewhere():
     """What this thread starts in here is on the other cores (a child has its starter's); nothing without ``take``."""
-    if not _taken():
+    if not _took:
         yield
         return
     os.sched_setaffinity(0, ALL - RUN)
@@ -48,7 +59,7 @@ def elsewhere():
 
 def others_text() -> str | None:
     """The other cores as docker takes them, None without ``take``."""
-    return ",".join(str(c) for c in sorted(ALL - RUN)) if _taken() else None
+    return ",".join(str(c) for c in sorted(ALL - RUN)) if _took else None
 
 
 def slam_text(asked: str) -> str | None:
@@ -60,4 +71,4 @@ def slam_text(asked: str) -> str | None:
     return asked
 
 
-__all__ = ["take", "elsewhere", "others_text", "slam_text"]
+__all__ = ["take", "give_back", "elsewhere", "others_text", "slam_text"]
