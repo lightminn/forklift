@@ -45,6 +45,9 @@ FAR_AGREE = (0.10, 0.06, 8.0)
 # pallet is taken to be (a person's mark: 0.3 m and 15 deg off, and the drive's own); WIDE_M over its width, something
 # may stand against it, which moves the middle: told, and looked at again from nearer as every rough place is
 WIDE, WIDE_NEAR, WIDE_M = "deck_span_long", (0.60, 0.60, 30.0), 0.06
+# the lens over the floor a look finds with the forks down: 0.328 to 0.340 m on 2026-12-21, 22 and 23 at 0.4 to 1.7 m from
+# the pallet, 0.374 with them 4 cm up (2026-12-23). The camera is on the mast's carriage and rises with the forks
+LENS_DOWN_M, FORKS_UP_M = 0.334, 0.015
 SOFT = {"opening_blocked", "opening_unobserved", "lane_unobserved", "exterior_unobserved"}  # not a doubt about the pallet
 
 
@@ -118,6 +121,20 @@ def one(task):
             "valid": float((z16 > 0).mean())}
 
 
+def forks_up(rows):
+    """(m the forks stand off the floor, the lens's height) by the frames' median floor; None: down, or no floor found."""
+    high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
+    if len(high) < min(2, len(rows)):
+        return None
+    m = float(np.median(high))
+    return (m - LENS_DOWN_M, m) if m - LENS_DOWN_M > FORKS_UP_M else None
+
+
+def told_up(up):
+    return (f"포크가 바닥에서 약 {up[0] * 100:.0f} cm 떠 있음(카메라 높이 {up[1]:.3f} m, 바닥이면 {LENS_DOWN_M:.2f}) — "
+            "내리려면 steer_lift_run.py lift down 1")
+
+
 def moved(m, f):
     c, s = math.cos(m[2]), math.sin(m[2])
     return c * f[0] - s * f[1] + m[0], s * f[0] + c * f[1] + m[1], f[2] + m[2]
@@ -140,7 +157,7 @@ def judge(rows, move, s=None):
         else:
             whys.append(r.get("why") or ("several" if len(sure) > 1 else json.dumps(
                 [[f[3], *f[5]] for f in near] or r.get("counts", {}))))
-    out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4]}
+    out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4], "forks_up": forks_up(rows)}
     if faces:
         a = np.array(faces)
         off = np.abs(a - np.median(a, 0)) <= [AGREE[0], AGREE[1], math.radians(AGREE[2])]
@@ -246,7 +263,8 @@ def lines(g):
                  f"각 {math.degrees(far['face'][2]):+.0f}°")
         if far.get("beside"):
             head += f" · 주의: 앞면이 {far['span_m'] * 100:.0f} cm 로 넓게 읽힘, 옆에 무엇이 붙어 있을 수 있음"
-    return [head, *g["say"], *[f"  못 읽은 이유: {w}" for w in g["not_read"]]]
+    up = [f"  주의: {told_up(g['forks_up'])}"] if g.get("forks_up") else []
+    return [head, *up, *g["say"], *[f"  못 읽은 이유: {w}" for w in g["not_read"]]]
 
 
 def picture(path, back, k, row, g, move, s=None):
