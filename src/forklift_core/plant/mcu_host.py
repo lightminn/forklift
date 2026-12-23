@@ -182,6 +182,7 @@ class McuLinkHost:
         self._state: McuState | None = None
         self._state_rx_ns: int | None = None
         self._stale_reported = False
+        self._late_read_ns: int | None = None  # the read that brought STATEs later than their age (``_read_late``)
         self._seq = int(initial_seq) & 0xFFFF
         self.last_queued_seq: int | None = None  # the newest queued frame's seq (the port's result names it)
         self.last_dropped: dict[str, int] = {}  # kind -> seq of the newest frame of that kind dropped before writing
@@ -460,7 +461,15 @@ class McuLinkHost:
             return
         # The gap since the previous receipt is judged before this STATE refreshes the link: a STATE
         # that arrives after a stale gap must not hide it (Codex P0-7 round 2 P1).
-        if not self._read_late(prev, s, now_ns):
+        if self._read_late(prev, s, now_ns):
+            if not self._fresh(now_ns):
+                self._late_read_ns = now_ns
+        elif self._late_read_ns == now_ns and prev is not None and s.boot_id == prev.boot_id \
+                and s.mcu_time_us - prev.mcu_time_us > self.cfg.state_max_age_s * 1e6:
+            self._stale_reported = True  # a gap between two STATEs of the same late read is the link's own
+            events.append(HostEvent("stale", {"age_s": (s.mcu_time_us - prev.mcu_time_us) / 1e6}))
+            self._revoke("stale", events)
+        else:
             self._expire(now_ns, events)
         self._state, self._state_rx_ns = s, now_ns
         self._accepted_ids.add(id(s))

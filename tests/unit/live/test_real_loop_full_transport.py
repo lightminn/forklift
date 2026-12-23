@@ -414,9 +414,9 @@ def test_the_withdrawn_check_opens_on_the_measured_stand_whatever_the_speed_boun
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
-def test_a_slow_adoption_tick_while_standing_sends_nothing_and_goes_on():
+def test_a_slow_adoption_tick_while_standing_sends_the_zero_and_goes_on():
     """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran past
-    the STATE's 50 ms age at the hold's first byte. It ended the run until 2026-12-24; now nothing of that tick goes out."""
+    the STATE's 50 ms age at the hold's first byte. It ended the run until 2026-12-24; now only the hold goes out."""
     MS = 1_000_000
     r = transport_rig()
     r.live_leg_hold_ticks = 50
@@ -425,7 +425,7 @@ def test_a_slow_adoption_tick_while_standing_sends_nothing_and_goes_on():
     run_until(r, lambda rec: job in r.jobs.answers)
     r.tick_cost_ns = 52 * MS
     rec = r.tick()
-    assert (rec.branch, rec.reason) == ("wait", "tick_late")
+    assert (rec.branch, rec.reason) == ("wait", "plan_wait")
     r.tick_cost_ns = 0
     r.tick(3)
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running"

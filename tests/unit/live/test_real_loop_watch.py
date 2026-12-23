@@ -39,7 +39,7 @@ def test_one_start_interval_over_60_ms_stands_the_truck():
     assert (rec.branch, rec.reason) == ("wait", "wait:loop_slow") and r.permit.state == ra.DRIVING
 
 
-def test_a_tick_over_30_ms_before_its_first_write_waits_and_over_60_ms_sends_nothing():
+def test_a_tick_over_30_ms_before_its_first_write_waits_and_over_60_ms_sends_the_zero():
     r = driving()
     r.tick_cost_ns = 35 * MS
     rec = r.tick()
@@ -47,7 +47,8 @@ def test_a_tick_over_30_ms_before_its_first_write_waits_and_over_60_ms_sends_not
     r.tick_cost_ns = 65 * MS
     n = len(r.transport.sent)
     rec = r.tick()
-    assert (rec.branch, rec.reason) == ("wait", "tick_late") and len(r.transport.sent) == n and r.permit.state == ra.DRIVING
+    assert (rec.branch, rec.reason) == ("wait", "tick_late") and r.permit.state == ra.DRIVING
+    assert [m.left_wheel_rad_s for _, _, _, m in r.transport.sent[n:]] == [0.0]
     r.tick_cost_ns = 0
     rec = r.tick()  # and stands from the next one on
     assert rec.reason == "wait:loop_slow" and r.transport.sent[-1][3].left_wheel_rad_s == 0.0
@@ -82,15 +83,14 @@ def test_the_safety_watch_runs_on_each_state_and_its_trip_is_the_emergency():
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
 
 
-def test_a_slow_tick_while_a_moving_drive_may_still_act_sends_nothing_and_the_next_one_stands():
-    """The moving DRIVE sent before may act on for what is left of its 150 ms on the MCU (2 cm at 0.15 m/s); the next tick's zero
-    comes before that. Until 2026-12-24 this was the emergency (Codex transport round 33 P1-1)."""
+def test_a_slow_tick_while_a_moving_drive_may_still_act_sends_the_zero():
+    """The zero takes the moving DRIVE's place on the MCU. Until 2026-12-24 this was the emergency (Codex transport round 33 P1-1)."""
     r = driving()
     assert r.port.older_nonzero_may_act(r.now)
     r.tick_cost_ns = 52 * MS  # under LATE_TICK_S (60 ms); 52 + the 5 ms read window is past the 50 ms STATE age
     n = len(r.transport.sent)
     rec = r.tick()
-    assert (rec.branch, rec.reason) == ("wait", "tick_late") and len(r.transport.sent) == n
+    assert (rec.branch, rec.reason) == ("wait", "tick_late") and [m.left_wheel_rad_s for _, _, _, m in r.transport.sent[n:]] == [0.0]
     r.tick_cost_ns = 0
     r.tick()
     assert r.transport.sent[-1][3].left_wheel_rad_s == 0.0 and r.permit.state == ra.DRIVING
