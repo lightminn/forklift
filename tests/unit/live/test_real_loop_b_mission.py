@@ -899,3 +899,30 @@ def test_the_b_stop_model_turns_from_the_measured_steering():
     assert loop._b_stop_model()["kappa_max_inv_m"] == pytest.approx(full)  # noqa: SLF001
     loop.host._state = base  # noqa: SLF001
     assert loop._b_stop_model(mechanical=True)["kappa_max_inv_m"] == pytest.approx(full)  # noqa: SLF001
+
+
+def test_a_first_moving_frame_too_late_to_be_written_is_only_asked_again():
+    """UBAI 2026-12-23: the first moving DRIVE met one late write; no byte of it went out, yet the stand counted as over
+    from its decision on, and the next tick's frame ended B (``rec_write:stop_changed``)."""
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    late = []
+
+    class LateOnce(dict):
+        """The clock 6 ms on at the first moving frame's own check, once (test_a_write_later_than_the_bound_is_held)."""
+
+        def get(self, key, default=None):
+            f = next((f for f in r.loop.book.frames if f.seq == key), None)
+            if f is not None and f.kind == "drive" and f.speed_mps and not late:
+                late.append(key)
+                r.tick_cost_ns = 6 * 1_000_000
+            return super().get(key, default)
+
+    r.loop._binding = LateOnce(r.loop._binding)  # noqa: SLF001
+    run_until(r, lambda: bool(late))
+    r.tick_cost_ns = 0
+    assert gate_refused(events, "write_late") and not moving_drives(r)
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")

@@ -451,3 +451,26 @@ def test_the_handoffs_record_row_is_told_by_its_kind():
     r = b_done()
     (row,) = [e for e in r.got if e.get("t") == "b_handoff"]
     assert row["ended_s"] == r.loop.recognition.handoff["t"] and row["b_register_serial"] == r.reg["register_serial"]
+
+
+@pytest.mark.parametrize("late_s, state", [(0.1, "read"), (40.0, "person")])
+def test_a_move_asked_while_the_map_is_late_is_asked_again_for_a_while(monkeypatch, late_s, state):
+    """UBAI 2026-12-23: one obstacle map late at the very tick of the submit (``not_ready:wait:layer_overdue``) and the
+    relook was the person's. A wait passes by itself: the move is asked again, for as long as a handoff is waited for."""
+    from forklift_core.live import real_autonomy as ra
+
+    r, first, real = b_done(), [], ra.auto_ready_refusal
+
+    def late(now_ns, stage, *a, **kw):
+        if stage == "submit" and (first or (r.loop._relook or {}).get("state") == "submitted"):  # noqa: SLF001
+            first.append(int(now_ns))
+            if now_ns - first[0] < late_s * 1e9:
+                return "wait:layer_overdue"
+        return real(now_ns, stage, *a, **kw)
+
+    monkeypatch.setattr(ra, "auto_ready_refusal", late)
+    end = relook_through(r, [False, True], limit=5000)
+    assert first and end["state"] == state, end
+    if state == "person":
+        assert end["why"] == "submit:not_ready:wait:layer_overdue" and end["moves"] == 0
+        assert first[-1] - first[0] > 29e9
