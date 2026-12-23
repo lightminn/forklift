@@ -411,6 +411,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     sys.path.insert(0, str(REPO / "tools"))
     import real_loop_transport as rlt
 
+    from forklift_core import own_cores
     from forklift_core.live import real_run as rr
     from forklift_core.live.real_assembly import AssemblyRefused
 
@@ -436,7 +437,8 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
         end = {"t": "end", "reason": None, "opened": []}
         held = SimpleNamespace(run_id=run_id, tr=None, fd_closed=False, server=None, run=None, sources=None,
                                slam_launch=None, slam_socket=None, scan_path=None, scan_receiver=None, prep=None, trace=None, owner_hold=None,
-                               owner_face=None, duration=None, body_code=None, final=None)
+                               owner_face=None, duration=None, body_code=None, final=None,
+                               cores=own_cores.take())  # before the preparation: it starts the plan worker
         code = EXIT_FAILED
         try:
             code = _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
@@ -459,6 +461,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
         final = getattr(held, "final", None) or rr.final_verdict(code, ok, end)
         return final["exit"]
     finally:
+        own_cores.give_back()
         for s, h in old.items():
             signal.signal(s, h)
 
@@ -622,9 +625,17 @@ def _launches(args) -> bool:
     return getattr(args, "slam_bridge", None) in (None, SLAM_LAUNCH)
 
 
+def _slam_cores(text: str) -> str:
+    from forklift_core import own_cores
+
+    own_cores.slam_text(text)
+    return text
+
+
 def _slam_bridge(args, prep, held, end, record, stop, deadline) -> int | None:
     """Step 3c: ``held.slam_socket`` -- the launched bridge's (``held.slam_launch``, closed by the cleanup) or the given
     one (a warning row and screen line) -- or the exit code of a refused launch, which opens nothing."""
+    from forklift_core import own_cores
     from forklift_core.live import real_slam_launch as rsl
 
     held.slam_launch = None
@@ -635,7 +646,7 @@ def _slam_bridge(args, prep, held, end, record, stop, deadline) -> int | None:
         return None
     try:
         held.slam_launch = rsl.start(prep, out_dir=Path(args.out_dir), timeout_s=max(0.001, _remaining(deadline)),
-                                     stop=stop)
+                                     stop=stop, cpuset=own_cores.slam_text(getattr(args, "slam_cores", "others")))
     except rsl.LaunchRefused as err:
         end["reason"] = f"refused:{[err.reason]}"
         end["refused"] = [err.reason]
@@ -736,6 +747,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
     from console.live.server import LiveServer, MediaStore  # noqa: F401 -- imported before the device opens
 
+    from forklift_core import own_cores
     from forklift_core.live.real_loop import real_host
     from forklift_core.mcu_link.build_policy import Client
 
@@ -769,6 +781,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "slam_bridge": "launch" if _launches(args)
                                                            else "given",
                                                            "blas": {k: v for k, v in os.environ.items() if k.endswith("_NUM_THREADS")}}))
+    record.put({"t": "own_cores", "run": getattr(held, "cores", None), "others": own_cores.others_text(),
+                "slam": own_cores.slam_text(getattr(args, "slam_cores", "others"))})
     _screen_lines(rr.run_warning_lines(prep))  # a warned survey map: one screen line each, the head row keeps figures
     # refusal bundle 2 (plan 2.2 path 2): the nominal-value warnings, one screen line each, before the board opens
     _screen_lines(rr.precondition_warning_lines(prep))
@@ -2007,6 +2021,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--slam-bridge", default=None,
                     help="--client real: omitted or 'launch' starts this run's own operating SLAM bridge; a path "
                          "attaches to a bridge started by hand (tools/real_slam_bridge.py)")
+    ap.add_argument("--slam-cores", type=_slam_cores, default="others",
+                    help="--client real, this run's own SLAM bridge: 'others' (default) the truck computer's cores the "
+                         "control loop does not have, 'any' every core, or a list such as 3,4 -- not measured on the "
+                         "truck yet")
     ap.add_argument("--record-recognition", action="store_true",
                     help="--run --client real only: keep every recognition observation's input (the window's depth "
                          "frames, stand pose, correction, range, decision values) and a result summary in "

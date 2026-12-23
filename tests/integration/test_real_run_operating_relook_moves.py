@@ -43,7 +43,11 @@ def test_a_c_too_near_to_read_backs_twice_by_itself_reads_and_registers(mcu_mode
               Counter(str(t.get("reason")) for t in r.rows("tick") if since <= t["ns"] <= until))
         assert speeds and max(speeds) < 0 and min(speeds) >= -0.06 - 1e-9, speeds
         assert max(starts, default=-0.09) < 0 and min(starts, default=-0.09) >= -0.09 - 1e-9, starts
-        assert gates["pass"] and set(gates) <= {"pass", "first_drive_wait:drop"}, gates  # the wait before the first drive
+        # the wait before the first drive; a frame late in its own cycle: no byte went out, the next cycle's went
+        assert gates["pass"] and set(gates) <= {"pass", "first_drive_wait:drop", "write_late:wait"}, gates
+        said = [g["verdict"] for g in r.rows("gate") if since <= g["ns"] <= until]
+        late = [k for k, v in enumerate(said) if v == "write_late:wait"]
+        assert all("pass" in said[k + 1:k + 3] for k in late), said  # the next frame, or the one after it
         got = r.observed("C")
         (c,) = [x for x in got["candidates"] if x["stage"] == "C"]
         assert c["registrable"], c
