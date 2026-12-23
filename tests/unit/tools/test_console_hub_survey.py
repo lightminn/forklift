@@ -219,6 +219,25 @@ def test_a_build_without_a_drivable_map_shows_its_refusal_and_writes_no_drive_ma
     run(go())
 
 
+@pytest.mark.parametrize("mode, drivable", [("env_once", True), ("env", False)])
+def test_a_build_the_environment_stopped_is_run_once_more_by_itself(tmp_path, monkeypatch, mode, drivable):
+    """Keep-going audit B2, B7: a container slow to start left the survey without a map until somebody pressed."""
+    cfg = config(tmp_path)
+    monkeypatch.setenv("FAKE_BUILD", mode)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            folder = survey_folder(cfg)
+            assert await r.hub.survey_build(folder) == (True, None)
+            await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
+            b = r.hub.status()["survey"]["build"]
+            assert b["result"]["drivable"] is drivable and b["tries"] == 2, b
+            assert b["first_reason"] == "l4_bridge_not_started"
+            assert len((cfg.bundle_root / folder / "env_seen").read_text()) == (1 if drivable else 2)  # not for good
+
+    run(go())
+
+
 def test_a_failed_build_is_made_again_from_the_same_folder(tmp_path, monkeypatch):
     """The page's [다시 만들기]: the hub takes the folder of a failed build again, however often it failed."""
     cfg = config(tmp_path)
