@@ -227,13 +227,13 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
              yaw: float | None = None, drive=None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
              bend: float = 0.0, lift: tuple = ("--lift-open", "0.02:0.02"), time_s: float = 600.0,
              wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None,
-             zone=ZONE, erased=None) -> dict:
+             zone=ZONE, erased=None, trouble=None) -> dict:
     """One run. ``zone``: the site record's; ``erased``: the site cells the build's mask took out, a list for each chain
     (None: no mask is left, the zone is all there is to drive on). ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
     duty of a wheel that falls behind. ``bend``: 1/m the truck turns more to the left than its wheels and its steering say (the
     real one was 0.55 m and 9.3 deg off after 8 m, 2026-12-22: 0.0203). ``lift``: ``drive``'s model's; ``time_s``: how long it may take.
     ``wheel_err``: ``Truth``'s. ``roll_m``: goto_page.py's GOTO_PAGE_ROLL_M. ``carried``: once the client knows where the truck is
-    it is put down so far from there, before the page clicks.
+    it is put down so far from there, before the page clicks. ``trouble(now_ns, core)``: called before every cycle, to spoil it.
     ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
@@ -335,6 +335,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
         gc.callbacks.append(gc_seen)
 
     def recorded(now_ns):
+        if trouble is not None:
+            trouble(now_ns, r.b.core)
         t0 = time.monotonic_ns()
         rec = cycle(now_ns)
         spent = time.monotonic_ns() - t0
@@ -827,6 +829,26 @@ def test_a_truck_another_program_moved_back_and_forth_goes_on_from_where_it_is(r
     assert ok[-1]["where"] == "moved" and ok[-1]["wheel"][4] >= 6.0, ok[-1]  # seen before the goal was planned
     wheels = compose(compose(ok[0]["pose"], _inverse(ok[0]["wheel"][:3])), ok[-1]["wheel"][:3])
     assert abs(math.remainder(wheels[2] - ok[-1]["pose"][2], math.tau)) >= math.radians(8.0), wheels  # theirs was out
+
+
+def test_a_disarm_while_it_stands_and_looks_is_armed_again_by_itself(run, tmp_path):  # noqa: F811
+    """Keep-going audit A2: the authorization lost once while the truck stands before its leg, and nobody armed it again
+    -- 20 s later the goal ended ``teleop_not_entered``."""
+    lost = []
+
+    def trouble(now_ns, core):
+        a = core.arbiter
+        armed = [e["t"] for e in a.events if e["event"] == "arm"]
+        if not lost and a.armed and armed and now_ns / 1e9 - armed[-1] > 0.3:
+            a._preempt(now_ns / 1e9, "stale_frame")
+            lost.append(now_ns)
+
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble)
+    _arrived_by_the_truth(a, tmp_path)
+    legs = a["client"]["goto"]["goals"][-1]["legs"]
+    events = [e["event"] for leg in legs for e in leg.get("events", [])]
+    print(json.dumps({"lost": len(lost), "events": events[:12], "ends": [leg.get("end") for leg in legs]}))
+    assert lost and "rearmed" in events, events
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
