@@ -414,11 +414,9 @@ def test_the_withdrawn_check_opens_on_the_measured_stand_whatever_the_speed_boun
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
-def test_a_slow_adoption_tick_while_standing_is_the_emergency():
+def test_a_slow_adoption_tick_while_standing_sends_nothing_and_goes_on():
     """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran past
-    the STATE's 50 ms age at the hold's first byte. That stays ① (the stop side, Codex PR-a independent round 1: a
-    wait there could not outlive the host's own receipt gap at the next tick, and held a correcting axis on); slow
-    ticks are taken on at their cause (the run's frozen start-up heap and bounded records)."""
+    the STATE's 50 ms age at the hold's first byte. It ended the run until 2026-12-24; now nothing of that tick goes out."""
     MS = 1_000_000
     r = transport_rig()
     r.live_leg_hold_ticks = 50
@@ -427,7 +425,10 @@ def test_a_slow_adoption_tick_while_standing_is_the_emergency():
     run_until(r, lambda rec: job in r.jobs.answers)
     r.tick_cost_ns = 52 * MS
     rec = r.tick()
-    assert rec.branch == "emergency" and "measurement_stale" in str(rec.reason), (rec.branch, rec.reason)
+    assert (rec.branch, rec.reason) == ("wait", "tick_late")
+    r.tick_cost_ns = 0
+    r.tick(3)
+    assert r.permit.state == ra.DRIVING and r.core.commands.status == "running"
 
 
 def test_a_b_approach_done_is_not_the_sessions_end():

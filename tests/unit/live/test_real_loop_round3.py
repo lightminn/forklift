@@ -3,7 +3,7 @@ partial frame is cut on the clock at its expiry; a reboot seen across an empty t
 pose of another correction; RX failures keep the DISARM retries; a hold is its tick's only."""
 
 from forklift_core.live import real_autonomy as ra
-from forklift_core.mcu_link.messages import Disarm, Drive
+from forklift_core.mcu_link.messages import Drive
 
 from real_loop_rig import MS, Rig
 
@@ -38,14 +38,15 @@ def slow_transmit(r, cost_ns):
     return real
 
 
-def test_a_drive_whose_first_byte_comes_too_late_is_not_written_and_disarms_the_same_tick():
+def test_a_drive_whose_first_byte_comes_too_late_is_not_written_and_the_next_one_is_zero():
     r = driving()
     k = len(r.transport.sent)
-    slow_transmit(r, 105 * MS)
+    real = slow_transmit(r, 105 * MS)
     rec = r.tick()
-    assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
-    assert any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k:])
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and rec is not None
+    assert not r.transport.sent[k:] and (rec.branch, rec.reason) == ("wait", "tick_late")
+    r.transport.transmit = real
+    r.tick()
+    assert [m.left_wheel_rad_s for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)] == [0.0] and r.permit.state == ra.DRIVING
 
 
 def test_s10s_stop_frame_whose_first_byte_is_late_is_not_written():

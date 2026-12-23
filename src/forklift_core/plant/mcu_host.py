@@ -69,7 +69,9 @@ class HostConfig:
     zero_valid_ms: int  # validity of the zero DRIVE that follows ARM
     outbox_max: int  # frames waiting to be written
     gap_clock: str = "host"  # "host": receipt gaps; "mcu": MCU-time gaps (D5, the teleop bridge)
-    host_gap_max_s: float | None = None  # "mcu": a read this long after the previous one is stale (None: the cap)
+    # "mcu": a read this long after the previous one is stale (None: the cap). "host": given, a read later than
+    # ``state_max_age_s`` but not than this is no gap while the MCU time of its STATEs has none (None: always a gap)
+    host_gap_max_s: float | None = None
 
     @property
     def host_gap_s(self) -> float:
@@ -80,7 +82,7 @@ class HostConfig:
             raise ValueError("ages must be positive")
         if self.gap_clock not in ("host", "mcu"):
             raise ValueError("gap_clock is 'host' or 'mcu'")
-        if self.gap_clock == "mcu" and not (self.state_max_age_s <= self.host_gap_s <= self.cap_ms / 1000.0 + 1e-12):
+        if (self.gap_clock == "mcu" or self.host_gap_max_s is not None) and not (self.state_max_age_s <= self.host_gap_s <= self.cap_ms / 1000.0 + 1e-12):
             raise ValueError("host_gap_max_s must lie between state_max_age_s and the cap")
         for name in ("cap_ms", "zero_valid_ms", "outbox_max"):
             if not isinstance(getattr(self, name), int) or getattr(self, name) < 1:
@@ -458,7 +460,8 @@ class McuLinkHost:
             return
         # The gap since the previous receipt is judged before this STATE refreshes the link: a STATE
         # that arrives after a stale gap must not hide it (Codex P0-7 round 2 P1).
-        self._expire(now_ns, events)
+        if not self._read_late(prev, s, now_ns):
+            self._expire(now_ns, events)
         self._state, self._state_rx_ns = s, now_ns
         self._accepted_ids.add(id(s))
         if self._on_state_cb is not None:
@@ -485,6 +488,15 @@ class McuLinkHost:
             self._enqueue_disarm(now_ns)  # never leave a board armed that this host may not drive
             return
         self._advance_auth(s, now_ns, events)
+
+    def _read_late(self, prev: McuState | None, s: McuState, now_ns: int) -> bool:
+        """Whether ``s`` follows ``prev`` without a gap of its own, only read late (``host_gap_max_s``, "host" rule): the
+        STATEs waited for this program. A pending arming keeps its own deadline."""
+        if self.cfg.host_gap_max_s is None or prev is None or s.boot_id != prev.boot_id or self._stale_reported \
+                or self._auth in (_ARM_PENDING, _ZERO_PENDING):
+            return False
+        return now_ns - self._state_rx_ns <= self.cfg.host_gap_s * 1e9 \
+            and s.mcu_time_us - prev.mcu_time_us <= self.cfg.state_max_age_s * 1e6
 
     def _stale(self, why: str, value_s: float, events: list, **seen) -> None:
         """``seen``: the other clock's gap at the same moment (``host_gap_s``, ``mcu_gap_s``, ``delay_s``), so a record
