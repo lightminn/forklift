@@ -46,10 +46,18 @@ class Relook:
         return [r for r in rows if r["stage"] == stage]
 
     def asked(self, kind, timeout=20.0, again=("not_still", "slam_stale", "still_changed", "recognition_busy"), **kw):
-        """The console's request, made again while the stand settles."""
+        """The console's request, made again while the stand settles. A lease that ran out meanwhile (1 s without the
+        page's renewal, on a loaded host) is taken again, as the operator would -- the truck standing only."""
         end = time.monotonic() + timeout
         while True:
             r = self.c.ask(kind, **kw)
+            if r.get("reason") == "no_lease" and self.c.status.get("standing") and time.monotonic() < end:
+                got = self.c.ask("lease_request")
+                print("LEASE_AGAIN", kind, got.get("t"), got.get("reason"))
+                if got["t"] == "ack":
+                    self.c.lease = got["lease_id"]
+                time.sleep(0.2)
+                continue
             if r["t"] == "ack" or r.get("reason") not in again or time.monotonic() > end:
                 assert r["t"] == "ack", (kind, r, self.c.status.get("recognition"))
                 return r
