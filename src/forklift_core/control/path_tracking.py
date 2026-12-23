@@ -338,6 +338,11 @@ class RearAxlePathTracker:
         return self._leg
 
     @property
+    def leg_start_index(self) -> int:
+        """The path sample the current leg starts at (the start, or the cusp before it)."""
+        return int(self._leg_ends[self._leg - 1]) if self._leg else 0
+
+    @property
     def leg_end_index(self) -> int:
         """The path sample the current leg ends at (a cusp, or the goal)."""
         return int(self._leg_ends[self._leg])
