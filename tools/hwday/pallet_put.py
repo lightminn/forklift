@@ -149,7 +149,6 @@ async def go_home(c, a):
         if why.reason == "no_spot" or n >= HOME_BACKS:
             raise End(f"{why}" + (f" — {n * HOME_BACK_M:.2f} m 물러나 봐도 없음" if n else "") + ". 다른 자리로: pallet_round.py next --home X Y YAW") from None
         await pg.give_back(c)
-        pg.note(a, backed=n + 1)
         a.back_m = HOME_BACK_M
         say(f"  {why} — {HOME_BACK_M:.2f} m 곧게 물러난 뒤 다시 찾습니다 ({n + 1}/{HOME_BACKS})")
         return
@@ -168,6 +167,7 @@ async def back_more(c, go, m):
         raise End("조향 유격을 못 밀어 곧게 물러날 수 없음")
     leg, x0 = pg.Leg(go, "길이 나올 자리까지", m, steer_at=cmd), go.pose[0]
     leg.patient = True
+    pg.note(go.a, backed=int(pg.noted(go.a).get("backed") or 0) + 1)
     try:
         await go.roll(leg, cmd, -1, lambda p, on: x0 - p[0] + on >= m)
     finally:
@@ -251,6 +251,10 @@ class Floor:
         self.last = now
         self.landed = self.since is not None and now[1] - self.since >= self.tl.HELD_US
 
+    def standing(self):
+        """Whether the press ended, or was ending as the record was last read, with the current just up."""
+        return self.stood or self.since is not None or self.high_us is not None and self.last[1] - self.high_us < STOOD_US
+
     def short_m(self):
         """How far above the floor it stands by the count; 0: the floor. The count's own error is not taken off: from high up that
         would pass a jam for the floor, and a floor taken for a jam only has the person look and run ``out``."""
@@ -328,6 +332,11 @@ async def lower(c, st, a):
                 left -= one
     except Enough:
         pass
+    except s.Passing as why:
+        floor.read()
+        if floor.standing():  # it may stand on something: not lowered on by itself
+            raise End(f"{why} — 내리다 전류가 오른 뒤라 다시 내리지 않습니다") from None
+        raise
     finally:
         floor.close()
         pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0, left_s=None)
