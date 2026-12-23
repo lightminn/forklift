@@ -3,10 +3,10 @@
 docs/plans/2026-12-22-pallet-align-insert.md PR 2-3), on drive_run.py's client (its limits, watch, STOP, release) and
 insert_run.py's wheel-current watch. What to do next and every gate are ``survey/pallet_align.py``'s, which the sim runs too.
 
-  pallet_go.py go --pallet X Y YAW     drive to 1.5 m before it (goto_drive.py, planned round it), look, align, go in, lift.
+  pallet_go.py go --pallet X Y YAW     drive to 1 m before it (goto_drive.py, planned round it), look, align, go in, lift.
                                        X Y: the middle of its front face on the map (m); YAW: the way the forks go in (deg)
   pallet_go.py go --ahead M            the same, the pallet M m straight ahead of the fork tips, square, as the truck stands now
-  pallet_go.py align                   the same from where the truck stands, about 1.5 m before it, without the lift
+  pallet_go.py align                   the same from where the truck stands, 1 to 1.5 m before it, without the lift
   ... --until far|stand|near|in|lift   far: the first look; stand: where the way in would start; near: 13 cm before the
                                        face, that look passed; lift: --lift-cm (10) up by drive time
   ... --dry-run                        the console's state and the plan's numbers only
@@ -39,9 +39,11 @@ SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
+FAST_CMD_MAX, FAST_OVERSPEED = 0.30, 0.33  # m/s: insert_run.py's two for its 0.10, on the drive to line up at pallet_align.FAST_MPS
 AHEAD_M = (1.5, 6.0)  # go --ahead: nearer, there is nothing to drive over the map
-BEFORE_M = 1.5  # the lens before the face where the drive over the map ends
-SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
+BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (the tips 0.67 m). Nearer, a pallet put down 0.3 m and
+# 15 deg off its mark is in the forks' way: at 0.75 m 20 of 3456 ways with every error at its limit touch it, at 0.85 m and here none
+SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
 # lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark
@@ -686,11 +688,12 @@ class Go:
         leg = Leg(self, f"맞추러 가기 {far:.1f} m", far, over=0.20, steer_at=None, side=0.35 + 0.15 * far)
         leg.patient = True
         leg.time_cap = far / d.V * 2.0 + 60.0
-        go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for, accel=d.ACC), SteerPush()
+        go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for, speed=pa.FAST_MPS, accel=d.ACC, tip=self.shape.tip), SteerPush()
         self.see(c.q())
         await leg.aimed(math.degrees(self.steer.motor_for(go.first)), tol=1.0, wait_s=14.0)
         leg.begin()
         leg.way, last, q = int(dirs[0]), time.monotonic(), c.q()
+        slow, d.OVERSPEED = d.OVERSPEED, FAST_OVERSPEED
         try:
             while True:
                 now, q, v = time.monotonic(), c.q(), c.speed()
@@ -707,11 +710,13 @@ class Go:
                         leg.again()
                         leg.fresh()
                 cmd = math.degrees(push.step(now, motor, q, want != 0.0 or abs(v) > 0.02))
-                await leg.tick(abs(want), max(-Q_MAX_DEG, min(Q_MAX_DEG, cmd)))
+                await leg.tick(abs(want), max(-Q_MAX_DEG, min(Q_MAX_DEG, cmd)), FAST_CMD_MAX if abs(want) > d.V else None)
             await leg.halt(math.degrees(q), 0.5)
         except (d.Over, d.Off, Stood) as why:
             how = leg.give_up(why)
             await leg.halt(math.degrees(q), 0.5)
+        finally:
+            d.OVERSPEED = slow
         c.put("followed", how=how, pose=self.pose, q_rad=c.q(), push_top_deg=math.degrees(push.top))
         return how
 
@@ -736,7 +741,7 @@ class Go:
             if do[0] == "look":
                 say("서서 봅니다", big=True)
                 read = await self.look()
-                do = loop.looked(read, self.pose, self.sure)
+                do = loop.looked(read, self.pose, self.sure, "blade_way" in (self.seen.get("stops") or ()))
                 say(f"  {loop.said} → {' '.join(str(x) for x in do)}")
                 hard = [x for x in self.seen.get("stops") or () if x not in ("gap", "not_read")]
                 if self.a.until == "far" and read:
