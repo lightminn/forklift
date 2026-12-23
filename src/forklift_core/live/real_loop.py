@@ -3307,18 +3307,10 @@ class RealLoop:
 
         core, b = self.core, rl["auth"]["b"]
         hull, area = self._relook_hull(rl), Rectangle(*(float(v) for v in b["area"]))
-        x, y, yaw = (float(v) for v in compose(tuple(core._applied_now()), tuple(h["end_odom_rear"])))  # noqa: SLF001
-        fp, (s, kappa) = core.geometry.unloaded_footprint, self._relook_stop()
-        need = float(b["bounds"]["stop_error_m"]) + float(core.B_FORK_MARGIN_M)
-        d = 0.0
-        for f in np.linspace(0.0, to, 2 + int(math.ceil(abs(to) / 0.005))):
-            pose = (x + f * math.cos(yaw), y + f * math.sin(yaw), yaw)
-            if not ba.stop_shape_clear([pose], fp, hull, s, kappa) or ba.fork_clearance(pose, fp, hull) < need:
-                return d, "hull_too_close"
-            if not ba.stop_shape_inside([pose], fp, area, s, kappa):
-                return d, "outside_area"
-            d = float(f)
-        return d, None
+        start = compose(tuple(core._applied_now()), tuple(h["end_odom_rear"]))  # noqa: SLF001
+        s, kappa = self._relook_stop()
+        return ba.straight_free(start, to, core.geometry.unloaded_footprint, hull, area, s_m=s, kappa_max_inv_m=kappa,
+                                need_m=float(b["bounds"]["stop_error_m"]) + float(core.B_FORK_MARGIN_M))
 
     def _relook_move_tick(self, rl: dict, now_ns: int) -> None:
         """2.4: the 5 s standing with the move shown, the rearm of B's own clean latch, the loop's own submit through
