@@ -1,13 +1,14 @@
 """Plan docs/plans/2026-12-06-recognition-bc-open.md, 10b-2 "Plan the approach only" and "Range hull": B's straight
 rule, the conservative range rectangle and the approach-only planner job."""
 
+import dataclasses
 import math
 
 import numpy as np
 import pytest
 
 from forklift_core.planning import b_approach as ba
-from forklift_core.planning.geometry import Bounds, Pose2D
+from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
 from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario
 
 C_STOP = 0.8
@@ -324,3 +325,93 @@ def test_a_relook_straight_into_a_pallet_only_the_map_knows_is_refused():
     assert back.blocking_pallets
     ahead = ba.plan_approach(replace(_scenario(start), others=known), relook_m=0.10, **kw)
     assert ahead.plan.success, ahead.plan.status  # away from it
+
+
+@pytest.mark.parametrize("turned_deg", [10.0, 20.0, 25.0])
+def test_a_way_to_a_turned_pallet_keeps_the_stop_reach_its_adoption_asks_for(turned_deg):
+    """The adoption refuses a way that comes nearer the range rectangle than the stop's reach (``hull_clear_of_reach``);
+    the search kept 0.10 m alone, so its way round to a turned pallet was found and then refused ``b_fork_clearance``
+    (HIL 2026-12-23, 25 deg)."""
+    from forklift_core.planning.geometry import Rectangle
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    t, reach = math.radians(turned_deg), 0.286
+    pal = PalletSite(2.709 + 0.15 * math.cos(t), 0.15 * math.sin(t), t)
+    hull = Rectangle(pal.x_m, pal.y_m, 0.83, 1.38, t)
+    start = Pose2D(0.0, 0.0, 0.0)
+    scenario = TransportScenario(1, start, pal, PalletSite(-2.0, 0.0, 0.0), (), Bounds(-3.0, 4.5, -3.0, 3.0))
+    config = make_transport_planner_config(curvature_limit_inv_m=0.30)
+    geo = dataclasses.replace(G, axle_to_fork_tip_m=1.29, unloaded_footprint=Footprint(1.29, 0.17, 0.36),
+                              pallet_depth_m=0.30, pallet_width_m=0.42)
+    ask = dict(geometry=geo, target_pickup=pal, start_rear=start, c_stop_distance_m=0.886, lens_to_fork_tip_m=0.331)
+    keep = ba.search_hull(hull, reach, min(config.clearance_m, (0.886 - 0.331) / 2))
+    got = ba.plan_approach(scenario, config, pickup_obstacle=keep, **ask)
+    assert got.plan.success, got.plan.status
+    assert ba.hull_clear_of_reach(got.plan.approach.poses, geo.unloaded_footprint, hull, reach)
+
+
+def test_a_reach_the_clearance_already_holds_leaves_the_hull_as_it_is():
+    from forklift_core.planning.geometry import Rectangle
+
+    hull = Rectangle(1.0, 2.0, 0.8, 1.4, 0.3)
+    assert ba.search_hull(hull, 0.05, 0.10) == hull
+    wide = ba.search_hull(hull, 0.286, 0.10)
+    assert wide.length_m == pytest.approx(0.8 + 2 * 0.188) and wide.width_m == pytest.approx(1.4 + 2 * 0.188)
+
+
+def test_a_whole_ways_checks_answer_as_pose_by_pose_and_measure_only_the_near_ones(monkeypatch):
+    """They run inside a control tick: a 9 m way took 35-45 ms of it pose by pose (HIL 2026-12-23), and a tick over
+    60 ms stops the truck."""
+    fp, rng = Footprint(1.29, 0.17, 0.36), np.random.default_rng(3)
+    hull = ba.Rectangle(2.0, 0.3, 0.7, 0.8, 0.4)
+    seen = set()
+    for _ in range(400):
+        poses = np.column_stack((rng.uniform(-2, 5, 3), rng.uniform(-3, 3, 3), rng.uniform(-3.2, 3.2, 3)))
+        apart = [ba.polygon_distance(ba._corners(p, fp), ba._rect_corners(hull)) for p in poses]  # noqa: SLF001
+        assert (ba._apart_at_least(poses, fp, hull) <= np.array(apart) + 1e-9).all()  # noqa: SLF001
+        reach = float(rng.choice((0.0, 0.1, 0.286, min(apart), 0.999 * min(apart))))
+        clear = all(a > reach for a in apart)
+        assert ba.hull_clear_of_reach(poses, fp, hull, reach) is clear, (poses, reach, apart)
+        area = ba.Rectangle(1.5, 0.0, float(rng.uniform(6, 14)), float(rng.uniform(5, 12)), 0.2)
+        inside = all(abs(v) <= h - 0.2 + 1e-9 for p in poses for q in ba._corners(p, fp)  # noqa: SLF001
+                     for v, h in zip(ba._local(area, q), (area.length_m / 2, area.width_m / 2)))  # noqa: SLF001
+        assert ba.path_inside(poses, fp, area, margin_m=0.2) is inside
+        seen |= {("clear", clear), ("inside", inside)}
+    assert len(seen) == 4  # each answer came up
+    calls, exact = [], ba.polygon_distance
+    monkeypatch.setattr(ba, "polygon_distance", lambda *a: calls.append(1) or exact(*a))
+    way = [(x, 0.0, 0.0) for x in np.linspace(-9.0, 0.0, 900)]
+    assert ba.hull_clear_of_reach(way, fp, ba.Rectangle(2.0, 0.0, 0.7, 0.8, 0.1), 0.286) and len(calls) < 9
+    assert not ba.hull_clear_of_reach([(math.nan, 0.0, 0.0)], fp, hull, 0.1)
+
+
+@pytest.mark.parametrize("read, half_m", [((2.859, 0.140, 4.0), 0.12), ((2.959, -0.149, 19.0), 0.15)])
+def test_the_stand_a_turned_read_moves_back_to_is_one_the_search_takes(read, half_m):
+    """Codex PR 1109 rounds 1-3: the stand was moved back to the reach the adoption asks for alone; the search's own
+    outline, wider at the middle of its last step, still met the range rectangle -- by a side, then by a corner."""
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    reach, t = 0.286, math.radians(read[2])
+    config = make_transport_planner_config(curvature_limit_inv_m=0.30)
+    fp = Footprint(1.29, 0.17, 0.36)
+    hull = ba.range_rectangle((2.859, 0.0, 0.0), half_m, 15.0, 0.30, 0.42, grow_m=0.095, grow_lateral_m=0.30)
+    near = Pose2D(read[0] - 1.6 * math.cos(t), read[1] - 1.6 * math.sin(t), t)
+    stand, back = ba.stand_back(near, fp, hull, need_m=reach + 0.005, reach_m=reach, clearance_m=config.clearance_m)
+    assert back > 0.0 and math.dist((stand.x_m, stand.y_m), (near.x_m, near.y_m)) == pytest.approx(back)
+    assert ba.fork_clearance(stand, fp, hull) >= reach + 0.005 - 1e-9
+    pal = PalletSite(read[0], read[1], t)
+    start = Pose2D(stand.x_m - 0.6885 * math.cos(t), stand.y_m - 0.6885 * math.sin(t), t)
+    geo = dataclasses.replace(G, axle_to_fork_tip_m=1.29, unloaded_footprint=fp, pallet_depth_m=0.30, pallet_width_m=0.42)
+    tips = 1.6 + back - 1.29 - 0.15
+    got = ba.plan_approach(TransportScenario(1, start, pal, PalletSite(-2.0, 0.0, 0.0), (), Bounds(-3.0, 4.5, -3.0, 3.0)),
+                           config, geometry=geo, target_pickup=pal, start_rear=start, c_stop_distance_m=0.331 + tips,
+                           lens_to_fork_tip_m=0.331, pickup_obstacle=ba.search_hull(hull, reach, config.clearance_m))
+    assert got.plan.success, got.plan.status
+
+
+def test_a_square_stand_moves_back_no_farther_than_its_reach():
+    fp, hull = Footprint(1.29, 0.17, 0.36), ba.range_rectangle((2.859, 0.0, 0.0), 0.12, 15.0, 0.30, 0.42)
+    near = Pose2D(1.2, 0.0, 0.0)
+    stand, back = ba.stand_back(near, fp, hull, need_m=0.291, reach_m=0.286, clearance_m=0.10)
+    assert ba.fork_clearance(stand, fp, hull) == pytest.approx(0.291, abs=1e-6)
+    assert ba.stand_back(stand, fp, hull, need_m=0.291, reach_m=0.286, clearance_m=0.10)[1] == pytest.approx(0.0, abs=1e-6)

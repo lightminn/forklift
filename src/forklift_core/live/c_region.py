@@ -25,6 +25,9 @@ from forklift_core.perception.obstacle_grid import _reach_offsets
 GAP_WARN_M = 0.025                       # plan 2026-12-21 2.3: a fit with less room than this is warned, not refused
 DRIFT_FLOOR_M = 0.010                    # design 5.3: the drift allowance frozen into the region, at least
 DRIFT_FLOOR_RAD = math.radians(0.5)
+# how much farther than it stands the camera reads the face, by the lens's distance to it (m, m): the most over the D435i
+# captures of 2026-10-16 against the tape (docs/validation/2026-12-23-c-start-from-stand/README.md)
+READ_FAR_M = ((0.5, 1.0, 1.5), (0.022, 0.037, 0.077))
 APPROACH_GAP_M = 0.10                    # the tips' nominal standoff before the face at the insertion start (5.3)
 # the approach tracker's arrival tolerances, the nominal tracker terms until row 12b is measured: the mission core
 # builds every non-observe tracker with position_tolerance_m 0.008 and the approach's yaw tolerance 0.02 rad, and the
@@ -244,6 +247,34 @@ def far_corner_m(rect, point) -> float:
                for u in (-length / 2, length / 2) for v in (-width / 2, width / 2))
 
 
+def nearer_m(rect, moved) -> float:
+    """How much farther out (towards the truck, along ``rect``'s own axis) the rectangle reaches once ``moved`` (a map
+    pose change, x y yaw) has taken it: its near corner's, turned or not; <= 0 when it went away."""
+    cx, cy, length, width, yaw = (float(v) for v in rect)
+    c, s = math.cos(yaw), math.sin(yaw)
+    near = []
+    for u in (-length / 2, length / 2):
+        for v in (-width / 2, width / 2):
+            x, y, _ = compose(moved, (cx + c * u - s * v, cy + s * u + c * v, yaw))
+            near.append(c * (x - cx) + s * (y - cy))
+    return -length / 2 - min(near)
+
+
+def lens_to_face_m(rear, camera_xy, face) -> float:
+    """The lens's distance to the face's plane, along the face's axis: ``rear`` the axle's pose, ``camera_xy`` (m ahead,
+    m to the left) the lens from it."""
+    return -relative_pose(compose(rear, (float(camera_xy[0]), float(camera_xy[1]), 0.0)), face)[0]
+
+
+def approach_rect(rect, lens_to_face_m: float, along_m: float) -> tuple:
+    """What the approach keeps the truck off: the outline under the pose's error (``pose_rect``), its near edge brought
+    towards the truck by what a face read from ``lens_to_face_m`` may stand nearer (``READ_FAR_M``) past the reading's own
+    along term ``along_m``. The region the insert clears (``grow``) is no obstacle: it holds the grid's spread too."""
+    cx, cy, length, width, yaw = (float(v) for v in rect)
+    more = max(0.0, float(np.interp(_finite("lens_to_face_m", lens_to_face_m), *READ_FAR_M)) - _finite("along_m", along_m))
+    return (cx - more / 2 * math.cos(yaw), cy - more / 2 * math.sin(yaw), length + more, width, yaw)
+
+
 def region_front_offset_m(rect, centre_pose, depth_m: float) -> float:
     """How far the region's near edge (the side the truck comes from, along the rectangle's axis) stands in front of
     the registered face -- the face being ``depth_m``/2 behind the pallet centre ``centre_pose`` (x, y, yaw) along its
@@ -416,7 +447,7 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
             "warnings": [] if fits else ["d7_budget"]}
 
 
-__all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
+__all__ = ["APPROACH_GAP_M", "approach_rect", "lens_to_face_m", "nearer_m", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
            "TRACKER_YAW_RAD", "c_budget", "fit_check", "physical_reach_m", "inside", "relative_pose", "transition_check", "region_front_offset_m", "compose", "drift_term", "far_corner_m", "grow", "level_top", "pose_error",
            "pose_rect",
            "raster_margin_m", "recognition_term"]
