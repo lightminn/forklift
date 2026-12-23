@@ -143,9 +143,11 @@ and the full play either way at the sent and read motor angles, wider than the t
 an insert could be refused for a turn the wheels cannot make. Both now ask the table's band (`LinkPlay.curvature_band`, that is
 `wheel_curvature_band`: both sides of the play, 15 % and 1 deg) over the same motor angles widened by the axis' response alone;
 B's over the motor's whole range and where it was read. Without a trusted angle: the whole map, as before. The truck's own way
-was inside B's old reach all along (at 0.06 m/s 2.95 cm against 3.22, now 3.77; the same share up to 0.15 m/s), because the
-reach is `s (1 + r kappa)` in every direction. The approach, the transport and the return ask the permit, which takes
-the band since 2b.
+was inside B's old reach all along (at 0.06 m/s with the truck's stopping values 6.1 cm at most against 15.6, now 18.3; without
+the 5 cm margin still 1.64 s against 1.79 s for a travel s), because the reach is `s (1 + r kappa)` in every direction. The approach, the transport and the
+return ask the permit, which takes the band since 2b, over `steer_reach` without the 0.02 rad: that is 6 mm at the stop arc's
+end, and the truck's motor went at most 0.62 deg outside the known angles while rolling (docs/validation/2026-12-22-steer-short,
+`past_known.py`), inside the permit's 5 cm. The goto's permit is asked the same way.
 
 **6. The held straight**, off by default.
 

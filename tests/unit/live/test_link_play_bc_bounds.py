@@ -12,6 +12,7 @@ from test_real_loop_b_mission import ended as b_ended
 from test_real_loop_c_mission import c_open, c_rig, c_submitted  # noqa: F401
 from test_real_loop_c_mission import ended as c_ended
 
+from forklift_core.live.output_book import Frame
 from forklift_core.live.real_loop import STEER_RESPONSE_NOMINAL_RAD
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.planning import b_approach as ba
@@ -107,6 +108,25 @@ def test_cs_envelope_takes_the_tables_turn_over_the_sent_motor_angles(play):
         assert env["kappa_basis"] == "steer_bound"
         assert env["kappa_inv_m"] == pytest.approx(_strongest(play, min(qs) - m, max(qs) + m)), (q, sent, others)
         assert env["yaw_rad"] == pytest.approx(env["kappa_inv_m"] * env["travel_m"])
+
+
+def _frame(loop, seq, angle):
+    st = loop.host._state  # noqa: SLF001
+    return Frame(seq, st.boot_id, st.arm_gen, int(loop.clock()) + 10**9, 0.05, 0.0, (angle,), 0.0, True, "drive")
+
+
+@pytest.mark.parametrize("where", ["this piece", "confirmed"])
+def test_cs_envelope_takes_the_angle_a_frame_carries_with_the_push(play, where):
+    """``_steer_of`` keeps the slewed angle; what is added for a motor that stops short is in the frame alone (Codex)."""
+    loop, m = b_rig().loop, STEER_RESPONSE_NOMINAL_RAD
+    q, slewed, pushed = -0.10, -0.12, -0.16
+    _at(loop, q)
+    loop._steer_of[7] = (slewed,)  # noqa: SLF001
+    piece = _frame(loop, 7, pushed if where == "this piece" else slewed)
+    loop.book.frames, loop.book.confirmed = [piece], _frame(loop, 6, pushed) if where == "confirmed" else None
+    env = loop._c_envelope(piece)  # noqa: SLF001
+    assert env["steer_span_rad"] == pytest.approx([pushed - m, q + m])
+    assert env["kappa_inv_m"] == pytest.approx(_strongest(play, pushed - m, q + m))
 
 
 def test_cs_envelope_covers_both_sides_of_the_play_whatever_the_estimate(play):
