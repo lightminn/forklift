@@ -1,6 +1,7 @@
 """The model board's uneven STATEs do not end a goto drive after one was skipped; two in a row still do
 (tests/integration/model_board.py)."""
 
+import os
 import sys
 from dataclasses import replace
 
@@ -54,6 +55,25 @@ def test_one_skipped_state_of_the_model_board_does_not_end_the_drive(near, far):
 def test_two_skipped_in_a_row_still_end_it(params):
     rec = cycle_after(driving(params), (30_000,))
     assert (rec["stop"], rec["mode"]) == ("speed_invalid", "STOPPED")
+
+
+def test_the_mock_days_bridge_takes_it_in_its_own_process(tmp_path):
+    """logins.py runs the CLI as __main__: what the script then loads is the model's (Codex r1 P2)."""
+    import subprocess
+
+    world = tmp_path / "day" / "world"
+    world.mkdir(parents=True)
+    (world / "bench.json").write_text("{}")
+    script = tmp_path / "bridge.py"
+    script.write_text("from pathlib import Path\nfrom forklift_core.live import real_teleop as rt\n"
+                      "from forklift_core.plant.real_vehicle import load_real_vehicle\n"
+                      f"C = Path({str(REPO / 'config/real')!r})\n"
+                      "print(rt.load_bridge_params(C / 'teleop_bridge.yaml', load_real_vehicle(C / 'vehicle.yaml')).dt_min_s)\n")
+    r = subprocess.run([sys.executable, str(REPO / "tests/integration/mock_day/logins.py"), str(script), "--device",
+                        "/dev/pts/0", "--bench", "b.json"], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "PYTHONPATH": str(REPO / "src"), "MOCK_DAY_BENCH": str(world / "bench.json")})
+    assert r.returncode == 0 and r.stdout.split()[-1] == "0.008", (r.stdout, r.stderr)
+    assert "dt_min_s" in (world / "waived.jsonl").read_text()
 
 
 def test_the_trucks_own_interval_is_as_it_was():
