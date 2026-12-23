@@ -2061,9 +2061,10 @@ class TeleopBridge:
             return True
         if self.phase == READY:
             # the board's own end for want of commands and nothing besides (user 2026-12-24: it goes on when the
-            # commands come through again). The board stops at once as before; an ARM waits for its DISARMED
-            return st.mode in (Mode.STOPPING, Mode.DISARMED) and bool(st.fault_flags & FaultFlag.COMMAND_TIMEOUT) \
-                and not self._stop_bits(st, self._armed_faults)
+            # commands come through again). The board stops at once as before; an ARM waits for its DISARMED. A board
+            # still ARMED: the host let go over a gap in the STATEs that ended within this cycle (Codex)
+            return not self._stop_bits(st, self._armed_faults) and (st.mode == Mode.ARMED or (
+                st.mode in (Mode.STOPPING, Mode.DISARMED) and bool(st.fault_flags & FaultFlag.COMMAND_TIMEOUT)))
         if self.phase != ARMING:
             return False
         fault = st.mode in (Mode.FAULT, Mode.ESTOP) and (st.mode == Mode.ESTOP or bool(st.fault_flags & STOP_FAULTS))

@@ -892,10 +892,16 @@ def test_the_board_unheard_on_the_way_twice_and_the_truck_goes_on_to_the_goal(ru
             "stops": [x["stop"] for x in recs if x.get("stop")]}
     print(json.dumps(told, default=str))
     assert all("end" in c for c in cuts) and not told["stops"], told
-    assert len(told["resumed"]) >= 2 and "mcu_stopping" in [p[1] for p in told["pauses"]], told
-    for c in cuts:  # it stood while it was not heard
-        q0, q1 = a["truth_at"](c["from"] + 0.5)[:2], a["truth_at"](c["end"])[:2]
-        assert math.dist(q0, q1) <= 0.05, (c, q0, q1)
+    assert "mcu_stopping" in [p[1] for p in told["pauses"]], told
+    for c, until in zip(cuts, (cuts[1]["from"], math.inf), strict=True):  # each: stood for, armed again, then on its way
+        paused = next(x["now_ns"] / 1e9 for x in recs if x.get("pause") and x["now_ns"] / 1e9 >= c["from"])
+        again = next(x["now_ns"] / 1e9 for x in recs if x.get("resumed") and x["now_ns"] / 1e9 > paused)
+        assert c["from"] <= paused < c["end"] and c["end"] - 0.1 <= again < min(until, c["end"] + 15.0), (c, paused, again, told)
+        # the board's own deadline (0.15 s) and the wheels' run-out, then nothing until it is armed again
+        stood = [q[:2] for t, q in a["truth_path"] if paused + 0.4 <= t <= again]
+        assert len(stood) > 3 and max(math.dist(stood[0], q) for q in stood) <= 0.01, (c, stood[0], len(stood))
+        went = [t for t, q in a["truth_path"] if again < t < until and math.dist(stood[-1], q[:2]) > 0.02]
+        assert went, (c, again)
     assert told["ended"] and told["ended"]["end"] == "arrived", told
     snap = a["page"]["snap"]["pose"]
     assert math.hypot(a["truth"][0] - snap[0], a["truth"][1] - snap[1]) <= 0.15, told
