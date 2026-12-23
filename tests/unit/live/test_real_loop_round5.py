@@ -65,7 +65,7 @@ def test_an_evidence_read_slower_than_its_bound_refuses_the_write():
     r.tick()
     r.tick_cost_ns = 0
     assert not [m for _, kind, _, m in r.transport.sent[k:] if kind == "DRIVE" and m.left_wheel_rad_s]
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert r.permit.state == ra.REARMING  # it stands and arms anew (the user, 2026-12-24)
 
 
 def test_the_wait_target_holds_through_repeated_first_byte_refusals():
