@@ -905,9 +905,9 @@ OUT_LIFE_NS = mono_ceil_ns(BOARD_LIFE_MS)
 OUT_LIFE_REAL_S = BOARD_LIFE_MS / 1e3 / (1.0 - RATE_RHO_MAX)  # the most real time the board acts on one DRIVE
 STOPPING_WAIT_NS = 1_000_000_000  # an MCU-originated STOPPING runs out before the DISARM, for at most this
 IDLE, ARMING, READY, DISARMING, HELD = "idle", "arming", "ready", "disarming", "held"
-LOOP_SLOW_GAP_S = 0.040  # D5 3.12 (provisional, lead 2026-11-15): a cycle gap over this counts as slow ...
+LOOP_SLOW_GAP_S = 0.080  # (user 2026-12-23: 41 ms ended a survey; the board stops by itself when the commands stop) D5 3.12 (provisional, lead 2026-11-15): a cycle gap over this counts as slow ...
 LOOP_SLOW_WINDOW_S = 1.0  # ... and this many of them within this window
-LOOP_SLOW_COUNT = 3  # ... stop the armed truck (loop_slow, not a link loss)
+LOOP_SLOW_COUNT = 5  # ... stop the armed truck (loop_slow, not a link loss)
 SLEW_DT_MAX_S = 0.1  # the steering slew's step never takes more than this of a long gap
 RECORDS_TAIL = 64
 
