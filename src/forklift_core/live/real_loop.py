@@ -71,6 +71,7 @@ SILENCE_NS = 200_000_000
 TICK_S = 0.02
 ROLL_OUT_S = 0.067
 COUNTS_STILL_M = 0.0003
+DUTY_FALL_S2_PER_M = 0.09  # and what the board's falling duty (#1136, 5.0/s) adds, times the speed squared: over every row of its table
 WRITE_MARGIN_S = SLOW_TICK_S + EVIDENCE_READ_MAX_S  # 5d (7.1 6): the latest write of a tick's DRIVE (core.WRITE_MARGIN_S)
 # 6a (docs/design/2026-11-20-real-hil-6a.md 2): the last clock read is this much before the bound it is held to (the
 # read-to-write latency, measured on the board day); a position-holding frame's sample at most this old, at the frame's
@@ -8649,8 +8650,8 @@ class RealLoop:
         person asks to go on, on a pose of a scan after it."""
         gap_s, moved = self.odometry.carried
         c = self.host.cfg
-        limit = self.max_speed_mps * self.params.turn_factor * (
-            c.state_max_age_s + TICK_S + c.cap_ms / 1000 + ROLL_OUT_S) + COUNTS_STILL_M
+        v = self.max_speed_mps * self.params.turn_factor
+        limit = v * (c.state_max_age_s + TICK_S + c.cap_ms / 1000 + ROLL_OUT_S) + DUTY_FALL_S2_PER_M * v * v + COUNTS_STILL_M
         self.samples.clear()  # no speed and no stand across it
         self.samples.append(sample)
         self._end_still()

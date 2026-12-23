@@ -61,7 +61,7 @@ def test_the_counts_of_the_silence_are_in_the_pose():
 
 @pytest.mark.parametrize("s", [0.32, 5.0])
 def test_a_truck_moved_meanwhile_waits_for_a_person(s):
-    r = at("transport")
+    r = at("approach")
     silent(r, s, counts=PUSHED)
     r.tick(2)
     row = told(r, "silence_carried")[-1]
@@ -72,7 +72,7 @@ def test_a_truck_moved_meanwhile_waits_for_a_person(s):
 
 
 def test_a_press_before_it_was_known_is_not_for_it():
-    r = at("transport")
+    r = at("approach")
     r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
     r.tick(2)
     old = kept(r)["id"]
@@ -111,3 +111,11 @@ def test_before_the_arm_a_moved_truck_is_a_break_as_before():
     silent(r, 0.4, counts=PUSHED)
     r.tick(3)
     assert r.loop.odom_gen == gen + 1 and kept(r) is None
+
+
+def test_moved_past_what_the_slam_hold_has_left_is_the_hold_s_own_end():
+    """Loaded, the rig's SLAM holds its correction and has 65 mm of dead reckoning left: the push counts as such."""
+    r = at("transport")
+    silent(r, 0.32, counts=PUSHED)
+    r.tick(3)
+    assert "while holding" in str(r.permit.reason) and not rearms(r)
