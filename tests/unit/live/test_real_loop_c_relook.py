@@ -471,6 +471,20 @@ def test_a_move_asked_while_the_map_is_late_is_asked_again_for_a_while(monkeypat
     monkeypatch.setattr(ra, "auto_ready_refusal", late)
     end = relook_through(r, [False, True], limit=5000)
     assert first and end["state"] == state, end
+    assert len([e for e in asked(r) if e["state"] == "submitted"]) == 1  # one move, however often it was asked
     if state == "person":
         assert end["why"] == "submit:not_ready:wait:layer_overdue" and end["moves"] == 0
         assert first[-1] - first[0] > 29e9
+
+
+def test_a_move_is_not_asked_again_past_its_time():
+    """Codex PR late-tick round 1: the time was judged as the refusal came back, not as the move was asked again."""
+    r = b_done()
+
+    def on_tick(r_, rl):
+        if rl is not None and rl.get("state") == "waiting":
+            rl.setdefault("asked_ns", int(r_.loop.clock()) - int(31e9))
+
+    end = relook_through(r, [False, True], on_tick=on_tick)
+    assert end["state"] == "person" and end["why"] == "submit:not_ready:wait" and end["moves"] == 0, end
+    assert not [e for e in asked(r) if e["state"] == "submitted"]
