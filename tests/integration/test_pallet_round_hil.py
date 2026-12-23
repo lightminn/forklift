@@ -213,10 +213,11 @@ def test_a_pallet_it_stands_before_already_is_not_driven_to(run, tmp_path, name)
 
 # what is to be driven first on the truck, from other places and with other noise: (round, its goal moved by m, m, deg, seed).
 # The tips stand 2.0 to 4.2 m before the face at the start. ("0-4m" stood 0.3 m farther on until 2026-12-23: the loaded truck's
-# front 11 cm from the zone's edge, where 10 are asked, and believed 2 cm on it had no way from where it stood)
+# front 11 cm from the zone's edge, where 10 are asked, and believed 2 cm on it had no way from where it stood; "stall-c" too, seen
+# on 2026-12-24 when its raise no longer ended the round)
 AGAIN = {"0-2m": ("0-near", (0.0, -0.4, 3.0), 11), "0-3m": ("0", (-1.0, 0.3, -4.0), 12), "0-4m": ("0", (-0.2, 0.2, 2.0), 13),
          "30-a": ("30-right", (-0.3, 0.2, 3.0), 21), "30-b": ("30-right", (0.1, 0.1, -3.0), 22), "30-c": ("30-left", (-0.2, 0.2, -2.0), 23),
-         "stall-a": ("0-stall", (-0.9, 0.2, 3.0), 31), "stall-b": ("0-stall", (-0.4, -0.2, -3.0), 32), "stall-c": ("0-stall", (0.1, 0.3, 2.0), 33)}
+         "stall-a": ("0-stall", (-0.9, 0.2, 3.0), 31), "stall-b": ("0-stall", (-0.4, -0.2, -3.0), 32), "stall-c": ("0-stall", (-0.2, 0.3, 2.0), 33)}
 
 
 @pytest.mark.slow
