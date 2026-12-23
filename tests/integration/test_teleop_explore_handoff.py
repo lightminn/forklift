@@ -329,6 +329,13 @@ def test_the_explorer_silent_and_the_board_unheard_on_the_way_and_the_survey_goe
             "warnings": Counter(w["warning"] for w in rep["warnings"]), "position": rep.get("position"),
             "stops": [x["stop"] for x in recs if x.get("stop")]}
     print(json.dumps(line, default=str))
+    for i, x in enumerate(recs):  # what led to a stop
+        if x.get("stop"):
+            keep = ("mode", "armed", "arm_gen", "stop", "pause", "policy", "speed_invalid", "mcu_stopping", "disarm", "dt_ms",
+                    "phase", "st", "drive", "sent", "resumed")
+            for y in recs[max(0, i - 25):i + 2]:
+                print("BEFORE", json.dumps({k: y.get(k) for k in keep if y.get(k) is not None}, default=str)[:400])
+            break
     assert len(told) == len(troubles) and all("end" in x for x in told) and not line["stops"], line
     for x in told:  # each: the truck stood soon after it began and until it was over, then drove, nobody pressing
         after = [(t, q[:2]) for t, q in path if t >= x["from"]]

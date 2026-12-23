@@ -745,7 +745,7 @@ class DrivenByHand(HandoffVehicle):
 
     def _publish(self):
         super()._publish()
-        if 3.0 <= self.clock.t < 7.0:
+        if 3.5 <= self.clock.t < 7.0:
             self.state["rear_axle_speed_mps"] = 0.2
 
 
@@ -1131,15 +1131,14 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     calls, refs = [], []
 
     def look(self, believed, scans, driven, **kw):
-        n_before, at_before = len(self.reference), self.driven_at_accept
+        before = len(self.reference), self.driven_at_accept
         out = look_(self, believed, scans, driven, **kw)
         calls.append(out.status)
-        if vehicle[0].holder == "explorer" and not refs:  # the first look of the handover, the lease the explorer's
-            refs.append((len(self.reference), self.driven_at_accept))
-        elif refs and len(refs) == 1:
-            refs.append((n_before, at_before))
-            vehicle[0].restarts += 1
-            vehicle[0]._publish()
+        if vehicle[0].holder == "explorer":  # the looks under the explorer's lease: the second is the one spoiled
+            refs.append(before)
+            if len(refs) == 2:
+                vehicle[0].restarts += 1
+                vehicle[0]._publish()
         return out
 
     vehicle = []
@@ -1155,9 +1154,11 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     room, v = _handoff(monkeypatch, script, explore_pose="match")
     rep = v.report["explore"]
     assert rep["match_discarded"] == 1 and rep["end"] in ("complete", "partial"), rep["end"]
-    assert not rep["looks"][0]["match"] and rep["looks"][1]["match"]["status"] == "accepted"
+    matched = [bool(look["match"]) for look in rep["looks"]]
+    k = matched.index(False)
+    assert matched.count(False) == 1 and rep["looks"][k + 1]["match"]["status"] == "accepted"  # it looked again
     # the dropped answer left the matcher as it was (Codex PR-4c r2 P2-1): its points are not in the reference
-    assert refs[0] == refs[1]
+    assert refs[1] == refs[2]
 
 
 def test_a_start_t_reference_m3_never_meets_gives_the_truck_back_at_m3(monkeypatch):

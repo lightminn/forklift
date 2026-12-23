@@ -63,7 +63,7 @@ def test_every_end_the_explorer_can_have_has_its_words_on_the_card():
     ends |= {w for line in body.splitlines() if "return None, None, " in line or 'return "closed" if' in line
              for w in re.findall(r'"([a-z_]+)"', line)}
     ends |= set(re.findall(r'return "(survey_[a-z_]+)"', body))
-    legs = re.search(r'leg_end in \(([^)]*)\):\n\s+end = f"drive:', body)
+    legs = re.search(r'leg_end in \(([^)]*)\)\):\n\s+end = f"drive:', body)
     ends |= set(re.findall(r'"([a-z_]+)"', legs[1]))
     explore = (ROOT / "src" / "forklift_core" / "survey" / "explore.py").read_text(encoding="utf-8")
     ends |= set(re.findall(r'self\.end = "([a-z_]+)"', explore)) | set(re.findall(r'self\.result = "return", "([a-z_]+)"', explore))
