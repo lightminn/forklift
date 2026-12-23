@@ -313,7 +313,9 @@ typedef struct {
 #if defined(FW_CORE_BENCH)
     bool bench_build;
 #endif
-    float wheel_duty_slew_per_s; /* wheel duty change limit while the outputs are on */
+    float wheel_duty_slew_per_s; /* how fast a wheel's duty may grow while the outputs are on */
+    float wheel_duty_fall_per_s; /* how fast an open-loop wheel's duty may fall (user 2026-12-24): cut at once, the motor's
+                                    back-EMF brakes at up to 25 A and the overcurrent latched on letting go at full duty */
     /* Encoder fault detection (plan 3.3); board values wait for S3/S4 measurements. */
     uint32_t enc_gap_max_us;          /* longest gap between two wheel reads */
     float enc_phys_max_rad_s;         /* physical wheel maximum (not the command limit) */

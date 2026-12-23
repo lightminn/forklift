@@ -521,6 +521,11 @@ def push_seen(rows, out, spans, push, axis_name):
 
 
 # --- the stop injections (6) -----------------------------------------------------------------------------------------
+def kept(status) -> bool:
+    """Disarmed with its mission until a person asks to go on (2026-12-24): where a latch used to end it."""
+    return (status.get("operator_wait") or {"left_s": 0.0})["left_s"] is None
+
+
 def _injected(model, tmp_path, name, ms=2000, model_args=(), extra=(), until="LATCHED", wait_s=60, settle_s=0.5,
               own_end_s=None):
     """``own_end_s``: the run is expected to end by itself -- waited for that long without a signal (a SIGTERM after
@@ -531,7 +536,7 @@ def _injected(model, tmp_path, name, ms=2000, model_args=(), extra=(), until="LA
         start_s10(c, answer=False)
         c.wait(lambda s: s["permit"]["state"] == "DRIVING", 90)  # moving: the injection counts from here
         try:
-            c.wait(lambda s: s["permit"]["state"] == until, wait_s)
+            c.wait(lambda s: s["permit"]["state"] == until or until == "LATCHED" and kept(s), wait_s)
         except AssertionError:
             if until == "LATCHED":
                 raise
@@ -650,7 +655,7 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
     late = [r for r in acc if r["kind"] == "DRIVE" and r["seq"] in normal and r["verdict"] == "accepted"
             and r["mono_ns"] > f_ns + 1_000_000]
     assert not late, late[:1]  # the model took no normal DRIVE after F
-    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched") and p["ns"] >= cut_ns
+    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched", "let_go") and p["ns"] >= cut_ns
              and p["reason"] != "signal"]
     assert latch and ("measurement_stale" in str(latch[0]["reason"])
                       or "authorization_revoked" in str(latch[0]["reason"])), latch[:1]
@@ -700,7 +705,7 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
                 assert w["written_ns"] <= f_ns + 1_000_000, (w, f_ns)
         elif q["purpose"] in ("hold", "stop") and w is not None:
             assert w["written_ns"] <= q["decided_ns"] + W_NS, (q, w)
-    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched") and p["ns"] >= inj["ns"]
+    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched", "let_go") and p["ns"] >= inj["ns"]
              and p["reason"] != "signal"]
     assert latch, events(rows, "permit")[-5:]
     if name == "scan":
