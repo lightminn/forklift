@@ -5,7 +5,10 @@ import asyncio
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1443,3 +1446,37 @@ def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):
 def test_a_way_in_that_stood_is_left_and_looked_at_anew(go, goal, tip):
     assert go.loop.went_in("stood", (-(tip + go.shape.axle_tip), 0.0, 0.0), goal) == ("back",) and go.loop.outs == 1
     assert go.loop.backed(True) == ("look",)
+
+
+def test_a_round_s_stages_are_one_page_to_the_console(tmp_path):
+    """A stage begun again goes on with the goal the one before left waiting: the console knows its watcher by this name."""
+    code = "import sys; sys.path.insert(0, 'tools/hwday'); import drive_run, steer_lift_run as s, os; print(s.ME, os.getpid())"
+    env = {**os.environ, "HWDAY_ME": "hwday-round-7"}
+    got = [subprocess.run([sys.executable, "-c", code], cwd=REPO, env=e, capture_output=True, text=True, check=True).stdout.split() for e in (env, env, os.environ)]
+    assert got[0][0] == got[1][0] == "hwday-round-7" and got[2][0] == f"hwday-drive-{got[2][1]}"
+
+
+def test_a_way_shut_near_the_pallet_is_no_arrival(tmp_path, no_wait):
+    c = Console()
+    c.ends, c.at = [("failed", "way_blocked")], [4.0, 1.0 - 1.4 - 0.33, math.pi / 2]
+    assert there(tmp_path, c).start is not None
+    assert len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+def test_somebody_else_s_goal_is_not_cancelled(tmp_path):
+    def then(c):
+        c.state["goto"]["goal"] = {"goal_id": "page-1", "waiting": None}
+
+    c = Driving(then)
+    with pytest.raises(pg.End, match="다른 곳"):
+        there(tmp_path, c)
+    assert not [k for k, _ in c.asked if k == "stop"]
+
+
+def test_the_wait_before_the_next_try_ends_when_somebody_takes_the_lease():
+    """Given back, the drive goes on at once; run out by itself, the console keeps it for its holder and refuses this program."""
+    c = Console()
+    c.state["lease"] = {"holder": "page"}
+    t0 = time.monotonic()
+    asyncio.run(pg.rest(c, 20.0))
+    assert 0.9 < time.monotonic() - t0 < 3.0

@@ -442,24 +442,35 @@ def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, m
 
 
 class InTheWay:
-    """Something right across the way, from the truck's first 0.15 m on, for ``for_s``: the whole width of the room."""
+    """Something right across the way, from the truck's first 0.15 m on: the whole width of the room. Gone 5 s after the run (its
+    record in ``logs``) first waited to try again; ``for_s`` at most."""
 
-    def __init__(self, for_s):
-        self.for_s, self.came, self.gone, self.box = for_s, None, None, (2.6, 2.8, -4.0, 4.0)
+    def __init__(self, logs, for_s=300.0):
+        self.logs, self.for_s, self.came, self.gone, self.box = logs, for_s, None, None, (2.6, 2.8, -4.0, 4.0)
+        self.looked = 0.0
+
+    def waited(self):
+        if time.monotonic() - self.looked < 1.0:
+            return
+        self.looked = time.monotonic()
+        if any('"goto_again"' in p.read_text() for p in self.logs.glob("*_pallet_go_*.jsonl")):
+            self.for_s = min(self.for_s, time.monotonic() - self.came + 5.0)
 
     def __call__(self, cam):
         if self.came is None and cam.truth.now()[0] > 0.15:
             hil.BLOCKS.append(self.box)
             self.came = time.monotonic()
-        elif self.came is not None and self.gone is None and time.monotonic() - self.came > self.for_s:
-            hil.BLOCKS.remove(self.box)
-            self.gone = time.monotonic()
+        elif self.came is not None and self.gone is None:
+            self.waited()
+            if time.monotonic() - self.came > self.for_s:
+                hil.BLOCKS.remove(self.box)
+                self.gone = time.monotonic()
 
 
 @pytest.mark.slow
 def test_a_way_shut_for_a_while_is_waited_for(run, tmp_path):  # noqa: F811
-    """No way on for 45 s: the truck stands, asks again by itself, touches nothing and ends in the pallet as ever."""
-    shut = InTheWay(45.0)
+    """No way on until the drive over the map gave up once: the truck stands, asks again by itself, touches nothing and ends in the pallet as ever."""
+    shut = InTheWay(tmp_path / "logs")
     a, cam, job = go(run, tmp_path, until="in", late=shut)
     again = [e for e in job.rows() if e["e"] == "goto_again"]
     stood = [p for t, p in a["truth_path"] if shut.gone - 20.0 < t < shut.gone]

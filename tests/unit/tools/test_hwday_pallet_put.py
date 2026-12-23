@@ -642,3 +642,31 @@ def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
         asyncio.run(pp.ready(c, a))
     a.kind = "out"  # no lowering in it
     asyncio.run(pp.ready(c, a))
+
+
+def test_no_answer_on_the_way_home_is_asked_again_not_backed_for(tmp_path, monkeypatch):
+    """That the planner did not say is no way that is not there: nothing moves for it."""
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    a = home(tmp_path, c)
+    assert a.back_m == 0.0 and len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+def test_no_answer_to_a_loaded_goal_is_asked_again(monkeypatch):
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    assert there(c).placed == pytest.approx(AT, abs=0.002) and len([1 for k, _ in c.asked if k == "goto_set"]) == 2

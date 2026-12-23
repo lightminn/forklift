@@ -728,3 +728,38 @@ def _scene_of(z16, f, s):
     m = s["mount"]
     return SceneInput(np.zeros((*d.shape, 3), np.uint8), d, PinholeIntrinsics(d.shape[1], d.shape[0], *f.k, "camera_optical_frame"),
                       RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+
+
+def test_a_camera_that_does_not_open_keeps_no_lock_from_this_program(monkeypatch):
+    """The device's lock is an open file of this process: left held, every later opening here would find the camera busy."""
+    from forklift_core.sensors import device_lock
+    from tools import capture_d435i_noise as cap
+
+    pc, held = _load("pallet_cam"), []
+
+    class Lock:
+        def __init__(self, serial):
+            pass
+
+        def acquire(self):
+            assert not held
+            held.append(self)
+            return self
+
+        def release(self):
+            held.remove(self)
+
+    def streaming(*a):
+        raise RuntimeError("options")
+        yield
+
+    rs = SimpleNamespace(pipeline=lambda: SimpleNamespace(stop=lambda: None), stream=SimpleNamespace(depth=0, color=1), format=SimpleNamespace(z16=0, rgb8=1),
+                         config=lambda: SimpleNamespace(enable_device=lambda s: None, enable_stream=lambda *a: None))
+    monkeypatch.setattr(device_lock, "DeviceLock", Lock)
+    monkeypatch.setattr(cap, "_choose_serial", lambda rs, want: "s")
+    monkeypatch.setattr(cap, "_streaming", streaming)
+    monkeypatch.setattr(pc.time, "sleep", lambda s: None)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="options"):
+            pc.stream(SimpleNamespace(), rs)
+    assert not held

@@ -87,7 +87,7 @@ async def goto(c, a):
     async def loaded(kind, **f):
         nonlocal spot
         if kind == "lease_release":
-            spot = c.state["goto"]["snap"].get("pose") or spot  # the console forgets it as the goal ends
+            spot = (c.state["goto"].get("snap") or {}).get("pose") or spot  # the console forgets it as the goal ends
         if kind == "goto_set":
             if f.get("confirm"):
                 raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
