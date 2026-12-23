@@ -305,6 +305,66 @@ def test_a_goto_cut_by_a_look_stop_plans_on_to_the_same_goal_first():
     assert ex.resume is None and ex.pending["kind"] == "goto"
 
 
+def test_a_longer_way_than_the_rest_of_the_cut_leg_is_not_taken(monkeypatch):
+    """Demonstration mock 2026-12-23: after every look the plan to the same goal turned back, 3.3 m left and 8.7 m
+    planned, and the truck went to and fro over 1 m for 7 minutes. The rest is driven on, unless the map shut it."""
+    from dataclasses import replace
+
+    def cut_after_1m(times=2.7):  # 8.7 m for the 3.3 left
+        ex = _seen_explorer()
+        d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(d.plan.poses[:, :2], axis=0).T))]
+        i = int(np.searchsorted(s, 1.0))
+        assert d.kind == "goto" and s[-1] > 1.5
+        ex.report("look", float(s[i]))
+        real, left = ex._plan, float(s[-1] - s[i])
+        monkeypatch.setattr(ex, "_plan", lambda *a, **k: replace(real(*a, **k), length_m=times * left))
+        return ex, d.plan, i, left
+
+    ex, plan, i, left = cut_after_1m()
+    again = ex.decide(tuple(plan.poses[i] + [0.03, 0.02, 0.01]), 1.0, 2.0)
+    assert again.kind == "goto" and np.array_equal(again.plan.poses, plan.poses[i:])
+    assert again.plan.length_m == pytest.approx(left) and len(again.plan.directions) == len(again.plan.poses)
+    assert again.plan.directions[0] == plan.directions[i + 1] and [e["event"] for e in ex.events][-2:] == ["rest_kept", "resume"]
+    # and the rest of the rest, at the next look
+    ex.report("look", 0.2)
+    assert ex.cut.length_m == pytest.approx(left - 0.2, abs=0.06)
+    # a way a little longer is what the look showed: taken
+    ex, plan, i, left = cut_after_1m(1.3)
+    assert ex.decide(tuple(plan.poses[i]), 1.0, 2.0).plan.length_m == pytest.approx(1.3 * left)
+    # the truck is not where the rest begins, or something stands on it: the new plan
+    for blocked in (False, True):
+        ex, plan, i, left = cut_after_1m()
+        rear = tuple(plan.poses[i] + ([0.0, 0.0, 0.0] if blocked else [0.0, 0.4, 0.0]))
+        if blocked:
+            monkeypatch.setattr("forklift_core.survey.explore.make_checker", _no_room(plan.poses[-1][:2]))
+        again = ex.decide(rear, 1.0, 2.0)
+        assert "rest_kept" not in [e["event"] for e in ex.events] and again.plan.length_m == pytest.approx(2.7 * left)
+
+
+def test_the_way_home_is_never_the_rest_of_a_leg_to_a_cluster():
+    """Codex P1: the time ran out at a look stop near the leg's end, the way home was longer than the rest of the leg,
+    and the truck drove to the cluster as its return."""
+    ex = _seen_explorer()
+    d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(d.plan.poses[:, :2], axis=0).T))]
+    i = int(np.searchsorted(s, s[-1] - 0.8))
+    ex.report("look", float(s[i]))
+    assert ex.cut is not None
+    home = ex.decide(tuple(d.plan.poses[i]), ex.cfg.time_budget_s + 1.0, float(s[i]))
+    assert home.kind == "return" and math.dist(home.plan.poses[-1][:2], ex.home[:2]) <= 0.15
+    # cut in its turn, the rest of the way home is its own
+    ex.report("look", 0.5)
+    assert ex.cut is not None and ex.cut_kind == "return"
+
+
+def _no_room(at):
+    """A checker that finds the poses about ``at`` taken."""
+    from types import SimpleNamespace
+
+    return lambda *a, **k: SimpleNamespace(free=lambda pose, margin: math.dist(pose[:2], at) > 0.3)
+
+
 def test_a_resumed_leg_past_the_path_budget_is_not_driven():
     # Codex PR-4c r2 P2-3: the resume takes the same length check as a candidate's leg
     ex = _seen_explorer()
