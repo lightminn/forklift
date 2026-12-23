@@ -575,7 +575,7 @@ def _runs(proc, looks):
         argv = (proc / "cmdline").read_bytes().split(b"\0")
     except OSError:
         return False
-    return any(x.endswith((b"/pallet_go.py", b"/pallet_put.py")) for x in argv[:3]) and str(looks).encode() in argv
+    return any(x.endswith((b"/pallet_go.py", b"/pallet_put.py")) for x in argv[:3]) and any(x.endswith(str(looks).encode()) for x in argv)
 
 
 @pytest.mark.slow
