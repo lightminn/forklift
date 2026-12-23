@@ -99,6 +99,7 @@ class Case:
     far_deg: float = 4.0
     far_read: float = 0.83  # a look at 1.3-1.75 m reads (5 of 6 windows)
     mid_read: float = 0.3  # and between 0.7 and 1.3 m
+    fast: float = pa.FAST_MPS  # m/s of the drive to line up
     read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
 
 
@@ -322,7 +323,7 @@ class Run:
 
     def follow(self, poses, dirs, kappas, speed, watch=False) -> str:
         p = self.truck
-        leg = pa.Follow(poses, dirs, kappas, self.k, p.motor_for, speed=speed, settle=self.c.settle)
+        leg = pa.Follow(poses, dirs, kappas, self.k, p.motor_for, speed=speed, accel=BRAKE, settle=self.c.settle, tip=SHAPE.tip)
         self.steer(p.motor_for(leg.first))
         t0 = self.t
         while self.t - t0 < 120.0 and not self.touched():
@@ -341,7 +342,7 @@ class Run:
     def align(self) -> str:
         """One planned drive to the stand, the straight before it as long as a plan is found for."""
         plan = pa.plan_to_stand(self.truck.believed, self.sure, self.bounds, gl.FOOTPRINT, self.k, SHAPE, straights=self.c.straights)
-        return plan if isinstance(plan, str) else self.follow(*plan, V)
+        return plan if isinstance(plan, str) else self.follow(*plan, self.c.fast)
 
     def go_in(self, tip_goal: float) -> str:
         """Straight on until the believed tips stand ``tip_goal`` before the face (negative: behind it)."""

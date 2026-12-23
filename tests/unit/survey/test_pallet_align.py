@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import pytest
 
 from forklift_core.planning.geometry import (
@@ -61,14 +62,14 @@ def test_a_sure_look_square_before_the_face_goes_in_by_the_near_stand():
     assert pa.Loop().went_in("wheels", at(-0.1), -S.insert) == ("end", "short:wheels")
 
 
-@pytest.mark.parametrize("p,sure", [(at(0.28), False), (at(0.45), True), (at(0.28, y=0.031), True), (at(0.13, y=0.026), True)])
+@pytest.mark.parametrize("p,sure", [(at(0.28), False), (at(0.45), True), (at(0.28, y=0.036), True), (at(0.13, y=0.034), True)])
 def test_a_rough_far_or_narrow_look_goes_to_the_stand_first(p, sure):
     assert pa.Loop().looked(True, p, sure) == ("drive",)
 
 
 def test_the_near_stand_asks_for_more_room_than_the_start():
-    assert pa.Loop().looked(True, at(0.28, y=0.028), True)[0] == "in"  # 17 mm
-    assert pa.Loop().looked(True, at(0.13, y=0.028), True)[0] == "drive"
+    assert pa.Loop().looked(True, at(0.28, y=0.034), True)[0] == "in"  # 11 mm
+    assert pa.Loop().looked(True, at(0.13, y=0.034), True)[0] == "drive"
 
 
 def test_not_read_goes_nearer_twice_and_then_to_the_person():
@@ -106,16 +107,16 @@ def test_a_place_only_assumed_is_never_driven_on_by():
 
 def test_drives_and_ways_in_left_are_counted():
     loop = pa.Loop()
-    assert [loop.looked(True, at(0.6), True)[0] for _ in range(6)] == ["drive"] * 5 + ["end"]
+    assert [loop.looked(True, at(0.6), True)[0] for _ in range(pa.ROUNDS + 1)] == ["drive"] * pa.ROUNDS + ["end"]
     loop = pa.Loop()
     ends = []
-    for _ in range(6):
+    for _ in range(pa.ROUNDS + 1):
         assert loop.went_in("closing", at(-0.1), -S.insert) == ("back",)
         ends.append(loop.backed(True))
-    assert ends == [("look",)] * 5 + [("end", "rounds")]
+    assert ends == [("look",)] * pa.ROUNDS + [("end", "rounds")]
     assert pa.Loop().backed(False) == ("end", "person") and pa.Loop().drove("short") == ("look",)
     loop = pa.Loop()
-    assert [loop.went_in("play", at(0.28), 0.13) for _ in range(6)] == [("look",)] * 5 + [("end", "play")]
+    assert [loop.went_in("play", at(0.28), 0.13) for _ in range(pa.ROUNDS + 1)] == [("look",)] * pa.ROUNDS + [("end", "play")]
     loop = pa.Loop()
     assert [loop.drove("no_path:timeout") for _ in range(3)] == [("shift", -0.3)] * 2 + [("end", "no_path:timeout")]
 
@@ -241,6 +242,44 @@ def test_the_gate_holds_again_once_the_steering_is_set():
     back = at(pa.NEAR_TIP_M + pa.NEAR_BAND_M + 0.002, y=near[1])  # rolled back out of the near stand's band by 2 mm
     assert loop.still_go(back, 0.13) and not loop.still_go(back, -0.275)
     assert loop.went_in("moved", near, -0.275) == ("look",) and loop.outs == 1
+
+
+def test_a_rough_look_goes_straight_on_to_where_it_is_read_surely():
+    """The truck of 2026-12-23: a drive on a rough read from 1.5 m ended 6-12 cm aside, and a second one followed in all four rounds."""
+    loop = pa.Loop(S)
+    far = at(1.16, y=-0.08, deg=5.0)
+    how, m = loop.looked(True, far, False)
+    assert how == "shift" and S.lens(far) - m == pytest.approx(pa.SURE_TO_M) and loop.drives == 0
+    assert loop.looked(True, at(0.60), False)[0] == "shift" and loop.looked(True, at(0.60), False) == ("drive",)  # twice at most
+    for p in (at(1.16, y=0.45), at(1.16, deg=20.0), at(0.39, y=0.06)):  # out of the lens's sight from there; near enough already
+        assert pa.Loop(S).looked(True, p, False) == ("drive",)
+    assert pa.Loop(S).looked(True, far, True) == ("drive",)
+    assert pa.Loop(S).looked(True, far, False, blocked=True) == ("drive",)  # a thing before the forks: planned, not straight at it
+
+
+def test_never_read_from_where_the_map_drive_ends_it_looks_from_farther_off_first():
+    """0.53 m aside with the lens 1.02 m off the pallet is out of the picture: nearer it only goes farther out."""
+    loop = pa.Loop(S)
+    p = at(1.023 - (S.axle_tip - S.axle_lens), y=0.53)
+    assert loop.looked(False, p, False) == ("look",) and loop.looked(False, p, False) == ("shift", -pa.BACK_M)
+
+
+def test_the_drive_to_line_up_is_faster_until_the_tips_are_near():
+    straight = np.column_stack((np.linspace(-3.0, -1.44, 40), np.zeros((40, 2))))
+    seen = {}
+    for way in (1, -1):
+        go = pa.Follow(straight[::way], np.full(40, way), np.zeros(40), 0.35, lambda k: 0.0, speed=pa.FAST_MPS, accel=0.10, tip=S.tip)
+        p, v, seen[way] = tuple(straight[::way][0]), 0.0, []
+        for _ in range(2000):
+            how, want, _ = go.step(p, v, 0.0, False, 0.05)
+            if how is not None:
+                break
+            v += max(-0.005, min(0.005, want - v))
+            p = (p[0] + v * 0.05, 0.0, 0.0)
+            seen[way].append((S.tip(p), abs(v)))
+        assert how == "arrived"
+        assert max(v for _, v in seen[way]) == pytest.approx(pa.FAST_MPS, abs=0.01)
+        assert max(v for t, v in seen[way] if t < pa.SLOW_TIP_M - 0.01) < pa.V_MPS + 0.01
 
 
 def test_the_path_is_followed_to_its_end():

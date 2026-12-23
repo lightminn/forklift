@@ -53,7 +53,8 @@ _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_thr
 # optional (2026-12-08 truck night, Codex P2): the teleop's own creep tolerance (absent: creep_threshold_rad) and the
 # AUTO command curvature cap (absent: the steering map's command range) -- the manual steering reaches the mechanism
 # ends while AUTO keeps the planner's and tracker's range
-_STEERING_CONTROL_OPTIONAL = ("teleop_creep_threshold_rad", "auto_curvature_inv_m")
+# teleop_curvature_rate_inv_m_s: how fast the teleop moves its curvature target (absent: TeleopLimits' 0.5)
+_STEERING_CONTROL_OPTIONAL = ("teleop_creep_threshold_rad", "auto_curvature_inv_m", "teleop_curvature_rate_inv_m_s")
 _PROV_KEYS = {"source", "measured", "until"}
 
 

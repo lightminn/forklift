@@ -348,7 +348,7 @@ def test_the_optional_steering_control_keys():
     c = real_vehicle_from_mapping(mapping(steering_control={**sc, "auto_curvature_inv_m": 0.2,
                                                             "teleop_creep_threshold_rad": 10.0}), CHASSIS)
     assert c.auto_command_curvature_range == pytest.approx((-0.2, 0.2))
-    for bad in ({"auto_curvature_inv_m": 0.0}, {"teleop_creep_threshold_rad": -1.0}, {"other": 1.0}):
+    for bad in ({"auto_curvature_inv_m": 0.0}, {"teleop_creep_threshold_rad": -1.0}, {"teleop_curvature_rate_inv_m_s": 0.0}, {"other": 1.0}):
         with pytest.raises(ValueError):
             real_vehicle_from_mapping(mapping(steering_control={**sc, **bad}), CHASSIS)
 

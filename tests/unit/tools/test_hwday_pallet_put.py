@@ -106,6 +106,84 @@ def test_a_place_not_reached_ends_it(c, why):
     assert why == "도착으로 끝나지" or "lease_release" not in [k for k, _ in c.asked]
 
 
+# ---------------------------------------------------------------- the way back to where the round began
+HOME = [0.0, 0.0, 0.0]
+
+
+def home(tmp_path, c, *, away=(-(1.29 + 0.45), 0.0, 0.0), counts=(5, 5), **f):
+    """``home`` asked for with the truck out of the pallet it put down, ``away`` before its face, at (3, 1, 90 deg) on the map."""
+    c.state["goto"]["localize"] = {"status": "accepted", "pose": [3.0, 1.0, math.pi / 2]}
+    c.counts = lambda: list(counts)
+    if away is not None:
+        (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "away": {"pose": list(away), "counts": [5, 5]}}))
+    a = SimpleNamespace(**{**dict(repo=str(REPO), setup=SETUP, looks=tmp_path, until="home", lift_cm=6.0, at=HOME, pallet=[3.1, 2.8, 90.0], kind="home"), **f})
+    asyncio.run(pp.go_home(c, a))
+    return a
+
+
+def test_home_goes_round_the_pallet_it_put_down_unloaded(tmp_path):
+    c = Console()
+    a = home(tmp_path, c)
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
+    f = c.asked[1][1]
+    assert f["goal"] == [0.0, 0.0] and f["yaw"] == 0.0 and "outline" not in f and "back_m" not in f
+    sh = pp.shape(a)
+    x, y, w, long, wide = f["avoid"][0]
+    assert (x, y, w) == pytest.approx((3.0, 1.0 + 1.74 + sh.depth / 2, math.pi / 2), abs=1e-6) and (long, wide) == (sh.depth, sh.width)
+    assert a.back_m == 0.0
+
+
+@pytest.mark.parametrize("f", [dict(counts=(900, 900)), dict(away=None)])
+def test_with_no_word_of_where_the_pallet_stands_its_drop_place_is_gone_round(tmp_path, f):
+    c = Console()
+    a = home(tmp_path, c, **f)
+    assert c.asked[1][1]["avoid"][0][:2] == pytest.approx([3.1, 2.8 + pp.shape(a).depth / 2])
+
+
+def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_most(tmp_path):
+    """The drive ends before anything moved: the lease is given back, this run backs, and pallet_round.py begins the stage again."""
+    for n in (1, 2, 3):
+        c = GoConsole(snap=None)
+        a = home(tmp_path, c, away=(-(1.29 + 0.45), 0.0, 0.0) if n == 1 else None)
+        assert a.back_m == pytest.approx(0.30) and [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
+        assert c.lease is None and c.first_gen == c.state["control_gen"] and pp.pg.noted(a)["backed"] == n
+    with pytest.raises(pp.End, match="0.90 m"):
+        home(tmp_path, GoConsole(snap=None), away=None)
+
+
+def test_backing_goes_straight_and_keeps_where_the_pallet_stands(rig):
+    (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": 1, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))
+    rig.a.kind, rig.a.until, rig.a.back_m = "home", "home", 0.3
+    rig.a.at, rig.watch = HOME, None
+    with pytest.raises(pp.d.Again):
+        rig.run()
+    m = pp.pg.noted(rig.a)
+    assert rig.did[0] == "straight" and rig.did[1][2] == -1 and m["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01) and m["backed"] == 1
+
+
+def test_the_way_out_keeps_where_the_pallet_was_left(rig):
+    rig.run()
+    m = pp.pg.noted(rig.a)
+    assert m["out"] and m["away"]["counts"] == [1000, 1000] and m["away"]["pose"][0] == pytest.approx(-(1.29 + pp.CLEAR_TIP_M), abs=0.02)
+
+
+def test_backing_for_a_way_home_is_begun_again_and_keeps_where_the_pallet_stands(rig, monkeypatch):
+    did = []
+
+    async def back_more(c, go, m):
+        did.append(m)
+
+    monkeypatch.setattr(pp, "back_more", back_more)
+    rig.a.kind = rig.a.until = "home"
+    rig.a.back_m, rig.a.at = 0.3, HOME
+    with pytest.raises(pp.d.Again):
+        rig.run()
+    assert did == [0.3]
+    rig.a.back_m = 0.0
+    rig.run()
+    assert did == [0.3]
+
+
 def test_forks_said_higher_than_the_lift_goes_end_it_before_it_drives():
     c = Console()
     with pytest.raises(pp.End, match="승강 끝"):
