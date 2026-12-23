@@ -87,7 +87,10 @@ def lifted_10cm(record):
     assert on == pytest.approx(t.floor_delay_s + 0.10 / t.up_mps, abs=0.15)
 
 
-@pytest.mark.parametrize("start, late", [((1.50, 0.12, 6.0), None), ((0.50, 0.0, 0.0), "0.4")], ids=["left", "raise-cut-once"])
+# late: when in a press of the raise the bridge itself ends it for a late state, for how long, and in how many presses
+@pytest.mark.parametrize("start, late", [((1.50, 0.12, 6.0), None), ((0.50, 0.0, 0.0), "up,0.4,0.06,1"), ((0.50, 0.0, 0.0), "up,0.02,0.06,6"),
+                                         ((0.50, 0.0, 0.0), "up,0.3,2.0,2"), ((0.50, 0.0, 0.0), "up,0.4,999,1")],
+                         ids=["left", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good"])
 def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late):  # noqa: F811
     from forklift_core.plant import steer_link as sl
 
@@ -100,7 +103,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     env = dict(os.environ, HUB_MCU_MODEL=str(mcu_model), HUB_RECORD=str(runs / "teleop.jsonl"),
                FORKLIFT_STATE_DIR=str(tmp_path / "state"), HUB_MODEL_ARGS=f"--steer-link {sl.load(use='loose').model_arg()}")
     if late is not None:
-        env["HUB_LATE_IN_RAISE"] = late  # the bridge itself ends the first press then: it goes on with the rest
+        env["HUB_LATE"] = late
 
     async def go():
         hub = ch.Hub({"teleop": CHILD}, device=str(tmp_path / "mcu"), child_port=free_port(), web_root=None,
@@ -137,9 +140,12 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
 
     code, text, cam = asyncio.run(asyncio.wait_for(go(), 280))
     print(text, cam.asked, cam.pose, cam.worst)
+    if late is not None and late.split(",")[2] == "999":
+        assert code == 1 and "승강 올림 을 누를 수 없음" in text, text  # waited for, and then the person's
+        return
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
     assert cam.deepest <= 0.30
     lifted_10cm(runs / "teleop.jsonl")
     assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1 and cam.asked[-1][0] < 0.52
-    assert late is None or "남은 시간을 이어 누릅니다" in text
+    assert late is None or text.count("남은 만큼 이어 누릅니다") >= int(late.split(",")[3]), text
