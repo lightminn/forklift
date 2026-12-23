@@ -438,3 +438,35 @@ def test_on_the_centre_window_ties_and_rivals_are_judged_centre_to_centre():
     reads = [_f(near, far)] * 3 + [_f(rival)] * 3
     got = bd.c_decide(reads, B_FACE, (0.15, 15.0), DEC, centre_depth_m=DEPTH)
     assert got.status == "c_result" and abs(got.face[0] - near.x) < 1e-9, got
+
+
+# --- the place apart from the openings (docs/plans/2026-12-23-c-near-read.md 4) -------------------------------------
+def _said(*reasons, x=0.80, blocked=False):
+    return bd.Entry(x, 0.0, 0.0, "unconfirmed" if reasons else "confirmed_shape", reasons, True, x, blocked=blocked)
+
+
+@pytest.mark.parametrize("why", ["b_openings_unverified", "opening_unobserved", "lane_unobserved", "opening_blocked"])
+def test_what_is_said_of_the_openings_does_not_unsettle_the_place(why):
+    reads = [_f(_said(why, blocked=why == "opening_blocked"))] * 6
+    was, got = bd.c_decide(reads, B_FACE, WIN, DEC), bd.c_decide(reads, B_FACE, WIN, DEC, openings_apart=True)
+    assert was.status == ("c_unresolved" if why == "opening_blocked" else "c_result")
+    assert was.status == "c_unresolved" or "c_unconfirmed" in was.flags
+    assert got.status == "c_result" and got.votes == 6 and got.confidence == "high" and "c_unconfirmed" not in got.flags
+    assert bd.mostly_blocked(got.blockage) is (why == "opening_blocked")
+    assert ("openings_unseen" in got.flags) is (why in ("opening_unobserved", "lane_unobserved"))
+
+
+def test_what_is_said_of_the_place_still_does():
+    for why in ("floor_mismatch", "c_too_far", "exterior_unobserved"):
+        got = bd.c_decide([_f(_said(why, "b_openings_unverified"))] * 6, B_FACE, WIN, DEC, openings_apart=True)
+        assert got.status == "c_result" and "c_unconfirmed" in got.flags and got.confidence == "low"
+    got = bd.c_decide([_f(_said("material_fill"))] * 6, B_FACE, WIN, DEC, openings_apart=True)
+    assert got.status == "c_unresolved" and got.non_pallet
+    three = [_f(_said("b_openings_unverified"))] * 3 + [_f()] * 3
+    assert "c_low_votes" in bd.c_decide(three, B_FACE, WIN, DEC, openings_apart=True).flags
+
+
+def test_openings_unseen_in_a_few_frames_are_no_warning():
+    reads = [_f(_said("opening_unobserved"))] * 2 + [_f(_said("b_openings_unverified"))] * 4
+    got = bd.c_decide(reads, B_FACE, WIN, DEC, openings_apart=True)
+    assert got.votes == 6 and "openings_unseen" not in got.flags
