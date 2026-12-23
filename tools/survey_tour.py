@@ -46,6 +46,7 @@ from forklift_core.planning.hybrid_astar import PlannerConfig  # noqa: E402
 
 CELL_M = 0.25
 HEADINGS = 16
+GOAL_TOLERANCE_M = 0.10  # a tour's last leg ends this near its goal
 AISLE_BAND_M = 1.5  # a 4 m aisle: 2 - half width 0.36 - clearance 0.10
 APPROACH_BAND_M = 1.0
 OBSERVATION_DISC_M = 1.0
@@ -623,6 +624,7 @@ class TourDriver:
       judged on the final graph's nodes).
     - ``lookahead_m``: how far along the path the tracker aims. The Isaac tours drive on 0.28; the real truck's loose
       steering link and the place corrected once a second (1-3 cm) ask for more (truck 2026-12-22).
+    - ``goal_tolerance_m``: how near the path's end the tracker stops; at the tours' 0.10 the truck stops that far short.
     """
 
     def __init__(self, poses, directions, curvatures, *, forward_mps=0.5, reverse_mps=0.25, kappa=0.36,
@@ -630,10 +632,10 @@ class TourDriver:
                  cusp_release_s=None, goal_slack_m=0.3, waypoints=None, max_replans=24, max_cross_track_m=0.5,
                  steer_tolerance=0.05,
                  steer_wait_s=20.0, steer_settle_rad=0.01, stop_wait_s=30.0, replan_stall_s=20.0, max_rearms=5,
-                 rearm_wait_s=30.0, rearm_retry_s=1.0, driven_spacing_m=0.25, lookahead_m=0.28):
+                 rearm_wait_s=30.0, rearm_retry_s=1.0, driven_spacing_m=0.25, lookahead_m=0.28, goal_tolerance_m=GOAL_TOLERANCE_M):
         self.forward, self.reverse, self.kappa = float(forward_mps), float(reverse_mps), float(kappa)
         self.cruise, self.max_cross_track_m = min(cruise_mps, self.forward), float(max_cross_track_m)
-        self.lookahead_m = float(lookahead_m)
+        self.lookahead_m, self.goal_tolerance_m = float(lookahead_m), float(goal_tolerance_m)
         self.can_replan = waypoints is not None
         self.waypoints = [tuple(map(float, w)) for w in (waypoints if waypoints is not None else [])]
         self.max_replans, self.replans = int(max_replans), 0
@@ -671,7 +673,7 @@ class TourDriver:
         poses = np.asarray(poses, float)
         self.tracker = RearAxlePathTracker(poses, directions, curvatures, TrackerConfig(
             cruise_speed_mps=self.cruise, max_curvature_inv_m=self.kappa,
-            max_acceleration_mps2=0.30, lookahead_m=self.lookahead_m, position_tolerance_m=0.10, yaw_tolerance_rad=0.15,
+            max_acceleration_mps2=0.30, lookahead_m=self.lookahead_m, position_tolerance_m=self.goal_tolerance_m, yaw_tolerance_rad=0.15,
             cusp_position_tolerance_m=0.10, cusp_yaw_tolerance_rad=0.10, cusp_brake_window_m=0.008,
             cusp_heading_pending_rad=0.20, overshoot_tolerance_m=0.05, stop_speed_mps=0.012,
             max_cross_track_error_m=self.max_cross_track_m, max_reverse_speed_mps=self.reverse))
@@ -852,9 +854,11 @@ class TourDriver:
         # not moving, whatever the tracker asks -- but a stand the pacing forces is no stall (Codex v2.5 round 5 P2)
         standing = abs(float(speed)) < 0.03 and not pacing
         self.stand_since = (self.stand_since or now) if standing else None
-        at_leg_end = tracker.leg_remaining_m() <= tracker.leg_end_window_m()  # release_cusp's own condition
-        handled = False
         last = tracker.leg_end_index == self.last_index
+        # release_cusp's own condition; at the goal also what stands in the tours' tolerance with a nearer one asked: its
+        # way is held there, and nothing else ends it before stall_s (Codex 2026-12-23: 32 s for the last 6 cm)
+        at_leg_end = tracker.leg_remaining_m() <= max(tracker.leg_end_window_m(), GOAL_TOLERANCE_M if last else 0.0)
+        handled = False
         if standing and at_leg_end and now - self.stand_since >= (self.release_s if last else self.cusp_release_s):
             if last:
                 if cmd.position_error_m <= self.goal_slack_m:

@@ -40,7 +40,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from forklift_core.plant.steer_push import SteerPush  # noqa: E402
 from forklift_core.survey.link_drive import (  # noqa: E402
-    SteerSettle, applied_through, motor_command, rolling, turn_cap_mps)
+    GOTO_CURVATURE_OFF_INV_M, GOTO_SETTLE_RAD, SteerSettle, applied_through, motor_command, rolling, turn_cap_mps)
 from forklift_core.survey.live_fix import FAR, MISSES  # noqa: E402
 
 TOKEN_ENV = "FORKLIFT_GOTO_TOKEN"
@@ -55,6 +55,7 @@ LOOK_RANGE_M = 14.0  # a wide room's walls: at 8 m the looks of 2026-12-22 were 
 LOOK_AGREE_M = 0.06  # the matcher's near starts agree this well (lead 2026-12-22; at 14 m 3 cm apart was refused)
 FREE_SAVES_M, FREE_BUDGET_S = 0.5, 2.0  # a way without the heading asked is told when this much shorter
 CUSP_RELEASE_S = 1.0  # standing at a gear change its tracker would not take: the next leg begins (goto_2355: 3.3 s)
+GOAL_TOLERANCE_M = 0.03  # a leg drives on until this near its end (at 0.10 the truck stood 4-9 cm short, 2026-12-23)
 LOOK_TRIES = 3  # looks from one stand before it counts as refused
 # with no goal, a match this often: while the operator drives, and while the truck stands (it may be carried)
 HAND_MOVING_S, HAND_STANDING_S = 1.0, 2.0
@@ -1053,7 +1054,7 @@ class GotoClient:
         """The state the tour driver reads: the pose is the belief (map frame); the applied curvature is the wheel's
         estimate (what the steering settles on), not the motor's (plan D3)."""
         pose = self.belief.pose(s)
-        out = {**s, "applied": applied_through(self.steer, self.push, self.q_sent, s)}
+        out = {**s, "applied": applied_through(self.steer, self.push, self.q_sent, s, GOTO_SETTLE_RAD[0])}
         if pose is not None:
             out["pose"] = {**(s.get("pose") or {}), "x_m": pose[0], "y_m": pose[1], "yaw_rad": pose[2]}
         else:
@@ -1184,14 +1185,15 @@ class GotoClient:
                                 cusp_release_s=CUSP_RELEASE_S,
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
                                 cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None,
-                                lookahead_m=LOOKAHEAD_M)
+                                lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
+                                steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf)
             driver.start(time.monotonic())
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
             restarts0 = self.belief.restarts
             seq_seen, seq_at = None, time.monotonic()
             seq_was = seq_at
             held, passing = None, self.G.GoalPass(target, has_heading)
-            self.q_sent, sent, settle = None, None, SteerSettle()  # this leg's steering settles on its own target
+            self.q_sent, sent, settle = None, None, SteerSettle(*GOTO_SETTLE_RAD)  # this leg's steering settles on its own target
             self.push, self.going, short = SteerPush(), False, False
             waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
