@@ -48,7 +48,7 @@ WIDE, WIDE_NEAR, WIDE_M = "deck_span_long", (0.60, 0.60, 30.0), 0.06
 # what the C reader refuses for its legs' depth behind the face alone, its openings seen free: the place is as good as a sure
 # read's (1 mm and 0.1 deg of it on the same frames, 2026-12-23), the 14 mm of the legs drown when the depth is noisy (deck
 # 5-6 mm instead of 3: 0 of 40 frames sure, 36 of these). Taken where too few are sure and this share of the frames agree
-KIND, KIND_SHARE = {"setback_mismatch"}, 0.6
+KIND, KIND_SHARE = {"setback_mismatch"}, 0.5
 SOFT = {"opening_blocked", "opening_unobserved", "lane_unobserved", "exterior_unobserved"}  # not a doubt about the pallet
 
 

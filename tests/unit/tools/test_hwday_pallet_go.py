@@ -831,11 +831,13 @@ def test_the_nearer_blade_says_whether_it_is_at_the_pallet(go, monkeypatch, way,
         assert leg.at_pallet() == at
 
 
-@pytest.mark.parametrize("way, tip, most", [(-1, 0.02, (0.35, 0.35, 0.10)), (1, 0.50, (0.35, 0.35, 0.10)),  # start, crawl, roll
-                                            (1, 0.40, (0.20, 0.20, 0.05)), (1, 0.10, (0.20, 0.20, 0.05)), (-1, -0.20, (0.20, 0.20, 0.05))])
-def test_wheels_get_longer_to_break_loose_only_away_from_the_pallet(go, monkeypatch, way, tip, most):
+@pytest.mark.parametrize("way, tip, most", [(-1, 0.02, (0.35, 0.35, 0.10)), (-1, 0.65, (0.35, 0.35, 0.10)),  # start, crawl, roll
+                                            (1, 0.55, (0.20, 0.20, 0.05)), (1, 0.90, (0.35, 0.35, 0.10)), (1, 0.10, (0.20, 0.20, 0.05)), (-1, -0.20, (0.20, 0.20, 0.05))])
+def test_wheels_get_longer_to_break_loose_clear_of_the_pallet(go, monkeypatch, way, tip, most):
     leg = rolling(go, monkeypatch, tip, way, 9.0, 0.0)
-    leg.started = False
+    leg.started = True
+    assert [leg.blind_most(v) for v in (False, True)] == [0.20, 0.05]  # any other leg, the way out too
+    leg.started, leg.patient = False, True
     start = leg.blind_most(False)
     leg.started = True
     assert (start, leg.blind_most(False), leg.blind_most(True)) == most

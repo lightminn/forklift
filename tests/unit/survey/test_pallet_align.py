@@ -61,14 +61,14 @@ def test_a_sure_look_square_before_the_face_goes_in_by_the_near_stand():
     assert pa.Loop().went_in("wheels", at(-0.1), -S.insert) == ("end", "short:wheels")
 
 
-@pytest.mark.parametrize("p,sure", [(at(0.28), False), (at(0.45), True), (at(0.28, y=0.031), True), (at(0.13, y=0.026), True)])
+@pytest.mark.parametrize("p,sure", [(at(0.28), False), (at(0.45), True), (at(0.28, y=0.036), True), (at(0.13, y=0.034), True)])
 def test_a_rough_far_or_narrow_look_goes_to_the_stand_first(p, sure):
     assert pa.Loop().looked(True, p, sure) == ("drive",)
 
 
 def test_the_near_stand_asks_for_more_room_than_the_start():
-    assert pa.Loop().looked(True, at(0.28, y=0.028), True)[0] == "in"  # 17 mm
-    assert pa.Loop().looked(True, at(0.13, y=0.028), True)[0] == "drive"
+    assert pa.Loop().looked(True, at(0.28, y=0.034), True)[0] == "in"  # 11 mm
+    assert pa.Loop().looked(True, at(0.13, y=0.034), True)[0] == "drive"
 
 
 def test_not_read_goes_nearer_twice_and_then_to_the_person():
@@ -106,16 +106,16 @@ def test_a_place_only_assumed_is_never_driven_on_by():
 
 def test_drives_and_ways_in_left_are_counted():
     loop = pa.Loop()
-    assert [loop.looked(True, at(0.6), True)[0] for _ in range(6)] == ["drive"] * 5 + ["end"]
+    assert [loop.looked(True, at(0.6), True)[0] for _ in range(pa.ROUNDS + 1)] == ["drive"] * pa.ROUNDS + ["end"]
     loop = pa.Loop()
     ends = []
-    for _ in range(6):
+    for _ in range(pa.ROUNDS + 1):
         assert loop.went_in("closing", at(-0.1), -S.insert) == ("back",)
         ends.append(loop.backed(True))
-    assert ends == [("look",)] * 5 + [("end", "rounds")]
+    assert ends == [("look",)] * pa.ROUNDS + [("end", "rounds")]
     assert pa.Loop().backed(False) == ("end", "person") and pa.Loop().drove("short") == ("look",)
     loop = pa.Loop()
-    assert [loop.went_in("play", at(0.28), 0.13) for _ in range(6)] == [("look",)] * 5 + [("end", "play")]
+    assert [loop.went_in("play", at(0.28), 0.13) for _ in range(pa.ROUNDS + 1)] == [("look",)] * pa.ROUNDS + [("end", "play")]
     loop = pa.Loop()
     assert [loop.drove("no_path:timeout") for _ in range(3)] == [("shift", -0.3)] * 2 + [("end", "no_path:timeout")]
 

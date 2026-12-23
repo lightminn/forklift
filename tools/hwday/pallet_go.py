@@ -34,8 +34,8 @@ from drive_run import SEND_S, End, say  # noqa: E402
 
 Q_MAX_DEG = 30.0  # the motor's most, as goto_drive.py's
 K_MOST = 0.5  # 1/m, the plan's curvature at most
-CLEAR_M, CLEAR_BLIND_M, CLEAR_ROLL_M = 0.45, 0.35, 0.10  # the tips this far before the face, or going back from it: driven so far without a count
-SURE_LENS_M = 0.70  # a sure read farther off than this is not gone in on
+BACK_BLIND_M, BACK_ROLL_M, CLEAR_M = 0.35, 0.10, 0.60  # going back from the face or farther before it than the last: driven so far without a count
+SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
@@ -75,6 +75,7 @@ class Leg(ir.Drive):
         self.roll_out, self.stopping = ROLL_OUT_M, False
         self.fresh()
         self.touching = 0  # pushes made at the pallet
+        self.patient = False  # the drive to line up: going back it waits longer for the wheels (blind_most)
 
     def fresh(self):
         self.begun, self.broke = False, 0.0  # the wheels have turned; m/s: the most asked until they first did
@@ -125,11 +126,13 @@ class Leg(ir.Drive):
         return self.touching <= 1
 
     def blind_most(self, rolling):
-        """Away from the pallet the wheels get longer to break loose: at 15 deg of steering the crawl's duty took 2.4 to 2.6 s
-        for it and the run ended there three times of three, 0.4 m and more off (the truck, 2026-12-23)."""
+        """Going back in the drive to line up, clear of the pallet, the wheels get longer to break loose: at 15 deg of steering the crawl's duty took
+        2.4 to 2.6 s for it and the run ended there twice (the truck, 2026-12-23). Forward too while the tips are farther than
+        CLEAR_M off: a person holds STOP, and a round finished comes first (user, 2026-12-23)."""
         most = super().blind_most(rolling)
-        clear = self.at_pallet() is None and (self.way < 0 or self.go.shape.nearer_tip(self.go.pose) > CLEAR_M)
-        return max(most, CLEAR_ROLL_M if rolling and self.started else CLEAR_BLIND_M) if clear else most
+        if not self.patient or self.at_pallet() is not None or self.way > 0 and self.go.shape.nearer_tip(self.go.pose) < CLEAR_M:
+            return most
+        return max(most, BACK_ROLL_M if rolling and self.started else BACK_BLIND_M)
 
     def stands(self, why):
         at = self.at_pallet()
@@ -573,6 +576,7 @@ class Go:
         poses, dirs, ks = plan
         far = sum(math.dist(p[:2], q[:2]) for p, q in zip(poses[:-1], poses[1:], strict=True))
         leg = Leg(self, f"맞추러 가기 {far:.1f} m", far, over=0.20, steer_at=None, side=0.35 + 0.15 * far)
+        leg.patient = True
         leg.time_cap = far / d.V * 2.0 + 60.0
         go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for, accel=d.ACC), SteerPush()
         self.see(c.q())

@@ -62,7 +62,7 @@ def test_reads_that_doubt_only_the_legs_depth_give_the_place_when_most_frames_ag
     assert "face" not in pl.judge(doubt, (0.0, 0.0, 0.0), s)  # --teach's own reading takes none of them
     got = pl.judge(doubt, (0.0, 0.0, 0.0), s, kind=True)
     assert got["ok"] and got["kind"] and got["reads"] == 4 and got["face"] == pytest.approx(g["face"])
-    assert not pl.judge([*doubt[:2], *[{**r, "kind": []} for r in doubt[2:]]], (0.0, 0.0, 0.0), s, kind=True)["reads"]  # half
+    assert not pl.judge([*doubt[:2], *[{**r, "kind": []} for r in [*doubt[2:], doubt[0]]]], (0.0, 0.0, 0.0), s, kind=True)["reads"]  # 2 of 5
     far = [{**r, "kind": [[f[0] + 0.05 * i, *f[1:]] for f in r["kind"]]} for i, r in enumerate(doubt)]
     assert "face" not in pl.judge(far, (0.0, 0.0, 0.0), s, kind=True)  # they do not agree
     tip, at = s["tip_x"] + g["tip_to_face_m"] / 2, s["blades"][0][0]
