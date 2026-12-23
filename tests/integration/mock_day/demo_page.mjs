@@ -93,6 +93,9 @@ try {
     }
     return shows('#t-arm', '조종 준비 풀기', 1);
   });
+  await step("'MCU 시계 확인 중' 이 사라짐", async () => {
+    await page.waitForFunction(() => !document.body.innerText.includes('시계 확인 중'), null, { timeout: 90000 });
+  });
   await step('W 2 초, S 2 초', async () => {
     for (const key of ['w', 's']) {
       await page.keyboard.down(key);

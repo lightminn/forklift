@@ -129,6 +129,9 @@ PYTHONPATH=$ROOT/src "$MOCK_DAY_PY" "$HERE/demo_eye.py" "$W" "$HOME/hwday_looks"
 p() { local name=$1; shift; step "$name" run "$HERE/person_demo.py" "$name" "$PORT" "$W" "$@"; }
 if [ -n "${PLAYWRIGHT_CORE:-}" ]; then  # the same presses on the console's own page, in a Chrome with no window (the laptop)
   step page env HOME="$J/chrome" node "$HERE/demo_page.mjs" "$PORT" "$W" demo
+elif [ -n "${MOCK_PAGE:-}" ]; then  # the same from another machine through a tunnel: demo_page.mjs leaves page_done there
+  echo "$PORT" > "$W/page_port"
+  step page timeout 2400 bash -c 'until [ -e "$0/page_done" ]; do sleep 1; done; exit "$(cat "$0/page_done")"' "$W"
 else
   p survey_mode
   p survey
