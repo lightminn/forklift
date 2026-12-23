@@ -568,7 +568,8 @@ def test_a_report_that_appears_meanwhile_is_not_replaced(tmp_path, settings, mon
     assert rsb.main(_bundle_args(tmp_path, folder)) == 2
     assert (tmp_path / "report.json").read_text() == "other"
     manifest = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
-    assert manifest["build"] == {"ok": True, "drive_ok": True, "forced_missing": [], "end_problems": []}
+    assert manifest["build"] == {"ok": True, "problems": [], "drive_ok": True, "forced_missing": [],
+                                 "end_problems": []}
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
 
 
@@ -2343,15 +2344,22 @@ def test_all_builds_a_supplement_folder_on_its_main_record_copy(tmp_path, settin
     assert (b / "runner_layout").read_text().strip() == str(b / "site_layout.yaml")
 
 
-def test_all_refuses_a_supplement_folder_whose_main_record_has_no_ok(tmp_path, settings):
-    """Codex C3c-2b-2 code round 1 P2-4: the main record without its .ok in a supplement folder is an input refusal
-    (2) before the main record's copy, not the environment (3)."""
+def test_all_ends_a_main_record_without_its_ok_and_refuses_one_never_started(tmp_path, settings):
+    """The main record of a supplement folder without its .ok (its console killed) is ended where it stopped and built
+    (keep-going audit B2), the original kept; one that holds no survey is an input refusal (2) before the main
+    record's copy, not the environment (3; Codex C3c-2b-2 code round 1 P2-4)."""
     folder, fit, final = _report_parts(tmp_path, settings)
     ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_sup_header(settings),
                     ok_marker=True)
     (folder / "survey.jsonl.ok").unlink()
+    rows = (folder / "survey.jsonl").read_text().splitlines(keepends=True)
+    _rc, line = _all(tmp_path, folder, fit, final)
+    assert (folder / "b1" / "survey_main").exists() and (folder / "survey.jsonl.ok").exists(), line
+    assert (folder / "survey.cut.jsonl").read_text() == "".join(rows)
+    (folder / "survey.jsonl.ok").unlink()
+    (folder / "survey.jsonl").write_text(rows[0])
     rc, line = _all(tmp_path, folder, fit, final)
-    assert rc == 2 and line["reason"].startswith("input_refused") and not (folder / "b1" / "survey_main").exists()
+    assert rc == 2 and line["reason"].startswith("input_refused") and not (folder / "b2").exists()
 
 
 def test_all_reports_the_runners_reason_for_a_main_drive_off_its_start(tmp_path, settings):
