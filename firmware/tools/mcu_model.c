@@ -898,7 +898,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "--steer-friction LEFT:RIGHT[:ROLL]: duties 0 <= F < 1, 0 <= ROLL <= 1\n");
             return 2;
         }
-        cfg.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
+        cfg.steer_pi = (pi_config){.kp = 8.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
+        cfg.steer_rate_max = 3.0f;
     }
     const char *wheel_friction = arg_str(argc, argv, "--wheel-friction");
     double wfric[4] = {0.0, 0.0, 0.03, PLANT_WHEEL_STANDS_RAD_S};

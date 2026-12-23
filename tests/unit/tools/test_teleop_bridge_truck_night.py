@@ -38,6 +38,7 @@ def test_auto_keeps_its_creep_and_its_curvature_cap():
     from forklift_core.live.real_run import planning_settings
     k = RealKinematics(VEH)
     assert k.creep_threshold_rad == 0.05 and k.teleop_creep_threshold_rad == 10.0
+    assert teleop_limit_overrides(k)["curvature_rate_inv_m_s"] == 2.0  # 0.5 held the steering slow (truck 2026-12-23)
     assert VEH.auto_command_curvature_range == pytest.approx((-0.3616, 0.3616))
     settings, _planner, cap = planning_settings({"lift_target_m": 0.1, "lift_rate_mps": 0.05,
                                                  "drive_acceleration_mps2": 0.5, "withdraw_speed_mps": 0.1}, k)

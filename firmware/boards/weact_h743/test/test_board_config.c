@@ -146,10 +146,12 @@ int main(void)
         CHECK_EQ_U(c->lift_lower.press_max_ms, 3000u);
 #endif
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_M], 1);
-        /* 2026-12-08 on the floor (user): R is the reversed rear motor; the steering PI raised from kp 1.0 / 0.2 */
+        /* 2026-12-08 on the floor (user): R is the reversed rear motor; the steering PI raised from kp 1.0 / 0.2,
+           2026-12-23 from 5 with the reference's rate from 0.5 rad/s: the motor is the limit */
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_L], 1);
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_R], -1);
-        CHECK(c->steer_pi.kp == 5.0f && c->steer_pi.ki == 0.0f && c->steer_pi.out_max == 1.0f); /* lead 75dcb2e6 */
+        CHECK(c->steer_pi.kp == 8.0f && c->steer_pi.ki == 0.0f && c->steer_pi.out_max == 1.0f);
+        CHECK(c->steer_rate_max == 3.0f);
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
             CHECK(c->overcurrent_a[ch] == 10.0f); /* the 10 A stall figure: 5 A tripped every floor start (2026-12-08) */
         }
