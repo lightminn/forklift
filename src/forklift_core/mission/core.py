@@ -12856,8 +12856,13 @@ class MissionCore:
         need = float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"
-        if not ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0))):
+        shape = b.get("stop_shape")  # C's move to read (plan 2026-12-23-c-near-read 2): the stop's own shape
+        if not (ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0))) if shape is None
+                else ba.stop_shape_clear(poses, fp, hull, *shape)):
             return "b_fork_clearance"  # a pose the transmit sweep would stop at (Codex 10b-2 impl round 4 P2)
+        if shape is not None:
+            inside = ba.stop_shape_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])), *shape)
+            return None if inside else "b_plan_changed"
         h = ba.b_path_hash(poses)
         # the outline grown by the transmit sweep's stopping reach (Codex 10b-2 impl round 3 P2): a plan the sweep would
         # refuse near an edge becomes a preview before the ARM, never a b_sweep_bound mid-run

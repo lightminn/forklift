@@ -3,6 +3,8 @@ read with its openings blocked in most frames as its registration's only refusal
 stand by the loop itself, on the widened window about B's pallet centre (+-0.15 m / 15 deg); a read held for not a
 pallet, two pallets, a second miss go to the person. Option off: as before."""
 
+import math
+
 import pytest
 from test_real_loop_c_observe import _reads_with, c_ready
 from test_real_loop_recognition import PID, ask, rig, status
@@ -179,14 +181,40 @@ def relook_through(r, readable_at, limit=3000, on_tick=None):
     raise AssertionError(f"relook not ended: {r.loop.relook_last}")
 
 
+def as_far_as_it_may(r, h, d):
+    """``d`` m forward of the stand of the handoff ``h`` is where the rules end: there each holds, 6 mm on one does not."""
+    from forklift_core.live import real_loop as rl_mod
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning.geometry import Rectangle
+    from forklift_core.localization.slam_pose import compose
+
+    core, rec, b = r.core, r.loop.recognition, r.loop._relook["auth"]["b"]  # noqa: SLF001
+    hull, area = (Rectangle(*b[k]) for k in ("hull", "area"))
+    model = r.loop._b_stop_model()  # noqa: SLF001
+    kappa = model.pop("kappa_max_inv_m")
+    s = ba.stop_way(speed_mps=0.12, **model)
+    x, y, yaw = compose(tuple(core._applied_now()), tuple(h["end_odom_rear"]))  # noqa: SLF001
+    fp = core.geometry.unloaded_footprint
+
+    def holds(f):
+        at = [(x + f * math.cos(yaw), y + f * math.sin(yaw), yaw)]
+        return (h["b_face_base"][0] - rec.s.camera_xy[0] - f >= rl_mod.RELOOK_LENS_M - 1e-9
+                and ba.fork_clearance(at[0], fp, hull) >= b["bounds"]["stop_error_m"] + core.B_FORK_MARGIN_M
+                and ba.stop_shape_clear(at, fp, hull, s, kappa) and ba.stop_shape_inside(at, fp, area, s, kappa))
+    assert holds(d), (d, s, kappa)
+    return not holds(d + 0.006)
+
+
 def test_a_c_not_read_at_bs_stand_is_looked_at_again_then_after_one_move_and_registers():
     """Design 3, first case: nothing read at the first stand, nor once more there; the loop shows the move, stands
-    5 s, rearms B's own clean latch, submits a 0.10 m straight on the B record (forward: the rig's stand leaves the
-    lens, the fork tip and the stop's reach room), the new handoff is made there and the C after it reads; the person
-    registers that C."""
+    5 s, rearms B's own clean latch, submits a straight forward on the B record -- in one move as far as the lens' place
+    and the stop's shape let it (plan 2026-12-23-c-near-read 3) --, the new handoff is made there and the C after it
+    reads; the person registers that C."""
     r = b_done()
+    h = dict(r.loop.recognition.handoff)
     end = relook_through(r, [False, True])
-    assert end["state"] == "read" and end["moves"] == 1 and end["steps"] == [pytest.approx(0.10)], end
+    assert end["state"] == "read" and end["moves"] == 1, end
+    assert as_far_as_it_may(r, h, end["steps"][0]) and end["steps"][0] > 0.03, end
     assert [e["state"] for e in asked(r)] == ["observing", "waiting", "submitted", "moved", "observing", "read"]
     waiting = next(e for e in asked(r) if e["state"] == "waiting")
     assert waiting["wait_s"] == 5.0
@@ -227,22 +255,38 @@ def test_a_b_eleven_degrees_off_and_unread_at_first_is_read_after_one_move():
     assert end["state"] == "read" and end["moves"] == 1, end
 
 
-def test_a_forward_move_refused_for_distance_goes_back_then_the_other_way(monkeypatch):
-    """2.3: the lens rule refuses forward at B's stand -> back 0.10; still not read -> forward 0.20 refused too ->
-    0.10 more back; still not read -> the person, the two moves spent."""
+def test_a_stand_already_as_near_as_the_lens_should_be_backs_once(monkeypatch):
+    """Plan 2026-12-23-c-near-read 3: the lens is at its place and nothing is read: 0.10 m back, once; then the person."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 5.0)
     r = b_done()
-    end = relook_through(r, [False, False, False])
-    assert end["state"] == "person" and end["why"] == "relook_spent", end
-    assert end["steps"] == [pytest.approx(-0.10), pytest.approx(-0.10)]
+    end = relook_through(r, [False, False])
+    assert end["state"] == "person" and end["why"] == "lens_too_close" and end["steps"] == [pytest.approx(-0.10)], end
 
 
-def test_the_second_move_is_twenty_centimetres_the_other_way():
+def test_a_move_the_hull_ends_short_of_the_lens_place_goes_on_only_with_room(monkeypatch):
+    """Nothing is read at either stand: the first move goes to where the range rectangle ends it. The second has no room
+    left there: the person, with that reason -- never back to where the camera reads worse."""
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
     r = b_done()
-    end = relook_through(r, [False, False, True])
-    assert end["state"] == "read" and end["steps"] == [pytest.approx(0.10), pytest.approx(-0.20)], end
+    h = dict(r.loop.recognition.handoff)
+    end = relook_through(r, [False, False])
+    assert end["state"] == "person" and end["moves"] == 1 and end["why"] == "hull_too_close", end
+    assert as_far_as_it_may(r, h, end["steps"][0]), end
+
+
+def test_a_forward_move_too_short_to_help_is_not_made(monkeypatch):
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
+    monkeypatch.setattr(rl_mod, "RELOOK_LEAST_M", 0.25)
+    end = relook_through(b_done(), [False])
+    assert end["state"] == "person" and end["moves"] == 0 and end["why"] == "hull_too_close", end
+
+
 
 
 def test_a_stop_while_it_waits_cancels_the_move_and_a_rearm_does_not_bring_it_back():

@@ -145,12 +145,13 @@ START_TOL_M = 0.10  # the registered start's tolerance (provisional)
 # 0.10 m (forward when no distance rule refuses it), the second 0.20 m the other way (or 0.10 m more the same way);
 # 5 s standing with the move shown before it is submitted
 RELOOK_MOVES = 2
-RELOOK_STEP_M, RELOOK_SWING_M = 0.10, 0.20
+RELOOK_STEP_M = 0.10  # back, once, from a stand already as near as the lens should be
 RELOOK_WAIT_S = 5.0
-RELOOK_LENS_M = 0.70  # the lens no nearer the face than this after a forward move
+# the lens' place C reads from: sure at 0.52 and 0.66 m on the truck, not at 0.83 (2026-12-23); 0.70-0.75 not measured yet
+RELOOK_LENS_M = 0.68
+RELOOK_LEAST_M = 0.03  # less than this to gain is no move
 RELOOK_TIP_KEEP_M = 0.10  # nor the fork tip nearer the face than this
 RELOOK_HANDOFF_S = 30.0  # after a move, the new handoff and its C within this or the person
-RELOOK_DISTANCE = ("lens_too_close", "tip_too_close", "hull_too_close")
 RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 START_TOL_RAD = math.radians(5.0)
 
@@ -2404,6 +2405,12 @@ class RealLoop:
         # area was confirmed for the first path only
         area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
                                               and not self.core.b_replanned else b["area"])))
+        if b.get("relook_m") is not None:  # C's move to read: the stop's own shape (plan 2026-12-23-c-near-read 2)
+            model = self._b_stop_model()
+            kappa, fp = float(model.pop("kappa_max_inv_m")), self.core.geometry.unloaded_footprint
+            s, at = ba.stop_way(speed_mps=v, **model), [tuple(float(x) for x in rear)]
+            clear = ba.stop_shape_clear(at, fp, Rectangle(*(float(x) for x in b["hull"])), s, kappa)
+            return None if clear and ba.stop_shape_inside(at, fp, area, s, kappa) else "b_sweep_bound"
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
                                   Rectangle(*(float(x) for x in b["hull"])), area, speed_mps=v, **self._b_stop_model())
 
@@ -3160,50 +3167,58 @@ class RealLoop:
         self._relook_note(rl, "waiting", step_m=float(step), wait_s=RELOOK_WAIT_S, **base)
 
     def _relook_step(self, rl: dict) -> tuple:
-        """2.3: (signed metres, None) of the next move, or (None, why). The first: forward 0.10 m unless a distance
-        rule refuses it (then back 0.10 m); the second: 0.20 m the other way, or 0.10 m more the same way when that
-        is forward and a distance rule refuses it. A back move's way is judged by the plan and the gates."""
-        steps = rl["steps"]
-        if not steps:
-            fwd = self._relook_forward_why(rl, RELOOK_STEP_M)
-            if fwd is None:
-                return RELOOK_STEP_M, None
-            return (-RELOOK_STEP_M, None) if fwd in RELOOK_DISTANCE else (None, fwd)
-        want = -math.copysign(RELOOK_SWING_M, steps[0])
-        if want < 0:
-            return want, None
-        fwd = self._relook_forward_why(rl, want)
-        if fwd is None:
-            return want, None
-        return (math.copysign(RELOOK_STEP_M, steps[0]), None) if fwd in RELOOK_DISTANCE else (None, fwd)
+        """docs/plans/2026-12-23-c-near-read.md 3: (signed metres, None) of the next move, or (None, why): forward to where
+        the lens reads for sure, or as far that way as the rules let it. Already there and not read: 0.10 m back, once."""
+        d, why = self._relook_forward(rl)
+        if d is not None:
+            return d, None
+        if why == "lens_too_close" and not any(x < 0 for x in rl["steps"]):
+            return -RELOOK_STEP_M, None
+        return None, why
 
-    def _relook_forward_why(self, rl: dict, d: float) -> str | None:
-        """2.3's distance rules for ``d`` m forward from the handoff's stand: the lens no nearer B's face than 0.70 m,
-        the fork tip no nearer than 0.10 m, the hull clear of the stop's reach at the end and on the way."""
+    def _relook_stop(self) -> tuple:
+        """(the way through a full stop, the largest curvature the steering may hold meanwhile) of the relook's move, at
+        the speed the confirmed area was drawn for."""
+        from forklift_core.planning import b_approach as ba
+
+        model = self._b_stop_model()
+        kappa = model.pop("kappa_max_inv_m")
+        return ba.stop_way(speed_mps=self._b_speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS, **model), float(kappa)
+
+    def _relook_forward(self, rl: dict) -> tuple:
+        """How far forward from the handoff's stand: the lens at ``RELOOK_LENS_M`` from the face, the fork tip no nearer
+        than 0.10 m, every stop on the way off the range rectangle and inside the confirmed area. (None, why) when less
+        than ``RELOOK_LEAST_M`` is left."""
         from forklift_core.planning import b_approach as ba
         from forklift_core.planning.geometry import Rectangle
 
         rec_, core = self.recognition, self.core
         h = rec_.handoff
         if h is None:
-            return "handoff_gone"
+            return None, "handoff_gone"
         face_x = float(h["b_face_base"][0])
         off_ = float(self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m)
-        if face_x - float(rec_.s.camera_xy[0]) - d < RELOOK_LENS_M:
-            return "lens_too_close"
-        if face_x - (float(core.geometry.axle_to_fork_tip_m) - off_) - d < RELOOK_TIP_KEEP_M:
-            return "tip_too_close"
+        room = {"lens_too_close": face_x - float(rec_.s.camera_xy[0]) - RELOOK_LENS_M,
+                "tip_too_close": face_x - (float(core.geometry.axle_to_fork_tip_m) - off_) - RELOOK_TIP_KEEP_M}
+        why = min(room, key=room.get)
+        if room[why] < RELOOK_LEAST_M:
+            return None, why
         b = rl["auth"]["b"]
-        hull = Rectangle(*(float(v) for v in b["hull"]))
+        hull, area = (Rectangle(*(float(v) for v in b[k])) for k in ("hull", "area"))
         x, y, yaw = (float(v) for v in compose(tuple(core._applied_now()), tuple(h["end_odom_rear"])))  # noqa: SLF001
-        n = max(2, int(math.ceil(d / 0.02)) + 1)
-        poses = np.array([(x + f * d * math.cos(yaw), y + f * d * math.sin(yaw), yaw) for f in np.linspace(0, 1, n)])
-        fp = core.geometry.unloaded_footprint
+        fp, (s, kappa) = core.geometry.unloaded_footprint, self._relook_stop()
         need = float(b["bounds"]["stop_error_m"]) + float(core.B_FORK_MARGIN_M)
-        if ba.fork_clearance(poses[-1], fp, hull) < need or not ba.hull_clear_of_reach(
-                poses, fp, hull, float(b.get("hull_reach_m", 0.0))):
-            return "hull_too_close"
-        return None
+        d = 0.0
+        for f in np.linspace(0.0, room[why], 2 + int(math.ceil(room[why] / 0.005))):
+            pose = (x + f * math.cos(yaw), y + f * math.sin(yaw), yaw)
+            if not ba.stop_shape_clear([pose], fp, hull, s, kappa) or ba.fork_clearance(pose, fp, hull) < need:
+                why = "hull_too_close"
+                break
+            if not ba.stop_shape_inside([pose], fp, area, s, kappa):
+                why = "outside_area"
+                break
+            d = float(f)
+        return (d, None) if d >= RELOOK_LEAST_M else (None, why)
 
     def _relook_move_tick(self, rl: dict, now_ns: int) -> None:
         """2.4: the 5 s standing with the move shown, the rearm of B's own clean latch, the loop's own submit through
@@ -6399,7 +6414,7 @@ class RealLoop:
                 # C's relook move (design 2.2, 2.4): the B's confirmed geometry from its record, the straight's length;
                 # no preview (the basic area only)
                 b_in_ = {**relook_["auth"]["b"], "relook_m": float(relook_["step_m"]), "preview_ok": None,
-                         "preview_area": None}
+                         "preview_area": None, "stop_shape": list(self._relook_stop())}
             elif kind_ == "B":
                 b_in_ = self._b_inputs_for(cmds.mission.pallet_id)
                 if isinstance(b_in_, str):
