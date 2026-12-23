@@ -36,6 +36,8 @@ TEST_RATE_RHO = 0.05
 class FakeMcu:
     """Just enough of the firmware's link behaviour for the bridge's cycle."""
 
+    expiry_faults = FaultFlag(0)  # the bits its command timeout comes with
+
     def __init__(self, flags=StateFlag.DRIVERS_READY):
         self.t_us, self.boot, self.gen, self.rx = 1_000_000, 0x5151, 0, 0
         self.mode, self.flags0 = Mode.DISARMED, flags
@@ -99,6 +101,7 @@ class FakeMcu:
                 self._arm_due = (n - 1, seq)
         if self.mode == Mode.ARMED and self.deadline_us is not None and self.t_us > self.deadline_us:
             self.mode, self.cmd, self.stop_until = Mode.STOPPING, (0.0, 0.0), self.t_us + 100_000
+            self.faults = FaultFlag(self.faults) | self.expiry_faults
         if self.mode == Mode.STOPPING and self.t_us >= self.stop_until:
             self.mode = Mode.DISARMED
         target = self.cmd if self.mode == Mode.ARMED else (0.0, 0.0)
@@ -1088,12 +1091,21 @@ def test_a_link_lost_for_a_while_stops_the_truck_and_it_goes_on_when_the_link_is
 
 def _board_expires(r, extra=FaultFlag(0)):
     """The board's own end for want of commands: only the outgoing half is lost, its STATEs keep coming."""
-    r.mcu.deaf = True
+    r.mcu.deaf, r.mcu.expiry_faults = True, FaultFlag.COMMAND_TIMEOUT | extra
     for _ in range(40):
-        if r.mcu.mode != Mode.ARMED:
-            r.mcu.faults = FaultFlag.COMMAND_TIMEOUT | extra
         r.cycle(teleop={"speed_ratio": 0.5} if r.arbiter.armed else None)
     r.mcu.deaf = False
+
+
+def test_the_boards_command_timeout_goes_on_by_itself():
+    """User 2026-12-24: the commands late once, the board stops at once as before; when it is well again the truck
+    goes on without a person."""
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    _board_expires(r)
+    assert r.arbiter.mode == "TELEOP" and not r.arbiter.armed and not any(x.get("stop") for x in r.recs)
+    assert r.bridge.paused["why"].startswith("mcu_stopping")
+    goes_on(r)
 
 
 @pytest.mark.parametrize("bit", (FaultFlag.OVERCURRENT_L, FaultFlag.DRIVER_FAULT_R, FaultFlag.ESTOP_INPUT,

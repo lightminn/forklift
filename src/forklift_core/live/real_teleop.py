@@ -2055,10 +2055,15 @@ class TeleopBridge:
         return int(st.fault_flags) & int(FW_STOP_FAULTS) & ~int(FaultFlag.COMMAND_TIMEOUT) & ~before
 
     def _passes(self, now_ns: int, st) -> bool:
-        """Whether an authorization that ended on its own comes back by itself: the link lost, or an ARM not taken in
-        time -- not when the board stopped or refuses for a reason of its own."""
+        """Whether an authorization that ended on its own comes back by itself: the link lost, the board's own command
+        timeout, or an ARM not taken in time -- not when the board stopped or refuses for a reason of its own."""
         if st is None or not self.host.health(now_ns).fresh:
             return True
+        if self.phase == READY:
+            # the board's own end for want of commands and nothing besides (user 2026-12-24: it goes on when the
+            # commands come through again). The board stops at once as before; an ARM waits for its DISARMED
+            return st.mode in (Mode.STOPPING, Mode.DISARMED) and bool(st.fault_flags & FaultFlag.COMMAND_TIMEOUT) \
+                and not self._stop_bits(st, self._armed_faults)
         if self.phase != ARMING:
             return False
         fault = st.mode in (Mode.FAULT, Mode.ESTOP) and (st.mode == Mode.ESTOP or bool(st.fault_flags & STOP_FAULTS))

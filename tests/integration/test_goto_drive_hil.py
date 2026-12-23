@@ -222,6 +222,11 @@ class TruthFeed:
         return angles, out
 
 
+def stood_for(recs) -> list:
+    """What the bridge stood the truck for by itself: a person's STOP to lift, or one that lifts by itself."""
+    return [w for rec in recs for w in (rec.get("stop"), rec.get("pause")) if w]
+
+
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
              view: str = "round", friction: str | None = None, swept: bool = False,
              yaw: float | None = None, drive=None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
@@ -553,7 +558,7 @@ def test_a_goal_behind_starts_with_a_corner_beside_the_nose(run, tmp_path, monke
             "nudge": {k: (a["page"].get("nudge") or {}).get(k) for k in ("rests", "left_at")}}
     print(json.dumps(told, default=str))
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
-    assert not a["mcu_stops"] and not [rec["stop"] for rec in recs if rec.get("stop")], told
+    assert not a["mcu_stops"] and not stood_for(recs), told
     assert not cuts and let_go, told
     # up to 0.36 m every run from the usual rest was one the old rule refused; at 0.39 and 0.42 m it depends on which grid
     # cell the corner falls in (the way ahead's answer steps 0 / 0.019 / 0.053 m/s): these only show the start and arrival
@@ -573,7 +578,7 @@ def test_a_goal_past_the_site_records_zone_and_beside_an_erased_place(run, tmp_p
     ended, snap = (a["page"].get("view") or {}).get("ended"), a["page"]["snap"]
     told = {"ended": ended, "snap": snap, "truth": a["truth"], "timing": a["timing"]}
     print(json.dumps(told, default=str))
-    assert not a["mcu_stops"] and not [rec["stop"] for rec in a["r"].recs if rec.get("stop")], told
+    assert not a["mcu_stops"] and not stood_for(a["r"].recs), told
     assert snap["pose"][0] > 1.6 and _touched([(0.0, snap["pose"])], [place]) is None, told
     assert ended and ended["end"] == "arrived", told
     assert math.hypot(a["truth"][0] - snap["pose"][0], a["truth"][1] - snap["pose"][1]) <= 0.15, told
@@ -603,12 +608,12 @@ def test_a_click_on_the_map_drives_the_loose_steered_truck_there(run, tmp_path, 
            "permit": a.get("permit", [])[-40:], "goals": goals, "looks": looks[-6:], "events": a["goto_events"],
            "mcu": a["mcu_stops"], "timing": a["timing"], "slow": a["slow"][-200:],
            "stops": [{k: rec[k] for k in ("now_ns", "stop", "disarm") if k in rec} for rec in a["r"].recs
-                     if rec.get("stop") or rec.get("disarm")][-20:],
+                     if rec.get("stop") or rec.get("pause") or rec.get("disarm")][-20:],
            "client_out": a["client_out"], "truth_rows": a["truth_rows"]}
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     (tmp_path / "path.json").write_text(json.dumps(a["truth_path"], default=str))
     (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
-    assert not [rec["stop"] for rec in a["r"].recs if rec.get("stop") == "loop_slow"], (a["timing"], a["slow"][-12:])
+    assert "loop_slow" not in stood_for(a["r"].recs), (a["timing"], a["slow"][-12:])
     assert not a["mcu_stops"], (a["mcu_stops"], a["timing"])
     assert page.get("ready") and page["snap"].get("pose") is not None, why
     assert page["release"]["t"] == "ack" and page.get("handed"), why
@@ -701,7 +706,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     ends there and says the wheels do not turn; with it the truck gets to its goal, no faster than the permit let it."""
     a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, load=STALL, cruise_mps=0.1, assist=assist)
     recs, ended = a["r"].recs, a["page"]["view"]["ended"]
-    stops = [rec["stop"] for rec in recs if rec.get("stop")]
+    stops = stood_for(recs)
     helped = [rec["wheel_assist"] for rec in recs if rec.get("wheel_assist")]
     track = a["truth_path"]
     lims = [(rec["now_ns"] / 1e9, rec["wheel_assist"]["lim_mps"]) for rec in recs
@@ -768,7 +773,7 @@ def _arrived_by_the_truth(a: dict, tmp_path) -> dict:
     said = [(q["where"], q["status"], q.get("reason"), q.get("seed"), q.get("pose")) for q in slim]
     print(json.dumps({"looks": said, "live": [q["taken"] for q in live], "truth": a["truth"], "timing": a["timing"],
                       "ends": [(g["end"], g["reason"], [leg["end"] for leg in g["legs"]]) for g in goals]}))
-    assert not [rec["stop"] for rec in a["r"].recs if rec.get("stop") == "loop_slow"], a["timing"]
+    assert "loop_slow" not in stood_for(a["r"].recs), a["timing"]
     assert not a["mcu_stops"], (a["mcu_stops"], a["timing"])
     assert goals and goals[-1]["end"] == "arrived", (said, a["page"].get("view"))
     assert _touched(a["truth_path"]) is None, _touched(a["truth_path"])
@@ -851,6 +856,48 @@ def test_a_disarm_while_it_stands_and_looks_is_armed_again_by_itself(run, tmp_pa
     assert [e[1] for e in after[:3]] == ["disarm", "latch_released", "arm"] and after[2][0] < 20.0, armed
     moved = next(t for t, q in a["truth_path"] if t > lost[0] / 1e9 and math.dist(q[:2], a["truth_at"](lost[0] / 1e9)[:2]) > 0.02)
     assert moved - lost[0] / 1e9 > after[2][0], (moved, armed)  # it was lost, and armed again, before the leg began
+
+
+def test_the_board_unheard_on_the_way_twice_and_the_truck_goes_on_to_the_goal(run, tmp_path):  # noqa: F811
+    """User 2026-12-24: the board stops the truck for want of commands (the firmware's own timeout), the link comes
+    back and the drive goes on; nobody presses. First only the commands are lost, 0.5 s; then both ways, 14 s -- over
+    the 10 s after which a truck not seen standing was a stop that failed, and feedback missing the leg's end."""
+    cuts, was = [{"at": 0.6, "s": 0.5, "both": False}, {"at": 1.4, "s": 14.0, "both": True}], {}
+
+    def trouble(now_ns, core):
+        h = core.host
+        if not was:
+            was.update(next=h.next_frame, read=h.on_bytes, x=None)
+        cut = next((c for c in cuts if "end" not in c), None)
+        if cut is None:
+            return
+        if "from" not in cut:
+            if core.strict and core.arbiter.armed and core.reading is not None and core.reading.speed.valid:
+                was["way"] = was.get("way", 0.0) + abs(core.reading.speed.signed_mps) * 0.02
+                if was["way"] >= cut["at"]:
+                    cut["from"] = now_ns / 1e9
+                    h.next_frame = lambda _now: None
+                    if cut["both"]:
+                        h.on_bytes = lambda _data, _now: []
+        elif now_ns / 1e9 - cut["from"] >= cut["s"]:
+            cut["end"], h.next_frame, h.on_bytes = now_ns / 1e9, was["next"], was["read"]
+
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble)
+    recs = a["r"].recs
+    told = {"cuts": cuts, "ended": (a["page"].get("view") or {}).get("ended"), "truth": a["truth"],
+            "pauses": [(round(x["now_ns"] / 1e9 - cuts[0]["from"], 2), x["pause"]) for x in recs if x.get("pause")],
+            "resumed": [(round(x["now_ns"] / 1e9 - cuts[0]["from"], 2), x["resumed"]) for x in recs if x.get("resumed")],
+            "stops": [x["stop"] for x in recs if x.get("stop")]}
+    print(json.dumps(told, default=str))
+    assert all("end" in c for c in cuts) and not told["stops"], told
+    assert len(told["resumed"]) >= 2 and "mcu_stopping" in [p[1] for p in told["pauses"]], told
+    for c in cuts:  # it stood while it was not heard
+        q0, q1 = a["truth_at"](c["from"] + 0.5)[:2], a["truth_at"](c["end"])[:2]
+        assert math.dist(q0, q1) <= 0.05, (c, q0, q1)
+    assert told["ended"] and told["ended"]["end"] == "arrived", told
+    snap = a["page"]["snap"]["pose"]
+    assert math.hypot(a["truth"][0] - snap[0], a["truth"][1] - snap[1]) <= 0.15, told
+    assert _touched(a["truth_path"]) is None, told
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811

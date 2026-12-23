@@ -251,7 +251,7 @@ class Run:
         if not ok:
             changes, last = [], None
             for x in recs:
-                key = (x.get("phase"), x.get("stop"), x.get("disarm"), x.get("arm_wait"), x.get("rate"),
+                key = (x.get("phase"), x.get("stop") or x.get("pause"), x.get("disarm"), x.get("arm_wait"), x.get("rate"),
                        tuple(x.get("link_events") or ()), x.get("rate_changed"))
                 if key != last:
                     changes.append(key)
@@ -901,7 +901,7 @@ def test_the_camera_picture_turning_off_mid_drive_leaves_the_drive_and_tells_the
         moving = r.nonzero(n)
         assert len(moving) >= 25 and moving[-1] == [m for _t, m in r.dev.sent if isinstance(m, Drive)][-1]
         assert r.b.arbiter.mode == "TELEOP" and r.b.arbiter.armed, r.recs[-1]
-        assert not any(x.get("stop") for x in r.recs[-30:]), r.recs[-1]
+        assert not any(x.get("stop") or x.get("pause") for x in r.recs[-30:]), r.recs[-1]
     finally:
         stop.set()
         cam.stop()
@@ -927,17 +927,23 @@ def test_the_cli_refuses_half_a_scan_setup(tmp_path, capsys):
     assert "not combined" in capsys.readouterr().err
 
 
-def test_a_tx_cut_lets_the_mcu_expiry_run_and_stops_the_arbiter(run):
+def test_a_tx_cut_lets_the_mcu_expiry_run_and_the_truck_goes_on_after_it(run):
     r = run()
     r.to_ready()
     r.cycles(20, teleop={"speed_ratio": 1.0})
     r.dev.tx_enabled = False
-    rec = r.cycles(60, teleop={"speed_ratio": 1.0}, until=lambda x: x.get("stop"))
-    assert str(rec.get("stop", "")).startswith("mcu_"), rec
-    assert r.b.arbiter.mode == "STOPPED"
+    rec = r.cycles(60, teleop={"speed_ratio": 1.0}, until=lambda x: x.get("stop") or x.get("pause"))
+    assert str(rec.get("pause", "")).startswith("mcu_") and not rec.get("stop"), rec
+    assert r.b.arbiter.mode == "TELEOP" and not r.b.arbiter.armed
     r.dev.tx_enabled = True
     r.cycles(40)
     assert r.b.host.state.mode == Mode.DISARMED and r.b.core.phase in ("idle", "held")
+    r.cycles(200, until=lambda _x: r.b.arbiter.preempt_latch is None and r.b.arbiter.stop_confirmed)
+    r.c.request("arm")
+    r.cycles(200, until=lambda x: x["phase"] == "ready")
+    n = len(r.dev.sent)
+    r.cycles(20, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and r.b.host.state.mode == Mode.ARMED, r.recs[-1]
 
 
 def test_a_locked_board_is_never_armed(run):
@@ -1059,7 +1065,7 @@ def test_the_cli_exits_armed_and_leaves_the_mcu_disarmed(mcu_model, tmp_path, mo
         # still in progress would cancel it with a new arm_gen (Codex 2026-12-13 P2)
         for _ in range(3):
             c.request("arm")
-            cycles(300, until=lambda r: r["phase"] == "ready" or bool(r.get("stop")) or a.preempt_latch is not None)
+            cycles(300, until=lambda r: r["phase"] == "ready" or bool(r.get("stop") or r.get("pause")) or a.preempt_latch is not None)
             if bridge.core.phase == "ready" or a.preempt_latch is None:
                 break
             cycles(400, until=lambda r: a.preempt_latch is None)
