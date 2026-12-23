@@ -68,6 +68,10 @@
 카메라 인식과 포켓 추적, IMU, 팔레트와의 접촉·무게·처짐, 바퀴 미끄러짐, 실제 A2M12 의 빠진 빔, Jetson 의 속도와 arm64 이미지,
 USB 끊김, systemd 기동, 실측값이 채워진 사전 점검.
 
+모형 차는 기본으로 실측한 차다: `config/real/steer_link.yaml` 의 조향 연결부와 구동 바퀴의 마른 마찰
+(`tests/integration/mock_day/truck_model_args.py`, 2026-12-23). `MOCK_ARGS=""` 이면 전처럼 유격·마찰 없는 모형이고,
+운용 실행의 조향 표도 끈다(`--steer-link none`).
+
 ## 7. 자체 검토
 
 - 기준 경로 성공: `check_plan` 을 이 방의 점유로 돌려 다시 확인(팔레트·하역 12 조합 모두 success).

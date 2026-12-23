@@ -92,7 +92,11 @@ for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.confi
 # --- the world (the model MCU, the LiDAR), alive to the end
 # its settings first: an entry a day before left may be of a form this code refuses
 [ -z "${MOCK_PLAY_ENTRY:-}" ] || run "$HERE/truck_config.py" play || { echo "the play entry was not written"; exit 1; }
-read -r -a margs <<< "${MOCK_ARGS:-}"
+# the measured truck's link and friction unless told otherwise; MOCK_ARGS="" the exact model
+MOCK_ARGS=${MOCK_ARGS-$(run "$HERE/truck_model_args.py")} || { echo "no model arguments"; exit 1; }
+read -r -a margs <<< "$MOCK_ARGS"
+# the operating run steers through the truck's table by default: off for a model without the link
+case " $MOCK_ARGS " in *" --model-arg=--steer-link "*) LINK="" ;; *) LINK="--steer-link none" ;; esac
 PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
@@ -123,7 +127,7 @@ ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
 [ "${MOCK_TWO:-0}" != 0 ] && ONE=
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
-OPERATING_EXTRA="$ONE ${MOCK_OPERATING_EXTRA:-}"
+OPERATING_EXTRA="$ONE $LINK ${MOCK_OPERATING_EXTRA:-}"
 OPERATING_PY=$HERE/truck_python.sh
 OPERATING_IMU=none
 OPERATING_RECORD_RECOGNITION=off

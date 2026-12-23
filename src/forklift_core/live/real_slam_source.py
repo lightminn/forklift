@@ -90,7 +90,9 @@ CANCEL_SEND_S = 1.0  # a cancel decided -> its frame out whole
 VOID_WAIT_S = 5.0  # a cancel sent -> the bridge's void (stop, reap, graph)
 REPLY_WAIT_S = 1.0  # a scan to a localized instance -> its reply; the autonomy run gives its own (real_run.RUN_REPLY_WAIT_S)
 WRITE_WAIT_S = 1.0  # any frame, from its first write to its last byte
-LATE_S = 0.25  # a reply's receipt at most this after its first beam's earliest instant (design 6.1, 4)
+# a reply's receipt at most this after its first beam's earliest instant (design 6.1, 4). The Jetson's own answers took
+# up to 0.32 s beside the obstacle map, 18 % of them over the 0.25 before (2026-12-23, docs/design/2026-11-25-real-sources-pr7.md 4)
+LATE_S = 0.30
 REQUEST_S = 3.0  # a forced request's life from its acceptance (the confirmation's limit)
 ODOM_RETRY_NS = 20_000_000  # one tick: a scan whose odometry is not in yet is tried once more after this
 SEED_STILL_M = 0.01  # a seed's snapshot -> any odometry pose since beyond this is a move (provisional)
@@ -245,6 +247,7 @@ class RealSlamSource:
         self._next_id = 2
         # the session's start, in progress from now on (its acceptance and deadline at the first poll, when it goes)
         self.target: dict | None = self._target(1, "start", self.start_pose, None, None)
+        self.start_reason: str | None = None  # what the bridge said with the session start's ready
         self.seeds: dict = {}  # epoch -> (kind, reason): seed_state's answers
         self._ended: set = set()  # ids of seeds cancelled or voided: their late frames are counted, never taken
         self._discarded: set = set()  # (scan_id, stamp_s) of scans in flight dropped with a void
@@ -830,6 +833,8 @@ class RealSlamSource:
         t["state"] = st.kind  # ready / not_localized
         if t["kind"] == "seed":
             self.seeds[t["epoch"]] = (st.kind, st.reason)
+        elif st.kind == "ready":
+            self.start_reason = st.reason  # a warning of the bridge's (its loaded map differs), or None
 
     # --- the seed's inputs -------------------------------------------------------------------------------------------
     def _input_broken(self, t) -> str | None:

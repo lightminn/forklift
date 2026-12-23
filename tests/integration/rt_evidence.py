@@ -61,10 +61,18 @@ def axis_lines(path: Path) -> list[list[str]]:
 OFF_SURFACE_M = 0.012  # the model's forks this far over the floor or the support: the bundled pallet is off it
 
 
+def answer_at(op: dict, forks_m: float) -> str:
+    """The person's answer with the model's forks really ``forks_m`` over the floor, never the run's own count: a pallet
+    that is not off what it was picked from (``lifted``), or not down on what it is put on (``settled``; HIL 1166799: the
+    forks 12 cm up, answered yes), is a ``reject``. Any other question is a ``confirm``."""
+    if op["kind"] not in ("lifted", "settled"):
+        return "confirm"
+    surface = float(op.get("pick_surface_m" if op["kind"] == "lifted" else "drop_surface_m") or 0.0)
+    return "confirm" if (forks_m > surface + OFF_SURFACE_M) == (op["kind"] == "lifted") else "reject"
+
+
 def looked_at(axis: Path, op: dict) -> str:
-    """The person's answer from where the model's forks really are, never the run's own count: a pallet that is not off
-    what it was picked from (``lifted``), or not down on what it is put on (``settled``; HIL 1166799: the forks 12 cm up,
-    answered yes), is a ``reject``. Any other question is a ``confirm``. ``axis``: the log of the model that runs now."""
+    """``answer_at`` the forks' height in ``axis``, the log of the model that runs now, once it has got to this moment."""
     if op["kind"] not in ("lifted", "settled"):
         return "confirm"
     asked, end = time.monotonic_ns(), time.monotonic() + 5.0
@@ -78,9 +86,7 @@ def looked_at(axis: Path, op: dict) -> str:
             break
         assert time.monotonic() < end, f"the model's axis log stands still at {last}"
         time.sleep(0.02)
-    surface = float(op.get("pick_surface_m" if op["kind"] == "lifted" else "drop_surface_m") or 0.0)
-    off = float(last[3]) - float(first[3]) > surface + OFF_SURFACE_M
-    return "confirm" if off == (op["kind"] == "lifted") else "reject"
+    return answer_at(op, float(last[3]) - float(first[3]))
 
 
 def retry(kind: str, *, final: bool, **fields) -> None:

@@ -136,6 +136,71 @@ static void wheel_friction_holds_a_standing_wheel(void)
     }
 }
 
+/* The truck's wheels stop dead from a slow roll with duty left under their break (2026-12-23 record): a wheel slower than
+   wheel_stands_rad_s stands, one over it rolls on, and duty over the break starts it all the same. */
+static void a_slow_wheel_stands_with_duty_left(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    CHECK(p.wheel_stands_rad_s == PLANT_WHEEL_STANDS_RAD_S);
+    p.wheel_break[0] = p.wheel_break[1] = 0.06;
+    p.wheel_drag = 0.03;
+    p.wheel_stands_rad_s = p.wheel_full_rad_s * 0.015;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    const struct {
+        float duty;
+        double speed;
+    } cases[] = {{0.07f, 0.04}, {0.05f, 0.02}, {0.04f, 0.0}, {0.05f, 0.0}, {0.07f, 0.04}};
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        out.duty[0] = out.duty[1] = cases[k].duty;
+        for (int i = 0; i < 1000; i++) {
+            plant_step(&p, &out, 1e-3);
+        }
+        CHECK(fabs(p.wheel_rad_s[0] - p.wheel_full_rad_s * cases[k].speed) < 1e-3);
+    }
+}
+
+/* Beside a link the encoders follow the wheel angle's path, but a wheel its friction holds counts nothing: the start of
+   one wheel must not read as both (the 100 ms start check reads each encoder; Codex 2026-12-23). */
+static void a_held_wheel_counts_nothing_beside_a_link(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    p.wheel_break[0] = 0.06;
+    p.wheel_break[1] = 0.09;
+    p.wheel_drag = 0.03;
+    p.link_n[0] = p.link_n[1] = 2;
+    for (int b = 0; b < 2; b++) {
+        p.link_q[b][0] = -1.0;
+        p.link_q[b][1] = 1.0;
+        p.link_w[b][0] = -0.5;
+        p.link_w[b][1] = 0.5;
+    }
+    p.link_track_m = 0.5;
+    p.link_wheelbase_m = 0.66;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    out.duty[0] = out.duty[1] = 0.07f;
+    double at[2] = {p.wheel_counts[0], p.wheel_counts[1]};
+    for (int i = 0; i < 200; i++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(p.wheel_counts[1] == at[1]);
+    CHECK(p.wheel_counts[0] > at[0]);
+    out.duty[0] = out.duty[1] = 0.12f; /* both turn: the path's split again */
+    for (int i = 0; i < 2000; i++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    double before[2] = {p.wheel_counts[0], p.wheel_counts[1]};
+    plant_step(&p, &out, 1e-3);
+    double split = tan(p.steer_wheel_rad) / p.link_wheelbase_m * p.link_track_m / 2.0;
+    double left = (p.wheel_counts[0] - before[0]) / 4096.0, right = (p.wheel_counts[1] - before[1]) / 8192.0; /* turns */
+    CHECK(right > 0.0 && fabs(left * (1.0 + split) - right * (1.0 - split)) < 1e-10);
+}
+
 /* Dry friction in the steering drive: duty inside it moves nothing, each way its own, less of it while rolling. */
 static void steer_friction_holds_the_motor(void)
 {
@@ -343,6 +408,8 @@ int main(void)
     a_reversed_wheel_turns_against_its_output();
     steer_and_lift_integrate();
     wheel_friction_holds_a_standing_wheel();
+    a_slow_wheel_stands_with_duty_left();
+    a_held_wheel_counts_nothing_beside_a_link();
     steer_friction_holds_the_motor();
     wheel_load_stops_and_lets_go();
     steer_play_dead_band();

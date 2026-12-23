@@ -55,6 +55,7 @@ typedef struct {
        travel (rad). A wheel standing starts only over PLANT_WHEEL_STATIC x that; the motor's current is read by the ADC */
     bool wheel_load;
     double wheel_run[2], wheel_extra[2], load_at, load_len, wheel_travel, wheel_amps[2], amps_to_raw;
+    double wheel_stands_rad_s; /* slower than this under less than its break, a wheel with friction stands */
     int enc_flip; /* wheel whose counts run against its motion, -1 none */
     int enc_frozen; /* wheel whose counts never move (no encoder fitted), -1 none */
     uint8_t regs[DRIVE_CH_COUNT][PLANT_DRV_REGS];
@@ -70,7 +71,7 @@ typedef struct {
 double plant_link_branch(const plant *p, int b, double q);
 
 #define PLANT_WHEEL_TAU_S 0.05
-#define PLANT_WHEEL_STANDS_RAD_S 0.01 /* slower than this under too little duty, a wheel with friction stands */
+#define PLANT_WHEEL_STANDS_RAD_S 0.01 /* wheel_stands_rad_s unless told */
 /* the truck's drive motors as its record of 2026-12-22 has them (docs/plans/2026-12-23-wheel-stall-assist.md): the duty
    a wheel's speed takes (per rad/s) and the current of the duty left over (A per duty) */
 #define PLANT_WHEEL_BACK_DUTY 0.065

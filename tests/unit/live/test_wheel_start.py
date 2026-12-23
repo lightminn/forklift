@@ -258,6 +258,99 @@ def stand(ws, t0, seconds, target, duty=(0.0, 0.0), at=(0, 0), faults=0):
     return next((x for x in out if x), None)
 
 
+def creep(ws, mps, seconds, duty, *, sign=-1, moves=(True, True), rock_m=0.0):
+    """Both wheels asked 0.01 m/s and rolling ``mps`` (one that does not move may rock); the first dead wheel."""
+    out = []
+    for k in range(int(round(seconds * 100))):
+        at = [sign * mps * k / 100 if m else rock_m * (k // 10 % 2) for m in moves]
+        out.append((k / 100, ws.step(state(1 + k / 100, *(counts(x / R) for x in at), duty), sign * 0.01)))
+    return next(((t, x) for t, x in out if x), None)
+
+
+@pytest.mark.parametrize("mps", [0.001, 0.0025, 0.005])
+@pytest.mark.parametrize("duty", [(-0.63, 0.31), (-0.3, 0.1), (0.3, -0.16)])
+def test_a_wheel_that_creeps_is_not_dead_whatever_its_duty(mps, duty):
+    """The two wheels of one axle push against each other after a curve (the truck's survey of 2026-12-23: up to 0.28
+    apart); a mock day's run was ended at 2.5 mm/s, 1.8 mm into the 2 mm of a start."""
+    assert creep(start_(), mps, 3.0, duty) is None
+
+
+@pytest.mark.parametrize("rock_m", [0.0, 0.0004])
+def test_a_wheel_that_stands_beside_a_creeping_one_is_still_dead_by_its_duty(rock_m):
+    t, dead = creep(start_(), 0.0025, 3.0, (-0.1, -0.3), moves=(True, False), rock_m=rock_m)
+    assert (dead["wheel"], dead["why"]) == (1, "duty") and t < 1.0, (t, dead)
+
+
+@pytest.mark.parametrize("waits", [False, True])
+@pytest.mark.parametrize("left_mps, right_mps, asked", [
+    (0.012, 0.00065, 0.09), (0.00065, 0.00065, 0.09), (0.0026, 0.0026, 0.06), (0.0040, 0.0040, 0.06),
+    (0.0006, 0.0006, 0.04)])
+def test_a_wheel_that_hardly_turns_for_what_is_asked_is_still_dead_by_its_duty(left_mps, right_mps, asked, waits):
+    """Codex 2026-12-23: a few mm/s of 0.06-0.09 m/s is no creep of the truck's; found as before, waits or not."""
+    ws, found, x = start_(), None, [0.0, 0.0]
+    for k in range(300):
+        x = [x[0] + left_mps / 100, x[1] + right_mps / 100]
+        dead = ws.step(state(1 + k / 100, *(counts(v / R) for v in x), (0.1, 0.2)),
+                       0.0 if waits and k % 10 >= 8 else asked)
+        found = found or (dead and (k / 100, dead))
+    assert found and found[0] < 1.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
+
+
+def test_a_rock_that_drifts_back_is_no_way_gained():
+    ws, found = start_(), None
+    for k in range(300):
+        dead = ws.step(state(1 + k / 100, -0.0025 * k / 100 / R / (2 * math.pi) * CPR,
+                             (k // 10 % 2) * 140 + k // 20, (-0.1, -0.2)), -0.01)  # its rock ends a count back each time
+        found = found or (dead and (k / 100, dead))
+    assert found and found[0] < 1.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
+
+
+@pytest.mark.parametrize("back", ["low_duty", "wait"])
+def test_a_rock_driven_forth_and_let_back_is_no_way_gained_for_ever(back):
+    """Codex 2026-12-23: 0.23 mm forth under a duty that counts, back under one that does not: it never gets on."""
+    ws, found = start_(), None
+    for k in range(1000):
+        forth = k % 20 < 10
+        n = 12 * (k % 20 + 1) if forth else 12 * (19 - k % 20)
+        dead = ws.step(state(1 + k / 100, 0.0025 * k / 100 / R / (2 * math.pi) * CPR, n,
+                             (0.1, 0.16 if forth else 0.14 if back == "low_duty" else 0.0)),
+                       0.0 if back == "wait" and not forth else 0.01)
+        found = found or (dead and (k / 100, dead))
+    assert found and found[0] < 5.0 and (found[1]["wheel"], found[1]["why"]) == (1, "duty"), found
+
+
+def test_a_long_stand_at_a_low_duty_does_not_count_against_the_creep_after_it():
+    ws, x, out = start_(), 0.0, []
+    for k in range(400):
+        x += 0.0025 / 100 if k >= 200 else 0.0
+        n = counts(x / R)
+        out.append(ws.step(state(1 + k / 100, n, n, (0.2, 0.2) if k >= 200 else (0.09, 0.09)), 0.01))
+    assert not any(out), next(o for o in out if o)
+
+
+@pytest.mark.parametrize("then", [0.03, 0.06, 0.09])
+def test_a_creep_asked_more_before_its_two_millimetres_goes_on(then):
+    ws, x, out = start_(), 0.0, []
+    for k in range(200):
+        x += (0.0025 if k < 58 else min(then, 0.0025 + (k - 58) * 0.004)) / 100
+        n = counts(x / R)
+        out.append(ws.step(state(1 + k / 100, n, n, (0.2, 0.2)), 0.01 if k < 58 else then))
+    assert not any(out), next(o for o in out if o)
+
+
+@pytest.mark.parametrize("back_m", [0.0004, 0.0005, 0.001])
+@pytest.mark.parametrize("mps", [0.0015, 0.0025])
+def test_a_creep_cut_by_a_wait_that_rolls_it_back_goes_on(mps, back_m):
+    ws, x, out = start_(), 0.0, []
+    for k in range(400):
+        t = k / 100
+        going = t < 0.0015 / mps or t >= 0.0015 / mps + 1.2
+        x += mps / 100 if going else -back_m / 120
+        n = counts(x / R)
+        out.append(ws.step(state(1 + t, n, n, (0.2, 0.2) if going else (0.0, 0.0)), 0.01 if going else 0.0))
+    assert not any(out), next(o for o in out if o)
+
+
 def test_a_wheel_the_board_calls_stuck_is_dead_at_once_and_only_while_it_has_not_turned():
     ws = start_()
     assert stand(ws, 0.0, 0.05, 0.06, faults=int(FaultFlag.ENCODER_STUCK_R))["wheel"] == 1

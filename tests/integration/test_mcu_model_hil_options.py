@@ -383,7 +383,8 @@ def test_a_bad_steer_link_refuses_the_start(mcu_model, bad):
 
 def test_wheel_friction_refuses_bad_values(mcu_model):
     """--wheel-friction (what it holds: test_plant.c)."""
-    for bad in ("0.06", "0:0.06", "0.06:1.0", "0.06:0.08:x", "0.06:0.08:0.07", "0.06:0.08:-0.01"):
+    for bad in ("0.06", "0:0.06", "0.06:1.0", "0.06:0.08:x", "0.06:0.08:0.07", "0.06:0.08:-0.01",
+                "0.06:0.08:0.03:0", "0.06:0.08:0.03:1.5", "0.06:0.08:0.03:0.1:x"):
         got = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-friction", bad], capture_output=True,
                              text=True, timeout=5)
         assert got.returncode == 2 and "--wheel-friction" in got.stderr, bad

@@ -57,7 +57,7 @@ GRID = room_grid()
 class FakeBridge:
     """``BridgeCore`` on the far end of a socket pair -- its ``io`` is this object; slam_toolbox is a script: an instance
     is ready ``ready_ticks`` ticks after it starts, each start scan that expects a /pose is answered at ``pose`` (map
-    <- base_link) ``pose_ticks`` ticks later, the map with the first. ``hold(index)``: TEST ONLY, true while the
+    <- base_link) ``pose_ticks`` ticks later, the map as soon as it is active. ``hold(index)``: TEST ONLY, true while the
     /pose of the ``index``-th published scan (1-based) is to wait."""
 
     def __init__(self, sock, laser, *, host, pose, ready_ticks=50, pose_ticks=1, map_id=MAP_ID):
@@ -65,7 +65,7 @@ class FakeBridge:
         self.pose_ticks = pose_ticks
         sock.setblocking(False)
         self.core = BridgeCore(self, SimpleNamespace(map_id=map_id, grid=GRID), laser)
-        self.buf, self.ready_in, self.poses, self.mapped, self.published = b"", None, [], False, []
+        self.buf, self.ready_in, self.poses, self.published = b"", None, [], []
         self.hold = None
 
     # the core's io
@@ -105,6 +105,7 @@ class FakeBridge:
             self.ready_in[1] -= 1
             if self.ready_in[1] <= 0:
                 k, self.ready_in = self.ready_in[0], None
+                self.core.on_map(k, GRID)
                 self.core.on_instance_ready(k)
         for p in self.poses:
             p[2] -= 1
@@ -112,9 +113,6 @@ class FakeBridge:
         self.poses = [p for p in self.poses if p not in due]
         for k, stamp, _, _ in due:
             self.core.on_pose(k, stamp, self.pose)
-            if not self.mapped:
-                self.mapped = True
-                self.core.on_map(k, GRID)
         self.core.tick()
 
 

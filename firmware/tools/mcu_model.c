@@ -80,6 +80,7 @@
    values, rad/s; host-mono-ns this host's CLOCK_MONOTONIC at the tick; pushed 1 on the tick a SIGUSR1 push of
    --axis-push-lift-m / --axis-push-steer-rad was applied in, else 0); with --steer-play a 10th field, the plant's
    wheel steering angle.
+   SIGUSR2 (a test injection): the drive wheels stand, whatever the duty, until the next SIGUSR2.
    --steer-play UP:DOWN[:W0] (real play PR-2b, docs/plans/2026-12-12-real-play-compensation.md section 6): a fixed
    steering dead band -- the KTH reads the motor, the wheel stays within [motor - UP, motor + DOWN] and starts W0 off
    the motor (-UP <= W0 <= DOWN; 0 <= UP, DOWN < 0.5 rad).
@@ -93,10 +94,12 @@
    RIGHT down; x ROLL, 0..1, default 1, while the wheels roll). The motor then stops short of its command by
    friction / kp, as the truck's did standing on 2026-12-21; the steering loop takes the real board's gain (kp 5,
    whole duty) with it, so the shortfall is the board's.
-   --wheel-friction LEFT:RIGHT[:DRAG]: the drive wheels' dry friction in duty (0 < each < 1): a standing wheel turns only
-   from its own duty on (the truck's: 0.04-0.08, docs/validation/2026-12-22-low-speed-start/README.md), a turning one
-   loses DRAG of it (0..the lesser of the two, default 0.03). The wheel PI takes the real board's gains and duty slew
-   with it, so a start takes as long as the board's.
+   --wheel-friction LEFT:RIGHT[:DRAG[:STANDS]]: the drive wheels' dry friction in duty (0 < each < 1): a standing wheel
+   turns only from its own duty on (the truck's: 0.04-0.08, docs/validation/2026-12-22-low-speed-start/README.md), a
+   turning one loses DRAG of it (0..the lesser of the two, default 0.03) and stands again slower than STANDS rad/s
+   (0 < STANDS <= 1, default 0.01) under less than its own duty: the truck's stop dead from 20-40 mm/s (0.15-0.3 rad/s)
+   with 0.055-0.076 left (2026-12-23 hand survey). The wheel PI takes the real board's gains and duty slew with it, so a
+   start takes as long as the board's.
    --wheel-load FL:FR:EL:ER:AT:LEN: the drive wheels under friction (plant.h wheel_load): FL, FR the duty it takes from a
    turning left / right wheel, EL, ER more of it from AT to AT + LEN of the wheels' mean travel (rad, both ways added);
    the ADC then reads the two motors' currents.
@@ -170,6 +173,7 @@ typedef struct {
 static board B;
 static volatile sig_atomic_t stop_requested;
 static volatile sig_atomic_t push_requested; /* 6a-2b: SIGUSR1 -- push the plant's axes once (a test injection) */
+static volatile sig_atomic_t wheels_blocked; /* SIGUSR2 -- something holds the drive wheels until the next one */
 static double push_lift_m, push_steer_rad;   /* --axis-push-lift-m / --axis-push-steer-rad */
 static double push_lift_left; /* lift L2a-1: the multi-turn lift's push still to apply */
 
@@ -183,6 +187,12 @@ static void on_push(int sig)
 {
     (void)sig;
     push_requested = 1;
+}
+
+static void on_block(int sig)
+{
+    (void)sig;
+    wheels_blocked = !wheels_blocked;
 }
 
 static uint64_t mono_ns(void)
@@ -386,7 +396,16 @@ static const fw_hal HAL = {
 static void step_plant(double dt)
 {
     double lift0 = B.p.lift_m;
-    plant_step(&B.p, &B.applied, dt);
+    if (wheels_blocked) { /* no duty turns them: the plant's own dry friction, past every duty for this step */
+        double was[2] = {B.p.wheel_break[0], B.p.wheel_break[1]};
+        B.p.wheel_break[0] = B.p.wheel_break[1] = 2.0;
+        B.p.wheel_rad_s[0] = B.p.wheel_rad_s[1] = 0.0;
+        plant_step(&B.p, &B.applied, dt);
+        B.p.wheel_break[0] = was[0];
+        B.p.wheel_break[1] = was[1];
+    } else {
+        plant_step(&B.p, &B.applied, dt);
+    }
     if (B.open_up > 0.0) {
         double d = B.p.lift_m - lift0; /* the plant's own step: which way, and how hard */
         double duty = d / (PLANT_LIFT_M_S_PER_DUTY * dt);
@@ -711,6 +730,7 @@ int main(int argc, char **argv)
     push_steer_rad = strtod(arg_str(argc, argv, "--axis-push-steer-rad")
                             ? arg_str(argc, argv, "--axis-push-steer-rad") : "0", NULL);
     signal(SIGUSR1, on_push);
+    signal(SIGUSR2, on_block);
 
     static drive_config cfg;
     static fw_app app;
@@ -857,15 +877,18 @@ int main(int argc, char **argv)
         cfg.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
     }
     const char *wheel_friction = arg_str(argc, argv, "--wheel-friction");
-    double wfric[3] = {0.0, 0.0, 0.03};
+    double wfric[4] = {0.0, 0.0, 0.03, PLANT_WHEEL_STANDS_RAD_S};
     if (wheel_friction) {
-        int n = -1, n3 = -1;
+        int n = -1, n3 = -1, n4 = -1;
         bool whole = sscanf(wheel_friction, "%lf:%lf%n", &wfric[0], &wfric[1], &n) == 2 && n > 0 &&
                      (wheel_friction[n] == '\0' || (sscanf(wheel_friction + n, ":%lf%n", &wfric[2], &n3) == 1 && n3 > 0 &&
-                                                    wheel_friction[n + n3] == '\0'));
+                                                    (wheel_friction[n + n3] == '\0' ||
+                                                     (sscanf(wheel_friction + n + n3, ":%lf%n", &wfric[3], &n4) == 1 &&
+                                                      n4 > 0 && wheel_friction[n + n3 + n4] == '\0'))));
         if (!whole || !(wfric[0] > 0.0 && wfric[0] < 1.0) || !(wfric[1] > 0.0 && wfric[1] < 1.0) ||
-            !(wfric[2] >= 0.0 && wfric[2] <= fmin(wfric[0], wfric[1]))) {
-            fprintf(stderr, "--wheel-friction LEFT:RIGHT[:DRAG]: duties 0 < each < 1, 0 <= DRAG <= both\n");
+            !(wfric[2] >= 0.0 && wfric[2] <= fmin(wfric[0], wfric[1])) || !(wfric[3] > 0.0 && wfric[3] <= 1.0)) {
+            fprintf(stderr, "--wheel-friction LEFT:RIGHT[:DRAG[:STANDS]]: duties 0 < each < 1, 0 <= DRAG <= both, "
+                            "0 < STANDS <= 1 rad/s\n");
             return 2;
         }
         cfg.wheel_pi.kp = 0.02f; /* boards/weact_h743 board_config, its duty slew too */
@@ -878,6 +901,7 @@ int main(int argc, char **argv)
         B.p.wheel_break[0] = wfric[0];
         B.p.wheel_break[1] = wfric[1];
         B.p.wheel_drag = wfric[2];
+        B.p.wheel_stands_rad_s = wfric[3];
     }
 #if defined(FW_CORE_LIFT_MULTITURN) && FW_LIFT_MULTITURN
     if (B.p.lift_mt) {

@@ -218,6 +218,8 @@ const ATTENDED_TEXT = {
   "layer:permission.stop_model.decel_mps2": () => "감속도 미측정 · 설정한 값 사용",
   "lidar:first_beam_err_s": () => "라이다 시각 오차는 가정한 값 사용",
 };
+// lead 2026-12-23: the operating run steers through the truck's measured table; without one it says so and goes on
+const LINK_OFF = { absent: "조향 보정 표가 없음", unreadable: "조향 보정 표를 읽지 못함", rigid: "조향 보정 표가 '유격 없음'으로 되어 있음" };
 const attendedText = (w) => (w.attended ? ATTENDED_TEXT[`${w.file}:${w.key}`]?.(w) : undefined);
 function warnedText(w) {
   const attended = attendedText(w);
@@ -227,6 +229,7 @@ function warnedText(w) {
     return `승강 시험은 다른 팔레트로 함(시험 ${w.tested_pallet} · 이번 ${w.pallet ?? "—"}) — 경고 후 진행`;
   }
   if (w.file === "record" && w.key === "lift_by_time") return "승강 엔코더 없음 · 구동 시간으로 높이 추정(시작할 때 포크는 바닥) — 경고 후 진행";
+  if (w.file === "steer_link") return `${LINK_OFF[w.key] ?? `조향 보정 표 ${w.key}`} · 보정 없이 조향(위치가 더 어긋날 수 있음) — 경고 후 진행`;
   if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
   // plan 2026-12-11-fw-minimal-stops row 24: the board converts the lift heights with another calibration
   if (w.file === "board" && w.key === "vehicle_calibration") return "보정값 불일치: 승강 높이 신뢰 낮음 — 경고 후 진행";
@@ -259,7 +262,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
   // refusal bundle 2 (plan 2.2): an item the run goes on with on nominal values -- one row per key, not passed
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
-      text: w.file === "record" || attendedText(w) ? `경고 — ${w.precondition} ${warnedText(w)}`
+      text: w.file === "record" || w.file === "steer_link" || attendedText(w) ? `경고 — ${w.precondition} ${warnedText(w)}`
         : (w.file === "board" && w.key === "vehicle_calibration") || w.key === "steering_control.play_compensation" ? `경고 — ${w.precondition} ${warnedText(w)}`
         : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }
@@ -583,6 +586,10 @@ const WARN_TEXT = {
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
   start_off_mission: (w) => `${w.case} 출발 자세에서 ${(Number(w.start_m) * 100).toFixed(1)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남 (허용 ${(Number(w.tol_m) * 100).toFixed(0)} cm·${Number(w.tol_deg).toFixed(1)}°) · 계속 진행`,
+  slam_map_differs: (w) => {
+    const share = /shows ([0-9.]+) of/.exec(String(w.detail ?? ""))?.[1];
+    return `불러온 지도에 저장한 지도의 벽이 ${share ? `${(Number(share) * 100).toFixed(1)} % 보임` : "일부만 보임"} · 계속 진행`;
+  },
   not_at_plan_start: () => "계획 뒤 차가 움직임 — 다시 제출",
   precondition_unmeasured: (w) => warnedText(w),
   lift_timed_unreadable: () => "승강 속도표(lift_timed.yaml)를 읽지 못했습니다 · 엔코더가 없으면 포크를 올리지 못합니다",
