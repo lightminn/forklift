@@ -435,10 +435,11 @@ def test_a_reconnect_does_not_rearm():
     r = armed_rig()
     r.host.disconnected(r.now)
     r.run(3)
-    assert r.arbiter.mode == "STOPPED"
+    assert r.arbiter.mode == "TELEOP" and not r.arbiter.armed
     arms = r.mcu.arms
     r.run(30)
-    assert r.mcu.arms == arms
+    assert r.mcu.arms == arms  # whoever drives asks for the arm, the link does not
+    goes_on(r)
 
 
 # --- arming conditions ----------------------------------------------------------------------------------------------
