@@ -51,7 +51,9 @@ NEAR = ((0.35, 1.9), 0.9, 40.0)
 SAME_M = 0.5  # what is read there is the marked pallet when it stands this near its mark
 TAKEN_S = 60.0  # that look is the align's first one too, this long, the truck not moved since
 # ends of the drive over the map that no STOP, no current and no lost place caused: gone on from where the truck stands
-GOTO_AGAIN, GOTO_TRIES = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent"), 2
+# a drive over the map that failed, and no way from here, are tried again after a wait (first, longest; twice as long each time) until
+# the truck has come no nearer for so long (temporary: no measured ground)
+WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
@@ -77,6 +79,10 @@ class NoWay(End):
     def __init__(self, reason):
         super().__init__(f"갈 길이 없음: {reason}")
         self.reason = reason
+
+
+class NoAnswer(End):
+    """The map's side did not answer in time."""
 
 
 class Stood(d.Again):
@@ -399,11 +405,48 @@ async def here_already(c, a, shape, pa, p):
     return at
 
 
-async def goto(c, a, tries=0):
+class Way:
+    """How long the drive over the map has got nowhere."""
+
+    def __init__(self):
+        self.since, self.least, self.n = time.monotonic(), math.inf, 0
+
+    def rest(self, left_m=math.inf):
+        """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S."""
+        now = time.monotonic()
+        if left_m < self.least - NEARER_M:
+            self.since, self.least, self.n = now if self.n else self.since, left_m, 0
+        if now - self.since > WAY_S:
+            return None
+        self.n += 1
+        return min(REST_S[1], REST_S[0] * 2.0 ** (self.n - 1))
+
+
+async def rest(c, for_s):
+    """Waits before the drive over the map is tried again, less long when the truck is somewhere else: a person may have moved it or
+    picked its place and given the lease back. A STOP ends it, and is not gone on over."""
+    def place():
+        return ((c.state.get("goto") or {}).get("localize") or {}).get("pose")
+
+    end, was = time.monotonic() + for_s, place()
+    while time.monotonic() < end and c.state["mode"] != "STOPPED":
+        c.check()
+        now = place()
+        if was is not None and now is not None and (math.dist(now[:2], was[:2]) > 0.02 or abs(math.remainder(now[2] - was[2], 2 * math.pi)) > 0.02):
+            break
+        await asyncio.sleep(min(0.05, for_s))
+    if c.state["mode"] != "STOPPED":
+        c.first_gen = c.state["control_gen"]
+
+
+async def goto(c, a, way=None, wait=True):
     """The console page's own order (tests/integration/goto_page.py): the lease, the goal with the pallet to go round, the
     truck handed to goto_drive.py and watched until that goal ends. Only an arrival goes on, and the lease is then taken
-    on the generation the bridge ended it with (main_async): whoever came between, or a STOP, ends it there."""
+    on the generation the bridge ended it with (main_async): whoever came between, or a STOP, ends it there. One that failed is
+    tried again (``way``); without ``wait`` no way from here is the caller's at once."""
     from forklift_core.survey import pallet_align as pa
+
+    way = way or Way()
 
     def view():
         return c.state.get("goto") or {}
@@ -413,7 +456,7 @@ async def goto(c, a, tries=0):
         while not ok(view()):
             c.check()
             if time.monotonic() > end:
-                raise End(why())
+                raise NoAnswer(why())
             await asyncio.sleep(0.05)
 
     await ready(c, a)
@@ -465,11 +508,23 @@ async def goto(c, a, tries=0):
         a.then = None  # once
     await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
     say(f"갈 곳: 렌즈가 앞면 앞 {BEFORE_M} m, 뒷바퀴 축이 지도 ({goal[0]:.2f}, {goal[1]:.2f}) {a.pallet[2]:.0f}°. 길을 찾습니다", big=True)
-    await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "길 찾기의 답이 안 옴")
-    snap = view()["snap"]
+    try:
+        await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "길 찾기의 답이 안 옴")
+        snap = view()["snap"]
+    except NoAnswer:
+        snap = {"reason": "no_answer"}
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None:
-        raise NoWay(snap.get("reason"))
+        none = NoWay(snap.get("reason"))
+        # that spot is taken whoever asks from where
+        for_s = way.rest() if wait and none.reason != "no_spot" else None
+        if for_s is None:
+            raise none
+        await give_back(c)
+        c.put("goto_again", why=str(none), after_s=for_s, n=way.n)
+        say(f"  {none} — {for_s:.0f} s 뒤, 또는 차를 옮기고 조종권을 반납하면 다시 찾습니다 ({way.n} 번째, {WAY_S:.0f} s 까지)", big=True)
+        await rest(c, for_s)
+        return await goto(c, a, way)
 
     def in_reach(p):
         return within(p, shape, SPOT)
@@ -522,26 +577,21 @@ async def goto(c, a, tries=0):
                               "풀고, 조종권을 반납하세요. 반납하면 같은 곳으로 다시 갑니다(그만두려면 여기서 Ctrl+C)", CLEAR_S)
         if waited or stood:  # or cleared and given back within that second
             c.first_gen = c.state["control_gen"]
-            return await goto(c, a, tries)
-    elif ended.get("end") == "failed" and ended.get("reason") in LOST and tries < GOTO_TRIES:
-        # the goto client asks the whole map before it sets out again, and does not without an answer
-        say(f"이동이 멈춤: {LOST[ended['reason']]}. 자리를 다시 찾습니다({tries + 1}/{GOTO_TRIES})", big=True)
-        await asyncio.sleep(1.0)
-        if c.state["mode"] != "STOPPED":
-            c.first_gen = c.state["control_gen"]  # a person may have picked the place and given the lease back within that second
-        return await goto(c, a, tries + 1)  # which waits until a person has picked one
+            return await goto(c, a, way, wait)
     if ended.get("end") != "arrived":
-        if ended.get("end") != "failed" or ended.get("reason") not in GOTO_AGAIN:
-            raise End(f"이동이 도착으로 끝나지 않음: {why}" + (
-                " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if ended.get("reason") in LOST else ""))
-        if here is not None and MISSED is not None and in_reach(p):
+        lost = LOST.get(ended.get("reason"))
+        if ended.get("end") == "failed" and lost is None and here is not None and MISSED is not None and in_reach(p):
             say(f"  {why}, 그래도 팔레트를 볼 수 있는 자리라 이어 갑니다")
-        elif tries < GOTO_TRIES:
-            say(f"  {why} — 선 자리에서 다시 갑니다 ({tries + 1}/{GOTO_TRIES})", big=True)
-            await asyncio.sleep(1.0)
-            return await goto(c, a, tries + 1)
         else:
-            raise End(f"이동이 도착으로 끝나지 않음: {why} ({tries + 1}번)")
+            # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
+            for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2])) if ended.get("end") in ("failed", "stopped") else None
+            if for_s is None:
+                raise End(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
+                    " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else ""))
+            c.put("goto_again", why=why, after_s=for_s, n=way.n)
+            say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
+            await rest(c, for_s)
+            return await goto(c, a, way, wait)  # a place lost: which waits until the goto client has found it, or a person picked one
     say(f"도착 (지도로 {ended.get('error_m')} m 어긋남). 이제 카메라로 맞춥니다", big=True)
     a.start = p
 

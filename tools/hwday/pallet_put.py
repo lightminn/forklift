@@ -147,7 +147,7 @@ async def go_home(c, a):
     try:
         for k, v in mine.items():
             setattr(pg, k, v)
-        await pg.goto(c, a)
+        await pg.goto(c, a, wait=False)
     except pg.NoWay as why:
         n = int(pg.noted(a).get("backed") or 0)
         if why.reason == "no_spot" or n >= HOME_BACKS:
