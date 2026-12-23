@@ -60,6 +60,8 @@ def test_only_a_python_running_the_bridge_is_one_and_a_strange_name_is_read_over
     proc(tmp_path, 30, 1, ["vim", "tools/teleop_bridge.py"])
     proc(tmp_path, 40, 1, ["python", "inspect.py", "tools/teleop_bridge.py"])
     proc(tmp_path, 50, 1, ["python", "-m", "pytest", "teleop_bridge.py"])
+    proc(tmp_path, 51, 1, ["python", "-mpytest", "teleop_bridge.py"])
+    proc(tmp_path, 52, 1, ["python"])
     proc(tmp_path, 60, 1, ["x"])
     (tmp_path / "60" / "stat").write_bytes(b"60 (\xff\xfe) S 1 1 1 0")
     assert oc.split(tmp_path, put=lambda *_: None, get=lambda _: set(oc.ALL)) == {20: oc.BRIDGE}
