@@ -69,13 +69,23 @@ class NoLook(End):
     """The reading itself failed: nothing is said of the pallet."""
 
 
+class NoWay(End):
+    """The map has no way to the goal from where the truck stands (``reason``)."""
+
+    def __init__(self, reason):
+        super().__init__(f"갈 길이 없음: {reason}")
+        self.reason = reason
+
+
 class Stood(d.Again):
     """The wheels stand with the tips at the pallet: not pushed on, out and looked at anew."""
 
 
 class Leg(ir.Drive):
-    """One leg on the align's own pose: the watch runs at every command, the stop's included; the way rolled, forward and
+    """One leg on the align's own pose, its standing turns over as soon as the motor is there: the watch runs at every command, the stop's included; the way rolled, forward and
     back added up, is held to the cap; the wheels' difference is judged by the loose link's estimate."""
+
+    turn_deg_s, there_s, kept_s = 30.0, 0.2, 0.3
 
     def __init__(self, go, name, far, *, over=0.05, steer_at=0.0, side=0.08):
         self.push_on = PUSHES
@@ -290,6 +300,21 @@ async def drop_ahead(c, a, until):
     say("  놓을 자리 확인: 설 수 있고 길이 있음" + (f" ({off:.2f} m 옮긴 자리)" if off > 0.05 else ""))
 
 
+async def give_back(c):
+    """The lease back before anything was driven; what comes next is judged from the generation then."""
+    await c.must("lease_release")
+    c.lease = c.gen = None
+    end = time.monotonic() + 3.0
+    while holder(c) is not None:
+        c.check()
+        if time.monotonic() > end:
+            raise End("조종권 반납이 화면에 안 나타남")
+        await asyncio.sleep(0.05)
+    if c.state["mode"] == "STOPPED":
+        raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
+    c.first_gen = c.state["control_gen"]
+
+
 async def warned(c):
     """``s.countdown`` where somebody has been warned already (pallet_round.py's one count): the steering held as it stands."""
     c.hold = c.hold_of(c.q())
@@ -350,8 +375,9 @@ async def here_already(c, a, shape, pa, p):
         return None
     face = g.get("face") or (g.get("rough") or {}).get("face")
     at = None if face is None else pa.from_face(face, -a.setup["rear_x"])
+    mark = pa.to_face(p, -a.setup["rear_x"])
     c.put("here_already", by_map=p, pose=at)
-    if at is None or c.counts() != before or math.dist(at[:2], p[:2]) > SAME_M or shape.nearer_tip(at) <= 0.0:
+    if at is None or c.counts() != before or math.dist(face[:2], mark[:2]) > SAME_M or shape.nearer_tip(at) <= 0.0:
         say("  여기서는 표시한 팔레트를 못 읽음 — 지도로 갑니다")
         return None
     say(f"  읽힘: 포크 끝이 앞면 앞 {shape.tip(at) * 100:.0f} cm, 옆 {at[1] * 100:+.0f} cm, {math.degrees(at[2]):+.0f}° — 지도로 가지 않고 바로 맞춥니다")
@@ -400,7 +426,9 @@ async def goto(c, a, tries=0):
         cw, sw = math.cos(goal[2]), math.sin(goal[2])
         return dx * cw + dy * sw, dy * cw - dx * sw, math.remainder(at[2] - goal[2], 2 * math.pi)
 
-    stands = (view().get("localize") or {}).get("pose") if box is not None else None
+    stands = (view().get("localize") or {}).get("pose") if a.kind == "go" else None
+    if stands is not None and not (a.looks / "home.json").exists():  # pallet_round.py goes back there at the end
+        (a.looks / "home.json").write_text(json.dumps({"at": time.time(), "pose": list(stands)}))
     here = None if stands is None else await here_already(c, a, shape, pa, seen_from_face(stands))
     if here is not None:
         if getattr(a, "then", None) is not None:
@@ -410,12 +438,7 @@ async def goto(c, a, tries=0):
                 raise End("조종권을 받는 사이 STOP 이나 모드 변경이 있었음 — 다시 확인하고 실행")
             await drop_ahead(c, a, until)
             a.then = None
-            await c.must("lease_release")
-            c.lease = c.gen = None
-            await until(lambda _: holder(c) is None, 3.0, lambda: "조종권 반납이 화면에 안 나타남")
-            if c.state["mode"] == "STOPPED":
-                raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
-            c.first_gen = c.state["control_gen"]
+            await give_back(c)
         a.start = here
         return
     gid = f"{s.ME}-{time.time():.0f}"
@@ -426,13 +449,13 @@ async def goto(c, a, tries=0):
     if getattr(a, "then", None) is not None:
         await drop_ahead(c, a, until)
         a.then = None  # once
-    await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[box])
+    await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
     say(f"갈 곳: 렌즈가 앞면 앞 {BEFORE_M} m, 뒷바퀴 축이 지도 ({goal[0]:.2f}, {goal[1]:.2f}) {a.pallet[2]:.0f}°. 길을 찾습니다", big=True)
     await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "길 찾기의 답이 안 옴")
     snap = view()["snap"]
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None:
-        raise End(f"갈 길이 없음: {snap.get('reason')}")
+        raise NoWay(snap.get("reason"))
 
     def in_reach(p):
         return within(p, shape, SPOT)
@@ -810,9 +833,10 @@ def boot(a):
 
 def keep_where(a, c, pose, assumed=False):
     """The truck's pose in the pallet's frame at the end of a run, with the wheels' counts there: what ``--go-on`` begins with, and
-    the look it is from where the align has not used it yet."""
+    the look it is from where the align has not used it yet and no wheel turned since."""
+    look = getattr(a, "look", None) if c.counts() == getattr(a, "look_counts", None) else None
     (a.looks / "where.json").write_text(json.dumps({"at": time.time(), "pose": list(pose), "counts": c.counts(), "boot": boot(a), "assumed": assumed,
-                                                      "look": getattr(a, "look", None)}))
+                                                      "look": look}))
 
 
 def since(a, c, pa, m):

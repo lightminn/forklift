@@ -96,6 +96,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
         threading.Thread(target=cam.loop, daemon=True).start()
         asyncio.run(rolled_a_little(port))
+        kept["began"] = truth.now()
         where = ["--port", str(port), "--repo", str(REPO), "--looks", str(looks), "--runs-dir", str(base / "a" / "runs"), "--log-dir",
                  str(base / "logs")]
         first = ["--pallet", str(mark[0]), str(mark[1]), str(math.degrees(mark[2])), "--drop", *map(str, drop)]
@@ -140,7 +141,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     hit, last = struck(a["truth_path"], cam.faces, cam.shape), cam.faces[-1][1]
     put = None if len(cam.faces) < 3 else seen_from(goes, last)
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
-    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "room_loaded": room_loaded,
+    home = seen_from(kept["began"], a["truth"])
+    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
                 "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x]}
     rt_evidence._line({"pallet_round": a["page"]["code"]}, evidence)
     print(a["page"]["out"])
@@ -159,9 +161,9 @@ def stages(k):
 
 def judge(a, cam, ev):
     assert ev["touched"] is None and a["page"]["code"] == 0, ev
-    assert ev["done"][-1] in ("down", "out") and ev["tips_away_m"] > 0.35, ev
-    x, y, w = ev["put_off"]
-    assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
+    assert ev["done"][-1] == "home", ev
+    for x, y, w in (ev["put_off"], ev["home_off"]):  # the pallet where it was to go, the truck where it began
+        assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
 
@@ -230,9 +232,9 @@ def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
 
 @pytest.mark.slow
 def test_a_round_a_stage_at_a_time(run, tmp_path):  # noqa: F811
-    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], calls=(("start", "--pause"), *[("next",)] * 7), seed=3)
+    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], calls=(("start", "--pause"), *[("next",)] * 8), seed=3)
     judge(a, cam, ev)
-    assert ev["done"] == ["goto", "far", "near", "in", "lift", "carry", "down", "out"], ev
+    assert ev["done"] == ["goto", "far", "near", "in", "lift", "carry", "down", "out", "home"], ev
 
 
 @pytest.mark.slow

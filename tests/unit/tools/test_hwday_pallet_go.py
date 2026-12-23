@@ -631,9 +631,26 @@ def near(tmp_path, monkeypatch, at, *, seen=None, fails=False, snap=(0.0, 0.0, 0
 def test_a_pallet_read_from_where_the_truck_stands_needs_no_drive_over_the_map(tmp_path, monkeypatch, snap):
     """The truck of 2026-12-23: the tips 0.4 m before the pallet turned by 23 deg, and the map had no way to 1.5 m before it."""
     seen = (-1.61, 0.65, -0.39)
-    c, looks, a = near(tmp_path, monkeypatch, (-1.70, 0.55, 0.0), seen=seen, snap=snap)
+    c, looks, a = near(tmp_path, monkeypatch, (-1.74, -0.01, 0.0), seen=seen, snap=snap)  # turned about its face where it stands
     assert len(looks) == 1 and c.asked == [] and c.first_gen == 7
     assert a.start == pytest.approx(seen) and a.look == "look-1"
+    kept = lambda: json.loads((tmp_path / "where.json").read_text())["look"]  # noqa: E731
+    monkeypatch.setattr(pg, "boot", lambda a: 1)
+    pg.keep_where(a, c, a.start)
+    assert kept() == "look-1"
+    c.counts = lambda: [6, 5]  # rolled since it was taken: not the next stage's any more
+    pg.keep_where(a, c, a.start)
+    assert kept() is None
+
+
+def test_where_the_truck_stood_before_the_round_is_kept_once(tmp_path):
+    c = Console(localize={"status": "accepted", "pose": [-6.0, 0.5, 0.1]})
+    there(tmp_path, c)
+    c = Console(localize={"status": "accepted", "pose": [0.0, 0.0, 0.0]})
+    home = lambda: json.loads((tmp_path / "home.json").read_text())["pose"]  # noqa: E731
+    assert home() == [-6.0, 0.5, 0.1]
+    there(tmp_path, c)
+    assert home() == [-6.0, 0.5, 0.1]
 
 
 def test_the_drop_place_is_asked_for_there_too_and_the_lease_given_back(tmp_path, monkeypatch):
@@ -659,7 +676,7 @@ def test_the_drop_place_is_asked_for_there_too_and_the_lease_given_back(tmp_path
 @pytest.mark.parametrize("at, seen, fails, looks", [
     ((-4.0, 0.0, 0.0), (-4.0, 0.0, 0.0), False, 0), ((-1.7, 1.2, 0.0), None, False, 0), ((-1.7, 0.1, 1.2), None, False, 0),  # too far, aside, turned
     ((-1.7, 0.1, 0.0), None, False, 1), ((-1.7, 0.1, 0.0), None, True, 1),  # not read
-    ((-1.7, 0.1, 0.0), (-2.4, 0.1, 0.0), False, 1), ((-1.7, 0.1, 0.0), (-1.2, 0.1, 0.0), False, 1)])  # another one than marked; the forks in it
+    ((-1.7, 0.1, 0.0), (-2.4, 0.1, 0.0), False, 1), ((-1.6, 0.0, 0.0), (-1.6, 0.125, 0.35), False, 1), ((-1.7, 0.1, 0.0), (-1.2, 0.1, 0.0), False, 1)])  # another one than marked; the forks in it
 def test_else_it_drives_over_the_map_as_ever(tmp_path, monkeypatch, at, seen, fails, looks):
     c, did, a = near(tmp_path, monkeypatch, at, seen=seen, fails=fails)
     assert len(did) == looks and [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
