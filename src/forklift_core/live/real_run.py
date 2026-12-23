@@ -263,6 +263,31 @@ def read_settings(path, raw: bytes | None = None) -> dict:
     return data
 
 
+STEER_LINK_FILE = REPO / "config/real/steer_link.yaml"
+
+
+def default_steer_link() -> tuple:
+    """(the truck's own table to steer the operating run through, None), or (None, why there is none): the file
+    ``absent``, ``unreadable`` as a table, or saying ``rigid`` (lead 2026-12-23) -- the run goes on without it, warned."""
+    import yaml
+
+    if not STEER_LINK_FILE.exists():
+        return None, "absent"
+    try:
+        read_steer_link(STEER_LINK_FILE)
+        use = yaml.safe_load(STEER_LINK_FILE.read_text(encoding="utf-8")).get("use")
+    except (AssemblyRefused, OSError, ValueError, AttributeError, yaml.YAMLError):
+        return None, "unreadable"
+    return (None, "rigid") if use == "rigid" else (STEER_LINK_FILE, None)
+
+
+def steer_link_warning(paths) -> list:
+    """The start's warning of an operating run that found no table to steer through (``default_steer_link``)."""
+    why = getattr(paths, "steer_link_off", None)
+    return [] if why is None else [{"precondition": "C12", "file": "steer_link", "key": why, "applied": None,
+                                    "line": f"precondition:C12:steer_link:{why}"}]
+
+
 def read_steer_link(path) -> tuple:
     """(the measured play table, the sha256 of the bytes it was parsed from; docs/plans/2026-12-22-operating-link-play.md
     2a) -- the preparation's end compares the file with them. A file
@@ -683,8 +708,10 @@ class RunPaths:
     # docs/design/2026-12-22-c-relook-mission-path.md: a C observation not read is looked at again from the same stand,
     # then after up to two straight moves the loop makes itself, confirmed with the B start (on | off; off by default)
     c_relook: str = "off"
-    # docs/plans/2026-12-22-operating-link-play.md: the measured steering play table to steer through (none by default)
+    # docs/plans/2026-12-22-operating-link-play.md: the measured steering play table to steer through (the operating
+    # command gives the truck's own, ``default_steer_link``), and why there is none when it found none
     steer_link: Path | None = None
+    steer_link_off: str | None = None
     # docs/plans/2026-12-17-lift-by-drive-time.md: the lift's speed by drive time, for a truck without its encoder
     lift_timed: Path = REPO / "config/real/lift_timed.yaml"
 
@@ -2106,7 +2133,7 @@ def real_preconditions(prep, host, transport) -> list:
                               "pick_surface_m": float(prep.lift.plan.pick_m),
                               **({"drop_surface_m": float(prep.lift.plan.drop_m)} if prep.lift.plan.drop_m > 0.0 else {})}
     prep.precondition_warnings = [{**w, "applied": applied_value(prep, w["file"], w["key"])}
-                                  for w in rp.operating_warnings(facts) + attended]
+                                  for w in rp.operating_warnings(facts) + attended] + steer_link_warning(p)
     if changed_calib:
         out.append("precondition:files_changed:vehicle_calibration")
     # the judgement's bytes are the ones the run loaded (Codex unlock U1 review P1-2)

@@ -56,7 +56,8 @@ No missing accuracy or evidence stops a start: it is warned and recorded. The ba
   `real_loop._presteer_would_trip` skips `comp` for a table only.
 - Replay gate once (29 x 0 expected): the calls and requests with the play off.
 
-**2a. Assembly and record.** `--steer-link PATH` (none by default), read once, hashed, in the header; the limits; the table
+**2a. Assembly and record.** `--steer-link PATH` (none by default until 2026-12-23; since then the operating run takes
+`config/real/steer_link.yaml`, or goes on without it and warns when there is none; `none` turns it off), read once, hashed, in the header; the limits; the table
 before `play_compensation` when both are given, with a warning. Each cycle records q, the wheel's estimate, `side_known`,
 the asked curvature, the motor target before and after the push, and what was sent with its number and time: today's
 record holds no steering angle beside the counts, so the first run could not be worked out again. Without a table no new

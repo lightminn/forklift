@@ -142,13 +142,55 @@ def test_a_file_that_is_no_table_is_refused(tmp_path, text):
 
 
 # --- the arguments and the header -----------------------------------------------------------------------------------
-def test_the_argument_is_none_by_default_and_a_path_when_given():
+def _tool():
     sys.path.insert(0, str(ROOT / "tools"))
     import real_autonomy as tool
 
-    base = ["--run", "--client", "real", "--device", "/dev/null"]
-    assert tool.build_parser().parse_args(base).steer_link is None
-    assert tool.build_parser().parse_args(base + ["--steer-link", str(TABLE)]).steer_link == TABLE
+    return tool
+
+
+def _operating_paths(monkeypatch, tmp_path, *extra):
+    tool = _tool()
+    monkeypatch.setattr(tool, "real_inputs", lambda args: {"s10a": tmp_path / "s10a.yaml"})
+    return tool.run_paths(tool.build_parser().parse_args(["--run", "--client", "real", "--device", "/dev/null", *extra]))
+
+
+def test_the_operating_run_steers_through_the_trucks_table_unless_told(monkeypatch, tmp_path):
+    """Lead 2026-12-23, after the mock days with the measured link: on by default; ``none`` turns it off, unwarned."""
+    paths = _operating_paths(monkeypatch, tmp_path)
+    assert paths.steer_link == rr.STEER_LINK_FILE == TABLE and paths.steer_link_off is None
+    for extra, want in ((("--steer-link", "none"), None), (("--steer-link", str(tmp_path / "x.yaml")), tmp_path / "x.yaml")):
+        paths = _operating_paths(monkeypatch, tmp_path, *extra)
+        assert (paths.steer_link, paths.steer_link_off) == (want, None)
+
+
+@pytest.mark.parametrize(("text", "why"), [(None, "absent"), ("unit: deg\nuse: rigid\n", "rigid"), ("a: [\n", "unreadable")])
+def test_a_truck_without_a_table_runs_without_it_and_says_so(monkeypatch, tmp_path, text, why):
+    file = tmp_path / "steer_link.yaml"
+    if text is not None:
+        file.write_text(text)
+    monkeypatch.setattr(rr, "STEER_LINK_FILE", file)
+    paths = _operating_paths(monkeypatch, tmp_path)
+    assert (paths.steer_link, paths.steer_link_off) == (None, why)
+    row, = rr.steer_link_warning(paths)
+    assert (row["file"], row["key"]) == ("steer_link", why) and row["line"] == f"precondition:C12:steer_link:{why}"
+    assert row["precondition"] == "C12" and row["applied"] is None
+    assert rr.steer_link_warning(rr.RunPaths(s10a=tmp_path / "s10a.yaml")) == []
+
+
+def test_a_hil_run_takes_a_table_only_when_named(monkeypatch, tmp_path):
+    seen = []
+
+    def prepare(paths, **_kw):
+        seen.append(paths.steer_link)
+        raise AssemblyRefused(["stop_here"])
+
+    tool = _tool()
+    monkeypatch.setattr(rr, "prepare_run", prepare)
+    for extra in ((), ("--steer-link", "none"), ("--steer-link", str(TABLE))):
+        args = tool.build_parser().parse_args(["--run", "--hil", "--out-dir", str(tmp_path / "rec"), *extra])
+        assert tool._run_hil(args, None, None, (), ()) == 2
+    assert seen == [None, None, TABLE]
 
 
 def test_the_header_names_the_table_only_when_there_is_one(base_prep):

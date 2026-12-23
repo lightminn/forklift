@@ -703,10 +703,18 @@ def _current_site(prep, end, stop=None, deadline=None) -> int | None:
     return 2
 
 
+def named_table(args):
+    """The ``--steer-link`` file, or None (not given, or ``none``)."""
+    named = getattr(args, "steer_link", None)
+    return None if named is None or str(named) == "none" else named
+
+
 def run_paths(args):
     """The operating run's files and options, as its preparation takes them."""
     from forklift_core.live import real_run as rr
 
+    # the truck's own table unless told (lead 2026-12-23); one named that does not read is refused, not run without
+    link, off = rr.default_steer_link() if args.steer_link is None else (named_table(args), None)
     return rr.RunPaths(s10a=real_inputs(args)["s10a"], settings=args.settings, vehicle=args.vehicle, watch=args.watch,
                        layer=args.layer, budget=args.budget, hil=False,
                        lidar_config=args.lidar_config, imu_config=args.imu_config, preconditions=args.preconditions,
@@ -719,7 +727,7 @@ def run_paths(args):
                        insert_depth_check=args.insert_depth_check,
                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
                        swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer, wheel_start=args.wheel_start,
-                       c_relook=args.c_relook, steer_link=args.steer_link,
+                       c_relook=args.c_relook, steer_link=link, steer_link_off=off,
                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
 
 
@@ -1584,7 +1592,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
                         swing_creep=getattr(args, "swing_creep", "on"),
                         cusp_presteer=getattr(args, "cusp_presteer", "off"),
-                        steer_link=getattr(args, "steer_link", None),
+                        steer_link=named_table(args),
                         wheel_start=getattr(args, "wheel_start", "on"),
                         lift_timed=getattr(args, "lift_timed", rr.RunPaths.lift_timed),
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
@@ -1955,10 +1963,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run: in transport and return_home, a new leg whose steering is more than the creep "
                          "threshold away stands and steers first, at most 10 s, then goes on with a warning "
                          "(docs/plans/2026-12-19-cusp-presteer.md; off by default)")
-    ap.add_argument("--steer-link", type=Path, default=None, metavar="PATH",
-                    help="--run: steer through the measured play table (config/real/steer_link.yaml); none by default -- "
-                         "not for the truck before the permit's width and the scan bounds read it "
-                         "(docs/plans/2026-12-22-operating-link-play.md 2b)")
+    ap.add_argument("--steer-link", type=Path, default=None, metavar="PATH|none",
+                    help="--run: steer through the measured play table; --client real: config/real/steer_link.yaml by "
+                         "default, off with a warning when the truck has none, off with none; --hil: only when given "
+                         "(docs/plans/2026-12-22-operating-link-play.md)")
     ap.add_argument("--wheel-start", choices=("on", "off"), default="on",
                     help="--run: from a stand the drive asks 0.09 m/s (a supervised mission too, its 0.06 from there "
                          "on) until both wheels turn, and the wheel watch and the stall windows count from there "

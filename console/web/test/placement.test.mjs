@@ -523,6 +523,15 @@ test("a lift without its encoder shows an estimated height, and on a raised pick
   assert.match(row.text, /C11 승강 엔코더 없음/);
 });
 
+test("an operating run without a steering table says why on the preconditions row", () => {
+  for (const [key, want] of [["absent", /표가 없음/], ["unreadable", /읽지 못함/], ["rigid", /유격 없음/]]) {
+    const [row] = preconditionRows({ preconditions: { warned: [{ precondition: "C12", file: "steer_link", key }] } });
+    assert.equal(row.cls, "warn");
+    assert.match(row.text, want);
+    assert.match(row.text, /보정 없이 조향/);
+  }
+});
+
 test("the relocalize card says the truck is still finding its place, and asks for the press once it can be taken", () => {
   const card = (ready) => step(base({ relocalize_generation: 2, standing: true, ...(ready === undefined ? {} : { relocalize_ready: ready }) }));
   assert.deepEqual([card(false).title, card(false).text, card(false).tone], ["위치를 잡는 중입니다", "차를 세워 두고 잠시 뒤 누르세요", ""]);
