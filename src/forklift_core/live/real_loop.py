@@ -4006,7 +4006,76 @@ class RealLoop:
                 "hold_limit_m": float(self.hold_limit_now()),
                 "gap": {"physical_m": physical, "measured_m": measured, "grid_m": grid, "front_m": front,
                         "clearance_m": clearance, "stop_arc_m": arc},
-                "judge": self._c_judge(fz, stop_err), "warnings": warnings}
+                "judge": self._c_judge(fz, stop_err), "warnings": warnings,
+                **({"line_up": self._c_line_up(reg)} if self._relook_open() else {})}
+
+    LINED_UP_GAP_M = 0.020  # the blades' room on the narrow side, as asked by hand on the truck (2026-12-23)
+
+    def _c_line_up(self, reg):
+        """docs/plans/2026-12-23-c-near-read.md 5: is the truck, going straight ahead from ``rear``, in line with the pallet
+        as registered? By the room beside the blades on the narrow side, and by the checks the insert is asked before and
+        at every DRIVE (``c_transition_check``, ``_c_insert_write_refusal``: the fit, the reach), at both ends of the
+        way in and over the stop from the insert's speed with the wheels straight. {"why": None | "gap" | the check's,
+        "tips_to_face_m" along the truck's axis, the offset, the angle and the room}."""
+        from forklift_core.live import c_region as cr, fork_trial as ft
+        from forklift_core.perception.pallet_geometry import target_insertion_depth_m
+
+        rec_, region = self.recognition, reg.extra["c_region"]
+
+        def line_up(rear, gap_m):
+            half = float(rec_.s.spec.deck_depth_m) / 2.0
+            px, py, pyaw = (float(v) for v in reg.pose)
+            face = (px - half * math.cos(pyaw), py - half * math.sin(pyaw), pyaw)
+            g = self.core.geometry_for_c()
+            tip = float(g.axle_to_fork_tip_m)
+            x, y, yaw = (float(v) for v in rear)
+            along, side, turn = cr.relative_pose(rear, face)
+            out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None}
+            fit = self._c_fit(self._c_stop_error_m())
+            if fit is None or not abs(math.degrees(turn)) < ft.YAW_MAX_DEG:
+                return {**out, "why": "gap"}
+            ahead = -along / math.cos(turn)  # the axle to the face plane on the truck's axis
+            out["tips_to_face_m"] = ahead - tip
+            out["gap_m"] = ft.insert_gap_m(fit, offset_m=ft.offset_at_face_m(side, yaw_deg=math.degrees(turn),
+                                                                           reference_to_face_m=-along), yaw_rad=turn)
+            if out["gap_m"] is None or out["gap_m"] < self.LINED_UP_GAP_M:
+                return {**out, "why": "gap"}
+            env = self._c_straight_envelope()
+            deep = target_insertion_depth_m(float(rec_.s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+            for tips in (-float(gap_m), deep):  # where the insert begins, and its end
+                go = out["tips_to_face_m"] + tips
+                at = (x + go * math.cos(yaw), y + go * math.sin(yaw), yaw)
+                fit_ = cr.fit_check(self._c_fit(env["stop_m"], at, face), rear=at, face=face, recog=region["recognition"],
+                                    envelope=(env["lateral_m"], env["yaw_rad"]))
+                if fit_["why"] is not None:
+                    return {**out, "why": fit_["why"]}
+                reach = self._c_reach(fit_, region, stop_m=env["stop_m"], yaw_rad=env["yaw_rad"])
+                if reach is not None and reach > float(rec_.s.fork_fit.usable_depth_m) + 1e-12:
+                    return {**out, "why": "reach"}
+            return out
+
+        return line_up
+
+    def _c_straight_envelope(self) -> dict:
+        """``_c_envelope`` before there is a piece to judge: the insert's own speed, the wheels asked straight ahead."""
+        model = self._b_stop_model(mechanical=True)
+        v = float(self.core.options.speeds["insert"])
+        play = self._link_play()
+        wide = STEER_RESPONSE_NOMINAL_RAD + (0.0 if play is not None else STEERING_BACKLASH_RAD)
+        ks = [self._link_curvature_max(0.0)] if play is not None else [self.kin.held_curvature((q,)) for q in (-wide, wide)]
+        kappa = float(model["kappa_max_inv_m"])
+        if all(k is not None for k in ks):
+            kappa = min(kappa, max(abs(float(k)) for k in ks))
+        return self._stop_envelope(v, kappa, model)
+
+    @staticmethod
+    def _stop_envelope(v: float, kappa: float, model: dict) -> dict:
+        """The travel of a stop from ``v`` and, turning as hard as ``kappa`` over it, the yaw and the rear axle's sideways
+        move; ``stop_m`` with the permission's margin along (a clearance kept, not distance driven)."""
+        travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))
+        yaw = kappa * travel
+        return {"speed_mps": v, "travel_m": travel, "stop_m": travel + float(model["margin_m"]), "yaw_rad": yaw,
+                "lateral_m": (1.0 - math.cos(yaw)) / kappa if kappa > 0.0 else 0.0, "kappa_inv_m": kappa}
 
     def _c_nearer_m(self, reg) -> float:
         """How much nearer the registered outline reaches under the correction of now than where the registration put it
@@ -4323,7 +4392,6 @@ class RealLoop:
         model = self._b_stop_model(mechanical=True)  # narrowed below by the measured angle when there is one
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
-        travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))
         kappa, basis, q_span = float(model["kappa_max_inv_m"]), "mechanical", None
         q_meas, q_cmd = self._measured_steering(), self._steer_of.get(int(booked.seq) & 0xFFFF)
         play = self._link_play()
@@ -4344,12 +4412,7 @@ class RealLoop:
             ks = [self.kin.held_curvature((q,)) for q in (lo, hi)] if play is None else [self._link_curvature_max(*targets)]
             if all(k is not None for k in ks):
                 kappa, basis, q_span = min(kappa, max(abs(float(k)) for k in ks)), "steer_bound", [lo, hi]
-        # the turn and the sideways move come from the travel itself; the permission's margin is a clearance kept, not
-        # distance driven, so it is added along (the reach) only
-        yaw = kappa * travel
-        lateral = (1.0 - math.cos(yaw)) / kappa if kappa > 0.0 else 0.0
-        return {"speed_mps": v, "travel_m": travel, "stop_m": travel + float(model["margin_m"]), "yaw_rad": yaw,
-                "lateral_m": lateral, "kappa_inv_m": kappa, "kappa_basis": basis, "steer_span_rad": q_span,
+        return {**self._stop_envelope(v, kappa, model), "kappa_basis": basis, "steer_span_rad": q_span,
                 "kappa_measured_inv_m": None if k_meas is None else float(k_meas),
                 "kappa_command_inv_m": None if k_cmd is None else float(k_cmd)}
 

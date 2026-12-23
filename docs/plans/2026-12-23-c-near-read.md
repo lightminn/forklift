@@ -61,13 +61,22 @@ Two questions that were one: where the pallet is, and whether its openings are f
 ## 5. Straight in when lined up (PR 2)
 
 C's plan always drives to the start of a 0.50 m straight before the pallet: from 0.31 m it backs 0.43 m first, even when
-the truck stands in line. When the truck, going straight ahead from where it stands, enters with at least
-20 mm on the narrow side to the insertion depth (`fork_trial.insert_gap_m` of the measured pose at zero budget, both blades),
-(and the transition's and the send check's `fit_check` pass at the predicted stop envelope, the angle and the offset counted
-in the depth) its way is its own line: the target's pose is the pallet's centre put on the truck's axis with the truck's heading, and the
-straight starts at the stand. Everything after it is as today (the approach gap, the stand, the transition check, `blade_way`,
-the insert, the lift). The pallet's own outline stays the obstacle. The offset is kept (`c_mission.straight_in`: side,
-angle, room) and the drop's place takes it into account no more than today. Not lined up, or no such plan: the plan of today.
+the truck stands in line. When the truck, going straight ahead from where it stands, enters with at least 20 mm on the
+narrow side to the insertion depth (`fork_trial.insert_gap_m` of the measured pose at zero budget, both blades), its way is
+its own line: `target_pickup` of the plan alone is the pallet's centre put on the truck's axis with the truck's heading, and
+the straight starts at the stand (`MissionCore._c_straight_in`, `RealLoop._c_line_up`). The registered pose
+(`known_pickup`), the pallet's outline and the obstacles stay as registered. Everything after it is as today: the approach
+gap, the stand, the transition check, `blade_way`, the insert, the lift.
+
+- The checks the insert is asked before and at every DRIVE are asked first, where it begins and at its end: `fit_check` with
+  the recognition's own error and the stop from the insert's speed with the wheels straight, and the reach past a measured
+  usable depth. Not passed: the plan of today, not a truck stopped with its forks before the pallet. With the recognition's
+  10 mm and 1.5 deg this asks for more than the 20 mm where the angle and the offset add up on the same side.
+- Less than 0.02 m before the approach's end, or 0.50 m and more: the plan of today.
+- Planned and failed, whatever the stage: the plan of today, once, with all its own retries.
+- Only a run that ends at the lift. Carried on, the load's place on the forks is reckoned as registered; that waits for its
+  own correction.
+- Only with the relook on (`--c-relook on`).
 
 ## 6. The test bench
 

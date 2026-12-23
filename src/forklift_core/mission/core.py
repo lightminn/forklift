@@ -12924,6 +12924,10 @@ class MissionCore:
 
         target = PlanningPose(float(pickup[0]), float(pickup[1]), float(pickup[2]))
         inputs = {**inputs, "known_pickup": [target.x_m, target.y_m, target.yaw_rad], "kind": "C", "c": dict(c)}
+        c = inputs["c"]
+        c["straight_in"] = self._c_straight_in(rear, c)
+        if c["straight_in"].get("target") is not None:
+            target = PlanningPose(*c["straight_in"]["target"])  # the way only: ``known_pickup`` stays the pallet's place
         geometry_ = self.c_geometry(c)
         grid_ = dict(hooks.c_grid_kwargs(c))
         grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in c["approach_rect"]))
@@ -12936,6 +12940,32 @@ class MissionCore:
                                                "kwargs": kwargs_}, job="plan_transport",
                              targets_revision=targets_revision, kind="C")
         return None
+
+    C_STRAIGHT_IN_LEAST_M = 0.02  # less than this before the approach's end is no straight to drive
+
+    def _c_straight_in(self, rear, c: dict) -> dict:
+        """docs/plans/2026-12-23-c-near-read.md 5: the truck standing in line with the pallet goes straight in from there --
+        the way is its own axis -- instead of backing up for C's ``C_ALIGNMENT_STRAIGHT_M``. ``c["line_up"]`` (the
+        loop's: the pallet as registered, the blades' room, the checks the insert will be asked) says whether; only a run
+        that ends at the lift: carried on, the load's place on the forks is reckoned as registered. {"why": None | the
+        reason for the plan as ever, "target": [x, y, yaw] on the axis, "straight_m", what was judged}."""
+        before = c.get("straight_in") or {}
+        if before.get("why") == "not_planned" or c.get("line_up") is None:
+            return before or {"why": "off"}
+        if not getattr(self.options, "s10_stop_at_lift", False):
+            return {"why": "carries_on"}
+        said = dict(c["line_up"](rear, float(c["approach_gap_m"])))
+        if said["why"] is not None:
+            return said
+        straight = said.pop("tips_to_face_m") - float(c["approach_gap_m"])
+        if straight < self.C_STRAIGHT_IN_LEAST_M:
+            return {**said, "why": "too_near"}
+        if straight >= float(c["alignment_straight_m"]):
+            return {**said, "why": "far"}
+        x, y, yaw = (float(v) for v in rear)
+        ahead = (straight + float(c["approach_gap_m"]) + self.geometry_for_c().axle_to_fork_tip_m
+                 + float(c["deck_depth_m"]) / 2.0)
+        return {**said, "straight_m": straight, "target": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw]}
 
     C_GAP_STEP_M = 0.03  # a C approach end short of the region is moved back by this ...
     C_GAP_PUSHES = 3  # ... at most this many times (plan "Grids": moved back and re-planned)
@@ -12981,7 +13011,11 @@ class MissionCore:
         inputs = p.ctx["inputs"]
         c = {k: v for k, v in inputs["c"].items() if k != "adoption"}
         retries = list(c.get("retries", []))
-        if res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
+        if res is not None and not res.success and (c.get("straight_in") or {}).get("target") is not None:
+            c["straight_in"] = {**{k: v for k, v in c["straight_in"].items() if k not in ("target", "straight_m")},
+                                "why": "not_planned", "status": str(res.status)}
+            retries.append({"rule": "straight_in_failed", "status": str(res.status)})
+        elif res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
             # Codex 3b-1 impl r2 P2-1 / r3 P2: the shorter straight could not be planned -- C's own straight is asked
             # again on the grids of now (never the earlier answer: the grid may have changed since); planned, its
             # hold over the budget is the ``hold_budget`` warning
@@ -14015,9 +14049,14 @@ class MissionCore:
 
     def c_geometry(self, c: dict):
         """The C mission's geometry: the assembly's truck with the spec's deck and C's straight and gap."""
-        base = self._geometry_outside_c if self._geometry_outside_c is not None else self.geometry
-        return replace(base, pallet_depth_m=float(c["deck_depth_m"]), pallet_width_m=float(c["deck_width_m"]),
-                       approach_gap_m=float(c["approach_gap_m"]), alignment_straight_m=float(c["alignment_straight_m"]))
+        straight = (c.get("straight_in") or {}).get("straight_m")
+        return replace(self.geometry_for_c(), pallet_depth_m=float(c["deck_depth_m"]),
+                       pallet_width_m=float(c["deck_width_m"]), approach_gap_m=float(c["approach_gap_m"]),
+                       alignment_straight_m=float(c["alignment_straight_m"] if straight is None else straight))
+
+    def geometry_for_c(self):
+        """The assembly's truck, whatever mission's geometry runs."""
+        return self._geometry_outside_c if self._geometry_outside_c is not None else self.geometry
 
     def start_mission(self, t: float, plan, inputs: dict, ladder: dict, ready=None) -> None:
         """The adoption (D2 start processing): the mission-owned state back to the session's baseline (D0), the
@@ -14138,6 +14177,7 @@ class MissionCore:
                                   "register_serial": self.c_plan.get("register_serial"),
                                   "approach_gap_m": self.c_plan.get("approach_gap_m"),
                                   "alignment_straight_m": self.c_plan.get("alignment_straight_m"),
+                                  "straight_in": self.c_plan.get("straight_in"),
                                   "retries": list(self.c_plan.get("retries", [])), "adoption": adopted_,
                                   "warnings": list(dict.fromkeys(list(self.c_plan.get("warnings", []))
                                                                  + list(adopted_.get("warnings", []))))}

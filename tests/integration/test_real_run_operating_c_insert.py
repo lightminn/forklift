@@ -31,6 +31,13 @@ def test_c_goes_in_and_lifts_from_where_it_is_read(mcu_model, tmp_path, yaw_deg,
         aside = -math.sin(yaw) * (rx - x) + math.cos(yaw) * (ry - y)
         turned = math.remainder(ryaw - yaw, math.tau)
         c = r.rows("c_mission")[-1]["c"]
+        print("STRAIGHT_IN", json.dumps(end["c_mission"].get("straight_in")))
+        if near:  # in line with the pallet where it was read: straight in from there, nothing driven back
+            assert end["c_mission"]["straight_in"]["why"] is None, end["c_mission"]["straight_in"]
+            since = r.rows("c_mission")[-1]["ns"]  # C's own mission adopted
+            back = [q for q in r.rows("frame_queued") if q.get("purpose") == "drive" and (q.get("speed_mps") or 0.0) < 0.0
+                    and q["decided_ns"] >= since]
+            assert not back, back[:3]
         tips = math.cos(yaw) * (rx - x) + math.sin(yaw) * (ry - y) + DEPTH / 2
         starts = [t["core_t"] for t in ticks if t.get("phase") == "approach"]
         print("LIFT", json.dumps({"yaw_deg": yaw_deg, "near": near, "aside_mm": 1000 * aside, "turned_deg": math.degrees(turned),
