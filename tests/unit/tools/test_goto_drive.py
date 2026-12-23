@@ -103,7 +103,7 @@ def test_the_steering_is_settled_only_once_this_legs_angle_was_sent_and_reached(
     s = {**_state(0.0, 0.0, 0.0), "steering_rad": [math.radians(2.0)]}
     c = _client(s)
     assert gd.GotoClient.leg_state(c, s)["applied"]["curvature_inv_m"] == math.inf
-    c.q_sent = math.radians(-2.9)
+    c.q_sent = math.radians(2.0) - gd.GOTO_SETTLE_RAD[0] - 0.01
     assert gd.GotoClient.leg_state(c, s)["applied"]["curvature_inv_m"] == math.inf
     c.q_sent = math.radians(2.5)
     assert math.isfinite(gd.GotoClient.leg_state(c, s)["applied"]["curvature_inv_m"])
@@ -1028,6 +1028,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     async def look(where, whole=True, everywhere=False):
         off = errors[min(len(looked), len(errors) - 1)]
         looked.append(at["x"])
+        at["moving"] = False  # it stands to look (hold_standing), whatever the leg's last command was
         c.belief.track(state())
         c.belief.set((at["x"] - c.lead_m, 0.0, 0.0), state())  # what the scans say: where it really is on the map
         true = c.belief.pose(state())
