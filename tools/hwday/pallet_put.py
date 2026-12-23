@@ -39,6 +39,7 @@ REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to eac
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
+STOOD_US = 300_000  # a press cut this soon after the current was as high as a held motor's: it may have stood, and is not gone on with
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
 ROOM_ABOVE_M = 0.0125  # above the blades in the bundled pallet's openings: held further above the floor than this, the pallet may
 # still be up on something, or on the blades
@@ -144,6 +145,7 @@ class Floor:
         self.est.set_height(height_m)
         self.landed, self.blind, self.last, self.since, self.at = False, False, None, None, 0.0
         self.untold_m = 0.0  # counted down while the current was not told: it may have been held all that way
+        self.stood, self.high_us = False, None  # a press ended soon after the current was up; when it last was
         self.held_m = height_m  # the count where the current went up: the motor turns no more from there, the count does
 
     def close(self):
@@ -170,6 +172,10 @@ class Floor:
         on = m["duty_e4"][h] != 0 and "CURRENT_SENSE_INVALID" not in m["fault_flags"]
         self.top_ma = max(self.top_ma, ma if on else 0)
         whole = self.last is not None and self.last[0] == now[0] and 0 <= now[1] - self.last[1] <= self.lt.REPORT_GAP_US
+        if on and ma >= self.tl.HELD_MA:
+            self.high_us = now[1]
+        elif not on and self.high_us is not None:
+            self.stood, self.high_us = self.stood or now[1] - self.high_us < STOOD_US, None
         if self.since is not None and not on:
             self.est.set_height(self.held_m)  # the press ended on a held motor: the forks did not go down since the current rose
         self.since = None if not on or ma < self.tl.HELD_MA else self.since if whole and self.since is not None else now[1]
@@ -209,7 +215,8 @@ def held(c, floor):
 
 
 async def lower(c, st, a):
-    """Down by drive time until the floor holds the motor. Every other end is the person's: the forks are left as they are."""
+    """Down by drive time until the floor holds the motor; a press the bridge's late state cut is gone on with, as in the raise.
+    Every other end is the person's: the forks are left as they are."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     t, high = pg.lift_table(a), a.lift_cm / 100.0
@@ -217,7 +224,7 @@ async def lower(c, st, a):
     floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
     left = whole = t.lower_s(high, loaded=True, volts=volts)
     c.put("lower", height_m=high, press_s=whole, volts=volts)
-    cut, end = None, time.monotonic() + FIRST_ROW_S
+    cut, cuts, end = None, 0, time.monotonic() + FIRST_ROW_S
     try:
         with held(c, floor):
             while not floor.rows:  # no current told: the floor would not be felt
@@ -226,10 +233,20 @@ async def lower(c, st, a):
                     raise End("승강 전류 기록이 안 들어와 바닥에 닿는 것을 알 수 없음(콘솔 기록이 꺼졌는지, --runs-dir 이 맞는지) — 내리지 않았습니다")
                 await c.teleop(c.hold, live=True)
                 await asyncio.sleep(d.SEND_S)
-            while left > 0.02 and cut is None:
-                one = round(min(pg.PRESS_S, left), 2)
+            while left > 0.02:
+                one, since = round(min(pg.PRESS_S, left), 2), time.monotonic_ns()
                 await s.run_lift(c, st, "down", one)
-                cut = c.press[2] if c.press[2] < one - 0.1 else None
+                if c.press[2] < one - 0.1:
+                    cuts += 1
+                    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
+                    why, drove = (found and s.press_cut(found[0], since, "down")) or (None, None)
+                    floor.read()  # to the press's end
+                    c.put("press_cut", why=why, drove_s=drove, shown=c.cut)
+                    if why != "state_delay_over_budget" or cuts > 3 or floor.stood:  # stood: on the floor or on something, not told which
+                        cut = c.press[2]
+                        break
+                    say(f"  상태가 늦어 브리지가 잠깐 끊음(보드 기록으로 {drove:.2f} s 내림) — 남은 시간을 이어 누릅니다")
+                    one = drove
                 left -= one
     except Enough:
         pass
