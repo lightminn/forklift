@@ -822,6 +822,26 @@ async def to_the_end(coro):
 
 
 before = None  # another script's: what it does before this run takes the lease and arms (it leaves c.first_gen to go on from)
+arrived = None  # another script's too: whether ``before`` already drove all there was; ``run`` then only writes it down
+SETTLE_S, BACK_S, PLACE_S = 5.0, 1.0, 1.1
+
+
+async def settled(c, least_s=0.0):
+    """What a run begins from, waited for as long as it takes and no longer: a state after the first with the steering's angle and
+    both wheels read (``SETTLE_S`` at most), and the lease the stage before gave back no longer shown (``BACK_S``; a person's own is
+    then asked for). What is still missing is said by what needs it. The stand is ``arm``'s to wait for, the counts are read from
+    the state each time, and a STOP or another's hand shows in the first state's generation. ``least_s``: for what the state
+    carries on without its time -- the place on the map, told once a second."""
+    began, first = time.monotonic(), c.state_at
+    while not c.closed:
+        wheels = ((c.state.get("parts") or {}).get("mt") or {}).get("wheels", [])
+        read = c.state_at > first and c.q() is not None and len(wheels) == 2 and all(w["state"] != "missing" for w in wheels)
+        free = (c.state.get("lease") or {}).get("holder") is None
+        gone = time.monotonic() - began
+        if (read or gone > SETTLE_S) and (free or gone > BACK_S) and gone >= least_s:
+            return
+        await asyncio.sleep(0.02)
+    raise End("콘솔 연결이 끊김")
 
 
 async def main_async(a, log):
@@ -840,7 +860,7 @@ async def main_async(a, log):
                 if c.closed or time.monotonic() > end:
                     raise End("콘솔이 상태를 보내지 않음(텔레옵 모드인지 확인)")
                 await asyncio.sleep(0.05)
-            await asyncio.sleep(1.0)
+            await settled(c, PLACE_S if a.kind == "go" else 0.0)  # pallet_go.py go: marks where the truck and the pallet stand by it
             s.summary(c)
             mt = (c.state.get("parts") or {}).get("mt") or {}
             say(f"바퀴 엔코더 측정 {mt.get('measured')} · 카운트 {[w['count'] for w in mt.get('wheels', [])]}")
@@ -868,15 +888,20 @@ async def main_async(a, log):
                 raise End("조종권을 받는 사이 STOP 이나 모드 변경이 있었음 — 다시 확인하고 실행")
             if stopped:
                 await c.must("rearm")
-            say("조종권 받음. 무장합니다")
+            there = arrived is not None and arrived(a)
+            say("조종권 받음. " + ("서 있는지 확인하고 끝냅니다" if there else "무장합니다"))
             st = s.Steer(c, vehicle.steering, c.state["limits"]["curvature_inv_m"])
             c.hold_of = st.of_measured
             c.track = float(vehicle.track_m)
             c.m_per_count = [2.0 * math.pi * r_ / n_ for r_, n_ in zip(vehicle.wheel_radius_m, vehicle.counts_per_wheel_rev, strict=True)]
             if a.kind == "k":
                 c.k_cap = K_CAPS[a.number - 1]
-            await c.arm()
-            await s.countdown(c)
+            if there:  # nothing is left to drive: that nobody came between and that it stands, and no arming
+                await c.stands()
+                await c.must("mode_request", to="PAUSED")
+            else:
+                await c.arm()
+                await s.countdown(c)
             await run(c, st, a)
             say("끝: 주행 하나를 마쳤습니다", big=True)
             return 0
