@@ -1,6 +1,6 @@
-"""What C's relook backs on: the LiDAR turns the whole way round, so behind the truck is judged as ahead is, at the
-LiDAR's own height. Something seen close behind: the move is not planned. Nothing seen there at all: the drive permission
-(only cells a beam crossed within the last 0.35 s) keeps the truck standing."""
+"""What C's relook goes forward on (docs/plans/2026-12-23-c-near-read.md 3): something close behind the truck is in nobody's
+way; nothing seen ahead at all: the drive permission (only cells a beam crossed within the last 0.35 s) keeps the truck
+standing."""
 
 import json
 import time
@@ -15,30 +15,26 @@ from test_real_run_hil import mcu_model  # noqa: E402,F401
 LIDAR_TO_TAIL_M = 0.21 + 0.17  # lidar.yaml's x and the layer's rear_m
 
 
-def test_something_close_behind_keeps_the_relook_from_backing(mcu_model, tmp_path):
-    with relooking(mcu_model, tmp_path, c_read_min_m=9.0) as r:
+def test_something_close_behind_does_not_keep_the_relook_from_going_near(mcu_model, tmp_path):
+    with relooking(mcu_model, tmp_path, c_sure_m=0.70, c_far_frames=3) as r:
         r.b_driven()
-        since = time.monotonic_ns()
         r.run.scan.behind_m = LIDAR_TO_TAIL_M + 0.12
-        ticks = [t for t in r.rows("tick") if t.get("odom")]
         r.look()
         end = r.ended()
         rows = r.relook_rows()
         print("RELOOK", json.dumps(rows))
-        assert [x["step_m"] for x in rows if x["state"] == "waiting"] == [pytest.approx(-0.10)], rows
-        assert end["state"] == "person" and end["moves"] == 0 and end["why"] == "move_ended:prepare:known:approach:straight_collision", end
-        last = [t for t in r.rows("tick") if t.get("odom")][-1]["odom"][0]
-        assert abs(last - ticks[-1]["odom"][0]) < 0.005 and not r.drives_after(since), (ticks[-1]["odom"], last)
+        assert end["state"] == "read" and end["moves"] >= 1 and end.get("unsure") is None, rows
+        assert min(x["step_m"] for x in rows if x["state"] == "submitted") > 0.0, rows
 
 
 @pytest.mark.parametrize("ranges", [None, "nr1"])
-def test_no_return_from_behind_keeps_the_truck_standing(ranges, mcu_model, tmp_path):
+def test_no_return_from_ahead_keeps_the_truck_standing(ranges, mcu_model, tmp_path):
     """``nr1``: the operating driver's own no-return beams (+inf), which clear a cell only in a 20 degree sector some
     return of the scan opens -- none does here. None: beams missing (NaN)."""
-    with relooking(mcu_model, tmp_path, c_read_min_m=9.0, scan_ranges=ranges) as r:
+    with relooking(mcu_model, tmp_path, c_sure_m=0.0, scan_ranges=ranges) as r:
         r.b_driven()
         since = time.monotonic_ns()
-        r.run.scan.behind_unseen = True
+        r.run.scan.ahead_unseen = True
         x0 = [t for t in r.rows("tick") if t.get("odom")][-1]["odom"][0]
         r.look()
         r.until(lambda: any(e["state"] == "submitted" for e in r.relook_rows()), 60)
@@ -50,8 +46,8 @@ def test_no_return_from_behind_keeps_the_truck_standing(ranges, mcu_model, tmp_p
         assert any(w.get("kind") == "no_return_unsupported" for w in r.rows("warning")) is (ranges is None)
         closed = [w for w in r.rows("warning") if w.get("kind") == "no_return_sector_closed"]
         print("CLOSED", closed[:2])
-        # nr1: the six 20 degree sectors behind (vehicle bearing, from -180) held no-return beams and stayed closed
-        assert [w["sectors"] for w in closed][:1] == ([[0, 1, 2, 15, 16, 17]] if ranges == "nr1" else []), closed
+        # nr1: the six 20 degree sectors ahead (vehicle bearing, from -180) held no-return beams and stayed closed
+        assert [w["sectors"] for w in closed][:1] == ([[6, 7, 8, 9, 10, 11]] if ranges == "nr1" else []), closed
         reasons = {str(t.get("reason")) for t in r.rows("tick")[-900:]}
         print("REASONS", sorted(reasons))
         assert "hold:unknown" in reasons, reasons

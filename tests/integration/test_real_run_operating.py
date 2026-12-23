@@ -280,7 +280,7 @@ class ScanProducer(threading.Thread):
     no return (NaN); ``mode`` "empty" makes every beam NaN; the next ``long_next`` frames span 0.2 s (longer than
     lidar.yaml's 0.12 s period, a defect of that frame alone). ``behind_m``: something flat that far behind the LiDAR
     (its 0 deg points to the rear, lidar.yaml), 20 degrees to each side. ``behind_unseen``: no return from the 60
-    degrees to each side of straight behind (``ranges`` "nr1", the operating driver's: +inf; without it: NaN). ``last_valid_ns``: the newest frame sent not empty;
+    degrees to each side of straight behind (``ranges`` "nr1", the operating driver's: +inf; without it: NaN); ``ahead_unseen``: of straight ahead. ``last_valid_ns``: the newest frame sent not empty;
     ``first_empty_ns``: the first frame sent empty."""
 
     def __init__(self, path, *, n=800, range_m=8.0, hz=10.0, ranges=None):
@@ -297,7 +297,7 @@ class ScanProducer(threading.Thread):
         self.sent, self.cut_ns = 0, None
         self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None
         self.first_empty_ns = None
-        self.behind_m, self.behind_unseen = None, False
+        self.behind_m, self.behind_unseen, self.ahead_unseen = None, False, False
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
     def cut(self):
@@ -321,6 +321,8 @@ class ScanProducer(threading.Thread):
             r[near] = float(self.behind_m) / np.cos(a[near])
         if self.behind_unseen and not empty_:
             r[np.abs(-math.pi + 2 * math.pi / self.n * np.arange(self.n)) <= math.radians(60.0)] = self.no_return
+        if self.ahead_unseen and not empty_:
+            r[np.abs(-math.pi + 2 * math.pi / self.n * np.arange(self.n)) >= math.radians(120.0)] = self.no_return
         return list(r)
 
     def run(self):

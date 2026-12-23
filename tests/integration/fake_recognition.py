@@ -5,7 +5,11 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 
 - ``pallet``: its true centre (x, y, yaw) in odom; ``depth_m``: its deck depth;
 - ``b_err_deg``: B reads the pallet turned this much less than it is (about its centre), C reads it as it is;
-- ``c_read_min_m``: a C whose lens stands nearer the face than this reads nothing.
+- ``c_sure_m``: a C whose lens stands farther from the face than this reads it in ``c_far_frames`` of its frames only (the
+  truck's camera, 2026-12-23: every frame at 0.52 and 0.66 m, 3 and 0 of 15 at 0.83 m), and says it does not see through
+  the openings;
+- ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
+  marks them blocked).
 
 Everything after the read (the votes, the C window, the handoff, the plan, the gates) is the run's own."""
 
@@ -76,12 +80,15 @@ def install(cfg: dict) -> None:
             rear = tuple(float(v) for v in where["box"]["loop"].odom_pose)
             x, y, turn = compose(inverse(base_pose(rear, where["rear_offset_m"])), face_odom)
             lens = x - cam_x
-            seen = stage == "B" or lens >= float(cfg.get("c_read_min_m", 0.0))
+            sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))
+            seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
+            says = [] if stage == "B" else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
             with open(cfg["log"], "a", encoding="utf-8") as f:
                 f.write(json.dumps({"stage": stage, "ns": time.monotonic_ns(), "rear_odom": rear, "lens_to_face_m": lens,
                                     "seen": seen, "n": len(frames)}) + "\n")
-            entry = bd.Entry(x, y, turn, "confirmed_shape", (), True, lens)
-            return feed.Reads([bd.FrameRead((entry,) if seen else ()) for _ in frames])
+            entry = bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
+                             blocked="opening_blocked" in says)
+            return feed.Reads([bd.FrameRead((entry,) if k < seen else ()) for k in range(len(frames))])
 
         return read
 

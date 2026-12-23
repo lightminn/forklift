@@ -19,7 +19,8 @@ from forklift_core.plant import steer_link
 
 LINK = steer_link.DEFAULT_PATH
 
-LENS_BASE_X = 0.619  # depth.yaml's nominal mount, the one an unmeasured site recognises with
+# base_link: 0.374 m behind the fork tips as on the truck (tape and drives, 2026-12-23); depth.yaml's nominal 0.619 is 0.331
+LENS_BASE_X = 0.576
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
 PID, DEST = "P-S10", "D-S10"
@@ -99,14 +100,21 @@ class Relook:
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 
-    def c_lifted(self):
-        """C looked for at B's stand, registered, confirmed and submitted; driven in and lifted, the lift confirmed by
+    def c_lifted(self, relooks=False):
+        """C looked for at B's stand (``relooks``: read from where the truck then goes by itself), registered, confirmed and submitted; driven in and lifted, the lift confirmed by
         the operator: the mission's result (the operating stop at the lift, ``s10_lifted``)."""
         c = self.c
         time.sleep(2.0)
         again = self.asked("rearm")  # B's end left the truck stopped
         c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == again["control_gen"], 5)
         self.look()
+        if relooks:
+            end = self.ended()
+            assert end["state"] == "read", self.relook_rows()
+            time.sleep(1.0)
+            if c.status["permit"]["state"] == "LATCHED":  # its own move ended as B's did
+                again = self.asked("rearm")
+                c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == again["control_gen"], 5)
         (cand,) = [x for x in self.observed("C")["candidates"] if x["stage"] == "C"]
         assert cand["registrable"], cand
         reg = self.asked("pallet_register", pallet_id=PID, candidate_id=cand["candidate_id"])
@@ -157,15 +165,15 @@ class Relook:
 
 
 @contextlib.contextmanager
-def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_read_min_m=0.0, duration_s=300, linked=False, yaw_deg=0.0,
-              **run_kw):
-    """``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
+def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_sure_m=9.0, c_far_frames=0, c_says=(), duration_s=300,
+              linked=False, yaw_deg=0.0, **run_kw):
+    """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it)."""
     pallet, square = pallet_centre(yaw_deg), pallet_centre()
-    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH))
+    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), lens_x=LENS_BASE_X)
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
-             "b_err_deg": b_err_deg, "c_read_min_m": c_read_min_m, "log": str(tmp_path / "reads.jsonl")}
+             "b_err_deg": b_err_deg, "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says), "log": str(tmp_path / "reads.jsonl")}
     with operating(mcu_model, tmp_path, site, duration_s=duration_s,
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ())),
                    model_args=("--steer-link", steer_link.load(LINK, use="loose").model_arg()) if linked else (),
