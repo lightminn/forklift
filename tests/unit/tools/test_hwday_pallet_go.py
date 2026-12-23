@@ -276,7 +276,7 @@ def test_what_names_no_one_pallet_is_refused(monkeypatch, argv):
         pg.main()
 
 
-@pytest.mark.parametrize("past, deg, said", [(0.004, 0.0, "뒤로 0.4 cm"), (-0.003, 3.0, "뒤로 0.[12] cm")])
+@pytest.mark.parametrize("past, deg, said", [(0.054, 0.0, "뒤로 5.4 cm"), (0.047, 3.0, "뒤로 5.[12] cm")])
 def test_forks_out_behind_the_pallet_do_not_lift_it(go, past, deg, said):
     yaw = pg.math.radians(deg)
     go.pose = (go.shape.depth + past - go.shape.axle_tip * pg.math.cos(yaw), 0.0, yaw)
