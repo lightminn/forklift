@@ -94,10 +94,12 @@
    RIGHT down; x ROLL, 0..1, default 1, while the wheels roll). The motor then stops short of its command by
    friction / kp, as the truck's did standing on 2026-12-21; the steering loop takes the real board's gain (kp 5,
    whole duty) with it, so the shortfall is the board's.
-   --wheel-friction LEFT:RIGHT[:DRAG]: the drive wheels' dry friction in duty (0 < each < 1): a standing wheel turns only
-   from its own duty on (the truck's: 0.04-0.08, docs/validation/2026-12-22-low-speed-start/README.md), a turning one
-   loses DRAG of it (0..the lesser of the two, default 0.03). The wheel PI takes the real board's gains and duty slew
-   with it, so a start takes as long as the board's.
+   --wheel-friction LEFT:RIGHT[:DRAG[:STANDS]]: the drive wheels' dry friction in duty (0 < each < 1): a standing wheel
+   turns only from its own duty on (the truck's: 0.04-0.08, docs/validation/2026-12-22-low-speed-start/README.md), a
+   turning one loses DRAG of it (0..the lesser of the two, default 0.03) and stands again slower than STANDS rad/s
+   (0 < STANDS <= 1, default 0.01) under less than its own duty: the truck's stop dead from 20-40 mm/s (0.15-0.3 rad/s)
+   with 0.055-0.076 left (2026-12-23 hand survey). The wheel PI takes the real board's gains and duty slew with it, so a
+   start takes as long as the board's.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
@@ -872,15 +874,18 @@ int main(int argc, char **argv)
         cfg.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
     }
     const char *wheel_friction = arg_str(argc, argv, "--wheel-friction");
-    double wfric[3] = {0.0, 0.0, 0.03};
+    double wfric[4] = {0.0, 0.0, 0.03, PLANT_WHEEL_STANDS_RAD_S};
     if (wheel_friction) {
-        int n = -1, n3 = -1;
+        int n = -1, n3 = -1, n4 = -1;
         bool whole = sscanf(wheel_friction, "%lf:%lf%n", &wfric[0], &wfric[1], &n) == 2 && n > 0 &&
                      (wheel_friction[n] == '\0' || (sscanf(wheel_friction + n, ":%lf%n", &wfric[2], &n3) == 1 && n3 > 0 &&
-                                                    wheel_friction[n + n3] == '\0'));
+                                                    (wheel_friction[n + n3] == '\0' ||
+                                                     (sscanf(wheel_friction + n + n3, ":%lf%n", &wfric[3], &n4) == 1 &&
+                                                      n4 > 0 && wheel_friction[n + n3 + n4] == '\0'))));
         if (!whole || !(wfric[0] > 0.0 && wfric[0] < 1.0) || !(wfric[1] > 0.0 && wfric[1] < 1.0) ||
-            !(wfric[2] >= 0.0 && wfric[2] <= fmin(wfric[0], wfric[1]))) {
-            fprintf(stderr, "--wheel-friction LEFT:RIGHT[:DRAG]: duties 0 < each < 1, 0 <= DRAG <= both\n");
+            !(wfric[2] >= 0.0 && wfric[2] <= fmin(wfric[0], wfric[1])) || !(wfric[3] > 0.0 && wfric[3] <= 1.0)) {
+            fprintf(stderr, "--wheel-friction LEFT:RIGHT[:DRAG[:STANDS]]: duties 0 < each < 1, 0 <= DRAG <= both, "
+                            "0 < STANDS <= 1 rad/s\n");
             return 2;
         }
         cfg.wheel_pi.kp = 0.02f; /* boards/weact_h743 board_config, its duty slew too */
@@ -893,6 +898,7 @@ int main(int argc, char **argv)
         B.p.wheel_break[0] = wfric[0];
         B.p.wheel_break[1] = wfric[1];
         B.p.wheel_drag = wfric[2];
+        B.p.wheel_stands_rad_s = wfric[3];
     }
 #if defined(FW_CORE_LIFT_MULTITURN) && FW_LIFT_MULTITURN
     if (B.p.lift_mt) {

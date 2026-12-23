@@ -50,6 +50,7 @@ typedef struct {
     /* the drive wheels' dry friction (host model only, 0 = none), duty: a standing wheel turns only from wheel_break[i]
        on (L, R), a turning one loses wheel_drag of its duty and stands again once what is left drives it no more */
     double wheel_break[2], wheel_drag;
+    double wheel_stands_rad_s; /* slower than this under less than its break, a wheel with friction stands */
     int enc_flip; /* wheel whose counts run against its motion, -1 none */
     int enc_frozen; /* wheel whose counts never move (no encoder fitted), -1 none */
     uint8_t regs[DRIVE_CH_COUNT][PLANT_DRV_REGS];
@@ -65,7 +66,7 @@ typedef struct {
 double plant_link_branch(const plant *p, int b, double q);
 
 #define PLANT_WHEEL_TAU_S 0.05
-#define PLANT_WHEEL_STANDS_RAD_S 0.01 /* slower than this under too little duty, a wheel with friction stands */
+#define PLANT_WHEEL_STANDS_RAD_S 0.01 /* wheel_stands_rad_s unless told */
 #define PLANT_STEER_RAD_S_PER_DUTY 1.0
 #define PLANT_ROLL_RAD_S 0.1 /* the wheels' mean speed over this rolls (steer_fric_roll) */
 #define PLANT_LIFT_M_S_PER_DUTY 0.1

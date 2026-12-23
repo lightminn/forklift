@@ -92,7 +92,9 @@ for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.confi
 # --- the world (the model MCU, the LiDAR), alive to the end
 # its settings first: an entry a day before left may be of a form this code refuses
 [ -z "${MOCK_PLAY_ENTRY:-}" ] || run "$HERE/truck_config.py" play || { echo "the play entry was not written"; exit 1; }
-read -r -a margs <<< "${MOCK_ARGS:-}"
+# the measured truck's link and friction unless told otherwise; MOCK_ARGS="" the exact model
+MOCK_ARGS=${MOCK_ARGS-$(run "$HERE/truck_model_args.py")} || { echo "no model arguments"; exit 1; }
+read -r -a margs <<< "$MOCK_ARGS"
 PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
