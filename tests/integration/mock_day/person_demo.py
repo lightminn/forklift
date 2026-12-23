@@ -124,11 +124,11 @@ async def roll(port, out, log):
         # a console just started learns the board's clock first: the board is not armed before, whatever is pressed
         await p.until(lambda: not any("시계 확인 중" in n for n in p.state.get("notes") or []), 90, "the board's clock was not judged")
         p.saw("the board's clock judged", truth=p.truth()[1:4])
-        for way in (1.0, -1.0):  # W, then S, 2 s each
+        for way in (1.0, -1.0):  # W, then S, 1 s each (2 s of W went 1.1 m)
             await p.stick(way, 0.0)
-            await asyncio.sleep(2.0)
-        await p.stick(0.0, 0.0)
-        await asyncio.sleep(1.5)
+            await asyncio.sleep(1.0)
+            await p.stick(0.0, 0.0)
+            await asyncio.sleep(1.5)
         await p.press("mode_request", to="PAUSED")
         await p.press("lease_release")
         p.lease = None
