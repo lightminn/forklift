@@ -122,7 +122,7 @@ class Client:
 
     async def request(self, kind, wait_s=3.0, **fields):
         self.rseq += 1
-        rid = f"{ME}-{kind}-{self.rseq}"
+        rid = f"{ME}-{os.getpid()}-{kind}-{self.rseq}"
         msg = {"t": kind, "request_id": rid, "session_epoch": self.epoch}
         if kind != "stop":
             msg.update(request_token=self.welcome["request_token"], request_seq=self.rseq)

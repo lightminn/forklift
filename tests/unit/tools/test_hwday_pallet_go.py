@@ -5,6 +5,8 @@ import asyncio
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1255,3 +1257,11 @@ def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):
 def test_a_way_in_that_stood_is_left_and_looked_at_anew(go, goal, tip):
     assert go.loop.went_in("stood", (-(tip + go.shape.axle_tip), 0.0, 0.0), goal) == ("back",) and go.loop.outs == 1
     assert go.loop.backed(True) == ("look",)
+
+
+def test_a_round_s_stages_are_one_page_to_the_console(tmp_path):
+    """A stage begun again goes on with the goal the one before left waiting: the console knows its watcher by this name."""
+    code = "import sys; sys.path.insert(0, 'tools/hwday'); import drive_run, steer_lift_run as s, os; print(s.ME, os.getpid())"
+    env = {**os.environ, "HWDAY_ME": "hwday-round-7"}
+    got = [subprocess.run([sys.executable, "-c", code], cwd=REPO, env=e, capture_output=True, text=True, check=True).stdout.split() for e in (env, env, os.environ)]
+    assert got[0][0] == got[1][0] == "hwday-round-7" and got[2][0] == f"hwday-drive-{got[2][1]}"
