@@ -2182,7 +2182,19 @@ async def explore_scenario(p: Probe, args):
         start), then 2 s of standing states after the button; their median pose and the odometry's restart count."""
         stop_by = time.monotonic() + args.explore_handoff_wait_s
         seen_ready = False
+        at_t = [None]  # the last pose the truck stood at: the start T while it has not driven since the button
+
+        def stood():
+            o, v = pose_of(p.state), (p.state or {}).get("rear_axle_speed_mps")
+            if v is not None and abs(v) >= 0.02:
+                at_t[0] = None
+                return False
+            if o is not None and p.standing(p.state):
+                at_t[0] = (tuple(float(x) for x in o), restarts_of(p.state))
+            return True
+
         while p.closed_code is None and time.monotonic() < stop_by:
+            stood()
             sv = survey_of(p.state)
             if sv is None:
                 return None, None, "no_survey"
@@ -2212,6 +2224,15 @@ async def explore_scenario(p: Probe, args):
             poses_, restarts_, until_ = [], set(), time.monotonic() + 2.0
             start_window[0] = (((p.state or {}).get("pose") or {}).get("odom") or {}).get("stamp_s")
             while time.monotonic() < until_ and p.closed_code is None:
+                last_t = at_t[0]
+                if not stood():
+                    # driven on before the 2 s were whole: T is where it last stood, never the next stand on the way
+                    # (Codex explore-goes-on P1). The bridge's odometry keeps its frame over a break, so a pose from
+                    # before one still holds
+                    if last_t is None:
+                        return None, None, why
+                    rep["warnings"].append({"warning": "start_window_short", "start_odom": list(last_t[0])})
+                    return *last_t, None
                 o = pose_of(p.state)
                 if o is not None and p.standing(p.state):
                     poses_.append(o)
@@ -2226,6 +2247,10 @@ async def explore_scenario(p: Probe, args):
         return None, None, "closed" if p.closed_code is not None else why
 
     epoch, unplaced = [None], [False]  # the odometry history gone by; began again and no look accepted since
+    unseen = [0]  # the breaks since the last accepted look: they widen a match, they are no path driven without one
+
+    def lost_way(path=None):
+        return matcher().lost((path_now() if path is None else path) - unseen[0] * BREAK_PATH_M)
 
     def restarted(s):
         # the odometry's history began again (a break, a coast): what it moved meanwhile is in no pose. On the real truck
@@ -2241,6 +2266,7 @@ async def explore_scenario(p: Probe, args):
         never resets its pose), so the correction holds but for what the truck moved unseen: the next look finds that,
         within a wider bound (``BREAK_PATH_M``)."""
         breaks[0] += 1
+        unseen[0] += 1
         unplaced[0] = True
         rep["warnings"].append({"warning": "odometry_restart", "restarts": restarts_of(s), "was": epoch[0]})
         p.event("odometry_restart", restarts=restarts_of(s), was=epoch[0])
@@ -2283,7 +2309,7 @@ async def explore_scenario(p: Probe, args):
         if kept and res.status == "accepted":
             matcher().commit(res)
             corr[0] = correction_of(from_site(res.rear, start_t), stand_["odom"])
-            hand["placed"], stand_["over"], unplaced[0] = stand_, True, False
+            hand["placed"], stand_["over"], unplaced[0], unseen[0] = stand_, True, False, 0
 
     def hand_look(ask=True):
         """While the operator drives to M3, every stand (the marks are pressed standing) is matched and joins the
@@ -2292,7 +2318,7 @@ async def explore_scenario(p: Probe, args):
         o_, stamp_ = odom_of(p.state), (((p.state or {}).get("pose") or {}).get("odom") or {}).get("stamp_s")
         if o_ is None or stamp_ is None or not p.standing(p.state) or restarted(p.state):
             hand["stand"] = None
-            if o_ is not None:
+            if o_ is not None and restarted(p.state):
                 begun_again(p.state)
             return
         if hand["stand"] is None or off_stand(o_, hand["stand"]["odom"]):
@@ -2722,7 +2748,7 @@ async def explore_scenario(p: Probe, args):
                         # taken where the match put it (Codex r2 P2-5)
                         ex.move_start(res.rear)
                 if res.status != "refused":
-                    unplaced[0] = False
+                    unplaced[0], unseen[0] = False, 0
                     t_ref[0] = "met" if t_ref[0] is not None else None
                 free = res.status != "refused" or placed_here
                 match_rec = {"status": res.status, "reason": res.reason, "stamp_s": stand_stamp,
@@ -2733,7 +2759,7 @@ async def explore_scenario(p: Probe, args):
                     # the look stays at the odometry under the last C, its scans add hits only; warned, not stopped
                     rep["warnings"].append({"warning": "match_refused", "reason": res.reason, "stamp_s": stand_stamp,
                                             "path_m": round(path_, 3)})
-                if matcher().lost(path_):
+                if lost_way(path_):
                     if ex.mode == "explore":
                         ex.go_home("match_lost", path_m=round(path_, 3))
                     elif res.status == "refused":
@@ -2761,7 +2787,25 @@ async def explore_scenario(p: Probe, args):
         # a refused look's scans count no evidence toward min_scans, but they were taken: the explorer decides on
         return counted if free else len(used)
 
+    apart, apart_ended = None, [False]
+    left_over = [None]  # a plan nobody waited for, still computed in this process
+
+    async def settled():
+        """The explorer is this loop's again: a plan left over in a thread is waited for at zero and dropped (Codex
+        explore-goes-on P2: the next look and plan ran beside it on the same explorer)."""
+        job, left_over[0] = left_over[0], None
+        if job is None:
+            return
+        while not job.done() and p.closed_code is None:
+            await p.teleop(0.0, 0.0, True)
+            await asyncio.sleep(0.05)
+        if job.done() and job.exception() is None and job.result().kind not in ("wait", "done"):
+            ex.report("paused")
+
     async def decide(rear, elapsed, driven):
+        nonlocal apart
+        if apart_ended[0]:
+            apart, apart_ended[0] = DecideApart(), False
         # in its own process: in a thread here it held this loop, and with it the lease, up to 0.5 s at a time
         async def held_at_zero(fn):
             job = asyncio.get_running_loop().run_in_executor(None, fn)
@@ -2773,10 +2817,13 @@ async def explore_scenario(p: Probe, args):
                     await asyncio.sleep(0.05)
                     if taken_back():  # nobody waits for this plan any more
                         if apart.process.is_alive():
-                            apart.close()  # its thread ends (Lost) with the process
+                            apart.close()  # its thread ends (Lost) with the process; the next plan has a new one
+                            apart_ended[0] = True
                             with contextlib.suppress(Exception):
-                                await job
-                        return None  # (planning in this process: its thread runs out by itself, its answer dropped)
+                                return await job  # it was just done: the caller drops it, its leg not begun
+                        else:
+                            left_over[0] = job
+                        return None
             except BaseException:  # SIGTERM too: the loop's end waits for the thread, the thread for this process
                 apart.close()
                 raise
@@ -2814,6 +2861,7 @@ async def explore_scenario(p: Probe, args):
                         begun_again(p.state)
                     else:
                         waiting("pose")
+                await settled()
             n = await look()
             if handoff and halt[0] == "left_teleop":
                 halt[0] = None
@@ -2830,6 +2878,10 @@ async def explore_scenario(p: Probe, args):
                 blind_since = blind_since or time.monotonic()
                 if time.monotonic() - blind_since > 10.0:
                     waiting("pose" if odom_of(p.state) is None else "scans")
+                    reader = getattr(p, "_media_reader", None)
+                    if handoff and reader is not None and reader.done():
+                        with contextlib.suppress(Exception):  # the scans' own connection gone, the lease's alive
+                            await p.open_media()
                 if time.monotonic() - blind_since > 10.0 and (not handoff or time.monotonic() > last_mono):
                     end = "no_scans"
                     break
@@ -2941,7 +2993,7 @@ async def explore_scenario(p: Probe, args):
                         held_block[0] = (time.monotonic(), p.state,
                                          (float(lp_["x_m"]), float(lp_["y_m"]), float(lp_["yaw_rad"])))
                 since_ = path_now() - leg_path0
-                if room_ok is not None and matcher().lost(path_now()):
+                if room_ok is not None and lost_way():
                     # ten metres without an accepted match (Codex PR-4c r2 P2-2, r3 P2-2 on the way home too): stop
                     # and look now, where it stands; a refusal sends the explorer home, or on the way home hands the
                     # truck to the operator there

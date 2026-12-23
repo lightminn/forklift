@@ -330,10 +330,17 @@ def test_the_explorer_silent_and_the_board_unheard_on_the_way_and_the_survey_goe
             "stops": [x["stop"] for x in recs if x.get("stop")]}
     print(json.dumps(line, default=str))
     assert len(told) == len(troubles) and all("end" in x for x in told) and not line["stops"], line
-    for x in told:  # each: the truck stood within its braking, and drove again after it, nobody pressing
-        stood = [q[:2] for t, q in path if x["from"] + 1.5 <= t <= x["end"]]
-        assert not stood or max(math.dist(stood[0], q) for q in stood) <= 0.01, (x, line)
-        at = next(q[:2] for t, q in path if t >= x["end"])
-        assert any(math.dist(at, q[:2]) > 0.05 for t, q in path if x["end"] < t < x["end"] + 90.0), (x, line)
+    for x in told:  # each: the truck stood soon after it began and until it was over, then drove, nobody pressing
+        after = [(t, q[:2]) for t, q in path if t >= x["from"]]
+        still = next((t, q) for i, (t, q) in enumerate(after)
+                     if all(math.dist(q, b) <= 0.002 for s, b in after[i:] if s <= t + 0.3))
+        x["stood_after_s"] = round(still[0] - x["from"], 2)
+        assert x["stood_after_s"] <= 2.5, (x, line)  # the lease's or the board's own time-out, and the braking
+        until = max(x["end"], still[0] + 0.3)
+        assert all(math.dist(still[1], q) <= 0.01 for t, q in after if still[0] <= t <= until), (x, line)
+        went = next((t for t, q in after if t > until and math.dist(still[1], q) > 0.05), None)
+        assert went is not None and went - x["end"] < 90.0, (x, line)
+        x["drove_after_s"] = round(went - x["end"], 2)
+    print(json.dumps(told))
     assert rep["end"] in ("complete", "partial") and rep["legs"][-1]["end"] == "arrived" and rep["leases"] >= 3, line
     assert math.hypot(*a["truth"][:2]) <= 0.4 and a["touched"] is None, line

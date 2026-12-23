@@ -277,6 +277,7 @@ fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n
 if __name__ == "__main__":
     since = time.monotonic()
     ns = {{"asyncio": asyncio, "contextlib": contextlib, "p": P(), "steer": Steer(), "apart": DecideApart(),
+          "apart_ended": [False], "left_over": [None],
           "taken_back": lambda: {how!r} == "stop" and time.monotonic() - since > 2.0}}
     exec(compile(ast.Module([fn], []), "probe", "exec"), ns)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(124))

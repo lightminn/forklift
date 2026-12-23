@@ -839,6 +839,8 @@ class Explorer:
                 self.return_tries = max(0, self.return_tries - 1)
             return
         if p is not None and p.get("retreat"):
+            if outcome == "paused" and p["at"] == 0:
+                self.return_retreats -= 1  # cut by the truck's own state before it drove: not one of its retreats
             # however far it got, the next decision looks for the way home from there (the retreats are counted)
             self._event("return_retreat_done", outcome=outcome)
             return
