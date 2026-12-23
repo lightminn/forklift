@@ -23,7 +23,7 @@ import signal
 import sys
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -142,8 +142,13 @@ def lens_of(dev):
 
 
 def reading(a, asked, z, dev, pool):
-    """One frame's reading begun."""
-    return pool.submit(pl.one, (str(a.repo), z, dev["depth_scale_m"], lens_of(dev), bool(asked.get("far"))))
+    """One frame's reading begun; that it could not be is the look's answer, not the recording's end."""
+    try:
+        return pool.submit(pl.one, (str(a.repo), z, dev["depth_scale_m"], lens_of(dev), bool(asked.get("far"))))
+    except RuntimeError as exc:  # a reading process died (BrokenProcessPool)
+        job = Future()
+        job.set_exception(exc)
+        return job
 
 
 def ready(repo):

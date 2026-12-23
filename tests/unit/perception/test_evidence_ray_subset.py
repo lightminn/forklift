@@ -114,6 +114,7 @@ def test_the_on_path_computes_expected_returns_on_fewer_rays(monkeypatch):
     ("exterior_out_m", 0.30),
     ("lane_half_m", 0.12),       # the lane wider than the opening
     ("opening_margin_m", -0.04),
+    ("opening_margin_m", -0.20),  # the openings wider than the exterior strips
 ])
 def test_loader_accepted_band_values_keep_the_families_exact(field, value):
     params = dataclasses.replace(br.BundledParams(), **{field: value})

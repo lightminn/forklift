@@ -481,7 +481,7 @@ def _evidence_window(rays, o, fit: LayeredFront, spec: BundledPalletSpec, params
     left = np.array([-n[1], n[0]])
     f = np.asarray(fit.face_centre_xy, float)
     a, b, c = fit.floor
-    half = spec.deck_width_m / 2 + params.exterior_out_m + 0.01
+    half = spec.deck_width_m / 2 + params.exterior_out_m + 0.01 + max(0.0, -params.opening_margin_m)
     tilt = math.sqrt(1 + a * a + b * b)
     # the boxes stand on the floor at the pallet's centre, the bands on the floor where the ray crosses: the slack covers both
     slack = 0.01 + math.hypot(a, b) * (spec.deck_depth_m + half)
@@ -795,12 +795,12 @@ def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings
         memo = None if shared is None else shared.setdefault(prop.proposal_id, {})
         fit = fit_layered_front(pts, scene_pts, cam, spec, params, stage=stage, memo=memo)
         ev = None
-        if not math.isnan(fit.yaw_rad):  # the same pose, the same evidence: the stage only judges it
-            ev = None if memo is None else memo.get("evidence")
+        if not math.isnan(fit.yaw_rad):  # the same pose and face, the same evidence: the stage only judges it
+            ev = None if memo is None else memo.get(("evidence", fit.face))
             if ev is None:
                 ev = bundled_evidence(depth, rays, cam, fit, spec, params)
             if memo is not None:
-                memo["evidence"] = ev
+                memo["evidence", fit.face] = ev
         reasons, shape, through = judge_evidence(stage, fit, ev, spec, params, b_openings_through=b_openings_through)
         out.append(BundledCandidate(prop.proposal_id, stage, "unconfirmed" if reasons else "confirmed_shape",
                                     reasons, shape, fit, ev, through))

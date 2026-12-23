@@ -615,6 +615,9 @@ def test_the_answer_is_out_before_the_picture_is_drawn(monkeypatch, tmp_path):
         pc.judge_asked(a, {"id": "me", "teach": None, "far": True}, [(blank, None)] * 2, 0.0, None,
                        {"depth_scale_m": 0.001, "intrinsics": k}, pool)
     assert seen == ["me"] and json.loads((tmp_path / "latest.json").read_text())["id"] == "me"
+    (tmp_path / "answer.json").unlink()  # the pool shut, as when a reading process died: still an answer
+    pc.judge_asked(a, {"id": "me", "teach": None}, [(blank, None)], 0.0, None, {"depth_scale_m": 0.001, "intrinsics": k}, pool)
+    assert json.loads((tmp_path / "answer.json").read_text())["id"] == "me"
 
 
 def test_the_second_stage_goes_on_from_the_firsts_work_and_reads_the_same():
