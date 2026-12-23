@@ -55,10 +55,36 @@ def test_a_task_that_ends_or_is_not_ours_is_passed_over(root):
     assert oc.split(root, put=put, get=lambda _: set(oc.ALL)) == {}
 
 
-def test_another_computer_is_left_alone(monkeypatch):
-    monkeypatch.setattr(oc.os, "sched_getaffinity", lambda _: set(range(8)))
-    monkeypatch.setattr(oc.os, "sched_setaffinity", lambda *_: pytest.fail("moved"))
-    assert oc.keep_off() is False
+def test_only_a_python_running_the_bridge_is_one_and_a_strange_name_is_read_over(tmp_path):
+    proc(tmp_path, 20, 1, ["python3.12", "-u", "/r/tools/teleop_bridge.py"])
+    proc(tmp_path, 30, 1, ["vim", "tools/teleop_bridge.py"])
+    proc(tmp_path, 40, 1, ["python", "inspect.py", "tools/teleop_bridge.py"])
+    proc(tmp_path, 50, 1, ["python", "-m", "pytest", "teleop_bridge.py"])
+    proc(tmp_path, 60, 1, ["x"])
+    (tmp_path / "60" / "stat").write_bytes(b"60 (\xff\xfe) S 1 1 1 0")
+    assert oc.split(tmp_path, put=lambda *_: None, get=lambda _: set(oc.ALL)) == {20: oc.BRIDGE}
+
+
+@pytest.mark.parametrize("cpus, now, to", [
+    (6, oc.ALL, oc.CAMERA), (6, REST, oc.CAMERA), (6, oc.CAMERA, None), (6, oc.BRIDGE, None), (8, oc.ALL, None), (8, set(range(8)), None)])
+def test_keep_off_only_on_the_trucks_computer(monkeypatch, cpus, now, to):
+    put = []
+    monkeypatch.setattr(oc.os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(oc.os, "sched_getaffinity", lambda _: set(now))
+    monkeypatch.setattr(oc.os, "sched_setaffinity", lambda _, c: put.append(c))
+    oc.keep_off(oc.CAMERA)
+    assert put == ([] if to is None else [to])
+
+
+def test_refused_it_goes_on(monkeypatch, capsys):
+    def no(*_):
+        raise OSError("no")
+
+    monkeypatch.setattr(oc.os, "cpu_count", lambda: 6)
+    monkeypatch.setattr(oc.os, "sched_getaffinity", lambda _: set(oc.ALL))
+    monkeypatch.setattr(oc.os, "sched_setaffinity", no)
+    oc.keep_off()
+    assert "코어를 못 나눔" in capsys.readouterr().out
 
 
 @pytest.mark.skipif(not oc.ALL <= os.sched_getaffinity(0), reason="fewer than six cores to give")
@@ -71,9 +97,11 @@ import os, sys, time
 sys.path.insert(0, {str(REPO / 'tools' / 'hwday')!r})
 import own_cores as oc, subprocess
 os.sched_setaffinity(0, oc.ALL)
+oc.os.cpu_count = lambda: 6
 b = subprocess.Popen([sys.executable, {str(bridge)!r}])
 time.sleep(1.5)
-assert oc.keep_off() and os.sched_getaffinity(0) == oc.ALL - oc.BRIDGE
+oc.keep_off()
+assert os.sched_getaffinity(0) == oc.ALL - oc.BRIDGE
 moved = oc.split()
 try:
     assert moved.get(b.pid) == oc.BRIDGE and os.sched_getaffinity(b.pid) == oc.BRIDGE, moved
