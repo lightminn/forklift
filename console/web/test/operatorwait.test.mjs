@@ -20,6 +20,20 @@ test("the seconds run on between two statuses, and the pallet on the forks is na
   assert.equal(waitView(null), null);
 });
 
+test("kept for a person: why it stands, no seconds, the button; one press goes through", async () => {
+  const kept = { ...WAIT, left_s: null, reason: "layer_latency_exceeded", loaded: false };
+  const v = waitView(status({ operator_wait: kept, lease: { holder: "a" } }), { clientId: "a", ageS: 90 });
+  assert.equal(v.left, null);
+  assert.equal(v.goOn, true);
+  assert.match(v.title, /지도가 늦어/);
+  assert.match(v.text, /작업은 그대로/);
+  const asked = [];
+  const s = { realStatus: status({ operator_wait: kept, lease: { holder: "a" } }), realStatusAt: 0, realStatusLease: 5, generations: { lease_id: 5 }, hasLease: true,
+    request: async (t, m) => { asked.push([t, m.mission_id]); return { t: "ack" }; } };
+  assert.equal(await goOn(s, { askLease: () => {}, rejectText: (r) => r, now: () => 9e6 }), "");
+  assert.deepEqual(asked, [["mission_resume", "M1"]]);
+});
+
 test("another page in control: no button that cannot work here", () => {
   assert.equal(waitView(status({ lease: { holder: "b" } }), { clientId: "a" }).goOn, false);
   assert.equal(waitView(status({ lease: { holder: "a" } }), { clientId: "a" }).goOn, true);
