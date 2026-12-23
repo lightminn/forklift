@@ -722,32 +722,45 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
 
 
-@pytest.mark.parametrize("gap", [0.50])
-def test_a_way_the_permit_held_is_left_out_of_the_next_plan(run, tmp_path, monkeypatch, gap):  # noqa: F811
+def test_a_way_the_permit_held_is_left_out_of_the_next_plan(run, tmp_path, monkeypatch):  # noqa: F811
     """docs/plans/2026-12-22-goto-blocked-way.md: a corner ``gap`` ahead of the nose and beside it, the goal 1 m behind facing
     back. The plan passes the corner, the permit does not let it; it was planned the same way three times (UBAI
-    1165627: 0.50 m failed, 0.60 m took 285 s)."""
+    1165627: 0.50 m failed, 0.60 m took 285 s). A run whose first plan backs away is held nowhere and says nothing of the
+    change (UBAI 1170077): it must arrive all the same, and the next gap is tried."""
+    ways = []
+    for gap in (0.50, 0.45, 0.55):
+        legs = _past_the_corner(run, tmp_path / f"gap{gap}", monkeypatch, gap)
+        ways.append((gap, legs))
+        if legs[0]["blocked_way"]:
+            break
+    # it was held ahead, and the next leg began the other way
+    assert legs[0]["blocked_way"] and legs[0]["blocked_way"][3] == 1 and legs[1]["gear"] == -1, ways
+
+
+def _past_the_corner(run, out: Path, monkeypatch, gap: float) -> list:  # noqa: F811
+    out.mkdir()
     corner = (1.29 + gap, 1.69 + gap, -1.0, -0.40)
-    monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, corner])
-    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), yaw=math.pi)
+    with monkeypatch.context() as mp:
+        mp.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, corner])
+        a = _attempt(run, out / "attempt", (-0.9, 0.0), yaw=math.pi)
+        hit = _touched(a["truth_path"])
     goals = a["client"]["goto"]["goals"]
     if not goals:
-        (tmp_path / "why.json").write_text(json.dumps({"end": None, "client_out": str(a["client_out"]), "page": a["page"],
-                                                       "client": a["client"], "events": a["goto_events"]}, default=str))
+        (out / "why.json").write_text(json.dumps({"end": None, "client_out": str(a["client_out"]), "page": a["page"],
+                                                  "client": a["client"], "events": a["goto_events"]}, default=str))
     assert goals, (a["client_out"], a["goto_events"])
     goal = goals[-1]
     legs = [{k: leg.get(k) for k in ("end", "gear", "blocked_way", "progress_m", "length_m")} for leg in goal["legs"]]
     why = {"end": goal["end"], "reason": goal["reason"], "legs": legs, "s": goal["ended_s"] - goal["began_s"], "truth": a["truth"],
            "start": a["trail"][0]["pose"] if a["trail"] else None}  # the truck may stand up to 0.14 m on when it is asked
     print(json.dumps(why))
-    (tmp_path / "why.json").write_text(json.dumps({**why, "goal": goal, "timing": a["timing"]}, default=str))
-    (tmp_path / "trail.json").write_text(json.dumps(a["trail"], default=str))
+    (out / "why.json").write_text(json.dumps({**why, "goal": goal, "timing": a["timing"]}, default=str))
+    (out / "trail.json").write_text(json.dumps(a["trail"], default=str))
     assert goal["end"] == "arrived" and not a["mcu_stops"], why
-    assert _touched(a["truth_path"]) is None
+    assert hit is None
     x, y, yaw = a["truth"]
     assert math.hypot(x + 0.9, y) <= 0.15 and abs(math.remainder(yaw - math.pi, math.tau)) <= math.radians(8.0), why
-    # it was held ahead, and the next leg began the other way: without either this run said nothing of the change
-    assert legs[0]["blocked_way"] and legs[0]["blocked_way"][3] == 1 and legs[1]["gear"] == -1, why
+    return legs
 
 
 def _inverse(a):
