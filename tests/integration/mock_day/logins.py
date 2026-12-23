@@ -70,6 +70,13 @@ if __name__ == "__main__":
         import teleop_bridge
 
         teleop_bridge.open_press_board = lambda product: True
+        init = teleop_bridge.Bridge.__init__
+
+        def bridge(self, *a, **k):  # a pty has no product string, so the bridge never sees one change and asks
+            init(self, *a, **k)
+            self.core.lift_open_board = True
+
+        teleop_bridge.Bridge.__init__ = bridge
         fence.waive(sys.argv[1], "the board's product string", "the model has no USB product; the truck's allows the press")
         sys.argv = sys.argv[1:]
         sys.exit(teleop_bridge.main())
