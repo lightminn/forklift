@@ -764,7 +764,7 @@ class TourDriver:
             if self._rearms_idle == 0:  # else the last request's wait goes on: an arm lost at once each time
                 self._arm_asked = None if self.departed else now  # before departure the caller's own arm is out
             self._event(now, "disarmed", stop_kind=s.get("stop_kind"), reject=s.get("last_teleop_reject"),
-                        latch=s.get("stop_latch"), speed=speed, applied=s.get("applied"),
+                        latch=s.get("stop_latch"), speed=speed if math.isfinite(speed) else None, applied=s.get("applied"),
                         **({} if self.departed else {"departed": False}))
         else:
             self.disarmed_idle += dt_wall
@@ -804,6 +804,11 @@ class TourDriver:
             self._event(now, "left_teleop", mode=s.get("mode"), stop_kind=s.get("stop_kind"))
             return None, "left_teleop"
         pose, speed = s.get("pose") or {}, s.get("rear_axle_speed_mps")
+        if not s.get("armed", True) and (speed is None or pose.get("x_m") is None):
+            # disarmed, and nothing says how it moves: the link is lost. It stands without a command; waited for as a
+            # disarm, not as a state without feedback (2026-12-24)
+            self.last_feedback_wall = now
+            return self._disarmed(now, dt_wall, s, math.inf)
         if speed is None or pose.get("x_m") is None:
             # a state with no pose or speed is no feedback: the same limit as no state (Codex v2.5 round 2 P3)
             if now - self.last_feedback_wall > self.stale_s:

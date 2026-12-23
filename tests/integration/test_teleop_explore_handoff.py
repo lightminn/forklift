@@ -210,7 +210,7 @@ def _stalled(a: dict) -> bool:
     stop it too -- that is the loop's own contract, tested elsewhere (real_teleop's loop_slow tests)."""
     s = a["mcu_stops"]
     late = bool(s) and s[0]["faults"] == ["COMMAND_TIMEOUT"] and (s[0]["gap_ms"] or 0.0) >= 40.0
-    return late or any(rec.get("stop") == "loop_slow" for rec in a["r"].recs)
+    return late or any("loop_slow" in (rec.get("stop"), rec.get("pause")) for rec in a["r"].recs)
 
 
 @pytest.mark.parametrize("started_by_bridge", [False, True], ids=["terminal", "bridge"])

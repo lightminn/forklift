@@ -90,6 +90,9 @@ STOP_TEXT: dict[str, str] = {
     "watch_wheel": "바퀴가 명령한 속도로 돌지 않음",
 }
 
+# the pauses a lost link (either way) is behind: what the top line says when the truck goes on
+LINK_PAUSES = frozenset({"mcu_link", "mcu_stopping", "mcu_disarmed", "port_dropped", "port_blocked", "expired", "no_feedback"})
+
 # who pressed STOP ("stop:<source>")
 STOP_SOURCE: dict[str, str] = {
     "console": "화면",
@@ -201,16 +204,18 @@ def stop_text(reason: str) -> str:
 def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[str, int] | None,
              arm_wait: str | None, clock_progress: tuple[float, float] | None = None,
              degrade: bool = False, clear_answer: str | None = None,
-             advisory: str | None = None, handover: dict | None = None) -> dict | None:
+             advisory: str | None = None, handover: dict | None = None,
+             pause: tuple[str, str] | None = None) -> dict | None:
     """The top line: ``{"tone": "bad" | "wait", "text": str, "faults": [bit names], "clear": bool}`` or None.
 
     Order: the board faulted or in e-stop (CLEAR offered), then the console stopped (with the board's bits at the
-    stop when the board stopped itself), then what keeps the arming waiting, then an obstacle the DEGRADE session only
+    stop when the board stopped itself), then a stop that lifts by itself (``pause``: its reason and "auto" -- the client
+    driving arms again --, "hand" or "resumed", just after it went on), then what keeps the arming waiting, then an obstacle the DEGRADE session only
     shows (``advisory``: the truck is not stopped for it, user 2026-12-08). A current sense the board reports invalid
     outside FAULT/ESTOP adds ``CURRENT_WATCH_OFF`` to the line, or is the line itself (lead 2026-12-11)."""
     out = _why_line(mcu_mode=mcu_mode, fault_flags=fault_flags, mode=mode, stop=stop, arm_wait=arm_wait,
                     clock_progress=clock_progress, degrade=degrade, clear_answer=clear_answer, advisory=advisory,
-                    handover=handover)
+                    handover=handover, pause=pause)
     notes = _part_notes(mcu_mode, fault_flags, degrade)
     if not notes:
         return out
@@ -220,7 +225,7 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
 
 
 def _why_line(*, mcu_mode, fault_flags, mode, stop, arm_wait, clock_progress, degrade, clear_answer, advisory,
-              handover) -> dict | None:
+              handover, pause=None) -> dict | None:
     if mcu_mode in (Mode.FAULT, Mode.ESTOP):
         names = fault_names(fault_flags, degrade)
         head = "비상정지" if mcu_mode == Mode.ESTOP else "고장"
@@ -242,6 +247,13 @@ def _why_line(*, mcu_mode, fault_flags, mode, stop, arm_wait, clock_progress, de
         acts = _actions(names)
         text += f" — {' · '.join(acts) if acts else REARM}"
         return {"tone": "bad", "text": text, "faults": names, "clear": False}
+    if pause is not None:
+        why, how = pause
+        if how == "resumed":
+            text = "통신이 돌아와 다시 출발합니다" if why.split(":", 1)[0] in LINK_PAUSES else "다시 출발합니다"
+            return {"tone": "ok", "text": f"{text} (멈췄던 까닭: {stop_text(why)})", "faults": [], "clear": False}
+        then = "풀리면 스스로 이어 갑니다" if how == "auto" else "무장하면 이어 갑니다"
+        return {"tone": "wait", "text": f"잠깐 멈춤: {stop_text(why)} — {then}", "faults": [], "clear": False}
     if arm_wait is not None:
         w = ARM_WAIT_TEXT.get(arm_wait, arm_wait)
         if arm_wait == "clock_rate_unverified" and clock_progress is not None:
