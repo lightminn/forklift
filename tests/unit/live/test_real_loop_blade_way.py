@@ -384,3 +384,20 @@ def test_the_fit_reports_the_room_left():
     finally:
         ft_.lateral_fits = lat
     assert got["why"] is None and got["gap_m"] == pytest.approx(0.05 - 0.01 - 0.01, abs=1e-9)
+
+
+@pytest.mark.parametrize("same_stand", [True, False])
+def test_what_an_earlier_look_from_this_stand_saw_in_the_way_is_in_c_s_way_too(same_stand):
+    """Codex cnr impl round 3 P1: the first look read no pallet but saw a thing before the forks; the loop's own look again
+    read the pallet and missed the thing. Seen from another stand it is not held against this one."""
+    clear, seen = _rig(), _rig((0.05, _blade(_rig())))
+    c_submitted(clear), c_submitted(seen)
+    thing, reg = seen.loop.recognition.registration.candidate.low, clear.loop.recognition.registration
+    assert thing and reg.candidate.low is not thing
+    gen = reg.extra["handoff_gen"]
+    clear.loop._relook = {"low": (gen if same_stand else gen - 1, [thing, reg.candidate.low])}  # noqa: SLF001
+    run_until(clear, lambda: clear.core.ms.phase == "approach" or ended(clear), limit=600)
+    if same_stand:
+        assert clear.core.commands.end_reason == "blade_way_blocked", stages(clear)
+    else:
+        assert not ended(clear), clear.core.commands.end_reason
