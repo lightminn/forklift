@@ -52,7 +52,7 @@ class Console(GoConsole):
 
     async def must(self, kind, **f):
         r, g = await super().must(kind, **f), self.state["goto"]
-        if kind == "lease_release":
+        if kind == "lease_release" and f.get("handoff"):
             pose = None if self.at is None else [v + d for v, d in zip(g["snap"]["pose"], self.at, strict=True)]
             g.update(snap=None, goal=None, status={"goal_id": g["ended"]["goal_id"], "phase": self.end, "pose": pose})
         return r
@@ -98,7 +98,8 @@ def test_a_place_moved_a_little_is_taken_and_told(capsys):
 @pytest.mark.parametrize("c,why", [
     (dict(snap=(0.7, 0.0, 0.0)), "놓을 자리에 못 섬"), (dict(snap=None), "길이 없음"), (dict(map_id=None), "지도 이동"), (dict(end="failed"), "도착으로 끝나지"),
     (dict(end="stopped"), "도착으로 끝나지")])
-def test_a_place_not_reached_ends_it(c, why):
+def test_a_place_not_reached_ends_it(c, why, monkeypatch):
+    monkeypatch.setattr(pp.pg, "WAY_S", -1.0)
     was, c = pp.pg.marked, Console(**c)
     with pytest.raises(pp.End, match=why):
         there(c)
@@ -183,6 +184,24 @@ def test_backing_for_a_way_home_is_begun_again_and_keeps_where_the_pallet_stands
     rig.a.back_m = 0.0
     rig.run()
     assert did == [0.3]
+
+
+def test_no_way_for_the_loaded_truck_is_asked_for_again(monkeypatch):
+    monkeypatch.setattr(pp.pg, "REST_S", (0.01, 0.02))
+    c = Console(snap=None)
+    was, n = c.must, []
+
+    async def must(kind, **f):
+        if kind == "goto_set":
+            n.append(1)
+            c.snap_by = None if len(n) < 3 else (0.0, 0.0, 0.0)
+        r = await was(kind, **f)
+        c.state["lease"] = {"holder": None}
+        return r
+
+    c.must = must
+    there(c)
+    assert len(n) == 3 and [f for k, f in c.asked if k == "lease_release"] == [{}, {}, {"handoff": "goto"}]
 
 
 def test_forks_said_higher_than_the_lift_goes_end_it_before_it_drives():
@@ -623,3 +642,31 @@ def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
         asyncio.run(pp.ready(c, a))
     a.kind = "out"  # no lowering in it
     asyncio.run(pp.ready(c, a))
+
+
+def test_no_answer_on_the_way_home_is_asked_again_not_backed_for(tmp_path, monkeypatch):
+    """That the planner did not say is no way that is not there: nothing moves for it."""
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    a = home(tmp_path, c)
+    assert a.back_m == 0.0 and len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+def test_no_answer_to_a_loaded_goal_is_asked_again(monkeypatch):
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    assert there(c).placed == pytest.approx(AT, abs=0.002) and len([1 for k, _ in c.asked if k == "goto_set"]) == 2
