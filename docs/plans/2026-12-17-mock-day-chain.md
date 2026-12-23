@@ -69,7 +69,8 @@
 USB 끊김, systemd 기동, 실측값이 채워진 사전 점검.
 
 모형 차는 기본으로 실측한 차다: `config/real/steer_link.yaml` 의 조향 연결부와 구동 바퀴의 마른 마찰
-(`tests/integration/mock_day/truck_model_args.py`, 2026-12-23). `MOCK_ARGS=""` 이면 전처럼 유격·마찰 없는 모형이다.
+(`tests/integration/mock_day/truck_model_args.py`, 2026-12-23). `MOCK_ARGS=""` 이면 전처럼 유격·마찰 없는 모형이고,
+운용 실행의 조향 표도 끈다(`--steer-link none`).
 
 ## 7. 자체 검토
 

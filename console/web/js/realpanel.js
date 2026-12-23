@@ -218,6 +218,8 @@ const ATTENDED_TEXT = {
   "layer:permission.stop_model.decel_mps2": () => "감속도 미측정 · 설정한 값 사용",
   "lidar:first_beam_err_s": () => "라이다 시각 오차는 가정한 값 사용",
 };
+// lead 2026-12-23: the operating run steers through the truck's measured table; without one it says so and goes on
+const LINK_OFF = { absent: "조향 보정 표가 없음", unreadable: "조향 보정 표를 읽지 못함", rigid: "조향 보정 표가 '유격 없음'으로 되어 있음" };
 const attendedText = (w) => (w.attended ? ATTENDED_TEXT[`${w.file}:${w.key}`]?.(w) : undefined);
 function warnedText(w) {
   const attended = attendedText(w);
@@ -227,6 +229,7 @@ function warnedText(w) {
     return `승강 시험은 다른 팔레트로 함(시험 ${w.tested_pallet} · 이번 ${w.pallet ?? "—"}) — 경고 후 진행`;
   }
   if (w.file === "record" && w.key === "lift_by_time") return "승강 엔코더 없음 · 구동 시간으로 높이 추정(시작할 때 포크는 바닥) — 경고 후 진행";
+  if (w.file === "steer_link") return `${LINK_OFF[w.key] ?? `조향 보정 표 ${w.key}`} · 보정 없이 조향(위치가 더 어긋날 수 있음) — 경고 후 진행`;
   if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
   // plan 2026-12-11-fw-minimal-stops row 24: the board converts the lift heights with another calibration
   if (w.file === "board" && w.key === "vehicle_calibration") return "보정값 불일치: 승강 높이 신뢰 낮음 — 경고 후 진행";
@@ -259,7 +262,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
   // refusal bundle 2 (plan 2.2): an item the run goes on with on nominal values -- one row per key, not passed
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
-      text: w.file === "record" || attendedText(w) ? `경고 — ${w.precondition} ${warnedText(w)}`
+      text: w.file === "record" || w.file === "steer_link" || attendedText(w) ? `경고 — ${w.precondition} ${warnedText(w)}`
         : (w.file === "board" && w.key === "vehicle_calibration") || w.key === "steering_control.play_compensation" ? `경고 — ${w.precondition} ${warnedText(w)}`
         : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }

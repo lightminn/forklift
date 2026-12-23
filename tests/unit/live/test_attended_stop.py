@@ -604,6 +604,14 @@ def test_the_run_goes_on_warned_with_the_option_and_refuses_without(site, tmp_pa
     assert lines & set(refused) == set() and "precondition:C2:s5_safety:stop_check:missing" in refused
 
 
+def test_a_run_that_found_no_steering_table_is_warned_not_refused(site, monkeypatch):
+    f = undone(site)
+    lines = [_run_prep(f, monkeypatch, steer_link_off=why) for why in (None, "absent")]
+    assert lines[0][0] == lines[1][0]
+    told = [[w["line"] for w in prep.precondition_warnings] for _refused, prep in lines]
+    assert told[1] == told[0] + ["precondition:C12:steer_link:absent"]
+
+
 @pytest.fixture
 def tool():
     sys.path.insert(0, str(REPO / "tools"))
