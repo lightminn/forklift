@@ -400,8 +400,11 @@ def test_a_frame_the_near_reader_does_not_read_is_read_by_the_far_one(monkeypatc
 
     f, asked, real = rm.load(), [], bd.read_frame
 
+    scales = {}
+
     def read(scene, spec, *, stage, **k):
         asked.append(stage)
+        scales[stage] = k["params"].max_face_scale_m
         got = real(scene, spec, stage=stage, **k)
         return dataclasses.replace(got, entries=()) if stage == "C" else got
 
@@ -411,6 +414,7 @@ def test_a_frame_the_near_reader_does_not_read_is_read_by_the_far_one(monkeypatc
     monkeypatch.setattr(bd, "read_frame", read)
     got = pl.one(task)
     assert asked == ["C", "B"] and got["faces"] == [] and got["far"][0][0] == pytest.approx(near["faces"][0][0], abs=0.02)
+    assert scales == {"C": pytest.approx(0.01), "B": pl.FAR_SCALE_M}  # a rougher face from afar alone
     asked.clear()
     assert "far" not in pl.one(task[:4]) and asked == ["C"]  # the console's camera asks for none: one reading as before
 

@@ -41,6 +41,7 @@ WORKERS, NICE = 3, 10
 # one surely, and all of those by the B stage's rules; the medians 1 cm aside, 3 to 8 cm farther and up to 10 deg off): a rough place to drive toward, never one to go in on
 FAR_LENS_M, FAR_SIDE_M = 1.8, 0.60  # the lens to the face at most (nothing reads at 2 m), and to either side
 FAR_AGREE = (0.10, 0.06, 8.0)
+FAR_SCALE_M = 0.03  # the face's roughness a far reading takes (near: 0.01): two looks at 1.53 m read nothing (truck 2026-12-23)
 # a deck read wider than the reader's 3 cm over (its edges blur: 48-50 cm of 45.5 at 1.45 and 1.72 m, 2026-12-22, 2/5 and
 # 3/4 of what is read there, the place as good as the others') counts only for the rough place, this near where the
 # pallet is taken to be (a person's mark: 0.3 m and 15 deg off, and the drive's own); WIDE_M over its width, something
@@ -120,8 +121,10 @@ def one(task):
     shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
 
     def faces_at(stage, wide=False):
-        got = bd.read_frame(scene, s["spec"], stage=stage, params=s["cfg"]["params"], b_openings_through=True, crop=s["crop"],
-                            shared=shared)
+        p = s["cfg"]["params"]
+        if stage == "B":  # to drive toward and look again, never to go in by
+            p = dataclasses.replace(p, max_face_scale_m=max(p.max_face_scale_m, FAR_SCALE_M))
+        got = bd.read_frame(scene, s["spec"], stage=stage, params=p, b_openings_through=True, crop=s["crop"], shared=shared)
         return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in got.entries
                      if (not e.evidence_only or wide and WIDE in e.reasons) and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     read, faces = faces_at("C")
