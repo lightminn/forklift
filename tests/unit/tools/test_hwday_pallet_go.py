@@ -831,6 +831,16 @@ def test_the_nearer_blade_says_whether_it_is_at_the_pallet(go, monkeypatch, way,
         assert leg.at_pallet() == at
 
 
+@pytest.mark.parametrize("way, tip, most", [(-1, 0.02, (0.35, 0.35, 0.10)), (1, 0.50, (0.35, 0.35, 0.10)),  # start, crawl, roll
+                                            (1, 0.40, (0.20, 0.20, 0.05)), (1, 0.10, (0.20, 0.20, 0.05)), (-1, -0.20, (0.20, 0.20, 0.05))])
+def test_wheels_get_longer_to_break_loose_only_away_from_the_pallet(go, monkeypatch, way, tip, most):
+    leg = rolling(go, monkeypatch, tip, way, 9.0, 0.0)
+    leg.started = False
+    start = leg.blind_most(False)
+    leg.started = True
+    assert (start, leg.blind_most(False), leg.blind_most(True)) == most
+
+
 def test_a_start_after_the_bridges_own_stop_is_held_to_the_first_starts_push(go, monkeypatch):
     leg = rolling(go, monkeypatch, 0.13, 1, 0.08, 9.0)
 

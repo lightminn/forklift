@@ -34,6 +34,7 @@ from drive_run import SEND_S, End, say  # noqa: E402
 
 Q_MAX_DEG = 30.0  # the motor's most, as goto_drive.py's
 K_MOST = 0.5  # 1/m, the plan's curvature at most
+CLEAR_M, CLEAR_BLIND_M, CLEAR_ROLL_M = 0.45, 0.35, 0.10  # the tips this far before the face, or going back from it: driven so far without a count
 SURE_LENS_M = 0.70  # a sure read farther off than this is not gone in on
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
@@ -122,6 +123,13 @@ class Leg(ir.Drive):
             return pushed_out(self.go.a) <= 1
         self.touching += 1
         return self.touching <= 1
+
+    def blind_most(self, rolling):
+        """Away from the pallet the wheels get longer to break loose: at 15 deg of steering the crawl's duty took 2.4 to 2.6 s
+        for it and the run ended there three times of three, 0.4 m and more off (the truck, 2026-12-23)."""
+        most = super().blind_most(rolling)
+        clear = self.at_pallet() is None and (self.way < 0 or self.go.shape.nearer_tip(self.go.pose) > CLEAR_M)
+        return max(most, CLEAR_ROLL_M if rolling and self.started else CLEAR_BLIND_M) if clear else most
 
     def stands(self, why):
         at = self.at_pallet()

@@ -54,6 +54,23 @@ def test_the_look_reads_through_the_nominal_mount_on_its_own_floor(look2):
         s["fit"], offset_m=-g["face"][1] / np.cos(g["face"][2]), yaw_rad=g["face"][2], depth_m=s["insert_m"]))
 
 
+def test_reads_that_doubt_only_the_legs_depth_give_the_place_when_most_frames_agree(look2):
+    """The truck under bright lamps, 2026-12-23: the deck's place within mm in every frame, its 14 mm of legs in none."""
+    s, rows = look2
+    g = pl.judge(rows, (0.0, 0.0, 0.0), s)
+    doubt = [{**r, "faces": [], "kind": [[*f[:3], "unconfirmed", False, ["setback_mismatch"], f[6]] for f in r["faces"]]} for r in rows]
+    assert "face" not in pl.judge(doubt, (0.0, 0.0, 0.0), s)  # --teach's own reading takes none of them
+    got = pl.judge(doubt, (0.0, 0.0, 0.0), s, kind=True)
+    assert got["ok"] and got["kind"] and got["reads"] == 4 and got["face"] == pytest.approx(g["face"])
+    assert not pl.judge([*doubt[:2], *[{**r, "kind": []} for r in doubt[2:]]], (0.0, 0.0, 0.0), s, kind=True)["reads"]  # half
+    far = [{**r, "kind": [[f[0] + 0.05 * i, *f[1:]] for f in r["kind"]]} for i, r in enumerate(doubt)]
+    assert "face" not in pl.judge(far, (0.0, 0.0, 0.0), s, kind=True)  # they do not agree
+    tip, at = s["tip_x"] + g["tip_to_face_m"] / 2, s["blades"][0][0]
+    block = [[round((tip + 0.005 * (i % 4)) * 1000), round((at + 0.005 * (i // 4 % 4)) * 1000)] for i in range(40)]
+    got = pl.judge([{**r, "low": r["low"] + block} for r in doubt], (0.0, 0.0, 0.0), s, kind=True)
+    assert not got["ok"] and got["way"]["why"] == "blade_way_blocked"  # every other check stands
+
+
 def test_a_thing_on_the_blades_way_stops_the_look(look2):
     s, rows = look2
     g = pl.judge(rows, (0.0, 0.0, 0.0), s)
