@@ -96,7 +96,7 @@ for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.confi
 MOCK_ARGS=${MOCK_ARGS-$(run "$HERE/truck_model_args.py")} || { echo "no model arguments"; exit 1; }
 read -r -a margs <<< "$MOCK_ARGS"
 # the operating run steers through the truck's table by default: off for a model without the link
-case " $MOCK_ARGS " in *" --steer-link "*) LINK="" ;; *) LINK="--steer-link none" ;; esac
+case " $MOCK_ARGS " in *" --model-arg=--steer-link "*) LINK="" ;; *) LINK="--steer-link none" ;; esac
 PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done

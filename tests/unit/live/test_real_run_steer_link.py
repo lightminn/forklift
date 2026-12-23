@@ -178,6 +178,17 @@ def test_a_truck_without_a_table_runs_without_it_and_says_so(monkeypatch, tmp_pa
     assert rr.steer_link_warning(rr.RunPaths(s10a=tmp_path / "s10a.yaml")) == []
 
 
+def test_a_table_that_may_not_be_looked_at_is_a_warning_too(monkeypatch):
+    class Shut:
+        def exists(self):
+            raise PermissionError("no way in")
+
+        read_bytes = exists
+
+    monkeypatch.setattr(rr, "STEER_LINK_FILE", Shut())
+    assert rr.default_steer_link() == (None, "unreadable")
+
+
 def test_a_hil_run_takes_a_table_only_when_named(monkeypatch, tmp_path):
     seen = []
 

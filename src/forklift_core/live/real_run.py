@@ -271,12 +271,15 @@ def default_steer_link() -> tuple:
     ``absent``, ``unreadable`` as a table, or saying ``rigid`` (lead 2026-12-23) -- the run goes on without it, warned."""
     import yaml
 
-    if not STEER_LINK_FILE.exists():
-        return None, "absent"
+    from forklift_core.plant import steer_link
+
     try:
-        read_steer_link(STEER_LINK_FILE)
-        use = yaml.safe_load(STEER_LINK_FILE.read_text(encoding="utf-8")).get("use")
-    except (AssemblyRefused, OSError, ValueError, AttributeError, yaml.YAMLError):
+        doc = yaml.safe_load(STEER_LINK_FILE.read_bytes().decode("utf-8"))
+        steer_link.from_doc(doc)
+        use = doc.get("use")
+    except FileNotFoundError:
+        return None, "absent"
+    except Exception:  # noqa: BLE001 -- any file that gives no table: warned, the run goes on
         return None, "unreadable"
     return (None, "rigid") if use == "rigid" else (STEER_LINK_FILE, None)
 
