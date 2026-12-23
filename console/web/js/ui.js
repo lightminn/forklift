@@ -12,6 +12,7 @@ import { batteryChip } from "./battery.js";
 import { capView, partsRows, sessionLines } from "./parts.js";
 import { surveyCard } from "./survey.js";
 import { linkChip } from "./goto.js";
+import { STUCK_KO } from "./hub.js";
 import { bayCheckKey, candidateButtons, placeActions, relocActions, relocOf, relocSummary } from "./reloc.js";
 import { poseBand, poseCheckOf, startBand } from "./posecheck.js";
 import { ACTIVE as MISSION_ACTIVE, adviceText, destinationLabel, reasonText, noteText, recoveryGuide, sessionButtons, slamLabel } from "./results.js";
@@ -230,7 +231,7 @@ export function render(m) {
       // no state and no bench stream: the page's own waiting words (a bench session's words never stay, round 4 P2-2)
       $("mode").dataset.m = "PAUSED";
       $("mode-code").textContent = "—";
-      $("mode-ko").textContent = "연결 중";
+      $("mode-ko").textContent = m.hub?.status?.child?.stuck ? STUCK_KO : "연결 중";
     }
     renderSession(m, null, lease, prof, monitor); // a new session's welcome before its first state: nothing old stays
     return;

@@ -348,12 +348,14 @@ class Bridge:
         # stay placed; an advisory-only one gives the limit back
         # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the wheel rate
         # limit, rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
-        # with it rather than going off -- in open loop it is the one encoder check left on a runaway past what the
-        # commands can ask (the assumed kff 0.1 is slower than the wheels read unloaded)
+        # to what the wheels' physical top speed may read (user 2026-12-23: duty 0.8 by hand read over the bound the
+        # commands gave and disarmed), so by hand no duty stops the truck for its speed; the goto client's strict
+        # bound below stays the vehicle limit
         self.cap, self.overspeed_mps = rt.teleop_speed_caps(
             self.vehicle.teleop_speed_limit_mps, self.params, degrade=bool(degrade), permit_cap_mps=permit_cap,
             degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle),
-            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle))
+            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle),
+            degrade_phys_mps=rt.vehicle_physical_wheel_mps(self.vehicle))
         # drive to a spot (Codex BC r2 P1-3, r3): while the goto client drives, the speeds are judging teleop's -- the
         # command cap under the vehicle limit by the encoder error width (and the scan permit's table), the overspeed
         # stop at the limit -- not DEGRADE's uncapped ones: the obstacle checks run at the cap, and at DEGRADE's
@@ -658,11 +660,14 @@ class Bridge:
             lim = self.strict_limits if strict else self.limits
             self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
             self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
+            outline = self.goto.outline() if strict else None
             if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
+                if hasattr(self.scan_permit, "set_outline"):
+                    self.scan_permit.set_outline(outline)  # a carried pallet is part of the truck while the client drives
                 self.scan_permit.set_strict(strict)
                 self._fb_fix_sent = None  # a new goto: the current fix is handed over again below
             if self.record is not None:
-                self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict})
+                self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict, "outline": outline})
                 fbs = getattr(self.scan_permit, "fallback_settings", None)
                 if strict and fbs is not None and fbs() is not None:  # plan (a): the bounds and where they come from
                     self.record.put_row({"t": "goto_permit_fallback", "host_ns": now_ns, **fbs()})
@@ -1737,6 +1742,7 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
         if getattr(getattr(bridge, "dev", None), "ended", None) is not None:
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
+        bridge.beat_ns = time.monotonic_ns()  # the console hub's look at a loop that stopped turning (``alive_view``)
         bridge.cycle(now)
         if kept is not None:
             bridge.rss_mb = kept.tick(now)
@@ -1744,7 +1750,38 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
         delay = (slot - clock()) / 1e9
         if delay > 0:
             sleep(delay)
+    bridge.beat_ns = None  # the close takes as long as it takes (the hub's own stop limit judges it)
     return starts
+
+
+def alive_view(bridge) -> dict:
+    """``GET /api/v1/alive``, on the server's thread: how long ago the main loop last turned (None before its first
+    cycle and once it has ended). No lock and not the link's clock: the main thread may be stuck holding either."""
+    beat = getattr(bridge, "beat_ns", None)
+    s = getattr(getattr(getattr(bridge, "core", None), "host", None), "state", None)
+    return {"loop_age_s": None if beat is None else round((time.monotonic_ns() - beat) / 1e9, 3),
+            "stacks": STACKS_ARMED["v"],
+            # the last STATE the loop took in, for the hub's log
+            "board": None if s is None else {
+                "mode": s.mode.name, "arm_gen": s.arm_gen, "faults": int(s.fault_flags), "mcu_time_us": s.mcu_time_us,
+                "wheel_rad_s": [round(float(s.wheel_rate_left_rad_s), 3), round(float(s.wheel_rate_right_rad_s), 3)],
+                "counts": [s.wheel_count_left, s.wheel_count_right]}}
+
+
+STACKS_ARMED = {"v": False}
+
+
+def arm_stacks() -> None:
+    """SIGUSR1 writes the main thread's Python stack on stderr, from the signal itself: also while it waits for a lock
+    (the console hub asks before it ends a stuck console). A signal to the process is the main thread's to take; the
+    other threads run on meanwhile, and reading their stacks crashed the process before the stuck one was written."""
+    import faulthandler
+    import signal
+    import threading
+
+    if threading.current_thread() is threading.main_thread():
+        faulthandler.register(signal.SIGUSR1, all_threads=False, chain=False)
+        STACKS_ARMED["v"] = True
 
 
 def start_camera(bridge, store, record, *, opener=None):
@@ -1885,6 +1922,18 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
     return True
 
 
+def set_wheel_split(core, vehicle, link_path=None) -> bool:
+    """Every closed-loop session: the rear wheels' speeds split for the turn the measured steering makes through the
+    loose link's table, not the commanded angle's (2026-12-22, three current stops at full lock). True when set."""
+    if core.degrade:
+        return False
+    from forklift_core.plant import steer_link
+
+    link = steer_link.load(link_path) if link_path else steer_link.load()
+    core.wheel_split = steer_link.WheelSplit(link, vehicle.steering.wheelbase_m)
+    return True
+
+
 def goto_permit_fallback(drive_meta, scan_permit, *, real: bool, path=None, dmap=None) -> bool:
     """Drive to a spot (a) (docs/plans/2026-12-22-goto-permit-survey-fallback.md): with a drive map only, the strict
     permit's survey fallback -- the settings (config/real/goto_permit_fallback.yaml: the real truck's look bounds or
@@ -1954,7 +2003,9 @@ def site_map_loader(args, map_start, surveying: bool, store, media):
     if args.no_site_map or surveying:
         return None
     if args.map_bundle is not None:
-        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start)
+        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start,
+                                           drive_map=getattr(args, "drive_map", None),
+                                           drive_area=getattr(args, "drive_area", None))
     elif args.bundle_root:
         argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, bundle_root=args.bundle_root)
     else:
@@ -2064,7 +2115,7 @@ def _main(argv, stop_asked: dict) -> int:
                     help="teleop console (b): the D435i colour picture on the console (display only; auto: tried on "
                          "a real device, the console starts without it when it does not open; off on a bench device)")
     args = ap.parse_args(argv)
-    drive_meta = None
+    drive_meta = drive_dmap = None
     if args.drive_map is not None:
         if args.map_bundle is not None or args.no_site_map or args.scan_socket is None:
             print("--drive-map shows its own map and needs the scan permit (--scan-socket); not with --map-bundle or "
@@ -2074,11 +2125,13 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             drive_meta = goto_drive.read_drive_map(args.drive_map)
+            drive_dmap = goto_drive.drive_map_of(drive_meta, args.drive_map)
         except (OSError, ValueError) as exc:
             print(f"--drive-map: {exc}", file=sys.stderr)
             return 2
         args.map_bundle = drive_meta["bundle"]
         args.map_start = ",".join(repr(v) for v in drive_meta["start_pose"])
+        args.drive_area = drive_dmap.area_id  # what the page's picture must be of (its loader reads the files again)
     if (args.map_bundle is None) != (args.map_start is None):
         print("--map-bundle and --map-start go together", file=sys.stderr)
         return 2
@@ -2329,10 +2382,13 @@ def _main(argv, stop_asked: dict) -> int:
                         obstacle_advisory=not args.obstacle_stop, survey_advisory=by_hand,
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None,
                         goto=None if drive_meta is None else GotoSession(
-                            map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
+                            map_id=drive_meta["map_id"], zone=drive_dmap.zone, child_token=goto_token,
+                            erased=None if drive_dmap.erased is None else int(drive_dmap.erased.sum()),
+                            area_id=drive_dmap.area_id))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
-        goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
+        set_wheel_split(bridge.core, bridge.vehicle)
+        goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None, dmap=drive_dmap)
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:
             # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the
@@ -2446,7 +2502,10 @@ def _main(argv, stop_asked: dict) -> int:
                                                                         "depth": camera.depth is not None,
                                                                         "rgb": rgb},
                                     video_off=bridge.video_off, lift=bridge.degrade),
-                            host=args.host, port=args.port, web_root=Path(args.web_root))
+                            host=args.host, port=args.port, web_root=Path(args.web_root),
+                            alive=lambda: alive_view(bridge))
+        if args.hub_fd is not None:
+            arm_stacks()
         server.start()
         started = True
         if drive_meta is not None:

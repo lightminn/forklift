@@ -372,11 +372,18 @@
             <div class="notice" id="survey-result" hidden></div>
           </div>
           <div class="survey" id="goto" hidden aria-label="지도에서 찍은 곳으로 이동">
-            <div class="parts-cap"><b>찍은 곳으로 이동</b> <span class="chip" id="goto-state">—</span> <button class="btn" id="goto-pickmode" type="button" aria-pressed="true">찍기 (끌면 방향)</button></div>
+            <div class="parts-cap"><b>찍은 곳으로 이동</b> <span class="chip" id="goto-state">—</span> <button class="btn" id="goto-pickmode" type="button" aria-pressed="true">찍기 (끌면 방향)</button> <button class="btn" id="goto-markmode" type="button" aria-pressed="false">팔레트 찍기</button></div>
             <div class="notice crit" id="goto-top" hidden></div>
             <div class="notice warn" id="goto-warning" hidden></div>
             <div class="hint" id="goto-lines"></div>
             <div class="survey-buttons" id="goto-buttons"></div>
+            <div class="notice" id="goto-mark" hidden aria-label="찍은 팔레트">
+              <div class="notice warn" id="goto-mark-warning" hidden></div>
+              <b class="mono" id="goto-mark-numbers" hidden></b>
+              <div class="hint" id="goto-mark-lines"></div>
+              <div class="mono" id="goto-mark-args" hidden></div>
+              <div class="survey-buttons" id="goto-mark-buttons" hidden><button class="btn" id="goto-mark-copy" type="button">복사</button><button class="btn" id="goto-mark-clear" type="button">팔레트 지우기</button></div>
+            </div>
           </div>
           <div class="parts" id="parts" hidden>
             <div class="parts-cap"><b id="parts-cap">—</b>
