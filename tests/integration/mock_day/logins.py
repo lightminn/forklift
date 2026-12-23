@@ -65,6 +65,14 @@ if __name__ == "__main__":
     install()
     fence.waive(sys.argv[1], "the model-peer scan of ssh logins", "a login's sshd and (sd-pam) cannot be read on the shared host; "
                 "every other process of this user is still scanned")
+    if os.environ.get("MOCK_LIFT_PRESS") == "1":  # mock_demo.sbatch: the board whose lift is pressed by time (the truck's)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])))
+        import teleop_bridge
+
+        teleop_bridge.open_press_board = lambda product: True
+        fence.waive(sys.argv[1], "the board's product string", "the model has no USB product; the truck's allows the press")
+        sys.argv = sys.argv[1:]
+        sys.exit(teleop_bridge.main())
     script = os.path.abspath(sys.argv[1])
     sys.argv = sys.argv[1:]
     sys.path[0] = os.path.dirname(script)  # as python itself sets it

@@ -771,12 +771,14 @@ def _late_cycle(r, extra_ms, **kw):
     return r.cycle(**kw)
 
 
-def test_three_slow_cycles_within_a_second_stop_the_armed_truck():
+def test_five_cycles_over_80_ms_within_a_second_stop_the_armed_truck():
     r = armed_rig()
     r.run(5, teleop={"speed_ratio": 0.3})
-    recs = [_late_cycle(r, 30, teleop={"speed_ratio": 0.3}) for _ in range(2)]
+    recs = [_late_cycle(r, 30, teleop={"speed_ratio": 0.3}) for _ in range(12)]  # 50 ms each: 41 ended a survey (2026-12-23)
     assert not any(x.get("stop") for x in recs) and recs[-1]["cycle_gap_ms"] == pytest.approx(50.0)
-    rec = _late_cycle(r, 30, teleop={"speed_ratio": 0.3})
+    recs = [_late_cycle(r, 80, teleop={"speed_ratio": 0.3}) for _ in range(4)]
+    assert not any(x.get("stop") for x in recs) and recs[-1]["cycle_gap_ms"] == pytest.approx(100.0)
+    rec = _late_cycle(r, 80, teleop={"speed_ratio": 0.3})
     assert rec.get("stop") == "loop_slow" and r.arbiter.mode == "STOPPED"
 
 
