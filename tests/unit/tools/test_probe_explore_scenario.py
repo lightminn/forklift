@@ -1103,12 +1103,18 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     assert not any((look.get("skipped") or {}).get("used_before") for look in rep["looks"][-3:])
 
 
-def test_the_crate_room_comes_home_at_the_default_look_spacing(monkeypatch):
+@pytest.mark.parametrize("rest", [True, False])
+def test_the_crate_room_comes_home_at_the_default_look_spacing(monkeypatch, rest):
+    if not rest:  # as before the rest of a cut leg was driven on: to the stand below
+        monkeypatch.setattr("forklift_core.survey.explore.Explorer._rest", staticmethod(lambda plan, driven_m: None))
     room, v = _explore(monkeypatch, "explore_crate", explore_pose="match")
     rep = v.report["explore"]
+    names = [e["event"] for e in rep["events"]]
+    if rest:
+        assert rep["end"] == "complete" and names[-1] == "home", (rep["end"], names[-6:])
+        return
     # the stand by the crate has no plan home: it backs along the way it came and goes home from there
     # (partial: from that stand no cluster left has a plan either, and they are parked before the way home is asked for)
-    names = [e["event"] for e in rep["events"]]
     assert rep["end"] == "partial" and names[-1] == "home" and "return_retreat" in names, (rep["end"], names[-6:])
 
 
