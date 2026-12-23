@@ -324,14 +324,15 @@ GOTO_YAW_BIN_RAD = math.radians(5.0)  # plan D3 after PR-A: 10 deg bins found no
 
 def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: float = 0.10,
                  max_expansions: int = 20000) -> tuple[PlannerConfig, float]:
-    """The planner the goto client plans with and the tracker's curvature limit (plan D3/D6): the curvature the
+    """The planner the goto client plans with and the tracker's curvature limit: the plan takes the curvature the
     steering table surely reaches at +-``q_max_rad`` (``steer_link.reach_curvature``: the weaker side less the table's
-    uncertainty) is the tracker's; the plan takes PLAN_SHARE of it, on 5 deg heading bins."""
-    from forklift_core.plant.steer_link import reach_curvature  # noqa: PLC0415
-    from forklift_core.survey.link_drive import PLAN_SHARE  # noqa: PLC0415
+    uncertainty), on 5 deg heading bins; the tracker all the table gives there. Truck 2026-12-23: planned at 0.25 1/m the
+    loaded 45 deg way took two gear changes, and with the tracker held at 0.30 (the motor at 24 of its 30 deg) it
+    drifted 6.6 cm out of the last arc; at the motor's 23.5 deg the wheels turned 0.29-0.32, the table's 0.29."""
+    from forklift_core.plant.steer_link import full_curvature, reach_curvature  # noqa: PLC0415
 
-    track_k = reach_curvature(link, float(q_max_rad), float(wheelbase_m))
-    cfg = PlannerConfig(curvature_limit_inv_m=PLAN_SHARE * track_k, clearance_m=float(clearance_m),
+    track_k = full_curvature(link, float(q_max_rad), float(wheelbase_m))
+    cfg = PlannerConfig(curvature_limit_inv_m=reach_curvature(link, float(q_max_rad), float(wheelbase_m)), clearance_m=float(clearance_m),
                         max_expansions=int(max_expansions), primitive_length_m=0.5,
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
                         yaw_resolution_rad=GOTO_YAW_BIN_RAD)
