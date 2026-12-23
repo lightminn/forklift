@@ -153,7 +153,7 @@ def test_letting_go_again_and_again_is_a_computer_too_slow():
             run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
             r.tick(5)
     r.tick(2)
-    assert r.core.commands.status != "running"
+    assert kept(r)["reason"] == "computer_too_slow" and r.core.commands.status == "running" and len(rearms(r)) == 2
 
 
 # --- Codex, 2026-12-24 --------------------------------------------------------------------------------------------------
@@ -336,3 +336,62 @@ def test_before_it_drives_it_ends_as_before():
     r.loop._emergency(r.now, "loop_slow")  # noqa: SLF001
     r.tick(3)
     assert r.arbiter.operator_wait is None and r.permit.state != ra.REARMING
+
+
+# --- Codex on the kept stand, 2026-12-24 ------------------------------------------------------------------------------------
+def test_ten_seconds_up_the_press_goes_on():
+    """The stand's own ten seconds end with it: they stopped every tick before the press was looked at."""
+    r = at("transport")
+    late_start(r)
+    evidence, r.loop._evidence_after = r.loop._evidence_after, lambda ns: False  # noqa: SLF001
+    seconds(r, 10.2)
+    assert kept(r)["reason"] == "loop_slow" and rows(r)[-1]["why"] == "kept"
+    r.loop._evidence_after = evidence  # noqa: SLF001
+    seconds(r, 5.0)
+    go_on(r)
+
+
+def test_a_slow_computer_still_reads_the_stop():
+    r = at("transport")
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    for _ in range(14):
+        late_start(r, 80)
+    assert r.core.commands.status == "running"
+    r.say("stop")
+    late_start(r, 80)
+    late_start(r, 80)
+    assert r.arbiter.mode == "STOPPED" and r.core.commands.status != "running"
+
+
+def test_a_press_for_the_wait_before_is_not_this_one_s():
+    from test_real_loop_operator_wait import back, cut
+
+    r = at("transport")
+    cut(r)
+    back(r)
+    old = kept(r)["id"]
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    r.tick(2)
+    assert kept(r)["left_s"] is None and kept(r)["id"] != old
+    r.say("mission_resume", mission_id=r.core.commands.mission_id, wait_id=old)
+    r.tick(2)
+    assert not kept(r)["resume"]
+    r.say("mission_resume", mission_id=r.core.commands.mission_id, wait_id=kept(r)["id"])
+    r.tick(2)
+    assert kept(r)["resume"]
+
+
+def test_the_board_armed_by_somebody_while_it_is_kept_ends_it():
+    r = at("transport")
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    seconds(r, 1.0)
+    r.mcu.gen += 1
+    r.tick(3)
+    assert r.core.commands.status != "running" and not rearms(r)
+
+
+def test_the_run_s_time_does_not_wait_for_a_kept_mission():
+    r = at("transport")
+    assert r.loop.mission_to_finish()
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    assert not r.loop.mission_to_finish()

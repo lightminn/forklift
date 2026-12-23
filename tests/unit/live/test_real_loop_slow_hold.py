@@ -60,15 +60,15 @@ def test_it_goes_on_only_on_a_pose_and_a_map_of_after_the_slow_ticks():
     assert rows(r)[-1]["why"] == "resumed"
 
 
-def test_ten_seconds_without_going_on_end_the_mission():
+def test_ten_seconds_without_going_on_keep_the_mission_for_a_person():
     r = at("transport")
     r.loop._evidence_after = lambda ns: False  # noqa: SLF001
     slow(r)
     seconds(r, 9.9)
     assert r.core.commands.status == "running"
     seconds(r, 0.2)
-    assert r.core.commands.status != "running" and rows(r)[-1]["why"] == "loop_slow"
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED, ra.OFF)
+    assert r.core.commands.status == "running" and rows(r)[-1]["why"] == "kept" and r.loop.kept_for_person
+    assert r.permit.state == ra.REARMING
 
 
 def test_slow_again_while_standing_waits_for_newer_evidence_and_gives_no_more_time():
@@ -91,9 +91,9 @@ def test_the_tenth_time_in_a_minute_is_a_computer_too_slow(every_s, ends):
         slow(r)
         if k < 2:
             seconds(r, every_s)
-    assert (r.core.commands.status != "running") is ends
+    assert r.core.commands.status == "running" and r.loop.kept_for_person is ends
     if ends:
-        assert r.core.commands.end_reason == "computer_too_slow" or r.loop.records[-1].reason == "computer_too_slow"
+        assert r.loop.records[-1].reason == "computer_too_slow"
 
 
 def test_the_shipped_numbers():
@@ -183,7 +183,7 @@ def test_one_late_tick_stands_the_truck_and_the_stage_goes_on(phase, how):
 
 @pytest.mark.parametrize("how", ["start", "work", "write"])
 def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
-    """A loaded computer for 0.5 s is waited out in one hold; one that stays so ends the mission: on the map that comes too late
+    """A loaded computer for 0.5 s is waited out in one hold; one that stays so keeps the mission for a person: on the map that comes too late
     for over 1 s, or on the hold's ten seconds."""
     r = at("transport")
     for _ in range(int(0.5 / (0.07 if how == "start" else 0.1))):
@@ -199,9 +199,9 @@ def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
         r.step_ns = 80 * MS
         r.tick_cost_ns = 65 * MS
     began = r.now
-    run_until(r, lambda rec: r.core.commands.status != "running", 200)
-    assert 1.0e9 < r.now - began < 10.4e9 and rows(r)[-1]["why"] in ("loop_slow", "layer_latency_exceeded", "send:layer:missing")
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED, ra.OFF)
+    run_until(r, lambda rec: r.loop.kept_for_person, 200)
+    assert 1.0e9 < r.now - began < 10.4e9 and r.arbiter.operator_wait.reason in ("loop_slow", "layer_latency_exceeded", "layer:missing")
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running"
 
 
 def test_late_ticks_apart_from_each_other_are_counted():
@@ -212,7 +212,7 @@ def test_late_ticks_apart_from_each_other_are_counted():
         late_start(r)
         if k < 2:
             run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
-    assert r.core.commands.status != "running" and r.loop.records[-1].reason == "computer_too_slow"
+    assert r.loop.kept_for_person and r.loop.records[-1].reason == "computer_too_slow"
 
 
 def test_a_late_tick_with_the_link_gone_quiet_lets_go_and_stands():
@@ -306,7 +306,7 @@ def test_the_ten_seconds_are_up_at_ten_seconds_even_with_the_evidence_there():
     assert all(still(m) for m in drives(r, sent)) and rows(r)[-1]["event"] != "end"
     r.tick_cost_ns = 0
     r.tick()
-    assert rows(r)[-1]["why"] == "loop_slow"
+    assert rows(r)[-1]["why"] == "kept"
 
 
 def test_the_window_is_a_minute_to_the_nanosecond_and_the_arming_end_comes_first(monkeypatch):

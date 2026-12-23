@@ -74,7 +74,7 @@ WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
 LET_GO = ("tick_late", "measurement_stale", "evidence_slow")  # the send's own lateness: the board's command runs out behind it
-KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded")  # did not pass in time: the mission is kept for a person
+KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing")  # did not pass in time: the mission is kept for a person
 REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
 LOOP_SLOW = "wait:loop_slow"  # the truck stands for the program's slow ticks (docs/plans/2026-12-17-short-stall-hold.md)
 OPERATOR_LOST = "wait:operator_lost"  # the lost operator is waited for, armed and standing (plan 2026-12-17)
@@ -5799,9 +5799,9 @@ class RealLoop:
 
     def mission_to_finish(self) -> bool:
         """A mission the run's end waits for (map placement D7): one under way -- not one a STOP paused with the forks
-        free before its ARM, which nothing collects and which never goes on."""
+        free before its ARM, which nothing collects and which never goes on, nor one kept for a person without a limit."""
         cargo = self.core.cargo
-        return self.mission_running() and not (self.core.commands.status == "paused" and cargo.relation == "free"
+        return self.mission_running() and not self.kept_for_person and not (self.core.commands.status == "paused" and cargo.relation == "free"
                                                and not cargo.pocket_entered)
 
     def confirmed_region(self):
@@ -6580,8 +6580,8 @@ class RealLoop:
             plan_wait_ = True
         if cmds.status in FINAL:
             self.frozen = None
-        if stale_out_ and self._stale_read and self._keep_for_person(now_ns, "slam_stale"):
-            self._stale_wait_drop(now_ns, "kept")
+        if stale_out_ and self._stale_read and self.kept_for_person:
+            self._stale_wait_drop(now_ns, "kept")  # it stands disarmed for a person already: nothing goes on before the pose is new
         elif stale_out_ and self._stale_read:
             # refusal bundle 1 (plan 2.4): past the deadline, after the layer's own ends and the plan watches above
             # (Codex impl rounds 1-2 P2) -- an independent latch (the tick head judged STOP, DISARM and the authority)
@@ -8564,6 +8564,9 @@ class RealLoop:
         """The starts were slow SLOW_STARTS times in a row, or one was late: the reason the mission ends for, or None -- the
         driving truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
         times, permit = self._slow_times, self.permit.state
+        if self.kept_for_person:
+            self.slow_starts = 0  # nothing is counted against a truck that stands for a person: a STOP is read every tick
+            return None
         if self._slow_hold is not None and (self._may_stand() or self.permit.rearming):
             self.slow_starts = 0
             self._slow_hold_open(now_ns, t, len(times), "loop_slow")  # it stands already: for newer evidence, and no longer
@@ -8598,8 +8601,8 @@ class RealLoop:
     def _keep_for_person(self, now_ns: int, why: str) -> bool:
         """What did not pass by itself in time (the lead, 2026-12-24): the truck disarms and stands with its mission and its
         load until the operator asks to go on, as after a lost page, but without a limit. The run's own end stays."""
-        if why not in (*KEPT_FOR, "slam_stale") or not (self.permit.state == ra.DRIVING or self.permit.rearming) \
-                or not self._may_rearm(now_ns, counted=False):
+        if why not in KEPT_FOR or not (self.permit.state == ra.DRIVING or self.permit.rearming) \
+                or not self._may_rearm(now_ns):
             return False
         a, w = self.link.a, self.link.a.operator_wait
         if w is None or w.until != math.inf:
@@ -8613,13 +8616,20 @@ class RealLoop:
                 self._bind_permit(now_ns)
                 self.permit.let_go(now_ns, why)
                 self._let_go_seen(now_ns, self._t(now_ns))
+            if self._slow_hold is not None:  # its ten seconds are over: this wait stands the truck from here
+                self._slow_hold_end(now_ns, self._t(now_ns), "kept")
             self._slow_times.clear()  # the next slow time after the person's look is a first one
             self.warn(self._t(now_ns), "kept_for_person", {"why": why, "phase": self.core.ms.phase}, key=float(self._t(now_ns)))
         if self.real_layer is not None:
             self.real_layer.end_taken()  # late as it may be: its deadlines start anew from the next result
         return True
 
-    def _may_rearm(self, now_ns: int, counted: bool = True) -> bool:
+    @property
+    def kept_for_person(self) -> bool:
+        w = self.link.a.operator_wait
+        return w is not None and w.until == math.inf
+
+    def _may_rearm(self, now_ns: int) -> bool:
         """The authority lost now is the program's or the link's own doing: the running mission stands and arms anew by itself.
         Not after a STOP, a fault of the board, a new boot, or before B's or C's first move is proven (its checks were of
         the stand before it)."""
@@ -8636,12 +8646,9 @@ class RealLoop:
                 or fz is not None and fz.kind in ("B", "C") and fd is None and self._moved_for != cmds.mission_id \
                 or fd is not None and fd["mission_id"] == cmds.mission_id and not fd["proven"]:
             return False
-        if permit.rearming:
-            return True
-        times = self._slow_times
-        while times and times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
-            times.popleft()
-        return not counted or len(times) + (self._slow_hold is None) < self.SLOW_HOLDS_MAX
+        w = self._let_go
+        # the board armed by anyone since: more often than this loop asked
+        return not permit.rearming or w is None or 0 <= int(s.arm_gen) - w["gen"] <= w["asks"]
 
     def _let_go_seen(self, now_ns: int, t: float) -> None:
         """Opens the mission's stand as the permit goes to REARMING, and ends it for good on what a person clears."""
@@ -8650,13 +8657,18 @@ class RealLoop:
             self._let_go = None
             return
         if self._let_go is None:
-            self._let_go = {"boot": int(self.host.state.boot_id), "asks": 0, "why": None}
+            self._let_go = {"boot": int(self.host.state.boot_id), "gen": int(self.host.state.arm_gen), "asks": 0, "why": None}
             self._insert_moving = False  # its next moving frame is a resume, whatever the board was told in between
+            times = self._slow_times
             if self._slow_hold is None:  # one stand, one count
-                self._slow_times.append(int(now_ns))
+                times.append(int(now_ns))
+                while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
+                    times.popleft()
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
-                self._slow_hold_open(now_ns, t, len(self._slow_times), "board_let_go")
+                self._slow_hold_open(now_ns, t, len(times), "board_let_go")
+                if len(times) >= self.SLOW_HOLDS_MAX:
+                    self._keep_for_person(now_ns, "computer_too_slow")
         elif not self._may_rearm(now_ns):
             self.permit.latch(now_ns, "authorization_revoked")
 

@@ -8,9 +8,9 @@ const IN_PALLET = ["insert", "withdraw"];
 const ASK_MS = 500;
 // kept for a person, without a limit: it did not pass by itself in time
 const KEPT = { loop_slow: "컴퓨터가 느려 차가 서 있습니다", computer_too_slow: "컴퓨터가 자꾸 느려져 차가 서 있습니다",
-  layer_latency_exceeded: "장애물 지도가 늦어 차가 서 있습니다", slam_stale: "위치 확인이 늦어 차가 서 있습니다" };
+  layer_latency_exceeded: "장애물 지도가 늦어 차가 서 있습니다", "layer:missing": "장애물 지도가 늦어 차가 서 있습니다" };
 // the connection, the control or its generation moved on under the request: asked again on the new one
-const MOVED = new Set(["stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
+const MOVED = new Set(["stale_wait", "stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
 
 // null: nothing to show. ``ageS``: how old the status is (the seconds run on between two of them).
 export function waitView(status, { clientId = null, ageS = 0 } = {}) {
@@ -56,7 +56,7 @@ export async function goOn(session, { askLease, rejectText, wanted = () => true,
     } else if (session.realStatusLease === session.generations.lease_id) { // a status of this very control: its generation
       const seen = session.realStatus;
       if (seen.operator_wait.resume) return "";
-      const r = await Promise.race([session.request("mission_resume", { mission_id: id }), sleep(Math.min(left(), 10000))]);
+      const r = await Promise.race([session.request("mission_resume", { mission_id: id, wait_id: wait }), sleep(Math.min(left(), 10000))]);
       if (r?.t === "ack") return "";
       if (r && !MOVED.has(r.reason)) return waiting() ? `받아들여지지 않았습니다 · ${rejectText(r.reason)} · 다시 누르세요` : "";
       while (waiting() && session.hasLease && session.realStatus === seen) await sleep(50);
