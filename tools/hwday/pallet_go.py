@@ -39,9 +39,12 @@ SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
+FAST_CMD_MAX, FAST_OVERSPEED = 0.30, 0.33  # m/s: insert_run.py's two for its 0.10, on the drive to line up at pallet_align.FAST_MPS
 AHEAD_M = (1.5, 6.0)  # go --ahead: nearer, there is nothing to drive over the map
-BEFORE_M = 1.5  # the lens before the face where the drive over the map ends
-SPOT = ((0.9, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
+BEFORE_M = 0.75  # the lens before the face where the drive over the map ends: from there the look is the near reader's, and one drive
+# to line up does it (1.5 m until 2026-12-23: a rough look 6-12 cm off, and two drives in every round)
+BOX_LESS_M = 0.06  # the pallet's box begins so far behind its face: the drive keeps 0.45 m to it, the tips stand 0.42 m before the face
+SPOT = ((0.55, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
 # lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark
@@ -224,9 +227,9 @@ def lift_table(a):
 def marked(a, shape):
     """(the goal's rear-axle pose, the pallet's box) in the map frame, of ``--pallet``."""
     x, y, w = a.pallet[0], a.pallet[1], math.radians(a.pallet[2])
-    back, mid = BEFORE_M + shape.axle_lens, shape.depth / 2.0
+    back, mid = BEFORE_M + shape.axle_lens, (shape.depth + BOX_LESS_M) / 2.0
     return ((x - back * math.cos(w), y - back * math.sin(w), w),
-            [x + mid * math.cos(w), y + mid * math.sin(w), w, shape.depth, shape.width])
+            [x + mid * math.cos(w), y + mid * math.sin(w), w, shape.depth - BOX_LESS_M, shape.width])
 
 
 def holder(c):
@@ -686,11 +689,12 @@ class Go:
         leg = Leg(self, f"맞추러 가기 {far:.1f} m", far, over=0.20, steer_at=None, side=0.35 + 0.15 * far)
         leg.patient = True
         leg.time_cap = far / d.V * 2.0 + 60.0
-        go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for, accel=d.ACC), SteerPush()
+        go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for, speed=pa.FAST_MPS, accel=d.ACC, tip=self.shape.tip), SteerPush()
         self.see(c.q())
         await leg.aimed(math.degrees(self.steer.motor_for(go.first)), tol=1.0, wait_s=14.0)
         leg.begin()
         leg.way, last, q = int(dirs[0]), time.monotonic(), c.q()
+        slow, d.OVERSPEED = d.OVERSPEED, FAST_OVERSPEED
         try:
             while True:
                 now, q, v = time.monotonic(), c.q(), c.speed()
@@ -707,11 +711,13 @@ class Go:
                         leg.again()
                         leg.fresh()
                 cmd = math.degrees(push.step(now, motor, q, want != 0.0 or abs(v) > 0.02))
-                await leg.tick(abs(want), max(-Q_MAX_DEG, min(Q_MAX_DEG, cmd)))
+                await leg.tick(abs(want), max(-Q_MAX_DEG, min(Q_MAX_DEG, cmd)), FAST_CMD_MAX if abs(want) > d.V else None)
             await leg.halt(math.degrees(q), 0.5)
         except (d.Over, d.Off, Stood) as why:
             how = leg.give_up(why)
             await leg.halt(math.degrees(q), 0.5)
+        finally:
+            d.OVERSPEED = slow
         c.put("followed", how=how, pose=self.pose, q_rad=c.q(), push_top_deg=math.degrees(push.top))
         return how
 
