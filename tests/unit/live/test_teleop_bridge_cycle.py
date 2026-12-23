@@ -1089,6 +1089,18 @@ def test_a_link_lost_for_a_while_stops_the_truck_and_it_goes_on_when_the_link_is
         goes_on(r)
 
 
+def test_a_gap_in_the_states_over_before_the_next_cycle_goes_on_too():
+    """Codex: 60 ms without a STATE, the board still ARMED on its last DRIVE, the link fresh again in the same read."""
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    r.now += 60 * MS
+    r.mcu.advance(60_000)
+    rec = r.cycle(teleop={"speed_ratio": 0.5})
+    assert not r.host.authorized and not rec.get("stop") and rec["pause"], rec
+    assert r.arbiter.mode == "TELEOP" and not r.arbiter.armed
+    goes_on(r)
+
+
 def _board_expires(r, extra=FaultFlag(0)):
     """The board's own end for want of commands: only the outgoing half is lost, its STATEs keep coming."""
     r.mcu.deaf, r.mcu.expiry_faults = True, FaultFlag.COMMAND_TIMEOUT | extra

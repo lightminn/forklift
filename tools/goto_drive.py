@@ -104,6 +104,23 @@ FIX_ACK_S = 10.0  # a look's fix the bridge has not taken for this long ends the
 SHORT_ENDS = ("stalled", "arrived", "at_goal")
 
 
+class StandBy:
+    """A limit on coming to a stand. While the truck is disarmed in TELEOP there is no command to stop from, and with the
+    link lost nothing says whether it stands: that time is not of the limit, up to ``HOLD_DISARMED_S``."""
+
+    def __init__(self, limit_s: float) -> None:
+        self.last = time.monotonic()
+        self.by = self.last + limit_s
+        self.never = self.by + HOLD_DISARMED_S
+
+    def left(self, s: dict | None = None) -> bool:
+        now = time.monotonic()
+        if s is not None and s.get("mode") == "TELEOP" and not s.get("armed", True):
+            self.by += now - self.last
+        self.last = now
+        return now < min(self.by, self.never)
+
+
 def arrival(pose, target, has_heading: bool, last_leg_end) -> tuple | None:
     """``("arrived", None)`` inside the belief's arrival box; ``("arrived", "short")`` when the last leg could not get
     closer (``SHORT_ENDS``) and the truck already stands inside the promise -- an arrival miss is a warning with the
@@ -466,8 +483,8 @@ class GotoClient:
         scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
         p, limit = self.p, limit or getattr(self, "look_scans", 3)
         since, seqs, stamp, w0, upto = None, set(), None, None, None
-        stop_by = time.monotonic() + 10.0
-        while time.monotonic() < stop_by and p.closed_code is None:
+        stand_by, s = StandBy(10.0), None
+        while stand_by.left(s) and p.closed_code is None:
             await self.hold_zero()
             s = self.state()
             w = wheel_of(s)
@@ -1464,16 +1481,11 @@ class GotoClient:
         return 0.0 if m is None else max(float(m.driven_at_accept), self.live_path, self.kept_path)
 
     async def hold_standing(self, limit_s):
-        """Stands within ``limit_s``. Disarmed the truck has no command to stop from: that time (a lost link, nothing says
-        whether it stands) is not of the limit, up to ``HOLD_DISARMED_S``."""
-        stop_by = time.monotonic() + limit_s
-        last = stop_by + HOLD_DISARMED_S
-        while time.monotonic() < min(stop_by, last) and self.p.closed_code is None:
+        stand_by, s = StandBy(limit_s), None
+        while stand_by.left(s) and self.p.closed_code is None:
             await self.hold_zero()
             s = self.state()
             self.belief.track(s)
-            if s.get("mode") == "TELEOP" and not s.get("armed", True):
-                stop_by += 0.05
             if self.standing():
                 return True
             await asyncio.sleep(0.05)
