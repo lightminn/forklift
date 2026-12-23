@@ -82,3 +82,14 @@ def test_the_survey_looks_farther_ahead_only_through_the_loose_link(monkeypatch,
     monkeypatch.setattr(st.TourDriver, "__init__", init)
     _handoff(monkeypatch, M3_LEFT, vehicle=LooseVehicle, err_deg=(0.4, -0.4), short_deg=(5.0, 3.0), table=table)
     assert set(asked) == {LOOKAHEAD_M if table else 0.28}
+
+
+def test_a_drive_that_asks_nearer_and_is_held_6_cm_short_ends_after_the_release():
+    """With 3 cm asked and the way held 6 cm before the goal nothing ended the leg before the 30 s stall."""
+    driver = st.TourDriver(*path(-0.2), goal_tolerance_m=0.03, stall_s=30.0, waypoints=[])
+    driver.start(0.0)
+    out, t, seq = None, 0.0, 0
+    while out is None and t < 40.0:
+        t, seq = t + 0.05, seq + 1
+        out = driver.step(t, state(seq, max(-0.14, -0.1 * t), v=0.0 if t > 1.4 else -0.1))[1]
+    assert out == "arrived" and 4.0 < t < 6.0

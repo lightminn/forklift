@@ -112,14 +112,16 @@ def test_wheel_odometry_turns_by_the_difference_over_the_track():
 
 
 def test_the_goto_planner_plans_on_the_sure_reach_with_five_degree_bins():
-    """Plan D3/D6 after PR-A: the curvature the table surely reaches at the command limit x 0.84, 5 deg heading bins;
-    the tracker limit is the sure reach itself."""
+    """The curvature the table surely reaches at the command limit, 5 deg heading bins; the tracker's limit is all the
+    table gives there, so a truck drifting off its tightest arc can be turned harder (truck 2026-12-23 19:20)."""
     from forklift_core.plant import steer_link as sl
 
     link = sl.load(use="loose")
     cfg, track_k = goto.goto_planner(link, math.radians(30.0), wheelbase_m=0.66)
-    assert track_k == pytest.approx(sl.reach_curvature(link, math.radians(30.0), 0.66))
-    assert cfg.curvature_limit_inv_m == pytest.approx(0.84 * track_k)
+    assert cfg.curvature_limit_inv_m == pytest.approx(sl.reach_curvature(link, math.radians(30.0), 0.66)) == pytest.approx(0.300, abs=1e-3)
+    assert track_k == pytest.approx(0.388, abs=1e-3)
+    client = sl.ClientSteer(link, wheelbase_m=0.66, q_max_rad=math.radians(30.0))
+    assert math.degrees(client.motor_for(track_k)) == pytest.approx(30.0, abs=0.1)  # the weaker side at the command limit
     assert cfg.yaw_resolution_rad == pytest.approx(math.radians(5.0))
     assert cfg.goal_connection == "reeds_shepp" and cfg.primitive_length_m == 0.5
 
