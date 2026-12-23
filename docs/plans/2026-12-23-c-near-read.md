@@ -114,5 +114,10 @@ is held from its start.
 
 Round 3: P1 1, taken in: the looks from the same stand before the registered one count at C's adoption too.
 
+HIL 1169617: something 0.12 m behind the tail kept the truck from going forward (`straight_collision`). The end the
+straight moves away from is now judged by the truck's own outline; ahead and beside keep the clearance.
+
 Codex, PR 2 round 1: no P1, P2 3, taken in: the envelope from the speed the encoders may read; the truck and the pallet
 under one correction; a straight way that failed is not tried again in the same mission.
+
+Round 2: P1 1, taken in: the blades' way of a straight one is looked over under the correction it was planned with.

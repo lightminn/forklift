@@ -209,9 +209,12 @@ def test_the_stall_windows_are_told_to_wait_while_the_wheels_start():
     assert any(h for v, h, s in seen if v and s) and not any(h for v, h, s in seen if v and not s)
 
 
-def test_a_relooks_way_back_from_bs_stand_starts_slower_and_is_made():
+@pytest.mark.parametrize("near", [True, False])
+def test_a_relooks_move_from_bs_stand_is_made_whatever_its_start(near, monkeypatch):
     """Codex 2026-12-22 P1: at B's stand the sweep fits the supervised speed only; a start at 0.09 m/s there left a
-    later piece of the 0.10 m back refused (``b_sweep_bound``). B's own start, far from the pallet, keeps 0.09."""
+    later piece of the 0.10 m back refused (``b_sweep_bound``). B's own start, far from the pallet, keeps 0.09.
+    ``near``: the lens already where it reads for sure, so the move is back; else it is ahead (2026-12-23-c-near-read)."""
+    from forklift_core.live import real_loop as rl_mod
     from test_real_loop_b_mission import b_registered, b_rig, confirm, ended, run_until
     from test_real_loop_c_observe import c_grid
     from test_real_loop_c_relook import relook_through
@@ -243,10 +246,47 @@ def test_a_relooks_way_back_from_bs_stand_starts_slower_and_is_made():
     r.face0 = [float(v) for v in loop.recognition.handoff["b_face_base"]]
     loop.recognition.s.n_c = 3
     loop.c_grid = (c_grid(), 0.25)
-    end = relook_through(r, [False, True])
-    assert end["state"] == "read" and end["steps"] == [pytest.approx(-0.10)], end
-    back = [abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive"]
-    assert max(back) <= 0.06 + 1e-9, back
+    if near:
+        monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 5.0)
+    done, fast = [seen], []
+
+    def on_tick(r_, rl):
+        """Faster than the supervised speed only from where the stop from it, as the encoders may read it, is clear."""
+        for x in r_.got[done[0]:]:
+            if x["t"] == "frame_queued" and x["purpose"] == "drive" and abs(x["speed_mps"]) > 0.06 + 1e-9:
+                fast.append(loop._b_sweep_at(0.09 + loop.B_PREVIEW_SPEED_SLACK_MPS))  # noqa: SLF001
+        done[0] = len(r_.got)
+
+    end = relook_through(r, [False, True], on_tick=on_tick)
+    assert end["state"] == "read" and end["moves"] == 1, end
+    assert (end["steps"] == [pytest.approx(-0.10)]) if near else end["steps"][0] > 0.03, end
+    assert set(fast) <= {None}, fast
+    assert not [x for x in r.got[seen:] if "b_sweep_bound" in str(x)], "a piece refused on the way"
+    assert max(abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive") <= 0.09 + 1e-9
+
+
+@pytest.mark.parametrize("why", [None, "b_sweep_bound"])
+def test_bs_start_is_faster_only_where_the_stop_from_it_is_clear(why):
+    from test_real_loop_b_mission import b_registered, b_rig, confirm
+
+    from real_loop_rig import Plan
+    from test_real_loop_recognition import PID, submit_
+
+    r = b_rig(rig_kw={"real_layer": True})
+    loop, got = r.loop, []
+    loop.wheel_start = WheelStart(wheel_radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev)
+    reg = b_registered(r)
+    r.plan = Plan(approach_to=loop._b_inputs_for(PID)["stand"][0])  # noqa: SLF001
+    loop.events = got.append
+    loop._b_sweep_at = lambda v: why if v > 0.09 else None  # noqa: SLF001 -- the start's own question only
+    confirm(r, reg)
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
+    for _ in range(600):
+        r.tick()
+        drives = [abs(x["speed_mps"]) for x in got if x["t"] == "frame_queued" and x["purpose"] == "drive"]
+        if len(drives) > 20:
+            break
+    assert len(drives) > 20 and (max(drives) > 0.06 + 1e-9) is (why is None), drives
 
 
 def test_a_restart_near_bs_stand_is_not_cut_by_its_own_command():
