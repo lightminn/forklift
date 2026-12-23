@@ -82,9 +82,9 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None, eye=()):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``wait``: a
-    file by the looks each call after the first waits for, 60 s at most."""
+    file by the looks each call after the first waits for, 60 s at most; ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
     mark = off(face, *wrong)
@@ -93,7 +93,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     goes = (drop[0], drop[1], math.radians(drop[2]))
 
     def drive(port, truth):
-        cam = kept["cam"] = Eye(looks, truth, face, noise=1.0, seed=seed, near=(0.0, 0.0, 0.0))
+        cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
         threading.Thread(target=cam.loop, daemon=True).start()
         asyncio.run(rolled_a_little(port))
         where = ["--port", str(port), "--repo", str(REPO), "--looks", str(looks), "--runs-dir", str(base / "a" / "runs"), "--log-dir",
@@ -185,6 +185,17 @@ def test_round_again(run, tmp_path, name):  # noqa: F811
     of, by, seed = AGAIN[name]
     goal, *rest = ROUNDS[of]
     judge(*round_(run, tmp_path, (tuple(g + d for g, d in zip(goal, by, strict=True)), *rest), seed=seed))
+
+
+# the truck's own depth of 2026-12-22 with the lens 1.78 m before the pallet, the cloud turned 5 to 25 deg about the face: read
+# 6 cm too far, 2.4 cm aside and up to 8 deg off to the side the other rounds' 3 deg are not on (at 1.1 and 1.5 m: 4 deg at most)
+ASKEW = {"far": (-0.06, 0.024, -8.0)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ("30-left", "30-right", "20-left"))
+def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name):  # noqa: F811
+    judge(*round_(run, tmp_path, ROUNDS[name], seed=41, eye=ASKEW))
 
 
 @pytest.mark.slow
