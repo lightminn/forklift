@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import drive_run as d  # noqa: E402
 import insert_run as ir  # noqa: E402 -- sets the leg's speeds on drive_run
+import own_cores  # noqa: E402
 import pallet_go as pg  # noqa: E402
 import pallet_look as pl  # noqa: E402
 import steer_lift_run as s  # noqa: E402
@@ -365,6 +366,7 @@ def parsed(argv=None):
 def main():
     a = parsed()
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "put" else ready, pg.Q_MAX_DEG
+    own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
     a.looks.mkdir(parents=True, exist_ok=True)
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)
