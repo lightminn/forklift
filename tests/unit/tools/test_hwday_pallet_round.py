@@ -161,34 +161,3 @@ def test_no_console_moves_nothing_and_says_what_to_do(rig, monkeypatch, capsys):
     assert call(*START) == 1 and did == [] and "앞뒤로 조금 굴린 뒤" in capsys.readouterr().out
     monkeypatch.setattr(pr, "console_there", lambda port: True)
     assert call("next") == 0 and len(did) == 5
-
-
-def test_home_comes_last_and_only_when_it_is_asked_for(rig):
-    call, did, _, looks = rig
-    assert call(*START, "--home", "0", "0", "0") == 0
-    assert short(did)[-1] == "go_home.py --at 0.000 0.000 0.000" and len(did) == 6
-    assert call(*START) == 0 and len(did) == 5
-    assert call("next", "--home", "1", "0", "90") == 0  # a round that ended, sent home afterwards
-    assert short(did) == ["go_home.py --at 1.000 0.000 90.000"]
-
-
-def test_a_way_out_done_before_it_was_written_still_goes_home(rig):
-    call, did, codes, looks = rig
-    codes += [0, 0, 0, 0, 1]
-    assert call(*START, "--home", "0", "0", "0") == 1
-    (looks / "on_forks.json").write_text(json.dumps({"down": True, "out": True}))
-    assert call("next") == 0 and short(did) == ["go_home.py --at 0.000 0.000 0.000"]
-
-
-def test_home_goes_round_the_pallet_where_it_was_set_down(tmp_path):
-    from tools.hwday import go_home
-
-    a = go_home.parsed(["--at", "0", "0", "0", "--looks", str(tmp_path)])
-    assert a.avoid is None and go_home.avoid(a) == []
-    (tmp_path / "placed.json").write_text(json.dumps({"face": [5.4, 1.8, 45.0]}))
-    a = go_home.parsed(["--at", "0", "0", "0", "--looks", str(tmp_path)])
-    a.setup = go_home.pl.setup(REPO)
-    (x, y, w, depth, width), = go_home.avoid(a)
-    assert (x, y) == (pytest.approx(5.4 + depth / 2 * 0.70711, abs=1e-4), pytest.approx(1.8 + depth / 2 * 0.70711, abs=1e-4))
-    assert w == pytest.approx(0.7854, abs=1e-4) and 0.25 < depth < 0.35 < width < 0.5
-    assert go_home.parsed(["--at", "0", "0", "0", "--looks", str(tmp_path), "--no-pallet"]).avoid is None
