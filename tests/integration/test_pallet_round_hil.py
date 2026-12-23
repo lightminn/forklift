@@ -46,7 +46,7 @@ from test_pallet_put_hil import DOWN, HELD_A, UP, on_the_hub
 
 BEND = 0.0203  # 1/m: 9.3 deg in 8 m
 JUMP = 3.3  # deg: the motor's angle in 0.15 s while it drove (record speed_inv of 2026-12-22, MCU 6843.05 s: -15.9 to -19.2)
-DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0), "demo": (5.44, 1.85, 45.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
+DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0), "demo": (7.25, -0.80, 20.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
 LIFT = ("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
 # the goal before the pallet (rear axle: m, m, deg), the mark off it (m beyond, m left, deg), the turn the wheels do not tell,
 # the drive wheels' friction, the drop place
@@ -175,17 +175,22 @@ def test_round(run, tmp_path, name):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
 
 
-# the demonstration's places (2026-12-23, from the rear axle where the round begins): the face 3.29 m ahead, down at (5.44, 1.85, 45 deg),
-# and back to (0, 0, 0); the pallet put there by hand, a little off
-DEMO = {"a": ((0.03, 0.02, 2.0), BEND, None, 71), "b": ((-0.03, -0.03, -3.0), -BEND, None, 72), "stall": ((0.0, 0.03, -2.0), BEND, STALL, 73)}
+# the demonstration's places (2026-12-23, from the rear axle where the round begins): the face at (4.19, -1.50, -25 deg), down at
+# (7.25, -0.80, 20 deg) and back to (0, 0, 0), in a hall 12 m long ahead with a wall 2.95 m to the right; the mark off the pallet
+DEMO_FACE = (4.19, -1.50, math.radians(-25.0))
+DEMO_WALLS = [(-6.0, 12.0, 5.0, 5.4), (-6.0, 12.0, -3.35, -2.95), (11.6, 12.0, -2.95, 5.0), (-6.4, -6.0, -2.95, 5.0)]
+DEMO_BLOCKS = [(2.5, 3.5, 3.5, 4.5), (-2.5, -1.9, 2.5, 3.3), (-6.0, -5.2, 0.8, 2.8), (9.0, 9.6, 3.6, 4.4)]
+DEMO = {"a": ((0.0, 0.0, 0.0), BEND, None, 71), "b": ((0.03, 0.03, 3.0), -BEND, None, 72), "stall": ((0.0, 0.03, -2.0), BEND, STALL, 73),
+        "off+": ((0.05, 0.14, 10.0), BEND, None, 74), "off-": ((-0.05, -0.14, -10.0), -BEND, None, 75)}  # put down 15 cm and 10 deg off its place
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("name", DEMO)
-def test_the_demonstrations_round(run, tmp_path, name):  # noqa: F811
+def test_the_demonstrations_round(run, tmp_path, name, monkeypatch):  # noqa: F811
     by, bend, load, seed = DEMO[name]
-    goal = (3.29 - BACK_M, 0.0, 0.0)
-    judge(*round_(run, tmp_path, (goal, by, bend, load, "demo"), seed=seed, zone=[-5.5, 6.5, -4.5, 4.5], room=[*ROOM, (2.5, 3.5, 3.5, 4.5)]))
+    monkeypatch.setattr(hil.bscan_t, "WALLS", DEMO_WALLS)
+    x, y, w = on(off(DEMO_FACE, *(-v for v in by)), (-BACK_M, 0.0, 0.0))  # the pallet is off, the mark where it was to stand
+    judge(*round_(run, tmp_path, ((x, y, math.degrees(w)), by, bend, load, "demo"), seed=seed, zone=[-5.9, 11.5, -2.9, 4.9], room=DEMO_BLOCKS))
 
 
 # the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had

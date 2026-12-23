@@ -87,13 +87,14 @@ def write_bundle(folder: Path) -> str:
     free, behind the faces and outside unknown."""
     from forklift_core.localization import slam_map
 
-    x0, y0, x1, y1 = -6.6, -5.6, 7.2, 5.6
+    (_, _, top, _), (_, _, _, low), (right, *_), (_, left, *_) = bscan_t.WALLS
+    x0, y0, x1, y1 = left - 0.6, low - 0.6, right + 0.6, top + 0.6
     w, h = int(round((x1 - x0) / RES)), int(round((y1 - y0) / RES))
     data = np.full((h, w), -1, np.int8)
     cx = x0 + (np.arange(w) + 0.5) * RES
     cy = y0 + (np.arange(h) + 0.5) * RES
     X, Y = np.meshgrid(cx, cy)
-    data[(X > -6.0) & (X < 6.6) & (Y > -5.0) & (Y < 5.0)] = 0
+    data[(X > left) & (X < right) & (Y > low) & (Y < top)] = 0
     solid = np.zeros_like(data, dtype=bool)
     for bx0, bx1, by0, by1 in boxes():
         solid |= (X >= bx0) & (X <= bx1) & (Y >= by0) & (Y <= by1)
