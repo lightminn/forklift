@@ -9,7 +9,7 @@
 # drive, unload, return -> complete. Run from a throw-away copy of the repository (no .git: its config/real is
 # rewritten). The launch scripts of deploy/jetson, the build and the registration run as on the truck; what differs is
 # in the plan's table. Wall-clock: no measurement job beside it.
-#   [MOCK_ARGS="--model-arg=--steer-play --model-arg=0.0585:0.0585"] [MOCK_PLAY_ENTRY=0.0585] [MOCK_PALLET=3.0,0.05,0] sbatch -o <dir>/%j.log deploy/slurm/mock_day.sbatch DIR
+#   [MOCK_ARGS=""] [MOCK_PLAY_ENTRY=0.0585] [MOCK_PALLET=3.0,0.05,0] sbatch -o <dir>/%j.log deploy/slurm/mock_day.sbatch DIR
 # DIR (short: a socket path under it must fit 107 bytes) gets home/ (the truck's ~), steps.tsv (step, exit, seconds),
 # the world's truth and every log. After a failed step only the hub's end and the judge run.
 set -u
@@ -90,7 +90,9 @@ photos: []
 Y
 
 # --- the world (the model MCU, the LiDAR), alive to the end
-read -r -a margs <<< "${MOCK_ARGS:-}"
+# the measured truck's link and friction unless told otherwise; MOCK_ARGS="" the exact model
+MOCK_ARGS=${MOCK_ARGS-$(run "$HERE/truck_model_args.py")} || { echo "no model arguments"; exit 1; }
+read -r -a margs <<< "$MOCK_ARGS"
 PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
