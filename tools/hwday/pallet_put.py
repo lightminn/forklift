@@ -109,6 +109,8 @@ async def goto(c, a):
     ahead, off = sh.axle_tip - sh.insert, math.dist(spot[:2], standing(a.at, sh)[:2])
     a.placed = [round(x + ahead * math.cos(w), 3), round(y + ahead * math.sin(w), 3), round(math.degrees(w), 1)]
     c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here)
+    with contextlib.suppress(OSError):
+        (a.looks / "placed.json").write_text(json.dumps({"at": time.time(), "face": a.placed}))  # go_home.py goes round it
     say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
 
 
