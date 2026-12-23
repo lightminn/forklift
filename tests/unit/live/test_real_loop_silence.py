@@ -9,7 +9,7 @@ from forklift_core.live import real_autonomy as ra
 from test_real_loop_operator_wait import at, run_until, seconds
 from test_real_loop_rearm import STAGES, go_on, kept, rearms
 
-HALF_TURN = 2048 * 100  # half a wheel's turn in counts (4096 at a ratio of 100, over 2)
+PUSHED = 51_200  # about 0.1 m: an eighth of a wheel turn (409,600 counts)
 
 
 def silent(r, s, counts=0):
@@ -62,10 +62,10 @@ def test_the_counts_of_the_silence_are_in_the_pose():
 @pytest.mark.parametrize("s", [0.32, 5.0])
 def test_a_truck_moved_meanwhile_waits_for_a_person(s):
     r = at("transport")
-    silent(r, s, counts=HALF_TURN)
+    silent(r, s, counts=PUSHED)
     r.tick(2)
     row = told(r, "silence_carried")[-1]
-    assert row["moved_m"] > 0.3 > row["limit_m"], row
+    assert row["moved_m"] > 0.08 > row["limit_m"], row
     assert kept(r)["reason"] == "moved_in_silence" and r.core.commands.status == "running" and not kept(r)["resume"]
     seconds(r, 3.0)
     assert not rearms(r) and r.permit.state == ra.REARMING
@@ -77,7 +77,7 @@ def test_a_press_before_it_was_known_is_not_for_it():
     r.tick(2)
     old = kept(r)["id"]
     r.say("mission_resume", mission_id=r.core.commands.mission_id, wait_id=old)
-    silent(r, 0.4, counts=HALF_TURN)
+    silent(r, 0.4, counts=PUSHED)
     r.tick(2)
     assert kept(r)["reason"] == "moved_in_silence" and kept(r)["id"] != old and not kept(r)["resume"]
     assert not rearms(r)
@@ -108,6 +108,6 @@ def test_before_the_arm_a_moved_truck_is_a_break_as_before():
     r = Rig()
     r.tick(20)
     gen = r.loop.odom_gen
-    silent(r, 0.4, counts=HALF_TURN)
+    silent(r, 0.4, counts=PUSHED)
     r.tick(3)
     assert r.loop.odom_gen == gen + 1 and kept(r) is None
