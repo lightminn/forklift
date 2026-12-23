@@ -77,6 +77,7 @@ def test_a_press_before_it_was_known_is_not_for_it():
     r.tick(2)
     old = kept(r)["id"]
     r.say("mission_resume", mission_id=r.core.commands.mission_id, wait_id=old)
+    r.say("mission_resume", mission_id=r.core.commands.mission_id)  # nor one that does not say which wait it saw
     silent(r, 0.4, counts=PUSHED)
     r.tick(2)
     assert kept(r)["reason"] == "moved_in_silence" and kept(r)["id"] != old and not kept(r)["resume"]
@@ -107,10 +108,12 @@ def test_before_the_arm_a_moved_truck_is_a_break_as_before():
 
     r = Rig()
     r.tick(20)
-    gen = r.loop.odom_gen
+    gen, asked, ask = r.loop.odom_gen, [], r.core.require_relocalization
+    r.core.require_relocalization = lambda t, why: (asked.append(why), ask(t, why))
     silent(r, 0.4, counts=PUSHED)
     r.tick(3)
     assert r.loop.odom_gen == gen + 1 and kept(r) is None
+    assert asked == ["odometry_break"]
 
 
 def test_moved_past_what_the_slam_hold_has_left_is_the_hold_s_own_end():

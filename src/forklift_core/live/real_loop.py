@@ -69,7 +69,7 @@ SAMPLES_KEPT = 128
 # standing truck changed over 5 s
 SILENCE_NS = 200_000_000
 TICK_S = 0.02
-ROLL_OUT_S = 0.067
+ROLL_OUT_S = 0.069
 COUNTS_STILL_M = 0.0003
 DUTY_FALL_S2_PER_M = 0.09  # and what the board's falling duty (#1136, 5.0/s) adds, times the speed squared: over every row of its table
 WRITE_MARGIN_S = SLOW_TICK_S + EVIDENCE_READ_MAX_S  # 5d (7.1 6): the latest write of a tick's DRIVE (core.WRITE_MARGIN_S)
@@ -5308,6 +5308,10 @@ class RealLoop:
                 self.scan_events(now_ns)
             except Exception as exc:  # noqa: BLE001 -- a source's error ends the run (the run reads fatal_source)
                 self.mark_fatal(f"scan:{type(exc).__name__}:{exc}", exc)
+        moved = self._carried is not None and self._carried["moved_m"] > self._carried["limit_m"] and not self._odom_broken
+        if moved and not self._keep_for_person(now_ns, "moved_in_silence"):
+            moved, self._odom_broken, self._odom_good = False, True, False  # nothing to keep: a break, as before
+            self.odom_gen += 1
         self._odometry_head(now_ns, t)  # before any early return: a break's lock is never skipped (round 2 P1-3)
         self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1): a reboot's or a break's generation
         if self.scan_feed is not None and self.fatal_source is None:
@@ -5329,12 +5333,9 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", stuck
             self._emergency(now_ns, stuck)
             return
-        if self._carried is not None and self._carried["moved_m"] > self._carried["limit_m"] and not self._odom_broken:
-            if self._keep_for_person(now_ns, "moved_in_silence"):
-                rec.branch, rec.reason = "emergency", "moved_in_silence"
-                return
-            self._odom_broken, self._odom_good = True, False  # nothing to keep: a break, as before
-            self.odom_gen += 1
+        if moved:
+            rec.branch, rec.reason = "emergency", "moved_in_silence"
+            return
         if self._odom_broken and permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING, ra.REARMING):
             # S10-A does not drive across a broken odometry; a wheel that did not turn under its duty (or whose encoder
             # stopped: the board cannot tell them apart) is named in the end (lead 2026-12-23)

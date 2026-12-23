@@ -1,6 +1,6 @@
 """The HIL command line with the board's STATEs cut for a while in the approach (the model's --state-silent-*: it runs on and takes
-commands): the wheel counts carry the odometry over it and the full transport completes, by itself after 0.3 s, after the
-operator's press after 5 s. Its own file: the realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
+commands): the wheel counts carry the odometry over it and the full transport completes, by itself up to 5 s, after the
+operator's press past the 10 s the map and the stand wait (config/real/obstacle_layer.yaml overdue_end). Its own file: the realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from test_real_run_hil_transport import (FULL_DURATION_S, answer_until_ended, ar
 CUT_MS = 16_000  # moving in the approach, as test_real_run_hil.py's STATE cut
 
 
-@pytest.mark.parametrize("ms, press", [(300, False), (1000, None), (5000, True)])
+@pytest.mark.parametrize("ms, press", [(300, False), (1000, False), (5000, False), (12_000, True)])
 def test_a_silence_of_the_board_and_the_transport_completes(mcu_model, tmp_path, ms, press):  # noqa: F811
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
@@ -55,8 +55,7 @@ def test_a_silence_of_the_board_and_the_transport_completes(mcu_model, tmp_path,
           sum(e.get("event") == "rearm_asked" for e in events(rows, "permit")), flush=True)
     assert len(carried) == 1 and carried[0]["moved_m"] <= carried[0]["limit_m"], carried
     assert carried[0]["gap_s"] == pytest.approx(ms / 1000, abs=0.1) and carried[0]["phase"] == "approach"
-    if press is not None:  # one second is about the map's own end: by itself or by the press
-        assert pressed is press
+    assert pressed is press
     try:
         judge_full(rows, code, state, opened_seen, answered)
     except AssertionError as exc:

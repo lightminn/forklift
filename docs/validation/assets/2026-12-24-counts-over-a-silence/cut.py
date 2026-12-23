@@ -20,8 +20,8 @@ v=np.zeros(len(S)); v[10:]=(dist[10:]-dist[:-10])/np.maximum(t[10:]-t[:-10],1e-3
 roll=[]
 for i in np.flatnonzero((duty[1:]==0)&(duty[:-1]>0))+1:
     if abs(v[i])<0.02 or i+200>len(S) or boot[i+200]!=boot[i] or duty[i:i+200].any(): continue
-    roll.append((abs(dist[i+200]-dist[i]),abs(v[i]),np.degrees(abs(st[i+200]-st[i])),S[i][5]))
-roll.sort(reverse=True); r=np.array([x[0] for x in roll]); print('duty to 0 while moving, n',len(r),'roll in 2 s: p50 %.4f p99 %.4f max %.4f m'%(np.median(r),np.quantile(r,.99),r.max())); print(roll[:5])
+    roll.append((np.abs((cnt[i+200]-cnt[i])*k).max(),abs(v[i]),np.degrees(abs(st[i+200]-st[i])),S[i][5]))
+roll.sort(reverse=True); r=np.array([x[0] for x in roll]); print('duty to 0 while moving, n',len(r),'roll in 2 s: p50 %.4f p99 %.4f max %.4f m'%(np.median(r),np.quantile(r,.99),r.max())); print(roll[:5]); print('roll / speed, the longest: %.4f s'%max(x[0]/x[1] for x in roll))
 # speed at 88 ms more of the same command + roll
 def pose(ix):
     o=RealOdometry(cfg,max_gap_s=100.); 
@@ -37,4 +37,5 @@ for L in (0.3,1.,5.):
         for i in starts:
             a=pose(range(i,i+n+1)); b=pose((i,i+n)); e.append((math.hypot(a[0]-b[0],a[1]-b[1]),abs(math.degrees(a[2]-b[2])),abs(dist[i+n]-dist[i])))
         e=np.array(e); q=lambda c:'p50 %.4f p99 %.4f max %.4f'%(np.median(e[:,c]),np.quantile(e[:,c],.99),e[:,c].max())
+        near=e[e[:,2]<=0.065]; print(L,name,'moved up to 6.5 cm:',len(near),'error max %.4f m %.2f deg'%tuple(near[:,:2].max(0)) if len(near) else '')
         print(L,name,len(e),'| moved m',q(2),'| error m',q(0),'| deg',q(1))

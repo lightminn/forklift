@@ -160,7 +160,7 @@ def test_the_scan_motion_check_uses_the_encoder_bound_and_reaches_dt_before_the_
     for k in range(5):
         st = SimpleNamespace(boot_id=1, mcu_time_us=int(k * dt * 1e6),
                              wheel_count_left=int(counts[0]), wheel_count_right=int(counts[1]))
-        loop._odom_entry(st, 0, SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False))  # noqa: SLF001
+        loop._odom_entry(st, 0, SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False, reason=None))  # noqa: SLF001
         for w in (0, 1):
             counts[w] += 0.12 * dt * p.counts_per_rev[w] / (2 * math.pi * p.radius_m[w])
     assert all(e[5] and e[6] for e in list(loop.odom_history)[1:])
