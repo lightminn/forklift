@@ -34,7 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steer_lift_run as s
 from steer_lift_run import SEND_S, End, say
 
-s.ME = f"hwday-drive-{os.getpid()}"  # its own client: another script's connection under one name would take its lease away
+# its own client: another script's connection under one name would take its lease away. The stages of a round (pallet_round.py) come
+# one after another under the round's name: one begun again is still the page its goal over the map waits for
+s.ME = os.environ.get("HWDAY_ME") or f"hwday-drive-{os.getpid()}"
 
 V, ACC = 0.15, 0.10  # m/s, m/s^2 (up and down)
 # 0.04 m/s stuck and slipped on the truck (2026-12-21), so 0.09

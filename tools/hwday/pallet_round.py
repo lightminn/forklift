@@ -99,7 +99,7 @@ def show(r):
 
 def child(cmd):
     """The stage's script as a child of this one; Ctrl+C and a kill go on to it, and its own way out is waited for."""
-    p = subprocess.Popen([sys.executable, str(HERE / cmd[0]), *cmd[1:]])
+    p = subprocess.Popen([sys.executable, str(HERE / cmd[0]), *cmd[1:]], env={**os.environ, "HWDAY_ME": f"hwday-round-{os.getpid()}"})
     was = {x: signal.signal(x, lambda n, _: p.send_signal(n) if p.poll() is None else None) for x in (signal.SIGTERM, signal.SIGHUP)}
     was[signal.SIGINT] = signal.signal(signal.SIGINT, lambda *_: None if sys.stdin.isatty() else p.send_signal(signal.SIGINT))
     try:
