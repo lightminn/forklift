@@ -145,6 +145,23 @@ def test_only_an_end_of_the_legs_own_is_begun_again_five_times_at_most(rig):
     assert call("next") == 130 and len(did) == 1
 
 
+def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, monkeypatch, capsys):
+    """A state that did not come, an arming that failed: by the time since the first of them, not by how many."""
+    call, did, codes, tmp = rig
+    now = [1000.0]
+    monkeypatch.setattr(pr.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pr.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    codes[:] = [4] * 40 + [0]
+    assert call(*START) == 0 and [x.split()[1] for x in short(did)] == ["go"] * 41 + ["align", "lift", "put", "down"]
+    out = capsys.readouterr().out
+    assert "다시 합니다" in out and [t["code"] for t in json.loads((tmp / "round.json").read_text())["tries"]][:41] == [4] * 40 + [0]
+    codes[:] = [4] * 9999
+    began = now[0]
+    assert call(*START) == 4 and pr.PASSING_S <= now[0] - began < pr.PASSING_S + 10 and "5분" in capsys.readouterr().out
+    codes[:] = [4, 3, 3, 4, 3, 3, 3, 4, 0]  # its own ends are counted as before, whatever passed in between
+    assert call(*START) == 0 and len(did) == 9 + 4
+
+
 def test_a_lowering_broken_off_goes_on_from_its_height_and_forks_on_the_floor_only_come_out(rig):
     call, did, codes, at = rig
     codes[:] = [0, 0, 0, 0, 1]

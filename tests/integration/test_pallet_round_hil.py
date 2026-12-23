@@ -10,10 +10,12 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -546,6 +548,62 @@ def test_a_stop_on_the_loaded_drive_is_gone_on_from_once_a_person_has_cleared_it
     moved, watched = hil._moved_from([x for x in a["truth_path"] if x[0] < k.cleared], k.at + 1.5)
     assert (k.said or {}).get("t") == "ack" and moved < 0.01 and watched > 8.0, (k.said, moved, watched)
     judge(a, cam, ev)
+
+
+def driven(k, before_, motor=3):
+    """Whether the board drives the lift (or the wheel ``motor``) in the stage after ``before_``, by the console's own record."""
+    def drives():
+        if k.p.poll() is not None:
+            return True
+        if list(stages(k))[-1:] != [before_]:
+            return False
+        rec = max((k.base / "a" / "runs").glob("*/teleop.jsonl"), key=lambda x: x.stat().st_mtime)
+        with open(rec, "rb") as f:
+            f.seek(max(0, rec.stat().st_size - 20_000))
+            rows = [x for x in f.read().split(b"\n")[1:-1] if b'"t": "state"' in x and b'"duty_e4"' in x]
+        return bool(rows) and json.loads(rows[-1])["duty_e4"][motor] != 0
+    return drives
+
+
+def silent(k, when, for_s):
+    """The stage's program stands still for ``for_s`` once ``when()``: to the bridge the page is silent, to the program the state old."""
+    while not when():
+        time.sleep(0.02)
+    pids = [int(x.name) for x in Path("/proc").iterdir() if x.name.isdigit() and _runs(x, k.looks)]
+    began = time.monotonic()
+    for pid in pids:
+        os.kill(pid, signal.SIGSTOP)
+    time.sleep(for_s)
+    for pid in pids:
+        os.kill(pid, signal.SIGCONT)
+    k.stood.append((len(pids), began, time.monotonic()))
+
+
+def _runs(proc, looks):
+    try:
+        argv = (proc / "cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return any(x.endswith((b"/pallet_go.py", b"/pallet_put.py")) for x in argv[:3]) and any(x.endswith(str(looks).encode()) for x in argv)
+
+
+@pytest.mark.slow
+def test_a_link_silent_for_a_while_in_each_stage_is_nobodys_to_clear(run, tmp_path):  # noqa: F811
+    """On the way in for long (the truck stands all that time), in the raise, the lowering and the way out for short: each stage is
+    begun again by itself and the round ends as ever. The drives over the map have their own rule for a page gone silent."""
+    def then(k):
+        k.stood = []
+        for when, for_s in ((on_the_way(k, "goto"), 20.0), (driven(k, "in"), 2.0), (driven(k, "carry"), 2.0), (driven(k, "carry", motor=0), 2.0)):
+            silent(k, when, for_s)
+
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0-near"], then=then, seed=8)
+    k, codes = ev["kit"], [(t[0], t[2]) for t in ev["tries"]]
+    judge(a, cam, ev)
+    assert [n for n, *_ in k.stood] == [1] * 4 and {code for _, code in codes} <= {0, 3, 4} and ("in", 4) in codes, (k.stood, codes)
+    _, began, end = k.stood[0]
+    moved, watched = hil._moved_from([x for x in a["truth_path"] if x[0] < end], began + 1.5)
+    assert moved < 0.01 and watched > 15.0, (moved, watched)
+    print("SILENT", codes, flush=True)
 
 
 def test_next_goes_on_after_the_console_was_started_again(mcu_model, tmp_path):  # noqa: F811

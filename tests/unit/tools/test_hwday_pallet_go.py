@@ -5,6 +5,8 @@ import asyncio
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -910,6 +912,31 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
         assert len(presses) == 3 and presses[2] == pytest.approx(0.4)
 
 
+@pytest.mark.parametrize("drove, left", [(0.48, 0.48), (None, 0.0)])
+def test_a_raise_a_passing_trouble_ended_leaves_what_the_board_did_not_drive(go, monkeypatch, drove, left):
+    """By the board's record; where that does not say yet, it is asked again as the raise is begun again."""
+    asked = []
+
+    async def run_lift(c, st, way, seconds):
+        asked.append(seconds)
+        c.press = (0, 0, 0.4)
+        raise pg.s.Passing("상태가 0.7 s 넘게 안 옴")
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, **k: drove)
+    go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
+    with pytest.raises(pg.s.Passing):
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    assert len(asked) == 1 and pg.noted(go.a)["left_s"] == pytest.approx(asked[0] - left, abs=0.011)
+    assert (pg.noted(go.a)["press"] is None) == (drove is not None)
+    if drove is None:
+        given = []
+        monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, **k: given.append((since, until)) or 0.48)
+        with pytest.raises(pg.s.Passing):
+            asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+        assert asked[1] == pytest.approx(asked[0] - 0.48, abs=0.011) and 0 < given[0][1] - given[0][0] < 1e9
+
+
 def test_a_truck_that_backed_out_of_the_pallet_after_the_board_began_again_does_not_lift(go, monkeypatch):
     go.a.kind, go.a.lift_cm = "lift", 10.0
     monkeypatch.setattr(pg, "Go", lambda *_: go)
@@ -1181,3 +1208,11 @@ def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):
 def test_a_way_in_that_stood_is_left_and_looked_at_anew(go, goal, tip):
     assert go.loop.went_in("stood", (-(tip + go.shape.axle_tip), 0.0, 0.0), goal) == ("back",) and go.loop.outs == 1
     assert go.loop.backed(True) == ("look",)
+
+
+def test_a_round_s_stages_are_one_page_to_the_console(tmp_path):
+    """A stage begun again goes on with the goal the one before left waiting: the console knows its watcher by this name."""
+    code = "import sys; sys.path.insert(0, 'tools/hwday'); import drive_run, steer_lift_run as s, os; print(s.ME, os.getpid())"
+    env = {**os.environ, "HWDAY_ME": "hwday-round-7"}
+    got = [subprocess.run([sys.executable, "-c", code], cwd=REPO, env=e, capture_output=True, text=True, check=True).stdout.split() for e in (env, env, os.environ)]
+    assert got[0][0] == got[1][0] == "hwday-round-7" and got[2][0] == f"hwday-drive-{got[2][1]}"
