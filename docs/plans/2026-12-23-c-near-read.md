@@ -103,5 +103,6 @@ is held from its start.
 
 Round 3: P1 1, taken in: the looks from the same stand before the registered one count at C's adoption too.
 
-HIL 1169617: something 0.12 m behind the tail kept the truck from going forward (`straight_collision`). The end the
-straight moves away from is now judged by the truck's own outline; ahead and beside keep the clearance.
+HIL 1169617: something 0.12 m behind the tail kept the truck from going forward (`straight_collision`). Straight
+ahead the tail only passes where the body stood: the way is now judged from the rear axle on, and straight back without
+the clearance at the front. Ahead and beside keep it, and the drive permission still judges the whole outline.

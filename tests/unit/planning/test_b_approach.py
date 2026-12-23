@@ -297,9 +297,9 @@ def test_a_relook_straight_into_the_hull_is_refused_never_searched_round():
     assert not got.plan.success and got.plan.status == "approach:straight_collision"
 
 
-def test_what_a_relook_straight_leaves_behind_is_judged_by_the_trucks_own_outline():
-    """UBAI 2026-12-23: something 0.12 m behind the tail kept the truck from going forward, away from it. Beside it and
-    where it goes the clearance is as ever, and nothing may lie in the truck's own outline."""
+def test_what_a_relook_straight_leaves_behind_does_not_keep_it_from_going():
+    """UBAI 2026-12-23: something 0.12 m behind the tail kept the truck from going forward, away from it -- its marks,
+    grown, reached into the tail. Beside it and where it goes the clearance is as ever."""
     from dataclasses import replace
     from types import SimpleNamespace
 
@@ -314,7 +314,7 @@ def test_what_a_relook_straight_leaves_behind_is_judged_by_the_trucks_own_outlin
                                 lens_to_fork_tip_m=LENS_TO_TIP, relook_m=d).plan.success
 
     behind = -fp.rear_m - 0.05  # the near face of a 0.10 m thing at the tail
-    assert way(0.10, behind - 0.02) and not way(0.10, behind + 0.01)
+    assert way(0.10, behind - 0.02) and way(0.10, behind + 0.05)  # the second: a mark 5 cm into the tail
     assert not way(-0.10, behind - 0.12)
     ahead = fp.front_m + 0.05
     assert way(-0.10, ahead + 0.02) and not way(0.10, ahead + 0.12)
