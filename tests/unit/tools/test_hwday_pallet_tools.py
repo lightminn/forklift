@@ -503,13 +503,14 @@ def _camera(monkeypatch, tmp_path, frames, *argv):
 
     def stream(a):
         opened.append(1)
-        return Pipe(), {"depth_scale_m": 0.001}, (SimpleNamespace(release=lambda: None), None)
+        return Pipe(), {"depth_scale_m": 0.001, "intrinsics": dict.fromkeys(("fx", "fy", "ppx", "ppy"), 1.0)}, (SimpleNamespace(release=lambda: None), None)
 
     monkeypatch.setattr(pc, "ProcessPoolExecutor", lambda n, **k: cf.ThreadPoolExecutor(1))
     monkeypatch.setattr(pc, "stream", stream)
     monkeypatch.setattr(pc, "write_all", lambda q, rec, stats: [rows.append(x[0]) for x in iter(q.get, None)])
     monkeypatch.setattr(pc, "show_all", lambda *a: None)
-    monkeypatch.setattr(pc, "judge_asked", lambda a, asked, some, *k: rows.append(("look", len(some))))
+    monkeypatch.setattr(pc, "judge_asked", lambda a, asked, some, *k: rows.append(("look", len(some), [j.result() for j in k[-1]])))
+    monkeypatch.setattr(pc.pl, "one", lambda task: task[1].shape)
     monkeypatch.setattr(pc.pl, "serve", lambda *a: None)
     monkeypatch.setattr(pc.pl, "setup", lambda repo: {})
     monkeypatch.setattr(pc.pl, "wheel_counts", lambda: None)
@@ -537,7 +538,7 @@ def test_a_look_is_answered_even_while_it_rests_and_a_dead_drives_mark_is_no_res
 
     go, rows, _ = _camera(monkeypatch, tmp_path, [ask] * 12)
     # asked before the camera runs would be dropped; here it is asked with the first frame
-    assert go() == 0 and ("look", 8) in rows
+    assert go() == 0 and ("look", 8, [(4, 4)] * 8) in rows  # each frame's reading was begun as it came
     old = lambda o: ((o / "rest.json").touch(), __import__("os").utime(o / "rest.json", (1.0, 1.0)))  # noqa: E731
     go, rows, _ = _camera(monkeypatch, tmp_path / "b", [old] * 6)
     assert go() == 0 and len(rows) == 6
@@ -591,3 +592,55 @@ def test_forks_off_the_floor_are_told_and_hold_nothing(look2):
     assert pl.forks_up([{**r, "floor_found": False} for r in up]) is None  # the nominal height is no reading
     assert pl.forks_up([{"why": "x"}] * 8) is None and pl.forks_up(up[:1] + [{"why": "x"}] * 7) is None
     assert pl.judge([{**r, "faces": []} for r in up], (0.0, 0.0, 0.0), s)["forks_up"]  # also when the pallet is not read
+
+
+def test_the_answer_is_out_before_the_picture_is_drawn(monkeypatch, tmp_path):
+    """Nobody drives by the picture; a failure of it takes nothing from the answer."""
+    import concurrent.futures as cf
+
+    pc = _load("pallet_cam")
+    k = dict(zip(("fx", "fy", "ppx", "ppy"), (388.8, 388.8, 320.0, 240.0), strict=True))
+    seen = []
+
+    def picture(path, *_):
+        seen.append(json.loads((tmp_path / "answer.json").read_text())["id"])
+        raise OSError("no room")
+
+    monkeypatch.setattr(pc.pl, "picture", picture)
+    monkeypatch.setattr(pc, "on_depth", lambda *a: None)
+    monkeypatch.setattr(pc.pl, "seen", lambda *a: None)
+    a = SimpleNamespace(out=tmp_path, repo=REPO, setup=pl.setup(REPO))
+    blank = np.zeros((480, 640), np.uint16)
+    with cf.ThreadPoolExecutor(1) as pool:
+        pc.judge_asked(a, {"id": "me", "teach": None, "far": True}, [(blank, None)] * 2, 0.0, None,
+                       {"depth_scale_m": 0.001, "intrinsics": k}, pool)
+    assert seen == ["me"] and json.loads((tmp_path / "latest.json").read_text())["id"] == "me"
+
+
+def test_the_second_stage_goes_on_from_the_firsts_work_and_reads_the_same():
+    from forklift_core.perception import bundled_decision as bd
+    from forklift_core.perception import geometric_proposals as gp
+    from tools import recognition_margin as rm
+
+    f, s = rm.load(), pl.setup(REPO)
+    for z in f.sets["look2"][:3]:
+        scene = _scene_of(z, f, s)
+        shared, k = {}, dict(params=s["cfg"]["params"], b_openings_through=True)
+        for stage in ("C", "B"):
+            alone = bd.read_frame(scene, s["spec"], stage=stage, **k)
+            assert repr(bd.read_frame(scene, s["spec"], stage=stage, shared=shared, **k)) == repr(alone)
+            near = bd.read_frame(scene, s["spec"], stage=stage, crop=s["crop"], **k)  # the walls behind left out
+            assert repr(near.entries) == repr(alone.entries)
+    assert isinstance(s["crop"], gp.ProposalCrop)
+
+
+def _scene_of(z16, f, s):
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.scene_dataset import SceneInput
+    from forklift_core.sensors.rgbd import PinholeIntrinsics
+
+    d = z16.astype(float) * f.scale
+    d[z16 == 0] = np.nan
+    m = s["mount"]
+    return SceneInput(np.zeros((*d.shape, 3), np.uint8), d, PinholeIntrinsics(d.shape[1], d.shape[0], *f.k, "camera_optical_frame"),
+                      RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")

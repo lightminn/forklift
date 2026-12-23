@@ -134,15 +134,33 @@ PAGE = """<!doctype html><meta charset=utf-8><title>팔레트 인식</title><bod
 setInterval(()=>{const n=new Image();n.onload=()=>{document.getElementById('l').src=n.src};n.src='live.jpg?'+Date.now()},300);
 setInterval(async()=>{try{const g=await(await fetch('latest.json?'+Date.now())).json();const t=document.getElementById('t');
 t.textContent=(g.ok?'✅ ':'⛔ ')+g.lines.join('\\n')+'\\n'+Math.round(Date.now()/1000-g.at)+' 초 전';t.style.color=g.ok?'#6f6':'#fc6';
-if(g.at!=at){at=g.at;document.getElementById('i').src='latest.png?'+at}}catch(e){}},700)</script>"""
+if(g.at!=at){at=g.at;for(const w of [600,2000])setTimeout(()=>{document.getElementById('i').src='latest.png?'+at+'-'+w},w)}}catch(e){}},700)</script>"""
 
 
-def judge_asked(a, asked, frames, begun, counts, dev, pool):
-    """pallet_look.py's look() on ``frames`` [(z16, rgb raw)]: latest.json / latest.png / teach.json as it writes them."""
-    me, i, scale, t0, kept = asked["id"], dev["intrinsics"], dev["depth_scale_m"], time.monotonic(), a.out / "teach.json"
+def lens_of(dev):
+    return tuple(float(dev["intrinsics"][x]) for x in ("fx", "fy", "ppx", "ppy"))
+
+
+def reading(a, asked, z, dev, pool):
+    """One frame's reading begun."""
+    return pool.submit(pl.one, (str(a.repo), z, dev["depth_scale_m"], lens_of(dev), bool(asked.get("far"))))
+
+
+def ready(repo):
+    """A reading process as it starts: what it reads by and its modules loaded, so that the first look does not wait for them."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    pl._SETUP = pl.setup(Path(repo))
+    pl.one((repo, np.zeros((H, W), np.uint16), 0.001, (388.8, 388.8, W / 2, H / 2), True))
+
+
+def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
+    """pallet_look.py's look() on ``frames`` [(z16, rgb raw)]: latest.json / latest.png / teach.json as it writes them, the
+    answer before the picture. ``jobs``: the frames' readings already begun (``reading``)."""
+    me, scale, t0, kept = asked["id"], dev["depth_scale_m"], time.monotonic(), a.out / "teach.json"
+    draw = None
     try:
-        k = tuple(float(i[x]) for x in ("fx", "fy", "ppx", "ppy"))
-        rows = list(pool.map(pl.one, [(str(a.repo), z, scale, k, bool(asked.get("far"))) for z, _ in frames]))
+        k = lens_of(dev)
+        rows = [j.result() for j in jobs or [reading(a, asked, z, dev, pool) for z, _ in frames]]
         head = []
         if asked["teach"]:
             try:
@@ -159,15 +177,19 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
         g.update({"from": begun}, id=me, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
                  took_s=round(time.monotonic() - t0, 1),
                  camera=[{x: round(r[x], 3) for x in ("height_m", "pitch_deg", "roll_deg", "valid")} for r in good[:1]])
-        z, rgb = frames[-1]
-        pl.picture(a.out / "latest.png", pl.seen(z, scale, on_depth(z, rgb, dev)), k, good[-1] if good else None, g, move,
-                   a.setup)
         put(a.out / "latest.json", json.dumps(g, ensure_ascii=False, indent=1))
+        draw = k, good[-1] if good else None, g, move
         say = {"id": me, "ok": g["ok"], "lines": [*head, *g["lines"], f"  카메라 {g['camera']} · 계산 {g['took_s']} s"]}
     except Exception as exc:  # noqa: BLE001 -- told to who asked; the recording goes on
         say = {"id": me, "ok": False, "lines": [f"보기 실패: {type(exc).__name__}: {exc}"]}
     put(a.out / "answer.json", json.dumps(say, ensure_ascii=False))
     print("\n".join(say["lines"]), flush=True)
+    if draw is not None:  # nobody drives by it
+        try:
+            z, rgb = frames[-1]
+            pl.picture(a.out / "latest.png", pl.seen(z, scale, on_depth(z, rgb, dev)), *draw, a.setup)
+        except Exception as exc:  # noqa: BLE001
+            print(f"그림 못 그림: {type(exc).__name__}: {exc}", flush=True)
 
 
 def stream(a, rs=None):
@@ -246,7 +268,7 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     rec = a.rec / time.strftime("%Y%m%d_%H%M%S")
     rec.mkdir(parents=True)
-    with ProcessPoolExecutor(pl.WORKERS, initializer=signal.signal, initargs=(signal.SIGINT, signal.SIG_IGN)) as pool:
+    with ProcessPoolExecutor(pl.WORKERS, initializer=ready, initargs=(str(a.repo),)) as pool:
         list(pool.map(math.sqrt, range(pl.WORKERS)))  # before the camera's threads
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # also when a shell started it in the background
             signal.signal(sig, stop)
@@ -260,7 +282,7 @@ def main():
         pl.serve(a.out, a.port, PAGE)
         print(f"저장 {rec}", flush=True)
         n = dropped = 0
-        asked, some, begun, counts, job, t0, last, gaps = None, [], 0.0, None, None, time.monotonic(), None, []
+        asked, some, jobs, begun, counts, job, t0, last, gaps = None, [], [], 0.0, None, None, time.monotonic(), None, []
         saved, reopened, rested, split_at = 0.0, 0, 0.0, -math.inf
         try:
             while time.monotonic() - t0 < a.max_s and writer.is_alive():
@@ -307,12 +329,13 @@ def main():
                     gaps.append((now - last) / 1e6)
                 last = now
                 if asked is None and (job is None or not job.is_alive()) and (a.out / "ask.json").exists():
-                    asked, some, begun, counts = json.loads((a.out / "ask.json").read_text()), [], time.time(), pl.wheel_counts()
+                    asked, some, jobs, begun, counts = json.loads((a.out / "ask.json").read_text()), [], [], time.time(), pl.wheel_counts()
                     (a.out / "ask.json").unlink()
                 elif asked is not None:
                     some.append((z, rgb))
+                    jobs.append(reading(a, asked, z, dev, pool))  # as it comes: the last one's is waited for alone
                     if len(some) == int(asked.get("n") or LOOK_N):  # relook.py asks 15 (plan 3.2)
-                        job = threading.Thread(target=judge_asked, args=(a, asked, some, begun, counts, dev, pool))
+                        job = threading.Thread(target=judge_asked, args=(a, asked, some, begun, counts, dev, pool, jobs))
                         job.start()
                         asked = None
         except KeyboardInterrupt:
