@@ -314,6 +314,9 @@ def wheel_speed_estimate(samples: Sequence[Sample], p: EncoderSpeedParams, wheel
 VIDEO_CUT_EARLY_NS = 200_000_000
 VIDEO_CUT_LATE_NS = 1_000_000_000
 
+WRITES_KEPT = 128  # frames written (50 a second) before the ones past the anchors' age are dropped: 2.56 s
+
+
 class DelayBound:
     """An upper bound on each STATE's delay from its measurement to its receipt, by round trip (design 2; Codex
     re-review 3 P1: no offset baseline survives a clock rate difference -- a fast MCU clock hid a growing delay).
@@ -339,7 +342,7 @@ class DelayBound:
     such a STATE is accepted no earlier one can follow it: everything after it is this session's. A write is forgotten after ``anchor_max_age_s``, long before a 16-bit seq comes
     round (22 min at 50 Hz)."""
 
-    def __init__(self, *, anchor_max_age_s: float = 2.0, drift_max: float | None = None, anchors_max: int = 32,
+    def __init__(self, *, anchor_max_age_s: float = 2.0, drift_max: float | None = None, anchors_max: int = 256,
                  raw_of=None) -> None:
         # raw_of (docs/plans/2026-12-08-host-clock-monotonic-raw.md, v3): the link's PairClock lookup. Given, every
         # receipt and write stamp is replaced by its CLOCK_MONOTONIC_RAW twin for the anchor arithmetic (a stamp without
@@ -349,6 +352,9 @@ class DelayBound:
         self.raw_of = raw_of
         self.anchor_max_age_ns = int(anchor_max_age_s * 1e9)
         self.drift_max = float((RATE_RHO_MAX if raw_of is not None else 100e-6) if drift_max is None else drift_max)
+        # A guard on memory, not a rule: the age alone says how long an anchor counts. At most one comes per STATE, 100 a
+        # second: 200 in the 2.0 s. (32, until 2026-12-24, held 0.64 s: a stretch in which each new round trip is 10 ms
+        # longer lasts up to 0.72 s in the mock, and the good ones were gone within it.)
         self.anchors_max = int(anchors_max)
         self._writes: dict[int, int] = {}  # seq -> write host ns (this session's frames)
         self._anchors: list[tuple[int, int, int, int, int]] = []  # (offset_ns, receipt_ns, mcu_ns, bound_ns, boot)
@@ -368,7 +374,7 @@ class DelayBound:
         if write_ns is None:
             return  # no RAW twin: this frame is no round-trip start (its acknowledgement gives no anchor)
         self._writes[int(seq) & 0xFFFF] = int(write_ns)
-        if len(self._writes) > 4 * self.anchors_max:
+        if len(self._writes) > WRITES_KEPT:
             cut = write_ns - self.anchor_max_age_ns
             self._writes = {q: t for q, t in self._writes.items() if t >= cut}
 
@@ -905,9 +911,9 @@ OUT_LIFE_NS = mono_ceil_ns(BOARD_LIFE_MS)
 OUT_LIFE_REAL_S = BOARD_LIFE_MS / 1e3 / (1.0 - RATE_RHO_MAX)  # the most real time the board acts on one DRIVE
 STOPPING_WAIT_NS = 1_000_000_000  # an MCU-originated STOPPING runs out before the DISARM, for at most this
 IDLE, ARMING, READY, DISARMING, HELD = "idle", "arming", "ready", "disarming", "held"
-LOOP_SLOW_GAP_S = 0.040  # D5 3.12 (provisional, lead 2026-11-15): a cycle gap over this counts as slow ...
+LOOP_SLOW_GAP_S = 0.080  # (user 2026-12-23: 41 ms ended a survey; the board stops by itself when the commands stop) D5 3.12 (provisional, lead 2026-11-15): a cycle gap over this counts as slow ...
 LOOP_SLOW_WINDOW_S = 1.0  # ... and this many of them within this window
-LOOP_SLOW_COUNT = 3  # ... stop the armed truck (loop_slow, not a link loss)
+LOOP_SLOW_COUNT = 5  # ... stop the armed truck (loop_slow, not a link loss)
 SLEW_DT_MAX_S = 0.1  # the steering slew's step never takes more than this of a long gap
 RECORDS_TAIL = 64
 

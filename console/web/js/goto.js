@@ -113,6 +113,11 @@ const LOOK_TEXT = {
   moved: "맞추는 동안 차가 움직였습니다",
   not_chosen: "차가 있지 않다고 한 자리에만 맞습니다",
 };
+// the wheels' place kept where the scans alone did not say (goto_drive.py keep_place)
+const KEPT_TEXT = {
+  others_too_far: "비슷한 자리가 멀리 또 있어 바퀴로 온 자리로 갑니다",
+  too_little_in_view: "보이는 벽이 적어 바퀴로 온 자리를 그대로 씁니다",
+};
 const SHOW_HINT = "지도에서 차가 있는 자리(차 한가운데)를 누른 채 차 앞쪽으로 끌어 주세요";
 export const lookText = (look) => LOOK_TEXT[look?.status === "refused" ? look.reason : look?.status] ?? "스캔이 지도와 맞지 않습니다";
 
@@ -127,6 +132,10 @@ function placeWords(g, { noneRight, askedGo, marking }) {
   }
   if (!mode) {
     if (loc?.status !== "accepted" || !look) return null;
+    if (look.status === "accepted" && KEPT_TEXT[look.kept]) {
+      return { warning: `${KEPT_TEXT[look.kept]} · 지도에 그려진 차 자리가 맞는지 보세요`,
+        ...(look.corrected_m >= 0.005 ? { lines: [`위치를 ${fmtM(look.corrected_m)} 고쳤습니다`] } : {}) };
+    }
     if (!look.place_id || !Number.isFinite(look.moved_m)) {
       // the whole map put the truck elsewhere than where it was drawn (goto_drive.py corrected_m)
       return look.corrected_m >= 0.005 ? { lines: [`위치를 ${fmtM(look.corrected_m)} 고쳤습니다`] } : null;
