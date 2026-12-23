@@ -324,7 +324,8 @@ def test_a_disarm_after_an_ack_but_before_an_armed_state_is_asked_for_again():
     seq, t = seq + 1, t + 0.1
     driver.step(t, {**_state(seq, x=0.6, armed=False), "arm_gen": 2})
     assert [e["event"] for e in driver.events].count("disarmed") == 2 and driver.rearms == 1
-    driver.step(t + 1.0, {**_state(seq + 1, x=0.6, armed=False), "arm_gen": 2})
+    seq, t = seq + 1, t + 1.0
+    driver.step(t, {**_state(seq, x=0.6, armed=False), "arm_gen": 2})
     assert driver.rearm_request  # a new disarm: after the wait of one request, not of an arm still to be seen
     driver.rearm_sent(t, {"t": "ack", "arm_gen": 3})
     seq, t = seq + 1, t + 0.1
