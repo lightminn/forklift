@@ -47,10 +47,10 @@ _WHEEL_SPEED_BITS = (FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | Faul
 # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
 # wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
 # applies; the operator's duty cap (2.4) and its range
-# user 2026-12-21: no duty cap of ours; the current (6 A, 0.5 s) and the times protect. Up to the full duty (user 2026-12-23)
-# on a board that takes it: the ones flashed before (up to 058c95572) clip a wheel at 8 rad/s, duty 0.80, whatever is asked
-# -- in a turn the outer wheel alone, so the start stays at what every board applies
-DUTY_CAP_DEFAULT = 0.80
+# user 2026-12-21: no duty cap of ours; the current (6 A, 0.5 s) and the times protect. The full duty from the start on
+# (user 2026-12-23). A board flashed before (up to 058c95572) clips a wheel at 8 rad/s, duty 0.80, whatever is asked: it
+# then only turns wider than asked, by hand over 0.80 on the outer wheel -- lower the cap on the console for such a board
+DUTY_CAP_DEFAULT = 1.00
 DUTY_CAP_RANGE = (0.05, 1.00)
 FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
 PASSING_REASONS = (*FRESHNESS_REASONS, "no_interval")  # a STATE late or lost: the next ones tell the speed again

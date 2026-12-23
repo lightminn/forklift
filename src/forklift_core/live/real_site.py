@@ -63,7 +63,7 @@ FIX_OF = {
     "settings_changed_while_registering": "reregister",  # the registration tool's own
 }
 SURVEY_REFUSE = frozenset(FIX_OF) - {"settings_changed_while_registering"}  # the build's reasons that refuse
-SURVEY_WARN = frozenset({"fit_not_ok", "site_check_not_ok", "l4_not_passed", "erase_not_passed"})
+SURVEY_WARN = frozenset({"survey_problems", "fit_not_ok", "site_check_not_ok", "l4_not_passed", "erase_not_passed"})
 FIX_ORDER = ("resurvey", "restore_settings", "restore_record", "rebuild", "reregister")  # one line names the first
 FIX_HINT = {
     "resurvey": "주행을 다시 한다",
@@ -302,6 +302,10 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
         elif r not in SURVEY_WARN:
             refuse(f"report_reason_unknown:{r}")
     listed = set(reasons) & SURVEY_WARN
+    if "survey_problems" in listed:
+        names = report.get("build_problems")
+        warnings.append({"what": "survey_problems", "source": "survey",
+                         "reasons": [n for n in names if isinstance(n, str)] if isinstance(names, list) else []})
     built = report.get("map_id")
 
     def same_map(block):

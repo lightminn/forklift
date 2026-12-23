@@ -142,9 +142,9 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
     result = complete
       ? { cls: "ok", text: hubBuild ? "기록 완료 · [지도 만들기] 를 누르면 콘솔을 닫고 지도를 만듭니다"
                                     : "기록 완료 · 다리를 끝내고 빌드합니다" }
-      : { cls: "crit", text: "기록이 완전하지 않습니다 · 빌드가 받지 않습니다 (4 부터 다시)" };
-    // the build only on a record the recorder closed cleanly: the hub checks it too before it stops this console
-    if (complete && hubBuild) buttons.push({ kind: "hub_build", label: "지도 만들기", enabled: hasLease && !pending });
+      : { cls: "warn", text: hubBuild ? "기록에 빠진 데가 있습니다 · 지도는 만들 수 있습니다. 만든 뒤 모양을 확인하세요"
+                                      : "기록에 빠진 데가 있습니다 · 다리를 끝내고 빌드한 뒤 지도 모양을 확인하세요" };
+    if (hubBuild) buttons.push({ kind: "hub_build", label: "지도 만들기", enabled: hasLease && !pending });
   }
   return {
     visible: true, state, text, cls, buttons, wait, folder: String(survey.folder ?? ""),
