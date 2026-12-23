@@ -3,10 +3,10 @@
 docs/plans/2026-12-22-pallet-align-insert.md PR 2-3), on drive_run.py's client (its limits, watch, STOP, release) and
 insert_run.py's wheel-current watch. What to do next and every gate are ``survey/pallet_align.py``'s, which the sim runs too.
 
-  pallet_go.py go --pallet X Y YAW     drive to 1.5 m before it (goto_drive.py, planned round it), look, align, go in, lift.
+  pallet_go.py go --pallet X Y YAW     drive to 1 m before it (goto_drive.py, planned round it), look, align, go in, lift.
                                        X Y: the middle of its front face on the map (m); YAW: the way the forks go in (deg)
   pallet_go.py go --ahead M            the same, the pallet M m straight ahead of the fork tips, square, as the truck stands now
-  pallet_go.py align                   the same from where the truck stands, about 1.5 m before it, without the lift
+  pallet_go.py align                   the same from where the truck stands, 1 to 1.5 m before it, without the lift
   ... --until far|stand|near|in|lift   far: the first look; stand: where the way in would start; near: 13 cm before the
                                        face, that look passed; lift: --lift-cm (10) up by drive time
   ... --dry-run                        the console's state and the plan's numbers only
@@ -41,10 +41,9 @@ FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that
 LEG_S = 120.0
 FAST_CMD_MAX, FAST_OVERSPEED = 0.30, 0.33  # m/s: insert_run.py's two for its 0.10, on the drive to line up at pallet_align.FAST_MPS
 AHEAD_M = (1.5, 6.0)  # go --ahead: nearer, there is nothing to drive over the map
-BEFORE_M = 0.75  # the lens before the face where the drive over the map ends: from there the look is the near reader's, and one drive
-# to line up does it (1.5 m until 2026-12-23: a rough look 6-12 cm off, and two drives in every round)
-BOX_LESS_M = 0.06  # the pallet's box begins so far behind its face: the drive keeps 0.45 m to it, the tips stand 0.42 m before the face
-SPOT = ((0.55, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
+BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (the tips 0.67 m). Nearer, a pallet put down 0.3 m and
+# 15 deg off its mark is in the forks' way: at 0.75 m 20 of 3456 ways with every error at its limit touch it, at 0.85 m and here none
+SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
 # lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark
@@ -227,9 +226,9 @@ def lift_table(a):
 def marked(a, shape):
     """(the goal's rear-axle pose, the pallet's box) in the map frame, of ``--pallet``."""
     x, y, w = a.pallet[0], a.pallet[1], math.radians(a.pallet[2])
-    back, mid = BEFORE_M + shape.axle_lens, (shape.depth + BOX_LESS_M) / 2.0
+    back, mid = BEFORE_M + shape.axle_lens, shape.depth / 2.0
     return ((x - back * math.cos(w), y - back * math.sin(w), w),
-            [x + mid * math.cos(w), y + mid * math.sin(w), w, shape.depth - BOX_LESS_M, shape.width])
+            [x + mid * math.cos(w), y + mid * math.sin(w), w, shape.depth, shape.width])
 
 
 def holder(c):
