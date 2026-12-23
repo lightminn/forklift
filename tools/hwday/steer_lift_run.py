@@ -190,9 +190,8 @@ class Client:
     async def before_arm(self):
         """For another script: the last requests before the ARM."""
 
-    async def arm(self):
-        """PAUSED -> TELEOP -> armed and the board ready, on this script's own generation chain."""
-        self.watching = False
+    async def stands(self):
+        """PAUSED -> TELEOP, which the console takes only once it has seen the truck stand."""
         end = time.monotonic() + 8.0
         while True:  # TELEOP waits for the confirmed stand
             r = await self.request("mode_request", to="TELEOP")
@@ -201,6 +200,11 @@ class Client:
             if r.get("reason") not in ("not_stopped",) or time.monotonic() > end:
                 raise End(f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}")
             await asyncio.sleep(0.3)
+
+    async def arm(self):
+        """PAUSED -> TELEOP -> armed and the board ready, on this script's own generation chain."""
+        self.watching = False
+        await self.stands()
         self.hold = self.hold_of(self.q())  # else the console's own curvature runs to 0 while nothing is held
         await self.before_arm()
         r = await self.must("arm")
