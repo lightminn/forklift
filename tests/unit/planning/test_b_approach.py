@@ -378,3 +378,12 @@ def test_the_stand_a_turned_read_moves_back_to_is_one_the_search_takes():
     grown = Footprint(fp.front_m + config.clearance_m, fp.rear_m + config.clearance_m, fp.half_width_m + config.clearance_m)
     assert ba.fork_clearance(stand, grown, keep) > 0.0  # not ``approach:straight_collision``
     assert ba.stand_need(0.05, 0.10, 0.0) == pytest.approx(0.10)  # the search's own, a reach it holds already
+    # the whole way there, its last straight checked at steps (round 2: 0.3 mm of them stayed in the outline)
+    pal = PalletSite(2.859, 0.0, t)
+    start = Pose2D(stand.x_m - 0.6885 * math.cos(t), stand.y_m - 0.6885 * math.sin(t), t)
+    geo = dataclasses.replace(G, axle_to_fork_tip_m=1.29, unloaded_footprint=fp, pallet_depth_m=0.30, pallet_width_m=0.42)
+    tips = math.hypot(stand.x_m - 2.859, stand.y_m) - 1.29 - 0.15
+    got = ba.plan_approach(TransportScenario(1, start, pal, PalletSite(-2.0, 0.0, 0.0), (), Bounds(-3.0, 4.5, -3.0, 3.0)),
+                           config, geometry=geo, target_pickup=pal, start_rear=start, c_stop_distance_m=0.331 + tips,
+                           lens_to_fork_tip_m=0.331, pickup_obstacle=keep)
+    assert got.plan.success, got.plan.status
