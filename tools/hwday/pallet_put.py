@@ -71,6 +71,10 @@ def standing(at, sh):
     return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
 
 
+async def no_camera(*_):
+    """``pg.camera_on`` where nothing is looked at."""
+
+
 async def goto(c, a):
     """pallet_go.goto to the drop place: no camera, no pallet to go round (it is on the forks), the loaded outline and the
     way back out for the planner, the permit and the spot; a spot moved so far that the page would ask is not taken."""
@@ -89,7 +93,7 @@ async def goto(c, a):
             f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
         return await must(kind, **f)
 
-    mine = {"camera_on": lambda a: None, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
+    mine = {"camera_on": no_camera, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh)
@@ -135,7 +139,7 @@ async def go_home(c, a):
     back, and ``run`` backs a little (``a.back_m``) before the stage is begun again."""
     sh, drop, a.back_m = shape(a), a.pallet, 0.0
     x, y, deg = a.pallet = a.at
-    mine = {"camera_on": lambda a: None, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
+    mine = {"camera_on": no_camera, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
             "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}

@@ -16,14 +16,17 @@ import os
 for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):  # before numpy: each reading worker one thread, else a look takes four times as long
     os.environ[_k] = "1"
 import argparse
+import contextlib
 import json
 import math
+import multiprocessing
 import queue
 import signal
 import sys
 import threading
 import time
 from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +37,8 @@ HERE = Path(__file__).resolve().parent
 W, H, FPS, LOOK_N = 640, 480, 15, 8
 ASK_S = 120.0  # an answer at most
 REST_S = 3.0  # rest.json older than this: whoever drove is gone, the camera works again
-REOPENS = 3
+REOPENS = 3  # at the start: a camera that is not there is told
+AWAY_S, STEADY_S = 30.0, 10.0  # once it ran it is opened again for as long as this runs, so far apart at most; from 2 s after so long of frames
 
 
 def resting(out):
@@ -141,6 +145,42 @@ def lens_of(dev):
     return tuple(float(dev["intrinsics"][x]) for x in ("fx", "fy", "ppx", "ppy"))
 
 
+def ready(repo):
+    """A reading process as it starts: what it reads by and its modules loaded, so that the first look does not wait for them."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    pl._SETUP = pl.setup(Path(repo))
+    pl.one((repo, np.zeros((H, W), np.uint16), 0.001, (388.8, 388.8, W / 2, H / 2), True))
+
+
+class Readers:
+    """The reading processes, new ones once one of them died: the look it was in is lost, not every later one."""
+
+    def __init__(self, repo, begin=ready):
+        self.how = {} if begin is None else {"initializer": begin, "initargs": (repo,)}
+        self.pool = ProcessPoolExecutor(pl.WORKERS, **self.how)
+        list(self.pool.map(math.sqrt, range(pl.WORKERS)))  # before the camera's threads
+
+    def submit(self, *task):
+        try:
+            return self.pool.submit(*task)
+        except BrokenProcessPool:
+            print("읽는 프로세스가 죽어 새로 띄웁니다", flush=True)
+            self.close()
+            self.pool = ProcessPoolExecutor(pl.WORKERS, mp_context=multiprocessing.get_context("spawn"), **self.how)  # the threads run now
+            return self.pool.submit(*task)
+
+    def close(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+
+def row_of(job):
+    """A frame's reading; one that failed says so in its row."""
+    try:
+        return job.result()
+    except Exception as exc:  # noqa: BLE001 -- the look goes by the others
+        return {"why": f"{type(exc).__name__}: {exc}", "failed": True}
+
+
 def reading(a, asked, z, dev, pool):
     """One frame's reading begun; that it could not be is the look's answer, not the recording's end."""
     try:
@@ -151,13 +191,6 @@ def reading(a, asked, z, dev, pool):
         return job
 
 
-def ready(repo):
-    """A reading process as it starts: what it reads by and its modules loaded, so that the first look does not wait for them."""
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    pl._SETUP = pl.setup(Path(repo))
-    pl.one((repo, np.zeros((H, W), np.uint16), 0.001, (388.8, 388.8, W / 2, H / 2), True))
-
-
 def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
     """pallet_look.py's look() on ``frames`` [(z16, rgb raw)]: latest.json / latest.png / teach.json as it writes them, the
     answer before the picture. ``jobs``: the frames' readings already begun (``reading``)."""
@@ -165,7 +198,10 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
     draw = None
     try:
         k = lens_of(dev)
-        rows = [j.result() for j in jobs or [reading(a, asked, z, dev, pool) for z, _ in frames]]
+        rows = [row_of(j) for j in jobs or [reading(a, asked, z, dev, pool) for z, _ in frames]]
+        failed = [r["why"] for r in rows if r.get("failed")]
+        if 2 * len(failed) > len(rows):
+            raise RuntimeError(f"{len(rows)} 장 중 {len(failed)} 장을 못 읽음: {failed[0]}")
         head = []
         if asked["teach"]:
             try:
@@ -273,8 +309,7 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     rec = a.rec / time.strftime("%Y%m%d_%H%M%S")
     rec.mkdir(parents=True)
-    with ProcessPoolExecutor(pl.WORKERS, initializer=ready, initargs=(str(a.repo),)) as pool:
-        list(pool.map(math.sqrt, range(pl.WORKERS)))  # before the camera's threads
+    with contextlib.closing(Readers(str(a.repo))) as pool:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # also when a shell started it in the background
             signal.signal(sig, stop)
         pipe, dev, held = opened(a)
@@ -288,7 +323,7 @@ def main():
         print(f"저장 {rec}", flush=True)
         n = dropped = 0
         asked, some, jobs, begun, counts, job, t0, last, gaps = None, [], [], 0.0, None, None, time.monotonic(), None, []
-        saved, reopened, rested, split_at = 0.0, 0, 0.0, -math.inf
+        saved, away, steady, rested, split_at = 0.0, 0, None, 0.0, -math.inf  # away: openings since frames last came steadily
         try:
             while time.monotonic() - t0 < a.max_s and writer.is_alive():
                 if own_cores.here() and time.monotonic() - split_at > own_cores.AGAIN_S:
@@ -296,16 +331,18 @@ def main():
                     if moved:
                         print(f"콘솔 코어 나눔 {({k: sorted(v) for k, v in moved.items()})}", flush=True)
                 try:
+                    if pipe is None:
+                        pipe, dev_now, held = stream(a)
+                        dev.update(dev_now)
                     got = pipe.wait_for_frames(5000)
-                except RuntimeError as exc:  # no frame came
-                    reopened += 1
-                    if reopened > REOPENS:
-                        raise
-                    print(f"카메라가 끊김, 다시 엽니다 ({reopened}/{REOPENS}: {exc})", flush=True)
-                    shut(pipe, held)
-                    time.sleep(2.0)
-                    (pipe, dev_now, held), asked, some, last = opened(a), None, [], None
-                    dev.update(dev_now)
+                except RuntimeError as exc:  # no frame came, or it does not open yet
+                    if pipe is not None:
+                        shut(pipe, held)
+                    pipe, some, jobs, last, steady, away = None, [], [], None, None, away + 1
+                    if (a.out / "ask.json").exists():
+                        asked = None  # asked anew meanwhile
+                    print(f"카메라가 끊김, 다시 엽니다 ({away} 번째: {exc})" + (" — 보기는 열린 뒤 새로 찍습니다" if asked else ""), flush=True)
+                    time.sleep(min(AWAY_S, 2.0 ** away))
                     continue
                 state["rest"] = asked is None and (job is None or not job.is_alive()) and not (a.out / "ask.json").exists() and resting(a.out)
                 if state["rest"]:
@@ -319,6 +356,9 @@ def main():
                 now, d, c = time.monotonic_ns(), got.get_depth_frame(), got.get_color_frame()
                 if not d or not c:
                     continue
+                steady = steady or now
+                if away and now - steady > STEADY_S * 1e9:
+                    away = 0
                 z, rgb = np.asanyarray(d.get_data()).copy(), np.asanyarray(c.get_data()).copy()
                 row = {"n": n, "wall": time.time(), "mono_ns": now, "depth_ts": d.get_timestamp(), "color_ts": c.get_timestamp(),
                        "depth_no": d.get_frame_number()}
@@ -337,6 +377,8 @@ def main():
                     asked, some, jobs, begun, counts = json.loads((a.out / "ask.json").read_text()), [], [], time.time(), pl.wheel_counts()
                     (a.out / "ask.json").unlink()
                 elif asked is not None:
+                    if away and not some:
+                        begun, counts = time.time(), pl.wheel_counts()  # the look begins with this frame, not with those lost
                     some.append((z, rgb))
                     jobs.append(reading(a, asked, z, dev, pool))  # as it comes: the last one's is waited for alone
                     if len(some) == int(asked.get("n") or LOOK_N):  # relook.py asks 15 (plan 3.2)
@@ -349,7 +391,8 @@ def main():
             state["end"] = True
             q.put(None)
             writer.join(20)
-            shut(pipe, held)
+            if pipe is not None:
+                shut(pipe, held)
             if gaps:
                 print(f"프레임 {stats.get('written')} 저장, 못 넣음 {dropped}, 프레임 간격 중앙 {np.median(gaps):.0f} ms 최대 {max(gaps):.0f} ms, {rec}", flush=True)
     return 0

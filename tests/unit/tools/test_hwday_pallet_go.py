@@ -146,7 +146,8 @@ def test_a_truck_that_moved_while_the_steering_was_set_looks_again(go, monkeypat
     assert asyncio.run(pg.Go.go_in(go, 0.13)) == "moved"
 
 
-def test_a_look_that_failed_ends_it(go):
+def test_a_look_that_keeps_failing_ends_it(go, monkeypatch):
+    monkeypatch.setattr(pg, "LOOK_AGAIN_S", -1.0)
     """Not a pallet unread, which would move the truck on after two."""
     import json
     import threading
@@ -778,6 +779,54 @@ def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
     assert asyncio.run(go.look()) and go.sure
     assert len(asked) == (change is not None) and go.pose[0] == pytest.approx(-1.6 if change else -1.57)
     assert asyncio.run(go.look()) and len(asked) == (change is not None) + 1  # once
+
+
+@pytest.mark.parametrize("what", ["failed", "rolled"])
+@pytest.mark.parametrize("bad", [2, 999])
+def test_a_look_that_failed_or_the_wheels_turned_in_is_taken_again_for_a_while(go, monkeypatch, what, bad):
+    asked = []
+
+    async def ask(c, a, expect, wait):
+        asked.append(expect)
+        await asyncio.sleep(0.01)
+        if len(asked) <= bad:
+            if what == "failed":
+                raise pg.NoLook("보기가 실패함")
+            go.counts[:] = [go.counts[0] + 200, go.counts[1] + 200]  # 2 cm
+        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((-1.6, 0.0, 0.0), go.rear_x))}
+
+    monkeypatch.setattr(pg, "ask", ask)
+    monkeypatch.setattr(pg, "LOOK_AGAIN_S", 0.3)
+    del go.look
+    if bad == 2:
+        assert asyncio.run(go.look()) and len(asked) == 3 and go.pose[0] == pytest.approx(-1.6)
+    else:
+        with pytest.raises(pg.End, match="실패함" if what == "failed" else "돌았음"):
+            asyncio.run(go.look())
+        assert len(asked) > 3
+
+
+@pytest.mark.parametrize("back", [True, False])
+def test_a_camera_that_is_away_is_waited_for(go, monkeypatch, back):
+    import os
+
+    monkeypatch.setattr(pg, "CAMERA_S", 0.3)
+    live, waits = go.a.looks / "live.jpg", []
+    live.write_text("x")
+    os.utime(live, (1.0, 1.0))
+    go.c.check = lambda: None
+
+    async def wait():
+        waits.append(1)
+        if back and len(waits) == 3:
+            os.utime(live)
+
+    if back:
+        asyncio.run(pg.camera_on(go.c, go.a, wait))
+        assert len(waits) == 3
+    else:
+        with pytest.raises(pg.End, match="pallet_cam.py"):
+            asyncio.run(pg.camera_on(go.c, go.a, wait))
 
 
 @pytest.mark.parametrize("reads, end", [([False, False, True], "far"), ([False] * 9, "not_read")])

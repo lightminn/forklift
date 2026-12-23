@@ -208,10 +208,22 @@ def shape_of(look, pa):
                     blades_at=tuple(b[0] for b in look["blades"]))
 
 
-def camera_on(a):
-    beat = a.looks / "live.jpg"
-    if not beat.exists() or time.time() - beat.stat().st_mtime > 5.0:
-        raise End("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")
+CAMERA_S, LOOK_AGAIN_S = 60.0, 60.0  # waited for: a camera whose picture stands; looks that fail or the wheels turned in, one after the other
+
+
+async def camera_on(c, a, wait=None):
+    """A camera that is being opened again is waited for."""
+    beat, t0, told = a.looks / "live.jpg", time.monotonic(), False
+    while not beat.exists() or time.time() - beat.stat().st_mtime > 5.0:
+        if time.monotonic() - t0 > CAMERA_S:
+            raise End("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")
+        if not told:
+            told = True
+            say(f"  카메라 화면이 멈춰 있음(pallet_cam.py) — 돌아오면 이어 갑니다 ({CAMERA_S:.0f} s 까지)")
+        c.check()
+        if wait is not None:
+            await wait()
+        await asyncio.sleep(SEND_S)
 
 
 def lift_table(a):
@@ -261,7 +273,7 @@ async def free(c):
 async def ready(c, a):
     """What a run is sure to need, before the lease: nothing has moved yet."""
     if a.kind != "lift":
-        camera_on(a)
+        await camera_on(c, a)
     if a.until == "lift":
         lift_table(a)
     if a.kind != "go":
@@ -325,7 +337,7 @@ async def warned(c):
 
 async def ask(c, a, expect, wait):
     """The camera's look (latest.json) with the face expected at ``expect``; ``wait()`` runs until it is there."""
-    camera_on(a)
+    await camera_on(c, a, wait)
     me = f"{os.getpid()}-{time.time()}"
     tmp = a.looks / "ask.json.tmp"
     tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": expect}))
@@ -577,7 +589,19 @@ class Go:
                 self.see(c.q())
                 await c.teleop(c.hold, live=True)
 
-            g = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait)
+            since = time.monotonic()
+            while True:  # one look that failed, or in which the truck still rolled, is that look's alone
+                self.looked_at = before = c.counts()
+                try:
+                    g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait), "보는 동안 바퀴가 돌았음"
+                    if not self.moved():
+                        break
+                except NoLook as exc:
+                    why = str(exc)
+                if time.monotonic() - since > LOOK_AGAIN_S:
+                    raise End(f"{why} ({LOOK_AGAIN_S:.0f} s 동안 다시 봐도)")
+                c.put("look_again", why=why)
+                say(f"  {why} — 다시 봅니다")
         self.looked_at = before
         if self.moved():
             raise End("보는 동안 바퀴가 돌았음")
