@@ -555,6 +555,7 @@ class Page:
 
     def __init__(self, **at):
         self.at, self.asked, self.lease, self.arm, self.mode, self.gen = at, [], None, None, "PAUSED", 7
+        self.rolls_s = 0.0  # so long the console has not seen the truck stand
 
     async def __aenter__(self):
         self.out, self.since = asyncio.Queue(), time.monotonic()
@@ -594,18 +595,21 @@ class Page:
         if m["t"] == "arm":
             self.arm = 3
         if m["t"] == "mode_request":
+            if time.monotonic() - self.since < self.rolls_s:
+                await self.out.put({"t": "reject", "request_id": m["request_id"], "reason": "not_stopped"})
+                return
             self.mode = m["to"]
         await self.out.put({"t": "ack", "request_id": m["request_id"], "lease_id": "l", "arm_gen": self.arm, "control_gen": self.gen})
 
 
 @pytest.fixture
 def stage(monkeypatch, tmp_path):
-    """One stage of a round against ``Page``: (its code, what it asked for, whether ``run`` had a steering to drive with)."""
-    def go(page, *, before=None, arrived=None):
+    """One stage of a round against ``Page``: (its code, what it asked for, whether ``run`` was armed)."""
+    def go(page, *, before=None, arrived=None, kind="align"):
         ran = []
 
         async def run(c, st, a):
-            ran.append(st is not None)
+            ran.append(c.arm_gen is not None)
 
         async def warned(c):
             pass
@@ -614,7 +618,7 @@ def stage(monkeypatch, tmp_path):
         monkeypatch.setattr(s, "countdown", warned)
         monkeypatch.setattr(s, "connect", lambda *a, **k: page)
         with open(tmp_path / "log.jsonl", "w") as log:
-            code = asyncio.run(d.main_async(argparse.Namespace(repo=str(REPO), port=1, dry_run=False, rearm=False, kind="go"), log))
+            code = asyncio.run(d.main_async(argparse.Namespace(repo=str(REPO), port=1, dry_run=False, rearm=False, kind=kind), log))
         return code, [k for k, _ in page.asked], ran
     return go
 
@@ -638,20 +642,29 @@ def test_a_wheel_that_is_never_read_still_ends_it_before_the_lease(stage, monkey
     assert stage(Page(wheel=lambda t: "missing")) == (1, [], [])
 
 
-def test_a_stage_whose_drive_the_console_made_ends_without_the_lease(stage):
+def test_the_first_stage_waits_for_the_place_on_the_map_to_be_told_anew(stage):
+    """goto_drive tells it once a second: a truck just pushed and given back would mark the pallet from where it stood before."""
+    page = Page()
+    assert stage(page, kind="go")[0] == 0 and 1.0 < page.asked[0][1] < 1.6
+
+
+def test_a_stage_whose_drive_the_console_made_ends_without_arming_once_the_truck_stands(stage):
+    page = Page()
+    page.rolls_s = 0.5
+
     async def drive(c, a):
         a.there = True
-    assert stage(Page(), before=drive, arrived=lambda a: a.there) == (0, [], [False])
+    code, asked, ran = stage(page, before=drive, arrived=lambda a: a.there)
+    assert (code, ran) == (0, [False]) and "arm" not in asked and page.asked[-1][0] == "lease_release" and page.lease is None
+    assert [t for k, t in page.asked if k == "mode_request"][-2] > 0.5  # asked until it stood, then PAUSED again
+    assert page.mode == "PAUSED"
 
 
 @pytest.mark.parametrize("what", ["stopped", "somebody"])
 def test_nor_is_it_an_arrival_when_somebody_stopped_it_or_drove_it_meanwhile(stage, what):
     page = Page()
 
-    async def drive(c, a):
-        if what == "stopped":
-            page.mode = "STOPPED"
-        else:
-            page.gen = 9
-        await asyncio.sleep(0.1)
-    assert stage(page, before=drive, arrived=lambda a: True) == (1, [], [])
+    async def drive(c, a):  # no state has told it yet when the stage goes on
+        page.mode, page.gen = "STOPPED" if what == "stopped" else "PAUSED", 9
+    code, asked, ran = stage(page, before=drive, arrived=lambda a: True)
+    assert (code, ran) == (1, []) and asked[0] == "lease_request" and "arm" not in asked

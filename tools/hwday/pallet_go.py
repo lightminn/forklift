@@ -938,12 +938,12 @@ def plan(a):
 
 
 async def run(c, st, a):
-    if a.until == "there":  # st is None: nothing was armed
+    a.wheelbase_m = float(st.map.wheelbase_m)
+    d.BLIND_START_M = ir.BLIND_START
+    if a.until == "there":
         keep_where(a, c, a.start)
         c.put("result", end="there", pose=a.start)
         return
-    a.wheelbase_m = float(st.map.wheelbase_m)
-    d.BLIND_START_M = ir.BLIND_START
     go = Go(c, st, a)
     if a.kind == "lift":
         m = noted(a)
