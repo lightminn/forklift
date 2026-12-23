@@ -36,7 +36,8 @@ One move, forward, to the lens at 0.68 m from the face; as far as the rules allo
   votes the spread says little, and a reading 0.10 m too far still leaves every stop off the pallet at 0.68 m (the tips
   0.31 m before the face). Another pallet seen too: B's rectangle, for which of them is the pallet is not known. Kept in odom, made anew by every
   look, put in the map by the correction of now wherever it is asked (the plan, the adoption, every send), as the truck is.
-- Nothing at the blades' height in the forks' way there, by this very look's frames (`blade_way`), read or not.
+- Nothing at the blades' height in the forks' way there, by the frames of every look from this stand (`blade_way`), read or not. The
+  move is held on one correction from its start, so it ends where that was judged.
 - Nothing seen: B's rectangle (0.27 m before the face). From B's stand on the truck (the lens at about 0.93 m) one move
   then reaches about 0.81 m, still past what was sure; what that look sees carries the second move.
 - The tips no nearer the face than 0.10 m, and the outline than the stop error and the fork margin, as B's end.
@@ -96,3 +97,6 @@ Codex, design round 1 (2026-12-23): P1 4, P2 4, all taken in.
 Codex, PR 1 round 1 (2026-12-23): P1 4, P2 2, all taken in: another pallet seen keeps B's rectangle; the look's own low
 returns are in the way; a candidate the register refuses moves nothing; the outline follows the correction of now; seen
 blocked with no way nearer ends at once; the step back is checked before it is planned.
+
+Round 2: P1 2, taken in: the first look's low returns are kept when the loop looks again from the same stand; the move
+is held from its start.

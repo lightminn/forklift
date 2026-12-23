@@ -3133,6 +3133,12 @@ class RealLoop:
         if o["observe_id"] == rl["handled"]:
             return
         rl["handled"] = o["observe_id"]
+        # what each look from this very stand saw low: the loop's own look again may miss what the one before it saw
+        gen, kept = rl.get("low") or (None, [])
+        oid, low = rec_.observed_low or (None, ())
+        if gen != rec_.handoff_gen or not o.get("relook_asked"):
+            kept = []
+        rl["low"] = (rec_.handoff_gen, [*kept, *([low] if oid == o["observe_id"] and low else [])])
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
         rl["seen"] = self._relook_seen(o, now_ns)
@@ -3233,19 +3239,20 @@ class RealLoop:
         seen = rl.get("seen")
         return self.core.b_hull({**rl["auth"]["b"], "hull_odom": None if seen is None else seen["rect_odom"]})
 
-    def _relook_way_blocked(self, h: dict, d: float) -> bool:
-        """Something at the blades' height where the forks would go, in this very look's frames (plan 2026-12-21 2.2's
-        judgement, C's before its insert): the LiDAR does not see it."""
+    def _relook_way_blocked(self, rl: dict, h: dict, d: float) -> bool:
+        """Something at the blades' height where the forks would go, in the frames of any look from this stand (plan
+        2026-12-21 2.2's judgement, C's before its insert): the LiDAR does not see it."""
         from forklift_core.perception import blade_way as bw
 
         rec_ = self.recognition
-        oid, low = rec_.observed_low or (None, ())
-        if not low or rec_.s.fork_blades is None or rec_.observe is None or oid != rec_.observe["observe_id"]:
+        gen, looks = rl.get("low") or (None, [])
+        if gen != rec_.handoff_gen or rec_.s.fork_blades is None:
             return False
         x, y, yaw = (float(v) for v in h["end_odom_rear"])
         path = np.array([(x, y, yaw), (x + d * math.cos(yaw), y + d * math.sin(yaw), yaw)])
-        counts = bw.in_the_way(low, path, blades=rec_.s.fork_blades, tip_m=float(self.core.geometry.axle_to_fork_tip_m))
-        return bw.judge(counts, seen=len(low))["why"] is not None
+        tip = float(self.core.geometry.axle_to_fork_tip_m)
+        return any(bw.judge(bw.in_the_way(low, path, blades=rec_.s.fork_blades, tip_m=tip), seen=len(low))["why"]
+                   for low in looks)
 
     def _relook_step(self, rl: dict) -> tuple:
         """docs/plans/2026-12-23-c-near-read.md 3: (signed metres, None) of the next move, or (None, why): forward to where
@@ -3289,7 +3296,7 @@ class RealLoop:
         d, stop = self._relook_free(rl, h, room[why])
         if d < RELOOK_LEAST_M:
             return None, stop or why
-        return (None, "blade_way_blocked") if self._relook_way_blocked(h, d) else (d, None)
+        return (None, "blade_way_blocked") if self._relook_way_blocked(rl, h, d) else (d, None)
 
     def _relook_free(self, rl: dict, h: dict, to: float) -> tuple:
         """(how far of ``to`` metres, signed, the truck may go straight from the handoff's stand, what ends it): every stop
