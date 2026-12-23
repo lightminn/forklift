@@ -227,7 +227,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
              yaw: float | None = None, drive=None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
              bend: float = 0.0, lift: tuple = ("--lift-open", "0.02:0.02"), time_s: float = 600.0,
              wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None,
-             zone=ZONE, erased=None, trouble=None) -> dict:
+             zone=ZONE, erased=None, q_max_deg: float | None = None, trouble=None) -> dict:
     """One run. ``zone``: the site record's; ``erased``: the site cells the build's mask took out, a list for each chain
     (None: no mask is left, the zone is all there is to drive on). ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
     duty of a wheel that falls behind. ``bend``: 1/m the truck turns more to the left than its wheels and its steering say (the
@@ -381,6 +381,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                                    "--drive-map", str(drive_map), "--report", str(client_path),
                                    # by hand, to compare: only standing looks
                                    *([] if cruise_mps is None else ["--cruise-mps", str(cruise_mps)]),
+                                   *([] if q_max_deg is None else ["--q-max-deg", str(q_max_deg)]),
                                    "--no-live-fix" if os.environ.get("GOTO_HIL_LIVE") == "0" else "--live-fix", "--time-s",
                                    os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else f"{time_s:.0f}"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -728,10 +729,11 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
 def test_a_way_the_permit_held_is_left_out_of_the_next_plan(run, tmp_path, monkeypatch, gap):  # noqa: F811
     """docs/plans/2026-12-22-goto-blocked-way.md: a corner ``gap`` ahead of the nose and beside it, the goal 1 m behind facing
     back. The plan passes the corner, the permit does not let it; it was planned the same way three times (UBAI
-    1165627: 0.50 m failed, 0.60 m took 285 s)."""
+    1165627: 0.50 m failed, 0.60 m took 285 s). Planned on 25 deg of steering, as then: on the 30 deg since #1118 the way
+    backs off first and passes no corner, so nothing is held (UBAI 1170077, and 1170469 at 0.45, 0.50 and 0.55 m)."""
     corner = (1.29 + gap, 1.69 + gap, -1.0, -0.40)
     monkeypatch.setattr(sys.modules[__name__], "BLOCKS", [*BLOCKS, corner])
-    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), yaw=math.pi)
+    a = _attempt(run, tmp_path / "attempt", (-0.9, 0.0), yaw=math.pi, q_max_deg=25.0)
     goals = a["client"]["goto"]["goals"]
     if not goals:
         (tmp_path / "why.json").write_text(json.dumps({"end": None, "client_out": str(a["client_out"]), "page": a["page"],

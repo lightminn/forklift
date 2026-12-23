@@ -376,8 +376,22 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
 
 @pytest.mark.slow
 def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goes_on(run, tmp_path):  # noqa: F811
-    """The map alone cannot say which way round the truck stands: nothing drives until a person has picked it."""
-    picked = []
+    """The map alone cannot say which way round the truck stands. With the wheels' place known the round says so itself
+    (``goto_drive.keep_place``); here one reading of a wheel's encoder is bad once the pallet is up, so the wheels' place begins
+    anew and no longer says where the truck is: nothing drives until a person has picked it."""
+    picked, rigs = [], []
+
+    def kept_run(*args, **kw):
+        rigs.append(run(*args, **kw))
+        return rigs[-1]
+
+    def one_bad_reading(place):
+        taken = place.update
+
+        def update(**state):
+            place.update = taken
+            taken(**{**state, "both_ok": False})
+        place.update = update
 
     def then(k):
         async def go():
@@ -389,7 +403,9 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
                 at = ((g.get("goto") or {}).get("localize") or {}).get("candidates") or ()
                 if "lift" not in stages(k):
                     continue
-                up = up or (time.monotonic(), k.truth.now())
+                if up is None:
+                    one_bad_reading(rigs[-1].b.scan_permit.wheel_pose)
+                    up = (time.monotonic(), k.truth.now())
                 if not at or (g.get("lease") or {}).get("holder") is not None:
                     continue
                 await asyncio.sleep(3.0)  # a person looks first
@@ -404,7 +420,7 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
                 await p.request("lease_release")
             await p.ws.close()
         asyncio.run(go())
-    a, cam, ev = round_(run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
+    a, cam, ev = round_(kept_run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
     print("PICKED", json.dumps(picked), flush=True)
     assert len(picked) == 1 and picked[0]["said"] == "ack" and picked[0]["of"] >= 2 and picked[0]["off_m"] < 0.15, picked
     (since, (x, y, _)), until = picked[0]["up"], picked[0]["at"]
@@ -463,13 +479,14 @@ def test_a_loaded_truck_with_no_way_to_begin_with_is_backed_by_a_person_and_goes
     off = None if k.believed is None else (math.dist(k.believed[:2], k.to[:2]), math.degrees(abs(math.remainder(k.believed[2] - k.to[2], 2 * math.pi))))
     goals = json.loads(next((tmp_path / "a").rglob("goto_drive.json")).read_text())["goto"]["goals"]
     rows = [json.loads(x) for f in (tmp_path / "a" / "runs").rglob("teleop.jsonl") for x in f.read_text().splitlines() if '"t": "state"' in x]
+    loaded = [g for g in goals if g["outline"] is not None]  # the drives with the pallet up; the last of all is the way home
     carried = cam.faces[2][0]
     held = [q["duty_e4"][3] for q in rows if k.at <= q["host_ns"] / 1e9 < carried]
     lowered = [json.loads(x) for f in (tmp_path / "logs").glob("*.jsonl") for x in f.read_text().splitlines() if '"e": "lower"' in x]
-    print("BACKED", json.dumps({"back_m": back, "believed_off_m_deg": off, "outline": goals[-1]["outline"], "avoid": goals[-1]["avoid"],
+    print("BACKED", json.dumps({"back_m": back, "believed_off_m_deg": off, "loaded": [(g["outline"], g["avoid"]) for g in loaded],
                                 "rows": len(held), "lift_driven": sum(map(bool, held)), "lower_from_m": [x["height_m"] for x in lowered]}), flush=True)
     assert 0.2 < back < 0.45 and off is not None and off[0] < 0.10 and off[1] < 5.0, (back, off)
-    assert goals[-1]["outline"] == pytest.approx([1.42, 0.17, 0.36], abs=0.005) and goals[-1]["avoid"] == [], goals[-1]
+    assert loaded and all(g["outline"] == pytest.approx([1.42, 0.17, 0.36], abs=0.005) and g["avoid"] == [] for g in loaded), goals
     assert len(held) > 100 and not any(held) and [x["height_m"] for x in lowered] == [pytest.approx(0.10)], (len(held), lowered)
     judge(a, cam, ev)
 

@@ -38,9 +38,11 @@ const lease = async (on) => {
   await page.waitForFunction((want) => document.querySelector('#lease').getAttribute('aria-pressed') === String(want), on, { timeout: 10000 });
 };
 
+const from = process.env.PAGE_FROM ?? 'survey'; // 'drive': the map is built already
 let code = 0;
 try {
   await page.goto(`http://127.0.0.1:${port}/`);
+  if (from === 'survey') {
   await step('조사 이름, 자동 탐사 체크, [조사 모드]', async () => {
     await page.locator('#hub-survey-name').fill(name);
     await page.locator('#hub-survey-explore').check();
@@ -78,6 +80,7 @@ try {
     return shows('#hub-build-line', ['지도 완성', '지도를 만들지 못함'], 1200);
   });
   await shot('built');
+  }
   await step('[이 지도로 이동 모드]', async () => {
     await press('#hub-build-drive');
     await page.locator('#tab-tele').click();
@@ -96,12 +99,12 @@ try {
   await step("'MCU 시계 확인 중' 이 사라짐", async () => {
     await page.waitForFunction(() => !document.body.innerText.includes('시계 확인 중'), null, { timeout: 90000 });
   });
-  await step('W 2 초, S 2 초', async () => {
+  await step('W 1 초, S 1 초', async () => {
     for (const key of ['w', 's']) {
       await page.keyboard.down(key);
-      await page.waitForTimeout(2000);
+      await page.waitForTimeout(1000);
       await page.keyboard.up(key);
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(1500);
     }
   });
   await step('[수동 조종 끝내기], [조종 권한 반납], 위치 잡힘', async () => {
