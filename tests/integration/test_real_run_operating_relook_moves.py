@@ -48,6 +48,11 @@ def test_a_c_read_in_few_frames_goes_near_by_itself_reads_for_sure_and_registers
         print("FORWARD", len(speeds), min(speeds), max(speeds), dict(gates), reasons)
         assert min(speeds) > 0 and max(speeds) <= 0.12 + 1e-9, speeds
         assert not [w for w in reasons if "b_sweep_bound" in w], reasons
+        # the wait before the first drive; a frame late in its own cycle: no byte went out, the next cycle's went
+        assert gates["pass"] and set(gates) <= {"pass", "first_drive_wait:drop", "write_late:wait"}, gates
+        said = [g["verdict"] for g in r.rows("gate") if since <= g["ns"] <= until]
+        late = [k for k, v in enumerate(said) if v == "write_late:wait"]
+        assert all("pass" in said[k + 1:k + 3] for k in late), said  # the next frame, or the one after it
         assert _registered(r)["confidence"] == "high"
 
 
