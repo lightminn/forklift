@@ -7,6 +7,8 @@ docs/plans/2026-12-22-pallet-put.md), on pallet_go.py's drive over the map, stee
                                      forks point (deg) -- what pallet_go.py go --pallet takes to pick it up there again
   pallet_put.py down                 lower and back out where the truck stands
   pallet_put.py out                  only back out, once somebody has seen the forks down on the floor
+  pallet_put.py home --at X Y YAW    after it: empty, over the map to X Y (the rear axle's, m), YAW (deg), round the pallet put down;
+                                     with no way from there it backs 0.30 m and ends to be begun again, three times at most
   ... --until there|down|out         there: the drive ended; down: the forks on the floor; out: clear of the pallet
   ... --lift-cm CM                   how high the forks are now (10, pallet_go.py's)
   ... --dry-run                      the console's state and the plan's numbers only
@@ -43,6 +45,7 @@ STOOD_US = 300_000  # a press cut this soon after the current was as high as a h
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
 ROOM_ABOVE_M = 0.0125  # above the blades in the bundled pallet's openings: held further above the floor than this, the pallet may
 # still be up on something, or on the blades
+HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
 
@@ -110,6 +113,70 @@ async def goto(c, a):
     a.placed = [round(x + ahead * math.cos(w), 3), round(y + ahead * math.sin(w), 3), round(math.degrees(w), 1)]
     c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here)
     say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
+
+
+def put_down(c, a, sh, drop):
+    """The box of the pallet just put down, in the map frame: ahead of the truck as the way out left it, or, the truck moved since,
+    where it was to go (``drop``, None: not told)."""
+    at, m = ((c.state.get("goto") or {}).get("localize") or {}).get("pose"), pg.noted(a).get("away") or {}
+    if at is not None and m.get("counts") == list(c.counts()):
+        (x, y, w), (px, py, pw) = at, m["pose"]
+        w -= pw
+        x, y = x - px * math.cos(w) + py * math.sin(w), y - px * math.sin(w) - py * math.cos(w)
+    elif drop is not None:
+        x, y, w = drop[0], drop[1], math.radians(drop[2])
+    else:
+        return None
+    return [x + sh.depth / 2 * math.cos(w), y + sh.depth / 2 * math.sin(w), w, sh.depth, sh.width]
+
+
+async def go_home(c, a):
+    """pallet_go.goto back to where the round began: empty, round the pallet put down. No way there from here: the lease given
+    back, and ``run`` backs a little (``a.back_m``) before the stage is begun again."""
+    sh, drop, a.back_m = shape(a), a.pallet, 0.0
+    x, y, deg = a.pallet = a.at
+    mine = {"camera_on": lambda a: None, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
+            "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
+            "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
+    was = {k: getattr(pg, k) for k in mine}
+    say(f"출발 자리로 돌아갑니다: 뒷바퀴 축이 지도 ({x:.2f}, {y:.2f}) {deg:.0f}°. 길을 찾습니다", big=True)
+    try:
+        for k, v in mine.items():
+            setattr(pg, k, v)
+        await pg.goto(c, a)
+    except pg.NoWay as why:
+        n = int(pg.noted(a).get("backed") or 0)
+        if why.reason == "no_spot" or n >= HOME_BACKS:
+            raise End(f"{why}" + (f" — {n * HOME_BACK_M:.2f} m 물러나 봐도 없음" if n else "") + ". 다른 자리로: pallet_round.py next --home X Y YAW") from None
+        await pg.give_back(c)
+        pg.note(a, backed=n + 1)
+        a.back_m = HOME_BACK_M
+        say(f"  {why} — {HOME_BACK_M:.2f} m 곧게 물러난 뒤 다시 찾습니다 ({n + 1}/{HOME_BACKS})")
+        return
+    finally:
+        for k, v in was.items():
+            setattr(pg, k, v)
+    say("출발 자리로 돌아옴", big=True)
+
+
+async def back_more(c, go, m):
+    """Straight back by ``m``, the pallet put down before the truck."""
+    kept = pg.noted(go.a).get("away") or {}
+    go.pose = tuple(kept["pose"]) if kept.get("counts") == list(c.counts()) else (-(CLEAR_TIP_M + go.shape.axle_tip), 0.0, 0.0)
+    cmd = await go.straight()
+    if cmd is None:
+        raise End("조향 유격을 못 밀어 곧게 물러날 수 없음")
+    leg, x0 = pg.Leg(go, "길이 나올 자리까지", m, steer_at=cmd), go.pose[0]
+    leg.patient = True
+    try:
+        await go.roll(leg, cmd, -1, lambda p, on: x0 - p[0] + on >= m)
+    finally:
+        left_behind(go)
+
+
+def left_behind(go, **what):
+    """Where the pallet put down stands to the truck, for the way home."""
+    pg.note(go.a, away={"pose": list(go.pose), "counts": list(go.c.counts())}, **what)
 
 
 def place(a):
@@ -306,11 +373,13 @@ async def withdraw(c, go):
         raise
     finally:
         telling.cancel()
-    pg.note(go.a, pose=None, down=True, out=True)  # kept, so that a round broken off right here does not do it again
+    left_behind(go, pose=None, down=True, out=True)  # kept, so that a round broken off right here does not do it again
 
 
 def plan(a):
-    what = {"there": "놓을 자리까지", "down": "내리기까지", "out": "내리고 빼기까지"}[a.until]
+    what = {"there": "놓을 자리까지", "down": "내리기까지", "out": "내리고 빼기까지", "home": ""}[a.until]
+    if a.kind == "home":
+        return f"지도 ({a.at[0]:.2f}, {a.at[1]:.2f}) {a.at[2]:.0f}° 로 돌아가기", 0.0
     if a.kind != "put":
         return ("포크만 곧게 빼기" if a.kind == "out" else f"지금 자리에 {what}"), 0.0
     sh = shape(a)
@@ -322,10 +391,16 @@ async def run(c, st, a):
     if a.until == "there":
         c.put("result", end="there", placed=None)
         return
+    if a.kind == "home" and a.back_m <= 0.0:
+        c.put("result", end="home")
+        return
     a.wheelbase_m = float(st.map.wheelbase_m)
     d.BLIND_START_M = ir.BLIND_START
     go = pg.Go(c, st, a)
     c.put("run", name=plan(a)[0])
+    if a.kind == "home":
+        await back_more(c, go, a.back_m)
+        raise d.Again(f"{a.back_m:.2f} m 물러남 — 여기서 길을 다시 찾습니다")
     say(f"{plan(a)[0]}. 팔레트 밑과 차 뒤 {BACK_M + REAR_M:.1f} m 를 비워 두세요. 카메라도 라이다도 낮은 물건을 못 봅니다")
 
     def moved():
@@ -357,22 +432,31 @@ async def run(c, st, a):
 
 def parsed(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("kind", choices=("put", "down", "out"))
+    ap.add_argument("kind", choices=("put", "down", "out", "home"))
     ap.add_argument("--at", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="put: the face's middle on the map (m), the forks' way (deg)")
+    ap.add_argument("--pallet", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="home: where the pallet was put down, as put's --at, "
+                    "gone round where the way out's own record does not say")
     ap.add_argument("--until", choices=("there", "down", "out"), default="out")
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks are now, from the floor")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
+    ap.add_argument("--counted", action="store_true", help="somebody has been counted down to already: not again")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--repo", default=str(pl.REPO))
     ap.add_argument("--looks", type=Path, default=pl.LOOKS)
     ap.add_argument("--runs-dir", default=os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
     ap.add_argument("--log-dir", default=str(Path.home() / "hwday_logs"))
     a = ap.parse_args(argv)
-    if (a.kind == "put") != (a.at is not None) or a.at and not all(map(math.isfinite, a.at)):
-        ap.error("put takes --at X Y YAW, down and out none")
-    if a.kind == "put" and a.rearm:
-        ap.error("put never clears a STOP: clear it on the console first")
+    if (a.kind in ("put", "home")) != (a.at is not None) or not all(map(math.isfinite, [*(a.at or ()), *(a.pallet or ())])):
+        ap.error("put and home take --at X Y YAW, down and out none")
+    if a.pallet and a.kind != "home":
+        ap.error("--pallet goes with home")
+    if a.kind == "home":
+        if a.until != "out":
+            ap.error("home has no --until")
+        a.until = "home"
+    if a.kind in ("put", "home") and a.rearm:
+        ap.error("put and home never clear a STOP: clear it on the console first")
     if a.until == "there" and a.kind != "put" or a.until == "down" and a.kind == "out":
         ap.error(f"{a.kind} does not end at {a.until}")
     if not 2.0 <= a.lift_cm <= 22.0:
@@ -382,7 +466,9 @@ def parsed(argv=None):
 
 def main():
     a = parsed()
-    d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "put" else ready, pg.Q_MAX_DEG
+    d.plan, d.run, d.before, s.MAX_DEG = plan, run, {"put": goto, "home": go_home}.get(a.kind, ready), pg.Q_MAX_DEG
+    if a.counted:
+        s.countdown = pg.warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
     a.looks.mkdir(parents=True, exist_ok=True)

@@ -10,7 +10,9 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools" / "hwday"))
 import pallet_round as pr  # noqa: E402
 
-START = ["start", "--pallet", "5.4", "0.3", "20", "--drop", "2", "-1", "-90"]
+counted = []  # of each stage's call: told that somebody has been warned already
+START = ["start", "--pallet", "5.4", "0.3", "20", "--drop", "2", "-1", "-90", "--no-home"]
+WITH_HOME = START[:-1]
 
 
 @pytest.fixture
@@ -18,9 +20,13 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(pr.time, "sleep", lambda s: None)
     monkeypatch.setattr(pr, "console_there", lambda port: True)
     did, codes = [], []
+    counted.clear()
 
     def run(cmd):
-        did.append([x for x in cmd if not x.startswith(("--port", "--repo", "--looks", "--runs-dir", "--log-dir"))])
+        if cmd[1] == "go" and not (tmp_path / "home.json").exists():  # pallet_go.py's, before it moves
+            (tmp_path / "home.json").write_text(json.dumps({"pose": [0.5, -0.25, 0.1]}))
+        did.append([x for x in cmd if not x.startswith(("--port", "--repo", "--looks", "--runs-dir", "--log-dir", "--counted"))])
+        counted.append("--counted" in cmd)
         return codes.pop(0) if codes else 0
 
     def call(*argv):
@@ -42,6 +48,62 @@ def test_the_whole_round_in_one_go(rig):
     assert call("next") == 0 and did == []
 
 
+def test_a_round_without_a_pause_counts_down_once_before_its_first_stage(rig, capsys):
+    """2026-12-23: 3-2-1 before each of the five stages took 15 s of a round."""
+    call, did, codes, _ = rig
+    codes[:] = [0, 3, 0, 1]
+    assert call(*START) == 1 and counted == [True] * 4
+    assert capsys.readouterr().out.count("3 ...") == 1
+    counted.clear()
+    assert call("next") == 0 and capsys.readouterr().out.count("3 ...") == 1 and all(counted)  # somebody went to look in between
+    counted.clear()
+    assert call(*START, "--pause") == 0 and counted == [False] and "3 ..." not in capsys.readouterr().out  # its stage counts itself
+
+
+def test_the_count_is_over_before_the_first_stage_runs(rig, monkeypatch):
+    _, did, _, at = rig
+    order = []
+    monkeypatch.setattr(pr, "count", lambda: order.append("count"))
+    pr.main([*START, "--looks", str(at)], lambda cmd: order.append(cmd[1]) or 0)
+    assert order == ["count", "go", "align", "lift", "put", "down"]
+
+
+def test_ctrl_c_in_the_count_drives_nothing(rig, monkeypatch):
+    call, did, _, _ = rig
+
+    def cut(s):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pr.time, "sleep", cut)
+    assert call(*START) == 130 and did == []
+
+
+def test_it_ends_where_it_began_or_where_it_is_told(rig):
+    call, did, _, at = rig
+    (at / "home.json").write_text(json.dumps({"pose": [9.0, 9.0, 0.0]}))  # another round's
+    assert call(*WITH_HOME) == 0
+    assert short(did)[-1] == "pallet_put.py home --at 0.500 -0.250 5.730 --pallet 2.000 -1.000 -90.000"
+    assert call(*WITH_HOME, "--home", "-3", "1", "180") == 0 and "--at -3.000 1.000 180.000" in short(did)[-1]
+    assert call(*START) == 0 and short(did)[-1] == "pallet_put.py down --lift-cm 10"
+    assert call("next", "--home", "1", "2", "3") == 0 and short(did) == ["pallet_put.py home --at 1.000 2.000 3.000 --pallet 2.000 -1.000 -90.000"]
+
+
+def test_a_way_home_begun_again_goes_on_from_where_it_backed_to(rig):
+    call, did, codes, _ = rig
+    codes[:] = [0, 0, 0, 0, 0, 3, 3]
+    assert call(*WITH_HOME) == 0 and [x.split()[1] for x in short(did)][-3:] == ["home"] * 3
+
+
+def test_no_place_to_go_back_to_is_said(rig, capsys):
+    call, did, codes, at = rig
+    codes[:] = [0, 0, 0, 0, 0, 1]
+    call(*WITH_HOME)
+    (at / "home.json").unlink()
+    r = json.loads((at / "round.json").read_text())
+    (at / "round.json").write_text(json.dumps({**r, "home": None}))
+    assert call("next", "--from", "home") == 1 and did == [] and "--home X Y YAW" in capsys.readouterr().out
+
+
 def test_the_scripts_take_the_arguments_they_are_given():
     from tools.hwday import pallet_put
 
@@ -50,6 +112,7 @@ def test_the_scripts_take_the_arguments_they_are_given():
         pallet_put.parsed(pr.command(stage, r, {})[1:])
     pallet_put.parsed(pr.command("down", r, {"down": True})[1:])
     assert pallet_put.parsed(pr.command("down", r, {"height_m": 0.031})[1:]).lift_cm == pytest.approx(3.1)
+    assert pallet_put.parsed(pr.command("home", {**r, "home": [-5.0, -0.5, 180.0]}, {})[1:]).at == [-5.0, -0.5, 180.0]
 
 
 def test_paused_it_ends_after_every_stage_and_goes_on_with_the_next(rig):

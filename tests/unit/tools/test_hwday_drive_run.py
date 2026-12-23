@@ -436,6 +436,25 @@ def test_a_standing_steering_that_stops_short_is_pushed_there_and_kept_where_it_
     assert abs(past - 6.9) <= 0.7 and abs(held - 0.9) <= 0.7 and cmds[-1] == pytest.approx(cmd, abs=1e-6)
 
 
+@pytest.mark.parametrize("quick", [False, True])
+def test_a_standing_turn_ends_as_soon_as_the_motor_is_there(run, monkeypatch, quick):
+    """The pallet tools' (``pallet_go.Leg``): 14 turns a round waited 1.5 s each at the angle, and asked for 7 deg/s at most."""
+    c, drive = run
+    if quick:
+        drive.turn_deg_s, drive.there_s, drive.kept_s = 30.0, 0.2, 0.3
+    at = {"q": 0.0}
+    monkeypatch.setattr(c, "q", lambda: math.radians(at["q"]))
+
+    async def teleop(ratio, *, live, lift=0, speed=0.0):
+        at["q"] += max(-3.0, min(3.0, ratio * 23.0 - at["q"]))  # 60 deg/s
+
+    monkeypatch.setattr(c, "teleop", teleop)
+    t0 = time.monotonic()
+    asyncio.run(drive.aimed(14.0))
+    took = time.monotonic() - t0
+    assert took < 1.4 if quick else took > 3.0
+
+
 @pytest.mark.parametrize("number,rolls", [(0, False), (2, True)])
 def test_stand_always_comes_from_the_left_and_rolls_half_a_metre(run, monkeypatch, number, rolls):
     c, drive = run

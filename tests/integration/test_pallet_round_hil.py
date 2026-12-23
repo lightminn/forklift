@@ -30,6 +30,7 @@ from test_goto_drive_hil import (  # noqa: F401
     run,
 )
 from test_pallet_go_map_hil import (
+    BACK_M,
     ROOM,
     Eye,
     before,
@@ -45,7 +46,7 @@ from test_pallet_put_hil import DOWN, HELD_A, UP, on_the_hub
 
 BEND = 0.0203  # 1/m: 9.3 deg in 8 m
 JUMP = 3.3  # deg: the motor's angle in 0.15 s while it drove (record speed_inv of 2026-12-22, MCU 6843.05 s: -15.9 to -19.2)
-DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
+DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0), "demo": (7.25, -0.80, 20.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
 LIFT = ("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
 # the goal before the pallet (rear axle: m, m, deg), the mark off it (m beyond, m left, deg), the turn the wheels do not tell,
 # the drive wheels' friction, the drop place
@@ -82,7 +83,7 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None, eye=()):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None, eye=(), zone=hil.ZONE):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``wait``: a
     file by the looks each call after the first waits for, 60 s at most; ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
@@ -96,6 +97,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
         threading.Thread(target=cam.loop, daemon=True).start()
         asyncio.run(rolled_a_little(port))
+        kept["began"] = truth.now()
         where = ["--port", str(port), "--repo", str(REPO), "--looks", str(looks), "--runs-dir", str(base / "a" / "runs"), "--log-dir",
                  str(base / "logs")]
         first = ["--pallet", str(mark[0]), str(mark[1]), str(math.degrees(mark[2])), "--drop", *map(str, drop)]
@@ -127,9 +129,10 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(hil, "BLOCKS", cleared(face, mark, goes, room=room))
+        mp.setattr(hil, "ZONE", zone)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0, zone=zone,
                          lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
         finally:
             if "cam" in kept:
@@ -140,7 +143,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     hit, last = struck(a["truth_path"], cam.faces, cam.shape), cam.faces[-1][1]
     put = None if len(cam.faces) < 3 else seen_from(goes, last)
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
-    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "room_loaded": room_loaded,
+    home = seen_from(kept["began"], a["truth"])
+    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
                 "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x]}
     rt_evidence._line({"pallet_round": a["page"]["code"]}, evidence)
     print(a["page"]["out"])
@@ -159,9 +163,9 @@ def stages(k):
 
 def judge(a, cam, ev):
     assert ev["touched"] is None and a["page"]["code"] == 0, ev
-    assert ev["done"][-1] in ("down", "out") and ev["tips_away_m"] > 0.35, ev
-    x, y, w = ev["put_off"]
-    assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
+    assert ev["done"][-1] == "home", ev
+    for x, y, w in (ev["put_off"], ev["home_off"]):  # the pallet where it was to go, the truck where it began
+        assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
 
@@ -169,6 +173,40 @@ def judge(a, cam, ev):
 @pytest.mark.parametrize("name", ROUNDS)
 def test_round(run, tmp_path, name):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
+
+
+# the demonstration's places (2026-12-23, from the rear axle where the round begins): the face at (4.19, -1.50, -25 deg), down at
+# (7.25, -0.80, 20 deg) and back to (0, 0, 0), in a hall 12 m long ahead with a wall 2.95 m to the right; the mark off the pallet
+DEMO_FACE = (4.19, -1.50, math.radians(-25.0))
+DEMO_WALLS = [(-6.0, 12.0, 5.0, 5.4), (-6.0, 12.0, -3.35, -2.95), (11.6, 12.0, -2.95, 5.0), (-6.4, -6.0, -2.95, 5.0)]
+DEMO_BLOCKS = [(2.5, 3.5, 3.5, 4.5), (-2.5, -1.9, 2.5, 3.3), (-6.0, -5.2, 0.8, 2.8), (9.0, 9.6, 3.6, 4.4)]
+DEMO = {"a": ((0.0, 0.0, 0.0), BEND, None, 71), "b": ((0.03, 0.03, 3.0), -BEND, None, 72), "stall": ((0.0, 0.03, -2.0), BEND, STALL, 73),
+        "off+": ((0.05, 0.14, 10.0), BEND, None, 74), "off-": ((-0.05, -0.14, -10.0), -BEND, None, 75)}  # put down 15 cm and 10 deg off its place
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", DEMO)
+def test_the_demonstrations_round(run, tmp_path, name, monkeypatch):  # noqa: F811
+    by, bend, load, seed = DEMO[name]
+    monkeypatch.setattr(hil.bscan_t, "WALLS", DEMO_WALLS)
+    x, y, w = on(off(DEMO_FACE, *(-v for v in by)), (-BACK_M, 0.0, 0.0))  # the pallet is off, the mark where it was to stand
+    judge(*round_(run, tmp_path, ((x, y, math.degrees(w)), by, bend, load, "demo"), seed=seed, zone=[-5.9, 11.5, -2.9, 4.9], room=DEMO_BLOCKS))
+
+
+# the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had. The
+# face's middle is 0.24 m beside the lens's axis at 0.8 m, 0.22 on the truck; at 0.48 (until 2026-12-23) no camera has it in the picture
+HERE = {"near-20": ((-0.51, 0.60, -20.0), (0.0, 0.0, 15.0), BEND, None, "beside"), "far-0": ((0.05, 0.08, 4.0), (0.1, 0.1, 0.0), -BEND, None, "beside")}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", HERE)
+def test_a_pallet_it_stands_before_already_is_not_driven_to(run, tmp_path, name):  # noqa: F811
+    """2026-12-23: turned by 23 deg, 0.4 m before the tips, no way over the map to 1.5 m before it."""
+    a, cam, ev = round_(run, tmp_path, HERE[name], seed=61)
+    out = a["page"]["out"]
+    assert "지도로 가지 않고 바로 맞춥니다" in out and out.count("3 ...") == 1, out[:3000]
+    assert out.split("=== carry")[0].count("이동: driving") == 0, out[:3000]
+    judge(a, cam, ev)
 
 
 # what is to be driven first on the truck, from other places and with other noise: (round, its goal moved by m, m, deg, seed).
@@ -215,9 +253,9 @@ def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
 
 @pytest.mark.slow
 def test_a_round_a_stage_at_a_time(run, tmp_path):  # noqa: F811
-    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], calls=(("start", "--pause"), *[("next",)] * 7), seed=3)
+    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], calls=(("start", "--pause"), *[("next",)] * 8), seed=3)
     judge(a, cam, ev)
-    assert ev["done"] == ["goto", "far", "near", "in", "lift", "carry", "down", "out"], ev
+    assert ev["done"] == ["goto", "far", "near", "in", "lift", "carry", "down", "out", "home"], ev
 
 
 @pytest.mark.slow

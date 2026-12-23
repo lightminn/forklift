@@ -16,6 +16,7 @@ the registered spec and the chassis model. A manual tool for supervised hardware
 LOOKS is ~/hwday_looks unless --out says. The console must not hold the camera (run it with the camera off, or stop it).
 Exit 0: "들어가도 됩니다"; 1: not."""
 import argparse
+import dataclasses
 import json
 import math
 import os
@@ -67,6 +68,7 @@ def setup(repo=REPO) -> dict:
     from forklift_core.live import real_recognition_feed as feed
     from forklift_core.live import real_run
     from forklift_core.perception import bundled_recognition as br
+    from forklift_core.perception import geometric_proposals as gp
     from forklift_core.plant.real_vehicle import chassis_model_path
     from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
 
@@ -77,7 +79,12 @@ def setup(repo=REPO) -> dict:
     axle_to_tip, rear_x, _ = real_run.chassis_reference(urdf)
     fit, blades = feed.nominal_fork_fit(spec)
     deck = float(spec.deck_depth_m)
-    return {"spec": spec, "cfg": br.load_recognition_config(repo / "config/real/recognition_bundled.yaml"),
+    cfg = br.load_recognition_config(repo / "config/real/recognition_bundled.yaml")
+    # the evidence on the rays that can count alone: the same answer, half a frame's time (2026-12-23)
+    cfg["params"] = dataclasses.replace(cfg["params"], evidence_ray_subset=True)
+    # what has no point within the farthest a pallet is read at, near the floor, is not fitted: the walls behind took a third
+    crop = gp.ProposalCrop(range_max_m=FAR_LENS_M + 0.4, z_max_m=0.25, z_max_per_m=0.05)
+    return {"spec": spec, "cfg": cfg, "crop": crop,
             "mount": np.asarray(mount.transform, float), "axle_to_tip": float(axle_to_tip), "rear_x": float(rear_x),
             "tip_x": float(axle_to_tip) - float(rear_x), "lens_x": float(np.asarray(mount.transform)[0, 3]),
             "fit": fit, "blades": tuple(tuple(b) for b in (blades or ft.NOMINAL_REAL_FORK["blades"])),
@@ -110,19 +117,22 @@ def one(task):
     m = s["mount"]
     scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
                        RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+    shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
+
     def faces_at(stage, wide=False):
-        got = bd.read_frame(scene, s["spec"], stage=stage, params=s["cfg"]["params"], b_openings_through=True)
+        got = bd.read_frame(scene, s["spec"], stage=stage, params=s["cfg"]["params"], b_openings_through=True, crop=s["crop"],
+                            shared=shared)
         return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in got.entries
                      if (not e.evidence_only or wide and WIDE in e.reasons) and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     read, faces = faces_at("C")
-    on_floor, fl = floor_refit.refit(scene)
+    on_floor, fl = shared["scene"] if s["cfg"]["params"].floor_refit else floor_refit.refit(scene)
     rot, t = np.asarray(on_floor.base_from_optical.rotation, float), np.asarray(on_floor.base_from_optical.translation_m)
     n = rot[2]  # base_link's up in the camera's axes
     kind = [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in read.entries
             if e.evidence_only and not e.blocked and set(e.reasons) == KIND and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     # C reads from 0.5-0.7 m, B up to 1.5 m: not asked where C places it, the legs' depth alone in doubt (half a look's time)
     more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far and far[0] else {}
-    return {"faces": faces, "kind": kind, **more, "low": (bw.low_points(on_floor) * 1000).round().astype(int).tolist(),
+    return {"faces": faces, "kind": kind, **more, "low": ((bw.low_points(on_floor) if read.low is None else read.low) * 1000).round().astype(int).tolist(),
             "floor_found": bool(fl.found), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
             "valid": float((z16 > 0).mean())}
