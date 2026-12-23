@@ -1,7 +1,8 @@
 """The real truck's autonomy executor parts (docs/design/2026-11-19-real-assembly.md, 4b): the AUTO permit state the
 final DRIVE and the watches read. No device is opened here; the 50 Hz loop that drives it is 4c.
 
-States (design 7): OFF -> ARMING -> READY -> DRIVING, the S10 control stop STOP_PENDING -> DISARMING, and LATCHED.
+States (design 7): OFF -> ARMING -> READY -> DRIVING, the S10 control stop STOP_PENDING -> DISARMING, and LATCHED; REARMING
+once the board let go by itself for want of commands (user 2026-12-24): the mission stands and ARMING follows by itself.
 The AUTO request is one new mission submit; the MCU ARM is asked once, after the core adopted the plan. Every latch
 runs the same order: unsent candidates dropped, DISARM queued and a transmit tried, the arbiter STOPPED, then the
 mission collected -- a collection failure cannot undo the first three. A latch is left only where the arbiter really
@@ -15,8 +16,8 @@ from dataclasses import dataclass, field
 
 from forklift_core.mcu_link.messages import FaultFlag, Mode, RejectReason, StateFlag
 
-OFF, ARMING, READY, DRIVING, STOP_PENDING, DISARMING, LATCHED = (
-    "OFF", "ARMING", "READY", "DRIVING", "STOP_PENDING", "DISARMING", "LATCHED")
+OFF, ARMING, READY, DRIVING, STOP_PENDING, DISARMING, LATCHED, REARMING = (
+    "OFF", "ARMING", "READY", "DRIVING", "STOP_PENDING", "DISARMING", "LATCHED", "REARMING")
 STOP_ACK_S = 0.100  # the control stop's frame confirmed by a STATE naming its seq within this (design 7, provisional)
 STOP_QUEUE_S = 0.040  # and written within this of its queueing (4c design 4 4: the queue dwell)
 DISARM_RETRY_S = 0.100  # an unanswered DISARM asked again (4c design 4 7)
@@ -65,6 +66,8 @@ class AutoPermit:
         self.disarm_unconfirmed = False  # past DISARM_DEADLINE_S with no answer: no rearm, no recovery done
         self.last_latch_ns: int | None = None  # #23 C3: the newest latch's first call (every latch cause passes here)
         self._arm_written = False  # the asked ARM went out whole (``written``)
+        self.may_rearm = None  # () -> the running mission may stand and arm anew after an authority lost by itself
+        self._rearm_to: str | None = None  # the state the authority was lost in; kept until the new ARM is answered
         self.session_started = False
         import random
 
@@ -86,7 +89,7 @@ class AutoPermit:
         until a DISARMED is seen -- with no STATE at all (a lost link) too: unknown is not disarmed."""
         if self.state in (ARMING, READY, DRIVING, STOP_PENDING, DISARMING):
             return True
-        if self.state != LATCHED:
+        if self.state not in (LATCHED, REARMING):
             return False
         if self._disarm_written_ns is None and self._disarm_asked_ns is not None:
             return True  # the latch's DISARM not written yet
@@ -162,6 +165,33 @@ class AutoPermit:
         if self.state == OFF:
             self._collected = False
 
+    @property
+    def rearming(self) -> bool:
+        """The board let go by itself and the mission waits for the new ARM, or for its answer."""
+        return self._rearm_to is not None
+
+    def let_go(self, now_ns: int, reason: str) -> None:
+        """The board stopped for want of commands, or is about to: the same DISARM as a latch's, but the arbiter and the
+        mission stay (user 2026-12-24)."""
+        self._rearm_to = self._rearm_to or self.state
+        self.state, self._stop = REARMING, None
+        self._stop_decided(reason)
+        self._note(now_ns, "let_go", reason)
+        self.port.new_control_generation()
+        self._host_disarm(now_ns)
+        self._asked_disarm(now_ns, reason)
+        self._try(self._transmit)
+
+    def rearm(self, now_ns: int) -> str | None:
+        """The new ARM asked, or why the host does not take it now."""
+        self.port.new_control_generation()
+        blocked = self.host.request_arm(now_ns)
+        if blocked is not None:
+            return str(getattr(blocked, "reason", blocked))
+        self.state, self._arm_written = ARMING, False
+        self._note(now_ns, "rearm_asked")
+        return None
+
     def withdraw_arm(self, now_ns: int, reason: str) -> bool:
         """The asked ARM is taken back before any of its bytes went out (plan 2026-12-17-start-retry): the caller
         dropped the host's exchange, the MCU never heard of it, so nothing is to be disarmed and the permit is off. The
@@ -182,7 +212,7 @@ class AutoPermit:
     def mission_ended(self, now_ns: int, reason: str) -> None:
         """Any mission end other than S10's control stop (cancel, pause -- S10-A stops there --, failure, the first
         frame's wait running out) leaves the MCU authority through the common latch (design 13)."""
-        if self.state in (ARMING, READY, DRIVING):
+        if self.state in (ARMING, READY, DRIVING, REARMING):
             self.latch(now_ns, f"mission_end:{reason}")
         else:
             self._collected = True  # ended without an AUTO authority: nothing left to collect here
@@ -214,13 +244,13 @@ class AutoPermit:
                 self._note(now_ns, "session_ready")
         if self.state == ARMING:
             if host.ready:
-                self.state = READY
+                self.state, self._rearm_to = self._rearm_to or READY, None
                 self._note(now_ns, "ready")
             elif not host.arming and not host.authorized:
-                self.latch(now_ns, "arm_failed")
+                self._lost(now_ns, "arm_failed", self.rearming)
         elif self.state in (READY, DRIVING):
             if not host.authorized:
-                self.latch(now_ns, "authorization_revoked")
+                self._lost(now_ns, "authorization_revoked", True)
         elif self.state == STOP_PENDING:
             self._stop_pending(now_ns, s, rx)
         elif self.state == DISARMING:
@@ -228,6 +258,12 @@ class AutoPermit:
                 self.state = LATCHED
                 self._note(now_ns, "disarmed")
         self._disarm_retry(now_ns)
+
+    def _lost(self, now_ns: int, reason: str, may: bool) -> None:
+        if may and self.may_rearm is not None and self.may_rearm():
+            self.let_go(now_ns, reason)
+        else:
+            self.latch(now_ns, reason)
 
     def on_state(self, state, rx_ns: int) -> None:
         """Every STATE the host accepted, in order (a batch read at once included): while S10's stop is pending, a
@@ -292,7 +328,7 @@ class AutoPermit:
         """A DISARM for the delay bound's anchors (real safety wiring design 1.1): only with the session started, off or
         latched, no DISARM episode awaited, and not during S10's stop confirmation; one per ANCHOR_DISARM_S. Not an
         episode: no retry, no deadline (an answered or unanswered one changes no state). True when one was asked."""
-        if not self.session_started or self.state not in (OFF, LATCHED) or self._disarm_first_ns is not None:
+        if not self.session_started or self.state not in (OFF, LATCHED, REARMING) or self._disarm_first_ns is not None:
             return False
         last = getattr(self, "_anchor_ns", None)
         if last is not None and now_ns - last < int(self.ANCHOR_DISARM_S * 1e9):
@@ -333,7 +369,8 @@ class AutoPermit:
             self._host_disarm(now_ns)
             self._asked_disarm(now_ns)
             self._note(now_ns, "disarm_retry")
-        if not self.disarm_unconfirmed and now_ns - first >= int(DISARM_DEADLINE_S * 1e9):
+        # (REARMING: the mission's stand has its own end)
+        if not self.disarm_unconfirmed and self.state != REARMING and now_ns - first >= int(DISARM_DEADLINE_S * 1e9):
             self.disarm_unconfirmed = True
             self._note(now_ns, "disarm_unconfirmed")
             self._try(self._arbiter_stop, "disarm_unconfirmed")
@@ -378,7 +415,7 @@ class AutoPermit:
             self.last_latch_ns = int(now_ns)
             self._stop_decided(reason)
         self.state = LATCHED
-        self._stop = None
+        self._stop = self._rearm_to = None
         self._note(now_ns, "latched", reason, first=first)
         errors = [self._try(self.port.new_control_generation),
                   self._try(self._host_disarm, now_ns, reason in OPERATOR_DISARMS)]
@@ -461,7 +498,7 @@ class AutoPermit:
         """The real conditions a rearm passes before its ACK (design 7; the arbiter's ``rearm_refusal``): a fresh
         DISARMED with no faults, every earlier command settled (unknown refuses), and a stop seen on this boot since
         they settled."""
-        if self.state not in (LATCHED, OFF):
+        if self.state not in (LATCHED, OFF, REARMING):
             return f"permit_{self.state.lower()}"
         if self.disarm_unconfirmed or self._disarm_first_ns is not None:
             return "disarm_unconfirmed"  # until a DISARMED names the newest DISARM (4c design 4 7)
@@ -847,4 +884,4 @@ def latches(reason: str | None) -> bool:
 
 
 __all__ = ["S10A_STAGES", "ARMING", "AutoPermit", "Evidence", "MeasurementView", "SlamView", "SnapshotView", "latches", "FEATURES_OFF", "FULL_TRANSPORT_REFUSAL", "REAL_DT", "REQUIRED_ON", "S10AConfig", "auto_ready_refusal",
-           "load_s10a", "real_option_refusal", "real_options", "s10a_refusal", "DISARMING", "DRIVING", "LATCHED", "OFF", "READY", "STOP_ACK_S", "STOP_PENDING"]
+           "load_s10a", "real_option_refusal", "real_options", "s10a_refusal", "DISARMING", "DRIVING", "LATCHED", "OFF", "READY", "REARMING", "STOP_ACK_S", "STOP_PENDING"]

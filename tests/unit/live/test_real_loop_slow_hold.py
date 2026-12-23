@@ -197,7 +197,7 @@ def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
     r.step_ns = 70 * MS
     if how != "start":
         r.step_ns = 80 * MS
-        (setattr(r, "tick_cost_ns", 65 * MS))
+        r.tick_cost_ns = 65 * MS
     began = r.now
     run_until(r, lambda rec: r.core.commands.status != "running", 200)
     assert 1.0e9 < r.now - began < 10.4e9 and rows(r)[-1]["why"] in ("loop_slow", "layer_latency_exceeded", "send:layer:missing")
@@ -215,23 +215,24 @@ def test_late_ticks_apart_from_each_other_are_counted():
     assert r.core.commands.status != "running" and r.loop.records[-1].reason == "computer_too_slow"
 
 
-def test_a_late_tick_with_the_link_gone_quiet_ends_it():
-    """No STATE came while it was late: the authorization is gone, the truck does not wait for the computer."""
+def test_a_late_tick_with_the_link_gone_quiet_lets_go_and_stands():
+    """No STATE came while it was late: the authorization is gone, the mission stands for a new one (test_real_loop_rearm)."""
     r = at("transport")
+    sent = len(r.transport.sent)
     r.transport.silent = True
     late_work(r)
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and not rows(r)
     r.tick(3)
-    assert r.core.commands.status != "running"
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running" and rows(r)[-1]["event"] == "start"
+    assert all(still(m) for m in drives(r, sent)[1:])
 
 
 @pytest.mark.parametrize("ms", [110, 170])
-def test_a_start_past_what_a_drive_lives_on_the_board_ends_it(ms):
-    """About 90 ms after the last DRIVE the board has let go by itself (its command ran out): nothing left to go on with."""
+def test_a_start_past_what_a_drive_lives_on_the_board_stands_for_a_new_arm(ms):
+    """About 90 ms after the last DRIVE the board has let go by itself (its command ran out)."""
     r = at("transport")
     late_start(r, ms)
     r.tick(3)
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED, ra.OFF) and r.core.commands.status != "running"
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running"
 
 
 def test_late_ticks_before_the_arm_do_not_count_after_it():
@@ -270,6 +271,7 @@ def test_a_permit_lost_in_the_hold_leaves_nothing_of_it_to_the_next_mission(monk
     start = rows(r)[-1]["time"]
     with monkeypatch.context() as m:
         m.setattr(type(r.loop.permit.host), "authorized", property(lambda self: False))
+        m.setattr(r.loop, "_may_rearm", lambda now: False)  # for good, not for a new ARM
         r.tick()
     assert r.core.commands.status != "running" and r.permit.reason == "authorization_revoked"
     assert r.loop._slow_hold is None and r.loop._lift_back is None  # noqa: SLF001
@@ -331,6 +333,7 @@ def test_a_permit_lost_in_the_operators_wait_leaves_nothing_of_it_to_the_next_mi
     start = r.loop._operator_row["time"]  # noqa: SLF001
     with monkeypatch.context() as m:
         m.setattr(type(r.loop.permit.host), "authorized", property(lambda self: False))
+        m.setattr(r.loop, "_may_rearm", lambda now: False)  # for good, not for a new ARM
         r.tick()
     assert r.core.commands.status != "running" and r.permit.reason == "authorization_revoked"
     assert r.loop._operator_row is None and r.loop._lift_back is None  # noqa: SLF001
