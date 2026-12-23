@@ -876,7 +876,7 @@ class Recognition:
         grown by ``stop_reach_m`` too, the transmit sweep's stopping reach, so the area the operator confirms is the
         one the sweep checks (Codex 10b-2 impl round 3 P2). The stand moves back along its heading until the fork
         clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound), what the search with its
-        own ``clearance_m`` takes (``stand_need``) and the stop error plus ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
+        own ``clearance_m`` takes (``stand_back``) and the stop error plus ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
         from forklift_core.planning import b_approach as ba
         from forklift_core.planning.geometry import Pose2D
 
@@ -923,15 +923,8 @@ class Recognition:
         stand = Pose2D(px - stand_off * math.cos(pyaw), py - stand_off * math.sin(pyaw), pyaw)
         warnings = [] if s.b_bounds.get("slam_pose_error_qualified") else ["slam_bound_unqualified"]
         need = max(float(s.b_bounds["stop_error_m"]) + float(fork_margin_m), float(hull_reach_m) + 0.005)
-        if hull_reach_m > clearance_m:  # (the search's outline is grown for it)
-            need = max(need, ba.stand_need(hull_reach_m, clearance_m, pyaw - hull.yaw_rad) + 0.001)
-        back = 0.0
-        for _ in range(8):  # the clearance grows about one for one along the heading; a few steps settle it
-            short = need - ba.fork_clearance(stand, geometry.unloaded_footprint, hull)
-            if short <= 0.0:
-                break
-            back += short
-            stand = Pose2D(stand.x_m - short * math.cos(pyaw), stand.y_m - short * math.sin(pyaw), pyaw)
+        stand, back = ba.stand_back(stand, geometry.unloaded_footprint, hull, need_m=need,
+                                    reach_m=float(hull_reach_m), clearance_m=float(clearance_m))
         if back > 0.0:
             warnings.append("b_stand_moved_back")
         start = Pose2D(*start_rear)
