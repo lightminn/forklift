@@ -31,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STAGES = ("goto", "far", "near", "in", "lift", "carry", "down", "out")
 LOOKED_AT = ("far", "near")  # stages of their own only with --pause
-AGAIN, AGAIN_CODE = 2, 3  # drive_run.Again
+AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
 SAID = {"goto": "팔레트 앞까지 이동", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
         "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기"}
 LOWER = "바닥까지 내리기(빼기는 다음 단계)"  # down with --pause

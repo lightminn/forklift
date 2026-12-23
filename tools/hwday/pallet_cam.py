@@ -152,7 +152,7 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool):
             head = [f"맞춤 보정: 앞뒤 {move[0]*1000:+.0f} mm, 좌우 {move[1]*1000:+.0f} mm, 각 {math.degrees(move[2]):+.2f}°"]
             put(kept, json.dumps({"move": move, "taped": asked["teach"], "at": time.time()}))
         move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
-        g = pl.judge(rows, move, a.setup)
+        g = pl.judge(rows, move, a.setup, kind=True)
         if asked.get("far"):  # pallet_go.py's looks: the rough place too
             g["rough"] = pl.rough(rows, move, a.setup, asked.get("expect"))
         good = [r for r in rows if "rot" in r]

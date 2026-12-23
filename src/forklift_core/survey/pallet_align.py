@@ -23,8 +23,8 @@ STAND_MAX_TIP_M = 0.43  # the way in starts no farther than this: from the rough
 NEAR_TIP_M = 0.13  # and stands once more here to look (nearer, the camera loses the floor)
 SHORT_M = 0.055  # the forks this much short of their way in are in: 22 of 27.5 cm, the pallet's middle is at 15
 NEAR_BAND_M = 0.05  # within this past NEAR_TIP_M it is that stand
-GAP_GO_M, GAP_NEAR_M = 0.015, 0.020  # m beside the blades a straight way in leaves: to start from the stand; to go on in
-GAP_WATCH_M = 0.015  # on the way in: under this 5 cm on, it is left
+GAP_GO_M, GAP_NEAR_M = 0.010, 0.012  # m beside the blades a straight way in leaves: to start from the stand; to go on in
+GAP_WATCH_M = 0.008  # on the way in: under this 5 cm on, it is left
 BACK_WORSE_M = 0.020  # backing out: this much less room than the way in had, and it stands for a person. The counts alone
 # lose up to 14 mm there as the wheels take up their play (12-21, 12-22 records); 5 mm stood for that half the time
 BACK_LEAST_M = 0.003  # ... and under this much in any case: the stop's own way is already looked ahead at
@@ -32,7 +32,7 @@ BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet 
 # way the stop itself needs; the counts' longest steps (25 mm) come on top and are left to the person (plan D5)
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
-ROUNDS = 5  # drives to the stand at most, and ways in left
+ROUNDS = 8  # drives to the stand at most, and ways in left
 V_MPS, ACCEL_MPS2 = 0.10, 0.30  # every leg's speed (insert_run.py's)
 STEER_STOP_RAD, STEER_DRIVE_RAD = math.radians(6.0), math.radians(3.0)  # goto_drive.SteerSettle's two
 STOOD_S, STILL_MPS = 1.0, 0.012  # the tracker asked nothing for this long: the leg is over; standing

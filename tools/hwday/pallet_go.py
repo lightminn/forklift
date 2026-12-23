@@ -34,7 +34,8 @@ from drive_run import SEND_S, End, say  # noqa: E402
 
 Q_MAX_DEG = 30.0  # the motor's most, as goto_drive.py's
 K_MOST = 0.5  # 1/m, the plan's curvature at most
-SURE_LENS_M = 0.70  # a sure read farther off than this is not gone in on
+BACK_BLIND_M, BACK_ROLL_M, CLEAR_M = 0.35, 0.10, 0.60  # going back from the face or farther before it than the last: driven so far without a count
+SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
@@ -48,6 +49,7 @@ LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
+OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
 ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
 # the truck's own front is still 5.6 cm off the face
 ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
@@ -74,6 +76,7 @@ class Leg(ir.Drive):
         self.roll_out, self.stopping = ROLL_OUT_M, False
         self.fresh()
         self.touching = 0  # pushes made at the pallet
+        self.patient = False  # the drive to line up: going back it waits longer for the wheels (blind_most)
 
     def fresh(self):
         self.begun, self.broke = False, 0.0  # the wheels have turned; m/s: the most asked until they first did
@@ -122,6 +125,15 @@ class Leg(ir.Drive):
             return pushed_out(self.go.a) <= 1
         self.touching += 1
         return self.touching <= 1
+
+    def blind_most(self, rolling):
+        """Going back in the drive to line up, clear of the pallet, the wheels get longer to break loose: at 15 deg of steering the crawl's duty took
+        2.4 to 2.6 s for it and the run ended there twice (the truck, 2026-12-23). Forward too while the tips are farther than
+        CLEAR_M off: a person holds STOP, and a round finished comes first (user, 2026-12-23)."""
+        most = super().blind_most(rolling)
+        if not self.patient or self.at_pallet() is not None or self.way > 0 and self.go.shape.nearer_tip(self.go.pose) < CLEAR_M:
+            return most
+        return max(most, BACK_ROLL_M if rolling and self.started else BACK_BLIND_M)
 
     def stands(self, why):
         at = self.at_pallet()
@@ -568,6 +580,7 @@ class Go:
         poses, dirs, ks = plan
         far = sum(math.dist(p[:2], q[:2]) for p, q in zip(poses[:-1], poses[1:], strict=True))
         leg = Leg(self, f"맞추러 가기 {far:.1f} m", far, over=0.20, steer_at=None, side=0.35 + 0.15 * far)
+        leg.patient = True
         leg.time_cap = far / d.V * 2.0 + 60.0
         go, push = pa.Follow(poses, dirs, ks, self.k, self.steer.motor_for, accel=d.ACC), SteerPush()
         self.see(c.q())
@@ -746,7 +759,9 @@ async def raise_forks(c, st, a, go):
     if deep < go.shape.insert - IN_M:
         raise End(f"포크가 {deep * 100:.1f} cm 만 들어가 있어 들지 않음")
     out = deep + max(map(abs, go.shape.blades_at)) * abs(math.sin(go.pose[2])) - go.shape.depth  # of the deeper tip
-    if out > 0.0:
+    if 0.0 < out <= OUT_M:
+        say(f"  주의: 포크 끝이 팔레트 뒤로 {out * 100:.1f} cm 나와 있음 — 그대로 듭니다")
+    if out > OUT_M:
         raise End(f"포크 끝이 팔레트 뒤로 {out * 100:.1f} cm 나와 있어 들지 않음 — 뒤에 무엇이 있는지 보세요")
     if deep < go.shape.insert - 0.03:
         say(f"  주의: 포크가 {deep * 100:.1f} cm 들어감(목표 {go.shape.insert * 100:.1f} cm) — 그대로 듭니다")

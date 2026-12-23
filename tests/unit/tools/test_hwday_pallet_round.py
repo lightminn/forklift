@@ -72,12 +72,12 @@ def test_it_goes_on_with_the_stage_it_stood_at(rig):
     assert short(did)[0] == "pallet_go.py align --go-on --until in" and "--at 3.000 0.000 0.000" in short(did)[2]
 
 
-def test_only_an_end_of_the_legs_own_is_begun_again_and_twice_at_most(rig):
+def test_only_an_end_of_the_legs_own_is_begun_again_five_times_at_most(rig):
     call, did, codes, _ = rig
     codes[:] = [0, 3, 3, 0]
     assert call(*START) == 0 and [x.split()[1] for x in short(did)] == ["go", "align", "align", "align", "lift", "put", "down"]
-    codes[:] = [3, 3, 3]
-    assert call(*START) == 3 and len(did) == 3
+    codes[:] = [3] * 6
+    assert call(*START) == 3 and len(did) == 6
     codes[:] = [130]
     assert call("next") == 130 and len(did) == 1
 
