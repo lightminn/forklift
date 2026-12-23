@@ -1,0 +1,93 @@
+"""The operating run has two of the truck computer's six cores, what it starts the other four (truck 2026-12-23)."""
+import os
+import threading
+import time
+
+import pytest
+
+from forklift_core import own_cores as oc
+
+
+@pytest.fixture
+def six(monkeypatch):
+    """This computer's own cores in place of the truck's six: the first one the run's. Given back afterwards."""
+    had = os.sched_getaffinity(0)
+    if len(had) < 2:
+        pytest.skip("one core")
+    monkeypatch.setattr(oc, "ALL", frozenset(had))
+    monkeypatch.setattr(oc, "RUN", frozenset([min(had)]))
+    monkeypatch.setattr(oc, "_whole", lambda: frozenset(had))
+    yield frozenset(had)
+    for tid in os.listdir("/proc/self/task"):
+        try:
+            os.sched_setaffinity(int(tid), had)
+        except OSError:
+            continue
+
+
+def _cores(pid):
+    return frozenset(os.sched_getaffinity(pid))
+
+
+def test_every_thread_of_the_run_goes_and_a_later_one_with_it(six):
+    out, go = {}, threading.Event()
+
+    def look(name):
+        go.wait(10)
+        out[name] = _cores(0)
+
+    before = threading.Thread(target=look, args=("before",))
+    before.start()
+    assert oc.take() == sorted(oc.RUN)
+    later = threading.Thread(target=look, args=("later",))
+    later.start()
+    go.set()
+    before.join(10), later.join(10)
+    assert out == {"before": oc.RUN, "later": oc.RUN} and _cores(0) == oc.RUN
+    with oc.elsewhere():
+        assert _cores(0) == six - oc.RUN
+    assert _cores(0) == oc.RUN
+    assert oc.others_text() == ",".join(str(c) for c in sorted(six - oc.RUN))
+
+
+def test_the_readers_the_planner_and_the_depth_check_run_on_the_other_cores(six):
+    from forklift_core.live import insert_depth_real as idr
+    from forklift_core.live import read_pool as rp
+    from forklift_core.planning.plan_worker import PlanWorker
+
+    oc.take()
+    pool, planner, depth = rp.ReadPool(workers=2, read_target="read_pool_helpers:read").start(), PlanWorker(), idr.MatchWorker()
+    try:
+        depth.start()
+        end = time.monotonic() + 60
+        while pool.state == "starting" and time.monotonic() < end:
+            time.sleep(0.05)
+        pids = [p.pid for p in pool._procs] + [planner.proc.pid] + list(depth._ex._processes)
+        assert len(pids) == 4 and {_cores(p) for p in pids} == {six - oc.RUN}
+        assert _cores(0) == oc.RUN
+    finally:
+        pool.close(), planner.close(), depth.close()
+
+
+@pytest.mark.parametrize("whole, now", [(12, range(12)), (6, range(4)), (12, range(6))])
+def test_another_computer_or_a_share_of_one_is_left_alone(monkeypatch, whole, now):
+    put = []
+    monkeypatch.setattr(oc.os, "cpu_count", lambda: whole)
+    monkeypatch.setattr(oc.os, "sched_getaffinity", lambda tid: set(now))
+    monkeypatch.setattr(oc.os, "sched_setaffinity", lambda tid, cores: put.append(cores))
+    assert oc.take() is None and oc.others_text() is None
+    with oc.elsewhere():
+        pass
+    assert put == []
+
+
+def test_the_bridges_container_has_the_other_cores_and_still_no_more_than_two_of_them():
+    from pathlib import Path
+
+    from forklift_core.live import real_slam_launch as rsl
+
+    kw = dict(cli=["docker"], name="n", label="l", image_id="i", laser="x", repo=Path("/r"), bundle=Path("/b"),
+              params=Path("/p"), sock_dir=Path("/s"), out=Path("/o"))
+    argv = rsl.create_argv(**kw, cpus="2", cpuset="0,3,4,5")
+    assert argv[argv.index("--cpuset-cpus") + 1] == "0,3,4,5" and argv[argv.index("--cpus") + 1] == "2"
+    assert "--cpus" not in rsl.create_argv(**kw, cpus=None, cpuset="7") and "--cpuset-cpus" not in rsl.create_argv(**kw, cpus="2", cpuset=None)

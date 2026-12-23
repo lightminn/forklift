@@ -625,6 +625,7 @@ def _launches(args) -> bool:
 def _slam_bridge(args, prep, held, end, record, stop, deadline) -> int | None:
     """Step 3c: ``held.slam_socket`` -- the launched bridge's (``held.slam_launch``, closed by the cleanup) or the given
     one (a warning row and screen line) -- or the exit code of a refused launch, which opens nothing."""
+    from forklift_core import own_cores
     from forklift_core.live import real_slam_launch as rsl
 
     held.slam_launch = None
@@ -635,7 +636,7 @@ def _slam_bridge(args, prep, held, end, record, stop, deadline) -> int | None:
         return None
     try:
         held.slam_launch = rsl.start(prep, out_dir=Path(args.out_dir), timeout_s=max(0.001, _remaining(deadline)),
-                                     stop=stop)
+                                     stop=stop, cpuset=own_cores.others_text())  # off the control loop's cores
     except rsl.LaunchRefused as err:
         end["reason"] = f"refused:{[err.reason]}"
         end["refused"] = [err.reason]
@@ -736,9 +737,12 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
     from console.live.server import LiveServer, MediaStore  # noqa: F401 -- imported before the device opens
 
+    from forklift_core import own_cores
     from forklift_core.live.real_loop import real_host
     from forklift_core.mcu_link.build_policy import Client
 
+    # before the preparation: it starts the plan worker, which goes to the other cores
+    record.put({"t": "own_cores", "run": own_cores.take(), "others": own_cores.others_text()})
     # step 3: the preparation (the operating paths: the site record, the registry, the bundle root)
     paths = run_paths(args)
     try:
