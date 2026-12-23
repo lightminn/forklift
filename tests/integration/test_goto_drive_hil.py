@@ -838,17 +838,19 @@ def test_a_disarm_while_it_stands_and_looks_is_armed_again_by_itself(run, tmp_pa
 
     def trouble(now_ns, core):
         a = core.arbiter
-        armed = [e["t"] for e in a.events if e["event"] == "arm"]
-        if not lost and a.armed and armed and now_ns / 1e9 - armed[-1] > 0.3:
+        if not lost and core.strict and a.armed:  # the client's own arm (the page armed before it): it looks now
             a._preempt(now_ns / 1e9, "stale_frame")
             lost.append(now_ns)
 
     a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble)
     _arrived_by_the_truth(a, tmp_path)
-    legs = a["client"]["goto"]["goals"][-1]["legs"]
-    events = [e["event"] for leg in legs for e in leg.get("events", [])]
-    print(json.dumps({"lost": len(lost), "events": events[:12], "ends": [leg.get("end") for leg in legs]}))
-    assert lost and "rearmed" in events, events
+    armed = [(round(e["t"] - lost[0] / 1e9, 2), e["event"], e.get("reason")) for e in a["r"].b.core.arbiter.events
+             if e["event"] in ("arm", "disarm", "latch_released")]
+    print(json.dumps({"armed": armed}))
+    after = [e for e in armed if e[0] >= 0.0]
+    assert [e[1] for e in after[:3]] == ["disarm", "latch_released", "arm"] and after[2][0] < 20.0, armed
+    moved = next(t for t, q in a["truth_path"] if t > lost[0] / 1e9 and math.dist(q[:2], a["truth_at"](lost[0] / 1e9)[:2]) > 0.02)
+    assert moved - lost[0] / 1e9 > after[2][0], (moved, armed)  # it was lost, and armed again, before the leg began
 
 
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
