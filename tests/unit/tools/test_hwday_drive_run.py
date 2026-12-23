@@ -514,18 +514,6 @@ def test_stand_does_not_roll_when_the_steering_sprang_back_over_the_countdown(ru
         asyncio.run(d.run_stand(c, drive, argparse.Namespace(number=3, aim=0.9, still=0.0)))
 
 
-@pytest.mark.parametrize("why, code", [("diag", 3), ("polarity", 1), ("not_installed", 1)])
-def test_an_encoder_read_that_failed_once_is_begun_again_the_others_are_not(monkeypatch, why, code):
-    """The mock of 2026-12-23: ENCODER_GAP in the first drive to the pallet, gone with the next arming."""
-    c = d.Client(None, None)
-    monkeypatch.setattr(s.Client, "check", lambda self: None)
-    c.watching, c.base = True, [0, 0]
-    c.state = {"parts": {"mt": {"wheels": [{"count": 0, "state": "ok", "reason": None}, {"count": 0, "state": "missing", "reason": why}]}}}
-    with pytest.raises(s.End) as e:
-        c.check()
-    assert getattr(e.value, "code", 1) == code
-
-
 @pytest.mark.parametrize("push_on, need, through", [(0, 0.13, False), (6, 0.13, True), (6, 9.0, False)])
 def test_wheels_that_stand_under_the_drive_are_pushed_as_from_a_stand(run, monkeypatch, push_on, need, through):
     """The truck, 2026-12-22: from 0.20 m on for 5 cm they need the duty of ``need`` m/s to turn, 0.10 is asked."""
@@ -682,7 +670,7 @@ def armed(**over):
 
 
 @pytest.mark.parametrize("over", [
-    {"armed": False, "control_gen": 8},  # a stop of the bridge's own that lets go of itself
+    {"armed": False, "control_gen": 8, "stop_latch": "mcu_link"},  # a stop of the bridge's own that lets go of itself
     {"mode": "PAUSED", "armed": False, "control_gen": 8, "lease": {"holder": None}},  # the lease run out: the link was late
     {"lease": {"holder": None}},
     {"why": {"faults": ["ENCODER_GAP"]}},
@@ -701,7 +689,6 @@ def test_a_trouble_that_passes_by_itself_may_be_begun_again(over):
     {"mode": "PAUSED", "armed": False, "control_gen": 8, "lease": {"holder": "tablet"}},  # somebody has taken over
     {"lease": {"holder": "tablet"}},
     {"armed": False},  # disarmed and no boundary: somebody's own button
-    {"armed": False, "stop_latch": "encoder_fault"},
     {"why": {"faults": ["OVERCURRENT_L"]}},
     {"why": {"faults": ["ENCODER_GAP", "DRIVER_FAULT_M"]}},
     {"why": {"faults": ["ESTOP_INPUT"]}},

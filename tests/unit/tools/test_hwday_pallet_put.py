@@ -281,7 +281,7 @@ def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again
 
 
 @pytest.mark.parametrize("unseen", [False, True])
-@pytest.mark.parametrize("why, cuts", [("state_delay_over_budget", 1), ("loop_slow", 6), (None, 2)])
+@pytest.mark.parametrize("why, cuts", [("state_delay_over_budget", 1), ("stand_unconfirmed", 6), (None, 2)])
 @pytest.mark.parametrize("floor", [0.0, 0.03])
 def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_path, monkeypatch, why, cuts, floor, unseen):
     """As the raise does, whatever cut it and however often, seen begun by the page or not, and still ended by the floor."""
@@ -309,6 +309,19 @@ def test_a_lowering_a_passing_trouble_ended_is_begun_again_unless_the_motor_was_
     assert getattr(e.value, "code", 1) == code and len(lift.presses) == 1
     noted = json.loads((tmp_path / "on_forks.json").read_text())["height_m"]
     assert code == 1 or noted == pytest.approx(lift.h, abs=0.004)  # from here on it is lowered
+
+
+@pytest.mark.parametrize("floor, presses", [(0.03, 1), (0.0, 2)])
+def test_a_piece_that_ends_with_the_motor_held_is_gone_on_with_only_near_the_floor(tmp_path, monkeypatch, floor, presses):
+    """20 cm take more than one press: held for its last 0.05 s it is either the floor, felt in the next, or something under it."""
+    lift = Lift(tmp_path, high=0.20, floor=floor)
+    monkeypatch.setattr(pp.pg, "PRESS_S", (0.20 - floor) / lift.mps + 0.05)
+    if floor == 0.0:
+        lowered(monkeypatch, lift, 20.0)
+    else:
+        with pytest.raises(pp.End, match="위에서 걸린"):
+            lowered(monkeypatch, lift, 20.0)
+    assert len(lift.presses) == presses
 
 
 def test_a_lowering_that_does_not_move_any_more_is_the_persons(tmp_path, monkeypatch):

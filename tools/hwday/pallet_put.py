@@ -311,15 +311,19 @@ async def lower(c, st, a):
                     shown = str(why)
                     await c.neutral(0.5)
                 if shown is not None or c.press[2] < one - 0.1:
-                    drove, why = pg.lift_drove(a, since, time.monotonic_ns(), way="down", last=pg.PRESS_ROWS), pg.press_cut(a, since, shown or c.cut, "down")
+                    drove, why = await pg.press_told(c, a, since, shown or c.cut, "down")
                     floor.read()  # to the press's end
                     c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut, stood=floor.stood)
                     one = drove if drove is not None else 0.0 if c.press is None else c.press[2]
-                    if floor.stood or one <= 0.02 and time.monotonic() - moved > pg.STILL_S:
+                    if floor.stood or one <= 0.0 and time.monotonic() - moved > pg.STILL_S:
                         cut = one
                         break
                     say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 내려감) — 남은 만큼 이어 누릅니다")
-                if one > 0.02:
+                else:
+                    floor.read()
+                    if floor.stood and floor.short_m() > 0.0:  # held at the piece's end, and not by the floor
+                        break
+                if one > 0.0:
                     moved = time.monotonic()
                 left -= one
     except Enough:
@@ -337,7 +341,8 @@ async def lower(c, st, a):
     look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
     if not floor.landed and floor.blind:
         raise End(f"누르는 동안 승강 전류 기록이 끊겨 멈춤 — {look}")
-    if not floor.landed:
+    jammed = cut is None and floor.stood and floor.short_m() > 0.0  # at the end of a piece
+    if not floor.landed and not jammed:
         raise End(f"내리기가 {cut:.2f} s 만에 끊김 — {look}" if cut is not None else
                   f"{whole:.1f} s 내렸지만 바닥에 닿은 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
     if floor.short_m() > 0.0:

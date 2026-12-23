@@ -24,7 +24,7 @@ def go(tmp_path, monkeypatch):
     """A Go whose legs only say what they would do: each way in ends at its goal."""
     monkeypatch.setattr(pg.ir, "Amps", lambda runs: SimpleNamespace(top=0.0, rows=1, check=lambda: None))
     counts = [1000, 1000]
-    c = SimpleNamespace(counts=lambda: list(counts), m_per_count=[1e-4, 1e-4], track=0.30, put=lambda *a, **k: None)
+    c = SimpleNamespace(counts=lambda: list(counts), m_per_count=[1e-4, 1e-4], track=0.30, put=lambda *a, **k: None, neutral=lambda _s: asyncio.sleep(0.001))
     a = SimpleNamespace(repo=str(REPO), setup=pg.pl.setup(REPO), wheelbase_m=0.66, runs_dir=str(tmp_path), looks=tmp_path, until="in")
     g = pg.Go(c, None, a)
     g.did, g.counts, g.seen = [], counts, {"stops": []}
@@ -444,7 +444,7 @@ def test_a_press_cut_before_the_page_showed_it_goes_on_with_the_rest(go, monkeyp
 
 
 @pytest.mark.parametrize("recorded", [True, False])
-@pytest.mark.parametrize("why, cuts", [("state_delay_over_budget", 1), ("loop_slow", 5), (None, 2)])
+@pytest.mark.parametrize("why, cuts", [("state_delay_over_budget", 1), ("stand_unconfirmed", 5), (None, 2)])
 def test_a_raise_that_was_cut_short_goes_on_with_the_rest_of_its_time(go, monkeypatch, tmp_path, why, cuts, recorded):
     """Whatever cut it and however often: by the time the board drove, 80 ms more than the page saw; where the record does not
     say, by the page's and a state's 0.1 s."""
@@ -881,7 +881,7 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
 
     async def run_lift(c, st, way, seconds):
         presses.append(seconds)
-        c.press, c.cut = (0, 0, 0.4 if len(presses) == 1 else seconds), None
+        c.press, c.cut = (0, 0, 0.32 if len(presses) == 1 else seconds), None
         if len(presses) == 1:
             raise pg.End("멈춤 또는 모드 바뀜")
 
@@ -892,7 +892,8 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
     pg.note(go.a, pose=list(pose), counts=[1000, 1000], boot=7, left_s=None)
     st = SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66))
     monkeypatch.setattr(pg, "Go", lambda *_: go)
-    with pytest.raises(pg.End, match="멈춤"):
+    with monkeypatch.context() as m, pytest.raises(pg.End, match="멈춤"):
+        m.setattr(pg, "lift_drove", lambda a, since, until, **k: 0.4)  # the board drove on for longer than the page saw
         asyncio.run(pg.run(go.c, st, go.a))
     asyncio.run(pg.run(go.c, st, go.a))
     asyncio.run(pg.run(go.c, st, go.a))  # up already: nothing pressed
@@ -952,9 +953,9 @@ def test_only_what_the_align_ran_out_of_with_the_forks_out_is_begun_again(go, mo
     assert getattr(e.value, "code", 1) == code
 
 
-@pytest.mark.parametrize("hole, up, down", [((), 0.5, 0.5), ((30,), 0.5, 0.5), (range(65, 75), 0.55, 0.44), (range(15, 25), 0.55, 0.45), (range(25, 60), None, None)])
+@pytest.mark.parametrize("hole, up, down", [((), 0.5, 0.5), ((30,), 0.5, 0.5), (range(65, 75), 0.55, 0.44), (range(15, 25), 0.55, 0.45), (range(80, 90), 0.61, 0.5), (range(25, 60), None, None)])
 def test_how_long_the_board_drove_the_lift_in_a_press_nobody_saw_end(tmp_path, hole, up, down):
-    """A hole in the record: driven all through it on the way up (it stops short sooner than going higher), only between two states
+    """A hole in the record: driven all through it on the way up, whatever stands beside it (it stops short sooner than going higher), only between two states
     that say so on the way down (the floor ends it)."""
     (tmp_path / "one").mkdir()
     rows = [{"t": "state", "host_ns": 10_000_000_000 + i * 10_000_000, "boot_id": 1, "state_slot": i, "mcu_time_us": i * 10_000,

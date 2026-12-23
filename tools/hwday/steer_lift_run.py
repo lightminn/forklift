@@ -167,8 +167,9 @@ class Client:
         if holder not in (ME, None):
             raise End(f"조종권을 {holder} 가 가져감")
         if s["control_gen"] != self.gen or s["mode"] != "TELEOP":
-            # STOPPED stays until a person clears it; the bridge's own letting go (a late link, the lease run out) does not
-            raise (End if s["mode"] == "STOPPED" or s.get("stop_latch") else Passing)(
+            # STOPPED stays until a person clears it; the bridge's own letting go (a late link, the lease run out), latched
+            # until it stands, does not
+            raise (End if s["mode"] == "STOPPED" else Passing)(
                 f"멈춤 또는 모드 바뀜: mode {s['mode']}, 제어 세대 {self.gen}→{s['control_gen']} · {why}")
         if not s["armed"] or s["arm_gen"] != self.arm_gen or s.get("stop_latch"):
             raise End(f"무장이 풀림: {s.get('stop_latch') or ''} {why}")
@@ -219,7 +220,7 @@ class Client:
 
     def unarmed(self, why):
         """What an arming that failed ends with: a person's where somebody or the bridge has stopped it meanwhile."""
-        return (End if self.state["mode"] == "STOPPED" or self.state.get("stop_latch") else Passing)(why)
+        return (End if self.state["mode"] == "STOPPED" else Passing)(why)
 
     async def arm(self):
         """PAUSED -> TELEOP -> armed and the board ready, on this script's own generation chain."""
