@@ -12794,7 +12794,7 @@ class MissionCore:
         b = self.b_request["b"]
         poses = np.asarray(path.poses, float)
         fp = self.geometry.unloaded_footprint
-        hull = Rectangle(*(float(v) for v in b["hull"]))
+        hull = self.b_hull(b)
         if (ba.fork_clearance(poses[-1], fp, hull) < float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
                 or not ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0)))):
             return "b_fork_clearance"
@@ -12802,6 +12802,17 @@ class MissionCore:
                               margin_m=float(b.get("stop_reach_m", 0.0))):
             return "b_outside_area"
         return None
+
+    def b_hull(self, b: dict):
+        """What a B keeps off, in the map: its confirmed range rectangle; C's move to read, what its look saw instead
+        (``hull_odom``, plan 2026-12-23-c-near-read 3) under the correction the truck itself is put there by."""
+        from forklift_core.planning.geometry import Rectangle
+
+        if b.get("hull_odom") is None:
+            return Rectangle(*(float(v) for v in b["hull"]))
+        cx, cy, length, width, yaw = (float(v) for v in b["hull_odom"])
+        x, y, yaw = compose(tuple(self._applied_now() or (0.0, 0.0, 0.0)), (cx, cy, yaw))
+        return Rectangle(float(x), float(y), length, width, float(yaw))
 
     def _b_approach_payload(self, inputs: dict, start: PlanningPose, world=None) -> dict:
         """The ``plan_approach`` job of a B request: the range rectangle (``search_hull``) as the target obstacle on the
@@ -12816,7 +12827,7 @@ class MissionCore:
         target = PlanningPose(float(pick[0]), float(pick[1]), float(pick[2]))
         grid_ = dict(hooks.grid_kwargs("mission", target))
         grid_.pop("docking_occupancy", None)
-        hull_ = Rectangle(*(float(v) for v in b["hull"]))
+        hull_ = self.b_hull(b)
         if b.get("relook_m") is None:  # (the relook's straight has its own rules for how near it goes)
             gap_ = float(b["c_stop_distance_m"]) - float(b["lens_to_fork_tip_m"])
             hull_ = search_hull(hull_, float(b.get("hull_reach_m", 0.0)),
@@ -12852,7 +12863,7 @@ class MissionCore:
         b = inputs.get("b") or {}
         poses = np.asarray(plan.approach.poses, float)
         fp = self.geometry.unloaded_footprint
-        hull = Rectangle(*(float(v) for v in b["hull"]))
+        hull = self.b_hull(b)
         need = float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"

@@ -172,6 +172,7 @@ class Recognition:
         self._ctx: dict | None = None           # the open observation's own inputs (pallet, range, revision)
         self._job: rw.Frozen | None = None      # the frozen inputs handed to the worker, its result awaited
         self.observe: dict | None = None        # real_status.recognition.observe
+        self.observed_low: tuple | None = None  # (observe_id, what the last C look saw at the blades' height, in odom)
         self.observed_camera: tuple | None = None  # (observe_id, camera token, mount record) of the last observation
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
@@ -323,6 +324,8 @@ class Recognition:
             # only, the loop asks the registration's other checks before it moves
             self.observe["relook"] = bool(res is not None and view is not None and status == res.status
                                           and getattr(res, "relook", False))
+            if res is not None:
+                self.observed_low = (self.observe["observe_id"], res.low)
             if self.observe["relook"] and res.look_for is not None:
                 self.observe["look_for"] = res.look_for
             if res is not None and getattr(res, "frozen", None) is not None:
