@@ -25,12 +25,13 @@ def test_the_survey_flow_and_the_build_button_pass_under_node():
 def test_the_page_has_the_entries_and_the_build_card_and_routes_the_build_to_the_hub():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     for el in ("hub-survey", "hub-survey-name", "hub-survey-explore", "hub-survey-go", "hub-drive-go", "hub-survey-site", "hub-build",
-               "hub-build-line", "hub-build-warn", "hub-build-drive"):
+               "hub-build-line", "hub-build-warn", "hub-build-drive", "hub-build-again"):
         assert f'id="{el}"' in html
     dom = (WEB / "js" / "hub_dom.js").read_text(encoding="utf-8")
     assert ('send("mode", "teleop", { teleop: surveyVariant($("hub-survey-name").value, '
             '$("hub-survey-explore").checked) })') in dom
     assert 'send("mode", "teleop", { teleop: { kind: "drive" } })' in dom
+    assert 'send("survey_build", null, { folder: again.folder })' in dom
     assert 'send("drive_map", null, { build: go.build })' in dom and "return { get status() { return st; }, send };" in dom
     main = (WEB / "js" / "main.js").read_text(encoding="utf-8")
     assert ".then((hub) => { m.hub = hub; })" in main and "m.hub?.send(r.kind, null, r.fields)" in main

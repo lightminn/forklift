@@ -143,7 +143,13 @@ sleep "${MOCK_PAUSE_S:-0}"  # the demonstration waits 30 s here: the pallet is p
 p put "${at[@]}"
 MARK=$(run -c 'import sys; v = [float(x) for x in sys.argv[1:]]; print(*(f"{a + b:.2f}" for a, b in zip(v[:3], v[3:])))' ${at[@]} $OFF)
 read -r -a mark <<< "$MARK"
-step round run tools/hwday/pallet_round.py start --pallet "${mark[@]}" --drop "${drop[@]}" --home "${homep[@]}" --port "$PORT" --repo "$ROOT"
+round=(run tools/hwday/pallet_round.py)
+ends=(--port "$PORT" --repo "$ROOT")
+step round "${round[@]}" start --pallet "${mark[@]}" --drop "${drop[@]}" --home "${homep[@]}" "${ends[@]}"
+for n in 1 2 3; do  # where it stopped the operator looks and goes on
+  [ "$FAILED" = round ] || [ "$FAILED" = "next$((n - 1))" ] || break
+  FAILED=; sleep 5; step "next$n" "${round[@]}" next "${ends[@]}"
+done
 sleep 3
 echo "=== steps"; cat "$J/steps.tsv"
 finish; pids=()
