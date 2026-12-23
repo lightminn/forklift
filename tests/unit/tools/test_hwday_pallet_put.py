@@ -204,6 +204,7 @@ class Lift:
         self.us, self.presses, self.sent, self.press = 0, [], [], None
         self.hold, self.state, self.put = 0.123, {"battery": {"v": 12.05}}, lambda *a, **k: None
         self.stop_at, self.mute_at, self.cuts = None, mute_at, cuts  # presses the board ends, from the first
+        self.unseen, self.slot = 0, 0  # of them, those the page never showed begun
 
     def check(self):
         if self.stop_at is not None and self.us >= self.stop_at * 1e6:
@@ -219,14 +220,21 @@ class Lift:
             time.sleep(0.005)
             return
         with open(self.path, "a") as f:
-            f.write(json.dumps({"t": "state", "host_ns": time.monotonic_ns(), "boot_id": 1, "mcu_time_us": self.us, "arm_gen": 3,
+            self.slot += 1
+            f.write(json.dumps({"t": "state", "host_ns": time.monotonic_ns(), "boot_id": 1, "mcu_time_us": self.us, "arm_gen": 3, "state_slot": self.slot,
                                 "duty_e4": [0, 0, 0, duty], "current_ma": [0, 0, 0, ma], "fault_flags": self.faults}) + "\n")
+
+    async def neutral(self, _s):
+        await asyncio.sleep(0.02)
+        self.us += 10_000
+        self.row(0, 0)
+        self.check()
 
     async def run_lift(self, c, st, way, seconds):
         self.presses.append((way, seconds))
         t0 = self.us
         try:
-            while self.us - t0 < min(seconds, self.cut if self.cut and len(self.presses) <= self.cuts else 9.0) * 1e6:
+            while self.us - t0 < min(seconds, self.cut if self.cut is not None and len(self.presses) <= self.cuts else 9.0) * 1e6:
                 await c.teleop(0.9, live=True, lift=-1)
                 self.us += 10_000
                 self.h = max(self.floor, self.h - self.mps * 0.01)
@@ -238,6 +246,9 @@ class Lift:
             self.us += 10_000
             self.row(0, 0)
             self.press = (0, 0, (self.us - t0) / 1e6)
+        if len(self.presses) <= self.unseen:
+            self.press = None
+            raise pp.s.NotBegun("누름이 시작되지 않음: release_first")
 
 
 def lowered(monkeypatch, lift, cm=6.0):
@@ -259,8 +270,7 @@ def test_the_press_ends_where_the_floor_holds_the_motor_with_the_steering_held_a
 @pytest.mark.parametrize("kw,why", [
     (dict(held_ma=600), "바닥에 닿은 전류가 안 보임"),  # the forks never seen to stand
     (dict(faults=["CURRENT_SENSE_INVALID"]), "바닥에 닿은 전류가 안 보임"),
-    (dict(floor=0.04), "위에서 걸린"),  # something under the pallet
-    (dict(cut=0.4), "끊김")])
+    (dict(floor=0.04), "위에서 걸린")])  # something under the pallet
 def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again(tmp_path, monkeypatch, kw, why):
     lift = Lift(tmp_path, **kw)
     with pytest.raises(pp.End, match=why) as e:
@@ -269,22 +279,33 @@ def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again
     assert "pallet_put.py out" in str(e.value) and "pallet_put.py down --lift-cm" in str(e.value)  # down already, or still up
 
 
-@pytest.mark.parametrize("why, cuts, goes_on", [("state_delay_over_budget", 1, True), ("state_delay_over_budget", 3, True),
-                                                ("state_delay_over_budget", 4, False), ("overcurrent", 1, False), (None, 1, False)])
+@pytest.mark.parametrize("unseen", [False, True])
+@pytest.mark.parametrize("why, cuts", [("state_delay_over_budget", 1), ("loop_slow", 6), (None, 2)])
 @pytest.mark.parametrize("floor", [0.0, 0.03])
-def test_a_lowering_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(tmp_path, monkeypatch, why, cuts, goes_on, floor):
-    """As the raise does (the mock of 12-23: 80 ms of late states gave the lowering to the person), and still ended by the floor."""
+def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_path, monkeypatch, why, cuts, floor, unseen):
+    """As the raise does, whatever cut it and however often, seen begun by the page or not, and still ended by the floor."""
     lift, asked = Lift(tmp_path, cut=0.1, cuts=cuts, floor=floor), []
+    lift.unseen = cuts if unseen else 0
     monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: asked.append((rec, way)) or (None if why is None else (why, 0.1)))
-    if goes_on and floor == 0.0:
+    if floor == 0.0:
         lowered(monkeypatch, lift)
         assert lift.h == 0.0
     else:
-        with pytest.raises(pp.End, match="위에서 걸린" if goes_on else "끊김"):
+        # 3 cm down after 0.43 s: the fifth press is cut with the current up, and that one is the person's
+        with pytest.raises(pp.End, match="끊김" if cuts > 4 else "위에서 걸린"):
             lowered(monkeypatch, lift)
-    assert len(lift.presses) == (cuts + 1 if goes_on else cuts) and set(asked) == {(lift.path, "down")}
-    if cuts > 1:
-        assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
+    done = min(cuts, 4) if floor else cuts
+    assert len(lift.presses) >= done + 1 and set(asked) == {(lift.path, "down")}
+    assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
+
+
+def test_a_lowering_that_does_not_move_any_more_is_the_persons(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.pg, "STILL_S", 0.2)
+    lift = Lift(tmp_path, cut=0.0)
+    lift.unseen = 999
+    with pytest.raises(pp.End, match="끊김"):
+        lowered(monkeypatch, lift)
+    assert len(lift.presses) > 2 and lift.h == 0.06
 
 
 @pytest.mark.parametrize("dip", [False, True])

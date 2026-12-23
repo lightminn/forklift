@@ -349,7 +349,7 @@ def test_forks_out_behind_the_pallet_do_not_lift_it(go, past, deg, said):
         asyncio.run(pg.raise_forks(go.c, None, go.a, go))
 
 
-@pytest.mark.parametrize("deep,cm,held,said", [(0.27, 6.0, 1.0, None), (0.21, 6.0, 1.0, "들지 않음"), (0.225, 10.0, 1.0, None), (0.27, 6.0, 0.5, "먼저 끊김"),
+@pytest.mark.parametrize("deep,cm,held,said", [(0.27, 6.0, 1.0, None), (0.21, 6.0, 1.0, "들지 않음"), (0.225, 10.0, 1.0, None), (0.27, 6.0, 0.5, None),
                                                 (0.27, 18.0, 1.0, None), (0.27, 22.0, 1.0, "승강 끝")])
 def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, cm, held, said):
     from forklift_core.plant.lift_timed import load_lift_timed
@@ -369,33 +369,41 @@ def test_the_forks_go_up_by_drive_time_once_they_are_in(go, monkeypatch, deep, c
         return
     asyncio.run(run)
     assert {w for w, _ in presses} == {"up"} and max(s for _, s in presses) <= 2.5
+    if held < 1.0:  # gone on with, no more than was asked
+        assert len(presses) > 2 and sum(s for _, s in presses) * held < t.floor_delay_s + cm / 100 / t.up_mps + 0.02
+        return
     assert sum(s for _, s in presses) == pytest.approx(t.floor_delay_s + cm / 100 / t.up_mps, abs=0.03)
 
 
-@pytest.mark.parametrize("cut, driven, presses", [(1, False, 2), (3, False, 3), (1, True, 1), (1, None, 1)])
-def test_a_press_that_never_began_is_pressed_again(go, monkeypatch, cut, driven, presses):
-    """Only where the board's own record says that the lift was not driven."""
-    did = []
+@pytest.mark.parametrize("cut, drove, ends", [(1, 0.0, None), (6, 0.0, None), (6, 0.08, None), (1, None, "시작되지"), (999, 0.0, "안 움직임")])
+def test_a_press_that_never_began_is_pressed_again_until_the_lift_stands_too_long(go, monkeypatch, cut, drove, ends):
+    """By what the board's own record says it drove, however often; where that says nothing it is the person's."""
+    did, asked = [], []
 
     async def run_lift(c, st, way, seconds):
         did.append("press")
-        if did.count("press") <= cut:
+        asked.append(seconds)
+        if len(asked) <= cut:
             raise pg.s.NotBegun("누름이 시작되지 않음: release_first")
         c.press = (0, 0, seconds)
 
     async def neutral(_s):
         did.append("let go")
+        await asyncio.sleep(0.01)
 
+    monkeypatch.setattr(pg, "STILL_S", 0.2)
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
-    monkeypatch.setattr(pg, "lift_driven", lambda a, since, until: driven)
+    monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, **k: drove)
     monkeypatch.setattr(go.c, "neutral", neutral, raising=False)
     go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
-    if presses > cut:
+    if ends is None:
         asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+        assert asked == pytest.approx([asked[0] - drove * i for i in range(cut + 1)], abs=0.011)
     else:
-        with pytest.raises(pg.End, match="시작되지"):
+        with pytest.raises(pg.End, match=ends):
             asyncio.run(pg.raise_forks(go.c, None, go.a, go))
-    assert did.count("press") == presses and "press press" not in " ".join(did)
+        assert len(asked) == 1 or cut == 999
+    assert "press press" not in " ".join(did)
 
 
 def test_a_press_cut_before_the_page_showed_it_goes_on_with_the_rest(go, monkeypatch, tmp_path):
@@ -435,30 +443,48 @@ def test_a_press_cut_before_the_page_showed_it_goes_on_with_the_rest(go, monkeyp
     assert len(asked) == 2 and asked[1] == pytest.approx(asked[0] - drove, abs=0.015)
 
 
-@pytest.mark.parametrize("why, cuts, goes_on", [("state_delay_over_budget", 1, True), ("state_delay_over_budget", 3, True),
-                                                ("state_delay_over_budget", 4, False), ("overcurrent", 1, False), (None, 1, False)])
-def test_a_raise_the_bridges_late_state_cut_goes_on_with_the_rest_of_its_time(go, monkeypatch, tmp_path, why, cuts, goes_on):
-    """By the time the board drove, 80 ms more than the page saw, and by the reason the bridge wrote, not the one shown."""
-    asked, up = [], []
+@pytest.mark.parametrize("recorded", [True, False])
+@pytest.mark.parametrize("why, cuts", [("state_delay_over_budget", 1), ("loop_slow", 5), (None, 2)])
+def test_a_raise_that_was_cut_short_goes_on_with_the_rest_of_its_time(go, monkeypatch, tmp_path, why, cuts, recorded):
+    """Whatever cut it and however often: by the time the board drove, 80 ms more than the page saw; where the record does not
+    say, by the page's and a state's 0.1 s."""
+    asked, put = [], []
 
     async def run_lift(c, st, way, seconds):
         short = len(asked) < cuts
         asked.append(seconds)
-        up.append(0.19 if short else seconds)
         c.press, c.cut = (0, 0, 0.11 if short else seconds), "release_first" if short else None
 
     (tmp_path / "run").mkdir()
     (tmp_path / "run" / "teleop.jsonl").write_text("")
     go.a.runs_dir = str(tmp_path)
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
-    monkeypatch.setattr(pg.s, "press_cut", lambda rec, since: None if why is None else (why, 0.19))
+    monkeypatch.setattr(pg.s, "press_cut", lambda rec, since, way: None if why is None else (why, 0.19))
+    monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, **k: 0.19 if recorded else None)
+    monkeypatch.setattr(go.c, "put", lambda kind, **f: put.append((kind, f)))
     go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
-    if not goes_on:
-        with pytest.raises(pg.End, match="먼저 끊김"):
-            asyncio.run(pg.raise_forks(go.c, None, go.a, go))
-        return
     asyncio.run(pg.raise_forks(go.c, None, go.a, go))
-    assert sum(up) == pytest.approx(asked[0], abs=0.02) and len(asked) == cuts + 1
+    assert asked == pytest.approx([asked[0] - (0.19 if recorded else 0.21) * i for i in range(cuts + 1)], abs=0.011)
+    assert [f["why"] for k, f in put if k == "press_cut"] == [why or "release_first"] * cuts  # told every time
+
+
+def test_a_press_a_person_or_a_fault_ended_is_not_gone_on_with(go, monkeypatch):
+    """STOP, the lease taken, an overcurrent, a driver's fault: the watch (``check``) ends the run at the release."""
+    asked = []
+
+    async def run_lift(c, st, way, seconds):
+        asked.append(seconds)
+        raise pg.s.NotBegun("누름이 시작되지 않음: not_armed")
+
+    async def neutral(_s):
+        raise pg.End("결함: OVERCURRENT_H")
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(go.c, "neutral", neutral, raising=False)
+    go.pose, go.a.lift_cm, go.c.state = (0.275 - go.shape.axle_tip, 0.0, 0.0), 6.0, {"battery": {"v": None}}
+    with pytest.raises(pg.End, match="OVERCURRENT_H"):
+        asyncio.run(pg.raise_forks(go.c, None, go.a, go))
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize("hole, last, lost, want", [((), "keep", None, ("state_delay_over_budget", 0.19)), ((60,), "keep", None, None),
@@ -476,17 +502,6 @@ def test_what_cut_a_press_and_how_long_it_drove_are_the_bridges_and_the_boards(t
     (tmp_path / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
     got = pg.s.press_cut(tmp_path / "teleop.jsonl", t0 + 150_000_000)
     assert got == (want if want is None else (want[0], pytest.approx(want[1])))
-
-
-@pytest.mark.parametrize("hole, duty, want", [
-    ((), 0, False), ((60,), 0, None), (range(0, 30), 0, None), (range(75, 101), 0, None), (range(0, 101), 0, None), ((), 6000, True)])
-def test_only_a_record_without_one_state_missing_says_the_lift_was_not_driven(tmp_path, hole, duty, want):
-    (tmp_path / "run").mkdir()
-    now = pg.time.monotonic_ns()
-    rows = [{"t": "state", "boot_id": 7, "state_slot": (65500 + i) % 65536, "host_ns": now - (100 - i) * 10_000_000,
-             "duty_e4": [0, 0, 0, duty if i == 50 else 0]} for i in range(101) if i not in hole]
-    (tmp_path / "run" / "teleop.jsonl").write_text("".join(pg.json.dumps(r) + "\n" for r in rows))
-    assert pg.lift_driven(SimpleNamespace(runs_dir=str(tmp_path)), now - 900_000_000, now - 200_000_000) is want
 
 
 def test_a_lift_that_cannot_be_is_said_before_anything_moves(tmp_path):
@@ -867,6 +882,8 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
     async def run_lift(c, st, way, seconds):
         presses.append(seconds)
         c.press, c.cut = (0, 0, 0.4 if len(presses) == 1 else seconds), None
+        if len(presses) == 1:
+            raise pg.End("멈춤 또는 모드 바뀜")
 
     monkeypatch.setattr(pg.s, "run_lift", run_lift)
     pose = (0.275 - go.shape.axle_tip, 0.0, 0.0)
@@ -875,7 +892,7 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
     pg.note(go.a, pose=list(pose), counts=[1000, 1000], boot=7, left_s=None)
     st = SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66))
     monkeypatch.setattr(pg, "Go", lambda *_: go)
-    with pytest.raises(pg.End, match="먼저 끊김"):
+    with pytest.raises(pg.End, match="멈춤"):
         asyncio.run(pg.run(go.c, st, go.a))
     asyncio.run(pg.run(go.c, st, go.a))
     asyncio.run(pg.run(go.c, st, go.a))  # up already: nothing pressed
@@ -917,15 +934,21 @@ def test_only_what_the_align_ran_out_of_with_the_forks_out_is_begun_again(go, mo
     assert getattr(e.value, "code", 1) == code
 
 
-@pytest.mark.parametrize("hole, want", [(None, 0.5), (30, None)])
-def test_how_long_the_board_drove_the_lift_in_a_press_nobody_saw_end(tmp_path, hole, want):
+@pytest.mark.parametrize("hole, up, down", [((), 0.5, 0.5), ((30,), 0.5, 0.5), (range(65, 75), 0.55, 0.44), (range(15, 25), 0.55, 0.45), (range(25, 60), None, None)])
+def test_how_long_the_board_drove_the_lift_in_a_press_nobody_saw_end(tmp_path, hole, up, down):
+    """A hole in the record: driven all through it on the way up (it stops short sooner than going higher), only between two states
+    that say so on the way down (the floor ends it)."""
     (tmp_path / "one").mkdir()
     rows = [{"t": "state", "host_ns": 10_000_000_000 + i * 10_000_000, "boot_id": 1, "state_slot": i, "mcu_time_us": i * 10_000,
              "duty_e4": [0, 0, 0, 6000 if 20 <= i < 70 else 0]} for i in range(100)]
-    (tmp_path / "one" / "teleop.jsonl").write_text("".join(json.dumps(m) + "\n" for i, m in enumerate(rows) if i != hole))
+    (tmp_path / "one" / "teleop.jsonl").write_text("".join(json.dumps(m) + "\n" for i, m in enumerate(rows) if i not in hole))
     a = SimpleNamespace(runs_dir=str(tmp_path))
-    assert pg.lift_drove(a, 10_100_000_000, 10_900_000_000) == want
+    for way, want in (("up", up), ("down", down)):
+        assert pg.lift_drove(a, 10_100_000_000, 10_900_000_000, way=way) == (want if want is None else pytest.approx(want, abs=0.011))
+    if hole:
+        return
     assert pg.lift_drove(a, 9_000_000_000, 10_900_000_000) is None  # from before what the record holds
+    assert pg.lift_drove(a, 10_705_000_000, 10_990_000_000) == 0.0  # the press just before is not this one's
     assert pg.lift_drove(a, 10_100_000_000, 10_500_000_000) is None  # driven still at its end
     assert pg.lift_drove(a, 10_100_000_000, 11_900_000_000) is None  # and it ends before the time asked for
 

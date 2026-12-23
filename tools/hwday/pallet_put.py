@@ -282,8 +282,9 @@ def held(c, floor):
 
 
 async def lower(c, st, a):
-    """Down by drive time until the floor holds the motor; a press the bridge's late state cut is gone on with, as in the raise.
-    Every other end is the person's: the forks are left as they are."""
+    """Down by drive time until the floor holds the motor; a press cut short is gone on with, as in the raise, unless the current
+    had risen before: it may stand on something, not told which. That and every other end is the person's: the forks are left as
+    they are."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     t, high = pg.lift_table(a), a.lift_cm / 100.0
@@ -291,7 +292,7 @@ async def lower(c, st, a):
     floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
     left = whole = t.lower_s(high, loaded=True, volts=volts)
     c.put("lower", height_m=high, press_s=whole, volts=volts)
-    cut, cuts, end = None, 0, time.monotonic() + FIRST_ROW_S
+    cut, end = None, time.monotonic() + FIRST_ROW_S
     try:
         with held(c, floor):
             while not floor.rows:  # no current told: the floor would not be felt
@@ -300,20 +301,26 @@ async def lower(c, st, a):
                     raise End("승강 전류 기록이 안 들어와 바닥에 닿는 것을 알 수 없음(콘솔 기록이 꺼졌는지, --runs-dir 이 맞는지) — 내리지 않았습니다")
                 await c.teleop(c.hold, live=True)
                 await asyncio.sleep(d.SEND_S)
+            moved = time.monotonic()
             while left > 0.02:
-                one, since = round(min(pg.PRESS_S, left), 2), time.monotonic_ns()
-                await s.run_lift(c, st, "down", one)
-                if c.press[2] < one - 0.1:
-                    cuts += 1
-                    found = sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)
-                    why, drove = (found and s.press_cut(found[0], since, "down")) or (None, None)
+                one, since, shown = round(min(pg.PRESS_S, left), 2), time.monotonic_ns(), None
+                c.press = None
+                try:
+                    await s.run_lift(c, st, "down", one)
+                except s.NotBegun as why:
+                    shown = str(why)
+                    await c.neutral(0.5)
+                if shown is not None or c.press[2] < one - 0.1:
+                    drove, why = pg.lift_drove(a, since, time.monotonic_ns(), way="down", last=pg.PRESS_ROWS), pg.press_cut(a, since, shown or c.cut, "down")
                     floor.read()  # to the press's end
-                    c.put("press_cut", why=why, drove_s=drove, shown=c.cut)
-                    if why != "state_delay_over_budget" or cuts > 3 or floor.stood:  # stood: on the floor or on something, not told which
-                        cut = c.press[2]
+                    c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut, stood=floor.stood)
+                    one = drove if drove is not None else 0.0 if c.press is None else c.press[2]
+                    if floor.stood or one <= 0.02 and time.monotonic() - moved > pg.STILL_S:
+                        cut = one
                         break
-                    say(f"  상태가 늦어 브리지가 잠깐 끊음(보드 기록으로 {drove:.2f} s 내림) — 남은 시간을 이어 누릅니다")
-                    one = drove
+                    say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 내려감) — 남은 만큼 이어 누릅니다")
+                if one > 0.02:
+                    moved = time.monotonic()
                 left -= one
     except Enough:
         pass
