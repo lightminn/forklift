@@ -1961,7 +1961,7 @@ async def explore_scenario(p: Probe, args):
     import numpy as np
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from survey_tour import TourDriver
+    from survey_tour import TourDriver, arm_if_asked
 
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.hybrid_astar import PlannerConfig
@@ -2875,13 +2875,7 @@ async def explore_scenario(p: Probe, args):
                         steer.stop()
                         await p.teleop(*command, True)
                         continue
-                if driver.rearm_request:
-                    arm = await p.request("arm")
-                    if arm is not None and arm.get("t") == "ack":
-                        p.arm_gen = arm.get("arm_gen", p.arm_gen)
-                    driver.rearm_sent(time.monotonic(), arm)
-                if driver.arm_gen is not None:
-                    p.arm_gen, driver.arm_gen = driver.arm_gen, None
+                await arm_if_asked(p, driver)
                 if command is not None:
                     await p.teleop(*(command if steer is None else steer.command(p.state, *command, time.monotonic())), True)
             if leg_end is None:

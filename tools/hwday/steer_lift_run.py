@@ -29,6 +29,7 @@ END_EVENTS = {"steering_stuck", "watch_stop", "loop_slow", "clock_rate", "mcu_st
 MAX_DEG = 23.0
 SEND_S = 0.05
 STATE_OLD_S = 0.7
+FREE_S = 10.0  # the lift not to be pressed yet (the wheels settling, a stop of the bridge's own) is waited for so long
 PRESS_LATE_S = 0.25  # how much later than the first lift message the console may show the press begun
 
 
@@ -331,10 +332,14 @@ class NotBegun(End):
 async def run_lift(c, st, way, seconds):
     d, key, name = (1, "raise", "올림") if way == "up" else (-1, "lower", "내림")
     view = lambda: (((c.state.get("parts") or {}).get("lift_jog") or {}).get(key) or {})  # noqa: E731
-    end = time.monotonic() + 3.0
+    t0, told = time.monotonic(), None
     while not view().get("available"):
-        if time.monotonic() > end:
-            raise End(f"승강 {name} 을 누를 수 없음: {view().get('why')}")
+        why = view().get("why")
+        if time.monotonic() - t0 > FREE_S:
+            raise End(f"승강 {name} 을 누를 수 없음: {why}")
+        if why != told and time.monotonic() - t0 > 1.0:
+            told = why
+            say(f"  승강을 아직 누를 수 없음({why}) — 풀리면 바로 이어 갑니다")
         await c.neutral(0.1)
     hold = c.hold  # the steering stays where it was at the arming, during the press too
     say(f"승강 {name} {seconds} s 누름 (올림 duty {view().get('duty', '-')})", big=True)
@@ -391,11 +396,11 @@ async def release(c):
     say("정리: " + (", ".join(done) or "연결이 이미 끊김(차가 스스로 정지·무장 해제)"))
 
 
-def press_rows(rec, from_ns, to_ns):
-    """The board's STATE rows of the record's last 24 MB (about two minutes) between two monotonic times."""
+def press_rows(rec, from_ns, to_ns, last=24_000_000):
+    """The board's STATE rows of the record's ``last`` bytes (24 MB: about two minutes) between two monotonic times."""
     rows = []
     with open(rec, "rb") as f:
-        f.seek(max(0, rec.stat().st_size - 24_000_000))
+        f.seek(max(0, rec.stat().st_size - last))
         for raw in f:
             if b'"t": "state"' in raw:
                 try:
