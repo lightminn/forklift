@@ -938,12 +938,12 @@ def plan(a):
 
 
 async def run(c, st, a):
-    a.wheelbase_m = float(st.map.wheelbase_m)
-    d.BLIND_START_M = ir.BLIND_START
-    if a.until == "there":
+    if a.until == "there":  # st is None: nothing was armed
         keep_where(a, c, a.start)
         c.put("result", end="there", pose=a.start)
         return
+    a.wheelbase_m = float(st.map.wheelbase_m)
+    d.BLIND_START_M = ir.BLIND_START
     go = Go(c, st, a)
     if a.kind == "lift":
         m = noted(a)
@@ -1013,6 +1013,7 @@ def main():
         ap.error("--lift-cm takes 2 to 22")
     a.until = a.until or {"align": "in", "go": "lift", "lift": "lift"}[a.kind]
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "go" else ready, Q_MAX_DEG
+    d.arrived = lambda a: a.until == "there"
     if a.counted:
         s.countdown = warned
     own_cores.keep_off()
