@@ -30,6 +30,7 @@ from test_goto_drive_hil import (  # noqa: F401
     run,
 )
 from test_pallet_go_map_hil import (
+    BACK_M,
     ROOM,
     Eye,
     before,
@@ -45,7 +46,7 @@ from test_pallet_put_hil import DOWN, HELD_A, UP, on_the_hub
 
 BEND = 0.0203  # 1/m: 9.3 deg in 8 m
 JUMP = 3.3  # deg: the motor's angle in 0.15 s while it drove (record speed_inv of 2026-12-22, MCU 6843.05 s: -15.9 to -19.2)
-DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
+DROPS = {"beside": (2.0, -1.0, 0.0), "turned": (1.5, -2.0, -90.0), "demo": (5.44, 1.85, 45.0)}  # the face (m, m, deg): mostly backwards; a quarter turn on the way
 LIFT = ("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
 # the goal before the pallet (rear axle: m, m, deg), the mark off it (m beyond, m left, deg), the turn the wheels do not tell,
 # the drive wheels' friction, the drop place
@@ -82,7 +83,7 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None, eye=()):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None, eye=(), zone=hil.ZONE):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``wait``: a
     file by the looks each call after the first waits for, 60 s at most; ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
@@ -128,9 +129,10 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(hil, "BLOCKS", cleared(face, mark, goes, room=room))
+        mp.setattr(hil, "ZONE", zone)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0,
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0, zone=zone,
                          lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
         finally:
             if "cam" in kept:
@@ -171,6 +173,19 @@ def judge(a, cam, ev):
 @pytest.mark.parametrize("name", ROUNDS)
 def test_round(run, tmp_path, name):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
+
+
+# the demonstration's places (2026-12-23, from the rear axle where the round begins): the face 3.29 m ahead, down at (5.44, 1.85, 45 deg),
+# and back to (0, 0, 0); the pallet put there by hand, a little off
+DEMO = {"a": ((0.03, 0.02, 2.0), BEND, None, 71), "b": ((-0.03, -0.03, -3.0), -BEND, None, 72), "stall": ((0.0, 0.03, -2.0), BEND, STALL, 73)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", DEMO)
+def test_the_demonstrations_round(run, tmp_path, name):  # noqa: F811
+    by, bend, load, seed = DEMO[name]
+    goal = (3.29 - BACK_M, 0.0, 0.0)
+    judge(*round_(run, tmp_path, (goal, by, bend, load, "demo"), seed=seed, zone=[-5.5, 6.5, -4.5, 4.5], room=[*ROOM, (2.5, 3.5, 3.5, 4.5)]))
 
 
 # the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had
