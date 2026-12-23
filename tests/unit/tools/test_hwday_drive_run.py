@@ -672,6 +672,7 @@ def armed(**over):
 @pytest.mark.parametrize("over", [
     {"armed": False, "control_gen": 8, "stop_latch": "mcu_link"},  # a stop of the bridge's own that lets go of itself
     {"mode": "PAUSED", "armed": False, "control_gen": 8, "lease": {"holder": None}},  # the lease run out: the link was late
+    {"stop_latch": "mcu_link"}, {"armed": False, "stop_latch": "mcu_link"}, {"armed": False},  # on the same generation
     {"lease": {"holder": None}},
     {"why": {"faults": ["ENCODER_GAP"]}},
     {"why": {"faults": ["COMMAND_TIMEOUT"]}},
@@ -688,7 +689,6 @@ def test_a_trouble_that_passes_by_itself_may_be_begun_again(over):
     {"mode": "STOPPED", "armed": False, "control_gen": 8},
     {"mode": "PAUSED", "armed": False, "control_gen": 8, "lease": {"holder": "tablet"}},  # somebody has taken over
     {"lease": {"holder": "tablet"}},
-    {"armed": False},  # disarmed and no boundary: somebody's own button
     {"why": {"faults": ["OVERCURRENT_L"]}},
     {"why": {"faults": ["ENCODER_GAP", "DRIVER_FAULT_M"]}},
     {"why": {"faults": ["ESTOP_INPUT"]}},
@@ -724,6 +724,27 @@ def test_a_wheel_encoder_in_doubt_may_be_begun_again():
         with pytest.raises(s.Passing, match="엔코더") as e:
             c.check()
         assert e.value.code == code
+
+
+@pytest.mark.parametrize("over, code", [({}, 4), ({"mode": "STOPPED"}, 1), ({"mode": "PAUSED", "lease": {"holder": "tablet"}}, 1)])
+@pytest.mark.parametrize("no", ["refused", "unanswered", "late"])
+def test_an_arming_that_failed_is_a_persons_when_somebody_stopped_it_or_took_the_lease_meanwhile(monkeypatch, no, over, code):
+    c = armed(armed=False, **over)
+    c.welcome, c.log, c.watching = {"session_epoch": 1, "request_token": "t"}, type("Log", (), {"write": lambda self, x: None})(), False
+    monkeypatch.setattr(s, "ARMS_S", 0.05)
+
+    async def stands():
+        pass
+
+    async def send(m):
+        if no != "unanswered":
+            c.replies[m["request_id"]] = {"t": "ack", "arm_gen": 4, "control_gen": 7} if no == "late" else {"t": "reject", "reason": "invalid"}
+
+    was = c.request
+    c.stands, c.send, c.request = stands, send, lambda kind, **f: was(kind, wait_s=0.05, **f)
+    with pytest.raises(s.End) as e:
+        asyncio.run(c.arm())
+    assert getattr(e.value, "code", 1) == code
 
 
 class Refuses(Page):

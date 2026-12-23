@@ -998,10 +998,13 @@ async def raise_forks(c, st, a, go):
         except s.NotBegun as why:  # cut right at the press, before a state of the page (one per 0.1 s) showed it begun, or never begun
             begun, shown = why, str(why)
             await c.neutral(0.5)
-        except BaseException:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
+        except BaseException as exc:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
             if c.press is not None:
                 drove = lift_drove(a, since, time.monotonic_ns(), last=PRESS_ROWS)
-                note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
+                if drove is None and isinstance(exc, s.Passing):  # begun again by itself: from the record then, whole by that time
+                    note(a, press=[since, time.monotonic_ns() + int(s.PRESS_LATE_S * 1e9)])
+                else:
+                    note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
             raise
         # cut short and still armed, with nobody's STOP and no fault (each of them ends the run in ``check``): the rest is pressed
         if begun is not None or c.press[2] < one - 0.1:
