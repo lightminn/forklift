@@ -463,5 +463,8 @@ def test_a_relooks_move_hands_over_as_its_b_did(warnings, followed):
                b_answer={"warnings": warnings})
     assert r.loop._b_followed == (r.reg["register_serial"], followed)  # noqa: SLF001
     r.b_answer = None
-    relook_through(r, [False, True])
+    handed = len([e for e in r.got if e.get("t") == "b_handoff"])
+    end = relook_through(r, [False, True])
+    assert end["state"] == "read" and end["moves"] == 1, end
+    assert len([e for e in r.got if e.get("t") == "b_handoff"]) == handed + 1  # the move's own
     assert r.loop._b_followed == (r.reg["register_serial"], followed)  # noqa: SLF001
