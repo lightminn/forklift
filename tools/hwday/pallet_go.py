@@ -778,7 +778,7 @@ def newest(a):
 def lift_drove(a, since_ns, until_ns, *, way="up", last=24_000_000):
     """s the board drove the lift between the two, by the newest record; None: it does not say (this machine began again, the
     record was not kept, it is older than the ``last`` bytes read, or it drives still). In a hole of the record (a state is
-    numbered every 10 ms) the way up counts as driven all through beside a driven state, the way down only between two: it stops
+    numbered every 10 ms) the way up counts as driven all through, the way down only between two driven states: it stops
     short of the height sooner than past it, and the floor ends the way down."""
     rec, until_ns = newest(a), min(until_ns, time.monotonic_ns())
     rows = [] if rec is None else s.press_rows(rec, since_ns - 100_000_000, until_ns, last)
@@ -792,7 +792,7 @@ def lift_drove(a, since_ns, until_ns, *, way="up", last=24_000_000):
             return None
         us, was, now = (m["mcu_time_us"] - o["mcu_time_us"]) % 2**32, bool(o["duty_e4"][3]), bool(m["duty_e4"][3])
         if (m["state_slot"] - o["state_slot"]) % 65536 != 1:
-            holes, was = holes + us, was or now if way == "up" else was and now
+            holes, was = holes + us, way == "up" or was and now
         drove += us if was else 0
     return None if holes > HOLE_S * 1e6 else drove / 1e6
 
@@ -801,6 +801,16 @@ def press_cut(a, since_ns, shown, way="up"):
     """Why a press ended before its time: the bridge's own word at that cycle, else what the page showed."""
     rec = newest(a)
     return ((rec and s.press_cut(rec, since_ns, way)) or (shown,))[0]
+
+
+async def press_told(c, a, since_ns, shown, way="up"):
+    """(``lift_drove``, ``press_cut``) of the press made since then, read beside the stream that keeps the steering and the lease."""
+    until = time.monotonic_ns()
+    reading = asyncio.create_task(asyncio.to_thread(lambda: (lift_drove(a, since_ns, until, way=way, last=PRESS_ROWS), press_cut(a, since_ns, shown, way))))
+    while not reading.done():
+        await c.neutral(s.SEND_S)
+        await asyncio.sleep(0)
+    return reading.result()
 
 
 def on_forks(a, pose=None, *, clear=False):
@@ -916,20 +926,20 @@ async def raise_forks(c, st, a, go):
             await c.neutral(0.5)
         except BaseException:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
             if c.press is not None:
-                note(a, left_s=max(0.0, left - c.press[2]), press=None)
+                drove = lift_drove(a, since, time.monotonic_ns(), last=PRESS_ROWS)
+                note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
             raise
         # cut short and still armed, with nobody's STOP and no fault (each of them ends the run in ``check``): the rest is pressed
         if begun is not None or c.press[2] < one - 0.1:
-            drove = lift_drove(a, since, time.monotonic_ns(), last=PRESS_ROWS)
-            why = press_cut(a, since, shown or c.cut)
+            drove, why = await press_told(c, a, since, shown or c.cut)
             c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut)
             if drove is None and begun is not None:
                 raise begun
             one = min(one, c.press[2] + PAGE_S) if drove is None else drove
-            if one <= 0.02 and time.monotonic() - moved > STILL_S:
+            if one <= 0.0 and time.monotonic() - moved > STILL_S:
                 raise End(f"승강이 {STILL_S:.0f} s 동안 안 움직임: {why}")
             say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 올라감) — 남은 만큼 이어 누릅니다")
-        if one > 0.02:
+        if one > 0.0:
             moved = time.monotonic()
         left -= one
         note(a, left_s=max(0.0, left), press=None)
