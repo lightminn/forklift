@@ -100,3 +100,5 @@ blocked with no way nearer ends at once; the step back is checked before it is p
 
 Round 2: P1 2, taken in: the first look's low returns are kept when the loop looks again from the same stand; the move
 is held from its start.
+
+Round 3: P1 1, taken in: the looks from the same stand before the registered one count at C's adoption too.

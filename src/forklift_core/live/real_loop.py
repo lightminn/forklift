@@ -4095,7 +4095,8 @@ class RealLoop:
 
     def _c_way_adopted(self, plan, blades, geometry) -> dict:
         """The blades' way along the adopted approach and insert, on the registered look's frames (plan 2026-12-21
-        2.2): what the C look saw at the blades' height, carried into the map as the registration was."""
+        2.2): what the C look saw at the blades' height, carried into the map as the registration was. The looks the loop
+        took from this very stand before it count as well: one of them blocked is blocked."""
         from forklift_core.live.recognition_worker import compose
         from forklift_core.perception import blade_way as bw
 
@@ -4107,9 +4108,17 @@ class RealLoop:
         if not low or blades is None or not path:
             return {**bw.judge((), seen=0), "detail": "not_looked"}
         back = tuple(float(v) for v in reg.correction)  # the plan's target was registered with this one
-        counts = bw.in_the_way([bw.moved(p, back) for p in low], np.concatenate(path), blades=blades,
-                               tip_m=float(geometry.axle_to_fork_tip_m))
-        return bw.judge(counts, seen=int(cand.low_seen))
+
+        def counts(look):
+            return bw.in_the_way([bw.moved(p, back) for p in look], np.concatenate(path), blades=blades,
+                                 tip_m=float(geometry.axle_to_fork_tip_m))
+
+        gen, looks = (self._relook or {}).get("low") or (None, [])
+        for before in looks if gen is not None and gen == reg.extra.get("handoff_gen") else ():
+            verdict = None if before is low else bw.judge(counts(before), seen=len(before))
+            if verdict is not None and verdict["why"] is not None:
+                return {**verdict, "detail": "earlier_look"}
+        return bw.judge(counts(low), seen=int(cand.low_seen))
 
     WAY_LOOK_FRAMES = 5
     WAY_LOOK_S = 4.0  # past it the insert goes on with the first look, warned
