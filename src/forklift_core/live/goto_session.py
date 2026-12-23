@@ -8,8 +8,10 @@ session keeps what the page and the client tell each other, and decides the few 
   only while it holds the goto lease); the arbiter asks ``taker_ok`` before it grants the goto handover;
 - **when the truck may be handed over** (``handoff_ok``): a goal the page set, the client localized inside the zone,
   its snap for that goal found a path, and a snap moved more than ``SNAP_CONFIRM_M`` pressed twice;
-- **the watch**: the page that pressed [이동] sends ``goto_watch`` every 0.25 s; while the truck is handed over (or
-  about to be), 1 s without it, or that page's connection gone, is a STOP;
+- **the watch**: the page that pressed [이동] sends ``goto_watch`` every 0.25 s; while the truck is handed over, 1 s
+  without it, or that page's connection gone, makes the truck stand (``waiting``), the goal kept. Back within
+  ``WATCH_AUTO_S`` it goes on by itself; later somebody presses [이어 가기] (a ``goto_watch`` with ``resume``, from any page
+  that may control), so that a truck left alone does not start by surprise. Only ``GOAL_WAIT_S`` ends the goal;
 - **the end**: a STOP ends the goal (the arbiter takes the goto lease away), the client's lease given back ends it;
 - **where the truck is, from the operator** (``goto_place``, plan D8): a place shown on the map while the client has
   not found the truck, or the choice between the places its look fits; the client works it in and reports. While it
@@ -26,6 +28,8 @@ from dataclasses import dataclass, field
 from forklift_core.live import stop_why
 
 WATCH_LOST_S = 1.0  # plan D5: the pressing page's goto_watch older than this stops the truck
+WATCH_AUTO_S = 10.0  # the watch back within this: on by itself; later [이어 가기] (lead 2026-12-24)
+GOAL_WAIT_S = 1800.0  # a goal handed over this long ago that still waits for its page is over (no measured ground)
 SNAP_CONFIRM_M = 0.5  # plan D4: a goal moved farther than this needs a second press
 PATH_POINTS_MAX = 400  # the client's path in the state, at most this many points
 CANDIDATES_MAX = 8
@@ -115,6 +119,11 @@ class Goal:
     stops_at_set: int = 0
     watch_mono: float | None = None
     handed: bool = False  # the goto client took the lease for it
+    handed_mono: float | None = None
+    lost_mono: float | None = None  # its page unheard since (None: watched)
+    lost_why: str | None = None
+    pressed: bool = False  # [이어 가기] just pressed: its page's connection is the watch's from now on
+    press: bool = False  # unheard over WATCH_AUTO_S: [이어 가기] is asked for
 
 
 class GotoSession:
@@ -337,17 +346,43 @@ class GotoSession:
 
     def watch(self, client_id: str, msg: dict, now_mono: float) -> None:
         g = self.goal
-        if g is not None and client_id == g.setter and msg.get("goal_id") == g.goal_id:
+        if g is None or msg.get("goal_id") != g.goal_id:
+            return
+        if msg.get("resume") is True and g.press:
+            # [이어 가기]: whoever pressed it watches the truck from now on
+            self.events.append({"t": now_mono, "event": "resume_pressed", "goal_id": g.goal_id, "by": client_id,
+                                "lost_s": round(now_mono - g.lost_mono, 2)})
+            g.setter, g.watch_mono, g.press, g.pressed = client_id, now_mono, False, True
+        elif client_id == g.setter:
             g.watch_mono = now_mono
+
+    def waits(self) -> str | None:
+        """Why the truck stands for want of a watching page; the goto client asks for no ``arm`` meanwhile."""
+        return None if self.goal is None else self.goal.lost_why
+
+    def _watched(self, g: Goal, now_mono: float, arbiter) -> str | None:
+        """None while the pressing page watches; else what is missing. The same page on a new connection (a reload, the
+        network back) counts from its first watch there."""
+        if g.setter not in arbiter.clients:
+            return "goto_page_gone"
+        conn = arbiter.conns.get(g.setter)
+        if g.pressed:
+            g.setter_conn, g.pressed = conn, False
+        elif conn != g.setter_conn:
+            g.setter_conn, g.watch_mono = conn, None  # what was heard came on the old one
+        return None if g.watch_mono is not None and now_mono - g.watch_mono <= WATCH_LOST_S else "goto_watch_lost"
 
     # ------------------------------------------------------------------ every cycle
     def step(self, now_mono: float, arbiter) -> str | None:
-        """The watch and the end. Returns the reason the bridge must STOP for, if any (the caller stops)."""
+        """The watch and the end. Returns the reason the bridge must STOP for, if any (the caller stops); ``waits``
+        says whether the truck is to stand meanwhile."""
         g = self.goal
         if g is None:
             return None
         if arbiter.lease_handoff == "goto" and arbiter.lease is not None and arbiter.lease.client_id == self.child:
             g.handed = True
+            if g.handed_mono is None:
+                g.handed_mono = now_mono
         if arbiter.stops != g.stops_at_set:
             self._end(now_mono, arbiter, "stopped", arbiter.stopped_for)
             return None
@@ -362,11 +397,20 @@ class GotoSession:
             self._end(now_mono, arbiter, st.get("phase") or "returned", st.get("reason"))
             return None
         if live:
-            gone = g.setter not in arbiter.clients or arbiter.conns.get(g.setter) != g.setter_conn
-            if gone or g.watch_mono is None or now_mono - g.watch_mono > WATCH_LOST_S:
-                why = "goto_page_gone" if gone else "goto_watch_lost"
-                self._end(now_mono, arbiter, "stopped", why)
-                return why
+            why = self._watched(g, now_mono, arbiter)
+            if why is not None:
+                if g.lost_mono is None:
+                    g.lost_mono = now_mono
+                    self.events.append({"t": now_mono, "event": "watch_lost", "goal_id": g.goal_id, "reason": why})
+                g.lost_why = why
+                g.press = g.press or now_mono - g.lost_mono > WATCH_AUTO_S
+            elif g.lost_mono is not None and not g.press:
+                self.events.append({"t": now_mono, "event": "watch_back", "goal_id": g.goal_id,
+                                    "lost_s": round(now_mono - g.lost_mono, 2)})
+                g.lost_mono = g.lost_why = None
+            if g.lost_mono is not None and g.handed_mono is not None and now_mono - g.handed_mono > GOAL_WAIT_S:
+                self._end(now_mono, arbiter, "stopped", "goto_time_over")
+                return "goto_time_over"
         return None
 
     def _end(self, now_mono, arbiter, how, why) -> None:
@@ -398,7 +442,9 @@ class GotoSession:
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
                                                  "outline": g.outline, "back_m": g.back_m,
-                                                 "confirmed": g.confirmed, "handed": g.handed},
+                                                 "confirmed": g.confirmed, "handed": g.handed, "setter": g.setter,
+                                                 "waiting": None if g.lost_why is None
+                                                 else {"why": g.lost_why, "press": g.press}},
                 "wheels_ok": bool(self.wheels_ok()),
                 "ready": child and self.localize is not None and self.localize.get("status") == "accepted"
                 and self.localize.get("in_zone") is True and bool(self.wheels_ok()) and not self.undecided()

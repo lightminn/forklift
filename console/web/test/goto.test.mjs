@@ -804,3 +804,17 @@ test("a client that read another map or drive area: why nothing can start and wh
   }
   assert.ok(gotoCard(view({ refused: null }), { hasLease: true }).buttons.length > 0);
 });
+
+test("the goal waits for its page: on by itself within the time, then a press from any page, no lease needed", () => {
+  const st = { goal_id: "g1", phase: "driving", remaining_m: 2.1 };
+  const at = (waiting, opts = {}) => gotoCard(view({ goal: goal({ handed: true, setter: "me", waiting }), snap: snap(), status: st,
+    held: { side: "ahead", blocked: "occupied" } }), { sent: "g1", ...opts });
+  const short = at({ why: "goto_watch_lost", press: false });
+  assert.match(short.top, /스스로 이어 갑니다/);
+  assert.deepEqual(kinds(short), [["cancel", true]]);
+  const long = at({ why: "goto_page_gone", press: true }, { sent: null });
+  assert.match(long.top, /\[이어 가기\]/);
+  assert.deepEqual(kinds(long), [["resume", true], ["cancel", true]]);
+  assert.equal(long.chip[1], "멈춰 기다리는 중");
+  assert.deepEqual(kinds(at(null)), [["cancel", true]]);
+});

@@ -176,7 +176,7 @@ export const REASON_TEXT = {
   goal_missed: "목표에 섰다가 다시 확인한 위치가 세 번 모두 목표와 달라 멈췄습니다 · 남은 거리를 확인하세요",
   place_ambiguous: "지도에 맞는 자리가 둘 이상이라 멈췄습니다 · 차가 실제로 있는 자리를 지도에서 고르세요",
   left_teleop: "가는 중 운전 모드가 바뀌어 멈췄습니다 · 다시 가려면 [이동]",
-  goto_watch_lost: "[이동]을 누른 화면의 감시 신호가 끊겨 멈췄습니다 · 그 화면을 앞에 띄우고 재무장한 뒤 다시 [이동]",
+  goto_watch_lost: "[이동]을 누른 화면의 신호가 끊겨 멈춰 기다립니다",
   place_changed: "차 위치를 새로 알려줘서 그 전의 이동은 끝냈습니다 · 다시 [이동]",
   // a leg's end (goto_drive.py, survey_tour.py's TourDriver)
   stalled: "한동안 나아가지 못해 멈췄습니다 · 차 앞뒤를 막은 것이 있으면 치우고 다시 [이동]",
@@ -189,7 +189,8 @@ export const REASON_TEXT = {
   disarmed: "가는 중 무장이 풀렸고 다시 걸리지 않았습니다 · 위쪽의 정지 이유를 확인하고 다시 [이동]",
   teleop_not_entered: "차가 원격 운전 모드로 들어가지 않았습니다 · 재무장한 뒤 다시 [이동]",
   tracker_failed: "계획한 길에서 벗어나 멈췄습니다 · 다시 [이동]을 누르면 선 자리에서 새로 계획합니다",
-  goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈췄습니다 · 재무장한 뒤 다시 [이동]",
+  goto_page_gone: "[이동]을 누른 화면의 연결이 끊겨 멈춰 기다립니다",
+  goto_time_over: "이동을 넘긴 지 30분이 지나도록 화면이 돌아오지 않아 끝냈습니다 · 재무장한 뒤 다시 [이동]",
   goto_client_gone: "이동 클라이언트가 끊겨 넘기지 못했습니다 · 콘솔을 다시 시작하세요",
 };
 export const reasonText = (code) => (code ? REASON_TEXT[code] ?? REASON_TEXT[String(code).split(":")[0]]
@@ -289,8 +290,14 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
     if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
+    // no page watches it: it stands with its goal kept. The page back within 10 s is enough, later somebody presses
+    if (goal.waiting) {
+      chip = ["warn", "멈춰 기다리는 중"];
+      top = `${reasonText(goal.waiting.why)} · ${goal.waiting.press ? "주변을 보고 [이어 가기]를 누르면 이어서 갑니다" : "신호가 돌아오면 스스로 이어 갑니다"}`;
+      if (goal.waiting.press) buttons.push({ kind: "resume", label: "이어 가기", enabled: true });
+    }
     // the way it wants to go does not open from where it stands; too near to back off by itself (Codex 2026-12-22)
-    if (g.held) {
+    if (g.held && !goal.waiting) {
       const what = g.held.blocked === "occupied" ? "장애물이 너무 가깝습니다" : "차 옆에 비었는지 모르는 칸이 있습니다";
       top = `${g.held.side === "behind" ? "뒤로" : "앞으로"} 출발하지 못하고 있습니다 · ${what} · 계속 서 있으면 [취소] 뒤 원격조종으로 조금 떼어 놓으세요`;
     }

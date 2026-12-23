@@ -80,6 +80,7 @@ STOP_TEXT: dict[str, str] = {
     # drive to a spot (goto_session)
     "goto_watch_lost": "이동을 누른 화면의 감시 신호가 끊김",
     "goto_page_gone": "이동을 누른 화면의 연결이 끊김",
+    "goto_time_over": "이동을 넘긴 지 30분이 지나도록 화면이 돌아오지 않음",
     "goto_client_gone": "이동 클라이언트가 끊김",
     # the safety watch (safety_watch.yaml)
     "watch_imu_gap": "기울기 센서 값이 끊김",
@@ -91,7 +92,8 @@ STOP_TEXT: dict[str, str] = {
 }
 
 # the pauses a lost link (either way) is behind: what the top line says when the truck goes on
-LINK_PAUSES = frozenset({"mcu_link", "mcu_stopping", "mcu_disarmed", "port_dropped", "port_blocked", "expired", "no_feedback"})
+LINK_PAUSES = frozenset({"mcu_link", "mcu_stopping", "mcu_disarmed", "port_dropped", "port_blocked", "expired", "no_feedback",
+                         "goto_watch_lost", "goto_page_gone"})
 
 # who pressed STOP ("stop:<source>")
 STOP_SOURCE: dict[str, str] = {
@@ -210,7 +212,7 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
 
     Order: the board faulted or in e-stop (CLEAR offered), then the console stopped (with the board's bits at the
     stop when the board stopped itself), then a stop that lifts by itself (``pause``: its reason and "auto" -- the client
-    driving arms again --, "hand" or "resumed", just after it went on), then what keeps the arming waiting, then an obstacle the DEGRADE session only
+    driving arms again --, "press" ([이어 가기]), "hand" or "resumed", just after it went on), then what keeps the arming waiting, then an obstacle the DEGRADE session only
     shows (``advisory``: the truck is not stopped for it, user 2026-12-08). A current sense the board reports invalid
     outside FAULT/ESTOP adds ``CURRENT_WATCH_OFF`` to the line, or is the line itself (lead 2026-12-11)."""
     out = _why_line(mcu_mode=mcu_mode, fault_flags=fault_flags, mode=mode, stop=stop, arm_wait=arm_wait,
@@ -252,7 +254,7 @@ def _why_line(*, mcu_mode, fault_flags, mode, stop, arm_wait, clock_progress, de
         if how == "resumed":
             text = "통신이 돌아와 다시 출발합니다" if why.split(":", 1)[0] in LINK_PAUSES else "다시 출발합니다"
             return {"tone": "ok", "text": f"{text} (멈췄던 까닭: {stop_text(why)})", "faults": [], "clear": False}
-        then = "풀리면 스스로 이어 갑니다" if how == "auto" else "무장하면 이어 갑니다"
+        then = {"auto": "풀리면 스스로 이어 갑니다", "press": "주변을 보고 [이어 가기]를 누르세요"}.get(how, "무장하면 이어 갑니다")
         return {"tone": "wait", "text": f"잠깐 멈춤: {stop_text(why)} — {then}", "faults": [], "clear": False}
     if arm_wait is not None:
         w = ARM_WAIT_TEXT.get(arm_wait, arm_wait)

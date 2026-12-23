@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 // mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
-export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
+export function bindGoto(m, { clientId = null, req, send, pressStop, askLease, log, mapShown = () => false }) {
   const s = { pick: null, last: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null,
     shown: null, dropped: false, noneRight: false, askedGo: false }; // the truck's place: being dragged, "not where it is drawn", [이동] came first
   // [팔레트 찍기]: on (the map's presses mark), the press under way {from, xy, mapId, pallet, lost}, the pallet marked {pallet, mapId},
@@ -17,6 +17,13 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   const k = { on: false, press: null, mark: null, short: false };
   const g = () => gotoOf(m.session.state);
   const epoch = () => m.session.generations?.session_epoch ?? null;
+  // the goal this tab set, though the page was loaded again since: it watches it on
+  const mine = () => {
+    const goal = g()?.goal;
+    if (goal?.handed && clientId && goal.setter === clientId && sent() !== goal.goal_id) {
+      [s.sent, s.sentEpoch, s.done] = [goal.goal_id, epoch(), { released: goal.goal_id }];
+    }
+  };
   // a goal of an earlier session (a restarted bridge) is nobody's now
   const sent = () => (s.sent && s.sentEpoch === epoch() ? s.sent : null);
   // a spot picked on another session, another map or the odometry frame is dropped (Codex E r2 P1-3)
@@ -79,6 +86,14 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     req("goto_set", { goal_id: goal.goal_id, goal: goal.goal, yaw: goal.yaw, confirm: true, snap_pose: snap.pose })
       .finally(() => { s.pending = false; });
   }
+  // [이어 가기]: this page watches the truck from now on, whoever set the goal. No lease is needed: the goto client has it
+  function resume() {
+    const goal = g()?.goal;
+    if (!goal?.waiting?.press) return;
+    [s.sent, s.sentEpoch, s.done] = [goal.goal_id, epoch(), { released: goal.goal_id }];
+    send({ t: "goto_watch", session_epoch: epoch(), goal_id: goal.goal_id, resume: true });
+    log("이어 가기를 보냈습니다 · 이 화면이 지켜봅니다");
+  }
   // the truck's own place, shown or chosen (D8): sent on the release, no second press
   function sendPlace(pose, choose) {
     if (s.pending) return;
@@ -97,6 +112,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     const kind = e.target?.dataset?.goto;
     if (kind === "go") go();
     else if (kind === "confirm") confirm();
+    else if (kind === "resume") resume();
     else if (kind === "none-right") {
       dropPress();
       s.noneRight = !s.noneRight; // pressed again: taken back
@@ -132,6 +148,7 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   setInterval(() => {
     const v = g();
     if (!v) return;
+    mine();
     const a = gotoActions(v, { hasLease: m.session.hasLease, sent: sent(), done: s.done });
     if (a.watch) send({ t: "goto_watch", session_epoch: epoch(), goal_id: sent() });
     if (a.release) {

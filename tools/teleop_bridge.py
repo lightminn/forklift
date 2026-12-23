@@ -656,12 +656,13 @@ class Bridge:
         self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
 
     def _goto_step(self, now_ns: int) -> None:
-        """Plan D5/D6, before the core's cycle: the pressing page's watch (a STOP when it is lost) and the permit's
-        policy -- strict while the goto client holds the lease, the session's own otherwise."""
+        """Plan D5/D6, before the core's cycle: the pressing page's watch (the truck stands while it is lost) and the
+        permit's policy -- strict while the goto client holds the lease, the session's own otherwise."""
         now = now_ns / 1e9
         why = self.goto.step(now, self.arbiter)
         if why is not None:
             self.arbiter.stop(now, why)
+        self.core.hold_for = self.goto.waits() if self.arbiter.lease_handoff == "goto" else None
         strict = self.goto.strict(self.arbiter)
         if strict != self.goto_strict:
             self.goto_strict = strict
@@ -1331,6 +1332,9 @@ class Bridge:
 
     def _pause_told(self, now_ns: int) -> tuple[str, str] | None:
         core = self.core
+        if core.hold_for is not None:
+            goal = self.goto.goal
+            return core.hold_for, "press" if goal is not None and goal.press else "auto"
         if core.paused is not None:
             return core.paused["why"], "hand" if self.arbiter.lease_handoff is None else "auto"
         r = core.resumed

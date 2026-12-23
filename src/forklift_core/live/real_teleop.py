@@ -1012,6 +1012,7 @@ class TeleopBridge:
         # was, for the console's top line: {"why", "ns"}
         self.paused: dict | None = None
         self.resumed: dict | None = None
+        self.hold_for: str | None = None  # the bridge's: stand, disarmed, for this until it says None (the goto's page away)
         self.arbiter.unpowered = self._outputs_off
         # teleop console (e) design 4: the MCU's own expiry at a video deadline is the arbiter's stale_video -- the
         # DRIVEs whose life the video deadline cut (wire seq -> (boot, arm_gen)), the faults the armed MCU already
@@ -1793,6 +1794,8 @@ class TeleopBridge:
             reading = self.reading
             self.link.gate(now)
             self.link.begin(now, feedback)
+        if self.hold_for is not None and a.mode == "TELEOP" and a.armed:
+            self._pause(now_ns, self.hold_for, rec)
         safety = enforce_real(self.safety_provider(now))
         drive = None
         if reading.speed.valid or self._unmeasured(reading):

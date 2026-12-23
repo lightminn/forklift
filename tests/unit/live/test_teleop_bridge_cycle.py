@@ -1143,6 +1143,22 @@ def test_the_operators_stop_while_it_waits_is_kept():
     assert not r.arbiter.armed
 
 
+def test_the_bridges_hold_stands_it_whatever_arms_and_lifts_with_the_hold():
+    """The goto's page away (``hold_for``): disarmed at once, an arm meanwhile is taken back, then as any pause."""
+    r = armed_rig()
+    r.run(20, teleop={"speed_ratio": 0.5})
+    r.bridge.hold_for = "goto_watch_lost"
+    rec = r.cycle(teleop={"speed_ratio": 0.5})
+    assert rec["pause"] == "goto_watch_lost" and r.arbiter.mode == "TELEOP" and not r.arbiter.armed
+    r.run(100)
+    n = len(r.sent)
+    r.say("arm")
+    r.run(60, teleop={"speed_ratio": 0.5})
+    assert r.nonzero_sent(n) == [] and not r.arbiter.armed
+    r.bridge.hold_for = None
+    goes_on(r)
+
+
 def test_the_pause_is_told_and_so_is_the_going_on():
     from forklift_core.live import stop_why
 
