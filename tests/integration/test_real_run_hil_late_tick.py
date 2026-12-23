@@ -71,7 +71,7 @@ class Stopper(threading.Thread):
                 if self.every_s is None:
                     self.stages.remove(phase)
                 else:
-                    while not self.over.wait(self.every_s) and self.c.status["permit"]["state"] == "DRIVING":
+                    while not self.over.wait(self.every_s) and self.c.status["permit"]["state"] in ("DRIVING", "REARMING", "ARMING"):
                         self.pause(phase)
                     return
             time.sleep(0.01)
@@ -114,7 +114,7 @@ def test_one_late_tick_in_each_of_four_stages_and_the_transport_completes(mcu_mo
     rt_evidence.run_end("transport_late_ticks", last_end(rows), rows, out)
     holds = told(rows, stopper)
     try:
-        judge_full(rows, code, state, opened_seen, answered)
+        judge_full(rows, code, state, opened_seen, answered, stood=True)
     except AssertionError as exc:
         raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc
     assert sorted(p for p, _ in stopper.at) == sorted(STAGES)
