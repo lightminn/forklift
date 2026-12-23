@@ -81,12 +81,13 @@ async def goto(c, a):
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
-    a.pallet, must, spot = a.at, c.must, None
+    a.pallet, must = a.at, c.must
+    spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or standing(a.at, sh)  # a goal this stage left waiting: its own
 
     async def loaded(kind, **f):
         nonlocal spot
         if kind == "lease_release":
-            spot = list(c.state["goto"]["snap"]["pose"])  # the console forgets it as the goal ends
+            spot = (c.state["goto"].get("snap") or {}).get("pose") or spot  # the console forgets it as the goal ends
         if kind == "goto_set":
             if f.get("confirm"):
                 raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
@@ -147,7 +148,7 @@ async def go_home(c, a):
     try:
         for k, v in mine.items():
             setattr(pg, k, v)
-        await pg.goto(c, a)
+        await pg.goto(c, a, wait=False)
     except pg.NoWay as why:
         n = int(pg.noted(a).get("backed") or 0)
         if why.reason == "no_spot" or n >= HOME_BACKS:

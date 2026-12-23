@@ -252,6 +252,7 @@ def stream(a, rs=None):
             return pipe, next(gen)[1], (lock, gen)
         except RuntimeError as exc:
             if not left:
+                lock.release()  # opened again later, by this program too
                 raise
             print(f"카메라 열기 다시 ({exc})", flush=True)
             try:

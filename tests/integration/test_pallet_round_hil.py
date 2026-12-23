@@ -85,9 +85,8 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, wait=None, eye=(), zone=hil.ZONE):  # noqa: F811
-    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``wait``: a
-    file by the looks each call after the first waits for, 60 s at most; ``eye``: the camera's other errors (``Eye``'s)."""
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE):  # noqa: F811
+    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
     mark = off(face, *wrong)
@@ -104,9 +103,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
                  str(base / "logs")]
         first = ["--pallet", str(mark[0]), str(mark[1]), str(math.degrees(mark[2])), "--drop", *map(str, drop)]
         argvs = [[sys.executable, str(REPO / "tools/hwday/pallet_round.py"), c[0], *(first if c[0] == "start" else ()), *c[1:], *where] for c in calls]
-        script = (f"import os, subprocess, sys, time\nfor k, a in enumerate({argvs!r}):\n    end = time.monotonic() + 60.0\n"
-                  f"    while k and {wait is not None} and not os.path.exists({str(looks / str(wait))!r}) and time.monotonic() < end:\n        time.sleep(0.05)\n"
-                  "    code = subprocess.run(a).returncode\nsys.exit(code)")
+        script = f"import subprocess, sys\nfor a in {argvs!r}:\n    code = subprocess.run(a).returncode\nsys.exit(code)"
         p = subprocess.Popen([sys.executable, "-u", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def pallet():  # with the truck from raised to about to be lowered
@@ -434,13 +431,9 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
 
 def back_a_little(k, by_m=0.30):
     """The person's part once the loaded truck found no way to begin with: the lease taken, straight back by ``by_m`` on the
-    console page, the lease given back; then ``next`` may go."""
+    console page, the lease given back; the stage, which waits, goes on."""
     def refused():
-        try:
-            last = json.loads((k.looks / "round.json").read_text())["tries"][-1:]
-        except (OSError, ValueError, KeyError):
-            last = []
-        return k.p.poll() is not None or bool(last) and last[0]["stage"] == "carry" and last[0]["code"] == 1
+        return k.p.poll() is not None or any('"goto_again"' in f.read_text() for f in k.logs.glob("*_pallet_put_*.jsonl"))
 
     async def go():
         p = await page(k.port, "person")
@@ -464,7 +457,6 @@ def back_a_little(k, by_m=0.30):
         await asyncio.sleep(2.0)
         k.to, k.backed = k.truth.now(), time.monotonic()
         k.believed = (((p.state or {}).get("goto") or {}).get("localize") or {}).get("pose")
-        (k.looks / "backed").write_text("")
         await p.ws.close()
     asyncio.run(go())
 
@@ -472,12 +464,12 @@ def back_a_little(k, by_m=0.30):
 @pytest.mark.slow
 def test_a_loaded_truck_with_no_way_to_begin_with_is_backed_by_a_person_and_goes_on(run, tmp_path):  # noqa: F811
     """The pallet 20 cm from the zone's edge: raised, the truck's front stands nearer the edge than the planner asks. A person
-    backs it 0.3 m and ``next`` carries on from there: knowing where it stands, on the loaded outline, the forks not moved."""
+    backs it 0.3 m and the stage carries on from there by itself: knowing where it stands, on the loaded outline, the forks not moved."""
     goal, *rest = ROUNDS["0"]
     case = (tuple(g + d for g, d in zip(goal, (0.14, 0.2, 2.0), strict=True)), *rest)
-    a, cam, ev = round_(run, tmp_path, case, calls=(("start",), ("next",)), then=back_a_little, seed=13, wait="backed")
+    a, cam, ev = round_(run, tmp_path, case, then=back_a_little, seed=13)
     k, out = ev["kit"], a["page"]["out"]
-    assert "갈 길이 없음: no_path" in out and [t[2] for t in ev["tries"] if t[0] == "carry"] == [1, 0], (ev, out)
+    assert "길이 없음: no_path" in out and [t[2] for t in ev["tries"] if t[0] == "carry"] == [0], (ev, out)
     back = math.dist(k.from_[:2], k.to[:2])
     off = None if k.believed is None else (math.dist(k.believed[:2], k.to[:2]), math.degrees(abs(math.remainder(k.believed[2] - k.to[2], 2 * math.pi))))
     goals = json.loads(next((tmp_path / "a").rglob("goto_drive.json")).read_text())["goto"]["goals"]
