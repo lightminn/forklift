@@ -544,7 +544,7 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
        effect and encoder limits loose enough for the model's own motion. The read-gap limit is
        the longest the 16-bit step stays unambiguous at the model's top speed (design 5). */
     c.estop_wired = true;
-    c.wheel_duty_slew_per_s = 1000.0f;
+    c.wheel_duty_slew_per_s = c.wheel_duty_fall_per_s = 1000.0f;
     c.enc_phys_max_rad_s = FW_MAX_WHEEL_RAD_S * 1.25f;
     double cpr = FW_WHEEL_COUNTS_PER_REV_L > FW_WHEEL_COUNTS_PER_REV_R ? FW_WHEEL_COUNTS_PER_REV_L
                                                                        : FW_WHEEL_COUNTS_PER_REV_R;
@@ -932,6 +932,7 @@ int main(int argc, char **argv)
         cfg.wheel_pi.ki = 0.1f;
         cfg.wheel_pi.out_max = 0.3f;
         cfg.wheel_duty_slew_per_s = 2.0f;
+        cfg.wheel_duty_fall_per_s = 5.0f;
     }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
     if (wheel_friction) {
