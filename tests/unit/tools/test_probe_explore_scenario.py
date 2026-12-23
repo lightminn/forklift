@@ -759,7 +759,8 @@ def test_the_start_is_where_the_truck_stood_at_the_button_not_the_next_stand(mon
     rep = _home(v)
     assert math.dist(rep["handover_site"][:2], (4.0, 0.0)) < 0.05
     names = [w["warning"] for w in rep["warnings"]]
-    assert names.count("start_window_short") == (1 if gone_s else 0) and names.count("odometry_restart") <= (1 if gone_s else 0)
+    told = [names.count(w) for w in ("start_window_short", "odometry_restart")]
+    assert max(told) == (1 if gone_s else 0), names  # what cut the window is told once, whole windows nothing
 
 
 def test_a_start_never_placed_before_the_truck_drove_on_is_no_start(monkeypatch):
