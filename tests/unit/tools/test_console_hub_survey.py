@@ -201,6 +201,23 @@ def test_a_build_without_a_drivable_map_shows_its_refusal_and_writes_no_drive_ma
     run(go())
 
 
+def test_a_failed_build_is_made_again_from_the_same_folder(tmp_path, monkeypatch):
+    """The page's [다시 만들기]: the hub takes the folder of a failed build again, however often it failed."""
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            folder = survey_folder(cfg)
+            build = lambda: r.hub.status()["survey"]["build"] or {}  # noqa: E731
+            for mode, drivable in (("refused", False), ("refused", False), ("ok", True)):
+                monkeypatch.setenv("FAKE_BUILD", mode)
+                assert await r.hub.survey_build(folder) == (True, None)
+                await until(lambda: build().get("state") == "done")
+                assert build()["folder"] == folder and build()["result"]["drivable"] is drivable, build()
+
+    run(go())
+
+
 def test_the_drive_mode_writes_the_bound_drive_map_under_the_switch_and_starts_on_it(tmp_path, monkeypatch):
     cfg = config(tmp_path)
     monkeypatch.setenv("FAKE_BUILD", "ok")
