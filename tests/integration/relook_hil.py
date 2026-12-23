@@ -119,7 +119,7 @@ class Relook:
         assert op is not None and op["kind"] == "lifted", (op, self.rows("mission_result")[1:], s["permit"])
         r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
         assert r["t"] == "ack", r
-        return self.until(lambda: self.rows("mission_result")[1:], 30)[0]
+        return self.until(lambda: [r for r in self.rows("mission_result") if r.get("c_mission")], 30)[-1]
 
     def rows(self, t):
         return _events(self.run.rows(), t)
