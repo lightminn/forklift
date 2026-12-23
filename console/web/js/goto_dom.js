@@ -2,7 +2,7 @@
 // map, the page's own steps (release, watch, take back) and the drawing. The decisions are goto.js's. Shown only
 // while the bridge's state carries `goto` (a --drive-map session).
 import { worldToScreen } from "./mapview.js";
-import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, MIDDLE_M, newGoalId, pickAgain, pickFromGesture, pickOpen, pickValid, placeDeniable, placeFromGesture, placeMode, placeNumbers, TRUCK, WATCH_MS } from "./goto.js";
+import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, markCard, MIDDLE_M, newGoalId, palletDrawing, palletFromGesture, pickAgain, pickFromGesture, pickOpen, pickValid, placeDeniable, placeFromGesture, placeMode, placeNumbers, TRUCK, WATCH_MS } from "./goto.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -10,7 +10,11 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 // mapShown(): the drive map is what the page draws now (the site map of this goto's map id, in the map frame)
 export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = () => false }) {
   const s = { pick: null, last: null, sent: null, sentEpoch: null, done: {}, pending: false, picking: true, press: null,
-    shown: null, noneRight: false, askedGo: false }; // the truck's place: being dragged, "not where it is drawn", [이동] came first
+    shown: null, dropped: false, noneRight: false, askedGo: false }; // the truck's place: being dragged, "not where it is drawn", [이동] came first
+  // [팔레트 찍기]: on (the map's presses mark), the press under way {from, xy, mapId, pallet, lost}, the pallet marked {pallet, mapId},
+  // the last press let go without a drag. The mark stays through goals, STOP and a new session until [팔레트 지우기], a new
+  // mark or another map.
+  const k = { on: false, press: null, mark: null, short: false };
   const g = () => gotoOf(m.session.state);
   const epoch = () => m.session.generations?.session_epoch ?? null;
   // a goal of an earlier session (a restarted bridge) is nobody's now
@@ -22,13 +26,28 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     if (s.pick && !pickValid(s.pick, { epoch: epoch(), mapId: g()?.map_id ?? null, mapShown: mapShown() })) s.pick = null;
     return s.pick;
   };
+  const mapId = () => g()?.map_id ?? null;
+  const mark = () => {
+    if (k.mark && g() && k.mark.mapId !== mapId()) {
+      k.mark = null;
+      log("지도가 바뀌어 찍은 팔레트를 지웠습니다", "warn");
+    }
+    return k.mark;
+  };
+  // the press under way is good on the map it began on only, checked at every frame too: a held finger sends no event
+  const pressing = () => {
+    if (k.press && (!k.on || k.press.mapId !== mapId() || !mapShown())) k.press.lost = true;
+    return Boolean(k.press && !k.press.lost);
+  };
+  const palletDrawn = () => (pressing() ? k.press.pallet : mark()?.pallet ?? null); // on the map: the one being dragged first
   const mode = () => {
     if (!placeDeniable(g())) s.noneRight = s.askedGo = false; // said of the places drawn then
     return placeMode(g(), { noneRight: s.noneRight });
   };
   const card = () => {
     mode();
-    return gotoCard(g(), { hasLease: m.session.hasLease, pick: pick(), sent: sent(), pending: s.pending, noneRight: s.noneRight, askedGo: s.askedGo });
+    return gotoCard(g(), { hasLease: m.session.hasLease, pick: pick(), sent: sent(), pending: s.pending, marking: k.on,
+      noneRight: s.noneRight, askedGo: s.askedGo });
   };
 
   function go() {
@@ -36,7 +55,8 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
     const p = pick();
     if (!v || !p || s.pending || !pickOpen(v)) return;
     if (mode() === "choose") { // which of the places first; the picked spot is kept for the next [이동]
-      s.askedGo = true;
+      if (k.on) dropPress();
+      [s.askedGo, k.on, s.picking] = [true, false, true]; // the next press chooses: not a pallet's, not the map's moving
       log("지도에 표시된 자리 가운데 차가 실제로 있는 곳을 먼저 누르세요", "warn");
       return;
     }
@@ -67,17 +87,45 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
       if (r?.t === "ack") log(choose ? "차가 있는 자리를 골랐습니다" : "차가 있는 자리를 보냈습니다 · 그 둘레에서 위치를 맞추는 중");
     }).finally(() => { s.pending = false; });
   }
+  // what a press means changes: the one under way is dropped -- nothing sent, picked or marked, and still no click on the map
+  const dropPress = () => {
+    s.dropped = Boolean(s.press || k.press || s.dropped);
+    if (s.press && !s.press.what) s.pick = s.press.was; // the spot picked before this drag
+    [s.press, s.shown, k.press] = [null, null, null];
+  };
   $("goto-buttons").addEventListener("click", (e) => {
     const kind = e.target?.dataset?.goto;
     if (kind === "go") go();
     else if (kind === "confirm") confirm();
-    else if (kind === "none-right") s.noneRight = !s.noneRight; // pressed again: taken back
+    else if (kind === "none-right") {
+      dropPress();
+      s.noneRight = !s.noneRight; // pressed again: taken back
+      if (s.noneRight) [k.on, s.picking] = [false, true]; // the next press says where the truck is, not a pallet's
+    }
     else if (kind === "cancel") pressStop("goto_cancel"); // plan D5: [취소] is a STOP, no lease needed
     e.target?.blur?.();
   });
   $("goto-pickmode").addEventListener("click", (e) => {
-    s.picking = !s.picking;
+    dropPress();
+    s.picking = k.on ? true : !s.picking; // from the pallet's mode it goes back to picking the spot
+    [k.on, k.short] = [false, false];
     e.target?.blur?.();
+  });
+  $("goto-markmode").addEventListener("click", (e) => {
+    dropPress();
+    [k.on, k.short] = [!k.on, false];
+    e.target?.blur?.();
+  });
+  $("goto-mark-clear").addEventListener("click", (e) => {
+    [k.press, k.mark, k.short] = [null, null, false];
+    e.target?.blur?.();
+  });
+  $("goto-mark-copy").addEventListener("click", (e) => {
+    const text = $("goto-mark-args").textContent;
+    e.target?.blur?.();
+    // no clipboard outside a secure page: the text itself is selected whole by a click
+    Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(() => log(`복사했습니다: ${text}`),
+      () => log("복사하지 못했습니다 · 글을 눌러 직접 복사하세요", "warn"));
   });
 
   // the page's own steps, on a timer of their own (a background tab still keeps the watch going at its slowed rate)
@@ -101,6 +149,34 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
 
   // ------------------------------------------------------------ the map: a press picks, a drag sets the heading
   const picking = () => Boolean(g() && s.picking && pickOpen(g()) && mapShown());
+  // a pallet's press: kept to the map it began on, taken only when it was dragged; a cancelled one leaves the last mark.
+  // On a narrow page the map is below the cards and moves when one grows: this one stays as it was until the press is let
+  // go, and the drag is measured on the window, not on the canvas (the truck's own warnings come at any time).
+  const onWindow = ({ x, y }) => {
+    const rc = $("map").getBoundingClientRect();
+    return { x: x + rc.left, y: y + rc.top };
+  };
+  const marking = {
+    down(at, w, h) {
+      const p = pickFromGesture(m.view, w, h, at, at);
+      if (!p) return false;
+      k.press = { from: onWindow(at), xy: p.xy, mapId: mapId(), pallet: null, lost: false };
+      return true;
+    },
+    move(at) {
+      if (pressing()) k.press.pallet = palletFromGesture(k.press.xy, k.press.from, onWindow(at));
+      return true;
+    },
+    up(at, { cancelled }) {
+      if (at && !cancelled) marking.move(at);
+      const p = k.press;
+      k.press = null;
+      if (cancelled || p.lost || !p.pallet) return true;
+      k.short = p.pallet[2] === null;
+      if (!k.short) k.mark = { pallet: p.pallet, mapId: p.mapId };
+      return true;
+    },
+  };
   // a press that says where the truck is: its own place dragged to its front, or one of the drawn places
   const place = {
     down(at, w, h) {
@@ -130,14 +206,17 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
   };
   const pointer = {
     down(at, w, h) {
+      s.dropped = false;
+      if (g() && k.on && mapShown()) return marking.down(at, w, h); // the button says what a press is: a pallet's, before the truck's place
       if (place.down(at, w, h)) return true;
       if (!picking()) return false;
       // the session and map the press began on: a gesture that outlives them is cancelled (Codex E r3 P2-6)
-      s.press = { ...at, epoch: epoch(), mapId: g()?.map_id ?? null };
+      s.press = { ...at, epoch: epoch(), mapId: g()?.map_id ?? null, was: s.pick };
       return true;
     },
     move(at, w, h) {
-      if (!s.press) return false;
+      if (k.press) return marking.move(at);
+      if (!s.press) return s.dropped;
       if (s.press.what) {
         place.move(at, w, h);
         return true;
@@ -152,7 +231,12 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
       return true;
     },
     up(at, w, h, { cancelled }) {
-      if (!s.press) return false;
+      if (k.press) return marking.up(at, { cancelled });
+      if (!s.press) {
+        const was = s.dropped;
+        s.dropped = false;
+        return was;
+      }
       if (s.press.what) {
         place.up(at, w, h, cancelled);
         return true;
@@ -187,13 +271,36 @@ export function bindGoto(m, { req, send, pressStop, askLease, log, mapShown = ()
         + `${b.enabled ? "" : " disabled"}>${esc(b.label)}</button>`).join("");
     }
     const modeButton = $("goto-pickmode");
-    modeButton.setAttribute("aria-pressed", String(s.picking));
-    modeButton.textContent = !s.picking ? "지금 끌면 지도가 움직임 · 누르면 찍기로"
+    modeButton.setAttribute("aria-pressed", String(s.picking && !k.on));
+    modeButton.textContent = k.on ? (mode() ? "차 자리 찍기로" : "갈 곳 찍기로")
+      : !s.picking ? "지금 끌면 지도가 움직임 · 누르면 찍기로"
       : mode() === "show" ? "지금 끌면 차 자리 찍기 · 누르면 지도 옮기기로" : "지금 끌면 목표 찍기 · 누르면 지도 옮기기로";
     modeButton.hidden = !pickOpen(g()) && !mode();
+    renderMark();
   }
 
-  return { pointer, render, top: () => card().top, drawing: () => gotoDrawing(g(), pick(), { shown: s.shown, noneRight: s.noneRight }), visible: () => Boolean(g()),
+  const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; }; // else a selection is lost
+  function renderMark() {
+    const mode = $("goto-markmode");
+    mode.setAttribute("aria-pressed", String(k.on));
+    setText(mode, k.on ? "팔레트 찍기 끝" : mark() ? "팔레트 다시 찍기" : "팔레트 찍기");
+    const c = markCard(g(), { marking: k.on, pallet: mark()?.pallet ?? null, short: k.short, hasLease: m.session.hasLease });
+    $("goto-mark").hidden = !c.visible;
+    if (!c.visible) return;
+    setText($("goto-mark-lines"), c.lines.join("\n"));
+    const warn = $("goto-mark-warning");
+    warn.hidden = !c.warning;
+    setText(warn, c.warning ?? "");
+    $("goto-mark-numbers").hidden = $("goto-mark-args").hidden = $("goto-mark-buttons").hidden = !c.args;
+    setText($("goto-mark-numbers"), c.numbers ?? "");
+    setText($("goto-mark-args"), c.args ?? "");
+  }
+
+  return { pointer, render, top: () => card().top, drawing: () => {
+    const d = gotoDrawing(g(), pick(), { shown: s.shown, noneRight: s.noneRight });
+    const pallet = palletDrawn();
+    return d && { ...d, pallet: mapShown() ? palletDrawing(pallet) : null }; // map coordinates: on that map only
+  }, visible: () => Boolean(g()),
            pose: () => gotoPose(g()) };
 }
 
@@ -206,7 +313,7 @@ export function drawGoto(cv, d, tok, view) {
   const c = cv.getContext("2d");
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   const P = (x, y) => worldToScreen(view, w, h, x, y);
-  const COLOR = { zone: "#9aa4b2", pick: "#f5a524", target: "#34d399", path: "#3b82f6", truck: "#e879f9" };
+  const COLOR = { zone: "#9aa4b2", pick: "#f5a524", target: "#34d399", path: "#3b82f6", pallet: "#22d3ee", truck: "#e879f9" };
   if (d.zone) {
     const [x0, x1, y0, y1] = d.zone;
     const [a, b] = [P(x0, y1), P(x1, y0)];
@@ -223,6 +330,7 @@ export function drawGoto(cv, d, tok, view) {
     d.path.forEach(([x, y], i) => (i ? c.lineTo(...P(x, y)) : c.moveTo(...P(x, y))));
     c.stroke();
   }
+  if (d.pallet) drawPallet(c, d.pallet, P, COLOR.pallet, tok);
   const mark = (xy, yaw, color, ring) => {
     const [x, y] = P(xy[0], xy[1]);
     c.strokeStyle = color;
@@ -286,4 +394,60 @@ export function drawGoto(cv, d, tok, view) {
       c.textBaseline = "alphabetic";
     }
   }
+}
+
+// A marked pallet: its box, the face the forks go in by drawn thick, the truck's outline where it is to stand (dashed)
+// and the arrow from the lens there to the face.
+function drawPallet(c, p, P, color, tok) {
+  const [x, y] = P(...p.at);
+  c.strokeStyle = c.fillStyle = color;
+  if (!p.box) {
+    c.beginPath();
+    c.arc(x, y, 5, 0, 2 * Math.PI);
+    c.fill();
+    return;
+  }
+  const line = (pts, width, close = false) => {
+    c.lineWidth = width;
+    c.beginPath();
+    pts.forEach((q, i) => (i ? c.lineTo(...P(...q)) : c.moveTo(...P(...q))));
+    if (close) c.closePath();
+  };
+  c.setLineDash([6, 4]);
+  line(p.stand, 1.5, true);
+  c.stroke();
+  c.setLineDash([]);
+  line(p.box, 1.5, true);
+  c.globalAlpha = 0.25;
+  c.fill();
+  c.globalAlpha = 1;
+  c.stroke();
+  line(p.face, 4);
+  c.stroke();
+  line([p.lens, p.at], 1.5);
+  c.stroke();
+  const [cos, sin] = [Math.cos(p.yaw), -Math.sin(p.yaw)]; // the screen's y grows down
+  c.beginPath();
+  c.moveTo(x, y);
+  c.lineTo(x - 11 * cos - 5 * sin, y - 11 * sin + 5 * cos);
+  c.lineTo(x - 11 * cos + 5 * sin, y - 11 * sin - 5 * cos);
+  c.fill();
+  const centre = (pts) => P(...[0, 1].map((i) => pts.reduce((sum, q) => sum + q[i], 0) / pts.length));
+  c.font = `600 12px ${tok.font}`;
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  // beside each, off the arrow: to the side of the way in that is up on the screen
+  for (const [text, pts, off] of [["팔레트", p.box, 0.4], ["설 자리", p.stand, 0.55]]) {
+    const at = centre(pts);
+    const px = Math.hypot(P(1, 0)[0] - P(0, 0)[0]) * off + 12;
+    const up = cos >= 0 ? 1 : -1;
+    const [tx, ty] = [at[0] + px * sin * up, at[1] - px * cos * up];
+    const tw = c.measureText(text).width + 10;
+    c.fillStyle = "rgba(13,15,20,0.85)";
+    c.fillRect(tx - tw / 2, ty - 9, tw, 18);
+    c.fillStyle = color;
+    c.fillText(text, tx, ty + 0.5);
+  }
+  c.textAlign = "left";
+  c.textBaseline = "alphabetic";
 }
