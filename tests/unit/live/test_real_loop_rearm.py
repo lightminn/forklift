@@ -49,14 +49,14 @@ def test_a_link_quiet_for_a_moment_too():
     assert rows(r)[-1]["why"] == "resumed"
 
 
-def test_a_link_that_stays_quiet_ends_it():
+def test_a_link_that_stays_quiet_keeps_it_for_a_person():
     """Without the board's STATEs no scan is placed on the map: the map's own second, before the stand's ten."""
     r = at("transport")
     r.transport.silent = True
     seconds(r, 0.7)
-    assert r.core.commands.status == "running" and r.permit.state == ra.REARMING
+    assert r.core.commands.status == "running" and r.permit.state == ra.REARMING and kept(r) is None
     seconds(r, 1.0)
-    assert r.core.commands.status != "running" and r.permit.reason == "layer_latency_exceeded" and not rearms(r)
+    assert kept(r)["reason"] == "layer_latency_exceeded" and r.core.commands.status == "running" and not rearms(r)
 
 
 def test_nothing_that_lets_it_arm_keeps_it_for_a_person_after_ten_seconds():
