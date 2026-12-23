@@ -254,3 +254,85 @@ def test_the_new_arm_goes_out_under_the_insert_record_this_mission_opened(phase,
     late_start(r, 300)
     run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
     assert rows(r)[-1]["why"] == "resumed" and len(rearms(r)) == 1
+
+
+# --- kept for a person (the lead, 2026-12-24) -----------------------------------------------------------------------------
+def kept(r):
+    return r.loop.real_status(r.now)["operator_wait"]
+
+
+def go_on(r):
+    from test_real_loop_operator_wait import resume
+
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 600)
+    assert r.permit.state == ra.DRIVING and r.core.commands.status == "running"
+
+
+@pytest.mark.parametrize("phase", STAGES)
+def test_a_map_that_stays_late_keeps_the_mission_until_the_person_goes_on(phase):
+    r = at(phase)
+    lift = r.core.ms.lift_command
+    r.loop._emergency(r.now, "layer_latency_exceeded")  # noqa: SLF001
+    assert r.permit.state == ra.REARMING
+    seconds(r, 40.0)
+    assert kept(r)["reason"] == "layer_latency_exceeded" and r.core.commands.status == "running" and not rearms(r)
+    sent = len(r.transport.sent)
+    go_on(r)
+    assert r.core.ms.phase == phase and len(rearms(r)) == 1 and abs(r.core.ms.lift_command - lift) < 0.02
+    assert all(still(m) for m in drives(r, sent)[:-1])
+    if phase in ("insert", "transport"):
+        run_until(r, lambda rec: r.core.commands.status == "idle")
+        assert r.core.commands.end_reason == "complete"
+
+
+def test_a_computer_slow_again_and_again_is_a_person_s_look_and_counts_anew():
+    r = at("transport")
+    r.loop.SLOW_HOLDS_MAX = 3
+    for k in range(3):
+        late_start(r)
+        if k < 2:
+            run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert kept(r)["reason"] == "computer_too_slow" and not r.loop._slow_times  # noqa: SLF001
+    seconds(r, 3.0)
+    go_on(r)
+    late_start(r)
+    assert kept(r) is None and r.core.commands.status == "running"
+
+
+def test_a_stop_or_a_fault_ends_the_kept_mission():
+    for what in ("stop", "fault"):
+        r = at("transport")
+        r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+        seconds(r, 2.0)
+        if what == "stop":
+            r.say("stop")
+        else:
+            r.mcu.faults |= int(FaultFlag.OVERCURRENT_L)
+        r.tick(5)
+        assert r.core.commands.status != "running" and not rearms(r), what
+
+
+def test_the_page_lost_while_it_is_kept_changes_nothing():
+    from test_real_loop_operator_wait import back, cut
+
+    r = at("transport")
+    r.loop._emergency(r.now, "layer_latency_exceeded")  # noqa: SLF001
+    seconds(r, 1.0)
+    cut(r)
+    seconds(r, 15.0)
+    assert r.core.commands.status == "running" and kept(r)["left_s"] is None
+    back(r)
+    go_on(r)
+
+
+def test_before_it_drives_it_ends_as_before():
+    from real_loop_rig import Rig
+
+    r = Rig(frames=True, reloc=True, real_layer=True)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.ARMING)
+    r.loop._emergency(r.now, "loop_slow")  # noqa: SLF001
+    r.tick(3)
+    assert r.arbiter.operator_wait is None and r.permit.state != ra.REARMING
