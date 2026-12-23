@@ -398,7 +398,7 @@ def test_b_follows_the_map_to_its_last_straight_and_its_place_does_not_jump_as_t
     assert max(row[5] for row in held) < 0.8 < ra.HOLD_MAX_M
 
 
-@pytest.mark.parametrize("more_m, close, whole", [(0.3, True, True), (0.3, False, False), (2.0, True, False)])
+@pytest.mark.parametrize("more_m, close, whole", [(0.3, True, True), (1.2, True, True), (0.3, False, False), (2.0, True, False)])
 def test_a_short_way_close_beside_another_pallet_is_driven_on_one_correction(more_m, close, whole):
     """Codex PR 1110 round 2 P1: a passing 30 mm correction taken just before the hold steered a fork into a pallet 27 mm
     beside the lane. A way short enough for the hold keeps the correction it was planned on, as before; a longer one
@@ -411,6 +411,7 @@ def test_a_short_way_close_beside_another_pallet_is_driven_on_one_correction(mor
     assert r.core.commands.status == "done", (r.core.commands.end_reason, got.approach.length_m)
     first = rows[1]
     assert (first[0] == "holding") is whole, first
+    assert r.core.b_held_whole is whole
     assert (len({row[1] for row in rows[1:]}) == 1) is whole
 
 
@@ -1043,3 +1044,15 @@ def test_the_b_stop_model_turns_from_the_measured_steering():
     assert loop._b_stop_model()["kappa_max_inv_m"] == pytest.approx(full)  # noqa: SLF001
     loop.host._state = base  # noqa: SLF001
     assert loop._b_stop_model(mechanical=True)["kappa_max_inv_m"] == pytest.approx(full)  # noqa: SLF001
+
+
+def test_how_a_b_is_driven_is_settled_as_its_plan_is_taken():
+    """Codex PR 1110 round 3: a stop's replan, shorter than what one hold takes, turned a B that had followed the map
+    into a held one, and its end kept the wheels' place of the pallet."""
+    r = far_rig(2.0)
+    r.b_answer = {"warnings": ["other_pallet_close"]}
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms is not None and r.core.ms.phase == "approach")
+    assert r.core.late_approach_hold() and not r.core.b_held_whole
+    r.core.paths["approach"] = Plan(approach_to=0.9).approach
+    assert r.core.late_approach_hold()

@@ -128,7 +128,9 @@ def b_done(**kw):
     from test_real_loop_b_mission import b_rig, b_submitted, ended, run_until
     from test_real_loop_c_observe import c_grid
 
+    answer = kw.pop("b_answer", None)
     r = b_rig(rig_kw=kw.pop("rig_kw", RELOOK_ON), **kw)
+    r.b_answer = answer
     r.got = []
     r.loop.events = r.got.append
     r.reg = b_submitted(r)
@@ -451,3 +453,15 @@ def test_the_handoffs_record_row_is_told_by_its_kind():
     r = b_done()
     (row,) = [e for e in r.got if e.get("t") == "b_handoff"]
     assert row["ended_s"] == r.loop.recognition.handoff["t"] and row["b_register_serial"] == r.reg["register_serial"]
+
+
+@pytest.mark.parametrize("warnings, followed", [(["other_pallet_close"], False), ([], True)])
+def test_a_relooks_move_hands_over_as_its_b_did(warnings, followed):
+    """Codex PR 1110 round 3: the move's own plan never passes "close beside": after a B held all the way, its handoff
+    put the pallet in the odometry by a correction that B had not driven on."""
+    r = b_done(rig_kw={"core_options": {"real_c_relook": True, "known_approach_late_hold": True}},
+               b_answer={"warnings": warnings})
+    assert r.loop._b_followed == (r.reg["register_serial"], followed)  # noqa: SLF001
+    r.b_answer = None
+    relook_through(r, [False, True])
+    assert r.loop._b_followed == (r.reg["register_serial"], followed)  # noqa: SLF001

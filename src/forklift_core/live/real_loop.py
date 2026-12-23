@@ -2727,6 +2727,8 @@ class RealLoop:
             return "stop_ended"
         return None
 
+    _b_followed: tuple | None = None  # (B's registration, whether its way followed the SLAM)
+
     def _b_done_note(self, t: float) -> None:
         """The B end (plan handoff): the settled odometry rear and the registered face in that base frame, kept until
         the DISARM and the hold release; dropped by a broken odometry or a new registration."""
@@ -2738,12 +2740,16 @@ class RealLoop:
             return
         reg = rec_.registration
         end = tuple(float(v) for v in self.odom_pose)
+        # B went to a place in the map; a relook's move, itself on one correction, stands where its B's way ended
+        kept = self._b_followed if (fz.b or {}).get("relook_m") is not None else None
+        followed = kept[1] if kept is not None and kept[0] == reg.register_serial else self.core.late_approach_hold()
+        self._b_followed = (reg.register_serial, followed)
         self._b_done = {"mission_id": self.core.commands.mission_id, "pallet_id": fz.pallet_id,
                         "b_register_serial": reg.register_serial, "b_candidate_id": reg.candidate.candidate_id,
                         "arrival_odom_rear": list(end),
                         "b_openings_through": bool(reg.candidate.openings_through), "odom_gen": self.odom_gen,
                         "handoff_gen": rec_.handoff_gen, "t": float(t),
-                        "followed": self.core.late_approach_hold(),  # B went to a place in the map
+                        "followed": followed,
                         # the relocalization it was made under (Codex 10b-2 impl round 2 P2-5)
                         "reloc_key": list(self._rec_view(int(self.clock())).reloc_key)}
 

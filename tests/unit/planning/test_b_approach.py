@@ -385,31 +385,33 @@ def test_a_whole_ways_checks_answer_as_pose_by_pose_and_measure_only_the_near_on
     assert not ba.hull_clear_of_reach([(math.nan, 0.0, 0.0)], fp, hull, 0.1)
 
 
-def test_the_stand_a_turned_read_moves_back_to_is_one_the_search_takes():
-    """Codex PR 1109 round 1: the stand was moved back to the reach the adoption asks for alone, 4 mm nearer than the
-    search's own outline takes when the truck stands 4 deg to the range rectangle."""
+@pytest.mark.parametrize("read, half_m", [((2.859, 0.140, 4.0), 0.12), ((2.959, -0.149, 19.0), 0.15)])
+def test_the_stand_a_turned_read_moves_back_to_is_one_the_search_takes(read, half_m):
+    """Codex PR 1109 rounds 1-3: the stand was moved back to the reach the adoption asks for alone; the search's own
+    outline, wider at the middle of its last step, still met the range rectangle -- by a side, then by a corner."""
     from forklift_core.planning.pallet_mission import make_transport_planner_config
 
-    t, reach = math.radians(4.0), 0.286
+    reach, t = 0.286, math.radians(read[2])
     config = make_transport_planner_config(curvature_limit_inv_m=0.30)
     fp = Footprint(1.29, 0.17, 0.36)
-    hull = ba.range_rectangle((2.859, 0.0, 0.0), 0.12, 15.0, 0.30, 0.42, grow_m=0.095, grow_lateral_m=0.30)
-    need = ba.stand_need(reach, config.clearance_m, t) + 0.001  # (b_plan_inputs' own millimetre past the touch)
-    stand = Pose2D(2.859 - 2.0 * math.cos(t), -2.0 * math.sin(t), t)
-    for _ in range(30):
-        gap = ba.fork_clearance(stand, fp, hull) - need
-        stand = Pose2D(stand.x_m + gap * math.cos(t), stand.y_m + gap * math.sin(t), t)
-    assert ba.fork_clearance(stand, fp, hull) == pytest.approx(need, abs=1e-6) and need > reach + 0.008
-    keep = ba.search_hull(hull, reach, config.clearance_m)
-    grown = Footprint(fp.front_m + config.clearance_m, fp.rear_m + config.clearance_m, fp.half_width_m + config.clearance_m)
-    assert ba.fork_clearance(stand, grown, keep) > 0.0  # not ``approach:straight_collision``
-    assert ba.stand_need(0.05, 0.10, 0.0) == pytest.approx(0.10)  # the search's own, a reach it holds already
-    # the whole way there, its last straight checked at steps (round 2: 0.3 mm of them stayed in the outline)
-    pal = PalletSite(2.859, 0.0, t)
+    hull = ba.range_rectangle((2.859, 0.0, 0.0), half_m, 15.0, 0.30, 0.42, grow_m=0.095, grow_lateral_m=0.30)
+    near = Pose2D(read[0] - 1.6 * math.cos(t), read[1] - 1.6 * math.sin(t), t)
+    stand, back = ba.stand_back(near, fp, hull, need_m=reach + 0.005, reach_m=reach, clearance_m=config.clearance_m)
+    assert back > 0.0 and math.dist((stand.x_m, stand.y_m), (near.x_m, near.y_m)) == pytest.approx(back)
+    assert ba.fork_clearance(stand, fp, hull) >= reach + 0.005 - 1e-9
+    pal = PalletSite(read[0], read[1], t)
     start = Pose2D(stand.x_m - 0.6885 * math.cos(t), stand.y_m - 0.6885 * math.sin(t), t)
     geo = dataclasses.replace(G, axle_to_fork_tip_m=1.29, unloaded_footprint=fp, pallet_depth_m=0.30, pallet_width_m=0.42)
-    tips = math.hypot(stand.x_m - 2.859, stand.y_m) - 1.29 - 0.15
+    tips = 1.6 + back - 1.29 - 0.15
     got = ba.plan_approach(TransportScenario(1, start, pal, PalletSite(-2.0, 0.0, 0.0), (), Bounds(-3.0, 4.5, -3.0, 3.0)),
                            config, geometry=geo, target_pickup=pal, start_rear=start, c_stop_distance_m=0.331 + tips,
-                           lens_to_fork_tip_m=0.331, pickup_obstacle=keep)
+                           lens_to_fork_tip_m=0.331, pickup_obstacle=ba.search_hull(hull, reach, config.clearance_m))
     assert got.plan.success, got.plan.status
+
+
+def test_a_square_stand_moves_back_no_farther_than_its_reach():
+    fp, hull = Footprint(1.29, 0.17, 0.36), ba.range_rectangle((2.859, 0.0, 0.0), 0.12, 15.0, 0.30, 0.42)
+    near = Pose2D(1.2, 0.0, 0.0)
+    stand, back = ba.stand_back(near, fp, hull, need_m=0.291, reach_m=0.286, clearance_m=0.10)
+    assert ba.fork_clearance(stand, fp, hull) == pytest.approx(0.291, abs=1e-6)
+    assert ba.stand_back(stand, fp, hull, need_m=0.291, reach_m=0.286, clearance_m=0.10)[1] == pytest.approx(0.0, abs=1e-6)

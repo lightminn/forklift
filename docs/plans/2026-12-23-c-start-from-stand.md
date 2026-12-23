@@ -49,7 +49,7 @@ B held one SLAM correction from its start, and a hold ends the mission after 1.5
 for its last 0.70 m (`late_approach_hold`, `B_HOLD_M`). The 1.5 m limit is unchanged. On the truck the wheels' place was
 0.55 m and 9 deg off after 8 m, so a longer hold is worse.
 
-Close beside another pallet (`other_pallet_close`) a way of at most 1.2 m keeps one correction from its start, as before:
+Close beside another pallet (`other_pallet_close`) a way of at most 1.5 m, one hold's, keeps one correction from its start, as before:
 a passing wrong correction just before the hold can turn a fork into that pallet (reviewer's figures: a 30 mm one uses up
 27 mm). A longer way beside a pallet follows the SLAM and has that risk; the plan's warning says so.
 

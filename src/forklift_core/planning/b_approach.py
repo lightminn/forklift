@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from forklift_core.planning.geometry import Pose2D, Rectangle
+from forklift_core.planning.geometry import Footprint, Pose2D, Rectangle
 from forklift_core.planning.pallet_mission import (
     MissionPlan,
     PalletSite,
@@ -197,6 +197,7 @@ def hull_clear_of_reach(poses, footprint, hull: Rectangle, reach_m: float) -> bo
 
 HULL_REACH_ROOM_M = 0.002  # the search's checks step along the way; the adoption looks at every pose
 HALF_STEP_M = 0.03  # half the search's step: its middle pose is checked that much wider and stands that much farther back
+STAND_STEP_M = 0.002
 
 
 def search_hull(hull: Rectangle, reach_m: float, clearance_m: float) -> Rectangle:
@@ -206,13 +207,35 @@ def search_hull(hull: Rectangle, reach_m: float, clearance_m: float) -> Rectangl
     return Rectangle(hull.x_m, hull.y_m, hull.length_m + 2 * more, hull.width_m + 2 * more, hull.yaw_rad)
 
 
-def stand_need(reach_m: float, clearance_m: float, yaw_rad: float) -> float:
-    """How far from the range rectangle a stand ``yaw_rad`` off its axis is taken by the search: ``search_hull``'s growth
-    and the clearance the search keeps round the truck's own outline, whose corner leans in on a turned one -- wider at
-    the middle of its last step."""
-    more = max(0.0, float(reach_m) + HULL_REACH_ROOM_M - float(clearance_m))
-    c, s = abs(math.cos(yaw_rad)), abs(math.sin(yaw_rad))
-    return more + float(clearance_m) * (c + s) + HALF_STEP_M * s
+def stand_back(stand, footprint, hull: Rectangle, *, need_m: float, reach_m: float, clearance_m: float) -> tuple:
+    """(the stand, metres it moved back along its heading): the forks ``need_m`` clear of the range rectangle, and what
+    the search looks at there clear of its own grown one (``search_hull``) -- the end with its clearance, the middle of
+    its last step wider by half that step. (Only where the reach grows it: else the clearance is the search's alone.)"""
+    c, s = math.cos(stand.yaw_rad), math.sin(stand.yaw_rad)
+
+    def at(back):
+        return Pose2D(stand.x_m - back * c, stand.y_m - back * s, stand.yaw_rad)
+
+    keep = search_hull(hull, reach_m, clearance_m) if reach_m > clearance_m else None
+
+    def met(back):
+        return keep is not None and any(
+            fork_clearance(at(back + half), Footprint(footprint.front_m + clearance_m + half,
+                                                      footprint.rear_m + clearance_m + half,
+                                                      footprint.half_width_m + clearance_m + half), keep) <= 0.0
+            for half in (0.0, HALF_STEP_M))
+
+    back = 0.0
+    for _ in range(8):  # the clearance grows about one for one along the heading; a few steps settle it
+        short = need_m - fork_clearance(at(back), footprint, hull)
+        if short <= 0.0:
+            break
+        back += short
+    for _ in range(200):
+        if not met(back):
+            break
+        back += STAND_STEP_M
+    return at(back), back
 
 
 def b_envelope(start, stand, footprint, *, start_tol_m: float, grow_m: float) -> Rectangle:
