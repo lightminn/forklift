@@ -47,6 +47,17 @@ def install() -> None:
     model_peer.SystemProc.mock_day_logins = True
 
 
+def model_board_interval() -> None:
+    """The bridge's encoder interval against the model board (tests/integration/model_board.py): this process only."""
+    from forklift_core.live import real_teleop
+
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+    import model_board
+
+    load = real_teleop.load_bridge_params
+    real_teleop.load_bridge_params = lambda *a, **k: model_board.params(load(*a, **k))
+
+
 def model_port_refusal(argv) -> str | None:
     """A bridge started without the model's own port and its bench record would open the real board's."""
     at = argv.index("--device") + 1 if "--device" in argv else len(argv)
@@ -65,6 +76,9 @@ if __name__ == "__main__":
     install()
     fence.waive(sys.argv[1], "the model-peer scan of ssh logins", "a login's sshd and (sd-pam) cannot be read on the shared host; "
                 "every other process of this user is still scanned")
+    model_board_interval()
+    fence.waive(sys.argv[1], "encoder_speed.dt_min_s 0.010 -> 0.008", "the model board runs on this host's clock: its STATEs are "
+                "8.4-10.6 ms apart, the truck's 10.000")
     if os.environ.get("MOCK_LIFT_PRESS") == "1":  # mock_demo.sbatch: the board whose lift is pressed by time (the truck's)
         sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])))
         import teleop_bridge

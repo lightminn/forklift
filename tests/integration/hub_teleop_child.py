@@ -12,6 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "tools"), str(REPO / "tests" / "integration")]
 
+import model_board  # noqa: E402
 import teleop_bridge as tb  # noqa: E402
 from test_teleop_bridge import Model, PtyDevice  # noqa: E402
 
@@ -44,6 +45,8 @@ def main() -> int:
     record = Path(os.environ["HUB_RECORD"])
     if record.exists():  # one a run, as teleop_console_run.sh names them
         record = record.with_name(f"{record.stem}_{os.getpid()}{record.suffix}")
+    load = tb.load_config_once
+    tb.load_config_once = lambda: model_board.config(load)
     model = Model(Path(os.environ["HUB_MCU_MODEL"]))
     try:
         dev = PtyDevice(model.master)
