@@ -123,13 +123,14 @@ def test_an_arm_asked_during_the_braking_waits_for_the_disarmed_state():
     assert not any(isinstance(m, Arm) for _t, m in r.sent[n:]), "ARM went out before a fresh DISARMED"
 
 
-def test_a_direct_drive_expiring_keeps_todays_stopped():
+def test_a_direct_drive_expiring_is_no_video_brake_but_lifts_by_itself_too():
     r = video_rig()
     for _ in range(5):
         r.cycle(teleop={"speed_ratio": 1.0})
     expire_now(r)
     rec = r.cycle()
-    assert r.arbiter.mode == "STOPPED" and r.bridge.video_brake is None and rec.get("stop")
+    assert r.arbiter.mode == "TELEOP" and not r.arbiter.armed and r.bridge.video_brake is None
+    assert rec["pause"] == "mcu_stopping" and r.bridge.paused is not None
 
 
 def test_another_new_fault_with_the_timeout_keeps_todays_stopped():

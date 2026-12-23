@@ -103,11 +103,31 @@ def test_send_all_takes_every_supplement_scan_it_names(tmp_path, env):
 
 def test_a_start_that_moved_is_reported(tmp_path, env):
     """Plan 2.1: the odometry must not move for 2 s after [survey start] (``start_moved``); the start-up scans then
-    fall outside the still."""
+    fall outside the still, and open the map all the same (keep-going audit B1)."""
     rec = ms.write_survey(tmp_path / "survey.jsonl", legs=[(1.0, 0.0), (2.0, 0.3), *ms.LEGS[1:]],
                           buttons={k: None for k in ("mark_1", "mark_2", "mark_3")} | {"survey_end": 36.0})
-    inp, _sends = _run(env, [rec["path"]])
+    inp, sends = _run(env, [rec["path"]])
     assert (0, "start_moved") in inp.problems and (0, "startup_not_still") in inp.problems
+    first = _roles(sends, "startup")
+    assert len(first) == 5 and len(_roles(sends, "start")) == 1 and len(sends) > 15 and _roles(sends, "end")
+    assert first[0].candidate.stamp_ns == next(iter(inp.candidates())).stamp_ns  # the first there is: the map's start node
+
+
+@pytest.mark.parametrize("silent_s", [0.3, 1.0, 5.0])
+def test_a_silence_of_the_states_at_the_start_still_leaves_a_map(tmp_path, env, silent_s):
+    """Keep-going audit B1: a STATE gap inside the first 2 s (``start_unmeasured``) left no start still, no scan was
+    taken and the whole survey had no map."""
+    import json
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl")
+    lo = ms.T0 + int(0.8e9)  # the button at 0.5 s
+    rows = [json.loads(x) for x in rec["path"].read_text().splitlines()]
+    rows = [r for r in rows if not (r.get("t") == "state" and lo <= int(r["read_ns"]) < lo + int(silent_s * 1e9))]
+    rec["path"].write_text("".join(json.dumps(r) + "\n" for r in rows))
+    inp, sends = _run(env, [rec["path"]])
+    assert {why for _, why in inp.problems} & {"start_unmeasured", "startup_not_still"}, inp.problems
+    assert len(_roles(sends, "startup")) == 5 and len(_roles(sends, "start")) == 1 and _roles(sends, "end")
+    assert len(sends) > 15 and all(_roles(sends, f"mark_{k}") for k in (1, 2, 3))
 
 
 def test_a_break_inside_the_window_is_odometry_break(tmp_path, env):
@@ -258,7 +278,7 @@ def test_a_start_still_is_measured_from_the_button_on(tmp_path, env):
     rec["path"].write_text("".join(json.dumps(r) + "\n" for r in rows))
     inp, sends = _run(env, [rec["path"]])
     assert (0, "start_unmeasured") in inp.problems and inp.plans[0].start is None
-    assert not _roles(sends, "start")
+    assert _roles(sends, "start")[0].candidate.stamp_ns >= first - int(0.2e9)  # the first scan with a pose, not judged still
 
 
 def test_a_forced_node_is_never_a_scan_slam_toolbox_drops(tmp_path, env):

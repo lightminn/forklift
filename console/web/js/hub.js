@@ -109,7 +109,8 @@ export function stuckText(st) {
 export function restartText(r) {
   const d = new Date(r.at * 1000);
   return `차 프로그램이 멈춰서 ${d.getHours()}시 ${d.getMinutes()}분에 다시 켰음`
-    + (r.survey_lost ? " · 조사 기록이 끝맺지 못해 지도를 만들 수 없음 · 조사를 처음부터 다시 하세요"
+    + (r.survey_lost && r.folder ? " · 조사가 거기서 끊겼음 · 달린 데까지로 지도를 만들거나 조사를 다시 하세요"
+      : r.survey_lost ? " · 조사 기록이 끝맺지 못해 지도를 만들 수 없음 · 조사를 처음부터 다시 하세요"
                      : " · 차가 섰는지 보고 권한과 무장을 다시 잡으세요");
 }
 
@@ -286,7 +287,8 @@ export function hubReplyText(reply) {
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/; // the survey recorder's own rule (survey_record.NAME)
 const FIX_KO = { rebuild: "다시 만들기", resurvey: "다시 조사", restore_settings: "설정 되돌리기",
                  restore_record: "현장 기록 되돌리기" };
-const WARN_KO = { fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "현장 검사 벗어남",
+const WARN_KO = { survey_problems: "조사 중에 짧게 어긋난 때가 있었음 · 지도 모양을 눈으로 확인하세요",
+                  fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "현장 검사 벗어남",
                   l4_failed: "시작 위치 확인(L4) 실패", l4_unjudged: "시작 위치 확인(L4) 판정 없음",
                   erase_not_passed: "사람 지우기 검사 미통과",
                   drive_area_zone_only: "지도에서 지운 자리를 다 알지 못해 현장 기록의 구역 안에서만 이동 · 지도를 다시 만들면 전체" };
@@ -345,6 +347,11 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
         first.fix && first.fix !== "rebuild" ? ` · ${FIX_KO[first.fix] ?? first.fix}` : ""}`,
                 warnings, go: null, again: again() };
     }
+  }
+  const cut = st.stuck_restart?.survey_lost ? st.stuck_restart.folder : null;
+  if (cut && !running) { // the survey of a console that got stuck: its map up to there
+    build = { tone: "bad", line: `조사가 중간에 끊김 (${cut})`, warnings: [], go: null,
+              again: { label: "모드를 끄고 여기까지로 지도 만들기", disabled: held !== null, folder: cut, title: held ?? "" } };
   }
   return { site, survey, drive, build, nameOk: (name) => NAME_RE.test(String(name ?? "")) };
 }

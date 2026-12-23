@@ -49,7 +49,7 @@ test("ended: complete or not, from the recorder's close result; problems are lis
   assert.equal(ok.result.cls, "ok");
   assert.equal(ok.buttons.length, 0);
   const bad = surveyCard(view({ state: "ended", record: { complete: false }, dropped: 2, write_errors: 1 }));
-  assert.equal(bad.result.cls, "crit");
+  assert.equal(bad.result.cls, "warn"); // a map is made of it all the same
   assert.deepEqual(bad.problems, ["버린 줄 2", "쓰기 오류 1"]);
 });
 
