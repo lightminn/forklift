@@ -57,12 +57,38 @@ def test_parts_set_and_duty_cap_set_take_effect_with_no_confirmation():
     cycles(1)
     assert c.replies[-1]["t"] == "ack" and b.core.part_off["steering"] is True
     assert c.replies[-1]["parts"]["off"]["steering"] is True
-    c.request("duty_cap_set", value=0.95)
+    c.request("duty_cap_set", value=1.2)
     cycles(1)
-    assert c.replies[-1]["t"] == "ack" and b.core.duty_cap == 0.80
+    assert c.replies[-1]["t"] == "ack" and b.core.duty_cap == 1.00
     c.request("parts_set", part="mt_left", off=True)
     cycles(1)
     assert b.core.mt.status(0).reason == "off"
+
+
+def test_the_stick_asks_for_what_it_did_until_the_duty_cap_goes_over_080():
+    """Codex duty-full r1 P2: half a stick stays half of 8 rad/s; only a cap raised over 0.80 reaches further, to 10
+    rad/s at 1.0. The goto client's limits do not follow the cap, and the hand's come back with it."""
+    b, c, cycles = rig(degrade=True)
+    leased(b, c, cycles)
+    lim = lambda: b.arbiter.drive.limits  # noqa: E731
+    assert lim().direct_forward_mps == lim().direct_reverse_mps == lim().loaded_mps == pytest.approx(1.016)
+    for value, mps in ((0.3, 1.016), (1.0, 1.27), (0.9, 1.143), (0.8, 1.016)):
+        c.request("duty_cap_set", value=value)
+        cycles(1)
+        assert lim().direct_forward_mps == pytest.approx(mps) and b.arbiter.config.teleop_limits == lim() == b.limits
+    from types import SimpleNamespace
+
+    client = SimpleNamespace(held=True, step=lambda _now, _arbiter: None, outline=lambda: None, fix=None, events=[])
+    client.strict = lambda _arbiter: client.held
+    b.goto = client
+    b._goto_step(2_000_000_000)  # noqa: SLF001 -- the goto client takes the lease
+    held = lim()
+    assert held == b.strict_limits and held.direct_forward_mps <= 0.5
+    b._parts_request("duty_cap_set", {"value": 1.0}, 2.0)  # noqa: SLF001
+    assert lim() == held and b.core.duty_cap == 1.0
+    client.held = False
+    b._goto_step(2_020_000_000)  # noqa: SLF001 -- and gives it back
+    assert lim().direct_forward_mps == pytest.approx(1.27)
 
 
 def test_the_state_message_carries_open_loop_the_cap_and_the_parts():
@@ -415,7 +441,7 @@ def test_the_header_records_the_cap_the_core_applies():
     """Codex impl review round 18 P2-2: a start cap outside the range is recorded as clamped, as the core applies
     it."""
     assert tb.teleop_identity(True, 0.01, None)["duty_cap"] == 0.05
-    assert tb.teleop_identity(True, 2.0, None)["duty_cap"] == 0.80
+    assert tb.teleop_identity(True, 2.0, None)["duty_cap"] == 1.00
     assert tb.teleop_identity(False, 0.01, None)["duty_cap"] is None
 
 

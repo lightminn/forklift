@@ -6047,6 +6047,42 @@ static void degrade_wheels_are_open_loop(void)
     CHECK_EQ_U(d.fault_flags & DG_PART_FAULTS, 0);
 }
 
+/* By hand up to the full duty (user 2026-12-23): only a DEGRADE arming takes open_loop_wheel_rad_s. The closed loop, a plain
+   arming's wheel gone open loop and every target under max_wheel_rad_s stay as they were. */
+static void degrade_reaches_the_full_duty(void)
+{
+    boot_with(NULL);
+    cfg.open_loop_wheel_rad_s = 1.0f / cfg.wheel_pi.kff; /* 20 rad/s; max_wheel_rad_s 10 */
+    dg_arm(LINK_ARM_DEGRADE);
+    dg_drive(50.0f, -50.0f, 0.0f, 20);
+    CHECK_NEAR(out.duty[DRIVE_CH_L], 1.0, 1e-6);
+    CHECK_NEAR(out.duty[DRIVE_CH_R], -1.0, 1e-6);
+    CHECK(out.duty[DRIVE_CH_L] <= 1.0f && out.duty[DRIVE_CH_R] >= -1.0f);
+    CHECK(d.limited);
+    dg_drive(15.0f, 15.0f, 0.0f, 20);
+    CHECK_NEAR(out.duty[DRIVE_CH_L], 0.75, 1e-6);
+    CHECK(!d.limited);
+    dg_drive(3.0f, -4.0f, 0.0f, 20); /* a drive to a spot asks under max_wheel_rad_s: the same duty with and without it */
+    CHECK_NEAR(out.duty[DRIVE_CH_L], 0.15, 1e-6);
+    CHECK_NEAR(out.duty[DRIVE_CH_R], -0.2, 1e-6);
+    send(simple(LINK_DISARM, dg_seq++));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    dg_arm(0); /* a plain arming right after: the closed loop's own limit again */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(!d.degrade);
+    send(drive_msg(dg_seq++, 50.0f, -50.0f, 0.0f, 150, echo_now()));
+    CHECK_NEAR(d.wheel_target[0], cfg.max_wheel_rad_s, 1e-6);
+    CHECK_NEAR(d.wheel_target[1], -cfg.max_wheel_rad_s, 1e-6);
+    CHECK(d.limited);
+    /* not a limit: refused at the start */
+    cfg.open_loop_wheel_rad_s = -1.0f;
+    CHECK(!drive_config_valid(&cfg));
+    cfg.open_loop_wheel_rad_s = NAN;
+    CHECK(!drive_config_valid(&cfg));
+    cfg.open_loop_wheel_rad_s = 0.0f;
+    CHECK(drive_config_valid(&cfg));
+}
+
 static void degrade_slew_and_sign(void)
 {
     boot(0);
@@ -6462,6 +6498,7 @@ static void degrade_tests(void)
     degrade_arms_without_kth();
     clear_takes_a_cut_kth();
     degrade_wheels_are_open_loop();
+    degrade_reaches_the_full_duty();
     degrade_slew_and_sign();
     degrade_arm_takes_a_part_fault();
     degrade_arm_takes_a_latched_kth_fault();

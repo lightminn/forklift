@@ -399,7 +399,7 @@ export function gotoDrawing(g, pick, { shown = null, noneRight = false } = {}) {
 // held to it by tests/fixtures/pallet_mark/cases.json; tools/pallet_mark_cases.py writes that). The page starts
 // nothing with it: the message a hub would need is docs/design/2026-12-22-pallet-mark-page.md's.
 export const PALLET = {
-  beforeM: 1.5, // the lens before the face where the drive over the map ends
+  beforeM: 1.0, // the lens before the face where the drive over the map ends
   axleLensM: 0.959, // the rear axle (the pose driven) to the lens
   depthM: 0.295, // the pallet's box: along the forks, across them
   widthM: 0.455,

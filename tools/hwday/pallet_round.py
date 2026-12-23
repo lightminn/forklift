@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Hardware day: the assignment's whole round, one command: over the map to the pallet, look, align, forks in, up, over the
-map to the drop place, down, straight back out. It runs pallet_go.py and pallet_put.py a stage at a time and keeps what is
+map to the drop place, down, straight back out, and back to where the round began. It runs pallet_go.py and pallet_put.py a stage at a time and keeps what is
 done in LOOKS/round.json, so that whatever ended it, ``next`` goes on with the stage it stood at.
 
-  pallet_round.py start --pallet X Y YAW --drop X Y YAW [--lift-cm 10] [--pause]
-                            the pallet's and the drop place's front face on the map (m) and the way the forks point (deg)
+  pallet_round.py start --pallet X Y YAW --drop X Y YAW [--lift-cm 10] [--pause] [--home X Y YAW | --no-home]
+                            the pallet's and the drop place's front face on the map (m) and the way the forks point (deg);
+                            --home: the rear axle's place to end at (without: where the truck stood at the start)
   pallet_round.py next      go on (one stage with --pause, else to the end)
   pallet_round.py next --from STAGE     from that stage instead (somebody has looked)
-  pallet_round.py next --drop X Y YAW   another drop place, from here on
+  pallet_round.py next --drop X Y YAW   another drop place, from here on; --home the same
   pallet_round.py show      what is done
 
-Stages: goto far near in lift carry down out. --pause ends after each one, and the two looks ``far`` and ``near`` and the way
-back ``out`` stand alone; without it they are part of ``in`` and of ``down``. ``goto`` first asks the map
+Stages: goto far near in lift carry down out home. --pause ends after each one, and the two looks ``far`` and ``near`` and the way
+back ``out`` stand alone (each counts 3-2-1; without --pause there is one count, before the first stage); without it they are part of ``in`` and of ``down``. ``goto`` first asks the map
 whether the loaded truck can stand at the drop place and back out of it; it says so before anything moves. ``down`` lowers and backs out; with the forks already on the floor it only backs out.
 The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
@@ -29,15 +30,15 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-STAGES = ("goto", "far", "near", "in", "lift", "carry", "down", "out")
+STAGES = ("goto", "far", "near", "in", "lift", "carry", "down", "out", "home")
 LOOKED_AT = ("far", "near")  # stages of their own only with --pause
-AGAIN, AGAIN_CODE = 2, 3  # drive_run.Again
+AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
 SAID = {"goto": "팔레트 앞까지 이동", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
-        "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기"}
+        "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기", "home": "출발 자리로 복귀"}
 LOWER = "바닥까지 내리기(빼기는 다음 단계)"  # down with --pause
 LOOK = {"goto": "차가 팔레트를 보고 섰는지", "far": "읽은 거리와 각도가 실제와 맞는지", "near": "포크가 구멍과 나란한지, 옆 틈",
         "in": "포크가 구멍 안에 있는지, 팔레트가 밀리지 않았는지", "lift": "팔레트가 바닥에서 떴는지, 기울지 않았는지",
-        "carry": "내려놓을 바닥이 비었는지", "down": "팔레트가 바로 놓였는지", "out": "팔레트가 딸려 오지 않았는지"}
+        "carry": "내려놓을 바닥이 비었는지", "down": "팔레트가 바로 놓였는지", "out": "팔레트가 딸려 오지 않았는지", "home": "차가 제자리인지"}
 LOWERED = "팔레트 네 귀퉁이가 다 바닥에 닿았는지, 포크가 바닥까지 내려왔는지. 떠 있으면 빼지 않는다"
 
 
@@ -53,6 +54,8 @@ def command(stage, r, on_forks):
         return [go, "lift", "--lift-cm", high]
     if stage == "carry":
         return [put, "put", "--at", *(f"{v:.3f}" for v in r["drop"]), "--until", "there", "--lift-cm", high]
+    if stage == "home":
+        return [put, "home", "--at", *(f"{v:.3f}" for v in r["home"]), "--pallet", *(f"{v:.3f}" for v in r["drop"])]
     if stage == "out" or on_forks.get("down"):
         return [put, "out"]
     left = on_forks.get("height_m")  # of a lowering that was broken off
@@ -60,7 +63,8 @@ def command(stage, r, on_forks):
 
 
 def stages(r):
-    return [x for x in STAGES if r["pause"] or x not in LOOKED_AT and (x != "out" or r.get("lowered"))]
+    alone = r["pause"]
+    return [x for x in STAGES if (alone or x not in LOOKED_AT and (x != "out" or r.get("lowered"))) and not (x == "home" and r.get("no_home"))]
 
 
 def left_of(r):
@@ -118,15 +122,31 @@ def console_there(port, wait_s=20.0):
             time.sleep(0.5)
 
 
+def count():
+    """Once for all the stages of this call: somebody stands by before the truck first moves."""
+    for n in (3, 2, 1):
+        print(f"{n} ...", flush=True)
+        time.sleep(1.0)
+
+
 def go_on(path, r, a, run=child):
+    warned = False
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := left_of(r):
         stage, tries = left[0], 0
         was = read(a.looks / "on_forks.json")
         if stage in ("down", "out") and was.get("out"):  # done, and ended before it was written here
-            r["done"] += [x for x in left]
+            r["done"] += [x for x in left if x != "home"]
             keep(path, r)
-            break
+            if r["pause"]:
+                break
+            continue
+        if stage == "home" and not r.get("home"):
+            at = read(a.looks / "home.json").get("pose")
+            if at is None:
+                print("\n출발 자리 기록이 없음 — 돌아갈 자리를 주고 이어 가기: pallet_round.py next --home X Y YAW", flush=True)
+                return 1
+            r["home"] = [at[0], at[1], math.degrees(at[2])]
         if stage == "down" and r["pause"]:
             r["lowered"] = True  # the way back is a stage of its own from here on, --no-pause or not
             if was.get("down"):  # on the floor already
@@ -142,6 +162,11 @@ def go_on(path, r, a, run=child):
                 roll = "화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 " if stage in ("goto", "carry") else "차는 움직이지 말고 "
                 print(f"콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, {roll}이어 가기: pallet_round.py next", flush=True)
                 return 1
+            if not r["pause"]:
+                if not warned:
+                    count()
+                    warned = True
+                cmd.append("--counted")
             t0 = time.time()
             code = run(cmd)
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
@@ -172,6 +197,8 @@ def parsed(argv=None):
     ap.add_argument("--pallet", nargs=3, type=float, metavar=("X", "Y", "YAW"))
     ap.add_argument("--ahead", type=float, metavar="M", help="start: instead, the face this far straight ahead of the fork tips (m)")
     ap.add_argument("--drop", nargs=3, type=float, metavar=("X", "Y", "YAW"))
+    ap.add_argument("--home", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="where the rear axle ends (m, deg); none: where it began")
+    ap.add_argument("--no-home", action="store_true", help="end before the pallet put down")
     ap.add_argument("--lift-cm", type=float, default=10.0)
     ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--from", dest="stage", choices=STAGES)
@@ -185,7 +212,7 @@ def parsed(argv=None):
         ap.error("start takes --pallet X Y YAW or --ahead M, and --drop X Y YAW")
     if a.kind != "start" and (a.pallet is not None or a.ahead is not None) or a.kind != "next" and a.stage:
         ap.error("--pallet goes with start, --from with next")
-    if not all(map(math.isfinite, [*(a.pallet or ()), *(a.drop or ()), a.ahead or 0.0])) or not 2.0 <= a.lift_cm <= 22.0:
+    if not all(map(math.isfinite, [*(a.pallet or ()), *(a.drop or ()), *(a.home or ()), a.ahead or 0.0])) or not 2.0 <= a.lift_cm <= 22.0:
         ap.error("finite places and --lift-cm 2 to 22")
     return a
 
@@ -195,9 +222,10 @@ def main(argv=None, run=child):
     a.looks.mkdir(parents=True, exist_ok=True)
     path = a.looks / "round.json"
     if a.kind == "start":
-        for old in ("on_forks.json", "where.json", "pallet.json"):
+        for old in ("on_forks.json", "where.json", "pallet.json", "home.json"):
             (a.looks / old).unlink(missing_ok=True)
-        r = {"at": time.time(), "pallet": a.pallet, "ahead": a.ahead, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "done": [], "tries": []}
+        r = {"at": time.time(), "pallet": a.pallet, "ahead": a.ahead, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "home": a.home,
+             "no_home": a.no_home, "done": [], "tries": []}
     else:
         r = read(path)
         if not r:
@@ -205,6 +233,8 @@ def main(argv=None, run=child):
             return 2
         r["pause"] = r["pause"] if a.pause is None else a.pause
         r["drop"] = a.drop or r["drop"]
+        r["home"] = a.home or r.get("home")
+        r["no_home"] = a.no_home or bool(r.get("no_home")) and a.home is None
         if a.stage == "out":
             r["lowered"] = True
             if not read(a.looks / "on_forks.json").get("down"):
@@ -216,7 +246,11 @@ def main(argv=None, run=child):
         return 0
     keep(path, r)
     show(r)
-    return go_on(path, r, a, run)
+    try:
+        return go_on(path, r, a, run)
+    except KeyboardInterrupt:  # between the stages: a stage of its own takes it itself
+        print("\n중단: Ctrl+C", flush=True)
+        return 130
 
 
 if __name__ == "__main__":

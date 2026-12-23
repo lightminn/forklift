@@ -220,8 +220,9 @@ def test_one_wheel_helped_in_a_turn_keeps_the_axle_under_the_permit():
 
 
 def test_the_duty_cap_does_not_set_the_drives_speed():
-    """The default cap is the range's most (user 2026-12-21); a goto still drives at the speed it asks."""
-    assert rt.DUTY_CAP_DEFAULT == rt.DUTY_CAP_RANGE[1] == 0.80
+    """The start's cap is what every board applies (0.80), the most is the full duty (user 2026-12-21, 12-23); a goto still
+    drives at the speed it asks."""
+    assert rt.DUTY_CAP_DEFAULT == 0.80 and rt.DUTY_CAP_RANGE[1] == 1.00
     mcu = LoadedMcu()
     r = goto(mcu)
     r.bridge.duty_cap = rt.DUTY_CAP_DEFAULT
