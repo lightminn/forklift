@@ -24,7 +24,30 @@ along and 0.4 deg. A ruler gave gaps of 120 and 90 mm where the camera and the w
 synthetic scenes only (`c_read_error.py`; the renderer's noise, not the camera's bias). By the time C reads, B has put
 the truck square to the pallet, so the turn left at C's read is small.
 
-STUDY
+Ten scenes a cell; "read" is a face C gives, "sure" one of high confidence. The most off, of those read:
+
+| lens to face | turn | read | sure | aside | along | yaw |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.6 m | 0 deg | 10 | 10 | 0.5 mm | 0.0 mm | 0.0 deg |
+| 0.6 m | 10 deg | 10 | 10 | 0.8 mm | 0.1 mm | 0.0 deg |
+| 0.6 m | 20 deg | 10 | 10 | 0.9 mm | 0.1 mm | 0.0 deg |
+| 0.6 m | 30 deg | 5 | 0 | 9.2 mm | 0.0 mm | 0.0 deg |
+| 0.8 m | 0 deg | 10 | 10 | 0.7 mm | 0.2 mm | 0.1 deg |
+| 0.8 m | 10 deg | 10 | 10 | 0.8 mm | 0.2 mm | 0.0 deg |
+| 0.8 m | 20 deg | 10 | 10 | 1.2 mm | 0.1 mm | 0.1 deg |
+| 0.8 m | 30 deg | 8 | 4 | 9.8 mm | 0.1 mm | 0.0 deg |
+| 1.0 m | 0 deg | 10 | 10 | 0.7 mm | 0.5 mm | 0.2 deg |
+| 1.0 m | 10 deg | 10 | 10 | 0.9 mm | 0.3 mm | 0.1 deg |
+| 1.0 m | 20 deg | 10 | 10 | 1.3 mm | 0.2 mm | 0.1 deg |
+| 1.0 m | 30 deg | 10 | 10 | 1.0 mm | 0.2 mm | 0.1 deg |
+| 1.1 m | 0 deg | 10 | 0 | 1.2 mm | 0.9 mm | 0.2 deg |
+| 1.1 m | 10 deg | 10 | 4 | 1.2 mm | 0.6 mm | 0.3 deg |
+| 1.1 m | 20 deg | 10 | 2 | 1.4 mm | 0.9 mm | 0.4 deg |
+| 1.1 m | 30 deg | 10 | 1 | 1.2 mm | 0.5 mm | 0.3 deg |
+
+So the turn adds nothing along, and at most 10 mm aside (30 deg and near, where half the scenes are not read or not sure).
+What the approach has to allow is the camera's own bias in the first table. In these scenes C reads at 1.0 m every time;
+the truck did in 0-2 of 30 frames. They do not show that the truck will read there.
 
 ## The HIL
 
@@ -32,4 +55,12 @@ STUDY
 steering, steered through the measured table; B, C, the insert and the lift in one run. The camera's readings are made
 up, and the pose is the run's own (the model's wheel counts do not slip), so these figures hold no camera or slip error.
 
-HIL
+The pallet square to the truck's start:
+
+| run | lift begun | ended `s10_lifted` | aside at the lift | turned |
+|---|---:|---:|---:|---:|
+| laptop | 53.6 s | 64.0 s | 0.3 mm | 0.02 deg |
+| UBAI n113 | 55.8 s | 66.4 s | 0.3 mm | 0.02 deg |
+
+Times are from the run's start. The forks stood 0.239 m before the face when the insert began: 0.10 m clearance, 0.087 m
+stop arc and 0.052 m of the outline's front.
