@@ -2934,8 +2934,8 @@ class MissionCore:
         and the hold begins where the first pocket frame's stand is asked (``follow``: the D5 straight plus its lead).
         The dead reckoning is then that straight and the insert (about 1.43 m) at any distance to the pallet. B's stand
         is a map pose too, and its way round to a turned pallet is many times the hold's 1.5 m: it holds for the last
-        ``B_HOLD_M`` (plan 2026-12-23-c-start-from-stand), or all of a short way close beside another pallet. A C plan was accepted on a hold over its whole approach:
-        it holds from the start as before. ``kind``: the mission a plan is asked for, which the core has not taken."""
+        ``B_HOLD_M`` (plan 2026-12-23-c-start-from-stand), or all of a short way close beside another pallet and of
+        C's move to read. A C plan was accepted on a hold over its whole approach: it holds from the start as before. ``kind``: the mission a plan is asked for, which the core has not taken."""
         return bool(getattr(self.options, "known_approach_late_hold", False)) and (
             kind == "B" or (self.mission_kind == "B" and not self.b_held_whole)
             or (self.mission_kind == "A" and self.state.get("planning_target_source") == "operator_input"))
@@ -14175,8 +14175,10 @@ class MissionCore:
         self.b_plan = None if self.mission_kind != "B" else {**(b or {}), "kind": "B"}
         self.b_request = None if self.mission_kind != "B" else inputs  # 3b-1: what a stop replan asks again
         self.b_replanned = False
-        self.b_held_whole = ("other_pallet_close" in (self.b_plan or {}).get("warnings", ())
-                             and float(plan.approach.length_m) <= self.B_HOLD_WHOLE_M)
+        # (C's move to read: only as far as its look saw the floor before the forks -- a correction on the way moves that end)
+        self.b_held_whole = (self.mission_kind == "B" and float(plan.approach.length_m) <= self.B_HOLD_WHOLE_M
+                             and ("other_pallet_close" in self.b_plan.get("warnings", ())
+                                  or (inputs.get("b") or {}).get("relook_m") is not None))
         if self.b_plan is not None:
             state["b_approach"] = dict(self.b_plan)
         # 10b-3b: C is A's known-pallet mission on the registered C pose; its frozen region is the D5 check's

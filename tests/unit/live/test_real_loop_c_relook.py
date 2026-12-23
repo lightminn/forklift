@@ -746,3 +746,42 @@ def test_the_step_back_is_judged_as_the_move_forward_is(monkeypatch):
     says(r, FEW, ((), False, 0))
     end = relook_through(r, [True, False])
     assert end["state"] == "person" and end["moves"] == 1 and end["why"] in ("hull_too_close", "outside_area"), end
+
+
+# --- Codex cnr impl round 2 -------------------------------------------------------------------------------------------
+def test_something_low_seen_by_the_first_look_only_stops_the_move_too():
+    """P1-1: the look again from the same stand lost those returns: what the first one saw is still there."""
+    import numpy as np
+
+    r = b_done()
+    st = r.loop.recognition.s
+    st.fork_blades = st.fork_blades or BLADES
+    says(r, ((), False, 0), FEW)
+    inner = r.loop.recognition.worker._read  # noqa: SLF001
+    tip, at = r.core.geometry.axle_to_fork_tip_m - st.rear_offset_m, st.fork_blades[0][0]
+    box = np.array([(tip + 0.06 + 0.001 * i, at + 0.001 * j) for i in range(8) for j in range(8)])
+    looks = []
+
+    def read(frames, *a):
+        looks.append(len(frames))
+        return [bd.FrameRead(f.entries, low=box if len(looks) == 1 else box[:0]) for f in inner(frames, *a)]
+
+    r.loop.recognition.worker._read = read  # noqa: SLF001
+    end = relook_through(r, [True, True])
+    assert len(looks) == 2 and end["looks"] == 1, (looks, end)
+    assert end["state"] == "person" and end["moves"] == 0 and end["why"] == "blade_way_blocked", end
+
+
+def test_the_relooks_move_is_held_from_its_start():
+    """P1-2: its length is what the look's own low returns allow: a correction taken on the way would send the truck
+    farther along the floor than was looked at."""
+    r = b_done()
+    says(r, FEW, SURE)
+    held = []
+
+    def moving(r_, rl):
+        if rl is not None and rl.get("state") == "moving" and ((r_.core.b_request or {}).get("b") or {}).get("relook_m"):
+            held.append((r_.core.b_held_whole, r_.core.late_approach_hold()))
+
+    relook_through(r, [True, True], on_tick=moving)
+    assert held and set(held) == {(True, False)}, set(held)
