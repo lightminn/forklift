@@ -31,7 +31,7 @@ UP, DOWN = 0.06258 * 0.15 / 0.6, 0.07051 * 0.06 / 0.6  # m/s at the model's duti
 HELD_A = 4.0  # over timed_lift.HELD_MA, under the model board's 5 A
 
 
-def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None):
+def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None, late=None):
     """The forks up by one second's press (or ``first(hub, page's counts, looks)`` instead), then ``tool`` (pallet_put.py) ``args``: (its exit code, its text, the wheels' mean way in m,
     the H rows of the record after it began)."""
     from forklift_core.plant import steer_link as sl
@@ -44,6 +44,8 @@ def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None)
     env = dict(os.environ, HUB_MCU_MODEL=str(model), HUB_RECORD=str(runs / "teleop.jsonl"), FORKLIFT_STATE_DIR=str(tmp_path / "state"),
                HUB_LIFT_OPEN=f"{UP:.6f}:{DOWN:.6f}:0:{held_a}",
                HUB_MODEL_ARGS=f"--lift-wired-reverse 1 --steer-link {sl.load(use='loose').model_arg()}")
+    if late is not None:
+        env["HUB_LATE"] = late
     car = load_real_vehicle(REPO / "config/real/vehicle.yaml")
     k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
 
@@ -108,6 +110,14 @@ def test_the_forks_go_down_to_the_floor_and_straight_out(mcu_model, tmp_path):  
     took = (lift[-1]["mcu_time_us"] - lift[0]["mcu_time_us"]) / 1e6
     assert 0.6 < took < 1.6  # ended by the floor, not by the time's margins (1.69 s)
     assert len({r["duty_e4"][3] > 0 for r in lift}) == 1  # one way only
+
+
+@pytest.mark.parametrize("late", ["down,0.02,0.06,4", "down,0.2,2.0,2"], ids=["four-times", "for-2s"])
+def test_a_lowering_cut_short_goes_on_to_the_floor(mcu_model, tmp_path, late):  # noqa: F811
+    code, text, gone, lift = on_the_hub(mcu_model, tmp_path, HELD_A, "down", "--lift-cm", "6", late=late)
+    assert code == 0 and "바닥에 닿음" in text and text.count("남은 만큼 이어 누릅니다") >= int(late.split(",")[3]), text
+    assert gone == pytest.approx(-(0.275 + 0.45), abs=0.06)
+    assert len({r["duty_e4"][3] > 0 for r in lift}) == 1
 
 
 def test_a_floor_never_felt_leaves_the_truck_where_it_is_until_a_person_says_out(mcu_model, tmp_path):  # noqa: F811
