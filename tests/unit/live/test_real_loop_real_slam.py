@@ -165,7 +165,7 @@ def test_a_break_in_a_tick_that_never_polls_the_source_still_cancels_the_seed():
 
 def test_a_reply_of_the_same_instance_from_before_a_new_epoch_is_dropped_by_the_loop():
     """Codex 7c-1b-2b round 2 P2-3: a relocalization keeps the instance; the reply of a scan acquired before the new
-    epoch, released after it within the 0.25 s limit, passes the source with its old epoch and the loop's epoch
+    epoch, released after it within ``LATE_S``, passes the source with its old epoch and the loop's epoch
     filter drops it -- never the applied correction's provenance."""
     r = rig()
     src, bridge, marks = real(r)
