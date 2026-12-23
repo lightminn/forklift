@@ -80,6 +80,7 @@ class Case:
     odom: str = "wheel"  # sensor | wheel
     inverse: bool = True
     enc_bias: float = 0.0  # 1/m, the encoders' curvature bias
+    enc_gain: float = 0.0  # and in proportion to the curvature (12-21 rolls: nothing near straight, +5..25 % turning)
     q_max_deg: float = 15.0  # the largest motor command
     room: tuple = (-1.5, 7.5, -3.0, 3.0)  # walls x0, x1, y0, y1 (inside)
     boxes: tuple = ()
@@ -183,7 +184,7 @@ class Truck:
         self.x += ds * math.cos(self.yaw + k_true * ds / 2)
         self.y += ds * math.sin(self.yaw + k_true * ds / 2)
         self.yaw = wrap(self.yaw + k_true * ds)
-        k_odom = math.tan(self.q) / WHEELBASE_M if self.case.odom == "sensor" else k_true + self.case.enc_bias
+        k_odom = math.tan(self.q) / WHEELBASE_M if self.case.odom == "sensor" else k_true * (1.0 + self.case.enc_gain) + self.case.enc_bias
         b = self.believed
         b[0] += ds * math.cos(b[2] + k_odom * ds / 2)
         b[1] += ds * math.sin(b[2] + k_odom * ds / 2)

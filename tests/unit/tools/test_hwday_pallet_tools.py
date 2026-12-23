@@ -359,3 +359,218 @@ def test_a_look_beside_the_console_runs_behind_the_loop_on_the_operating_pools_s
     with pytest.raises(Stop):
         pc.main()
     assert calls == [("nice", 10), ("pool", 3)]
+
+
+def _far(s, *reads):
+    """Frames of a look from afar: each the faces read in it, lens to face / aside / deg, none of them sure."""
+    return [{"faces": [], "far": [(s["lens_x"] + d, y, np.radians(w), "unknown", False, ["identity_unresolved"]) for d, y, w in frame]}
+            for frame in reads]
+
+
+def test_a_far_look_gives_a_rough_place_and_never_a_go():
+    s = pl.setup(REPO)
+    rows = _far(s, [(1.50, 0.45, -4.0)], [], [(1.52, 0.44, -7.0)], [(1.51, 0.45, -5.0)], [(1.1, -0.5, 20.0)], [(1.5, 0.4, 0), (1.2, 0, 0)])
+    far = pl.rough(rows, (0.0, 0.0, 0.0), s)
+    assert far["reads"] == 3 and far["lens_to_face_m"] == pytest.approx(1.51)  # the lone stray and the double are not in it
+    assert far["face"][1] == pytest.approx(0.45) and np.degrees(far["face"][2]) == pytest.approx(-5.0)
+    g = {**pl.judge(rows, (0.0, 0.0, 0.0), s), "rough": far}
+    assert not g["ok"] and g["stops"] == ["not_read"] and "face" not in g and "대강의 자리" in pl.lines(g)[0]
+
+
+def test_a_frame_the_near_reader_does_not_read_is_read_by_the_far_one(monkeypatch):
+    from forklift_core.perception import bundled_decision as bd
+    from tools import recognition_margin as rm
+
+    f, asked, real = rm.load(), [], bd.read_frame
+
+    def read(scene, spec, *, stage, **k):
+        asked.append(stage)
+        got = real(scene, spec, stage=stage, **k)
+        return dataclasses.replace(got, entries=()) if stage == "C" else got
+
+    task = (str(REPO), f.sets["look2"][0], f.scale, f.k, True)
+    near = pl.one(task)
+    assert near["far"] == near["faces"] != []
+    monkeypatch.setattr(bd, "read_frame", read)
+    got = pl.one(task)
+    assert asked == ["C", "B"] and got["faces"] == [] and got["far"][0][0] == pytest.approx(near["faces"][0][0], abs=0.02)
+    asked.clear()
+    assert "far" not in pl.one(task[:4]) and asked == ["C"]  # the console's camera asks for none: one reading as before
+
+
+def test_a_far_look_takes_no_thing_that_reads_as_no_pallet():
+    s = pl.setup(REPO)
+    rows = _far(s, [(1.5, 0.0, 0.0)], [(1.5, 0.0, 0.0)])
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s)
+    for r in rows:
+        r["far"][0][5].append("material_fill")
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s) is None
+
+
+def test_a_far_look_needs_two_frames_that_agree_within_reach():
+    s = pl.setup(REPO)
+    for reads in ([[(1.5, 0.0, 0.0)], []], [[(1.5, 0.0, 0.0)], [(1.1, 0.3, 20.0)]], [[(2.0, 0.0, 0.0)]] * 3, [[(1.5, 0.7, 0.0)]] * 3):
+        assert pl.rough(_far(s, *reads), (0.0, 0.0, 0.0), s) is None, reads
+
+
+def test_a_near_look_has_a_rough_place_where_the_sure_one_is(look2):
+    s, rows = look2
+    rows = [{**r, "far": r["faces"]} for r in rows]
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s)["face"] == pytest.approx(pl.judge(rows, (0.0, 0.0, 0.0), s)["face"], abs=0.02)
+
+
+def _wide(s, *reads):
+    return [{"faces": [], "far": [(s["lens_x"] + d, y, np.radians(w), "unconfirmed", True, ["deck_span_long", "opening_not_through"], span)
+                                  for d, y, w, span in frame]} for frame in reads]
+
+
+def test_a_deck_read_too_wide_from_afar_counts_only_where_the_pallet_is_taken_to_be():
+    """2026-12-22 at 1.72 m: 34 of 53 frames read the 45.5 cm deck 48.5-50 cm wide, the place as good as the others'."""
+    s = pl.setup(REPO)
+    rows = _wide(s, [(1.72, 0.0, 1.0, 0.49)], [(1.73, 0.01, -1.0, 0.495)], [])
+    assert pl.rough(rows, (0.0, 0.0, 0.0), s) is None
+    got = pl.rough(rows, (0.0, 0.0, 0.0), s, (s["lens_x"] + 1.5, 0.3, 0.2))
+    assert got["reads"] == got["wide"] == 2 and got["span_m"] == pytest.approx(0.4925) and not got["beside"]
+    for off in ((1.0, 0.0, 0.0), (1.72, 0.7, 0.0), (1.72, 0.0, 0.6)):
+        assert pl.rough(rows, (0.0, 0.0, 0.0), s, (s["lens_x"] + off[0], *off[1:])) is None, off
+    g = {**pl.judge(rows, (0.0, 0.0, 0.0), s), "rough": got}
+    assert not g["ok"] and g["stops"] == ["not_read"]  # never a word on going in
+
+
+def test_a_deck_wider_than_its_edges_blur_is_told():
+    s = pl.setup(REPO)
+    rows = _wide(s, [(1.5, 0.0, 0.0, 0.60)], [(1.5, 0.0, 0.0, 0.61)])
+    got = pl.rough(rows, (0.0, 0.0, 0.0), s, (s["lens_x"] + 1.5, 0.0, 0.0))
+    assert got["beside"] and "붙어" in pl.lines({**pl.judge(rows, (0.0, 0.0, 0.0), s), "rough": got})[0]
+
+
+def test_the_far_reader_gives_the_wide_decks_and_the_near_one_does_not(monkeypatch):
+    from forklift_core.perception import bundled_decision as bd
+    from tools import recognition_margin as rm
+
+    f, real = rm.load(), bd.read_frame
+
+    def read(scene, spec, *, stage, **k):
+        got = real(scene, spec, stage=stage, **k)
+        return dataclasses.replace(got, entries=tuple(dataclasses.replace(e, evidence_only=True, reasons=("deck_span_long",)) for e in got.entries))
+
+    monkeypatch.setattr(bd, "read_frame", read)
+    got = pl.one((str(REPO), f.sets["look2"][0], f.scale, f.k, True))
+    assert got["faces"] == [] and got["far"] and got["far"][0][5] == ["deck_span_long"] and 0.40 < got["far"][0][6] < 0.50
+
+
+def _camera(monkeypatch, tmp_path, frames, *argv):
+    """pallet_cam.py's process on a camera that gives ``frames`` (each a step to run first, or an error raised): the module, the rows
+    it saved, how often the camera was opened."""
+    import concurrent.futures as cf
+
+    pc = _load("pallet_cam")
+    rows, opened, clock = [], [], [100.0]
+    out = tmp_path / "o"
+    out.mkdir(parents=True, exist_ok=True)
+    picture = SimpleNamespace(get_data=lambda: np.zeros((4, 4), np.uint16), get_timestamp=lambda: 0.0, get_frame_number=lambda: 1)
+
+    class Pipe:
+        def wait_for_frames(self, ms):
+            if not frames:
+                raise KeyboardInterrupt
+            step = frames.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            step(out)
+            clock[0] += 1 / 15
+            return SimpleNamespace(get_depth_frame=lambda: picture, get_color_frame=lambda: picture)
+
+        def stop(self):
+            pass
+
+    def stream(a):
+        opened.append(1)
+        return Pipe(), {"depth_scale_m": 0.001}, (SimpleNamespace(release=lambda: None), None)
+
+    monkeypatch.setattr(pc, "ProcessPoolExecutor", lambda n, **k: cf.ThreadPoolExecutor(1))
+    monkeypatch.setattr(pc, "stream", stream)
+    monkeypatch.setattr(pc, "write_all", lambda q, rec, stats: [rows.append(x[0]) for x in iter(q.get, None)])
+    monkeypatch.setattr(pc, "show_all", lambda *a: None)
+    monkeypatch.setattr(pc, "judge_asked", lambda a, asked, some, *k: rows.append(("look", len(some))))
+    monkeypatch.setattr(pc.pl, "serve", lambda *a: None)
+    monkeypatch.setattr(pc.pl, "setup", lambda repo: {})
+    monkeypatch.setattr(pc.pl, "wheel_counts", lambda: None)
+    monkeypatch.setattr(pc.os, "nice", lambda n: None)
+    monkeypatch.setattr(pc.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(pc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pc.time, "monotonic_ns", lambda: int(clock[0] * 1e9))
+    monkeypatch.setattr(sys, "argv", ["pallet_cam.py", "--out", str(out), "--rec", str(tmp_path / "r"), *argv])
+    end = pc.main
+    return end, rows, opened
+
+
+def test_the_camera_rests_while_the_truck_is_driven_over_the_map(monkeypatch, tmp_path):
+    go, rows, opened = _camera(monkeypatch, tmp_path, [lambda o: None] * 5 + [lambda o: (o / "rest.json").touch()] * 20
+                               + [lambda o: (o / "rest.json").unlink(missing_ok=True)] * 5)
+    assert go() == 0 and len(rows) == 10 and len(opened) == 1  # open all along
+
+
+def test_a_look_is_answered_even_while_it_rests_and_a_dead_drives_mark_is_no_rest(monkeypatch, tmp_path):
+    def ask(o):
+        (o / "rest.json").touch()
+        if not getattr(ask, "once", False):
+            ask.once = True
+            (o / "ask.json").write_text(json.dumps({"id": "x", "teach": None}))
+
+    go, rows, _ = _camera(monkeypatch, tmp_path, [ask] * 12)
+    # asked before the camera runs would be dropped; here it is asked with the first frame
+    assert go() == 0 and ("look", 8) in rows
+    old = lambda o: ((o / "rest.json").touch(), __import__("os").utime(o / "rest.json", (1.0, 1.0)))  # noqa: E731
+    go, rows, _ = _camera(monkeypatch, tmp_path / "b", [old] * 6)
+    assert go() == 0 and len(rows) == 6
+
+
+def test_the_camera_is_opened_again_when_its_frames_stop(monkeypatch, tmp_path):
+    go, rows, opened = _camera(monkeypatch, tmp_path, [lambda o: None, RuntimeError("no frame"), lambda o: None])
+    assert go() == 0 and len(rows) == 2 and len(opened) == 2
+    go, _, opened = _camera(monkeypatch, tmp_path / "b", [RuntimeError("no frame")] * 9)
+    with pytest.raises(RuntimeError):
+        go()
+    assert len(opened) == 4
+
+
+def test_fewer_frames_to_the_disk_but_every_one_of_a_look(monkeypatch, tmp_path):
+    ask = [lambda o: (o / "ask.json").write_text(json.dumps({"id": "x", "teach": None}))]
+    go, rows, _ = _camera(monkeypatch, tmp_path, [lambda o: None] * 30, "--save-fps", "3")
+    assert go() == 0 and 5 <= len(rows) <= 8
+    go, rows, _ = _camera(monkeypatch, tmp_path / "b", ask + [lambda o: None] * 9, "--save-fps", "3")
+    assert go() == 0 and sum(isinstance(r, dict) for r in rows) >= 9
+
+
+def test_deeps_stop_may_roll_a_little_past_its_cap(ir):
+    """2026-12-22: 4 mm past 0.37 m, the forks in, and it ended as a failure."""
+    assert ir.ROLL_OUT_M == pytest.approx(0.02)
+
+
+def test_the_camera_process_reads_with_one_thread_a_worker():
+    """Looks took 27-29 s on the truck with one per core, 5-6 s without (2026-12-22, 12-21)."""
+    import os
+    import subprocess
+
+    code = "import sys; sys.path.insert(0, 'tools/hwday'); import pallet_cam, os; from threadpoolctl import threadpool_info as i; " \
+           "print(os.environ['OPENBLAS_NUM_THREADS'], max([1, *(x['num_threads'] for x in i())]))"
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
+    if "threadpoolctl" in r.stderr:
+        pytest.skip("no threadpoolctl")
+    assert r.stdout.split() == ["1", "1"], r.stderr
+
+
+def test_forks_off_the_floor_are_told_and_hold_nothing(look2):
+    """The truck of 2026-12-23: the lens 0.333 to 0.340 m over the floor with the forks down, 0.374 with them 4 cm up."""
+    s, rows = look2
+    down = pl.judge(rows, (0.0, 0.0, 0.0), s)
+    assert down["forks_up"] is None and not any("떠 있음" in x for x in pl.lines(down))
+    up = [{**r, "height_m": 0.374} for r in rows]
+    g = pl.judge(up, (0.0, 0.0, 0.0), s)
+    assert g["forks_up"] == (pytest.approx(0.04), 0.374) and "약 4 cm 떠 있음" in pl.lines(g)[1]
+    assert {k: v for k, v in g.items() if k != "forks_up"} == {k: v for k, v in down.items() if k != "forks_up"}
+    assert pl.forks_up([{**r, "floor_found": False} for r in up]) is None  # the nominal height is no reading
+    assert pl.forks_up([{"why": "x"}] * 8) is None and pl.forks_up(up[:1] + [{"why": "x"}] * 7) is None
+    assert pl.judge([{**r, "faces": []} for r in up], (0.0, 0.0, 0.0), s)["forks_up"]  # also when the pallet is not read

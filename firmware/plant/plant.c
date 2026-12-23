@@ -52,9 +52,11 @@ void plant_init(plant *p, const drive_config *c)
         p->lift_m0 = 0.0;
     }
 #endif
-    p->wheel_load = false;
+    p->wheel_load = p->wheel_together = false;
     p->wheel_run[0] = p->wheel_run[1] = p->wheel_extra[0] = p->wheel_extra[1] = 0.0;
     p->load_at = p->load_len = p->wheel_travel = p->wheel_amps[0] = p->wheel_amps[1] = 0.0;
+    p->wall_duty = p->wall_at = p->wheel_roll = 0.0;
+    p->wall_dir = 0;
     p->amps_to_raw = (double)c->ipropi_ohm / (double)c->ipropi_gain / (double)c->adc_vref_v * (double)c->adc_full_scale;
     p->enc_flip = -1;
     p->enc_frozen = -1;
@@ -68,28 +70,55 @@ static double applied(const drive_outputs *out, int ch)
     return out->drvoff[ch] ? 0.0 : (double)out->duty[ch];
 }
 
-/* One wheel under load: friction only takes, never drives -- a wheel it would turn back stands. */
-static void loaded_wheel(plant *p, int i, double duty, double dt)
+/* The duty friction takes from a wheel driven by ``duty``. */
+static double wheel_hold(const plant *p, int i, double duty)
 {
     bool in = p->wheel_travel >= p->load_at && p->wheel_travel < p->load_at + p->load_len;
-    double hold = p->wheel_run[i] + (in ? p->wheel_extra[i] : 0.0), w = p->wheel_rad_s[i];
-    if (w == 0.0) {
-        if (fabs(duty) > hold * PLANT_WHEEL_STATIC) {
-            w = copysign(fabs(duty) - hold, duty) / PLANT_WHEEL_BACK_DUTY / PLANT_WHEEL_TAU_S * dt;
-        }
-    } else {
-        double next = w + ((duty - copysign(hold, w)) / PLANT_WHEEL_BACK_DUTY - w) / PLANT_WHEEL_TAU_S * dt;
-        w = next * w <= 0.0 ? 0.0 : next;
+    double hold = p->wheel_run[i] + (in ? p->wheel_extra[i] : 0.0);
+    if (p->wall_dir * duty > 0.0 && (p->wheel_roll - p->wall_at) * p->wall_dir >= 0.0) {
+        hold += p->wall_duty;
     }
-    p->wheel_rad_s[i] = w;
-    p->wheel_amps[i] = fabs(duty) > 0.0 ? fabs(duty - PLANT_WHEEL_BACK_DUTY * w) * PLANT_WHEEL_A_PER_DUTY : 0.0;
+    return hold;
+}
+
+/* A wheel under load one tick on: friction only takes, never drives -- a wheel it would turn back stands. */
+static double loaded_speed(double w, double duty, double hold, double dt)
+{
+    if (w == 0.0) {
+        return fabs(duty) > hold * PLANT_WHEEL_STATIC
+                   ? copysign(fabs(duty) - hold, duty) / PLANT_WHEEL_BACK_DUTY / PLANT_WHEEL_TAU_S * dt
+                   : 0.0;
+    }
+    double next = w + ((duty - copysign(hold, w)) / PLANT_WHEEL_BACK_DUTY - w) / PLANT_WHEEL_TAU_S * dt;
+    return next * w <= 0.0 ? 0.0 : next;
+}
+
+static void loaded_wheels(plant *p, const double duty[2], double dt)
+{
+    double hold[2] = {wheel_hold(p, 0, duty[0]), wheel_hold(p, 1, duty[1])};
+    double both = loaded_speed((p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0, (duty[0] + duty[1]) / 2.0, (hold[0] + hold[1]) / 2.0, dt);
+    for (int i = 0; i < 2; i++) {
+        double w = p->wheel_together ? both : loaded_speed(p->wheel_rad_s[i], duty[i], hold[i], dt);
+        p->wheel_rad_s[i] = w;
+        p->wheel_amps[i] = fabs(duty[i]) > 0.0 ? fabs(duty[i] - PLANT_WHEEL_BACK_DUTY * w) * PLANT_WHEEL_A_PER_DUTY : 0.0;
+    }
+}
+
+void plant_meet_wall(plant *p)
+{
+    double w = p->wheel_rad_s[0] + p->wheel_rad_s[1];
+    p->wall_dir = w > 0.0 ? 1 : w < 0.0 ? -1 : 0;
+    p->wall_at = p->wheel_roll;
 }
 
 void plant_step(plant *p, const drive_outputs *out, double dt)
 {
     if (p->wheel_load) {
-        for (int i = 0; i < 2; i++) {
-            loaded_wheel(p, i, applied(out, i) * (double)p->wheel_wiring[i], dt);
+        double duty[2] = {applied(out, 0) * (double)p->wheel_wiring[0], applied(out, 1) * (double)p->wheel_wiring[1]};
+        loaded_wheels(p, duty, dt);
+        p->wheel_roll += (p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0 * dt;
+        if ((p->wheel_roll - p->wall_at) * p->wall_dir < -0.4) {
+            p->wall_dir = 0;
         }
         p->wheel_travel += fabs(p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0 * dt;
     }

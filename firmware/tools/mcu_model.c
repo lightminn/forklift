@@ -11,7 +11,7 @@
                     [--outputs-locked 1]
                     [--encoder-sign-flip 0|1] [--encoder-frozen 0|1] [--encoder-test-thresholds 1]
                     [--stop-grace-ms N] [--lift-turns STEP:GAP]
-                    [--lift-open UP:DOWN[:DELAY_MS]]
+                    [--lift-open UP:DOWN[:DELAY_MS[:HELD_A]]] [--lift-wired-reverse 1]
    --link-fd N: an inherited open fd instead of a path (the rehearsal bench passes the pty master).
    --fault-at-ms: nFAULT L goes low then and stays low until the core sends CLR_FLT.
    --silent-at-ms: from then the model neither reads nor writes the link (host silence detection
@@ -56,7 +56,9 @@
   |duty| x 3 A off the floor (STALL in A per unit duty).
   --lift-open UP:DOWN[:DELAY_MS] (the lift by drive time, docs/plans/2026-12-17-lift-by-drive-time.md 4): the forks' own
   speeds in m/s at a raise of 0.15 and a lowering of 0.06 duty, in proportion to the duty, from DELAY_MS after the
-  motor starts; they stop on the floor (the start height).
+  motor starts; they stop on the floor (the start height), where a lowering's H current reads HELD_A (0 by default;
+  the truck 2026-12-21 at duty 0.6: 5.4 A). --lift-wired-reverse 1: the motor wired the other way, as lift_timed.yaml's
+  reverse: a raising duty lowers them.
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
@@ -80,7 +82,7 @@
    values, rad/s; host-mono-ns this host's CLOCK_MONOTONIC at the tick; pushed 1 on the tick a SIGUSR1 push of
    --axis-push-lift-m / --axis-push-steer-rad was applied in, else 0); with --steer-play a 10th field, the plant's
    wheel steering angle.
-   SIGUSR2 (a test injection): the drive wheels stand, whatever the duty, until the next SIGUSR2.
+   SIGUSR2 (a test injection): the drive wheels stand, whatever the duty, until the next SIGUSR2 (--wheel-wall: see there).
    --steer-play UP:DOWN[:W0] (real play PR-2b, docs/plans/2026-12-12-real-play-compensation.md section 6): a fixed
    steering dead band -- the KTH reads the motor, the wheel stays within [motor - UP, motor + DOWN] and starts W0 off
    the motor (-UP <= W0 <= DOWN; 0 <= UP, DOWN < 0.5 rad).
@@ -103,6 +105,10 @@
    --wheel-load FL:FR:EL:ER:AT:LEN: the drive wheels under friction (plant.h wheel_load): FL, FR the duty it takes from a
    turning left / right wheel, EL, ER more of it from AT to AT + LEN of the wheels' mean travel (rad, both ways added);
    the ADC then reads the two motors' currents.
+   --wheel-together 1 (with --wheel-load): the two wheels turn and stand as one, as on the floor (the truck's own starts,
+   16 legs of 2026-12-21 and 22: at most 4 mm between them).
+   --wheel-wall D (with --wheel-load): on SIGUSR2 a fork meets a block: D more duty to go on the way the wheels turn then
+   (0 < D < 1), none to go back; it is gone 0.4 rad back.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
@@ -164,6 +170,8 @@ typedef struct {
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
     bool soft_on;          /* --lift-soft-floor */
     double open_up, open_down, open_delay_ms, open_on_ms, open_floor; /* --lift-open; open_up 0: off */
+    double open_held_a;    /* --lift-open: the H current of a lowering that stands on the floor */
+    bool open_reverse, open_held; /* --lift-wired-reverse; standing on the floor under a lowering duty now */
     bool steer_play;       /* --steer-play: the axis log's 10th field is the plant's wheel */
     double soft_floor_m, soft_m, soft_stall; /* the floor (lift m), the softness (m), A per unit duty at full press */
     double soft_creep;     /* the share of the travel the plastic never takes away */
@@ -174,6 +182,7 @@ static board B;
 static volatile sig_atomic_t stop_requested;
 static volatile sig_atomic_t push_requested; /* 6a-2b: SIGUSR1 -- push the plant's axes once (a test injection) */
 static volatile sig_atomic_t wheels_blocked; /* SIGUSR2 -- something holds the drive wheels until the next one */
+static volatile sig_atomic_t wall_requested; /* SIGUSR2 under --wheel-wall, in place of the above */
 static double push_lift_m, push_steer_rad;   /* --axis-push-lift-m / --axis-push-steer-rad */
 static double push_lift_left; /* lift L2a-1: the multi-turn lift's push still to apply */
 
@@ -193,6 +202,12 @@ static void on_block(int sig)
 {
     (void)sig;
     wheels_blocked = !wheels_blocked;
+}
+
+static void on_wall(int sig)
+{
+    (void)sig;
+    wall_requested = 1;
 }
 
 static uint64_t mono_ns(void)
@@ -240,6 +255,10 @@ static void hal_read(void *ctx, drive_inputs *in)
                                                                   ? 0.0 : (double)B.applied.duty[DRIVE_CH_H]);
         double a = d * (3.0 + (B.soft_stall - 3.0) * (1.0 - exp(-x / B.soft_m)));
         double raw = a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* make_config's IPROPI gain, resistor and ADC */
+        in->adc_raw[DRIVE_CH_H] = (uint16_t)fmin(65535.0, raw);
+    }
+    if (B.open_held && B.open_held_a > 0.0) {
+        double raw = B.open_held_a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* as above */
         in->adc_raw[DRIVE_CH_H] = (uint16_t)fmin(65535.0, raw);
     }
     long t = elapsed_ms();
@@ -411,13 +430,14 @@ static void step_plant(double dt)
     }
     if (B.open_up > 0.0) {
         double d = B.p.lift_m - lift0; /* the plant's own step: which way, and how hard */
-        double duty = d / (PLANT_LIFT_M_S_PER_DUTY * dt);
+        double duty = (B.open_reverse ? -d : d) / (PLANT_LIFT_M_S_PER_DUTY * dt);
         B.open_on_ms = d != 0.0 ? B.open_on_ms + dt * 1000.0 : 0.0;
         B.p.lift_m = lift0;
         if (B.open_on_ms > B.open_delay_ms) {
             B.p.lift_m += (duty > 0.0 ? duty / 0.15 * B.open_up : duty / 0.06 * B.open_down) * dt;
         }
         B.p.lift_m = fmax(B.open_floor, B.p.lift_m);
+        B.open_held = duty < 0.0 && B.p.lift_m <= B.open_floor;
     }
     if (B.soft_on && B.p.lift_m < lift0 && B.p.lift_m < B.soft_floor_m) {
         /* going down into the plastic: only exp(-x/SOFT) of this step's travel */
@@ -971,6 +991,22 @@ int main(int argc, char **argv)
         B.p.load_at = v[4];
         B.p.load_len = v[5];
     }
+    const char *together = arg_str(argc, argv, "--wheel-together");
+    if (together && (strcmp(together, "1") != 0 || !load)) {
+        fprintf(stderr, "--wheel-together 1: with --wheel-load\n");
+        return 2;
+    }
+    B.p.wheel_together = together != NULL;
+    const char *wall = arg_str(argc, argv, "--wheel-wall");
+    if (wall) {
+        char *end = NULL;
+        B.p.wall_duty = strtod(wall, &end);
+        if (end == wall || *end != '\0' || !(B.p.wall_duty > 0.0 && B.p.wall_duty < 1.0) || !load) {
+            fprintf(stderr, "--wheel-wall D: a duty 0 < D < 1, with --wheel-load\n");
+            return 2;
+        }
+        signal(SIGUSR2, on_wall);
+    }
     const char *play = arg_str(argc, argv, "--steer-play");
     if (play == NULL && argc > 1 && strcmp(argv[argc - 1], "--steer-play") == 0) {
         fprintf(stderr, "--steer-play UP:DOWN[:W0]: no value\n"); /* Codex PR-2b r2 P2: not silently no play */
@@ -1106,15 +1142,18 @@ int main(int argc, char **argv)
     B.t0_ns = B.now_ns = mono_ns();
     const char *open = arg_str(argc, argv, "--lift-open");
     if (open) {
-        double up, down, delay = 0.0;
-        if (sscanf(open, "%lf:%lf:%lf", &up, &down, &delay) < 2 || !(up > 0.0) || !(down > 0.0) || !(delay >= 0.0)) {
-            fprintf(stderr, "--lift-open UP:DOWN[:DELAY_MS]: m/s > 0, ms >= 0\n");
+        double up, down, delay = 0.0, held = 0.0;
+        if (sscanf(open, "%lf:%lf:%lf:%lf", &up, &down, &delay, &held) < 2 || !(up > 0.0) || !(down > 0.0) || !(delay >= 0.0) ||
+            !(held >= 0.0)) {
+            fprintf(stderr, "--lift-open UP:DOWN[:DELAY_MS[:HELD_A]]: m/s > 0, ms >= 0, A >= 0\n");
             return 2;
         }
         B.open_up = up;
         B.open_down = down;
         B.open_delay_ms = delay;
         B.open_floor = B.p.lift_m;
+        B.open_held_a = held;
+        B.open_reverse = arg_str(argc, argv, "--lift-wired-reverse") != NULL;
     }
     if (!fw_app_init(&app, &HAL, &cfg, 10, boot_id, DRIVE_RESET_POWER)) {
         fprintf(stderr, "fw_app_init refused the configuration\n");
@@ -1142,6 +1181,10 @@ int main(int argc, char **argv)
         }
         step_plant((double)(B.now_ns - prev) / 1e9);
         bool pushed_now = false;
+        if (wall_requested) {
+            wall_requested = 0;
+            plant_meet_wall(&B.p);
+        }
         if (push_requested) {
             /* 6a-2b (design 2 (가)): an external push of the plant's axes, as a hand or a load would -- the core sees
                it only through its sensors, the next STATE */

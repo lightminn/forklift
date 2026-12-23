@@ -1,0 +1,306 @@
+tools/pallet_align_sim.py, how each run ended (in: forks to depth without a touch). today*: the truth is the 2026-12-22 sweep's
+table, the client's the 12-21 one, 0.42 deg of repeat; loose*/fixed*: the client's table off by the case, 0.36 deg.
+
+loose_open_stop20_watch15                   100  in 97  not_read 2  person 1
+loose_open_link+_stop20_watch15             100  in 97  not_read 1  person 1  rounds 1
+loose_open_link-_stop20_watch15             100  in 70  person 14  rounds 14  not_read 2
+loose_table_stop20_watch15                  100  in 99  not_read 1
+loose_table_link+_stop20_watch15            100  in 86  rounds 7  person 5  not_read 1  touch 1
+loose_table_link-_stop20_watch15            100  in 98  not_read 1  person 1
+loose_learned_stop20_watch15                100  in 95  not_again 3  tape 2
+loose_learned_link+_stop20_watch15          100  in 92  tape 5  not_again 3
+loose_learned_link-_stop20_watch15          100  in 91  person 3  not_again 3  tape 2  rounds 1
+loose_closed_stop20_watch15                 100  in 82  rounds 16  not_read 1  person 1
+loose_closed_link+_stop20_watch15           100  in 77  rounds 19  not_read 2  person 2
+loose_closed_link-_stop20_watch15           100  in 87  rounds 11  not_read 1  person 1
+loose_held_stop20_watch15                   100  in 74  rounds 25  not_read 1
+loose_held_link+_stop20_watch15             100  in 70  rounds 27  not_read 2  touch 1
+loose_held_link-_stop20_watch15             100  in 89  rounds 10  not_read 1
+fixed_open_stop20_watch15                   100  in 97  not_read 2  touch 1
+fixed_open_link+_stop20_watch15             100  in 94  person 4  not_read 1  rounds 1
+fixed_open_link-_stop20_watch15             100  in 95  person 3  not_read 1  rounds 1
+fixed_table_stop20_watch15                  100  in 98  not_read 2
+fixed_table_link+_stop20_watch15            100  in 63  person 24  rounds 11  not_read 1  touch 1
+fixed_table_link-_stop20_watch15            100  in 99  not_read 1
+fixed_learned_stop20_watch15                100  in 92  not_again 4  tape 2  not_read 2
+fixed_learned_link+_stop20_watch15          100  in 89  not_again 4  tape 3  person 2  not_read 1  rounds 1
+fixed_learned_link-_stop20_watch15          100  in 94  not_again 4  person 1  tape 1
+fixed_closed_stop20_watch15                 100  in 89  rounds 6  person 3  not_read 2
+fixed_closed_link+_stop20_watch15           100  in 72  rounds 22  person 4  no_path:invalid_start 1  not_read 1
+fixed_closed_link-_stop20_watch15           100  in 76  rounds 20  person 3  not_read 1
+fixed_held_stop20_watch15                   100  in 85  rounds 13  not_read 2
+fixed_held_link+_stop20_watch15             100  in 69  rounds 29  no_path:invalid_start 1  not_read 1
+fixed_held_link-_stop20_watch15             100  in 76  rounds 23  not_read 1
+loose_open                                  100  in 97  not_read 2  touch 1
+loose_open_nonear                           100  in 99  not_read 1
+loose_open_nonear_watch15                   100  in 95  person 4  not_read 1
+loose_open_stop20                           100  in 97  not_read 2  touch 1
+loose_open_watch10                          100  in 98  not_read 2
+loose_open_stop25_watch15_looks3            100  in 96  not_read 3  person 1
+loose_open_link+                            100  in 96  touch 3  not_read 1
+loose_open_link+_nonear                     100  in 92  touch 7  not_read 1
+loose_open_link+_nonear_watch15             100  in 90  rounds 4  person 4  touch 1  not_read 1
+loose_open_link+_stop20                     100  in 99  not_read 1
+loose_open_link+_watch10                    100  in 95  not_read 2  person 1  rounds 1  touch 1
+loose_open_link+_stop25_watch15_looks3      100  in 98  not_read 1  rounds 1
+loose_open_link-                            100  in 82  touch 16  not_read 2
+loose_open_link-_nonear                     100  in 83  touch 16  not_read 1
+loose_open_link-_nonear_watch15             100  in 61  rounds 30  person 7  not_read 1  touch 1
+loose_open_link-_stop20                     100  in 90  touch 8  not_read 2
+loose_open_link-_watch10                    100  in 63  person 19  rounds 13  touch 3  not_read 2
+loose_open_link-_stop25_watch15_looks3      100  in 68  person 18  rounds 12  not_read 2
+loose_table                                 100  in 99  not_read 1
+loose_table_nonear                          100  in 99  not_read 1
+loose_table_nonear_watch15                  100  in 98  person 1  not_read 1
+loose_table_stop20                          100  in 99  not_read 1
+loose_table_watch10                         100  in 99  not_read 1
+loose_table_stop25_watch15_looks3           100  in 98  not_read 1  rounds 1
+loose_table_link+                           100  in 78  touch 21  not_read 1
+loose_table_link+_nonear                    100  in 73  touch 26  not_read 1
+loose_table_link+_nonear_watch15            100  in 67  rounds 18  person 11  touch 3  not_read 1
+loose_table_link+_stop20                    100  in 88  touch 10  not_read 1  rounds 1
+loose_table_link+_watch10                   100  in 81  person 10  rounds 6  not_read 2  touch 1
+loose_table_link+_stop25_watch15_looks3     100  in 83  rounds 8  person 7  touch 1  not_read 1
+loose_table_link-                           100  in 96  touch 3  not_read 1
+loose_table_link-_nonear                    100  in 86  touch 13  not_read 1
+loose_table_link-_nonear_watch15            100  in 86  rounds 6  person 6  not_read 1  touch 1
+loose_table_link-_stop20                    100  in 98  not_read 1  touch 1
+loose_table_link-_watch10                   100  in 93  person 4  rounds 2  not_read 1
+loose_table_link-_stop25_watch15_looks3     100  in 96  person 1  not_read 1  rounds 1  touch 1
+loose_learned                               100  in 95  not_again 3  tape 2
+loose_learned_nonear                        100  in 94  not_again 3  tape 2  touch 1
+loose_learned_nonear_watch15                100  in 95  not_again 3  tape 2
+loose_learned_stop20                        100  in 95  not_again 3  tape 2
+loose_learned_watch10                       100  in 94  not_again 3  tape 2  person 1
+loose_learned_stop25_watch15_looks3         100  in 93  not_again 3  tape 2  person 2
+loose_learned_link+                         100  in 91  tape 5  not_again 3  touch 1
+loose_learned_link+_nonear                  100  in 91  tape 5  not_again 3  touch 1
+loose_learned_link+_nonear_watch15          100  in 92  tape 5  not_again 3
+loose_learned_link+_stop20                  100  in 92  tape 5  not_again 3
+loose_learned_link+_watch10                 100  in 90  tape 5  not_again 3  person 2
+loose_learned_link+_stop25_watch15_looks3   100  in 92  tape 5  not_again 3
+loose_learned_link-                         100  in 95  not_again 3  tape 2
+loose_learned_link-_nonear                  100  in 94  not_again 3  tape 2  touch 1
+loose_learned_link-_nonear_watch15          100  in 94  not_again 3  tape 2  person 1
+loose_learned_link-_stop20                  100  in 94  not_again 3  tape 2  rounds 1
+loose_learned_link-_watch10                 100  in 94  not_again 3  tape 2  person 1
+loose_learned_link-_stop25_watch15_looks3   100  in 95  not_again 3  tape 2
+loose_closed                                100  in 91  rounds 5  touch 3  not_read 1
+loose_closed_nonear                         100  in 99  not_read 1
+loose_closed_nonear_watch15                 100  in 99  not_read 1
+loose_closed_stop20                         100  in 84  rounds 15  not_read 1
+loose_closed_watch10                        100  in 91  rounds 6  touch 2  not_read 1
+loose_closed_stop25_watch15_looks3          100  in 87  rounds 11  not_read 1  person 1
+loose_closed_link+                          100  in 88  rounds 6  touch 4  not_read 2
+loose_closed_link+_nonear                   100  in 93  touch 6  not_read 1
+loose_closed_link+_nonear_watch15           100  in 86  rounds 8  person 4  touch 1  not_read 1
+loose_closed_link+_stop20                   100  in 81  rounds 17  not_read 2
+loose_closed_link+_watch10                  100  in 90  rounds 7  not_read 2  touch 1
+loose_closed_link+_stop25_watch15_looks3    100  in 84  rounds 15  not_read 1
+loose_closed_link-                          100  in 85  touch 13  not_read 1  rounds 1
+loose_closed_link-_nonear                   100  in 96  touch 3  not_read 1
+loose_closed_link-_nonear_watch15           100  in 75  rounds 18  person 6  not_read 1
+loose_closed_link-_stop20                   100  in 88  rounds 7  touch 4  not_read 1
+loose_closed_link-_watch10                  100  in 93  rounds 4  not_read 2  touch 1
+loose_closed_link-_stop25_watch15_looks3    100  in 81  rounds 17  not_read 1  person 1
+loose_held                                  100  in 87  touch 7  rounds 5  not_read 1
+loose_held_nonear                           100  in 69  touch 30  not_read 1
+loose_held_nonear_watch15                   100  in 90  rounds 9  not_read 1
+loose_held_stop20                           100  in 80  rounds 15  touch 4  not_read 1
+loose_held_watch10                          100  in 87  rounds 11  touch 1  not_read 1
+loose_held_stop25_watch15_looks3            100  in 82  rounds 17  not_read 1
+loose_held_link+                            100  in 85  touch 7  rounds 6  not_read 2
+loose_held_link+_nonear                     100  in 71  touch 28  not_read 1
+loose_held_link+_nonear_watch15             100  in 90  rounds 9  not_read 1
+loose_held_link+_stop20                     100  in 75  rounds 17  touch 6  not_read 2
+loose_held_link+_watch10                    100  in 85  rounds 13  not_read 2
+loose_held_link+_stop25_watch15_looks3      100  in 85  rounds 14  not_read 1
+loose_held_link-                            100  in 94  touch 4  not_read 1  rounds 1
+loose_held_link-_nonear                     100  in 69  touch 30  not_read 1
+loose_held_link-_nonear_watch15             100  in 93  rounds 6  not_read 1
+loose_held_link-_stop20                     100  in 89  rounds 7  touch 3  not_read 1
+loose_held_link-_watch10                    100  in 97  rounds 2  not_read 1
+loose_held_link-_stop25_watch15_looks3      100  in 88  rounds 11  not_read 1
+loose_wide                                  100  in 76  not_read 16  person 3  not_again 3  tape 2
+loose_enc_bias+0.005                        100  in 95  not_again 3  tape 2
+loose_enc_bias-0.005                        100  in 79  tape 18  not_again 3
+loose_enc_bias+0.010                        100  in 89  tape 8  not_again 3
+loose_enc_bias-0.010                        100  tape 54  in 43  not_again 3
+loose_enc_bias+0.028                        100  tape 96  not_again 3  in 1
+loose_enc_bias-0.028                        100  tape 97  not_again 3
+loose_lens1.2                               100  in 76  not_read 17  not_again 3  tape 2  person 2
+loose_lens1.7                               100  in 93  not_again 3  tape 2  person 1  not_read 1
+loose_back0.6                               100  in 93  not_again 3  tape 2  not_read 1  person 1
+loose_side0.8                               100  in 87  no_path:invalid_start 5  no_path:no_path 3  not_again 3  tape 2
+loose_bias2x                                100  in 94  not_again 3  tape 2  touch 1
+loose_side_window0.3                        100  in 77  not_read 15  not_again 3  tape 2  person 2  rounds 1
+loose_far_poor                              100  in 87  not_read 7  not_again 3  tape 2  no_path:invalid_start 1
+loose_no_settle                             100  in 92  not_again 3  tape 2  not_read 2  touch 1
+loose_no_push                               100  not_read 31  play 23  not_again 21  rounds 15  in 8  touch 1  person 1
+loose_roll_stick                            100  in 94  not_again 3  tape 2  person 1
+loose_no_stick                              100  in 96  not_again 2  person 1  tape 1
+loose_short_straight                        100  in 93  not_again 3  tape 2  person 2
+loose_enc_walk0.7                           100  in 46  not_again 29  tape 15  person 8  rounds 2
+loose_enc_walk0                             100  in 100
+loose_not_before                            100  in 99  not_read 1
+loose_not_before_link+                      100  in 98  not_read 1  rounds 1
+loose_rev_flip                              100  in 94  not_again 3  tape 2  person 1
+fixed_open                                  100  in 95  touch 3  not_read 2
+fixed_open_nonear                           100  in 94  touch 4  not_read 2
+fixed_open_nonear_watch15                   100  in 92  person 3  rounds 2  not_read 2  touch 1
+fixed_open_stop20                           100  in 96  touch 2  not_read 2
+fixed_open_watch10                          100  in 95  touch 2  not_read 2  person 1
+fixed_open_stop25_watch15_looks3            100  in 96  not_read 2  person 1  rounds 1
+fixed_open_link+                            100  in 93  touch 6  not_read 1
+fixed_open_link+_nonear                     100  in 91  touch 8  not_read 1
+fixed_open_link+_nonear_watch15             100  in 82  rounds 10  person 6  not_read 1  touch 1
+fixed_open_link+_stop20                     100  in 99  not_read 1
+fixed_open_link+_watch10                    100  in 91  rounds 3  person 3  touch 2  not_read 1
+fixed_open_link+_stop25_watch15_looks3      100  in 91  rounds 4  person 4  not_read 1
+fixed_open_link-                            100  in 95  touch 4  not_read 1
+fixed_open_link-_nonear                     100  in 91  touch 8  not_read 1
+fixed_open_link-_nonear_watch15             100  in 88  rounds 6  person 4  not_read 1  touch 1
+fixed_open_link-_stop20                     100  in 98  touch 1  not_read 1
+fixed_open_link-_watch10                    100  in 93  person 3  touch 2  not_read 1  rounds 1
+fixed_open_link-_stop25_watch15_looks3      100  in 93  person 4  rounds 2  not_read 1
+fixed_table                                 100  in 97  not_read 2  touch 1
+fixed_table_nonear                          100  in 94  touch 4  not_read 2
+fixed_table_nonear_watch15                  100  in 92  rounds 3  person 2  not_read 2  touch 1
+fixed_table_stop20                          100  in 98  not_read 2
+fixed_table_watch10                         100  in 98  not_read 2
+fixed_table_stop25_watch15_looks3           100  in 95  not_read 2  rounds 2  person 1
+fixed_table_link+                           100  in 74  touch 25  not_read 1
+fixed_table_link+_nonear                    100  in 64  touch 35  not_read 1
+fixed_table_link+_nonear_watch15            100  in 47  rounds 32  person 16  touch 4  not_read 1
+fixed_table_link+_stop20                    100  in 83  touch 15  not_read 1  rounds 1
+fixed_table_link+_watch10                   100  in 54  person 23  rounds 16  touch 6  not_read 1
+fixed_table_link+_stop25_watch15_looks3     100  in 64  person 23  rounds 12  not_read 1
+fixed_table_link-                           100  in 97  touch 2  not_read 1
+fixed_table_link-_nonear                    100  in 94  touch 5  not_read 1
+fixed_table_link-_nonear_watch15            100  in 97  person 1  rounds 1  not_read 1
+fixed_table_link-_stop20                    100  in 99  not_read 1
+fixed_table_link-_watch10                   100  in 97  person 1  not_read 1  touch 1
+fixed_table_link-_stop25_watch15_looks3     100  in 96  rounds 3  not_read 1
+fixed_learned                               100  in 90  not_again 4  tape 2  touch 2  not_read 2
+fixed_learned_nonear                        100  in 90  not_again 4  touch 3  tape 2  not_read 1
+fixed_learned_nonear_watch15                100  in 91  not_again 4  tape 2  not_read 2  touch 1
+fixed_learned_stop20                        100  in 90  not_again 4  tape 2  touch 2  not_read 2
+fixed_learned_watch10                       100  in 91  not_again 4  tape 2  not_read 2  person 1
+fixed_learned_stop25_watch15_looks3         100  in 92  not_again 4  tape 2  not_read 2
+fixed_learned_link+                         100  in 91  not_again 4  tape 3  touch 1  not_read 1
+fixed_learned_link+_nonear                  100  in 91  not_again 4  tape 3  touch 1  not_read 1
+fixed_learned_link+_nonear_watch15          100  in 89  not_again 4  tape 3  person 2  touch 1  not_read 1
+fixed_learned_link+_stop20                  100  in 91  not_again 4  tape 3  not_read 1  rounds 1
+fixed_learned_link+_watch10                 100  in 91  not_again 4  tape 3  touch 1  not_read 1
+fixed_learned_link+_stop25_watch15_looks3   100  in 92  not_again 4  tape 3  not_read 1
+fixed_learned_link-                         100  in 94  not_again 4  touch 1  tape 1
+fixed_learned_link-_nonear                  100  in 93  not_again 4  touch 2  tape 1
+fixed_learned_link-_nonear_watch15          100  in 94  not_again 4  person 1  tape 1
+fixed_learned_link-_stop20                  100  in 95  not_again 4  tape 1
+fixed_learned_link-_watch10                 100  in 94  not_again 4  touch 1  tape 1
+fixed_learned_link-_stop25_watch15_looks3   100  in 94  not_again 4  person 1  tape 1
+fixed_closed                                100  in 91  touch 5  rounds 2  not_read 2
+fixed_closed_nonear                         100  in 94  touch 4  not_read 2
+fixed_closed_nonear_watch15                 100  in 94  person 2  not_read 2  touch 1  rounds 1
+fixed_closed_stop20                         100  in 92  rounds 5  not_read 2  touch 1
+fixed_closed_watch10                        100  in 95  rounds 2  not_read 2  person 1
+fixed_closed_stop25_watch15_looks3          100  in 80  rounds 18  not_read 2
+fixed_closed_link+                          100  in 83  touch 8  rounds 7  no_path:invalid_start 1  not_read 1
+fixed_closed_link+_nonear                   100  in 91  touch 8  not_read 1
+fixed_closed_link+_nonear_watch15           100  in 83  rounds 9  person 6  not_read 1  touch 1
+fixed_closed_link+_stop20                   100  in 75  rounds 17  touch 6  no_path:invalid_start 1  not_read 1
+fixed_closed_link+_watch10                  100  in 86  rounds 11  no_path:invalid_start 1  not_read 1  person 1
+fixed_closed_link+_stop25_watch15_looks3    100  in 81  rounds 14  person 2  no_path:invalid_start 1  touch 1  not_read 1
+fixed_closed_link-                          100  in 81  touch 11  rounds 7  not_read 1
+fixed_closed_link-_nonear                   100  in 91  touch 8  not_read 1
+fixed_closed_link-_nonear_watch15           100  in 88  rounds 6  person 4  not_read 1  touch 1
+fixed_closed_link-_stop20                   100  in 82  rounds 16  touch 1  not_read 1
+fixed_closed_link-_watch10                  100  in 85  rounds 11  person 3  not_read 1
+fixed_closed_link-_stop25_watch15_looks3    100  in 81  rounds 17  person 1  not_read 1
+fixed_held                                  100  in 87  touch 9  rounds 2  not_read 2
+fixed_held_nonear                           100  in 73  touch 25  not_read 2
+fixed_held_nonear_watch15                   100  in 94  rounds 3  not_read 2  touch 1
+fixed_held_stop20                           100  in 85  touch 8  rounds 5  not_read 2
+fixed_held_watch10                          100  in 89  rounds 9  not_read 2
+fixed_held_stop25_watch15_looks3            100  in 78  rounds 20  not_read 2
+fixed_held_link+                            100  in 80  touch 11  rounds 7  no_path:invalid_start 1  not_read 1
+fixed_held_link+_nonear                     100  in 69  touch 30  not_read 1
+fixed_held_link+_nonear_watch15             100  in 94  rounds 5  not_read 1
+fixed_held_link+_stop20                     100  in 71  rounds 17  touch 10  no_path:invalid_start 1  not_read 1
+fixed_held_link+_watch10                    100  in 85  rounds 13  no_path:invalid_start 1  not_read 1
+fixed_held_link+_stop25_watch15_looks3      100  in 80  rounds 17  no_path:invalid_start 1  touch 1  not_read 1
+fixed_held_link-                            100  in 87  rounds 7  touch 5  not_read 1
+fixed_held_link-_nonear                     100  in 73  touch 26  not_read 1
+fixed_held_link-_nonear_watch15             100  in 93  rounds 6  not_read 1
+fixed_held_link-_stop20                     100  in 79  rounds 16  touch 4  not_read 1
+fixed_held_link-_watch10                    100  in 88  rounds 11  not_read 1
+fixed_held_link-_stop25_watch15_looks3      100  in 81  rounds 18  not_read 1
+fixed_wide                                  100  in 80  not_read 14  not_again 4  touch 1  tape 1
+fixed_enc_bias+0.005                        100  in 93  not_again 4  tape 2  person 1
+fixed_enc_bias-0.005                        100  in 82  tape 10  not_again 4  not_read 3  touch 1
+fixed_enc_bias+0.010                        100  in 84  tape 9  not_again 4  person 3
+fixed_enc_bias-0.010                        100  in 54  tape 42  not_again 4
+fixed_enc_bias+0.028                        100  tape 96  not_again 4
+fixed_enc_bias-0.028                        100  tape 96  not_again 4
+fixed_lens1.2                               100  in 78  not_read 17  not_again 4  tape 1
+fixed_lens1.7                               100  in 95  not_again 4  tape 1
+fixed_back0.6                               100  in 95  not_again 4  tape 1
+fixed_side0.8                               100  in 83  no_path:invalid_start 6  no_path:no_path 5  not_again 4  person 1  tape 1
+fixed_bias2x                                100  in 93  not_again 4  touch 1  person 1  tape 1
+fixed_side_window0.3                        100  in 80  not_read 14  not_again 4  person 1  tape 1
+fixed_far_poor                              100  in 86  not_read 6  not_again 4  no_path:invalid_start 2  person 1  tape 1
+fixed_no_settle                             100  in 91  not_again 4  person 2  rounds 2  tape 1
+fixed_no_push                               100  not_again 55  play 15  not_read 11  rounds 8  tape 4  in 4  person 3
+fixed_roll_stick                            100  in 93  not_again 4  not_read 1  tape 1  person 1
+fixed_no_stick                              100  in 93  not_again 5  person 2
+fixed_short_straight                        100  in 93  not_again 4  rounds 1  touch 1  tape 1
+fixed_enc_walk0.7                           100  in 48  not_again 35  tape 10  rounds 4  person 3
+fixed_enc_walk0                             100  in 99  not_again 1
+fixed_not_before                            100  in 99  not_read 1
+fixed_not_before_link+                      100  in 97  person 2  not_read 1
+fixed_rev_flip                              100  in 91  not_again 4  person 3  not_read 1  tape 1
+today_open                                  100  in 97  rounds 2  not_read 1
+today_learned                               100  in 89  not_again 7  not_read 3  tape 1
+today_closed                                100  in 83  rounds 16  not_read 1
+today_held                                  100  in 76  rounds 23  not_read 1
+today_learned_not_before                    100  in 95  not_read 2  person 2  rounds 1
+today_learned_10mm_only                     100  in 89  not_again 7  not_read 2  touch 1  tape 1
+today_table_10mm_only                       100  in 98  touch 1  not_read 1
+today_wide                                  100  in 74  not_read 16  not_again 7  person 2  tape 1
+today_again0                                100  in 95  tape 2  rounds 1  no_path:invalid_start 1  not_read 1
+today_again0.7                              100  in 60  not_again 38  tape 1  person 1
+today_bias2x                                100  in 89  not_again 7  touch 1  tape 1  rounds 1  person 1
+today_side_window0.3                        100  in 74  not_read 18  not_again 7  tape 1
+today_lens1.2                               100  in 77  not_read 15  not_again 7  tape 1
+today_side0.8                               100  in 80  not_again 7  no_path:invalid_start 6  no_path:no_path 4  not_read 2  tape 1
+today_back0.6                               100  in 91  not_again 7  tape 1  not_read 1
+today_far_poor                              100  in 85  not_again 7  not_read 5  no_path:invalid_start 1  tape 1  rounds 1
+today_rev_flip                              100  in 88  not_again 7  person 4  tape 1
+today_enc_walk0.7                           100  in 48  not_again 33  tape 12  rounds 4  person 3
+today_no_push                               100  not_again 30  play 25  not_read 17  in 15  rounds 8  tape 3  person 2
+today_table                                 200  in 196  person 2  not_read 2
+todayt_off-1.5                              200  in 164  person 20  rounds 13  touch 2  not_read 1
+todayt_off-1                                200  in 187  rounds 5  person 5  not_read 2  touch 1
+todayt_off-0.5                              200  in 196  not_read 2  person 2
+todayt_off+0.5                              200  in 188  person 7  rounds 3  not_read 2
+todayt_off+1                                200  in 161  person 20  rounds 16  touch 2  not_read 1
+todayt_off+1.5                              200  in 100  person 61  rounds 34  not_read 3  touch 2
+todayt_again0                               200  in 198  not_read 1  rounds 1
+todayt_again0.7                             200  in 192  person 6  not_read 1  rounds 1
+todayt_again1                               200  in 191  person 8  not_read 1
+todayt_20mm_only                            200  in 197  not_read 2  touch 1
+todayt_watch_only                           200  in 197  not_read 1  person 1  rounds 1
+todayt_wide                                 200  in 161  not_read 37  person 1  rounds 1
+todayt_bias2x                               200  in 192  touch 3  person 3  not_read 2
+todayt_side_window0.3                       200  in 165  not_read 33  person 2
+todayt_lens1.2                              200  in 170  not_read 27  rounds 2  person 1
+todayt_lens1.7                              200  in 195  not_read 4  person 1
+todayt_side0.8                              200  in 172  no_path:invalid_start 17  person 4  no_path:no_path 4  rounds 2  not_read 1
+todayt_back0.6                              200  in 192  not_read 3  no_path:no_path 3  person 2
+todayt_far_poor                             200  in 176  not_read 21  no_path:invalid_start 2  rounds 1
+todayt_rev_flip                             200  in 194  person 4  not_read 2
+todayt_enc_walk0.7                          200  in 171  rounds 15  person 12  not_read 2
+todayt_enc+0.028                            200  in 193  person 5  not_read 1  rounds 1
+todayt_enc-0.028                            200  in 194  person 4  not_read 1  rounds 1
+todayt_roll_stick                           200  in 199  not_read 1
+todayt_no_push                              200  not_read 94  in 48  rounds 45  person 13

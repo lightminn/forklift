@@ -132,7 +132,7 @@ class Truth:
         self.r = load_real_vehicle(tb.VEHICLE_YAML).wheel_radius_m
         self.pose, self.last, self.off = (0.0, 0.0, 0.0), None, 0
         self.lock, self.stop = threading.Lock(), threading.Event()
-        self.rows = 0
+        self.rows, self.bend = 0, 0.0
         # (host monotonic s of the tick, pose), each tick: the looks and the moves are scored against it (plan (a) 3)
         self.times, self.poses = [], []
 
@@ -159,7 +159,7 @@ class Truth:
                     if self.last is not None:
                         more = self.err[1] * (-1.0 if len(self.err) > 2 and v < 0.0 else 1.0)
                         self.pose = advance_arc(*self.pose, self.err[0] * v * (t_us - self.last) * 1e-6,
-                                                math.tan(wheel) / self.base + more)
+                                                math.tan(wheel) / self.base + self.bend + more)
                     self.last = t_us
                     self.rows += 1
                     self.times.append(int(f_[7]) / 1e9)  # the tick's own CLOCK_MONOTONIC (Codex impl r2 P2-4)
@@ -223,16 +223,21 @@ class TruthFeed:
 
 def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real: bool = False,  # noqa: F811
              view: str = "round", friction: str | None = None, swept: bool = False,
-             yaw: float | None = None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
+             yaw: float | None = None, drive=None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
+             bend: float = 0.0, lift: tuple = ("--lift-open", "0.02:0.02"), time_s: float = 600.0,
              wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None,
              zone=ZONE, erased=None) -> dict:
     """One run. ``zone``: the site record's; ``erased``: the site cells the build's mask took out, a list for each chain
     (None: no mask is left, the zone is all there is to drive on). ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
-    duty of a wheel that falls behind. ``wheel_err``: ``Truth``'s. ``roll_m``: goto_page.py's GOTO_PAGE_ROLL_M. ``carried``: once the client knows where the truck is
-    it is put down so far from there, before the page clicks. ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
+    duty of a wheel that falls behind. ``bend``: 1/m the truck turns more to the left than its wheels and its steering say (the
+    real one was 0.55 m and 9.3 deg off after 8 m, 2026-12-22: 0.0203). ``lift``: ``drive``'s model's; ``time_s``: how long it may take.
+    ``wheel_err``: ``Truth``'s. ``roll_m``: goto_page.py's GOTO_PAGE_ROLL_M. ``carried``: once the client knows where the truck is
+    it is put down so far from there, before the page clicks.
+    ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
-    (or ``browser/stop`` appears)."""
+    (or ``browser/stop`` appears). ``drive``: another program in goto_page.py's place, ``drive(port, truth)`` its Popen
+    (tests/integration/test_pallet_go_map_hil.py), with the bridge's record in ``base/runs/one/teleop.jsonl``."""
     import goto_drive
     import teleop_media
     import teleop_site_map
@@ -255,6 +260,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
     truth = Truth(axis, 0.66, wheel_err)
+    truth.bend = bend
     feed = TruthFeed(truth, view, swept)
     # the CLI's default session (Codex BC r1 P2-19): DEGRADE with the obstacle advisory -- the strict switch must
     # change a policy that is really there
@@ -265,13 +271,19 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     goto = GotoSession(map_id=map_id, zone=dmap.zone, child_token=TOKEN, area_id=dmap.area_id)
     stuck = [] if friction is None else ["--steer-friction", friction, "--steer-start-rad", f"{STEER_START_RAD:.6f}"]
     stuck += [] if load is None else ["--wheel-load", load]
-    r = run("--steer-link", link.model_arg(), *stuck, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
+    # the truck's board of 2026-12-21 for ``drive``: the lift's sensor invalid, the open-loop press allowed
+    press = [] if drive is None else ["--kth-invalid-at-ms", "H:500", *lift]
+    r = run("--steer-link", link.model_arg(), *stuck, *press, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
     if not assist:
         r.b.core.assist.cfg = replace(r.b.core.assist.cfg, max_duty=0.0)
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
     assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real, dmap=dmap)
+    if drive is not None:
+        (base / "runs" / "one").mkdir(parents=True)
+        r.b.core.lift_open_board = True
+        record = r.b.record = open(base / "runs" / "one" / "teleop.jsonl", "w", buffering=1)
     permit.fb_asked = []
     let_go = []  # the questions the survey let go in the direction their cycle then drove
     store = MediaStore()
@@ -367,7 +379,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                                    # by hand, to compare: only standing looks
                                    *([] if cruise_mps is None else ["--cruise-mps", str(cruise_mps)]),
                                    "--no-live-fix" if os.environ.get("GOTO_HIL_LIVE") == "0" else "--live-fix", "--time-s",
-                                   os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else "600"],
+                                   os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else f"{time_s:.0f}"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         end = time.monotonic() + 120.0
         while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
@@ -393,16 +405,19 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                     time.sleep(0.1)
                 time.sleep(1.0)
                 truth.carry(carried)
-            page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
+            page = drive(port, truth) if drive is not None else subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "goto_page.py"), str(port),
                                      str(page_path), str(goal[0]), str(goal[1]), "none" if yaw is None else str(yaw)],
                                     env={**{k: v for k, v in env.items() if k != "FORKLIFT_GOTO_TOKEN"},
                                          **({} if roll_m is None else {"GOTO_PAGE_ROLL_M": str(roll_m)})},
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
-                page_out, _ = page.communicate(timeout=600.0)
+                page_out, _ = page.communicate(timeout=time_s)
             except subprocess.TimeoutExpired:
                 page.kill()
                 page_out, _ = page.communicate()
+            if drive is not None:
+                time.sleep(1.0)
+                page_path.write_text(json.dumps({"code": page.returncode, "out": page_out.decode()}))
         final_truth = truth.now()
     finally:
         if gc_seen in gc.callbacks:
@@ -425,6 +440,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             cycler.join(timeout=5.0)
         server.stop()
         media.stop()
+        if drive is not None:
+            r.b.record = None
+            record.close()
     assert page_path.is_file(), page_out[-3000:]
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),

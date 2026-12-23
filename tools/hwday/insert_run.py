@@ -42,19 +42,25 @@ AMPS, AMPS_S = 4.0, 0.15        # a wheel's current over this for so long: again
 LOOK_OLD_S = 240.0
 STOOD = 0.004                  # m a wheel may have turned since the look
 BLIND_START = 0.15             # m commanded without a count (today's runs broke loose within 0.10)
+ROLL_OUT_M = 0.02              # past the cap while it stops, nothing driven any more (pallet_go.py's: 4 mm did, 2026-12-22)
 LATE_S = 1.0                   # the currents' newest row may be this old
 
 
 class Drive(d.Drive):
     """The push that broke the wheels loose is let go at their first counts; the steering and the currents are watched."""
     loose, amps = False, None
+    steer_at = 0.0  # deg: the angle the leg goes at, STEER_ROLL off it ends the leg; None: a leg that steers
+
+    def again(self):
+        super().again()
+        self.loose = False
 
     async def tick(self, want, deg, cmd_max=None):
         c = self.c
-        if self.t0 is not None and not self.loose and min(abs(x) for x in c.travel()) > 0.003:
+        if self.t0 is not None and not self.loose and min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.003:
             self.loose, self.trim = True, min(self.trim, 0.0)
-        if self.way and abs(math.degrees(c.q())) > STEER_ROLL:
-            raise End(f"조향이 {math.degrees(c.q()):+.1f}° 로 0° 에서 벗어남")
+        if self.way and self.steer_at is not None and abs(math.degrees(c.q()) - self.steer_at) > STEER_ROLL:
+            raise d.Off(f"조향이 {math.degrees(c.q()):+.1f}° 로 {self.steer_at:+.1f}° 에서 벗어남")
         if self.amps is not None:
             self.amps.check()
         return await super().tick(want, deg, d.CMD_MAX if cmd_max is None else cmd_max)
@@ -173,6 +179,7 @@ async def run(c, st, a):
     over = {"deep": a.deepest - a.insert, "forward": FORWARD_CAP}.get(a.kind, 0.05)
     r = Drive(c, st, name, mean_cap=far + over, side_cap=far + 0.08,
               time_cap=far / d.V * 1.5 + 15.0)
+    r.roll_out = ROLL_OUT_M
     c.put("run", name=name, far=far, mean_cap=r.mean_cap, time_cap=r.time_cap)
     say(f"{name}, {d.V} m/s")
     stood = (a.seen or {}).get("counts") or c.counts()  # since the look, when it knows
@@ -186,6 +193,7 @@ async def run(c, st, a):
     r.amps.check()
     try:
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": a.kind}))
+        (a.looks / "on_forks.json").unlink(missing_ok=True)  # pallet_go.on_forks: no longer how it stands
         await r.roll(0.0, cmd, way, metres=far + COAST)
     finally:
         gone = sum(c.travel()) / 2.0
