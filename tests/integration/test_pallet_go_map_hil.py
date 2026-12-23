@@ -133,7 +133,8 @@ def struck(path, faces, shape):
 
 # ----------------------------------------------------------------------------------------------------------- the camera
 class Eye(Camera):
-    """The camera on the model's true pose, reading where pallet_look.py does: surely with the lens within 0.70 m, roughly
+    """The camera on the model's true pose, reading where pallet_look.py does: surely with the lens within 0.80 m (all 11 looks
+    from 0.51 to 0.80 m on 2026-12-23, once the reader took C's place for it), roughly
     to 1.8 m. Its errors are pallet_align_sim.py's: (m along, m aside, deg about the face). ``refuse`` / ``fail``: the looks
     (0 the first) that do not read the pallet / give no answer of their own; ``near_refused``: the first near ones."""
 
@@ -165,7 +166,7 @@ class Eye(Camera):
         lens, side, deg = self.shape.lens(p), p[0] * math.sin(p[2]) - p[1] * math.cos(p[2]), abs(math.degrees(p[2]))
         if deg >= 30.0 or not 0.0 < lens < 1.8 or abs(side) > math.tan(math.radians(25.0)) * lens:
             return None
-        return "near" if lens <= 0.70 and abs(side) < 0.30 else "far" if abs(side) < 0.60 else None
+        return "near" if lens <= 0.80 and abs(side) < 0.30 else "far" if abs(side) < 0.60 else None
 
     def reads(self, p, how):
         """The face in base_link as a look from ``p`` gives it, its errors in."""

@@ -42,7 +42,7 @@ PAST_DEG, PAST_MORE_DEG, PAST_TRIES, CAME_BACK_DEG = 6.0, 3.0, 3, 4.0  # deg of 
 NEARER_M, BACK_M, NEARER_LENS_M = 0.30, 0.30, 1.0  # not read twice: on when the lens is farther off than this, else back
 FAR_LENS_M, FAR_TO_M, FAR_STEP_M = 1.75, 1.45, 0.60  # nothing reads it from farther off than the first: on to the second, by the third at most
 UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar only: on by this
-SURE_TO_M, SURE_TIMES, SURE_SIDE_M = 0.74, 2, 0.25  # a rough look, the pallet ahead: straight on to the lens this near, so often, where
+SURE_TO_M, SURE_TIMES, SURE_SIDE_M = 0.68, 2, 0.25  # a rough look, the pallet ahead: straight on to the lens this near, so often, where
 # its face stands no farther across the truck's axis. The rough read is 6-12 cm off (the truck, 2026-12-23): a drive on it was always made twice
 NO_PATHS = 2  # no plan from here: back by BACK_M and looked at anew, so often
 

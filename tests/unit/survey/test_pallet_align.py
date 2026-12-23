@@ -251,7 +251,7 @@ def test_a_rough_look_goes_straight_on_to_where_it_is_read_surely():
     how, m = loop.looked(True, far, False)
     assert how == "shift" and S.lens(far) - m == pytest.approx(pa.SURE_TO_M) and loop.drives == 0
     assert loop.looked(True, at(0.60), False)[0] == "shift" and loop.looked(True, at(0.60), False) == ("drive",)  # twice at most
-    for p in (at(1.16, y=0.45), at(1.16, deg=20.0), at(0.45)):  # out of the lens's sight from there; near enough already
+    for p in (at(1.16, y=0.45), at(1.16, deg=20.0), at(0.39, y=0.06)):  # out of the lens's sight from there; near enough already
         assert pa.Loop(S).looked(True, p, False) == ("drive",)
     assert pa.Loop(S).looked(True, far, True) == ("drive",)
 
