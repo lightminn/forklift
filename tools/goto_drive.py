@@ -1028,7 +1028,9 @@ class GotoClient:
         if self.lost(st):
             return "failed", "lost", None  # the main loop's own loss rule (Codex E r5 P2-3)
         got = arrival(self.belief.pose(s), target, has_heading, leg_end) if st == "accepted" else None
-        if got is not None and self.rivals:
+        # the scans fit another place too: short of the goal as well, or the caller goes on from a place that may be wrong
+        # (Codex on #1111). A leg that ended on the truck's own trouble keeps its reason
+        if st == "accepted" and self.rivals and (got is not None or leg_end in ("stalled", "at_goal")):
             return "failed", "place_ambiguous", None
         if got is not None:
             return got[0], None, got[1]

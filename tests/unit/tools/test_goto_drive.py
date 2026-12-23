@@ -205,6 +205,12 @@ def test_the_leg_fail_limit_arrives_short_only_on_a_fresh_accepted_look():
     assert end(client("accepted", (3.7, -1.28, 0.0), control=False)) == ("stopped", "left_teleop", None)
     assert end(client("refused", (3.7, -1.28, 0.0), refused=3)) == ("failed", "lost", None)
     assert end(client("accepted", (3.7, -1.28, 0.0), rivals=[1])) == ("failed", "place_ambiguous", None)
+    # short of the goal too (Codex on #1111): not "stalled at" a place that may be the wrong one
+    far = (1.0, -1.3, 0.0)
+    assert end(client("accepted", far, rivals=[1])) == ("failed", "place_ambiguous", None)
+    assert end(client("accepted", far, rivals=[1]), "at_goal") == ("failed", "place_ambiguous", None)
+    assert end(client("accepted", far, rivals=[1]), "steer_timeout") == ("failed", "steer_timeout", None)
+    assert end(client("no_scans", far, rivals=[1])) == ("failed", "stalled", None)  # no fresh look says so
 
 
 def test_a_leg_held_backing_into_unseen_cells_discourages_reverse_for_the_goal():
