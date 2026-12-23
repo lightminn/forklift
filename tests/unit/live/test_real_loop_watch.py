@@ -96,13 +96,16 @@ def test_a_slow_tick_while_a_moving_drive_may_still_act_sends_the_zero():
     assert r.transport.sent[-1][3].left_wheel_rad_s == 0.0 and r.permit.state == ra.DRIVING
 
 
-def test_a_link_that_stops_sending_states_still_latches():
-    """The aged-STATE wait above never covers a link gone quiet: no STATE at a tick's start is the link's own stale
-    latch within a few ticks, nothing written meanwhile."""
+def test_a_link_that_stops_sending_states_is_let_go():
+    """The aged-STATE wait above never covers a link gone quiet: no STATE at a tick's start disarms within a few ticks,
+    nothing written meanwhile; the mission stands for the new ARM (the user, 2026-12-24)."""
     r = driving()
     r.transport.silent = True  # no STATE from here on
     for _ in range(10):
         r.tick()
-        if r.permit.state in (ra.DISARMING, ra.LATCHED):
+        if r.permit.state == ra.REARMING:
             break
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and "stale" in str(r.loop._cause[1])  # noqa: SLF001
+    assert r.permit.state == ra.REARMING
+    k = len(r.transport.sent)
+    r.tick(5)
+    assert r.permit.state == ra.REARMING and not [m for *_, m in r.transport.sent[k:] if getattr(m, "left_wheel_rad_s", 0.0)]
