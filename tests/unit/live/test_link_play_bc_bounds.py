@@ -106,7 +106,8 @@ def test_cs_envelope_takes_the_tables_turn_over_the_sent_motor_angles(play):
         env = _envelope(loop, q, sent, others)
         qs = (q, sent, *others)
         assert env["kappa_basis"] == "steer_bound"
-        assert env["kappa_inv_m"] == pytest.approx(_strongest(play, min(qs) - m, max(qs) + m)), (q, sent, others)
+        assert env["steer_span_rad"] == pytest.approx([min(*qs, 0.0) - m, max(*qs, 0.0) + m])
+        assert env["kappa_inv_m"] == pytest.approx(_strongest(play, *env["steer_span_rad"])), (q, sent, others)
         assert env["yaw_rad"] == pytest.approx(env["kappa_inv_m"] * env["travel_m"])
 
 
@@ -125,8 +126,8 @@ def test_cs_envelope_takes_the_angle_a_frame_carries_with_the_push(play, where):
     piece = _frame(loop, 7, pushed if where == "this piece" else slewed)
     loop.book.frames, loop.book.confirmed = [piece], _frame(loop, 6, pushed) if where == "confirmed" else None
     env = loop._c_envelope(piece)  # noqa: SLF001
-    assert env["steer_span_rad"] == pytest.approx([pushed - m, q + m])
-    assert env["kappa_inv_m"] == pytest.approx(_strongest(play, pushed - m, q + m))
+    assert env["steer_span_rad"] == pytest.approx([pushed - m, m])
+    assert env["kappa_inv_m"] == pytest.approx(_strongest(play, pushed - m, m))
 
 
 def test_cs_envelope_covers_both_sides_of_the_play_whatever_the_estimate(play):
@@ -162,3 +163,12 @@ def test_a_b_and_a_c_mission_are_driven_with_the_table(play, c_open):
     last = r.core.state["c_mission"]["insert_writes"]["last"]["envelope"]
     assert last["kappa_basis"] == "steer_bound"
     assert last["kappa_inv_m"] == pytest.approx(_strongest(play, *last["steer_span_rad"]))
+
+
+def test_cs_envelope_covers_an_axis_let_go_that_turns_back_to_the_middle(play):
+    """A disarm takes the motor's power: the truck's axis went from 36 to 20 deg and from 16 to 11 while it rolled out
+    (docs/validation/2026-12-22-steer-short). Turned left, the middle's right side of the play is the stronger one."""
+    loop, m = b_rig().loop, STEER_RESPONSE_NOMINAL_RAD
+    q = math.radians(4.0)
+    env = _envelope(loop, q, q)
+    assert env["kappa_inv_m"] == pytest.approx(_strongest(play, -m, q + m)) and env["kappa_inv_m"] > _strongest(play, q - m, q + m)

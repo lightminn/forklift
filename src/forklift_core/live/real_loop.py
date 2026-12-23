@@ -4175,8 +4175,8 @@ class RealLoop:
         the nominal ``STEER_RESPONSE_NOMINAL_RAD`` with the warning ``steer_response_nominal`` (lead rule 7a: an
         unmeasured input takes a stated nominal value and warns; Codex 3b-2 r2 keeps a P1 that a contact check needs a
         verified bound -- the lead's to decide) -- inside the mechanical range; without a measured angle, the
-        mechanical range's largest. The angles are the motor's; with the measured play table the curvatures over them are
-        the table's (``_link_curvature_max``). ``stop_m`` adds the permission's margin along (the
+        mechanical range's largest. The angles are the motor's; with the measured play table the curvatures over them and
+        the middle are the table's (``_link_curvature_max``). ``stop_m`` adds the permission's margin along (the
         reach)."""
         model = self._b_stop_model(mechanical=True)  # narrowed below by the measured angle when there is one
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
@@ -4194,6 +4194,8 @@ class RealLoop:
             for f in [*self.book.frames, self.book.confirmed]:
                 if f is not None and f.steering and int(f.expires_ns) > now_ns:
                     targets.append(float(f.steering[0]))
+            if play is not None:
+                targets.append(0.0)  # an axis let go by a disarm turns back to the middle while the truck rolls out
             lo_, hi_ = self.kin.cfg.steering.angle_range
             wide = STEER_RESPONSE_NOMINAL_RAD + (0.0 if play is not None else STEERING_BACKLASH_RAD)  # Codex #869 r4
             lo, hi = max(min(targets) - wide, float(lo_)), min(max(targets) + wide, float(hi_))

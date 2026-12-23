@@ -142,12 +142,16 @@ with the table the motor goes to +-30 deg for the same commands and the strong s
 and the full play either way at the sent and read motor angles, wider than the table everywhere (0.35 against 0.21 at -5 deg):
 an insert could be refused for a turn the wheels cannot make. Both now ask the table's band (`LinkPlay.curvature_band`, that is
 `wheel_curvature_band`: both sides of the play, 15 % and 1 deg) over the same motor angles widened by the axis' response alone;
-B's over the motor's whole range and where it was read. Without a trusted angle: the whole map, as before. The truck's own way
+B's over the motor's whole range and where it was read, C's with the middle too: a disarm lets the axis go, and it turned back
+from 36 to 20 deg while the truck rolled out. Measured over the way to a stop, 236,000 readings of the truck, the motor went at
+most 0.29 deg past the known angles away from the middle, 0 after a disarm; 0.02 rad is 1.15 deg
+(docs/validation/2026-12-22-steer-short, `past_known.py`). Without a trusted angle: the whole map, as before. The truck's own way
 was inside B's old reach all along (at 0.06 m/s with the truck's stopping values 6.1 cm at most against 15.6, now 18.3; without
 the 5 cm margin still 1.64 s against 1.79 s for a travel s), because the reach is `s (1 + r kappa)` in every direction. The approach, the transport and the
-return ask the permit, which takes the band since 2b, over `steer_reach` without the 0.02 rad: that is 6 mm at the stop arc's
-end, and the truck's motor went at most 0.62 deg outside the known angles while rolling (docs/validation/2026-12-22-steer-short,
-`past_known.py`), inside the permit's 5 cm. The goto's permit is asked the same way.
+return ask the permit, which takes the band since 2b, over `steer_reach` without the 0.02 rad and without the way back to the
+middle. Left open there (Codex): to either side the motor went up to 0.82 deg outside the known angles while armed, about 4 mm
+at the stop arc's end, and 2.5 deg after a disarm at 0.17 m/s with the axis pushed against its end; the outline's room to the
+side is 10 mm. It changes the permit of every phase, so it gets its own change and HIL. The goto's permit is asked the same way.
 
 **6. The held straight**, off by default.
 
