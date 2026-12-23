@@ -8643,6 +8643,8 @@ class RealLoop:
             why = "tick_late"
         if why is None and (not self._lease_valid(now_ns) or self.link.a.operator_wait is not None and not self.link.a.operator_wait.resume):
             why = OPERATOR_LOST
+        if why is None and self.real_layer is not None:
+            why = self.real_layer.watchdog(self._t(now_ns))  # a late map takes the ARM back at its first byte
         why = why or self._pre_arm_refusal(now_ns)
         if why is None and self.imu_watch is not None and not self._bypassed("imu"):
             base, why = self.imu_watch.baseline(self.still_since_ns)
