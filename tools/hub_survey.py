@@ -36,13 +36,15 @@ for p in (REPO, REPO / "src", REPO / "tools"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from forklift_core.live.survey_record import NAME, survey_complete  # noqa: E402
+from forklift_core.live.survey_record import NAME, closed, survey_complete  # noqa: E402
 from forklift_core.survey import drive_map_file as dmf  # noqa: E402
 
 FOLDER = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]{0,47})_s(?P<n>[1-9][0-9]{0,5})")
 TAIL = 8
 LINE_MAX = 400  # characters of one shown output line
 RESULT_MAX = 1 << 20  # bytes of one result line kept
+ENVIRONMENT = 3  # the build's exit code for what is not the survey's: docker, a timeout, the disk
+BUILD_TRIES = 2  # about two minutes each; past them the page's [다시 만들기]
 PIPE_GRACE_S = 10.0  # after the build's parent ended, its pipes must close within this, or its group is ended
 
 
@@ -210,6 +212,11 @@ class Builder:
         path = Path(self.cfg.bundle_root) / folder / "survey.jsonl"
         return (await asyncio.to_thread(lambda: survey_complete(path))) is not None
 
+    async def closed(self, folder: str) -> bool:
+        """The recorder is done with the record, cleanly or not: the build ends one that is not (``finish_cut``)."""
+        path = Path(self.cfg.bundle_root) / folder / "survey.jsonl"
+        return await asyncio.to_thread(lambda: closed(path))
+
     def argv(self, folder: str) -> list:
         return [*self.cfg.build_cmd, "all", str(Path(self.cfg.bundle_root) / folder), "--site-layout",
                 str(self.cfg.site_layout)]
@@ -314,6 +321,12 @@ class Builder:
             result = await asyncio.to_thread(dmf.judge_build, path, k, self.read_bundle)
             if not result["drivable"] and result["report"] is None and line.get("reason"):
                 result["refusals"] = [{"what": line["reason"], "fix": line.get("fix") or "rebuild"}]
+        if code == ENVIRONMENT and not result["drivable"] and not self._stop and self.state.get("tries", 1) < BUILD_TRIES:
+            # a container that did not start, a reply that did not come: nothing of the survey -- once more by itself
+            print(f"survey build of {folder} stopped ({line.get('reason')}): once more", file=sys.stderr, flush=True)
+            self.state.update(tries=self.state.get("tries", 1) + 1, first_reason=line.get("reason"), tail=[])
+            self._changed()
+            return await self._run_build(folder)
         self.result = result
         self.state.update(state="done", exit=code, reason=line.get("reason"),
                           elapsed_s=time.time() - self.state["started"])
