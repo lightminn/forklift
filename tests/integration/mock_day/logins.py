@@ -79,6 +79,14 @@ if __name__ == "__main__":
     model_board_interval()
     fence.waive(sys.argv[1], "encoder_speed.dt_min_s 0.010 -> 0.008", "the model board runs on this host's clock: its STATEs are "
                 "8.4-10.6 ms apart, the truck's 10.000")
+    if os.environ.get("MOCK_LIFT_PRESS") == "1":  # mock_demo.sbatch: the board whose lift is pressed by time (the truck's)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])))
+        import teleop_bridge
+
+        teleop_bridge.open_press_board = lambda product: True
+        fence.waive(sys.argv[1], "the board's product string", "the model has no USB product; the truck's allows the press")
+        sys.argv = sys.argv[1:]
+        sys.exit(teleop_bridge.main())
     script = os.path.abspath(sys.argv[1])
     sys.argv = sys.argv[1:]
     sys.path[0] = os.path.dirname(script)  # as python itself sets it

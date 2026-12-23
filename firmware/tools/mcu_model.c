@@ -499,6 +499,7 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.steer_rate_max = 1.0f;
     c.lift_rate_max = 0.1f;
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
+    c.open_loop_wheel_rad_s = 1.0f / FW_WHEEL_KFF_DUTY_PER_RAD_S; /* DEGRADE by hand: up to the full duty (user 2026-12-23) */
     c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;
@@ -897,7 +898,20 @@ int main(int argc, char **argv)
             fprintf(stderr, "--steer-friction LEFT:RIGHT[:ROLL]: duties 0 <= F < 1, 0 <= ROLL <= 1\n");
             return 2;
         }
-        cfg.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
+        cfg.steer_pi = (pi_config){.kp = 8.0f, .out_max = 1.0f}; /* boards/weact_h743 board_config */
+        cfg.steer_rate_max = 3.0f;
+    }
+    const char *steer_drive = arg_str(argc, argv, "--steer-drive"); /* another image's: 5:0.5 before 2026-12-23 */
+    if (steer_drive) {
+        double kp = 0.0, rate = 0.0;
+        int n = -1;
+        if (sscanf(steer_drive, "%lf:%lf%n", &kp, &rate, &n) != 2 || n <= 0 || steer_drive[n] != '\0' ||
+            !(kp > 0.0 && kp <= 20.0) || !(rate > 0.0 && rate <= 10.0)) {
+            fprintf(stderr, "--steer-drive KP:RATE: 0 < KP <= 20 per rad, 0 < RATE <= 10 rad/s\n");
+            return 2;
+        }
+        cfg.steer_pi = (pi_config){.kp = (float)kp, .out_max = 1.0f};
+        cfg.steer_rate_max = (float)rate;
     }
     const char *wheel_friction = arg_str(argc, argv, "--wheel-friction");
     double wfric[4] = {0.0, 0.0, 0.03, PLANT_WHEEL_STANDS_RAD_S};

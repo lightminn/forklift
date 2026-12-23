@@ -56,7 +56,8 @@ static drive_config make(void)
     /* Gains: deliberately low starting values (core design 7); S4 실측 대기. */
     c.wheel_pi = (pi_config){
         .kp = 0.02f, .ki = 0.1f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 0.3f};
-    c.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* 2026-12-08 truck on the floor: 0.2 barely turned the wheels (user) */
+    /* 2026-12-23 (user: the steering is too slow, up to duty 1.0): 5 -> 8 per rad, full duty from 7 degrees off */
+    c.steer_pi = (pi_config){.kp = 8.0f, .out_max = 1.0f};
     /* the end-stall hold (lead 2026-12-09): >= 0.8 duty and under 0.005 rad (~3 KTH counts) the way it pushes for
        0.3 s -> 0.3 duty; the teleop's steering map reaches past the mechanical ends on purpose */
     c.steer_stall_ms = 300u;
@@ -86,9 +87,10 @@ static drive_config make(void)
                                .min_joint = -0.01f,
                                .max_joint = 0.25f,
                                .invalid_limit = 3};
-    c.steer_rate_max = 0.5f; /* rad/s, S4 실측 대기 */
+    c.steer_rate_max = 3.0f; /* rad/s: over what the motor gives (2026-12-23: 0.5 kept the duty under 0.6) */
     c.lift_rate_max = 0.02f; /* m/s, S4 실측 대기 */
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
+    c.open_loop_wheel_rad_s = 1.0f / FW_WHEEL_KFF_DUTY_PER_RAD_S; /* DEGRADE by hand: up to the full duty (user 2026-12-23) */
     c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;        /* H: S3 실측 대기; M measured below; L, R below */

@@ -169,6 +169,9 @@ class Client(s.Client):
 
 
 class Drive:
+    # a standing turn (``aimed``): how fast the command goes to the angle, how long the motor has to stand there, and how long it is
+    # watched afterwards with the command where it stands
+    turn_deg_s, there_s, kept_s = 7.0, 0.5, 1.0
     push_on = 0  # so often, without PUSH_ON_M between them, such a start is made; the script's that watches the currents
 
     def may_push(self):
@@ -176,6 +179,13 @@ class Drive:
         if self.rolled - self.pushed_at > PUSH_ON_M:
             self.pushes = 0
         return self.pushes < self.push_on
+
+    def blind_most(self, rolling):
+        """How far the wheels may be driven without a count now."""
+        most = BLIND_ROLL_M if rolling else BLIND_CRAWL_M
+        # after a bridge's stop too, which is counted (KEPT_MAX) only once the wheels turned again; a start in the crawl is no
+        # shorter than the crawl
+        return most if self.started else max(BLIND_START_M, most)
 
     def stands(self, why):
         """The end for wheels that stand and are not pushed any more."""
@@ -298,10 +308,7 @@ class Drive:
         if want > 0.0:
             if self.started and rolling and bad and blind > BLIND_ROLL_M and min(self.blind) <= 0.02:
                 raise End(f"한쪽 바퀴만 카운트가 안 늘음 — 엔코더를 봅니다: {bad}")  # not begun again by itself
-            most = BLIND_ROLL_M if rolling else BLIND_CRAWL_M
-            if not self.started:  # after a bridge's stop too, which is counted (KEPT_MAX) only once the wheels turned again
-                most = max(BLIND_START_M, most)  # a start in the crawl is no shorter than the crawl
-            if blind > most:
+            if blind > self.blind_most(rolling):
                 raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
             if self.started and rolling and bad:
                 raise End(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
@@ -402,7 +409,7 @@ class Drive:
 
     async def aimed(self, deg, *, tol=0.7, wait_s=10.0):
         """The standing steering to ``deg``, pushed past it by what the motor stops short (steer_push, as goto does);
-        returns the angle (deg) it stood at, which stays the command from here on, and the one it stands at 1 s later."""
+        returns the angle (deg) it stood at, which stays the command from here on, and the one it stands at ``kept_s`` later."""
         from forklift_core.plant.steer_push import SteerPush
 
         c, push, q0, t0 = self.c, SteerPush(), math.degrees(self.c.q()), time.monotonic()
@@ -412,17 +419,17 @@ class Drive:
             self.see(c.q())
             now, q = time.monotonic(), math.degrees(c.q())
             low, high = min(low, q), max(high, q)
-            on = 7.0 * (now - t0) >= abs(deg - q0)
-            want = deg if on else q0 + math.copysign(7.0 * (now - t0), deg - q0)
+            on = self.turn_deg_s * (now - t0) >= abs(deg - q0)
+            want = deg if on else q0 + math.copysign(self.turn_deg_s * (now - t0), deg - q0)
             cmd = math.degrees(push.step(now, math.radians(want), math.radians(q), False))
             there = (there or now) if on and abs(q - deg) <= tol else None
-            if there is not None and now - there > 0.5 or on and push.as_is or now - t0 > wait_s:
+            if there is not None and now - there > self.there_s or on and push.as_is or now - t0 > wait_s:
                 break
             c.hold = self.st.ratio(cmd)
             await c.teleop(c.hold, live=True)
             await asyncio.sleep(SEND_S)
         c.hold = self.st.ratio(q)
-        end = time.monotonic() + 1.0
+        end = time.monotonic() + self.kept_s
         while time.monotonic() < end:
             c.check()
             self.see(c.q())

@@ -65,10 +65,11 @@ def _outline(v) -> list | None:
 def _look(v) -> dict | None:
     """The client's last standing look, for the page's words: ``status`` (the look's own), ``reason``, ``place_id`` (the
     shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there);
-    ``corrected_m``: how far the whole map put the truck from where it was drawn."""
+    ``corrected_m``: how far the whole map put the truck from where it was drawn; ``kept``: why the place the wheels
+    carried was kept where the scans alone did not say (``goto_drive.keep_place``)."""
     if not isinstance(v, dict) or not isinstance(v.get("status"), str):
         return None
-    text = {k: v[k] if isinstance(v.get(k), str) else None for k in ("reason", "place_id")}
+    text = {k: v[k] if isinstance(v.get(k), str) else None for k in ("reason", "place_id", "kept")}
     return {"status": v["status"], **text, "held_shown": v.get("held_shown") is True,
             **{k: float(v[k]) if _finite(v.get(k)) else None for k in ("moved_m", "corrected_m")}}
 

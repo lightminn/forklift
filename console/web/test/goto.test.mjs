@@ -258,16 +258,16 @@ test("a marked pallet's goal and box are pallet_go.py's own", () => {
   }
 });
 
-test("the drawing: the lens 1.5 m before the face, the box behind it, the truck's outline off the pallet", () => {
+test("the drawing: the lens 1.0 m before the face, the box behind it, the truck's outline off the pallet", () => {
   for (const { pallet } of TABLE.cases) {
     const d = palletDrawing(pallet);
     const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-    assert.ok(Math.abs(gap(d.lens, d.at) - 1.5) < 1e-9);
+    assert.ok(Math.abs(gap(d.lens, d.at) - 1.0) < 1e-9);
     near([0, 1].map((i) => (d.face[0][i] + d.face[1][i]) / 2), d.at); // the pressed point is the face's middle
     assert.ok(Math.abs(gap(...d.face) - TABLE.width_m) < 1e-9);
     const along = (q) => (q[0] - d.at[0]) * Math.cos(d.yaw) + (q[1] - d.at[1]) * Math.sin(d.yaw);
     assert.ok(Math.abs(Math.max(...d.box.map(along)) - TABLE.depth_m) < 1e-9 && Math.abs(Math.min(...d.box.map(along))) < 1e-9);
-    assert.ok(Math.abs(Math.max(...d.stand.map(along)) - (1.29 - 0.959 - 1.5)) < 1e-9); // the tips, 1.17 m short of the face
+    assert.ok(Math.abs(Math.max(...d.stand.map(along)) - (1.29 - 0.959 - 1.0)) < 1e-9); // the tips, 0.67 m short of the face
   }
   assert.deepEqual(palletDrawing([1, 2, null]), { at: [1, 2] });
   assert.equal(palletDrawing(null), null);
@@ -295,9 +295,9 @@ test("the mark's card: how to mark, a press that was not dragged, the numbers, a
   assert.ok(c.lines.some((l) => l.includes("[이동]의 길은 이 팔레트를 피하지 않습니다")));
   assert.ok(!c.lines.some((l) => l.includes("반납")));
   assert.ok(markCard(view(), { pallet: [3.6, -1.2, 0], hasLease: true }).lines.some((l) => l.includes("반납")));
-  assert.match(markCard(view(), { pallet: [-2, 0, 0] }).warning, /구역 밖.*출발하지 않습니다/); // the truck's rear at x -4.63, the zone from -4
-  assert.match(markCard(view(), { pallet: [-1.2, 0, 0] }).warning, /너무 가깝/); // its rear at -3.83: inside, nearer than 0.2 m
-  assert.equal(markCard(view(), { pallet: [-1.1, 0, 0] }).warning, null); // at -3.73
+  assert.match(markCard(view(), { pallet: [-2.5, 0, 0] }).warning, /구역 밖.*출발하지 않습니다/); // the truck's rear at x -4.63, the zone from -4
+  assert.match(markCard(view(), { pallet: [-1.7, 0, 0] }).warning, /너무 가깝/); // its rear at -3.83: inside, nearer than 0.2 m
+  assert.equal(markCard(view(), { pallet: [-1.6, 0, 0] }).warning, null); // at -3.73
 });
 
 test("while a pallet is being marked the goal card asks for no spot", () => {
@@ -771,6 +771,11 @@ test("a place the whole map corrected is said, standing and on the way", () => {
   assert.ok(gotoCard(view({ localize: loc }), {}).lines.includes("위치를 80 cm 고쳤습니다"));
   const way = view({ localize: loc, goal: goal({ handed: true }), snap: snap(), status: { phase: "driving", remaining_m: 1 } });
   assert.ok(gotoCard(way, { sent: "g1" }).lines.includes("위치를 80 cm 고쳤습니다"));
+  for (const [kept, words] of [["others_too_far", "비슷한 자리가 멀리 또 있어"], ["too_little_in_view", "보이는 벽이 적어"]]) {
+    const card = gotoCard(view({ localize: { ...loc, look: { ...loc.look, kept } } }), {});
+    assert.ok(card.warning.startsWith(words) && card.lines.includes("위치를 80 cm 고쳤습니다"));
+  }
+  assert.ok(!gotoCard(view({ localize: loc }), {}).warning);
   const not = { ...loc, look: { ...loc.look, corrected_m: null } };
   assert.ok(!gotoCard(view({ localize: not }), {}).lines.some((l) => l.includes("고쳤습니다")));
 });

@@ -819,6 +819,7 @@ def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_b
                                                                                    mt=SimpleNamespace(goto=False)),
                          overspeed_mps=1.27, strict_overspeed_mps=0.5, limits=own, strict_limits=judging,
                          scan_permit=None, record=None, _goto_ev=0, _fb_fix_sent=None)
+    br._use_limits = lambda lim: tb.Bridge._use_limits(br, lim)
     tb.Bridge._goto_step(br, 1_000_000_000)
     assert br.core.strict and br.core.limit_mps == 0.5 and br.core.mt.goto
     # the command cap too: the obstacle checks run at it (Codex BC r2 P1-3; DEGRADE's 1.016 m/s stop arc, HIL)
