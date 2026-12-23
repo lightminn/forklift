@@ -96,6 +96,7 @@ def stood_still(w0, w1) -> bool:
             and math.hypot(w1[0] - w0[0], w1[1] - w0[1]) <= 0.02 and abs(math.remainder(w1[2] - w0[2], math.tau)) <= 0.01)
 
 
+HOLD_DISARMED_S = 300.0  # as the tour driver's rearm_wait_s
 FIX_ACK_S = 10.0  # a look's fix the bridge has not taken for this long ends the goal
 # the leg ends that mean "could not get closer": held by the permit, its plan driven to the end, or its nearest to the
 # goal passed -- never a device or control loss (steer_timeout, feedback_missing, disarmed, left_teleop, ...),
@@ -1463,10 +1464,16 @@ class GotoClient:
         return 0.0 if m is None else max(float(m.driven_at_accept), self.live_path, self.kept_path)
 
     async def hold_standing(self, limit_s):
+        """Stands within ``limit_s``. Disarmed the truck has no command to stop from: that time (a lost link, nothing says
+        whether it stands) is not of the limit, up to ``HOLD_DISARMED_S``."""
         stop_by = time.monotonic() + limit_s
-        while time.monotonic() < stop_by and self.p.closed_code is None:
+        last = stop_by + HOLD_DISARMED_S
+        while time.monotonic() < min(stop_by, last) and self.p.closed_code is None:
             await self.hold_zero()
-            self.belief.track(self.state())
+            s = self.state()
+            self.belief.track(s)
+            if s.get("mode") == "TELEOP" and not s.get("armed", True):
+                stop_by += 0.05
             if self.standing():
                 return True
             await asyncio.sleep(0.05)

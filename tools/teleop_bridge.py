@@ -1324,7 +1324,17 @@ class Bridge:
                                  degrade=self.degrade,
                                  clear_answer=self._clear_answer(st), advisory=self._advisory(),
                                  handover=None if self.core.handover is None
-                                 else self.core.handover.view(time.monotonic_ns()))
+                                 else self.core.handover.view(time.monotonic_ns()),
+                                 pause=self._pause_told(time.monotonic_ns()))
+
+    RESUMED_TOLD_NS = 5_000_000_000
+
+    def _pause_told(self, now_ns: int) -> tuple[str, str] | None:
+        core = self.core
+        if core.paused is not None:
+            return core.paused["why"], "hand" if self.arbiter.lease_handoff is None else "auto"
+        r = core.resumed
+        return (r["why"], "resumed") if r is not None and 0 <= now_ns - r["ns"] <= self.RESUMED_TOLD_NS else None
 
     CLEAR_JUDGE_NS = 100_000_000
 
