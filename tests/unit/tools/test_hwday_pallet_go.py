@@ -172,6 +172,34 @@ def test_a_look_that_failed_ends_it(go):
     t.join(5)
 
 
+def test_a_look_with_the_forks_off_the_floor_says_so_and_goes_on(go, monkeypatch):
+    import json
+    import threading
+    import time
+
+    async def teleop(*_, **__):
+        pass
+
+    told, looks = [], go.a.looks
+    monkeypatch.setattr(pg, "say", lambda text, big=False: told.append(text))
+    go.c.check, go.c.q, go.c.teleop, go.c.hold = (lambda: None), (lambda: 0.0), teleop, 0.0
+    (looks / "live.jpg").write_text("x")
+
+    def camera():
+        while not (looks / "ask.json").exists():
+            time.sleep(0.01)
+        me = json.loads((looks / "ask.json").read_text())["id"]
+        (looks / "latest.json").write_text(json.dumps({"id": me, "stops": ["not_read"], "forks_up": [0.04, 0.374],
+                                                       "rough": {"face": [2.28, 0.03, -0.03]}}))
+        (looks / "answer.json").write_text(json.dumps({"id": me, "ok": False, "lines": ["x"]}))
+
+    t = threading.Thread(target=camera, daemon=True)
+    t.start()
+    assert asyncio.run(pg.Go.look(go)) is True
+    t.join(5)
+    assert len(told) == 1 and "약 4 cm 떠 있음" in told[0] and "lift down" in told[0]
+
+
 class Console:
     """The console's side of the drive over the map: answers each request and moves the goto card on."""
 

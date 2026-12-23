@@ -560,3 +560,17 @@ def test_the_camera_process_reads_with_one_thread_a_worker():
     if "threadpoolctl" in r.stderr:
         pytest.skip("no threadpoolctl")
     assert r.stdout.split() == ["1", "1"], r.stderr
+
+
+def test_forks_off_the_floor_are_told_and_hold_nothing(look2):
+    """The truck of 2026-12-23: the lens 0.333 to 0.340 m over the floor with the forks down, 0.374 with them 4 cm up."""
+    s, rows = look2
+    down = pl.judge(rows, (0.0, 0.0, 0.0), s)
+    assert down["forks_up"] is None and not any("떠 있음" in x for x in pl.lines(down))
+    up = [{**r, "height_m": 0.374} for r in rows]
+    g = pl.judge(up, (0.0, 0.0, 0.0), s)
+    assert g["forks_up"] == (pytest.approx(0.04), 0.374) and "약 4 cm 떠 있음" in pl.lines(g)[1]
+    assert {k: v for k, v in g.items() if k != "forks_up"} == {k: v for k, v in down.items() if k != "forks_up"}
+    assert pl.forks_up([{**r, "floor_found": False} for r in up]) is None  # the nominal height is no reading
+    assert pl.forks_up([{"why": "x"}] * 8) is None and pl.forks_up(up[:1] + [{"why": "x"}] * 7) is None
+    assert pl.judge([{**r, "faces": []} for r in up], (0.0, 0.0, 0.0), s)["forks_up"]  # also when the pallet is not read

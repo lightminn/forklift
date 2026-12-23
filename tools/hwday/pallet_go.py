@@ -470,7 +470,10 @@ class Go:
         if face is not None:
             self.pose = self.pa.from_face(face, self.rear_x)
         self.seen = g
-        c.put("look", rough=g.get("rough"), read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"))
+        c.put("look", rough=g.get("rough"), read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"),
+              forks_up=g.get("forks_up"))
+        if g.get("forks_up"):  # told, not held: the person may stop it
+            say(f"주의: {pl.told_up(g['forks_up'])}", big=True)
         return face is not None
 
     def moved(self):
