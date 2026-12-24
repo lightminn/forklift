@@ -41,6 +41,10 @@ export function wallAngle(cells, [x, y], within = NEAR_M) {
   return best[0];
 }
 
+// as the hub keeps one (live/site_platforms.py), and back
+export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high });
+export const asDrawn = ({ id, pose, depth_m, width_m, surface_m }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m });
+
 export function createPlatforms({ walls = () => [], newId }) {
   let list = [];
   let picked = null;
@@ -141,15 +145,17 @@ export function createPlatforms({ walls = () => [], newId }) {
 
 const field = (what, label) => `<label>${label}<span><input type="number" inputmode="decimal" min="1" step="1" data-size="${what}" aria-label="${label} cm">cm</span></label>`;
 // max: the highest surface the forks serve (metres), null where it is not known
-export function platformView(p, { max = null, count = 0 }) {
+export function platformView(p, { max = null, count = 0, failed = false }) {
+  const lost = failed ? '<p class="warn">저장하지 못했습니다. 연결을 보고 조금 옮기거나 고치면 다시 저장합니다.</p>' : "";
   if (!p) {
     return { title: "플랫폼을 그리세요", text: "지도에서 플랫폼이 놓인 자리를 모서리에서 맞은편 모서리까지 끕니다.",
-      mid: count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : "", go: { label: "다 그렸습니다", act: "platdone" } };
+      mid: lost + (count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : ""), go: { label: "다 그렸습니다", act: "platdone" } };
   }
   const flat = Math.abs(Math.cos(rad(p.deg))) >= Math.SQRT1_2 - 1e-9; // 가로 is the side that lies across the picture
   const high = max !== null && p.high > max + 1e-9;
   return { title: "플랫폼", text: "차는 이 자리를 피해 다닙니다. 크기를 재서 적으면 더 정확합니다.",
-    mid: `<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${
-      high ? `<p class="warn">포크는 ${Math.floor(max * 100)} cm 까지만 올라갑니다. 피해 다니기는 하지만, 이 위의 팔레트는 다루지 못합니다.</p>` : ""}`,
+    mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${
+      high ? `<p class="warn">높이 ${Math.floor(max * 100 + 1e-6)} cm 까지의 플랫폼에서만 팔레트를 집고 내릴 수 있습니다. 이 플랫폼은 피해 다니기만 합니다.</p>`
+        : '<p class="note">아직은 피해 다니기만 합니다. 팔레트는 바닥에서만 집고 내립니다.</p>'}`,
     go: { label: "다 그렸습니다", act: "platdone" }, side: [["platdel", "이 플랫폼 지우기"]] };
 }

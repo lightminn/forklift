@@ -124,10 +124,10 @@ def drive_map_problem(cfg: SurveyConfig, *, cached: bool = False) -> str | None:
 
 
 def drive_map_names(cfg: SurveyConfig) -> dict:
-    """``{folder, build}`` of the map the drive mode starts on, for the list to mark it; empty without one."""
+    """``{folder, build, map_id}`` of the map the drive mode starts on, for the list to mark it; empty without one."""
     try:
         meta = json.loads(cfg.drive_map.read_text(encoding="utf-8"))
-        return {"folder": meta.get("folder"), "build": meta.get("build")}
+        return {"folder": meta.get("folder"), "build": meta.get("build"), "map_id": meta.get("map_id")}
     except (OSError, ValueError, AttributeError):
         return {}
 

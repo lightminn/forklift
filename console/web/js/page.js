@@ -10,10 +10,10 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
-import { createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
+import { ahead, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
-import { createPlatforms, platformView } from "./platforms.js";
+import { asDrawn, createPlatforms, inside, platformView, toKeep } from "./platforms.js";
 import { pageView } from "./cards.js";
 import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
@@ -80,10 +80,23 @@ const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, do
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
 // truck stands before a person drives, hands: a person drives for the map}
 const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, stood: null, hands: false, pic: null };
-// the map's platforms: on: they are drawn now; site: the map under them, max: the highest surface the forks serve
-const P = { on: false, site: null, max: null };
+// the map's platforms: on: they are drawn now; site, id: the map under them; kept: the hub's list as last taken over; sent: changes it has not answered yet; failed: not kept
+const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false };
 const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: () => `p${Date.now().toString(36)}` });
-const keepPlatform = (p) => { if (p) said("플랫폼", hub.send("platform_put", { platform: { id: p.id, pose: [p.x, p.y, (p.deg * Math.PI) / 180], depth_m: p.deep, width_m: p.wide, surface_m: p.high } })); };
+const tellPlatform = (what, kind, platform) => {
+  P.sent += 1;
+  said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => Object.assign(P, { sent: P.sent - 1, failed: !r.ok }));
+};
+const keepPlatform = (p) => { if (p) tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); };
+function ofTheMap(site, id) { // the map shown now, and what was drawn on it: taken over when the hub's list changes, not under a hand
+  P.site = site;
+  const kept = JSON.stringify([id, hub.status?.survey?.platforms?.[id] ?? []]);
+  if (kept === P.kept || platforms.held || P.sent) return; // an answer to an older change would undo the newest
+  if (id !== P.id) platforms.pick(null);
+  Object.assign(P, { id, kept });
+  platforms.set((hub.status?.survey?.platforms?.[id] ?? []).map(asDrawn));
+}
+const flat = () => ({ list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: hub.status?.survey?.lift_max_m ?? null });
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
@@ -477,7 +490,7 @@ const ACT = {
     const p = platforms.picked;
     if (!p) return;
     platforms.remove();
-    said("플랫폼 지우기", hub.send("platform_del", { id: p.id }));
+    tellPlatform("플랫폼 지우기", "platform_del", { id: p.id });
   },
   unmark() { marks.clear(); },
   reopen() { round.reopen(); },
@@ -519,9 +532,8 @@ const ACT = {
 };
 document.addEventListener("input", (e) => {
   if (e.target.id === "mapname-in") B.name = e.target.value;
-  if (e.target.dataset?.size) platforms.size(e.target.dataset.size, Number(e.target.value) / 100);
+  if (e.target.dataset?.size && Number(e.target.value) > 0) keepPlatform(platforms.size(e.target.dataset.size, Number(e.target.value) / 100));
 });
-document.addEventListener("change", (e) => { if (e.target.dataset?.size) keepPlatform(platforms.picked); });
 document.addEventListener("click", (e) => {
   const b = e.target.closest?.("[data-act]");
   if (!b) return;
@@ -611,7 +623,11 @@ function madePicture(made) {
 }
 function drawMap() {
   const st = session.state;
-  if (S.shows?.made) return drawPageMap(map, { site: madePicture(S.shows.made) }, tok, S.view);
+  if (S.shows?.made) {
+    const site = madePicture(S.shows.made);
+    ofTheMap(site, S.shows.made.map_id);
+    return drawPageMap(map, { site, platforms: site && flat() }, tok, S.view);
+  }
   if (S.shows?.picture && !st?.survey) return drawPageMap(map, { seen: S.seen }, tok, S.view);
   if (!st) { // the hub alone: the map in use, or what was seen last
     const dm = hub.status?.survey?.drive_map;
@@ -633,9 +649,8 @@ function drawMap() {
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   const move = S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : null;
-  if (st.goto) P.site = site;
-  const flat = site && st.goto ? { list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: P.max } : null;
-  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: flat }, tok, S.view);
+  if (st.goto) ofTheMap(site, hub.status?.survey?.drive_map?.map_id);
+  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: site && st.goto ? flat() : null }, tok, S.view);
 }
 
 // ------------------------------------------------------------------ the task column
@@ -648,12 +663,15 @@ function draw() {
   else S.downAt ??= now();
   if (!down && st) S.doingBefore = Boolean(selfDriving(st, hub.status, session.realStatus));
   if (S.screen === "move" && M.anew === null && hub.status?.round) M.anew = setAside(hub.status.round);
-  const drawable = S.screen === "move" && P.site && st?.goto && !S.care && !["running", "stopping"].includes(hub.status?.round?.state);
+  const card0 = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
+    now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
+    move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
+      raised: [marks.pallet, marks.drop].some((m) => m && platforms.list.some((p) => inside(p, ahead(m, 0.05)))) } });
+  // drawn on where the pallets are marked and on a map just made; not while the truck is at work, nor over what must be read
+  const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? st?.goto && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: P.max, count: platforms.list.length }) } : pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
-    now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
-    move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew } });
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: flat().over, count: platforms.list.length, failed: P.failed }), made: card0.made } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });
