@@ -61,6 +61,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .card h2 { font-size: 28px; line-height: 1.28; font-weight: 700; margin: 0 0 8px; letter-spacing: -0.01em; text-wrap: balance; }
 .card > p { margin: 0 0 18px; font-size: 17px; }
 .card .note { color: var(--soft); font-size: 15px; margin: 0 0 12px; }
+.card .note:empty { display: none; }
 .card h3 { font-size: 16px; margin: 24px 0 8px; }
 
 .choices { display: grid; gap: 12px; margin-top: 20px; }

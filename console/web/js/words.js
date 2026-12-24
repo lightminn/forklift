@@ -3,6 +3,12 @@
 //
 // The vehicle's top line is src/forklift_core/live/stop_why.py's: its tone, its text, the board's fault bits.
 
+// the tape's words
+export const STILL = { tone: "idle", word: "차가 서 있습니다" };
+export const RED = { tone: "stop", word: "차가 멈춰 있습니다" };
+export const SELF = { tone: "self", word: "차가 스스로 움직입니다" };
+export const NEAR = "그 화면에서 [처음] 으로 나가면 여기서 바로 몰 수 있습니다. STOP 은 여기서도 됩니다.";
+
 const SIDE = { L: "왼쪽 바퀴", R: "오른쪽 바퀴", M: "방향 바꾸는 장치", H: "포크" };
 const AGAIN = "되풀이되면 차의 전원을 껐다 켜세요.";
 

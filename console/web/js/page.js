@@ -4,12 +4,13 @@
 
 import { cameraExpired, cameraTakenAt } from "./camerafresh.js";
 import { chooseClientId } from "./gate.js";
-import { gotoPose } from "./goto.js";
+import { candidateHit, gotoDrawing, gotoPose, newGoalId } from "./goto.js";
 import { safeCall } from "./gridimage.js";
 import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
-import { createMapView, panBy, zoomAt } from "./mapview.js";
+import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
+import { createMarks, createTask, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap } from "./pagemap.js";
 import { pageView } from "./cards.js";
@@ -25,10 +26,11 @@ const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
 const TELEOP_MIN_INTERVAL_MS = 33; // ~30 Hz: a fast display must not flood the link
 const SILENT_MS = 1500; // the vehicle's ticks come every 50 ms: a socket that stands is no connection
+const CHILD_MS = 4000; // the hub's next program was started: this page's connection follows it
 const LET_GO_MS = 10000; // this window left for longer: the lease is given back
 
 const css = getComputedStyle(document.documentElement);
-const readColours = () => Object.fromEntries(["ink", "dark", "unseen", "floor", "wall", "go", "bar"].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
+const readColours = () => Object.fromEntries(["ink", "on-ink", "dark", "soft", "panel", "unseen", "floor", "wall", "go", "go-deep", "pallet", "drop", "bar"].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
 let tok = readColours();
 function wearTheme() {
   tok = readColours();
@@ -68,7 +70,11 @@ const send = (msg) => { if (control?.readyState === WebSocket.OPEN) control.send
 const session = createSession({ clientId, send, now, newId: randomId, onStaleToken: () => control?.close() });
 const siteFetch = new SiteMapFetcher(fetchSiteBitmap, (why) => note(`지도 그림을 받지 못함: ${why}`));
 const hands = createHands({ clientId, now });
+const task = createTask({ now });
+const marks = createMarks();
+const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: anew: new places are asked for, null until the round is known; which marks may change, a place asked for
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
+  if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
 } });
 // the hub answers and no program of the truck runs under it: nothing is cut, there is nobody to reach yet
@@ -94,7 +100,23 @@ const ASK = {
   arm: () => req("arm"),
 };
 const nowState = () => (linkDown() ? null : session.state);
-const askNext = () => hands.step(nowState(), { hasLease: session.hasLease, live: live(), hub: hub.live ? hub.status : null }, (what) => ASK[what]());
+const said = (what, p) => p.then((r) => {
+  if (!r.ok) note(`${what}: ${r.why}`);
+  return r;
+});
+const ASK_MOVE = {
+  ...ASK,
+  mode: () => said("지도 열기", hub.send("mode", { to: "teleop", teleop: { kind: "drive" } })),
+  place: ({ pose }) => req("goto_place", { place_id: newGoalId(now()), pose, choose: true }),
+  release: () => req("lease_release"),
+  start: (f) => said("시작", hub.send("round_start", { round: f })),
+  next: (f) => said("이어 가기", hub.send("round_next", { round: f })),
+};
+function askNext() {
+  const st = nowState();
+  if (S.screen === "move") task.step(st, { hub: hub.live ? hub.status : null, hasLease: session.hasLease, doing: selfDriving(st, hub.status, session.realStatus) }, (what, f) => ASK_MOVE[what](f));
+  else hands.step(st, { hasLease: session.hasLease, live: live(), hub: hub.live ? hub.status : null }, (what) => ASK[what]());
+}
 
 session.subscribe((msg) => {
   if (msg.t === "welcome") {
@@ -113,6 +135,7 @@ session.subscribe((msg) => {
     siteFetch.onState(msg);
     note(msg.why?.text);
     hands.observe(msg, session.hasLease);
+    task.observe(msg, hub.status);
     askNext();
     letGoIfAsked(msg);
   } else if (msg.t === "event") {
@@ -207,13 +230,14 @@ function connectMedia() {
 // ------------------------------------------------------------------ STOP and letting go
 function pressStop(source) {
   hands.halt("stop");
+  task.halt();
   session.stop(source).then(report);
 }
 // armed without this page's operator driving (the window left, a pad gone, an arming answered late): asked back until it is
 let disarmAt = -Infinity;
 let releaseAt = -Infinity;
 function letGoIfAsked(st) {
-  if (!hands.want && session.hasLease && now() - releaseAt > 500) {
+  if (!hands.want && task.job === null && session.hasLease && now() - releaseAt > 500) {
     releaseAt = now();
     session.request("lease_release").then(report); // it disarms too
   }
@@ -311,20 +335,51 @@ for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) {
 }
 
 // ------------------------------------------------------------------ presses
+function leaveMove() {
+  task.leave();
+  marks.up();
+}
 const ACT = {
   home() {
     S.care = false;
     if (S.screen === "drive") leaveDriving();
+    leaveMove();
     S.screen = "home";
   },
+  move() {
+    S.care = false;
+    S.screen = "move";
+    Object.assign(M, { watched: false, anew: null });
+    task.enter();
+  },
+  start() { task.press("start", nowState(), { fields: { pallet: marks.pallet, drop: marks.drop } }); },
+  goon() {
+    const r = hub.status?.round;
+    const moved = r?.why_code === "drop_unreachable" && marks.drop && String(marks.drop) !== String(r.drop);
+    task.press("next", nowState(), { fields: moved ? { drop: marks.drop } : {} });
+  },
+  finish() {
+    task.halt();
+    said("그만하기", hub.send("round_stop"));
+  },
+  anew() {
+    marks.clear();
+    Object.assign(M, { anew: true, watched: false });
+  },
+  oldround() { M.anew = false; },
+  unmark() { marks.clear(); },
+  reopen() { task.reopen(); },
   drive() {
     S.care = false;
+    leaveMove();
     S.screen = "drive";
     if (selfDriving(nowState(), hub.status, session.realStatus)) hands.leave(); // its own card: the press that ends it is another
     else hands.enter(nowState());
   },
   takeover() {
-    hands.enter(nowState(), { stopSent: session.stop("console").then(report) });
+    const st = nowState(); // a round goes on by itself once a STOP is lifted: it is ended with it
+    const round = ["running", "stopping"].includes(hub.status?.round?.state) ? hub.send("round_stop") : null;
+    hands.enter(st, { stopSent: Promise.all([session.stop("console").then(report), round]) });
   },
   resume() { hands.enter(nowState()); },
   theme() { // the page's colours only: nothing is sent, nothing let go
@@ -338,6 +393,7 @@ const ACT = {
   },
   care() { // out of the drive: its card is the only place that says the truck obeys the keys
     if (S.screen === "drive") ACT.home();
+    task.halt();
     S.care = !S.care;
   },
   old() {
@@ -359,32 +415,64 @@ document.addEventListener("click", (e) => {
 });
 $("stop").addEventListener("pointerdown", (e) => { if (e.button === 0) pressStop("console"); });
 $("stop").addEventListener("click", (e) => { if (e.detail === 0) pressStop("console"); }); // the keyboard's
-addEventListener("pagehide", leaveDriving);
+addEventListener("pagehide", () => {
+  leaveMove();
+  leaveDriving();
+});
 
 // ------------------------------------------------------------------ the map under the hand
 const map = $("map");
 const ptr = new Map();
 const at = (e) => { const r = map.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 function zoom(f, x = map.clientWidth / 2, y = map.clientHeight / 2) { if (S.view.fitted) zoomAt(S.view, map.clientWidth, map.clientHeight, x, y, f); }
-map.addEventListener("pointerdown", (e) => { map.setPointerCapture(e.pointerId); ptr.set(e.pointerId, at(e)); });
+const world = ([x, y]) => screenToWorld(S.view, map.clientWidth, map.clientHeight, x, y);
+const truckAt = () => (session.state?.goto ? gotoPose(session.state.goto) : null);
+map.addEventListener("pointerdown", (e) => {
+  map.setPointerCapture(e.pointerId);
+  const to = at(e);
+  ptr.set(e.pointerId, to);
+  M.down = null;
+  if (ptr.size > 1) return marks.drop_new();
+  if (S.screen !== "move" || S.care || e.button !== 0 || !S.view.fitted) return;
+  if (M.pick) Object.assign(M, { down: to, gen: session.state?.control_gen });
+  else if (M.can) marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can });
+});
 map.addEventListener("pointermove", (e) => {
   const was = ptr.get(e.pointerId);
   if (!was) return;
   const to = at(e);
-  if (ptr.size === 1) panBy(S.view, to[0] - was[0], to[1] - was[1]);
+  if (M.down && Math.hypot(to[0] - M.down[0], to[1] - M.down[1]) > 10) M.down = null; // the map is dragged
+  if (marks.held && ptr.size === 1) marks.move(world(to), S.view.scale);
+  else if (ptr.size === 1) panBy(S.view, to[0] - was[0], to[1] - was[1]);
   else {
     const other = [...ptr].find(([id]) => id !== e.pointerId)[1];
     zoom(Math.hypot(to[0] - other[0], to[1] - other[1]) / Math.max(20, Math.hypot(was[0] - other[0], was[1] - other[1])), ...other);
   }
   ptr.set(e.pointerId, to);
 });
-for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => ptr.delete(e.pointerId));
+for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
+  ptr.delete(e.pointerId);
+  marks.up();
+  if (t === "pointerup" && M.down && M.pick && M.gen === session.state?.control_gen) { // where the truck is: on the release of a press that stayed, no STOP come under it
+    const k = candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: M.down[0], y: M.down[1] });
+    if (k !== null) task.press(M.pickFor, nowState(), { pose: M.pick[k] });
+  }
+  M.down = null;
+});
 map.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0015), ...at(e)); }, { passive: false });
 
 function onPicture(points) { // the newest scan's, as its map is
   const [x, y, a] = S.seen.fix;
   const [c, s] = [Math.cos(a), Math.sin(a)];
   return points.map((v, i) => (i % 2 ? y + points[i - 1] * s + v * c : x + v * c - points[i + 1] * s));
+}
+// the two places, where it comes back to and the way there: the round's own while it runs, else the marks
+function movePicture(st) {
+  const r = hub.status?.round;
+  const live = r && !M.anew && (r.state === "running" || r.state === "stopping" || r.can?.next || (r.state === "done" && M.watched));
+  const done = live ? r.done : [];
+  return { pallet: live ? r.pallet : marks.pallet, drop: live && !M.can ? r.drop : marks.drop, home: live && r.state !== "done" && done.includes("goto") ? r.home : null,
+    load: Boolean(live && r.carrying), down: done.includes("down"), edit: M.can ?? [], places: M.pick, path: live ? gotoDrawing(st.goto, null)?.path ?? null : null };
 }
 function drawMap() {
   const st = session.state;
@@ -403,7 +491,8 @@ function drawMap() {
   const pose = kept ?? (placed ? { x_m: placed[0], y_m: placed[1], yaw_rad: placed[2] } : null);
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
-  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose, chassis: S.chassis }, tok, S.view);
+  const move = S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : null;
+  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move }, tok, S.view);
 }
 
 // ------------------------------------------------------------------ the task column
@@ -415,13 +504,22 @@ function draw() {
   if (!down) S.downAt = null;
   else S.downAt ??= now();
   if (!down && st) S.doingBefore = Boolean(selfDriving(st, hub.status, session.realStatus));
-  const v = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching },
-    now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore });
+  if (S.screen === "move" && M.anew === null && hub.status?.round) M.anew = setAside(hub.status.round);
+  const v = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
+    now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, move: { task, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew } });
+  const r = hub.status?.round;
+  if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
+    Object.assign(M, { watched: S.screen === "move", anew: false });
+    marks.clear();
+  }
+  if (v.marks?.length === 1 && marks.drop === null) for (const k of ["pallet", "drop"]) marks.set(k, r[k]);
+  Object.assign(M, { can: v.marks ?? null, pick: v.pick && task.job === null ? placesOf(st) : null, pickFor: v.pick });
   // its estimate goes up and down: the page's only down
   if (!v.wait?.left) S.wait = null;
   else S.wait = { left: Math.min(v.wait.left, S.wait?.left ?? Infinity), part: Math.max(v.wait.part, S.wait?.part ?? 0) };
   const card = `<h2>${v.title}</h2>${v.text ? `<p>${v.text}</p>` : ""}${v.mid ?? ""}`;
-  const press = v.go ? `<button class="go${v.go.moves ? " moves" : ""}" type="button" data-act="${v.go.act}">${v.go.label}</button>` : "";
+  const press = (v.go ? `<button class="go${v.go.moves ? " moves" : ""}" type="button" data-act="${v.go.act}">${v.go.label}</button>` : "")
+    + (v.side ?? []).map(([act, label]) => `<button class="plain" type="button" data-act="${act}">${label}</button>`).join("");
   if (shown !== card + press) {
     shown = card + press;
     dropJoy();
@@ -443,15 +541,18 @@ function draw() {
   $("bat").toggleAttribute("data-bad", S.low);
   if (bat) $("bat").lastElementChild.textContent = bat.text;
   $("back").hidden = S.screen === "home" && !S.care;
-  $("where").textContent = S.care ? "정비" : { home: "지게차", drive: "운전하기" }[S.screen];
+  $("where").textContent = S.care ? "정비" : { home: "지게차", drive: "운전하기", move: "팔레트 옮기기" }[S.screen];
   $("mapname").textContent = st?.goto && st.site_map?.label ? `지도: ${st.site_map.label}` : "";
   if (S.camera.bitmap && cameraExpired(S.camera, now())) dropCamera();
-  $("cam").hidden = !(S.camera.bitmap && v.driving && !S.care);
+  $("cam").hidden = !(S.camera.bitmap && (v.driving || v.running) && !S.care);
   $("care").hidden = !S.care;
   if (S.care) drawCare(st);
   // the parts of a card that change by themselves
   const set = (k, text) => document.querySelectorAll(`[data-live="${k}"]`).forEach((e) => { if (e.textContent !== text) e.textContent = text; });
   const lift = liftControls(st);
+  if (r?.stage !== S.step?.stage || !["running", "stopping"].includes(r?.state)) S.step = { stage: r?.stage, at: now() };
+  if (Number.isFinite(r?.stage_s) && r !== S.step.of) Object.assign(S.step, { of: r, at: now() - r.stage_s * 1000 }); // the hub's own clock, once a status
+  set("took", tookWords((now() - S.step.at) / 1000));
   set("gone", S.downAt === null ? "" : `${Math.floor((now() - S.downAt) / 1000)}초`);
   set("wake", S.wait ? `${S.wait.left}초` : "");
   set("speed", Number.isFinite(st?.rear_axle_speed_mps) ? `지금 초속 ${Math.abs(st.rear_axle_speed_mps).toFixed(1)} m 입니다.` : "");
@@ -511,4 +612,4 @@ connectControl();
 connectMedia();
 requestAnimationFrame(frame);
 window.pageStarted = true; // page.html's own watch on this code ends
-if (new URLSearchParams(location.search).has("test")) window.page = { S, session, hands, hub, drivable };
+if (new URLSearchParams(location.search).has("test")) window.page = { S, M, session, hands, hub, task, marks, drivable };

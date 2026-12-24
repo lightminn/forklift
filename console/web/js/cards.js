@@ -2,7 +2,8 @@
 // Everything a person reads there is made here. Pure module: page.js draws it.
 
 import { drivable, selfDriving } from "./hands.js";
-import { refusedWords, stopWords, waitWords } from "./words.js";
+import { moveView } from "./moves.js";
+import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
 
 export const ICON = {
   drive: '<svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="17"/><circle cx="22" cy="22" r="4.5"/><path d="M5.5 19h12M26.5 19h12M22 26.5V39"/></svg>',
@@ -15,10 +16,7 @@ export const HANDS = (ready) => `<div class="hands${ready ? "" : " off"}"><div c
   <p class="note forknote" data-live="forknote"></p>`;
 export const KEYS = '<dl class="keys"><dt>키보드</dt><dd>W S 앞뒤, A D 방향, R F 포크</dd><dt>게임패드</dt><dd>R2 앞, L2 뒤, 왼쪽 스틱 방향, R1 L1 포크</dd></dl>';
 
-const STILL = { tone: "idle", word: "차가 서 있습니다" };
-const RED = { tone: "stop", word: "차가 멈춰 있습니다" };
 const GO = { label: "이어 가기", act: "resume", moves: true };
-const NEAR = "그 화면에서 [처음] 으로 나가면 여기서 바로 몰 수 있습니다. STOP 은 여기서도 됩니다.";
 const DOING = { round: "팔레트를 옮기고 있습니다", operating: "팔레트를 옮기고 있습니다", goto: "지도에서 찍은 곳으로 가고 있습니다",
   survey: "지도를 만들고 있습니다" };
 
@@ -44,21 +42,21 @@ export function pageView(v) {
       text: v.doingBefore ? "차는 하던 일을 계속하고 있을 수 있습니다. 다시 잇고 있습니다." : "차는 1초 안에 스스로 섭니다. 다시 잇고 있습니다.",
       mid: `<p class="note">${screen === "drive" && hands.go && now - link.since < 10000 ? "10초 안에 돌아오면 누르지 않아도 이어집니다. " : ""}지도에 보이는 차는 끊기기 전 자리입니다.</p>` };
   }
-  if (link.down) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
-  const self = { tone: "self", word: "차가 스스로 움직입니다" };
+  if (link.down && !(screen === "move" && hub)) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
   if (screen === "home") {
     const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${DOING[doing]}</b>세우려면 STOP 을 누르세요</div>`
       : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>할 일을 고르면 다시 움직일 수 있습니다</div>` : "";
-    return { ...(doing ? self : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: "",
+    return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: "",
       mid: `${note}<div class="choices">${choice("drive", "drive", "운전하기", "키보드, 게임패드, 화면으로 몹니다")}${
-        choice("old", "map", "지도 만들기", "아직 예전 화면에서 합니다")}${choice("old", "move", "팔레트 옮기기", "아직 예전 화면에서 합니다")}</div>` };
+        choice("old", "map", "지도 만들기", "아직 예전 화면에서 합니다")}${choice("move", "move", "팔레트 옮기기", hub?.survey?.drive_map?.ready ? "지도에서 자리를 찍으면 차가 옮깁니다" : "지도를 먼저 만들어야 합니다")}</div>` };
   }
-  // --- driving by hand
   if (stuck) return stuck;
+  if (screen === "move") return moveView({ ...v, ...v.move, doing: doing && doing !== "round" ? DOING[doing] : null, mapAct: "old" });
+  // --- driving by hand
   const holder = st?.lease?.holder ?? null;
   const h = hands.halted;
   if (h === null && doing) {
-    return { ...self, title: `지금 ${DOING[doing]}`, text: "직접 몰려면 하던 일을 멈춰야 합니다.", go: { label: "멈추고 직접 몰기", act: "takeover" } };
+    return { ...SELF, title: `지금 ${DOING[doing]}`, text: "직접 몰려면 하던 일을 멈춰야 합니다.", go: { label: "멈추고 직접 몰기", act: "takeover" } };
   }
   if (h && !hands.go) {
     if (h.kind === "away") return { ...STILL, title: "다른 창을 보는 동안 멈춰 두었습니다", text: "이 창으로 돌아왔으니 이어서 몰 수 있습니다.", go: GO };

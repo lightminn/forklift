@@ -5,14 +5,29 @@ LEFT:RIGHT duties a standing wheel needs (0.06:0.09, inside the 2026-12-21/22 re
 crept on for seconds after a stop). The two wheels turn and stand as one, as on the floor: apart, the left one alone counted
 at every start and stop, up to 24 mm (2.4 deg) the truck's true pose never made, and a pallet was lined up to eight times
 over (2026-12-24; the truck's own drives to line up: 5 to 23 mm, 0.2 to 1.7 deg off). MOCK_ARGS="" runs the exact model as before."""
+import os
+import sys
+from pathlib import Path
+
 from forklift_core.plant import steer_link
 
 WHEEL_FRICTION = "0.06:0.09:0.03:0.15"
 
 
+def lift_args() -> list:
+    """``MOCK_LIFT=timed``: the truck's lift as relook_hil has it -- no encoder that reads, the open-loop press at the
+    speeds of config/real/lift_timed.yaml, the motor wired the other way."""
+    if os.environ.get("MOCK_LIFT", "") != "timed":
+        return []
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import relook_hil
+
+    return list(relook_hil.TRUCK_LIFT)
+
+
 def main() -> None:
     args = ["--steer-link", steer_link.load(use="loose").model_arg(), "--wheel-friction", WHEEL_FRICTION,
-            "--wheel-together", "1"]
+            "--wheel-together", "1", *lift_args()]
     print(" ".join(f"--model-arg={a}" for a in args))
 
 

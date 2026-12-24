@@ -338,7 +338,8 @@ class Lidar(threading.Thread):
         msg = SimpleNamespace(
             ranges=r.astype(np.float32), intensities=[], angle_min=-math.pi, angle_increment=2 * math.pi / BEAMS,
             time_increment=SAMPLE_US * 1e-6, scan_time=float(np.float32(span_ns * 1e-9)), range_min=0.15,
-            range_max=12.0, header=SimpleNamespace(
+            range_max=16.0,  # the A2M12 driver's own word, in every recorded scan (the host drops a return past it)
+            header=SimpleNamespace(
                 stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
                 frame_id=f"laser{ra.SDK_FORMAT_V2}#{self.run_id}.{self.start_id}"))
         out, why = self.stream.on_scan(first, msg.scan_time, recv, pair, frame_id=msg.header.frame_id)
