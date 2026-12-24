@@ -489,10 +489,44 @@ test("where the truck stands is asked when the map fits it in several places, an
   const at = [[0, 0, 0], [5, 0, 3.14]];
   const s = mover({ hub: { ...DRIVE, round: { ...RUNS, wait_code: "place_unknown", wait: "x" } }, state: st({ goto: { localize: { candidates: at } } }) });
   s.task.enter();
-  assert.deepEqual([s.view().title, s.view().pick], ["차가 어디에 있나요?", "place"]);
-  s.task.press("place", s.state, { pose: at[1] });
+  assert.deepEqual([s.view().title, s.view().pick], ["차가 어디에 있나요?", "next"]);
+  s.task.press("next", s.state, { pose: at[1] });
   assert.deepEqual(await s.run(), ["lease", "place", "release"]);
   assert.deepEqual(s.sent.place, { pose: at[1] });
+});
+
+test("telling where the truck is starts nothing by itself while new places are marked", async () => {
+  const at = [[0, 0, 0], [5, 0, 3.14]];
+  const s = mover({ hub: { ...DRIVE, round: ENDED("stop") }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "STOP 버튼 (console)" }, goto: { localize: { candidates: at } } }) });
+  s.task.enter();
+  s.anew = true;
+  assert.equal(s.view().pick, "place");
+  s.task.press("place", s.state, { pose: at[0] });
+  assert.deepEqual(await s.run(), ["lease", "place", "release"]); // the STOP stands, the old round is not gone on with
+  assert.equal(s.task.job, null);
+  s.task.press("place", s.state, { pose: at[0] });
+  await s.run(15, (what) => (what === "place" ? { t: "reject", reason: "stale_place" } : null));
+  assert.equal(s.task.job, null); // not asked again and again with the lease in hand
+  assert.match(s.view().mid, /다시 누르세요/);
+});
+
+test("a map that did not open is opened again by a press; a round with no way back known ends where it is", async () => {
+  const s = mover({ hub: { ...DRIVE, child: null, failed: { step: "start" }, round: round() } });
+  s.task.enter();
+  assert.deepEqual(await s.run(), []);
+  assert.equal(s.view().go.act, "reopen");
+  s.task.reopen();
+  assert.deepEqual(await s.run(), ["mode"]);
+  assert.equal(mover({ hub: { ...DRIVE, round: ENDED("other", { stage: "home", home: null }) } }).view().go.act, "anew");
+});
+
+test("a silence ends what waited though no state has come yet", async () => {
+  const s = mover();
+  s.task.enter();
+  s.task.observe(s.state, s.hub);
+  s.task.press("start", s.state);
+  s.pass(20000);
+  assert.equal(s.task.step(s.state, { hub: s.hub, hasLease: false, doing: null }, () => assert.fail("asked")), null);
 });
 
 test("without a map the map comes first; another who drives is said, not raced", async () => {

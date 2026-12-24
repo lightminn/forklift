@@ -72,7 +72,7 @@ const siteFetch = new SiteMapFetcher(fetchSiteBitmap, (why) => note(`지도 그�
 const hands = createHands({ clientId, now });
 const task = createTask({ now });
 const marks = createMarks();
-const M = { watched: false, anew: false, can: null, pick: null }; // the pallet screen: which marks may change, a place asked for
+const M = { watched: false, anew: false, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: which marks may change, a place asked for
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
@@ -430,17 +430,17 @@ map.addEventListener("pointerdown", (e) => {
   map.setPointerCapture(e.pointerId);
   const to = at(e);
   ptr.set(e.pointerId, to);
+  M.down = null;
   if (ptr.size > 1) return marks.drop_new();
   if (S.screen !== "move" || S.care || e.button !== 0 || !S.view.fitted) return;
-  if (M.pick) {
-    const k = candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: to[0], y: to[1] });
-    if (k !== null) task.press("place", nowState(), { pose: M.pick[k] });
-  } else if (M.can) marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can });
+  if (M.pick) M.down = to;
+  else if (M.can) marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can });
 });
 map.addEventListener("pointermove", (e) => {
   const was = ptr.get(e.pointerId);
   if (!was) return;
   const to = at(e);
+  if (M.down && Math.hypot(to[0] - M.down[0], to[1] - M.down[1]) > 10) M.down = null; // the map is dragged
   if (marks.held && ptr.size === 1) marks.move(world(to), S.view.scale);
   else if (ptr.size === 1) panBy(S.view, to[0] - was[0], to[1] - was[1]);
   else {
@@ -452,6 +452,11 @@ map.addEventListener("pointermove", (e) => {
 for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
   ptr.delete(e.pointerId);
   marks.up();
+  if (t === "pointerup" && M.down && M.pick) { // where the truck is: on the release of a press that stayed
+    const k = candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: M.down[0], y: M.down[1] });
+    if (k !== null) task.press(M.pickFor, nowState(), { pose: M.pick[k] });
+  }
+  M.down = null;
 });
 map.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0015), ...at(e)); }, { passive: false });
 
@@ -506,7 +511,7 @@ function draw() {
     marks.clear();
   }
   if (v.marks?.length === 1 && marks.drop === null) for (const k of ["pallet", "drop"]) marks.set(k, r[k]);
-  Object.assign(M, { can: v.marks ?? null, pick: v.pick === "place" && task.job === null ? placesOf(st) : null });
+  Object.assign(M, { can: v.marks ?? null, pick: v.pick && task.job === null ? placesOf(st) : null, pickFor: v.pick });
   // its estimate goes up and down: the page's only down
   if (!v.wait?.left) S.wait = null;
   else S.wait = { left: Math.min(v.wait.left, S.wait?.left ?? Infinity), part: Math.max(v.wait.part, S.wait?.part ?? 0) };
