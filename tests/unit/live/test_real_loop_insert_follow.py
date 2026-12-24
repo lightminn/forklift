@@ -152,7 +152,7 @@ def test_a_correction_that_moves_the_truck_back_at_the_approachs_end_drives_on()
     run_until(r, lambda rec: r.core.ms.phase == "approach" and r.core.trackers["approach"].here_to_goal_m() is not None
               and r.core.trackers["approach"].here_to_goal_m() < 0.02)
     r.slam.correction = (0.0, 0.010, 0.0)
-    run_until(r, lambda rec: r.core.trackers["approach"].here_to_goal_m() < 0.0079)
+    run_until(r, lambda rec: r.core.trackers["approach"].here_to_goal_m() < 0.0085)  # just before the end (0.008 m)
     r.slam.correction = (-0.040, 0.010, 0.0)  # said again by the next answer: a jump agreed
     run_until(r, lambda rec: r.core.ms.phase == "insert")
     rows = r.core.state.get("endpoint_off_tolerance", [])
