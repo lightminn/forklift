@@ -125,6 +125,7 @@ export function mapView(v) {
       text: taken && !x ? `다른 화면이 차를 몰고 있어 기다립니다. ${NEAR}` : late || (job.fields.name && (job.program || !sv) ? "지도 만들 채비를 하고 있습니다. 20초쯤 걸립니다." : "곧 움직입니다. 차 둘레를 비워 주세요."),
       mid: plan(0, job.kind === "hand" || job.kind === "begin") };
   }
+  if (job && taken && job.stopped && stopped) return { ...RED, title: "다른 화면이 차를 쥐고 있습니다", text: "차는 멈췄습니다. 그 화면에서 [처음] 으로 나가면 이어서 지도를 그립니다.", mid: plan(0), side: [["unpress", "그리기 그만두기"]], picture: true };
   if (job) return { ...STILL, title: "지도 그릴 준비를 하고 있습니다", text: "차를 세우고 본 것을 저장하고 있습니다.", mid: plan(0), picture: true };
   if (begun && sv.state !== "started") return { ...STILL, title: "본 것을 저장하고 있습니다", text: "곧 지도를 그립니다.", mid: plan(0), side: sv.state === "ended" && sv.record ? [DRAW(false)] : [] };
   if (begun && x && !(x.state === "ended" && !["complete", "partial"].includes(x.end))) {

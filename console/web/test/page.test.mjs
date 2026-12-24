@@ -704,3 +704,24 @@ test("another map is opened at one press", async () => {
   assert.deepEqual(sent, [["use", "b_s1"]]);
   assert.equal(s.view().title, "팔레트가 있는 자리를 누르세요");
 });
+
+test("a STOP on the new program before its first word stands; a board's own fault is cleared by the press", async () => {
+  for (const [clear, asked] of [[false, []], [true, ["lease", "clear"]]]) {
+    const s = mapper();
+    s.press("auto");
+    assert.deepEqual(await s.run(1), ["mode"]);
+    s.state = { ...s.state, mode: "STOPPED", control_gen: 1, why: { clear } };
+    assert.deepEqual((await s.run(4)).slice(0, 2), asked);
+  }
+});
+
+test("a map of what was seen while another page drives: its lease is waited for, and the wait can be left", async () => {
+  const s = mapper({ state: { ...st({ control_gen: 1 }), lease: { holder: "other" }, survey: SV({ state: "started" }) }, hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x" }, survey: MAPS } });
+  s.task.press("draw", s.state, { fields: { folder: "map_x_s1" } });
+  assert.deepEqual(await s.run(1), ["halt"]);
+  s.state = { ...s.state, lease: { holder: "other" } }; // a STOP leaves a hand's lease
+  assert.deepEqual(await s.run(), []);
+  assert.deepEqual(s.view().side, [["unpress", "그리기 그만두기"]]);
+  s.state = { ...s.state, lease: { holder: null } };
+  assert.deepEqual((await s.run()).slice(0, 2), ["lease", "end"]);
+});

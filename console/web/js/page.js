@@ -78,7 +78,7 @@ const marks = createMarks();
 const M = { watched: false, anew: false, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: which marks may change, a place asked for
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
 // truck stands before a person drives, hands: a person drives for the map}
-const B = { dismissed: null, name: null, title: "", letGo: false, begun: false, handedAt: null, startAt: null, hands: false, pic: null };
+const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, ready: null, hands: false, pic: null };
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
@@ -134,9 +134,15 @@ const ASK_MAP = {
   end: () => req("survey_end"),
   build: ({ folder }) => said("지도 그리기", hub.send("survey_build", { folder })),
 };
+// a map half made is not ended by opening another, unless a person let that one go; unknown while the truck says nothing
+function halfMade(st) {
+  const { teleop_variant: v, child } = hub.status ?? {};
+  if (v?.kind !== "survey" || !child || B.letGo === v.name) return false;
+  return !st || ["started", "ending"].includes(st.survey?.state);
+}
 function askNext() {
   const st = nowState();
-  const doing = selfDriving(st, hub.status, session.realStatus) ?? (st?.survey?.state === "started" && !B.letGo ? "survey" : null); // a map half made is not ended by opening another
+  const doing = selfDriving(st, hub.status, session.realStatus) ?? (halfMade(st) ? "survey" : null);
   const view = { hub: hub.live ? hub.status : null, hasLease: session.hasLease, doing };
   if (S.screen === "move") round.step(st, view, (what, f) => ASK_MOVE[what](f));
   else if (S.screen === "map" && survey.job) survey.step(st, view, (what, f, job) => ASK_MAP[what](f, job));
@@ -258,7 +264,7 @@ function connectMedia() {
 function pressStop(source) {
   hands.halt("stop");
   for (const t of tasks) t.halt();
-  B.startAt = null;
+  if (!hands.want) B.hands = false; // not driving yet: a press goes on
   session.stop(source).then(report);
 }
 // armed without this page's operator driving (the window left, a pad gone, an arming answered late): asked back until it is
@@ -365,24 +371,25 @@ for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) {
 // ------------------------------------------------------------------ presses
 function leaveMove() {
   for (const t of tasks) t.leave();
-  B.startAt = null;
   B.hands = false;
   marks.up();
 }
 // a survey begun for a person to drive: the truck stands first (its start is measured), then it is in their hands
 function startByHand(st) {
-  if (S.screen !== "map" || !B.hands || hands.want || st.survey?.state !== "started" || survey.job) return;
+  const sv = st.survey;
+  if (sv?.state === "ready") B.ready = sv.folder;
+  if (sv?.state === "started" && B.ready === sv.folder) Object.assign(B, { ready: null, startAt: now() + START_MS }); // whoever drives, and from whatever screen (frame)
+  if (S.screen !== "map" || S.care || !B.hands || hands.want || st.survey?.state !== "started" || survey.job) return;
   if (st.mode === "STOPPED") { // a STOP came first: a press goes on
     B.hands = false;
     return;
   }
-  B.startAt = B.begun ? null : now() + START_MS; // it is made ready meanwhile; nothing is sent before (frame)
   hands.enter(st);
 }
 function beginMap(kind, more = {}) {
   const d = new Date();
   const name = newName(d);
-  Object.assign(B, { hands: kind === "hand", begun: false, startAt: null, handedAt: null, dismissed: madeOf(hub.status, null)?.folder ?? B.dismissed });
+  Object.assign(B, { hands: kind === "hand", handedAt: null, dismissed: madeOf(hub.status, null)?.folder ?? B.dismissed });
   survey.enter();
   survey.press(kind, nowState(), { fields: { name, title: (B.name ?? "").trim() || B.title || newTitle(d), ...more }, program: (st) => Boolean(st.survey?.folder?.startsWith(`${name}_`)) });
   B.name = null;
@@ -407,7 +414,7 @@ const ACT = {
     S.care = false;
     leaveMove();
     S.screen = "map";
-    Object.assign(B, { title: newTitle(new Date()), letGo: false });
+    Object.assign(B, { title: newTitle(new Date()), letGo: null });
     survey.enter();
   },
   auto() { beginMap("auto", { explore: true, finish: true }); },
@@ -415,8 +422,8 @@ const ACT = {
   surveyon() { survey.press("on", nowState()); },
   surveyhand() {
     const sv = session.state?.survey;
-    Object.assign(B, { hands: true, begun: sv?.state === "started", startAt: null });
-    if (!B.begun) survey.press("begin", nowState());
+    B.hands = true;
+    if (sv?.state !== "started") survey.press("begin", nowState());
     else hands.enter(nowState());
   },
   draw() {
@@ -429,7 +436,8 @@ const ACT = {
   dismiss() { B.dismissed = madeOf(hub.status, null)?.folder ?? null; },
   adopt() { openMap(madeOf(hub.status, null)); },
   use(b) { openMap(hub.status?.survey?.maps?.[Number(b.dataset.k)]); },
-  letmap() { B.letGo = true; },
+  letmap() { B.letGo = hub.status?.teleop_variant?.name ?? null; },
+  unpress() { for (const t of tasks) t.halt(); },
   move() {
     S.care = false;
     S.screen = "move";
@@ -477,6 +485,7 @@ const ACT = {
   care() { // out of the drive: its card is the only place that says the truck obeys the keys
     if (hands.want) ACT.home();
     for (const t of tasks) t.halt();
+    B.hands = false;
     S.care = !S.care;
   },
   old() {
