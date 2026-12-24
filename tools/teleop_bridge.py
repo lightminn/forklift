@@ -706,6 +706,7 @@ class Bridge:
         a = self.arbiter
         on = self.survey_by_hand and a.lease is not None and a.lease_handoff == "explore"
         had, self._explorer_had = self._explorer_had, a.lease is not None and a.lease_handoff == "explore"
+        self.core.unattended = self._explorer_had
         if had and a.lease is None and a.reserved is not None and a.mode == "PAUSED" and a.handoff is None:
             # its lease ran out or its connection went, nobody stopped it or took the truck: offered to it again, so that
             # a second's silence is not the survey's end (``live_console_probe.take_control``). Anyone's plain request

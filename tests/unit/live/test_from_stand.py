@@ -6,7 +6,7 @@ import math
 from types import SimpleNamespace
 
 import pytest
-from test_teleop_bridge_cycle import PARAMS, VEH
+from test_teleop_bridge_cycle import PARAMS, VEH, Rig
 from test_teleop_bridge_degrade import DegradeMcu, armed, drig
 
 from forklift_core.live import real_teleop as rt
@@ -179,6 +179,23 @@ def test_rolling_forward_the_corner_ahead_still_holds_a_reverse():
     drive(r, 40, BACK)
     assert not r.nonzero_sent(n)
     assert r.recs[-1]["direction_cut"] == "occupied"
+
+
+@pytest.mark.parametrize("ahead", [0.0, 0.019])
+@pytest.mark.parametrize("unattended", [True, False])
+def test_the_explorer_backs_away_from_a_wall_ahead(ahead, unattended):
+    """The survey of 2026-12-25's repeats: full reverse asked, its permit at 0.23 m/s, the output 0 for as long as the
+    truck stood before the wall -- three ways home given up. By hand (not ``unattended``) it stays the escape's."""
+    way = [False]
+    r = armed(Rig(floor=lambda c, d, v: (ahead, "occupied") if way[0] and d > 0 else (0.23, "ok")))  # a survey's session
+    r.run(40, teleop=FWD)
+    r.run(40, teleop=STAND)
+    way[0], zero, n = True, list(r.mcu.counts), len(r.recs)
+    r.bridge.unattended = unattended
+    r.run(140, teleop=BACK)
+    moved = max(abs(c - z) for c, z in zip(r.mcu.counts, zero, strict=True)) > 0.02 * COUNTS_PER_M
+    assert moved is unattended, r.recs[-1]
+    assert any(x.get("direction_cut") for x in r.recs[n:]) is not unattended
 
 
 def test_by_hand_nothing_changes():
