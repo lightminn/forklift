@@ -141,6 +141,21 @@ def drive_map_names(cfg: SurveyConfig) -> dict:
         return {}
 
 
+def registered(cfg: SurveyConfig) -> dict | None:
+    """``{map_id, pending}`` of the site the operating run drives on, to tell the page whether places marked on the drive map are
+    its places too; None without one. ``pending``: a registration is under way, the map is about to change. For the page alone:
+    the run judges it under the registry's lock."""
+    from forklift_core.live import site_pointer
+
+    root = Path(cfg.bundle_root)
+    try:
+        map_id = site_pointer.read_pointer(root)["map_id"]
+    except ValueError:
+        map_id = None
+    pending = (root / site_pointer.PENDING).exists()
+    return {"map_id": map_id, "pending": pending} if map_id or pending else None
+
+
 def variant_args(cfg: SurveyConfig | None, variant) -> tuple[list | None, str | None]:
     """``(the teleop child's extra arguments, None)`` or ``(None, refusal)``."""
     if variant is None:

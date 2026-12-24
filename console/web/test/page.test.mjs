@@ -236,6 +236,7 @@ test("a code nobody wrote words for is never on the card", async () => {
   const v = s.view();
   assert.doesNotMatch(JSON.stringify(v), /weird|None|undefined|null초/);
   assert.equal(stopWords({ text: "정지: weird_code", faults: ["NEW_BIT"] }).title, "차가 스스로 멈췄습니다");
+  assert.match(stopWords({ text: "정지: emergency_event — 다시 무장", faults: [] }).title, /STOP 을 눌렀거나/); // the operating run's: a STOP that came as it wrote
 });
 
 test("what the truck does by itself is stopped by a press that says so", () => {
@@ -741,6 +742,22 @@ test("the explorer gave up: said in plain words, and a person can go on", () => 
   assert.doesNotMatch(s.view().text, /some_new_code/);
   s.state = { ...st(), survey: SV({ explorer: { state: "ended", end: "not_started" } }) };
   assert.match(s.view().mid, /스스로 돌 준비를 하지 못했습니다/);
+});
+
+test("not home, nobody at the controls: the map is made all the same, and only a person's stop waits for a person", () => {
+  const s = mapper({ state: st(), hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x", finish: true }, survey: MAPS } });
+  const at = (end, more = {}, x = {}) => { s.state = { ...st(), survey: SV({ state: "started", explorer: { state: "ended", end, handed_back: true, ...x } }), mode: "PAUSED", lease: { holder: null }, ...more }; return s.view(); };
+  for (const end of ["return_failed", "aborted", "drive:match_lost", "some_new_code"]) {
+    const v = at(end);
+    assert.equal(v.title, "둘러보기가 끝났습니다", end);
+    assert.match(v.text, /지금 자리에 서 있습니다.*스스로 지도를 그립니다/);
+    assert.doesNotMatch(v.text, /some_new_code|undefined/);
+    assert.deepEqual(v.side.map(([act]) => act), ["surveyhand", "draw"]);
+  }
+  for (const v of [at("left_teleop"), at("drive:closed"), at("return_failed", { mode: "STOPPED" }), at("return_failed", {}, { handed_back: null })]) assert.equal(v.title, "스스로 둘러보기를 멈췄습니다");
+  s.hub = { ...s.hub, teleop_variant: { kind: "survey", name: "map_x" } }; // begun on the old page: nothing draws it but a press
+  assert.equal(at("return_failed").title, "스스로 둘러보기를 멈췄습니다");
+  assert.match(at("complete").text, /누르면 지도를 그립니다/);
 });
 
 test("another map is opened at one press", async () => {

@@ -1,5 +1,5 @@
 """C read from near on the operating run, the move driven on the MCU model (docs/plans/2026-12-23-c-near-read.md): the
-camera is sure of the pallet inside 0.70 m only, as the truck's was on 2026-12-23, and B's stand is farther out."""
+camera is sure of the pallet inside ``SURE_M`` only, as the truck's is, and B's stand is farther out."""
 
 import json
 from collections import Counter
@@ -8,10 +8,8 @@ import pytest
 
 pytest.importorskip("websockets")
 
-from relook_hil import PID, relooking  # noqa: E402
+from relook_hil import PID, SURE_M, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
-
-SURE_M = 0.70
 
 
 def _registered(r):

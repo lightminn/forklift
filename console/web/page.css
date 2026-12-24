@@ -95,6 +95,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .name { display: grid; gap: 4px; font-size: 15px; color: var(--soft); margin: 18px 0 0; } .name input { font-size: 17px; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; width: 100%; background: var(--panel); }
 .maps { display: grid; gap: 8px; } .mapitem { display: grid; grid-template-columns: 58px 1fr auto; align-items: center; gap: 12px; text-align: left; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 8px 12px; } .mapitem:hover { background: var(--line); }
+.maps.ways { max-width: 560px; margin: 18px 0 0; } .mapitem.way { display: block; }
 .mapitem svg { width: 58px; height: 42px; stroke: var(--wall); stroke-width: 3; fill: var(--floor); } .mapitem b { display: block; font-weight: 600; } .mapitem span { font-size: 14px; color: var(--soft); } .mapitem[aria-pressed="true"] { border: 2px solid var(--ink); }
 
 .hands { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 10px 0 14px; }

@@ -29,7 +29,7 @@ function truck(state, { hub = HUB, job = {}, answer = null } = {}) {
     lease: () => { s.state = { ...s.state, lease: { holder: ME } }; },
     rearm: () => { s.state = { ...s.state, mode: "PAUSED", control_gen: s.state.control_gen + 1, why: null, permit: { state: "OFF", reason: null, start_rearms: false } }; },
     recovery: () => { s.state = { ...s.state, field_recovery: null, relocalize_generation: 9, relocalize_ready: false, placement: { ...s.state.placement, pallet: null } }; s.soon = () => { s.state = { ...s.state, relocalize_ready: true }; }; },
-    relocalize_declare: () => { s.state = { ...s.state, relocalize_ready: true }; },
+    relocalize_declare: () => { s.state = { ...s.state, ...(s.declared ?? { relocalize_ready: true }) }; },
     mission_resume: () => { s.state = { ...s.state, operator_wait: { ...s.state.operator_wait, resume: true } }; },
     relocalize: () => { s.state = { ...s.state, relocalize_generation: null }; },
     place: (f) => { const p = s.state.placement; s.state = { ...s.state, placement: { ...p, rev: p.rev + 1, check: { rev: p.rev + 1, item: null, state: "ok" }, [f.item]: { id: f.id, pose: f.pose, register_serial: 2, ...(f.camera === false ? { no_camera: true } : {}) } },
@@ -217,15 +217,73 @@ test("a way that does not come is told after a while, and the places may be move
   assert.match(at(s.task.job.at + 60000).title, /아직 없습니다/);
 });
 
-test("a place nobody is looking for any more is declared again; one still looked for is waited for, and told", async () => {
+test("the truck's place is never said to be the map's start but by a person", async () => {
   const s = truck(real({ lease: { holder: ME }, relocalize_generation: 5, relocalize_ready: null }));
-  const long = truck(real({ lease: { holder: ME }, relocalize_generation: 5, relocalize_ready: false, relocalize: { state: "refused", generation: 5 } }));
   s.press();
-  assert.equal((await s.run(1))[0], "declare");
+  assert.deepEqual(await s.run(4), []);
+  assert.equal(s.task.job, null);
+  const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true });
+  assert.deepEqual([card.go.act, card.go.label], ["start_here", "그 자리에 있음, 시작"]);
+  assert.match(card.text, /지도를 만들기 시작한 자리/);
+  s.press("start", { here: true });
+  assert.deepEqual((await s.run()).slice(0, 2), ["declare", "relocalize"]);
   assert.deepEqual(s.sent[0], { to: "truck", type: "relocalize_declare", fields: { generation: 5 } });
+});
+
+test("a person's word goes with one declaration: the truck moved, and it is asked for again", async () => {
+  const s = truck(real({ lease: { holder: ME }, relocalize_generation: 5, relocalize_ready: null, relocalize: { state: "idle", generation: null, attempt: null } }));
+  s.press("start", { here: true });
+  s.declared = { relocalize: { state: "waiting", generation: 5, attempt: 1 } };
+  assert.deepEqual(await s.run(3), ["declare"]);
+  assert.notEqual(s.task.job, null);
+  s.state = { ...s.state, relocalize: { state: "refused", reason: "relocalize_moved", generation: 5, attempt: 1 } };
+  assert.deepEqual(await s.run(5), ["declare"]);
+  assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true }).go.act, "start_here");
+});
+
+test("the forks' word is asked for before the place's, and is not lost with it", async () => {
+  const s = truck(real({ lease: { holder: ME }, field_recovery: 3, relocalize_ready: null }));
+  assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).go.act, "start_clear");
+});
+
+test("a truck its scans did not find on the map: told where to put it, nothing else blamed", async () => {
+  const s = truck(real({ lease: { holder: ME }, manual_only: { reason: "not_localized" }, manual_only_blocking: true }));
+  s.press();
+  assert.deepEqual(await s.run(4), []);
+  const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true });
+  assert.equal(card.go.act, "reopen");
+  assert.match(card.text, /운전하기로 차를 지도를 만들기 시작한 자리에/);
+});
+
+test("a place still looked for is waited for, and told", async () => {
+  const long = truck(real({ lease: { holder: ME }, relocalize_generation: 5, relocalize_ready: false, relocalize: { state: "refused", generation: 5 } }));
   long.press();
   assert.deepEqual(await long.run(3), []);
   assert.match(operateView({ st: long.state, hub: HUB, task: long.task, marks: MARKS, hasLease: true, now: long.task.job.at + 60000 }).text, /아직 찾지 못했습니다/);
+});
+
+test("the control is kept for the screen that had it: another one says where to press", async () => {
+  const s = truck(real({ mode: "AUTO", mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null }, operator_wait: { id: 77, left_s: 8, reason: "link_lost", resume: false, loaded: true } }),
+    { answer: (what) => (what === "lease" ? { t: "reject", reason: "lease_reserved" } : null) });
+  s.press("resume");
+  await s.run(1);
+  const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS });
+  assert.match(card.text, /처음 조종하던 화면에서/);
+  assert.equal(card.go.act, "resume");
+  assert.deepEqual(await s.run(8), ["lease"]); // asked once: it does not take the control over by itself later
+  assert.equal(s.task.job, null);
+});
+
+test("a job that broke off with the pallet up says what to do with it", () => {
+  const card = (phase) => operateView({ st: real({ field_recovery: 3, mission: { status: "aborted", mission_id: "M1", phase, end_reason: "x" } }), hub: HUB, task: null, marks: MARKS });
+  assert.match(card("transport").title, /들고/);
+  for (const phase of ["transport", "approach"]) assert.match(card(phase).text, /운전하기로 내려놓/);
+});
+
+test("a run without the camera does not tick off the look", () => {
+  const mid = (place) => operateView({ st: real({ mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null } }, place), hub: HUB, task: null, marks: MARKS }).mid;
+  assert.match(mid({}), /카메라로 팔레트 보기/);
+  assert.doesNotMatch(mid({ pallet: { id: "P1", no_camera: true, pose: [0, 0, 0] } }), /카메라로 팔레트 보기/);
 });
 
 test("the page's connection broke on the way: the truck stands, and one press takes the control back and goes on", async () => {
