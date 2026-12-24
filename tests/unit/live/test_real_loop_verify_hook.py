@@ -11,6 +11,7 @@ from forklift_core.live import real_autonomy as ra
 from forklift_core.mcu_link.messages import Drive
 
 from real_loop_rig import Rig
+from test_real_loop_slow_hold import late_write
 
 MS = 1_000_000
 
@@ -113,8 +114,7 @@ def test_verify_is_never_asked_when_the_gate_s_own_judgement_refuses():
     r, own, seen = rig_with(v)
     driving(r)
     n, m = len(v.calls), len(seen)
-    r.tick_cost_ns = 35 * MS  # the tick over SLOW_TICK_S: its wait frame is past the write bound (the gate's own drop)
-    r.tick()
+    late_write(r, 140)  # past LATE_HOLD_S at the write: not even the wait's zero goes out
     assert len(v.calls) == n
     tick_gates = gates(seen[m:])
     assert tick_gates and all(e["verdict"] != "pass" for e in tick_gates), tick_gates

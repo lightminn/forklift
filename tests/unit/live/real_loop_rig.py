@@ -358,7 +358,7 @@ class Rig:
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
         self.host = real_host(HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100,
-                                         outbox_max=16), initial_seq=0xFB80 if initial_seq is None else initial_seq)
+                                         outbox_max=16, host_gap_max_s=0.15), initial_seq=0xFB80 if initial_seq is None else initial_seq)
         self.port = RealPlantPort(self.host, KIN, lift_motion_counts=True)
         self.mcu = FreshMcu()
         self.transport = FakeTransport(self.mcu)
