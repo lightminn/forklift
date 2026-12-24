@@ -6,15 +6,15 @@ import pytest
 
 pytest.importorskip("websockets")
 
-from relook_hil import PID, relooking  # noqa: E402
+from relook_hil import PID, SURE_M, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 
 def test_a_b_eleven_degrees_off_is_read_from_near_and_registers_as_it_is(mcu_model, tmp_path):
-    """B read the pallet 11 degrees off its true yaw, and C is sure of it inside 0.70 m only: from nearer the loop's
+    """B read the pallet 11 degrees off its true yaw, and C is sure of it inside ``SURE_M`` only: from nearer the loop's
     widened window (15 degrees about B's pallet centre) reads the pallet as it is, 11 degrees from B's -- outside the
     console's first C window (10 degrees)."""
-    with relooking(mcu_model, tmp_path, b_err_deg=11.0, c_sure_m=0.70, c_far_frames=3) as r:
+    with relooking(mcu_model, tmp_path, b_err_deg=11.0, c_sure_m=SURE_M, c_far_frames=3) as r:
         r.b_driven()
         r.look()
         end = r.ended()
