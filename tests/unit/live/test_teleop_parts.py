@@ -2,6 +2,8 @@
 missing (diagnosis bits, host polarity, not installed, off), moving-unconfirmed (a), (b), (c) and their release,
 unobserved, and the rule that a speed is measured only when both MT readings are ok."""
 
+import dataclasses
+
 import pytest
 
 from forklift_core.live.teleop_parts import MtTracker, PartsConfig
