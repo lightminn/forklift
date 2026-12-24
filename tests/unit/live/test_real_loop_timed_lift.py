@@ -264,3 +264,81 @@ def test_the_count_starting_again_is_not_a_lift_that_moved(monkeypatch, counted)
             break
     assert r.permit.state == "DRIVING" and r.core.commands.status == "running", r.core.commands.end_reason
     assert r.loop.timed_lift.height_m == 0.0
+
+
+# ---------------------------------------------------------------- docs/plans/2026-12-25-fewer-presses.md: the three
+# questions answered by the vehicle itself where it can tell
+def self_checked(monkeypatch, floor_amps=5.4, held_at=0.0, out=True, **mcu):
+    plan = real_loop_rig.Plan()
+    if out:  # the truck's own 0.55 m, not the rig's 0.30 m, which leaves the tips 7 cm in
+        plan.withdraw = real_loop_rig.Path_(1.5, 0.95, -1)
+        plan.return_home = real_loop_rig.Path_(0.95, 0.0, -1)
+    r = rig(monkeypatch, rig_args=dict(plan=plan, frames=True, operator="confirm_all", full_transport=True,
+                                       core_options={"real_transport_core": True}), **mcu)
+    plain = OpenLoopMcu.state
+
+    def state(self):
+        s = plain(self)
+        amps = 0.0 if not s.duty_e4[3] else floor_amps if self.way < 0 and self.lift <= held_at else 0.6
+        return replace(s, current_ma=(0, 0, 0, round(1000 * amps)))
+
+    monkeypatch.setattr(OpenLoopMcu, "state", state)
+    r.loop.self_checks = True
+    object.__getattribute__(r.core.hooks, "_base")._operator = r.loop.operator_check  # noqa: SLF001
+    r.told = []
+    r.loop.events = lambda row: r.told.append(row) if row.get("t") == "self_check" else None
+    return r
+
+
+def until_asked_or_over(r, limit=20000):
+    r.submit()
+    waited, r.shown = 0, set()
+    for _ in range(limit):
+        r.tick()
+        open_ = r.loop.real_status(r.now)["operator_request"]
+        waited = waited + 1 if open_ is not None else 0
+        r.shown |= set() if open_ is None else {open_["serial"]}
+        if waited > 50 or r.core.commands.status in ("done", "failed", "cancelled", "recovery_required"):
+            return
+    raise AssertionError(r.core.ms.phase)
+
+
+def test_the_whole_job_asks_nobody(monkeypatch):
+    r = self_checked(monkeypatch)
+    until_asked_or_over(r)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete"), r.core.operator_open()
+    assert [(e["kind"], e["how"]) for e in r.told] == [("lifted", "not_checked"), ("settled", "current"),
+                                                       ("withdrawn", "distance")]
+    assert r.mcu.lift < 0.005
+    assert [c["how"] for c in r.loop.real_status(r.now)["self_checks"]] == ["not_checked", "current", "distance"]
+
+
+def test_a_current_that_never_rises_is_lowered_once_more_and_then_the_person_is_asked(monkeypatch):
+    r = self_checked(monkeypatch, floor_amps=0.6)
+    until_asked_or_over(r)
+    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
+    assert [(e["kind"], e["how"]) for e in r.told] == [("lifted", "not_checked"), ("settled", "again"), ("settled", "person")]
+    assert r.shown == {r.told[-1]["serial"]}  # not for the moment before it was lowered again
+
+
+def test_a_lowering_held_high_up_is_lowered_once_more_and_then_the_person_is_asked(monkeypatch):
+    r = self_checked(monkeypatch, held_at=0.05)
+    monkeypatch.setattr(OpenLoopMcu, "down", 1.0)
+    until_asked_or_over(r)
+    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
+    assert [e["how"] for e in r.told] == ["not_checked", "again", "person"]
+
+
+def test_forks_still_in_by_the_distance_are_the_persons_to_see(monkeypatch):
+    r = self_checked(monkeypatch, out=False)
+    until_asked_or_over(r)
+    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "withdrawn"
+
+
+@pytest.mark.parametrize("stand, answer", [(("target",), "confirm"), (("residual", 13), None)])
+def test_a_lift_encoder_that_reads_short_of_the_height_is_the_persons_to_see(monkeypatch, stand, answer):
+    r = self_checked(monkeypatch)
+    monkeypatch.setattr(r.loop, "lift_drive", lambda: None)
+    r.core._operator["lift_memo"] = (1.0, stand)  # noqa: SLF001 -- as the raise's own judgement left it this tick
+    assert r.loop._self_check({"kind": "lifted", "serial": 1, "mission_id": "M"}) == answer  # noqa: SLF001
+    assert r.told[-1]["how"] == ("measured" if answer else "person")

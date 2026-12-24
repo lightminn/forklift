@@ -135,7 +135,7 @@ for a in "${extra[@]}"; do
       refuse "OPERATING_EXTRA may not set $a (the hub serves the page)" ;;
   esac
 done
-args=(tools/real_autonomy.py "${extra[@]}" --run --client real "${mode_flag:---full-transport}" --device "$OPERATING_DEVICE"
+args=(tools/real_autonomy.py --c-relook on "${extra[@]}" --run --client real "${mode_flag:---full-transport}" --device "$OPERATING_DEVICE"
       --scan-socket "$OPERATING_SCAN_SOCKET" --s10a "$S10A" --site-record "$SITE_RECORD" --registry "$REGISTRY"
       --bundle-root "$BUNDLE_ROOT" --imu-device "$OPERATING_IMU" --out-dir "$out" --port "$OPERATING_PORT")
 record="$OPERATING_RECORD_RECOGNITION"

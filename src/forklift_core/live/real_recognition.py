@@ -167,6 +167,7 @@ class Recognition:
         self.table = rw.CandidateTable(ttl_ns=setup.ttl_ns)
         self.worker = setup.worker if setup.worker is not None else rw.Worker()
         self._ids = itertools.count(1)
+        self._map_ids = itertools.count(1)
         self._frame_warnings: dict = {}  # the current observation's frame warnings (the recognition feed)
         self._collector: rw.Collector | None = None
         self._ctx: dict | None = None           # the open observation's own inputs (pallet, range, revision)
@@ -259,7 +260,8 @@ class Recognition:
                 **({"start_ref_odom": rw.compose(rw.inverse(view.correction), start_map)} if h is None
                    else c_kw),
                 frames_wanted=want if short else None,
-                relook_window=rw.RELOOK_WINDOW if ctx.get("relook") else None,
+                relook_window=(rw.MAP_WINDOW if h is not None and h.get("from_map")
+                               else rw.RELOOK_WINDOW if ctx.get("relook") else None),
                 openings_apart=h is not None and self.openings_apart)
         except (ValueError, TypeError) as exc:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
@@ -544,6 +546,69 @@ class Recognition:
         self.s.ring.commit_if_valid(cand.token, view.now_ns, commit)
         return out["why"], {**out["fields"]}
 
+    def register_from_map(self, pallet_id: str, pose, view: View, register: Callable, *, again: bool = False) -> tuple:
+        """docs/plans/2026-12-25-one-press-camera.md: the pallet a person put on the map, registered for the approach (a B)
+        with nothing seen of it: the way there needs no more than where it was put, and C reads it from near before the
+        forks go in. Valid as any B is: while the truck stands where it stood, the camera and its mount the same. ``again``:
+        the pallets seen beside it stay known."""
+        if not self.approved:
+            return "recognition_not_approved", {}
+        rng, stop = self.s.ranges.recognition_range(pallet_id), self.tracker.current()
+        if rng is None:
+            return "no_recognition_range", {}
+        if stop is None:
+            return "not_still", {}
+        if view.correction is None:
+            return "relocalized", {}
+        t0 = max(int(self.tracker.t_start(stop)), int(view.now_ns) - 1_000_000_000)
+        w = self.s.ring.window(t0, int(view.now_ns), 1)  # the camera is there: its token and mount
+        if w is None or not self.s.ring.token_valid(tuple(w.token), view.now_ns):
+            return "camera_changed", {}
+        depth = float(self.s.spec.deck_depth_m)
+        x, y, yaw = (float(v) for v in pose)
+        back = rw.inverse(view.correction)
+        face = rw.compose(back, (x - depth / 2 * math.cos(yaw), y - depth / 2 * math.sin(yaw), yaw))
+        try:
+            fz = rw.Frozen(stage="B", pallet_id=pallet_id, stop_id=stop, frames=(), t_first_ns=int(w.t_first_ns),
+                           t_last_ns=int(w.t_last_ns), token=tuple(w.token), odom_rear=tuple(view.odom_rear),
+                           rear_offset_m=float(self.s.rear_offset_m), correction=tuple(view.correction),
+                           reloc_key=tuple(view.reloc_key), mount_record=w.mount_record, spec=self.s.spec,
+                           spec_hash=self.s.spec_hash, config_hash=self.s.config_hash, range_map=rng[0],
+                           range_revision=int(rng[1]), decision=self.s.decision, params=self.s.params,
+                           start_ref_odom=tuple(view.odom_rear))
+        except (TypeError, ValueError) as exc:
+            return f"error:{type(exc).__name__}", {}
+        cand = rw.Candidate(f"M{next(self._map_ids)}", "B", pallet_id, face, stop, fz.token, fz.reloc_key, fz.correction,
+                            fz.mount_record, None, 0, flags=("from_map",))
+        refused, fields = register(pallet_id, (x, y, yaw), "B", cand.candidate_id)
+        if refused is not None:
+            return refused, {}
+        self.discard("registered_from_map", pallet_id)
+        if not again:
+            self._forget_others(pallet_id)
+        self.registration = Registration(pallet_id, "B", cand, rw.Result(fz, "candidate", (cand,), ()),
+                                         int(fields["register_serial"]), int(fields["targets_revision"]),
+                                         tuple(view.correction), (x, y, yaw), int(rng[1]), {"from_map": True})
+        if self._emit is not None:
+            self._emit({"t": "recognition_registered", "from_map": True, "stage": "B", "pallet_id": pallet_id,
+                        "candidate_id": cand.candidate_id, "register_serial": int(fields["register_serial"]),
+                        "pose": [x, y, yaw]})
+        return None, fields
+
+    def from_map(self, pallet_id: str | None = None) -> bool:
+        """The registration in force is a place on the map nothing has seen yet (``register_from_map``)."""
+        reg = self.registration
+        return (reg is not None and pallet_id in (None, reg.pallet_id) and reg.stage == "B"
+                and bool(reg.extra.get("from_map")))
+
+    def map_stand_kept(self, view: View) -> bool:
+        """``from_map``, and the truck where it stood at the registration, by the wheels."""
+        if not self.from_map():
+            return False
+        (x, y, w), (x0, y0, w0) = view.odom_rear, self.registration.result.frozen.start_ref_odom
+        return (math.hypot(x - x0, y - y0) <= rw.D5_STILL_M
+                and abs(math.remainder(w - w0, 2 * math.pi)) <= rw.D5_STILL_RAD)
+
     def _register_locked(self, cand, res, view: View, register) -> tuple:
         fz = res.frozen
         stale = self.candidate_why(cand, res, view)  # the status's own check, under the lock (round 1 P2-4, P2-6)
@@ -678,7 +743,8 @@ class Recognition:
             return "relocalized"
         if not self.s.ring.token_valid(cand.token, view.now_ns):
             return "camera_changed"
-        stale = self.currency(cand, res, view)
+        # C's stand is its handoff's, just judged: its span, every STATE of it (``registration_why``)
+        stale = self.currency(cand, res, view, stop=cand.stage != "C")
         if stale is not None:
             return stale
         # the pick gates on the very pallet centre to be registered (the frozen face projected now) and the
@@ -786,6 +852,10 @@ class Recognition:
             reloc_key, stop = tuple(rt["reloc_key"]), False
         elif reg.stage == "C" and (self.handoff is None or reg.extra.get("handoff_gen") != self.handoff_gen):
             return "parent_invalid"  # 10b-3a: C's start reference is the handoff
+        if stop and (reg.stage == "C" or self.map_stand_kept(view)):
+            # the stand's record may have ended (a slow computer lost half a second, UBAI 1174181, 1174251) with the truck
+            # where it stood: C's is told by the handoff's span, every STATE through it; a place on the map was seen from none
+            stop = False
         if not self._range_current(fz):
             return "range_revision_changed"  # round 1 P2-4
         why = self.currency(reg.candidate, reg.result, view, stop=stop, reloc_key=reloc_key)
@@ -866,7 +936,7 @@ class Recognition:
         got = self.s.ranges.recognition_range(pallet_id)
         if got is None:
             return None
-        if not got[0].picked:
+        if not got[0].picked and not self.from_map(pallet_id):
             return tuple(float(v) for v in got[2])
         reg = self.registration
         if reg is None or reg.pallet_id != pallet_id or reg.stage != "B":
@@ -1044,7 +1114,8 @@ class Recognition:
                             "candidate_id": reg.candidate.candidate_id, "register_serial": reg.register_serial,
                             "targets_revision": reg.targets_revision, "scope": SCOPE[reg.stage],
                             "valid": why is None, "why": why, "confidence": reg.candidate.confidence,
-                            "flags": list(reg.candidate.flags), "warnings": self.registration_warnings(view)}
+                            "flags": list(reg.candidate.flags), "warnings": self.registration_warnings(view),
+                            **({"from_map": True} if reg.extra.get("from_map") else {})}
         return {"enabled": True, "approved": self.approved, "observe_only": bool(observe_only),
                 "evidence_pending": self.evidence_pending,
                 "warnings": {} if self.s.warnings is None else dict(self.s.warnings(self._frame_warnings)),

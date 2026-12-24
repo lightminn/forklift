@@ -1,0 +1,627 @@
+"""docs/plans/2026-12-25-one-press-camera.md: the operator places the pallet, confirms and submits once; the approach goes by
+the place on the map, the loop looks from its stand, registers what it reads and goes in, and the job runs to its end."""
+
+import math
+
+import pytest
+from real_loop_rig import Path_, Plan
+from test_real_loop_b_mission import b_rig, ended, moving_drives, run_until
+from test_real_loop_c_mission import answered_until
+from test_real_loop_c_observe import N_C, c_grid
+from test_real_loop_recognition import PID, REAR, ask, submit_
+from test_real_loop_stop_replan import inject
+from test_real_placement import DROP, PlacedRanges
+
+from forklift_core.live import fork_trial as ft
+from forklift_core.live import recognition_worker as rw
+from forklift_core.live.real_placement import MapPlacement
+
+
+def press_rig(**kw):
+    """The rig with a placement and the camera's C stage ready, nothing placed yet; ``r.asked``: every console request."""
+    r = b_rig(operating=True, rig_kw={"full_transport": True,
+                                      "core_options": {"real_transport_core": True, "real_c_relook": True}}, **kw)
+    s = r.loop.recognition.s
+    s.ranges = PlacedRanges(r.ranges)
+    s.n_c, s.decision = N_C, {**s.decision, "n_c_frames": N_C}
+    s.fork_blades = ft.NOMINAL_REAL_FORK["blades"]
+    s.fork_fit = ft.nominal_result(ft.estimated_walls_m(0.42, 0.19, 0.045), deck_width_m=0.42, blades=s.fork_blades,
+                                   reach_m=0.2, walls_provenance="estimate", fork_provenance="nominal",
+                                   row_grid=(0.19, 0.045))
+    r.loop.c_grid = (c_grid(), 0.25)
+    r.loop.placement = MapPlacement(pallet_id=PID, drop_id=DROP, kind="bundled", size=(0.30, 0.42), drop_surface_m=0.0,
+                                    pick_surface_m=0.0, site_pose=None,
+                                    drop_pose=tuple(vars(r.core.targets.destinations[DROP]).values()))
+    r.got = []
+    r.loop.events = r.got.append
+    at = r.ranges.rows[PID][0]
+    r.spot = [float(at.x), float(at.y), 0.0]
+    return r
+
+
+def put(r, **kw):
+    reply, _ = ask(r, "place", item="pallet", id=PID, pose=r.spot, **kw)
+    assert reply["t"] == "ack", reply
+    r.tick(3)
+    return reply
+
+
+def pressed(r, **says):
+    """The page's one start: what the status shows, confirmed and submitted."""
+    st = r.loop.real_status(r.now)
+    says = {"relook": True, "goes_on": True, **says}
+    reply, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=st["targets_revision"],
+                   register_serial=st["register_serial"], still_serial=st["still_serial"], b_key=st["b_confirm"]["key"], **says)
+    assert reply["t"] == "ack", reply
+    sub = submit_(r, st["targets_revision"], register_serial=st["register_serial"])
+    assert sub["t"] == "ack", sub
+
+
+def camera_at_the_stand(r, off=0.0, side=0.0):
+    """The pallet where it was placed, ``off`` m farther: what the camera sees of it from where the truck stands, and the
+    plan the rig's worker gives for the way in."""
+    face_x = r.spot[0] - 0.15 + off
+    base = rw.base_pose(tuple(r.loop.odom_pose), REAR)
+    r.reads.ahead, r.reads.side = face_x - base[0], r.spot[1] + side - base[1]
+    to = face_x - r.core.geometry.axle_to_fork_tip_m - 0.30
+    r.plan = Plan(approach_to=to, insert_to=to + 0.45)
+    r.plan.return_home = Path_(to - 0.8, to - 1.3, -1)
+
+
+def off_the_line(r, side, deg=0.0):
+    """The camera has the pallet ``side`` m aside and turned from where the truck stands; the approach's way is as ever."""
+    way = r.plan
+    camera_at_the_stand(r, 0.0, side)
+    r.reads.yaw, r.plan = math.radians(deg), way
+
+
+def goes_in(r, n):
+    """Straight in front now: in, up, away and down, ``n`` ends in all; the last one's reason."""
+    camera_at_the_stand(r)
+    r.reads.yaw = 0.0
+    answered_until(r, lambda: (ended(r) and len(r.loop.session.results) >= n) or notes(r)[-1:] == ["person"])
+    assert notes(r)[-1:] != ["person"], r.loop.relook_last
+    return r.loop.session.results[-1]["reason"]
+
+
+def notes(r):
+    return [e["state"] for e in r.got if e.get("t") == "c_relook"]
+
+
+def test_a_placed_pallet_is_registered_for_the_way_to_the_camera():
+    r = press_rig()
+    put(r)
+    st = r.loop.real_status(r.now)
+    assert r.loop.registration_stage(PID) == "B" and st["b_confirm"].get("refusal") is None, st["b_confirm"]
+    assert st["b_confirm"]["goes_on"] is True and st["placement"]["start_bypass"] == []
+    assert st["placement"]["pallet"]["register_serial"] == st["register_serial"]
+
+
+def test_without_the_camera_it_is_registered_as_before():
+    r = press_rig()
+    put(r, camera=False)
+    r.tick(60)
+    assert r.loop.registration_stage(PID) == "A"
+
+
+@pytest.mark.parametrize("off", [0.0, 0.05, -0.05])
+def test_one_press_goes_all_the_way(off):
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    assert r.core.commands.end_reason == "approach_only_done", (r.core.commands.end_reason, notes(r))
+    camera_at_the_stand(r, off)
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+    assert r.core.targets.pallets[PID].pose.x_m == pytest.approx(r.spot[0] + off, abs=0.02)
+    answered_until(r, lambda: ended(r) and len(r.loop.session.results) >= 2)
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done", "complete"]
+
+
+def arrived_again(r, n):
+    """Run to the truck's next stand (``n`` ends so far) or the person called."""
+    run_until(r, lambda: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
+    assert notes(r)[-1:] != ["person"], r.loop.relook_last
+    return [e["reason"] for e in r.loop.session.results]
+
+
+@pytest.mark.parametrize("side, deg", [(0.05, 3.0), (-0.05, 3.0), (0.12, 0.0)])
+def test_out_of_line_it_comes_up_again_to_where_the_camera_reads_it_and_goes_straight_in(side, deg):
+    """UBAI 1174080: 5 cm and 3 degrees off, the way in backed up 1.5 m on the wheels alone and the hold ran out."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, side, deg)
+    assert arrived_again(r, 2) == ["approach_only_done"] * 2  # by the approach, which follows the map, and no C before it
+    at = r.core.targets.pallets[PID].pose
+    assert at.y_m == pytest.approx(side + 0.15 * math.sin(math.radians(deg)), abs=0.005)
+    assert math.degrees(at.yaw_rad) == pytest.approx(deg, abs=0.1)
+    (way,) = [e for e in r.got if e.get("t") == "c_relook" and e.get("why") == "not_in_line"]
+    assert way["state"] == "going" and way["lines"][0]["why"] == "gap"
+    assert goes_in(r, 3) == "complete"
+
+
+def test_out_of_line_every_time_the_person_is_called_with_the_figures():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=20000)
+    last = r.loop.relook_last
+    assert last["why"] == "not_in_line" and len(last["lines"]) == 3  # two ways tried, the second no better than the first
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done"] * 3
+    camera_at_the_stand(r)
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack", reply
+    r.tick()
+    assert goes_in(r, 4) == "complete"
+
+
+def test_better_each_time_it_goes_on_up_to_three_ways():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    for n, side in enumerate((0.08, 0.06, 0.045, 0.035), 2):
+        off_the_line(r, side)
+        run_until(r, lambda n=n: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.relook_last["why"] == "not_in_line" and len(r.loop.relook_last["lines"]) == 4
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done"] * 4
+
+
+def moved_straight(r, step):
+    """The loop's own straight move, driven as the plan the rig's worker gives for it."""
+    n, x0 = notes(r).count("moved"), float(r.loop.recognition.handoff["end_odom_rear"][0])
+    r.plan = Plan(approach_to=x0 + step)
+    r.plan.approach = Path_(x0, x0 + step, 1 if step > 0 else -1)
+    run_until(r, lambda: notes(r).count("moved") > n or notes(r)[-1:] == ["person"], limit=8000)
+    assert notes(r).count("moved") > n, r.loop.relook_last
+    assert r.core.hooks.rear()[0] == pytest.approx(x0 + step, abs=0.03)
+    return x0
+
+
+def near_and_off_the_line(r, nearer=0.15):
+    """Not read at the stand and gone ``nearer`` to it: read there, 0.10 m nearer than placed and aside, and no way to it
+    starts from here."""
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, off=1.0)
+    steps = r.loop._relook_step  # noqa: SLF001
+    r.loop._relook_step = lambda rl: (nearer, None)  # noqa: SLF001
+    run_until(r, lambda: "waiting" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert "waiting" in notes(r), r.loop.relook_last
+    moved_straight(r, nearer)
+    r.loop._relook_step, way = steps, r.plan  # noqa: SLF001
+    camera_at_the_stand(r, -0.10, 0.05)
+    r.plan = way
+
+
+def test_out_of_line_too_near_for_a_way_to_start_it_goes_straight_back_first():
+    """UBAI 1174103: up to the pallet to read it, then ``approach:invalid_start`` from inside the approach's own keep-off."""
+    r = press_rig()
+    near_and_off_the_line(r)
+    run_until(r, lambda: notes(r).count("waiting") == 2 or notes(r)[-1:] == ["person"], limit=8000)
+    said = r.loop.relook_last
+    assert said["state"] == "waiting" and said["why"] == "not_in_line" and said["step_m"] < -0.05, said
+    x0 = moved_straight(r, said["step_m"])
+    r.plan = Plan(approach_to=x0 - 0.15)
+    r.plan.approach = Path_(x0 + said["step_m"], x0 - 0.15, 1 if said["step_m"] < -0.15 else -1)
+    assert arrived_again(r, 4) == ["approach_only_done"] * 4  # there, nearer, back, and by the approach again
+    assert r.core.targets.pallets[PID].pose.y_m == pytest.approx(0.05, abs=0.005)
+    assert goes_in(r, 5) == "complete"
+
+
+def test_out_of_line_with_no_room_behind_the_person_is_called():
+    r = press_rig()
+    near_and_off_the_line(r)
+    r.loop._relook_free = lambda *a: (0.0, "area_too_close")  # noqa: SLF001
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
+    last = r.loop.relook_last
+    assert last["why"] == "area_too_close" and last["lines"][0]["why"] == "gap"
+    assert len(r.loop.session.results) == 2
+
+
+def test_a_way_refused_before_it_starts_calls_the_person_too():
+    """The approach drawn again ends too near the pallet: not ``failed`` but ``cancelled``, and as silent before."""
+    r = press_rig()
+    near_and_off_the_line(r)
+    r.loop._go_back_m = lambda *a: 0.0  # noqa: SLF001
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.relook_last["why"] == "b_fork_clearance", r.loop.relook_last
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_no_way_to_the_pallet_the_person_is_told_why(monkeypatch, again):
+    """UBAI 1174103: the approach ended ``failed`` and the truck stood there with nothing said until the time ran out."""
+    r = press_rig()
+    put(r)
+    if again:
+        pressed(r)
+        arrived_again(r, 1)
+        off_the_line(r, 0.05)
+        run_until(r, lambda: "going" in notes(r), limit=8000)
+    r.plan.status, r.plan.approach = "approach:invalid_start", None
+    monkeypatch.setattr(Plan, "success", property(lambda self: self.status == "success"))
+    if not again:
+        pressed(r)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=4000)
+    assert r.loop.relook_last["why"] == "prepare:known:approach:invalid_start"
+
+
+def test_an_approach_that_stopped_on_its_way_is_drawn_again_from_there(monkeypatch):
+    """UBAI 1174084: the approach stood out 2.8 cm before a gear change, and the joined start ended with it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    done = inject(r, monkeypatch, "no_progress", phase="approach")
+    assert arrived_again(r, 2) == ["cusp_off_tolerance", "approach_only_done"] and done
+    assert goes_in(r, 3) == "complete"
+
+
+def test_stopped_again_and_again_with_no_ground_gained_the_person_is_called(monkeypatch):
+    from forklift_core.live import real_loop
+
+    monkeypatch.setattr(real_loop, "GO_WAY_S", 5.0)
+    monkeypatch.setattr(real_loop, "GO_NEARER_M", 100.0)  # nothing counts as nearer
+    r = press_rig()
+    put(r)
+    pressed(r)
+    for n in range(1, 6):
+        inject(r, monkeypatch, "no_progress", phase="approach")
+        run_until(r, lambda n=n: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
+        r.tick(5)
+        if notes(r)[-1:] == ["person"]:
+            break
+    assert r.loop.relook_last["why"] == "cusp_off_tolerance" and n >= 2, r.loop.relook_last
+
+
+def test_a_stop_of_the_operators_on_the_way_is_not_gone_on_from():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status == "running")
+    r.tick(20)
+    r.say("stop")
+    r.tick(400)
+    assert len(r.loop.session.results) <= 1 and notes(r) == []
+
+
+def test_an_approach_the_loop_itself_latched_calls_the_person_with_its_reason(monkeypatch):
+    """Codex: a latch counts as a stop, as the operator's does, and the call was held back with it (UBAI 1174181)."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status == "running")  # nothing has moved: the pallet may be registered at once
+    monkeypatch.setattr(r.loop.recognition, "registration_why", lambda view: "vehicle_moved")  # its stand ended with it
+    r.loop.permit.latch(r.now, "first_drive_unproven")
+    r.tick(200)
+    assert notes(r)[-1:] == ["person"] and r.loop.relook_last["why"] == "real:first_drive_unproven", r.loop.relook_last
+
+
+def test_a_way_outside_the_area_drawn_is_drawn_and_taken_by_the_same_press():
+    r = press_rig()
+    put(r)
+    inside, said = r.core._b_adoption_refusal, []  # noqa: SLF001
+
+    def first_outside(plan, inputs):
+        if said:
+            return inside(plan, inputs)
+        said.append(True)
+        b = inputs["b"]
+        r.core.b_preview = {"hash": "way", "poses": [], "pallet_id": PID, "area": list(b["area"]), "b_key": b.get("key")}
+        return "b_plan_changed"
+
+    r.core._b_adoption_refusal = first_outside  # noqa: SLF001
+    pressed(r)
+    run_until(r, lambda: r.core.commands.end_reason == "approach_only_done" or notes(r)[-1:] == ["person"], limit=6000)
+    assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
+    assert notes(r)[0] == "going" and r.loop._relook["goes_on"]  # noqa: SLF001
+    camera_at_the_stand(r)
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+
+
+def test_a_confirmation_without_it_stops_at_the_stand_as_before():
+    r = press_rig()
+    put(r)
+    pressed(r, goes_on=False)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    r.tick(200)
+    assert r.loop.recognition.observe is None or r.loop.recognition.observe["stage"] != "C"
+    assert len(r.loop.session.results) == 1 and notes(r) == []
+
+
+def test_not_read_the_person_is_called_and_one_press_goes_on():
+    """Nothing is where it was placed: looked for again and from other stands, then the person, the run still open. The
+    pallet put right and looked at once more: in it goes."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (None, "hull_too_close")  # noqa: SLF001 -- no room to move here
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "person", r.loop.relook_last
+    assert len(r.loop.session.results) == 1
+    camera_at_the_stand(r)
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack", reply
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in",), limit=4000)
+    answered_until(r, lambda: ended(r) and len(r.loop.session.results) >= 2)
+    assert r.loop.session.results[-1]["reason"] == "complete"
+
+
+def test_a_stop_while_it_looks_leaves_the_rest_to_the_person():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: notes(r)[-1:] == ["observing"], limit=2000)
+    camera_at_the_stand(r)
+    r.say("stop")
+    r.tick(300)
+    assert "gone_in" not in notes(r) and len(r.loop.session.results) == 1, notes(r)
+
+
+def test_the_operators_own_look_keeps_its_candidates():
+    r = press_rig()
+    put(r)
+    reply, _ = ask(r, "recognize", stage="B", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(80)
+    st = r.loop.real_status(r.now)["recognition"]
+    assert st["observe"]["status"] == "candidate" and len(st["candidates"]) == 1, st
+
+
+def called_for(r, off=1.0):
+    """At the stand with nothing to read and no room to move: the person is called."""
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r, off=off)
+    r.loop._relook_step = lambda rl: (None, "hull_too_close")  # noqa: SLF001
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") == "person", limit=4000)
+
+
+def test_a_look_of_the_persons_own_after_the_call_moves_nothing():
+    r = press_rig()
+    called_for(r)
+    camera_at_the_stand(r)
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(300)
+    assert r.loop.recognition.observe["status"] == "c_result"
+    assert notes(r)[-1] == "person" and len(r.loop.session.results) == 1, notes(r)
+
+
+def test_read_after_a_move_of_its_own_it_goes_in():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (-0.10, None)  # noqa: SLF001
+    run_until(r, lambda: "waiting" in notes(r) or notes(r)[-1:] == ["person"], limit=4000)
+    assert "waiting" in notes(r), r.loop.relook_last
+    x0 = float(r.loop.recognition.handoff["end_odom_rear"][0])
+    r.plan = Plan(approach_to=x0 - 0.10)
+    r.plan.approach = Path_(x0, x0 - 0.10, -1)
+    run_until(r, lambda: "moved" in notes(r) or notes(r)[-1:] == ["person"], limit=4000)
+    assert "moved" in notes(r), r.loop.relook_last
+    camera_at_the_stand(r)
+    run_until(r, lambda: notes(r)[-1] in ("gone_in", "person"), limit=4000)
+    assert notes(r)[-1] == "gone_in", r.loop.relook_last
+
+
+def test_a_stop_between_the_registration_and_the_submit_is_gone_on_from_with_one_press():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    run_until(r, lambda: r.loop.registration_stage(PID) == "C", limit=4000)
+    r.say("stop")
+    r.tick(20)
+    assert notes(r)[-1] == "person" and len(r.loop.session.results) == 1, notes(r)
+    reply, _ = ask(r, "rearm")
+    assert reply["t"] == "ack", reply
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack", reply
+    run_until(r, lambda: notes(r)[-1] in ("gone_in", "person"), limit=4000)
+    assert notes(r)[-1] == "gone_in", r.loop.relook_last
+
+
+def test_a_drop_put_elsewhere_while_it_looks_calls_the_person():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: notes(r)[-1:] == ["observing"], limit=2000)
+    at = r.loop.placement.drop["pose"]
+    reply, _ = ask(r, "place", item="drop", id=DROP, pose=[at[0], at[1] + 0.3, at[2]])
+    assert reply["t"] == "ack", reply
+    camera_at_the_stand(r)
+    r.tick(300)
+    assert notes(r)[-1] == "person" and r.loop.relook_last["why"] == "drop_changed", notes(r)
+    assert len(r.loop.session.results) == 1
+
+
+def test_without_a_camera_the_status_says_so_until_the_person_goes_without_it():
+    r = press_rig()
+    r.loop.recognition = None
+    put(r)
+    assert r.loop.real_status(r.now)["placement"]["camera_missing"] is True
+    put(r, camera=False)
+    assert r.loop.real_status(r.now)["placement"]["camera_missing"] is False
+
+
+def test_a_pallet_to_take_without_the_camera_is_that_after_a_restart(tmp_path):
+    from forklift_core.live import site_placements as sp
+
+    r = press_rig()
+    r.loop.placement._writer = sp.PlacementWriter(tmp_path, "m1")  # noqa: SLF001
+    put(r, camera=False)
+    r.loop.placement._writer.close()  # noqa: SLF001
+    saved, why = sp.read_placements(tmp_path, "m1")
+    assert why is None and saved["pallet"]["no_camera"] is True
+    r2 = press_rig()
+    r2.loop.placement._saved = saved  # noqa: SLF001
+    r2.loop.placement._kept.update(saved)  # noqa: SLF001
+    r2.loop.placement.restore(r2.loop)
+    r2.tick(60)
+    assert r2.loop.registration_stage(PID) == "A" and r2.loop.placement.pallet["no_camera"]
+
+
+def test_a_stand_broken_by_a_slow_tick_before_the_way_is_taken_calls_nobody():
+    """UBAI 1174081: 160 ms lost while the way was drawn ended the stand the placed pallet was registered from."""
+    r = press_rig()
+    put(r)
+    inside, said = r.core._b_adoption_refusal, []  # noqa: SLF001
+
+    def first_outside(plan, inputs):
+        if said:
+            return inside(plan, inputs)
+        said.append(True)
+        b = inputs["b"]
+        r.core.b_preview = {"hash": "way", "poses": [], "pallet_id": PID, "area": list(b["area"]), "b_key": b.get("key")}
+        r.loop._span_base["bad"] = True  # noqa: SLF001 -- the stand ends with nothing moved, and the next one begins
+        return "b_plan_changed"
+
+    r.core._b_adoption_refusal = first_outside  # noqa: SLF001
+    pressed(r)
+    was = r.loop.recognition.registration.register_serial
+    run_until(r, lambda: r.core.commands.end_reason == "approach_only_done" or notes(r)[-1:] == ["person"], limit=6000)
+    assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
+    assert r.loop.recognition.registration.register_serial == was  # nothing has moved: the same stand
+    camera_at_the_stand(r)
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+
+
+def stand_broken_while_the_way_is_drawn(r, moved_m=0.0):
+    """The stand's record ends after the submit and before the first frame of the way is written."""
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status in r.loop.MISSION_ACTIVE)
+    assert not moving_drives(r)
+    r.loop._span_base["bad"] = True  # noqa: SLF001
+    if moved_m:
+        fz = r.loop.recognition.registration.result.frozen
+        object.__setattr__(fz, "start_ref_odom", (fz.start_ref_odom[0] - moved_m, *fz.start_ref_odom[1:]))
+
+
+def test_a_stand_whose_record_broke_while_the_way_was_drawn_is_still_the_same_stand():
+    """UBAI 1174181: half a second lost while a slow computer planned ended the stand on record; the truck had not moved, and
+    the way's first frame ended the run (``rec_write:stop_changed``)."""
+    r = press_rig()
+    stand_broken_while_the_way_is_drawn(r)
+    run_until(r, lambda: ended(r), limit=6000)
+    assert r.core.commands.end_reason == "approach_only_done", r.core.commands.end_reason
+
+
+def test_a_truck_moved_while_the_way_was_drawn_does_not_take_it():
+    r = press_rig()
+    stand_broken_while_the_way_is_drawn(r, moved_m=0.03)
+    run_until(r, lambda: ended(r), limit=6000)
+    assert "rec_write:stop_changed" in str(r.core.commands.end_reason) and not moving_drives(r)
+
+
+def record_lapses(r):
+    """Half a second lost: the STATEs come late, the stand is not shown for a moment, and the wheels have not turned."""
+    r.loop.stand_since_ns = None
+    r.loop._span_base["bad"] = True  # noqa: SLF001
+
+
+def test_a_stand_not_shown_for_a_moment_does_not_end_the_step_the_loop_takes():
+    """UBAI 1174251, 1174252: ``rec_write:relook:handoff_gone`` before the step's first frame."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (0.15, None)  # noqa: SLF001
+    run_until(r, lambda: r.loop.recognition.handoff is not None)
+    x0 = float(r.loop.recognition.handoff["end_odom_rear"][0])
+    r.plan = Plan(approach_to=x0 + 0.15)
+    r.plan.approach = Path_(x0, x0 + 0.15, 1)
+    run_until(r, lambda: "submitted" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    record_lapses(r)
+    run_until(r, lambda: "moved" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert notes(r)[-1] != "person", r.loop.relook_last
+    assert r.core.hooks.rear()[0] == pytest.approx(x0 + 0.15, abs=0.03)
+
+
+def test_a_stand_not_shown_for_a_moment_does_not_end_the_way_in():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    run_until(r, lambda: "gone_in" in notes(r) or notes(r)[-1:] == ["person"], limit=4000)
+    before = len(moving_drives(r))
+    assert r.loop.frozen.kind == "C" and r.core.commands.status in r.loop.MISSION_ACTIVE
+    record_lapses(r)
+    run_until(r, lambda: len(moving_drives(r)) > before or len(r.loop.session.results) >= 2, limit=4000)
+    assert goes_in(r, 2) == "complete"
+
+
+def test_what_a_confirmation_would_bind_is_not_worked_out_again_while_the_truck_drives():
+    """UBAI 1174183: at every status, 5 ms of a 20 ms cycle, and the slow cycles let go of the board."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status == "running")
+    before, asked, inputs = r.loop.real_status(r.now)["b_confirm"], [], r.loop._b_inputs_for  # noqa: SLF001
+    r.loop._b_inputs_for = lambda *a: asked.append(a) or inputs(*a)  # noqa: SLF001
+    r.tick(40)
+    assert r.core.commands.status == "running"
+    assert r.loop.real_status(r.now)["b_confirm"] == before and asked == []
+    arrived_again(r, 1)
+    r.tick(5)
+    r.loop.real_status(r.now)
+    assert asked  # with nothing under way it is drawn from where things are now
+
+
+def test_an_approach_of_the_loops_own_that_ends_before_its_record_is_made_calls_the_person():
+    """Codex: taken, and ended while the record was still the one that asked for it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05, 3.0)
+    run_until(r, lambda: r.core.commands.status == "running", limit=8000)
+    r.loop._relook.update(state="gone_in", step="way")  # noqa: SLF001
+    r.loop.permit.latch(r.now, "layer_missing")
+    r.tick(200)
+    assert notes(r)[-1:] == ["person"] and r.loop.relook_last["why"] == "real:layer_missing", r.loop.relook_last
+
+
+def test_registered_again_from_where_it_stopped_the_pallets_seen_beside_it_stay():
+    """Codex: another registration of the same pallet by the loop itself forgot its neighbours, and with them the room kept to them."""
+    r = press_rig()
+    put(r)
+    rec = r.loop.recognition
+    seen = {"pallet_id": PID, "deck_depth_m": 0.3, "face_odom": (1.0, 0.0, 0.0), "deck_width_m": 0.4,
+            "correction": (0.0, 0.0, 0.0), "rows": ()}
+    rec.others = seen
+    assert r.loop.placement.register_from_here(r.loop) is not None and rec.others is seen
+    put(r)  # the person's own placement is another place
+    assert rec.others is None
+
+
+def test_the_way_of_a_pallet_the_camera_registered_goes_on_from_a_stop_too(monkeypatch):
+    """Codex: only a placed pallet's was registered again; one the camera had read ended at its confirmation."""
+    r = press_rig()
+    put(r)
+    reg = r.loop.recognition.registration
+    reg.extra.pop("from_map")  # as read by the camera from this stand
+    pressed(r)
+    inject(r, monkeypatch, "no_progress", phase="approach")
+    run_until(r, lambda: bool(r.loop.session.results), limit=8000)
+    run_until(r, lambda: len(r.loop.session.results) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
+    assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
