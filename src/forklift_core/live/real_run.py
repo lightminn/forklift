@@ -2419,7 +2419,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                            # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
                            cusp_monitor=RealCuspMonitor(
                                replan_phases=REAL_REPLAN_PHASES, window_phases=("approach",),
-                               window_open=lambda: box["loop"].core.approach_replan_open(),
+                               window_open=lambda: box["loop"].core.approach_waits_known(),
                                # docs/plans/2026-12-18-swing-creep.md: a stall on a halved leg gives the leg its creep
                                # back first (none with it off: the monitor asks nothing, Codex impl round 3 P1-1)
                                **swing_hooks(lambda: box["loop"].core,

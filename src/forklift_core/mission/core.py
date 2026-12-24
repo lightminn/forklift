@@ -11803,6 +11803,11 @@ class MissionCore:
         start = (float(end[0] - back * math.cos(end[2])), float(end[1] - back * math.sin(end[2])), float(end[2]))
         return PlanningPose(*start), PlanningPose(float(end[0]), float(end[1]), float(end[2]))
 
+    def approach_waits_known(self) -> bool:
+        """The approach's stand the loop itself asked for (a slow tick's hold, a map waited for) is no stall: always for
+        a B or a C, for an A while its stops are replanned."""
+        return self.mission_kind in ("B", "C") or self.approach_replan_open()
+
     def approach_replan_open(self) -> bool:
         """An approach stop the stop replan takes on: ``real_approach_stop_replan``, an A mission, and the truck still
         before the D5 lead -- the pocket check not built, no first-frame stand, no near capture taken or pending.
@@ -13014,6 +13019,10 @@ class MissionCore:
                                                "kwargs": kwargs_}, job="plan_transport",
                              targets_revision=targets_revision, kind="C")
         return None
+
+    def c_in_line(self, c: dict) -> dict:
+        """How the truck standing now would go in on ``c`` (``_c_straight_in``), asked before the mission is submitted."""
+        return self._c_straight_in(self.hooks.rear(), c)
 
     _c_straight_failed = None  # the mission whose straight way in could not be planned
     C_STRAIGHT_IN_LEAST_M = 0.02  # less than this before the approach's end is no straight to drive

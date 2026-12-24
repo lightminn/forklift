@@ -150,6 +150,19 @@ def test_the_replan_is_closed_for_b_and_c_and_once_d5_has_begun():
     assert not gate_at_the_cusp(lambda c: setattr(c.options, "real_approach_stop_replan", False))
 
 
+def test_the_approachs_known_waits_are_no_stall_for_b_and_c_either():
+    """UBAI 1174084: a B approach the loop itself held 1.6 s for slow ticks was called stuck the moment it went on."""
+    r = approach_cusp(CuspPath(0.0, -0.6, 2.0, -1))
+    run_until(r, lambda rec: r.core.ms.phase == "approach" and int(r.core.trackers["approach"].leg_index) == 1)
+    monitor = r.core.hooks.cusp_monitor()
+    for kind in ("A", "B", "C"):
+        r.core.mission_kind = kind
+        assert monitor._windowed("approach"), kind  # noqa: SLF001
+    r.core.mission_kind = "A"
+    r.core.pocket["first_frame_since"] = 1.0
+    assert not monitor._windowed("approach")  # noqa: SLF001 -- A in its D5 lead, as before
+
+
 def test_a_replanned_way_that_starts_backwards_is_shown_without_a_wait():
     # lead 2026-12-18: no new notice wait or confirmation (as transport / return); one line saying it starts in reverse
     r = approach_cusp(backs_up_first())

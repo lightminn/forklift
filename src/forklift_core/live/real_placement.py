@@ -611,7 +611,10 @@ class MapPlacement:
                 or (self._asked_map is not None and t - self._asked_map < self.ASK_MAP_S)):
             return
         self._asked_map = float(t)
-        self._register_from_map(loop, self._camera_pose(loop))  # where the camera last had it, if it did
+        self.register_from_here(loop)
+
+    def register_from_here(self, loop) -> dict | None:
+        return self._register_from_map(loop, self._camera_pose(loop))  # where the camera last had it, if it did
 
     def place_drop(self, loop, pose) -> None:
         """The drop put at ``pose`` (None: taken off). The pallet's registration, B / C included, stays: it carries the
