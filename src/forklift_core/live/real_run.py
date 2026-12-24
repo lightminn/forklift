@@ -339,17 +339,14 @@ def read_map(bundle, cfg) -> tuple:
         raise AssemblyRefused([f"map:{err}"]) from err
 
 
-def play_outline_envelope(comp, steering, stopping, *, envelope_m: float, footprints, max_speed_mps: float) -> tuple:
-    """(refusal, the permit's outline envelope) of the play compensation's entry at the assembly: a measured entry past
-    the outline margin is refused. One not measured (the order sheet's fallback for a day without the measurement, lead
-    2026-12-17) has the envelope widened by what its error may move the outline instead, so the permit checks where the
-    truck may really go (Codex 2026-12-17 P1)."""
-    from forklift_core.plant.real_play import play_outline_deviation_m, play_outline_refusal
+def play_outline_envelope(comp, steering, stopping, *, envelope_m: float, footprints, max_speed_mps: float) -> float:
+    """The permit's outline envelope with the play compensation's entry: widened where the entry's error may move the
+    outline by more, so the permit checks where the truck may really go (Codex 2026-12-17 P1) -- an entry measured or not
+    (a measured one was refused past it; at 0.20 m/s that was from 0.006 rad on, under what the truck repeats to)."""
+    from forklift_core.plant.real_play import play_outline_deviation_m
 
-    kw = dict(footprints=footprints, max_speed_mps=max_speed_mps)
-    if comp.measured:
-        return play_outline_refusal(comp, steering, stopping, envelope_m=envelope_m, **kw), float(envelope_m)
-    return None, max(float(envelope_m), play_outline_deviation_m(comp, steering, stopping, **kw))
+    return max(float(envelope_m), play_outline_deviation_m(comp, steering, stopping, footprints=footprints,
+                                                           max_speed_mps=max_speed_mps))
 
 
 # The planner first looks for a way this far inside the AUTO steering range, then at the whole of it
@@ -1486,7 +1483,7 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box, record_dir=No
         depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
         lower_stop = feed.lower_stop_reading_m(getattr(getattr(prep, "vehicle", None), "lift", None))
         mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None),
-                                      lower_stop_m=lower_stop)
+                                      lower_stop_m=lower_stop, taped=True)
         cfg_bytes = RECOGNITION_CONFIG.read_bytes()  # one read: hashed and parsed (round 3 P2-4)
         recognition = load_recognition_config(RECOGNITION_CONFIG, data=cfg_bytes)
         spec, spec_hash = spec_pair
@@ -1967,7 +1964,7 @@ def run_time_budget_s(prep, pallet=None, drop=None, *, lift_plan=...) -> float:
     from forklift_core.live.real_loop import DECLARED_SPEED_MPS
 
     d = prep.data
-    # the operating run's bypasses (d5_pocket without a depth source, slam, f1) cap every leg at the declared speed:
+    # a slam or f1 bypass caps every leg at the declared speed (``RealLoop._speed_cap``) and may be set at any time:
     # reckoned at the slower of the stage speed and that cap (Codex transport plan round 16 P2)
     speeds = {k: min(float(v), DECLARED_SPEED_MPS) for k, v in (d.get("speeds") or {}).items()}
     try:
@@ -2237,9 +2234,13 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
     return gate
 
 
+SCAN_AGE_ROOM_S = 0.25
+
+
 def layer_max_age_s(lc) -> float:
-    """The layer's map age limit: the configured one, never past the readiness's own (it would latch first)."""
-    return min(float(lc["permission"]["sensor_timeout_s"]), ra.SCAN_MAX_AGE_S)
+    """The layer's map age limit: the configured one and ``SCAN_AGE_ROOM_S`` more, an older map's stop being that much
+    longer; never past the readiness's own limit (it would latch first)."""
+    return min(round(float(lc["permission"]["sensor_timeout_s"]) + SCAN_AGE_ROOM_S, 9), ra.SCAN_MAX_AGE_S)
 
 
 def _layer_sensors(layer_cfg: dict) -> dict:
@@ -2359,7 +2360,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                  layer_worker=None, rate_rho: float | None = None) -> "RealRun":
     """The loop on the given sources (design 10.1), or ``AssemblyRefused``. ``layer_worker``: the layer's worker
     (default a ``ThreadWorker``; the fake-clock tests pass a synchronous one -- the only thing they replace)."""
-    from forklift_core.live.real_layer import RealLayer, ThreadWorker, real_layer_configs
+    from forklift_core.live.real_layer import V_SCAN_SHARE, V_SCAN_SHARE_PLAIN, RealLayer, ThreadWorker, real_layer_configs
     from forklift_core.planning import Pose2D
     from forklift_core.hostclock import mono_budget_s
     from forklift_core.live.real_teleop import DelayBound, EncoderSpeedParams, real_auto_refusal
@@ -2440,6 +2441,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
     if linked_play(kin) is not None:
         kappa = kin.play.curvature_max(kappa)  # the strong truck's at those commands (operating-link-play 2b)
+    v_scan = (V_SCAN_SHARE if linked_play(kin) is not None else V_SCAN_SHARE_PLAIN) * float(cfg.max_speed_mps)
     # the layer's grid over the S10-A field and a metre round it (the odometry frame is the map frame at the HIL start,
     # 10.5); the teleop bridge's +-hall_half_m square (800 x 800 cells) is far larger than the field it drives in
     x0, x1, y0, y1 = _odom_bounds(cfg)
@@ -2459,16 +2461,15 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     state_delay_s = RUN_STATE_DELAY_S if raw_of is None else mono_budget_s(RUN_STATE_DELAY_S)
     grid_cfg, perm_cfg = real_layer_configs(lc, error_table=table, budget_s=prep.budget_s,
                                             scan_period_s=scan_period_s, state_delay_s=state_delay_s,
-                                            v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
+                                            v_scan_mps=v_scan, kappa_max_inv_m=kappa,
                                             hall=hall)
     play_ = getattr(kin, "play", None)
     if linked_play(kin) is not None:
         # how much wider the stop arc's outline ends than the layer file's at the speed cap and the worst motor angle,
         # the side the wheels rest on not known: worked out again for every ask (``RealLayer.wheel_band``), warned only
         from forklift_core.control.drive_permission import DrivePermission
-        from forklift_core.live.real_layer import LINKED_RHO_BANDS_M, free_reach_m
+        from forklift_core.live.real_layer import free_reach_m
 
-        grid_cfg = replace(grid_cfg, rho_bands_m=LINKED_RHO_BANDS_M)
         load_, reach_ = prep.geometry.loaded_footprint, free_reach_m(grid_cfg)
         # a loaded truck whose own corner and stop do not fit in it holds ``unknown`` wherever it stands: said at the start
         short_ = reach_ < math.hypot(load_.front_m, load_.half_width_m) + perm_cfg.stopping.distance_m(
@@ -2485,14 +2486,12 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                                        if "play_compensation" in vehicle.steering_control else [])})
     elif play_ is not None:
         # the fixed play compensation (plan 2026-12-12-real-play-compensation D1, Codex plan review 6 P1): each side's
-        # error bound over the stop distance at the AUTO speed cap must keep the outline (fork tips and load
-        # included) within the permit's envelope, else no run; the entry itself was checked when the file was read
-        why_, envelope_ = play_outline_envelope(
+        # error bound over the stop distance at the AUTO speed cap moves the outline (fork tips and load
+        # included) no farther than the permit's envelope, widened to it; the entry itself was checked when read
+        envelope_ = play_outline_envelope(
             play_.comp, vehicle.steering, perm_cfg.stopping, envelope_m=float(perm_cfg.envelope_offset_m),
             footprints=[prep.geometry.unloaded_footprint, prep.geometry.loaded_footprint],
             max_speed_mps=float(cfg.max_speed_mps))
-        if why_ is not None:
-            raise AssemblyRefused([why_])
         perm_cfg = replace(perm_cfg, envelope_offset_m=envelope_)
         for w in prep.precondition_warnings:  # the entry not measured: the warning says what it widened
             if w["key"] == "steering_control.play_compensation" and isinstance(w.get("applied"), dict):
@@ -2519,7 +2518,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           loaded=prep.geometry.loaded_footprint, body=body,
                           placer=lambda a, b_: box["loop"].place_scan(a, b_), budget_s=prep.budget_s,
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
-                          scan_max_age_s=layer_max_age_s(lc), worker=worker,
+                          scan_max_age_s=layer_max_age_s(lc),
+                          late_maps=True, worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
         if inside_gate is not None:
             from forklift_core.live.inside_free_gate import CleanScanGate
@@ -2579,7 +2579,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         core = asm.assemble(
             cfg=cfg, loaded_map_id=prep.map_id, geometry=prep.geometry, pallet_geometry=None, kinematics=kin,
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,
-            speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
+            # (a map registered under a lower cap keeps it: its stages go at that, not refused)
+            speeds={k: min(float(v), float(cfg.max_speed_mps)) for k, v in prep.data["speeds"].items()}, mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
             extra_options=core_options(prep.settings, prep.rear_offset_m,
@@ -2619,7 +2620,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             return ra.SnapshotView(None if key is None else layer.installed_correction(), applied_c,
                                    None if newest is None else int(prep.start_ns + newest * 1e9),
                                    layer.installing(), None if key is None else key.correction_gen, applied_v,
-                                   wait_ if wait_ == "layer_overdue" else None)
+                                   carried=layer.carried(applied_c),
+                                   layer_wait=wait_ if wait_ == "layer_overdue" else None)
 
         def worker_ok(n):
             return bool(prep.jobs.alive) and worker.alive
@@ -2698,7 +2700,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                         # the transport's PairClock (hostclock, v3): the delay bound's anchors on its stamps' RAW twins
                         delay_bound=DelayBound(raw_of=raw_of),
                         rate_rho=RUN_RATE_RHO if rate_rho is None else float(rate_rho),
-                        state_delay_s=state_delay_s,
+                        state_delay_s=state_delay_s, v_scan_mps=v_scan,
                         pallet_size=(float(cfg.pallet_depth_m), float(cfg.pallet_width_m)), kappa_max_inv_m=kappa,
                         operator_start=asm.OperatorStart(prep.epoch), start_rear=tuple(cfg.start_rear),
                         rear_offset_m=prep.rear_offset_m, watches=prep.watches,

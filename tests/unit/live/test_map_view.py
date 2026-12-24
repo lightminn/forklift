@@ -11,7 +11,7 @@ import pytest
 
 from forklift_core.live.map_view import MapView
 from forklift_core.live.real_layer import ManualWorker, RealLayer, RealScan
-from forklift_core.perception.obstacle_grid import FREE
+from forklift_core.perception.obstacle_grid import FREE, compose
 from forklift_core.planning.grid_collision import OccupancyGrid
 
 from test_real_layer import B, BODY, PERIOD, ask, configs
@@ -157,16 +157,18 @@ def test_beams_opened_at_a_place_the_truck_was_not_at_are_dropped():
     assert after(1.0) != FREE
 
 
-@pytest.mark.parametrize("loaded", [False, True])
-def test_a_truck_starts_where_nothing_ahead_answers(loaded):
-    """The truck's own files: the clearing distance covers the stop of a loaded truck too (the 12-22 scans: at 1.5 m an
-    empty one started in 51 of 61 stands and a loaded one in none)."""
+REAL_B = 0.2  # config/real/obstacle_layer.yaml
+
+
+def on_the_trucks_files():
+    """The truck's own files, three scans in: nothing answers 60 deg either side of ahead, and the map is empty there."""
     import json
     from pathlib import Path
 
     import yaml
 
     from forklift_core.live import real_layer as rl
+    from forklift_core.live.real_run import layer_max_age_s
     from forklift_core.perception.obstacle_grid import AgeErrorTable
     from forklift_core.planning.geometry import Footprint
     from forklift_core.sensors import lidar_cfg as lc
@@ -178,27 +180,142 @@ def test_a_truck_starts_where_nothing_ahead_answers(loaded):
         chassis=yaml.safe_load((root / "sim/models/dls08_measured/parameters.yaml").read_text()))
     age = json.loads((root / files["odometry_age"]).read_text())
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
-    grid, perm = rl.real_layer_configs(files, error_table=table, budget_s=0.1, scan_period_s=0.1, state_delay_s=0.045,
+    grid, perm = rl.real_layer_configs(files, error_table=table, budget_s=REAL_B, scan_period_s=0.1, state_delay_s=0.045,
                                        v_scan_mps=0.225, kappa_max_inv_m=0.3616,
                                        hall=SimpleNamespace(x_min_m=-3.0, x_max_m=5.0, y_min_m=-3.5, y_max_m=3.5))
-    grid = replace(grid, rho_bands_m=rl.LINKED_RHO_BANDS_M)
     empty, body, load = Footprint(1.29, 0.17, 0.36), Footprint(0.94, 0.17, 0.36), Footprint(1.56, 0.17, 0.40)
     lay = RealLayer(grid, perm, sensors={"lidar": (cfg.no_return.mount_xy_yaw, True, {"measured": False})},
-                    unloaded=empty, loaded=load, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=0.1,
-                    overdue_end_s=1.0, scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
+                    unloaded=empty, loaded=load, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=REAL_B,
+                    overdue_end_s=1.0, scan_period_s=0.1, scan_max_age_s=layer_max_age_s(files),
+                    late_maps=True, worker=ManualWorker())
     lay.map_view = MapView(EMPTY, cfg.no_return, 12.0)
     clear = cfg.no_return.clear_m
     for k in range(3):
         s = replace(scan(1.0 + 0.1 * k, 60.0), no_return_limit_m=clear)
         lay.add_scan(s, s.last_s + 0.01)
-    way = np.array([[x, 0.0, 0.0] for x in np.arange(0.0, 1.01, 0.05)])
-    lay.refresh(1.32, (0.0, 0.0, 0.0), 1, current_pose=(0.0, 0.0, 0.0), path_ahead=way, loaded=loaded, direction=1)
+    return lay
+
+
+def go(lay, t, correction=(0.0, 0.0, 0.0), version=1, loaded=False):
+    """The truck at its odometry's origin, 1 m of way ahead; its pose in the map under ``correction``."""
+    way = np.array([compose(correction, (x, 0.0, 0.0)) for x in np.arange(0.0, 1.01, 0.05)])
+    pose = compose(correction, (0.0, 0.0, 0.0))
+    lay.refresh(t, correction, version, current_pose=pose, path_ahead=way, loaded=loaded, direction=1)
+    lay.track(pose, way, 1)
+    return pose
+
+
+def asked(lay, t, pose, loaded=False, cap=0.2):
+    return lay.limit(t, current_pose=pose, curvature_inv_m=0.0, direction=1, loaded=loaded, cap_mps=cap)
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_a_truck_starts_where_nothing_ahead_answers(loaded):
+    """The truck's own files: the clearing distance covers the stop of a loaded truck too (the 12-22 scans: at 1.5 m an
+    empty one started in 51 of 61 stands and a loaded one in none)."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32, loaded=loaded)
     lay.worker.step()
     lay.install_ready(1.33)
-    allowed, why = lay.permission.allowed_speed(
-        1.33, {"lidar": 1.2}, current_pose=(0.0, 0.0, 0.0), curvature_inv_m=0.0, direction=1,
-        footprint=load if loaded else empty, own_footprint=load if loaded else body, speed_cap_mps=0.2)
+    allowed, why = asked(lay, 1.33, pose, loaded)
     assert allowed >= 0.2, (allowed, why)
+
+
+def test_a_small_correction_goes_on_with_the_map_in_use_and_keeps_its_distance_to_what_was_seen():
+    """The lead 2026-12-24: each SLAM correction stood the truck until the map was drawn anew (139 s of an 836 s round,
+    four times as long a wait on the Jetson). The map in use answers instead, asked where the truck was in it."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    before = asked(lay, 1.34, pose, cap=5.0)
+    assert 0.2 < before[0] < 5.0  # what lies past the cleared ground holds it
+    shift = (0.08, -0.03, math.radians(1.0))
+    pose = go(lay, 1.34, shift, 2)
+    assert lay.carried() and not lay.installing() and lay.installing(ignore_correction=False)
+    assert lay.carried(shift) and not lay.carried((0.0, 0.0, 0.0))
+    got = asked(lay, 1.34, pose, cap=5.0)
+    assert got[1] == before[1] and got[0] == pytest.approx(before[0], abs=1e-6)
+    # asked in the old map at its new pose it would stand 8 cm further on there, where it is not
+    lay._as_installed = lambda p: p  # noqa: SLF001
+    assert abs(asked(lay, 1.34, pose, cap=5.0)[0] - before[0]) > 0.01
+
+
+def test_no_map_is_gone_on_with_past_the_place_its_beams_were_opened_at():
+    """Codex 2026-12-24 P1-2: two small corrections, the second within the limit of the map in use but not of the place
+    the registered map was asked at: those beams clear nothing any more."""
+    lay = on_the_trucks_files()
+    go(lay, 1.32, (0.06, 0.0, 0.0))
+    lay.worker.step()
+    lay.install_ready(1.33)
+    pose = go(lay, 1.34, (0.12, 0.0, 0.0), 2)
+    assert not lay.carried() and asked(lay, 1.34, pose) == (0.0, "snapshot_installing")
+
+
+def test_an_older_map_costs_its_age_in_distance_not_a_stand():
+    """The lead 2026-12-24: with a map five times as slow the truck stood 109 s of 405 for maps past their 0.20 s. What
+    came since the newest scan's first beam is unseen: 0.30 s of it is in the stop already, each 0.1 s more is that much
+    longer a stop, up to the limit; a map that comes late is driven on from at once."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    newest, stop = lay.installed_newest_s(), lay.permission.config.stopping
+    assert lay.scan_age_in_stop_s == pytest.approx(0.30) and lay.scan_max_age_s == pytest.approx(0.60)
+    young = asked(lay, newest + 0.30, pose, cap=5.0)[0]
+    for age in (0.40, 0.50, 0.59):
+        old = asked(lay, newest + age, pose, cap=5.0)[0]
+        longer = replace(stop, latency_s=stop.latency_s + age - 0.30)
+        assert 0.2 < old < young and longer.distance_m(old) == pytest.approx(stop.distance_m(young), abs=1e-6)
+    assert lay.permission.config.stopping is stop
+    assert asked(lay, newest + 0.61, pose) == (0.0, "scan_stale")
+    assert lay.watchdog(newest + 0.61) == "layer_overdue"
+
+
+def test_the_stop_keeps_the_age_the_maps_have_lately_reached():
+    """Codex 2026-12-24 P1: what comes in after the map in use is in no longer stop asked in that map. The next map is as
+    late as the last ones were, so the stop holds the largest age of the last 2 s, on a young map too."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    newest = lay.installed_newest_s()
+    old = asked(lay, newest + 0.50, pose, cap=5.0)[0]
+    s = replace(scan(1.4, 60.0), no_return_limit_m=2.0)
+    lay.add_scan(s, s.last_s + 0.01)
+    go(lay, newest + 0.51)
+    lay.worker.step()
+    lay.install_ready(newest + 0.52)
+    fresh = lay.installed_newest_s()
+    assert fresh > newest and fresh + 0.33 < newest + 0.55  # a young map now
+    assert asked(lay, newest + 0.52, pose, cap=5.0)[0] == pytest.approx(old, abs=0.02)
+    lay.AGE_HELD_S = 0.0
+    assert asked(lay, newest + 0.52, pose, cap=5.0)[0] > old + 0.05
+
+
+def test_a_map_past_its_deadline_is_driven_on_from():
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()  # the map of the scan of 1.20-1.30 s, handed over 0.28 s after its last beam
+    lay.install_ready(1.58)
+    assert lay.watchdog(1.58) is None
+    assert asked(lay, 1.58, pose)[0] > 0.0
+
+
+def test_the_ways_end_is_no_farther_off_for_an_older_map():
+    """What an older map does not show is what stands in the way: the way's own end does not move meanwhile."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    newest, perm = lay.installed_newest_s(), lay.permission
+    path = perm.path_check
+    path.reached_end, path.blocked, path.first_unknown_m = True, None, None
+    path.verified_m = perm._driven_since_m + 0.05
+    kw = dict(current_pose=pose, curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=0.2, path_end_slack_m=0.02,
+              against_path_arc_only=False)
+    young, old = (lay.limit(newest + a, **kw)[0] for a in (0.30, 0.55))
+    assert 0.0 < young == pytest.approx(old)
 
 
 def test_the_closed_warning_leaves_out_what_the_map_opened():
