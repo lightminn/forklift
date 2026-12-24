@@ -1967,7 +1967,7 @@ def run_time_budget_s(prep, pallet=None, drop=None, *, lift_plan=...) -> float:
     from forklift_core.live.real_loop import DECLARED_SPEED_MPS
 
     d = prep.data
-    # the operating run's bypasses (d5_pocket without a depth source, slam, f1) cap every leg at the declared speed:
+    # a slam or f1 bypass caps every leg at the declared speed (``RealLoop._speed_cap``) and may be set at any time:
     # reckoned at the slower of the stage speed and that cap (Codex transport plan round 16 P2)
     speeds = {k: min(float(v), DECLARED_SPEED_MPS) for k, v in (d.get("speeds") or {}).items()}
     try:

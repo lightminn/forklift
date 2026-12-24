@@ -566,7 +566,7 @@ class Rig:
             imu_unqualified=(lambda n: True) if imu_unqualified else None)  # U3a: as the operating assembly gives it
         self.loop = RealLoop(core=core, session=RealSession(core, self.link), permit=self.permit, port=self.port,
                              host=self.host, link=self.link, channels=self.channels, transport=self.transport,
-                             params=params, odometry=self.odo, kinematics=KIN, max_speed_mps=0.15,
+                             params=params, odometry=self.odo, kinematics=KIN, max_speed_mps=0.20,
                              start_ns=10_000 * MS,
                              slam_source=FakeSlam(self) if reloc else SimpleNamespace(replies=lambda n: []),
                              evidence=evidence, base_scenario=core.options.scenario, wait_pose=None,
