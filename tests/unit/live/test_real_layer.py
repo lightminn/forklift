@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import yaml
 
+from forklift_core.live.inside_free_gate import BareForksGate
 from forklift_core.live.real_layer import FIRST_MAP_MAX_S, LayerKey, ManualWorker, RealLayer, RealScan, real_layer_configs
 from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable
 from forklift_core.planning.geometry import Footprint
@@ -17,6 +18,7 @@ from test_teleop_bridge_cycle import MS  # noqa: F401 -- the shared test convent
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[3]
 LAYER = yaml.safe_load((ROOT / "config/real/obstacle_layer_real.yaml").read_text())
+OFF = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": False}}
 TABLE = AgeErrorTable((0.1, 0.2, 0.3, 1.0, 3.0), (0.024, 0.030, 0.039, 0.091, 0.141),
                       (0.014, 0.022, 0.026, 0.039, 0.059))
 HALL = SimpleNamespace(x_min_m=-2.0, x_max_m=6.0, y_min_m=-3.0, y_max_m=3.0)
@@ -64,11 +66,11 @@ def test_the_configs_take_b_and_the_scan_timing_error():
     assert math.isclose(grid.error.yaw_rad[0], TABLE.yaw_rad[0] + 0.225 * 0.5 * dt)
 
 
-def test_the_inside_rule_is_off_in_the_real_file_and_read_strictly():
-    # HIL 2026-12-06 hold:unknown (Codex boundary rounds 1-4): the real layer file keeps the grid's observed-inside
-    # rule off until the hardware day's real-scan check; the key takes a real boolean only (a quoted "false" would read
-    # True through bool()) and the grid's positional fields keep their order
-    assert LAYER["grid"]["inside_free_observed"] is False
+def test_the_inside_rule_is_bare_forks_in_the_real_file_and_read_strictly():
+    # the real layer file frees the inside for clean bare-fork scans only (2026-12-24), never run-wide; the key takes a
+    # real boolean, the 4b mapping or that one word (a quoted "false" would read True through bool()) and the grid's
+    # positional fields keep their order
+    assert LAYER["grid"]["inside_free_observed"] == "bare_forks"
     assert configs()[0].inside_free_observed is False
     args = dict(error_table=TABLE, budget_s=B, scan_period_s=PERIOD, state_delay_s=0.03, v_scan_mps=0.225,
                 kappa_max_inv_m=0.5, hall=HALL)
@@ -776,7 +778,7 @@ def test_the_layer_file_names_the_checked_ranges_per_cargo_state():
     g = inside_free_gate_from(lay, counts_per_m=16384.0, lidar_sha256="aa")
     assert g is not None and set(g.approvals) == {"loaded"} and g.approvals["loaded"].lift_m == (0.19, 0.21)
     assert g.speed_bound_mps == 0.02 and g.reading_error_m == 0.001
-    assert inside_free_gate_from(LAYER, counts_per_m=16384.0, lidar_sha256="aa") is None  # plain false: no gate
+    assert inside_free_gate_from(OFF, counts_per_m=16384.0, lidar_sha256="aa") is None  # plain false: no gate
     unmeasured = {**APPROVED, "lift_speed_bound_mps": None}
     g = inside_free_gate_from({**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": unmeasured}},
                               counts_per_m=16384.0, lidar_sha256="aa")
@@ -815,6 +817,31 @@ def test_each_placed_scan_takes_the_gates_verdict_and_records_it():
     assert lay.take_inside_free_events() == []
 
 
+def test_a_bare_fork_scan_with_a_return_from_inside_the_outline_frees_nothing():
+    """2026-12-24: with ``bare_forks`` the scan itself must be clean -- a return inside the truck's outline, or one too
+    close to read, leaves that scan as before; one just outside it, a beam marked invalid and the 4b gate do not."""
+    def verdict(change, clean_only=True):
+        lay = layer()
+        lay.inside_free_gate, lay.inside_free_clean_only = (lambda *a: "on"), clean_only
+        s = wall(1.0)
+        change(s)
+        lay.add_scan(s, 1.0)
+        lay.place_pending(1.3)
+        (row,) = lay.take_inside_free_events()
+        return row["verdict"]
+
+    def beam(r, valid=True):
+        def change(s):
+            s.ranges_m[360], s.valid[360] = r, valid  # straight ahead; the outline's front is 0.30 m
+        return change
+    assert verdict(lambda s: None) == "on"
+    assert verdict(beam(0.25)) == "off:returns"
+    assert verdict(beam(-np.inf)) == "off:returns"
+    assert verdict(beam(0.35)) == "on"
+    assert verdict(beam(0.25, valid=False)) == "on"
+    assert verdict(beam(0.25), clean_only=False) == "on"
+
+
 def test_the_operating_client_refuses_a_plain_true_and_builds_the_gate_from_the_mapping():
     """PR-c1 C5: a plain ``true`` is the synthetic HIL's form only -- the operating client refuses it; the 4b mapping
     builds the gate (counts per metre only from a measured ``turns_per_m``)."""
@@ -825,7 +852,10 @@ def test_the_operating_client_refuses_a_plain_true_and_builds_the_gate_from_the_
     with pytest.raises(AssemblyRefused, match="inside_free_observed_true_operating"):
         inside_free_for_run(on, Client.REAL, counts_per_m=None, lidar_sha256="aa")
     assert inside_free_for_run(on, Client.HIL, counts_per_m=None, lidar_sha256="aa") is None
-    assert inside_free_for_run(LAYER, Client.REAL, counts_per_m=None, lidar_sha256="aa") is None
+    assert inside_free_for_run(OFF, Client.REAL, counts_per_m=None, lidar_sha256="aa") is None
+    bare = inside_free_for_run(LAYER, Client.REAL, counts_per_m=None, lidar_sha256="aa")
+    assert isinstance(bare, BareForksGate)  # the file as it is: no approval, no count needed
+    assert bare.transition_margin_s > 0.0 and set(bare.start_issues(None)) == {"loaded", "unloaded"}
     m = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": APPROVED}}
     g = inside_free_for_run(m, Client.REAL, counts_per_m=16384.0, lidar_sha256="aa")
     assert g is not None and g.counts_per_m == 16384.0 and g.lidar_sha256 == "aa"

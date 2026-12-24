@@ -28,10 +28,11 @@ grid:
   close_gap_m: 0.25
   free_min_width_m: 0.5
   # a cell wholly inside the body at a scan's pose FREE on the beams alone, never over OCCUPIED (else a check after
-  # the truck moved a few cm finds the band its old outline withheld unknown and holds -- HIL 2026-12-06). Off for the
-  # operating run until real scans at the real mount and lift show the self mask and height limit remove every beam
-  # that only seems to pass a mast/fork/load part (plan 2026-12-03 4, pre-activation check); the HIL run turns it on.
-  inside_free_observed: false
+  # the truck moved a few cm finds the band its old outline withheld unknown and holds -- HIL 2026-12-06). bare_forks
+  # (lead 2026-12-24, docs/plans/2026-12-24-bare-forks-free.md): only for a scan of an unloaded travel leg with the lift
+  # undriven and no return from inside the outline; loaded legs stay as they were. The 4b mapping (tools/hwday/
+  # inside_free_4b.py, a lift with a height reading) or false take its place; a plain true is the synthetic HIL's.
+  inside_free_observed: bare_forks
   planning_memory: false    # no planner on the bridge
 permission:
   latency_s: 0.30           # memo 4: conservative until the S5 stop is measured (sim 0.15)

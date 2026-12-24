@@ -27,7 +27,7 @@ from forklift_core.live import recovery_record as rec  # noqa: E402
 
 def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tmp_path):
     """PR-c1 C5 (Cx2-P2-2): ``--layer-file-inside-free`` keeps the synthetic HIL run on the layer file's value -- the
-    assembled grid frees nothing inside the body (the file has no 4b mapping, so no per-scan gate either) -- and one
+    assembled grid frees nothing inside the body by itself, the file's ``bare_forks`` gate judges each scan -- and one
     full transport runs on it and is recorded (plan: "runs one full transport and records it").
 
     #23 (docs/plans/2026-12-07-real-return-progress.md): ws1 jobs 25551/25688/25691/25693 delivered the pallet and
@@ -60,7 +60,7 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     rt_evidence.run_end("transport_layer_file", last_end(rows), rows, out)
     assert not forced, "the run did not end by itself within its own deadline and closing"
     cfg = events(rows, "inside_free_config")
-    assert cfg == [{"t": "inside_free_config", "grid": False, "per_scan_gate": False, "keep_file": True}], cfg
+    assert cfg == [{"t": "inside_free_config", "grid": False, "per_scan_gate": True, "keep_file": True}], cfg
     story = f"{transport_story(rows)}; runner exit {code}"
     print(f"-- the transport on the layer file's value: {story}")
     assert {"lifted", "settled", "withdrawn"} <= set(answered), (answered, story)  # delivered and withdrawn

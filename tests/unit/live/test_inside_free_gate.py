@@ -5,6 +5,7 @@ each sample's acquisition interval [rx - delay bound - age, rx], widened by the 
 axis speed bound; the approval bound to the calibration, boot, count origin, epoch and LiDAR settings it was checked
 under. Anything missing -> off (the existing obstacle handling)."""
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from forklift_core.live.inside_free_gate import (
     COUNT_TENTATIVE,
     COUNT_VALID,
     Approval,
+    BareForksGate,
     InsideFreeGate,
     LiftSample,
 )
@@ -271,3 +273,34 @@ def test_the_height_counts_per_m_carry_count_sign():
     assert lift_from_mapping(sec).height_counts_per_m() == pytest.approx(40.0 * 4096)
     sec["count_sign"]["value"] = -1
     assert lift_from_mapping(sec).height_counts_per_m() == pytest.approx(-40.0 * 4096)
+
+
+def bare(phase="approach", loaded=False, job=False, driven=(), until=30):
+    """Bare forks: STATEs each 10 ms from 0 to ``until`` x 10 ms, the lift driven at the ticks ``driven``."""
+    g = BareForksGate()
+    g.confirm(10.0)
+    g.note_segment(-5.0, phase, loaded, job)
+    for i in range(until):
+        g.note_sample(dataclasses.replace(sample(i * 0.01, 0.0, status=0), lift_duty_e4=-3000 if i in driven else 0))
+    return g
+
+
+def test_bare_forks_free_without_any_height_reading():
+    """2026-12-24: the truck's lift has no count at all (status 0) -- an unloaded travel leg with the lift undriven frees."""
+    for phase in ("observe", "approach", "return_home"):
+        assert bare(phase).verdict(0.10, 0.20) == "on", phase
+
+
+def test_bare_forks_stay_off_when_loaded_in_a_pocket_or_with_the_lift_driven():
+    assert bare("transport", loaded=True).verdict(0.10, 0.20) == "off:segment"
+    assert bare("insert").verdict(0.10, 0.20) == "off:segment"
+    assert bare(job=True).verdict(0.10, 0.20) == "off:segment"
+    assert bare(driven=(15,)).verdict(0.10, 0.20) == "off:lift"
+    assert bare(until=15).verdict(0.10, 0.20) == "off:samples"  # nothing heard yet past the scan's end
+    g = bare(driven=(5,), until=120)
+    assert g.verdict(0.40, 0.50) == "off:lift"  # 0.35 s after it was driven
+    assert g.verdict(0.80, 0.90) == "on"
+
+
+def test_bare_forks_are_no_row_4b_approval():
+    assert BareForksGate().start_issues(None) == {"loaded": "no_approval", "unloaded": "no_approval"}
