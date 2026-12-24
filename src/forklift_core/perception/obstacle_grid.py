@@ -490,6 +490,9 @@ class ObstacleGrid:
         self.config = config
         self.scans: deque[ObstacleScan] = deque()
         self.version = 0
+        # (instant, correction, stamp) -> what that instant's beams clear: set to a dict by a caller that takes several
+        # snapshots of the same scans (the hits left out or kept change no clearing), so each is worked out once
+        self.clears: dict | None = None
 
     def add_scan(self, scan: ObstacleScan) -> None:
         if self.scans and scan.stamp_s < self.scans[-1].stamp_s:
@@ -569,7 +572,7 @@ class ObstacleGrid:
             group = groups[stamp]
             clearing = [g for g in group if g[0].may_clear]
             if clearing:
-                self._clear_group(clearing, state, free_stamp)
+                self._clear_group(clearing, state, free_stamp, (float(now_s), tuple(float(v) for v in map_from_odom), stamp))
             for scan, age, geo in group:
                 marks = self._marks(scan, age, geo, suppress)
                 if marks is not None:
@@ -709,10 +712,21 @@ class ObstacleGrid:
             return bool(self.config.inside_free_observed)
         return all(f is True for f in flags)
 
-    def _clear_group(self, group, state, free_stamp):
-        """FREE where the beams of same-instant scans passed, shrunk once by their error radius."""
+    def _clear_group(self, group, state, free_stamp, key=None):
+        """FREE where the beams of same-instant scans passed, shrunk once by their error radius. ``key``: ``clears``'s."""
         if CLEAR_KERNEL and all(b > a for a, b in zip(self.config.rho_bands_m, self.config.rho_bands_m[1:])):
-            return self._clear_group_cells(group, state, free_stamp)
+            steps = None if self.clears is None else self.clears.get(key)
+            if steps is None:
+                steps = self._clear_group_cells(group)
+                if self.clears is not None:
+                    self.clears[key] = steps
+            for inside, i, j in steps:
+                if inside:
+                    ok = state[i, j] != OCCUPIED
+                    i, j = i[ok], j[ok]
+                state[i, j] = FREE
+                free_stamp[i, j] = group[0][0].stamp_s
+            return
         cfg = self.config
         nx, ny = cfg.shape
         res = cfg.resolution_m
@@ -766,9 +780,10 @@ class ObstacleGrid:
                 state[seen] = FREE
                 free_stamp[seen] = scan.stamp_s
 
-    def _clear_group_cells(self, group, state, free_stamp):
+    def _clear_group_cells(self, group) -> list:
         """_clear_group judged at the beams' cells (plan 5.26): the same raw, the same body rectangles, each beam
-        cell's band from its own rho, and for each acting band the erosion's test at that band's cells only."""
+        cell's band from its own rho, and for each acting band the erosion's test at that band's cells only. The cells it
+        frees, in order: ``(inside, i, j)``; those inside the truck (``inside``) only where nothing is OCCUPIED."""
         cfg = self.config
         nx, ny = cfg.shape
         res = cfg.resolution_m
@@ -781,8 +796,9 @@ class ObstacleGrid:
             bound = cfg.sensor_bound_at(np.where(finite, ranges, 0.0))
             clear_to = np.where(finite & (ranges <= cfg.max_mark_m), clear_to - bound - res, clear_to)
             raw |= self._ray_mask(laser, cos_a, sin_a, np.maximum(clear_to, 0.0))
+        steps: list = []
         if not raw.any():
-            return
+            return steps
         scan, age, geo = group[0]
         rear_map = geo[0]
         inside_free_ = self._inside_free(group)
@@ -825,16 +841,14 @@ class ObstacleGrid:
                         ok_in = _cells_eroded(raw[a:int(ii.max()) + pad + 1, b:int(jj.max()) + pad + 1], ii - a, jj - b, disk, {})
                     else:
                         ok_in = _cells_eroded(raw, ii, jj, disk, raw_cache)
-                    ok_in &= state[ii, jj] != OCCUPIED
-                    state[ii[ok_in], jj[ok_in]] = FREE
-                    free_stamp[ii[ok_in], jj[ok_in]] = scan.stamp_s
+                    steps.append((True, ii[ok_in], jj[ok_in]))
             sel = in_band & keep
             if not sel.any():
                 continue
             bi, bj = ci[sel], cj[sel]
             ok = _cells_eroded(support, bi, bj, _offsets_cached(max(r_band / res, 0.0)), cache)
-            state[bi[ok], bj[ok]] = FREE
-            free_stamp[bi[ok], bj[ok]] = scan.stamp_s
+            steps.append((False, bi[ok], bj[ok]))
+        return steps
 
     def _body_cells(self, rear, fp) -> tuple[int, int, int, int]:
         """i0, i1, j0, j1: the cells the circle around the body's rectangle, grown by a half diagonal, can reach."""
@@ -917,9 +931,11 @@ class ObstacleGrid:
         levels = np.ceil(radii / (res / 4)) * (res / 4)
         for level in np.unique(levels):
             sel = levels == level
-            offsets = _reach_offsets(level / res)
-            ti = (ci[sel][:, None] + offsets[None, :, 0]).ravel()
-            tj = (cj[sel][:, None] + offsets[None, :, 1]).ravel()
+            offsets = _offsets_cached(level / res)
+            at = np.unique(ci[sel] * (1 << 32) + cj[sel])  # near returns share a cell: its disk is drawn once
+            cj_ = (at + (1 << 31)) % (1 << 32) - (1 << 31)
+            ti = (((at - cj_) >> 32)[:, None] + offsets[None, :, 0]).ravel()
+            tj = (cj_[:, None] + offsets[None, :, 1]).ravel()
             inside = (ti >= 0) & (ti < nx) & (tj >= 0) & (tj < ny)
             state[ti[inside], tj[inside]] = OCCUPIED
 

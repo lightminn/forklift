@@ -536,3 +536,11 @@ def test_a_fix_matched_on_the_way_says_so():
           "ambiguous": False}
     assert "moving" not in _fix(ok) and _fix({**ok, "moving": True})["moving"] is True
     assert "moving" not in _fix({**ok, "moving": "yes"})
+
+
+def test_the_platforms_the_client_goes_round_are_shown_and_a_malformed_one_is_left_out():
+    a, s, send = setup()
+    localized(send, platforms=[[1.0, 2.0, 0.0, 0.4, 0.6, 0.12], [1.0, None, 0.0, 0.4, 0.6, 0.12], "x"])
+    assert s.view(a)["localize"]["platforms"] == [[1.0, 2.0, 0.0, 0.4, 0.6, 0.12]]
+    localized(send)
+    assert s.view(a)["localize"]["platforms"] == []
