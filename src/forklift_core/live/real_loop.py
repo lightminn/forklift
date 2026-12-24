@@ -42,13 +42,13 @@ from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.localization.slam_pose import SlamPoseTracker, compose, invert
 from forklift_core.localization.start_reloc import base_from_rear, rear_from_base
 from forklift_core.mcu_link.build_policy import Client
-from forklift_core.mcu_link.messages import FaultFlag, Mode
+from forklift_core.mcu_link.messages import FW_STOP_FAULTS, FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
 from forklift_core.plant.steer_push import SteerPush, slew_start
-from forklift_core.safety.arbiter import DEFERRED, Feedback
+from forklift_core.safety.arbiter import DEFERRED, Feedback, OperatorWait
 from forklift_core.safety.truth_access import SafetySpeed
 
 TICK_S = 1 / 50
@@ -58,7 +58,8 @@ DRIVE_LIFE_S = 0.10  # a decision's absolute life from its tick (the MCU's cap i
 D5_STILL_M = 0.01
 D5_STILL_RAD = math.radians(0.5)
 SLOW_TICK_S = 0.030  # the tick's own elapsed time before its first write: over this, a wait (design 3)
-LATE_TICK_S = 0.060  # over this (or the start interval), the emergency branch
+LATE_TICK_S = 0.060  # over this (or the start interval) once: the driving truck stands and goes on; else the emergency branch
+LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
 SLOW_STARTS = 3  # this many start intervals over SLOW_TICK_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md)
 MAX_STATES_PER_TICK = 64
 EVIDENCE_READ_MAX_S = 0.005  # the first byte's evidence read must take no longer (its ages are judged at its start)
@@ -72,6 +73,9 @@ HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
+LET_GO = ("tick_late", "measurement_stale", "evidence_slow")  # the send's own lateness: the board's command runs out behind it
+KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing")  # did not pass in time: the mission is kept for a person
+REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
 LOOP_SLOW = "wait:loop_slow"  # the truck stands for the program's slow ticks (docs/plans/2026-12-17-short-stall-hold.md)
 OPERATOR_LOST = "wait:operator_lost"  # the lost operator is waited for, armed and standing (plan 2026-12-17)
 # after the operator's wait, no raise back here: the stage's own ramp takes the forks to their height, or (insert) the
@@ -571,9 +575,12 @@ class RealLoop:
         self._s10_stopping = False
         self.last_start_ns: int | None = None
         self.slow_starts = 0
+        self._sent_late = False  # the last tick was too late to move (``_own_late``)
         self._slow_times: collections.deque = collections.deque()  # when the starts were slow in a row, the window's
         self._late_lift: tuple | None = None  # (since when the obstacle map is late, the lift measured then)
         self._slow_hold: dict | None = None  # the hold open on the newest of them: its ``slow_hold`` row
+        self._lift_seen, self._lift_was = None, None  # the measured lift at this tick's and the last tick's start
+        self._let_go: dict | None = None  # the board let go and the mission stands for the new ARM
         self.serial = 0
         self.steering_command = None
         self.records: list = []
@@ -866,7 +873,12 @@ class RealLoop:
 
     # --- 5c-1: the real console requests, the bypass, real_status (design 5) --------------------------------------
     def _ready(self, now_ns: int, stage: str, observed_ns: int | None = None):
-        why = ra.auto_ready_refusal(now_ns, stage, self.evidence, bypass=self._tick_bypass,
+        ev, tick_ns = self.evidence, getattr(self, "_tick_ns", None)
+        if stage == "drive" and tick_ns is not None and self._own_late(int(tick_ns), int(now_ns)):
+            # the STATE this tick began on is old by the tick's own time alone: nothing moves on it, the zero may go out
+            ev = dataclasses.replace(ev, link_reason=lambda n: self.evidence.link_reason(tick_ns),
+                                     measurement=lambda n: self.evidence.measurement(tick_ns))
+        why = ra.auto_ready_refusal(now_ns, stage, ev, bypass=self._tick_bypass,
                                     slam_wait=self._stale_wait_eligible if stage == "drive" else None)
         if why is None and stage == "drive" and self._stale_read and self._stale_wait_eligible():
             # the tracker's received stamp aged past the limit before the readiness's first-beam evidence did: this
@@ -881,7 +893,7 @@ class RealLoop:
             self._stale_wait_note(int(now_ns if observed_ns is None else observed_ns))
             if self._lift_needs_no_pose(now_ns):
                 # the rest of the readiness as with a fresh answer: anything else that waits or latches still does
-                fresh = dataclasses.replace(self.evidence, slam=lambda n: dataclasses.replace(
+                fresh = dataclasses.replace(ev, slam=lambda n: dataclasses.replace(
                     self.evidence.slam(n), pose_reply_ns=n))
                 why = ra.auto_ready_refusal(now_ns, stage, fresh, bypass=self._tick_bypass)
         if stage == "drive" and not ra.latches(why):
@@ -1174,8 +1186,13 @@ class RealLoop:
     def _record_kwargs(self, frame) -> dict:
         """§2 item 9: a DRIVE (never an ARM) of the mission whose record this claim made durable carries it -- the
         autonomy exception of the guard (insert, lift, S10's stop). The mission is the one the frame was booked for
-        (S10's stop is booked before the end clears the id); an unbooked frame (the host's zero) carries nothing."""
+        (S10's stop is booked before the end clears the id); an unbooked frame (the host's zero) carries nothing. The new
+        ARM after the board let go, and its zero, go on with that same mission: they carry it too."""
         ir = self._insert_record
+        if ir is not None and ir["state"] == "durable" and self.permit.rearming and self.core.commands.status == "running" \
+                and ir["mission_id"] == self.core.commands.mission_id \
+                and (frame.kind == "ARM" or frame.kind == "DRIVE" and self._booked_kind(frame) is None):
+            return {"recovery_id": ir["recovery_id"], "mission_id": ir["mission_id"]}
         if frame.kind != "DRIVE" or ir is None or ir["state"] != "durable" \
                 or self._frame_mission.get(int(frame.seq) & 0xFFFF) != ir["mission_id"]:
             return {}
@@ -2474,7 +2491,8 @@ class RealLoop:
         self._rec_checked = False
         fz, rec_ = self.frozen, self.recognition
         mid = self.core.commands.mission_id
-        if fz is None or fz.kind not in ("B", "C") or rec_ is None or frame.kind not in ("ARM", "DRIVE"):
+        if fz is None or fz.kind not in ("B", "C") or rec_ is None or frame.kind not in ("ARM", "DRIVE") \
+                or frame.kind == "ARM" and self.permit.rearming:  # its first move was proven long since
             return None
         booked = None
         if frame.kind == "DRIVE":
@@ -4915,9 +4933,12 @@ class RealLoop:
         return None if s is None else float(s.steering_rad)
 
     # --- 6a (docs/design/2026-11-20-real-hil-6a.md 2): position-holding frames and the axis watch -------------------
-    def _hold_sample(self):
+    def _hold_age_s(self) -> float:
+        return LATE_HOLD_S if self._may_stand(ra.READY, ra.DRIVING) else HOLD_SAMPLE_MAX_AGE_S
+
+    def _hold_sample(self, max_age_s: float = HOLD_SAMPLE_MAX_AGE_S):
         """``((steering, lift, acquisition_ns), None)`` from this tick's newest STATE when its acquisition age -- the
-        clock now minus its receipt plus its own delay bound -- is at most HOLD_SAMPLE_MAX_AGE_S; else ``(None, why)``:
+        clock now minus its receipt plus its own delay bound -- is at most ``max_age_s``; else ``(None, why)``:
         ``no_state`` (none received this tick), ``no_delay_bound``, ``state_old`` or ``no_measurement``. A rig without
         the delay evidence (``delay_bound`` None) counts the receipt age alone; the HIL and real assemblies always pass
         one (6a-2)."""
@@ -4932,7 +4953,7 @@ class RealLoop:
             if b is None:
                 return None, "no_delay_bound"
         acq = int(smp.host_ns) - int(round(float(b) * 1e9))
-        if int(self.clock()) - acq > int(HOLD_SAMPLE_MAX_AGE_S * 1e9):
+        if int(self.clock()) - acq > int(max_age_s * 1e9):
             return None, "state_old"
         if not math.isfinite(lift_of(self, st)) or not math.isfinite(st.steering_rad):
             return None, "no_measurement"
@@ -5408,7 +5429,7 @@ class RealLoop:
             return
         self._rate_out_edge = False
         permit = self.permit
-        if permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING):
+        if permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING, ra.REARMING):
             self._emit({"t": "cause", "ns": int(now_ns), "why": "link:clock_rate", "where": "rate"})
             self._cause = (int(now_ns), "link:clock_rate")
             self._bind_permit(now_ns)
@@ -5476,7 +5497,7 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", stuck
             self._emergency(now_ns, stuck)
             return
-        if self._odom_broken and permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING):
+        if self._odom_broken and permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING, ra.REARMING):
             # S10-A does not drive across a broken odometry; a wheel that did not turn under its duty (or whose encoder
             # stopped: the board cannot tell them apart) is named in the end (lead 2026-12-23)
             side = "".join(n for n, bit in (("l", FaultFlag.ENCODER_STUCK_L), ("r", FaultFlag.ENCODER_STUCK_R))
@@ -5487,7 +5508,9 @@ class RealLoop:
             return
         host.tick(now_ns)
         self._bind_permit(now_ns)
+        permit.may_rearm = lambda: self._may_rearm(now_ns)
         permit.tick(now_ns)
+        self._let_go_seen(now_ns, t)
         if self.parent_read_gate is not None:
             # a frame may be read in this process only with the DISARMED seen (``armed`` stays on after a latch until
             # then; Codex GIL round 2 P2-2) and no mission. Once seen, the stand's periodic DISARM (the reference's
@@ -5537,9 +5560,12 @@ class RealLoop:
             core.slam["still_since"] = None if self.still_since_ns is None else self._t(self.still_since_ns)
         # the watches (design 3): the start interval, the absolute wheel cap
         if interval is not None:
-            # the start interval (design 3): three in a row over 30 ms, or one over 60 ms (Codex 4c impl P1-11)
+            # the start interval (design 3): three in a row over 30 ms, or one over 60 ms (Codex 4c impl P1-11), or the
+            # tick before was as late itself
             self.slow_starts = self.slow_starts + 1 if interval > SLOW_TICK_S else 0
-            slow_ = "loop_slow" if interval > LATE_TICK_S else self._slow_start(now_ns, t) if self.slow_starts >= SLOW_STARTS else None
+            late_, self._sent_late = interval > LATE_TICK_S or self._sent_late, False
+            self._lift_seen, self._lift_was = self._measured_lift(), self._lift_seen
+            slow_ = self._slow_start(now_ns, t) if late_ or self.slow_starts >= SLOW_STARTS else None
             if slow_ is not None:
                 rec.branch, rec.reason = "emergency", slow_
                 self._emergency(now_ns, slow_)
@@ -5617,7 +5643,7 @@ class RealLoop:
             return
         # while an authority lasts (arming to the S10 stop; a latched permit retries its own DISARM, design 4 7):
         # STOPPED or the lease gone in any arbiter mode -- PAUSED after S10's end included -- is ①
-        if permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING, ra.DISARMING):
+        if permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING, ra.DISARMING, ra.REARMING):
             if a.mode == "STOPPED":
                 why_ = "operator_lost" if getattr(a, "stopped_for", None) == "operator_lost" else "stop"
                 rec.branch, rec.reason = "emergency", why_
@@ -5953,9 +5979,9 @@ class RealLoop:
 
     def mission_to_finish(self) -> bool:
         """A mission the run's end waits for (map placement D7): one under way -- not one a STOP paused with the forks
-        free before its ARM, which nothing collects and which never goes on."""
+        free before its ARM, which nothing collects and which never goes on, nor one kept for a person without a limit."""
         cargo = self.core.cargo
-        return self.mission_running() and not (self.core.commands.status == "paused" and cargo.relation == "free"
+        return self.mission_running() and not self.kept_for_person and not (self.core.commands.status == "paused" and cargo.relation == "free"
                                                and not cargo.pocket_entered)
 
     def confirmed_region(self):
@@ -6230,7 +6256,8 @@ class RealLoop:
     def _on_stop_decided(self, reason) -> None:
         """The permit decided a stop (a latch or a DISARM): kept with the evidence instant and reason that led to it in
         this tick -- the readiness's, the send's or the gate's own instant; else this tick's start (6a-2b round 5)."""
-        self.hold_allowance.discard()  # PR-a 5: only a real authority stop ends the extract's allowance
+        if self.permit.state != ra.REARMING:  # (the mission goes on after it)
+            self.hold_allowance.discard()  # PR-a 5: only a real authority stop ends the extract's allowance
         now_c = int(self.clock())
         self.disarm_decisions.append((now_c, str(reason)))
         cause = self._cause
@@ -6241,6 +6268,15 @@ class RealLoop:
                     "cause_why": None if cause is None else str(cause[1])})
 
     def _emergency(self, now_ns: int, reason: str) -> None:
+        if str(reason).removeprefix("first_byte:") in LET_GO \
+                and (self.permit.state in (ra.READY, ra.DRIVING) or self.permit.state == ra.ARMING and self.permit.rearming) and self._may_rearm(now_ns):
+            self._mark_stop()
+            self._bind_permit(now_ns)
+            self.permit.let_go(now_ns, str(reason))
+            self._let_go_seen(now_ns, self._t(now_ns))
+            return
+        if self._keep_for_person(now_ns, str(reason).removeprefix("first_byte:").removeprefix("send:")):
+            return
         self._emit({"t": "cause", "ns": int(now_ns), "why": str(reason), "where": "emergency"})
         self._operator_row_end(self._t(now_ns), str(reason))
         self._slow_hold_end(now_ns, self._t(now_ns), str(reason))
@@ -6726,7 +6762,9 @@ class RealLoop:
             plan_wait_ = True
         if cmds.status in FINAL:
             self.frozen = None
-        if stale_out_ and self._stale_read:
+        if stale_out_ and self._stale_read and self.kept_for_person:
+            self._stale_wait_drop(now_ns, "kept")  # it stands disarmed for a person already: nothing goes on before the pose is new
+        elif stale_out_ and self._stale_read:
             # refusal bundle 1 (plan 2.4): past the deadline, after the layer's own ends and the plan watches above
             # (Codex impl rounds 1-2 P2) -- an independent latch (the tick head judged STOP, DISARM and the authority)
             # names the end first; else the run ends on the SLAM link, once (the first fatal cause wins)
@@ -6766,6 +6804,7 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
             return
+        self._rearm_tick(now_ns)
         if (self._operator_wait_tick(now_ns, t, layer_stop) or self._slow_hold_tick(now_ns, t, layer_stop)
                 or self._lift_back_tick(now_ns, t)
                 or (self._raised_withdraw_lift(now_ns, t) and self._lift_back_tick(now_ns, t))):
@@ -8151,7 +8190,7 @@ class RealLoop:
         ws1 job 29826: a pause of the SLAM's answers before the start cancelled the mission). Between the adoption and
         the ARM the start's own retry waits (row 10)."""
         status, permit = self.core.commands.status, self.permit.state
-        return (status == "running" and permit in (ra.READY, ra.DRIVING)) or (
+        return (status == "running" and (permit in (ra.READY, ra.DRIVING) or self.permit.rearming)) or (
             status in ("accepted", "preparing") and permit == ra.OFF)
 
     def _stale_wait_eligible(self) -> bool:
@@ -8240,10 +8279,11 @@ class RealLoop:
             if self.fatal_source is not None:
                 return f"source_fatal:{self.fatal_source}"
         ns = int(self.clock())
-        if (ns - now_ns) / 1e9 > LATE_TICK_S:
-            return "tick_late"
-        if not self.host.health(ns).fresh:
-            return "measurement_stale"
+        if not self._own_late(now_ns, ns):
+            if (ns - now_ns) / 1e9 > LATE_TICK_S:
+                return "tick_late"
+            if not self.host.health(ns).fresh:
+                return "measurement_stale"
         if imu_:
             trip = self.imu_watch.judge(ns)
             if trip is not None:
@@ -8563,7 +8603,7 @@ class RealLoop:
             if wait is None and elapsed > SLOW_TICK_S:
                 self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 20 P2): the late send's own wait
             if wait is not None or elapsed > SLOW_TICK_S:
-                rec.branch, rec.reason = "wait", wait or "tick_slow"
+                rec.branch, rec.reason = "wait", wait or ("tick_late" if self._sent_late else "tick_slow")
                 self._snapshot_only = self._snapshot_only and elapsed <= SLOW_TICK_S
                 self._wait_frame(now_ns, rec)
             elif out.source == "auto" and permit.drive_allowed():
@@ -8610,7 +8650,7 @@ class RealLoop:
         cmds, fd = self.core.commands, self._first_drive
         if self.frozen is not None and (self.frozen.b or {}).get("relook_m") is not None:
             return False  # C's relook move ends with its lease (design 2.2): never waited for, never resumed
-        return (self.permit.state == ra.DRIVING and cmds.status == "running" and not self._s10_stopping
+        return ((self.permit.state == ra.DRIVING or self.permit.rearming) and cmds.status == "running" and not self._s10_stopping
                 and not self.closing and self.core.end_release_due is None
                 and (fd is None or fd["proven"] or fd["mission_id"] != cmds.mission_id
                      or self.link.a.operator_wait is not None)
@@ -8653,7 +8693,7 @@ class RealLoop:
         if w is None:
             return None
         # ``id``: one per wait, a second loss inside it included (a page's repeated press goes to its own wait only)
-        return {"id": round(w.since * 1e9), "left_s": max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
+        return {"id": round(w.since * 1e9), "left_s": None if w.until == math.inf else max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
                 "resume": w.resume, "phase": self.core.ms.phase, "loaded": bool(self.loaded())}
 
     def _operator_row_end(self, t: float, why: str) -> None:
@@ -8679,16 +8719,16 @@ class RealLoop:
             self._emit({**self._operator_row, "time": float(t)})
             self.port.new_control_generation()  # no frame of the lost authority stays queued
             if self._slow_hold is not None:  # this wait stands the truck from here: one closed wait for each
-                self._slow_hold_end(now_ns, t, "operator_lost")
+                self._slow_hold_end(now_ns, t, "operator_lost" if w.until != math.inf else "kept")
             self._lift_back_open(t, now_ns)
         self._cusp_withhold(now_ns)
         self._lift_sank(t)
-        if not (w.resume and a.stop_confirmed and layer_stop is None and not self._stale_read
+        if not (w.resume and not self.permit.rearming and a.stop_confirmed and layer_stop is None and not self._stale_read
                 and (self.real_layer is None or not self.real_layer.installing())
                 and self._ready(now_ns, "drive") is None and self._operator_evidence_new()):
             return True
         ns_ = int(self.clock())  # the decision's own instant: a deadline, a lease or a page gone since the tick began
-        if ns_ >= round(w.until * 1e9) or not self._lease_valid(ns_) or self.channels.moved_since(self.serial):
+        if ns_ / 1e9 >= w.until or not self._lease_valid(ns_) or self.channels.moved_since(self.serial):
             return True
         # before a plan's open wait, which stays the last one (work_elapsed counts the union)
         self._clock_without(self._operator_row["time"], t, now_ns)
@@ -8703,9 +8743,16 @@ class RealLoop:
     SLOW_HOLD_S = 10.0  # standing this long without going on ends the mission
 
     def _slow_start(self, now_ns: int, t: float) -> str | None:
-        """The starts were slow SLOW_STARTS times in a row: the reason the mission ends for, or None -- the driving
-        truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
+        """The starts were slow SLOW_STARTS times in a row, or one was late: the reason the mission ends for, or None -- the
+        driving truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
         times, permit = self._slow_times, self.permit.state
+        if self.kept_for_person:
+            self.slow_starts = 0  # nothing is counted against a truck that stands for a person: a STOP is read every tick
+            return None
+        if self._slow_hold is not None and (self._may_stand() or self.permit.rearming):
+            self.slow_starts = 0
+            self._slow_hold_open(now_ns, t, len(times), "loop_slow")  # it stands already: for newer evidence, and no longer
+            return None
         times.append(int(now_ns))
         while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
             times.popleft()
@@ -8713,16 +8760,138 @@ class RealLoop:
         n = len(times)
         self.warn(t, "loop_slow", {"count": n, "window_s": self.SLOW_HOLDS_WINDOW_S, "phase": self.core.ms.phase}, key=float(t))
         if permit == ra.OFF:
+            times.pop()
             return None
-        if permit != ra.DRIVING or self.core.commands.status != "running" or self._s10_stopping or self.closing \
-                or self.core.end_release_due is not None:
+        if not self._may_stand(ra.READY, ra.DRIVING) and not self.permit.rearming:
             return "loop_slow"
         if n >= self.SLOW_HOLDS_MAX:
             return "computer_too_slow"
-        if self.link.a.operator_wait is not None:
-            return None  # it stands already, and goes on after the operator's own loss only
+        if self.link.a.operator_wait is not None or permit != ra.DRIVING:
+            return None  # it stands already: goes on after the operator's own loss only, or has not begun to move
         self._slow_hold_open(now_ns, t, n, "loop_slow")
         return None
+
+    def _may_stand(self, *states) -> bool:
+        """The mission runs in one of the permit's ``states`` (driving), with no stop or release under way: a passing
+        trouble stands the truck, armed."""
+        return self.permit.state in (states or (ra.DRIVING,)) and self.core.commands.status == "running" and not self._s10_stopping \
+            and not self.closing and self.core.end_release_due is None
+
+    # --- the board let go for want of commands (the user, 2026-12-24) --------------------------------------------------
+    REARM_IN_TIME_S = 0.5  # no late start for so long before the new ARM
+
+    def _keep_for_person(self, now_ns: int, why: str) -> bool:
+        """What did not pass by itself in time (the lead, 2026-12-24): the truck disarms and stands with its mission and its
+        load until the operator asks to go on, as after a lost page, but without a limit. The run's own end stays."""
+        if why not in KEPT_FOR or not (self.permit.state == ra.DRIVING or self.permit.rearming) \
+                or not self._may_rearm(now_ns):
+            return False
+        a, w = self.link.a, self.link.a.operator_wait
+        if w is None or w.until != math.inf:
+            holder = w.client_id if w is not None else None if a.lease is None else a.lease.client_id
+            if holder is None:
+                return False
+            now = now_ns / 1e9
+            a.operator_wait = OperatorWait(holder, now, math.inf, now, why)
+            if self.permit.state != ra.REARMING:
+                if self._cause is None:
+                    self._cause = (int(now_ns), why)  # the instant this end was judged at, later than the tick's start
+                self._mark_stop()
+                self._bind_permit(now_ns)
+                self.permit.let_go(now_ns, why)
+                self._let_go_seen(now_ns, self._t(now_ns))
+            if self._slow_hold is not None:  # its ten seconds are over: this wait stands the truck from here
+                self._slow_hold_end(now_ns, self._t(now_ns), "kept")
+            self._slow_times.clear()  # the next slow time after the person's look is a first one
+            self.warn(self._t(now_ns), "kept_for_person", {"why": why, "phase": self.core.ms.phase}, key=float(self._t(now_ns)))
+        if self.real_layer is not None:
+            self.real_layer.end_taken()  # late as it may be: its deadlines start anew from the next result
+        return True
+
+    @property
+    def kept_for_person(self) -> bool:
+        w = self.link.a.operator_wait
+        return w is not None and w.until == math.inf
+
+    def _may_rearm(self, now_ns: int) -> bool:
+        """The authority lost now is the program's or the link's own doing: the running mission stands and arms anew by itself.
+        Not after a STOP, a fault of the board, a new boot, or before B's or C's first move is proven (its checks were of
+        the stand before it)."""
+        a, s, fd, fz = self.link.a, self.host.state, self._first_drive, self.frozen
+        permit, cmds = self.permit, self.core.commands
+        if s is None or int(s.fault_flags) & ~int(FaultFlag.COMMAND_TIMEOUT) & int(FW_STOP_FAULTS) or s.mode in (Mode.FAULT, Mode.ESTOP):
+            return False
+        if cmds.status != "running" or a.mode != "AUTO" or self._s10_stopping or self.closing or self.fatal_source is not None \
+                or self.core.end_release_due is not None or getattr(self.transport, "lost", None) is not None \
+                or (self._let_go is not None and self._let_go["boot"] != int(s.boot_id)) \
+                or not self.host.authorized and str(getattr(self.host, "revoked_why", None) or "").startswith(REVOKED_FOR_GOOD):
+            return False
+        if fz is not None and (fz.b or {}).get("relook_m") is not None \
+                or fz is not None and fz.kind in ("B", "C") and fd is None and self._moved_for != cmds.mission_id \
+                or fd is not None and fd["mission_id"] == cmds.mission_id and not fd["proven"]:
+            return False
+        w = self._let_go
+        # the board armed by anyone since: more often than this loop asked
+        return not permit.rearming or w is None or 0 <= int(s.arm_gen) - w["gen"] <= w["asks"]
+
+    def _let_go_seen(self, now_ns: int, t: float) -> None:
+        """Opens the mission's stand as the permit goes to REARMING, and ends it for good on what a person clears."""
+        permit = self.permit
+        if not permit.rearming:
+            self._let_go = None
+            return
+        if self._let_go is None:
+            self._let_go = {"boot": int(self.host.state.boot_id), "gen": int(self.host.state.arm_gen), "asks": 0, "why": None}
+            self._insert_moving = False  # its next moving frame is a resume, whatever the board was told in between
+            times = self._slow_times
+            if self._slow_hold is None:  # one stand, one count
+                times.append(int(now_ns))
+                while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
+                    times.popleft()
+            self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
+            if self.link.a.operator_wait is None:
+                self._slow_hold_open(now_ns, t, len(times), "board_let_go")
+                if len(times) >= self.SLOW_HOLDS_MAX:
+                    self._keep_for_person(now_ns, "computer_too_slow")
+        elif not self._may_rearm(now_ns):
+            self.permit.latch(now_ns, "authorization_revoked")
+
+    def _rearm_tick(self, now_ns: int) -> None:
+        """Standing in REARMING: the new ARM once the ticks are in time again, the operator holds the truck, and it stands
+        with everything a first ARM asks for."""
+        permit, w = self.permit, self._let_go
+        if permit.state != ra.REARMING or w is None or not self._may_rearm(now_ns):  # a cancel or a pause of this very tick
+            return
+        why, base = permit.rearm_refusal(now_ns), None
+        if why is None and self._slow_times and now_ns - max(self._slow_times[-1], (self._slow_hold or {}).get("slow_ns", 0)) \
+                < self.REARM_IN_TIME_S * 1e9:
+            why = "tick_late"
+        if why is None and (not self._lease_valid(now_ns) or self.link.a.operator_wait is not None and not self.link.a.operator_wait.resume):
+            why = OPERATOR_LOST
+        if why is None and self.real_layer is not None:
+            why = self.real_layer.watchdog(self._t(now_ns))  # a late map takes the ARM back at its first byte
+        why = why or self._pre_arm_refusal(now_ns)
+        if why is None and self.imu_watch is not None and not self._bypassed("imu"):
+            base, why = self.imu_watch.baseline(self.still_since_ns)
+        if why is None:
+            a = self.link.a
+            self._arm_binding, self._kept = (None if a.lease is None else a.lease.lease_id, a.control_gen), set()
+            why = permit.rearm(now_ns)
+            if why is None:
+                w["asks"] += 1
+                if base is not None:
+                    self.imu_watch.arm(base)
+        if why != w["why"]:
+            w["why"] = why
+            self._emit({"t": "rearm", "ns": int(now_ns), "asks": w["asks"], "waits_for": why})
+
+    def _own_late(self, now_ns: int, ns: int) -> bool:
+        """This tick took so long that nothing of it may move the truck (over ``LATE_TICK_S``, or its STATE, young as the tick
+        began, is past its age by now), and the truck may stand for it: the wait's zero goes out, the next tick opens the slow
+        hold on a STATE of its own. Later than ``LATE_HOLD_S`` the board has run out of its command: ① as before."""
+        spent = (ns - now_ns) / 1e9
+        return SLOW_TICK_S < spent <= LATE_HOLD_S and self._may_stand(ra.READY, ra.DRIVING) and self.host.health(now_ns).fresh \
+            and (spent > LATE_TICK_S or not self.host.health(ns).fresh)
 
     LAYER_HOLD_AFTER_S = 1.0  # a map late this long is no passing wait any more
 
@@ -8731,8 +8900,7 @@ class RealLoop:
         wheels stand already; the driving mission goes onto the slow hold, so it goes on as after one. The layer's own
         end (``overdue_end_s``) is asked before this; before the ARM nothing moves and nothing is opened."""
         if layer_stop != "layer_overdue" or self._slow_hold is not None or self.link.a.operator_wait is not None \
-                or self.permit.state != ra.DRIVING or self.core.commands.status != "running" or self._s10_stopping \
-                or self.closing or self.core.end_release_due is not None:
+                or not self._may_stand():
             return None
         since = getattr(self.real_layer, "overdue_since", None)
         if since is None:
@@ -8782,6 +8950,7 @@ class RealLoop:
     def _slow_hold_view(self, now_ns: int) -> dict | None:
         h = self._slow_hold
         return None if h is None else {"since_s": self._t(now_ns) - h["time"], "limit_s": self.SLOW_HOLD_S,
+                                       "rearming": self.permit.rearming,
                                        "in_window": h["in_window"]}
 
     def _slow_hold_tick(self, now_ns: int, t: float, layer_stop) -> bool:
@@ -8792,7 +8961,7 @@ class RealLoop:
             return False
         self._cusp_withhold(now_ns)
         self._lift_sank(t)
-        if not (self.link.a.stop_confirmed and layer_stop is None and not self._stale_read
+        if not (self.link.a.stop_confirmed and not self.permit.rearming and layer_stop is None and not self._stale_read
                 and (self.real_layer is None or not self.real_layer.installing())
                 and self._ready(now_ns, "drive") is None
                 and self._evidence_after(h["slow_ns"])
@@ -8808,6 +8977,8 @@ class RealLoop:
             late, since = self._late_lift, getattr(self.real_layer, "overdue_since", None)
             # the truck may stand for a late map already: the height of that wait's first tick, whichever wait opens
             height = late[1] if late is not None and since is not None and late[0] == since else self._measured_lift()
+            if self._lift_was is not None and self.core.ms.phase not in LOWERING and (height is None or self._lift_was > height):
+                height = self._lift_was  # it sank within the late tick itself
             self._lift_back = {"height_m": height, "sank_m": 0.0, "since": None, "key": float(t),
                                "raised_s": 0.0, "slam_s": 0.0}
         elif self._lift_back["since"] is not None:  # held again during the raise: its time is closed here
@@ -8911,9 +9082,11 @@ class RealLoop:
     def _send_refusal(self, now_ns: int, send_ns: int, elapsed: float) -> str | None:
         """Read on the clock just before the first write (design 3): the tick's own time, the measurement, the
         readiness evidence (a scan or a SLAM answer that aged during the tick) and the lease -- any is ①."""
-        if elapsed > LATE_TICK_S:
+        if self._rec.branch != "s10" and self._own_late(now_ns, send_ns):
+            self._sent_late = True  # nothing but the wait's zero goes out
+        elif elapsed > LATE_TICK_S:
             return "tick_late"
-        if not self.host.health(send_ns).fresh:
+        elif not self.host.health(send_ns).fresh:
             self._emit({"t": "cause", "ns": int(send_ns), "why": "measurement_stale", "where": "send"})
             self._cause = (int(send_ns), "measurement_stale")
             return "measurement_stale"
@@ -8979,7 +9152,7 @@ class RealLoop:
             return
         # 6a (design 2, rounds 10-15): this tick's measurement, never the wait's first target -- the frame holds the
         # axes where they are now; without a fresh sample no frame this tick
-        sample, why = self._hold_sample()
+        sample, why = self._hold_sample(self._hold_age_s())
         if sample is None:
             if why == "no_measurement":
                 self._emergency(now_ns, "wait_measurement")
@@ -8988,14 +9161,14 @@ class RealLoop:
             return
         q, lift, acq = sample
         self._wait_frames_tick += 1
+        # its own time counts from its making: a late one keeps the board armed until the next tick (it runs out at 100 ms)
+        until = max(now_ns, int(self.clock())) + int(DRIVE_LIFE_S * 1e9)
         first = self.waiting is None
         if first:
             self.waiting = (q, lift)  # the wait's mark (its first measurement), not a target any more
-            r = port.control_stop(steering_rad=q, lift_m=lift, now_ns=now_ns,
-                                  expires_ns=now_ns + int(DRIVE_LIFE_S * 1e9))
+            r = port.control_stop(steering_rad=q, lift_m=lift, now_ns=now_ns, expires_ns=until)
         else:
-            r = port.hold_frame(steering_rad=q, lift_m=lift, now_ns=now_ns,
-                                expires_ns=now_ns + int(DRIVE_LIFE_S * 1e9))
+            r = port.hold_frame(steering_rad=q, lift_m=lift, now_ns=now_ns, expires_ns=until)
         if r.kind != "queued":
             self._emergency(now_ns, f"wait:{r.reason}")
             return
@@ -9235,6 +9408,8 @@ class RealLoop:
             ns0 = int(self.clock())
             ns = ns0 + int(EVIDENCE_READ_MAX_S * 1e9)
             self._gate_at = (ns0, ns)  # 6a-2b (design 10.7): the gate event's instants
+            seq = int(frame.seq) & 0xFFFF
+            booked = next((f for f in self.book.frames if f.seq == seq), None)
             why = self._ready(ns, "drive", observed_ns=ns0)
             imu_trip = None
             if self.imu_watch is not None and not self._bypassed("imu"):
@@ -9243,19 +9418,21 @@ class RealLoop:
                 if self.fatal_source is not None:
                     return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b: SourceFatal at the gate's read
                 imu_trip = self.imu_watch.judge(ns)
-            if int(self.clock()) > ns:
-                return "evidence_slow", "alarm"
             if imu_trip is not None:
                 return f"send:watch:{imu_trip}", "alarm"
+            if int(self.clock()) > ns:
+                return "evidence_slow", "alarm"
             if (self.imu_backlog or self.imu_gen_unknown) and self.imu_watch is not None \
                     and not self._bypassed("imu") and why is None:
                 # 6a-2b (design 10.8): only after SourceFatal, the watch's trips and every alarm before it -- the read
                 # stopped at its cap, so the newest samples were not judged, or the source's generation could not be
                 # asked (PR 7 design 5): this frame waits
                 why = "wait:imu_backlog" if self.imu_backlog else "wait:imu_generation"
-            if (ns - now_ns) / 1e9 > LATE_TICK_S:
-                return "tick_late", "alarm"  # a late tick is ① whatever its frame (design 3)
-            if not self.host.health(ns).fresh:
+            if booked is not None and booked.kind in ("drive", "hold") and self._own_late(now_ns, ns):
+                self._sent_late = True  # a moving one waits below ("tick_late"), the wait's zero goes out
+            elif (ns - now_ns) / 1e9 > LATE_TICK_S:
+                return "tick_late", "alarm"  # a late tick is ① whatever else its frame (design 3)
+            elif not self.host.health(ns).fresh:
                 return "measurement_stale", "alarm"
             if self.real_layer is not None:
                 # the layer's watchdog at the write too (Codex 5a impl P1-1): a deadline passed since the decision
@@ -9273,6 +9450,9 @@ class RealLoop:
             if self.real_layer is not None and (not getattr(self.core.options, "obstacle_act", False)
                                                 or self.core.obstacle.get("layer") is not self.real_layer):
                 return "send:obstacle_layer_off", "alarm"  # design 3 at the write too (Codex 5a impl round 5 P1)
+            rearm_ = permit.rearming
+            if rearm_ and frame.kind == "ARM" and not self._may_rearm(now_ns):
+                return "authorization_revoked", "alarm"
             if self.operating:
                 # U3b-1 (plan 2.2, 2.4): the run's deadline and stop at the write itself (a DISARM is never judged
                 # here); the start before every ARM sent, its retries included, whatever the start_pose bypass
@@ -9282,7 +9462,9 @@ class RealLoop:
                     return "run_stopping", "alarm"
                 if frame.kind == "ARM" and self._rear_now is None:
                     return "not_at_start", "alarm"
-                if frame.kind == "ARM" and self._mission_start()[0] in ("A", "stale"):
+                if frame.kind == "ARM" and rearm_:
+                    pass  # under way: where it stands is no start
+                elif frame.kind == "ARM" and self._mission_start()[0] in ("A", "stale"):
                     self._note_start(frame, "arm")  # refusal bundle 2 (plan 1.1 #4): A's residual is a warning
                 elif frame.kind == "ARM" and self._mission_start_unknown(self._rear_now):
                     return "not_at_start", "alarm"
@@ -9290,7 +9472,7 @@ class RealLoop:
                     self._note_start(frame, "arm")  # review 18: B / C's residual is a warning
                 if frame.kind == "ARM" and self._d5_confirm_required() and self._d5_disturbed():
                     return "operator_start_moved", "alarm"  # U3b-2: at every ARM written, until the first one
-            again_ = None  # an ARM's passing failure, told only after every alarm below (row 10)
+            again_ = None  # (REARMING asks again by itself) an ARM's passing failure, told only after every alarm below (row 10)
             r_ = self._start_retry
             if frame.kind == "ARM" and r_ is not None and ns - r_["since_ns"] > START_RETRY_S * 1e9 \
                     and frame is not getattr(self.transport, "partial_frame", None):
@@ -9307,8 +9489,6 @@ class RealLoop:
                     again_ = "arm_slam_stale"
             if why is not None and ra.latches(why):
                 return f"send:{why}", "alarm"
-            seq = int(frame.seq) & 0xFFFF
-            booked = next((f for f in self.book.frames if f.seq == seq), None)
             lost_ = self._lease_refusal(booked, ns)
             if lost_ is not None:
                 return lost_
@@ -9321,7 +9501,7 @@ class RealLoop:
                 # (a frame from before the operator was lost, still queued: never sent, no end by itself)
                 return "authority_changed", "drop" if a.operator_wait is not None else "alarm"
             if again_ is not None:
-                return again_, "retry"
+                return again_, "cancel" if rearm_ else "retry"
             if arming_ and self.delay_bound is not None:
                 # 6a (design 2, rounds 12-13, premise review; impl round 1 P2-1): an ARM or zero carries its original
                 # echo -- written only within the MCU's echo window from that STATE's acquisition, whether it came
@@ -9370,7 +9550,7 @@ class RealLoop:
                 if int(booked.queued_ns) != int(now_ns):
                     return "hold_carried", "drop"
                 acq = self._hold_acq.get(seq)
-                if acq is None or ns - int(acq) > int(HOLD_SAMPLE_MAX_AGE_S * 1e9):
+                if acq is None or ns - int(acq) > int((self._hold_age_s() if booked.kind == "hold" else HOLD_SAMPLE_MAX_AGE_S) * 1e9):
                     return "hold_sample_old", "drop"
             if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
                     and self.core.mission_kind == "B" and self.frozen is not None and self.frozen.kind == "B"):
@@ -9427,7 +9607,7 @@ class RealLoop:
                 if why is not None:
                     return why, "wait"
                 if late_:
-                    return "tick_slow", "wait"
+                    return "tick_late" if self._sent_late else "tick_slow", "wait"
             # 5d (7.1 6), 6a (design 2, rounds 9-16): the write bound read last, on every frame but DISARM -- the
             # instant the evidence was judged at (ns) for every frame, and the decision's own evidence instant
             # (decision + W) for every DRIVE, each held A ahead (the read-to-write latency); a continuation refused here
@@ -9439,7 +9619,8 @@ class RealLoop:
             elif frame.kind == "DRIVE" and expires is not None:
                 decided = int(expires) - int(self.host.cfg.zero_valid_ms) * 1_000_000  # the host's zero (its queueing)
             if decided is not None:
-                limit = min(limit, decided + int((WRITE_MARGIN_S - WRITE_ALLOWANCE_S) * 1e9))
+                late_hold = booked is not None and booked.kind == "hold" and self._may_stand(ra.READY, ra.DRIVING)
+                limit = min(limit, decided + int(((LATE_HOLD_S if late_hold else WRITE_MARGIN_S) - WRITE_ALLOWANCE_S) * 1e9))
             judge.fin = (frame, limit, decided, expires, arming_, booked, seq, ns)
             return final_check(judge.fin)
 

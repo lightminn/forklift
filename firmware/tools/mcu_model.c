@@ -72,7 +72,8 @@
    build bits together (the core refuses one without the other, and either with a commissioning build).
    --state-silent-at-ms N --state-silent-ms D: from N for D ms no STATE is written while frames are still read and
    handled (a host-side receive cut; unlike --silent-at-ms, a DISARM sent then is taken; STATEs queued before it are
-   dropped, none goes out in it). --accept-log PATH: each frame the core handled (the core's own frame_handled hook,
+   dropped, none goes out in it). --state-silent-moving-ms N in place of the -at-ms: N ms after the wheels first turn (a
+   run whose plan takes 8 to 25 s, by the host's load). --accept-log PATH: each frame the core handled (the core's own frame_handled hook,
    at the frame, with the core's own read budget) is a line "MCU-us seq kind verdict prior-mode prior-expiry-us boot-id host-mono-ns"
    (verdict "accepted", "rejected:<reason>", "handled" for CLEAR_FAULTS, "ignored"; expiry -1 when none). A frame
    cut mid-way at a STATE cut is dropped and the poison (0x01 x 96, 0x00) goes before the first STATE after it.
@@ -141,6 +142,7 @@ typedef struct {
     long hand_wheel, hand_revs, hand_at_ms, hand_duration_ms;
     bool fault_fired;
     long state_silent_at_ms, state_silent_ms; /* 6a: STATE writes withheld in [at, at + ms) */
+    long state_silent_moving_ms; /* the same, at from the wheels' first turn (-1: none) */
     FILE *accept_log, *axis_log;              /* 6a: per frame / per tick records */
     bool log_failed;                          /* 6a-2b (design 10.8): a log write, flush or close failed -> exit 4 */
     bool was_state_silent;
@@ -544,7 +546,7 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
        effect and encoder limits loose enough for the model's own motion. The read-gap limit is
        the longest the 16-bit step stays unambiguous at the model's top speed (design 5). */
     c.estop_wired = true;
-    c.wheel_duty_slew_per_s = 1000.0f;
+    c.wheel_duty_slew_per_s = c.wheel_duty_fall_per_s = 1000.0f;
     c.enc_phys_max_rad_s = FW_MAX_WHEEL_RAD_S * 1.25f;
     double cpr = FW_WHEEL_COUNTS_PER_REV_L > FW_WHEEL_COUNTS_PER_REV_R ? FW_WHEEL_COUNTS_PER_REV_L
                                                                        : FW_WHEEL_COUNTS_PER_REV_R;
@@ -731,6 +733,7 @@ int main(int argc, char **argv)
     bool locked = arg_long(argc, argv, "--outputs-locked", 0) != 0;
     bool hil_plant = arg_long(argc, argv, "--hil-plant", 0) != 0;
     B.state_silent_at_ms = arg_long(argc, argv, "--state-silent-at-ms", -1);
+    B.state_silent_moving_ms = arg_long(argc, argv, "--state-silent-moving-ms", -1);
     B.short_write_at_ms = arg_long(argc, argv, "--short-write-at-ms", -1);
     B.state_silent_ms = arg_long(argc, argv, "--state-silent-ms", 0);
     const char *accept_path = arg_str(argc, argv, "--accept-log");
@@ -932,6 +935,7 @@ int main(int argc, char **argv)
         cfg.wheel_pi.ki = 0.1f;
         cfg.wheel_pi.out_max = 0.3f;
         cfg.wheel_duty_slew_per_s = 2.0f;
+        cfg.wheel_duty_fall_per_s = 5.0f;
     }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
     if (wheel_friction) {
@@ -1232,6 +1236,10 @@ int main(int argc, char **argv)
                 fputc('\n', B.axis_log) == EOF) {
                 B.log_failed = true;
             }
+        }
+        if (B.state_silent_moving_ms >= 0 && fabs(B.p.wheel_rad_s[0]) + fabs(B.p.wheel_rad_s[1]) > 0.1) {
+            B.state_silent_at_ms = elapsed_ms() + B.state_silent_moving_ms;
+            B.state_silent_moving_ms = -1; /* once */
         }
         bool ss = state_silent();
         if (ss && !B.was_state_silent) {

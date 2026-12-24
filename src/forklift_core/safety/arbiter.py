@@ -1526,6 +1526,8 @@ class Arbiter:
         if self.mission is not None and msg.get("mission_id") != self.mission.mission_id:
             return self._reply("mission_resume", request_id, "unknown_mission")
         if waiting:
+            if msg.get("wait_id") not in (None, round(self.operator_wait.since * 1e9)):
+                return self._reply("mission_resume", request_id, "stale_wait")  # pressed for the wait before this one
             # the mission never paused: the real loop goes on once the truck stands and its evidence is newer than
             # the loss, so one press is enough
             self.operator_wait = replace(self.operator_wait, resume=True)

@@ -62,6 +62,7 @@ class ExplorerChild:
         self.attach_limit_ns = int(attach_limit_s * 1e9)
         self.state, self.end, self.code = "starting", None, None
         self.handed_back: bool | None = None  # the explorer no longer holds the lease, by the console's answer
+        self.waits: str | None = None  # what it stands and waits for (scans, pose, lease)
         self.late = False  # not attached within the limit: [조사 시작] no longer waits for it
         self.proc = None
         self._fd = -1
@@ -105,7 +106,7 @@ class ExplorerChild:
     def view(self) -> dict:
         """The survey card's (state.survey.explorer)."""
         return {"state": self.state, "end": self.end, "code": self.code, "handed_back": self.handed_back,
-                "holds_start": self.holds_start, "late": self.late}
+                "holds_start": self.holds_start, "late": self.late, "waits": self.waits}
 
     def stop(self, wait_s: float = 5.0) -> None:
         """With the bridge: asked first (its report is still written), killed after ``wait_s``."""
@@ -139,12 +140,12 @@ class ExplorerChild:
             if msg["explorer"] == "ended":
                 self.handed_back = msg.get("handed_back") if isinstance(msg.get("handed_back"), bool) else None
                 self._ended(str(msg.get("end")))
-            elif msg["explorer"] != self.state:
-                self.state = msg["explorer"]
-                self._row()
+            elif (msg["explorer"], msg.get("waits")) != (self.state, self.waits):
+                self.state, self.waits = msg["explorer"], msg.get("waits") if isinstance(msg.get("waits"), str) else None
+                self._row(**({} if self.waits is None and self.state != "driving" else {"waits": self.waits}))
 
     def _ended(self, end: str) -> None:
-        self.state, self.end = "ended", end
+        self.state, self.end, self.waits = "ended", end, None
         self._row(end=end, code=self.code, handed_back=self.handed_back)
 
     def _row(self, **fields) -> None:

@@ -111,13 +111,14 @@ def test_the_restart_asks_the_permission_again_on_the_new_map():
     assert moving[0][0] > t  # nothing moved on a permission from before the wait
 
 
-def test_scans_that_never_come_end_the_run_at_the_layers_own_end():
+def test_scans_that_never_come_keep_the_mission_for_a_person_at_the_layers_own_end():
+    """Until 2026-12-24 the run ended there."""
     r = driving()
     t0 = r.loop._t(r.now)  # noqa: SLF001
     quiet(r)
     rec = run_until(r, lambda rec: rec.branch == "emergency", 200)
     assert rec.reason.endswith("layer_latency_exceeded"), rec
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert r.permit.state == ra.REARMING and r.loop.kept_for_person and r.core.commands.status == "running"
     assert r.loop._t(r.now) - t0 <= 0.1 + ra.SCAN_MAX_AGE_S + r.layer.overdue_end_s + 0.1  # noqa: SLF001
 
 

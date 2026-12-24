@@ -315,6 +315,18 @@ def test_a_bounded_replan_returns_the_plan_and_its_refine_log():
     assert error is None and plan.success and coverage["ok"] and any("added" in line for line in log)
 
 
+def test_no_arm_is_asked_for_while_the_goal_waits_for_its_page_however_long():
+    """Keep-going audit A4: the bridge holds the truck; its time is not the disarmed wait's, and the page back starts it."""
+    driver, t, seq = _departed()
+    for _ in range(400):
+        seq, t = seq + 1, t + 1.0
+        out, end = driver.step(t, {**_state(seq, x=0.6, armed=False), "arm_gen": 1,
+                                   "goto": {"goal": {"waiting": {"why": "goto_watch_lost", "press": True}}}})
+        assert end is None and out == (0.0, 0.0) and not driver.rearm_request
+    driver.step(t + 0.1, {**_state(seq + 1, x=0.6, armed=False), "arm_gen": 1, "goto": {"goal": {"waiting": None}}})
+    assert driver.rearm_request
+
+
 def test_a_disarm_after_an_ack_but_before_an_armed_state_is_asked_for_again():
     """Codex F1-F3 recheck P2: disarmed gen 1, arm acked (gen 2), disarmed again at gen 2 before any armed state."""
     driver, t, seq = _departed()

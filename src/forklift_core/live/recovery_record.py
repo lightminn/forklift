@@ -565,8 +565,9 @@ class Ownership:
 
         `ok` when this claim is current and `actor` may move under that record -- or, with `recovery_id`, when the
         record is open for exactly that recovery and `mission_id`, a confirmed insert this same claim opened (the
-        same armed mission's DRIVE going on under its own record -- insert, lift, stop; the caller never passes them
-        for ARM; a record taken over at claim, another mission's or an unconfirmed one never passes). A grant
+        same armed mission's DRIVE going on under its own record -- insert, lift, stop; the caller passes them
+        for an ARM only when the same running mission arms anew after the board let go; a record
+        taken over at claim, another mission's or an unconfirmed one never passes). A grant
         is judged for this claim's own run (`run_id`, if given, must be it) and, for a scoped grant, the `scope` (the
         one test it was opened for). The caller writes the piece only on `ok`;
         a refused later piece leaves a half frame the link's resync drops. Not waiting by default: a held lock gives
