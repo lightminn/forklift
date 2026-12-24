@@ -13,7 +13,7 @@ pytest.importorskip("websockets")
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 from test_real_run_operating import (  # noqa: E402
     PALLET, OperatingConsole, Site, _bypass, _confirm_pallet, _confirm_start, _driving_accepted, _events, _explain,
-    _moving_rows, operating)
+    _moving_accepted, operating)
 
 PRESSED_MS, LET_GO_MS = 45_000, 51_000
 AHEAD_M = 1.9
@@ -38,8 +38,10 @@ def test_the_emergency_button_let_go_is_cleared_on_the_operating_page(mcu_model,
             s = c.wait(lambda s: s.get("standing"), 10)
             print("STOOD", json.dumps({k: s.get(k) for k in ("mode", "permit", "mission", "field_recovery", "relocalize_generation")}))
             if isinstance(s.get("field_recovery"), int):  # it broke off with the forks in or near the pallet
-                r = c.ask("recovery", recovery_id=s["field_recovery"], action="done")
-                assert r["t"] == "ack", r
+                t_end = time.monotonic() + 10
+                while (r := c.ask("recovery", recovery_id=s["field_recovery"], action="done"))["t"] != "ack":
+                    assert time.monotonic() < t_end, r  # (the board's DISARMED may be a moment away)
+                    time.sleep(0.3)
             t_end = time.monotonic() + 10
             while (r := c.ask("rearm"))["t"] != "ack":
                 assert time.monotonic() < t_end, r
@@ -60,10 +62,7 @@ def test_the_emergency_button_let_go_is_cleared_on_the_operating_page(mcu_model,
             assert r["t"] == "ack", (r, c.status)
             assert c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
                          targets_revision=reg["targets_revision"])["t"] == "ack"
-            t_end = time.monotonic() + 90
-            while not [w for w in _moving_rows(run.rows()) if w["written_ns"] > pressed]:
-                assert time.monotonic() < t_end, _explain(run)
-                time.sleep(0.5)
+            _moving_accepted(run, since_ns=pressed)
         finally:
             with contextlib.suppress(Exception):
                 c.close()

@@ -107,6 +107,23 @@ test("without the camera's way nothing starts by itself on the map's place; the 
   assert.equal(s.sent[1].fields.camera, false);
 });
 
+test("a truck without its tilt sensor starts too, with the same press, and the card says it is off", async () => {
+  const s = truck(real({ imu_unqualified: true }));
+  assert.match(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true }).mid, /기울어도 스스로 서지 않습니다/);
+  s.press();
+  assert.deepEqual(await s.run(), ["lease", "bypass", "confirm", "submit"]);
+  assert.deepEqual(s.sent[1].fields, { check: "imu", on: true, for_start: true });
+});
+
+test("a start refused with the way there does not blame the way", async () => {
+  const s = truck(real(), { answer: (what) => (what === "submit" || what === "confirm" ? { t: "reject", reason: "not_ready:x" } : null) });
+  s.press();
+  await s.run();
+  const said = (step) => operateView({ st: s.state, hub: HUB, task: { job: { kind: "start", ...MARKS, at: 0 }, refused: step && { step, why: "not_ready:x" } }, marks: MARKS, hasLease: true, now: 41000 });
+  assert.match(said("submit").title, /아직 출발하지 않았습니다/);
+  assert.match(said(null).title, /갈 길이 아직 없습니다/);
+});
+
 test("a camera that did not come up, a place that cannot be, another map: the press ends and the card says which", async () => {
   const cases = [[real({}, { camera_missing: true }), /카메라가 켜지지/, "reopen"],
     [real({ recognition: { approved: true, candidates: [], registration: null } }, { check: { rev: 4, item: "drop", state: "bad", reason: "no_route_to_drop", move: [0.3, -0.2] } }), /내릴 곳을 옮겨야/, "start"],
@@ -154,6 +171,28 @@ test("a fault that broke a job off: the forks' question stands under what happen
   assert.equal(card.go.act, "start_clear");
   s.press("start", { forksClear: true });
   assert.deepEqual((await s.run()).slice(0, 3), ["lease", "clear", "recovery"]);
+});
+
+test("a third clear that is taken goes on to the start", async () => {
+  const s = truck(real(HOLDS));
+  s.held = true;
+  s.press();
+  await s.run(3); // lease, clear, clear
+  assert.deepEqual(s.asked, ["lease", "clear", "clear"]);
+  s.held = false;
+  const before = s.state;
+  await s.run(1);
+  s.task.observe(before, HUB); // a state made before the board had it
+  assert.deepEqual((await s.run()).slice(3), ["clear", "rearm", "confirm", "submit"]);
+});
+
+test("a fault that came after the press is not the press's to clear", async () => {
+  const s = truck(real({ mode: "STOPPED", standing: false, lease: { holder: ME }, permit: { state: "LATCHED", reason: "stop", start_rearms: false }, why: { tone: "bad", text: "정지: STOP 버튼", faults: [], clear: false } }));
+  s.press();
+  assert.deepEqual(await s.run(3), []);
+  s.state = { ...s.state, ...HOLDS, standing: true, control_gen: s.state.control_gen + 1 };
+  assert.deepEqual(await s.run(5), []);
+  assert.equal(s.task.job, null);
 });
 
 test("a fault that comes back ends the press after three, and the card says it again", async () => {

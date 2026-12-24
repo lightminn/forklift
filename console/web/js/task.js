@@ -32,6 +32,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false }
   let refused = null; // {step, why}
   let seenAt = null; // the last word from the truck
   const end = () => { job = null; };
+  const letting = (st) => Boolean(st.why?.clear) && job.clearing && (busy || now() < nextAt);
 
   return {
     enter({ map = null } = {}) {
@@ -74,6 +75,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false }
         if (!job.stopped && (job.up || more > job.own)) return end();
         if (more > 0) job.own -= more;
         [job.gen, job.holder] = [st.control_gen, holder];
+        if (letting(st)) return; // the last clear is on its way: this state may be from before it
         if (st.why?.clear && job.clears >= CLEARS) return end();
       } else job.up = true;
       if (!busy && done(job, st, hub)) end();
@@ -86,6 +88,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false }
       busy = true;
       const mine = job;
       if (what === "mode" || what === "use") [asked, again] = [true, false];
+      if (mine) mine.clearing = what === "clear";
       if (what === "clear") mine.clears += 1;
       Promise.resolve(send(what, what === "place" ? { pose: mine.pose } : what === "use" ? use : mine?.fields, mine)).then((r) => {
         const no = r?.t === "reject" || r?.ok === false;

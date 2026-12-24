@@ -127,10 +127,12 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   // the camera's way is not there yet: the vehicle registers it as soon as it stands and has one
   if (job.camera !== false && !seen(st, targets)) return null;
   if (startFields(reg, st, targets) === null || submitRevision(reg, st, targets) === null) return null;
-  if (job.camera === false && missingBypass(st)) return "bypass";
+  if (missingBypass(st, job)) return "bypass";
   return st.operator_start === true ? "submit" : "confirm";
 }
-const missingBypass = (st) => (placementOf(st)?.start_bypass ?? []).find((c) => !st.bypassed?.includes(c)) ?? null;
+// the checks a start goes without: the pocket reading the person gave up, and the tilt watch where the truck has no
+// inertial sensor to look at (nothing else opens it, and a start would wait for ever; the card says it is off)
+const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?.start_bypass ?? [] : []), ...(st.imu_unqualified ? ["imu"] : [])].find((c) => !st.bypassed?.includes(c)) ?? null;
 
 const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
 export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume"], keeps: (what) => what !== "look" });
@@ -153,7 +155,7 @@ export function operateRequest(what, { job = null, st, targets = null }) {
     case "resume": return truck("mission_resume", { mission_id: st.mission.mission_id, wait_id: st.operator_wait.id });
     case "place_pallet": return truck("place", placeFields(st, "pallet", centreOf(job.pallet, sizeOf(p)), { kind: p.default_kind, ...(job.camera === false ? { camera: false } : {}) }));
     case "place_drop": return truck("place", placeFields(st, "drop", centreOf(job.drop, sizeOf(p))));
-    case "bypass": return truck("check_bypass", { check: missingBypass(st), on: true, for_start: true });
+    case "bypass": return truck("check_bypass", { check: missingBypass(st, job), on: true, for_start: true });
     case "confirm": return truck("operator_start", startFields(reg, st, targets));
     case "submit": return truck("mission_submit", submitFields(reg, reg.pallet, p.drop.id, submitRevision(reg, st, targets)));
     case "look": return truck("recognize", { stage: "C", pallet_id: p.pallet.id, goes_on: true });
@@ -194,7 +196,8 @@ const ASKS = { lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌
 const UNSURE = { lifted: "팔레트가 들렸는지는 확인하지 않았습니다." };
 export function uncheckedLines(st) {
   const id = st?.mission?.mission_id ?? null;
-  return (st?.self_checks ?? []).filter((c) => c.how === "not_checked" && UNSURE[c.kind] && (id === null || c.mission_id === id)).map((c) => UNSURE[c.kind]);
+  return [...(st?.imu_unqualified ? ["기울기 센서가 켜지지 않아, 차가 기울어도 스스로 서지 않습니다."] : []),
+    ...(st?.self_checks ?? []).filter((c) => c.how === "not_checked" && UNSURE[c.kind] && (id === null || c.mission_id === id)).map((c) => UNSURE[c.kind])];
 }
 const notes = (list) => list.map((x) => `<p class="note">${x}</p>`).join("");
 const list = (stage, all = false) => steps(STAGES, all ? -1 : STAGES.indexOf(stage), all ? STAGES : [], (x) => NAME[x]);
@@ -312,6 +315,7 @@ function waitingCard({ st, hub, task, hasLease, now = null }, { stopped }) {
   if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? "아직 찾지 못했습니다. 차를 처음 켠 자리에 세워 두었는지, 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다." : "차를 그대로 세워 두세요." };
   if (misplaced(st, { camera: true, ...task.job })) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
   const s = placementOf(st).check?.for_s ?? 0;
+  if (long && ["confirm", "submit"].includes(task.refused?.step)) return { ...base, title: "차가 아직 출발하지 않았습니다", text: "갈 길은 찾았습니다. 까닭은 [정비]에 적혀 있습니다. 풀리면 스스로 이어 갑니다." };
   if (s < 20 && long) return { ...base, title: "팔레트 앞으로 갈 길이 아직 없습니다", text: "차 둘레와 팔레트 앞에 놓인 것을 치우면 스스로 이어 갑니다. 지도에서 팔레트 자리를 옮겨도 됩니다.", marks: ["pallet", "drop"] };
   return { ...base, title: "갈 길을 찾고 있습니다", text: s >= 20 ? `${Math.floor(s)}초째 찾고 있습니다. 좁은 자리는 오래 걸리거나 안 될 수 있습니다.` : "길을 찾으면 바로 움직입니다. 차 둘레를 비워 주세요." };
 }
@@ -326,7 +330,7 @@ function markCard({ st, marks, notes: told = [], task }, { stopped, why }) {
   if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
   if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
   const p = placementOf(st);
-  const mid = tags + notes([...told, ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
+  const mid = tags + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
   // the forks may still hold something: the button says what pressing it tells the vehicle
   if (why === "forks") {
     const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요.";

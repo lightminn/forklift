@@ -59,6 +59,35 @@ def test_the_disarm_asked_again_every_tenth_of_a_second_does_not_take_the_clear_
         assert len(clears(r)) == wait + 1 and r.mcu.mode == Mode.DISARMED, wait
 
 
+def test_the_stand_s_own_disarm_does_not_take_it_back_either():
+    """Standing unarmed the loop asks a DISARM every second for its clock: whenever the press comes, the clear goes out."""
+    r = tripped()
+    press(r)
+    seconds(r, 2.0)
+    for wait in range(48, 53):  # around that second
+        n = len(clears(r))
+        r.mcu.trip(Mode.FAULT, FaultFlag.OVERCURRENT_L)
+        r.permit._disarm_first_ns = None  # noqa: SLF001 -- no DISARM of the permit's own is awaited
+        r.tick(3)
+        r.permit._disarm_first_ns = None  # noqa: SLF001
+        r.permit._anchor_ns = r.now - wait * r.step_ns  # noqa: SLF001
+        assert press(r)["t"] == "ack"
+        r.tick(5)
+        assert len(clears(r)) == n + 1 and r.mcu.mode == Mode.DISARMED, wait
+        seconds(r, 1.0)
+
+
+def test_a_fault_after_a_stop_is_a_stop_of_its_own():
+    """A press that waits for the truck to stand must not clear a fault that came after it: the page sees one more stop."""
+    r = at("approach", fault_clear=True)
+    r.say("stop")
+    r.tick(3)
+    gen = r.arbiter.control_gen
+    r.mcu.trip(Mode.ESTOP, FaultFlag.ESTOP_INPUT)
+    r.tick(20)
+    assert r.arbiter.control_gen == gen + 1 and r.loop.real_status(r.now)["why"]["clear"] is True
+
+
 def test_a_clear_the_board_refuses_is_told():
     r = tripped()
     r.mcu.refuse_clear = RejectReason.ESTOP_ACTIVE

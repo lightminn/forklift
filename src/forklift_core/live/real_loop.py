@@ -726,6 +726,7 @@ class RealLoop:
         # then the newest one queued: (its time, its seq)
         self._clear_asked = False
         self._clear_sent: tuple | None = None
+        self._fault_held, self._stops_seen = False, 0  # the board's fault and the stops as of the last tick
         if getattr(link.a.config, "fault_clear_requests", False):
             link.a.fault_clear_request = self._fault_clear_request
         self._rebooted = False  # a boot change seen (not the first boot)
@@ -1811,12 +1812,17 @@ class RealLoop:
         return s is not None and s.mode in (Mode.FAULT, Mode.ESTOP) and self.permit.state in (ra.OFF, ra.LATCHED)
 
     def _standing_fault(self, now_ns: int) -> None:
-        """A fault the board latches while nothing is armed is a stop too, as one while the truck drives and as the driving
-        screen's: the page says it, and one press lets it go and starts anew."""
-        if self.link.a.mode != "STOPPED" and self.permit.state == ra.OFF and self._board_holds_fault() and not self.closing:
+        """A fault the board latches while nothing is armed is a stop of its own, as one while the truck drives: the page says
+        it, and a press made before it neither clears it nor starts (Codex 2026-12-25). One boundary a fault: not another
+        where this very tick's latch stopped the run already."""
+        a, held, stops = self.link.a, self._board_holds_fault(), self._stops_seen
+        new = held and not self._fault_held
+        self._fault_held = held
+        if new and not self.closing and a.stops == stops:
             why = "mcu_estop" if self.host.state.mode == Mode.ESTOP else "mcu_fault"
             self._emit({"t": "standing_fault", "ns": int(now_ns), "why": why, "faults": int(self.host.state.fault_flags)})
-            self.link.a.stop(now_ns / 1e9, why)
+            a.stop(now_ns / 1e9, why)
+        self._stops_seen = a.stops
 
     def _fault_clear_request(self, msg: dict, now_mono: float):
         """The operating page's press on a fault: the board's CLEAR_FAULTS, as the driving screen's (``teleop_bridge``). The
@@ -10473,7 +10479,8 @@ class RealLoop:
                         self._motion_mcu_until, self._wheel_mcu_until = before_[1:]
             return ok
 
-        if self.real_layer is not None and not self.closing and permit.anchor_disarm(now_ns):
+        clearing = self._clear_sent is not None and self._clear_sent[0] == int(now_ns)  # it would drop the clear just queued
+        if self.real_layer is not None and not self.closing and not clearing and permit.anchor_disarm(now_ns):
             pass  # an anchor DISARM queued (design 1.1): written with this send
         self._cancel_arm = self._withdraw_arm = None
         moving_before, self._zero_judged, zero_out = self._insert_moving, False, False
