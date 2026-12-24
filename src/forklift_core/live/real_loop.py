@@ -463,6 +463,9 @@ def lift_of(loop, state):
     return state.lift_m if tl is None else tl.of(state)
 
 
+GAP_REPORT_US = 1_000_000  # how long the board repeats one gap (firmware DRIVE_PART_REPORT_HOLD_MS)
+
+
 class RealLoop:
     def __init__(self, *, core, session: RealSession, permit, port, host, link, channels, transport, params,
                  odometry, kinematics, max_speed_mps: float, start_ns: int, slam_source, evidence: ra.Evidence,
@@ -586,6 +589,7 @@ class RealLoop:
         self._sent_late = False  # the last tick was too late to move (``_own_late``)
         self._slow_times: collections.deque = collections.deque()  # when the starts were slow in a row, the window's
         self._late_lift: tuple | None = None  # (since when the obstacle map is late, the lift measured then)
+        self._slow_at: dict[int, tuple] = {}  # each of those times: the mission, its phase, the path driven
         self._slow_hold: dict | None = None  # the hold open on the newest of them: its ``slow_hold`` row
         self._lift_seen, self._lift_was = None, None  # the measured lift at this tick's and the last tick's start
         self._let_go: dict | None = None  # the board let go and the mission stands for the new ARM
@@ -697,6 +701,7 @@ class RealLoop:
         self._rebooted = False  # a boot change seen (not the first boot)
         self._disconnects = host.disconnects  # the host's device losses seen so far
         self._last_seen = None  # the newest STATE's (boot, MCU time)
+        self._gap_from: tuple[int, int] | None = None  # (boot, MCU time) a gap report began at with the wheels standing
         self._lift_before = None  # the lift target before this tick's ramp
         self._written_now: list = []
         self._written_all: list = []
@@ -3708,6 +3713,34 @@ class RealLoop:
         self.handover = gate
         self.permit.handover = gate
 
+    @property
+    def gap_standing(self) -> bool:
+        """The gap the board reports now is one the wheels stood over."""
+        return self._gap_from is not None
+
+    def _gap_while_standing(self, state, rx_ns: int):
+        """The STATE without its ``ENCODER_GAP`` where that report began with the wheels standing: the board's cycle came
+        late once and dropped that cycle's step while nothing turned, so no motion was lost -- neither the position nor
+        the stand ends on it (2026-12-24: a mission cancelled as moved with both wheels at 0). The board repeats one gap
+        for ``GAP_REPORT_US``, over an ARM too: the counts of that second are good and followed as any. A report going on
+        past it is another gap: judged by the wheels again, a break as before unless they stand."""
+        flags = int(state.fault_flags)
+        if not flags & int(FaultFlag.ENCODER_GAP):
+            self._gap_from = None
+            return state
+        if flags & int(ENCODER_CUT) & ~int(FaultFlag.ENCODER_GAP):
+            return state
+        clean = dataclasses.replace(state, fault_flags=FaultFlag(flags & ~int(FaultFlag.ENCODER_GAP)))
+        boot, us = int(state.boot_id), int(state.mcu_time_us)
+        if self._gap_from is None or not self.samples or self._gap_from[0] != boot or us - self._gap_from[1] > GAP_REPORT_US:
+            self._gap_from = None
+            until = self._wheel_mcu_until  # a wheel command still acting: the step dropped may be its start (Codex P1)
+            if until is not None and us <= until or not counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params):
+                return state
+            self._gap_from = (boot, us)
+            self.warn(self._t(int(rx_ns)), "gap_standing", {"phase": self.core.ms.phase}, key=us)
+        return clean
+
     def _on_state(self, state, rx_ns: int) -> None:
         last = self._last_seen  # (boot, MCU time) of the newest STATE taken -- kept across sample clears
         if last is not None and state.boot_id == last[0] and state.mcu_time_us <= last[1]:
@@ -3729,6 +3762,7 @@ class RealLoop:
             self._wheel_mcu_until = None
             self._raise_reset = True
         self._last_seen = (state.boot_id, state.mcu_time_us)
+        raw_faults, state = int(state.fault_flags), self._gap_while_standing(state, rx_ns)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
         self.from_stand.observe(state)
@@ -3763,7 +3797,7 @@ class RealLoop:
             sd_ = self._sample_delay.get((int(state.boot_id), int(state.mcu_time_us)))
             self._emit({"t": "state", "boot": int(state.boot_id), "mcu_us": int(state.mcu_time_us), "rx_ns": int(rx_ns),
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
-                        "faults": int(state.fault_flags), "reject": int(state.reject_reason),
+                        "faults": raw_faults, "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
                         # whether the wheels turned across a gap of these rows (lead 2026-12-17)
@@ -8768,6 +8802,32 @@ class RealLoop:
     SLOW_HOLDS_WINDOW_S = 60.0
     SLOW_HOLD_S = 10.0  # standing this long without going on ends the mission
 
+    SLOW_PROGRESS_M, SLOW_PROGRESS_LIFT_M = 0.05, 0.01  # driven, or the forks moved, this far over them: slow, but getting there
+
+    def _slow_count(self, now_ns: int) -> None:
+        """One more stand for slowness, with how far the mission was at it."""
+        times = self._slow_times
+        times.append(int(now_ns))
+        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
+            times.popleft()
+        self._slow_at = {ns: v for ns, v in self._slow_at.items() if ns >= times[0]}
+        self._slow_at[int(now_ns)] = (self.core.commands.mission_id, self.core.ms.phase, self.odom_travel, self._slow_lift())
+
+    def _slow_lift(self) -> float:
+        return 0.0 if self.host.state is None else float(lift_of(self, self.host.state))
+
+    def _slow_stuck(self) -> bool:
+        """``SLOW_HOLDS_MAX`` stands within the window and the mission no further over the last so many: in the phase of the first
+        of them still, and neither driven nor lifted on since (``SLOW_PROGRESS_M``, ``SLOW_PROGRESS_LIFT_M``). A truck that goes on after each is slow and arrives (the
+        lead, 2026-12-24: an end is for want of progress, not for a count)."""
+        times = self._slow_times
+        if len(times) < self.SLOW_HOLDS_MAX:
+            return False
+        was = self._slow_at.get(times[-self.SLOW_HOLDS_MAX])
+        return was is None or was[:2] == (self.core.commands.mission_id, self.core.ms.phase) \
+            and self.odom_travel - was[2] < self.SLOW_PROGRESS_M \
+            and abs(self._slow_lift() - was[3]) < self.SLOW_PROGRESS_LIFT_M
+
     def _slow_start(self, now_ns: int, t: float) -> str | None:
         """The starts were slow SLOW_STARTS times in a row, or one was late: the reason the mission ends for, or None -- the
         driving truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
@@ -8779,9 +8839,7 @@ class RealLoop:
             self.slow_starts = 0
             self._slow_hold_open(now_ns, t, len(times), "loop_slow")  # it stands already: for newer evidence, and no longer
             return None
-        times.append(int(now_ns))
-        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
-            times.popleft()
+        self._slow_count(now_ns)
         self.slow_starts = 0
         n = len(times)
         self.warn(t, "loop_slow", {"count": n, "window_s": self.SLOW_HOLDS_WINDOW_S, "phase": self.core.ms.phase}, key=float(t))
@@ -8790,7 +8848,7 @@ class RealLoop:
             return None
         if not self._may_stand(ra.READY, ra.DRIVING) and not self.permit.rearming:
             return "loop_slow"
-        if n >= self.SLOW_HOLDS_MAX:
+        if self._slow_stuck():
             return "computer_too_slow"
         if self.link.a.operator_wait is not None or permit != ra.DRIVING:
             return None  # it stands already: goes on after the operator's own loss only, or has not begun to move
@@ -8889,13 +8947,11 @@ class RealLoop:
             self._insert_moving = False  # its next moving frame is a resume, whatever the board was told in between
             times = self._slow_times
             if self._slow_hold is None:  # one stand, one count
-                times.append(int(now_ns))
-                while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
-                    times.popleft()
+                self._slow_count(now_ns)
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
                 self._slow_hold_open(now_ns, t, len(times), "board_let_go")
-                if len(times) >= self.SLOW_HOLDS_MAX:
+                if self._slow_stuck():
                     self._keep_for_person(now_ns, "computer_too_slow")
         elif not self._may_rearm(now_ns):
             self.permit.latch(now_ns, "authorization_revoked")
@@ -8954,10 +9010,8 @@ class RealLoop:
         if t - since <= self.LAYER_HOLD_AFTER_S:
             return None
         times = self._slow_times
-        times.append(int(now_ns))
-        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
-            times.popleft()
-        if len(times) >= self.SLOW_HOLDS_MAX:
+        self._slow_count(now_ns)
+        if self._slow_stuck():
             return "computer_too_slow"
         self._slow_hold_open(now_ns, t, len(times), "layer_overdue")
         return None

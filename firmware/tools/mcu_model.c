@@ -936,6 +936,8 @@ int main(int argc, char **argv)
         cfg.wheel_pi.out_max = 0.3f;
         cfg.wheel_duty_slew_per_s = 2.0f;
         cfg.wheel_duty_fall_per_s = 5.0f;
+        cfg.wheel_regen_floor_per_rad_s = 0.06f;
+        cfg.wheel_regen_from_rad_s = 3.0f;
     }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
     if (wheel_friction) {

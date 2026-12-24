@@ -37,8 +37,8 @@ from forklift_core.live import real_autonomy as ra
 from forklift_core.live.real_assembly import AssemblyRefused
 from forklift_core.live.real_channels import RealChannels, RealLink
 from forklift_core.live.real_placement import make_placement
-from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, RealLoop, RealSession, lift_of,
-                                              motion_allowed)
+from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, STEER_RESPONSE_NOMINAL_RAD, RealLoop, RealSession,
+                                              lift_of, motion_allowed)
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.plant.mcu_host import HostConfig
@@ -2336,13 +2336,14 @@ def wire_timed_lift(loop, prep, sources) -> None:
     loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
 
 
-def measurement_view(host, timed_lift=None):
+def measurement_view(host, timed_lift=None, gap_standing=False):
     """The production measurement evidence from the newest STATE (design 10.1): steering and lift valid and in range,
-    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too."""
+    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too.
+    ``gap_standing``: the gap the board reports was one the wheels stood over (``RealLoop.gap_standing``), no fault."""
     s = host.state
     if s is None:
         return ra.MeasurementView(False, False, False, False)
-    f = FaultFlag(int(s.fault_flags))
+    f = FaultFlag(int(s.fault_flags) & ~(int(FaultFlag.ENCODER_GAP) if gap_standing else 0))
     steer = not (f & (FaultFlag.STEER_SENSOR_INVALID | FaultFlag.STEER_OUT_OF_RANGE)) and math.isfinite(
         float(s.steering_rad))
     lift = not (f & FaultFlag.LIFT_SENSOR_INVALID) and math.isfinite(float(s.lift_m))
@@ -2525,7 +2526,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         if linked_play(kin) is not None:
             def wheel_band():
-                return kin.play.curvature_band(*box["loop"].steer_reach())
+                # the axis' response too, as in B's and C's bounds: while armed the motor went up to 0.82 deg past the known
+                # angles (0.02 rad is 1.15). A DISARM may let it turn up to 2.7 deg: that is not covered
+                return kin.play.curvature_band(*box["loop"].steer_reach(), past=STEER_RESPONSE_NOMINAL_RAD)
 
             layer.wheel_band = wheel_band
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None
@@ -2630,7 +2633,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         evidence = ra.Evidence(
             worker_ok=worker_ok, baseline_ok=lambda n: core.baseline is not None,
             layer_ok=lambda n: layer.ok(t_of(n)), link_reason=link_reason,
-            measurement=lambda n: measurement_view(host, box["loop"].timed_lift),
+            measurement=lambda n: measurement_view(host, box["loop"].timed_lift, box["loop"].gap_standing),
             odometry_continuous=lambda n: box["loop"].odom_continuous,
             # the loop replaces pose_reply_ns with its own epoch's freshness (an epoch-contract source, 5c-2 design 6, 4)
             # the hold's owner is the mission it began in (core.hold_slam) against the running mission -- both mission

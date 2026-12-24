@@ -152,6 +152,9 @@ return ask the permit, which takes the band since 2b, over `steer_reach` without
 middle. Left open there (Codex): to either side the motor went up to 0.82 deg outside the known angles while armed, about 4 mm
 at the stop arc's end, and 2.7 deg after a disarm at 0.17 m/s with the axis pushed against its end; the outline's room to the
 side is 10 mm. It changes the permit of every phase, so it gets its own change and HIL. The goto's permit is asked the same way.
+Since then the operating permit's band is `steer_reach` widened by the same 0.02 rad within the motor's range (`past`). It covers
+the 0.82 deg. It does **not** cover the 2.7 deg after a disarm, and is not made wider for it (lead, 2026-12-23). The goto's
+permit is as before.
 
 On the HIL B and C's relook moves are driven with the table (`test_real_run_operating_bc_table.py`). C's insert is not: with or
 without the table C's plan is refused `invalid_start` from B's stand. The region C registers reaches 0.63 m before the pallet's
