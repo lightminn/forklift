@@ -59,6 +59,7 @@ out.pastPallet = P.runWarningRows(st([{kind: "other_pallet_close", pallets: ["P2
 out.wait = P.runWarningRows({...st([]), plan_wait: {phase: "return_home", since_s: 23.4, detour: true, limit_s: 60}});
 out.waitPlan = P.runWarningRows({...st([]), plan_wait: {phase: "transport", since_s: 7.2, detour: false, limit_s: null}});
 out.blocked = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 22.4, limit_s: 60}});
+out.covered = P.runWarningRows({...st([]), covered_wait: {phase: "approach", since_s: 75.2, sectors: [8, 9]}});
 out.slam = P.runWarningRows({...st([]), slam_wait: {since_s: 2.4, limit_s: 5}});
 out.liveDrop = P.runWarningRows({...st([]), live_search: {phase: "transport", failed: 1, since_s: 212.4}});
 out.liveHome = P.runWarningRows({...st([]), live_search: {phase: "return_home", failed: 2, since_s: 40.2}});
@@ -172,3 +173,10 @@ def test_after_a_failed_live_plan_the_search_for_the_drop_is_told_with_its_time(
     got = run(tmp_path)
     assert [r["text"] for r in got["liveDrop"]] == ["내려놓을 자리로 가는 길을 찾는 중 · 212초째 · 차는 서 있습니다 · 오래 걸리면 작업을 멈추고 내려놓을 자리를 벽에서 띄워 다시 놓으세요"]
     assert [r["text"] for r in got["liveHome"]] == ["출발 자리로 돌아가는 길을 찾는 중 · 40초째 · 차는 서 있습니다"]
+
+
+def test_a_covered_lidar_asks_for_a_look_and_says_the_truck_goes_on(tmp_path):
+    rows = run(tmp_path)["covered"]
+    assert [r["key"] for r in rows] == ["covered_wait"] and rows[0]["cls"] == "warn"
+    assert "라이다 앞이 가려졌는지 봐 주세요" in rows[0]["text"] and "75 s" in rows[0]["text"]
+    assert "스스로 이어서" in rows[0]["text"]
