@@ -1,0 +1,78 @@
+# 운용 모드를 실차에서 처음 켜는 날: 명령 순서 한 장 (2026-12-24)
+
+지도에서 팔레트와 내릴 자리를 찍고 [시작]을 누르면 차가 가서 들고, 나르고, 내려놓고, 출발 자리로 돌아오는 실행이다(허브의 [운용]). 실차에서는
+아직 켠 적이 없다. 모의에서는 끝까지 간다. 사람이 차 옆에서 STOP 을 잡는다. 굽기는 필요 없다.
+
+**전제.** 운용 속도 PR 이 든 main. 차는 평평한 바닥에, 둘레는 1 m 넘게 비운다. 배터리를 다 채운다.
+
+**지도는 차에 있는 것을 쓴다.** 12-24 에 만든 지도(`261224-1_s1`)를 등록한다. 그 뒤 `config/real/lidar.yaml` 의 빈 방향 거리(1.5 → 2.0 m)가 바뀌었지만,
+이 값은 지도 그림에 들어가지 않아 경고(`config_changed`)만 남고 등록된다. 라이다 자리나 방향, 차체, 바퀴 보정이 바뀌었으면 거부된다. 그때만 방을 다시
+돌아 지도를 새로 만든다(3b). 방의 가구가 크게 바뀌었을 때도 새로 만든다.
+
+| # | 할 일 | 어디서 | 되면 | 안 되면 |
+|---|---|---|---|---|
+| 1 | main 을 차에 올리고 콘솔을 다시 켠다 (아래 가) | 노트북 | 마지막 줄 `synced`, 콘솔 `active` | 동기만 다시 |
+| 2 | 장애물 지도 계산 시간을 잰다. 바퀴는 돌지 않는다, 1 분 (아래 나) | Jetson | 세 줄 모두 `late` 가 거의 0 | 첫 사용의 90 % 가 200 ms 를 넘으면 값을 총괄에 보낸다. 차가 자주 서지만 가기는 한다 |
+| 3 | 차에 있는 지도를 운용 모드에 등록한다 (아래 다) | Jetson | 마지막 줄 `"ok": true` (`config_changed` 경고는 괜찮다) | `reason` 을 총괄에 보내고 3b |
+| 3b | 3 이 안 될 때만: 출발 자리에 차를 세우고 팔레트를 치운 뒤 콘솔에서 지도를 만들고 3 을 다시 한다 | 화면 | "지도 완성" | 다시 만든다 |
+| 4 | 그 지도를 만들기 시작한 자리를 바닥에 테이프로 표시한다 | 차 옆 | | |
+| 5 | 운용 설정 한 줄 (아래 라). 처음 한 번만 | Jetson | `grep` 이 한 줄을 보여 준다 | |
+| 6 | 차를 4 의 출발 자리로 옮기고 포크를 비워 바닥까지 내린다. 팔레트를 **정면 2 m, 똑바로** 놓는다 | 차 옆 | | |
+| 7 | 예전 화면(`/old`)의 [운용] → [조종 권한 받기] → [현장 복구 완료](차에 기록이 없는 첫 실행에만 나온다. 포크가 빈 것을 보고 누른다) → [재위치 확인] | 화면 | 위치가 확인됐다고 나온다 | 켠 직후 10 초쯤은 위치를 잡는 중이다. 세워 두고 기다린다 |
+| 8 | 지도에서 팔레트 자리와 방향, 내릴 자리를 찍는다. 방향은 **차가 들어가는 쪽**이다. 자리는 줄자로 재어 맞춘다 | 화면 | 두 자리 모두 갈 수 있다고 나온다 | 다른 자리로 옮긴다 |
+| 9 | 우회 `d5_pocket` 을 켠다. `imu` 는 화면에 'IMU 기울기 기준이 없거나' 가 나올 때만 켠다 | 화면 | "우회 중" | 위치 확인(7)보다 먼저 켜면 확인이 취소된다 |
+| 10 | [시작]. 처음 몇 초는 경로를 계산하느라 서 있다. 달리기 시작하면 **STOP 을 한 번 눌러 서는지 보고** 다시 잇는다 | 화면 | 팔레트로 간다 | |
+| 11 | 차가 서서 물으면 눈으로 보고 답한다: 들렸는지, 내려앉았는지, 포크가 빠졌는지 | 화면·차 옆 | 작업이 끝났다고 나온다 | STOP. 팔레트가 들려 있으면 후진하지 않고 총괄에 말한다 |
+| 12 | 내린 자리와 돌아온 자리의 어긋남을 cm 로 적는다. 기록 폴더 이름도 적는다 (아래 마) | 차 옆 | | |
+
+들어가다 포크가 팔레트에 닿을 것 같으면 바로 STOP 이다. 이 실행은 카메라로 포켓을 확인하지 않는다(9 의 우회). 8 에서 찍은 자리의 오차가 그대로 넣기 오차가 된다.
+
+## 명령
+
+**가. 올리기** (노트북 메인 체크아웃, bash. 차가 서 있고 아무도 몰지 않을 때)
+
+```bash
+export HW_DAY=<날짜> SSHPASS="$JETSON_SSH_PASS"
+bash tools/hwday/jetson_find.sh; IP=$(cat data/jetson_check/$HW_DAY/host.txt)
+git fetch -q && git checkout --detach origin/main
+bash tools/hwday/jetson_sync.sh
+sshpass -e ssh -o ClearAllForwardings=yes zetin@$IP 'systemctl --user restart forklift-console; sleep 15; systemctl --user is-active forklift-console'
+```
+
+아래 나–마는 그 Jetson 에 붙은 셸에서 친다.
+
+**나. 계산 시간**
+
+```bash
+cd ~/forklift && .venv/bin/python tools/hwday/layer_cost.py
+```
+
+**다. 등록** (빌드가 가장 새로운 지도를 고른다. 첫 줄이 `261224-1_s1` 인지 본다. 아니면 `S=` 와 `K=` 를 직접 적는다)
+
+```bash
+cd ~/forklift; set -a; . ~/.config/forklift-teleop/env; . ~/.config/forklift-console/env; set +a
+R=$(ls -t "$SLAM_BUNDLE_ROOT"/*_s*/site_survey_b*.json | head -1); S=$(dirname "$R"); K=${R##*_b}; K=${K%.json}; echo "$S 빌드 $K, 배치 $CONSOLE_SITE_LAYOUT"
+.venv/bin/python tools/real_survey_register.py "$S" --build "$K" --site-layout "$CONSOLE_SITE_LAYOUT" --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml | tail -1
+```
+
+**라. 운용 설정**
+
+```bash
+E=~/.config/forklift-operating/env; mkdir -p ~/.config/forklift-operating; touch $E
+grep -q '^OPERATING_EXTRA=' $E || echo "OPERATING_EXTRA='--attended lead-2026-12-22-attended'" >> $E
+grep '^OPERATING_EXTRA=' $E
+```
+
+이미 `OPERATING_EXTRA` 줄이 있는데 `--attended` 가 없으면 그 줄의 따옴표 안에 더한다. 허브가 운용을 켤 때마다 읽으므로 콘솔은 다시 켜지 않는다.
+카메라 때문에 시작이 거부되면 같은 파일에 `OPERATING_IMU=none` 을 넣고 9 에서 `imu` 도 우회한다.
+
+**마. 기록**
+
+```bash
+ls -td ~/hwday/operating/run_* | head -1
+```
+
+## 뒤에 볼 것
+
+`run.jsonl` 에서 `layer_overdue`·`snapshot_installing`·`scan_stale` 로 선 시간, `corrections_carried`, 주기 최대와 60 ms 를 넘은 수, 첫 사용 시간을 모의와 견준다
+([지도 기한 기록](../validation/2026-12-24-layer-budget-020.md)). 되돌리려면 가에서 `origin/main` 대신 전에 차에 있던 커밋을 쓴다.

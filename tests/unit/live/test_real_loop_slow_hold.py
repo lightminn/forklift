@@ -31,8 +31,8 @@ def test_three_slow_ticks_stand_the_truck_and_the_stage_goes_on(phase):
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running", r.loop.records[-1]
     start = rows(r)[-1]
     assert (start["event"], start["phase"], start["in_window"]) == ("start", phase, 1)
+    r.slam.auto = False  # before the next tick: a pose of that very tick is newer than the slow ones, and enough to go on
     r.tick()
-    r.slam.auto = False
     seconds(r, 0.3)
     assert len(drives(r, sent)) > 10 and all(still(m) for m in drives(r, sent + 2)), phase  # from the third slow tick on
     assert abs(r.core.ms.lift_command - lift) < 0.02 and r.core.ms.phase == phase
