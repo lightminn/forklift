@@ -150,7 +150,16 @@ def test_a_long_drive_on_one_arming_starts_every_time(settles, leg):
         assert w.ok(d, commanded=0.1 * d)
         x += d * (leg - settles)
         w.to(x)
-    assert max(w.f.used.values()) < 0.001
+    assert max(map(max, w.f.used.values())) < 0.001
+
+
+def test_a_turn_on_one_wheel_pays_each_wheels_own_back():
+    """Codex: 1 mm on one wheel, 20 on the other, which gives 5 back: both got on, and three of them ended it."""
+    w, left, right = Wheels(), 0.0, 0.0
+    for k in range(12):
+        assert w.ok(standing=True), (k, w.f.used)
+        w.to((left - 0.001, right - 0.020), (left - 0.001, right - 0.015))
+        left, right = left - 0.001, right - 0.015
 
 
 def test_little_ways_that_end_farther_back_than_they_got_on_still_add_up():
@@ -279,7 +288,7 @@ def test_a_reversal_asked_before_the_next_state_is_no_crash():
     """Codex: the total used up, the truck standing, the other way asked in a cycle no new STATE came in."""
     r = goto_rig()
     drive(r, 40, BACK)
-    r.bridge.from_stand.used[-1] = 1.0
+    r.bridge.from_stand.used[-1] = [1.0, 0.0]
     drive(r, 40, STAND)
     r.bridge.strict = True
     st = r.bridge.samples[-1].state
