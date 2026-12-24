@@ -556,7 +556,7 @@ test("a round the person ended gives way to new places when they come back, not 
   assert.equal(s.view().go.act, "goon");
   s.anew = true;
   assert.match(s.view().title, /팔레트가 있는 자리/);
-  assert.deepEqual(s.view().side, [["resume", "하던 작업 보기"]]);
+  assert.deepEqual(s.view().side, [["oldround", "하던 작업 보기"]]);
 });
 
 test("a round of another map is not offered; the pallet it left on the forks is said", () => {
@@ -580,4 +580,20 @@ test("a step done over and over says what it does, which time and for how long",
   assert.equal(tookWords(8), "");
   assert.equal(tookWords(42), "이 단계를 42초째 하고 있습니다.");
   assert.equal(tookWords(130.4), "이 단계를 2분 10초째 하고 있습니다.");
+});
+
+test("every button of the page has one thing it does", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const dir = new URL("../js/", import.meta.url);
+  const page = readFileSync(new URL("page.js", dir), "utf8");
+  const body = page.slice(page.indexOf("const ACT = {"), page.indexOf("\n};", page.indexOf("const ACT = {")));
+  const names = [...body.matchAll(/^  (?:async )?"?([a-z-]+)"?\(/gm)].map((m) => m[1]);
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []); // a second one of the same name takes the first one's place
+  const asked = new Set();
+  for (const f of ["page.js", "cards.js", "moves.js", "surveys.js"].filter((x) => readdirSync(dir).includes(x))) {
+    const text = readFileSync(new URL(f, dir), "utf8");
+    for (const m of text.matchAll(/data-act="([a-z-]+)"|act: "([a-z-]+)"|\["([a-z]+)", "[^"]*[가-힣]/g)) asked.add(m[1] ?? m[2] ?? m[3]);
+  }
+  assert.ok(asked.size > 8 && names.length > 8);
+  assert.deepEqual([...asked].filter((n) => !names.includes(n)), []);
 });
