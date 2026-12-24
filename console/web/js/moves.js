@@ -88,11 +88,11 @@ function roundGoesOn(job, st, hub) { // there is nothing more to ask for
 export const createRoundTask = ({ now }) => createTask({ now, next: nextOfRound, done: roundGoesOn, last: ["start", "next"] });
 
 // ------------------------------------------------------------------ the card
-const NAME = { ready: "포크와 바퀴 확인하기", goto: "팔레트 앞으로 가기", in: "포크 넣기", lift: "팔레트 들기", carry: "내릴 곳으로 가기", down: "내려놓기", home: "처음 자리로 돌아오기" };
-const SAY = { ready: "움직일 준비를 하고 있습니다", goto: "팔레트 앞으로 가고 있습니다", in: "포크를 넣고 있습니다", lift: "팔레트를 들고 있습니다", carry: "내릴 곳으로 가고 있습니다",
-  down: "팔레트를 내려놓고 있습니다", home: "처음 자리로 돌아오고 있습니다" };
-const ON = { ready: "이어 가면 하던 일을 마저 합니다.", goto: "이어 가면 팔레트 앞으로 갑니다.", in: "이어 가면 포크를 마저 넣습니다.", lift: "이어 가면 팔레트를 듭니다.", carry: "이어 가면 내릴 곳으로 갑니다.",
-  down: "이어 가면 마저 내려놓습니다.", home: "이어 가면 처음 자리로 돌아옵니다." };
+const NAME = { ready: "포크와 바퀴 확인하기", goto: "팔레트 앞으로 가기", raise: "포크 올리기", in: "포크 넣기", lift: "팔레트 들기", clear: "플랫폼에서 물러나기", carry: "내릴 곳으로 가기", down: "내려놓기", home: "처음 자리로 돌아오기" };
+const SAY = { ready: "움직일 준비를 하고 있습니다", goto: "팔레트 앞으로 가고 있습니다", raise: "포크를 플랫폼 높이로 올리고 있습니다", in: "포크를 넣고 있습니다", lift: "팔레트를 들고 있습니다",
+  clear: "플랫폼에서 물러나고 있습니다", carry: "내릴 곳으로 가고 있습니다", down: "팔레트를 내려놓고 있습니다", home: "처음 자리로 돌아오고 있습니다" };
+const ON = { ready: "이어 가면 하던 일을 마저 합니다.", goto: "이어 가면 팔레트 앞으로 갑니다.", raise: "이어 가면 포크를 플랫폼 높이로 올립니다.", in: "이어 가면 포크를 마저 넣습니다.", lift: "이어 가면 팔레트를 듭니다.",
+  clear: "이어 가면 플랫폼에서 물러납니다.", carry: "이어 가면 내릴 곳으로 갑니다.", down: "이어 가면 마저 내려놓습니다.", home: "이어 가면 처음 자리로 돌아옵니다." };
 const AS_STAGE = { wheels: "ready", far: "in", near: "in", out: "down" };
 
 // why the round ended (tools/hub_round.py CODES) -> [what happened, what to do]
@@ -103,6 +103,7 @@ const ENDED = {
   drop_unreachable: ["내릴 곳에 차가 들어갈 자리가 없습니다", "지도에서 내릴 곳을 끌어 옮긴 뒤 누르세요."],
   front_taken: ["팔레트 앞에 차가 설 자리가 없습니다", "팔레트 앞 2 m 안에 놓인 것이나 그려 둔 플랫폼이 없는지 보고 누르세요."],
   platform: ["그려 둔 플랫폼에 막혀 갈 길이 없습니다", "지도의 플랫폼이 실제 자리와 크기에 맞는지 보고 누르세요."],
+  too_high: ["플랫폼이 높아 팔레트를 집지 못합니다", "지도에 적은 플랫폼 높이가 맞는지 보고 누르세요."],
   no_path: ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."],
   place_unknown: ["차가 지도 어디에 있는지 모릅니다", "차를 손으로 조금 옮기거나, 벽이 잘 보이게 둘레를 치우고 누르세요."],
   lease: ["다른 화면이 차를 몰고 있어 멈췄습니다", "그 화면에서 [처음] 으로 나간 뒤 누르세요."],
