@@ -1213,7 +1213,7 @@ async def press_all(c, st, a, way, whole_s):
     if m.get("press"):  # this program ended in the press itself
         drove = lift_drove(a, *m["press"], way=way)
         if drove is None:
-            raise End("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 pallet_round.py next --from in" if way == "up" else
+            raise End("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 팔레트가 다시 놓일 때까지 포크를 내린 뒤 pallet_round.py next --from in" if way == "up" else
                       "내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음 — 화면에서 포크를 옮길 높이로 맞춘 뒤 이어 가기: pallet_round.py next --from carry")
         left = max(0.0, left - drove)
         note(a, left_s=left, press=None)

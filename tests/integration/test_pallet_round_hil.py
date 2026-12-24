@@ -204,25 +204,19 @@ def test_the_demonstrations_round(run, tmp_path, name, monkeypatch):  # noqa: F8
 
 
 class Forks:
-    """The forks' height by the model board's own duty, as its lift moves with it (``--lift-open``: ``up`` at 0.15 of it, ``down`` at 0.06)."""
+    """The forks' true height: the model board's axis log (its 1 ms ticks; ``at``: host monotonic s, m)."""
 
-    def __init__(self, record, up, down):
-        self.record, self.up, self.down, self.at, self.high, self.last, self.off, self.way = record, up, down, [], 0.0, None, 0, None
+    def __init__(self, record):
+        self.log, self.at, self.high, self.off = Path(record).parents[2] / "axis.log", [], 0.0, 0
         self.guard = threading.Lock()
 
     def __call__(self):
-        with self.guard, open(self.record, "rb") as f:
+        with self.guard, open(self.log, "rb") as f:
             f.seek(self.off)
             *whole, rest = f.read().split(b"\n")
             self.off = f.tell() - len(rest)
-            for m in (json.loads(x) for x in whole if b'"t": "state"' in x):
-                t, duty = m["mcu_time_us"] / 1e6, m["duty_e4"][3]  # the board's clock: the rows come in bursts
-                self.way = self.way or (duty > 0) - (duty < 0)  # the first time up
-                if duty and self.last is not None:
-                    up = (duty > 0) == (self.way > 0)
-                    self.high = max(0.0, self.high + (self.up * abs(duty) / 1500 if up else -self.down * abs(duty) / 600) * max(0.0, t - self.last))
-                    self.at.append((m["host_ns"] / 1e9, self.high))
-                self.last = t
+            self.at += [(int(m[7]) / 1e9, float(m[3])) for m in (x.split() for x in whole) if len(m) >= 10]
+            self.high = self.at[-1][1] if self.at else 0.0
             return self.high
 
 
@@ -236,7 +230,7 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
 
     def forks(record):
-        kept.append(Forks(record, UP * fast, DOWN * fast))
+        kept.append(Forks(record))
         return kept[0]
 
     a, cam, ev = round_(run, tmp_path, case, platforms=[platform], forks=forks,
