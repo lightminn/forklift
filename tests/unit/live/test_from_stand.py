@@ -137,6 +137,41 @@ def test_the_backs_add_up_to_the_total_over_one_arming(between):
     assert w.ok(standing=True, gen=2)  # the next arming starts over
 
 
+@pytest.mark.parametrize("settles", [0.0026, 0.0056])
+@pytest.mark.parametrize("leg", [0.02, 0.5])
+def test_a_long_drive_on_one_arming_starts_every_time(settles, leg):
+    """The survey of 2026-12-25: each stop gave 2.6 mm back in reverse and 5.5 mm ahead, summed from the arming on, and
+    the fifth start back was held for good. The way made pays it back."""
+    w, x = Wheels(), 0.0
+    for k in range(40):
+        d = 1 if k % 4 < 2 else -1
+        assert w.ok(d, standing=True), (k, w.f.used)
+        w.to(x, *[x + d * leg * i / 20 for i in range(21)])
+        assert w.ok(d, commanded=0.1 * d)
+        x += d * (leg - settles)
+        w.to(x)
+    assert max(map(max, w.f.used.values())) < 0.001
+
+
+def test_a_turn_on_one_wheel_pays_each_wheels_own_back():
+    """Codex: 1 mm on one wheel, 20 on the other, which gives 5 back: both got on, and three of them ended it."""
+    w, left, right = Wheels(), 0.0, 0.0
+    for k in range(12):
+        assert w.ok(standing=True), (k, w.f.used)
+        w.to((left - 0.001, right - 0.020), (left - 0.001, right - 0.015))
+        left, right = left - 0.001, right - 0.015
+
+
+def test_little_ways_that_end_farther_back_than_they_got_on_still_add_up():
+    w, x, starts = Wheels(), 0.0, 0
+    while w.ok(standing=True):
+        starts += 1
+        assert starts < 20
+        w.to(x - 0.001, x + 0.002)  # 1 mm on, then 3 mm back
+        x += 0.002
+    assert starts in (5, 6), starts
+
+
 def test_another_direction_boot_arming_or_command_starts_over():
     for change in ("direction", "boot", "arming", "command"):
         w = Wheels()
@@ -209,6 +244,40 @@ def test_by_hand_where_an_obstacle_holds_and_no_escape_is_offered():
     assert max(c - z for c, z in zip(r.mcu.counts, r.zero, strict=True)) < -0.02 * COUNTS_PER_M
 
 
+class Settles(DegradeMcu):
+    """The gears let go as it stops: the motor's counts turn back by ``MM`` within 0.1 s, the truck does not."""
+
+    MM = 5.0
+    way, left = 0, 0.0
+
+    def advance(self, dt_us):
+        was = list(self.counts)
+        super().advance(dt_us)
+        went = sum(self.counts) - sum(was)
+        if went:
+            self.way, self.left = (1 if went > 0 else -1), self.MM / 1e3 * COUNTS_PER_M
+        elif self.left > 0.0:
+            step = min(self.left, self.MM / 1e3 * COUNTS_PER_M * dt_us / 1e5)
+            self.left -= step
+            for w in (0, 1):
+                self.counts[w] -= self.way * step
+
+
+@pytest.mark.parametrize("who", ["goto", "explorer"])
+def test_the_fortieth_start_of_one_arming_goes_as_the_first(who):
+    """A corner ahead all the while: a survey, or a goto of many looks, starts over thirty times on one arming."""
+    r = goto_rig(mcu=Settles())
+    gen, went = r.arbiter.arm_gen, []
+    for _ in range(40):
+        zero = list(r.mcu.counts)
+        for n, teleop in ((60, BACK), (40, STAND)):
+            for _ in range(n):
+                r.bridge.strict, r.bridge.unattended = who == "goto", who == "explorer"
+                r.cycle(teleop=teleop)
+        went.append(max(c - z for c, z in zip(r.mcu.counts, zero, strict=True)) / COUNTS_PER_M)
+    assert r.arbiter.arm_gen == gen and max(went) < -0.01, went
+
+
 def test_forward_with_something_behind_starts_too():
     r = goto_rig(blocked=-1)
     drive(r, 120, FWD)
@@ -219,7 +288,7 @@ def test_a_reversal_asked_before_the_next_state_is_no_crash():
     """Codex: the total used up, the truck standing, the other way asked in a cycle no new STATE came in."""
     r = goto_rig()
     drive(r, 40, BACK)
-    r.bridge.from_stand.used[-1] = 1.0
+    r.bridge.from_stand.used[-1] = [1.0, 0.0]
     drive(r, 40, STAND)
     r.bridge.strict = True
     st = r.bridge.samples[-1].state
