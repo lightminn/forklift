@@ -39,6 +39,41 @@ def _the_tests_pty(fd: int) -> bool:
     return stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) in PTY_SLAVE_MAJORS
 
 
+def _slowed(*, plan_x: float, stall_s: float, every_s: float) -> None:
+    """The truck's computer on this host: every planner answer kept back until ``plan_x`` times as long as it took, and,
+    while an answer is waited for with the truck not driving, the control loop stopped for ``stall_s`` each ``every_s``."""
+    from forklift_core.live import real_autonomy as ra
+    from forklift_core.live.real_loop import RealLoop
+    from forklift_core.planning.plan_worker import PlanWorker
+
+    asked, submit, poll = {}, PlanWorker.submit, PlanWorker.poll
+
+    def submit_(self, name, payload):
+        at = time.monotonic()
+        job = submit(self, name, payload)
+        asked[job] = at
+        return job
+
+    def poll_(self, job):
+        came = self.arrival(job)
+        if came is not None and time.monotonic() < came + (plan_x - 1.0) * (came - asked.get(job, came)):
+            return None
+        return poll(self, job)
+
+    PlanWorker.submit, PlanWorker.poll = submit_, poll_
+    cycle, last = RealLoop.cycle, [0.0]
+
+    def cycle_(self, now_ns):
+        if self.core.job_pending() and self.permit.state not in (ra.ARMING, ra.READY, ra.DRIVING) \
+                and time.monotonic() - last[0] > every_s:
+            time.sleep(stall_s)
+            last[0] = time.monotonic()
+            print(json.dumps({"stalled_s": stall_s, "permit": str(self.permit.state)}), file=sys.stderr, flush=True)
+        return cycle(self, now_ns)
+
+    RealLoop.cycle = cycle_
+
+
 def main() -> int:
     cfg = json.loads(Path(sys.argv[1]).read_text())
     fd = int(cfg["fd"])
@@ -107,6 +142,8 @@ def main() -> int:
         from forklift_core.live import real_lift_plan
 
         real_lift_plan.RAISED_DROP = True
+    if cfg.get("slow"):
+        _slowed(**cfg["slow"])
     owner_factory = None
     if cfg.get("fake_owner") is not None:  # 5b-2b: the D435i owner faked (tests/integration/fake_d435i_owner.py)
         sys.path.insert(0, str(REPO / "tests" / "integration"))
