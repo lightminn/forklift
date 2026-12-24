@@ -76,6 +76,18 @@ def test_start_kernels_head_and_note(monkeypatch, restore_mode):
     assert teleop_bridge.kernel_note(warm) is None  # a warm start says nothing
 
 
+def test_the_bridge_computes_its_map_at_the_beams_cells(monkeypatch, restore_mode):
+    """The same cells as over the whole grid in a quarter of the time (tests/unit/perception/test_grid_windows.py)."""
+    from forklift_core.perception import obstacle_grid as og
+
+    for name in ("CLEAR_KERNEL", "WINDOWS"):
+        monkeypatch.setattr(og, name, False)
+    monkeypatch.delenv(og.CLEAR_ENV, raising=False)
+    monkeypatch.setattr(kernels, "_ASKED", "reference")
+    kernels.set_mode("reference")
+    assert teleop_bridge.start_kernels()["map_cells"] is True and og.CLEAR_KERNEL and og.WINDOWS
+
+
 def test_freeze_startup_moves_the_startup_objects_out_of_collections():
     """Jetson 2026-12-07: a 208 ms generation-2 collection in a cycle; the bridge freezes before its loop, as the
     operating run does."""

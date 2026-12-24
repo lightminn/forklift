@@ -1472,7 +1472,9 @@ def start_kernels() -> dict:
         kernels.set_mode(before)  # auto: the session keeps the mode it had, and says why
         return {"mode": before, "numba": None, "warm_up_s": 0.0, "cache": cache,
                 "error": f"{type(exc).__name__}: {exc}"[:300]}
-    return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache}
+    from forklift_core.perception.obstacle_grid import prefer_cells
+
+    return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache, "map_cells": prefer_cells()}
 
 
 def kernel_env_refusal(env) -> str | None:

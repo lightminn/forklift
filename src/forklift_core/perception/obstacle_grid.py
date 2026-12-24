@@ -398,7 +398,48 @@ def _erode(mask: np.ndarray, radius_cells: float, *, offsets=None) -> np.ndarray
 # Real-time plan 5.26 G3-1b: _clear_group judged at the beams' cells only (FORKLIFT_GRID_CLEAR_KERNEL=1, read once
 # here; off by default). The same cells come out FREE as with the whole-grid erosions: the body rectangles are the
 # original _rect_mask, each beam cell's rho the original np.hypot, and the per-cell test the erosion's own.
-CLEAR_KERNEL = os.environ.get("FORKLIFT_GRID_CLEAR_KERNEL", "0") == "1"
+CLEAR_ENV = "FORKLIFT_GRID_CLEAR_KERNEL"
+CLEAR_KERNEL = os.environ.get(CLEAR_ENV, "0") == "1"
+# each step of the snapshot in the window its cells need, not over the whole grid: the same bits. Taken by the real run and
+# the bridge only (prefer_cells); the simulation's runs compute as they were judged.
+WINDOWS = False
+
+
+def prefer_cells() -> bool:
+    """The real run's and the bridge's choice (2026-12-24): the erosion at the beams' cells and the windows, unless
+    ``FORKLIFT_GRID_CLEAR_KERNEL`` names one. Returns whether they are taken."""
+    global CLEAR_KERNEL, WINDOWS
+    if CLEAR_ENV not in os.environ:
+        CLEAR_KERNEL = WINDOWS = True
+    return CLEAR_KERNEL
+
+
+def _window(mask: np.ndarray, pad: int):
+    """The smallest rectangle of the grid (two slices) with every mask cell and ``pad`` cells around it; None: no cell."""
+    rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    if not len(rows):
+        return None
+    return (slice(max(0, int(rows[0]) - pad), int(rows[-1]) + 1 + pad), slice(max(0, int(cols[0]) - pad), int(cols[-1]) + 1 + pad))
+
+
+def _line_closed(occupied: np.ndarray, max_gap: int) -> np.ndarray:
+    """``_line_close``: what it fills lies between occupied cells, so inside their own rectangle."""
+    win = _window(occupied, 0) if WINDOWS else None
+    if win is None:
+        return _line_close(occupied, max_gap)
+    out = occupied.copy()
+    out[win] = _line_close(occupied[win], max_gap)
+    return out
+
+
+def _opened(support: np.ndarray, radius: float, disk: np.ndarray) -> np.ndarray:
+    """The cells a disk of ``radius`` cells wholly in ``support`` covers: never outside support's own rectangle grown by it."""
+    win = _window(support, int(np.abs(disk).max()) + 1) if WINDOWS else None
+    if win is None:
+        return _dilate(_erode(support, radius, offsets=disk), radius)
+    out = np.zeros_like(support)
+    out[win] = _dilate(_erode(support[win], radius, offsets=disk), radius)
+    return out
 
 
 _OFFSETS: dict = {}
@@ -541,7 +582,7 @@ class ObstacleGrid:
             # a pocket is flanked across its width all along, ends included
             # (Codex design P1: a disk closing left the ends), and unlike a convex
             # hull no concave open area around a long group is filled.
-            state[_line_close(state == OCCUPIED, int(round(2 * cfg.close_gap_m / res)))] = OCCUPIED
+            state[_line_closed(state == OCCUPIED, int(round(2 * cfg.close_gap_m / res)))] = OCCUPIED
         if keep_occupied is not None:
             # bundle 5b (the real layer only): the baseline snapshot's final OCCUPIED -- its gap closing already in it,
             # so it goes in after this one's -- is kept before the width, the taper and the free stamps run once on
@@ -558,10 +599,10 @@ class ObstacleGrid:
             free = state == FREE
             support = free.copy()
             if latest_own is not None:
-                support |= self._rect_mask(latest_own[0], latest_own[1], grow_m=cfg.half_diagonal_m)
+                self._add_body(support, latest_own[0], latest_own[1])
             radius = cfg.free_min_width_m / 2 / res
             disk = _disk_offsets(radius)
-            opened = _dilate(_erode(support, radius, offsets=disk), radius) & free
+            opened = _opened(support, radius, disk) & free
             state[free & ~opened] = UNKNOWN
         if cfg.taper_m > 0 and (state == OCCUPIED).any():
             # A plane sees an object at its own height; a cone or a sack is wider
@@ -610,7 +651,7 @@ class ObstacleGrid:
                 self._mark_disks(state, *marks)
         occ = state == OCCUPIED
         if cfg.close_gap_m > 0:
-            occ = occ | _line_close(occ, int(round(2 * cfg.close_gap_m / cfg.resolution_m)))
+            occ = occ | _line_closed(occ, int(round(2 * cfg.close_gap_m / cfg.resolution_m)))
         return occ & np.asarray(occupied, dtype=bool)
 
     def _marks(self, scan, age, geo, suppress=None, growth_range_m=None):
@@ -752,11 +793,7 @@ class ObstacleGrid:
             # the body rectangles where they are read: the grown one (support) over the cells its circumscribed disk
             # can reach, the shrunk one (withheld) at the beam cells -- _rect_mask's own element expressions
             fp = scan.own_footprint
-            reach = sqrt(max(fp[0], fp[1]) ** 2 + fp[2] ** 2) + 2 * cfg.half_diagonal_m + res
-            i0 = max(0, int(np.floor((rear_map[0] - reach - cfg.x_min_m) / res)) - 1)
-            i1 = min(nx, int(np.ceil((rear_map[0] + reach - cfg.x_min_m) / res)) + 1)
-            j0 = max(0, int(np.floor((rear_map[1] - reach - cfg.y_min_m) / res)) - 1)
-            j1 = min(ny, int(np.ceil((rear_map[1] + reach - cfg.y_min_m) / res)) + 1)
+            i0, i1, j0, j1 = self._body_cells(rear_map, fp)
             if i0 < i1 and j0 < j1:
                 wi, wj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing="ij")
                 own = np.zeros((nx, ny), dtype=bool)
@@ -781,7 +818,13 @@ class ObstacleGrid:
                 sel_in = in_band & ~keep
                 if sel_in.any():
                     ii, jj = ci[sel_in], cj[sel_in]
-                    ok_in = _cells_eroded(raw, ii, jj, _offsets_cached(max(r_band / res, 0.0)), raw_cache)
+                    disk = _offsets_cached(max(r_band / res, 0.0))
+                    if WINDOWS:  # the cells the test reads for these ones; what lies outside the window lies outside the grid
+                        pad = int(np.abs(disk).max())
+                        a, b = max(0, int(ii.min()) - pad), max(0, int(jj.min()) - pad)
+                        ok_in = _cells_eroded(raw[a:int(ii.max()) + pad + 1, b:int(jj.max()) + pad + 1], ii - a, jj - b, disk, {})
+                    else:
+                        ok_in = _cells_eroded(raw, ii, jj, disk, raw_cache)
                     ok_in &= state[ii, jj] != OCCUPIED
                     state[ii[ok_in], jj[ok_in]] = FREE
                     free_stamp[ii[ok_in], jj[ok_in]] = scan.stamp_s
@@ -792,6 +835,24 @@ class ObstacleGrid:
             ok = _cells_eroded(support, bi, bj, _offsets_cached(max(r_band / res, 0.0)), cache)
             state[bi[ok], bj[ok]] = FREE
             free_stamp[bi[ok], bj[ok]] = scan.stamp_s
+
+    def _body_cells(self, rear, fp) -> tuple[int, int, int, int]:
+        """i0, i1, j0, j1: the cells the circle around the body's rectangle, grown by a half diagonal, can reach."""
+        cfg = self.config
+        (nx, ny), res = cfg.shape, cfg.resolution_m
+        reach = sqrt(max(fp[0], fp[1]) ** 2 + fp[2] ** 2) + 2 * cfg.half_diagonal_m + res
+        return (max(0, int(np.floor((rear[0] - reach - cfg.x_min_m) / res)) - 1), min(nx, int(np.ceil((rear[0] + reach - cfg.x_min_m) / res)) + 1),
+                max(0, int(np.floor((rear[1] - reach - cfg.y_min_m) / res)) - 1), min(ny, int(np.ceil((rear[1] + reach - cfg.y_min_m) / res)) + 1))
+
+    def _add_body(self, mask, rear, fp) -> None:
+        """The cells the body touches added to ``mask``."""
+        if not WINDOWS:
+            mask |= self._rect_mask(rear, fp, grow_m=self.config.half_diagonal_m)
+            return
+        i0, i1, j0, j1 = self._body_cells(rear, fp)
+        if i0 < i1 and j0 < j1:
+            ii, jj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing="ij")
+            mask[i0:i1, j0:j1] |= self._rect_at(rear, fp, self.config.half_diagonal_m, ii, jj)
 
     def _rect_at(self, rear, footprint, grow_m: float, ii, jj) -> np.ndarray:
         """_rect_mask at the cells (ii, jj) only, by its own element expressions (the same float operations in the
