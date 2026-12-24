@@ -46,6 +46,7 @@ def test_the_mock_bridge_reads_the_trucks_board_name(monkeypatch, tmp_path):
 
     monkeypatch.setenv("MOCK_DAY_BENCH", str(tmp_path / "world" / "bench.json"))
     (tmp_path / "world").mkdir()
+    (tmp_path / "world" / "bench.json").write_text("{}")
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.syspath_prepend(str(Path(logins.__file__).resolve().parents[3] / "tools"))
     import real_mcu_link as rml
