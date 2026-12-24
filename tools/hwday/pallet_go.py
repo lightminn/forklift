@@ -679,11 +679,15 @@ class Go:
         self.hold_cmd = None  # deg: the command the steering stands on
 
     # ---------------------------------------------------------------- what is measured
-    def see(self, q):
+    def counted(self):
+        """The pose carried on by what the wheels have turned."""
         now = self.c.counts()
         dl, dr = (((n - o + 2**31) % 2**32 - 2**31) * k for n, o, k in zip(now, self.last, self.c.m_per_count, strict=True))
         if dl or dr:
             self.pose, self.last = self.pa.carried(self.pose, dl, dr, self.c.track), now
+
+    def see(self, q):
+        self.counted()
         self.steer.observe(q)
 
     async def look(self):
@@ -1153,7 +1157,7 @@ async def run(c, st, a):
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False)
     finally:
-        go.see(go.c.q())
+        go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
     c.put("result", end=end, pose=go.pose, said=go.loop.said, drives=go.loop.drives, outs=go.loop.outs)

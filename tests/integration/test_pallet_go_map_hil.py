@@ -695,7 +695,7 @@ def test_stop_while_the_forks_go_up(run, tmp_path):  # noqa: F811
     lift = [(m["host_ns"] / 1e9, m["duty_e4"][3]) for m in rows]
     on = [t for t, duty in lift if duty]
     assert on and on[0] < job.asked - 0.2 and on[-1] < job.at + 0.3 and on[-1] - on[0] < 1.0, (on[:1], on[-1:], job.asked, job.at)
-    off = [round(t - on[0], 3) for t, duty in lift if on[0] <= t <= job.asked and not duty]
+    off = [round(t - on[0], 3) for t, duty in lift if on[0] < t <= job.asked and not duty]  # two STATEs read at once bear one time
     assert not off, (off, round(job.asked - on[0], 3), out)  # it was going up until the STOP was asked for
     assert lift[-1][0] > on[-1] + 0.5  # and watched for that long after
     assert _moved_from(a["truth_path"], job.at)[0] < 0.01
