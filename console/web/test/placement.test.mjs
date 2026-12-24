@@ -626,6 +626,8 @@ test("out of line: it says it comes up again, and in the end by how much", () =>
   assert.match(relookLine(s), /반듯하게 서려고 뒤로 물러나는 중/);
   s.c_relook = { goes_on: true, state: "person", why: "prepare:known:approach:invalid_start", moves: 0 };
   assert.match(goesOnWhy(s), /너무 가까워/);
+  s.c_relook.why = "real:first_byte:rec_write:stop_changed";
+  assert.match(goesOnWhy(s), /스스로 멈췄습니다/);
   s.c_relook = { goes_on: true, state: "person", why: "not_in_line", lines, moves: 0 };
   assert.match(step(s).text, /다시 다가가도 팔레트와 반듯하게 서지 못했습니다 \(옆 5 cm, 3° 어긋남\)/);
 });
