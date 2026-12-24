@@ -93,7 +93,7 @@ def _client(state):
     c = SimpleNamespace(belief=gd.Belief(), at_belief=None, kept_path=0.0, drove_path=None, shown=None, not_here=[], vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
-    c.state = lambda: state
+    c.state, c.platforms = lambda: state, lambda: []
     return c
 
 
@@ -1077,6 +1077,31 @@ def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypa
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
 
 
+def test_a_platform_drawn_on_the_way_counts_from_the_next_plan_on(monkeypatch, tmp_path):
+    """The file is read for every plan: drawn while the first leg drives, it is in the way of the second. One that does not
+    read is said once, and the truck drives on."""
+    from forklift_core.live import site_platforms as sp
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.args.drive_map, c.footprint, c.planner.clearance_m, c.platforms_why = tmp_path / "drive_map.json", Footprint(0.1, 0.1, 0.1), 0.0, None
+    c.dmap = dataclasses.replace(c.dmap, map_id="m1")
+    look, drawn = c.look, {"id": "p1", "pose": [1.0, 0.6, 0.0], "depth_m": 0.3, "width_m": 0.4, "surface_m": 0.12}
+
+    def platforms():
+        got = gd.GotoClient.platforms(c)
+        sp.put(tmp_path, "m1", drawn)  # drawn after this plan read them
+        return got
+
+    c.platforms, c.look = platforms, look
+    rec = _go(c, 1.0)
+    assert rec["end"] == "arrived" and len(c.grids) >= 2
+    assert not c.grids[0][40, 32] and all(g[40, 32] and not g[10, 20] for g in c.grids[1:])  # (1.0, 0.6); (-0.5, 0.0) free
+    sp.platforms_path(tmp_path, "m1").write_text("{")
+    assert gd.GotoClient.platforms(c) == [] == gd.GotoClient.platforms(c)
+    assert [w["warning"] for w in c.report["goto"]["warnings"]].count("platforms_unreadable") == 1
+
+
 def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     from forklift_core.planning.geometry import Footprint
 
@@ -1253,7 +1278,7 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
     async def off_loop(fn):
         return fn()
 
-    c.off_loop, c.map_for = off_loop, lambda goal: gd.GotoClient.map_for(c, goal)
+    c.off_loop, c.map_for = off_loop, lambda goal, pose=None: gd.GotoClient.map_for(c, goal, pose)
     snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
     assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])

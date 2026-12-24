@@ -31,7 +31,8 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
   handshake always carries the Origin the check needs.
 - **Maps** (``--survey-root``; hub_maps.py). The state's ``survey.maps`` lists every map there is to drive on (folder,
   build, report hash, title, picture), ``GET /hub/map/<map id>.png`` is its picture, ``{"t":"drive_map",...}`` takes any of
-  them and ``{"t":"map_title","folder","title"}`` names one. A survey started with ``finish`` is built once its record ends.
+  them and ``{"t":"map_title","folder","title"}`` names one. ``survey.platforms`` holds what was drawn on each (by map id), changed by
+  ``{"t":"platform_put","map_id","platform":{id, pose, surface_m, depth_m, width_m}}`` and ``{"t":"platform_del","map_id","id"}``. A survey started with ``finish`` is built once its record ends.
 - **Flashing** (``--state-dir``; plan 7, ③a-2). ``GET /hub/firmware`` lists the images under ``--firmware-root`` with
   what would refuse a flash; ``{"t":"flash","label","sha256",...}`` stops the console and waits for the board in ROM DFU
   (BOOT0 held at power-on, which restarts the Jetson and the hub too); ``flash_retry`` / ``flash_cancel`` take the job
@@ -72,6 +73,7 @@ from websockets.http11 import Request, Response  # noqa: E402
 from console import wire  # noqa: E402
 from forklift_core.live import firmware_flash as ff  # noqa: E402
 from forklift_core.live import flash_state as fs  # noqa: E402
+from forklift_core.live import site_platforms  # noqa: E402
 from forklift_core.live.executor_lock import path_holder  # noqa: E402
 from forklift_core.live.handover_gate import (  # noqa: E402
     read_close_verdict,
@@ -287,6 +289,8 @@ class Hub:
         self.variant: dict | None = None
         self.previous_variant: dict | None = None
         self.teleop_args: list = []
+        self._platform_lock = asyncio.Lock()
+        self._platforms: dict = {}  # map id -> (its file as it was read, the platforms)
         self.round = hub_round.Round(rounds, self.changed, log) if rounds is not None else None  # the pallet round
 
     # --- status ------------------------------------------------------------------------------------------------------
@@ -313,6 +317,7 @@ class Hub:
         st = {"problem": cfg.survey_problem(), "site": cfg.site(),
               "drive_map": {"ready": problem is None, "problem": problem, **hub_survey.drive_map_names(cfg)},
               "maps": self.maps.status(), **self.builder.status()}
+        st["platforms"] = {m: self.platforms_of(m) for m in self._map_ids()}
         if st["build"] is not None:
             st["build"]["title"] = self.maps.title(st["build"]["folder"])
         return st
@@ -841,6 +846,44 @@ class Hub:
             return False, "survey_not_configured"
         why = self.maps.set_title(folder, title)
         return why is None, why
+
+    # --- the platforms drawn on a map (live/site_platforms.py) ---------------------------------------------------------
+    def _map_ids(self) -> list[str]:
+        ids = [hub_survey.drive_map_names(self.survey_cfg).get("map_id"), *(e["map_id"] for e in self.maps.entries)]
+        return list(dict.fromkeys(m for m in ids if isinstance(m, str)))
+
+    def platforms_of(self, map_id: str) -> list[dict]:
+        """As the file has them, read again when it changed: the state is pushed far more often than one is drawn."""
+        try:
+            st = site_platforms.platforms_path(self.survey_cfg.bundle_root, map_id).stat()
+            key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except (OSError, ValueError):
+            return []
+        if self._platforms.get(map_id, (None,))[0] != key:
+            got, warning = site_platforms.read_platforms(self.survey_cfg.bundle_root, map_id)
+            if warning is not None:
+                log(f"{map_id}: {warning}")
+            self._platforms[map_id] = (key, got)
+        return self._platforms[map_id][1]
+
+    async def platform_change(self, map_id, *, put=None, remove=None) -> tuple[bool, str | None]:
+        """One drawn or changed (``put``), or taken away. Only its shape is judged: where it lies and how high it is is the
+        person's word. Nothing of the truck is asked, so it needs no lease."""
+        if self.survey_cfg is None:
+            return False, "survey_not_configured"
+        if map_id not in self._map_ids():
+            return False, "no_map"
+        root = self.survey_cfg.bundle_root
+        change = (site_platforms.remove, remove) if remove is not None else (site_platforms.put, put)
+        try:
+            async with self._platform_lock:  # one after another, off the loop: a slow disk must not hold a STOP being relayed
+                await asyncio.to_thread(change[0], root, map_id, change[1])
+        except ValueError as exc:
+            return False, f"bad_platform:{exc}"
+        except OSError as exc:
+            return False, f"platform_not_written:{exc}"
+        self.changed()
+        return True, None
 
     async def drive_mode(self, *, folder=None, build=None, report_sha256=None, client_id=None, lease_id=None,
                          epoch=None) -> tuple[bool, str | None]:
@@ -1500,6 +1543,10 @@ class Hub:
                                          report_sha256=msg.get("report_sha256"), **kw)
                 elif t == "map_title":
                     fn = self.map_title(msg.get("folder"), msg.get("title"))
+                elif t == "platform_put":
+                    fn = self.platform_change(msg.get("map_id"), put=msg.get("platform"))
+                elif t == "platform_del":
+                    fn = self.platform_change(msg.get("map_id"), remove=str(msg.get("id")))
                 elif t == "round_start":
                     fn = self.round_start(msg)
                 elif t == "round_next":

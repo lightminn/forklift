@@ -678,7 +678,7 @@ test("the map made: used at one press; one that did not come out says what to do
   s.hub = hub({ state: "failed", result: { ...MADE, drivable: false, refusals: [{ what: "no_map", fix: "rebuild" }] } });
   assert.equal(s.view().go.act, "draw");
   s.hub = hub({ state: "done", result: MADE }, { drive_map: { ready: true, folder: "map_x_s1", build: 1 }, maps: [{ ...MADE, title: "<작업실>", picture: PIC }, { ...MADE, folder: "b_s1", made_at: 1798092600 }] });
-  assert.match(s.view().mid, /&lt;작업실&gt;<\/b><small>지금 쓰는 지도[\s\S]*data-k="1"[\s\S]*에 만든 지도/);
+  assert.match(s.view().mid, /&lt;작업실&gt;<\/b><small>지금 쓰는 지도[\s\S]*data-k="1"[\s\S]*<b>b<\/b>/);
 });
 
 test("the explorer gave up: said in plain words, and a person can go on", () => {
@@ -813,4 +813,12 @@ test("every button of the page has one thing it does", async () => {
   }
   assert.ok(asked.size > 8 && names.length > 8);
   assert.deepEqual([...asked].filter((n) => !names.includes(n)), []);
+});
+
+test("a map goes by the name a person gave it: its title, else the survey's own; one the page named goes by its day", () => {
+  const made_at = new Date(2026, 11, 24, 13, 33).getTime() / 1000;
+  assert.equal(titleOf({ folder: "261224-1_s1", title: "작업실", made_at }), "작업실");
+  assert.equal(titleOf({ folder: "261224-1_s1", made_at }), "261224-1");
+  assert.equal(titleOf({ folder: "261224-1_s3", made_at }), "261224-1 (3)");
+  assert.equal(titleOf({ folder: "map_1224_133300_s1", made_at }), "12월 24일 오후 1시 33분에 만든 지도");
 });

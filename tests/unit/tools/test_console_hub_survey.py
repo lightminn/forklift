@@ -544,6 +544,17 @@ def test_every_drivable_map_is_listed_with_its_name_and_picture_and_any_can_be_d
                 assert r.hub.status()["survey"]["maps"][1]["title"] == "12월 24일 오후"
                 assert await ask(t="map_title", folder="../x", title="a") == (False, "no_survey_folder")
                 assert await ask(t="map_title", folder="hall_s1", title=3) == (False, "bad_title")
+                hall, one = maps[1]["map_id"], {"id": "p1", "pose": [1.0, 2.0, 0.5], "surface_m": 0.12, "depth_m": 1.8, "width_m": 0.6}
+                assert r.hub.status()["survey"]["platforms"] == {"2" * 64: [], hall: []}
+                assert await ask(t="platform_put", map_id=hall, platform=one) == (True, None)
+                assert await ask(t="platform_put", map_id=hall, platform={**one, "id": "p2"}) == (True, None)
+                assert await ask(t="platform_put", map_id=hall, platform={**one, "surface_m": 0.3}) == (True, None)  # high: kept too
+                kept = r.hub.status()["survey"]["platforms"]
+                assert kept["2" * 64] == [] and kept[hall] == [{**one, "surface_m": 0.3}, {**one, "id": "p2"}]
+                assert await ask(t="platform_del", map_id=hall, id="p1") == (True, None)
+                assert [p["id"] for p in r.hub.status()["survey"]["platforms"][hall]] == ["p2"]
+                assert (await ask(t="platform_put", map_id=hall, platform={**one, "width_m": 0}))[1].startswith("bad_platform:")
+                assert await ask(t="platform_put", map_id="../x", platform=one) == (False, "no_map")
                 pick = {k: maps[1][k] for k in ("folder", "build", "report_sha256")}
                 assert await ask(t="drive_map", **{**pick, "report_sha256": "0" * 64}) == (False, "no_drivable_build")
                 assert await ask(t="drive_map", **pick) == (True, None)

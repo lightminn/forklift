@@ -233,13 +233,14 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
              yaw: float | None = None, drive=None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
              bend: float = 0.0, lift: tuple = ("--lift-open", "0.02:0.02"), time_s: float = 600.0,
              wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None,
-             zone=ZONE, erased=None, q_max_deg: float | None = None, trouble=None) -> dict:
+             zone=ZONE, erased=None, q_max_deg: float | None = None, trouble=None, platforms=()) -> dict:
     """One run. ``zone``: the site record's; ``erased``: the site cells the build's mask took out, a list for each chain
     (None: no mask is left, the zone is all there is to drive on). ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
     duty of a wheel that falls behind. ``bend``: 1/m the truck turns more to the left than its wheels and its steering say (the
     real one was 0.55 m and 9.3 deg off after 8 m, 2026-12-22: 0.0203). ``lift``: ``drive``'s model's; ``time_s``: how long it may take.
     ``wheel_err``: ``Truth``'s. ``roll_m``: goto_page.py's GOTO_PAGE_ROLL_M. ``carried``: once the client knows where the truck is
-    it is put down so far from there, before the page clicks. ``trouble(now_ns, core)``: called before every cycle, to spoil it.
+    it is put down so far from there, before the page clicks. ``trouble(now_ns, core)``: called before every cycle, to spoil it. ``platforms``: drawn on the map
+    (``site_platforms``), nothing of them in the scans.
     ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
@@ -251,6 +252,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
 
     from console.live.server import LiveServer, MediaStore
     from forklift_core.live import real_teleop as rt
+    from forklift_core.live import site_platforms
     from forklift_core.live.goto_session import GotoSession
     from forklift_core.localization.start_reloc import base_from_rear
     from forklift_core.mcu_link.messages import FaultFlag, Mode
@@ -263,6 +265,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     drive_map.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "bundle", "map_id": map_id,
                                              "zone": list(zone), "start_pose": list(base_from_rear((0.0, 0.0, 0.0), off))},
                                             base, erased)))
+    for platform in platforms:
+        site_platforms.put(base, map_id, platform)
     dmap = goto_drive.drive_map_of(goto_drive.read_drive_map(drive_map), drive_map)  # as the CLI reads it
     link = sl.load(use="loose")  # the truck before its repair, whichever table config/real/steer_link.yaml uses
     axis = base / "axis.log"
@@ -945,6 +949,18 @@ def test_the_board_held_up_on_the_way_and_the_truck_goes_on_to_the_goal(run, tmp
     assert on is not None and on - was["end"] < 25.0, told
     assert ended and ended["end"] == "arrived", told
     assert _touched(a["truth_path"]) is None, told
+
+
+def test_a_platform_drawn_beside_the_way_is_gone_round_though_no_scan_shows_it(run, tmp_path):  # noqa: F811
+    """User 2026-12-24: lower than the LiDAR. The straight way to the goal goes 6 cm over its edge, forks and body alike."""
+    x, y, depth, width = 2.6, 0.70, 0.5, 0.8  # y from 0.30 on; the body's side is at 0.36
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN,
+                 platforms=[{"id": "p1", "pose": [x, y, 0.0], "depth_m": depth, "width_m": width, "surface_m": 0.12}])
+    _arrived_by_the_truth(a, tmp_path)
+    drawn = [(x - depth / 2, x + depth / 2, y - width / 2, y + width / 2)]
+    assert _touched([(0.0, (v, 0.0, 0.0)) for v in np.linspace(0.0, GOAL_OPEN[0], 100)], drawn) is not None
+    assert _touched(a["truth_path"], drawn) is None, _touched(a["truth_path"], drawn)
+    assert (a["page"]["view"]["localize"] or {})["platforms"] == [[x, y, 0.0, depth, width, 0.12]]  # the pallet tools are told
 
 
 def test_the_page_unheard_twice_on_the_way_and_the_truck_goes_on_to_the_same_goal(run, tmp_path):  # noqa: F811

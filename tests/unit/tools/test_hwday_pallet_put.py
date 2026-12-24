@@ -454,7 +454,7 @@ def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(pp.ir, "Amps", lambda runs: SimpleNamespace(top=0.0, rows=1, check=lambda: None))
-    did, c = [], SimpleNamespace(counts=lambda: [1000, 1000], m_per_count=[1e-4, 1e-4], track=0.30, q=lambda: 0.0, put=lambda *a, **k: None)
+    did, c = [], SimpleNamespace(counts=lambda: [1000, 1000], m_per_count=[1e-4, 1e-4], track=0.30, state={}, q=lambda: 0.0, put=lambda *a, **k: None)
     a = SimpleNamespace(repo=str(REPO), setup=SETUP, runs_dir=str(tmp_path), looks=tmp_path, kind="down", until="out", lift_cm=6.0, at=None)
     r = SimpleNamespace(did=did, c=c, a=a, tmp=tmp_path, cmd=1.2, ends="arrived", low=None, aside=0.0, began=None)
 
