@@ -54,5 +54,35 @@ def test_stop_is_on_the_page_whatever_it_shows():
     assert not re.search(r'id="stop"[^>]*(hidden|disabled)', html)
     page = (WEB / "js" / "page.js").read_text(encoding="utf-8")
     assert not re.search(r"stop[\"')]*\)?\.(disabled|hidden)", page)
-    for name in ("page.js", "pageview.js", "hands.js"):
+    for name in ("page.js", "cards.js", "hands.js"):
         assert not re.search(r"\b(confirm|alert|prompt)\(", (WEB / "js" / name).read_text(encoding="utf-8"))
+
+
+def test_no_file_is_named_like_an_advertisement():
+    """The user's Chrome held back js/pageview.js (an ad blocker's list of names), and with it the whole page (2026-12-24)."""
+    seen, todo = set(), ["page.js"]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo += re.findall(r'from "\./([\w.-]+)"', (WEB / "js" / name).read_text(encoding="utf-8"))
+    bad = re.compile(r"page.?view|analytic|track|beacon|\bstats?\b|\bads?\b|advert|banner|telemetry|pixel|metric", re.IGNORECASE)
+    assert len(seen) > 10 and [n for n in seen if bad.search(n)] == []
+
+
+def test_a_page_whose_code_does_not_come_says_so():
+    html = (WEB / "page.html").read_text(encoding="utf-8")
+    assert "화면을 불러오지 못했습니다" in html and "다시 불러오기" in html
+    assert html.index("pageStarted") < html.index('type="module"')  # it watches from before the code is asked for
+    assert "window.pageStarted = true" in (WEB / "js" / "page.js").read_text(encoding="utf-8")
+
+
+def test_both_themes_name_every_colour_and_no_colour_is_written_elsewhere():
+    css = (WEB / "page.css").read_text(encoding="utf-8")
+    dark, light = (re.search(re.escape(at) + r" \{(.*?)\n\}", css, re.DOTALL) for at in (":root", ':root[data-theme="light"]'))
+    names = lambda m: set(re.findall(r"(--[\w-]+):", m[1]))  # noqa: E731
+    assert names(dark) - names(light) == {"--go", "--stop-deep", "--face"}  # the same in both: yellow is the truck's, always
+    rest = css.replace(dark[0], "").replace(light[0], "")
+    assert set(re.findall(r"#[0-9a-fA-F]{3,8}\b", rest)) <= {"#fff"}  # on the red
+    html = (WEB / "page.html").read_text(encoding="utf-8")
+    assert html.index('localStorage.getItem("page.theme")') < html.index('rel="stylesheet"')

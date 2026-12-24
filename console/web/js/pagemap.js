@@ -10,9 +10,9 @@ const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 // the vehicle's picture is made for a dark page: walls, floor and unseen cells painted again in this page's colours
 const painted = new WeakMap();
 function repaint(bitmap, tok) {
-  let out = painted.get(bitmap);
-  if (out) return out;
-  out = canvas(bitmap.width, bitmap.height);
+  const was = painted.get(bitmap);
+  if (was?.floor === tok.floor) return was.out;
+  const out = canvas(bitmap.width, bitmap.height);
   const c = out.getContext("2d", { willReadFrequently: true });
   c.drawImage(bitmap, 0, 0);
   const im = c.getImageData(0, 0, out.width, out.height);
@@ -20,7 +20,7 @@ function repaint(bitmap, tok) {
   const by = { wall: [...rgb(tok.wall), 255], erased: [...rgb(tok.unseen), 255], floor: [...rgb(tok.floor), 255], unseen: [0, 0, 0, 0] };
   for (let i = 0; i < d.length; i += 4) d.set(by[classify(d[i + 3])], i);
   c.putImageData(im, 0, 0);
-  painted.set(bitmap, out);
+  painted.set(bitmap, { out, floor: tok.floor });
   return out;
 }
 
@@ -51,7 +51,7 @@ export function drawPageMap(cv, m, tok, view) {
     const { origin_m: o, width, height, resolution_m: r } = frame.head;
     c.drawImage(repaint(m.site.bitmap, tok), ...P(o[0], o[1] + height * r), width * r * s, height * r * s);
   } else if (frame) {
-    const im = m.seen.image(canvas, rgb(tok.floor), rgb(tok.wall));
+    const im = m.seen.image(canvas, rgb(tok.floor), rgb(tok.wall), performance.now() / 1000);
     c.drawImage(im.canvas, ...P(im.x, im.y), im.m * s, im.m * s);
   }
   if (m.scan) {
@@ -77,7 +77,8 @@ function drawTruck(c, P, s, p, chassis, tok) {
     if (close) c.closePath();
   };
   c.lineJoin = c.lineCap = "round";
-  c.fillStyle = c.strokeStyle = tok.ink;
+  c.fillStyle = tok.ink;
+  c.strokeStyle = tok.dark;
   for (const k of [1, -1]) {
     path([[body, k * half * 0.63], [front, k * half * 0.63], [front, k * half * 0.29], [body, k * half * 0.29]]);
     c.fill();

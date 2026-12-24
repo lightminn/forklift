@@ -11,7 +11,8 @@ export const ICON = {
 };
 const choice = (act, icon, name, say) => `<button class="choice" type="button" data-act="${act}">${ICON[icon]}<b>${name}</b><span>${say}</span></button>`;
 export const HANDS = (ready) => `<div class="hands${ready ? "" : " off"}"><div class="joy" id="joy" aria-label="누른 채 밀면 그쪽으로 갑니다"><span>앞으로</span><span>뒤로</span><div class="knob" id="knob"></div></div>
-  <div class="forks"><button type="button" data-fork="1">포크 올리기</button><b data-live="lift"></b><button type="button" data-fork="-1">포크 내리기</button></div></div>`;
+  <div class="forks"><button type="button" data-fork="1">포크 올리기</button><b data-live="lift"></b><button type="button" data-fork="-1">포크 내리기</button></div></div>
+  <p class="note forknote" data-live="forknote"></p>`;
 export const KEYS = '<dl class="keys"><dt>키보드</dt><dd>W S 앞뒤, A D 방향, R F 포크</dd><dt>게임패드</dt><dd>R2 앞, L2 뒤, 왼쪽 스틱 방향, R1 L1 포크</dd></dl>';
 
 const STILL = { tone: "idle", word: "차가 서 있습니다" };
@@ -31,10 +32,11 @@ function program(hub) {
   return null;
 }
 
-// v: {screen, hands, st, hub, link: {down, since}, now, hasLease, clientId, mapReady}
+// v: {screen, hands, st, hub, real, link: {down, since, ever}, now, hasLease, clientId}. A hub that answers while no program of the
+// truck runs is no cut: link.down is false, st null.
 export function pageView(v) {
   const { screen, hands, st, hub, link, now } = v;
-  const doing = selfDriving(st, hub);
+  const doing = selfDriving(st, hub, v.real);
   const stuck = program(hub);
   if (stuck?.far) return { ...stuck, gone: true };
   if (link.down && link.ever) {
@@ -70,7 +72,7 @@ export function pageView(v) {
   if (drivable(st, v.hasLease)) {
     return { tone: "hand", word: "지금 몰 수 있습니다", title: "직접 몰고 있습니다", text: '손을 떼면 바로 섭니다. <span data-live="speed"></span>', mid: HANDS(true) + KEYS, driving: true };
   }
-  if (hub && !hub.child && !hub.switching && hub.mode === "teleop" && (hub.failed || hub.last_exit)) {
+  if (hub && !hub.switching && hands.programFailed && (!hub.child || hub.mode !== "teleop")) {
     return { ...RED, title: "차 프로그램이 켜지지 않습니다", text: "차의 전원과 보드의 USB 선을 보고 누르세요. 까닭은 [정비]에 적혀 있습니다.", go: { label: "다시 켜기", act: "resume" } };
   }
   // getting ready: what is waited for, with the time when the vehicle tells it
