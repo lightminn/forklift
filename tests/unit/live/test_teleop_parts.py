@@ -76,6 +76,21 @@ def test_diagnosis_bits_make_the_wheel_missing_for_the_arming(bits, missing):
     assert tr.measured()
 
 
+@pytest.mark.parametrize("states", [1, 50, 500])  # a STATE's worth to 5 s of the board's report
+def test_a_gap_while_disarmed_is_over_when_the_board_says_so(states):
+    """A client that wants its wheels readable before it arms never armed again after one gap between two stages."""
+    def at(k, faults=FaultFlag(0)):
+        return dataclasses.replace(state(30 + 10 * k, 1, -1, faults=faults), mode=Mode.DISARMED)
+
+    tr = MtTracker(PartsConfig())
+    observed(tr)
+    for k in range(states):
+        tr.on_state(at(k, FaultFlag.ENCODER_GAP))
+        assert [tr.status(w).state for w in (0, 1)] == ["missing", "missing"] and not tr.measured()
+    tr.on_state(at(states))
+    assert tr.measured()
+
+
 def test_not_installed_and_off_wheels_are_missing_even_when_counts_wobble():
     tr = MtTracker(PartsConfig(mt_installed=(True, False)))
     observed(tr)
