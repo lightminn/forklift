@@ -278,7 +278,7 @@ def test_a_truck_that_has_gone_on_is_not_held_to_the_last_stands_pause():
     first_hold(r)
     run_until(r, lambda rec: len(rows(r)) == 7 and rows(r)[-1]["status"] != "asked", limit=40000)
     x0 = rows(r)[-1]["rear"][0]
-    block["where"] = lambda x: x < x0 - 0.40
+    block["where"] = lambda x: x < x0 - 0.35  # over 0.30 m on, and still outside the last half metre (the goal's own hold)
     run_until(r, lambda rec: rec.reason != "hold:occupied")
     run_until(r, lambda rec: rec.reason == "hold:occupied")
     t0 = now(r)
