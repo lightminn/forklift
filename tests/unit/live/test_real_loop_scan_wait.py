@@ -153,11 +153,11 @@ def test_maps_at_the_limit_never_restart_the_wait_for_ever():
 
 
 def test_the_layers_limit_is_never_longer_than_the_readinesss():
-    """Codex round 2: with the configured sensor timeout at 0.40 s the readiness (0.35 s) latched first again."""
+    """Codex round 2: with a configured sensor timeout over the readiness's limit the readiness latched first again."""
     from forklift_core.live import real_run as rr
 
     assert rr.layer_max_age_s({"permission": {"sensor_timeout_s": 0.40}}) == ra.SCAN_MAX_AGE_S
-    assert rr.layer_max_age_s({"permission": {"sensor_timeout_s": 0.20}}) == 0.20
+    assert rr.layer_max_age_s({"permission": {"sensor_timeout_s": 0.20}}) == 0.45  # and the room that costs its distance
 
 
 def test_a_lost_scan_in_the_insertion_holds_and_the_insertion_is_finished():
@@ -185,9 +185,10 @@ def epoch_driving():
 
 
 @pytest.mark.parametrize("last_one_in_the_map", [True, False])
-def test_after_the_silence_the_truck_waits_for_a_pose_of_a_scan_from_after_it(last_one_in_the_map):
+def test_after_the_silence_the_truck_waits_for_a_pose_of_a_scan_from_after_it(last_one_in_the_map, monkeypatch):
     """Codex P1: a new map with the pose answer from before the silence, still under its own 0.5 s, drove one tick.
     Round 2: so did the answer to a last scan the map never took (a late worker, a failed placement)."""
+    monkeypatch.setattr(ra, "SLAM_MAX_AGE_S", 0.8)  # the silence is 0.60 s and the next map's time: still under it
     r = epoch_driving()
     r.slam.auto = False
     taken = []

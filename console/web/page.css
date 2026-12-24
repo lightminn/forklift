@@ -44,8 +44,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .veil { position: absolute; inset: 0; background: var(--veil); pointer-events: none; }
 .zoom { position: absolute; right: 14px; bottom: 14px; display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .zoom button { border: 0; background: none; min-width: 46px; height: 44px; padding: 0 12px; font-weight: 600; } .zoom button + button { border-left: 1px solid var(--line); }
-.cam { position: absolute; right: 14px; top: 14px; margin: 0; width: 280px; background: var(--bar); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.cam canvas { display: block; width: 100%; } .cam figcaption { font-size: 14px; padding: 4px 10px; }
+.cam { position: absolute; right: 14px; top: 14px; margin: 0; width: min(280px, calc(50% - 26px)); background: var(--bar); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.cam[data-left] { right: auto; left: 14px; } .cam canvas { display: block; width: 100%; } .cam figcaption { font-size: 14px; padding: 4px 10px; }
 
 .task { grid-area: task; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
 /* floor marking tape: runs while the truck drives itself */
@@ -131,3 +131,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 @media (hover: none), (max-width: 900px) { .stop .key { display: none; } }
 @media (prefers-reduced-motion: reduce) { .tape { animation: none !important; } }
 .press.narrow { max-width: 320px; padding: 0; margin: 18px 0; } .care .said td { font-size: 15px; color: var(--soft); } .care h3 { margin: 28px 0 0; font-size: 18px; }
+.mapitem i { width: 58px; height: 42px; background: var(--ink); -webkit-mask: var(--pic, none) center / contain no-repeat; mask: var(--pic, none) center / contain no-repeat; } .mapitem small { display: block; font-size: 14px; color: var(--soft); }
+.tool { position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 16px 0 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font-weight: 600; } .tool:hover { background: var(--line); }
+.sizes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 4px 0 16px; } .sizes label { display: grid; gap: 4px; font-size: 15px; color: var(--soft); }
+.sizes span { display: flex; align-items: center; gap: 4px; border: 1px solid var(--edge); border-radius: 6px; padding-right: 10px; } .sizes input { width: 100%; min-width: 0; border: 0; background: none; padding: 10px 0 10px 12px; font-size: 20px; color: var(--ink); font-variant-numeric: tabular-nums; appearance: textfield; }
+.sizes input::-webkit-inner-spin-button { display: none; } .card .warn { border-left: 4px solid var(--alarm); padding: 2px 0 2px 12px; margin: 0; }

@@ -18,7 +18,7 @@ from forklift_core.hostclock import mono_budget_s
 from forklift_core.live import real_run as rr
 from forklift_core.live.output_book import Frame
 from forklift_core.live.real_layer import (
-    LINKED_RHO_BANDS_M,
+    RHO_BANDS_M,
     V_SCAN_SHARE,
     V_SCAN_SHARE_PLAIN,
     free_reach_m,
@@ -26,7 +26,7 @@ from forklift_core.live.real_layer import (
     scan_motion_s,
 )
 from forklift_core.mcu_link.messages import FaultFlag
-from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, GridConfig
+from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable
 from forklift_core.plant import steer_link as sl
 from forklift_core.plant.link_play import LinkPlay
 
@@ -212,7 +212,7 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     assert run.loop.kappa_max == pytest.approx(play.curvature_max(0.3616)) and run.loop.kappa_max > 0.5
     row, = [e for e in events if e.get("t") == "steer_link"]
     assert row["scan_curvature_inv_m"] == pytest.approx(run.loop.kappa_max)
-    assert 0.010 < row["permit_extra_m"]["empty"] < row["permit_extra_m"]["loaded"] < 0.070  # the stop's length at 0.20 m/s (0.053 at 0.15)
+    assert 0.010 < row["permit_extra_m"]["empty"] < row["permit_extra_m"]["loaded"] < 0.075  # the stop's length at 0.20 m/s: 0.053 at 0.15, 2 cm longer with the 0.20 s budget
     assert "permit_wider" in row["warnings"]
     # the age table takes the same yaw bound the scans are held to
     plain, _ = _assemble(dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs()))
@@ -253,10 +253,9 @@ def test_with_the_table_a_loaded_truck_still_sees_free_ground_past_its_load(base
     1.5 m of the rear axle was FREE, and a loaded truck (front 1.56 m) held ``unknown`` for ever. The band is split, the
     shrink still each part's own outer edge's and the cap as it was."""
     grid, need = _operating_grid(base_prep, _linked(base_prep).kin.play, budget_s)
-    assert free_reach_m(grid) < need  # one band: too short
-    split = dataclasses.replace(grid, rho_bands_m=LINKED_RHO_BANDS_M)
-    assert free_reach_m(split) >= need and split.free_r_cap_m == 0.20
-    assert set(grid.rho_bands_m) <= set(LINKED_RHO_BANDS_M)
+    assert free_reach_m(grid) >= need and grid.free_r_cap_m == 0.20
+    one = dataclasses.replace(grid, rho_bands_m=(1.5, 2.5, 3.25, 4.0))
+    assert free_reach_m(one) < need  # one band: too short
 
 
 def test_a_use_age_past_the_error_table_has_no_free_reach(base_prep):
@@ -265,14 +264,14 @@ def test_a_use_age_past_the_error_table_has_no_free_reach(base_prep):
     assert short.at(grid.use_age_s) is None and free_reach_m(dataclasses.replace(grid, error=short)) == 0.0
 
 
-def test_only_a_run_with_the_table_splits_the_band_and_says_its_reach(base_prep):
+def test_every_run_splits_the_band_and_one_with_the_table_says_its_reach(base_prep):
     run, events = _assemble(_linked(base_prep))
     grid = run.loop.real_layer.grid_config
     row, = [r for r in events if r.get("t") == "steer_link"]
-    assert grid.rho_bands_m == LINKED_RHO_BANDS_M and row["free_reach_m"] == free_reach_m(grid)
+    assert grid.rho_bands_m == RHO_BANDS_M and row["free_reach_m"] == free_reach_m(grid)
     assert "free_reach_short" not in row["warnings"]
     plain, _ = _assemble(dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs()))
-    assert plain.loop.real_layer.grid_config.rho_bands_m == GridConfig.__dataclass_fields__["rho_bands_m"].default
+    assert plain.loop.real_layer.grid_config.rho_bands_m == RHO_BANDS_M
 
 
 def test_a_strong_trucks_scans_are_placed_at_the_operating_speed():

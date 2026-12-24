@@ -65,6 +65,7 @@ export const WARN_TEXT = {
   c_spread_wide: "C 관측 퍼짐 큼",
   c_competitor_seen: "다른 물체 한 번 보임",
   openings_unseen: "포크 구멍을 다 보지 못함",
+  c_legs_unseen: "다리 깊이는 흐릿함 · 자리는 여러 장이 같음",
   // plan 2026-12-07: B registers the approach only; C carries the insertion at low confidence
   b_opening_blocked: "B 에서 포켓 막힘 관측",
   b_openings_unverified: "B 에서 포켓 관통 미확인",

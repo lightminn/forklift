@@ -678,9 +678,10 @@ def test_the_arguments_are_judged_before_the_board_opens(tool, tmp_path, extra, 
     assert got == ([] if why is None else [why])
 
 
-def test_an_attended_run_makes_one_mission(tool, tmp_path):
+def test_an_attended_run_goes_on_to_the_next_pallet(tool, tmp_path):
+    """Lead 2026-12-24: the person stays beside the truck, so nothing asks for a new run at every transport."""
     for extra, one in (([], False), (["--one-mission"], True),
-                       (["--attended", DECISION, "--stop-check", str(day(tmp_path))], True)):
+                       (["--attended", DECISION, "--stop-check", str(day(tmp_path))], False)):
         paths = tool.run_paths(tool.build_parser().parse_args(OPERATING + extra))
         assert paths.one_mission is one and paths.attended == (DECISION if "--attended" in extra else None)
 

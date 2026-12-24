@@ -93,7 +93,7 @@ def _client(state):
     c = SimpleNamespace(belief=gd.Belief(), at_belief=None, kept_path=0.0, drove_path=None, shown=None, not_here=[], vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
-    c.state = lambda: state
+    c.state, c.platforms = lambda: state, lambda: []
     return c
 
 
@@ -790,6 +790,47 @@ def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_en
     assert asyncio.run(d.look_again("goal", everywhere=True)) == "accepted" and asked == [True, True]
 
 
+@pytest.mark.parametrize("missed", (1, gd.LOOK_TRIES, 40))
+@pytest.mark.parametrize("stop", (False, True))
+def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed, stop):
+    """2026-12-24: the scans away for two minutes, and the goal ended "lost" though nothing spoke against the place."""
+    import asyncio
+    from types import SimpleNamespace
+
+    told, n = [], [0]
+
+    async def look(where, whole=True, everywhere=False):
+        n[0] += 1
+        st = "no_scans" if n[0] <= missed else "refused" if n[0] == missed + 1 else "accepted"
+        d.blind = st == "no_scans"
+        d.report["goto"]["looks"].append({"status": st})
+        return st
+
+    async def status(gid, phase, **f):
+        told.append((gid, phase, f["warning"]))
+
+    d = SimpleNamespace(refused_row=1, look=look, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None), state=lambda: {},
+                        in_control=lambda s: not (stop and n[0] >= missed), belief=SimpleNamespace(pose=lambda s: (1.0, 2.0, 0.0)),
+                        status=status, report={"goto": {"looks": [], "warnings": []}})
+    st = asyncio.run(gd.GotoClient.look_again(d, "goal", gid="g1"))
+    looks = [r["status"] for r in d.report["goto"]["looks"]]
+    if stop:
+        assert st == "no_scans" and n[0] == missed
+    else:
+        assert st == "accepted" and d.refused_row == 1 and looks == ["no_scans", "refused", "accepted"]
+        assert told == [("g1", "looking", "no_scans")] * missed
+        assert [w["warning"] for w in d.report["goto"]["warnings"]] == ["no_scans"]
+
+
+def test_a_leg_that_stood_for_want_of_scans_is_told_from_one_held():
+    from forklift_core.live.real_teleop import UNJUDGEABLE
+
+    ev = lambda why: [{"event": "stalled", "permit": {"reason": why}}, {"event": "settled"}]  # noqa: E731
+    assert all(gd.unseen_now(ev(w)) for w in ("scan_stale", "evidence_stale", "unjudgeable:scan_stale", "layer_pending"))
+    assert not any(gd.unseen_now(e) for e in (ev("path_blocked"), ev("ok"), ev(None), [], None, [{"event": "stalled"}]))
+    assert set(gd.NO_SIGHT) - {"evidence_stale", "layer_pending"} <= set(UNJUDGEABLE)
+
+
 def _repeats(room):
     """(the map, the look's points, the truth's x): #1094's two repeated rooms, for ``_bays_client``."""
     from test_standing_match import _square_wave
@@ -1077,6 +1118,31 @@ def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypa
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
 
 
+def test_a_platform_drawn_on_the_way_counts_from_the_next_plan_on(monkeypatch, tmp_path):
+    """The file is read for every plan: drawn while the first leg drives, it is in the way of the second. One that does not
+    read is said once, and the truck drives on."""
+    from forklift_core.live import site_platforms as sp
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.args.drive_map, c.footprint, c.planner.clearance_m, c.platforms_why = tmp_path / "drive_map.json", Footprint(0.1, 0.1, 0.1), 0.0, None
+    c.dmap = dataclasses.replace(c.dmap, map_id="m1")
+    look, drawn = c.look, {"id": "p1", "pose": [1.0, 0.6, 0.0], "depth_m": 0.3, "width_m": 0.4, "surface_m": 0.12}
+
+    def platforms():
+        got = gd.GotoClient.platforms(c)
+        sp.put(tmp_path, "m1", drawn)  # drawn after this plan read them
+        return got
+
+    c.platforms, c.look = platforms, look
+    rec = _go(c, 1.0)
+    assert rec["end"] == "arrived" and len(c.grids) >= 2
+    assert not c.grids[0][40, 32] and all(g[40, 32] and not g[10, 20] for g in c.grids[1:])  # (1.0, 0.6); (-0.5, 0.0) free
+    sp.platforms_path(tmp_path, "m1").write_text("{")
+    assert gd.GotoClient.platforms(c) == [] == gd.GotoClient.platforms(c)
+    assert [w["warning"] for w in c.report["goto"]["warnings"]].count("platforms_unreadable") == 1
+
+
 def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     from forklift_core.planning.geometry import Footprint
 
@@ -1253,7 +1319,7 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
     async def off_loop(fn):
         return fn()
 
-    c.off_loop, c.map_for = off_loop, lambda goal: gd.GotoClient.map_for(c, goal)
+    c.off_loop, c.map_for = off_loop, lambda goal, pose=None: gd.GotoClient.map_for(c, goal, pose)
     snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
     assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
@@ -1428,7 +1494,7 @@ def test_a_place_gone_too_far_from_the_encoders_stands_for_a_look_and_is_kept_ti
     c, at, told = _live_client(monkeypatch, [aside, lambda corr, d: {"look": "far_from_look"}], 9.0)
     seen, look = [], c.look_again
 
-    async def looked(where, whole=True, everywhere=False):
+    async def looked(where, whole=True, everywhere=False, gid=None):
         seen.append((c.belief.corr, c.doubt))
         c.doubt = None
         return await look(where)
@@ -1845,3 +1911,30 @@ def test_a_truck_another_program_moves_is_followed_and_looked_for_where_it_stand
     assert len(seen) >= looks and (looks or not seen) and all(q == ("moved", True, True) for q in seen)
     assert misses or len(seen) == looks
     assert {e for e, _h in hand} == {gd.HAND_MOVING_S, gd.HAND_STANDING_S} and {h for _e, h in hand} == {"pallet_go"}
+
+
+@pytest.mark.parametrize("wheel_s,least,most", [(0.0, 314.0, 316.0), (10.0, 314.0, 316.0), (400.0, 59.0, 61.0)],
+                         ids=["the link lost", "a wheel back after 10 s", "a wheel gone for good"])
+def test_the_wait_for_a_stand_is_short_where_a_wheel_is_what_is_missing(monkeypatch, wheel_s, least, most):
+    """Disarmed, no speed: the link may come back for 300 s; a board that is heard and does not read a wheel has 45."""
+    now = [100.0]
+    monkeypatch.setattr(gd.time, "monotonic", lambda: now[0])
+    by, n = gd.StandBy(15.0), 0
+    while by.left({"mode": "TELEOP", "armed": False, "parts": {"mt": {"wheels": [
+            {"state": "ok"}, {"state": "missing" if n * 0.05 < wheel_s else "ok"}]}}}):
+        now[0], n = now[0] + 0.05, n + 1
+    assert least < now[0] - 100.0 < most
+
+
+def test_a_goal_that_waited_for_a_stand_in_vain_does_not_wait_again_before_it_says_so(monkeypatch):
+    """315 s twice before the page heard of it (UBAI 1173400, 2026-12-24)."""
+    c, at = _drive_client(monkeypatch, [0.5])
+    waits = []
+
+    async def hold(limit_s):
+        waits.append(limit_s)
+        return False
+
+    c.hold_standing = hold
+    rec = _go(c, 1.0)
+    assert (rec["end"], rec["reason"]) == ("failed", "not_standing") and len(waits) == 1

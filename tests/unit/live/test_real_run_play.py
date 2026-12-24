@@ -1,5 +1,5 @@
 """PR-2a of the real play compensation: the run's assembly reads the entry the vehicle file carries -- the outline
-margin check of D1 (Codex plan review 6 P1) refuses a too large error bound, and a run that passes records the entry."""
+margin of D1 (Codex plan review 6 P1) widens the permit by a large error bound, and the run records the entry."""
 
 import dataclasses
 import sys
@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from forklift_core.live import real_run as rr
-from forklift_core.live.real_assembly import AssemblyRefused
 from forklift_core.plant.kinematics import RealKinematics
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -51,8 +50,7 @@ def test_a_small_error_bound_assembles_and_records_the_entry(base_prep):
     assert run.loop.kin.play is prep.kin.play
 
 
-def test_a_large_error_bound_is_refused_by_the_outline_margin(base_prep):
-    prep = _with_play(base_prep, _entry(0.005, 0.030))
-    with pytest.raises(AssemblyRefused) as err:
-        _assemble(prep)
-    assert any(r.startswith("play_compensation_outline:") for r in err.value.reasons)
+def test_a_large_error_bound_widens_the_permits_outline(base_prep):
+    run, events = _assemble(_with_play(base_prep, _entry(0.005, 0.030)))
+    (row,) = [e for e in events if e.get("t") == "play_compensation"]
+    assert row["envelope_m"] > 0.02 and run.loop.real_layer.permission.config.envelope_offset_m == row["envelope_m"]

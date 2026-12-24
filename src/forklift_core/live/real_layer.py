@@ -47,6 +47,7 @@ from forklift_core.live.inside_free_gate import (
     span_margin,
 )
 from forklift_core.live.scan_valid_stats import ScanValidStats
+from forklift_core.localization.slam_pose import invert
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
@@ -69,6 +70,11 @@ __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealS
 VALID_FRACTION_MIN = 0.5
 # a beam the map opened (``map_view``) is asked again once the truck is known to have been this far from where it was asked
 FAR_MOVED_M, FAR_TURNED_RAD = 0.10, math.radians(2.0)
+# a SLAM correction smaller than this keeps the map in use until the next scan's (``RealLayer.carried``)
+CARRY_M, CARRY_RAD = FAR_MOVED_M, FAR_TURNED_RAD
+# ... with a box exempted: this at the truck and at the box. The corrections of a mock round came to 5 mm (p90) and 17 mm at
+# most there; the box's edge is no better known than that, on the next map as on this one
+CARRY_BOX_M = 0.02
 
 
 @dataclass(frozen=True)
@@ -204,13 +210,6 @@ def inside_free_gate_from(layer: dict, *, counts_per_m: float | None, lidar_sha2
                           speed_bound_mps=_opt_real(m, "lift_speed_bound_mps"), lidar_sha256=lidar_sha256)
 
 
-# with the measured play table the yaw bound is the strong truck's, and one band from 1.5 to 2.5 m, shrunk for 2.5 m, went
-# over free_r_cap_m whole (0.222 m at the operating timing): nothing past 1.5 m was FREE and a loaded truck (front 1.56 m)
-# never moved (mock day 31888, 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap: 0.196 m
-# at 2.0 m; 1.85 m for a layer budget over 0.15 s (its corner cells at the next leg's entry lie past 1.8 m)
-LINKED_RHO_BANDS_M = (1.5, 1.85, 2.0, 2.25, 2.5, 3.25, 4.0)
-
-
 def free_reach_m(grid: GridConfig) -> float:
     """How far from the rear axle the grid can hold FREE at all: the last band edge whose shrink is within the cap."""
     bound, reach = grid.error.at(grid.use_age_s), 0.0
@@ -239,6 +238,15 @@ def scan_motion_s(scan_period_s: float, state_delay_s: float) -> float:
     return float(scan_period_s) + float(state_delay_s)
 
 
+# with the measured play table the yaw bound is the strong truck's, and one band from 1.5 to 2.5 m, shrunk for 2.5 m, went
+# over free_r_cap_m whole (0.222 m at the operating timing): nothing past 1.5 m was FREE and a loaded truck (front 1.56 m)
+# never moved (mock day 31888, 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap: 0.196 m
+# at 2.0 m; 1.85 m for a layer budget over 0.15 s (its corner cells at the next leg's entry lie past 1.8 m). The runs without
+# that table take them too: under the budget of 0.20 s the one band left a loaded truck's front corners unknown where it
+# stood (the operating HIL's extract, 2026-12-25)
+RHO_BANDS_M = (1.5, 1.85, 2.0, 2.25, 2.5, 3.25, 4.0)
+
+
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,
                        state_delay_s: float, v_scan_mps: float, kappa_max_inv_m: float, hall) -> tuple:
     """(GridConfig, PermissionConfig) for the real layer (design 1.1-1.2): the age table takes the scan timing
@@ -260,6 +268,7 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
         free_rho_m=float(g["free_rho_m"]), close_gap_m=float(g.get("close_gap_m", 0.0)),
         free_min_width_m=float(g.get("free_min_width_m", 0.0)), taper_m=float(g.get("taper_m", 0.0)),
         inside_free_observed=_inside_free_flag(g),
+        rho_bands_m=RHO_BANDS_M,
         # the configured range error model (Codex 5a impl round 5 P2-2: a2_spec widens the far returns' bound)
         range_bound_model=str((layer.get("range_noise") or {}).get("model", "const")),
     )
@@ -362,10 +371,11 @@ class ThreadWorker:
 class RealLayer:
     known_enabled = False  # the known-pallet layer stays off on the real truck (4a refuses it on)
     memory = None
+    AGE_HELD_S = 2.0  # the stop holds the largest map age of this long (``limit``)
 
     def __init__(self, grid_config: GridConfig, permission_config: PermissionConfig, *, sensors: dict,
                  unloaded: Footprint, loaded: Footprint, body: Footprint, placer, budget_s: float,
-                 overdue_end_s: float, scan_period_s: float, scan_max_age_s: float, worker=None,
+                 overdue_end_s: float, scan_period_s: float, scan_max_age_s: float, worker=None, late_maps: bool = False,
                  valid_fraction_min: float = VALID_FRACTION_MIN, odom_now=None, place_wait_s: float = 0.10) -> None:
         self.grid_config = grid_config
         self.grid = ObstacleGrid(grid_config)
@@ -381,6 +391,12 @@ class RealLayer:
         self.odom_now = odom_now  # () -> the raw odometry's path length now (the install's travel since the request)
         self.budget_s, self.overdue_end_s = float(budget_s), float(overdue_end_s)
         self.scan_period_s, self.scan_max_age_s = float(scan_period_s), float(scan_max_age_s)
+        # ``late_maps`` (the operating run; lead 2026-12-24): what came since the newest scan's first beam is unseen, and
+        # the stop counts a revolution and the budget of that; an older map's stop is longer by the rest, so one past its
+        # deadline is driven on from, up to ``scan_max_age_s``. Else a late one stands the truck
+        self.late_maps = bool(late_maps)
+        self._older = []  # (time, age past the stop's own share), falling: the first is the largest of AGE_HELD_S
+        self.scan_age_in_stop_s = self.scan_period_s + self.budget_s if late_maps else self.scan_max_age_s
         self.valid_fraction_min = float(valid_fraction_min)
         self.worker = worker if worker is not None else ThreadWorker()
         self.snapshot = None
@@ -402,6 +418,8 @@ class RealLayer:
         self._timing_bypassed = False
         self.correction_bypassed = False  # the operator's snapshot bypass (5c-1): installing()'s default
         self._dirty = False
+        self._submitted = None  # the key of the last computation asked for
+        self._settled = False  # the loop read the truck's pose since the last request (``track``)
         # bundle 5b: (first beam, sensor) of a placed scan -> its promoted no-return beams, kept while the grid keeps it
         self._promoted: dict = {}  # id(placed ObstacleScan) -> (that scan, its promoted mask)
         # bundle 5b: sensor -> the newest taken scan's range format and closed guard sectors (the console's row); the
@@ -483,13 +501,63 @@ class RealLayer:
                          "version": int(version), "current_pose": tuple(float(v) for v in current_pose),
                          "path_ahead": None if path_ahead is None else np.asarray(path_ahead, dtype=float).copy(),
                          "loaded": bool(loaded), "direction": int(direction), "odom_pose": None}
+        self._settled = False
+        if self._carries():
+            self.counts["corrections_carried"] = self.counts.get("corrections_carried", 0) + 1
+            return None  # the map in use still answers: the next scan's computation takes the new correction in
         self._submit(now_s)
         return None
+
+    def _near(self, key, correction) -> bool:
+        """Whether a result of ``key`` made with ``correction`` answers for the current key: the same one, or one that
+        differs in the SLAM correction alone, by less than ``CARRY_M`` and ``CARRY_RAD`` where the truck is (lead
+        2026-12-24). The scans it was made of keep their age limits; ``_as_installed`` takes the poses into its map. With
+        a box exempted (it stands in the map, what the scans saw moves) by less than ``CARRY_BOX_M`` at the truck and at
+        the box; not once the truck is off the place a beam was opened at (``_moved``): Codex 2026-12-24 P1-2, P1-3."""
+        cur = self.current_key()
+        if cur is None or key == cur:
+            return cur is not None
+        if replace(key, correction_gen=0) != replace(cur, correction_gen=0) \
+                or self._moved(self._request["correction"]) is not None:
+            return False
+        now = self._request["current_pose"]
+        back = invert(self._request["correction"])
+
+        def off(p):
+            was = compose(correction, compose(back, p))
+            return math.hypot(was[0] - p[0], was[1] - p[1]), abs(math.remainder(was[2] - p[2], 2 * math.pi))
+
+        (moved, turned), most = off(now), CARRY_M
+        if self._exempt is not None:
+            most = CARRY_BOX_M
+            moved = max(moved, off((float(self._exempt[0]), float(self._exempt[1]), 0.0))[0])
+        return moved < most and turned < CARRY_RAD
+
+    def carried(self, applied=None) -> bool:
+        """The installed result is of an earlier SLAM correction, and near enough to go on with. ``applied``: only
+        while the correction the layer was last asked with is that one. Not before the loop read the truck's pose under
+        it (``track``): one let in amid a tick stands the rest of that tick, whose pose is the one before it."""
+        if applied is not None and (self._request is None or self._request["correction"] != tuple(applied)):
+            return False
+        return self._settled and self._carries()
+
+    def _carries(self) -> bool:
+        inst = self._installed
+        return inst is not None and inst["key"] != self.current_key() and self._near(inst["key"], inst["correction"])
+
+    def _as_installed(self, pose) -> tuple:
+        """``pose`` of the current correction's map in the installed result's: the truck and what its scans saw keep
+        their places to each other, whatever the correction moved both by."""
+        inst, pose = self._installed, tuple(float(v) for v in pose)
+        if inst is None or inst["key"] == self.current_key() or inst["correction"] == self._request["correction"]:
+            return pose
+        return compose(inst["correction"], compose(invert(self._request["correction"]), pose))
 
     def track(self, current_pose, path_ahead, direction: int = 0) -> None:
         """Each control tick (the loop): the pose, the path still ahead and its gear leg's direction the next
         scan-driven computation checks from -- the Isaac runner refreshes with them at every scan; the key does not
         change (the leg is in it, so the direction within it is fixed)."""
+        self._settled = True
         if self._request is not None:
             self._request["direction"] = int(direction)
             self._request["current_pose"] = tuple(float(v) for v in current_pose)
@@ -508,7 +576,7 @@ class RealLayer:
         self._dirty = False
         job = dict(r)
         job["now_s"] = max(float(now_s), r["now_s"])
-        job["key"] = self._key(r["version"], r["loaded"])
+        job["key"] = self._submitted = self._key(r["version"], r["loaded"])
         job["exempt"] = copy.deepcopy(self._exempt)
         job["scan_id"] = getattr(self, "_placed_id", 0)  # the newest scan the copy holds
         job["newest_scan_s"] = max(self.last_scan_s.values(), default=None)
@@ -536,9 +604,11 @@ class RealLayer:
         permission as it is; None: it may. Occupied anywhere on the checked length (walking past unknown cells), or
         unknown nearer than the stop needs at ``speed_mps`` -- the Isaac cusp stall's two sensor checks; what lies
         farther the permission judges on the way, as on every leg."""
-        if self.snapshot is None:
+        if self.snapshot is None or (self._carries() and not self._settled):
             return "no_snapshot"
         footprint, own = self.footprints(loaded, direction)
+        current_pose = self._as_installed(current_pose)
+        way = np.asarray([self._as_installed(p) for p in way], dtype=float)
         cfg = self.permission.config
         near, past = (self.permission.check_path(self.snapshot, way, footprint, own, current_pose=current_pose,
                                                  direction=direction, unknown_passes=passes)
@@ -817,10 +887,10 @@ class RealLayer:
                     "t": "layer_compute", "ms": round(1e3 * job["compute_s"], 2),
                     "planning": job.get("planning_pallet") is not None, "scan_id": job["scan_id"],
                     # its newest scan's first use, as the budget judges it: once for each scan
-                    "first_use_ms": None if last_ is None or job["key"] != self.current_key()
+                    "first_use_ms": None if last_ is None or not self._near(job["key"], job["correction"])
                     or job["scan_id"] <= self._first_used_id else round(1e3 * (now_s - last_), 2)})
                 del self._compute_rows[:-256]
-            if job["key"] != self.current_key():
+            if not self._near(job["key"], job["correction"]):
                 self.counts["stale_results"] += 1
                 continue
             self.snapshot = result["snapshot"]
@@ -879,8 +949,11 @@ class RealLayer:
     def installing(self, ignore_correction: bool | None = None) -> bool:
         """No result yet, or the installed one is not the current key's. ``ignore_correction``: only a different
         correction generation does not count (the operator's snapshot bypass, 5c-1 r2 P2-3) -- a different mission,
-        path, exemption or load still does."""
+        path, exemption or load still does. False: the current correction's own result only; None: one ``carried``
+        answers too."""
         if ignore_correction is None:
+            if self.carried():
+                return False
             ignore_correction = self.correction_bypassed
         if self._installed is None:
             return True
@@ -892,7 +965,16 @@ class RealLayer:
             # older correction's grid with the newer correction's pose would mix two frames)
             same = self._installed.get("correction") == self._request["correction"]
             return not same or replace(self._installed["key"], correction_gen=0) != replace(cur, correction_gen=0)
-        return self._installed["key"] != cur
+        if self._installed["key"] != cur:
+            self._draw_exact()
+            return True
+        return False
+
+    def _draw_exact(self) -> None:
+        """Somebody waits for the current correction's own map: asked for with the next ``flush``, not at the next scan
+        (with a correction for every scan it would be one behind for ever)."""
+        if self._carries() and self._submitted != self.current_key():
+            self._dirty = True
 
     def limit(self, now_s: float, *, current_pose, curvature_inv_m: float, direction: int, loaded: bool,
               cap_mps: float, ignore_correction: bool | None = None, evidence_s: float | None = None,
@@ -919,6 +1001,7 @@ class RealLayer:
             self.permission.last_answer = {"branch": early, "value": 0.0}
             return 0.0, early
         footprint, own = self.footprints(loaded, direction)
+        current_pose = self._as_installed(current_pose)
         kw = {}
         if path_end_slack_m > 0.0:
             kw["path_end_slack_m"] = float(path_end_slack_m)
@@ -931,9 +1014,23 @@ class RealLayer:
         if self.wheel_band is not None:
             low, high = self.wheel_band()
             kw["curvature_slack_inv_m"] = max(high - float(curvature_inv_m), float(curvature_inv_m) - low, 0.0)
-        return self.permission.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
-                                             curvature_inv_m=curvature_inv_m, direction=direction,
-                                             footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
+        perm, cfg = self.permission, self.permission.config
+        newest = self._installed["newest_scan_s"]
+        older = 0.0 if self.timing_bypassed or newest is None else ev - newest - self.scan_age_in_stop_s
+        if self.late_maps:  # the next map comes as late as the last ones did: what this one does not show stops it then
+            self._older = [(t_, o_) for t_, o_ in self._older if 0.0 <= ev - t_ < self.AGE_HELD_S and o_ > older]
+            self._older.append((ev, older))
+            older = self._older[0][1]
+        if older > 0.0:  # what came since is unseen for longer: a longer stop, not a stand (lead 2026-12-24)
+            perm.config = replace(cfg, sensor_timeout_s=cfg.sensor_timeout_s + older,
+                                  evidence_max_age_s=cfg.evidence_max_age_s + older, end_stopping=cfg.stopping,
+                                  stopping=replace(cfg.stopping, latency_s=cfg.stopping.latency_s + older))
+        try:
+            return perm.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
+                                      curvature_inv_m=curvature_inv_m, direction=direction,
+                                      footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
+        finally:
+            perm.config = cfg
 
     def watchdog(self, now_s: float) -> str | None:
         if self._watch_cache is not None and self._watch_cache[0] == now_s:
@@ -961,7 +1058,8 @@ class RealLayer:
         newest = None if self._installed is None else self._installed["newest_scan_s"]
         old = newest is not None and now_s - newest > self.scan_max_age_s - (
             1e-6 if self._overdue_since is None else AGE_RELEASE_S)
-        overdue = passed or old or self._missed_expected is not None or self._first_use_late
+        late = passed or self._missed_expected is not None or self._first_use_late
+        overdue = old or (late and not (self.late_maps and self._first_map))
         reason = None
         if overdue and not self._first_map:
             # the operating start: the scans queued before the first tick are past their deadlines as they come in and
@@ -1044,6 +1142,7 @@ class RealLayer:
         None when not ready (design 1.2: the hook refuses ``planning_grid_not_ready``)."""
         inst = self._installed
         if inst is None or inst["planning"] is None or inst["planning"][0] != pallet_key:
+            self._draw_exact()
             return None
         return inst["planning"][1]
 
@@ -1076,8 +1175,10 @@ def _compute(job: dict) -> dict:
         grid = _baseline_grid(grid, job["moved"])
     promoted = job.get("promoted")
     plan_grid = grid
+    grid.clears = {}  # the job's own copy: its snapshots differ by the hits only, so the clearing is worked out once
     if promoted:
         plan_grid = _baseline_grid(grid, promoted)
+        plan_grid.clears = {}
         base = plan_grid.snapshot(now_s, job["correction"], job["version"])
         raw = grid.snapshot(now_s, job["correction"], job["version"], keep_occupied=base.state == OCCUPIED)
     else:

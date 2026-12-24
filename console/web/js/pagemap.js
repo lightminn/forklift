@@ -4,7 +4,8 @@
 import { siteGridLike } from "./sitemap.js";
 import { placeNumbers } from "./goto.js";
 import { BOX, ahead, tailM } from "./moves.js";
-import { contentBounds, syncView, worldToScreen } from "./mapview.js";
+import { EDGES, edgeAt, outOf, turnAt } from "./platforms.js";
+import { contentBounds, easeView, worldToScreen } from "./mapview.js";
 
 const canvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h });
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -45,7 +46,8 @@ export function drawPageMap(cv, m, tok, view) {
   c.fillRect(0, 0, w, h);
   const frame = m.site ? siteGridLike(m.site.decl) : m.seen && !m.seen.empty ? m.seen : null;
   if (!frame && !m.pose) return;
-  syncView(view, contentBounds(frame, null, m.pose ? { pose: m.pose } : null), w, h);
+  easeView(view, contentBounds(frame, null, m.pose ? { pose: m.pose } : null), w, h, performance.now(),
+    { of: m.site ? m.site.decl.url ?? m.site.decl.map_id : "seen", held: m.held });
   const P = (x, y) => worldToScreen(view, w, h, x, y);
   const s = view.scale;
   c.imageSmoothingEnabled = false;
@@ -64,6 +66,7 @@ export function drawPageMap(cv, m, tok, view) {
       c.fillRect(x - q / 2, y - q / 2, q, q);
     }
   }
+  if (m.platforms) drawPlatforms(c, P, s, m.platforms, [m.move?.pallet, m.move?.drop].filter(Boolean), tok);
   if (m.move) drawMarks(c, P, s, m.move, tok);
   if (m.pose) {
     const p = [m.pose.x_m, m.pose.y_m, (m.pose.yaw_rad * 180) / Math.PI];
@@ -118,9 +121,10 @@ function arrow(c, P, s, f, color, tok, held) { // the way the forks go in; its t
   c.fill();
   c.stroke();
 }
+const markNameY = (y, s) => y - 34 - 0.24 * s;
 function drawMarks(c, P, s, m, tok) {
   c.lineJoin = c.lineCap = "round";
-  const beside = (f) => { const [x, y] = P(...ahead(f, 0.15)); return [x, y - 34 - 0.24 * s]; };
+  const beside = (f) => { const [x, y] = P(...ahead(f, 0.15)); return [x, markNameY(y, s)]; };
   if (m.path?.length > 1) {
     c.beginPath();
     for (const [x, y] of m.path) c.lineTo(...P(x, y));
@@ -159,6 +163,83 @@ function drawMarks(c, P, s, m, tok) {
     if (!m.down) arrow(c, P, s, f, tok.pallet, tok, m.edit.includes("pallet"));
     drawBox(c, P, f, tok);
     tag(c, beside(f), m.down ? "옮긴 팔레트" : "팔레트", tok.pallet, tok);
+  }
+}
+
+// low boxes the truck goes round: hatched as something that stands there; the one being changed has its edges and its turn to hold
+// the middles of a made map's wall cells, on the map
+const cells = new WeakMap();
+export function wallCells(site) {
+  if (!site) return [];
+  if (!cells.has(site.bitmap)) {
+    const { origin_m: o, width, height, resolution_m: r } = siteGridLike(site.decl).head;
+    const c = canvas(width, height).getContext("2d", { willReadFrequently: true });
+    c.drawImage(site.bitmap, 0, 0);
+    const d = c.getImageData(0, 0, width, height).data;
+    const out = [];
+    for (let i = 3; i < d.length; i += 4) if (classify(d[i]) === "wall") { const k = (i - 3) / 4; out.push([o[0] + (k % width + 0.5) * r, o[1] + (height - Math.floor(k / width) - 0.5) * r]); }
+    cells.set(site.bitmap, out);
+  }
+  return cells.get(site.bitmap);
+}
+// the first of ``at`` (screen places of a label) with no marked place under it, its name and arrow counted in; else the first
+export function clearOf(at, marks, P, s) {
+  const taken = marks.flatMap((f) => {
+    const [x, y] = P(...ahead(f, 0.15));
+    return [[x, y], [x, markNameY(y, s)], P(...ahead(f, -tailM(s) / 2)), P(...ahead(f, -tailM(s)))];
+  });
+  return at.find(([x, y]) => taken.every(([u, v]) => Math.abs(u - x) > 78 || Math.abs(v - y) > 28)) ?? at[0];
+}
+function drawPlatforms(c, P, s, { list, picked, over = null }, marks, tok) {
+  c.lineJoin = c.lineCap = "round";
+  for (const p of list) {
+    const [a, b] = [p.deep / 2, p.wide / 2];
+    const f = [p.x, p.y, p.deg];
+    const box = [[a, b], [a, -b], [-a, -b], [-a, b]];
+    c.save();
+    shape(c, P, f, box);
+    c.fillStyle = tok.panel;
+    c.fill();
+    c.clip();
+    Object.assign(c, { strokeStyle: tok.edge, lineWidth: 2 });
+    const [x0, y0] = P(p.x, p.y);
+    const r = (Math.hypot(a, b) + 0.1) * s;
+    const step = Math.max(11, r / 200); // so many lines at most
+    for (let i = 0, d = -r; i < 420 && d <= r; i += 1, d += step) {
+      c.beginPath();
+      c.moveTo(x0 + d - r, y0 + r);
+      c.lineTo(x0 + d + r, y0 - r);
+      c.stroke();
+    }
+    c.restore();
+    shape(c, P, f, box);
+    Object.assign(c, { strokeStyle: p.id === picked ? tok.ink : tok.wall, lineWidth: p.id === picked ? 3.5 : 2.5 });
+    c.stroke();
+    if (p.id === picked) {
+      const hold = (q, r2) => {
+        c.beginPath();
+        c.arc(...q, r2, 0, 7);
+        Object.assign(c, { fillStyle: tok.panel, strokeStyle: tok.ink, lineWidth: 3 });
+        c.fill();
+        c.stroke();
+      };
+      const [cx, cy] = P(...outOf(p, [a, b]));
+      const [tx, ty] = P(...turnAt(p, s));
+      c.beginPath();
+      c.moveTo(cx, cy);
+      c.lineTo(tx, ty);
+      c.stroke();
+      hold([tx, ty], 11);
+      c.beginPath(); // the turn's own sign
+      c.arc(tx, ty, 5, 0.6, 5.4);
+      c.lineWidth = 2;
+      c.stroke();
+      for (const e of Object.keys(EDGES)) hold(P(...edgeAt(p, e)), 7);
+    }
+    const ends = box.map((q) => P(...outOf(p, q)));
+    const [xs, ys] = [0, 1].map((i) => ends.map((q) => q[i]));
+    const place = clearOf([[x0, y0], [x0, Math.max(...ys) + 20], [Math.max(...xs) + 56, y0], [Math.min(...xs) - 56, y0], [x0, Math.min(...ys) - 20]], marks, P, s);
+    tag(c, place, `높이 ${Math.round(p.high * 100)} cm`, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
   }
 }
 
