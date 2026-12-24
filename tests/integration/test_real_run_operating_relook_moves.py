@@ -1,5 +1,5 @@
-"""C's relook on the operating run, the moves driven on the MCU model (plan 2026-12-21 stage 5: "read within two
-moves"; docs/design/2026-12-22-c-relook-mission-path.md)."""
+"""C read from near on the operating run, the move driven on the MCU model (docs/plans/2026-12-23-c-near-read.md): the
+camera is sure of the pallet inside 0.70 m only, as the truck's was on 2026-12-23, and B's stand is farther out."""
 
 import json
 from collections import Counter
@@ -11,46 +11,73 @@ pytest.importorskip("websockets")
 from relook_hil import PID, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
+SURE_M = 0.70
 
-def test_a_c_too_near_to_read_backs_twice_by_itself_reads_and_registers(mcu_model, tmp_path):
-    """The lens reads the pallet from 1.00 m out only. From B's stand (about 0.85 m) the loop looks once more, shows its
-    move, backs 0.10 m (a distance rule refuses forward), looks, backs 0.10 m more, reads; the person registers that C.
-    Nobody asks for anything between the first C and the registration."""
-    with relooking(mcu_model, tmp_path, c_read_min_m=1.00) as r:
+
+def _registered(r):
+    (c,) = [x for x in r.observed("C")["candidates"] if x["stage"] == "C"]
+    assert c["registrable"], c
+    assert r.asked("pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])["stage"] == "C"
+    return c
+
+
+def test_a_c_read_in_few_frames_goes_near_by_itself_reads_for_sure_and_registers(mcu_model, tmp_path):
+    """3 of 15 frames at B's stand: the loop shows its move, drives forward to where the camera is sure, looks again and
+    reads; the person registers that C. Nobody asks for anything between the first C and the registration."""
+    with relooking(mcu_model, tmp_path, c_sure_m=SURE_M, c_far_frames=3) as r:
         r.b_driven()
         r.look()
         end = r.ended()
-        rows = r.relook_rows()
+        rows, reads = r.relook_rows(), r.reads()
         print("RELOOK", json.dumps(rows))
-        print("READS", json.dumps(r.reads()))
-        assert end["state"] == "read" and end["moves"] == 2, rows
-        submitted, moved = ([x for x in rows if x["state"] == k] for k in ("submitted", "moved"))
-        assert [x["step_m"] for x in submitted] == [pytest.approx(-0.10), pytest.approx(-0.10)], rows
-        c_reads = r.reads()
-        assert [x["seen"] for x in c_reads] == [False, False, False, True], c_reads
-        # what the board drove, by its own encoder counts: back, the asked distance, both times
-        gone = [b["lens_to_face_m"] - a["lens_to_face_m"] for a, b in zip(c_reads[1:], c_reads[2:], strict=False)]
-        print("MOVED", gone, "START_LENS", c_reads[0]["lens_to_face_m"])
-        assert gone == [pytest.approx(0.10, abs=0.04), pytest.approx(0.10, abs=0.04)]
-        # the drives the board took meanwhile: backward only, each passed by the transmit gate
-        since, until = (int(c_reads[k]["ns"]) for k in (1, 3))
-        drives = [q for q in r.rows("frame_queued")
-                  if q.get("purpose") == "drive" and q.get("speed_mps") and since <= q["decided_ns"] <= until]
-        speeds = [q["speed_mps"] for q in drives if not q.get("wheel_start")]
-        starts = [q["speed_mps"] for q in drives if q.get("wheel_start")]  # at B's stand 0.06, farther back up to 0.09
+        print("READS", json.dumps(reads))
+        assert end["state"] == "read" and end["moves"] in (1, 2) and end.get("unsure") is None, rows
+        assert reads[0]["lens_to_face_m"] > SURE_M and reads[0]["seen"] == 3, reads
+        assert reads[-1]["lens_to_face_m"] <= SURE_M and reads[-1]["seen"] == reads[-1]["n"], reads
+        steps = [x["step_m"] for x in rows if x["state"] == "submitted"]
+        assert steps and min(steps) > 0.0, rows
+        # what the board drove, by its own encoder counts: forward, the asked distance
+        gone = reads[0]["lens_to_face_m"] - reads[-1]["lens_to_face_m"]
+        print("MOVED", gone, "ASKED", steps, "START_LENS", reads[0]["lens_to_face_m"])
+        assert gone == pytest.approx(sum(steps), abs=0.04)
+        since, until = int(reads[0]["ns"]), int(reads[-1]["ns"])
+        speeds = [q["speed_mps"] for q in r.rows("frame_queued") if q.get("purpose") == "drive" and q.get("speed_mps")
+                  and since <= q["decided_ns"] <= until]
         gates = Counter(g["verdict"] for g in r.rows("gate") if since <= g["ns"] <= until)
-        print("BACK", len(speeds), min(speeds), max(speeds), dict(gates),
-              Counter(str(t.get("reason")) for t in r.rows("tick") if since <= t["ns"] <= until))
-        assert speeds and max(speeds) < 0 and min(speeds) >= -0.06 - 1e-9, speeds
-        assert max(starts, default=-0.09) < 0 and min(starts, default=-0.09) >= -0.09 - 1e-9, starts
+        reasons = Counter(str(t.get("reason")) for t in r.rows("tick") if since <= t["ns"] <= until)
+        print("FORWARD", len(speeds), min(speeds), max(speeds), dict(gates), reasons)
+        assert min(speeds) > 0 and max(speeds) <= 0.12 + 1e-9, speeds
+        assert not [w for w in reasons if "b_sweep_bound" in w], reasons
         # the wait before the first drive; a frame late in its own cycle: no byte went out, the next cycle's went
         assert gates["pass"] and set(gates) <= {"pass", "first_drive_wait:drop", "write_late:wait"}, gates
         said = [g["verdict"] for g in r.rows("gate") if since <= g["ns"] <= until]
         late = [k for k, v in enumerate(said) if v == "write_late:wait"]
         assert all("pass" in said[k + 1:k + 3] for k in late), said  # the next frame, or the one after it
-        got = r.observed("C")
-        (c,) = [x for x in got["candidates"] if x["stage"] == "C"]
-        assert c["registrable"], c
-        reg = r.asked("pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
-        assert reg["stage"] == "C"
-        assert len(moved) == 2
+        assert _registered(r)["confidence"] == "high"
+
+
+def test_a_pallet_never_read_ends_with_the_person_and_nothing_past_the_range(mcu_model, tmp_path):
+    """Nothing in any frame: forward as far as B's range rectangle lets it, looked at again, then the person."""
+    with relooking(mcu_model, tmp_path, c_sure_m=0.0) as r:
+        r.b_driven()
+        r.look()
+        end = r.ended()
+        rows, reads = r.relook_rows(), r.reads()
+        print("RELOOK", json.dumps(rows))
+        print("READS", json.dumps(reads))
+        assert end["state"] == "person" and end["why"] in ("hull_too_close", "tip_too_close", "relook_spent"), rows
+        assert min(x["lens_to_face_m"] for x in reads) >= 0.68 - 0.02, reads  # the tips 0.31 m before the face
+
+
+@pytest.mark.parametrize("says", ["opening_blocked", "opening_unobserved"])
+def test_the_openings_seen_blocked_stop_it_and_not_seen_do_not(says, mcu_model, tmp_path):
+    with relooking(mcu_model, tmp_path, c_sure_m=SURE_M, c_far_frames=3, c_says=(says,)) as r:
+        r.b_driven()
+        r.look()
+        end = r.ended()
+        print("RELOOK", json.dumps(r.relook_rows()))
+        if says == "opening_blocked":
+            assert end["state"] == "person" and end["why"] == "opening_blocked" and end["moves"] >= 1, end
+            return
+        assert end["state"] == "read" and end["unsure"] == "openings" and end["moves"] >= 1, end
+        assert "openings_unseen" in _registered(r)["flags"]

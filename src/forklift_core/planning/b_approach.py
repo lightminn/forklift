@@ -320,10 +320,94 @@ def sweep_reach(footprint, *, speed_mps: float, latency_s: float, decel_mps2: fl
                 margin_m: float = 0.0) -> float:
     """How far any outline point may move through the full stop (``b_sweep_refusal``'s bound): ``s (1 + r kappa)``
     with ``s = v latency + v^2 / (2 a) + margin`` and ``r`` the farthest outline corner from the rear axle."""
-    v = abs(float(speed_mps))
-    s = v * float(latency_s) + (v * v / (2.0 * float(decel_mps2)) if v > 0.0 else 0.0) + max(0.0, float(margin_m))
+    s = stop_way(speed_mps=speed_mps, latency_s=latency_s, decel_mps2=decel_mps2, margin_m=margin_m)
     r_max = max(float(np.hypot(q[0], q[1])) for q in _corners((0.0, 0.0, 0.0), footprint))
     return s * (1.0 + r_max * abs(float(kappa_max_inv_m)))
+
+
+def stop_way(*, speed_mps: float, latency_s: float, decel_mps2: float, margin_m: float = 0.0) -> float:
+    """The rear axle's way through the full stop."""
+    v = abs(float(speed_mps))
+    return v * float(latency_s) + (v * v / (2.0 * float(decel_mps2)) if v > 0.0 else 0.0) + max(0.0, float(margin_m))
+
+
+SHAPE_MISS_M = 0.001  # what the turns sampled below miss (r (dyaw)^2 / 8: under 0.3 mm)
+
+
+def _stop_span(poses, footprint, axis_yaw: float, s_m: float, kappa_max_inv_m: float) -> tuple:
+    """(lowest, highest), one per pose, of the outline's corners along the direction ``axis_yaw`` over every pose a stop
+    from there may pass: the heading turned by at most ``s kappa``, the axle at most ``s`` along the first heading and
+    ``s^2 kappa / 2`` across it -- whatever the steering does meanwhile, forward, back or one after the other."""
+    p = np.asarray(poses, float).reshape(-1, 3)
+    turn = min(abs(float(s_m) * float(kappa_max_inv_m)), math.pi / 2)
+    n = max(9, 2 * int(math.ceil(turn / 0.02)) + 1)
+    rel = p[:, 2][:, None] - float(axis_yaw)
+    yaw = rel + np.linspace(-turn, turn, n)[None, :]
+    corners = np.array(_corners((0.0, 0.0, 0.0), footprint), float)
+    along = np.cos(yaw)[..., None] * corners[:, 0] - np.sin(yaw)[..., None] * corners[:, 1]
+    at = p[:, 0] * math.cos(axis_yaw) + p[:, 1] * math.sin(axis_yaw)
+    move = float(s_m) * np.abs(np.cos(rel[:, 0])) + float(s_m) * turn / 2 * np.abs(np.sin(rel[:, 0])) + SHAPE_MISS_M
+    return at + along.min(axis=(1, 2)) - move, at + along.max(axis=(1, 2)) + move
+
+
+def _box_spans(poses, footprint, box: Rectangle, s_m: float, kappa_max_inv_m: float) -> list:
+    """Per axis of ``box``: (the shape's lowest and highest from the box' centre along it, the box' half size)."""
+    out = []
+    for yaw, half in ((box.yaw_rad, box.length_m / 2), (box.yaw_rad + math.pi / 2, box.width_m / 2)):
+        at = box.x_m * math.cos(yaw) + box.y_m * math.sin(yaw)
+        low, high = _stop_span(poses, footprint, yaw, s_m, kappa_max_inv_m)
+        out.append((low - at, high - at, half))
+    return out
+
+
+def _off_hull(poses, footprint, hull: Rectangle, s_m: float, kappa_max_inv_m: float) -> np.ndarray:
+    """``stop_shape_clear`` of each pose."""
+    apart = np.zeros(len(np.asarray(poses, float).reshape(-1, 3)), bool)
+    for low, high, half in _box_spans(poses, footprint, hull, s_m, kappa_max_inv_m):
+        apart |= (low > half) | (high < -half)
+    return apart
+
+
+def _in_area(poses, footprint, area: Rectangle, s_m: float, kappa_max_inv_m: float) -> np.ndarray:
+    """``stop_shape_inside`` of each pose."""
+    inside = np.ones(len(np.asarray(poses, float).reshape(-1, 3)), bool)
+    for low, high, half in _box_spans(poses, footprint, area, s_m, kappa_max_inv_m):
+        inside &= (low >= -half) & (high <= half)
+    return inside
+
+
+def stop_shape_clear(poses, footprint, hull: Rectangle, s_m: float, kappa_max_inv_m: float) -> bool:
+    """Whatever stop begins at any of ``poses``, the outline stays off ``hull`` (docs/plans/2026-12-23-c-near-read.md 2).
+    ``sweep_reach`` counts the tips' swing sideways as coming forward; this is the shape itself, at the same way, delay,
+    deceleration, margin and steering. One side of the hull parts them, or it is refused (never less than it is)."""
+    apart = _off_hull(poses, footprint, hull, s_m, kappa_max_inv_m)
+    return bool(len(apart)) and bool(apart.all())
+
+
+def stop_shape_inside(poses, footprint, area: Rectangle, s_m: float, kappa_max_inv_m: float) -> bool:
+    """Whatever stop begins at any of ``poses``, the outline stays inside ``area``."""
+    return bool(_in_area(poses, footprint, area, s_m, kappa_max_inv_m).all())
+
+
+def straight_free(start, to_m: float, footprint, hull: Rectangle, area: Rectangle, *, s_m: float, kappa_max_inv_m: float,
+                  need_m: float, step_m: float = 0.005) -> tuple[float, str | None]:
+    """(how far of ``to_m``, signed, the truck may go straight from ``start``, what ends it): at every ``step_m`` any stop
+    stays off ``hull`` and inside ``area``, and the outline ``need_m`` off ``hull``. All poses at once: it is asked inside
+    a control tick, where one after the other took 50 ms (UBAI 2026-12-24)."""
+    x, y, yaw = (float(v) for v in start)
+    way = np.linspace(0.0, to_m, 2 + int(math.ceil(abs(to_m) / step_m)))
+    poses = np.stack((x + way * math.cos(yaw), y + way * math.sin(yaw), np.full(len(way), yaw)), axis=1)
+    off = _off_hull(poses, footprint, hull, s_m, kappa_max_inv_m)
+    inside = _in_area(poses, footprint, area, s_m, kappa_max_inv_m)
+    sure = _apart_at_least(poses, footprint, hull) >= need_m  # a lower bound of the distance; the exact one where it is less
+    d = 0.0
+    for i, f in enumerate(way):
+        if not off[i] or not (sure[i] or fork_clearance(poses[i], footprint, hull) >= need_m):
+            return d, "hull_too_close"
+        if not inside[i]:
+            return d, "outside_area"
+        d = float(f)
+    return d, None
 
 
 def b_sweep_refusal(rear, footprint, hull: Rectangle, area: Rectangle, *, speed_mps: float, latency_s: float,
@@ -463,7 +547,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
 def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, clearance_m, occupancy, others, truck_parts,
                      note, done):
-    """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back)."""
+    """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back). Straight ahead the tail only
+    passes where the body stood, so the way is judged from the rear axle on: the grown marks of something 0.12 m behind
+    the tail reached into it and kept the truck from going forward. Straight back the front keeps no clearance."""
     from forklift_core.planning import other_pallets as op
 
     if not math.isfinite(d) or d == 0.0:
@@ -471,8 +557,11 @@ def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, cl
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
         scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
     goal = Pose2D(start.x_m + d * math.cos(start.yaw_rad), start.y_m + d * math.sin(start.yaw_rad), start.yaw_rad)
-    path = note("relook_straight", _straight_plan(start, goal, 1 if d > 0 else -1, props + [pallet],
-                                                  geo.unloaded_footprint, bounds, clearance_m, occupancy))
+    fp = geo.unloaded_footprint
+    # (the check grows the shape by its margin again)
+    fp = replace(fp, rear_m=0.0) if d > 0 else replace(fp, front_m=max(0.0, fp.front_m - clearance_m))
+    path = note("relook_straight", _straight_plan(start, goal, 1 if d > 0 else -1, props + [pallet], fp, bounds,
+                                                  clearance_m, occupancy))
     if not path.success:
         return done(MissionPlan(False, f"approach:{path.status}"))
     got = done(MissionPlan(True, "approach_only", approach=path))
@@ -489,4 +578,4 @@ def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, cl
 
 __all__ = ["BOUND_KEYS", "B_MIN_STRAIGHT_M", "BApproach", "Rectangle", "b_clearance", "b_envelope", "b_geometry",
            "b_straight_m", "b_sweep_refusal", "fork_clearance", "lens_face_distance", "path_deviation", "path_inside", "plan_approach",
-           "b_path_hash", "polygon_distance", "range_rectangle"]
+           "b_path_hash", "polygon_distance", "range_rectangle", "stop_shape_clear", "stop_shape_inside", "stop_way"]

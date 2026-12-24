@@ -172,6 +172,7 @@ class Recognition:
         self._ctx: dict | None = None           # the open observation's own inputs (pallet, range, revision)
         self._job: rw.Frozen | None = None      # the frozen inputs handed to the worker, its result awaited
         self.observe: dict | None = None        # real_status.recognition.observe
+        self.observed_low: tuple | None = None  # (observe_id, what the last C look saw at the blades' height, in odom)
         self.observed_camera: tuple | None = None  # (observe_id, camera token, mount record) of the last observation
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
@@ -182,6 +183,7 @@ class Recognition:
         self.others: dict | None = None
         # 10b-2 (plan decision 2, handoff): the B end's row, in memory (handoff_not_durable); every new registration
         # and every invalidation bumps the generation and drops it
+        self.openings_apart = False  # the loop's ``real_c_relook``: C's place is sure apart from its openings
         self.handoff: dict | None = None
         self.handoff_gen = 0
         # 10b-3b-3 (R7): the retry record of a C whose hold expired before the insert -- the loop issues it after the
@@ -257,7 +259,8 @@ class Recognition:
                 **({"start_ref_odom": rw.compose(rw.inverse(view.correction), start_map)} if h is None
                    else c_kw),
                 frames_wanted=want if short else None,
-                relook_window=rw.RELOOK_WINDOW if ctx.get("relook") else None)
+                relook_window=rw.RELOOK_WINDOW if ctx.get("relook") else None,
+                openings_apart=h is not None and self.openings_apart)
         except (ValueError, TypeError) as exc:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
             return
@@ -321,6 +324,10 @@ class Recognition:
             # only, the loop asks the registration's other checks before it moves
             self.observe["relook"] = bool(res is not None and view is not None and status == res.status
                                           and getattr(res, "relook", False))
+            if res is not None:
+                self.observed_low = (self.observe["observe_id"], res.low)
+            if self.observe["relook"] and res.look_for is not None:
+                self.observe["look_for"] = res.look_for
             if res is not None and getattr(res, "frozen", None) is not None:
                 # the camera and mount this observation was made with: a relook move it causes is sent only while
                 # they hold (Codex c-relook impl round 1 P1-3)

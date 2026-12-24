@@ -13,15 +13,15 @@ from test_real_run_hil import first_stop, its_disarm, mcu_model  # noqa: E402,F4
 
 @pytest.mark.parametrize("when", ["waiting", "driving"])
 def test_a_stop_cancels_the_relooks_own_move_and_nothing_drives_after_it(when, mcu_model, tmp_path):
-    """STOP in the 5 s before the move, or once the truck backs: the move is cancelled, the record goes to the person,
+    """STOP in the 5 s before the move, or once the truck moves: the move is cancelled, the record goes to the person,
     and no moving byte follows -- not after a rearm either."""
-    with relooking(mcu_model, tmp_path, c_read_min_m=9.0) as r:
+    with relooking(mcu_model, tmp_path, c_sure_m=0.0) as r:
         r.b_driven()
         r.look()
         r.until(lambda: any(e["state"] == "waiting" for e in r.relook_rows()), 60)
         if when == "driving":
             x0 = _x(r)
-            r.until(lambda: _x(r) < x0 - 0.02, 60, step=0.05)  # it backs by itself: 2 cm on the way
+            r.until(lambda: _x(r) > x0 + 0.02, 60, step=0.05)  # it drives by itself: 2 cm on the way
         t_ask = time.monotonic_ns()
         assert r.c.ask("stop")["t"] == "ack"
         t_ack = time.monotonic_ns()

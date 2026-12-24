@@ -13,11 +13,15 @@ from relook_hil import DEPTH, pallet_centre, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 
-@pytest.mark.parametrize("yaw_deg", [0.0, 25.0])
-def test_c_goes_in_and_lifts_from_where_b_ends(mcu_model, tmp_path, yaw_deg):
-    with relooking(mcu_model, tmp_path, linked=True, yaw_deg=yaw_deg, duration_s=900 if yaw_deg else 300) as r:
+@pytest.mark.parametrize(("yaw_deg", "near"), [(0.0, False), (25.0, False), (0.0, True)])
+def test_c_goes_in_and_lifts_from_where_it_is_read(mcu_model, tmp_path, yaw_deg, near):
+    """``near``: the camera is sure inside 0.70 m only, so C is read from nearer than B's stand
+    (docs/plans/2026-12-23-c-near-read.md)."""
+    camera = {"c_sure_m": 0.70, "c_far_frames": 3} if near else {}
+    with relooking(mcu_model, tmp_path, linked=True, yaw_deg=yaw_deg, duration_s=900 if yaw_deg else 300,
+                   **camera) as r:
         r.b_driven()
-        end = r.c_lifted()
+        end = r.c_lifted(relooks=near)
         print("END", json.dumps(end))
         assert end["reason"] == "s10_lifted", end
         ticks = r.rows("tick")
@@ -29,7 +33,7 @@ def test_c_goes_in_and_lifts_from_where_b_ends(mcu_model, tmp_path, yaw_deg):
         c = r.rows("c_mission")[-1]["c"]
         tips = math.cos(yaw) * (rx - x) + math.sin(yaw) * (ry - y) + DEPTH / 2
         starts = [t["core_t"] for t in ticks if t.get("phase") == "approach"]
-        print("LIFT", json.dumps({"yaw_deg": yaw_deg, "aside_mm": 1000 * aside, "turned_deg": math.degrees(turned),
+        print("LIFT", json.dumps({"yaw_deg": yaw_deg, "near": near, "aside_mm": 1000 * aside, "turned_deg": math.degrees(turned),
                                   "rear_past_face_m": tips, "start_s": starts[0], "lift_begun_s": lift["core_t"],
                                   "ended_s": end["ended_s"], "gap": c["gap"]}))
         # the blades' room beside the legs is 45 mm less what the turn takes over the deck's depth

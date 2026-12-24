@@ -554,6 +554,8 @@ def mostly_blocked(reads) -> bool:
 
 
 HARD_REASONS = ("material_fill", "seen_through", "exterior", "opening_blocked")
+UNSEEN = ("opening_unobserved", "lane_unobserved")  # of the openings: not seen, neither free nor blocked
+OPENINGS = ("b_openings_unverified", *UNSEEN, "opening_blocked")  # what is said of the openings alone
 NON_PALLET = ("material_fill", "seen_through", "exterior")  # what says the thing read is not a pallet at all
 
 
@@ -603,14 +605,19 @@ def _tie_key(e: Entry, win: Range, centre_depth_m: float | None = None):
 
 
 def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
-             frames_wanted: int | None = None, centre_depth_m: float | None = None) -> CDecision:
+             frames_wanted: int | None = None, centre_depth_m: float | None = None,
+             openings_apart: bool = False) -> CDecision:
     """C over its frames (reads, ``b_face`` and ``rng`` in one frame): window, one vote per frame, identity, spread.
 
     Plan docs/plans/2026-12-06-recognition-bc-open.md 10b-3a (Codex 10b-3a impl round 1 and plan check). The votes are
     the window's confirmed faces, or without one every finite read there without an observed physical contradiction
     (``HARD_REASONS``). The members are every finite read near a vote of the chosen cluster; a blocked one is the
     physical gate (``blocked``). Every other non-evidence-only read is a rival (``rival_status``). Shortfalls warn on
-    the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence."""
+    the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence.
+
+    ``openings_apart`` (docs/plans/2026-12-23-c-near-read.md 4): what is said of the openings alone (``OPENINGS``) takes
+    no frame's vote for the place away. Seen blocked is ``blocked`` as ever; not seen in most votes warns
+    ``openings_unseen``, which says nothing of the place."""
     half_m, half_deg = (float(v) for v in window)
     # the relook's window on B's pallet centre (``centre_depth_m``): B's centre and each read's (design 2.5)
     anchor = b_face if centre_depth_m is None else pallet_centre(b_face, centre_depth_m)
@@ -632,12 +639,17 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         return _in_window((e.x, e.y, e.yaw), win, centre_depth_m)
 
     every = [(k, e) for k, r in enumerate(reads) for e in r.entries if finite(e)]
-    confirmed = any(e.identity == "confirmed_shape" and not e.evidence_only and in_win(e) for _, e in every)
+    apart = set(OPENINGS) if openings_apart else set()
+
+    def settled(e):
+        return e.identity == "confirmed_shape" or (openings_apart and bool(e.reasons) and set(e.reasons) <= apart)
+
+    confirmed = any(settled(e) and not e.evidence_only and in_win(e) for _, e in every)
 
     def votable(e):
         if e.evidence_only or not in_win(e):
             return False
-        return e.identity == "confirmed_shape" if confirmed else not set(e.reasons) & set(HARD_REASONS)
+        return settled(e) if confirmed else not set(e.reasons) & (set(HARD_REASONS) - apart)
 
     votes, ambiguous = [], 0
     for k, r in enumerate(reads):
@@ -683,7 +695,9 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     if n < wanted:
         flags.append("frames_short")
     blocked = sum(1 for _, e in members if e.blocked)
-    low = any(f != "c_competitor_seen" for f in flags)
+    if openings_apart and 2 * sum(1 for _, e in best if set(e.reasons) & set(UNSEEN)) > len(best):
+        flags.append("openings_unseen")
+    low = any(f not in ("c_competitor_seen", "openings_unseen") for f in flags)
     return CDecision("c_result", face, len(best), ambiguous, spread, tuple(flags), "low" if low else "high",
                      blocked, frames, reasons, rivals, tuple((k, e.blocked, e.blockage) for k, e in members))
 

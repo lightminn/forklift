@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from forklift_core.planning import b_approach as ba
-from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
+from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario
 
 C_STOP = 0.8
@@ -297,6 +297,30 @@ def test_a_relook_straight_into_the_hull_is_refused_never_searched_round():
     assert not got.plan.success and got.plan.status == "approach:straight_collision"
 
 
+def test_what_a_relook_straight_leaves_behind_does_not_keep_it_from_going():
+    """UBAI 2026-12-23: something 0.12 m behind the tail kept the truck from going forward, away from it -- its marks,
+    grown, reached into the tail. Beside it and where it goes the clearance is as ever."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start, fp = _start_at(0.80, geo), geo.unloaded_footprint
+
+    def way(d, x_m, y_m=0.0):
+        thing = SimpleNamespace(rectangle=ba.Rectangle(start.x_m + x_m, start.y_m + y_m, 0.10, 0.10, 0.0),
+                                asset=SimpleNamespace(uri="box", height_m=1.5))
+        scen = replace(_scenario(start), props=(thing,))
+        return ba.plan_approach(scen, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP,
+                                lens_to_fork_tip_m=LENS_TO_TIP, relook_m=d).plan.success
+
+    behind = -fp.rear_m - 0.05  # the near face of a 0.10 m thing at the tail
+    assert way(0.10, behind - 0.02) and way(0.10, behind + 0.05)  # the second: a mark 5 cm into the tail
+    assert not way(-0.10, behind - 0.12)
+    ahead = fp.front_m + 0.05
+    assert way(-0.10, ahead + 0.02) and not way(0.10, ahead + 0.12)
+    assert not way(0.10, 0.0, fp.half_width_m + 0.05 + 0.02) and not way(-0.10, 0.0, fp.half_width_m + 0.05 + 0.02)
+
+
 def test_a_relook_straight_past_the_bounds_is_refused():
     geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
     start = _start_at(0.80, geo)
@@ -415,3 +439,97 @@ def test_a_square_stand_moves_back_no_farther_than_its_reach():
     stand, back = ba.stand_back(near, fp, hull, need_m=0.291, reach_m=0.286, clearance_m=0.10)
     assert ba.fork_clearance(stand, fp, hull) == pytest.approx(0.291, abs=1e-6)
     assert ba.stand_back(stand, fp, hull, need_m=0.291, reach_m=0.286, clearance_m=0.10)[1] == pytest.approx(0.0, abs=1e-6)
+
+
+def _wandering_stops(rng, s, k, n=40):
+    """End poses of stops whose steering moves meanwhile, the first way or back: (x, y, yaw) in the truck's frame."""
+    out = []
+    for _ in range(n):
+        ds, pose = s / 24, np.zeros(3)
+        kappa, sign = rng.uniform(-k, k), rng.choice((-1.0, 1.0))
+        for _ in range(int(rng.integers(1, 25))):
+            if rng.random() < 0.1:  # a stop may begin the one way and end the other
+                sign, kappa = -sign, -kappa
+            kappa = float(np.clip(kappa + rng.uniform(-k, k), -k, k)) if rng.random() < 0.5 else math.copysign(k, kappa)
+            mid = pose[2] + sign * ds * kappa / 2
+            pose = pose + np.array((sign * ds * math.cos(mid), sign * ds * math.sin(mid), sign * ds * kappa))
+            out.append(tuple(pose))
+    return out
+
+
+def test_no_stop_leaves_the_shape_it_is_judged_by():
+    """C's move forward to read (2026-12-23): the reach counted the tips' swing sideways as forward. The shape is the true
+    one -- it holds every stop, the steering moving through all its range meanwhile -- and stays far under the old number."""
+    rng = np.random.default_rng(5)
+    fp = Footprint(1.29, 0.17, 0.36)
+    for _ in range(60):
+        s, k = float(rng.uniform(0.02, 0.15)), float(rng.uniform(0.0, 1.5))
+        rear = (float(rng.uniform(-1, 1)), float(rng.uniform(-1, 1)), float(rng.uniform(-3, 3)))
+        hull = ba.Rectangle(rear[0] + 1.75 * math.cos(rear[2] + 0.1), rear[1] + 1.75 * math.sin(rear[2] + 0.1),
+                            float(rng.uniform(0.3, 0.7)), 0.8, rear[2] + float(rng.uniform(-0.4, 0.4)))
+        area = ba.Rectangle(rear[0] + 0.5 * math.cos(rear[2]), rear[1] + 0.5 * math.sin(rear[2]),
+                            float(rng.uniform(1.6, 2.2)), float(rng.uniform(0.6, 1.2)), rear[2])
+        clear, inside = ba.stop_shape_clear([rear], fp, hull, s, k), ba.stop_shape_inside([rear], fp, area, s, k)
+        c, sn = math.cos(rear[2]), math.sin(rear[2])
+        for x, y, yaw in _wandering_stops(rng, s, k):
+            p = (rear[0] + c * x - sn * y, rear[1] + sn * x + c * y, rear[2] + yaw)
+            assert not clear or ba.polygon_distance(ba._corners(p, fp), ba._rect_corners(hull)) > 0.0  # noqa: SLF001
+            assert not inside or ba.path_inside([p], fp, area)
+
+
+def test_the_shape_comes_forward_by_the_way_and_the_corners_turn():
+    """The table of docs/plans/2026-12-23-c-near-read.md 2, a hull across the way ahead."""
+    fp, s = Footprint(1.29, 0.17, 0.36), 0.1004
+    for k, forward in ((0.48, 0.117), (0.90, 0.129), (1.43, 0.140)):
+        def clear(gap, k=k):
+            return ba.stop_shape_clear([(0.0, 0.0, 0.0)], fp, ba.Rectangle(1.29 + gap + 0.5, 0.0, 1.0, 3.0, 0.0), s, k)
+        assert clear(forward + 0.003) and not clear(forward - 0.003), k
+        one = ba.sweep_reach(fp, speed_mps=0.12, latency_s=0.30, decel_mps2=0.5, kappa_max_inv_m=k, margin_m=0.05)
+        assert ba.stop_way(speed_mps=0.12, latency_s=0.30, decel_mps2=0.5, margin_m=0.05) == pytest.approx(s)
+        assert one > 1.4 * forward
+    assert not ba.stop_shape_clear([(math.nan, 0.0, 0.0)], fp, ba.Rectangle(9.0, 0.0, 1.0, 1.0, 0.0), s, 0.5)
+    assert not ba.stop_shape_inside([(math.nan, 0.0, 0.0)], fp, ba.Rectangle(0.0, 0.0, 9.0, 9.0, 0.0), s, 0.5)
+
+
+def test_the_shape_of_a_way_is_asked_at_every_pose_of_it():
+    fp, hull = Footprint(1.29, 0.17, 0.36), ba.Rectangle(2.01, 0.0, 0.4, 3.0, 0.0)
+    way = [(x, 0.0, 0.0) for x in np.linspace(0.0, 0.40, 21)]  # the tips end 0.12 m before it
+    assert ba.stop_shape_clear(way[:-2], fp, hull, 0.1004, 0.48) and not ba.stop_shape_clear(way, fp, hull, 0.1004, 0.9)
+
+
+def _free_step_by_step(start, to, fp, hull, area, s, kappa, need):
+    """The way of C's move to read as it was judged before: one pose after the other."""
+    x, y, yaw = start
+    d = 0.0
+    for f in np.linspace(0.0, to, 2 + int(math.ceil(abs(to) / 0.005))):
+        pose = (x + f * math.cos(yaw), y + f * math.sin(yaw), yaw)
+        if not ba.stop_shape_clear([pose], fp, hull, s, kappa) or ba.fork_clearance(pose, fp, hull) < need:
+            return d, "hull_too_close"
+        if not ba.stop_shape_inside([pose], fp, area, s, kappa):
+            return d, "outside_area"
+        d = float(f)
+    return d, None
+
+
+def test_the_free_way_straight_is_judged_at_once_and_as_one_pose_after_the_other(monkeypatch):
+    """It is asked inside a control tick: 52 poses one by one took 50 ms there, and one cycle over 60 ms ends the mission
+    (UBAI 2026-12-24)."""
+    fp = Footprint(1.29, 0.17, 0.36)
+    rng, whys = np.random.default_rng(7), []
+    exact, asked = ba.fork_clearance, []
+    for _ in range(300):
+        start = (*rng.uniform(-0.3, 0.3, 2), rng.uniform(-0.6, 0.6))
+        ahead = fp.front_m + rng.uniform(0.02, 0.8)
+        hull = Rectangle(start[0] + ahead * math.cos(start[2]) + 0.2, start[1] + ahead * math.sin(start[2]) + rng.uniform(-0.7, 0.7),
+                         0.4, 0.5, rng.uniform(-0.6, 0.6))
+        area = Rectangle(0.4, 0.0, rng.uniform(2.2, 4.5), rng.uniform(1.0, 3.0), rng.uniform(-0.2, 0.2))
+        to, s, kappa, need = rng.choice((-0.1, 0.12, 0.26, 0.5)), rng.uniform(0.0, 0.2), rng.uniform(0.0, 1.4), rng.uniform(0.0, 0.1)
+        want = _free_step_by_step(start, to, fp, hull, area, s, kappa, need)
+        monkeypatch.setattr(ba, "fork_clearance", lambda *a: asked.append(1) or exact(*a))
+        n = len(asked)
+        got = ba.straight_free(start, to, fp, hull, area, s_m=s, kappa_max_inv_m=kappa, need_m=need)
+        monkeypatch.setattr(ba, "fork_clearance", exact)
+        assert got[0] == pytest.approx(want[0], abs=1e-12) and got[1] == want[1]
+        assert len(asked) - n <= 3, "the exact distance is asked where the bound does not tell, not at every pose"
+        whys.append((got[1], got[0] > 0.0))
+    assert {("hull_too_close", True), ("outside_area", True), (None, True)} <= set(whys), set(whys)
