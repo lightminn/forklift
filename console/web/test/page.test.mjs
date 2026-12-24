@@ -88,6 +88,20 @@ test("a lease that ends while stopped is no second STOP", async () => {
   assert.deepEqual(await s.run(), ["lease", "rearm", "teleop", "arm"]);
 });
 
+test("taking over: the page's own STOP is lifted, another one right behind it is not", async () => {
+  for (const [gen, goes] of [[5, true], [6, false]]) {
+    const s = truck({ state: STOPPED(3, { mode: "AUTO", lease: { holder: "goto" } }) });
+    let answer;
+    s.h.enter(s.state, { stopSent: new Promise((r) => { answer = r; }) });
+    s.h.observe(s.state, false); // still the state before it
+    answer({ t: "ack" });
+    await new Promise((r) => setTimeout(r));
+    s.state = STOPPED(gen, { lease: { holder: null } });
+    const did = await s.run(1);
+    assert.equal(did.length > 0, goes, `${gen}: ${did}`);
+  }
+});
+
 test("a STOP beside the page's own lease is a STOP; the page's own fault_clear is none", async () => {
   const s = truck({ state: STOPPED(5, { lease: { holder: null } }) });
   s.h.enter(s.state);
@@ -309,7 +323,15 @@ test("the growing map keeps one of each wall while the wheels turn away by 6 deg
   const other = Float32Array.from({ length: N }, (_, k) => 1.2 + 0.4 * Math.sin(k / 9));
   const head = { pose: { x_m: ox, y_m: oy, yaw_rad: oyaw }, angle_min_rad: 0, angle_increment_rad: (2 * Math.PI) / N };
   assert.equal(m.add(head, other, 81), false);
+  const none = new Float32Array(N).fill(NaN);
+  assert.equal(m.add(head, none, 85), false); // no end at all: no proof of a place
   assert.equal(m.add(head, other, 90), true);
+  assert.deepEqual(m.fix, [0, 0, 0]);
+  // carried off the picture: a new one there
+  const far = { ...head, pose: { x_m: ox + 60, y_m: oy, yaw_rad: 0 } };
+  assert.equal(m.add(far, other, 91), true);
+  assert.equal(m.empty, false);
+  assert.equal(m.at(ox + 60.5, oy), "floor");
 });
 
 test("a scan taken while the truck turns is straightened: its ends lie on the wall", () => {

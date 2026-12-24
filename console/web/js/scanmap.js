@@ -141,22 +141,30 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
       clock = tS;
       const said = [head.pose.x_m, head.pose.y_m, head.pose.yaw_rad];
       let at0 = over(fix, said);
-      origin ??= [at0[0] - (size * res) / 2, at0[1] - (size * res) / 2];
       const every = Math.max(1, Math.floor(ranges.length / POINTS));
       const pts = scanEnds(head, ranges, [0, 0, 0], drift, every);
-      if (fittedS !== null && pts.length >= 60 && drawField() >= 30) {
+      if (pts.length === 0) return false;
+      const enough = pts.length >= 60; // too few ends tell no place: laid where the last one was, and no proof of it
+      const [i0, j0] = origin === null ? [-1, -1] : cell(at0[0], at0[1]);
+      let anew = i0 < 0 || j0 < 0 || i0 >= size || j0 >= size; // the first, or driven off the picture
+      if (!anew && enough && drawField() >= 30) {
         const p = placed(pts, at0);
         if (p === null && tS - fittedS < LOST_S) return false;
-        if (p === null) { // from here anew, where the wheels have it
-          score.fill(0);
-          box = null;
-        } else {
+        if (p === null) anew = true;
+        else {
           at0 = p;
           const a = p[2] - said[2];
           fix = [p[0] - said[0] * Math.cos(a) + said[1] * Math.sin(a), p[1] - said[0] * Math.sin(a) - said[1] * Math.cos(a), a];
         }
       }
-      fittedS = tS;
+      if (anew) { // from here, where the wheels have it
+        score.fill(0);
+        box = null;
+        fix = [0, 0, 0];
+        at0 = said;
+        origin = [said[0] - (size * res) / 2, said[1] - (size * res) / 2];
+      }
+      if (anew || enough) fittedS = tS;
       const bent = Math.abs(drift[2]) > TURNS * SWEEP_S;
       const hits = [];
       for (let k = 0; k < ranges.length; k += 1) {

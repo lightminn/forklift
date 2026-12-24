@@ -33,7 +33,7 @@ export function createHands({ clientId, now }) {
   let passStop = false; // the STOP that stood at the press (or was sent by it) is lifted; a later one is not
   let ackWait = false; // the press's own STOP is on its way
   let stood = null; // that STOP as last seen {gen, holder}: the vehicle counts every STOP, over one that stands too
-  let own = 0; // counts of this page's own that are still to come (a fault_clear taken stops the truck once more)
+  let own = 0; // counts of this page's own that are still to come (the STOP it sent; a fault_clear taken stops the truck once more)
   let seenAt = null; // the last word from the truck
   let backId = null; // the hand-back that was there at the press already
   let driven = false; // since the press the truck was in the person's hands
@@ -53,14 +53,15 @@ export function createHands({ clientId, now }) {
   const press = (st = null, { stopSent = null } = {}) => {
     go = true;
     passStop = !st || st.mode === "STOPPED" || stopSent !== null;
-    stood = standing(st);
+    stood = stopSent !== null && st ? { gen: st.control_gen, holder: st.lease?.holder ?? null } : standing(st);
     ackWait = stopSent !== null;
-    stopSent?.finally(() => { ackWait = false; stood = null; });
+    stopSent?.finally(() => { ackWait = false; });
     seenAt = now();
     backId = st?.hand_back?.id ?? null;
     halted = null;
     driven = false;
-    clears = own = 0;
+    clears = 0;
+    own = stopSent !== null ? 1 : 0;
     hubAsk.asked = false;
     refused = null;
     nextAt = 0;
@@ -109,7 +110,7 @@ export function createHands({ clientId, now }) {
         if (!passStop || more > own) halt("stopped");
         else if (more > 0) own -= more;
       }
-      stood = is;
+      if (!ackWait) stood = is; // until the press's own STOP is answered: as it was at the press
       if (holder !== null && holder !== clientId) {
         driven = false;
         return;

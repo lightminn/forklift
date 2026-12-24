@@ -395,13 +395,14 @@ function drawMap() {
   }
   const site = st.goto ? driveSiteMap(st, siteFetch.site, siteFetch.off) : siteMapToDraw(st, siteFetch.site, siteFetch.off);
   const placed = st.goto ? gotoPose(st.goto) : null; // on a made map the truck is where the drive client found it
-  const own = st.goto || !st.pose ? null : S.seen.place([st.pose.x_m, st.pose.y_m, st.pose.yaw_rad]); // on the growing picture
+  const said = st.goto || !st.pose ? null : [st.pose.x_m, st.pose.y_m, st.pose.yaw_rad];
+  const own = said === null || site ? said : S.seen.place(said); // on the growing picture; a site's map has the vehicle's own places
   if (own) S.stood = { at: now(), pose: { x_m: own[0], y_m: own[1], yaw_rad: own[2] } };
   // the vehicle tells no place for some half a second where it turns about: drawn where it was
   const kept = !st.goto && S.stood && now() - S.stood.at < 2000 ? S.stood.pose : null;
   const pose = kept ?? (placed ? { x_m: placed[0], y_m: placed[1], yaw_rad: placed[2] } : null);
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
-    && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? onPicture(S.scan.points) : null;
+    && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose, chassis: S.chassis }, tok, S.view);
 }
 
