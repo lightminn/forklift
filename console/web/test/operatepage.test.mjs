@@ -90,3 +90,14 @@ test("which state counts, and when the lease is kept", () => {
   const away = { ...HUB, survey: { drive_map: { ready: true, map_id: "m2" } } };
   assert.deepEqual([otherMap(real(), HUB), otherMap(real(), away), otherMap(runs("transport"), away), otherMap(null, away)], [false, true, false, false]);
 });
+
+test("where the truck is, asked on the map: the places are drawn with the marks and nothing else is pressed for", () => {
+  const spots = [[1, 2, 0.5], [4, 2, -2.6]];
+  const asks = kept(real({ start_choice: { id: "c1", candidates: spots, why: "several_fit", said: false } }));
+  const v = screen({ keep: asks });
+  assert.deepEqual([v.choice, v.go, v.marks], [spots, undefined, undefined]);
+  assert.match(v.mid, /운용 모드로 옮깁니다/);
+  const drawn = operatePicture(asks.shown(HUB), { marks: MARKS, keep: asks, places: v.choice });
+  assert.deepEqual([drawn.places, drawn.pallet], [spots, MARKS.pallet]);
+  assert.deepEqual(screen({ keep: kept(real({ start_choice: { id: "c2", candidates: [], why: "no_fit", said: false } })) }).choice, []); // set down by hand
+});
