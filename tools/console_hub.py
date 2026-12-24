@@ -102,7 +102,7 @@ STUCK_STOP_S = 3.0  # a stuck console's time to answer SIGTERM, in place of the 
 TAIL_LINES = 30
 MEDIA_KEEP = 4  # frames a media relay holds for a slow browser; older ones are dropped
 FINISH_POLL_S = 1.0  # how often a survey begun with ``finish`` is looked at for its end
-OK_WAIT_S = 20.0  # for the .ok of a record whose last row is written; past it the record did not end cleanly
+OK_WAIT_S = 180.0  # for the .ok once the last row is written (a long record is hashed whole first); past it: no clean end
 HUB_STATUS, HUB_API = "/hub/status", "/hub/api"
 UPSTREAM_MAX = 1 << 24
 # proxy= exists from websockets 15 (it reads the environment's proxy then); the repository allows 13 and 14, which never
@@ -374,8 +374,8 @@ class Hub:
             if c.survey_folder is None and text.startswith('{"survey": '):  # teleop_bridge's own start line
                 with contextlib.suppress(ValueError, TypeError, AttributeError):
                     c.survey_folder = Path(json.loads(text)["survey"]).parent.name
-                    if self.maps is not None and (title := (self.variant or {}).get("title")):
-                        self.maps.set_title(c.survey_folder, title)
+                    if self.maps is not None:  # none given: one left from a survey opened and never begun goes
+                        self.maps.set_title(c.survey_folder, (self.variant or {}).get("title") or "")
             print(f"[{c.mode}] {text}", flush=True)
 
     async def _listening(self, port: int, c: Child | None = None) -> bool:

@@ -76,7 +76,7 @@ class Maps:
         out: list[dict] = []
         for _t, folder, reports in sorted(folders, key=lambda f: f[0], reverse=True)[:LOOKED_AT]:
             for k, key in reports:  # the newest build that can be driven on
-                if key not in self._judged:
+                if self._judged.get(key) is None:  # one that was no map is judged again: its bundle may have come since
                     self._judged[key] = self._judge(folder, k, key[2] / 1e9)
                 if self._judged[key] is not None:
                     out.append(self._judged[key])
@@ -138,6 +138,8 @@ class Maps:
             return "bad_title"
         if not isinstance(folder, str) or self.folder_name.fullmatch(folder) is None or not (self.root / folder).is_dir():
             return "no_survey_folder"
+        if title == (self.title(folder) or ""):
+            return None
         titles = {**self.titles(), folder: title}
         if not title:
             del titles[folder]
