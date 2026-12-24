@@ -107,6 +107,12 @@ export function madeOf(hub, dismissed) {
 
 // the places the look round left out ([{at, size_m, why}]), null where nobody counted them: then nothing is said of it
 export const unseenOf = (hub, m) => hub?.survey?.maps?.find((x) => sameMap(x, m))?.unseen ?? null;
+// where the explorer's truck stopped short of home, [x, y] on that map; null where it came home or a person took over there
+const persons = (end) => ["left_teleop", "closed"].includes(String(end ?? "").replace(/^drive:/, ""));
+export const stoodOf = (hub, m) => {
+  const e = hub?.survey?.maps?.find((x) => sameMap(x, m))?.explored;
+  return e?.at && !persons(e.end) ? e.at : null;
+};
 const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", looked: "가서 봤지만 가려진 곳입니다",
   far: "돌아가는 거리에 비해 볼 것이 적어 두고 온 곳입니다", time: "시간이 다 되어 가지 못한 곳입니다" };
 export function unseenWords(list) {
@@ -170,12 +176,18 @@ export function mapView(v) {
       if (d.driving) return { ...d, title: "벽을 따라 한 바퀴 도세요", text: "아직 안 본 곳은 지도에 비어 있습니다. 다 돌면 처음 자리로 돌아와 멈추세요.", mid: SEEN + d.mid, go: { label: "다 돌았습니다. 지도 그리기", act: "draw" } };
       return { ...d, side };
     }
+    // not home, and nobody at the controls: the truck's program ends the survey here and the map is made (teleop_bridge.py _explored_step)
+    if (x?.handed_back && !persons(x.end) && !stopped && st.mode === "PAUSED" && !taken && !v.hasLease) {
+      const said = EXPLORE_ENDED[String(x.end ?? "").replace(/^drive:/, "")];
+      return { ...STILL, title: "둘러보기가 끝났습니다", text: `${said ? `${said}. ` : ""}차는 지금 자리에 서 있습니다. 여기까지 본 것으로 곧 스스로 지도를 그립니다.`, mid: SEEN + plan(0),
+        side: [["surveyhand", "직접 몰아 마저 돌기"], DRAW(false)] };
+    }
     const why = x ? EXPLORE_ENDED[String(x.end ?? "").replace(/^drive:/, "")] ?? "까닭은 [정비]에 적혀 있습니다" : null;
     return { ...(stopped ? RED : STILL), title: x ? "스스로 둘러보기를 멈췄습니다" : "만들던 지도가 있습니다", text: x ? `${why}. 직접 몰아 마저 돌거나, 여기까지 본 것으로 그릴 수 있습니다.` : "마저 돌거나, 여기까지 본 것으로 그릴 수 있습니다.",
       mid: SEEN + plan(0, true), go: { label: "직접 몰아 마저 돌기", act: "surveyhand", moves: true }, side };
   }
   const made = madeOf(hub, v.dismissed);
-  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: `${unseenWords(unseenOf(hub, made))}지도의 벽 모양이 방과 같으면 그대로 쓰세요.`, mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
+  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: `${stoodOf(hub, made) ? "차는 처음 자리로 돌아오지 못하고 표시한 곳에 멈췄습니다. " : ""}${unseenWords(unseenOf(hub, made))}지도의 벽 모양이 방과 같으면 그대로 쓰세요.`, mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
   if (made) {
     const fix = made.refusals?.[0]?.fix;
     const redo = fix === undefined || fix === "rebuild";
