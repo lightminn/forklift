@@ -1,0 +1,334 @@
+"""The pallet round as the console hub runs it: tools/hwday/pallet_round.py as a child of the hub (not of the bridge, so that a
+bridge started again leaves the round alive), and pallet_cam.py when no camera process runs. The hub drives nothing itself:
+the round's own scripts take the lease, count down and stop as they do from a terminal, and the operator's STOP reaches them
+through the bridge. What the page shows -- the stage, what is waited for, why it ended -- is read from their output."""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import contextlib
+import json
+import math
+import os
+import re
+import signal
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+FRESH_S = 5.0  # pallet_go.camera_on's: the camera's live picture this new says that it runs
+CAM_AGAIN_S = 5.0
+CAM_KEPT_S = 600.0  # our camera runs on so long for a round that stands unfinished (about 2.5 MB/s at 2 frames a second)
+STOP_S = 20.0  # the script's own way out (disarm, the lease back) before it is killed
+OLD_S = 7200.0  # a round left unfinished is offered so long after the hub was started again
+
+STAGES = ("ready", "goto", "in", "lift", "carry", "down", "home")  # the page's steps; pallet_round.py's ``wheels`` is the next one's
+
+STAMPED = re.compile(r"^\s*\[\d\d:\d\d:\d\d\.\d{3}\] (.*)$")
+STAGE = re.compile(r"^=== (\w+): .* ===$")
+WAITS = re.compile(r"^\s*(.*?)\s*\(\d+ s 까지(?: 기다립니다)?\)$")
+FROM = re.compile(r"pallet_round\.py next --from (\w+)")
+TOLD = ("콘솔에 연결이 안 됨", "출발 자리 기록이 없음")  # pallet_round.py's own ends, without a clock
+# the scripts speak to somebody at a terminal; on the page the same thing is a button
+WORDS = ((re.compile(r"다른 자리로: pallet_round\.py next --drop X Y YAW"), "내릴 자리를 다시 찍고 [이어 가기]"),
+         (re.compile(r"포크와 팔레트를 보고, 다 내려와 있으면 .*"), "포크와 팔레트를 보고 [이어 가기]"),
+         (re.compile(r"(돌아갈 자리를 주고 )?이어 가기: pallet_round\.py next( --home X Y YAW)?"), "[이어 가기]"),
+         (re.compile(r"빼고 다시 넣기: pallet_round\.py next --from \w+"), "[이어 가기]를 누르면 다시 넣습니다"),
+         (re.compile(r"pallet_round\.py next( --from \w+)?"), "[이어 가기]"),
+         (re.compile(r"콘솔에서 정지를 풀(고 다시 실행|거나 --rearm 을 붙여 다시 실행)"), "화면에서 정지를 풀고 [이어 가기]"),
+         (re.compile(r"다시 확인하고 실행|반납한 뒤 다시 실행"), "[이어 가기]"))
+
+
+# why it ended, for the page to choose its words and its button by; the first that fits. ``why`` is the sentence in any case
+CODES = (("stop", r"STOP|정지"), ("carrying", r"팔레트가 실려 있는 것으로"), ("forks_not_down", r"포크가 바닥까지 안 내려감|포크를 내리지 못함"),
+         ("drop_unreachable", r"놓을 자리에"), ("no_path", r"갈 길이 없음|도착하지 못함|도착으로 끝나지 않음"),
+         ("place_unknown", r"차 위치를 모름|자리가 여럿|구역 밖|이동 준비가 안 됨"), ("lease", r"조종권"),
+         ("pallet_unread", r"팔레트를 읽지 못함|보기가 실패|보기의 답이|다시 봐도"), ("no_room", r"틈이|물러날 자리가"),
+         ("camera", r"카메라"), ("wheels_stand", r"바퀴가 섬|바퀴 전류"), ("wheel_encoder", r"엔코더|카운트"), ("fault", r"결함"),
+         ("steering", r"조향"), ("lift", r"승강|포크|내리"), ("console", r"콘솔|상태가"), ("ended_by_person", r"그만두었|Ctrl"))
+
+
+def code_of(why: str) -> str:
+    return next((c for c, p in CODES if re.search(p, why)), "other")
+
+
+def plain(text: str) -> str:
+    """An end of the scripts as the page says it: their commands as its buttons, any other mention of a script left out."""
+    for was, now in WORDS:
+        text = was.sub(now, text)
+    parts = [x for x in text.split(" — ") if ".py" not in x and " --" not in x]
+    return " — ".join(parts) or "멈췄습니다"
+
+
+class Said:
+    """What the round's output says, line by line."""
+
+    def __init__(self) -> None:
+        self.stage = self.wait = self.why = self.again_from = None
+
+    def line(self, text: str) -> bool:
+        """Takes one line in; True when what is shown changed."""
+        was = (self.stage, self.wait, self.why, self.again_from)
+        if (m := STAGE.match(text)) is not None:
+            self.stage, self.wait, self.why, self.again_from = m[1], None, None, None
+        elif (m := STAMPED.match(text)) is not None:
+            said = m[1]
+            if said.startswith("중단: "):
+                self._ended(said[4:])
+            else:
+                w = WAITS.match(said)
+                self.wait = None if w is None else plain(w[1])
+        elif text.startswith(TOLD):
+            self._ended(text)
+        return was != (self.stage, self.wait, self.why, self.again_from)
+
+    def _ended(self, why: str) -> None:
+        m = FROM.search(why)
+        self.wait, self.why, self.again_from = None, plain(why), None if m is None else m[1]
+
+
+@dataclass
+class RoundConfig:
+    port: int  # the hub's own: the scripts are clients of it like any page
+    looks: Path = field(default_factory=lambda: Path.home() / "hwday_looks")
+    logs: Path = field(default_factory=lambda: Path.home() / "hwday_logs")
+    runs: Path = field(default_factory=lambda: Path(os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs"))))
+    round_cmd: list = field(default_factory=lambda: [sys.executable, "-u", str(REPO / "tools/hwday/pallet_round.py")])
+    cam_cmd: list = field(default_factory=lambda: [sys.executable, "-u", str(REPO / "tools/hwday/pallet_cam.py"), "--save-fps", "2"])
+
+
+def place(v) -> list | None:
+    """[x m, y m, deg] of a mark, or None."""
+    ok = isinstance(v, (list, tuple)) and len(v) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)
+    return [float(x) for x in v] if ok else None
+
+
+class Round:
+    def __init__(self, cfg: RoundConfig, changed, log=print) -> None:
+        self.cfg, self.changed, self.log = cfg, changed, log
+        self.proc = self.cam = None
+        self.said, self.code, self.ended_at, self.tail = Said(), None, None, collections.deque(maxlen=20)
+        self.stopping = False
+        self.cam_why: str | None = None
+        self._tasks: set = set()
+        self._cam_task: asyncio.Task | None = None
+        self._cam_until = 0.0
+        self._key, self._kept = None, {}
+
+    # --- what the page is told ------------------------------------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        return self.proc is not None
+
+    def kept(self) -> dict:
+        """round.json as pallet_round.py keeps it."""
+        path = self.cfg.looks / "round.json"
+        try:
+            st = path.stat()
+            if (key := (st.st_mtime_ns, st.st_size)) != self._key:
+                got = json.loads(path.read_text())
+                self._key, self._kept = key, got if isinstance(got, dict) else {}
+        except (OSError, ValueError):
+            return self._kept if self.running else {}
+        return self._kept
+
+    def home(self, r: dict) -> list | None:
+        """[x, y, deg] it comes back to: given, or where the truck stood at the first drive over the map."""
+        if (h := place(r.get("home"))) is not None:
+            return h
+        try:
+            path = self.cfg.looks / "home.json"
+            if path.stat().st_mtime < float(r["at"]):
+                return None  # another round's
+            x, y, w = json.loads(path.read_text())["pose"]
+            return [float(x), float(y), math.degrees(w)]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def status(self) -> dict:
+        r = self.kept()
+        done = [x for x in r.get("done") or [] if isinstance(x, str)]
+        stages = [x for x in STAGES if x != "home" or not r.get("no_home")]
+        at = r.get("at") if isinstance(r.get("at"), (int, float)) else 0.0
+        finished = stages[-1] in done
+        tried = max((t.get("at", 0.0) for t in r.get("tries") or [] if isinstance(t, dict)), default=at)
+        going, stage = self.running, self.said.stage
+        more = bool(r) and not going and not finished and time.time() - max(at, tried) < OLD_S
+        if stage is None and more:  # the hub was started again since
+            stage = next((x for x in stages if x not in done), None)
+        shown = {"wheels": next((x for x in stages if x not in done), None), "far": "in", "near": "in", "out": "down"}.get(stage, stage)
+        why = None if going else self.said.why
+        return {
+            "state": "stopping" if self.stopping and going else "running" if going else "stopped" if more else "done" if finished and r else "idle",
+            "stage": None if finished and not going else stage, "step": stages.index(shown) + 1 if shown in stages and (going or more) else None, "steps": len(stages),
+            "stages": stages, "done": done, "carrying": "lift" in done and "down" not in done,
+            "wait": self.said.wait, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
+            "why": why, "why_code": None if why is None else code_of(why),
+            "can": {"start": not going and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},
+            "pallet": place(r.get("pallet")), "drop": place(r.get("drop")), "home": self.home(r) if r else None, "lift_cm": r.get("lift_cm"),
+            "began_at": at or None, "ended_at": self.ended_at, "camera_why": self.cam_why}
+
+    # --- the round ------------------------------------------------------------------------------------------------
+    async def start(self, pallet, drop, *, home=None, lift_cm=None) -> tuple[bool, str | None]:
+        a, b, h = place(pallet), place(drop), place(home)
+        if a is None or b is None or home is not None and h is None:
+            return False, "round_places_missing"
+        if lift_cm is not None and not (isinstance(lift_cm, (int, float)) and 2.0 <= lift_cm <= 22.0):
+            return False, "round_lift_cm"
+        more = [*(() if h is None else ("--home", *(f"{v:.3f}" for v in h))), *(() if lift_cm is None else ("--lift-cm", f"{lift_cm:g}"))]
+        return await self._run(["start", "--ready", "--pallet", *(f"{v:.3f}" for v in a), "--drop", *(f"{v:.3f}" for v in b), *more])
+
+    async def next(self, drop=None) -> tuple[bool, str | None]:
+        if not self.kept():
+            return False, "round_none"
+        b = place(drop)
+        more = [] if b is None else ["--drop", *(f"{v:.3f}" for v in b)]
+        if self.said.again_from is not None:
+            more += ["--from", self.said.again_from]
+        return await self._run(["next", *more])
+
+    async def _run(self, args: list) -> tuple[bool, str | None]:
+        if self.running or self.stopping:
+            return False, "round_running"
+        c = self.cfg
+        c.logs.mkdir(parents=True, exist_ok=True)
+        cmd = [*c.round_cmd, *args, "--port", str(c.port), "--looks", str(c.looks), "--runs-dir", str(c.runs), "--log-dir", str(c.logs)]
+        self.stopping = True  # nothing else begins while this one does
+        try:
+            proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        except OSError as exc:
+            return False, f"round_not_started:{exc}"
+        finally:
+            self.stopping = False
+        self.proc, self.said, self.code, self.ended_at = proc, Said(), None, None
+        self.tail.clear()
+        self.log(f"round {args[0]}: pid {proc.pid}, {' '.join(args[1:])}")
+        self._spawn(self._follow(proc, c.logs / f"{time.strftime('%Y%m%d_%H%M%S')}_round_{proc.pid}.out"))
+        if self._cam_task is None or self._cam_task.done():
+            self._cam_task = asyncio.get_running_loop().create_task(self._camera())
+        self.changed()
+        return True, None
+
+    async def _follow(self, proc, path: Path) -> None:
+        with contextlib.ExitStack() as stack:
+            try:
+                out = stack.enter_context(open(path, "a", encoding="utf-8", buffering=1))
+            except OSError:
+                out = None
+            while line := await proc.stdout.readline():
+                text = line.decode(errors="replace").rstrip("\n")
+                with contextlib.suppress(OSError, ValueError):
+                    if out is not None:
+                        out.write(text + "\n")
+                if text.strip():
+                    self.tail.append(text.strip())
+                if self.said.line(text):
+                    self.changed()
+            self.code = await proc.wait()
+        self.ended_at = time.time()
+        if self.code != 0 and self.said.why is None:
+            self.said.why = "그만두었습니다" if self.code in (130, -signal.SIGTERM) else f"프로그램이 끝남({self.code}): {plain(self.tail[-1]) if self.tail else '출력 없음'}"
+        if self.code != 0 and self.cam_why is not None and "카메라" in self.said.why:
+            self.said.why = f"카메라가 안 열림: {self.cam_why}"
+        self.said.wait = None
+        self._cam_until = 0.0 if self.code == 0 else time.monotonic() + CAM_KEPT_S
+        self.log(f"round ended: {self.code}" + (f", {self.said.stage}: {self.said.why}" if self.code else ""))
+        if self.proc is proc:
+            self.proc = None
+        self.changed()
+
+    async def stop(self) -> tuple[bool, str | None]:
+        """The round ended where it stands: its script disarms, gives the lease back and ends; ``next`` goes on."""
+        proc = self.proc
+        if proc is None:
+            return False, "round_none"
+        self.stopping = True
+        self.changed()
+        try:
+            with contextlib.suppress(ProcessLookupError):
+                proc.send_signal(signal.SIGTERM)
+            end = time.monotonic() + STOP_S
+            while self.proc is proc and time.monotonic() < end:
+                await asyncio.sleep(0.05)
+            if self.proc is proc:  # its connection closes with it: the bridge stops the truck
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                while self.proc is proc:
+                    await asyncio.sleep(0.05)
+        finally:
+            self.stopping = False
+            self.changed()
+        return True, None
+
+    async def close(self) -> None:
+        if self.running:
+            await self.stop()
+        if self._cam_task is not None:
+            self._cam_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._cam_task
+        for t in list(self._tasks):
+            with contextlib.suppress(Exception):
+                await t
+
+    # --- the camera -----------------------------------------------------------------------------------------------
+    def _seen(self) -> bool:
+        try:
+            return time.time() - (self.cfg.looks / "live.jpg").stat().st_mtime < FRESH_S
+        except OSError:
+            return False
+
+    async def _camera(self) -> None:
+        while self.running or time.monotonic() < self._cam_until:  # a round begun while the last one's camera was closing
+            await self._one_camera()
+
+    async def _one_camera(self) -> None:
+        """One runs as long as the round does; ours is ended with it, one that was there already is left alone."""
+        out: collections.deque = collections.deque(maxlen=5)
+        try:
+            while self.running or time.monotonic() < self._cam_until:
+                if self.cam is not None and self.cam.returncode is not None:
+                    self.log(f"round camera ended: {self.cam.returncode}, {out[-1] if out else ''}")
+                    self.cam_why, self.cam = (out[-1] if out else f"exit {self.cam.returncode}"), None
+                    await asyncio.sleep(CAM_AGAIN_S)
+                elif self.cam is None and self.running and not self._seen():
+                    out.clear()
+                    self.cam = await asyncio.create_subprocess_exec(
+                        *self.cfg.cam_cmd, "--out", str(self.cfg.looks), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+                    self.log(f"round camera started: pid {self.cam.pid}")
+                    self._spawn(self._drain(self.cam, out))
+                elif self.cam_why is not None and self._seen():
+                    self.cam_why = None
+                await asyncio.sleep(0.2)
+        except OSError as exc:
+            self.cam_why = f"{exc}"
+            await asyncio.sleep(CAM_AGAIN_S)
+        finally:
+            cam, self.cam = self.cam, None
+            if cam is not None and cam.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    cam.send_signal(signal.SIGTERM)
+                end = time.monotonic() + 25.0  # it writes its last frames out first
+                while cam.returncode is None and time.monotonic() < end:
+                    await asyncio.sleep(0.05)
+            if cam is not None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(cam.pid, signal.SIGKILL)  # its reading processes too
+                (self.cfg.looks / "live.jpg").unlink(missing_ok=True)  # its picture says no longer that one runs
+                self.log("round camera ended")
+
+    @staticmethod
+    async def _drain(proc, out) -> None:
+        while line := await proc.stdout.readline():
+            if text := line.decode(errors="replace").strip():
+                out.append(text)
+
+    def _spawn(self, coro) -> None:
+        t = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)

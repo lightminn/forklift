@@ -174,6 +174,14 @@ def test_round(run, tmp_path, name):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=int(os.environ.get("ROUND_SEED", "0"))))
 
 
+@pytest.mark.slow
+def test_the_buttons_round_readies_itself(run, tmp_path):  # noqa: F811
+    """As the console hub begins it: the camera sees no floor, so the forks are lowered on what holds them first."""
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0-near"], calls=(("start", "--ready"),))
+    judge(a, cam, ev)
+    assert ev["done"][0] == "ready" and "바닥이 안 보여" in a["page"]["out"], ev
+
+
 # the demonstration's places (2026-12-23, from the rear axle where the round begins): the face at (4.19, -1.50, -25 deg), down at
 # (7.25, -0.80, 20 deg) and back to (0, 0, 0), in a hall 12 m long ahead with a wall 2.95 m to the right; the mark off the pallet
 DEMO_FACE = (4.19, -1.50, math.radians(-25.0))

@@ -138,13 +138,16 @@ def one(task):
             "valid": float((z16 > 0).mean())}
 
 
+def lens_height(rows):
+    """The lens's height (m) by the frames' median floor; None: too few of them found it."""
+    high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
+    return None if len(high) < min(2, len(rows)) else float(np.median(high))
+
+
 def forks_up(rows):
     """(m the forks stand off the floor, the lens's height) by the frames' median floor; None: down, or no floor found."""
-    high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
-    if len(high) < min(2, len(rows)):
-        return None
-    m = float(np.median(high))
-    return (m - LENS_DOWN_M, m) if m - LENS_DOWN_M > FORKS_UP_M else None
+    m = lens_height(rows)
+    return (m - LENS_DOWN_M, m) if m is not None and m - LENS_DOWN_M > FORKS_UP_M else None
 
 
 def told_up(up):
@@ -175,7 +178,8 @@ def judge(rows, move, s=None, kind=False):
         else:
             whys.append(r.get("why") or ("several" if len(sure) > 1 else json.dumps(
                 [[f[3], *f[5]] for f in near] or r.get("counts", {}))))
-    out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4], "forks_up": forks_up(rows)}
+    out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4], "forks_up": forks_up(rows),
+           "lens_m": lens_height(rows)}
     if faces:
         a = np.array(faces)
         off = np.abs(a - np.median(a, 0)) <= [AGREE[0], AGREE[1], math.radians(AGREE[2])]

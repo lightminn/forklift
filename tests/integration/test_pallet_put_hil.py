@@ -39,7 +39,7 @@ def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None,
 
     runs, looks = tmp_path / "runs" / "one", tmp_path / "looks"
     for p in (runs, looks, tmp_path / "state"):
-        p.mkdir(parents=True)
+        p.mkdir(parents=True, exist_ok=True)
     (tmp_path / "mcu").write_text("")
     env = dict(os.environ, HUB_MCU_MODEL=str(model), HUB_RECORD=str(runs / "teleop.jsonl"), FORKLIFT_STATE_DIR=str(tmp_path / "state"),
                HUB_LIFT_OPEN=f"{UP:.6f}:{DOWN:.6f}:0:{held_a}",
