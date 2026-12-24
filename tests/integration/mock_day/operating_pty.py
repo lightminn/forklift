@@ -27,6 +27,8 @@ from forklift_core.live.model_peer import (  # noqa: E402
 )
 
 SERIAL, PRODUCT = "E2E0OPERATING0000000001", "forklift-mcu normal OPEN 0123456789ab rec=1f4207f4"  # test_real_run_operating
+if os.environ.get("MOCK_LIFT") == "timed":
+    PRODUCT += " ol=1"  # the truck's image: its lift goes up and down without its sensor (32364: no height without it)
 
 
 def log_poses(path: Path) -> None:
