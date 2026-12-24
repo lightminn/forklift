@@ -36,6 +36,7 @@ CANDIDATES_MAX = 8
 CHOICE_M, CHOICE_RAD = 0.3, math.radians(10.0)  # a choice names one of the places the client reported, this near
 LOCALIZE_STATUSES = ("none", "accepted", "refused", "lost")
 AVOID_MAX, AVOID_SIDE_M = 4, 3.0  # boxes a goal may name to be planned round, and the longest side of one
+PLATFORMS_MAX = 100  # site_platforms.MOST
 OUTLINE_MAX = (2.0, 1.0, 1.0)  # m: the most a goal may say the loaded truck reaches: ahead, behind, to each side
 BACK_MAX_M = 2.0
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
@@ -57,6 +58,12 @@ def _boxes(v) -> list | None:
         return []
     got = [_pose(b, 5) for b in v] if isinstance(v, list) and len(v) <= AVOID_MAX else [None]
     return None if any(b is None or not (0.0 < b[3] <= AVOID_SIDE_M and 0.0 < b[4] <= AVOID_SIDE_M) for b in got) else got
+
+
+def _platforms(v) -> list:
+    """The platforms the client goes round: [[x, y, yaw, depth, width, surface], ...] in the map frame; one malformed is
+    left out."""
+    return [p for p in (_pose(b, 6) for b in v[:PLATFORMS_MAX]) if p is not None] if isinstance(v, list) else []
 
 
 def _outline(v) -> list | None:
@@ -292,7 +299,8 @@ class GotoSession:
         self.localize = {"status": st, "pose": _pose(msg.get("pose")), "in_zone": msg.get("in_zone") is True,
                          "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
                          "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None,
-                         "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates"))}
+                         "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates")),
+                         "platforms": _platforms(msg.get("platforms"))}
         if self.place is not None and st == "accepted" and msg.get("taken") == self.place["place_id"]:
             self.place = None  # answered: the client worked it in and knows where the truck is
         snap = msg.get("snap")
