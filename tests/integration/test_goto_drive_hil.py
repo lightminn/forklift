@@ -745,8 +745,9 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
 
 
-# how the scans are late while the goto client drives: (s they are away, s they come between), or how old they come (s)
-LATE = {"0.2s": (0.2, 1.5), "1s": (1.0, 4.0), "5s": (5.0, 8.0), "edge": 0.17, "edge-heavy": 0.17, "for-ever": (1e9, 6.0)}
+# how the scans are late while the goto client drives: (s they are away, s they come between or before the
+# one long time), or how old they come (s), a little more and less
+LATE = {"0.2s": (0.2, 1.5), "1s": (1.0, 4.0), "5s": (5.0, 8.0), "edge": 0.17, "edge-heavy": 0.17, "3 min": (180.0, 6.0)}
 
 
 @pytest.mark.parametrize("how", list(LATE))
@@ -762,10 +763,11 @@ def test_scans_that_come_late_hold_the_truck_and_it_goes_on(run, tmp_path, how):
             return 0.0
         if isinstance(was, float):
             return was + 0.06 * math.sin(7.0 * (time.monotonic() - began[0]))
-        return None if (time.monotonic() - began[0]) % (was[0] + was[1]) >= was[1] else 0.0
+        t = time.monotonic() - began[0]
+        away = was[1] <= t < sum(was) if how == "3 min" else t % sum(was) >= was[1]
+        return None if away else 0.0
 
-    heavy = how.startswith("edge")
-    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, late=late, time_s=420.0 if how == "for-ever" else 300.0,
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, late=late, time_s=600.0 if how == "3 min" else 300.0,
                  **({"load": STALL, "cruise_mps": 0.1} if how == "edge-heavy" else {}))
     recs, ended = a["r"].recs, a["page"]["view"]["ended"]
     stops = stood_for(recs)
@@ -775,11 +777,10 @@ def test_scans_that_come_late_hold_the_truck_and_it_goes_on(run, tmp_path, how):
            "timing": a["timing"], "mcu": a["mcu_stops"]}
     print(json.dumps(why, default=str))
     assert "loop_slow" not in stops and not a["mcu_stops"], why
-    if heavy:
-        assert reasons.count("evidence_stale") > 20, why  # it was at the edge
+    late_n = sum(str(x).split(":")[-1] in ("evidence_stale", "scan_stale") for x in reasons)
+    assert how == "0.2s" or late_n > (6000 if how == "3 min" else 40), why  # the permit was shut for it
     assert "speed_invalid" not in stops and "wheel_stalled" not in stops, why
-    if how != "for-ever":
-        assert ended["end"] == "arrived", why
+    assert ended["end"] == "arrived", why
 
 
 @pytest.mark.parametrize("gap", [0.50])

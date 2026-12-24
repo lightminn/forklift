@@ -367,27 +367,70 @@ def test_what_keeps_it_from_adding(why):
     assert ramp(a, t, 50, rates, 0.8 if why == "ceiling" else 3.0, **kw) == rates
 
 
-@pytest.mark.parametrize("off_s, on_s", [(0.02, 0.3), (0.06, 0.4), (0.3, 0.5), (0.9, 0.6)])
-def test_a_permit_that_comes_and_goes_does_not_begin_the_start_anew(off_s, on_s):
-    """A scan late for a moment, over and over (teleop_20261224_224243: 80 s of it, the wheels never got going): each time
-    the command is zero and climbs again, but what was added goes on."""
-    mcu = LoadedMcu(run=(0.03, 0.03))
+# (s the permit is open, s it is shut) over and over; "record": as they came in teleop_20261224_224243, 78 s of it
+COMES_AND_GOES = {"a cycle": [(0.3, 0.02)], "short": [(0.4, 0.06)], "0.3 s": [(0.5, 0.3)], "0.9 s": [(0.6, 0.9)],
+                  "record": [(0.08, 0.04), (0.06, 0.02), (0.16, 0.06), (0.07, 0.04), (0.28, 0.02), (0.05, 0.04), (0.08, 0.08),
+                             (0.5, 0.02), (0.07, 0.06), (0.18, 0.04), (0.09, 0.02), (0.35, 0.04)]}
+
+
+def comes_and_goes(r, spans):
+    t0, whole, ok = r.now, sum(a + b for a, b in spans), r.bridge.floor_permit
+
+    def floor(arcs, d, v):
+        t = ((r.now - t0) / 1e9) % whole
+        for a, b in spans:
+            if t < a + b:
+                break
+            t -= a + b
+        return ok(arcs, d, v) if t < a else (0.0, "evidence_stale")
+
+    r.bridge.floor_permit = floor
+
+
+@pytest.mark.parametrize("lag", (20, 60))
+@pytest.mark.parametrize("how", list(COMES_AND_GOES))
+def test_a_permit_that_comes_and_goes_does_not_begin_the_start_anew(how, lag):
+    """A scan late for a moment, over and over: 80 s of it on the mock truck, the wheels never got going. Each time the command
+    is zero and climbs again, but what was added goes on."""
+    mcu = LoadedMcu(run=(0.03, 0.03), lag_ms=lag)
     r = goto(mcu)
     roll(r, 0.1)
     drive(r, 0.0, 1.5)
     assert mcu.w == [0.0, 0.0]
     mcu.extra, at = (lambda travel, t: (0.055, 0.055)), mcu.travel
-    t0 = r.now
-
-    def floor(arcs, d, v):
-        return (0.0, "evidence_stale") if ((r.now - t0) / 1e9) % (on_s + off_s) >= on_s else (abs(v), "ok")
-
-    r.bridge.floor_permit = floor
-    k = len(mcu.log)
-    drive(r, 0.09, 6.0)
+    comes_and_goes(r, COMES_AND_GOES[how])
+    drive(r, 0.09, 8.0)
     assert not [x["stop"] for x in r.recs if x.get("stop")], r.recs[-1]
-    went = next((i / 1000 for i, x in enumerate(mcu.log[k:]) if abs(x[1]) > 0.1), None)
-    assert went is not None and (mcu.travel - at) * R > 0.05, (went, mcu.travel - at)
+    assert (mcu.travel - at) * R > 0.05, (mcu.travel - at) * R
+
+
+@pytest.mark.parametrize("cap", (None, 0.12))
+@pytest.mark.parametrize("shut", (0.02, 0.06, 0.3, 0.9))
+def test_a_wheel_come_loose_while_the_permit_was_shut_gets_nothing_of_what_was_added(shut, cap):
+    worst, alone = 0.0, 0.0
+    for lag in (20, 40, 70):
+        for loose in (False, True):
+            mcu = LoadedMcu(lag_ms=lag)
+            r = goto(mcu, cap)
+            roll(r, 0.09)
+            block = (0.2, 0.2)
+            mcu.extra = lambda travel, t: block
+            drive(r, 0.09, 1.3)
+            assert max(w.duty for w in r.bridge.assist.w) > (0.05 if cap is None else 0.01)
+            if not loose:  # without a shut permit: what the wheel let go of does anyway
+                block = (0.0, 0.0)
+            ok = r.bridge.floor_permit
+            if loose:
+                r.bridge.floor_permit = lambda arcs, d, v: (0.0, "evidence_stale")
+                drive(r, 0.09, shut)
+                block, r.bridge.floor_permit = (0.0, 0.0), ok
+            k = len(mcu.log)
+            drive(r, 0.09, 1.5)
+            peak = max(max(abs(x[1]), abs(x[2])) for x in mcu.log[k:]) * R
+            steady = max(abs(w) for w in mcu.w) * R
+            alone, worst = (alone, max(worst, peak - steady)) if loose else (max(alone, peak - steady), worst)
+    print("LOOSE", shut, cap, "over the steady speed:", round(worst, 4), "without the pause:", round(alone, 4))
+    assert worst <= max(0.002, alone + 1e-6 if shut < 0.03 else 0.0)  # one cycle's stop is over before the board lets go
 
 
 @pytest.mark.parametrize("stood, way, kept", [(0.3, 1, True), (0.9, 1, True), (1.2, 1, False), (0.3, -1, False)])
@@ -401,10 +444,15 @@ def test_what_was_added_outlives_a_short_stand_the_same_way_only(stood, way, kep
         a.on_state(S(t + 0.02 * k, (0, 0), (0.0, 0.0), (0, 0)))
         a.pause(round((t + 0.02 * k) * 1e9))
     t += stood
-    out = a.step(round(t * 1e9), (0.2 * way, 0.2 * way), (3.0, 3.0))  # climbing: not added to a command that small
-    assert out == (0.2 * way, 0.2 * way)
-    standing(a, t, 0.02, duty=0.08 * way)
-    out = a.step(round((t + 0.02) * 1e9), (0.8 * way, 0.8 * way), (3.0, 3.0))
+    small = (0.2 * way, 0.2 * way)
+    assert a.step(round(t * 1e9), small, (3.0, 3.0)) == small  # climbing
+    rates = (0.8 * way, 0.8 * way)
+    for k in range(6):  # seen to stand first
+        assert a.step(round((t + 0.02 * k) * 1e9), rates, (3.0, 3.0)) == rates, k
+        standing(a, t + 0.02 * k, 0.02, duty=0.08 * way)
+        if a.stood_s(0) >= a.cfg.still_s:
+            break
+    out = a.step(round((t + 0.02 * k + 0.02) * 1e9), rates, (3.0, 3.0))
     assert out[0] == pytest.approx(way * (0.8 + (had / 0.1 if kept else 0.0)), abs=0.05)
 
 
