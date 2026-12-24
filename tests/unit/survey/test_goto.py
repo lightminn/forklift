@@ -395,6 +395,26 @@ def _matcher(dmap):
     return m
 
 
+@pytest.mark.parametrize("line, aside_at_least, aside_at_most", [(0.0, 0.1, 0.5), (0.5, 0.0, 0.001)])
+def test_a_spot_the_truck_goes_straight_on_from_is_moved_back_on_its_line_first(line, aside_at_least, aside_at_most):
+    """콘솔-화면개편's run of 2026-12-25: the spot before a platform went 0.18 m aside, and the pallet was put down there."""
+    fp, start = goto.grown(FP, [1.42, 0.17, 0.36]), (5.716, 0.171, 0.171)
+    m = room(w=11.0, h=8.0).round_platforms([[7.197, 0.4347, 0.17453, 0.5, 0.7, 0.12], [5.0, -2.2, -0.17453, 0.6, 1.0, 0.1]], start, fp, 0.10)
+    goal = (3.2263, -1.9225, -0.17453)
+    s = goto.snap_goal(m, fp, PLANNER, start, goal[:2], goal[2], clearance_m=0.10, back_m=0.75, line_m=line)
+    dx, dy = s.pose[0] - goal[0], s.pose[1] - goal[1]
+    aside = dy * math.cos(goal[2]) - dx * math.sin(goal[2])
+    assert s.reason == "moved" and not s.confirm and s.pose[2] == pytest.approx(goal[2])
+    assert aside_at_least <= abs(aside) <= aside_at_most, (s.pose, aside)
+
+
+def test_with_the_line_shut_a_spot_beside_it_is_still_taken():
+    fp = goto.grown(FP, [1.42, 0.17, 0.36])
+    m = room(wall_at=(0.0, 3.0, 0.45, 0.6))  # along the way to the goal's left: every spot on the line too near it
+    s = goto.snap_goal(m, fp, PLANNER, (0.0, -1.5, 0.0), (1.5, 0.0), 0.0, clearance_m=0.10, line_m=0.5)
+    assert s.reason == "moved" and s.pose[1] < -0.05
+
+
 @pytest.mark.parametrize("off", [(0.0, 0.0, 0.0), (0.7, 0.0, 20.0), (-0.5, 0.6, -20.0), (0.3, -0.8, 12.0)])
 def test_a_place_the_operator_shows_roughly_finds_the_truck_round_it(off):
     """D8: the press is up to 0.8 m and the drag up to 20 deg off; the look alone from there is refused, the search

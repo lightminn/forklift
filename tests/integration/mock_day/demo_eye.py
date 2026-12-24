@@ -29,6 +29,9 @@ class Truth:
     def now(self):
         return TRUTH.unpack(os.pread(self.fd, TRUTH.size, 0))[1:4]
 
+    def forks(self):
+        return TRUTH.unpack(os.pread(self.fd, TRUTH.size, 0))[5]
+
 
 def face(pallet):
     x, y, w = pallet
@@ -38,7 +41,9 @@ def face(pallet):
 def main() -> None:
     out, looks = Path(sys.argv[1]), Path(sys.argv[2])
     looks.mkdir(parents=True, exist_ok=True)
-    eye = Eye(looks, Truth(out), None, near=(0.0, 0.0, 0.0), noise=1.0, seed=int(os.environ.get("MOCK_SEED", "0")))
+    truth = Truth(out)
+    eye = Eye(looks, truth, None, near=(0.0, 0.0, 0.0), noise=1.0, seed=int(os.environ.get("MOCK_SEED", "0")))
+    eye.forks = truth.forks  # over a platform they are measured
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: eye.ends.set())
 
