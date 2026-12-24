@@ -97,6 +97,10 @@ def high(rig, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pp.pg, "tap", tap)
     monkeypatch.setattr(pp, "forks_home", home)
     face, at = [2.0, 1.0, 90.0], [2.0, 1.5, 90.0]
+    async def quiet(*_, **__):
+        pass
+
+    r.c.check, r.c.teleop, r.c.hold = lambda: None, quiet, 0.0
     r.at, r.put = at, {"at": at, "before": face, "on_m": 0.12, "platform": platform(at, 0.05, 0.12)}
     pp.pg.note(r.a, pose=[-0.998, 0.0, 0.0], put=r.put, short=dict(pose=[-0.5, 0.0, 0.0], counts=[1000, 1000], boot=5, face=face))
     return r
@@ -149,6 +153,59 @@ def test_a_way_in_broken_off_is_driven_to_its_end_by_the_wheels(high, monkeypatc
     assert high.a.placed == pytest.approx(high.at, abs=0.02)
 
 
+def test_killed_on_the_way_in_the_wheels_tell_where_the_pallet_is(high):
+    """No note after the start: 49 of the 50 cm gone. Nothing is driven, and it is not taken for 49 cm outside."""
+    pp.pg.note(high.a, put={**high.put, "up": 0.17, "begun": True})
+    high.c.counts = lambda: [5900, 5900]
+    high.run()
+    assert "in" not in names(high) and high.lowered[0][0] == 0.12 and high.a.placed == pytest.approx([2.0, 1.49, 90.0], abs=0.002)
+
+
+def test_a_boot_id_not_told_leaves_it_to_the_counts(high, monkeypatch):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: None)
+    monkeypatch.setattr(pp, "TOLD_S", 0.0)
+    pp.pg.note(high.a, put={**high.put, "up": 0.17, "begun": True})
+    high.c.counts = lambda: [4500, 4500]
+    high.run()
+    assert high.did[1][3] == pytest.approx(0.15 + 0.05, abs=0.01) and high.lowered[0][0] == 0.12
+    high.did.clear()
+    pp.pg.note(high.a, pose=[-0.998, 0.0, 0.0], leaving=False, down=False, put={**high.put, "up": 0.17, "begun": True},
+               short=dict(pose=[-0.5, 0.0, 0.0], counts=[90000, 90000], boot=5, face=[2.0, 1.0, 90.0]))
+    high.c.counts = lambda: [30000, 30000]  # neither tells: part of the pallet may be over it, so not for the floor
+    with pytest.raises(pp.End, match="얼마나 들어갔는지 모름"):
+        high.run()
+    assert "lower" not in high.did
+    high.did.clear()
+    high.lowered.clear()
+    high.run()  # the person set it over its place and goes on: let down there
+    assert "in" not in names(high) and high.lowered[0][0] == 0.12
+
+
+def test_a_way_in_the_steering_keeps_ending_is_begun_again_not_taken_for_there(high, monkeypatch):
+    whole = pp.pg.Go.roll
+
+    async def little(self, leg, cmd, way, arrived, watch=None):
+        self.pose = (self.pose[0] + 0.05, *self.pose[1:])
+        return "steer"
+
+    monkeypatch.setattr(pp.pg.Go, "roll", little)
+    with pytest.raises(pp.d.Again, match="30 cm 남음"):
+        high.run()
+    assert "lower" not in high.did and not pp.pg.noted(high.a)["put"].get("there")
+    monkeypatch.setattr(pp.pg.Go, "roll", whole)
+    high.c.counts = lambda: [1000, 1000]
+    high.did.clear()
+    high.run()
+    assert high.did[1][3] == pytest.approx(0.3 + 0.05, abs=0.01) and "lower" in high.did
+
+
+@pytest.mark.parametrize("ahead, lip", [(0.99, 0.045), (1.015, 0.07), (1.04, 0.07)])
+def test_forks_deeper_in_the_pallet_stand_farther_out(ahead, lip):
+    put = pp.on_platform([platform(AT, 0.16, 0.12)], AT, SH, (-ahead, 0.0, 0.0))
+    assert 0.16 - math.dist(put["at"][:2], AT[:2]) == pytest.approx(lip, abs=0.002)
+    assert ahead - lip - (SH.axle_tip - pp.BLADE_M) >= pp.BODY_M - 0.002  # the truck behind the blades, off the platform
+
+
 def test_far_outside_is_asked_once_before_the_lowering(high):
     put = {**high.put, "platform": platform(high.at, 0.05, 0.12, aside=0.27)}
     pp.pg.note(high.a, put=put)
@@ -162,6 +219,8 @@ def test_far_outside_is_asked_once_before_the_lowering(high):
 
 def test_nothing_telling_how_far_it_is_puts_it_on_the_floor_there(high, monkeypatch, capsys):
     monkeypatch.setattr(pp.pg, "boot", lambda a: None)
+    monkeypatch.setattr(pp, "TOLD_S", 0.0)
+    high.c.counts = lambda: [90000, 90000]
     high.run()
     assert "in" not in names(high) and high.lowered[0][0] is None and "home" not in names(high) and "지금 자리의 바닥" in capsys.readouterr().out
 
@@ -172,3 +231,14 @@ def test_wherever_the_platform_is_felt_the_pallet_is_down(tmp_path, monkeypatch,
     lift = Lift(tmp_path, high=0.17, floor=floor)
     lowered(monkeypatch, lift, 17.0, on_m=on)
     assert said in capsys.readouterr().out and pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+
+
+@pytest.mark.parametrize("dip_s", [0.03, 0.10])
+def test_a_current_up_for_a_moment_is_not_the_platform(tmp_path, monkeypatch, dip_s):
+    """3 A passed 4 cm over the platform just as the press is cut: the rest is pressed, and the platform felt."""
+    lift = Lift(tmp_path, high=0.176, floor=0.12)
+    row, at = lift.row, 0.016 / lift.mps
+    lift.row = lambda duty, ma: row(duty, 5000 if duty and at <= lift.us / 1e6 < at + dip_s else ma)
+    lift.cut, lift.cuts = at + dip_s, 1
+    lowered(monkeypatch, lift, 17.6, on_m=0.12)
+    assert lift.h == pytest.approx(0.12) and len(lift.presses) == 2

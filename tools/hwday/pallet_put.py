@@ -49,8 +49,9 @@ HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and aske
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
 # on a platform drawn on the map: raised before it, straight in over it, down until the lift's current says the blades are on it
 BEFORE_M = 0.15  # the pallet this far before the platform's edge while the forks go up
-DEEP_M = 0.07  # the face at most this far past the platform's edge (pg.LIP_M less a little): the blades are 0.36 m, then the truck itself is there
+DEEP_M, BLADE_M, BODY_M = 0.07, 0.36, 0.015  # the face at most this far past the platform's edge, and the truck itself, behind the blades, so far off it
 OVER_M, SLOW = 0.03, 0.85  # raised so far over it, 0.0125 of it the pallet's own under the blades, were the lift as slow as this share of its table
+THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
 FLOAT_M = 0.010  # up again off the platform before the way out, less than the 0.0125 above the blades: the pallet is not lifted
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
@@ -83,16 +84,17 @@ def high_put_m(t):
     return t.raise_limit_m - OVER_M
 
 
-def on_platform(drawn, at, sh):
+def on_platform(drawn, at, sh, kept=None):
     """For a drop place ``at`` on one of ``drawn`` (pg.stands_on's), None on the floor: ``at``, drawn nearer where the truck itself would
-    meet the platform; ``before``, where the face is while the forks go up; the platform and its surface."""
+    meet the platform (``kept``: how the forks stand in the pallet, pg.on_forks); ``before``, where the face is while the forks go up; the platform and its surface."""
     got = pg.stands_on(drawn, at, sh)
     if got is None:
         return None
     platform, high, lip = got
     w = math.radians(at[2])
     back = lambda p, m: [p[0] - m * math.cos(w), p[1] - m * math.sin(w), p[2]]  # noqa: E731
-    at = back(at, max(0.0, lip - DEEP_M))
+    room = DEEP_M if kept is None else min(DEEP_M, max(0.02, -kept[0] - (sh.axle_tip - BLADE_M) - BODY_M))
+    at = back(at, max(0.0, lip - room))
     return {"at": at, "before": back(at, pg.way_off(platform, at, sh) + BEFORE_M), "on_m": high, "platform": list(platform)}
 
 
@@ -123,7 +125,7 @@ async def goto(c, a):
     def drop():
         """Asked at every way planned: the platforms come with the truck's place on the map."""
         nonlocal put
-        put = on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.at, sh)
+        put = on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.at, sh, pg.on_forks(a))
         if put is not None and put["on_m"] > (top := high_put_m(pg.lift_table(a))):
             raise End(f"플랫폼 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
         return standing(a.at if put is None else put["before"], sh)
@@ -206,6 +208,26 @@ async def nearer(c, go):
         go.hold_cmd = await go.straight() or go.hold_cmd
 
 
+async def still_ahead(c, a, go, m):
+    """How far it is yet by the wheels since the note ``m`` (its ``short``), the board's boot id waited for a little; where nothing says that,
+    by the counts alone when they make sense. None: not known."""
+    end = time.monotonic() + TOLD_S
+    while m:
+        at = pg.since(a, c, go.pa, m)
+        if at is not None:
+            return -at[0]
+        c.check()
+        if time.monotonic() > end:
+            break
+        await c.teleop(c.hold, live=False)
+        await asyncio.sleep(d.SEND_S)
+    for was in (m["counts"], [0, 0]) if m and m.get("counts") else ():
+        gone = sum((n - o) * k for n, o, k in zip(c.counts(), was, c.m_per_count, strict=True)) / 2.0
+        if -0.05 <= gone <= -m["pose"][0] + 0.10:
+            return -m["pose"][0] - gone
+    return None
+
+
 async def onto(c, st, a, go, put):
     """Before the platform: the loaded forks up over it, then straight on until the pallet is over its place. Begun again, both go on
     from where the record says. False: nothing says how far it is, and the pallet goes to the floor right here."""
@@ -221,18 +243,22 @@ async def onto(c, st, a, go, put):
         put["up"] = max(high, put["from_m"])
         pg.note(a, put=put, height_m=put["up"], left_s=None, press=None)
     a.lift_cm = (pg.noted(a).get("height_m") or put["up"]) * 100.0  # lower, where a lowering was broken off
-    m = pg.noted(a).get("short")
-    at = pg.since(a, c, go.pa, m) if m else None
-    if at is None and not put.get("there"):
+    m, kept = pg.noted(a).get("short"), go.pose
+    left = 0.0 if put.get("there") else await still_ahead(c, a, go, m)
+    if left is None:
+        if put.get("begun"):  # part of it may be over the platform: not for the floor. Where the person leaves it is its place
+            pg.note(a, put={**put, "there": True}, short={**(m or {}), "face": put["at"]})
+            raise End("플랫폼 위로 얼마나 들어갔는지 모름(보드 기록이 없음) — 화면에서 팔레트를 놓을 자리까지 곧게 맞춘 뒤 이어 가기: pallet_round.py next")
         return False
-    if m and getattr(a, "placed", None) is None:
-        a.placed, a.placed_by = list(m["face"]), "arrived"
-    left, kept = 0.0 if at is None else -at[0], go.pose
+    if m:
+        a.placed_by, a.placed = "arrived", ahead(m["face"], 0.0 if put.get("there") else -m["pose"][0] - left)
     for n in range(pg.JUMPS + 2):
         if put.get("there") or left < NEARER_M[0]:
             break
         if n == 0:
             say(f"플랫폼 위로 {left * 100:.0f} cm 곧게 들어갑니다", big=True)
+        put["begun"] = True
+        pg.note(a, put=put)
         leg, x0 = pg.Leg(go, "플랫폼 위로", left, steer_at=go.hold_cmd), go.pose[0]
         leg.carrying = True  # the pallet goes along
         try:
@@ -244,6 +270,8 @@ async def onto(c, st, a, go, put):
             m = pg.noted(a)["short"]
         if how == "steer":
             go.hold_cmd = await go.straight() or go.hold_cmd
+    if left > THERE_M:
+        raise d.Again(f"플랫폼 위로 아직 {left * 100:.0f} cm 남음")
     put["there"] = True
     pg.note(a, put=put)
     go.pose = kept
@@ -479,13 +507,13 @@ async def lower(c, st, a, on_m=None):
                     floor.read()  # to the press's end
                     c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut, stood=floor.stood)
                     one = drove if drove is not None else 0.0 if c.press is None else c.press[2]
-                    if floor.stood or one <= 0.0 and time.monotonic() - moved > pg.STILL_S:
+                    if floor.stood and on_m is None or one <= 0.0 and time.monotonic() - moved > pg.STILL_S:
                         cut = one
                         break
                     say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 내려감) — 남은 만큼 이어 누릅니다")
                 else:
                     floor.read()
-                    if floor.stood and floor.short_m() > 0.0:  # held at the piece's end, and not by the floor
+                    if on_m is None and floor.stood and floor.short_m() > 0.0:  # held at the piece's end, and not by the floor
                         break
                 if one > 0.0:
                     moved = time.monotonic()
@@ -494,16 +522,16 @@ async def lower(c, st, a, on_m=None):
         pass
     except s.Passing as why:
         floor.read()
-        if floor.standing():  # it may stand on something: not lowered on by itself
+        if on_m is None and floor.standing():  # it may stand on something: not lowered on by itself
             raise End(f"{why} — 내리다 전류가 오른 뒤라 다시 내리지 않습니다") from None
         raise
     finally:
         floor.close()
-        pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0 or on_m is not None and (floor.landed or floor.stood), left_s=None)
+        pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0 or on_m is not None and floor.landed, left_s=None)
     c.put("lowered", landed=floor.landed, blind=floor.blind, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
           rows=floor.rows, top_ma=floor.top_ma, press=c.press)
-    if on_m is not None and (floor.landed or floor.stood or cut is None and not floor.blind):
-        felt, off = floor.landed or floor.stood, floor.held_m + floor.untold_m - on_m
+    if on_m is not None and (floor.landed or cut is None and not floor.blind):  # a current up for less than that is pressed on: it rises again
+        felt, off = floor.landed, floor.held_m + floor.untold_m - on_m
         sure = OVER_M + (1.0 / SLOW - 1.0) * high  # what the time alone may be off by
         c.put("on_platform", felt=felt, off_m=off)
         pg.note(a, down=True)

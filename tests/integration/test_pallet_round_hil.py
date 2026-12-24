@@ -309,7 +309,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  
     judge(a, cam, ev)
     assert ev["done"] == ["goto", "in", "lift", "carry", "down", "home"], ev
     assert min(going_in) > real + 0.0125  # the pallet's own underside clear of the edge
-    assert real - 0.001 <= min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # not lifted again, and on the floor at the end
+    assert real + 0.005 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end
     assert math.hypot(*ev["put_off"][:2]) < 0.08
 
 

@@ -58,7 +58,7 @@ CODES = (("stop", r"STOP|정지"), ("carrying", r"팔레트가 실려 있는 것
          ("place_unknown", r"차 위치를 모름|자리가 여럿|구역 밖|이동 준비가 안 됨"), ("lease", r"조종권"),
          ("pallet_unread", r"팔레트를 읽지 못함|보기가 실패|보기의 답이|다시 봐도"), ("no_room", r"틈이|물러날 자리가"),
          ("camera", r"카메라"), ("wheels_stand", r"바퀴가 섬|바퀴 전류"), ("wheel_encoder", r"엔코더|카운트"), ("fault", r"결함"),
-         ("steering", r"조향"), ("put_outside", r"플랫폼 밖으로 .*나갑니다"), ("too_high", r"너무 가까워 못 (집|놓)음"), ("by_hand", r"얼마나 (움직였|올라갔|내려왔)는지"), ("lift", r"승강|포크|내리"), ("console", r"콘솔|상태가"), ("ended_by_person", r"그만두었|Ctrl"))
+         ("steering", r"조향"), ("put_outside", r"플랫폼 밖으로 .*나갑니다"), ("too_high", r"너무 가까워 못 (집|놓)음"), ("by_hand", r"얼마나 (움직였|올라갔|내려왔|들어갔)는지"), ("lift", r"승강|포크|내리"), ("console", r"콘솔|상태가"), ("ended_by_person", r"그만두었|Ctrl"))
 
 
 def code_of(why: str) -> str:
