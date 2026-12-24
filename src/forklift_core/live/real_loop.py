@@ -29,6 +29,7 @@ from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
 from forklift_core.live import real_slam_end
+from forklift_core.live import stop_why
 from forklift_core.live.link_rate import LinkRate
 from forklift_core.live.real_hold import HoldAllowance
 from forklift_core.live.real_layer import V_SCAN_SHARE_PLAIN, scan_motion_s
@@ -1787,6 +1788,19 @@ class RealLoop:
         self._emit({"t": "self_check", "time_s": self._t(int(self.clock())), **row})
         return verdict
 
+    def _stop_view(self) -> dict | None:
+        """Why the truck is stopped, as the teleop state's ``why`` (``stop_why.why_view``); None while it is not, and
+        after a mission's own clean end. Display only."""
+        permit, s = self.permit, self.host.state
+        if permit.state != ra.LATCHED or self._clean_end_stops == self.link.a.stops:
+            return None
+        reason, was = str(permit.reason or ""), None
+        while reason != was:
+            was, reason = reason, reason.removeprefix("first_byte:").removeprefix("send:")
+        flags = 0 if s is None else int(s.fault_flags)
+        return stop_why.why_view(mcu_mode=None if s is None else s.mode, fault_flags=flags, mode="STOPPED",
+                                 stop=(reason, flags), arm_wait=None)
+
     def _question_open(self) -> dict | None:
         """The question a person is to answer now; None with none open or one the vehicle answered itself."""
         open_, told = self.core.operator_open(), self._self_told
@@ -1835,6 +1849,7 @@ class RealLoop:
             "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id,
                         # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
                          "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
+            "why": self._stop_view(),
             "operator_wait": self._operator_wait_view(now_ns),
             "slow_hold": self._slow_hold_view(now_ns),
             "layer_wait": self._layer_wait_view(now_ns),
