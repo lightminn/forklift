@@ -9,11 +9,11 @@ import { safeCall } from "./gridimage.js";
 import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
-import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
-import { ahead, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
+import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
+import { BOX, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
-import { asDrawn, createPlatforms, inside, LOST, platformView, putOnto, toKeep } from "./platforms.js";
+import { asDrawn, createPlatforms, LOST, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
 import { pageView } from "./cards.js";
 import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
@@ -57,7 +57,7 @@ function tabClientId() { // one id a tab, the same as /old's: the truck knows th
 const clientId = tabClientId();
 
 const S = { screen: "home", care: false, up: false, ever: false, lastTickAt: null, downAt: null, doingBefore: false, low: false,
-  chassis: null, scan: null, seen: createScanMap(), seenOf: null, seenAt: 0, wait: null, camera: { bitmap: null, lastAt: null }, cameraOff: false, viewGen: null, view: createMapView(),
+  chassis: null, scan: null, seen: createScanMap(), seenOf: null, seenAt: 0, wait: null, camera: { bitmap: null, lastAt: null }, cameraOff: false, onMap: [], viewGen: null, view: createMapView(),
   leftAt: null, said: [] };
 
 // what the truck said, in its own words: only [정비] shows it
@@ -106,7 +106,17 @@ function ofTheMap(site, id) { // the map shown now, and what was drawn on it: ta
   Object.assign(P, { id, kept });
   platforms.set((hub.status?.survey?.platforms?.[id] ?? []).map(asDrawn));
 }
-const flat = () => ({ list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: hub.status?.survey?.lift_max_m ?? null });
+const mostHigh = () => ({ pick: hub.status?.survey?.lift_max_m ?? null, put: hub.status?.survey?.put_max_m ?? null });
+const flat = () => { // over: higher than this it is only driven round
+  const most = Object.values(mostHigh()).filter((v) => v !== null);
+  return { list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: most.length ? Math.max(...most) : null };
+};
+// how high the platform under a marked place is, and the highest such the truck serves
+const standing = (m, most) => m && { on: under(platforms.list, m, BOX)?.high ?? null, most };
+function settleDrop() { // on a platform the truck puts down on, the place goes to its edge
+  const p = marks.drop && under(platforms.list, marks.drop, BOX);
+  if (p && M.can?.includes("drop") && mostHigh().put !== null && p.high <= mostHigh().put + 1e-9) marks.set("drop", settle(p, marks.drop, BOX));
+}
 const glide = createGlide(); // the truck as drawn: between two states too
 let placing = createPlacing();
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
@@ -268,11 +278,41 @@ async function showCamera(head, body) {
     bitmap.close?.();
     return;
   }
+  putPicture(bitmap, { frame: head.frame_id, lastAt: cameraTakenAt(now(), head.age_s), aged: Number.isFinite(head.age_s) });
+}
+function putPicture(bitmap, of) {
   S.camera.bitmap?.close?.();
-  S.camera = { bitmap, frame: head.frame_id, lastAt: cameraTakenAt(now(), head.age_s), aged: Number.isFinite(head.age_s) };
+  S.camera = { bitmap, ...of };
   const cv = $("camview");
   if (cv.width !== bitmap.width || cv.height !== bitmap.height) [cv.width, cv.height] = [bitmap.width, bitmap.height];
   cv.getContext("2d").drawImage(bitmap, 0, 0);
+}
+// in a round the camera is the round's own: the hub hands on the picture it draws anyway, asked for only while it is looked at
+const eye = { asking: false, next: 0 };
+async function askRoundPicture() {
+  if (eye.asking || now() < eye.next || document.hidden || Number.isFinite(S.camera.frame)) return;
+  Object.assign(eye, { asking: true, next: now() + 1000 });
+  const at = now();
+  try {
+    const r = await fetch("/hub/round.jpg", { signal: AbortSignal.timeout(3000) });
+    if (r.status === 200) {
+      putPicture(await createImageBitmap(await r.blob()), { frame: null, lastAt: at - 1000 * (Number(r.headers.get("Picture-Age")) || 0), aged: true });
+      eye.next = at + 400;
+    } else if (S.camera.frame === null) dropCamera(); // none is drawn now
+  } catch { /* the next one */ } finally {
+    eye.asking = false;
+  }
+}
+// the picture lies over a corner of the map: the right one, or the left while the truck or a mark is under it
+function cornerOfPicture() {
+  const cam = $("cam");
+  const [w, h] = [cam.offsetWidth + 24, cam.offsetHeight + 24];
+  const under = (left) => S.onMap.reduce((n, [x, y, weight]) => {
+    const [a, b] = worldToScreen(S.view, map.clientWidth, map.clientHeight, x, y);
+    return n + (a >= 0 && a <= map.clientWidth && b >= 0 && b < h && (left ? a < w : a > map.clientWidth - w) ? weight : 0);
+  }, 0);
+  const left = cam.hasAttribute("data-left");
+  if (under(left) > under(!left)) cam.toggleAttribute("data-left");
 }
 // the growing map: begun again where the vehicle begins its placing again
 function laySeen(head, ranges, drift) {
@@ -620,6 +660,7 @@ for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
   ptr.delete(e.pointerId);
   marks.up();
   keepPlatform(platforms.up());
+  settleDrop();
   if (t === "pointerup" && M.down && M.pick && M.gen === session.state?.control_gen) { // where the truck is: on the release of a press that stayed, no STOP come under it
     const k = candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: M.down[0], y: M.down[1] });
     if (k !== null) round.press(M.pickFor, nowState(), { pose: M.pick[k] });
@@ -682,6 +723,7 @@ function drawMap() {
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   const move = S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : null;
   if (st.goto) ofTheMap(site, st.goto.map_id);
+  S.onMap = [[pose && [pose.x_m, pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], [move?.home, 1]].filter(([at]) => at).map(([at, weight]) => [at[0], at[1], weight]); // the truck before the marks
   drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: site && st.goto ? flat() : null, held: ptr.size > 0 }, tok, S.view);
 }
 
@@ -698,12 +740,12 @@ function draw() {
   const card0 = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
-      raised: [marks.pallet, marks.drop].some((m) => m && platforms.list.some((p) => inside(p, ahead(m, 0.05)))) } });
+      raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) } } });
   // drawn on where the pallets are marked and on a map just made; not while the truck is at work, nor over what must be read
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? st?.goto && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: flat().over, count: platforms.list.length, failed: P.failed }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });
@@ -749,7 +791,9 @@ function draw() {
   const used = st?.goto && dm ? hub.status.survey.maps?.find((m) => m.folder === dm.folder && m.build === dm.build) : null;
   $("mapname").textContent = used ? `지도: ${titleOf(used)}` : "";
   if (S.camera.bitmap && cameraExpired(S.camera, now())) dropCamera();
+  if (S.screen === "move" && !S.care && v.running && r?.state === "running") askRoundPicture();
   $("cam").hidden = !(S.camera.bitmap && (v.driving || v.running) && !S.care);
+  if (!$("cam").hidden && S.view.fitted) cornerOfPicture();
   $("care").hidden = !S.care;
   if (S.care) drawCare(st);
   // the parts of a card that change by themselves
