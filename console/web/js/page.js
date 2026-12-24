@@ -10,10 +10,10 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
-import { ahead, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
+import { BOX, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
-import { asDrawn, createPlatforms, inside, LOST, platformView, putOnto, toKeep } from "./platforms.js";
+import { asDrawn, createPlatforms, LOST, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
 import { pageView } from "./cards.js";
 import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
@@ -106,7 +106,17 @@ function ofTheMap(site, id) { // the map shown now, and what was drawn on it: ta
   Object.assign(P, { id, kept });
   platforms.set((hub.status?.survey?.platforms?.[id] ?? []).map(asDrawn));
 }
-const flat = () => ({ list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: hub.status?.survey?.lift_max_m ?? null });
+const mostHigh = () => ({ pick: hub.status?.survey?.lift_max_m ?? null, put: hub.status?.survey?.put_max_m ?? null });
+const flat = () => { // over: higher than this it is only driven round
+  const most = Object.values(mostHigh()).filter((v) => v !== null);
+  return { list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: most.length ? Math.max(...most) : null };
+};
+// how high the platform under a marked place is, and the highest such the truck serves
+const standing = (m, most) => m && { on: under(platforms.list, m, BOX)?.high ?? null, most };
+function settleDrop() { // on a platform the truck puts down on, the place goes to its edge
+  const p = marks.drop && under(platforms.list, marks.drop, BOX);
+  if (p && M.can?.includes("drop") && mostHigh().put !== null && p.high <= mostHigh().put + 1e-9) marks.set("drop", settle(p, marks.drop, BOX));
+}
 const glide = createGlide(); // the truck as drawn: between two states too
 let placing = createPlacing();
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
@@ -650,6 +660,7 @@ for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
   ptr.delete(e.pointerId);
   marks.up();
   keepPlatform(platforms.up());
+  settleDrop();
   if (t === "pointerup" && M.down && M.pick && M.gen === session.state?.control_gen) { // where the truck is: on the release of a press that stayed, no STOP come under it
     const k = candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: M.down[0], y: M.down[1] });
     if (k !== null) round.press(M.pickFor, nowState(), { pose: M.pick[k] });
@@ -729,12 +740,12 @@ function draw() {
   const card0 = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
-      raised: [marks.pallet, marks.drop].some((m) => m && platforms.list.some((p) => inside(p, ahead(m, 0.05)))) } });
+      raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) } } });
   // drawn on where the pallets are marked and on a map just made; not while the truck is at work, nor over what must be read
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? st?.goto && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: flat().over, count: platforms.list.length, failed: P.failed }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });
