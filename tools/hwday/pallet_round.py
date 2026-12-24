@@ -32,15 +32,16 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-STAGES = ("ready", "goto", "far", "near", "in", "lift", "carry", "down", "out", "home")
+STAGES = ("ready", "goto", "raise", "far", "near", "in", "lift", "clear", "carry", "down", "out", "home")
+HIGH = ("raise", "clear")  # only for a pallet on a platform drawn on the map
 LOOKED_AT = ("far", "near")  # stages of their own only with --pause
 OVER_MAP = ("goto", "carry", "home")  # need wheels that have counted since the console began
 AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
 PASSING_S, PASSING_CODE = 300.0, 4  # steer_lift_run.Passing: begun again for so long since the first of them in a stage
-SAID = {"ready": "포크를 바닥까지 내리고 바퀴 확인", "wheels": "바퀴 확인", "goto": "팔레트 앞까지 이동", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
+SAID = {"ready": "포크를 바닥까지 내리고 바퀴 확인", "wheels": "바퀴 확인", "goto": "팔레트 앞까지 이동", "raise": "포크를 플랫폼 높이로 올리기", "clear": "플랫폼에서 물러나 내리기", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
         "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기", "home": "출발 자리로 복귀"}
 LOWER = "바닥까지 내리기(빼기는 다음 단계)"  # down with --pause
-LOOK = {"ready": "포크가 바닥에 있는지", "goto": "차가 팔레트를 보고 섰는지", "far": "읽은 거리와 각도가 실제와 맞는지", "near": "포크가 구멍과 나란한지, 옆 틈",
+LOOK = {"ready": "포크가 바닥에 있는지", "goto": "차가 팔레트를 보고 섰는지", "raise": "포크가 플랫폼 면보다 조금 위인지", "clear": "팔레트가 플랫폼 밖에 있고 낮게 내려왔는지", "far": "읽은 거리와 각도가 실제와 맞는지", "near": "포크가 구멍과 나란한지, 옆 틈",
         "in": "포크가 구멍 안에 있는지, 팔레트가 밀리지 않았는지", "lift": "팔레트가 바닥에서 떴는지, 기울지 않았는지",
         "carry": "내려놓을 바닥이 비었는지", "down": "팔레트가 바로 놓였는지", "out": "팔레트가 딸려 오지 않았는지", "home": "차가 제자리인지"}
 LOWERED = "팔레트 네 귀퉁이가 다 바닥에 닿았는지, 포크가 바닥까지 내려왔는지. 떠 있으면 빼지 않는다"
@@ -49,15 +50,16 @@ LOWERED = "팔레트 네 귀퉁이가 다 바닥에 닿았는지, 포크가 바�
 def command(stage, r, on_forks):
     """The script and its arguments for ``stage`` of the round ``r``."""
     go, put, high = "pallet_go.py", "pallet_put.py", f"{r['lift_cm']:g}"
+    on = ["--on-cm", f"{r['on_m'] * 100:.1f}"] if r.get("on_m") else []
     if stage in ("ready", "wheels"):
         return ["pallet_ready.py", "all" if stage == "ready" else stage]
     if stage == "goto":
         where = ["--pallet", *(f"{v:.3f}" for v in r["pallet"])] if r["pallet"] else ["--ahead", f"{r['ahead']:g}"]
         return [go, "go", *where, "--then", *(f"{v:.3f}" for v in r["drop"]), "--until", "there"]
     if stage in ("far", "near", "in"):
-        return [go, "align", "--go-on", "--until", stage]
-    if stage == "lift":
-        return [go, "lift", "--lift-cm", high]
+        return [go, "align", "--go-on", "--until", stage, *on]
+    if stage in ("lift", *HIGH):
+        return [go, stage, *([] if stage == "raise" else ["--lift-cm", high]), *on, *(["--off-cm", f"{r.get('off_m', 0.0) * 100:.1f}"] if stage == "clear" else [])]
     if stage == "carry":
         return [put, "put", "--at", *(f"{v:.3f}" for v in r["drop"]), "--until", "there", "--lift-cm", high]
     if stage == "home":
@@ -71,7 +73,7 @@ def command(stage, r, on_forks):
 def stages(r):
     alone = r["pause"]
     return [x for x in STAGES if (alone or x not in LOOKED_AT and (x != "out" or r.get("lowered"))) and not (x == "home" and r.get("no_home"))
-            and (x != "ready" or r.get("ready"))]
+            and (x != "ready" or r.get("ready")) and (x not in HIGH or r.get("on_m"))]
 
 
 def left_of(r):
@@ -204,6 +206,9 @@ def go_on(path, r, a, run=child):
         if stage == "wheels":
             continue
         r["done"].append(stage)
+        if stage in ("goto", "raise"):  # as drawn, then as the camera measured it
+            at = read(a.looks / "pallet.json")
+            r["on_m"], r["off_m"] = at.get("on_m") or 0.0, at.get("off_m") or 0.0
         keep(path, r)
         if r["pause"]:
             break

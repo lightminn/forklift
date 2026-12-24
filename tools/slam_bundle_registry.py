@@ -370,6 +370,32 @@ PAIR_TEXT = {
 }
 
 
+# blocks of lidar.yaml that only say how the obstacle layer judges a scan: the build sends SLAM the record's own ranges,
+# so no part of a map is drawn with them
+NOT_IN_THE_MAP = ("no_return",)
+
+
+def survey_lidar_sha256(report: dict, report_dir: Path, now: bytes) -> str:
+    """The lidar file hash a survey's records and report must carry to be registered with the file ``now``: its own,
+    or the survey's where the copy the build kept (``b<k>/inputs/``) says the same but for ``NOT_IN_THE_MAP`` (lead
+    2026-12-24: a change of those does not ask for the room to be surveyed again; the run's own check warns
+    ``config_changed``)."""
+    sha = hashlib.sha256(now).hexdigest()
+    was = (report.get("config_sha256") or {}).get("lidar")
+    if was == sha:
+        return sha
+    try:
+        inputs = report["inputs"]
+        kept = (Path(report_dir) / Path(inputs["dir"]).parent.name / "inputs" / inputs["kinds"]["lidar"]).read_bytes()
+        if hashlib.sha256(kept).hexdigest() != was:
+            return sha
+        a, b = ({k: v for k, v in yaml.safe_load(raw.decode("utf-8")).items() if k not in NOT_IN_THE_MAP}
+                for raw in (kept, now))
+    except (OSError, KeyError, TypeError, AttributeError, UnicodeDecodeError, yaml.YAMLError):
+        return sha
+    return was if a == b else sha
+
+
 def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, chassis_sha256: str,
                        calibration_id: str, site_record_sha256: str, lidar_cfg) -> None:
     """The report binds one real survey drive (real survey plan 2.6, after design 6.1 item 5 and Codex 7c-2a rounds
@@ -704,7 +730,7 @@ def candidate_site_row(*, name: str, bundle: Path, report: Path, site_record: Pa
     record_bytes = Path(site_record).read_bytes()  # one read: the row's hash and the zone are these bytes
     record_sha = hashlib.sha256(record_bytes).hexdigest()
     lidar_bytes = Path(lidar).read_bytes()  # one read: its hash and the configuration the scans are judged on
-    check_site_sources(body, report.parent, lidar_sha256=hashlib.sha256(lidar_bytes).hexdigest(),
+    check_site_sources(body, report.parent, lidar_sha256=survey_lidar_sha256(body, report.parent, lidar_bytes),
                        chassis_sha256=start.pop("chassis_sha256"), calibration_id=start.pop("calibration_id"),
                        site_record_sha256=record_sha, lidar_cfg=_lidar_cfg(lidar_bytes))
     return site_entry(json.loads((Path(bundle) / "manifest.json").read_text()), body, name=name,

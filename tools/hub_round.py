@@ -28,7 +28,7 @@ CAM_KEPT_S = 600.0  # our camera runs on so long for a round that stands unfinis
 STOP_S = 20.0  # the script's own way out (disarm, the lease back) before it is killed
 OLD_S = 7200.0  # a round left unfinished is offered so long after the hub was started again
 
-STAGES = ("ready", "goto", "in", "lift", "carry", "down", "home")  # the page's steps; pallet_round.py's ``wheels`` is the next one's
+STAGES = ("ready", "goto", "raise", "in", "lift", "clear", "carry", "down", "home")  # the page's steps; pallet_round.py's ``wheels`` is the next one's
 
 STAMPED = re.compile(r"^\s*\[\d\d:\d\d:\d\d\.\d{3}\] (.*)$")
 STAGE = re.compile(r"^=== (\w+): .* ===$")
@@ -45,7 +45,7 @@ TOLD = ("콘솔에 연결이 안 됨", "출발 자리 기록이 없음")  # pall
 # the scripts speak to somebody at a terminal; on the page the same thing is a button
 WORDS = ((re.compile(r"다른 자리로: pallet_round\.py next --drop X Y YAW"), "내릴 자리를 다시 찍고 [이어 가기]"),
          (re.compile(r"포크와 팔레트를 보고, 다 내려와 있으면 .*"), "포크와 팔레트를 보고 [이어 가기]"),
-         (re.compile(r"(돌아갈 자리를 주고 )?이어 가기: pallet_round\.py next( --home X Y YAW)?"), "[이어 가기]"),
+         (re.compile(r"(돌아갈 자리를 주고 )?이어 가기: pallet_round\.py next( --home X Y YAW| --from \w+)?"), "[이어 가기]"),
          (re.compile(r"빼고 다시 넣기: pallet_round\.py next --from \w+"), "[이어 가기]를 누르면 다시 넣습니다"),
          (re.compile(r"pallet_round\.py next( --from \w+)?"), "[이어 가기]"),
          (re.compile(r"콘솔에서 정지를 풀(고 다시 실행|거나 --rearm 을 붙여 다시 실행)"), "화면에서 정지를 풀고 [이어 가기]"),
@@ -58,7 +58,7 @@ CODES = (("stop", r"STOP|정지"), ("carrying", r"팔레트가 실려 있는 것
          ("place_unknown", r"차 위치를 모름|자리가 여럿|구역 밖|이동 준비가 안 됨"), ("lease", r"조종권"),
          ("pallet_unread", r"팔레트를 읽지 못함|보기가 실패|보기의 답이|다시 봐도"), ("no_room", r"틈이|물러날 자리가"),
          ("camera", r"카메라"), ("wheels_stand", r"바퀴가 섬|바퀴 전류"), ("wheel_encoder", r"엔코더|카운트"), ("fault", r"결함"),
-         ("steering", r"조향"), ("lift", r"승강|포크|내리"), ("console", r"콘솔|상태가"), ("ended_by_person", r"그만두었|Ctrl"))
+         ("steering", r"조향"), ("too_high", r"너무 가까워 못 집음"), ("by_hand", r"얼마나 (움직였|올라갔|내려왔)는지"), ("lift", r"승강|포크|내리"), ("console", r"콘솔|상태가"), ("ended_by_person", r"그만두었|Ctrl"))
 
 
 def code_of(why: str) -> str:
@@ -195,7 +195,7 @@ class Round:
         if self.other_map(r):
             r = {}
         done = [x for x in r.get("done") or [] if isinstance(x, str)]
-        stages = [x for x in STAGES if (x != "home" or not r.get("no_home")) and (x != "ready" or r.get("ready", True))]
+        stages = [x for x in STAGES if (x != "home" or not r.get("no_home")) and (x != "ready" or r.get("ready", True)) and (x not in ("raise", "clear") or r.get("on_m"))]
         at = r.get("at") if isinstance(r.get("at"), (int, float)) else 0.0
         finished = stages[-1] in done
         tried = max((t.get("at", 0.0) for t in r.get("tries") or [] if isinstance(t, dict)), default=at)

@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from forklift_core.plant.kinematics import RealKinematics
-from forklift_core.plant.real_play import RealPlayModel, play_for_vehicle, play_outline_refusal
+from forklift_core.plant.real_play import RealPlayModel, play_for_vehicle, play_outline_deviation_m
 from forklift_core.plant.real_vehicle import load_real_vehicle, real_vehicle_from_mapping
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -120,17 +120,6 @@ def _deviation(v, e, speed):
     return (s * s / 2 + r * s) * v.steering.max_curvature_change(e)
 
 
-def test_the_outline_check_passes_a_small_error_and_refuses_a_large_one():
-    v = _load(entry())
-    ok = play_for_vehicle(entry(evidence={**entry()["evidence"], "e_up_rad": 0.005, "e_down_rad": 0.004}), v)
-    assert _deviation(v, 0.005, 0.15) <= 0.01
-    assert play_outline_refusal(ok, v.steering, STOP, envelope_m=0.01, footprints=FP, max_speed_mps=0.15) is None
-    bad = play_for_vehicle(entry(evidence={**entry()["evidence"], "e_up_rad": 0.004, "e_down_rad": 0.040}), v)
-    assert _deviation(v, 0.040, 0.15) > 0.01
-    why = play_outline_refusal(bad, v.steering, STOP, envelope_m=0.01, footprints=FP, max_speed_mps=0.15)
-    assert why is not None and why.startswith("play_compensation_outline:")
-
-
 def test_a_reversal_mid_presteer_moves_the_target_with_the_restarted_run():
     """Codex PR-2a r1 P2: 0.100 -> 0.050 -> 0.056 -> 0.010 restarted the run; the target follows it so the motor
     still crosses one full play from the run's own start."""
@@ -201,12 +190,13 @@ def test_the_outline_check_counts_the_settle_band():
     alone = (s * s / 2 + r * s) * v.steering.max_curvature_change(e)
     banded = (s * s / 2 + r * s) * v.steering.max_curvature_change(e + SETTLE_BAND_RAD)
     env = (alone + banded) / 2
-    assert play_outline_refusal(comp, v.steering, STOP, envelope_m=env, footprints=fp, max_speed_mps=0.15) is not None
+    assert play_outline_deviation_m(comp, v.steering, STOP, footprints=fp, max_speed_mps=0.15) > env
 
 
-def test_an_unmeasured_entry_widens_the_permits_outline_by_its_error_a_measured_one_is_refused():
-    """Codex 2026-12-17 P1: the permit walks one arc with 10 mm around it; what a guess may turn the wheels wrong by is
-    added to it, so the forks stay inside what was checked."""
+def test_an_entry_widens_the_permits_outline_by_its_error_measured_or_not():
+    """Codex 2026-12-17 P1: the permit walks one arc with 10 mm around it; what the entry may turn the wheels wrong by is
+    added to it, so the forks stay inside what was checked. (A measured one was refused past the 10 mm until 2026-12-25:
+    measuring the play stopped the run that guessing it did not.)"""
     from forklift_core.live.real_run import play_outline_envelope
 
     kw = dict(envelope_m=0.01, footprints=FP, max_speed_mps=0.15)
@@ -215,13 +205,12 @@ def test_an_unmeasured_entry_widens_the_permits_outline_by_its_error_a_measured_
     guess = play_for_vehicle(entry(half_up_rad=0.045, half_down_rad=0.045, full_play_upper_rad=0.117,
                                    evidence={**big, "cross_check": None},
                                    provenance={"source": "x", "measured": False, "until": "y"}), v)
-    why, envelope = play_outline_envelope(guess, v.steering, STOP, **kw)
-    assert why is None and envelope == pytest.approx(_deviation(v, 0.045 + 0.005, 0.15)) and envelope > 0.02
-    assert play_outline_envelope(guess, v.steering, STOP, **{**kw, "envelope_m": 0.2}) == (None, 0.2)  # never narrower
-    why, envelope = play_outline_envelope(play_for_vehicle(entry(evidence=big), v), v.steering, STOP, **kw)
-    assert why.startswith("play_compensation_outline:") and envelope == 0.01
+    for comp in (guess, play_for_vehicle(entry(evidence=big), v)):
+        envelope = play_outline_envelope(comp, v.steering, STOP, **kw)
+        assert envelope == pytest.approx(_deviation(v, 0.045 + 0.005, 0.15)) and envelope > 0.02
+        assert play_outline_envelope(comp, v.steering, STOP, **{**kw, "envelope_m": 0.2}) == 0.2  # never narrower
     small = {**entry()["evidence"], "e_up_rad": 0.005, "e_down_rad": 0.004}
-    assert play_outline_envelope(play_for_vehicle(entry(evidence=small), v), v.steering, STOP, **kw) == (None, 0.01)
+    assert play_outline_envelope(play_for_vehicle(entry(evidence=small), v), v.steering, STOP, **kw) == 0.01
 
 
 DATA = {"lift_target_m": 0.1, "lift_rate_mps": 0.05, "drive_acceleration_mps2": 0.1, "withdraw_speed_mps": 0.05}

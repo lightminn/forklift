@@ -82,13 +82,14 @@ class Stop(Exception):
         self.code, self.reason, self.state, self.fix = code, reason, state, fix
 
 
-def _warnings_of(row: dict, prep) -> list:
+def _warnings_of(row: dict, prep, lidar: str | None = None) -> list:
     """The registration's warnings: the row's (survey, registry), then the prepared run's C6 ones (plan 2.5). A
     settings file changed between the candidate check and ``prepare_run`` (C6's ``config_changed``) is no warning
-    here: ``settings_changed_while_registering`` (Codex plan round 3 P2-6)."""
+    here: ``settings_changed_while_registering`` (Codex plan round 3 P2-6) -- but for the lidar file checked here whose
+    change draws no part of the map (``lidar``, ``_lidar_now``), which stays one."""
     got = rs.merge_warnings([], [w for w in row.get("warnings") or [] if isinstance(w, dict)])
     c6 = list(getattr(getattr(prep, "site", None), "warnings", None) or [])
-    if any(w.get("what") == "config_changed" for w in c6):
+    if any(w.get("what") == "config_changed" and (w.get("which"), w.get("now")) != ("lidar", lidar) for w in c6):
         raise Stop(6, "settings_changed_while_registering", fix="reregister")
     got = rs.merge_warnings(got, c6)
     if getattr(prep, "check_plan_ok", True) is False:
@@ -304,17 +305,29 @@ def _settings_held(a):
         yield
 
 
-def _settings_moved(a, body: dict, s10a: Path) -> bool:
+def _lidar_now(a, body: dict, survey: Path) -> str | None:
+    """The lidar file's hash as C6 names it (its first 12), where it is the report's but for what draws no part of the map;
+    else None."""
+    try:
+        now = Path(a.lidar).read_bytes()
+        if reg.survey_lidar_sha256(body, survey, now) != body["config_sha256"]["lidar"]:
+            return None
+    except (OSError, KeyError, TypeError):
+        return None
+    return hashlib.sha256(now).hexdigest()[:12]
+
+
+def _settings_moved(a, body: dict, s10a: Path, survey: Path | None = None) -> bool:
     """The lidar settings, the chassis URDF or the vehicle calibration now are not the report's: read again in the lock
     just before the commit, after the candidate check and ``prepare_run`` (Codex code round 1 P1-4). A file that cannot
     be read counts as moved."""
     try:
         start = reg._s10a_start(s10a, a.vehicle)
-        now = (reg.sha256(a.lidar), start["chassis_sha256"], start["calibration_id"])
+        now = (start["chassis_sha256"], start["calibration_id"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):  # round 2 P2: a broken file
         return True
     cfg = body.get("config_sha256") if isinstance(body.get("config_sha256"), dict) else {}
-    return now != (cfg.get("lidar"), cfg.get("chassis"), body.get("vehicle_calibration_id"))
+    return now != (cfg.get("chassis"), body.get("vehicle_calibration_id")) or _lidar_now(a, body, survey or Path()) is None
 
 
 def _commit(res: dict, *, root: Path, registry: Path, jpath: Path, jr: dict, row: dict, cand: bytes) -> int:
@@ -524,7 +537,7 @@ def register(a, res: dict) -> int:
         except AssemblyRefused as err:
             outcome = ";".join(err.reasons)
         if prep is not None:  # this check's warnings, the journal's own left as written (plan 2.5)
-            res["warnings"] = _warnings_of(row, prep)
+            res["warnings"] = _warnings_of(row, prep, _lidar_now(a, body, survey))
         with reg.locked(registry):
             recover(root, registry, res)
             if _still_active(root, registry, jpath, jr, prep):
@@ -532,7 +545,7 @@ def register(a, res: dict) -> int:
                            state="committed")
                 if outcome is not None:
                     raise Stop(6, f"prepare_run:{outcome}", state="committed")
-                if _settings_moved(a, body, s10a_path):  # round 2 P2: changed after this check's prepare_run
+                if _settings_moved(a, body, s10a_path, survey):  # round 2 P2: changed after this check's prepare_run
                     raise Stop(6, "settings_changed_while_registering", state="committed", fix="reregister")
                 return 0
         # replaced meanwhile: a new registration
@@ -584,7 +597,7 @@ def register(a, res: dict) -> int:
             with contextlib.suppress(OSError):
                 _unlink(copy)
         try:
-            jr["warnings"] = res["warnings"] = _warnings_of(row, prep)  # the committed row's and run's (plan 2.5)
+            jr["warnings"] = res["warnings"] = _warnings_of(row, prep, _lidar_now(a, body, survey))  # plan 2.5
         except Stop as err:
             _refuse(jpath, jr, err.code, err.reason, fix=err.fix)
         _sync_inputs(bundle, report, survey, record_path, root)
@@ -603,7 +616,7 @@ def register(a, res: dict) -> int:
                     held.close()
                     _refuse(jpath, jr, 3, f"settings_lock:{err}")
                 with held:  # the settings checked are the settings committed with
-                    if _settings_moved(a, body, s10a_path):
+                    if _settings_moved(a, body, s10a_path, survey):
                         _refuse(jpath, jr, 6, "settings_changed_while_registering", fix="reregister")
                     return _commit(res, root=root, registry=registry, jpath=jpath, jr=jr, row=row, cand=cand)
     _refuse(jpath, jr, 6, "registry_contended")
