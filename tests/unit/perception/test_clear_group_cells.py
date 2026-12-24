@@ -42,7 +42,12 @@ def _run(grid, group, cells):
     state[::7, ::5] = og.OCCUPIED
     stamp = np.full(grid.config.shape, np.nan)
     if cells:
-        grid._clear_group_cells(group, state, stamp)
+        kept = og.CLEAR_KERNEL
+        og.CLEAR_KERNEL = True
+        try:
+            grid._clear_group(group, state, stamp)
+        finally:
+            og.CLEAR_KERNEL = kept
     else:
         _original(grid, group, state, stamp)
     return state, stamp

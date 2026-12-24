@@ -197,7 +197,7 @@ async def run(c, st, a):
         await r.roll(0.0, cmd, way, metres=far + COAST)
     finally:
         gone = sum(c.travel()) / 2.0
-        c.put("leg", leg=a.kind, asked_m=far, gone_m=gone, amps_top=r.amps.top, amps_rows=r.amps.rows, q_rad=c.q())
+        c.put("leg", leg=a.kind, asked_m=far, gone_m=gone, amps_top=r.amps.top, amps_rows=r.amps.rows, q_rad=c.angle())
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": a.kind, "gone_m": gone}))
         say(f"간 거리 {gone * 100:+.1f} cm (목표 {far * 100:.1f}) · 전류 최대 "
             f"{f'{r.amps.top:.1f} A' if r.amps.rows else '기록 못 읽음'}", big=True)

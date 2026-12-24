@@ -126,6 +126,25 @@ def test_which_phases_the_permission_acts_on(phase, remaining, extra, acting):
     assert out.requested_speed == (0.4 if not acting else 0.4)  # 0.5 allowed: no cap either way
 
 
+def test_a_covered_lidar_does_not_end_the_insert():
+    """Codex 2026-12-24 P1-2: the pocket stop's 5 s leave out the stand before a covered LiDAR; its own reasons keep them."""
+    check = SimpleNamespace(limit=lambda *a: (0.4, "ok"), summary=lambda: {})
+    core, obstacle, pocket, calls = make("insert", pocket_check=True, check=check, limit=(0.0, "unknown"))
+    core.real_transport_core = lambda: True
+    core.hooks.warn = lambda *a, **k: calls.append(("warn", a, k))
+    core.trackers["insert"].here_to_goal_m = lambda: 0.2
+    shut = [(8, 9)]
+    obstacle["layer"].shut_hold = lambda way: shut[0]
+    for k in range(400):
+        out = core.permission(10.0 + 0.05 * k, REAR, 0.0, 0.1, True, None)
+    assert (out.allowed, out.why) == (0.0, "unknown") and "zero_since" in pocket
+    shut[0] = ()
+    with pytest.raises(RuntimeError, match="pocket_stop in insert: unknown"):
+        for k in range(400, 502):
+            core.permission(10.0 + 0.05 * k, REAR, 0.0, 0.1, True, None)
+    assert k > 495
+
+
 def test_the_pocket_check_answers_inside_the_pallet_region():
     core, _, pocket, _ = make("insert", pocket_check=True, check=None)
     out = core.permission(10.0, REAR, 0.0, 0.1, True, None)

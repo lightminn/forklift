@@ -9,7 +9,7 @@ import { safeCall } from "./gridimage.js";
 import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
-import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
+import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
 import { ahead, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
@@ -57,7 +57,7 @@ function tabClientId() { // one id a tab, the same as /old's: the truck knows th
 const clientId = tabClientId();
 
 const S = { screen: "home", care: false, up: false, ever: false, lastTickAt: null, downAt: null, doingBefore: false, low: false,
-  chassis: null, scan: null, seen: createScanMap(), seenOf: null, seenAt: 0, wait: null, camera: { bitmap: null, lastAt: null }, cameraOff: false, viewGen: null, view: createMapView(),
+  chassis: null, scan: null, seen: createScanMap(), seenOf: null, seenAt: 0, wait: null, camera: { bitmap: null, lastAt: null }, cameraOff: false, onMap: [], viewGen: null, view: createMapView(),
   leftAt: null, said: [] };
 
 // what the truck said, in its own words: only [정비] shows it
@@ -268,11 +268,41 @@ async function showCamera(head, body) {
     bitmap.close?.();
     return;
   }
+  putPicture(bitmap, { frame: head.frame_id, lastAt: cameraTakenAt(now(), head.age_s), aged: Number.isFinite(head.age_s) });
+}
+function putPicture(bitmap, of) {
   S.camera.bitmap?.close?.();
-  S.camera = { bitmap, frame: head.frame_id, lastAt: cameraTakenAt(now(), head.age_s), aged: Number.isFinite(head.age_s) };
+  S.camera = { bitmap, ...of };
   const cv = $("camview");
   if (cv.width !== bitmap.width || cv.height !== bitmap.height) [cv.width, cv.height] = [bitmap.width, bitmap.height];
   cv.getContext("2d").drawImage(bitmap, 0, 0);
+}
+// in a round the camera is the round's own: the hub hands on the picture it draws anyway, asked for only while it is looked at
+const eye = { asking: false, next: 0 };
+async function askRoundPicture() {
+  if (eye.asking || now() < eye.next || document.hidden || Number.isFinite(S.camera.frame)) return;
+  Object.assign(eye, { asking: true, next: now() + 1000 });
+  const at = now();
+  try {
+    const r = await fetch("/hub/round.jpg", { signal: AbortSignal.timeout(3000) });
+    if (r.status === 200) {
+      putPicture(await createImageBitmap(await r.blob()), { frame: null, lastAt: at - 1000 * (Number(r.headers.get("Picture-Age")) || 0), aged: true });
+      eye.next = at + 400;
+    } else if (S.camera.frame === null) dropCamera(); // none is drawn now
+  } catch { /* the next one */ } finally {
+    eye.asking = false;
+  }
+}
+// the picture lies over a corner of the map: the right one, or the left while the truck or a mark is under it
+function cornerOfPicture() {
+  const cam = $("cam");
+  const [w, h] = [cam.offsetWidth + 24, cam.offsetHeight + 24];
+  const under = (left) => S.onMap.reduce((n, [x, y, weight]) => {
+    const [a, b] = worldToScreen(S.view, map.clientWidth, map.clientHeight, x, y);
+    return n + (a >= 0 && a <= map.clientWidth && b >= 0 && b < h && (left ? a < w : a > map.clientWidth - w) ? weight : 0);
+  }, 0);
+  const left = cam.hasAttribute("data-left");
+  if (under(left) > under(!left)) cam.toggleAttribute("data-left");
 }
 // the growing map: begun again where the vehicle begins its placing again
 function laySeen(head, ranges, drift) {
@@ -682,6 +712,7 @@ function drawMap() {
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   const move = S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : null;
   if (st.goto) ofTheMap(site, st.goto.map_id);
+  S.onMap = [[pose && [pose.x_m, pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], [move?.home, 1]].filter(([at]) => at).map(([at, weight]) => [at[0], at[1], weight]); // the truck before the marks
   drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: site && st.goto ? flat() : null, held: ptr.size > 0 }, tok, S.view);
 }
 
@@ -749,7 +780,9 @@ function draw() {
   const used = st?.goto && dm ? hub.status.survey.maps?.find((m) => m.folder === dm.folder && m.build === dm.build) : null;
   $("mapname").textContent = used ? `지도: ${titleOf(used)}` : "";
   if (S.camera.bitmap && cameraExpired(S.camera, now())) dropCamera();
+  if (S.screen === "move" && !S.care && v.running && r?.state === "running") askRoundPicture();
   $("cam").hidden = !(S.camera.bitmap && (v.driving || v.running) && !S.care);
+  if (!$("cam").hidden && S.view.fitted) cornerOfPicture();
   $("care").hidden = !S.care;
   if (S.care) drawCare(st);
   // the parts of a card that change by themselves
