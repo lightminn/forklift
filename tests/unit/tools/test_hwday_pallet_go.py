@@ -1185,6 +1185,27 @@ def test_a_truck_that_backed_out_of_the_pallet_after_the_board_began_again_does_
         asyncio.run(pg.run(go.c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), go.a))
 
 
+@pytest.mark.parametrize("why", [pg.s.Passing("무장이 풀림: mcu_link"), pg.End("결함: OVERCURRENT_L"), asyncio.CancelledError()])
+def test_the_steering_gone_as_an_align_ends_hides_neither_why_nor_where(go, monkeypatch, why):
+    """A link gap ended a round with a TypeError in place of the stop that is begun again from (mock, 2026-12-24)."""
+    async def run():
+        go.pose, go.last = (-2.0, 0.0, 0.0), [0, 0]
+        go.counts[:] = [2000, 2000]  # 0.1 m on
+        raise why
+
+    def none():
+        raise AssertionError("asked for the angle")
+
+    monkeypatch.setattr(pg, "Go", lambda *_: go)
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
+    go.run, go.c.q = run, none
+    go.a.kind, go.a.go_on, go.a.pallet, go.a.lift_cm = "align", False, None, 10.0
+    with pytest.raises(type(why)) as e:
+        asyncio.run(pg.run(go.c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), go.a))
+    assert e.value is why or isinstance(why, asyncio.CancelledError)
+    assert json.loads((go.a.looks / "where.json").read_text())["pose"] == pytest.approx([-1.9, 0.0, 0.0])
+
+
 @pytest.mark.parametrize("end, read, tip, code", [("rounds", True, 0.3, 3), ("not_read", True, 0.3, 3), ("not_read", False, 0.3, 1), ("no_path:x", True, 0.3, 3),
                                                   ("person", True, -0.1, 1), ("rounds", True, -0.1, 1)])
 def test_only_what_the_align_ran_out_of_with_the_forks_out_is_begun_again(go, monkeypatch, end, read, tip, code):

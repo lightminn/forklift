@@ -760,6 +760,21 @@ def test_the_boards_own_stop_is_judged_by_the_state_that_names_it(then, ends, co
     assert getattr(e.value, "code", 1) == 1
 
 
+@pytest.mark.parametrize(("over", "ends"), [
+    ({"armed": False, "control_gen": 8, "stop_latch": "mcu_link"}, s.Passing), ({}, s.Passing),
+    ({"why": {"faults": ["OVERCURRENT_L"]}}, s.End)])
+def test_an_angle_gone_since_the_last_look_ends_it_as_what_took_it_away(over, ends):
+    """A link gap between a tick's check and the next step's reading ended a round with a TypeError (mock, 2026-12-24)."""
+    c = armed()
+    c.check()
+    c.state = {**c.state, "steering_rad": None, **over}
+    with pytest.raises(ends) as e:
+        c.q()
+    assert getattr(e.value, "code", 1) == (4 if ends is s.Passing else 1)
+    c.watching = False  # not driving: none is an answer
+    assert c.q() is None
+
+
 def test_no_state_for_long_or_no_console_may_be_begun_again():
     c = armed()
     c.check()

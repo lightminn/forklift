@@ -189,9 +189,17 @@ class Client:
         if self.steer and ((s.get("parts") or {}).get("steering", "ok") != "ok" or not s.get("steering_rad")):
             raise Passing("조향 각도를 읽지 못함")
 
-    def q(self):
+    def angle(self):
+        """The measured steering (rad), or None where the board tells none."""
         v = (self.state or {}).get("steering_rad")
         return None if not v or v[0] is None else float(v[0])
+
+    def q(self):
+        """``angle``, which a run goes on: gone since the last ``check``, what took it away ends the run."""
+        q = self.angle()
+        if q is None and self.watching and self.steer:
+            self.check()
+        return q
 
     async def teleop(self, curvature_ratio, *, live, lift=0):
         self.seq += 1
