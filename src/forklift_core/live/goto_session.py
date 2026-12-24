@@ -121,6 +121,7 @@ class Goal:
     avoid: list = field(default_factory=list)  # boxes every plan of this goal goes round (a pallet the LiDAR passes over)
     outline: list | None = None  # the truck's outline with what it carries (the planner's and the permit's); None: empty
     back_m: float = 0.0  # way straight back the goal's spot keeps free
+    line_m: float = 0.0  # so far back on the goal's own line before any spot beside it (straight on from there afterwards)
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
@@ -248,7 +249,9 @@ class GotoSession:
             return None, {"goto": self.view()}
         avoid = _boxes(msg.get("avoid"))
         outline, back = msg.get("outline"), msg.get("back_m", 0.0)
-        if avoid is None or (outline is not None and _outline(outline) is None) or not (_finite(back) and 0.0 <= back <= BACK_MAX_M):
+        line = msg.get("line_m", 0.0)
+        if avoid is None or (outline is not None and _outline(outline) is None) or not all(
+                _finite(v) and 0.0 <= v <= BACK_MAX_M for v in (back, line)):
             return "invalid", {}
         if gid in self.used_ids:
             return "goal_id_used", {}
@@ -258,11 +261,12 @@ class GotoSession:
             return "place_pending", {}
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
-                         outline=None if outline is None else _outline(outline), back_m=float(back), stops_at_set=arbiter.stops, watch_mono=now_mono,
+                         outline=None if outline is None else _outline(outline), back_m=float(back), line_m=float(line),
+                         stops_at_set=arbiter.stops, watch_mono=now_mono,
                          watch_conn=conn)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
-                            "outline": self.goal.outline, "back_m": self.goal.back_m})
+                            "outline": self.goal.outline, "back_m": self.goal.back_m, "line_m": self.goal.line_m})
         return None, {"goto": self.view()}
 
     def _place(self, msg, now_mono, arbiter):
@@ -449,7 +453,7 @@ class GotoSession:
                 "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
-                                                 "outline": g.outline, "back_m": g.back_m,
+                                                 "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m,
                                                  "confirmed": g.confirmed, "handed": g.handed, "setter": g.setter,
                                                  "watcher": g.watcher or g.setter,
                                                  "waiting": None if g.lost_why is None
