@@ -1694,6 +1694,9 @@ class TeleopBridge:
         this cycle's permitted speed, were nothing to hold it any more, and the duty cap. The speed is what the send gate
         and the residual check hold against a permit that falls afterwards."""
         speed = float(drive.speed_mps)
+        if self.assist is not None and self.strict and not speed and self._asked_mps:
+            self.assist.pause(now_ns)  # asked and not let: a late scan's moment, or longer (it tells)
+            return drive, speed
         if self.assist is None or not self.strict or not speed or self._asked_mps * speed <= 0.0:
             if self.assist is not None:
                 self.assist.reset()  # by hand, standing, or on the way to a stop or the other way

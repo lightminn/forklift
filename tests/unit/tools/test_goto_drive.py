@@ -790,6 +790,47 @@ def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_en
     assert asyncio.run(d.look_again("goal", everywhere=True)) == "accepted" and asked == [True, True]
 
 
+@pytest.mark.parametrize("missed", (1, gd.LOOK_TRIES, 40))
+@pytest.mark.parametrize("stop", (False, True))
+def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed, stop):
+    """2026-12-24: the scans away for two minutes, and the goal ended "lost" though nothing spoke against the place."""
+    import asyncio
+    from types import SimpleNamespace
+
+    told, n = [], [0]
+
+    async def look(where, whole=True, everywhere=False):
+        n[0] += 1
+        st = "no_scans" if n[0] <= missed else "refused" if n[0] == missed + 1 else "accepted"
+        d.blind = st == "no_scans"
+        d.report["goto"]["looks"].append({"status": st})
+        return st
+
+    async def status(gid, phase, **f):
+        told.append((gid, phase, f["warning"]))
+
+    d = SimpleNamespace(refused_row=1, look=look, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None), state=lambda: {},
+                        in_control=lambda s: not (stop and n[0] >= missed), belief=SimpleNamespace(pose=lambda s: (1.0, 2.0, 0.0)),
+                        status=status, report={"goto": {"looks": [], "warnings": []}})
+    st = asyncio.run(gd.GotoClient.look_again(d, "goal", gid="g1"))
+    looks = [r["status"] for r in d.report["goto"]["looks"]]
+    if stop:
+        assert st == "no_scans" and n[0] == missed
+    else:
+        assert st == "accepted" and d.refused_row == 1 and looks == ["no_scans", "refused", "accepted"]
+        assert told == [("g1", "looking", "no_scans")] * missed
+        assert [w["warning"] for w in d.report["goto"]["warnings"]] == ["no_scans"]
+
+
+def test_a_leg_that_stood_for_want_of_scans_is_told_from_one_held():
+    from forklift_core.live.real_teleop import UNJUDGEABLE
+
+    ev = lambda why: [{"event": "stalled", "permit": {"reason": why}}, {"event": "settled"}]  # noqa: E731
+    assert all(gd.unseen_now(ev(w)) for w in ("scan_stale", "evidence_stale", "unjudgeable:scan_stale", "layer_pending"))
+    assert not any(gd.unseen_now(e) for e in (ev("path_blocked"), ev("ok"), ev(None), [], None, [{"event": "stalled"}]))
+    assert set(gd.NO_SIGHT) - {"evidence_stale", "layer_pending"} <= set(UNJUDGEABLE)
+
+
 def _repeats(room):
     """(the map, the look's points, the truth's x): #1094's two repeated rooms, for ``_bays_client``."""
     from test_standing_match import _square_wave
@@ -1453,7 +1494,7 @@ def test_a_place_gone_too_far_from_the_encoders_stands_for_a_look_and_is_kept_ti
     c, at, told = _live_client(monkeypatch, [aside, lambda corr, d: {"look": "far_from_look"}], 9.0)
     seen, look = [], c.look_again
 
-    async def looked(where, whole=True, everywhere=False):
+    async def looked(where, whole=True, everywhere=False, gid=None):
         seen.append((c.belief.corr, c.doubt))
         c.doubt = None
         return await look(where)
@@ -1870,3 +1911,30 @@ def test_a_truck_another_program_moves_is_followed_and_looked_for_where_it_stand
     assert len(seen) >= looks and (looks or not seen) and all(q == ("moved", True, True) for q in seen)
     assert misses or len(seen) == looks
     assert {e for e, _h in hand} == {gd.HAND_MOVING_S, gd.HAND_STANDING_S} and {h for _e, h in hand} == {"pallet_go"}
+
+
+@pytest.mark.parametrize("wheel_s,least,most", [(0.0, 314.0, 316.0), (10.0, 314.0, 316.0), (400.0, 59.0, 61.0)],
+                         ids=["the link lost", "a wheel back after 10 s", "a wheel gone for good"])
+def test_the_wait_for_a_stand_is_short_where_a_wheel_is_what_is_missing(monkeypatch, wheel_s, least, most):
+    """Disarmed, no speed: the link may come back for 300 s; a board that is heard and does not read a wheel has 45."""
+    now = [100.0]
+    monkeypatch.setattr(gd.time, "monotonic", lambda: now[0])
+    by, n = gd.StandBy(15.0), 0
+    while by.left({"mode": "TELEOP", "armed": False, "parts": {"mt": {"wheels": [
+            {"state": "ok"}, {"state": "missing" if n * 0.05 < wheel_s else "ok"}]}}}):
+        now[0], n = now[0] + 0.05, n + 1
+    assert least < now[0] - 100.0 < most
+
+
+def test_a_goal_that_waited_for_a_stand_in_vain_does_not_wait_again_before_it_says_so(monkeypatch):
+    """315 s twice before the page heard of it (UBAI 1173400, 2026-12-24)."""
+    c, at = _drive_client(monkeypatch, [0.5])
+    waits = []
+
+    async def hold(limit_s):
+        waits.append(limit_s)
+        return False
+
+    c.hold_standing = hold
+    rec = _go(c, 1.0)
+    assert (rec["end"], rec["reason"]) == ("failed", "not_standing") and len(waits) == 1

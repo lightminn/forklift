@@ -272,6 +272,7 @@ static void wheels_together_under_dry_friction(void)
         plant_step(&p, &out, 1e-3);
     }
     CHECK(p.wheel_rad_s[0] == 0.0 && p.wheel_rad_s[1] == 0.0 && p.wheel_counts[0] == 0.0);
+    CHECK(fabs(p.wheel_amps[0] - 0.07 * PLANT_WHEEL_A_PER_DUTY) < 1e-3 && p.wheel_amps[1] == p.wheel_amps[0]); /* held up */
     for (int way = 1; way >= -1; way -= 2) {
         for (int k = 0; k < 2000; k++) { /* on, then let go: they stand in the same tick */
             out.duty[0] = k < 1000 ? 0.10f * (float)way : 0.0f;
@@ -279,6 +280,7 @@ static void wheels_together_under_dry_friction(void)
             plant_step(&p, &out, 1e-3);
             CHECK(p.wheel_rad_s[0] == p.wheel_rad_s[1]);
             CHECK(k != 999 || p.wheel_rad_s[0] * way > 0.5);
+            CHECK(k != 999 || fabs(p.wheel_amps[0] - 0.03 * PLANT_WHEEL_A_PER_DUTY) < 1e-3); /* the friction's, turning */
         }
         CHECK(p.wheel_rad_s[0] == 0.0);
         CHECK(fabs(p.wheel_counts[0] / p.counts_per_rev[0] - p.wheel_counts[1] / p.counts_per_rev[1]) < 1e-9);

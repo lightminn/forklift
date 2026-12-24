@@ -203,6 +203,7 @@ export const endText = (ended) => (!ended?.reason ? null
 const LOST_ENDS = ["lost", "no_belief", "not_standing", "state_stale", "encoders_restarted"];
 export const WARNING_TEXT = {
   steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
+  no_scans: "라이다 값이 들어오지 않아 서서 기다립니다 · 다시 들어오면 이어 갑니다",
   steer_estimate: "조향이 측정한 범위를 넘었습니다 · 여기서는 추정한 값으로 달립니다",
   // the client could not get closer, the truck already within 15 cm / 8° of the spot by its own pose
   short: "더 다가가지 못하고 15 cm 안에서 멈췄습니다 · 남은 거리를 확인하세요",

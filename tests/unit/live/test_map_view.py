@@ -183,7 +183,6 @@ def on_the_trucks_files():
     grid, perm = rl.real_layer_configs(files, error_table=table, budget_s=REAL_B, scan_period_s=0.1, state_delay_s=0.045,
                                        v_scan_mps=0.225, kappa_max_inv_m=0.3616,
                                        hall=SimpleNamespace(x_min_m=-3.0, x_max_m=5.0, y_min_m=-3.5, y_max_m=3.5))
-    grid = replace(grid, rho_bands_m=rl.LINKED_RHO_BANDS_M)
     empty, body, load = Footprint(1.29, 0.17, 0.36), Footprint(0.94, 0.17, 0.36), Footprint(1.56, 0.17, 0.40)
     lay = RealLayer(grid, perm, sensors={"lidar": (cfg.no_return.mount_xy_yaw, True, {"measured": False})},
                     unloaded=empty, loaded=load, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=REAL_B,
@@ -271,6 +270,27 @@ def test_an_older_map_costs_its_age_in_distance_not_a_stand():
     assert lay.permission.config.stopping is stop
     assert asked(lay, newest + 0.61, pose) == (0.0, "scan_stale")
     assert lay.watchdog(newest + 0.61) == "layer_overdue"
+
+
+def test_the_stop_keeps_the_age_the_maps_have_lately_reached():
+    """Codex 2026-12-24 P1: what comes in after the map in use is in no longer stop asked in that map. The next map is as
+    late as the last ones were, so the stop holds the largest age of the last 2 s, on a young map too."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    newest = lay.installed_newest_s()
+    old = asked(lay, newest + 0.50, pose, cap=5.0)[0]
+    s = replace(scan(1.4, 60.0), no_return_limit_m=2.0)
+    lay.add_scan(s, s.last_s + 0.01)
+    go(lay, newest + 0.51)
+    lay.worker.step()
+    lay.install_ready(newest + 0.52)
+    fresh = lay.installed_newest_s()
+    assert fresh > newest and fresh + 0.33 < newest + 0.55  # a young map now
+    assert asked(lay, newest + 0.52, pose, cap=5.0)[0] == pytest.approx(old, abs=0.02)
+    lay.AGE_HELD_S = 0.0
+    assert asked(lay, newest + 0.52, pose, cap=5.0)[0] > old + 0.05
 
 
 def test_a_map_past_its_deadline_is_driven_on_from():

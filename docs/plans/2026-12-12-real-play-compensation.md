@@ -236,7 +236,7 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   until the contact side is known; one `play_presteer` warning per start; never on a hold or outside path following;
   then, standing, the wheel is brought inside the AUTO angles -- the target 20 mrad inside them -- before any drive,
   and while driving a wheel past them by more than a 5 mrad band settles in again; Codex PR-2a r1-r3);
-  the run's assembly refuses an entry whose `e` breaks the outline margin (`play_outline_refusal`: the steering map's
+  the run's assembly widens the permit's outline by an entry whose `e` breaks the margin (`play_outline_envelope`; a measured one was refused until 2026-12-25: the steering map's
   steepest change over e, the permit's stop distance at the S10 speed cap, the largest outline radius of the unloaded
   and loaded footprints, against the permit's envelope; each side's e plus the 5 mrad band the wheel may pass the cap by after settling in, so e about 0.010 rad passes at today's values) and records the
   entry; `tools/play_compensation_entry.py` turns rows 4 / 4a into the entry (only clean conditions whose learned halves
