@@ -199,7 +199,7 @@ class Eye(Camera):
                 g.update({"face": face} if how == "near" else {"rough": {"face": face}})
             if self.forks is not None:
                 high, on_m = self.forks(), me.get("on_m") or 0.0
-                g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high})
+                g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high if high < 0.12 else None})
             (self.looks / "latest.json").write_text(json.dumps(g))
         (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]}))
 

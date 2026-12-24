@@ -1274,7 +1274,7 @@ async def raise_to(c, st, a, go):
         whole = t.raise_s(rise, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
         return press_all(c, st, a, "up", whole)
 
-    over, blind, down = None, 0, 0
+    over, blind, down, trims = None, 0, 0, 0
     for _ in range(TRIMS + 6):
         g = await seen(go.on_m)
         over = g.get("over_m")
@@ -1298,6 +1298,11 @@ async def raise_to(c, st, a, go):
             continue
         low = (await seen(0.0)).get("lens_m")
         if begun:  # raised by time already: nothing more is pressed on a look that saw nothing
+            off = 0.0 if low is None else low - pl.LENS_DOWN_M - go.on_m
+            if off > OVER_M + 2 * OVER_OFF_M and trims < TRIMS:  # over what the reader looks for the platform in; the room's floor tells how far
+                blind, trims = 0, trims + 1
+                await trim(c, a, off)
+                continue
             blind, down = blind + 1, down + (low is not None and low - pl.LENS_DOWN_M <= pl.FORKS_UP_M)
             if blind <= 3:
                 continue
