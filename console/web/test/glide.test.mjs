@@ -62,6 +62,18 @@ test("the placing is told from the wheels' pose the client had, whichever of lat
   at.wheels([0, 0, 0], "b");
   assert.equal(at.word(over(next, wheel(18))), null); // the wheels began anew: the old word places nothing
   assert.equal(at.word(null), null);
+  const two = createPlacing(); // a goal ends: for a state or two the page is given the place told before it
+  two.wheels([0, 0, 0], "a");
+  two.word([0, 0, 0], [[0, 0, 0], undefined]);
+  two.wheels([3, 0, 0], "a");
+  assert.ok(far(over(two.word([3, 0, 0], [[0, 0, 0], [3, 0, 0]]), [3, 0, 0]), [3, 0]) < 1e-9);
+  two.wheels([3, 0, 0], "a");
+  assert.ok(far(over(two.word([0, 0, 0], [[0, 0, 0], null]), [3, 0, 0]), [3, 0]) < 1e-9);
+  const late = createPlacing(); // two under way, then one, just as it stops and is put right
+  for (let n = 0; n < 20; n += 1) { late.wheels([0.1 * n, 0, 0], "a"); if (n > 1) late.word([0.1 * (n - 2), 0, 0]); }
+  let to = null;
+  for (let n = 0; n < 17; n += 1) { late.wheels([1.9, 0, 0], "a"); to = late.word([1.95, 0, 0]); }
+  assert.ok(far(over(to, [1.9, 0, 0]), [1.95, 0]) < 1e-9);
 });
 
 test("the view goes over to a wider picture bit by bit, and seldom", () => {
@@ -77,7 +89,20 @@ test("the view goes over to a wider picture bit by bit, and seldom", () => {
   assert.equal(moves, 2);
   assert.ok(step < 0.03);
   assert.ok(v.scale * 12 < 800);
-  easeView(v, { x0: 0, y0: 0, w: 4, h: 3 }, 800, 500, 6000); // much smaller again
-  easeView(v, { x0: 0, y0: 0, w: 4, h: 3 }, 800, 500, 6300);
-  assert.ok(v.scale > 140);
+  easeView(v, { x0: 0, y0: 0, w: 40, h: 30 }, 800, 500, 6000);
+  easeView(v, { x0: 0, y0: 0, w: 4, h: 3 }, 800, 500, 7000); // much smaller again
+  easeView(v, { x0: 0, y0: 0, w: 4, h: 3 }, 800, 500, 7300);
+  assert.ok(v.scale > 60);
+});
+
+test("a truck alone, with nothing seen yet, stays on the screen", () => {
+  const v = createMapView();
+  let moves = 0;
+  for (let ms = 0; ms < 20000; ms += 16) {
+    const x = ms / 1000;
+    easeView(v, { x0: x - 1, y0: -1, w: 2, h: 2 }, 600, 600, ms);
+    if (v.ease?.at === ms) moves += 1;
+    assert.ok(Math.abs(x - v.cx) * v.scale < 300, `out at ${ms}`);
+  }
+  assert.ok(moves < 17, `${moves}`);
 });

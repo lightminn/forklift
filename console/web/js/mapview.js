@@ -62,7 +62,7 @@ export function syncView(v, b, w, h, margin = 0.04) {
 // one frame, and takes ROOM_M more than was asked on the side that grew, so that it seldom moves. ``v.room``: what it fits.
 const EASE_MS = 300;
 const ROOM_M = 2;
-const LOOSE = 1.6; // fitted to so much more than there is: fitted again
+const LOOSE = 1.6; // fitted to so much more than there is, with its room: fitted again
 export function easeView(v, b, w, h, now, margin = 0.04) {
   const key = `${w}x${h}`;
   const fit = (r) => fitView({}, r.w, r.h, w, h, margin, r.x0, r.y0);
@@ -75,11 +75,12 @@ export function easeView(v, b, w, h, now, margin = 0.04) {
   const r = v.room;
   const [x1, y1, X1, Y1] = [r.x0 + r.w, r.y0 + r.h, b.x0 + b.w, b.y0 + b.h];
   const past = [b.x0 < r.x0, b.y0 < r.y0, X1 > x1, Y1 > y1];
-  if (past.some(Boolean) || fit(b).scale > LOOSE * fit(r).scale) {
-    const keep = past.some(Boolean);
-    const lo = [keep ? Math.min(r.x0, b.x0 - past[0] * ROOM_M) : b.x0, keep ? Math.min(r.y0, b.y0 - past[1] * ROOM_M) : b.y0];
-    const hi = [keep ? Math.max(x1, X1 + past[2] * ROOM_M) : X1, keep ? Math.max(y1, Y1 + past[3] * ROOM_M) : Y1];
-    v.room = { x0: lo[0], y0: lo[1], w: hi[0] - lo[0], h: hi[1] - lo[1] };
+  const wide = { x0: b.x0 - ROOM_M, y0: b.y0 - ROOM_M, w: b.w + 2 * ROOM_M, h: b.h + 2 * ROOM_M };
+  const loose = fit(wide).scale > LOOSE * fit(r).scale;
+  if (loose || past.some(Boolean)) {
+    const lo = [Math.min(r.x0, b.x0 - past[0] * ROOM_M), Math.min(r.y0, b.y0 - past[1] * ROOM_M)];
+    const hi = [Math.max(x1, X1 + past[2] * ROOM_M), Math.max(y1, Y1 + past[3] * ROOM_M)];
+    v.room = loose ? wide : { x0: lo[0], y0: lo[1], w: hi[0] - lo[0], h: hi[1] - lo[1] };
     v.ease = { at: now, from: [v.scale, v.cx, v.cy], to: fit(v.room) };
   }
   if (v.ease) {

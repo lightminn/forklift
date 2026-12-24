@@ -188,15 +188,15 @@ session.subscribe((msg) => {
 // the truck's newest place, for the picture: its own, or on a made map the wheels' with the drive client's placing
 function follow(st) {
   const p = st.goto ? st.odom_wheel : st.pose;
-  const stamp = st.goto ? p?.stamp_s : p?.odom?.stamp_s;
+  const stamp = (st.goto ? p?.stamp_s : p?.odom?.stamp_s) ?? now() / 1000 - (p?.age_s ?? 0); // a vehicle that tells no stamp: as it came
   if (![p?.x_m, p?.y_m, p?.yaw_rad, stamp].every(Number.isFinite)) return;
   const pose = [p.x_m, p.y_m, p.yaw_rad];
-  const odometry = st.goto ? `wheels ${p.restarts}` : `${p.frame} ${st.view?.gen} ${p.odom.restarts}`;
-  const sentS = (st.pose?.odom?.stamp_s ?? NaN) + (st.pose?.age_s ?? NaN); // the same clock
+  const odometry = st.goto ? `wheels ${p.restarts}` : `${p.frame} ${st.view?.gen} ${p.odom?.restarts}`;
+  const sentS = !st.goto && !p.odom ? now() / 1000 : (st.pose?.odom?.stamp_s ?? NaN) + (st.pose?.age_s ?? NaN); // the same clock
   glide.feed(pose, stamp, now(), { sentS: Number.isFinite(sentS) ? sentS : stamp, speed: st.rear_axle_speed_mps, odometry });
   if (!st.goto) return;
   placing.wheels(pose, odometry);
-  S.placing = placing.word(gotoPose(st.goto));
+  S.placing = placing.word(gotoPose(st.goto), [st.goto.localize?.pose, st.goto.status?.pose]);
   if (S.placing) glide.put(S.placing, now());
 }
 

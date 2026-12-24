@@ -73,28 +73,34 @@ export function createGlide() {
 // On a made map the drive client says where the truck is once a second, its placing on the wheels' pose of a moment before.
 // The placing is told from the wheels' poses of late: while it stands the same, one of them gives it exactly, and that says
 // how long the word is under way.
+const STOOD = 15; // states: longer than from one word of the client to the next
 export function createPlacing() {
   let past = []; // the wheels' poses, the newest last
   let run = null;
   let lag = 1; // so many poses ago
   let said = null;
+  let before = []; // the poses told with the last state: one of them again is old news
+  let stood = 0; // so many poses the same
   let placing = null;
   return {
     wheels(pose, odometry) {
       if (run !== odometry) [run, past, placing] = [odometry, [], null];
+      stood = past.length && gap(past.at(-1), pose) < 0.002 ? stood + 1 : 0;
       past = [...past, pose].slice(-6);
     },
-    // the client's word; the placing, null while there is none
-    word(pose) {
+    // the client's word, one of the poses ``told`` in this state; the placing, null while there is none
+    word(pose, told = [pose]) {
+      const old = before.some((p) => p && pose && gap(p, pose) === 0);
+      before = pose === null ? [] : told;
       if (pose === null) [said, placing] = [null, null];
-      else if (past.length && !(said && gap(said, pose) === 0 && placing)) {
-        if (said && gap(said, pose) === 0) return null; // the wheels began anew: an old word places nothing
+      else if (past.length && !old) {
         said = pose;
         const by = past.map((p) => over(pose, back(p))).reverse();
         const same = placing === null ? -1 : by.findIndex((f) => Math.hypot(f[0] - placing[0], f[1] - placing[1]) + Math.abs(wrap(f[2] - placing[2])) < 1e-3);
         if (same >= 0) lag = same;
         else placing = by[Math.min(lag, by.length - 1)];
       }
+      if (placing && stood >= STOOD) placing = over(said, back(past.at(-1))); // said since it stands: whatever was taken for it on the way
       return placing;
     },
   };
