@@ -573,7 +573,7 @@ def test_steering_that_stands_farther_short(run, tmp_path, friction):  # noqa: F
 # the front wheel off the table, deg to the left (pallet_align_sim.py's kinematics with this camera, 6 seeds each: -1 in
 # all; +1 in 5 with up to 3 ways in left, 1 out of rounds; -1.5 and +1.5 every way in left)
 WHEELS = {"1-right": (-1.0, "in"), "1-left": (1.0, "either")}
-BENT = {"1.5-left": 1.5, "1.5-right": -1.5}
+BENT = {"1.9-left": 1.9, "1.7-right": -1.7}  # backed out of; with 1.6 left and 1.5 right it goes straight in (2026-12-24)
 
 
 @pytest.mark.slow
@@ -654,7 +654,7 @@ def test_stop(run, tmp_path, when, why):  # noqa: F811
 @pytest.mark.slow
 def test_stop_while_it_backs_out(run, tmp_path):  # noqa: F811
     """Stopped there; it neither goes on out nor in again."""
-    a, cam, job = go(run, tmp_path, until="in", wheel_deg=1.5, then=lambda job: press_stop(job, lambda: backing_out(job)))
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=-1.7, then=lambda job: press_stop(job, lambda: backing_out(job)))
     judge(a, cam, job, "out", why=STOPPED)
     assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED" and job.doing("back")
     assert _moved_from(a["truth_path"], job.at)[0] < 0.15 and _moved_from(a["truth_path"], job.at + 0.8)[0] < 0.01
