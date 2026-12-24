@@ -90,7 +90,8 @@ test("it is kept in map metres and radians and comes back the same", () => {
   const p = { id: "a", x: 1.25, y: -2, deg: -28.6, deep: 1.8, wide: 0.6, high: 0.12 };
   assert.deepEqual(asDrawn(JSON.parse(JSON.stringify(toKeep(p)))), p);
   assert.match(platformView(p, { failed: true }).mid, /저장하지 못해/);
-  assert.match(platformView(p, { max: 0.16 }).mid, /아직은 피해 다니기만/);
+  assert.match(platformView(p, {}).mid, /아직은 피해 다니기만/); // a hub that picks nothing up from one
+  assert.match(platformView(p, { max: 0.16 }).mid, /이 위에 놓인 팔레트를 집을 수 있습니다/);
 });
 test("the hub is told of it as it reads it (tools/console_hub.py)", () => {
   const st = { epoch: 3 };

@@ -162,7 +162,7 @@ export function createPlatforms({ walls = () => [], newId }) {
 
 export const LOST = '<p class="warn">플랫폼을 저장하지 못해 되돌렸습니다. 연결을 보고 다시 하세요.</p>';
 const field = (what, label) => `<label>${label}<span><input type="number" inputmode="decimal" min="1" step="1" data-size="${what}" aria-label="${label} cm">cm</span></label>`;
-// max: the highest surface the forks serve (metres), null where it is not known
+// max: the highest surface a pallet is picked up from (metres), null where none is
 export function platformView(p, { max = null, count = 0, failed = false }) {
   const lost = failed ? LOST : "";
   if (!p) {
@@ -173,7 +173,8 @@ export function platformView(p, { max = null, count = 0, failed = false }) {
   const high = max !== null && p.high > max + 1e-9;
   return { title: "플랫폼", text: "차는 이 자리를 피해 다닙니다. 크기를 재서 적으면 더 정확합니다.",
     mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${
-      high ? `<p class="warn">높이 ${Math.floor(max * 100 + 1e-6)} cm 까지의 플랫폼에서만 팔레트를 집고 내릴 수 있습니다. 이 플랫폼은 피해 다니기만 합니다.</p>`
+      high ? `<p class="warn">높이 ${Math.floor(max * 100 + 1e-6)} cm 까지의 플랫폼에서만 팔레트를 집을 수 있습니다. 이 플랫폼은 피해 다니기만 합니다.</p>`
+        : max !== null ? '<p class="note">이 위에 놓인 팔레트를 집을 수 있습니다. 내려놓기는 아직 바닥에만 됩니다.</p>'
         : '<p class="note">아직은 피해 다니기만 합니다. 팔레트는 바닥에서만 집고 내립니다.</p>'}`,
     go: { label: "다 그렸습니다", act: "platdone" }, side: [["platdel", "이 플랫폼 지우기"]] };
 }
