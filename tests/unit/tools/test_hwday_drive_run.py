@@ -738,6 +738,28 @@ def test_what_a_person_has_to_clear_ends_it(over):
     assert getattr(e.value, "code", 1) == 1
 
 
+@pytest.mark.parametrize(("then", "ends", "code"), [
+    ({"why": {"faults": ["COMMAND_TIMEOUT"]}}, s.Passing, 4), ({"why": {"faults": ["OVERCURRENT_L"]}}, s.End, 1),
+    ({"mode": "STOPPED", "armed": False, "control_gen": 8}, s.End, 1), (None, s.Passing, 4)])
+def test_the_boards_own_stop_is_judged_by_the_state_that_names_it(then, ends, code):
+    """The event came before the state: a late command ended a round for a person to look at (mock, 2026-12-24)."""
+    c = armed()
+    c.events.append({"kind": "mcu_stopping", "reason": "mcu_stopping", "at": time.monotonic()})
+    c.check()  # nothing names it yet
+    if then is None:
+        c.events[0]["at"] -= s.EVENT_FIRST_S + 0.01
+    else:
+        c.state.update(then)
+    with pytest.raises(ends) as e:
+        c.check()
+    assert getattr(e.value, "code", 1) == code
+    c = armed()
+    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in ("mcu_stopping", "loop_slow")]
+    with pytest.raises(s.End, match="loop_slow|mcu_stopping") as e:  # any other of them ends it as before
+        c.check()
+    assert getattr(e.value, "code", 1) == 1
+
+
 def test_no_state_for_long_or_no_console_may_be_begun_again():
     c = armed()
     c.check()
