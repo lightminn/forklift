@@ -311,15 +311,15 @@ async function page(run) {
   const els = {};
   const element = () => ({ dataset: {}, textContent: "", hidden: false, attrs: {}, on: {}, addEventListener(t, f) { this.on[t] = f; },
     setAttribute(name, v) { this.attrs[name] = v; }, rect: { left: 0, top: 0 }, getBoundingClientRect() { return this.rect; } });
-  const [kept, sentReqs, logs] = [globalThis.document, [], []];
+  const [kept, sentReqs, logs, sends, asked] = [globalThis.document, [], [], [], []];
   globalThis.document = { getElementById: (id) => (els[id] ??= element()), addEventListener() {} };
   mock.timers.enable({ apis: ["setInterval"] });
   try {
     const { bindGoto } = await import("../js/goto_dom.js");
     const m = { view: { ...VIEW }, session: { state: { goto: view() }, generations: { session_epoch: 7 }, hasLease: true } };
     const shown = { map: true };
-    const ui = bindGoto(m, { req: (t, body) => { sentReqs.push([t, body]); return Promise.resolve({ t: "ack" }); }, send() {}, pressStop() {},
-      askLease() {}, log: (text) => logs.push(text), mapShown: () => shown.map });
+    const ui = bindGoto(m, { clientId: "me", req: (t, body) => { sentReqs.push([t, body]); return Promise.resolve({ t: "ack" }); }, send: (msg) => sends.push(msg),
+      pressStop() {}, askLease: () => asked.push(1), log: (text) => logs.push(text), mapShown: () => shown.map });
     const drag = (from, to, how = {}) => {
       const took = ui.pointer.down({ x: from[0], y: from[1] }, W, H);
       ui.pointer.move({ x: to[0], y: to[1] }, W, H);
@@ -329,7 +329,7 @@ async function page(run) {
     };
     const click = (id, target = {}) => { els[id].on.click({ target }); ui.render(); };
     ui.render();
-    await run({ els, m, ui, drag, click, shown, sentReqs, logs });
+    await run({ els, m, ui, drag, click, shown, sentReqs, logs, sends, asked });
   } finally {
     mock.timers.reset();
     globalThis.document = kept;
@@ -804,3 +804,38 @@ test("a client that read another map or drive area: why nothing can start and wh
   }
   assert.ok(gotoCard(view({ refused: null }), { hasLease: true }).buttons.length > 0);
 });
+
+test("the goal waits for its page: on by itself within the time, then a press from any page, no lease needed", () => {
+  const st = { goal_id: "g1", phase: "driving", remaining_m: 2.1 };
+  const at = (waiting, opts = {}) => gotoCard(view({ goal: goal({ handed: true, setter: "me", waiting }), snap: snap(), status: st,
+    held: { side: "ahead", blocked: "occupied" } }), { sent: "g1", ...opts });
+  const short = at({ why: "goto_watch_lost", press: false });
+  assert.match(short.top, /스스로 이어 갑니다/);
+  assert.deepEqual(kinds(short), [["cancel", true]]);
+  const long = at({ why: "goto_page_gone", press: true }, { sent: null });
+  assert.match(long.top, /\[이어 가기\]/);
+  assert.deepEqual(kinds(long), [["resume", true], ["cancel", true]]);
+  assert.equal(long.chip[1], "멈춰 기다리는 중");
+  assert.deepEqual(kinds(at(null)), [["cancel", true]]);
+});
+
+for (const [who, setter, back] of [["the pallet script's", "script", 0], ["this page's own", "me", 1]])
+  test(`[이어 가기] on ${who} goal is said until taken, and only the goal's own page takes the lease back`, async () => {
+    await page(async ({ m, ui, click, sends, asked }) => {
+      m.session.hasLease = false;
+      const at = (waiting, extra = {}) => { m.session.state.goto = view({ goal: goal({ goal_id: "p1", handed: true, setter, waiting, ...extra }) }); ui.render(); };
+      at({ why: "goto_watch_lost", press: true });
+      click("goto-buttons", { dataset: { goto: "resume" } });
+      mock.timers.tick(250); // the bridge may only see this one: a connection's newest watch alone is kept
+      assert.deepEqual(sends.map((x) => [x.t, x.goal_id, x.resume]), [["goto_watch", "p1", true], ["goto_watch", "p1", true]]);
+      at(null, { watcher: "me" });
+      sends.length = 0;
+      mock.timers.tick(250);
+      at({ why: "goto_watch_lost", press: true }, { watcher: "me" }); // a later wait asks for a press of its own
+      mock.timers.tick(250);
+      assert.deepEqual(sends.map((x) => x.resume), [undefined, undefined]);
+      m.session.state.goto = view({ goal: null, ended: { goal_id: "p1", end: "arrived" } });
+      mock.timers.tick(250);
+      assert.equal(asked.length, back);
+    });
+  });

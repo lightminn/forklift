@@ -57,10 +57,21 @@ def test_the_steps_come_over_the_pipe_and_go_to_the_record():
     assert c.holds_start
     poll_until(c, lambda: c._fd < 0)  # noqa: SLF001 -- the process gone, its last lines read
     assert c.view() == {"state": "ended", "end": "complete", "code": 0, "handed_back": True, "holds_start": False,
-                        "late": False}
+                        "late": False, "waits": None}
     assert [r["state"] for r in rec.rows] == ["starting", "attached", "waiting", "driving", "ended"]
     assert rec.rows[0]["pid"] == c.proc.pid and rec.rows[0]["report"] == "/r/explore.json"
     assert rec.rows[-1]["end"] == "complete"
+
+
+def test_what_a_driving_explorer_waits_for_is_on_the_card_and_in_the_record():
+    rec = Rows()
+    c = child("say(explorer='driving')\nfor w in ('lease', 'lease', None): say(explorer='driving', waits=w)\nsys.stdin.read()\n"
+              "say(explorer='driving', waits='scans')\nimport time; time.sleep(60)", record=rec)
+    poll_until(c, lambda: c.waits == "scans")
+    assert c.view()["state"] == "driving" and c.view()["waits"] == "scans"
+    assert [r["waits"] for r in rec.rows if r["state"] == "driving"] == [None, "lease", None, "scans"]
+    c.stop()
+    assert c.view()["waits"] is None
 
 
 def test_a_child_that_dies_says_its_exit_and_a_broken_line_is_skipped():
@@ -180,7 +191,7 @@ def test_the_start_waits_for_the_explorer_and_the_card_reads_its_steps(rig):
     b.explorer.proc.wait()
     cycles(6)  # the bridge's own cycle hears of the end
     assert c.states[-1]["survey"]["explorer"] == {"state": "ended", "end": "exited", "code": -signal.SIGKILL,
-                                                  "handed_back": None, "holds_start": False, "late": False}
+                                                  "handed_back": None, "holds_start": False, "late": False, "waits": None}
 
 
 def test_an_explorer_that_died_does_not_hold_the_start(rig):
@@ -201,7 +212,8 @@ def test_start_explorer_needs_the_exploring_survey(capsys):
 
 def test_the_real_explorer_attaches_and_gives_its_reason(rig, monkeypatch):
     """The real client as the bridge starts it, on a real console server over a bridge with no board: it attaches, sees
-    [조사 시작] and, with no odometry to stand on, ends with that reason -- on the card's state."""
+    [조사 시작] and, with no odometry to stand on, says it waits for it; the survey ended, that is its reason -- on the
+    card's state."""
     from console.live.server import LiveServer, MediaStore
 
     b, c, rec, cycles = rig
@@ -221,6 +233,9 @@ def test_the_real_explorer_attaches_and_gives_its_reason(rig, monkeypatch):
 
         drive(lambda: b.explorer.state == "attached", 60.0)
         assert rec.request("survey_start", time.monotonic_ns())[0] is None
+        drive(lambda: b.explorer.waits == "pose", 30.0)
+        assert b.explorer.state == "attached"
+        assert rec.request("survey_end", time.monotonic_ns())[0] is None
         drive(lambda: b.explorer._fd < 0, 30.0)  # noqa: SLF001 -- ended and gone
         assert (b.explorer.state, b.explorer.end, b.explorer.code) == ("ended", "no_start_pose", 0)
         assert b.explorer.report == rec.folder.parent / "hall_s1_explore.json" and b.explorer.report.is_file()
@@ -262,6 +277,7 @@ fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n
 if __name__ == "__main__":
     since = time.monotonic()
     ns = {{"asyncio": asyncio, "contextlib": contextlib, "p": P(), "steer": Steer(), "apart": DecideApart(),
+          "apart_ended": [False], "left_over": [None],
           "taken_back": lambda: {how!r} == "stop" and time.monotonic() - since > 2.0}}
     exec(compile(ast.Module([fn], []), "probe", "exec"), ns)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(124))

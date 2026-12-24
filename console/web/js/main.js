@@ -1441,7 +1441,7 @@ setInterval(() => {
 bindRealPanel(m, rejectText, clientId);
 m.placement = bindPlacement(m, { clientId, rejectText, askLease });
 // the pick is taken only on the drive map the page draws (the site map of the goto's map id; Codex E r2 P1-3)
-m.goto = bindGoto(m, { req, send, pressStop, askLease, log, mapShown: () => {
+m.goto = bindGoto(m, { clientId, req, send, pressStop, askLease, log, mapShown: () => {
   const st = m.session.state;
   return Boolean(driveSiteMap(st, m.siteFetch.site, m.siteMapOff));
 } });
