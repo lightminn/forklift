@@ -977,6 +977,9 @@ class Explorer:
             other = self._other(states, rear)
             if other is not None:
                 return other
+        if self.return_tries >= self.cfg.return_attempts and self._held_now and self._held_refund:
+            self._held_refund = False  # with the permit's region in the way: once more without it (dropped by a wait)
+            return Decision("wait", note={"return_try": self.return_tries})
         if self.return_tries >= self.cfg.return_attempts:
             self.end = "return_failed"
             self._event("return_failed", result=self.result)
@@ -1006,35 +1009,36 @@ class Explorer:
         return Decision("wait", note={"return_try": self.return_tries})
 
     def _other(self, states: np.ndarray, rear: tuple) -> Decision | None:
-        """Another movement from where a way home was held: a short arc the outline fits along on the map, the other gear
-        and the longer ones first, straight, then turned either way. What the LiDAR never saw is in the way only while
+        """Another movement from where a way home was held: a short arc the outline fits along on the map, those made
+        least so far first, then the other gear and the longer ones, straight, then turned either way. What the LiDAR never saw is in the way only while
         one without it is left (the permit judges the leg on live scans, as any). None with none left to try."""
         if len(self.others) >= self.cfg.others:
             return None
         here = [m for (x, y, yaw), m in self.others if math.hypot(x - rear[0], y - rear[1]) <= 0.1
                 and abs(math.remainder(yaw - rear[2], 2 * math.pi)) <= 0.09]
-        first = -self.return_held or -1
-        occupied = OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m, (states == OCCUPIED) | self.map.soft)
+        first, used = -self.return_held or -1, [m for _, m in self.others]
+        ways = [(gear, turn, length) for length in self.cfg.other_m for gear in (first, -first) for turn in (0, 1, -1)]
+        ways.sort(key=used.count)  # those made least so far first: not ever farther the same way
+        occupied = OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m,
+                                 (states == OCCUPIED) | self.map.soft | self.map.beyond)
         for grid in (self.planning_grid(states), occupied):
             checker = make_checker(self._held_now, self.footprint, self.search_bounds(rear), grid)
-            for length in self.cfg.other_m:
-                for gear in (first, -first):
-                    for turn in (0, 1, -1):
-                        if (gear, turn, length) in here:
-                            continue
-                        k, n = turn * self.planner.curvature_limit_inv_m, max(1, math.ceil(length / 0.04))
-                        along = gear * np.linspace(0.0, length, n + 1)
-                        mid = k * along / 2
-                        chord = along * np.sinc(mid / math.pi)
-                        poses = np.column_stack((rear[0] + chord * np.cos(rear[2] + mid),
-                                                 rear[1] + chord * np.sin(rear[2] + mid), rear[2] + 2 * mid))
-                        if not all(checker.free(tuple(q), 0.0) for q in poses[1:]):
-                            continue
-                        self.others.append((tuple(rear), (gear, turn, length)))
-                        self.pending = {"kind": "return", "other": True, "gear": gear}
-                        self._event("return_other", gear=gear, turn=turn, length_m=length, n=len(self.others))
-                        return Decision("return", plan=PlanResult(True, "other", poses, np.full(n + 1, gear, np.int8),
-                                                                  np.full(n + 1, k), length, 0))
+            for gear, turn, length in ways:
+                if (gear, turn, length) in here:
+                    continue
+                k, n = turn * self.planner.curvature_limit_inv_m, max(1, math.ceil(length / 0.04))
+                along = gear * np.linspace(0.0, length, n + 1)
+                mid = k * along / 2
+                chord = along * np.sinc(mid / math.pi)
+                poses = np.column_stack((rear[0] + chord * np.cos(rear[2] + mid),
+                                         rear[1] + chord * np.sin(rear[2] + mid), rear[2] + 2 * mid))
+                if not all(checker.free(tuple(q), 0.0) for q in poses[1:]):
+                    continue
+                self.others.append((tuple(rear), (gear, turn, length)))
+                self.pending = {"kind": "return", "other": True, "gear": gear}
+                self._event("return_other", gear=gear, turn=turn, length_m=length, n=len(self.others))
+                return Decision("return", plan=PlanResult(True, "other", poses, np.full(n + 1, gear, np.int8),
+                                                          np.full(n + 1, k), length, 0))
         return None
 
     def _retreat(self, states: np.ndarray, rear: tuple, most_m: float) -> PlanResult | None:
@@ -1095,7 +1099,8 @@ class Explorer:
         ``driven_m``: how far along the leg's plan the truck came."""
         p, self.pending = self.pending, None
         if p is not None and p["kind"] == "return" and not p.get("retreat") and outcome not in ("look", "paused"):
-            self.return_held = self._first_gear(p) if outcome != "arrived" and driven_m < 0.05 else 0
+            # (another movement has arrived nowhere before it moved: 0.2 m from its goal the tracker gives up as there)
+            self.return_held = (self._first_gear(p) if driven_m < 0.05 and (p.get("other") or outcome != "arrived") else 0)
         self.cut = self.cut_kind = None
         if outcome == "look" and p is not None and "plan" in p and not p.get("prefix"):
             self.cut, self.cut_kind = self._rest(p["plan"], driven_m), p["kind"]

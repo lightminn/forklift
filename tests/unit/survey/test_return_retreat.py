@@ -200,6 +200,58 @@ def test_another_movement_keeps_off_what_the_map_holds_and_one_cut_by_the_truck_
     assert k > 5
 
 
+def test_movements_that_take_it_are_not_ever_the_same_way(monkeypatch):
+    # Codex: only the reverse held, each step ahead taken: 24 times 0.6 m straight on, away from home, never a turn
+    ex = explorer(monkeypatch, [_fake_plan(-4.0)])
+    here, tried = (4.0, 2.0, 0.0), []
+    for k in range(20):
+        d = ex.decide(here, float(k), 5.0)
+        if d.plan.status == "other":
+            tried.append(movement(d))
+            here = tuple(d.plan.poses[-1])
+            ex.report("arrived", d.plan.length_m)
+        else:
+            ex.report("stalled")
+    assert len(tried) == len(set(tried)) >= 8 and math.hypot(here[0] - 4.0, here[1] - 2.0) < 1.5, (tried, here)
+
+
+def test_a_short_movement_given_up_where_it_stood_is_no_arrival(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(4.0)])
+    here = (4.0, 0.0, 0.0)
+    ex.decide(here, 0.0, 5.0)
+    ex.report("stalled")
+    for k in range(3):
+        d = ex.decide(here, 1.0 + k, 5.0)
+        assert d.plan.status == "other"
+        ex.report("arrived", 0.0)  # 0.2 m from its goal: the tracker's word (live_console_probe.leg_outcome)
+    assert ex.return_tries == 1
+
+
+def test_the_permits_region_round_the_only_way_out_is_not_the_end(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(4.0)])
+    here = (4.0, 0.0, 0.0)
+    ex.return_tries = ex.cfg.return_attempts
+    fits = [False]
+    monkeypatch.setattr(ex, "_other", lambda states, rear: None if ex._held_now else fits.append(True))  # noqa: SLF001
+    assert ex.hold_region([(6.2, 0.0, 0.1, 0.1, 0.0)], here) == 1
+    assert ex.decide(here, 0.0, 5.0).kind == "wait" and ex.end is None
+    ex.decide(here, 1.0, 5.0)
+    assert fits[-1] and ex.end == "return_failed"  # asked once more without the region, then the end
+
+
+def test_another_movement_stays_within_the_reach(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(4.0)], states=lambda ex: np.full((ex.map.nx, ex.map.ny), OCCUPIED * 0, dtype=ex.map.states().dtype))
+    here = (4.0, 0.0, 0.0)
+    ex.map.beyond = ex.map.cx > here[0] + FOOTPRINT.front_m + 0.05
+    ex.return_held, ex.return_tries = -1, 1
+    for k in range(18):
+        d = ex._other(ex.map.states(), here)  # noqa: SLF001
+        if d is None:
+            break
+        assert movement(d)[0] == -1, movement(d)
+    assert k >= 3
+
+
 def test_a_way_back_held_for_a_while_goes_on(monkeypatch):
     ex = explorer(monkeypatch, [NO_PATH])
     here = drive(ex, arc(100))
