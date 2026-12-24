@@ -407,7 +407,7 @@ REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp mon
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
                  insert_follow: bool = True, swing_creep: bool = False, cusp_presteer: bool = False,
-                 c_relook: bool = False) -> dict:
+                 c_relook: bool = False, permit_clearance_m: float = 0.0) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -436,6 +436,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             "real_cusp_stand_release": True,
             "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
             "real_blocked_backoff_m": 1.20,
+            # docs/plans/2026-12-25-return-in-narrow.md 1: what the drive permission keeps off the marks
+            "real_permit_clearance_m": float(permit_clearance_m),
             # an A approach's held stop before the D5 lead is replanned as a transport's, to the same approach end
             # (docs/plans/2026-12-18-approach-stop-replan.md; ws1 30116 ended on a 2.5 m reverse's cusp)
             "real_approach_stop_replan": True,
@@ -462,6 +464,11 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             # docs/design/2026-12-22-c-relook-mission-path.md: a C not read looked at again, then up to two straight moves
             # (off: no key)
             **({"real_c_relook": True} if c_relook else {})}
+
+
+def permit_clearance_m(permission) -> float:
+    """What the drive permission keeps between the outline and a mark: its margin and its envelope."""
+    return round(float(permission.stopping.margin_m) + float(permission.envelope_offset_m), 9)
 
 
 BUNDLED_MEASUREMENTS = REPO / "config/real/bundled_pallet_measurements.yaml"
@@ -2589,7 +2596,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                        insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off",
                                        swing_creep=getattr(prep.paths, "swing_creep", "on") == "on",
                                        cusp_presteer=getattr(prep.paths, "cusp_presteer", "off") == "on",
-                                       c_relook=getattr(prep.paths, "c_relook", "off") == "on"),
+                                       c_relook=getattr(prep.paths, "c_relook", "off") == "on",
+                                       permit_clearance_m=permit_clearance_m(layer.permission.config)),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)

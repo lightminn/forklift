@@ -165,6 +165,18 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.match(card(real({ c_relook: line })).text, /반듯하게 서려고 다시 다가가는 중/);
 });
 
+test("a truck standing on its way says why, for how long and what helps", () => {
+  const on = (more) => operateView({ st: real({ mission: { status: "running", mission_id: "M1", phase: "return_home", end_reason: null }, ...more }), hub: HUB, task: null, marks: MARKS });
+  const blocked = on({ blocked_wait: { phase: "return_home", since_s: 1200.4, limit_s: null, tries: 7 } });
+  assert.equal(blocked.title, "앞이 막혀 서 있습니다");
+  assert.match(blocked.text, /1200초째 .*7번 찾았고 계속 찾습니다.*치우면 스스로 이어 갑니다/);
+  assert.equal(blocked.go, undefined);
+  assert.match(on({ blocked_wait: { phase: "approach", since_s: 22, limit_s: 60 } }).text, /60초가 되면 일을 멈춥니다/);
+  assert.match(on({ covered_wait: { phase: "return_home", since_s: 8, sectors: [8] } }).title, /라이다/);
+  assert.match(on({ plan_wait: { phase: "return_home", since_s: 3, detour: true, limit_s: 60 } }).title, /다른 길/);
+  assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
+});
+
 test("no code of the vehicle's reaches the card", () => {
   const odd = real({ mode: "STOPPED", why: { tone: "bad", text: "정지: x_unknown_code", faults: [], clear: false }, permit: { state: "LATCHED", reason: "x_unknown_code", start_rearms: false } });
   const person = real({ recognition_handoff: {}, c_relook: { goes_on: true, state: "person", why: "x_unknown_code" } });

@@ -269,6 +269,7 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
         free_min_width_m=float(g.get("free_min_width_m", 0.0)), taper_m=float(g.get("taper_m", 0.0)),
         inside_free_observed=_inside_free_flag(g),
         rho_bands_m=RHO_BANDS_M,
+        exact_marks=True,  # docs/plans/2026-12-25-exact-marks.md
         # the configured range error model (Codex 5a impl round 5 P2-2: a2_spec widens the far returns' bound)
         range_bound_model=str((layer.get("range_noise") or {}).get("model", "const")),
     )

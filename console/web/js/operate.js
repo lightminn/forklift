@@ -271,6 +271,18 @@ function goesOnText(st) {
   return /[가-힣]/.test(says) ? `${says}.` : "카메라로 팔레트를 읽지 못했습니다.";
 }
 
+// why the truck stands on its way, while it goes on by itself -> [what, what helps]
+function standWords(st) {
+  const s = (w) => `${Math.floor(Number(w.since_s))}초째 서 있습니다.`;
+  const b = st.blocked_wait;
+  if (st.covered_wait) return ["라이다 앞을 봐 주세요", `벽이 있어야 할 쪽에서 돌아오는 빛이 없습니다. ${s(st.covered_wait)} 가린 것을 치우면 스스로 이어 갑니다.`];
+  if (b) {
+    return ["앞이 막혀 서 있습니다", `${s(b)} ${b.limit_s == null ? `다른 길을 ${b.tries > 0 ? `${b.tries}번 찾았고 계속 찾습니다` : "찾고 있습니다"}.` : `${Math.round(Number(b.limit_s))}초가 되면 일을 멈춥니다.`} 가는 길에 놓인 것을 치우면 스스로 이어 갑니다.`];
+  }
+  if (st.plan_wait?.detour) return ["다른 길을 찾고 있습니다", `앞이 막혀 ${s(st.plan_wait)} 길을 찾으면 스스로 이어 갑니다.`];
+  return null;
+}
+
 function runningCard(st, { stopped, live, job }) {
   const stage = stageOf(st);
   const ask = missionActive(st) ? st.operator_request : null;
@@ -283,6 +295,8 @@ function runningCard(st, { stopped, live, job }) {
     const { title, text } = waitView(st);
     return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
   }
+  const held = missionActive(st) && live ? standWords(st) : null;
+  if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };
   const line = looking(st) ? relookLine(st) : "";
   return { ...SELF, title: SAY[stage], text: !live ? "차 소식을 기다립니다." : /[가-힣]/.test(line) ? `${line.replaceAll(" · ", ", ")}.` : "", mid, side: [], stage, stopped, running: true };
 }
