@@ -60,18 +60,25 @@ export function syncView(v, b, w, h, margin = 0.04) {
 
 // As syncView, for a picture that grows while the truck drives: the view goes over to the new fit in EASE_MS instead of in
 // one frame, and takes ROOM_M more than was asked on the side that grew, so that it seldom moves. ``v.room``: what it fits.
+// ``of``: which picture it is: another one is fitted at once. ``held``: a finger is on it, and it does not move under that.
 const EASE_MS = 300;
 const ROOM_M = 2;
 const LOOSE = 1.6; // fitted to so much more than there is, with its room: fitted again
-export function easeView(v, b, w, h, now, margin = 0.04) {
+export function easeView(v, b, w, h, now, { of = null, held = false, margin = 0.04 } = {}) {
   const key = `${w}x${h}`;
   const fit = (r) => fitView({}, r.w, r.h, w, h, margin, r.x0, r.y0);
+  if (v.auto && v.of !== of && !held) v.fitted = false;
+  if (!held) v.of = of;
   if (!v.fitted) Object.assign(v, fitView(v, b.w, b.h, w, h, margin, b.x0, b.y0), { auto: true, room: b, ease: null, sizeKey: key });
   if (!v.auto) { // the operator's own view: only a canvas of another size counts
     v.ease = null;
     return syncView(v, b, w, h, margin);
   }
   if (v.sizeKey !== key) Object.assign(v, fit(v.room), { ease: null, sizeKey: key });
+  if (held) { // gone on with from here once it is let go
+    if (v.ease) Object.assign(v.ease, { at: now, from: [v.scale, v.cx, v.cy] });
+    return v;
+  }
   const r = v.room;
   const [x1, y1, X1, Y1] = [r.x0 + r.w, r.y0 + r.h, b.x0 + b.w, b.y0 + b.h];
   const past = [b.x0 < r.x0, b.y0 < r.y0, X1 > x1, Y1 > y1];

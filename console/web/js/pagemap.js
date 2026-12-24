@@ -45,7 +45,8 @@ export function drawPageMap(cv, m, tok, view) {
   c.fillRect(0, 0, w, h);
   const frame = m.site ? siteGridLike(m.site.decl) : m.seen && !m.seen.empty ? m.seen : null;
   if (!frame && !m.pose) return;
-  easeView(view, contentBounds(frame, null, m.pose ? { pose: m.pose } : null), w, h, performance.now());
+  easeView(view, contentBounds(frame, null, m.pose ? { pose: m.pose } : null), w, h, performance.now(),
+    { of: m.site ? m.site.decl.url ?? m.site.decl.map_id : "seen", held: m.held });
   const P = (x, y) => worldToScreen(view, w, h, x, y);
   const s = view.scale;
   c.imageSmoothingEnabled = false;

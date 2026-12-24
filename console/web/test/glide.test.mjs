@@ -108,3 +108,24 @@ test("a truck alone, with nothing seen yet, stays on the screen", () => {
   }
   assert.ok(moves < 17, `${moves}`);
 });
+
+test("under a finger the view stands, and another picture is fitted at once", () => {
+  const v = createMapView();
+  const [near, far] = [{ x0: 0, y0: 0, w: 8, h: 5 }, { x0: 0, y0: 0, w: 12, h: 5 }];
+  easeView(v, near, 800, 500, 0, { of: "seen" });
+  const was = v.scale;
+  easeView(v, far, 800, 500, 16, { of: "seen", held: true });
+  easeView(v, far, 800, 500, 900, { of: "seen", held: true });
+  assert.equal(v.scale, was);
+  easeView(v, far, 800, 500, 916, { of: "seen" });
+  easeView(v, far, 800, 500, 1000, { of: "seen" });
+  const mid = v.scale;
+  assert.ok(mid < was);
+  easeView(v, far, 800, 500, 2000, { of: "seen", held: true });
+  assert.equal(v.scale, mid);
+  easeView(v, far, 800, 500, 2016, { of: "seen" });
+  assert.ok(Math.abs(v.scale / mid - 1) < 0.02); // on from where it stood
+  easeView(v, { x0: -4, y0: -5, w: 16, h: 10 }, 800, 500, 2100, { of: "map" });
+  assert.ok(Math.abs(v.scale - 46) < 1e-9);
+  assert.equal(v.ease, null);
+});
