@@ -62,6 +62,7 @@
   the truck 2026-12-21 at duty 0.6: 5.4 A), and which they leave FLOOR_MS after a raise began (the slack wound off there; 0 by
   default, 320 on the truck). --lift-wired-reverse 1: the motor wired the other way, as lift_timed.yaml's
   reverse: a raising duty lowers them.
+  --lift-platform HIGH:FILE (with --lift-open): while FILE is there, forks let down from above stand HIGH m up, as on the floor.
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
@@ -176,6 +177,10 @@ typedef struct {
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
     bool soft_on;          /* --lift-soft-floor */
     double open_up, open_down, open_delay_ms, open_on_ms, open_floor; /* --lift-open; open_up 0: off */
+    double top_m;             /* --lift-platform; 0: none */
+    const char *top_file;
+    unsigned top_n;
+    bool top_there;
     double open_slack_ms, open_wound_ms; /* --lift-open: raised so long from the floor before they leave it; so far */
     double open_held_a;    /* --lift-open: the H current of a lowering that stands on the floor */
     bool open_reverse, open_held; /* --lift-wired-reverse; standing on the floor under a lowering duty now */
@@ -446,8 +451,15 @@ static void step_plant(double dt)
         if (B.open_on_ms > B.open_delay_ms && (!stands || B.open_wound_ms > B.open_slack_ms)) {
             B.p.lift_m += (duty > 0.0 ? duty / 0.15 * B.open_up : duty / 0.06 * B.open_down) * dt;
         }
-        B.p.lift_m = fmax(B.open_floor, B.p.lift_m);
-        B.open_held = duty < 0.0 && B.p.lift_m <= B.open_floor;
+        double floor_m = B.open_floor;
+        if (B.top_m > 0.0 && B.top_n++ % 10 == 0) {
+            B.top_there = access(B.top_file, F_OK) == 0;
+        }
+        if (B.top_there && lift0 >= B.open_floor + B.top_m - 1e-9) { /* the blades came over it from above */
+            floor_m += B.top_m;
+        }
+        B.p.lift_m = fmax(floor_m, B.p.lift_m);
+        B.open_held = duty < 0.0 && B.p.lift_m <= floor_m;
     }
     if (B.soft_on && B.p.lift_m < lift0 && B.p.lift_m < B.soft_floor_m) {
         /* going down into the plastic: only exp(-x/SOFT) of this step's travel */
@@ -1192,6 +1204,16 @@ int main(int argc, char **argv)
         B.open_held_a = held;
         B.open_slack_ms = slack;
         B.open_reverse = arg_str(argc, argv, "--lift-wired-reverse") != NULL;
+    }
+    const char *top = arg_str(argc, argv, "--lift-platform");
+    if (top) {
+        char *end;
+        B.top_m = strtod(top, &end);
+        if (!(B.top_m > 0.0) || *end != ':' || !end[1]) {
+            fprintf(stderr, "--lift-platform HIGH:FILE: m > 0\n");
+            return 2;
+        }
+        B.top_file = end + 1;
     }
     if (!fw_app_init(&app, &HAL, &cfg, 10, boot_id, DRIVE_RESET_POWER)) {
         fprintf(stderr, "fw_app_init refused the configuration\n");
