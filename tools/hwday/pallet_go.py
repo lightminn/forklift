@@ -914,7 +914,7 @@ class Go:
                 elif do[0] == "in" and (self.a.until == "stand" or self.a.until == "near" and do[1] < 0.0):
                     do = ("end", self.a.until)
             elif do[0] == "shift":
-                do = ("look",) if await self.shift(do[1]) else loop.shut(do[1])
+                do = loop.shut(do[1]) if await self.shift(do[1]) is False else ("look",)
             elif do[0] == "drive":
                 say(f"맞추러 갑니다 ({loop.drives}/{loop.rounds})", big=True)
                 how = await self.align()

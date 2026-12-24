@@ -28,7 +28,7 @@ def go(tmp_path, monkeypatch):
     """A Go whose legs only say what they would do: each way in ends at its goal."""
     monkeypatch.setattr(pg.ir, "Amps", lambda runs: SimpleNamespace(top=0.0, rows=1, check=lambda: None))
     counts = [1000, 1000]
-    c = SimpleNamespace(counts=lambda: list(counts), m_per_count=[1e-4, 1e-4], track=0.30, put=lambda *a, **k: None, neutral=lambda _s: asyncio.sleep(0.001))
+    c = SimpleNamespace(counts=lambda: list(counts), m_per_count=[1e-4, 1e-4], track=0.30, state={}, put=lambda *a, **k: None, neutral=lambda _s: asyncio.sleep(0.001))
     a = SimpleNamespace(repo=str(REPO), setup=pg.pl.setup(REPO), wheelbase_m=0.66, runs_dir=str(tmp_path), looks=tmp_path, until="in")
     g = pg.Go(c, None, a)
     g.did, g.counts, g.seen = [], counts, {"stops": []}
