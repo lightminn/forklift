@@ -8,6 +8,12 @@
 const HIT = 3, WALL = 3, TOP = 12, LOW = -10;
 const POINTS = 220; // of a scan, to look for its place with
 const FITS = 0.6; // the share of them on a wall, a cell off counting less: below it the place is not believed
+// what a look as far away as is looked must bring over the last place, as a share: the wheels hold the way along a bare wall,
+// and little of the turn, which is what they have wrong
+const HOLD = 0.05;
+const TURN = 0.01;
+const BLOCK = 6; // cells: how near to what was seen a point counts for the place
+const STRAY = 5; // hit so many times less than a wall beside it: the same wall, a beam a cell off
 const SWEEP_S = 0.1; // one turn of the scanner, its beams one after another: the truck goes on meanwhile
 const TURNS = 0.3; // rad/s: turning faster, a scan is not straightened well enough to redraw a wall; it fills only what nobody saw yet
 const LOST_S = 6; // no scan fitted for so long (the truck was carried, or all it saw is gone): begun again
@@ -44,6 +50,7 @@ const over = (f, [x, y, a]) => { // the pose f * p
 
 export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
   const score = new Int8Array(size * size); // 0 not seen, below it floor, WALL and more a wall
+  const hit = new Uint16Array(size * size); // how often a beam ended there
   const seenS = new Float32Array(size * size); // when each cell was seen last
   let clock = 0;
   let origin = null; // of cell (0, 0): the first scan in the middle
@@ -56,6 +63,8 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
 
   let fix = [0, 0, 0];
   let fittedS = null; // when a scan was laid last
+  const blocks = Math.ceil(size / BLOCK);
+  const seenBlock = new Uint8Array(blocks * blocks);
   const field = new Float32Array(size * size); // how near a wall is, 0..1
   let fielded = [];
   const cell = (x, y) => [Math.floor((x - origin[0]) / res), Math.floor((y - origin[1]) / res)];
@@ -79,15 +88,23 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
     box = box === null ? [i, j, i, j] : [Math.min(box[0], i), Math.min(box[1], j), Math.max(box[2], i), Math.max(box[3], j)];
   }
 
+  function isWall(at) {
+    if (score[at] < WALL) return false;
+    const few = hit[at] * STRAY;
+    for (const b of [-size - 1, -size, -size + 1, -1, 1, size - 1, size, size + 1]) if (hit[at + b] > few && score[at + b] >= WALL) return false;
+    return true;
+  }
   const drawnWall = (at) => field[at] > 0 || score[at] < -2;
   function drawField() {
     for (const at of fielded) field[at] = 0;
     fielded = [];
+    seenBlock.fill(0);
     if (box === null) return 0;
     let walls = 0;
     for (let j = Math.max(2, box[1]); j <= Math.min(size - 3, box[3]); j += 1) {
       for (let i = Math.max(2, box[0]); i <= Math.min(size - 3, box[2]); i += 1) {
-        if (score[j * size + i] < WALL) continue;
+        if (score[j * size + i] !== 0) seenBlock[Math.floor(j / BLOCK) * blocks + Math.floor(i / BLOCK)] = 1;
+        if (!isWall(j * size + i)) continue;
         walls += 1;
         for (const [a, b, v] of NEAR) {
           const at = (j + b) * size + i + a;
@@ -110,22 +127,37 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
     }
     return (2 * sum) / pts.length;
   }
+  // the points that fall where something was seen already: a wall seen for the first time says nothing of the place, and
+  // counted as a miss it would hold the truck back (a long corridor)
+  function known(pts, [x, y, a]) {
+    const [c, s] = [Math.cos(a) / res, Math.sin(a) / res];
+    const [u, v] = [(x - origin[0]) / res, (y - origin[1]) / res];
+    const out = [];
+    for (let k = 0; k < pts.length; k += 2) {
+      const i = Math.floor((u + pts[k] * c - pts[k + 1] * s) / BLOCK);
+      const j = Math.floor((v + pts[k] * s + pts[k + 1] * c) / BLOCK);
+      if (i >= 0 && j >= 0 && i < blocks && j < blocks && seenBlock[j * blocks + i]) out.push(pts[k], pts[k + 1]);
+    }
+    return out;
+  }
   // the scanner's place on the picture, from ``guess``; null: it fits nowhere near
-  function placed(pts, guess) {
+  function placed(all, guess) {
+    const pts = known(all, guess);
+    if (pts.length < 60) return guess; // too little of it was seen before
     for (const [turn, dt, move, dm] of LOOK) {
       let best = { v: -1, p: guess };
-      const look = (p, off) => {
-        const v = fit(pts, p) - 0.02 * off; // of two that fit alike (along a bare wall) the nearer one
+      const look = (p) => { // of two that fit alike (along a bare wall) the nearer one
+        const v = fit(pts, p) - (TURN * Math.abs(p[2] - guess[2]) / turn + HOLD * Math.hypot(p[0] - guess[0], p[1] - guess[1]) / move);
         if (v > best.v) best = { v, p };
       };
       const n = Math.round(turn / dt);
       const m = Math.round(move / dm);
       for (let t = -n; t <= n; t += 1) {
-        for (let a = -m; a <= m; a += 1) for (let b = -m; b <= m; b += 1) look([guess[0] + a * dm, guess[1] + b * dm, guess[2] + t * dt], (Math.abs(t) / n + (Math.abs(a) + Math.abs(b)) / m));
+        for (let a = -m; a <= m; a += 1) for (let b = -m; b <= m; b += 1) look([guess[0] + a * dm, guess[1] + b * dm, guess[2] + t * dt]);
       }
       for (let k = 1; k <= 3; k += 1) { // finer round the best
         const [p, q, w] = [best.p, dm / 2 ** k, dt / 2 ** k];
-        for (let t = -1; t <= 1; t += 1) for (let a = -1; a <= 1; a += 1) for (let b = -1; b <= 1; b += 1) look([p[0] + a * q, p[1] + b * q, p[2] + t * w], 0);
+        for (let t = -1; t <= 1; t += 1) for (let a = -1; a <= 1; a += 1) for (let b = -1; b <= 1; b += 1) look([p[0] + a * q, p[1] + b * q, p[2] + t * w]);
       }
       if (fit(pts, best.p) >= FITS) return best.p;
     }
@@ -159,6 +191,7 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
       }
       if (anew) { // from here, where the wheels have it
         score.fill(0);
+        hit.fill(0);
         box = null;
         fix = [0, 0, 0];
         at0 = said;
@@ -178,6 +211,7 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
       }
       for (const at of new Set(hits)) {
         if (bent && drawnWall(at)) continue; // that wall is there already, straight
+        hit[at] = score[at] > 0 ? Math.min(65535, hit[at] + 1) : 1;
         score[at] = bent ? WALL : Math.min(TOP, Math.max(score[at], 0) + HIT);
         seenS[at] = tS;
       }
@@ -195,7 +229,7 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
       if (!origin) return "unseen";
       const [i, j] = cell(x, y);
       const v = i < 0 || j < 0 || i >= size || j >= size ? 0 : score[j * size + i];
-      return v === 0 ? "unseen" : v >= WALL ? "wall" : "floor";
+      return v === 0 ? "unseen" : isWall(j * size + i) ? "wall" : v > 0 ? "unseen" : "floor";
     },
     // what was seen, to the next metre, as a grid's head (mapview.js contentBounds)
     get head() {
@@ -220,13 +254,13 @@ export function createScanMap({ size = 800, res = 0.05, keepS = 40 } = {}) {
           const row = (size - 1 - j) * size;
           for (let i = 0; i < size; i += 1) {
             const at = j * size + i;
-            if (score[at] === 0) continue;
+            if (score[at] === 0 || score[at] > 0 && !isWall(at)) continue;
             const left = Math.min(1, 2 - (clock - seenS[at]) / keepS); // whole for keepS, gone after twice that
             if (left <= 0) {
-              score[at] = 0;
+              score[at] = hit[at] = 0;
               continue;
             }
-            px[row + i] = ((Math.round(255 * left) << 24) | (score[at] >= WALL ? w : f)) >>> 0;
+            px[row + i] = ((Math.round(255 * left) << 24) | (score[at] > 0 ? w : f)) >>> 0;
             box = box === null ? [i, j, i, j] : [Math.min(box[0], i), Math.min(box[1], j), Math.max(box[2], i), Math.max(box[3], j)];
           }
         }

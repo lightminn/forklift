@@ -3,6 +3,7 @@
 
 import { drivable, selfDriving } from "./hands.js";
 import { moveView } from "./moves.js";
+import { madeOf, mapView } from "./surveys.js";
 import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
 
 export const ICON = {
@@ -10,7 +11,7 @@ export const ICON = {
   map: '<svg viewBox="0 0 44 44" aria-hidden="true"><path d="M5 9h20v8h14v20H5z"/><path d="M12 30c4-8 10-1 13-7" stroke-dasharray="3 4"/><circle cx="29" cy="24" r="2.5"/></svg>',
   move: '<svg viewBox="0 0 44 44" aria-hidden="true"><path d="M4 32h34M8 32v6M21 32v6M34 32v6M4 38h34"/><rect x="10" y="12" width="22" height="16"/><path d="M21 12v6"/></svg>',
 };
-const choice = (act, icon, name, say) => `<button class="choice" type="button" data-act="${act}">${ICON[icon]}<b>${name}</b><span>${say}</span></button>`;
+const choice = (act, icon, name, say, moves = false) => `<button class="choice${moves ? " moves" : ""}" type="button" data-act="${act}">${ICON[icon]}<b>${name}</b><span>${say}</span></button>`;
 export const HANDS = (ready) => `<div class="hands${ready ? "" : " off"}"><div class="joy" id="joy" aria-label="누른 채 밀면 그쪽으로 갑니다"><span>앞으로</span><span>뒤로</span><div class="knob" id="knob"></div></div>
   <div class="forks"><button type="button" data-fork="1">포크 올리기</button><b data-live="lift"></b><button type="button" data-fork="-1">포크 내리기</button></div></div>
   <p class="note forknote" data-live="forknote"></p>`;
@@ -42,17 +43,24 @@ export function pageView(v) {
       text: v.doingBefore ? "차는 하던 일을 계속하고 있을 수 있습니다. 다시 잇고 있습니다." : "차는 1초 안에 스스로 섭니다. 다시 잇고 있습니다.",
       mid: `<p class="note">${screen === "drive" && hands.go && now - link.since < 10000 ? "10초 안에 돌아오면 누르지 않아도 이어집니다. " : ""}지도에 보이는 차는 끊기기 전 자리입니다.</p>` };
   }
-  if (link.down && !(screen === "move" && hub)) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
+  if (link.down && !(["move", "map"].includes(screen) && hub)) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
   if (screen === "home") {
     const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${DOING[doing]}</b>세우려면 STOP 을 누르세요</div>`
       : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>할 일을 고르면 다시 움직일 수 있습니다</div>` : "";
     return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: "",
       mid: `${note}<div class="choices">${choice("drive", "drive", "운전하기", "키보드, 게임패드, 화면으로 몹니다")}${
-        choice("old", "map", "지도 만들기", "아직 예전 화면에서 합니다")}${choice("move", "move", "팔레트 옮기기", hub?.survey?.drive_map?.ready ? "지도에서 자리를 찍으면 차가 옮깁니다" : "지도를 먼저 만들어야 합니다")}</div>` };
+        choice("map", "map", "지도 만들기", hub?.survey?.build?.state === "running" ? "지도를 그리고 있습니다" : madeOf(hub, v.map?.dismissed) ? "그린 지도가 나왔습니다. 보고 쓰세요" : hub?.survey?.drive_map?.ready ? "새로 만들거나 다른 지도로 바꿉니다" : "아직 지도가 없습니다. 여기서 시작하세요")}${choice("move", "move", "팔레트 옮기기", hub?.survey?.drive_map?.ready ? "지도에서 자리를 찍으면 차가 옮깁니다" : "지도를 먼저 만들어야 합니다")}</div>` };
   }
   if (stuck) return stuck;
-  if (screen === "move") return moveView({ ...v, ...v.move, doing: doing && doing !== "round" ? DOING[doing] : null, mapAct: "old" });
-  // --- driving by hand
+  const other = (own) => (doing && doing !== own ? DOING[doing] : null);
+  if (screen === "move") return moveView({ ...v, ...v.move, doing: other("round"), unfinished: st?.survey?.state === "started" && doing === null });
+  if (screen === "map") return mapView({ ...v, ...v.map, doing: other("survey"), drive: () => driveView(v, null), choices: (list) => `<div class="choices">${list.map((x) => choice(...x)).join("")}</div>` });
+  return driveView(v, doing);
+}
+
+// driving by hand
+function driveView(v, doing) {
+  const { hands, st, hub, now } = v;
   const holder = st?.lease?.holder ?? null;
   const h = hands.halted;
   if (h === null && doing) {

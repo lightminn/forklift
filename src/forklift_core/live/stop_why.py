@@ -43,6 +43,14 @@ FAULT_TEXT: dict[str, tuple[str, str]] = {
 
 # the bridge's and the arbiter's stop reasons (prefix before ':' when there is one)
 STOP_TEXT: dict[str, str] = {
+    # what the scans say of the way ahead (real_teleop.OBSTACLE_REASONS)
+    "occupied": "가는 길에 물체가 있음",
+    "edge": "가는 길이 살핀 넓이를 벗어남",
+    "unknown": "가는 길에 아직 못 본 곳이 있음",
+    "limit": "가는 길을 끝까지 살피지 못함",
+    "motion_uncovered": "스캔 사이의 움직임을 재지 못함",
+    "moving_fast": "빨리 움직여 스캔을 쓰지 못함",
+    "turning_fast": "빨리 돌아 스캔을 쓰지 못함",
     "mcu_stopping": "보드가 스스로 멈춤",
     "mcu_fault": "보드 고장",
     "mcu_estop": "비상정지",
