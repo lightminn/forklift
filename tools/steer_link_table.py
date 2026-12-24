@@ -56,7 +56,7 @@ def closed(b: dict) -> dict:
     """The branches with the mechanism's ends added where their end slopes, carried on that far, would cross."""
     out, end = {n: list(p) for n, p in b.items()}, math.degrees(sl.RANGE_RAD)
     for q in (-end, end):
-        w = [sl._interp(np.asarray(b[n], float), q) for n in ("up", "down")]
+        w = [sl._interp(*np.asarray(b[n], float).T.tolist(), q) for n in ("up", "down")]
         if w[0] > w[1]:
             for n in out:
                 out[n] = sorted([*out[n], [q, sum(w) / 2]])

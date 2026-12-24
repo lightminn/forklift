@@ -66,6 +66,10 @@ def _checked(item: str, value) -> dict | None:
         if value["by"] != "forks" or item != "pallet":
             raise ValueError(f"{item}.by {value['by']!r}")
         out["by"] = "forks"
+    if value.get("no_camera") is not None:  # to be taken from its spot alone (an older file has none)
+        if value["no_camera"] is not True or item != "pallet":
+            raise ValueError(f"{item}.no_camera {value['no_camera']!r}")
+        out["no_camera"] = True
     if item in (PUT, STANDS) and "surface_m" in value:  # absent: on the floor, as in an older file
         out["surface_m"] = _height(f"{item}.surface_m", value["surface_m"])
     if item == STANDS:
