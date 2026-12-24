@@ -510,16 +510,20 @@ class RealOdometry:
     a steering reading outside the map (or non-finite), or an MCU-clock gap over ``max_gap_s`` drops
     the reference: the counts moved meanwhile are not integrated and the step says continuity was
     broken. A valid sample that ends a gap or starts a new boot is itself the new reference (the
-    next sample integrates from it); after an invalid steering reading the next valid sample only
+    next sample integrates from it); with ``carry_gaps`` (the operating run) a gap of the same boot is integrated instead, as one
+    long interval of the counts the board went on keeping: the step is told as ``carried``, its size in ``carried``; after an invalid steering reading the next valid sample only
     re-references. The pose itself is never reset here.
     """
 
-    def __init__(self, cfg: RealVehicleConfig, *, max_gap_s: float, initial_pose=(0.0, 0.0, 0.0), corrected=None) -> None:
+    def __init__(self, cfg: RealVehicleConfig, *, max_gap_s: float, initial_pose=(0.0, 0.0, 0.0), corrected=None,
+                 carry_gaps: bool = False) -> None:
         """``corrected``: a ``CorrectedTurn`` (real odometry plan 2026-12-09 3.0; off by default). Given, each
         integrated interval is also queued there and ``corrected_pose`` turns with the gyro; ``pose`` -- the one every
         travel judgement reads -- is computed exactly as without it."""
         self.cfg = cfg
         self.max_gap_us = _positive(max_gap_s, "max_gap_s") * 1e6
+        self.carry_gaps = bool(carry_gaps)
+        self.carried: tuple[float, float] | None = None  # the newest gap carried: seconds, the wheel that rolled more (m)
         self.pose = tuple(float(v) for v in initial_pose)
         self._boot: int | None = None
         self._ref: tuple[int, int, int, float] | None = None  # time_us, left, right, curvature
@@ -628,7 +632,8 @@ class RealOdometry:
         self._ref_q_prev, self._ref_q = self._ref_q, float(steering_rad)
         if ref is None or reference_only:
             return self._step(False, False, "rereference")
-        if sample[0] - ref[0] > self.max_gap_us:
+        gap = sample[0] - ref[0] > self.max_gap_us
+        if gap and not self.carry_gaps:
             return self._step(False, True, "gap")
         c = self.cfg
         rot_l = wheel_count_delta(sample[1], ref[1]) * 2 * math.pi / c.counts_per_wheel_rev[0]
@@ -644,7 +649,9 @@ class RealOdometry:
             self._last_wheels = (rot_l * c.wheel_radius_m[0], rot_r * c.wheel_radius_m[1])
             self._last_ref_time_us, self._last_distance, self._last_kappa = ref[0], distance, k_mid
         self.pose = advance_arc(*self.pose, distance, k_mid)
-        return self._step(True, False, None)
+        if gap:
+            self.carried = ((sample[0] - ref[0]) / 1e6, max(abs(rot_l * c.wheel_radius_m[0]), abs(rot_r * c.wheel_radius_m[1])))
+        return self._step(True, False, "carried" if gap else None)
 
 
 __all__ = ["chassis_model_path", "DriveRefusal", "OdometryStep", "RealOdometry", "RealVehicleConfig", "RearDrive", "SteeringMap",

@@ -64,6 +64,14 @@ SLOW_STARTS = 3  # this many start intervals over SLOW_TICK_S in a row: the truc
 MAX_STATES_PER_TICK = 64
 EVIDENCE_READ_MAX_S = 0.005  # the first byte's evidence read must take no longer (its ages are judged at its start)
 SAMPLES_KEPT = 128
+# a silence of the STATEs carried over by the wheel counts (docs/validation/2026-12-24-counts-over-a-silence.md, from the truck's
+# record of 2026-12-23): the longest roll after the drive duty went to zero over the speed it had, and the most the counts of a
+# standing truck changed over 5 s
+SILENCE_NS = 200_000_000
+TICK_S = 0.02
+ROLL_OUT_S = 0.069
+COUNTS_STILL_M = 0.0003
+DUTY_FALL_S2_PER_M = 0.09  # and what the board's falling duty (#1136, 5.0/s) adds, times the speed squared: over every row of its table
 WRITE_MARGIN_S = SLOW_TICK_S + EVIDENCE_READ_MAX_S  # 5d (7.1 6): the latest write of a tick's DRIVE (core.WRITE_MARGIN_S)
 # 6a (docs/design/2026-11-20-real-hil-6a.md 2): the last clock read is this much before the bound it is held to (the
 # read-to-write latency, measured on the board day); a position-holding frame's sample at most this old, at the frame's
@@ -74,7 +82,7 @@ WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
 LET_GO = ("tick_late", "measurement_stale", "evidence_slow")  # the send's own lateness: the board's command runs out behind it
-KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing")  # did not pass in time: the mission is kept for a person
+KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing", "moved_in_silence")  # did not pass in time: the mission is kept for a person
 REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
 LOOP_SLOW = "wait:loop_slow"  # the truck stands for the program's slow ticks (docs/plans/2026-12-17-short-stall-hold.md)
 OPERATOR_LOST = "wait:operator_lost"  # the lost operator is waited for, armed and standing (plan 2026-12-17)
@@ -660,6 +668,7 @@ class RealLoop:
         self.clock = clock or time.monotonic_ns
         self._console_disarm = False
         self._odom_broken = False  # a continuity break among this tick's STATEs
+        self._carried = None  # the longest-rolled silence the counts were carried over among them
         self._wheel_stuck = 0  # the board's ENCODER_STUCK bits in this tick's breaks
         # PR 7 design 6.1, 2 (7c-1b-2a): raised at every odometry break, reboot and device loss, never lowered -- the
         # real SLAM source compares it with a seed's own, since a break clears the history it would otherwise read
@@ -3668,12 +3677,13 @@ class RealLoop:
         self.odom_pose = tuple(float(v) for v in step.pose)
         for listener in self.state_listeners:
             listener(state)
+        lost = bool(step.continuity_broken) or step.reason == "carried"  # nobody watched: no evidence goes over it
         # U3b-2 (Codex round 3 P2): every STATE is judged against the eyes' baseline, latched until the first ARM --
         # a later sample of the same read never hides an earlier one past the tolerance (a broken odometry too)
-        self._span_note(float(lift_of(self, state)), bool(step.continuity_broken))
-        self._d5_watch(float(lift_of(self, state)), bool(step.continuity_broken))
+        self._span_note(float(lift_of(self, state)), lost)
+        self._d5_watch(float(lift_of(self, state)), lost)
         # 10b-2: the first DRIVE's watch reads every STATE before its proof, after its odometry step (round 2 P1-2)
-        self._fd_on_state(state, rx_ns, bool(step.continuity_broken))
+        self._fd_on_state(state, rx_ns, lost)
         if step.integrated:
             self.odom_travel += math.hypot(self.odom_pose[0] - before[0], self.odom_pose[1] - before[1])
         if step.continuity_broken:
@@ -3685,6 +3695,8 @@ class RealLoop:
             self.stand_since_ns = None
         else:
             self._odom_good = True
+        if step.reason == "carried":
+            self._carry(sample_)
         self._axis_judge(state)  # 6a: the displacement first, on every STATE, before the book takes it
         self._table_stand_seen(float(state.steering_rad))
         if self.closing and self.closing_confirmed_ns is None:
@@ -5262,7 +5274,7 @@ class RealLoop:
         core, permit, host = self.core, self.permit, self.host
         if core.slam is not None:
             core.slam["stop_now"] = False  # nothing this tick stands before the stand is judged again (receive may fail)
-        self._odom_broken, self._wheel_stuck = False, 0
+        self._odom_broken, self._wheel_stuck, self._carried = False, 0, None
         core.state.pop("motion_hold", None)  # a hold is this tick's only (round 3 P2-2)
         self._apply_bypass(now_ns)  # 5c-1: the session's bypass for every judgement of this tick
         try:
@@ -5296,6 +5308,10 @@ class RealLoop:
                 self.scan_events(now_ns)
             except Exception as exc:  # noqa: BLE001 -- a source's error ends the run (the run reads fatal_source)
                 self.mark_fatal(f"scan:{type(exc).__name__}:{exc}", exc)
+        moved = self._carried is not None and self._carried["moved_m"] > self._carried["limit_m"] and not self._odom_broken
+        if moved and not self._keep_for_person(now_ns, "moved_in_silence"):
+            moved, self._odom_broken, self._odom_good = False, True, False  # nothing to keep: a break, as before
+            self.odom_gen += 1
         self._odometry_head(now_ns, t)  # before any early return: a break's lock is never skipped (round 2 P1-3)
         self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1): a reboot's or a break's generation
         if self.scan_feed is not None and self.fatal_source is None:
@@ -5316,6 +5332,9 @@ class RealLoop:
             permit.link_reset(now_ns)
             rec.branch, rec.reason = "emergency", stuck
             self._emergency(now_ns, stuck)
+            return
+        if moved:
+            rec.branch, rec.reason = "emergency", "moved_in_silence"
             return
         if self._odom_broken and permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING, ra.REARMING):
             # S10-A does not drive across a broken odometry; a wheel that did not turn under its duty (or whose encoder
@@ -5557,7 +5576,8 @@ class RealLoop:
         core = self.core
         # continuous: no break this tick and a good STATE since the last one (an empty tick does not mend a break,
         # Codex 5a impl round 3 P2-2)
-        self.odom_continuous = bool(self.samples) and not self._odom_broken and self._odom_good
+        self.odom_continuous = bool(self.samples) and not self._odom_broken and self._odom_good and self._carried is None \
+            and now_ns - int(self.samples[-1].host_ns) <= SILENCE_NS
         if self.real_layer is not None:
             if self._odom_broken:
                 self._reset_layer(now_ns)  # a same-boot break: the layer starts again (design 1.1, round 6 P1-3)
@@ -8605,7 +8625,7 @@ class RealLoop:
                 or not self._may_rearm(now_ns):
             return False
         a, w = self.link.a, self.link.a.operator_wait
-        if w is None or w.until != math.inf:
+        if w is None or w.until != math.inf or why == "moved_in_silence":  # moved: what was asked or seen before is over
             holder = w.client_id if w is not None else None if a.lease is None else a.lease.client_id
             if holder is None:
                 return False
@@ -8625,6 +8645,24 @@ class RealLoop:
         if self.real_layer is not None:
             self.real_layer.end_taken()  # late as it may be: its deadlines start anew from the next result
         return True
+
+    def _carry(self, sample) -> None:
+        """The STATEs were gone for a while and came back, the board the same: its wheel counts went on, so the odometry does too
+        (``RealOdometry.carry_gaps``). Only as far as the truck rolls by itself: at the session's top speed until the host
+        misses the STATEs, the board's last command ends and it has rolled out. More than that somebody else moved it: a
+        person asks to go on, on a pose of a scan after it."""
+        gap_s, moved = self.odometry.carried
+        c = self.host.cfg
+        v = self.max_speed_mps * self.params.turn_factor
+        limit = v * (c.state_max_age_s + TICK_S + c.cap_ms / 1000 + ROLL_OUT_S) + DUTY_FALL_S2_PER_M * v * v + COUNTS_STILL_M
+        self.samples.clear()  # no speed and no stand across it
+        self.samples.append(sample)
+        self._end_still()
+        self.stand_since_ns = None
+        row = {"gap_s": gap_s, "moved_m": moved, "limit_m": limit}
+        if self._carried is None or moved - limit > self._carried["moved_m"] - self._carried["limit_m"]:
+            self._carried = row
+        self.warn(self._t(int(sample.host_ns)), "silence_carried", {**row, "phase": self.core.ms.phase}, key=int(sample.state.mcu_time_us))
 
     @property
     def kept_for_person(self) -> bool:
