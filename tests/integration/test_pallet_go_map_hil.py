@@ -793,9 +793,14 @@ def cut_a_while(job):
     job.feed.cut = False
 
 
-def cut_for_good(job):
+GONE_S = 150.0
+
+
+def cut_for_minutes(job):
     job.until(lambda: job.truth.now()[0] > 0.8)
     job.feed.cut, job.at = True, time.monotonic()
+    time.sleep(GONE_S)
+    job.feed.cut = False
 
 
 def cut_at_the_align(job):
@@ -815,11 +820,14 @@ def test_scans_gone(run, tmp_path, then):  # noqa: F811
 
 
 @pytest.mark.slow
-def test_scans_gone_for_good(run, tmp_path):  # noqa: F811
-    """The place is looked for again, a person waited for 2 min, and it ends: stood all the while, nothing aligned from there."""
-    a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=cut_for_good)
-    judge(a, cam, job, "out", why="이동 준비가 안 됨: 차 위치를 모름")
-    assert not cam.asked and _moved_from(a["truth_path"], job.at + 1.0)[0] < 0.05
+def test_scans_gone_for_minutes(run, tmp_path):  # noqa: F811
+    """Longer than the two minutes a person was waited for before it ended (until 2026-12-25): it stands and says what it waits
+    for all the while, and goes on by itself into the pallet once they are back."""
+    a, cam, job = go(run, tmp_path, until="in", friction=STIFF, then=cut_for_minutes)
+    judge(a, cam, job, "in")
+    stood = a["truth_at"](job.at + 1.5), a["truth_at"](job.at + GONE_S)
+    assert math.dist(stood[0][:2], stood[1][:2]) < 0.02, stood
+    assert "라이다 값이 들어오지 않아 서서 기다립니다" in a["page"]["out"]
 
 
 # ------------------------------------------------------------------------------- the cases themselves, without the model
