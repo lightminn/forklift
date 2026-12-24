@@ -546,6 +546,7 @@ def test_every_drivable_map_is_listed_with_its_name_and_picture_and_any_can_be_d
                 assert await ask(t="map_title", folder="hall_s1", title=3) == (False, "bad_title")
                 hall, one = maps[1]["map_id"], {"id": "p1", "pose": [1.0, 2.0, 0.5], "surface_m": 0.12, "depth_m": 1.8, "width_m": 0.6}
                 assert r.hub.status()["survey"]["platforms"] == {"2" * 64: [], hall: []}
+                assert r.hub.status()["survey"]["lift_max_m"] == pytest.approx(0.199, abs=0.002)
                 assert await ask(t="platform_put", map_id=hall, platform=one) == (True, None)
                 assert await ask(t="platform_put", map_id=hall, platform={**one, "id": "p2"}) == (True, None)
                 assert await ask(t="platform_put", map_id=hall, platform={**one, "surface_m": 0.3}) == (True, None)  # high: kept too
