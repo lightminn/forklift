@@ -10,7 +10,7 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
-import { BOX, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
+import { BOX, createMarks, createRoundTask, dropTooHigh, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
 import { asDrawn, createPlatforms, LOST, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
@@ -541,7 +541,7 @@ const ACT = {
   start() { round.press("start", nowState(), { fields: { pallet: marks.pallet, drop: marks.drop } }); },
   goon() {
     const r = hub.status?.round;
-    const moved = r?.why_code === "drop_unreachable" && marks.drop && String(marks.drop) !== String(r.drop);
+    const moved = (r?.why_code === "drop_unreachable" || r && dropTooHigh(r)) && marks.drop && String(marks.drop) !== String(r.drop);
     round.press("next", nowState(), { fields: moved ? { drop: marks.drop } : {} });
   },
   finish() {

@@ -394,6 +394,11 @@ test("a step cut with nothing to tell how far it got: what the person does first
     const two = { ...st(), goto: { localize: { candidates: [[0, 0, 0], [1, 1, 0]] } } };
     assert.match(mover({ hub, state: two }).view().text, says); // where it is, is asked once it goes on
   }
+  const high = (why) => mover({ hub: { ...DRIVE, round: ENDED("too_high", { why }) } }).view();
+  assert.deepEqual(high("내릴 플랫폼의 면 21 cm 는 … 너무 가까워 못 놓음").marks, ["drop"]); // it can be dragged elsewhere
+  assert.match(high("내릴 플랫폼의 면 21 cm 는 … 너무 가까워 못 놓음").title, /내릴 곳의 플랫폼이/);
+  assert.equal(high("플랫폼 면 21 cm 는 … 너무 가까워 못 집음").marks, null);
+  assert.match(high("플랫폼 면 21 cm 는 … 너무 가까워 못 집음").title, /집지 못합니다/);
   const out = mover({ hub: { ...DRIVE, round: ENDED("put_outside", { why: "팔레트가 플랫폼 밖으로 7 cm 나갑니다. 그대로 내릴까요?" }) } }).view();
   assert.match(out.title, /밖으로 7 cm 나갑니다/);
   assert.match(out.text, /^그대로 내리려면/);

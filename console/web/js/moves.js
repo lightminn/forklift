@@ -127,8 +127,15 @@ const BY_HAND = [
   [/들어갔는지/, ["차가 얼마나 들어갔는지 모릅니다", `${DRIVE_FIRST} 팔레트를 플랫폼 위 놓을 자리까지 곧게 몰아 맞춘 뒤, 여기로 돌아와 누르세요. 그 자리에 내려놓습니다.`]],
   [/움직였는지/, ["차가 얼마나 물러났는지 모릅니다", `${DRIVE_FIRST} 팔레트가 플랫폼 밖으로 다 나오게 곧게 물러나고 포크를 바닥에서 10 cm 쯤까지 내린 뒤, 여기로 돌아와 누르세요.`]],
 ];
-const outBy = (why) => /밖으로 (\d+) ?cm/.exec(why ?? "")?.[1]; // put_outside: how far, from the script's sentence
-export const endedWords = (code, why = "") => (code === "put_outside" && outBy(why) ? [`팔레트가 플랫폼 밖으로 ${outBy(why)} cm 나갑니다`, ENDED.put_outside[1]] : code === "by_hand" ? BY_HAND.find(([said]) => said.test(why ?? ""))?.[1] : null) ?? ENDED[code] ?? ["하던 일이 멈췄습니다", "차 둘레를 보고 누르세요. 까닭은 [정비]에 적혀 있습니다."];
+// put down on a platform: how far it would stand out, and one too high for that, both from the script's sentence
+const outBy = (why) => { const cm = /밖으로 (\d+) ?cm/.exec(why)?.[1]; return cm && [`팔레트가 플랫폼 밖으로 ${cm} cm 나갑니다`, ENDED.put_outside[1]]; };
+export const dropTooHigh = (r) => r.why_code === "too_high" && /못 놓/.test(r.why ?? "");
+const TOLD = {
+  by_hand: (why) => BY_HAND.find(([said]) => said.test(why))?.[1],
+  put_outside: outBy,
+  too_high: (why) => dropTooHigh({ why_code: "too_high", why }) && ["내릴 곳의 플랫폼이 높습니다", "지도에서 내릴 곳을 끌어 옮긴 뒤 누르세요."],
+};
+export const endedWords = (code, why = "") => TOLD[code]?.(why ?? "") || ENDED[code] || ["하던 일이 멈췄습니다", "차 둘레를 보고 누르세요. 까닭은 [정비]에 적혀 있습니다."];
 const WAITING = { lease: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다.", place_unknown: "차가 지도 어디에 있는지 찾고 있습니다.", camera: "카메라가 켜지기를 기다립니다." };
 
 export const steps = (list, now, done, name = (x) => NAME[x] ?? "") => `<ol class="steps">${list.map((x, i) => `<li class="${i === now ? "now" : done.includes(x) || (now >= 0 && i < now) ? "done" : ""}"${i === now ? ' aria-current="step"' : ""}>${name(x)}</li>`).join("")}</ol>`;
@@ -206,10 +213,10 @@ export function moveView(v) {
     return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : ""), mid: `${r.begun_again > 0 ? `<p class="note">끝까지 되지 않아 이 단계를 다시 하고 있습니다 (${r.begun_again + 1}번째). 오래 이어지면 [그만하기]를 누르고 [정비]를 보세요.</p>` : ""}<p class="note" data-live="took"></p>${list}`, side: [FINISH], running: true };
   }
   if (r.state === "stopped" && r.can?.next && !v.anew) {
-    const [title, text] = first ?? endedWords(r.why_code);
+    const [title, text] = first ?? endedWords(r.why_code, r.why);
     if (!r.home && r.stages.find((x) => !r.done.includes(x)) === "home") return { ...STILL, title: "돌아갈 자리를 모릅니다", text: "팔레트는 내려놓았습니다. 차는 [처음]의 운전하기로 옮기면 됩니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
     if (where && !first) return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [ANEW] };
-    return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: first ? text : `${text ? `${text} ` : ""}${load}${ON[stage] ?? ON.ready}`, mid: notTaken + list, go: GO, side: [ANEW], marks: r.why_code === "drop_unreachable" ? ["drop"] : null };
+    return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: first ? text : `${text ? `${text} ` : ""}${load}${ON[stage] ?? ON.ready}`, mid: notTaken + list, go: GO, side: [ANEW], marks: r.why_code === "drop_unreachable" || dropTooHigh(r) ? ["drop"] : null };
   }
   if (r.state === "done" && v.watched && !v.anew) return { ...STILL, title: "다 옮겼습니다", text: "차가 처음 자리로 돌아왔습니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
   // --- marking
