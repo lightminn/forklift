@@ -9,7 +9,7 @@ the distinct insertion, loading, transport, unloading, and withdrawal stages.
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from math import ceil, cos, floor, inf, pi, sin
+from math import atan2, ceil, cos, floor, hypot, inf, pi, sin
 
 import numpy as np
 
@@ -782,7 +782,8 @@ def make_scenario(
     )
 
 
-def _straight_plan(start, goal, direction, obstacles, footprint, bounds, clearance_m, occupancy=None):
+def _straight_path(start, goal, direction, success=True, status="success") -> PlanResult:
+    """The straight way itself, nothing checked."""
     distance = float(np.hypot(goal.x_m - start.x_m, goal.y_m - start.y_m))
     count = max(1, ceil(distance / 0.04))
     fractions = np.linspace(0, 1, count + 1)
@@ -793,8 +794,21 @@ def _straight_plan(start, goal, direction, obstacles, footprint, bounds, clearan
             np.full(count + 1, start.yaw_rad),
         )
     )
+    return PlanResult(
+        success,
+        status,
+        poses,
+        np.full(count + 1, direction, dtype=np.int8),
+        np.zeros(count + 1),
+        distance,
+        0,
+    )
+
+
+def _straight_plan(start, goal, direction, obstacles, footprint, bounds, clearance_m, occupancy=None):
+    way = _straight_path(start, goal, direction)
     if not collision_free_path(
-        poses, obstacles, footprint, bounds, margin_m=clearance_m, max_step_m=0.04,
+        way.poses, obstacles, footprint, bounds, margin_m=clearance_m, max_step_m=0.04,
         occupancy=occupancy,
     ):
         return PlanResult(
@@ -806,15 +820,7 @@ def _straight_plan(start, goal, direction, obstacles, footprint, bounds, clearan
             0.0,
             0,
         )
-    return PlanResult(
-        True,
-        "success",
-        poses,
-        np.full(count + 1, direction, dtype=np.int8),
-        np.zeros(count + 1),
-        distance,
-        0,
-    )
+    return way
 
 
 def withdraw_from_stop(start, length_m, obstacles, footprint, bounds, clearance_m, occupancy=None, pallet=None,
@@ -880,6 +886,22 @@ def _withdraw_on(start, length_m, obstacles, footprint, bounds, clearance_m, occ
     return plan, {"blocked_samples": len(hit), "samples": len(samples),
                   "first_blocked": None if not hit else [float(v) for v in samples[hit[0]]],
                   "first_blocked_m": None if not hit else float(fractions[hit[0]] * float(length_m))}
+
+
+NOT_SEARCHED = "not_searched"
+
+
+def _unsearched_leg(start, goal) -> PlanResult:
+    """The straight line between two places where a leg will be planned (``plan_transport(search_later_legs=False)``):
+    nothing checked, its status ``not_searched`` -- the runner plans the leg before it drives it."""
+    dx, dy = goal.x_m - start.x_m, goal.y_m - start.y_m
+    if hypot(dx, dy) < 0.04:  # the same place: a tracker still needs a path
+        dx, dy = 0.04 * cos(start.yaw_rad), 0.04 * sin(start.yaw_rad)
+    yaw = atan2(dy, dx)
+    way = _straight_path(Pose2D(start.x_m, start.y_m, yaw), Pose2D(start.x_m + dx, start.y_m + dy, yaw), 1,
+                         False, NOT_SEARCHED)
+    way.poses[-1, 2] = goal.yaw_rad  # its end is the goal itself, not a place near it on another heading
+    return way
 
 
 def _append_straight(first, second):
@@ -2231,6 +2253,7 @@ def plan_transport(
     transport_travel_config: PlannerConfig | None = None,
     stage_occupancy: dict | None = None,
     legs_of: MissionPlan | None = None,
+    search_later_legs: bool = True,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
 
@@ -2275,6 +2298,9 @@ def plan_transport(
     legs_of: a plan of the same call but for geometry.alignment_straight_m, whose
     legs after the approach are taken as they are: that straight ends where the
     approach does and enters none of them, so only the approach is planned.
+    search_later_legs False (docs/plans/2026-12-24-c-start-without-carry.md): the legs after the extract are not
+    searched or checked, their status ``not_searched`` -- the transport and the return are straight lines, the
+    withdraw the drop's own straight -- for a runner that plans each of them again before it drives it.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
@@ -2403,6 +2429,13 @@ def plan_transport(
     )
     if not extract.success:
         return _failed("extract", extract)
+    if not search_later_legs:
+        return MissionPlan(
+            True, "success", approach, insert, extract,
+            _unsearched_leg(pickup["extracted"], destination["delivery"]),
+            _straight_path(destination["delivery"], destination["withdrawn"], -1, False, NOT_SEARCHED),
+            None if return_to is None else _unsearched_leg(destination["withdrawn"], return_to),
+        )
     loaded_travel = transport_travel_config if transport_travel_config is not None else travel_config
     exit_ = keepout_exit_prefix(scenario, geometry, loaded_travel.clearance_m, exit_prefix)
 
