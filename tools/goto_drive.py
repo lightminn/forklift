@@ -190,6 +190,16 @@ def blocked_way(events, command) -> int | None:
     return None
 
 
+# the permit's words for scans that do not come, or come too late to judge by (bridge_scan.py, drive_permission.py)
+NO_SIGHT = ("scan_stale", "evidence_stale", "no_snapshot", "layer_pending", "no_scan_yet", "no_scan")
+
+
+def unseen_now(events) -> bool:
+    """Whether a stalled leg stood because the scans did not come, not for anything seen."""
+    e = next((e for e in reversed(events or []) if e.get("event") == "stalled"), {})
+    return str((e.get("permit") or {}).get("reason")).split(":")[-1] in NO_SIGHT
+
+
 def backing_refused_unseen(events) -> bool:
     """Whether a stalled leg was held reversing into cells the live scan never saw (the strict permit's "unknown"
     behind the truck, no fresh scan evidence there; 2026-12-22 HIL: the final correction planned in reverse,
@@ -487,6 +497,7 @@ class GotoClient:
         """Plan D2: the scans taken while the truck stands -- standing for LOOK_STAND_S over three new states, then the
         scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
         p, limit = self.p, limit or getattr(self, "look_scans", 3)
+        self.blind = False
         since, seqs, stamp, w0, upto = None, set(), None, None, None
         stand_by, s = StandBy(10.0), None
         while stand_by.left(s) and p.closed_code is None:
@@ -533,6 +544,7 @@ class GotoClient:
                     break
             await asyncio.sleep(0.05)
         if len(out) < limit:
+            self.blind = True  # it stood, and the scans did not come
             return [], None  # fewer distinct standing scans than a look takes (Codex BC r1 P2-12)
         w1 = wheel_of(self.state())
         if not stood_still(w0, w1):
@@ -909,15 +921,30 @@ class GotoClient:
         rec.update(held_shown=not self.ruled_out(got.result.rear), seed="shown")  # one they denied: found elsewhere
         return got
 
-    async def look_again(self, where: str, everywhere: bool = False) -> str:
+    async def look_again(self, where: str, everywhere: bool = False, gid=None) -> str:
         """A look, and up to LOOK_TRIES - 1 more from the same stand while none is accepted: one refusal does not give a
         goal up (lead 2026-12-22). The stand counts once in ``refused_row``. ``everywhere``: ``look``'s, for each of
-        them (Codex loc r2 P1-1: the first got no scans, and the next took the old place alone)."""
-        row = self.refused_row
-        for k in range(LOOK_TRIES):
+        them (Codex loc r2 P1-1: the first got no scans, and the next took the old place alone). No scan coming at all says
+        nothing against the place: the truck stands and waits, told on the page, until they come or a person ends it
+        (2026-12-24: the goal ended "lost" two minutes after the LiDAR's last scan)."""
+        row, k, waited = self.refused_row, 0, None
+        while k < LOOK_TRIES:
             # what does not hold is asked of the whole map once a stand: it takes seconds
             st = await self.look(where, whole=k == LOOK_TRIES - 1, everywhere=everywhere)
             self.live_stood(st)
+            if st == "no_scans" and getattr(self, "blind", False) and self.p.closed_code is None and self.in_control(self.state()):
+                looks = self.report["goto"]["looks"]
+                if waited is None:
+                    waited = {"warning": "no_scans", "t": time.time(), "goal_id": gid}
+                    self.report["goto"]["warnings"].append(waited)
+                else:
+                    del looks[-2:-1]  # one row for the whole wait
+                waited["waited_s"] = round(time.time() - waited["t"], 1)
+                bp = self.belief.pose(self.state())
+                if gid is not None:
+                    await self.status(gid, "looking", pose=None if bp is None else list(bp), warning="no_scans")
+                continue
+            k += 1
             if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
                 return st
         self.refused_row = row + 1
@@ -1256,7 +1283,7 @@ class GotoClient:
         waits_out = False
         bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
         while end is None and p.closed_code is None:
-            st = await self.look_again("goal", everywhere=not rec["legs"])
+            st = await self.look_again("goal", everywhere=not rec["legs"], gid=gid)
             told = await self.send_fix(gid)
             s = self.state()
             if last_leg_end is not None and not self.in_control(s):  # a STOP during the look (Codex E r5 P2-4)
@@ -1451,7 +1478,9 @@ class GotoClient:
             # a leg that ended without its look and without progress counts; LEG_FAILS_MAX in a row give the truck
             # back with that reason (Codex BC r1 P2-16)
             # (one ended early for what blocks it is no such try: its way may be driven again, for as long as before)
-            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not early)
+            # (nor is one that stood for want of scans: the look waits for them)
+            blind = leg_end == "stalled" and unseen_now(driver.events)
+            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not early and not blind)
             # a stand at the goal the look then puts elsewhere is driven on from, but not for ever (lead 2026-12-22)
             goal_stands += leg_end == "at_goal"
             if leg_end == "state_stale":

@@ -48,6 +48,11 @@ class AssistConfig:
     current_max_a: float = 4.5  # no more duty from here (the current watch stops at 6 A held 0.5 s)
     way_m: float = 0.001  # this far along the command is way made: the standing time starts again
     gap_s: float = 0.1
+    # a stand this short (a scan a moment late, its permit back at once) forgets nothing (2026-12-24: the permit came and
+    # went for 80 s, and the start began anew each time): with the next command the same way a wheel still held gets again
+    # what it had, once it is seen to stand ``still_s`` under a duty that turns a free one; one come loose meanwhile gets none
+    keep_s: float = 1.0
+    still_s: float = 0.08
     # what a wheel let go of runs at under a duty: (duty - free_duty) / free_duty_per_rad_s, the fastest the record has
     free_duty: float = 0.02
     free_duty_per_rad_s: float = 0.065
@@ -59,6 +64,8 @@ class _Wheel:
         self.duty = 0.0  # what is added now
         self.slow_since: float | None = None
         self.mark: tuple[float, int] | None = None  # (since when, count) no way was made
+        self.again = False  # starting again after a moment's stand: ``duty`` is kept, not given
+        self.went = False  # made way since then
 
 
 class WheelAssist:
@@ -73,15 +80,31 @@ class WheelAssist:
         self._boot: int | None = None
         self._dir = 0  # the direction the board drives in, by its applied duty
         self._last_t: float | None = None
+        self._stood: tuple | None = None  # (since when, the way before): the board's duty at zero
+        self._still_ns: int | None = None  # no command since
+        self._way = 0  # the last command's
+        self._again_ns: int | None = None  # commanded again since, after a moment's stand
+        self._fresh = True  # the board was seen letting go since then: its counts are of the new start
         self._step_ns: int | None = None
         self._sensed = True
         self.w = (_Wheel(), _Wheel())
 
-    def reset(self) -> None:
-        """No command: nothing added, and a slow stretch starts anew."""
+    def pause(self, now_ns: int) -> None:
+        """No command for now: nothing is given, and past ``keep_s`` it is forgotten."""
         self._step_ns = None
+        if self._still_ns is None:
+            self._still_ns, self._fresh = now_ns, False
+            for w in self.w:
+                w.again, w.went = True, False
+        if not 0 <= now_ns - self._still_ns <= self.cfg.keep_s * 1e9:
+            self.reset()
+
+    def reset(self) -> None:
+        """Nothing added, and a slow stretch starts anew."""
+        self._step_ns = self._stood = self._again_ns = self._still_ns = None
+        self._way, self._fresh = 0, True
         for w in self.w:
-            w.duty, w.slow_since = 0.0, None
+            w.duty, w.slow_since, w.again, w.went = 0.0, None, False, False
 
     def _forget(self) -> None:
         self.reset()
@@ -94,9 +117,21 @@ class WheelAssist:
         duty = [s.duty_e4[w] / 1e4 * self.duty_sign[w] for w in (0, 1)]
         d = 1 if duty[0] > 0.0 and duty[1] > 0.0 else -1 if duty[0] < 0.0 and duty[1] < 0.0 else 0
         gap = self._last_t is not None and not 0.0 < t - self._last_t <= self.cfg.gap_s
-        if s.boot_id != self._boot or d != self._dir or gap:
+        if s.boot_id == self._boot and not gap and d == 0 and self._dir != 0:
+            self._stood = t, self._dir
+        back = self._stood is not None and not gap and s.boot_id == self._boot and t - self._stood[0] <= self.cfg.keep_s \
+            and d in (0, self._stood[1])
+        if back:
+            if d != self._dir:  # the counts under a duty are a new stretch's, what was found before stands
+                for w in self.w:
+                    w.hist.clear()
+                    w.mark = None
+            if d != 0:
+                self._stood = None
+        elif s.boot_id != self._boot or d != self._dir or gap or self._stood is not None:
             self._forget()
         self._boot, self._dir, self._last_t = s.boot_id, d, t
+        self._fresh = self._fresh or min(abs(x) for x in duty) < self.cfg.duty_min
         if d == 0:
             return
         self._sensed = not s.fault_flags & FaultFlag.CURRENT_SENSE_INVALID
@@ -110,7 +145,9 @@ class WheelAssist:
                 w.hist.append((t, counts[i], abs(duty[i]), amps))
                 while t - w.hist[0][0] > self.cfg.slow_s:
                     w.hist.popleft()
-            if w.mark is None or wheel_count_delta(counts[i], w.mark[1]) * d >= self.way[i] or abs(duty[i]) < self.cfg.duty_min:
+            way = w.mark is not None and wheel_count_delta(counts[i], w.mark[1]) * d >= self.way[i]
+            w.went = w.went or (way and self._fresh)
+            if w.mark is None or way or abs(duty[i]) < self.cfg.duty_min:
                 w.mark = (t, counts[i])
 
     def _rate(self, i: int, over_s: float) -> float | None:
@@ -151,6 +188,17 @@ class WheelAssist:
         """``rates``: the command's wheel targets (rad/s, one sign). Returns them with what is added; no wheel's
         magnitude over its own of ``ceilings`` by the addition. ``easing``: the command comes down to a slower one."""
         c = self.cfg
+        way = 1 if rates[0] > 0 else -1 if rates[0] < 0 else 0
+        if self._still_ns is not None:
+            if way != self._way or now_ns - self._still_ns > c.keep_s * 1e9:
+                self.reset()
+            else:
+                self._again_ns, self._still_ns = now_ns, None
+        elif self._again_ns is not None and now_ns - self._again_ns > c.keep_s * 1e9:
+            if any(w.again for w in self.w):
+                self.reset()
+            self._again_ns = None
+        self._way = way
         dt = 0.0 if self._step_ns is None else (now_ns - self._step_ns) / 1e9
         if not 0.0 <= dt <= c.gap_s:
             self.reset()
@@ -159,16 +207,24 @@ class WheelAssist:
         out = []
         for i, (w, target) in enumerate(zip(self.w, rates, strict=True)):
             d, top = (1 if target > 0 else -1 if target < 0 else 0), abs(float(target))
+            if w.again and w.went:  # it turns by itself
+                w.again, w.duty, w.slow_since = False, 0.0, None
+            if w.again and (self._dir != d or not self._fresh or top * self.kff < c.duty_min or self.stood_s(i) < c.still_s - 1e-9):
+                out.append(float(target))
+                continue
             if d == 0 or d != self._dir or top * self.kff < c.duty_min or not self._sensed:
                 w.duty, w.slow_since = 0.0, None
                 out.append(float(target))
                 continue
             rate, soon = self._rate(i, c.window_s), self._rate(i, c.release_window_s)
             t = w.hist[-1][0] if w.hist else 0.0
-            if rate is None or soon is None or soon >= c.near * top or (rate >= c.slow * top and w.duty == 0.0):
+            if rate is None or soon is None:
+                w.slow_since = w.slow_since if w.again else None
+            elif soon >= c.near * top or (rate >= c.slow * top and w.duty == 0.0):
                 w.slow_since = None
             elif w.slow_since is None:
                 w.slow_since = t
+            w.again = w.again and rate is None
             if soon is None or soon >= top:
                 w.duty = 0.0
             elif soon >= c.near * top or easing or (rate is not None and abs(rate) < c.stood_rad_s and not self.held(i)):

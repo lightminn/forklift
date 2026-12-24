@@ -1142,7 +1142,7 @@ def test_a_raise_that_was_cut_goes_on_with_what_is_left(go, monkeypatch):
     # the program itself gone in the press: what the board drove counts, and nothing is pressed where the record does not say
     for drove in (0.5, None):
         pg.note(go.a, left_s=0.9, press=[1, 2])
-        monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, drove=drove: drove)
+        monkeypatch.setattr(pg, "lift_drove", lambda a, since, until, drove=drove, **k: drove)
         if drove is None:
             with pytest.raises(pg.End, match="기록이 없음"):
                 asyncio.run(pg.run(go.c, st, go.a))
