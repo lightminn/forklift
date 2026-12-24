@@ -54,7 +54,8 @@ def test_a_tick_over_30_ms_before_its_first_write_waits_and_over_60_ms_sends_the
     assert rec.reason == "wait:loop_slow" and r.transport.sent[-1][3].left_wheel_rad_s == 0.0
 
 
-def test_the_layer_watchdog_holds_the_lift_and_its_end_is_the_emergency():
+def test_the_layer_watchdog_holds_the_lift_and_its_end_keeps_the_mission_for_a_person():
+    """Until 2026-12-24 its end was the run's."""
     r = Rig(frames=True, operator=[(1, "confirm")])
     r.start()
     r.submit()
@@ -65,7 +66,7 @@ def test_the_layer_watchdog_holds_the_lift_and_its_end_is_the_emergency():
     assert all(x.reason == "layer:layer_overdue" and x.branch == "wait" for x in recs)
     assert r.core.ms.lift_command == target  # the ramp waits
     r.core.obstacle["layer"].watchdog = lambda t: "layer_latency_exceeded"
-    assert r.tick().reason == "layer_latency_exceeded" and r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert r.tick().reason == "layer_latency_exceeded" and r.permit.state == ra.REARMING and r.loop.kept_for_person
 
 
 def test_the_safety_watch_runs_on_each_state_and_its_trip_is_the_emergency():

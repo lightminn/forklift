@@ -49,24 +49,26 @@ def test_a_link_quiet_for_a_moment_too():
     assert rows(r)[-1]["why"] == "resumed"
 
 
-def test_a_link_that_stays_quiet_ends_it():
+def test_a_link_that_stays_quiet_keeps_it_for_a_person():
     """Without the board's STATEs no scan is placed on the map: the map's own second, before the stand's ten."""
     r = at("transport")
     r.transport.silent = True
     seconds(r, 0.7)
-    assert r.core.commands.status == "running" and r.permit.state == ra.REARMING
+    assert r.core.commands.status == "running" and r.permit.state == ra.REARMING and kept(r) is None
     seconds(r, 1.0)
-    assert r.core.commands.status != "running" and r.permit.reason == "layer_latency_exceeded" and not rearms(r)
+    assert kept(r)["reason"] == "layer_latency_exceeded" and r.core.commands.status == "running" and not rearms(r)
 
 
-def test_nothing_that_lets_it_arm_ends_it_in_ten_seconds():
+def test_nothing_that_lets_it_arm_keeps_it_for_a_person_after_ten_seconds():
     r = at("transport")
     late_start(r, 300)
     r.loop._pre_arm_refusal = lambda now: "not_still"  # noqa: SLF001
     seconds(r, 9.5)
     assert r.core.commands.status == "running" and r.permit.state == ra.REARMING and not rearms(r)
+    assert r.loop.real_status(r.now)["operator_wait"] is None
     seconds(r, 1.0)
-    assert r.core.commands.status != "running" and r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert r.core.commands.status == "running" and r.permit.state == ra.REARMING
+    assert kept(r)["reason"] == "loop_slow" and kept(r)["left_s"] is None
 
 
 def test_it_arms_only_once_the_ticks_are_in_time_and_the_truck_stands():
@@ -151,7 +153,7 @@ def test_letting_go_again_and_again_is_a_computer_too_slow():
             run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
             r.tick(5)
     r.tick(2)
-    assert r.core.commands.status != "running"
+    assert kept(r)["reason"] == "computer_too_slow" and r.core.commands.status == "running" and len(rearms(r)) == 2
 
 
 # --- Codex, 2026-12-24 --------------------------------------------------------------------------------------------------
@@ -227,6 +229,9 @@ def test_the_insert_goes_on_as_a_resume():
     assert not r.loop._insert_moving  # noqa: SLF001
 
 
+
+
+
 @pytest.mark.parametrize("phase", ["insert", "lift", "transport"])
 def test_the_new_arm_goes_out_under_the_insert_record_this_mission_opened(phase, tmp_path, monkeypatch):
     """The HIL, 2026-12-24: the real record's guard refused the ARM as another start's."""
@@ -249,3 +254,144 @@ def test_the_new_arm_goes_out_under_the_insert_record_this_mission_opened(phase,
     late_start(r, 300)
     run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
     assert rows(r)[-1]["why"] == "resumed" and len(rearms(r)) == 1
+
+
+# --- kept for a person (the lead, 2026-12-24) -----------------------------------------------------------------------------
+def kept(r):
+    return r.loop.real_status(r.now)["operator_wait"]
+
+
+def go_on(r):
+    from test_real_loop_operator_wait import resume
+
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 600)
+    assert r.permit.state == ra.DRIVING and r.core.commands.status == "running"
+
+
+@pytest.mark.parametrize("phase", STAGES)
+def test_a_map_that_stays_late_keeps_the_mission_until_the_person_goes_on(phase):
+    r = at(phase)
+    lift = r.core.ms.lift_command
+    r.loop._emergency(r.now, "layer_latency_exceeded")  # noqa: SLF001
+    assert r.permit.state == ra.REARMING
+    seconds(r, 40.0)
+    assert kept(r)["reason"] == "layer_latency_exceeded" and r.core.commands.status == "running" and not rearms(r)
+    sent = len(r.transport.sent)
+    go_on(r)
+    assert r.core.ms.phase == phase and len(rearms(r)) == 1 and abs(r.core.ms.lift_command - lift) < 0.02
+    assert all(still(m) for m in drives(r, sent)[:-1])
+    if phase in ("insert", "transport"):
+        run_until(r, lambda rec: r.core.commands.status == "idle")
+        assert r.core.commands.end_reason == "complete"
+
+
+def test_a_computer_slow_again_and_again_is_a_person_s_look_and_counts_anew():
+    r = at("transport")
+    r.loop.SLOW_HOLDS_MAX = 3
+    for k in range(3):
+        late_start(r)
+        if k < 2:
+            run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert kept(r)["reason"] == "computer_too_slow" and not r.loop._slow_times  # noqa: SLF001
+    seconds(r, 3.0)
+    go_on(r)
+    late_start(r)
+    assert kept(r) is None and r.core.commands.status == "running"
+
+
+def test_a_stop_or_a_fault_ends_the_kept_mission():
+    for what in ("stop", "fault"):
+        r = at("transport")
+        r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+        seconds(r, 2.0)
+        if what == "stop":
+            r.say("stop")
+        else:
+            r.mcu.faults |= int(FaultFlag.OVERCURRENT_L)
+        r.tick(5)
+        assert r.core.commands.status != "running" and not rearms(r), what
+
+
+def test_the_page_lost_while_it_is_kept_changes_nothing():
+    from test_real_loop_operator_wait import back, cut
+
+    r = at("transport")
+    r.loop._emergency(r.now, "layer_latency_exceeded")  # noqa: SLF001
+    seconds(r, 1.0)
+    cut(r)
+    seconds(r, 15.0)
+    assert r.core.commands.status == "running" and kept(r)["left_s"] is None
+    back(r)
+    go_on(r)
+
+
+def test_before_it_drives_it_ends_as_before():
+    from real_loop_rig import Rig
+
+    r = Rig(frames=True, reloc=True, real_layer=True)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.ARMING)
+    r.loop._emergency(r.now, "loop_slow")  # noqa: SLF001
+    r.tick(3)
+    assert r.arbiter.operator_wait is None and r.permit.state != ra.REARMING
+
+
+# --- Codex on the kept stand, 2026-12-24 ------------------------------------------------------------------------------------
+def test_ten_seconds_up_the_press_goes_on():
+    """The stand's own ten seconds end with it: they stopped every tick before the press was looked at."""
+    r = at("transport")
+    late_start(r)
+    evidence, r.loop._evidence_after = r.loop._evidence_after, lambda ns: False  # noqa: SLF001
+    seconds(r, 10.2)
+    assert kept(r)["reason"] == "loop_slow" and rows(r)[-1]["why"] == "kept"
+    r.loop._evidence_after = evidence  # noqa: SLF001
+    seconds(r, 5.0)
+    go_on(r)
+
+
+def test_a_slow_computer_still_reads_the_stop():
+    r = at("transport")
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    for _ in range(14):
+        late_start(r, 80)
+    assert r.core.commands.status == "running"
+    r.say("stop")
+    late_start(r, 80)
+    late_start(r, 80)
+    assert r.arbiter.mode == "STOPPED" and r.core.commands.status != "running"
+
+
+def test_a_press_for_the_wait_before_is_not_this_one_s():
+    from test_real_loop_operator_wait import back, cut
+
+    r = at("transport")
+    cut(r)
+    back(r)
+    old = kept(r)["id"]
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    r.tick(2)
+    assert kept(r)["left_s"] is None and kept(r)["id"] != old
+    r.say("mission_resume", mission_id=r.core.commands.mission_id, wait_id=old)
+    r.tick(2)
+    assert not kept(r)["resume"]
+    r.say("mission_resume", mission_id=r.core.commands.mission_id, wait_id=kept(r)["id"])
+    r.tick(2)
+    assert kept(r)["resume"]
+
+
+def test_the_board_armed_by_somebody_while_it_is_kept_ends_it():
+    r = at("transport")
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    seconds(r, 1.0)
+    r.mcu.gen += 1
+    r.tick(3)
+    assert r.core.commands.status != "running" and not rearms(r)
+
+
+def test_the_run_s_time_does_not_wait_for_a_kept_mission():
+    r = at("transport")
+    assert r.loop.mission_to_finish()
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
+    assert not r.loop.mission_to_finish()

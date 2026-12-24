@@ -1,7 +1,8 @@
 """The HIL command line on a computer that stops for a moment (the runner's process is stopped and let go on, the MCU model and
 the SLAM go on): one late tick in each of four stages stands the truck and the full transport still runs to ``complete``, also one
 so late that the board has let go by itself (the new ARM comes without a person); a
-runner late all the time ends within the slow hold's 10 s (sooner when its obstacle map is late for over 1 s) Its own file: the realtime shards are dealt by file.
+runner late all the time stands with its mission within the slow hold's 10 s, until a person goes on.
+Its own file: the realtime shards are dealt by file.
 CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
@@ -122,22 +123,40 @@ def test_one_late_tick_in_each_of_four_stages_and_the_transport_completes(mcu_mo
     assert stop_s < LONG_S or sum(e.get("event") == "rearm_asked" for e in events(rows, "permit")) >= len(STAGES)
 
 
-def test_a_runner_late_all_the_time_ends_within_the_holds_ten_seconds(mcu_model, tmp_path):  # noqa: F811
+def test_a_runner_late_all_the_time_is_kept_for_a_person_who_goes_on(mcu_model, tmp_path):  # noqa: F811
+    """It stands disarmed with its mission until the person asks to go on, the computer well again: the transport completes."""
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
     closed_record(state)
-    run = Runner(mcu_model, out, duration_s=300, extra_args=args_for(state), mode="default")
+    run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state), mode="default")
+    opened_seen, code = False, None
     with session(run) as c, explained(run):
         stopper = Stopper(c, run, ("insert",), every_s=0.025)
         start_s10(c, answer=False)
         stopper.start()
-        c.wait(lambda s: s["permit"]["state"] == "LATCHED", 180)
+        c.wait(lambda s: (s.get("operator_wait") or {"left_s": 0.0})["left_s"] is None or s["permit"]["state"] == "LATCHED", 180)
         stopper.over.set()
         stopper.join(5)
-        run.finish(signal.SIGTERM, timeout=30)
+        assert c.status["permit"]["state"] == "REARMING", c.status["permit"]
+        opened_seen = record_status(state) == "open"
+        time.sleep(15.0)  # longer than anything that ends by itself
+        c.wait(lambda s: s["permit"]["state"] == "REARMING" and s["operator_wait"]["left_s"] is None, 5)
+        r = c.ask("mission_resume", mission_id=c.status["mission"]["mission_id"])
+        assert r["t"] == "ack", r
+        outer = time.monotonic() + FULL_DURATION_S + 180
+        answered = answer_until_ended(c, run, outer - time.monotonic())
+        try:
+            code = run.finish(timeout=max(1.0, outer - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            code = run.finish(signal.SIGTERM, timeout=30)
     rows = run.rows()
-    holds = told(rows, stopper)
-    first = next(h for h in holds if h["event"] == "start")
-    latched = next(p for p in events(rows, "permit") if p.get("event") == "latched")
-    assert latched["reason"] in ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "send:layer:missing"), latched
-    assert (latched["ns"] - first["ns"]) / 1e9 < 10.5, (first, latched)
+    rt_evidence.run_end("transport_kept", last_end(rows), rows, out)
+    told(rows, stopper)
+    first = next(h for h in events(rows, "slow_hold") if h["event"] == "start")
+    kept = next(w for w in events(rows, "warning") if w["kind"] == "kept_for_person")
+    print("KEPT", kept["why"], round(kept["time_s"] - first["time"], 2), flush=True)
+    assert kept["time_s"] - first["time"] < 10.5
+    try:
+        judge_full(rows, code, state, opened_seen, answered)
+    except AssertionError as exc:
+        raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc
