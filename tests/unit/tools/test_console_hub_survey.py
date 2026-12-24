@@ -192,6 +192,7 @@ def test_a_build_runs_after_the_console_stops_and_is_judged_by_its_report_not_it
             b = r.hub.status()["survey"]["build"]
             assert b["exit"] == 5 and b["result"]["drivable"] and b["result"]["map_id"] == fx.MAP
             assert b["tail"] == ["first mapping", "final mapping"]
+            assert (b["stage"], b["step"], b["steps"]) == ("first", 1, 4) and b["stage_started"] >= b["started"]
             seen = json.loads(log.read_text())
             assert seen["argv"] == ["all", str(cfg.bundle_root / folder), "--site-layout", str(cfg.site_layout)]
             assert seen["venv_py"] == cfg.build_python
@@ -480,3 +481,17 @@ def test_a_survey_console_that_stuck_says_its_record_is_cut_and_its_map_can_be_m
             assert await r.hub.survey_build("room_s1") == (True, None) and started == ["room_s1"]
 
     run(go())
+
+
+def test_the_builds_stage_follows_the_runners_own_lines():
+    """The words are deploy/survey/real_survey_build.sh's: each one looked for there too."""
+    said = ["job=1 survey=s", "laser_xyz_yaw=0,0,0", "first drive exit 0 t", "first BUILD 0 t", "mask exit 0 t", "main BUILD 0 t",
+            "control BUILD 0 t", "final drive exit 0 t", "final BUILD 0 t", "BUILD_EXIT 0 l4 0 t"]
+    at, seen = "first", []
+    for line in said:
+        at = hub_survey.stage_after(at, line)
+        seen.append(at)
+    assert seen == ["first"] * 3 + ["mask"] + ["final"] * 4 + ["check"] * 2
+    assert hub_survey.stage_after("final", "first BUILD 0 t") == "final"
+    runner = (hub_survey.REPO / "deploy" / "survey" / "real_survey_build.sh").read_text()
+    assert all(f'echo "{words}' in runner for words, _ in hub_survey.STAGE_ENDS) and set(hub_survey.SAID) == set(hub_survey.STAGES)

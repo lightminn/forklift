@@ -1932,6 +1932,14 @@ def test_r1_never_asks_an_older_board_to_raise():
     assert r.bridge.lift_view()["raise"]["why"] == "board_no_raise"
 
 
+def test_before_the_start_no_board_is_said_to_be_unable_to_raise():
+    """The truck, 2026-12-24: ``board_no_raise`` with an image that raises, only because the link was not open yet."""
+    r = lower_rig()
+    r.bridge.lift_open_board, r.bridge.lift_lower_board = None, False
+    r.run(2)
+    assert r.bridge.lift_view()["raise"]["why"] == "not_armed"
+
+
 def test_l1_lowers_with_a_warning_when_the_board_runs_another_calibration():
     """Plan 2026-12-11-fw-minimal-stops row 25: a multi-turn image with another calibration still lowers (open loop,
     the operator watches); the view says the heights are not to be trusted."""
