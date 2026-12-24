@@ -167,7 +167,7 @@ def _out_of_time(result) -> bool:
     return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
 
-# the last leg planned ahead (``leg_ahead``) in this process: its tag, its answer and the job it was planned by
+# the last leg planned ahead (``leg_ahead``) in this process: its tag and its answer
 _ahead: dict = {}
 AHEAD_START_M, AHEAD_START_RAD = 0.02, math.radians(1.0)  # the core's own drift between asking and taking a plan
 
@@ -179,32 +179,24 @@ def _leg_ahead(payload: dict) -> dict:
     started = time.monotonic()
     got = _run("leg", payload["leg"])
     if getattr(got["result"], "success", False):
-        _ahead.update(tag=payload["tag"], answer=got, leg=payload["leg"])
+        _ahead.update(tag=payload["tag"], answer=got)
     return {"status": got["result"].status, "wall_s": time.monotonic() - started}
 
 
 def _take_ahead(pm, payload: dict) -> tuple:
-    """(the answer of the leg planned ahead or None, why): taken where the truck stands where it was planned from, the
-    scene is the same and the way is clear on this job's grid; otherwise the leg is searched as ever."""
+    """(the answer of the leg planned ahead or None, why): taken where the truck stands where it was planned from and
+    the way passes this job's own first checks -- its grid, its clearance, never those of a retry the leg planned ahead
+    needed; otherwise the leg is searched as ever."""
     if _ahead.get("tag") != payload["ahead"]:
         return None, "none"
-    scene, start = payload["args"][:2]
-    was = _ahead["leg"]["args"][0]
-    if any(getattr(scene, k) != getattr(was, k) for k in ("destination", "props", "bounds", "others")):
-        return None, "scene"
-    got = _ahead["answer"]
-    x, y, yaw = (float(v) for v in got["result"].poses[0])
+    way, start = _ahead["answer"]["result"], payload["args"][1]
+    x, y, yaw = (float(v) for v in way.poses[0])
     if (math.hypot(start.x_m - x, start.y_m - y) > AHEAD_START_M
             or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AHEAD_START_RAD):
         return None, "start"
-    args, kwargs = (payload["tight_args"], payload["tight_kwargs"]) if got["tight"] else (payload["args"],
-                                                                                         payload["kwargs"])
-    if "near_growth" in got:  # its way is clear of the walls as they look from near only
-        kwargs = near_kwargs(kwargs) or kwargs
-    if not pm.leg_still_clear(got["result"], start, scene, kwargs.get("travel_config") or args[2], kwargs["geometry"],
-                              kwargs.get("occupancy")):
+    if not pm.leg_still_clear(way, *payload["args"], **payload["kwargs"]):
         return None, "blocked"
-    return got, "taken"
+    return {"result": way, "tight": False}, "taken"
 
 
 def _run(name: str, payload: dict):

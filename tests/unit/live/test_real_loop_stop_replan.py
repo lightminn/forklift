@@ -762,3 +762,29 @@ def test_a_plan_somebody_waits_for_does_not_stand_behind_the_one_ahead():
     (job, _), = ahead_of(r)
     r.core._request("withdraw", "withdraw", {}, r.now / 1e9, (0.0, 0.0, 0.0), None, {"stage": "before_lower"})
     assert r.jobs.discarded == [job] and r.core.ahead.row["status"] == "discarded"
+
+
+def test_a_pause_in_the_insert_ends_the_search_ahead_and_the_resumed_one_asks_its_own():
+    """Codex: the paused mission's search went on in the worker, and the resumed one's stood behind it."""
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    run_until(r, lambda rec: bool(ahead_of(r)))
+    (job, first), = ahead_of(r)
+    r.core.commands.mission_gen += 1  # what a pause does to it
+    r.tick()
+    assert r.jobs.discarded == [job]
+    (_, _), (_, second) = ahead_of(r)
+    assert second["tag"] == first["tag"] + 1 and r.core.ahead.row.get("status") is None
+
+
+def test_a_carry_planned_ahead_is_not_taken_from_farther_off_than_a_plan_may_be(monkeypatch):
+    """Codex: 19 mm when asked and 19 mm more when taken; the drift allowed is counted from the path's own start."""
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    off, dropped, drop = [0.03, 0.0], [], r.core._drop
+    monkeypatch.setattr(r.core, "_drop", lambda p, t, why, **k: (dropped.append((p.site, why)), drop(p, t, why, **k)))
+    r.live_legs = {**r.live_legs, "transport": lambda rear: CuspPath(float(rear[0]) + (off.pop(0) if off else 0.0), 1.4, 1.5,
+                                                                    -1, yaw_c=0.0)}
+    r.answer_extras = [{"ahead": "taken"}, {"ahead": "start"}]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.status == "done"
+    assert dropped == [("live_leg", "drift")]
+    assert r.loop.session.results[-1]["carry_ahead"]["used"] == "start"
