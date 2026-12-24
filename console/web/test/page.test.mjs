@@ -731,3 +731,34 @@ test("a map of what was seen while another page drives: its lease is waited for,
   s.state = { ...s.state, mode: "PAUSED", armed: false, lease: { holder: null } };
   assert.deepEqual((await s.run()).slice(0, 2), ["lease", "end"]);
 });
+
+test("the growing map in a bare corridor is not held back by the walls it sees first, and its walls are one cell thick", () => {
+  const N = 720;
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return (seed + 1) / 2147483649; };
+  const noise = () => 0.015 * Math.sqrt(-2 * Math.log(rnd())) * Math.cos(2 * Math.PI * rnd());
+  const m = createScanMap({ keepS: 1e9 });
+  let [x, y, yaw] = [0, 0, 0];
+  let [ox, oy, oyaw] = [0, 0, 0];
+  for (let i = 0; i < 280; i += 1) { // 17 m along it; the lidar sees 12 m
+    const k = 0.25 * Math.sin(i / 12);
+    x += 0.06 * Math.cos(yaw); y += 0.06 * Math.sin(yaw); yaw += 0.06 * k;
+    ox += 0.063 * Math.cos(oyaw); oy += 0.063 * Math.sin(oyaw); oyaw += 0.06 * (k + 0.03);
+    const scan = Float32Array.from({ length: N }, (_, j) => {
+      const a = yaw + (j * 2 * Math.PI) / N;
+      const [dx, dy] = [Math.cos(a), Math.sin(a)];
+      const r = Math.min(dx > 0 ? (28 - x) / dx : (-2 - x) / dx, dy > 0 ? (1 - y) / dy : (-1 - y) / dy);
+      return r > 12 ? NaN : r + noise();
+    });
+    assert.ok(m.add({ pose: { x_m: ox, y_m: oy, yaw_rad: oyaw }, angle_min_rad: 0, angle_increment_rad: (2 * Math.PI) / N }, scan, i * 0.2));
+  }
+  const p = m.place([ox, oy, oyaw]);
+  assert.ok(Math.hypot(p[0] - x, p[1] - y) < 0.6, `off by ${Math.hypot(p[0] - x, p[1] - y)}`);
+  let thick = 0;
+  for (let gx = 1; gx < 15; gx += 0.05) for (const side of [1, -1]) {
+    let n = 0;
+    for (let d = -0.3; d < 0.3; d += 0.05) n += m.at(gx + 0.01, side + d + 0.01) === "wall" ? 1 : 0;
+    thick += n > 3 ? 1 : 0;
+  }
+  assert.ok(thick < 60, `${thick} of 560 places have more than three cells of wall`);
+});
