@@ -177,7 +177,7 @@ def _fit_form(fit: dict) -> bool:
             and all(_num(v) is not None for v in t) and _pos(lim.get("position_m")) and _pos(lim.get("yaw_rad")))
 
 
-def _no_marks(chk: dict) -> bool:
+def no_marks(chk: dict) -> bool:
     """A survey without marks (an autonomous one from the start T): neither check has a figure, neither passed."""
     return (chk.get("points", 0) == 0 and chk.get("position_max_m") is None and chk.get("yaw_max_rad") is None
             and all(b.get("why") == "no_marks" and b.get("ok") is False and type(b.get("points")) is int
@@ -192,7 +192,7 @@ def _check_form(chk: dict) -> bool:
     lim, slim = _sub(chk, "limits"), _sub(start, "limits")
     placed = (isinstance(start.get("ok"), bool) and _nonneg(start.get("position_m")) and _nonneg(start.get("yaw_rad"))
               and all(_pos(d.get(k)) for d in (lim, slim) for k in ("position_m", "yaw_rad")))
-    if _no_marks(chk):
+    if no_marks(chk):
         return placed
     return (placed
             and all(isinstance(b.get("ok"), bool) and _nonneg(b.get("position_max_m")) and _nonneg(b.get("yaw_max_rad"))
@@ -203,13 +203,16 @@ def _check_form(chk: dict) -> bool:
             and chk["yaw_max_rad"] == max(loo["yaw_max_rad"], direct["yaw_max_rad"]))
 
 
+def _start_off(chk: dict) -> bool:
+    start, lim = _sub(chk, "start"), _sub(_sub(chk, "start"), "limits")
+    return start["ok"] is not True or start["position_m"] > lim["position_m"] or start["yaw_rad"] > lim["yaw_rad"]
+
+
 def _check_failed(chk: dict) -> bool:
     """Any verdict false, or a figure over its limit whatever the verdict says (the figures are what the row keeps)."""
-    loo, direct, start = _sub(chk, "loo"), _sub(chk, "direct"), _sub(chk, "start")
-    lim, slim = _sub(chk, "limits"), _sub(start, "limits")
-    return (not all(b["ok"] for b in (loo, direct, start))
-            or chk["position_max_m"] > lim["position_m"] or chk["yaw_max_rad"] > lim["yaw_rad"]
-            or start["position_m"] > slim["position_m"] or start["yaw_rad"] > slim["yaw_rad"])
+    lim = _sub(chk, "limits")
+    return (not all(b["ok"] for b in (_sub(chk, "loo"), _sub(chk, "direct")))
+            or chk["position_max_m"] > lim["position_m"] or chk["yaw_max_rad"] > lim["yaw_rad"] or _start_off(chk))
 
 
 def _erase_cells(erase: dict) -> dict:
@@ -317,7 +320,9 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
         fit = fit if isinstance(fit, dict) else {}
     else:
         w = _fit_warning(fit)
-        if (fit["ok"] is not True or "fit_not_ok" in listed or w["placement_m"] > w["limits"]["placement_m"]
+        # a survey without marks was fitted to nothing (the transform stays zero): ``marks_missing`` below says it
+        if not (no_marks(_sub(report, "site_check")) and w["placement_m"] == w["placement_rad"] == 0.0) and (
+                fit["ok"] is not True or "fit_not_ok" in listed or w["placement_m"] > w["limits"]["placement_m"]
                 or w["placement_rad"] > w["limits"]["placement_rad"]):
             warnings.append(w)
     chk = report.get("site_check")
@@ -333,7 +338,10 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
         if bound and not _check_form(chk):
             refuse("report_unreadable")
         elif bound and same_map(chk) and ("site_check_not_ok" in listed or _check_failed(chk)):
-            warnings.append(_check_warning(chk))
+            if no_marks(chk):  # the map against the start alone, never against the tape (lead 2026-12-24: used, warned)
+                warnings.append({"what": "marks_missing", "source": "survey"})
+            if not no_marks(chk) or _start_off(chk):
+                warnings.append(_check_warning(chk))
     l4 = report.get("l4")
     stage, l4v = (l4.get("stage"), l4.get("verdict")) if isinstance(l4, dict) else (None, None)
     if not (isinstance(stage, str) and isinstance(l4v, str) and (stage, l4v) in L4_COMBOS):
@@ -546,4 +554,4 @@ def _same_zone(zone, bounds) -> bool:
 
 __all__ = ["FIX_HINT", "FIX_OF", "FIX_ORDER", "JUDGEMENT", "PREFIX", "REAL_ENCODER_MODEL", "SITE_REPORT_KIND",
            "SURVEY_REFUSE", "SURVEY_WARN", "SiteBundle", "SiteRefused", "check_site", "fix_of", "merge_warnings",
-           "read_site_map", "refusal_first", "resolve_site", "survey_judgement"]
+           "no_marks", "read_site_map", "refusal_first", "resolve_site", "survey_judgement"]

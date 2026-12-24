@@ -4,7 +4,7 @@
 A DEGRADE arming drives the wheels open loop, so no MT is in the control path; the host still reads them. Per wheel:
 
 - ``unobserved``: the counts have not changed since the boot (a standing truck, or no encoder at all);
-- ``missing`` for the arming: a diagnosis bit (``ENCODER_GAP`` both wheels, a wheel's jump/stuck/polarity bit), the
+- ``missing`` for the arming (disarmed: as long as the board shows it): a diagnosis bit (``ENCODER_GAP`` both wheels, a wheel's jump/stuck/polarity bit), the
   host's own polarity check (``k_pol`` counts back from the farthest point of the stretch, against the vehicle-forward
   duty: a slow wheel that sticks rocks back a little; judged only after the same-sign duty held ``t_pol_settle_s``),
   not installed (``teleop_parts.yaml``) or switched off by the operator;
@@ -142,8 +142,10 @@ class MtTracker:
             self._other_from, self._signs = [None, None], None
         flags = s.fault_flags
         for w in (0, 1):
-            if flags & FaultFlag.ENCODER_GAP or flags & _WHEEL_BITS[w]:
-                self.w[w].diag = True
+            bad = bool(flags & (FaultFlag.ENCODER_GAP | _WHEEL_BITS[w]))
+            # disarmed there is no arming to hold it for: a gap of a moment, kept until the next ARM, kept every client that
+            # asks for its wheels before it arms from ever arming (a round stood 5 min before the pallet, 2026-12-24)
+            self.w[w].diag = bad or (self.w[w].diag and arming[2])
         deltas = [0, 0]
         for w in (0, 1):
             wh = self.w[w]

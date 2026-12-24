@@ -931,8 +931,9 @@ def operating_preconditions(f: Facts) -> list:
 
 def attended_split(f: Facts, reasons, decision: str, stop_check, *, now: float) -> tuple:
     """``(refusals, warnings)`` of ``operating_preconditions``' ``reasons`` for a try with a person beside the truck
-    (``--attended <decision>``): ``ATTENDED_WARNS`` and, with the day's stop check made and passed on this board and
-    image, C2's s5_safety. An unknown decision opens nothing."""
+    (``--attended <decision>``): ``ATTENDED_WARNS`` and C2's s5_safety, with what the day's stop check shows of the three
+    stops and, where it is not whole (``stop_check_why``: none, old, another board's, a stop not made), that it is not
+    (lead 2026-12-24). A stop made and failed refuses. An unknown decision opens nothing."""
     from forklift_core.live import attended_stop
 
     if decision not in ATTENDED_DECISIONS:
@@ -942,11 +943,15 @@ def attended_split(f: Facts, reasons, decision: str, stop_check, *, now: float) 
         extra = {}
         if r == ATTENDED_S5:
             why, check = attended_stop.refusal(stop_check, f.board, now)
-            if why is not None:
+            if why == "failed":
                 refused.append(f"precondition:C2:s5_safety:stop_check:{why}")
                 continue
             file, key = "record", "s5_safety"
-            extra = {"stop_check": {k: check["items"][k][-1] for k in attended_stop.KINDS}}
+            # the figures only of a check of this board and day: an older one's would read as today's
+            made = check["items"] if check is not None and why in (None, "incomplete") else {}
+            extra = {"stop_check": {k: made[k][-1] if made.get(k) and made[k][-1].get("pass") is True else None
+                                    for k in attended_stop.KINDS},
+                     **({} if why is None else {"stop_check_why": why})}
         elif r in ATTENDED_WARNS:
             file, key = ATTENDED_WARNS[r]
         else:

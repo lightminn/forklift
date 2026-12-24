@@ -24,8 +24,8 @@ the console starts before that. So a record's ``start_wall`` is taken only when 
 this host's clock now, the same host boot's other records, or the file's last write (``_date``).
 
 ``judge`` writes what ``tools/attended_stop_check.py`` saves; ``refusal`` is what the operating judgement
-(``real_preconditions.attended_split``) reads of it: that every stop was made and passed, on this board and image,
-each within half a day."""
+(``real_preconditions.attended_split``) reads of it: whether every stop was made and passed, on this board and image,
+each within half a day. A stop made and failed refuses; one not made is warned (lead 2026-12-24)."""
 
 from __future__ import annotations
 
@@ -321,17 +321,32 @@ def judge(records, *, radius_m, counts_per_rev, stop_model, power_cut_stopped: b
             "pass": not missing and all(e["pass"] for k in KINDS for e in items[k])}
 
 
+FAILED = ("too_far", "not_stopped", "moved_again", "still_armed")
+
+
+def made_and_failed(check) -> bool:
+    """Whether a stop was made and failed (``FAILED``), in a check of any form. ``not_said`` is no failed stop: nobody
+    told whether the wheels stood."""
+    items = check.get("items") if isinstance(check, dict) else None
+    return isinstance(items, dict) and any(
+        isinstance(e, dict) and e.get("pass") is not True and e.get("why") in FAILED
+        for events in items.values() if isinstance(events, list) for e in events)
+
+
 def refusal(path, board: dict, now: float) -> tuple:
-    """``(why, check)`` of a saved check for this board now: ``why`` None when it stands."""
+    """``(why, check)`` of a saved check for this board now: ``why`` None when it stands. ``failed``: a stop made and
+    failed, the one the attended try is refused for; the others say that there is no whole check of today, of this board
+    (lead 2026-12-24: warned)."""
     if path is None or not Path(path).is_file():
         return "missing", None
     try:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
+        if made_and_failed(d):
+            return "failed", d
         if not isinstance(d, dict) or d.get("schema") != SCHEMA:
             return "schema", None
-        if d.get("pass") is not True or d.get("missing") or \
-                not all(d["items"][k] and all(e["pass"] is True for e in d["items"][k]) for k in KINDS):
-            return "failed", d
+        if not isinstance(d.get("items"), dict):
+            return "unreadable", None  # the check could not be made (the tool writes that first)
         if not d.get("board_serial") or d["board_serial"] != board.get("usb_serial"):
             return "board_serial", d
         if not d.get("product") or d["product"] != board.get("usb_product"):
@@ -339,10 +354,13 @@ def refusal(path, board: dict, now: float) -> tuple:
         if now < CLOCK_SET_S:
             return "clock", d  # this host's clock is not set yet: no age can be told
         # each stop made today by its own time: a stop of yesterday beside one of today is yesterday's
-        ages = [now - max(float(e["wall"]) for e in d["items"][k]) for k in KINDS]
-        return (None if all(0.0 <= a <= MAX_AGE_S for a in ages) else "old"), d
+        ages = [now - max(float(e["wall"]) for e in d["items"][k]) for k in KINDS if d["items"][k]]
+        if not all(0.0 <= a <= MAX_AGE_S for a in ages):
+            return "old", d
+        whole = d.get("pass") is True and not d.get("missing") and len(ages) == len(KINDS)
+        return (None if whole else "incomplete"), d
     except (OSError, ValueError, KeyError, TypeError):
         return "unreadable", None
 
 
-__all__ = ["CLOCK_SET_S", "KINDS", "LIMIT_M", "MAX_AGE_S", "SCHEMA", "Unreadable", "judge", "refusal"]
+__all__ = ["CLOCK_SET_S", "KINDS", "LIMIT_M", "MAX_AGE_S", "SCHEMA", "Unreadable", "judge", "made_and_failed", "refusal"]
