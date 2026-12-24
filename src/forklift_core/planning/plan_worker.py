@@ -252,9 +252,10 @@ def _run(name: str, payload: dict):
               "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
         result = fn(*payload["args"], **payload["kwargs"])
         tight, first = False, result.status
-        first_backoff, permit = None, False
+        first_backoff, permit, permit_late = None, False, False
         if "permit_args" in payload and _no_way(result):
             again = fn(*payload["permit_args"], **payload["permit_kwargs"])
+            permit_late = _out_of_time(again)
             if again.success:
                 result, permit = again, True
         if not permit and result.status in payload.get("retry_on", ()):
@@ -289,7 +290,7 @@ def _run(name: str, payload: dict):
 
         # plan 2026-12-17-standing-detour-second-try: no way by the job's own deadline -- whatever the status says
         until = payload["kwargs"].get("deadline")
-        late = (near_late or isinstance(until, float) and time.monotonic() >= until) \
+        late = (near_late or permit_late or isinstance(until, float) and time.monotonic() >= until) \
             and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
         return {"result": result, "tight": tight, **({"permit_clearance": True} if permit else {}),

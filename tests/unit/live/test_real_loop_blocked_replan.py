@@ -269,6 +269,34 @@ def test_with_the_budget_spent_it_is_warned_once_and_asked_on_further_apart():
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
+def test_a_truck_that_has_gone_on_is_not_held_to_the_last_stands_pause():
+    """Codex 2026-12-25: seven ways looked for at one stand, then the truck goes on and is blocked again: the next is
+    asked after a second there, not after the first stand's half minute."""
+    r, block = blocked_return()
+    r.stop_answers = [no_path] * 7 + [other_path]
+    r.core._blocked_odom = lambda rear: (float(rear[0]), float(rear[1]))  # noqa: SLF001 -- the rig's odometry stays at 0
+    first_hold(r)
+    run_until(r, lambda rec: len(rows(r)) == 7 and rows(r)[-1]["status"] != "asked", limit=40000)
+    x0 = rows(r)[-1]["rear"][0]
+    block["where"] = lambda x: x < x0 - 0.40
+    run_until(r, lambda rec: rec.reason != "hold:occupied")
+    run_until(r, lambda rec: rec.reason == "hold:occupied")
+    t0 = now(r)
+    run_until(r, lambda rec: len(rows(r)) == 8)
+    assert rows(r)[7]["time_s"] - t0 <= 1.2 and r.core.blocked_replans_used <= 1
+
+
+def test_a_try_that_ran_out_of_its_time_is_followed_by_one_longer_a_stand():
+    """The search at the permission's clearance took up to 6 s on a laptop: over the ten seconds on the truck's computer."""
+    r, _ = blocked_return()
+    r.stop_hold_ticks = 10 ** 9
+    first_hold(r)
+    run_until(r, lambda rec: len(rows(r)) == 3 and rows(r)[-1]["status"] != "asked", limit=40000)
+    took = [x["closed_s"] - x["time_s"] for x in rows(r)]
+    assert [x["status"] for x in rows(r)] == ["timeout"] * 3 and r.core.commands.status == "running"
+    assert took == pytest.approx([MissionCore.GRID_WAIT_S, MissionCore.STOP_LONG_S, MissionCore.GRID_WAIT_S], abs=0.2)
+
+
 @pytest.mark.parametrize("moved, used", [(0.25, 3), (0.35, 0)])
 def test_the_tries_are_counted_anew_once_the_truck_has_gone_on(moved, used):
     core = SimpleNamespace(_blocked_from=(1.0, 0.0), blocked_replans_used=3, _blocked_stands=0,
