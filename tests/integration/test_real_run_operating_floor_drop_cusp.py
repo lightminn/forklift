@@ -26,7 +26,7 @@ import rt_evidence  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401 -- the module's fixture
 from test_real_run_operating import (  # noqa: E402
     FULL_S, LIFT_COUNTED, LIFT_STALL_PROOF, PALLET, OperatingConsole, Site, _approved_inside_free, _board_lift_identity,
-    _closed_record, _events, _explain, _ready_to_submit, operating)
+    _closed_record, _events, _explain, _ready_to_submit, operating, self_answers)
 from test_real_run_operating_next_pallet import carry  # noqa: E402
 from test_real_run_operating_raised_drop import carries  # noqa: E402
 
@@ -72,7 +72,8 @@ def test_the_pallet_where_ws1_30116_stood_is_carried_there_and_back_with_its_app
     rows = run.rows()
     end = _events(rows, "end")[-1]
     assert [e["reason"] for e in end["results"]] == ["complete", "complete"], end["results"]
-    assert answered == ["lifted", "settled", "withdrawn"] * 2 and code == 0, (answered, end)
+    assert not answered and [k for k, _ in self_answers(run.rows())] == ["lifted", "settled", "withdrawn"] * 2, answered
+    assert code == 0, end
     results = [r for r in rows if r.get("t") == "mission_result"] or end.get("results") or []
     taken = [[x for x in (r.get("stop_replans") or []) if x.get("phase") == "approach"] for r in results]
     with capsys.disabled():

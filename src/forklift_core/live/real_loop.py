@@ -29,6 +29,7 @@ from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
 from forklift_core.live import real_slam_end
+from forklift_core.live import stop_why
 from forklift_core.live.link_rate import LinkRate
 from forklift_core.live.real_hold import HoldAllowance
 from forklift_core.live.real_layer import V_SCAN_SHARE_PLAIN, scan_motion_s
@@ -713,6 +714,9 @@ class RealLoop:
         self._bypass_pending: list = []
         self._tick_bypass: frozenset = frozenset()
         self.operator_answers: dict = {}
+        self._self_told: tuple | None = None  # (request serial, its answer): judged once
+        self._self_again: set = set()  # the stages whose lift was pressed on once already
+        self.self_check_rows: list = []
         self.last_refusal = None
         self.bypass_events: list = []
         if getattr(link.a.config, "real_requests", False):
@@ -1745,7 +1749,93 @@ class RealLoop:
     def operator_check(self, request):
         """The core's operator hook (RealHooks.operator): the operator's first answer for this request's serial."""
         verdict = self.operator_answers.get(request.get("serial"))
+        if verdict is None and self.self_checks:
+            verdict = self._self_check(request)
         return None if verdict is None else (request["serial"], verdict)
+
+    # --- the way's three questions, answered by the vehicle where it can tell (docs/plans/2026-12-25-fewer-presses.md) --
+    self_checks = False
+    SELF_CHECKS_KEPT = 12
+
+    def _self_check(self, request) -> str | None:
+        """``confirm``, or None: the person's to answer (or the forks lowered once more and asked again). Told once per
+        request, with how it was known: ``not_checked`` says nothing measured it."""
+        kind, serial = request.get("kind"), int(request["serial"])
+        if self._self_told is not None and self._self_told[0] == serial:
+            return "confirm" if self._self_told[1] == "confirm" else None
+        tl, stage = self.lift_drive(), (kind, request.get("mission_id"), request.get("phase_started"))
+        how, verdict, seen = "person", None, {}
+        if kind in ("lifted", "settled") and tl is not None:
+            seen = {"height_m": tl.height_m, "error_m": tl.error_m, "short": tl.short, "landed_m": tl.landed_m}
+        if kind == "lifted":
+            if "drop_room_m" in request:
+                pass  # carried this low over its support: the person's choice
+            elif tl is None:
+                mode = (self.core._operator.get("lift_memo") or (None, None))[1]  # noqa: SLF001
+                if mode is None or mode[0] == "target":  # a stand short of the height is the person's to judge
+                    how, verdict = "measured", "confirm"
+            elif not tl.short:
+                how, verdict = "not_checked", "confirm"  # the time went by; what the forks hold nothing here sees
+        elif kind == "settled":
+            if tl is None:
+                how, verdict = "measured", "confirm"
+            elif self._landed(tl, float(request.get("drop_surface_m") or 0.0)):
+                how, verdict = "current", "confirm"
+        elif kind == "withdrawn":
+            out = self._tips_out_m()
+            seen = {"tips_out_m": out}
+            if out is not None and out >= self.core.RAISE_TIPS_OUTSIDE_M:
+                how, verdict = "distance", "confirm"
+        else:
+            return None  # another question is always the person's
+        if verdict is None and tl is not None and kind in ("lifted", "settled") and "drop_room_m" not in request \
+                and stage not in self._self_again:
+            self._self_again.add(stage)
+            if (tl.press_on if kind == "settled" else tl.again)():
+                how = "again"  # this question closes with the next tick
+        self._self_told = (serial, verdict or how)
+        row = {"kind": kind, "how": how, "serial": serial, "mission_id": request.get("mission_id"), **seen}
+        self.self_check_rows = [*self.self_check_rows, row][-self.SELF_CHECKS_KEPT:]
+        self._emit({"t": "self_check", "time_s": self._t(int(self.clock())), **row})
+        return verdict
+
+    def _stop_view(self) -> dict | None:
+        """Why the truck is stopped, as the teleop state's ``why`` (``stop_why.why_view``); None while it is not, and
+        after a mission's own clean end. Display only."""
+        permit, s = self.permit, self.host.state
+        if permit.state != ra.LATCHED or self._clean_end_stops == self.link.a.stops:
+            return None
+        reason, was = str(permit.reason or ""), None
+        while reason != was:
+            was, reason = reason, reason.removeprefix("first_byte:").removeprefix("send:")
+        flags = 0 if s is None else int(s.fault_flags)
+        return stop_why.why_view(mcu_mode=None if s is None else s.mode, fault_flags=flags, mode="STOPPED",
+                                 stop=(reason, flags), arm_wait=None)
+
+    def _question_open(self) -> dict | None:
+        """The question a person is to answer now; None with none open or one the vehicle answered itself."""
+        open_, told = self.core.operator_open(), self._self_told
+        return None if open_ is not None and told in ((open_["serial"], "confirm"), (open_["serial"], "again")) else open_
+
+    @staticmethod
+    def _landed(tl, surface_m: float) -> bool:
+        """The lift's motor was held where the pallet's place is, by the height counted to there."""
+        from forklift_core.live.timed_lift import SHORT_OF_FLOOR_M
+
+        return tl.landed_m is not None and abs(tl.landed_m - surface_m) <= tl.error_m + SHORT_OF_FLOOR_M
+
+    def _tips_out_m(self) -> float | None:
+        """How far the fork tips stand in front of the pallet just put down, by the way driven since; None: not known."""
+        from forklift_core.live import real_lift_plan as rlp
+
+        core, rear, at = self.core, self._rear_now, self.core.placed_pose_now()
+        if rear is None or at is None:
+            return None
+        g = core.geometry
+        w, tip = float(g.pallet_width_m) / 2, float(g.axle_to_fork_tip_m)
+        out = rlp.tips_outside_face_m(tuple(float(v) for v in rear[:2]), float(rear[2]), [(0.0, tip, -w, w)],
+                                      tuple(float(v) for v in at[:2]), float(at[2]), float(g.pallet_depth_m))
+        return out if math.isfinite(out) else None
 
     def real_status(self, now_ns: int) -> dict:
         """real_status (design 5): what the console needs beyond the arbiter's tick."""
@@ -1770,10 +1860,12 @@ class RealLoop:
             "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id,
                         # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
                          "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
+            "why": self._stop_view(),
             "operator_wait": self._operator_wait_view(now_ns),
             "slow_hold": self._slow_hold_view(now_ns),
             "layer_wait": self._layer_wait_view(now_ns),
-            "operator_request": core.operator_open(),
+            "operator_request": self._question_open(),
+            "self_checks": [dict(r) for r in self.self_check_rows],
             "field_recovery": None if recovery is None else recovery.get("id"),
             # P4b-2b-3: a close still under way after 1.0 s (not a failure: it may still close)
             "record_close_pending": sorted(c["cid"] for c in self._closes.values()
