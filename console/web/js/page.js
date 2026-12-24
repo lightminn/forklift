@@ -1,5 +1,5 @@
 // The page a person drives the truck with (docs/design/2026-12-24-console-presses-and-messages.md): connections, inputs,
-// the teleop stream and the drawing. What to ask for is hands.js, what to say pageview.js; the vehicle judges every
+// the teleop stream and the drawing. What to ask for is hands.js, what to say cards.js; the vehicle judges every
 // command. The page before it is /old.
 
 import { cameraExpired, cameraTakenAt } from "./camerafresh.js";
@@ -10,16 +10,16 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, zoomAt } from "./mapview.js";
-import { decodeScan, parseFrame } from "./media.js";
+import { parseFrame } from "./media.js";
 import { drawPageMap } from "./pagemap.js";
-import { pageView } from "./pageview.js";
+import { pageView } from "./cards.js";
 import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
 import { API, createSession } from "./protocol.js";
-import { createScanMap } from "./scanmap.js";
+import { createScanMap, driftOf, scanEnds } from "./scanmap.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
-import { batteryWords } from "./words.js";
+import { batteryWords, forkWords } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -28,7 +28,13 @@ const SILENT_MS = 1500; // the vehicle's ticks come every 50 ms: a socket that s
 const LET_GO_MS = 10000; // this window left for longer: the lease is given back
 
 const css = getComputedStyle(document.documentElement);
-const tok = Object.fromEntries(["ink", "unseen", "floor", "wall", "go"].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
+const readColours = () => Object.fromEntries(["ink", "dark", "unseen", "floor", "wall", "go", "bar"].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
+let tok = readColours();
+function wearTheme() {
+  tok = readColours();
+  document.querySelector('meta[name="theme-color"]').content = tok.bar;
+}
+wearTheme();
 
 const randomId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 function tabClientId() { // one id a tab, the same as /old's: the truck knows the tab whichever page it shows
@@ -65,6 +71,8 @@ const hands = createHands({ clientId, now });
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
 } });
+// the hub answers and no program of the truck runs under it: nothing is cut, there is nobody to reach yet
+const programOff = () => Boolean(hub.live && (!hub.status?.child?.listening || hub.status.switching));
 const live = () => document.visibilityState === "visible" && document.hasFocus();
 const linkDown = () => !S.up || session.epoch === null || (S.lastTickAt !== null && now() - S.lastTickAt > SILENT_MS);
 
@@ -85,7 +93,8 @@ const ASK = {
   teleop: () => req("mode_request", { to: "TELEOP" }),
   arm: () => req("arm"),
 };
-const askNext = () => hands.step(linkDown() ? null : session.state, { hasLease: session.hasLease, live: live(), hub: hub.status }, (what) => ASK[what]());
+const nowState = () => (linkDown() ? null : session.state);
+const askNext = () => hands.step(nowState(), { hasLease: session.hasLease, live: live(), hub: hub.live ? hub.status : null }, (what) => ASK[what]());
 
 session.subscribe((msg) => {
   if (msg.t === "welcome") {
@@ -163,12 +172,10 @@ async function showCamera(head, body) {
   cv.getContext("2d").drawImage(bitmap, 0, 0);
 }
 // the growing map: begun again where the vehicle begins its placing again
-function laySeen(head, body) {
+function laySeen(head, ranges, drift) {
   const of = `${head.session_epoch} ${head.frame} ${head.view_gen}`;
-  if (of !== S.seenOf) Object.assign(S, { seenOf: of, seen: createScanMap() });
-  if (now() - S.seenAt < 200) return;
-  S.seenAt = now();
-  S.seen.add(head, new Float32Array(body.slice(0, head.count * 4)));
+  if (of !== S.seenOf) Object.assign(S, { seenOf: of, seen: createScanMap(), stood: null });
+  S.seen.add(head, ranges, now() / 1000, drift);
 }
 function connectMedia() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/v1/media`);
@@ -180,10 +187,15 @@ function connectMedia() {
     const { head, body } = parseFrame(ev.data);
     if (head.session_epoch !== session.epoch) return;
     if (head.t === "camera") showCamera(head, body).catch(() => {});
-    else if (head.t === "scan") {
-      S.scan = { points: decodeScan(head, body), frame: head.frame ?? null, viewGen: head.view_gen ?? null,
-        at: now() - (Number.isFinite(head.age_s) ? head.age_s * 1000 : 0) };
-      laySeen(head, body);
+    else if (head.t === "scan" && now() - S.seenAt >= 200) { // five a second: each one drawn is one put onto the map
+      S.seenAt = now();
+      const ranges = new Float32Array(body.slice(0, head.count * 4));
+      const pose = [head.pose.x_m, head.pose.y_m, head.pose.yaw_rad];
+      const at = now() - (Number.isFinite(head.age_s) ? head.age_s * 1000 : 0);
+      const same = S.scan && S.scan.frame === (head.frame ?? null) && S.scan.viewGen === (head.view_gen ?? null);
+      const drift = same ? driftOf(S.scan.pose, S.scan.at / 1000, pose, at / 1000) : [0, 0, 0];
+      S.scan = { points: scanEnds(head, ranges, pose, drift), pose, frame: head.frame ?? null, viewGen: head.view_gen ?? null, at };
+      laySeen(head, ranges, drift);
     }
   });
   ws.addEventListener("close", () => {
@@ -262,6 +274,16 @@ function dropJoy() {
   inputs.setTouch({ x: 0, y: 0, stick: false });
   if ($("knob")) $("knob").style.transform = "";
 }
+// the keys and the gamepad move the drawn stick and buttons too
+function showStick(read) {
+  const [knob, box] = [$("knob"), $("joy")];
+  if (!knob) return;
+  const n = Math.max(1, Math.hypot(read?.speedRatio ?? 0, read?.curvatureRatio ?? 0));
+  const [x, y] = [-(read?.curvatureRatio ?? 0) / n, -(read?.speedRatio ?? 0) / n];
+  const to = Math.hypot(x, y) < 0.03 ? "" : `translate(${(x * 0.36 * box.offsetWidth).toFixed(1)}px, ${(y * 0.36 * box.offsetWidth).toFixed(1)}px)`;
+  if (knob.style.transform !== to) knob.style.transform = to;
+  for (const b of document.querySelectorAll("[data-fork]")) b.classList.toggle("on", Boolean(read) && Number(b.dataset.fork) === read.liftDir);
+}
 function dropFork() {
   held.fork = null;
   inputs.setTouch({ lift: 0 });
@@ -296,16 +318,28 @@ const ACT = {
     S.screen = "home";
   },
   drive() {
+    S.care = false;
     S.screen = "drive";
-    if (selfDriving(session.state, hub.status)) hands.leave(); // its own card: the press that ends it is another
-    else hands.enter();
+    if (selfDriving(nowState(), hub.status, session.realStatus)) hands.leave(); // its own card: the press that ends it is another
+    else hands.enter(nowState());
   },
   takeover() {
-    session.stop("console").then(report);
-    hands.enter({ stopSent: true });
+    hands.enter(nowState(), { stopSent: session.stop("console").then(report) });
   },
-  resume() { hands.press(); },
-  care() { S.care = !S.care; },
+  resume() { hands.enter(nowState()); },
+  theme() { // the page's colours only: nothing is sent, nothing let go
+    const root = document.documentElement;
+    if (root.dataset.theme === "light") delete root.dataset.theme;
+    else root.dataset.theme = "light";
+    try {
+      localStorage.setItem("page.theme", root.dataset.theme ?? "dark");
+    } catch { /* this visit only */ }
+    wearTheme();
+  },
+  care() { // out of the drive: its card is the only place that says the truck obeys the keys
+    if (S.screen === "drive") ACT.home();
+    S.care = !S.care;
+  },
   old() {
     if (S.screen === "drive") leaveDriving();
     location.href = "/old";
@@ -347,6 +381,11 @@ map.addEventListener("pointermove", (e) => {
 for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => ptr.delete(e.pointerId));
 map.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0015), ...at(e)); }, { passive: false });
 
+function onPicture(points) { // the newest scan's, as its map is
+  const [x, y, a] = S.seen.fix;
+  const [c, s] = [Math.cos(a), Math.sin(a)];
+  return points.map((v, i) => (i % 2 ? y + points[i - 1] * s + v * c : x + v * c - points[i + 1] * s));
+}
 function drawMap() {
   const st = session.state;
   if (!st) return; // the last picture stays under the veil
@@ -356,21 +395,27 @@ function drawMap() {
   }
   const site = st.goto ? driveSiteMap(st, siteFetch.site, siteFetch.off) : siteMapToDraw(st, siteFetch.site, siteFetch.off);
   const placed = st.goto ? gotoPose(st.goto) : null; // on a made map the truck is where the drive client found it
-  const pose = !st.goto ? st.pose : placed ? { x_m: placed[0], y_m: placed[1], yaw_rad: placed[2] } : null;
+  const said = st.goto || !st.pose ? null : [st.pose.x_m, st.pose.y_m, st.pose.yaw_rad];
+  const own = said === null || site ? said : S.seen.place(said); // on the growing picture; a site's map has the vehicle's own places
+  if (own) S.stood = { at: now(), pose: { x_m: own[0], y_m: own[1], yaw_rad: own[2] } };
+  // the vehicle tells no place for some half a second where it turns about: drawn where it was
+  const kept = !st.goto && S.stood && now() - S.stood.at < 2000 ? S.stood.pose : null;
+  const pose = kept ?? (placed ? { x_m: placed[0], y_m: placed[1], yaw_rad: placed[2] } : null);
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
-    && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? S.scan.points : null;
+    && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose, chassis: S.chassis }, tok, S.view);
 }
 
 // ------------------------------------------------------------------ the task column
 let shown = "";
 function draw() {
-  const st = session.state;
-  const down = linkDown();
+  const off = programOff();
+  const st = off ? null : session.state;
+  const down = !off && linkDown();
   if (!down) S.downAt = null;
   else S.downAt ??= now();
-  if (!down && st) S.doingBefore = Boolean(selfDriving(st, hub.status));
-  const v = pageView({ screen: S.screen, hands, st, hub: hub.status, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching },
+  if (!down && st) S.doingBefore = Boolean(selfDriving(st, hub.status, session.realStatus));
+  const v = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore });
   // its estimate goes up and down: the page's only down
   if (!v.wait?.left) S.wait = null;
@@ -410,6 +455,7 @@ function draw() {
   set("gone", S.downAt === null ? "" : `${Math.floor((now() - S.downAt) / 1000)}초`);
   set("wake", S.wait ? `${S.wait.left}초` : "");
   set("speed", Number.isFinite(st?.rear_axle_speed_mps) ? `지금 초속 ${Math.abs(st.rear_axle_speed_mps).toFixed(1)} m 입니다.` : "");
+  set("forknote", v.driving ? forkWords(st) : "");
   set("lift", Number.isFinite(st?.lift_m) ? `${Math.round(st.lift_m * 100)} cm` : "");
   document.querySelectorAll('[data-live="ready"]').forEach((e) => { e.style.width = `${Math.round((S.wait?.part ?? 0) * 100)}%`; });
   document.querySelectorAll("[data-fork]").forEach((b) => b.classList.toggle("off", Boolean(v.driving) && !(b.dataset.fork === "1" ? lift.up : lift.down) && held.fork === null));
@@ -437,6 +483,7 @@ function frame(t) {
   inputs.setPad(readPad());
   const st = session.state;
   const read = inputs.read();
+  if (held.joy === null) showStick(hands.go && session.armed ? read : null);
   const r = hands.go ? read : { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 };
   if (!session.armed) gap.reset();
   else if (st?.mode === "TELEOP" && session.hasLease && hands.want && t - sentAt >= TELEOP_MIN_INTERVAL_MS) {
@@ -463,4 +510,5 @@ setInterval(() => {
 connectControl();
 connectMedia();
 requestAnimationFrame(frame);
+window.pageStarted = true; // page.html's own watch on this code ends
 if (new URLSearchParams(location.search).has("test")) window.page = { S, session, hands, hub, drivable };

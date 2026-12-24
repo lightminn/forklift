@@ -69,6 +69,19 @@ export function waitWords(why) {
   return { text: "", ...count };
 }
 
+// Why the fork buttons do nothing now; "" when they work.
+export function forkWords(st) {
+  const j = st?.parts?.lift_jog;
+  const dirs = Array.isArray(st?.lift_dirs) ? st.lift_dirs : st?.lift_allowed ? [-1, 1] : [];
+  if (dirs.length) return "";
+  const why = [j?.raise?.why, j?.lower?.why, j?.why].filter(Boolean);
+  if (why.some((w) => ["drive_input", "wheels_settling", "stand_unconfirmed", "motion_held"].includes(w))) return "포크는 차가 멈춰 있을 때만 움직입니다.";
+  if (st?.parts?.lift === "off" || why.includes("lift_off")) return "포크가 꺼져 있습니다. [정비]의 예전 화면에서 켭니다.";
+  if (why.includes("release_first")) return "단추를 놓았다가 다시 누르세요.";
+  if (!j && !st?.lift_allowed && st?.rear_axle_speed_mps) return "포크는 차가 멈춰 있을 때만 움직입니다.";
+  return "이 차는 지금 포크를 움직일 수 없습니다. 까닭은 [정비]에 적혀 있습니다.";
+}
+
 // Why a request of the page was not taken, when it says more than "not yet"; "" otherwise.
 const NOT_YET = { state_forbids_teleop: "지금은 차가 몰 수 없는 상태라고 합니다.", busy: "차가 바쁩니다. 곧 다시 해 봅니다.",
   board_not_ready: "차 안의 제어 보드가 아직 준비되지 않았습니다.", no_state: "차 안의 제어 보드가 대답하지 않습니다. 보드의 USB 선과 전원을 보세요.",
