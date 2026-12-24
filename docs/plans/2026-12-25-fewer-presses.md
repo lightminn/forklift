@@ -26,7 +26,7 @@ A STOP pressed after [시작] ends the press; nothing more is asked. A start wit
 | question | how it is answered | when a person is asked |
 |---|---|---|
 | lifted | with a lift encoder: its height. By drive time: the time ran out, and the record and the page say it was **not checked** | the lift's drive was cut short twice, or the pallet is carried too low over its support |
-| settled | with a lift encoder: its height. By drive time: the lift's current rose and stopped it where the floor is counted to be | no such stop, after lowering once more |
+| settled | with a lift encoder: its height. By drive time: the lift's current rose and stopped it. Felt early, or not at all with the whole way driven: down all the same, and the page and the record say so (docs/plans/2026-12-17-raised-drop.md section 4) | the current's record never came or broke off, after lowering once more |
 | withdrawn | the way driven since the put-down: the fork tips are 5 cm or more in front of the pallet | the distance is not known, or less |
 
 Each answer is a `self_check` row in the record (`how`: `measured`, `not_checked`, `current`, `distance`, `again`, `person`) and
