@@ -71,25 +71,30 @@ def standing(at, sh):
     return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
 
 
+async def no_camera(*_):
+    """``pg.camera_on`` where nothing is looked at."""
+
+
 async def goto(c, a):
     """pallet_go.goto to the drop place: no camera, no pallet to go round (it is on the forks), the loaded outline and the
     way back out for the planner, the permit and the spot; a spot moved so far that the page would ask is not taken."""
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
-    a.pallet, must, spot = a.at, c.must, None
+    a.pallet, must = a.at, c.must
+    spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or standing(a.at, sh)  # a goal this stage left waiting: its own
 
     async def loaded(kind, **f):
         nonlocal spot
         if kind == "lease_release":
-            spot = list(c.state["goto"]["snap"]["pose"])  # the console forgets it as the goal ends
+            spot = (c.state["goto"].get("snap") or {}).get("pose") or spot  # the console forgets it as the goal ends
         if kind == "goto_set":
             if f.get("confirm"):
                 raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
             f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
         return await must(kind, **f)
 
-    mine = {"camera_on": lambda a: None, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
+    mine = {"camera_on": no_camera, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh)
@@ -135,7 +140,7 @@ async def go_home(c, a):
     back, and ``run`` backs a little (``a.back_m``) before the stage is begun again."""
     sh, drop, a.back_m = shape(a), a.pallet, 0.0
     x, y, deg = a.pallet = a.at
-    mine = {"camera_on": lambda a: None, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
+    mine = {"camera_on": no_camera, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
             "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
@@ -143,13 +148,12 @@ async def go_home(c, a):
     try:
         for k, v in mine.items():
             setattr(pg, k, v)
-        await pg.goto(c, a)
+        await pg.goto(c, a, wait=False)
     except pg.NoWay as why:
         n = int(pg.noted(a).get("backed") or 0)
         if why.reason == "no_spot" or n >= HOME_BACKS:
             raise End(f"{why}" + (f" — {n * HOME_BACK_M:.2f} m 물러나 봐도 없음" if n else "") + ". 다른 자리로: pallet_round.py next --home X Y YAW") from None
         await pg.give_back(c)
-        pg.note(a, backed=n + 1)
         a.back_m = HOME_BACK_M
         say(f"  {why} — {HOME_BACK_M:.2f} m 곧게 물러난 뒤 다시 찾습니다 ({n + 1}/{HOME_BACKS})")
         return
@@ -168,6 +172,7 @@ async def back_more(c, go, m):
         raise End("조향 유격을 못 밀어 곧게 물러날 수 없음")
     leg, x0 = pg.Leg(go, "길이 나올 자리까지", m, steer_at=cmd), go.pose[0]
     leg.patient = True
+    pg.note(go.a, backed=int(pg.noted(go.a).get("backed") or 0) + 1)
     try:
         await go.roll(leg, cmd, -1, lambda p, on: x0 - p[0] + on >= m)
     finally:
@@ -251,6 +256,10 @@ class Floor:
         self.last = now
         self.landed = self.since is not None and now[1] - self.since >= self.tl.HELD_US
 
+    def standing(self):
+        """Whether the press ended, or was ending as the record was last read, with the current just up."""
+        return self.stood or self.since is not None or self.high_us is not None and self.last[1] - self.high_us < STOOD_US
+
     def short_m(self):
         """How far above the floor it stands by the count; 0: the floor. The count's own error is not taken off: from high up that
         would pass a jam for the floor, and a floor taken for a jam only has the person look and run ``out``."""
@@ -328,6 +337,11 @@ async def lower(c, st, a):
                 left -= one
     except Enough:
         pass
+    except s.Passing as why:
+        floor.read()
+        if floor.standing():  # it may stand on something: not lowered on by itself
+            raise End(f"{why} — 내리다 전류가 오른 뒤라 다시 내리지 않습니다") from None
+        raise
     finally:
         floor.close()
         pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0, left_s=None)
@@ -479,6 +493,7 @@ def parsed(argv=None):
 def main():
     a = parsed()
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, {"put": goto, "home": go_home}.get(a.kind, ready), pg.Q_MAX_DEG
+    d.arrived = lambda a: a.until == "there" or a.kind == "home" and a.back_m <= 0.0
     if a.counted:
         s.countdown = pg.warned
     own_cores.keep_off()

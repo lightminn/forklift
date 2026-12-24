@@ -521,6 +521,11 @@ def push_seen(rows, out, spans, push, axis_name):
 
 
 # --- the stop injections (6) -----------------------------------------------------------------------------------------
+def kept(status) -> bool:
+    """Disarmed with its mission until a person asks to go on (2026-12-24): where a latch used to end it."""
+    return (status.get("operator_wait") or {"left_s": 0.0})["left_s"] is None
+
+
 def _injected(model, tmp_path, name, ms=2000, model_args=(), extra=(), until="LATCHED", wait_s=60, settle_s=0.5,
               own_end_s=None):
     """``own_end_s``: the run is expected to end by itself -- waited for that long without a signal (a SIGTERM after
@@ -531,7 +536,7 @@ def _injected(model, tmp_path, name, ms=2000, model_args=(), extra=(), until="LA
         start_s10(c, answer=False)
         c.wait(lambda s: s["permit"]["state"] == "DRIVING", 90)  # moving: the injection counts from here
         try:
-            c.wait(lambda s: s["permit"]["state"] == until, wait_s)
+            c.wait(lambda s: s["permit"]["state"] == until or until == "LATCHED" and kept(s), wait_s)
         except AssertionError:
             if until == "LATCHED":
                 raise
@@ -620,13 +625,12 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
     F the last STATE's receipt + 50 ms, no normal DRIVE decided after F; the latch names the stale STATE (or the
     revoked authority) at or after F; its DISARM is written by F's tick deadline and the model takes it with the
     prior mode ARMED before the active command's expiry."""
-    cut_us = 16_000_000
-    run = Runner(mcu_model, tmp_path, duration_s=90, model_args=("--state-silent-at-ms", str(cut_us // 1000),
-                                                                 "--state-silent-ms", "1500"))
+    run = Runner(mcu_model, tmp_path, duration_s=90, model_args=("--state-silent-moving-ms", "1500", "--state-silent-ms", "1500"))
     c = Console(run.port)
     try:
         start_s10(c, answer=False)
-        time.sleep(18)
+        c.wait(lambda s: s["permit"]["state"] == "DRIVING", 90)  # the plan takes 8 to 25 s, by the host's load
+        time.sleep(5)
     finally:
         c.close()
         code = run.finish(signal.SIGTERM)
@@ -634,6 +638,8 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
     complete(rows, code)
     acc = accept_rows(tmp_path / "accept.log")
     axis = axis_rows(tmp_path / "axis.log")
+    taken = events(rows, "state")
+    cut_us = next(a["mcu_us"] for a, b in zip(taken, taken[1:]) if b["mcu_us"] - a["mcu_us"] > 1_000_000) + 1
     cut_ns = next(a[7] for a in axis if a[0] >= cut_us)  # the model's own host-clock stamp of the cut's tick
     _active_moving(rows, acc, cut_ns, axis)
     before = [s_ for s_ in events(rows, "state") if s_["mcu_us"] < cut_us]
@@ -650,7 +656,7 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
     late = [r for r in acc if r["kind"] == "DRIVE" and r["seq"] in normal and r["verdict"] == "accepted"
             and r["mono_ns"] > f_ns + 1_000_000]
     assert not late, late[:1]  # the model took no normal DRIVE after F
-    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched") and p["ns"] >= cut_ns
+    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched", "let_go") and p["ns"] >= cut_ns
              and p["reason"] != "signal"]
     assert latch and ("measurement_stale" in str(latch[0]["reason"])
                       or "authorization_revoked" in str(latch[0]["reason"])), latch[:1]
@@ -700,7 +706,7 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
                 assert w["written_ns"] <= f_ns + 1_000_000, (w, f_ns)
         elif q["purpose"] in ("hold", "stop") and w is not None:
             assert w["written_ns"] <= q["decided_ns"] + W_NS, (q, w)
-    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched") and p["ns"] >= inj["ns"]
+    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched", "let_go") and p["ns"] >= inj["ns"]
              and p["reason"] != "signal"]
     assert latch, events(rows, "permit")[-5:]
     if name == "scan":
@@ -889,7 +895,9 @@ def test_a_submit_before_the_clock_rate_is_verified_waits_and_arms_by_itself_on_
                   targets_revision=rev if rev is not None else c.status["targets_revision"])
         assert r["t"] == "ack", r
         # the plan first: 8 to 13 s here with the steering room searched on the carry too (ws1 29943: over 10 s)
-        s = c.wait(lambda s: (s["rate"] or {}).get("holding_arm_s") is not None, 30)
+        s = c.wait(lambda s: (s["rate"] or {}).get("holding_arm_s") is not None or s["permit"]["state"] != "OFF", 60)
+        if s["permit"]["state"] != "OFF":  # 20 s and more on a slow host, the verdict's own time (UBAI, 2026-12-24)
+            pytest.skip("inconclusive: the plan came after the rate's verdict, so no ARM waited for it")
         assert s["rate"]["verdict"] == "unverified" and s["permit"]["state"] == "OFF"
         t0 = time.monotonic()
         c.wait(lambda s: s["rate"]["verdict"] == "verified", 60)

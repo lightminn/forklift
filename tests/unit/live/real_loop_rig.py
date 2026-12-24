@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import math
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -358,7 +359,7 @@ class Rig:
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
         self.host = real_host(HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100,
-                                         outbox_max=16), initial_seq=0xFB80 if initial_seq is None else initial_seq)
+                                         outbox_max=16, host_gap_max_s=0.15), initial_seq=0xFB80 if initial_seq is None else initial_seq)
         self.port = RealPlantPort(self.host, KIN, lift_motion_counts=True)
         self.mcu = FreshMcu()
         self.transport = FakeTransport(self.mcu)
@@ -760,6 +761,8 @@ class Rig:
             if self.layer is not None and self.scan_on:
                 self._scan_maybe()
             rec = self.loop.cycle(self.now)
+            if rec is not None and rec.reason == "wait:recovery_record":  # the writer's own thread, in real time: the 40 s
+                time.sleep(0.01)  # of the insert's tracking pass in a second of ticks before a busy computer has run it once
             out_ = self.channels.take_out()
             self.console_out.extend(m for _, m in out_ if m.get("t") != "tick")  # replies, real_status (5c-1)
             ticks = [m for _, m in out_ if m.get("t") == "tick"]

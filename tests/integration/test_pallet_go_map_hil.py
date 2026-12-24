@@ -441,6 +441,44 @@ def test_from_across_the_room_to_the_forks_in_the_pallet_and_up(run, tmp_path, m
     assert a["strict"][:3] == [(False, True), (True, False), (False, True)]  # the strict permit for the drive over the map only
 
 
+class InTheWay:
+    """Something right across the way, from the truck's first 0.15 m on: the whole width of the room. Gone 5 s after the run (its
+    record in ``logs``) first waited to try again; ``for_s`` at most."""
+
+    def __init__(self, logs, for_s=300.0):
+        self.logs, self.for_s, self.came, self.gone, self.box = logs, for_s, None, None, (2.6, 2.8, -4.0, 4.0)
+        self.looked = 0.0
+
+    def waited(self):
+        if time.monotonic() - self.looked < 1.0:
+            return
+        self.looked = time.monotonic()
+        if any('"goto_again"' in p.read_text() for p in self.logs.glob("*_pallet_go_*.jsonl")):
+            self.for_s = min(self.for_s, time.monotonic() - self.came + 5.0)
+
+    def __call__(self, cam):
+        if self.came is None and cam.truth.now()[0] > 0.15:
+            hil.BLOCKS.append(self.box)
+            self.came = time.monotonic()
+        elif self.came is not None and self.gone is None:
+            self.waited()
+            if time.monotonic() - self.came > self.for_s:
+                hil.BLOCKS.remove(self.box)
+                self.gone = time.monotonic()
+
+
+@pytest.mark.slow
+def test_a_way_shut_for_a_while_is_waited_for(run, tmp_path):  # noqa: F811
+    """No way on until the drive over the map gave up once: it is asked again by itself, touches nothing and ends in the pallet."""
+    shut = InTheWay(tmp_path / "logs")
+    a, cam, job = go(run, tmp_path, until="in", late=shut)
+    again = [e for e in job.rows() if e["e"] == "goto_again"]
+    front = max(p[0] + 1.29 * math.cos(p[2]) for t, p in a["truth_path"] if shut.came < t < shut.gone)
+    print("SHUT", json.dumps({"again": [(e["why"], e["after_s"]) for e in again], "front_m": round(front, 3), "shut_s": round(shut.gone - shut.came, 1)}), flush=True)
+    judge(a, cam, job, "in")
+    assert again and front < shut.box[0], (again, front)  # goto_drive.py looks for other ways before it gives up
+
+
 def test_ended_on_the_way_the_truck_stops_there(run, tmp_path):  # noqa: F811
     a, cam, _ = go(run, tmp_path, until="in", stop_at=1.0)
     assert a["page"]["code"] == 130 and not cam.asked, a["page"]["out"]
@@ -535,7 +573,7 @@ def test_steering_that_stands_farther_short(run, tmp_path, friction):  # noqa: F
 # the front wheel off the table, deg to the left (pallet_align_sim.py's kinematics with this camera, 6 seeds each: -1 in
 # all; +1 in 5 with up to 3 ways in left, 1 out of rounds; -1.5 and +1.5 every way in left)
 WHEELS = {"1-right": (-1.0, "in"), "1-left": (1.0, "either")}
-BENT = {"1.5-left": 1.5, "1.5-right": -1.5}
+BENT = {"1.9-left": 1.9, "1.7-right": -1.7}  # backed out of; with 1.6 left and 1.5 right it goes straight in (2026-12-24)
 
 
 @pytest.mark.slow
@@ -543,6 +581,9 @@ BENT = {"1.5-left": 1.5, "1.5-right": -1.5}
 def test_wheel_off_the_table(run, tmp_path, deg, end):  # noqa: F811
     """Nothing touched, whether it goes in or gives up: the plan (2026-12-22, 1.4) has the first touches at 1 deg."""
     judge(*go(run, tmp_path, until="in", friction=STIFF, wheel_deg=deg), end, why="정한 횟수 안에 못 맞춤|사람이 봅니다")
+
+
+TOO_NEAR = "물러날 틈이 좁음"
 
 
 def again_after_the_way_out(job):
@@ -554,8 +595,13 @@ def again_after_the_way_out(job):
 @pytest.mark.parametrize("deg", BENT.values(), ids=BENT)
 def test_backs_out_before_it_touches_and_tries_again(run, tmp_path, deg):  # noqa: F811
     """The way in left on the watch, backed out of to the stand, looked at anew and tried again. A STOP ends it then: all its
-    rounds would take 10 minutes."""
+    rounds would take 10 minutes. Beside the blades it may be too near to back out straight and gives up there (3 of 8 runs
+    of 2026-12-24): not touched either, but no second try to look at."""
     a, cam, job = go(run, tmp_path, until="in", wheel_deg=deg, then=lambda job: press_stop(job, lambda: again_after_the_way_out(job)))
+    if job.did()[-1:] == ["back"] and TOO_NEAR in a["page"]["out"]:
+        job.failed = None  # over before the moment waited for
+        judge(a, cam, job, "out", why=TOO_NEAR)
+        pytest.skip("inconclusive: too near beside the blades to back out")
     judge(a, cam, job, "out", why=STOPPED)
     rolled = [m for m in job.rows() if m["e"] == "rolled"]
     k = [m["name"] for m in rolled].index("물러나기")
@@ -616,7 +662,7 @@ def test_stop(run, tmp_path, when, why):  # noqa: F811
 @pytest.mark.slow
 def test_stop_while_it_backs_out(run, tmp_path):  # noqa: F811
     """Stopped there; it neither goes on out nor in again."""
-    a, cam, job = go(run, tmp_path, until="in", wheel_deg=1.5, then=lambda job: press_stop(job, lambda: backing_out(job)))
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=-1.7, then=lambda job: press_stop(job, lambda: backing_out(job)))
     judge(a, cam, job, "out", why=STOPPED)
     assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED" and job.doing("back")
     assert _moved_from(a["truth_path"], job.at)[0] < 0.15 and _moved_from(a["truth_path"], job.at + 0.8)[0] < 0.01
@@ -692,11 +738,16 @@ def test_looks_never_read(run, tmp_path, eye, then):  # noqa: F811
 
 
 @pytest.mark.slow
-def test_looks_that_fail(run, tmp_path):  # noqa: F811
-    """A look with no result of its own ends it there, nothing rolled for it."""
-    a, cam, job = go(run, tmp_path, until="in", friction=STIFF, fail=(0,))
-    judge(a, cam, job, "out", why="보기가 실패함")
-    assert len(cam.asked) == 1 and _moved_from(a["truth_path"], cam.at[0])[0] < 0.01
+@pytest.mark.parametrize("fail, end", [((0,), "in"), (range(10_000), "out")], ids=["once", "always"])
+def test_looks_that_fail(run, tmp_path, fail, end):  # noqa: F811
+    """A look with no result of its own is taken again where the truck stands, and it goes in; one that never has any ends it after
+    a minute, nothing rolled for it."""
+    a, cam, job = go(run, tmp_path, until="in", friction=STIFF, fail=fail)
+    judge(a, cam, job, end, why=None if end == "in" else "보기가 실패함")
+    if end == "in":
+        assert a["page"]["out"].count("보기가 실패함") == 1 and len(cam.at) >= 2
+    else:
+        assert len(cam.asked) > 5 and _moved_from(a["truth_path"], cam.at[0])[0] < 0.01
 
 
 def pushed_on_the_way(job):

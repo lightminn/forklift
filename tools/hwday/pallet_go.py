@@ -16,6 +16,7 @@ to 4.2 m before the face and 1.5 m each side of it is driven on, backwards too, 
 watches with STOP (Esc). Every look and leg is told and kept in the log. Exit 0: it ended where --until says."""
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -45,13 +46,18 @@ BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (th
 # 15 deg off its mark is in the forks' way: at 0.75 m 20 of 3456 ways with every error at its limit touch it, at 0.85 m and here none
 SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
+ANSWER_S = 120.0  # the planner's answer to a goal
+STATE_GONE_S = 10.0  # while another program drives the truck: the console's state missing this long ends this one (its goal's own wait)
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
 # lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark
 NEAR = ((0.35, 1.9), 0.9, 40.0)
 SAME_M = 0.5  # what is read there is the marked pallet when it stands this near its mark
 TAKEN_S = 60.0  # that look is the align's first one too, this long, the truck not moved since
-# ends of the drive over the map that no STOP, no current and no lost place caused: gone on from where the truck stands
-GOTO_AGAIN, GOTO_TRIES = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent"), 2
+# ends of the drive over the map that say nothing of the way or the place: within SPOT they are an arrival
+NEAR_ENOUGH = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_standing", "fix_not_sent")
+# a drive over the map that failed, and no way from here, are tried again after a wait (first, longest; twice as long each time) until
+# the truck has come no nearer for so long (temporary: no measured ground)
+WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
@@ -77,6 +83,10 @@ class NoWay(End):
     def __init__(self, reason):
         super().__init__(f"갈 길이 없음: {reason}")
         self.reason = reason
+
+
+class NoAnswer(End):
+    """The map's side did not answer in time."""
 
 
 class Stood(d.Again):
@@ -208,10 +218,22 @@ def shape_of(look, pa):
                     blades_at=tuple(b[0] for b in look["blades"]))
 
 
-def camera_on(a):
-    beat = a.looks / "live.jpg"
-    if not beat.exists() or time.time() - beat.stat().st_mtime > 5.0:
-        raise End("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")
+CAMERA_S, LOOK_AGAIN_S = 60.0, 60.0  # waited for: a camera whose picture stands; looks that fail or the wheels turned in, one after the other
+
+
+async def camera_on(c, a, wait=None):
+    """A camera that is being opened again is waited for."""
+    beat, t0, told = a.looks / "live.jpg", time.monotonic(), False
+    while not beat.exists() or time.time() - beat.stat().st_mtime > 5.0:
+        if time.monotonic() - t0 > CAMERA_S:
+            raise End("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")
+        if not told:
+            told = True
+            say(f"  카메라 화면이 멈춰 있음(pallet_cam.py) — 돌아오면 이어 갑니다 ({CAMERA_S:.0f} s 까지)")
+        c.check()
+        if wait is not None:
+            await wait()
+        await asyncio.sleep(SEND_S)
 
 
 def lift_table(a):
@@ -261,7 +283,7 @@ async def free(c):
 async def ready(c, a):
     """What a run is sure to need, before the lease: nothing has moved yet."""
     if a.kind != "lift":
-        camera_on(a)
+        await camera_on(c, a)
     if a.until == "lift":
         lift_table(a)
     if a.kind != "go":
@@ -325,7 +347,7 @@ async def warned(c):
 
 async def ask(c, a, expect, wait):
     """The camera's look (latest.json) with the face expected at ``expect``; ``wait()`` runs until it is there."""
-    camera_on(a)
+    await camera_on(c, a, wait)
     me = f"{os.getpid()}-{time.time()}"
     tmp = a.looks / "ask.json.tmp"
     tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": expect}))
@@ -387,11 +409,50 @@ async def here_already(c, a, shape, pa, p):
     return at
 
 
-async def goto(c, a, tries=0):
+class Way:
+    """How long the drive over the map has got nowhere."""
+
+    def __init__(self):
+        self.since, self.least, self.n = time.monotonic(), math.inf, 0
+
+    def rest(self, left_m=math.inf):
+        """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S."""
+        now = time.monotonic()
+        if left_m < self.least - NEARER_M:
+            self.since, self.least, self.n = now if self.n else self.since, left_m, 0
+        if now - self.since > WAY_S:
+            return None
+        self.n += 1
+        return min(REST_S[1], REST_S[0] * 2.0 ** (self.n - 1))
+
+
+async def rest(c, for_s):
+    """Waits before the drive over the map is tried again, less long when the truck is somewhere else: a person may have moved it or
+    picked its place and given the lease back. A STOP ends it, and is not gone on over."""
+    def place():
+        return ((c.state.get("goto") or {}).get("localize") or {}).get("pose")
+
+    begun, was = time.monotonic(), place()
+    while time.monotonic() - begun < for_s and c.state["mode"] != "STOPPED":
+        c.check()
+        if holder(c) is not None and time.monotonic() - begun > 1.0:
+            break  # somebody took the lease: gone on once it is given back (goto), never once it ran out by itself
+        now = place()
+        if was is not None and now is not None and (math.dist(now[:2], was[:2]) > 0.02 or abs(math.remainder(now[2] - was[2], 2 * math.pi)) > 0.02):
+            break
+        await asyncio.sleep(min(0.05, for_s))
+    if c.state["mode"] != "STOPPED":
+        c.first_gen = c.state["control_gen"]
+
+
+async def goto(c, a, way=None, wait=True):
     """The console page's own order (tests/integration/goto_page.py): the lease, the goal with the pallet to go round, the
     truck handed to goto_drive.py and watched until that goal ends. Only an arrival goes on, and the lease is then taken
-    on the generation the bridge ended it with (main_async): whoever came between, or a STOP, ends it there."""
+    on the generation the bridge ended it with (main_async): whoever came between, or a STOP, ends it there. One that failed is
+    tried again (``way``); without ``wait`` no way from here is the caller's at once."""
     from forklift_core.survey import pallet_align as pa
+
+    way = way or Way()
 
     def view():
         return c.state.get("goto") or {}
@@ -401,9 +462,16 @@ async def goto(c, a, tries=0):
         while not ok(view()):
             c.check()
             if time.monotonic() > end:
-                raise End(why())
+                raise NoAnswer(why())
             await asyncio.sleep(0.05)
 
+    left = view().get("goal") or {}  # begun again (pallet_round.py): the console kept the goal, the truck stands for its page's watch
+    if left.get("handed") and s.ME in (left.get("watcher"), left.get("setter")) and a.pallet is not None and left.get("yaw") is not None:
+        goal, _ = marked(a, shape_of(a.setup, pa))
+        if math.dist(left["goal"], goal[:2]) < 1e-3 and abs(math.remainder(left["yaw"] - goal[2], 2 * math.pi)) < 1e-3:
+            say("앞서 가던 이동을 이어서 지켜봅니다", big=True)
+            spot = (view().get("snap") or {}).get("pose") or goal
+            return await watched(c, a, left["goal_id"], goal, shape_of(a.setup, pa), from_mark(a, goal, spot), way, wait)
     await ready(c, a)
     if c.state["mode"] == "STOPPED":
         raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
@@ -424,9 +492,7 @@ async def goto(c, a, tries=0):
     goal, box = marked(a, shape)
 
     def seen_from_face(at):
-        dx, dy = (at[i] - a.pallet[i] for i in (0, 1))
-        cw, sw = math.cos(goal[2]), math.sin(goal[2])
-        return dx * cw + dy * sw, dy * cw - dx * sw, math.remainder(at[2] - goal[2], 2 * math.pi)
+        return from_mark(a, goal, at)
 
     stands = (view().get("localize") or {}).get("pose") if a.kind == "go" else None
     if stands is not None and not (a.looks / "home.json").exists():  # pallet_round.py goes back there at the end
@@ -443,7 +509,7 @@ async def goto(c, a, tries=0):
             await give_back(c)
         a.start = here
         return
-    gid = f"{s.ME}-{time.time():.0f}"
+    gid = f"{s.ME}-{time.time():.2f}"
     r = await c.must("lease_request")
     c.lease = r["lease_id"]
     if r.get("control_gen") != c.first_gen:
@@ -453,11 +519,23 @@ async def goto(c, a, tries=0):
         a.then = None  # once
     await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
     say(f"갈 곳: 렌즈가 앞면 앞 {BEFORE_M} m, 뒷바퀴 축이 지도 ({goal[0]:.2f}, {goal[1]:.2f}) {a.pallet[2]:.0f}°. 길을 찾습니다", big=True)
-    await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "길 찾기의 답이 안 옴")
-    snap = view()["snap"]
+    try:
+        await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "길 찾기의 답이 안 옴")
+        snap = view()["snap"]
+    except NoAnswer:
+        snap = {"reason": "no_answer"}
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None:
-        raise NoWay(snap.get("reason"))
+        none = NoWay(snap.get("reason"))
+        # that spot is taken whoever asks from where
+        for_s = way.rest() if (wait or none.reason == "no_answer") and none.reason != "no_spot" else None  # no answer: not a no
+        if for_s is None:
+            raise none
+        await give_back(c)
+        c.put("goto_again", why=str(none), after_s=for_s, n=way.n)
+        say(f"  {none} — {for_s:.0f} s 뒤, 또는 차를 옮기고 조종권을 반납하면 다시 찾습니다 ({way.n} 번째, {WAY_S:.0f} s 까지)", big=True)
+        await rest(c, for_s)
+        return await goto(c, a, way, wait)
 
     def in_reach(p):
         return within(p, shape, SPOT)
@@ -467,38 +545,77 @@ async def goto(c, a, tries=0):
     if snap.get("confirm"):
         await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, confirm=True, snap_pose=snap["pose"])
 
+    return await watched(c, a, gid, goal, shape, p, way, wait)
+
+
+def from_mark(a, goal, at):
+    """The map pose ``at`` in the frame of the pallet's marked face."""
+    dx, dy = (at[i] - a.pallet[i] for i in (0, 1))
+    cw, sw = math.cos(goal[2]), math.sin(goal[2])
+    return dx * cw + dy * sw, dy * cw - dx * sw, math.remainder(at[2] - goal[2], 2 * math.pi)
+
+
+async def watched(c, a, gid, goal, shape, p, way, wait):
+    """The truck handed to goto_drive.py (unless it is already), watched until that goal ends, and what comes after it. The console keeps the goal while
+    this program is not heard (the truck stands): one that is meant to end here is cancelled, one the link broke off is not. ``p``:
+    where it is to stop, from the pallet's face."""
+    def view():
+        return c.state.get("goto") or {}
+
+    def in_reach(p):
+        return within(p, shape, SPOT)
+
     async def watch():
         while True:
             await c.send({"t": "goto_watch", "session_epoch": c.epoch, "goal_id": gid})
             (a.looks / "rest.json").touch()  # pallet_cam.py: nothing saved or drawn while it is driven over the map
             await asyncio.sleep(0.25)
 
-    watcher = asyncio.create_task(watch())
+    watcher, others = None, False
     try:
-        await c.must("lease_release", handoff="goto")
-        c.lease = c.gen = None
-        said, end = None, time.monotonic() + GOTO_S
+        if c.lease is not None:
+            await c.must("lease_release", handoff="goto")
+            c.lease = c.gen = None
+        watcher = asyncio.create_task(watch())
+        said, end, last = None, time.monotonic() + GOTO_S, time.monotonic()
         while (view().get("ended") or {}).get("goal_id") != gid:  # a way out of here closes the socket: the bridge stops the truck
-            c.check()
+            try:
+                c.check()
+            except s.Passing:  # it is not this program that drives
+                if c.closed or time.monotonic() - c.state_at > STATE_GONE_S:
+                    raise
             if watcher.done():
-                raise End("지켜보는 신호를 못 보냄")
-            if time.monotonic() > end:
+                raise s.Passing("지켜보는 신호를 못 보냄")
+            now, waits = time.monotonic(), (view().get("goal") or {}).get("waiting")
+            others = (view().get("goal") or view().get("ended") or {}).get("goal_id") not in (None, gid)
+            if others:  # set by somebody while the state did not come
+                raise End("그사이 다른 곳으로 가는 이동이 시작됨")
+            end, last = end + (now - last if waits else 0.0), now  # standing for its page: not on the way
+            if now > end:
                 raise End(f"{GOTO_S:.0f} s 안에 도착하지 못함")
             st = view().get("status") or {}
-            if st.get("phase") != said:
-                said = st.get("phase")
-                say(f"  이동: {said} (남은 거리 {st.get('remaining_m')})")
+            if (told := (st.get("phase"), bool(waits), bool(waits and waits.get("press")))) != said:
+                said = told
+                say(f"  이동: {told[0]} (남은 거리 {st.get('remaining_m')})" + (
+                    "" if not waits else " — 이 프로그램의 신호가 끊겼던 동안 서 있음" + (": 화면의 [이어 가기]를 누르면 갑니다" if told[2] else "")), big=told[2])
             await asyncio.sleep(0.05)
         ended = view()["ended"]
         c.first_gen = ended["control_gen"]
+    except BaseException as exc:
+        # not one refused at the handover, nor somebody else's
+        if not isinstance(exc, s.Passing) and not c.closed and not others and (c.lease is None or not isinstance(exc, End)):
+            with contextlib.suppress(End, OSError):
+                await c.request("stop", source="goto_cancel", wait_s=1.5)
+        raise
     finally:
-        watcher.cancel()
+        if watcher is not None:
+            watcher.cancel()
         (a.looks / "rest.json").unlink(missing_ok=True)
     st = view().get("status") or {}  # where the goto client believes the truck stands, not where it was sent
     here = st.get("pose") if st.get("goal_id") == gid else None
     c.put("goto_ended", ended=ended, control_gen=c.first_gen, pose=here)
     if here is not None:
-        p = seen_from_face(here)
+        p = from_mark(a, goal, here)
     why = f"{ended.get('end')} {ended.get('reason') or ''}".strip()
     if ended.get("end") == "stopped":
         say(f"이동이 멈춤: {ended.get('why') or ended.get('reason') or ''}", big=True)
@@ -510,26 +627,21 @@ async def goto(c, a, tries=0):
                               "풀고, 조종권을 반납하세요. 반납하면 같은 곳으로 다시 갑니다(그만두려면 여기서 Ctrl+C)", CLEAR_S)
         if waited or stood:  # or cleared and given back within that second
             c.first_gen = c.state["control_gen"]
-            return await goto(c, a, tries)
-    elif ended.get("end") == "failed" and ended.get("reason") in LOST and tries < GOTO_TRIES:
-        # the goto client asks the whole map before it sets out again, and does not without an answer
-        say(f"이동이 멈춤: {LOST[ended['reason']]}. 자리를 다시 찾습니다({tries + 1}/{GOTO_TRIES})", big=True)
-        await asyncio.sleep(1.0)
-        if c.state["mode"] != "STOPPED":
-            c.first_gen = c.state["control_gen"]  # a person may have picked the place and given the lease back within that second
-        return await goto(c, a, tries + 1)  # which waits until a person has picked one
+            return await goto(c, a, way, wait)
     if ended.get("end") != "arrived":
-        if ended.get("end") != "failed" or ended.get("reason") not in GOTO_AGAIN:
-            raise End(f"이동이 도착으로 끝나지 않음: {why}" + (
-                " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if ended.get("reason") in LOST else ""))
-        if here is not None and MISSED is not None and in_reach(p):
+        lost = LOST.get(ended.get("reason"))
+        if ended.get("end") == "failed" and ended.get("reason") in NEAR_ENOUGH and here is not None and MISSED is not None and in_reach(p):
             say(f"  {why}, 그래도 팔레트를 볼 수 있는 자리라 이어 갑니다")
-        elif tries < GOTO_TRIES:
-            say(f"  {why} — 선 자리에서 다시 갑니다 ({tries + 1}/{GOTO_TRIES})", big=True)
-            await asyncio.sleep(1.0)
-            return await goto(c, a, tries + 1)
         else:
-            raise End(f"이동이 도착으로 끝나지 않음: {why} ({tries + 1}번)")
+            # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
+            for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2])) if ended.get("end") in ("failed", "stopped") else None
+            if for_s is None:
+                raise End(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
+                    " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else ""))
+            c.put("goto_again", why=why, after_s=for_s, n=way.n)
+            say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
+            await rest(c, for_s)
+            return await goto(c, a, way, wait)  # a place lost: which waits until the goto client has found it, or a person picked one
     say(f"도착 (지도로 {ended.get('error_m')} m 어긋남). 이제 카메라로 맞춥니다", big=True)
     a.start = p
 
@@ -577,7 +689,19 @@ class Go:
                 self.see(c.q())
                 await c.teleop(c.hold, live=True)
 
-            g = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait)
+            since = time.monotonic()
+            while True:  # one look that failed, or in which the truck still rolled, is that look's alone
+                self.looked_at = before = c.counts()
+                try:
+                    g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait), "보는 동안 바퀴가 돌았음"
+                    if not self.moved():
+                        break
+                except NoLook as exc:
+                    why = str(exc)
+                if time.monotonic() - since > LOOK_AGAIN_S:
+                    raise End(f"{why} ({LOOK_AGAIN_S:.0f} s 동안 다시 봐도)")
+                c.put("look_again", why=why)
+                say(f"  {why} — 다시 봅니다")
         self.looked_at = before
         if self.moved():
             raise End("보는 동안 바퀴가 돌았음")
@@ -924,10 +1048,13 @@ async def raise_forks(c, st, a, go):
         except s.NotBegun as why:  # cut right at the press, before a state of the page (one per 0.1 s) showed it begun, or never begun
             begun, shown = why, str(why)
             await c.neutral(0.5)
-        except BaseException:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
+        except BaseException as exc:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
             if c.press is not None:
                 drove = lift_drove(a, since, time.monotonic_ns(), last=PRESS_ROWS)
-                note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
+                if drove is None and isinstance(exc, s.Passing):  # begun again by itself: from the record then, whole by that time
+                    note(a, press=[since, time.monotonic_ns() + int(s.PRESS_LATE_S * 1e9)])
+                else:
+                    note(a, left_s=max(0.0, left - (c.press[2] if drove is None else drove)), press=None)
             raise
         # cut short and still armed, with nobody's STOP and no fault (each of them ends the run in ``check``): the rest is pressed
         if begun is not None or c.press[2] < one - 0.1:
@@ -1035,6 +1162,7 @@ def main():
         ap.error("--lift-cm takes 2 to 22")
     a.until = a.until or {"align": "in", "go": "lift", "lift": "lift"}[a.kind]
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "go" else ready, Q_MAX_DEG
+    d.arrived = lambda a: a.until == "there"
     if a.counted:
         s.countdown = warned
     own_cores.keep_off()

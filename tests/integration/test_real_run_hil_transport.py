@@ -290,7 +290,9 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
         raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc
 
 
-def judge_full(rows, code, state, opened_seen, answered) -> None:
+def judge_full(rows, code, state, opened_seen, answered, *, stood=False) -> None:
+    """``stood``: the truck stood for a wait within the stages. The lift's wait holds the height measured, a little under the
+    ramp's target (7.5 mm in the run of 2026-12-24): such a step down only as a hold frame, within 20 mm as below."""
     end = complete(rows, code)
     assert end["reason"] == "mission_done", end["reason"]
     assert [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], end["results"]
@@ -323,7 +325,8 @@ def judge_full(rows, code, state, opened_seen, answered) -> None:
     up = [q["lift_m"] for q in by_stage.get("lift", [])]
     down = [q["lift_m"] for q in by_stage.get("lower", [])]
     assert up and down, (len(up), len(down))
-    assert all(b >= a - 5e-4 for a, b in zip(up, up[1:])) and up[-1] - up[0] >= 0.15, (up[:3], up[-3:])
+    hold = [stood and q["purpose"] == "hold" for q in by_stage.get("lift", [])]
+    assert all(b >= a - (0.02 if h else 5e-4) for a, b, h in zip(up, up[1:], hold[1:])) and up[-1] - up[0] >= 0.15, (up[:3], up[-3:])
     low = min(range(len(down)), key=down.__getitem__)
     # down to its lowest, then at most the stage end's hold at the measured lift (core: the target set to the
     # measurement once), within 20 mm of it

@@ -6,6 +6,7 @@ Without a claim nothing of this runs."""
 
 import contextlib
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -231,6 +232,10 @@ def test_the_record_is_asked_once_per_mission_on_the_writer_thread():
         r.start()
         r.submit()
         run_until(r, lambda rec: in_insert(r))
+        until = time.monotonic() + 20.0  # the rig's ticks take no real time: a busy computer runs the writer's thread later
+        while not own.opened and time.monotonic() < until:  # asked for a few ticks into the phase, not at its first
+            r.tick()
+            time.sleep(0.01)
         run_until(r, lambda rec: r.permit.state == ra.LATCHED)
         assert [o[0] for o in own.opened] == ["insert"]
         assert own.threads and own.threads[0] != threading.current_thread().name

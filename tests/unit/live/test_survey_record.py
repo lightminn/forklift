@@ -693,17 +693,36 @@ def test_a_failure_after_the_record_opened_gives_back_the_survey_socket(tmp_path
 
 @pytest.mark.parametrize("ended", (False, True))
 def test_a_record_whose_console_was_killed_is_not_complete(tmp_path, site, ended):
-    """The console hub ends a stuck console by force: no close, no footer, no ``.ok`` -- never built into a map, with
-    [조사 끝] pressed or not."""
+    """The console hub ends a stuck console by force: no close, no footer, no ``.ok``, with [조사 끝] pressed or not.
+    The build may end it where it stopped, not while a bridge still records it."""
     rec = _open(tmp_path, site)
     rec.request("survey_start", 1)
     rec.put_state(Sample(2, None), read_ns=None, conn=1, delay_bound_s=0.0)
     if ended:
+        rec._tail_done.wait = lambda *_: threading.Event().wait(1.5)  # killed before it closed
         rec.request("survey_end", 3)
+    end = time.monotonic() + 5.0
+    while rec.w._pending and time.monotonic() < end:
+        time.sleep(0.01)
+    rec.w.sink.flush()  # a real one's rows leave the buffer every few of them
     copy = tmp_path / "killed"
     copy.mkdir()
     for f in rec.folder.iterdir():  # what a SIGKILL leaves on disk
         if f.is_file():
             (copy / f.name).write_bytes(f.read_bytes())
     assert sv.survey_complete(copy / "survey.jsonl") is None
+    if not ended:
+        with pytest.raises(ValueError, match="being recorded"):
+            sv.finish_cut(rec.folder)
     rec.close(9)
+    assert sv.finish_cut(copy) is not None and sv.survey_complete(copy / "survey.jsonl")["ended"]
+
+
+def test_a_record_never_started_is_not_finished(tmp_path, site):
+    rec = _open(tmp_path, site)
+    (tmp_path / "left").mkdir()
+    (tmp_path / "left" / "survey.jsonl").write_bytes(rec.path.read_bytes())
+    rec.close(9)
+    with pytest.raises(ValueError, match="never started"):
+        sv.finish_cut(tmp_path / "left")
+    assert not list((tmp_path / "left").glob(".survey.finish*"))

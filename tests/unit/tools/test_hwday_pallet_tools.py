@@ -6,6 +6,7 @@ before a face it read."""
 import dataclasses
 import importlib.util
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -476,13 +477,13 @@ def test_the_far_reader_gives_the_wide_decks_and_the_near_one_does_not(monkeypat
     assert got["faces"] == [] and got["far"] and got["far"][0][5] == ["deck_span_long"] and 0.40 < got["far"][0][6] < 0.50
 
 
-def _camera(monkeypatch, tmp_path, frames, *argv):
+def _camera(monkeypatch, tmp_path, frames, *argv, refused=()):
     """pallet_cam.py's process on a camera that gives ``frames`` (each a step to run first, or an error raised): the module, the rows
-    it saved, how often the camera was opened."""
+    it saved, how often the camera was opened; ``refused``: which of the openings fail."""
     import concurrent.futures as cf
 
     pc = _load("pallet_cam")
-    rows, opened, clock = [], [], [100.0]
+    rows, opened, clock, refused = [], [], [100.0], list(refused)
     out = tmp_path / "o"
     out.mkdir(parents=True, exist_ok=True)
     picture = SimpleNamespace(get_data=lambda: np.zeros((4, 4), np.uint16), get_timestamp=lambda: 0.0, get_frame_number=lambda: 1)
@@ -503,6 +504,8 @@ def _camera(monkeypatch, tmp_path, frames, *argv):
 
     def stream(a):
         opened.append(1)
+        if refused and refused.pop(0):
+            raise RuntimeError("busy")
         return Pipe(), {"depth_scale_m": 0.001, "intrinsics": dict.fromkeys(("fx", "fy", "ppx", "ppy"), 1.0)}, (SimpleNamespace(release=lambda: None), None)
 
     monkeypatch.setattr(pc, "ProcessPoolExecutor", lambda n, **k: cf.ThreadPoolExecutor(1))
@@ -547,10 +550,88 @@ def test_a_look_is_answered_even_while_it_rests_and_a_dead_drives_mark_is_no_res
 def test_the_camera_is_opened_again_when_its_frames_stop(monkeypatch, tmp_path):
     go, rows, opened = _camera(monkeypatch, tmp_path, [lambda o: None, RuntimeError("no frame"), lambda o: None])
     assert go() == 0 and len(rows) == 2 and len(opened) == 2
-    go, _, opened = _camera(monkeypatch, tmp_path / "b", [RuntimeError("no frame")] * 9)
+    # often, and for long: opened again all the same, the camera process does not end by it
+    go, rows, opened = _camera(monkeypatch, tmp_path / "b", [RuntimeError("no frame")] * 9 + [lambda o: None] * 3, refused=[False] * 5 + [True] * 6)
+    assert go() == 0 and len(rows) == 3 and len(opened) == 1 + 9 + 6
+
+
+def test_a_camera_that_cannot_be_opened_at_the_start_is_told(monkeypatch, tmp_path):
+    go, _, opened = _camera(monkeypatch, tmp_path, [], refused=[True] * 9)
     with pytest.raises(RuntimeError):
         go()
     assert len(opened) == 4
+
+
+def test_the_waits_between_the_openings_grow_and_begin_anew_once_frames_came_for_a_while(monkeypatch, tmp_path):
+    lost, frame = RuntimeError("no frame"), lambda o: None
+    go, _, _ = _camera(monkeypatch, tmp_path, [lost] * 7 + [frame] * 200 + [lost, frame])
+    import time
+
+    waits = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    assert go() == 0
+    assert waits == [2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0, 2.0]
+
+
+@pytest.mark.parametrize("before", [0, 3])
+def test_a_look_the_camera_was_lost_in_is_taken_anew_with_the_next_frames(monkeypatch, tmp_path, before):
+    """2026-12-23: the request was dropped with the camera and whoever asked waited 120 s for nothing."""
+    ask, frame = [lambda o: (o / "ask.json").write_text(json.dumps({"id": "x", "teach": None}))], lambda o: None
+    go, rows, opened = _camera(monkeypatch, tmp_path, ask + [frame] * before + [RuntimeError("no frame")] + [frame] * 9)
+    assert go() == 0 and len(opened) == 2
+    assert [r for r in rows if isinstance(r, tuple)] == [("look", 8, [(4, 4)] * 8)]  # all of them from after it
+
+
+def test_a_look_asked_for_while_the_camera_was_away_goes_before_the_lost_one(monkeypatch, tmp_path):
+    def ask(name):
+        return lambda o: (o / "ask.json").write_text(json.dumps({"id": name, "teach": None}))
+
+    frame, told = lambda o: None, []
+    go, rows, _ = _camera(monkeypatch, tmp_path, [ask("old"), frame, ask("new"), RuntimeError("no frame")] + [frame] * 20)
+    pc = sys.modules.get("pallet_cam") or go.__globals__
+    monkeypatch.setitem(go.__globals__, "judge_asked", lambda a, asked, some, *k: told.append(asked["id"]))
+    assert pc and go() == 0 and told == ["new"]
+
+
+def test_one_frame_that_could_not_be_read_is_left_out_of_its_look(monkeypatch, tmp_path):
+    import concurrent.futures as cf
+
+    pc = _load("pallet_cam")
+    k = dict(zip(("fx", "fy", "ppx", "ppy"), (388.8, 388.8, 320.0, 240.0), strict=True))
+    a, dev = SimpleNamespace(out=tmp_path, repo=REPO, setup=pl.setup(REPO)), {"depth_scale_m": 0.001, "intrinsics": k}
+    blank, given = np.zeros((480, 640), np.uint16), []
+    monkeypatch.setattr(pc, "on_depth", lambda *a: None)
+    monkeypatch.setattr(pc.pl, "seen", lambda *a: None)
+    monkeypatch.setattr(pc.pl, "picture", lambda *a: None)
+    was = pc.pl.judge
+    monkeypatch.setattr(pc.pl, "judge", lambda rows, *a, **k: given.append(rows) or was(rows, *a, **k))
+    row = pl.one((str(REPO), blank, 0.001, (388.8, 388.8, 320.0, 240.0), False))
+
+    def job(ok):
+        j = cf.Future()
+        j.set_result(row) if ok else j.set_exception(ValueError("torn"))
+        return j
+
+    for bad, answered in ((1, True), (4, True), (5, False)):  # of 8: with more than half gone it says nothing of the pallet
+        for name in ("answer.json", "latest.json"):
+            (tmp_path / name).unlink(missing_ok=True)
+        pc.judge_asked(a, {"id": "me", "teach": None}, [(blank, None)] * 8, 0.0, None, dev, None, [job(n >= bad) for n in range(8)])
+        assert (tmp_path / "answer.json").exists() and (tmp_path / "latest.json").exists() is answered
+        assert not answered or len(given[-1]) == 8 and "torn" in given[-1][0]["why"]
+
+
+def test_reading_processes_that_died_are_begun_anew_and_the_frame_read_again(monkeypatch):
+    import os
+
+    pc = _load("pallet_cam")
+    readers = pc.Readers(str(REPO), begin=None)
+    try:
+        assert readers.submit(math.sqrt, 4.0).result(30) == 2.0
+        with pytest.raises(pc.BrokenProcessPool):
+            readers.submit(os._exit, 1).result(30)
+        assert readers.submit(math.sqrt, 9.0).result(30) == 3.0
+    finally:
+        readers.close()
 
 
 def test_fewer_frames_to_the_disk_but_every_one_of_a_look(monkeypatch, tmp_path):
@@ -647,3 +728,38 @@ def _scene_of(z16, f, s):
     m = s["mount"]
     return SceneInput(np.zeros((*d.shape, 3), np.uint8), d, PinholeIntrinsics(d.shape[1], d.shape[0], *f.k, "camera_optical_frame"),
                       RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+
+
+def test_a_camera_that_does_not_open_keeps_no_lock_from_this_program(monkeypatch):
+    """The device's lock is an open file of this process: left held, every later opening here would find the camera busy."""
+    from forklift_core.sensors import device_lock
+    from tools import capture_d435i_noise as cap
+
+    pc, held = _load("pallet_cam"), []
+
+    class Lock:
+        def __init__(self, serial):
+            pass
+
+        def acquire(self):
+            assert not held
+            held.append(self)
+            return self
+
+        def release(self):
+            held.remove(self)
+
+    def streaming(*a):
+        raise RuntimeError("options")
+        yield
+
+    rs = SimpleNamespace(pipeline=lambda: SimpleNamespace(stop=lambda: None), stream=SimpleNamespace(depth=0, color=1), format=SimpleNamespace(z16=0, rgb8=1),
+                         config=lambda: SimpleNamespace(enable_device=lambda s: None, enable_stream=lambda *a: None))
+    monkeypatch.setattr(device_lock, "DeviceLock", Lock)
+    monkeypatch.setattr(cap, "_choose_serial", lambda rs, want: "s")
+    monkeypatch.setattr(cap, "_streaming", streaming)
+    monkeypatch.setattr(pc.time, "sleep", lambda s: None)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="options"):
+            pc.stream(SimpleNamespace(), rs)
+    assert not held

@@ -1,4 +1,4 @@
-"""The model board's uneven STATEs do not end a goto drive after one was skipped; two in a row still do
+"""The model board's uneven STATEs do not end a goto drive after one was skipped; two in a row make it stand, disarmed, until it is armed again
 (tests/integration/model_board.py)."""
 
 import os
@@ -48,13 +48,13 @@ def test_one_skipped_state_of_the_model_board_does_not_end_the_drive(near, far):
     assert rec.get("stop") is None and rec["speed"] is not None and rec["mode"] == "TELEOP"
     # under the truck's own numbers it did
     rec = cycle_after(driving(PARAMS), (far - near, near))
-    assert (rec["stop"], rec["mode"]) == ("speed_invalid", "STOPPED")
+    assert (rec.get("stop"), rec["pause"], rec["mode"]) == (None, "speed_invalid", "TELEOP")
 
 
 @pytest.mark.parametrize("params", [PARAMS, model_board.params(PARAMS)], ids=["truck", "model"])
-def test_two_skipped_in_a_row_still_end_it(params):
+def test_two_skipped_in_a_row_make_it_stand_and_it_goes_on_when_armed_again(params):
     rec = cycle_after(driving(params), (30_000,))
-    assert (rec["stop"], rec["mode"]) == ("speed_invalid", "STOPPED")
+    assert (rec.get("stop"), rec["pause"], rec["mode"]) == (None, "speed_invalid", "TELEOP")
 
 
 def test_the_mock_days_bridge_takes_it_in_its_own_process(tmp_path):

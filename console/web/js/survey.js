@@ -31,6 +31,9 @@ const EXPLORE_END_KO = {
   closed: "콘솔 연결이 끊김", not_started: "프로그램을 켜지 못함", exited: "프로그램이 도중에 꺼짐",
 };
 
+// what a driving explorer stands and waits for (live_console_probe.py ``waiting``)
+const EXPLORE_WAITS_KO = { scans: "라이다 스캔", pose: "바퀴로 잰 위치", lease: "조종권과 수동 조종" };
+
 function exploreEndText(x) {
   const end = String(x.end ?? "").replace(/^drive:/, "");
   const text = EXPLORE_END_KO[end] ?? (end || "이유 모름");
@@ -67,8 +70,10 @@ export function explorerLine(survey) {
       ? { cls: "warn", text: "자동 탐사 프로그램이 아직 붙지 않았습니다 · 지금 [조사 시작] 을 누르면 손으로 조사합니다" }
       : { cls: "", text: "자동 탐사 준비 중 · 준비되면 [조사 시작] 을 누를 수 있습니다" };
   }
+  if (x.state === "driving" && x.waits) return { cls: "warn", text: `자동 탐사가 멈춰 기다립니다: ${EXPLORE_WAITS_KO[x.waits] ?? x.waits} · 돌아오면 스스로 이어 갑니다` };
   if (x.state === "driving") return { cls: "ok", text: "자동 탐사 중 · 멈추려면 STOP" };
   if (state === "ready") return { cls: "ok", text: "자동 탐사 준비됨 · 시작 T 에 세우고 [조사 시작]" };
+  if (x.state === "attached" && x.waits) return { cls: "warn", text: `자동 탐사가 시작 위치를 재려고 ${EXPLORE_WAITS_KO[x.waits] ?? x.waits}를 기다립니다 · 그대로 두세요` };
   return x.state === "attached" ? { cls: "", text: "자동 탐사가 시작 위치를 재는 중 · 그대로 두세요" }
     : { cls: "", text: "[자동 탐사] 를 누르면 여기서 바로 출발합니다 · 표시는 줄자로 채점할 때만 찍습니다" };
 }
@@ -137,9 +142,9 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
     result = complete
       ? { cls: "ok", text: hubBuild ? "기록 완료 · [지도 만들기] 를 누르면 콘솔을 닫고 지도를 만듭니다"
                                     : "기록 완료 · 다리를 끝내고 빌드합니다" }
-      : { cls: "crit", text: "기록이 완전하지 않습니다 · 빌드가 받지 않습니다 (4 부터 다시)" };
-    // the build only on a record the recorder closed cleanly: the hub checks it too before it stops this console
-    if (complete && hubBuild) buttons.push({ kind: "hub_build", label: "지도 만들기", enabled: hasLease && !pending });
+      : { cls: "warn", text: hubBuild ? "기록에 빠진 데가 있습니다 · 지도는 만들 수 있습니다. 만든 뒤 모양을 확인하세요"
+                                      : "기록에 빠진 데가 있습니다 · 다리를 끝내고 빌드한 뒤 지도 모양을 확인하세요" };
+    if (hubBuild) buttons.push({ kind: "hub_build", label: "지도 만들기", enabled: hasLease && !pending });
   }
   return {
     visible: true, state, text, cls, buttons, wait, folder: String(survey.folder ?? ""),

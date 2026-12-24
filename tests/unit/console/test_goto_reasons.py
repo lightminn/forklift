@@ -55,7 +55,7 @@ def bridge_codes() -> set:
     """What the bridge stops the truck for: its core, its safety watch, the goto session."""
     codes, teleop = set(), _tree("src/forklift_core/live/real_teleop.py")
     for node in ast.walk(teleop):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "_stop" and len(node.args) >= 2:
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) in ("_stop", "_pause") and len(node.args) >= 2:
             codes |= set(_texts(node.args[1]))
     assert {c for c in codes if c.endswith("_")} == {"port_", "video_brake_"}  # f"port_{kind}", f"video_brake_{why}"
     codes -= {"port_", "video_brake_"}

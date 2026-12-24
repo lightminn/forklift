@@ -6,22 +6,27 @@ import { missionActive, onForks } from "./placement.js";
 export const LOST = "real:operator_lost";
 const IN_PALLET = ["insert", "withdraw"];
 const ASK_MS = 500;
+// kept for a person, without a limit: it did not pass by itself in time
+const KEPT = { loop_slow: "컴퓨터가 느려 차가 서 있습니다", computer_too_slow: "컴퓨터가 자꾸 느려져 차가 서 있습니다",
+  layer_latency_exceeded: "장애물 지도가 늦어 차가 서 있습니다", "layer:missing": "장애물 지도가 늦어 차가 서 있습니다" };
 // the connection, the control or its generation moved on under the request: asked again on the new one
-const MOVED = new Set(["stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
+const MOVED = new Set(["stale_wait", "stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
 
 // null: nothing to show. ``ageS``: how old the status is (the seconds run on between two of them).
 export function waitView(status, { clientId = null, ageS = 0 } = {}) {
   const w = status?.operator_wait;
   if (w) {
-    const left = Math.max(0, Math.ceil(w.left_s - ageS));
+    const kept = w.left_s === null;
+    const left = kept ? null : Math.max(0, Math.ceil(w.left_s - ageS));
     const load = w.loaded ? "팔레트를 들고 있습니다 · " : "";
     if (w.resume) {
       return { kind: "going", title: "곧 이어 갑니다", left, goOn: false,
         text: `${load}차가 완전히 섰는지와 지금 위치를 확인하고 있습니다${w.loaded ? " · 내려간 포크는 먼저 올린 뒤 움직입니다" : ""}` };
     }
     const other = status.lease?.holder && status.lease.holder !== clientId;
-    return { kind: "wait", title: "화면 연결이 끊겨 차가 서 있습니다", left, goOn: !other,
-      text: load + (other ? "다른 화면이 조종하고 있습니다 · 그 화면에서 이어 갈 수 있습니다" : "이어가기를 누르면 하던 작업을 계속합니다 · 시간이 지나면 작업을 끝냅니다") };
+    return { kind: "wait", title: kept ? KEPT[w.reason] ?? "차가 서서 기다리고 있습니다" : "화면 연결이 끊겨 차가 서 있습니다", left, goOn: !other,
+      text: load + (other ? "다른 화면이 조종하고 있습니다 · 그 화면에서 이어 갈 수 있습니다" : kept ? "작업은 그대로 있습니다 · 이어가기를 누르면 하던 작업을 계속합니다"
+        : "이어가기를 누르면 하던 작업을 계속합니다 · 시간이 지나면 작업을 끝냅니다") };
   }
   const m = status?.mission;
   if (m?.end_reason !== LOST || missionActive(status) || !(status.mode === "STOPPED" || status.permit?.state === "LATCHED")) return null;
@@ -37,7 +42,8 @@ export function waitView(status, { clientId = null, ageS = 0 } = {}) {
 export async function goOn(session, { askLease, rejectText, wanted = () => true, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), now = () => performance.now() }) {
   const id = session.realStatus?.mission?.mission_id;
   const wait = session.realStatus?.operator_wait?.id; // the same through every loss, until the truck goes on
-  const until = session.realStatusAt + 1000 * (session.realStatus?.operator_wait?.left_s ?? 0);
+  const w = session.realStatus?.operator_wait;
+  const until = !w ? 0 : w.left_s === null ? Infinity : session.realStatusAt + 1000 * w.left_s;
   const left = () => until - now();
   const waiting = () => wanted() && left() > 0 && Boolean(session.realStatus?.operator_wait) && session.realStatus.mission?.mission_id === id
     && session.realStatus.operator_wait.id === wait;
@@ -50,7 +56,7 @@ export async function goOn(session, { askLease, rejectText, wanted = () => true,
     } else if (session.realStatusLease === session.generations.lease_id) { // a status of this very control: its generation
       const seen = session.realStatus;
       if (seen.operator_wait.resume) return "";
-      const r = await Promise.race([session.request("mission_resume", { mission_id: id }), sleep(left())]);
+      const r = await Promise.race([session.request("mission_resume", { mission_id: id, wait_id: wait }), sleep(Math.min(left(), 10000))]);
       if (r?.t === "ack") return "";
       if (r && !MOVED.has(r.reason)) return waiting() ? `받아들여지지 않았습니다 · ${rejectText(r.reason)} · 다시 누르세요` : "";
       while (waiting() && session.hasLease && session.realStatus === seen) await sleep(50);
