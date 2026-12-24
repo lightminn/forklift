@@ -72,6 +72,9 @@ VALID_FRACTION_MIN = 0.5
 FAR_MOVED_M, FAR_TURNED_RAD = 0.10, math.radians(2.0)
 # a SLAM correction smaller than this keeps the map in use until the next scan's (``RealLayer.carried``)
 CARRY_M, CARRY_RAD = FAR_MOVED_M, FAR_TURNED_RAD
+# ... with a box exempted: this at the truck and at the box. The corrections of a mock round came to 5 mm (p90) and 17 mm at
+# most there; the box's edge is no better known than that, on the next map as on this one
+CARRY_BOX_M = 0.02
 
 
 @dataclass(frozen=True)
@@ -368,7 +371,7 @@ class RealLayer:
 
     def __init__(self, grid_config: GridConfig, permission_config: PermissionConfig, *, sensors: dict,
                  unloaded: Footprint, loaded: Footprint, body: Footprint, placer, budget_s: float,
-                 overdue_end_s: float, scan_period_s: float, scan_max_age_s: float, worker=None,
+                 overdue_end_s: float, scan_period_s: float, scan_max_age_s: float, worker=None, scan_age_in_stop_s: float | None = None,
                  valid_fraction_min: float = VALID_FRACTION_MIN, odom_now=None, place_wait_s: float = 0.10) -> None:
         self.grid_config = grid_config
         self.grid = ObstacleGrid(grid_config)
@@ -384,6 +387,8 @@ class RealLayer:
         self.odom_now = odom_now  # () -> the raw odometry's path length now (the install's travel since the request)
         self.budget_s, self.overdue_end_s = float(budget_s), float(overdue_end_s)
         self.scan_period_s, self.scan_max_age_s = float(scan_period_s), float(scan_max_age_s)
+        # the age the stopping distance counts on; an older map's stop is that much longer (None: none is older)
+        self.scan_age_in_stop_s = self.scan_max_age_s if scan_age_in_stop_s is None else float(scan_age_in_stop_s)
         self.valid_fraction_min = float(valid_fraction_min)
         self.worker = worker if worker is not None else ThreadWorker()
         self.snapshot = None
@@ -498,19 +503,27 @@ class RealLayer:
     def _near(self, key, correction) -> bool:
         """Whether a result of ``key`` made with ``correction`` answers for the current key: the same one, or one that
         differs in the SLAM correction alone, by less than ``CARRY_M`` and ``CARRY_RAD`` where the truck is (lead
-        2026-12-24). The scans it was made of keep their age limits; ``_as_installed`` takes the poses into its map. Not
-        with a box exempted (it stands in the map, what the scans saw moves), nor once the truck is off the place a
-        beam was opened at (``_moved``): Codex 2026-12-24 P1-2, P1-3."""
+        2026-12-24). The scans it was made of keep their age limits; ``_as_installed`` takes the poses into its map. With
+        a box exempted (it stands in the map, what the scans saw moves) by less than ``CARRY_BOX_M`` at the truck and at
+        the box; not once the truck is off the place a beam was opened at (``_moved``): Codex 2026-12-24 P1-2, P1-3."""
         cur = self.current_key()
         if cur is None or key == cur:
             return cur is not None
-        if replace(key, correction_gen=0) != replace(cur, correction_gen=0) or self._exempt is not None \
+        if replace(key, correction_gen=0) != replace(cur, correction_gen=0) \
                 or self._moved(self._request["correction"]) is not None:
             return False
         now = self._request["current_pose"]
-        was = compose(correction, compose(invert(self._request["correction"]), now))
-        return math.hypot(was[0] - now[0], was[1] - now[1]) < CARRY_M and \
-            abs(math.remainder(was[2] - now[2], 2 * math.pi)) < CARRY_RAD
+        back = invert(self._request["correction"])
+
+        def off(p):
+            was = compose(correction, compose(back, p))
+            return math.hypot(was[0] - p[0], was[1] - p[1]), abs(math.remainder(was[2] - p[2], 2 * math.pi))
+
+        (moved, turned), most = off(now), CARRY_M
+        if self._exempt is not None:
+            most = CARRY_BOX_M
+            moved = max(moved, off((float(self._exempt[0]), float(self._exempt[1]), 0.0))[0])
+        return moved < most and turned < CARRY_RAD
 
     def carried(self, applied=None) -> bool:
         """The installed result is of an earlier SLAM correction, and near enough to go on with. ``applied``: only
@@ -993,9 +1006,18 @@ class RealLayer:
         if self.wheel_band is not None:
             low, high = self.wheel_band()
             kw["curvature_slack_inv_m"] = max(high - float(curvature_inv_m), float(curvature_inv_m) - low, 0.0)
-        return self.permission.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
-                                             curvature_inv_m=curvature_inv_m, direction=direction,
-                                             footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
+        perm, cfg = self.permission, self.permission.config
+        newest = self._installed["newest_scan_s"]
+        older = 0.0 if self.timing_bypassed or newest is None else ev - newest - self.scan_age_in_stop_s
+        if older > 0.0:  # what came since is unseen for longer: a longer stop, not a stand (lead 2026-12-24)
+            perm.config = replace(cfg, sensor_timeout_s=cfg.sensor_timeout_s + older, stopping=replace(
+                cfg.stopping, latency_s=cfg.stopping.latency_s + older))
+        try:
+            return perm.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
+                                      curvature_inv_m=curvature_inv_m, direction=direction,
+                                      footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
+        finally:
+            perm.config = cfg
 
     def watchdog(self, now_s: float) -> str | None:
         if self._watch_cache is not None and self._watch_cache[0] == now_s:

@@ -168,6 +168,7 @@ def on_the_trucks_files():
     import yaml
 
     from forklift_core.live import real_layer as rl
+    from forklift_core.live.real_run import layer_max_age_s
     from forklift_core.perception.obstacle_grid import AgeErrorTable
     from forklift_core.planning.geometry import Footprint
     from forklift_core.sensors import lidar_cfg as lc
@@ -186,7 +187,8 @@ def on_the_trucks_files():
     empty, body, load = Footprint(1.29, 0.17, 0.36), Footprint(0.94, 0.17, 0.36), Footprint(1.56, 0.17, 0.40)
     lay = RealLayer(grid, perm, sensors={"lidar": (cfg.no_return.mount_xy_yaw, True, {"measured": False})},
                     unloaded=empty, loaded=load, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=REAL_B,
-                    overdue_end_s=1.0, scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
+                    overdue_end_s=1.0, scan_period_s=0.1, scan_max_age_s=layer_max_age_s(files),
+                    scan_age_in_stop_s=float(files["permission"]["sensor_timeout_s"]), worker=ManualWorker())
     lay.map_view = MapView(EMPTY, cfg.no_return, 12.0)
     clear = cfg.no_return.clear_m
     for k in range(3):
@@ -249,6 +251,23 @@ def test_no_map_is_gone_on_with_past_the_place_its_beams_were_opened_at():
     lay.install_ready(1.33)
     pose = go(lay, 1.34, (0.12, 0.0, 0.0), 2)
     assert not lay.carried() and asked(lay, 1.34, pose) == (0.0, "snapshot_installing")
+
+
+def test_a_scan_older_than_the_stop_counts_on_costs_its_age_in_distance_not_a_stand():
+    """The lead 2026-12-24: on the Jetson a map is about 130 ms old at its first use, and one tick in five was past
+    0.35 s. Each 0.1 s more is that much longer a stop, up to the limit."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    newest, stop = lay.installed_newest_s(), lay.permission.config.stopping
+    young = asked(lay, newest + 0.34, pose, cap=5.0)[0]
+    old = asked(lay, newest + 0.40, pose, cap=5.0)[0]  # the next scan's last beam and its budget: no later is in time
+    assert replace(stop, latency_s=stop.latency_s + 0.05).distance_m(old) == pytest.approx(stop.distance_m(young), abs=1e-6)
+    assert 0.2 < old < young - 0.01
+    assert lay.permission.config.stopping is stop
+    assert asked(lay, newest + 0.46, pose) == (0.0, "scan_stale")
+    assert lay.watchdog(newest + 0.46) == "layer_overdue"
 
 
 def test_the_closed_warning_leaves_out_what_the_map_opened():

@@ -652,9 +652,11 @@ def test_a_correction_let_in_after_the_ticks_pose_was_read_stands_that_tick():
     assert not lay.installing() and lay.carried()
 
 
-def test_nothing_is_carried_while_a_box_is_exempted():
-    """Codex 2026-12-24 P1-3: the box stands in the map and what the scans saw moves with the correction: an obstacle at
-    its edge, inside it on the old map, may be outside now."""
+@pytest.mark.parametrize("shift, carried", (((0.015, 0.0, 0.0), True), ((0.03, 0.0, 0.0), False),
+                                            ((0.0, 0.0, math.radians(0.4)), True), ((0.0, 0.0, math.radians(0.8)), False)))
+def test_with_a_box_exempted_only_a_centimetre_or_two_is_carried(shift, carried):
+    """Codex 2026-12-24 P1-3: the box stands in the map and what the scans saw moves with the correction. Within 2 cm at
+    the truck and at the box, as far as SLAM's own corrections come and go there, the map in use is as right as the next."""
     lay = layer()
     lay.exempt = (2.0, 0.0, 0.4, 0.6, 0.0)
     lay.add_scan(wall(1.0), 1.1)
@@ -662,8 +664,8 @@ def test_nothing_is_carried_while_a_box_is_exempted():
     lay.worker.step()
     lay.install_ready(1.12)
     assert not lay.installing()
-    corrected(lay, 1.13, (0.02, 0.0, 0.0))
-    assert not lay.carried() and lay.installing()
+    corrected(lay, 1.13, shift)
+    assert lay.carried() is carried and lay.installing() is not carried
 
 
 def test_who_needs_the_corrections_own_map_has_it_drawn_at_once():
@@ -689,7 +691,7 @@ def test_a_result_begun_before_a_small_correction_is_used():
     assert lay.watchdog(1.25) is None and asked(lay, 1.25, pose)[1] not in ("snapshot_installing", "scan_stale")
     assert lay.installed_newest_s() == 1.1
     # its scans keep their age: no map is gone on with past it
-    assert asked(lay, 1.46, pose) == (0.0, "scan_stale")
+    assert asked(lay, 1.1 + lay.scan_max_age_s + 0.01, pose) == (0.0, "scan_stale")
 
 
 def test_the_path_end_slack_reaches_the_permission_after_the_layers_own_checks():

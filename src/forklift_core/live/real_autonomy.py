@@ -746,7 +746,10 @@ SLAM_SAME_CORRECTION = 1e-6  # m and rad: a correction this near the applied one
 # 0.4 deg on the desk's A2M12 (2026-12-07 records through slam_toolbox), 22 x 14 mm and 0.13 deg on the model (2026-12-17)
 SLAM_STAND_CORRECTION = (0.03, math.radians(0.5))
 HOLD_MAX_M = 1.5  # the travel a mission's hold may cover before it is no longer trusted (provisional)
-SCAN_MAX_AGE_S = 0.35  # the installed snapshot's newest scan (the real layer's free_max_age_s)
+# the installed snapshot's newest scan, from its first beam (lead 2026-12-24, docs/validation/2026-12-24-layer-budget-020.md):
+# one revolution, the 0.20 s budget and the next scan's 0.10 s, with the tick and the write after them. Past the 0.35 s
+# the stop counts on, the stop takes the rest of the age too (``RealLayer.limit``)
+SCAN_MAX_AGE_S = 0.45
 
 
 @dataclass(frozen=True)
