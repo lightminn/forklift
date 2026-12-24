@@ -121,7 +121,7 @@ export function unseenWords(list) {
   if (!Array.isArray(list)) return "";
   if (!list.length) return "방을 다 둘러봤습니다. ";
   const why = [...new Set(list.map((u) => u.why))], more = list.length >= MOST;
-  return `못 본 곳이 ${list.length}군데 ${more ? "넘게 " : ""}있습니다. ${more ? "큰 곳부터 " : ""}지도에 표시했습니다. ${!more && why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
+  return `못 본 곳이 ${list.length}군데 ${more ? "이상 " : ""}있습니다. ${more ? "큰 곳부터 " : ""}지도에 표시했습니다. ${!more && why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
 }
 
 // v: {st, hub, task, dismissed, name, handedAt, startAt, now, hasLease, doing, drive: () => the driving card, choices(list)}
