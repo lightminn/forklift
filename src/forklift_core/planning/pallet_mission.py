@@ -898,8 +898,10 @@ def _unsearched_leg(start, goal) -> PlanResult:
     if hypot(dx, dy) < 0.04:  # the same place: a tracker still needs a path
         dx, dy = 0.04 * cos(start.yaw_rad), 0.04 * sin(start.yaw_rad)
     yaw = atan2(dy, dx)
-    return _straight_path(Pose2D(start.x_m, start.y_m, yaw), Pose2D(start.x_m + dx, start.y_m + dy, yaw), 1,
-                          False, NOT_SEARCHED)
+    way = _straight_path(Pose2D(start.x_m, start.y_m, yaw), Pose2D(start.x_m + dx, start.y_m + dy, yaw), 1,
+                         False, NOT_SEARCHED)
+    way.poses[-1, 2] = goal.yaw_rad  # its end is the goal itself, not a place near it on another heading
+    return way
 
 
 def _append_straight(first, second):

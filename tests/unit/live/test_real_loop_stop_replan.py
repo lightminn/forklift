@@ -7,7 +7,7 @@ whole time. A stall inside the final leg's end window is the endpoint branch's: 
 
 import numpy as np
 import pytest
-from real_loop_rig import CuspPath, Rig
+from real_loop_rig import CuspPath, Path_, Rig
 
 from forklift_core.mcu_link.messages import Drive
 from forklift_core.mission.core import MissionCore
@@ -670,3 +670,54 @@ def test_a_carry_with_no_way_yet_goes_on_looking_while_it_stands(monkeypatch):
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and len(asked) == 10
     rows = warnings(r, "leg_search_goes_on")
     assert [(w["phase"], w["tries"], w["status"]) for w in rows] == [("transport", 5, "no_path")]
+
+
+def unsearched(r):
+    """The rig's plan with its transport and return left unsearched, as C's start asks them."""
+    for leg in (r.plan.transport, r.plan.return_home):
+        leg.status = "not_searched"
+    return r
+
+
+def test_an_unsearched_leg_is_never_followed_while_its_search_goes_on(monkeypatch):
+    """Codex on docs/plans/2026-12-24-c-start-without-carry.md: between two tries the placeholder line is no path -- the
+    follower does not run on it (no arrival, no steering), and no goal hold of the SLAM begins for its short length."""
+    r = unsearched(transport_cusp())
+    core, followed, held, asked = r.core, [], [], {"transport": 0, "return_home": 0}
+    follow, hold = core.follow, core.hold_slam
+
+    def no_line(*a, **k):
+        followed.append(core.paths[core.ms.phase].status)
+        return follow(*a, **k)
+
+    def noted(*a, **k):
+        held.append(core.paths[core.ms.phase].status)
+        return hold(*a, **k)
+
+    def leg(phase, path):
+        def ask_(rear):
+            asked[phase] += 1
+            return no_path(None) if asked[phase] <= 3 else path(rear)
+        return ask_
+
+    monkeypatch.setattr(core, "follow", no_line)
+    monkeypatch.setattr(core, "hold_slam", noted)
+    r.live_legs = {"transport": leg("transport", lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=0.0)),
+                   "return_home": leg("return_home", lambda rear: Path_(float(rear[0]), 0.0, -1))}
+    run_until(r, lambda rec: core.commands.status in ENDED)
+    assert (core.commands.status, core.commands.end_reason) == ("done", "complete")
+    assert asked == {"transport": 4, "return_home": 4}
+    assert "not_searched" not in followed and "not_searched" not in held
+
+
+def test_a_correction_at_the_carry_s_start_asks_no_second_search_for_an_unsearched_leg(monkeypatch):
+    """Codex on the same: the release's own replan ends the mission on its first failure; an unsearched leg is planned
+    from the released pose anyway."""
+    r = unsearched(transport_cusp())
+    monkeypatch.setattr(r.core.slam["tracker"], "release", lambda *a, **k: (0.03, 0.0) if not setattr(
+        r.core.slam["tracker"], "mode", "tracking") else None)
+    sites, request = [], r.core._request
+    monkeypatch.setattr(r.core, "_request", lambda site, *a, **k: (sites.append(site), request(site, *a, **k)))
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert [site for site in sites if site in ("release", "live_leg")] == ["live_leg"] * 2
