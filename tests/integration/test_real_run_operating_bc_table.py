@@ -9,13 +9,13 @@ import pytest
 
 pytest.importorskip("websockets")
 
-from relook_hil import relooking  # noqa: E402
+from relook_hil import SURE_M, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 
 def test_b_is_driven_and_c_goes_near_with_the_table(mcu_model, tmp_path):
     """The table's wider turns stop neither B on its way to the stand nor C's move nearer from it."""
-    with relooking(mcu_model, tmp_path, c_sure_m=0.70, c_far_frames=3, linked=True) as r:
+    with relooking(mcu_model, tmp_path, c_sure_m=SURE_M, c_far_frames=3, linked=True) as r:
         r.b_driven()
         r.look()
         end = r.ended()
