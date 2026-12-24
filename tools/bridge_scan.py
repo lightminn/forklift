@@ -617,8 +617,8 @@ class ScanPermit:
         if self.fb_on and self.wheel_pose.restarts != self._fb_restarts:
             self.fb_broken = True  # (a): one wheel's dropout breaks the fix's frame for this goto (Codex impl r1 P1-2)
         self._motion_step(s, t, steer, timed)
-        if self._turn_link is not None and step.integrated and use is None:
-            self._mix_turn(was, self._wheels_yaw())
+        if self._turn_link is not None:
+            self._mix_turn(was if step.integrated and use is None else None, self._wheels_yaw())
         new = tuple(float(v) for v in self.odo.pose)
         if self.hist and not step.continuity_broken:
             d = math.hypot(new[0] - self.pose[0], new[1] - self.pose[1])
@@ -729,7 +729,7 @@ class ScanPermit:
     def set_turn(self, link, wheelbase_m: float) -> None:
         """Hand driving without a map: the pose the console's scans are placed on turns by the mean of what the table
         and the rear wheels' difference say -- by the motor's angle alone it was up to 43 deg off in 14-61 m on the truck
-        (against the gyro, 2026-12-21/22), so 4 to 9. No judgement of the permit reads the table: ``steer_link`` stays unset."""
+        (against the gyro, 2026-12-21/22), so 4 to 9. The permit's margins stay the rigid reading's: ``steer_link`` stays unset."""
         self._turn_link, self._link_base, self._link_wheel = link, float(wheelbase_m), None
         self._turn_win = (0.0, 0.0)
 

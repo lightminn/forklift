@@ -77,6 +77,17 @@ def test_with_one_wheel_the_table_alone_turns_it():
     assert t.off_deg < 6.0, t.off_deg
 
 
+def test_what_had_gathered_before_a_break_is_gone_after_it():
+    t = Truck(True)
+    t.drive(1.0, 0.0)
+    t.slip = [1.0, 1.15]
+    t.drive(0.2, 0.0)
+    assert abs(t.w.permit._turn_win[1]) > 0.01
+    t.slip, t.missing = [1.0, 1.0], (False, True)
+    t.drive(0.02, 0.0)
+    assert t.w.permit._turn_win == (0.0, 0.0)
+
+
 def test_only_the_pose_reads_the_table():
     p = Truck(True).w.permit
     assert p.steer_link is None
