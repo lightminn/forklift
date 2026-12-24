@@ -234,12 +234,13 @@ export function handoverText(h) {
 // The request a press sends on /hub/api: the hub's own epoch, this page's client id and, while this page holds the
 // lease, the lease id its backend gave it (the hub never shows it; Codex PR-1b r1 P2-6).
 export function hubRequest(kind, st, { to = null, clientId = null, leaseId = null, requestId = null, label = null,
-                                      sha256 = null, jobId = null, teleop = null, folder = null, build = null } = {}) {
+                                      sha256 = null, jobId = null, teleop = null, folder = null, build = null, round = null } = {}) {
   const msg = { t: kind, epoch: st?.epoch ?? null, client_id: clientId, request_id: requestId };
   if (kind === "mode") msg.to = to;
   if (kind === "mode" && teleop) msg.teleop = teleop;
   if (kind === "survey_build") msg.folder = folder;
   if (kind === "drive_map" && build) Object.assign(msg, build); // {folder, build, report_sha256}
+  if (round) Object.assign(msg, round); // round_start, round_next: {pallet, drop, home, lift_cm}
   if (kind === "flash" || kind === "flash_retry") Object.assign(msg, { label, sha256 });
   if (kind === "flash_retry" || kind === "flash_cancel") msg.job_id = jobId;
   if (leaseId) msg.lease_id = leaseId;
@@ -289,6 +290,7 @@ const FIX_KO = { rebuild: "다시 만들기", resurvey: "다시 조사", restore
                  restore_record: "현장 기록 되돌리기" };
 const WARN_KO = { survey_problems: "조사 중에 짧게 어긋난 때가 있었음 · 지도 모양을 눈으로 확인하세요",
                   fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "현장 검사 벗어남",
+                  marks_missing: "표시점 없이 만든 지도 · 방의 실제 치수와는 비교하지 않음",
                   l4_failed: "시작 위치 확인(L4) 실패", l4_unjudged: "시작 위치 확인(L4) 판정 없음",
                   erase_not_passed: "사람 지우기 검사 미통과",
                   drive_area_zone_only: "지도에서 지운 자리를 다 알지 못해 현장 기록의 구역 안에서만 이동 · 지도를 다시 만들면 전체" };

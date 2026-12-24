@@ -251,6 +251,40 @@ static void wheels_together_start_together(void)
     CHECK(fabs(p.wheel_rad_s[0] - 0.03 / PLANT_WHEEL_BACK_DUTY) < 1e-3);
 }
 
+/* So too under dry friction: beside a link the counts then turn as the truck does, from the first tick to the last. */
+static void wheels_together_under_dry_friction(void)
+{
+    drive_config c = config();
+    c.duty_sign[0] = 1;
+    c.duty_sign[1] = -1; /* wired the other way round */
+    plant p;
+    plant_init(&p, &c);
+    p.wheel_break[0] = 0.06;
+    p.wheel_break[1] = 0.09;
+    p.wheel_drag = 0.03;
+    p.wheel_stands_rad_s = 0.15;
+    p.wheel_together = true;
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    out.duty[0] = 0.07f; /* over the left one's alone, not over both */
+    out.duty[1] = -0.07f;
+    for (int k = 0; k < 500; k++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(p.wheel_rad_s[0] == 0.0 && p.wheel_rad_s[1] == 0.0 && p.wheel_counts[0] == 0.0);
+    for (int way = 1; way >= -1; way -= 2) {
+        for (int k = 0; k < 2000; k++) { /* on, then let go: they stand in the same tick */
+            out.duty[0] = k < 1000 ? 0.10f * (float)way : 0.0f;
+            out.duty[1] = -out.duty[0];
+            plant_step(&p, &out, 1e-3);
+            CHECK(p.wheel_rad_s[0] == p.wheel_rad_s[1]);
+            CHECK(k != 999 || p.wheel_rad_s[0] * way > 0.5);
+        }
+        CHECK(p.wheel_rad_s[0] == 0.0);
+        CHECK(fabs(p.wheel_counts[0] / p.counts_per_rev[0] - p.wheel_counts[1] / p.counts_per_rev[1]) < 1e-9);
+    }
+}
+
 /* A block a fork met holds only the way on, and is gone once the wheels are well back from it. */
 static void a_wall_holds_the_way_on_only(void)
 {
@@ -474,6 +508,7 @@ int main(void)
     wheel_load_stops_and_lets_go();
     a_wall_holds_the_way_on_only();
     wheels_together_start_together();
+    wheels_together_under_dry_friction();
     steer_play_dead_band();
     steer_link_branches_and_rolling();
     drv_spi_registers();

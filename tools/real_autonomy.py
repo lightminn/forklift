@@ -149,14 +149,12 @@ def attended_or_all(args, facts, reasons) -> tuple:
 
 
 def attended_refused(args) -> list:
-    """``--attended`` and ``--stop-check`` go together, under a decision this code knows."""
+    """``--stop-check`` is read by ``--attended`` alone, under a decision this code knows."""
     from forklift_core.live import real_preconditions as rp
 
     if args.attended is None:
         return [] if args.stop_check is None else ["stop_check_needs_attended"]
-    if args.attended not in rp.ATTENDED_DECISIONS:
-        return ["attended_decision"]
-    return ["attended_needs_stop_check"] if args.stop_check is None else []
+    return [] if args.attended in rp.ATTENDED_DECISIONS else ["attended_decision"]
 
 
 def run_real_precheck(args) -> int:
@@ -287,12 +285,14 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 def real_inputs(args) -> dict:
-    """The operating run's configuration and record files (checked as regular files before the device opens)."""
+    """The operating run's configuration and record files (checked as regular files before the device opens). The day's
+    stop check is one only when it is there: without it the attended try is warned (lead 2026-12-24)."""
+    check = args.stop_check if args.stop_check is not None and os.path.exists(args.stop_check) else None
     return {"s10a": args.s10a or REPO / "config/real/s10a.yaml", "settings": args.settings, "vehicle": args.vehicle,
             "watch": args.watch, "layer": args.layer, "budget": args.budget, "lidar_config": args.lidar_config,
             "imu_config": args.imu_config,
             "preconditions": args.preconditions, "site_record": args.site_record, "registry": args.registry,
-            "stop_check": args.stop_check, **_owner_inputs(args)}
+            "stop_check": check, **_owner_inputs(args)}
 
 
 def _owner_inputs(args) -> dict:
@@ -1996,9 +1996,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--attended", metavar="DECISION",
                     help="--run --client real: a try with a person beside the truck and STOP in reach -- the "
                          "preconditions that only say not measured or not recorded are warned instead of refused, one "
-                         "transport, with the day's --stop-check (lead-2026-12-22-attended)")
+                         "transport (lead-2026-12-22-attended)")
     ap.add_argument("--stop-check", type=Path,
-                    help="with --attended: the day's file from tools/attended_stop_check.py")
+                    help="with --attended: the day's file from tools/attended_stop_check.py; without it, or with a stop "
+                         "not made, the run is warned; a stop made and failed refuses it")
     ap.add_argument("--insert-depth-check", choices=("off", "observe"), default="off",
                     help="--run: the insert-depth check observed on each insertion (B3, records and warnings only; "
                          "its files under --out-dir/insert_depth); a run argument so that no hashed file changes")

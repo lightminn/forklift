@@ -50,6 +50,9 @@ _WHEEL_LATE = (FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L | FaultF
                | FaultFlag.ENCODER_POLARITY_R)  # judged over a window: the counts before the report were wrong already
 _WHEEL_OUT = tuple(FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L if w == 0 else
                    FaultFlag.ENCODER_JUMP_R | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_R for w in (0, 1))
+# the turn by the table and by the wheels (set_turn): over the last 0.2 m they are apart by less than this curvature on every
+# record against the gyro but where a wheel slipped (2026-12-21 mainc: 30 deg in one roll by the wheels alone)
+TURN_WIN_M, TURN_APART_INV_M = 0.2, 0.4
 HISTORY_S = 2.0
 # The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
 # the table's v dt (0.115 m) left an empty floor unknown around the body (0.3 opens it, 0.35 does not, the
@@ -380,6 +383,8 @@ class ScanPermit:
                                          tuple(vehicle.counts_per_wheel_rev))
         self.steer_link = None  # drive to a spot (plan D3/D6): the loose link's table, set_link
         self._link_wheel: float | None = None
+        self._turn_link = None  # the same table for the pose alone (hand driving without a map), set_turn
+        self._turn_win = (0.0, 0.0)  # m rolled, the wheels' turn less the table's: fading over TURN_WIN_M
         self.pose = (0.0, 0.0, 0.0)
         self.hist: deque = deque()
         self.stamps: deque = deque(maxlen=11)
@@ -602,6 +607,7 @@ class ScanPermit:
             # a coast keeps the odometry's frame: what was seen in it stays (Codex truck r1 P1-1)
             self._odom_run += bool(step.continuity_broken)
             self._new_layer()
+        was = self._wheels_yaw()
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
         # both wheels trusted at both ends only -- the steering's validity does not enter it
         self.wheel_pose.update(boot_id=int(s.boot_id), mcu_time_us=int(s.mcu_time_us),
@@ -611,7 +617,9 @@ class ScanPermit:
         if self.fb_on and self.wheel_pose.restarts != self._fb_restarts:
             self.fb_broken = True  # (a): one wheel's dropout breaks the fix's frame for this goto (Codex impl r1 P1-2)
         self._motion_step(s, t, steer, timed)
-        new = tuple(float(v) for v in step.pose)
+        if self._turn_link is not None:
+            self._mix_turn(was if step.integrated and use is None else None, self._wheels_yaw())
+        new = tuple(float(v) for v in self.odo.pose)
         if self.hist and not step.continuity_broken:
             d = math.hypot(new[0] - self.pose[0], new[1] - self.pose[1])
             if d > 0.0:
@@ -716,16 +724,44 @@ class ScanPermit:
         rigid reading slid beside the body in the HIL). The odometry gets the steering-map angle of that wheel's
         curvature; an unreadable steering stays unreadable."""
         self.steer_link, self._link_base, self._link_wheel = link, float(wheelbase_m), None
+        self._turn_link = None
+
+    def set_turn(self, link, wheelbase_m: float) -> None:
+        """Hand driving without a map: the pose the console's scans are placed on turns by the mean of what the table
+        and the rear wheels' difference say -- by the motor's angle alone it was up to 43 deg off in 14-61 m on the truck
+        (against the gyro, 2026-12-21/22), so 4 to 9. The permit's margins stay the rigid reading's: ``steer_link`` stays unset."""
+        self._turn_link, self._link_base, self._link_wheel = link, float(wheelbase_m), None
+        self._turn_win = (0.0, 0.0)
+
+    def _wheels_yaw(self) -> tuple[int, float] | None:
+        """(which run, the heading by the rear wheels' difference), None without one."""
+        o = self.wheel_pose._odo
+        return None if o is None else (self.wheel_pose.restarts, float(o.pose[2]))
+
+    def _mix_turn(self, was, now) -> None:
+        """The interval the odometry has just turned by the table: half of it by the wheels instead, unless the two have
+        gone apart over the last ``TURN_WIN_M`` as only a slipping or miscounting wheel does."""
+        if was is None or now is None or was[0] != now[0]:
+            self._turn_win = (0.0, 0.0)
+            return
+        (x, y, yaw), prev = self.odo.pose, self.pose
+        turn = lambda a: math.atan2(math.sin(a), math.cos(a))  # noqa: E731
+        apart = turn(now[1] - was[1]) - turn(yaw - prev[2])
+        d = math.hypot(x - prev[0], y - prev[1])
+        fade = math.exp(-d / TURN_WIN_M)
+        rolled, gone = self._turn_win = (self._turn_win[0] * fade + d, self._turn_win[1] * fade + apart)
+        if abs(gone) <= TURN_APART_INV_M * max(rolled, TURN_WIN_M / 4.0):
+            self.odo.pose = (x, y, yaw + apart / 2.0)
 
     def _through_link(self, steer: float) -> tuple[float, float | None]:
         """(the odometry's steering, the link's wheel after this STATE): the wheel is committed by the caller only once
         the odometry took the STATE; unknown history starts at the middle of the band (Codex BC r1 P2-14)."""
         wheel = getattr(self, "_link_wheel", None)
-        if self.steer_link is None or not math.isfinite(steer):
+        link = self.steer_link if self.steer_link is not None else getattr(self, "_turn_link", None)
+        if link is None or not math.isfinite(steer):
             return steer, wheel
         from forklift_core.plant.steer_link import middle
 
-        link = self.steer_link
         wheel = middle(link, steer) if wheel is None else link.step(wheel, steer)
         q = self.odo.cfg.steering.angle(math.tan(wheel) / self._link_base)
         return (math.nan if q is None else q), wheel

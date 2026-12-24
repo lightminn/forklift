@@ -95,6 +95,11 @@ STOP_TEXT: dict[str, str] = {
 LINK_PAUSES = frozenset({"mcu_link", "mcu_stopping", "mcu_disarmed", "port_dropped", "port_blocked", "expired", "no_feedback",
                          "goto_watch_lost", "goto_page_gone"})
 
+# a hand drive a passing silence ended (``hand_back.HandBack``)
+HAND_PAUSES = {"hand_back": "연결이 돌아와 다시 준비하는 중",
+               "hand_away": "조종하던 화면의 연결이 끊겨 서 있습니다 · 돌아오면 스스로 이어 갑니다",
+               "hand_press": "연결이 10초 넘게 끊겨 서 있습니다 · 조종하던 화면에서 [이어 가기]를 누르세요"}
+
 # who pressed STOP ("stop:<source>")
 STOP_SOURCE: dict[str, str] = {
     "console": "화면",
@@ -251,6 +256,8 @@ def _why_line(*, mcu_mode, fault_flags, mode, stop, arm_wait, clock_progress, de
         return {"tone": "bad", "text": text, "faults": names, "clear": False}
     if pause is not None:
         why, how = pause
+        if how in HAND_PAUSES:
+            return {"tone": "wait", "text": HAND_PAUSES[how], "faults": [], "clear": False}
         if how == "resumed":
             text = "통신이 돌아와 다시 출발합니다" if why.split(":", 1)[0] in LINK_PAUSES else "다시 출발합니다"
             return {"tone": "ok", "text": f"{text} (멈췄던 까닭: {stop_text(why)})", "faults": [], "clear": False}

@@ -169,8 +169,14 @@ def main(argv=None) -> int:
     from forklift_core.plant.real_vehicle import load_real_vehicle
     from forklift_core.plant.record_writer import host_boot_id
 
-    # nothing of an earlier check stands from here on: one that cannot be made is written as not made
-    write(a.out, {"schema": attended_stop.SCHEMA, "pass": False, "why": "not_judged"})
+    # no earlier pass stands from here on: a check that cannot be made is written as not made. A stop that failed stays
+    # in it until a check is made
+    try:
+        before = json.loads(a.out.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        before = None
+    write(a.out, {"schema": attended_stop.SCHEMA, "pass": False, "why": "not_judged",
+                  **({"items": before["items"]} if attended_stop.made_and_failed(before) else {})})
     if time.time() < attended_stop.CLOCK_SET_S:
         print("확인할 수 없음: 이 컴퓨터의 시계가 아직 맞지 않음 — 망에 붙어 시계가 맞은 뒤(date 로 확인) 다시")
         return 2
@@ -197,6 +203,8 @@ def main(argv=None) -> int:
     if why in OLD:
         print(OLD[why])
     print(f"오늘의 정지 확인: {'통과' if why is None else '통과 못 함'} → {a.out}")
+    if why is not None:
+        print("실패한 정지가 있어 운영이 시작되지 않습니다" if why == "failed" else "운영은 경고를 보이고 시작됩니다")
     return 0 if why is None else 2
 
 

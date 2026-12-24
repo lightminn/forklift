@@ -241,3 +241,27 @@ def test_no_console_moves_nothing_and_says_what_to_do(rig, monkeypatch, capsys):
     assert call(*START) == 1 and did == [] and "앞뒤로 조금 굴린 뒤" in capsys.readouterr().out
     monkeypatch.setattr(pr, "console_there", lambda port: True)
     assert call("next") == 0 and len(did) == 5
+
+
+def test_the_buttons_round_readies_itself_and_checks_the_wheels_again_when_gone_on_with(rig):
+    call, did, codes, at = rig
+    (at / "on_forks.json").write_text(json.dumps({"pose": [0.0, 0.0, 0.0]}))
+    codes[:] = [0, 0, 0, 0, 1]
+    assert call(*WITH_HOME, "--ready") == 1 and (at / "on_forks.json").exists()  # pallet_ready.py's to judge
+    assert [x[:2] for x in did] == [["pallet_ready.py", "all"], ["pallet_go.py", "go"], ["pallet_go.py", "align"], ["pallet_go.py", "lift"], ["pallet_put.py", "put"]]
+    codes[:] = [3, 0]
+    assert call("next") == 0
+    assert [x[:2] for x in did] == [["pallet_ready.py", "wheels"], ["pallet_ready.py", "wheels"], ["pallet_put.py", "put"], ["pallet_put.py", "down"], ["pallet_put.py", "home"]]
+    assert json.loads((at / "round.json").read_text())["done"] == ["ready", "goto", "in", "lift", "carry", "down", "home"]
+    codes[:] = [0, 4, 0, 3, 3, 0, 1]  # a drive that a passing trouble ended: the console may be another one, so the wheels first
+    assert call(*WITH_HOME, "--ready") == 1
+    assert [x[1] for x in did] == ["all", "go", "wheels", "go", "go", "go", "align"]
+    codes[:] = [0] + [3] * 99
+    assert call(*WITH_HOME, "--ready") == 3 and len(did) == 1 + 6
+    codes[:] = [0] + [4, 0] * 400  # wheels in order in between: still the same trouble, five minutes of it
+    clock = iter(range(0, 100000, 10))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pr.time, "monotonic", lambda: float(next(clock)))
+        assert call(*WITH_HOME, "--ready") == 4 and 20 < len(did) < 90
+    codes[:] = [1]
+    assert call(*WITH_HOME) == 1 and short(did)[0].startswith("pallet_go.py go") and call("next") == 0 and short(did)[0].startswith("pallet_go.py go")
