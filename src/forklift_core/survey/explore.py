@@ -69,18 +69,20 @@ from ..planning.geometry import (
     collision_free_pose,
 )
 from ..planning.grid_collision import OccupancyGrid, make_checker
-from ..planning.hybrid_astar import PlannerConfig, PlanResult, plan_hybrid_astar
+from ..planning.hybrid_astar import PlannerConfig, PlanResult, obstacle_heuristic_field, plan_hybrid_astar
 from ..planning.pallet_mission import (
     RETURN_START_BACKOFF_PAD_M,
     RETURN_START_BACKOFF_STEP_M,
 )
+from ..planning.reeds_shepp import reeds_shepp_words
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 _NO_BOUNDS = Bounds(-1e6, 1e6, -1e6, 1e6)  # a rectangle against the outline alone
 PREFIX_PAST_M = 0.12  # a backoff leg is driven this far past its checked distance (the tracker stops within 0.10 m)
 HELD_DEADLINE_FACTOR = 2.0  # a plan with the permit's region in it gets this many times its deadline
+NEAR_M = 3.0  # a goal nearer than this is offered at the headings of the truck and its opposite too
 TRAIL_STEP_M = 0.05  # the way driven is kept at this spacing (``drove``), this much of it
-TRAIL_KEEP_M = 5.0
+TRAIL_KEEP_M = 20.0
 HELD_BACKOFFS = 2  # backoff legs for one permit region (PR-4d): a second when the first stopped short of its end
 
 
@@ -106,10 +108,17 @@ class ExploreConfig:
     # the home pose's outline (plus the clearance and a step) always within the bounds, the zone's edge the limit: a
     # site record's zone may hold the start T closer to its edge than the inset (the real survey, Codex PR-4b r2 P2)
     home_in_bounds: bool = False
-    frontier_min_m: float = 0.6
+    # how far from the start T the survey goes, whatever the walls let it see (0: the whole zone): a door left open is
+    # looked through and driven through no farther than this
+    reach_m: float = 0.0
+    frontier_min_m: float = 0.3  # 0.6 until 2026-12-24: the corner beside a pillar was never looked into
     standoff_m: tuple = (1.0, 1.5, 2.0, 2.5, 3.0)
     bearings: int = 8
-    turn_cost_m: float = 2.0
+    look_cost_m: float = 2.0  # what a stand to look costs beside the way there
+    home_share: float = 0.5  # of the longer way home after it
+    # places along the truck's own arcs from where it stands, ahead and back: cheap ones a ring round a cluster misses
+    arc_m: tuple = (0.6, 1.2, 1.8, 2.5, 3.5, 5.0)
+    arc_turns: tuple = (-1.0, -0.5, 0.0, 0.5, 1.0)  # of the curvature the planner is given
     stand_step_m: float = 0.3  # the lattice of standing places for a cluster its ring gives no goal (2026-12-22)
     max_stands: int = 60  # positions scored per cluster and decision (about 1 ms each on the laptop)
     min_scans: int = 2
@@ -121,16 +130,25 @@ class ExploreConfig:
     # axle, the LiDAR 0.22 m behind a wall's face line, saw nothing new twice and parked its cluster)
     lidar_ahead_m: float = 0.22
     view_rays: int = 180
+    # past a frontier a ray counts this much of the unknown: behind a gap in a far wall there is no more than that to see
+    gain_depth_m: float = 1.0
+    # a look shows at least so many cells for each metre it adds to the way home, or it is left and told (0: any)
+    worth_cells_per_m: float = 0.0
+    wide_m: float = 1.5  # but a frontier as wide as the truck passes through is looked into wherever it is
+    better_plans: int = 3  # more goals planned after the first way found, while one might see more for its length
     # the LiDAR's own-hit sectors ((from, to) rad about the truck's heading, from <= to): a goal is not sent to see
     # what the truck's own body hides there (2026-12-22; the real truck's mask is empty so far)
     blind_rad: tuple = ()
     min_gain_cells: int = 20
     max_plans: int = 12
     max_plans_per_cluster: int = 4
+    slow_plans: int = 2  # of a cluster timed out in one decision: the others first, the truck not kept standing for it
+    stand_plans: int = 4  # goals of one cluster planned in vain from one stand: a failure, though more are left to try
     min_leg_m: float = 0.2
     min_used_beams: int = 20
     min_sectors: int = 9  # of twelve 30-degree sectors holding a usable beam
     plan_deadline_s: float = 2.0
+    plan_far_m: float = 8.0  # a goal farther round the walls than this gets as many times the deadline
     # the way home is one plan the survey cannot do without (the truck holds still while it runs): a longer deadline
     # than a candidate's (PR-2a CPU check: a return across the room took 3.9 s of planning and timed out at 2.0 s)
     return_deadline_s: float = 10.0
@@ -155,6 +173,10 @@ class ExploreConfig:
     return_retreat_m: float = 1.0
     return_retreat_min_m: float = 0.3
     return_retreats: int = 2
+    # no way is found to what it still wants to see, the stand a nook it went into: back along the way it came to the
+    # stand before, a way was found there, this far at least, and looked for anew; so often before what is left is given up
+    out_m: float = 2.5
+    outs: int = 2
     abort_after: int = 5
 
 
@@ -228,6 +250,8 @@ class ExploreMap:
         self.cx, self.cy = np.meshgrid(cx, cy, indexing="ij")
         self.in_zone = ((self.cx >= self.zone[0]) & (self.cx <= self.zone[1])
                         & (self.cy >= self.zone[2]) & (self.cy <= self.zone[3]))
+        if config.reach_m > 0.0:
+            self.in_zone &= np.hypot(self.cx, self.cy) <= config.reach_m  # the start T is the frame's origin
         self.scans = 0
 
     def cell(self, x, y):
@@ -352,6 +376,12 @@ class Explorer:
         self.inset = self.cfg.zone_inset_m
         self.bounds = self._bounds_for(self.inset)
         self.failures: dict = {}
+        self._field_here = self._field_home = None  # ``_fields`` of the decision being made
+        self._live: np.ndarray | None = None  # the frontiers a decision is about, each cell its cluster's number from 1 on
+        self._sees = 0  # the number of the one the last view was mostly of
+        self.slow: set = set()  # clusters no way was found to in time from some stand: after the others from then on
+        self.no_way_here: set = set()  # clusters no way was found to from this stand: tried again from the next
+        self.parked_why: dict = {}  # and why (``left``)
         self.parked: dict = {}  # cluster key -> free cells when parked
         self.mode = "explore"
         self.end: str | None = None
@@ -363,7 +393,9 @@ class Explorer:
         self.return_look_stops = 0
         self.return_cut_m = math.inf  # the way home left when the last look stop cut a return leg
         self.return_retreats = 0
+        self.outs = 0  # retreats since the last way found to a frontier
         self.trail: list = []  # the poses driven as the truck believes them, TRAIL_STEP_M apart, the newest last
+        self.legs: list = []  # the lengths of the legs driven, the newest last: how far back the stands before are
         self._retreat_way: dict = {}  # the last retreat's points, for ``drove`` to take them off the trail
         self.trail_at: tuple | None = None  # where the truck last was, up to a step past the trail's newest
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
@@ -511,6 +543,16 @@ class Explorer:
         st = np.where(valid, states[ixc, iyc], OCCUPIED)
         blocked = np.cumsum(st == OCCUPIED, axis=1) > 0
         seen = (st == UNKNOWN) & ~blocked & self.map.in_zone[ixc, iyc]
+        if self._live is not None:
+            # what is behind the frontiers still to be seen, and no deeper: neither one given up nor a gap between two
+            # beams on a far wall draws the truck
+            first = np.where(seen.any(axis=1), seen.argmax(axis=1), 0)
+            k = np.arange(t.size)[None, :] - first[:, None]
+            rows, last = np.arange(a.size), np.maximum(first - 1, 0)
+            of = self._live[ixc[rows, last], iyc[rows, last]]
+            seen &= (k >= 0) & (k < cfg.gain_depth_m / (cfg.resolution_m / 2)) & (of > 0)[:, None]
+            votes = np.bincount(of, weights=seen.sum(axis=1))
+            self._sees = int(votes.argmax()) if votes.size else 0
         return int(np.unique((ixc * self.map.ny + iyc)[seen]).size)
 
     # -- decisions ------------------------------------------------------------------------------------------------
@@ -559,6 +601,13 @@ class Explorer:
             # from the middle of a leg re-scores every cluster (a CPU crate run timed out on all of them and ended
             # partial) -- only if this plan fails does the explorer choose again
             r, self.resume = self.resume, None
+            self._live = self._labels([m for m in self._clusters(states) if self._key(m) not in self.parked])
+            if self._score(states, rear, r["goal"], self._gain(states, *r["goal"][:2])) is None:
+                self._event("seen_on_the_way", cluster=list(r["cluster"]))
+                r = None
+        else:
+            r = None
+        if r is not None:
             grid = self.planning_grid(states)
             plan = self._no_longer(self._plan(rear, r["goal"], grid, self.cfg.plan_deadline_s), rear, grid, "goto")
             budget_left = self.cfg.path_budget_m - driven_m
@@ -581,6 +630,32 @@ class Explorer:
                 return d
         return self._return(states, rear)
 
+    def _clusters(self, states: np.ndarray) -> list:
+        """The frontiers worth a look: long enough, enough unknown behind them, not given up."""
+        cfg = self.cfg
+        return [m for m in frontier_clusters(states, self.map.in_zone, max(1, int(round(cfg.frontier_min_m / cfg.resolution_m))))
+                if self._behind(states, m) >= cfg.min_gain_cells]
+
+    def _labels(self, clusters: list) -> np.ndarray:
+        out = np.zeros((self.map.nx, self.map.ny), np.int32)
+        for n, m in enumerate(clusters, start=1):
+            for di in (-1, 0, 1):  # a ray's last known cell may be the frontier's neighbour
+                for dj in (-1, 0, 1):
+                    i, j = np.clip(m[:, 0] + di, 0, self.map.nx - 1), np.clip(m[:, 1] + dj, 0, self.map.ny - 1)
+                    free = out[i, j] == 0
+                    out[i[free], j[free]] = n
+        return out
+
+    def left(self) -> list:
+        """What was never looked into, longest first: ``{"at": [x, y] (site), "length_m", "why"}`` -- ``time`` (the time or the
+        way for it was used up), ``no_way`` (none was found that sees it), ``looked`` (looked at, nothing more came back)."""
+        r, out = self.cfg.resolution_m, []
+        for m in self._clusters(self.map.states()):
+            c = m[np.argmin(np.hypot(*(m - m.mean(axis=0)).T))]  # one of its own cells, not the middle of a bow
+            out.append({"at": [round(float(self.map.x0 + (c[0] + 0.5) * r), 2), round(float(self.map.y0 + (c[1] + 0.5) * r), 2)],
+                        "length_m": round(len(m) * r, 1), "why": self.parked_why.get(self._key(m), "time") if self._key(m) in self.parked else "time"})
+        return sorted(out, key=lambda o: -o["length_m"])
+
     def _score(self, states: np.ndarray, rear: tuple, goal: tuple, gain_rear: int) -> tuple | None:
         """``(score, gain)`` of a goal pose, None when it sees too little: the gain is the smaller of the views from the
         rear axle (``gain_rear``) and from the LiDAR's own place ahead of it, over the way there and the turn."""
@@ -590,8 +665,58 @@ class Explorer:
             gain_rear, self._gain(states, gx + ahead * math.cos(yaw), gy + ahead * math.sin(yaw), yaw))
         if gain < cfg.min_gain_cells:
             return None
-        turn = abs(math.remainder(yaw - rear[2], 2 * math.pi)) / math.pi
-        return gain / (math.hypot(gx - rear[0], gy - rear[1]) + 1.0 + cfg.turn_cost_m * turn), gain
+        way = self._way_m(rear, goal, self._field_here)
+        return None if math.isinf(way) else (gain / (self._cost_m(rear, goal, way) + cfg.look_cost_m), gain)
+
+    def _cost_m(self, rear: tuple, goal: tuple, way_m: float) -> float:
+        """The way there and a share of what it makes the way home longer: a corner by the start T is for the way back."""
+        there, here = self._way_m(self.home, goal, self._field_home), self._way_m(self.home, rear, self._field_home)
+        return way_m + (0.0 if math.isinf(there) or math.isinf(here) else self.cfg.home_share * (there - here))
+
+    def _more_m(self, rear: tuple, goal: tuple) -> float:
+        """What a look from ``goal`` adds to the way home, the look itself counted."""
+        by, home = self._way_m(self.home, goal, self._field_home), self._way_m(self.home, rear, self._field_home)
+        way = self._way_m(rear, goal, self._field_here)
+        return self.cfg.look_cost_m + max(0.0, way + (0.0 if math.isinf(by) or math.isinf(home) else by - home))
+
+    def _way_m(self, rear: tuple, goal: tuple, field=None) -> float:
+        """The shortest way there the steering allows, or round the walls (``field``: the distances from either end), the longer
+        of the two; inf where the walls leave none."""
+        words = reeds_shepp_words(rear, goal, self.planner.curvature_limit_inv_m)
+        steered = sum(seg[2] for seg in words[0]) if words else math.dist(rear[:2], goal[:2])
+        return steered if field is None else max(steered, float(field.distance_m[field._cell(goal[0], goal[1])]))
+
+    def _fields(self, rear: tuple, grid: OccupancyGrid) -> tuple:
+        """The distances round the walls from ``rear`` and from the start T."""
+        return tuple(obstacle_heuristic_field(Pose2D(*q), (), self.footprint, self.bounds, self.planner, grid) for q in (rear, self.home))
+
+    def _way_in(self, rear: tuple, x: float, y: float) -> tuple:
+        """The headings at (x, y) that go with the way there round the walls, driven in ahead or back (the others mostly have
+        no plan in time between walls); none near by, where the truck turns little."""
+        f = self._field_here
+        i, j = f._cell(x, y)
+        d, r = f.distance_m, f.resolution_m
+        if not NEAR_M < d[i, j] < math.inf:
+            return ()
+        a, b = i, j
+        while d[a, b] > max(0.0, d[i, j] - 1.2):
+            a, b = min(((a + p, b + q) for p in (-1, 0, 1) for q in (-1, 0, 1) if (p or q) and 0 <= a + p < d.shape[0] and 0 <= b + q < d.shape[1]),
+                       key=lambda c: d[c])
+        yaw = math.atan2((j - b) * r, (i - a) * r)
+        return yaw, yaw + math.pi
+
+    def _arcs(self, rear: tuple) -> list:
+        """Poses along the truck's own arcs, ahead and back."""
+        out = []
+        for turn in self.cfg.arc_turns:
+            k = turn * self.planner.curvature_limit_inv_m
+            for d in self.cfg.arc_m:
+                for s in (d, -d):
+                    yaw = rear[2] + k * s
+                    mid = rear[2] + k * s / 2
+                    chord = s if abs(k * s) < 1e-6 else 2.0 / k * math.sin(k * s / 2)
+                    out.append((rear[0] + chord * math.cos(mid), rear[1] + chord * math.sin(mid), yaw))
+        return out
 
     def _stands(self, states: np.ndarray, rear: tuple, members: np.ndarray, checker) -> list:
         """Goals for a cluster from where the truck can stand: ``(score, key, pose, gain)``, the best
@@ -626,17 +751,25 @@ class Explorer:
                 del self.parked[key]
                 self.failures[key] = 0
                 self._event("revived", cluster=list(key))
-        clusters = [m for m in frontier_clusters(states, self.map.in_zone,
-                                                 max(1, int(round(cfg.frontier_min_m / cfg.resolution_m))))
-                    if self._key(m) not in self.parked and self._behind(states, m) >= cfg.min_gain_cells]
+        clusters = [m for m in self._clusters(states) if self._key(m) not in self.parked]
+        elsewhere = [m for m in clusters if self._key(m) not in self.no_way_here]
+        if clusters and not elsewhere and (out := self._out(states, rear)) is not None:
+            return out
+        if clusters and not elsewhere:  # and there is no next stand
+            for key in self.no_way_here:
+                self.parked[key], self.parked_why[key] = free_now, "no_way"
+                self._event("parked", cluster=list(key))
+        clusters = elsewhere
         if not clusters:
             # nothing left to see is complete; clusters left but all parked is partial (plan A-v6 6.4)
             self._event("no_frontier", parked=[list(k) for k in self.parked])
             self.mode, self.result = "return", ("partial" if self.parked else "complete")
             return None
         grid = self.planning_grid(states)
+        self._field_here, self._field_home = self._fields(rear, grid)
         checker = make_checker((), self.footprint, self.bounds, grid)
         cands, stood = [], set()  # stood: the clusters with their standing places offered
+        self._live = self._labels(clusters)
         groups: dict = {}  # frontiers whose centroids fall on one key are one cluster: tried, failed and parked together
         for m in clusters:
             key = self._key(m)
@@ -652,7 +785,7 @@ class Explorer:
                     # behind a wall's face line sees little; one that puts it further in is not scored higher, which
                     # drew goals deep into dead ends the way home could not leave -- PR-2a ws1 check)
                     gain_rear = None
-                    for yaw in (rear[2], rear[2] + math.pi, phi):
+                    for yaw in dict.fromkeys(self._way_in(rear, gx, gy) or (rear[2], rear[2] + math.pi, phi, self.home[2])):
                         if not checker.free((gx, gy, yaw), self.planner.clearance_m):
                             continue
                         if gain_rear is None:
@@ -660,6 +793,11 @@ class Explorer:
                         hit = self._score(states, rear, (gx, gy, yaw), gain_rear)
                         if hit is not None:
                             cands.append((hit[0], key, (gx, gy, yaw), hit[1]))
+        for goal in self._arcs(rear):
+            if checker.free(goal, self.planner.clearance_m) and (g := self._gain(states, goal[0], goal[1])) >= cfg.min_gain_cells:
+                key, hit = self._key(clusters[self._sees - 1]), self._score(states, rear, goal, g)
+                if hit is not None:
+                    cands.append((hit[0], key, goal, hit[1]))
         for key, ms in groups.items():
             ring = [g for _, k_, g, _ in cands if k_ == key]
             if all(self._goal_key(g) in self.tried_goals.get(key, ()) for g in ring):
@@ -667,22 +805,44 @@ class Explorer:
                 stood.add(key)
                 cands += self._stands(states, rear, np.concatenate(ms), checker)
         cands.sort(key=lambda r: -r[0])
+        aside = set()  # clusters no stand of which is worth its way from here: neither tried nor failed
+        if cfg.worth_cells_per_m > 0.0:
+            wide = {k for k, ms in groups.items() if max(map(len, ms)) * cfg.resolution_m >= cfg.wide_m}
+            worthy = [c for c in cands if c[1] in wide or c[3] >= cfg.worth_cells_per_m * self._more_m(rear, c[2])]
+            if cands and not worthy:
+                # by the shortest ways there could be: none of them is worth what going there adds to the way home
+                for key in dict.fromkeys(c[1] for c in cands):
+                    self.parked[key], self.parked_why[key] = free_now, "far"
+                self._event("not_worth", clusters=[list(k) for k in dict.fromkeys(c[1] for c in cands)], best=float(cands[0][0]))
+            aside = {c[1] for c in cands} - {c[1] for c in worthy}
+            cands = worthy
         offered = {key for _, key, _, _ in cands}
         tried: dict = {}
         plans = 0
         planned: dict = {}  # the lattice is one for all clusters: a pose offered by two is planned once a decision
         untried_left = False
+        most = cfg.stand_plans if self.trail and self.outs < cfg.outs else cfg.max_plans  # then sooner back than searched on
+        best, more = None, cfg.better_plans  # the way found that shows most for its length, and how many more are tried
         exhausted: list = []  # clusters whose every candidate has now been planned without a leg
-        for key in dict.fromkeys(k for _, k, _, _ in cands):  # clusters in their best candidate's order
+        order = list(dict.fromkeys(k for _, k, _, _ in cands))
+        for key in sorted(order, key=self.slow.__contains__):  # clusters in their best candidate's order, the slow ones last
             done = self.tried_goals.setdefault(key, set())
             mine = [c for c in cands if c[1] == key and self._goal_key(c[2]) not in done]
             for score, _, goal, gain in mine[:cfg.max_plans_per_cluster]:
+                if best is not None and (more <= 0 or score <= best[0]):
+                    break  # the score is of the shortest way there could be: none of the rest can be better
                 same = tuple(round(v, 6) for v in goal)
                 if same not in planned:
-                    if plans >= cfg.max_plans:
+                    far = self._way_m(rear, goal, self._field_here)
+                    if far > budget_left_m:  # the shortest there is: no plan to be made for it
+                        tried.setdefault(key, []).append("over_budget")
+                        self.budget_limited.add(key)
+                        done.add(self._goal_key(goal))
+                        continue
+                    if plans >= most or tried.get(key, []).count("timeout") >= cfg.slow_plans:
                         break
                     plans += 1
-                    planned[same] = self._plan(rear, goal, grid)
+                    planned[same] = self._plan(rear, goal, grid, cfg.plan_deadline_s * max(1.0, far / cfg.plan_far_m))
                 done.add(self._goal_key(goal))  # the next decision goes on with the candidates after it (P2-1)
                 plan = planned[same]
                 if plan.success and (plan.length_m < cfg.min_leg_m or len(plan.poses) < 2):
@@ -694,23 +854,40 @@ class Explorer:
                     continue
                 tried.setdefault(key, []).append(plan.status)
                 if plan.success:
-                    self.no_plan_streak = 0
-                    # the truck leaves this pose: what was planned from it (failures, legs past the budget) is no
-                    # longer known from the next one (Codex code round 3)
-                    self.tried_goals.clear()
-                    self.budget_limited.clear()
-                    self.pending = {"cluster": key, "unknown_before": self.unknown_in_zone(states), "kind": "goto",
-                                    "goal": tuple(goal), "plan": plan}
-                    self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score,
-                                length_m=float(plan.length_m), budget_left_m=float(budget_left_m))
-                    return Decision("goto", plan=self._prefix_leg(plan), cluster=key, note={"gain": gain})
-            if any(self._goal_key(c[2]) not in done for c in mine) or key not in stood:
+                    self.slow.discard(key)
+                elif plan.status == "timeout":
+                    self.slow.add(key)
+                if plan.success:
+                    more -= best is not None
+                    worth = gain / (self._cost_m(rear, goal, self._driven_length_m(plan)) + cfg.look_cost_m)
+                    if best is None or worth > best[0]:
+                        best = worth, key, goal, gain, plan
+            if len(done) < cfg.stand_plans and (any(self._goal_key(c[2]) not in done for c in mine) or key not in stood):
                 untried_left = True  # (the ring used up: its standing places are the next decision's)
             else:
                 exhausted.append(key)
+        if best is not None:
+            score, key, goal, gain, plan = best
+            self.no_plan_streak = 0
+            # the truck leaves this pose: what was planned from it (failures, legs past the budget) is no longer known
+            # from the next one (Codex code round 3)
+            self.tried_goals.clear()
+            self.no_way_here.clear()
+            self.outs = 0
+            self.budget_limited.clear()
+            self.legs.append(float(plan.length_m))
+            self.pending = {"cluster": key, "unknown_before": self.unknown_in_zone(states), "kind": "goto",
+                            "goal": tuple(goal), "plan": plan}
+            self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score, length_m=float(plan.length_m),
+                        budget_left_m=float(budget_left_m), plans=plans)
+            return Decision("goto", plan=self._prefix_leg(plan), cluster=key, note={"gain": gain})
+        if plans >= cfg.stand_plans and (out := self._out(states, rear)) is not None:
+            return out  # the way in was found, so there is one out
         # nothing planned this time. A cluster with no candidate, or whose every candidate has now been planned
         # without a leg, counts one failure (and starts its candidates over); one with candidates left does not.
         for key in groups:
+            if key in aside:
+                continue
             if key not in offered:
                 self._fail(key, "no_candidate", free_now)
             elif key in exhausted and key not in self.budget_limited:
@@ -719,6 +896,7 @@ class Explorer:
                     # the permit's region (PR-4d) was in these plans: no failure for a cluster it may have cut off
                     # -- the region is gone at the next decision (Codex PR-4d r1 P2-6)
                     continue
+                self.no_way_here.add(key)
                 self._fail(key, "plan_failed", free_now)
         limited = self.budget_limited & set(groups)
         if limited and not untried_left and not self._held_now:
@@ -736,6 +914,23 @@ class Explorer:
                 self.end = "aborted"
                 return Decision("done", end=self.end)
         return Decision("wait", note={"tried": len(tried), "untried_left": untried_left})
+
+    def _out(self, states: np.ndarray, rear: tuple) -> Decision | None:
+        """Back along the way it came, out of a stand no way is found from; None with none to go or gone often enough."""
+        if self.outs >= self.cfg.outs:
+            return None
+        most = 0.0
+        while self.legs and most < self.cfg.out_m:
+            most += self.legs.pop()
+        if (back := self._retreat(states, rear, max(most, self.cfg.out_m))) is None:
+            return None
+        self.outs += 1
+        self.no_way_here.clear()
+        self.tried_goals.clear()
+        self.budget_limited.clear()
+        self.pending = {"kind": "goto", "retreat": True, "at": 0, **self._retreat_way}
+        self._event("out", n=self.outs, length_m=float(back.length_m))
+        return Decision("goto", plan=back, note={"out": self.outs})
 
     def _return(self, states: np.ndarray, rear: tuple) -> Decision:
         grid = self.planning_grid(states)
@@ -764,7 +959,7 @@ class Explorer:
             self.return_tries -= 1
             self._held_refund = False
             return Decision("wait", note={"return_try": self.return_tries})
-        back = self._retreat(states, rear)
+        back = self._retreat(states, rear, self.cfg.return_retreat_m) if self.return_retreats < self.cfg.return_retreats else None
         if back is not None:
             self.return_retreats += 1
             self.return_tries -= 1  # the plan from the retreat's end is this attempt's
@@ -774,13 +969,12 @@ class Explorer:
             return Decision("return", plan=back)
         return Decision("wait", note={"return_try": self.return_tries})
 
-    def _retreat(self, states: np.ndarray, rear: tuple) -> PlanResult | None:
-        """The way just driven, backwards, from ``rear``: up to ``return_retreat_m`` of it, as far as the outline keeps
+    def _retreat(self, states: np.ndarray, rear: tuple, most_m: float) -> PlanResult | None:
+        """The way just driven, backwards, from ``rear``: up to ``most_m`` of it, as far as the outline keeps
         off what the map holds occupied (a cell not seen is no obstacle here: the truck came through it, and the permit
-        judges the leg on live scans) and off the permit's region. None when that is under ``return_retreat_min_m`` or
-        the retreats are used up. In the planner's bounds, as every leg: the permit knows no zone edge."""
+        judges the leg on live scans) and off the permit's region. None when that is under ``return_retreat_min_m``. In the planner's bounds, as every leg: the permit knows no zone edge."""
         cfg = self.cfg
-        if self.return_retreats >= cfg.return_retreats or not self.trail:
+        if not self.trail:
             return None
         grid = OccupancyGrid(self.map.x0, self.map.y0, cfg.resolution_m, (states == OCCUPIED) | self.map.soft)
         checker = make_checker(self._held_now, self.footprint, self.search_bounds(rear), grid)
@@ -792,7 +986,7 @@ class Explorer:
             step = math.dist(p[:2], q[:2])
             if step < 0.01:
                 continue
-            if total + step > cfg.return_retreat_m + 1e-6 or not checker.free(q, 0.0):
+            if total + step > most_m + 1e-6 or not checker.free(q, 0.0):
                 break
             along = (q[0] - p[0]) * math.cos(p[2]) + (q[1] - p[1]) * math.sin(p[2])
             way.append(q)
@@ -839,10 +1033,12 @@ class Explorer:
                 self.return_tries = max(0, self.return_tries - 1)
             return
         if p is not None and p.get("retreat"):
-            if outcome == "paused" and p["at"] == 0:
-                self.return_retreats -= 1  # cut by the truck's own state before it drove: not one of its retreats
-            # however far it got, the next decision looks for the way home from there (the retreats are counted)
-            self._event("return_retreat_done", outcome=outcome)
+            out = p["kind"] == "goto"
+            if outcome == "paused" and p["at"] == 0:  # cut by the truck's own state before it drove: not one of its retreats
+                self.outs -= out
+                self.return_retreats -= not out
+            # however far it got, the next decision looks for a way from there (the retreats are counted)
+            self._event("out_done" if out else "return_retreat_done", outcome=outcome)
             return
         if p is not None and p.get("prefix") and outcome == "arrived":
             # the straight backoff driven as its own leg (PR-4d): a step, not the leg -- a goto goes on to its goal
@@ -1094,6 +1290,7 @@ class Explorer:
         self._event("cluster_failed", cluster=list(key), why=why, count=self.failures[key])
         if self.failures[key] >= self.cfg.fail_limit:
             self.parked[key] = free_now
+            self.parked_why[key] = "looked" if why.startswith("little_gain") else "no_way"
             self._event("parked", cluster=list(key))
 
     def _event(self, name: str, **kw) -> None:
@@ -1104,7 +1301,7 @@ class Explorer:
         zone = self.map.in_zone
         return {"end": self.end, "scans": self.map.scans, "zone_cells": int(zone.sum()),
                 "zone_known": int(((states != UNKNOWN) & zone).sum()),
-                "parked": [list(k) for k in self.parked], "events": len(self.events), "inset_m": round(self.inset, 3)}
+                "left": self.left(), "parked": [list(k) for k in self.parked], "events": len(self.events), "inset_m": round(self.inset, 3)}
 
 
 __all__ = ["from_site", "to_site", "Decision", "ExploreConfig", "ExploreMap", "Explorer", "FREE", "OCCUPIED", "UNKNOWN", "frontier_clusters"]
