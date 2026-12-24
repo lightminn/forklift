@@ -204,7 +204,7 @@ def test_the_demonstrations_round(run, tmp_path, name, monkeypatch):  # noqa: F8
 
 
 class Forks:
-    """The forks' height by the model board's own duty, as its lift moves with it (``--lift-open``)."""
+    """The forks' height by the model board's own duty, as its lift moves with it (``--lift-open``: ``up`` at 0.15 of it, ``down`` at 0.06)."""
 
     def __init__(self, record, up, down):
         self.record, self.up, self.down, self.at, self.high, self.last, self.off, self.way = record, up, down, [], 0.0, None, 0, None
@@ -220,7 +220,7 @@ class Forks:
                 self.way = self.way or (duty > 0) - (duty < 0)  # the first time up
                 if duty and self.last is not None:
                     up = (duty > 0) == (self.way > 0)
-                    self.high = max(0.0, self.high + (self.up if up else -self.down) * max(0.0, t - self.last))
+                    self.high = max(0.0, self.high + (self.up * abs(duty) / 1500 if up else -self.down * abs(duty) / 600) * max(0.0, t - self.last))
                     self.at.append((m["host_ns"] / 1e9, self.high))
                 self.last = t
             return self.high
