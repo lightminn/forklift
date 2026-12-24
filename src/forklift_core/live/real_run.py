@@ -2729,6 +2729,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if prep.paths.insert_depth_check == "observe":
             loop.insert_depth = insert_depth_observer(prep, layer, prep.paths.insert_depth_dir)
         if operating:
+            loop.self_checks = True  # docs/plans/2026-12-25-fewer-presses.md: asked only what its sensors do not tell
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)
             loop.mission_time_budget_s = run_time_budget_s(prep)
@@ -3016,7 +3017,8 @@ LOOP_MODULES = (
     "forklift_core.control.restart_confirm", "forklift_core.control.start_release", "forklift_core.control.stop_sweep",
     "forklift_core.live.c_region", "forklift_core.live.insert_depth_real", "forklift_core.live.inside_free_gate",
     "forklift_core.live.real_cusp", "forklift_core.live.real_layer", "forklift_core.live.real_recognition", "forklift_core.live.recognition_worker",
-    "forklift_core.localization.insert_depth", "forklift_core.localization.near_numba", "forklift_core.mission.occupied_dumps",
+    "forklift_core.live.timed_lift", "forklift_core.localization.insert_depth", "forklift_core.localization.near_numba",
+    "forklift_core.mission.occupied_dumps",
     "forklift_core.perception.blade_way", "forklift_core.perception.bundled_decision",
     "forklift_core.perception.bundled_pallet", "forklift_core.perception.floor_refit",
     "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",

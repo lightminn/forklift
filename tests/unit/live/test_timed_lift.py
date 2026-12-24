@@ -510,3 +510,38 @@ def test_the_wait_before_going_on_takes_nothing_off_the_time_left():
     t.again()
     move(t, b, 0.0)
     assert b.presses > before and b.h == 0.0 and not t.short
+
+
+def test_a_lowering_the_floor_held_has_landed_and_one_that_ended_by_its_time_has_not():
+    held = on_current(Board(), lambda b: 5.4 if b.way < 0 and b.h == 0.0 else 0.6)
+    t = lift(held)
+    move(t, held, 0.10)
+    assert t.landed_m is None
+    move(t, held, 0.0)
+    assert t.landed_m == pytest.approx(0.0, abs=0.02)
+    plain = Board()
+    t = lift(plain)
+    move(t, plain, 0.10)
+    move(t, plain, 0.0)
+    assert t.landed_m is None and not t.short
+
+
+def test_a_lowering_not_known_to_have_landed_goes_on_once_more_even_with_its_height_used_up():
+    b = Board()
+    t = lift(b)
+    move(t, b, 0.10)
+    move(t, b, 0.0)
+    b.state = on_current(b, lambda b: 5.4 if b.way < 0 and b.h == 0.0 else 0.6).state  # the current is told again
+    t.press_on()
+    assert not t.done(0.0, -1)
+    move(t, b, 0.0)
+    assert t.landed_m is not None and b.h == 0.0
+
+
+def test_the_floor_told_forgets_the_landing():
+    b = on_current(Board(), lambda b: 5.4 if b.way < 0 and b.h == 0.0 else 0.6)
+    t = lift(b)
+    move(t, b, 0.10)
+    move(t, b, 0.0)
+    t.floor()
+    assert t.landed_m is None

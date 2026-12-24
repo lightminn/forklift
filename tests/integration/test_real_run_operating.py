@@ -622,7 +622,7 @@ def _ready_to_submit(c):
 # --- case 3: the normal path -------------------------------------------------------------------------------------
 def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_path):
     """Plan 6.1 case 3: relocalization confirmed -> pallet registered -> d5_pocket and imu overridden -> pallet
-    confirmed -> submitted -> ARM -> moving DRIVEs, at most 0.20 m/s on the way and 0.06 m/s in the insert -> lift -> the lifted check confirmed ->
+    confirmed -> submitted -> ARM -> moving DRIVEs, at most 0.20 m/s on the way and 0.06 m/s in the insert -> lift -> the lifted check answered by the lift's encoder ->
     s10_lifted, the S10 stop's DISARM confirmed on the board -> the run's own closing DISARM confirmed, exit 0."""
     site = Site(tmp_path / "site")
     with operating(mcu_model, tmp_path, site, duration_s=150) as run:
@@ -636,13 +636,9 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
                       targets_revision=reg["targets_revision"])
             assert r["t"] == "ack", r
             s = c.wait(lambda s: s["operator_request"] is not None or s["permit"]["state"] == "LATCHED", 120)
-            op = s["operator_request"]
-            # the cause in the message, not a truncated dict (a latch names its reason in permit)
-            assert op is not None and op["kind"] == "lifted", (s["permit"], s["mission"], s["last_refusal"])
-            r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
-                      verdict=rt_evidence.looked_at(run.axis_log, op))
-            assert r["t"] == "ack", r
-            c.wait(lambda s: s["permit"]["state"] == "LATCHED", 60)
+            # the lift told by its encoder: nobody is asked (docs/plans/2026-12-25-fewer-presses.md)
+            assert s["operator_request"] is None and [q["how"] for q in s["self_checks"]] == ["measured"], \
+                (s["permit"], s["mission"], s["last_refusal"], s["operator_request"])
             # PR-c2 "two results, in order" (Codex impl round 1 P2-10): the console still open over the end
             run.bridge.closing()
             code = run.finish(signal.SIGINT, timeout=60)
@@ -763,6 +759,12 @@ FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds 
 # bound the core accepts with it, still 3x the plant's lift).
 LIFT_COUNTED = ("--kth-start-raw", "2048,1000")  # M off raw 0: a 0x0000 at rest is a stuck-low line
 LIFT_STALL_PROOF = ("--lift-turns", "2:500000")  # 2 counts/ms x 0.5 s: the core's 1536-count bound
+
+
+def self_answers(rows) -> list:
+    """What the vehicle answered itself on the way, in order: ``(kind, how)``. Asked again at one stage counts once."""
+    said = [(r["kind"], r["how"]) for r in _events(rows, "self_check") if r["how"] != "again"]
+    return [q for i, q in enumerate(said) if i == 0 or q != said[i - 1]]
 
 
 def _lift_epoch_after_stalls(model, *args) -> tuple[int, int]:
@@ -925,7 +927,9 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     assert "layer_inside_free_unconfirmed" not in warns, story  # both states usable on the board of now
     assert code == 0 and end["reason"] == "mission_done" and end["verdict"] == "done", story
     assert [e["reason"] for e in end["results"]][-1:] == ["complete"], end["results"]
-    assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
+    # nobody is asked: the lift's encoder and the distance answer (docs/plans/2026-12-25-fewer-presses.md)
+    assert not answered and self_answers(rows) == [("lifted", "measured"), ("settled", "measured"),
+                                                   ("withdrawn", "distance")], (answered, self_answers(rows))
     assert end["insert_record"]["state"] == "closed" and end["claim_released"] is True, end
     on_disk = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
     assert on_disk.status == "closed" and on_disk.closed["how"] == "withdrawn", on_disk

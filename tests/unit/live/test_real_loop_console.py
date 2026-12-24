@@ -70,6 +70,20 @@ def test_s10_a_through_the_real_console_requests():
     assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
 
 
+def test_the_status_says_why_the_truck_is_stopped_and_nothing_after_a_clean_end():
+    """docs/plans/2026-12-25-fewer-presses.md: the page's card tells it, in the teleop state's own form."""
+    r = rig()
+    start_and_submit(r)
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING)
+    assert r.loop.real_status(r.now)["why"] is None
+    r.channels.message("c1", "op", {"t": "stop", "request_id": "S1"})
+    run_until(r, lambda rec: r.permit.state == ra.LATCHED)
+    why = r.loop.real_status(r.now)["why"]
+    assert why["text"].startswith("정지: STOP 버튼") and why["clear"] is False and why["faults"] == []
+    r.loop._clean_end_stops = r.loop.link.a.stops  # noqa: SLF001 -- a mission's own clean end is no stop to look into
+    assert r.loop.real_status(r.now)["why"] is None
+
+
 def test_refusals_by_reason():
     r = rig()
     reply, _ = ask(r, "pallet_register", pallet_id="NOPE", pose=[1.0, 0.0, 0.0])

@@ -30,6 +30,7 @@ def taken(mcu_model, tmp_path, off, **kw):
         print("ONE_PRESS", json.dumps({
             "off": off, **{k: bool(v) for k, v in kw.items()}, "reason": end["reason"], "took_s": round(took, 1),
             "looks": len(looks), "lens_m": [round(q["lens_to_face_m"], 3) for q in looks],
+            "self_checks": [(q["kind"], q["how"]) for q in r.rows("self_check")],
             "moves": len([q for q in went if q["state"] == "moved"]),
             "came_up_again": [q["why"] for q in went if q["state"] == "going" and q.get("why")],
             "lines": next((q["lines"] for q in reversed(went) if q.get("lines")), []),
