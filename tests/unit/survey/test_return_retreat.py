@@ -215,6 +215,18 @@ def test_movements_that_take_it_are_not_ever_the_same_way(monkeypatch):
     assert len(tried) == len(set(tried)) >= 8 and math.hypot(here[0] - 4.0, here[1] - 2.0) < 1.5, (tried, here)
 
 
+@pytest.mark.parametrize("each, ends", [(1.0, False), (0.0, True)])
+def test_the_tries_home_are_counted_from_where_it_came_nearest(monkeypatch, each, ends):
+    """Lead 2026-12-25: a count that only ever grows ends every way home that is long enough."""
+    ex = explorer(monkeypatch, [_fake_plan(12.0 - each * k) for k in range(10)], others=3)
+    for k in range(10):
+        d = ex.decide((12.0 - each * k, 0.0, 0.0), float(k), 5.0)
+        if d.kind == "done":
+            break
+        ex.report("interrupted", each)
+    assert (ex.end == "return_failed") is ends, (k, ex.end)
+
+
 def test_a_short_movement_given_up_where_it_stood_is_no_arrival(monkeypatch):
     ex = explorer(monkeypatch, [_fake_plan(4.0)])
     here = (4.0, 0.0, 0.0)
@@ -442,7 +454,7 @@ def test_the_ways_length_going_up_and_down_costs_only_the_ups(monkeypatch):
         assert ex.decide((4.0, 0.0, 0.0), float(k), 0.0).kind == "return"
         ex.report("look")
         tries.append(ex.return_tries)
-    assert tries == [0, 1, 1, 1, 1]
+    assert tries == [0, 1, 1, 1, 0]  # 9 m: nearer than it ever was, counted anew
     ex = explorer(monkeypatch, [_fake_plan(12.0 + 2.0 * (k % 2)) for k in range(40)], others=0)
     for k in range(40):  # swinging for ever ends
         if ex.decide((4.0, 0.0, 0.0), float(k), 0.0).kind == "done":

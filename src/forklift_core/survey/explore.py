@@ -87,6 +87,7 @@ HELD_DEADLINE_FACTOR = 2.0  # a plan with the permit's region in it gets this ma
 NEAR_M = 3.0  # a goal nearer than this is offered at the headings of the truck and its opposite too
 TRAIL_STEP_M = 0.05  # the way driven is kept at this spacing (``drove``), this much of it
 TRAIL_KEEP_M = 1000.0  # all of a survey: back to where it began
+NEARER_HOME_M = 0.3  # the way home shorter by this much: the tries to get there are counted from there on, not over the whole way
 HELD_BACKOFFS = 2  # backoff legs for one permit region (PR-4d): a second when the first stopped short of its end
 
 
@@ -413,6 +414,7 @@ class Explorer:
         self.return_look_stops = 0
         self.return_cut_m = math.inf  # the way home left when the last look stop cut a return leg
         self.return_retreats = 0
+        self.return_least_m = math.inf  # the least way home left when one was planned: nearer than that, the tries begin anew
         self.return_held = 0  # the last way home got nowhere: its first gear (0: it did not)
         self.others: list = []  # (stand, movement) of the other movements tried
         self.outs = 0  # retreats since the last way found to a frontier
@@ -988,6 +990,10 @@ class Explorer:
         for goal in ((h[0], h[1], h[2]),):
             plan = self._no_longer(self._plan(rear, goal, grid, self.cfg.return_deadline_s), rear, grid, "return")
             if plan.success:
+                if plan.length_m <= self.return_least_m - NEARER_HOME_M:
+                    if math.isfinite(self.return_least_m):
+                        self.return_tries, self.others = 1, []
+                    self.return_least_m = float(plan.length_m)
                 self.pending = {"kind": "return", "left_m": float(plan.length_m), "plan": plan}
                 self._event("return", length_m=float(plan.length_m), try_=self.return_tries)
                 return Decision("return", plan=self._prefix_leg(plan))
