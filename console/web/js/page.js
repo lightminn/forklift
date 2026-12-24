@@ -25,7 +25,7 @@ import { createScanMap, driftOf, scanEnds } from "./scanmap.js";
 import { createGlide, createPlacing } from "./glide.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
-import { createSurveyTask, madeOf, newName, newTitle, START_MS, titleOf } from "./surveys.js";
+import { createSurveyTask, madeOf, newName, newTitle, START_MS, stoodOf, titleOf, unseenOf } from "./surveys.js";
 import { batteryWords, forkWords, STILL } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
@@ -190,7 +190,7 @@ const ASK_MAP = {
     return report(r);
   }),
   halt: (f, job) => {
-    job.stopped = true;
+    Object.assign(job, { stopped: true, stoppedAt: now() });
     return session.stop("console").then(report);
   },
   end: () => req("survey_end"),
@@ -794,7 +794,7 @@ function drawMap() {
   if (S.shows?.made) {
     const site = madePicture(S.shows.made);
     ofTheMap(site, S.shows.made.map_id);
-    return drawPageMap(map, { site, platforms: site && flat() }, tok, S.view);
+    return drawPageMap(map, { site, platforms: site && flat(), unseen: unseenOf(hub.status, S.shows.made), stood: stoodOf(hub.status, S.shows.made) }, tok, S.view);
   }
   if (S.shows?.picture && !st?.survey) return drawPageMap(map, { seen: S.seen }, tok, S.view);
   if (!st) { // the hub alone: the map in use, or what was seen last
