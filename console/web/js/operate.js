@@ -228,7 +228,6 @@ const STUCK = {
   lost: ["차가 지도의 어디에 있는지 놓쳤습니다", "누르면 다시 켜서 지도 전체에서 찾습니다.", { label: "다시 켜기", act: "reopen" }],
   start_place: ["차의 자리를 확인해 주세요", "라이다로 본 모습이 지도와 맞지 않습니다. 차가 지도에 그려진 자리에 있으면 누르세요. 다른 곳에 있으면 다시 켜세요. 지도 전체에서 찾습니다.",
     { label: "그 자리에 있음, 시작", act: "start_here", moves: true }, [["reopen", "다시 켜기"]]],
-  choose_place: ["차가 있는 곳을 골라 주세요", "", null, [["reopen", "다시 찾기"]]],
   camera: ["카메라가 켜지지 않았습니다", "카메라의 USB 선을 보고 다시 켜세요. 카메라 없이 가면 지도에 찍은 자리 그대로 포크를 넣습니다.", { label: "다시 켜기", act: "reopen" }, [["blind", "카메라 없이 가기"]]],
 };
 const PLACE = { outside_zone: "지도에서 다니기로 한 곳 밖입니다.", on_wall: "벽이나 물건과 겹칩니다.", on_truck: "차와 너무 가깝습니다.", no_route_to_pallet: "팔레트까지 가는 길이 없습니다.",
@@ -331,14 +330,22 @@ function waitingCard({ st, hub, task, hasLease, now = null }, { stopped }) {
   return { ...base, title: "갈 길을 찾고 있습니다", text: s >= 20 ? `${Math.floor(s)}초째 찾고 있습니다. 좁은 자리는 오래 걸리거나 안 될 수 있습니다.` : "길을 찾으면 바로 움직입니다. 차 둘레를 비워 주세요." };
 }
 
-function markCard({ st, marks, notes: told = [], task }, { stopped, why }) {
+// choice: the places drawn to press on; with fewer than two the truck may be put anywhere by a drag. elsewhere: none of them
+function choiceCard(places, elsewhere) {
+  const title = "차가 있는 곳을 골라 주세요";
+  const again = ["reopen", "다시 찾기"];
+  if (elsewhere) return { title, text: "지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.", choice: [], side: [again] };
+  if (places.length > 1) return { title, text: `라이다로 본 모습이 ${places.length}곳과 비슷합니다. 지도에서 차가 있는 곳을 누르면 시작합니다.`, choice: places, side: [["elsewhere", "이 중에 없음"], again] };
+  if (places.length) return { title, text: "라이다로 본 모습이 이곳과 비슷합니다. 맞으면 지도에서 그 차를 누르세요. 다른 곳이면 있는 곳을 누르고 포크 쪽으로 끄세요.", choice: places, side: [again] };
+  return { title, text: "라이다로 본 모습과 맞는 곳을 찾지 못했습니다. 지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.", choice: [], side: [again] };
+}
+
+function markCard({ st, marks, notes: told = [], task, elsewhere = false }, { stopped, why }) {
   const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
-  if (why && STUCK[why]) {
-    const [title, said, go, side = []] = STUCK[why];
-    const choice = why === "choose_place" ? startPlaces(st).places : null;
-    const text = !choice ? said : choice.length > 1 ? `라이다로 본 모습이 ${choice.length}곳과 비슷합니다. 지도에서 차가 있는 곳을 누르면 시작합니다.`
-      : "라이다로 본 모습과 맞는 곳을 찾지 못했습니다. 지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.";
-    return { ...RED, title, text, ...(choice ? { choice } : {}), ...(go ? { go } : {}), side, stage: null, stopped };
+  if (why && (STUCK[why] || why === "choose_place")) {
+    if (why === "choose_place") return { ...RED, ...choiceCard(startPlaces(st).places, elsewhere), stage: null, stopped };
+    const [title, text, go, side = []] = STUCK[why];
+    return { ...RED, title, text,  ...(go ? { go } : {}), side, stage: null, stopped };
   }
   const tags = `<ul class="jobs"><li>${marks?.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks?.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks?.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
   if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
