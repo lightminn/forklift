@@ -97,6 +97,7 @@ def stood_still(w0, w1) -> bool:
 
 
 HOLD_DISARMED_S = 300.0  # as the tour driver's rearm_wait_s
+WHEELS_WAIT_S = 45.0  # of it, while the board is heard and says itself that a wheel is not read: no link to wait for
 FIX_ACK_S = 10.0  # a look's fix the bridge has not taken for this long ends the goal
 # the leg ends that mean "could not get closer": held by the permit, its plan driven to the end, or its nearest to the
 # goal passed -- never a device or control loss (steer_timeout, feedback_missing, disarmed, left_teleop, ...),
@@ -106,17 +107,20 @@ SHORT_ENDS = ("stalled", "arrived", "at_goal")
 
 class StandBy:
     """A limit on coming to a stand. While the truck is disarmed in TELEOP there is no command to stop from, and with the
-    link lost nothing says whether it stands: that time is not of the limit, up to ``HOLD_DISARMED_S``."""
+    link lost nothing says whether it stands: that time is not of the limit, up to ``HOLD_DISARMED_S`` (``WHEELS_WAIT_S`` where
+    a wheel's encoder is what is missing: without it no way is driven either, and the goal ends for it to be said)."""
 
     def __init__(self, limit_s: float) -> None:
         self.last = time.monotonic()
         self.by = self.last + limit_s
-        self.never = self.by + HOLD_DISARMED_S
+        self.never, self.wheels_s = self.by + HOLD_DISARMED_S, 0.0
 
     def left(self, s: dict | None = None) -> bool:
         now = time.monotonic()
         if s is not None and s.get("mode") == "TELEOP" and not s.get("armed", True):
-            self.by += now - self.last
+            wheels = ((s.get("parts") or {}).get("mt") or {}).get("wheels") or ()
+            self.wheels_s += now - self.last if any(w.get("state") == "missing" for w in wheels) else 0.0
+            self.by += now - self.last if self.wheels_s <= WHEELS_WAIT_S else 0.0
         self.last = now
         return now < min(self.by, self.never)
 
@@ -1509,7 +1513,7 @@ class GotoClient:
         rec["ended_s"] = time.monotonic()
         rec["belief_error_m"] = None if pose is None else math.hypot(pose[0] - target[0], pose[1] - target[1])
         rec["look_path_m"] = self.belief.path_m - look_path0
-        if reason != "state_stale":
+        if reason not in ("state_stale", "not_standing"):  # waited for already, to the end: the page is told now
             await self.hold_standing(15.0)
         if p.closed_code is None and self.in_control(self.state()):
             await p.request("mode_request", to="PAUSED")
