@@ -1150,6 +1150,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
             raise AssemblyRefused(refused)
     # a wall-clock run (real-time plan D2-D3): the fastest obstacle and permission kernels, compiled before the loop
     from forklift_core import kernels
+    from forklift_core.perception.obstacle_grid import prefer_cells
 
     lift_in, lift_why = None, None
     try:
@@ -1159,6 +1160,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
+    map_cells = prefer_cells()
     load_loop_modules()
     plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and not operating_:
@@ -1189,7 +1191,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
-                   kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
+                   kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3), "map_cells": map_cells}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=None if plan.status == NOT_PLACED else bool(plan.success),
                    lift=lift, lift_inputs=lift_in, lift_inputs_error=lift_why, map_grid=map_grid,
                    lift_timed=lift_timed_, lift_timed_error=lift_timed_why)

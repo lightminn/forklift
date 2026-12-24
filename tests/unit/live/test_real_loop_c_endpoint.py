@@ -5,6 +5,10 @@ transition check's measured fit, the insert end's settle and stand). A's approac
 judgement on A while the D5 runs by the bypass)."""
 
 import numpy as np
+import pytest
+
+from forklift_core.localization.slam_pose import compose
+from forklift_core.perception.bundled_decision import pallet_centre
 
 from test_real_loop_b_mission import ended, run_until, stages
 from test_real_loop_c_mission import c_open, c_rig, c_submitted  # noqa: F401 -- c_open is a fixture
@@ -102,4 +106,8 @@ def test_a_c_insert_end_that_fits_records_its_judgement(c_open, monkeypatch):
     assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
     fit_ = r.core.state["c_mission"]["insert_end_fit"]
     assert "why" not in fit_ and fit_["fit"]["why"] is None
+    # where the load lies on the forks, for the record only (docs/plans/2026-12-23-c-load-pose.md)
+    face = r.loop.recognition.registration.candidate.face_odom
+    x, y, yaw = compose(r.loop.odom_pose, fit_["load_rel"])
+    assert (x, y, yaw) == pytest.approx(tuple(pallet_centre(face, r.loop.recognition.s.spec.deck_depth_m)), abs=2e-3)
     assert warned(r, "endpoint_off_tolerance") == []  # no miss: the tracker's own arrival
