@@ -1352,3 +1352,175 @@ def test_the_state_carries_the_battery_reading_for_display_only(run):
     r.cycles(10)
     assert r.b.host.state.battery_adc == 0
     assert r.c.states[-1]["battery"] == {"low_v": 11.3, "v": None, "raw": 0, "measured": False}
+
+
+# --- hand driving goes on by itself after a silence of the console (lead 2026-12-24, live/hand_back.py) ---
+
+class _Page:
+    """The page as console/web/js/handback.js has it (its own tests: handback.test.mjs): it asks by the state's
+    ``hand_back`` for the lease, TELEOP and the arming, and sends the lever as it is now with the armed state's
+    generation. ``away``: the tunnel stands -- what either side sends waits in it, in order."""
+
+    def __init__(self, r, speed=0.4):
+        self.r, self.c, self.speed = r, r.c, speed
+        self.pressed, self.asked_ns, self.st = False, 0, None
+        self.waiting: list = []
+        self.away = False
+        self._message = r.c.ch.message
+        r.c.ch.message = lambda *a: self.waiting.append(a) if self.away else self._message(*a)
+
+    def back(self):
+        self.away = False
+        waiting, self.waiting = self.waiting, []
+        for a in waiting:
+            self._message(*a)
+
+    def turn(self):
+        c = self.c
+        if not self.away:
+            c.pump()  # the bridge's own queue keeps what it sent meanwhile, as the socket did
+            self.st = c.states[-1] if c.states else None
+        st = self.st
+        if st is None:
+            return
+        if self.away or (st["lease"]["holder"] == "op"):
+            c.echo()
+        if st["mode"] == "TELEOP" and st["armed"] and c.lease:
+            c.ch.message("c1", "op", {
+                "t": "teleop", "session_epoch": self.r.b.epoch, "lease_id": c.lease, "control_gen": st["control_gen"],
+                "arm_gen": st["arm_gen"], "seq": next(c.seq), "mode": "direct", "lift_dir": 0, "deadman": True,
+                "speed_ratio": self.speed, "curvature_ratio": 0.0, "drive_input_released": self.speed == 0.0,
+                "echo": {"state_seq": c.tick["state_seq"], "token": c.tick["token"]}})
+        o, now = st.get("hand_back"), time.monotonic_ns()
+        if self.away or not o or o["client_id"] != "op" or not (o["how"] == "auto" or self.pressed) \
+                or now - self.asked_ns < 300_000_000:
+            return
+        ask = None
+        if st["lease"]["holder"] is None:
+            c.lease, ask = None, ("lease_request", {})
+        elif st["lease"]["holder"] == "op" and st["mode"] == "PAUSED" and st["stopped_confirmed"]:
+            ask = ("mode_request", {"to": "TELEOP"})
+        elif st["lease"]["holder"] == "op" and st["mode"] == "TELEOP" and not st["armed"] and st["stop_latch"] is None:
+            ask = ("arm", {})
+        if ask is not None:
+            self.asked_ns = now
+            c.request(ask[0], control_gen=st["control_gen"], **ask[1])
+
+    def cycles(self, seconds, until=None):
+        i, end = len(self.r.recs), time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.turn()
+            rec = self.r.b.cycle(time.monotonic_ns())
+            self.r.recs.append(rec)
+            if until is not None and until(rec):
+                break
+            time.sleep(tb.CYCLE_S)
+        return self.r.recs[i:]
+
+
+def _driving(rec):
+    return rec["phase"] == "ready" and (rec.get("applied_mps") or 0.0) > 0.0
+
+
+def _hand_drive(run, **kw):
+    r = run()
+    rows = []
+    r.b.record = SimpleNamespace(put_row=rows.append, put_state=lambda *a: None, put_cycle=lambda *a, **k: None)
+    r.to_ready()
+    p = _Page(r, **kw)
+    assert _driving(p.cycles(8.0, until=_driving)[-1])
+    p.cycles(1.0)
+    return r, p, rows
+
+
+@pytest.mark.parametrize("away_s", [1.0, 5.0])
+def test_a_silence_under_ten_seconds_goes_on_by_itself_with_the_lever_as_it_is(run, away_s):
+    r, p, rows = _hand_drive(run)
+    gen = r.b.arbiter.arm_gen
+    p.away = True
+    gone = p.cycles(away_s)
+    assert not _driving(gone[-1]) and r.b.core.phase != "ready"  # it stopped by itself, as before
+    p.back()
+    n = len(p.c.states)
+    back = p.cycles(10.0, until=_driving)
+    assert _driving(back[-1]), (back[-1]["phase"], r.b.arbiter.mode, p.c.replies[-4:], rows)
+    assert r.b.arbiter.arm_gen > gen  # the commands that waited named the old arming: none of them drove
+    assert all(not _driving(x) for x in back if x["arm_gen"] == gen)
+    p.cycles(0.5)
+    texts = {(s.get("why") or {}).get("text") for s in p.c.states[n:] if s.get("hand_back")}
+    assert "연결이 돌아와 다시 준비하는 중" in texts
+    assert p.c.states[-1]["hand_back"] is None and p.c.states[-1]["why"] is None
+    assert [x["what"] for x in rows if x.get("t") == "hand_back"] == ["offered", "resumed"]
+
+
+def test_half_a_second_does_not_stop_it(run):
+    """The commands live 1.0 s on the truck (``COMMAND_MAX_AGE_S``, user 2026-12-08)."""
+    r, p, rows = _hand_drive(run)
+    p.away = True
+    recs = p.cycles(0.5)
+    p.back()
+    recs += p.cycles(2.0)
+    assert all(_driving(x) for x in recs) and not [x for x in rows if x.get("t") == "hand_back"]
+
+
+def test_a_silent_board_leaves_the_lease_and_the_page_only_arms_again(run):
+    r, p, rows = _hand_drive(run)
+    gen, lease = r.b.arbiter.arm_gen, r.c.lease
+    r.model.proc.send_signal(signal.SIGSTOP)
+    try:
+        p.cycles(0.2)
+    finally:
+        r.model.proc.send_signal(signal.SIGCONT)
+    assert r.b.core.phase != "ready"
+    assert _driving(p.cycles(10.0, until=_driving)[-1]), (r.b.arbiter.mode, p.c.replies[-3:], rows)
+    assert r.b.arbiter.arm_gen > gen and r.c.lease == lease
+
+
+def test_a_lever_let_go_meanwhile_arms_and_stands(run):
+    r, p, _rows = _hand_drive(run)
+    p.away = True
+    p.cycles(0.5)  # the full lever's commands wait in the tunnel
+    p.speed = 0.0
+    p.cycles(0.8)
+    p.back()
+    back = p.cycles(10.0, until=lambda rec: rec["phase"] == "ready")
+    assert back[-1]["phase"] == "ready"
+    assert not any(_driving(x) for x in back + p.cycles(1.0))
+
+
+def test_twelve_seconds_away_wait_for_one_press(run):
+    r, p, _rows = _hand_drive(run)
+    p.away = True
+    p.cycles(12.0)
+    p.back()
+    p.cycles(2.0)
+    assert r.b.core.phase != "ready" and p.st["hand_back"]["how"] == "press" and "[이어 가기]" in p.st["why"]["text"]
+    p.pressed = True
+    assert _driving(p.cycles(8.0, until=_driving)[-1])
+
+
+def test_another_page_that_took_the_truck_or_a_stop_meanwhile_keeps_it(run):
+    r, p, _rows = _hand_drive(run)
+    p.away = True
+    p.cycles(11.5)
+    ch, b = r.c.ch, r.b
+    token = ch.issue_token()
+    ch.connect("c2", "op2", control=True, token=token)
+    p._message("c2", "op2", {"t": "lease_request", "request_id": "x1", "session_epoch": b.epoch, "request_token": token,
+                             "request_seq": 1})
+    p.cycles(0.1)
+    assert b.arbiter.lease.client_id == "op2"
+    p.pressed = True
+    p.back()
+    p.cycles(0.7)  # within the other page's lease: it sends no echo here
+    assert b.arbiter.lease.client_id == "op2" and p.st["hand_back"] is None and not b.arbiter.armed
+
+
+def test_a_stop_pressed_in_the_silence_is_a_stop(run):
+    r, p, _rows = _hand_drive(run)
+    p.away = True
+    p.cycles(1.5)
+    p.c.stop()  # waits in the tunnel with the rest
+    p.back()
+    p.cycles(3.0)
+    assert r.b.arbiter.mode == "STOPPED" and p.st["hand_back"] is None and r.b.core.phase != "ready"

@@ -55,6 +55,7 @@ from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live import stop_why  # noqa: E402
 from forklift_core.live.goto_session import GotoSession  # noqa: E402
+from forklift_core.live.hand_back import HandBack  # noqa: E402
 from forklift_core.live.handover_gate import HandoverGate, disarm_answered, write_close_verdict  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
 from forklift_core.live.teleop_lift import (  # noqa: E402
@@ -405,6 +406,7 @@ class Bridge:
         # bridge's own index into arbiter.events for the arbiter's own stops (lead 2026-12-08)
         self._why_stop: tuple[str, int] | None = None
         self._why_ev = 0
+        self.hand_back = HandBack()  # hand driving goes on after a short silence (lead 2026-12-24)
         self._arm_wait: str | None = None
         # [결함 지우기] (lead 2026-12-08): accepted in the request, queued after the core's cycle (a DISARM the cycle
         # writes would drop it, Codex r1 P2); sent in this FAULT episode (the board's refusal is shown)
@@ -873,6 +875,7 @@ class Bridge:
         if self._clear_pending:
             self._clear_now(now_ns, rec)
         self._note_why(rec)
+        self._hand_back_step(now_ns)
         out = rec.pop("_out")
         block = None
         log_block = getattr(self.scan_permit, "log_permit_block", None)  # a stand-in permit may have none
@@ -982,6 +985,7 @@ class Bridge:
             if guidance:
                 msg["guidance"] = guidance
             msg["why"] = self.why_view()
+            msg["hand_back"] = self.hand_back.view(now)  # the page that drove asks for the truck again by it
             if self.planner_curvature_inv_m is not None and isinstance(msg.get("limits"), dict):
                 # the autonomy planner's curvature (real_run.planning_settings: AUTO's command range, its smaller
                 # end), for a client that plans the legs a teleop tracker then drives (plan 2026-10-27 A-v6 PR-4a)
@@ -1301,6 +1305,16 @@ class Bridge:
         list (shown small and folded, below the top line)."""
         return [rt.START_GUIDANCE_TEXT] + (self.degrade_notes() if self.degrade else [])
 
+    def _hand_back_step(self, now_ns: int) -> None:
+        """Whom the truck goes back to after a hand drive a passing silence ended (``HandBack``)."""
+        a = self.arbiter
+        self.hand_back.step(now_ns / 1e9, a, driving=bool(self.core.phase == rt.READY and a.armed),
+                            board_stopped=self.core.board_stopped())
+        rows, self.hand_back.rows = self.hand_back.rows, []
+        if self.record is not None:
+            for row in rows:
+                self.record.put_row({"t": "hand_back", "host_ns": now_ns, **row})
+
     def _note_why(self, rec: dict) -> None:
         """Keep what the top line needs from this cycle: a stop (the core's own, else the arbiter's) with the board's
         fault bits at that moment, and the arming's wait."""
@@ -1340,8 +1354,19 @@ class Bridge:
 
     RESUMED_TOLD_NS = 5_000_000_000
 
+    HAND_BACK_TOLD_S = 3.0
+
     def _pause_told(self, now_ns: int) -> tuple[str, str] | None:
         core = self.core
+        o, now = self.hand_back.offer, now_ns / 1e9
+        if o is not None:
+            if self.hand_back.how(now) == "press":
+                return o["why"], "hand_press"
+            if o["back"] is None:
+                return o["why"], "hand_away"
+            if self._arm_wait is None or now - o["back"] <= self.HAND_BACK_TOLD_S:
+                return o["why"], "hand_back"
+            return None  # the arming waits for something longer: that line instead
         if core.hold_for is not None:
             goal = self.goto.goal
             return core.hold_for, "press" if goal is not None and goal.press else "auto"

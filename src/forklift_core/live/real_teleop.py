@@ -2082,6 +2082,17 @@ class TeleopBridge:
         fault = st.mode in (Mode.FAULT, Mode.ESTOP) and (st.mode == Mode.ESTOP or bool(st.fault_flags & STOP_FAULTS))
         return not fault and not self._stop_bits(st, self._armed_faults) and self.host.build_refusal(st) is None
 
+    def board_stopped(self) -> str | None:
+        """The board's own stop, which a person lifts: an e-stop, a driver fault, an overcurrent, the steering's end --
+        not its command life run out. What it showed while it was armed is not one."""
+        st = self.host.state
+        if st is None:
+            return None
+        if st.mode == Mode.ESTOP:
+            return "mcu_estop"
+        fault = st.mode == Mode.FAULT and bool(st.fault_flags & STOP_FAULTS)
+        return "mcu_fault" if fault or self._stop_bits(st, self._armed_faults) else None
+
     def _pause_step(self, now_ns: int, st, rec: dict) -> None:
         """The pause's end: armed again; or a person's -- the board shows an e-stop or a fault of its own meanwhile
         (released and cleared, the truck must not leave by itself), or the operator took the truck."""
