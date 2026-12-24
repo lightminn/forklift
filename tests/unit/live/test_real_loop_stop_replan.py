@@ -721,3 +721,70 @@ def test_a_correction_at_the_carry_s_start_asks_no_second_search_for_an_unsearch
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     assert [site for site in sites if site in ("release", "live_leg")] == ["live_leg"] * 2
+
+
+def ahead_of(r):
+    return [(n + 1, payload) for n, (name, payload) in enumerate(r.jobs.submitted) if name == "leg_ahead"]
+
+
+def test_the_carry_is_asked_as_the_forks_go_in_and_the_truck_waits_for_nothing():
+    """docs/plans/2026-12-24-carry-ahead.md: once, from the extract's end; the carry's own request names it."""
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    run_until(r, lambda rec: bool(ahead_of(r)))
+    (job, payload), = ahead_of(r)
+    assert r.core.ms.phase == "insert" and r.core.pending is None and not r.core._wait_open()
+    leg, end = payload["leg"], r.core.paths["extract"].poses[-1]
+    assert leg["kind"] == "transport" and (leg["args"][1].x_m, leg["args"][1].y_m) == (float(end[0]), float(end[1]))
+    r.jobs.answers[job] = (True, {"status": "success", "wall_s": 6.0})
+    r.answer_extras = [{"ahead": "taken"}]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, len(ahead_of(r))) == ("done", 1)
+    legs = [p for name, p in r.jobs.submitted if name == "leg"]
+    assert [p.get("ahead") for p in legs if p["kind"] == "transport"] == [payload["tag"]]
+    assert all("ahead" not in p for p in legs if p["kind"] == "return")
+    row = r.loop.session.results[-1]["carry_ahead"]
+    assert (row["status"], row["wall_s"], row["used"]) == ("success", 6.0, "taken")
+
+
+def test_a_carry_already_planned_or_never_driven_is_not_asked_ahead():
+    r = transport_cusp(yaw_c=0.0)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.status == "done" and not ahead_of(r)
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    r.core.options.s10_stop_at_lift = True
+    run_until(r, lambda rec: r.core.ms.phase == "lift" or r.core.commands.status in ENDED)
+    assert not ahead_of(r)
+
+
+def test_a_plan_somebody_waits_for_does_not_stand_behind_the_one_ahead():
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    run_until(r, lambda rec: bool(ahead_of(r)))
+    (job, _), = ahead_of(r)
+    r.core._request("withdraw", "withdraw", {}, r.now / 1e9, (0.0, 0.0, 0.0), None, {"stage": "before_lower"})
+    assert r.jobs.discarded == [job] and r.core.ahead.row["status"] == "discarded"
+
+
+def test_a_pause_in_the_insert_ends_the_search_ahead_and_the_resumed_one_asks_its_own():
+    """Codex: the paused mission's search went on in the worker, and the resumed one's stood behind it."""
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    run_until(r, lambda rec: bool(ahead_of(r)))
+    (job, first), = ahead_of(r)
+    r.core.commands.mission_gen += 1  # what a pause does to it
+    r.tick()
+    assert r.jobs.discarded == [job]
+    (_, _), (_, second) = ahead_of(r)
+    assert second["tag"] == first["tag"] + 1 and r.core.ahead.row.get("status") is None
+
+
+def test_a_carry_planned_ahead_is_not_taken_from_farther_off_than_a_plan_may_be(monkeypatch):
+    """Codex: 19 mm when asked and 19 mm more when taken; the drift allowed is counted from the path's own start."""
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    off, dropped, drop = [0.03, 0.0], [], r.core._drop
+    monkeypatch.setattr(r.core, "_drop", lambda p, t, why, **k: (dropped.append((p.site, why)), drop(p, t, why, **k)))
+    r.live_legs = {**r.live_legs, "transport": lambda rear: CuspPath(float(rear[0]) + (off.pop(0) if off else 0.0), 1.4, 1.5,
+                                                                    -1, yaw_c=0.0)}
+    r.answer_extras = [{"ahead": "taken"}, {"ahead": "start"}]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.status == "done"
+    assert dropped == [("live_leg", "drift")]
+    assert r.loop.session.results[-1]["carry_ahead"]["used"] == "start"

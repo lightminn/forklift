@@ -1572,6 +1572,30 @@ def plan_transport_leg(
     return _append_straight(search, tail)
 
 
+def leg_still_clear(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, config: PlannerConfig, *,
+                    geometry: SyntheticMissionGeometry, travel_config: PlannerConfig | None = None,
+                    occupancy=None, **_) -> bool:
+    """Whether ``plan_transport_leg`` with these arguments could answer with ``way``, planned a while ago, driven from
+    ``start_rear`` (docs/plans/2026-12-24-carry-ahead.md): its search and its final straight each judged as there --
+    the props, the bounds and the grid at the clearance asked for, the other pallets by the truck's real outline from
+    where it stands."""
+    destination = site_poses(scenario.destination, geometry)
+    tail = _straight_path(destination["predelivery"], destination["delivery"], 1)
+    cut = len(way.poses) - len(tail.poses) + 1
+    if cut < 1 or np.abs(np.asarray(way.poses)[-1] - tail.poses[-1]).max() > 1e-6:
+        return False  # to another place
+    here = np.array([[start_rear.x_m, start_rear.y_m, start_rear.yaw_rad]])
+    props, footprint, bounds = leg_obstacles("transport", scenario, geometry)
+    others, _, loaded = _others_of(scenario, geometry)
+    travel = travel_config if travel_config is not None else config
+    return all(
+        collision_free_path(poses, rects, footprint, bounds, margin_m=clearance, max_step_m=0.04, occupancy=occupancy)
+        and "blocking" not in op.judged(poses, loaded, others(leg))
+        for poses, rects, clearance, leg in (
+            (np.vstack((here, way.poses[:cut])), props, travel.clearance_m, "transport"),
+            (tail.poses, scenario_props(scenario, "slot"), config.clearance_m, "delivery")))
+
+
 def plan_approach_leg(
     scenario: TransportScenario,
     start_rear: Pose2D,
