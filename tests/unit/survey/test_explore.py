@@ -113,17 +113,17 @@ def test_a_corner_that_shows_little_for_its_way_is_left_and_told():
     every, every_m, _ = _left_by(0.0)
     ex, m, _ = _left_by(ExploreConfig().worth_cells_per_m)
     left, few = ex.left(), sum(u["size_m"] for u in every.left())
-    assert m <= every_m + 0.5 and few <= sum(u["size_m"] for u in left) <= few + 2.0, (m, every_m, left)
-    assert all(u["why"] in ("far", "no_way", "looked") for u in left), left
+    assert m < every_m - 3.0 and any(u["why"] == "far" for u in left), (m, every_m, left)
+    assert sum(u["size_m"] for u in left) <= few + 3.0 and all(u["why"] in ("far", "no_way", "looked") for u in left), left
 
 
 def test_an_open_door_is_driven_through_no_farther_than_the_reach():
     # a room of 6 x 5 m whose door opens on a corridor 24 m long each way
     room = Room(-20.0, 28.0, -2.6, 5.4, boxes=[(-20.0, -1.4, -2.6, 2.6), (6.0, 28.0, -2.6, 2.6), (-1.4, 2.8, 2.4, 2.6), (4.8, 6.0, 2.4, 2.6)])
-    ex, _m, p = _left_by(8.0, reach=8.0, room=room, start=(0.0, 0.0, 0.0), zone=(-8.0, 8.0, -8.0, 8.0))
+    ex, _m, p = _left_by(8.0, reach=8.0, room=room, start=(0.0, 0.0, 0.0), zone=(-12.0, 12.0, -12.0, 12.0))
     assert ex.end in ("complete", "partial"), ex.end
     assert p[:, 1].max() > 2.6  # it went through
-    assert np.hypot(p[:, 0], p[:, 1]).max() <= 8.0
+    assert np.hypot(p[:, 0], p[:, 1]).max() <= 9.5  # nor round by way of what lies past it
 
 
 def test_unreachable_frontier_parks_and_ends_partial():

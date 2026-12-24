@@ -106,7 +106,7 @@ def test_no_way_planned_home_is_the_way_it_came_each_time_farther_back_until_it_
     assert ends == pytest.approx([5.0, 4.0, 2.0, 0.0], abs=0.25) and ex.end == "partial", (ends, ex.end)
 
 
-@pytest.mark.parametrize("outcome", ("stalled", "blocked"))
+@pytest.mark.parametrize("outcome", ("stalled", "blocked", "arrived"))
 def test_a_way_back_held_where_the_truck_stands_ends_after_so_many_tries(monkeypatch, outcome):
     ex = explorer(monkeypatch, [NO_PATH])
     here, n = drive(ex, arc(100)), 0
