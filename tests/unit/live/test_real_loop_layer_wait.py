@@ -66,6 +66,7 @@ def test_ten_seconds_without_a_map_keep_the_mission_for_a_person():
 def test_a_map_late_again_and_again_is_a_computer_too_slow():
     r = late_at("transport")
     r.loop.SLOW_HOLDS_MAX = 3  # the rule itself, in a transport of the rig's length
+    r.loop.SLOW_PROGRESS_M = 99.0  # as a truck that gets nowhere
     for k in range(3):
         assert r.core.commands.status == "running", k
         held(r)
