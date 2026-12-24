@@ -1645,7 +1645,7 @@ async def amain(args) -> int:
             **({"build_cmd": args.survey_build.split()} if args.survey_build else {}))
     hub = Hub(dict(args.child), device=args.device, child_port=args.child_port, web_root=web_root, origins=origins,
               default_mode=args.mode, flash=flash, surveys=surveys,
-              rounds=hub_round.RoundConfig(args.port) if surveys is not None else None)
+              rounds=hub_round.RoundConfig(args.port, map_id=lambda: hub_survey.drive_map_id(surveys)) if surveys is not None else None)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

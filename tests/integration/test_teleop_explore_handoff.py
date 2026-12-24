@@ -362,15 +362,16 @@ def test_a_stop_on_the_way_then_handed_over_again_and_the_survey_goes_on_home(ru
         a, now, core = bridge.arbiter, now_ns / 1e9, bridge.core
 
         def says(kind, **fields):
-            reply = a.handle("page2", {"t": kind, "request_id": f"{kind}-{now_ns}", "session_epoch": a.session_epoch,
+            reply = a.handle("page2", {"t": kind, "request_id": f"{kind}-{now_ns}", "session_epoch": a.session_epoch, "control_gen": a.control_gen,
+                                       "request_token": 990001, "request_seq": len(told.setdefault("said", [])) + 1,
                                        "lease_id": told.get("lease"), **fields}, now)
-            told.setdefault("said", []).append((kind, reply))
+            told["said"].append((kind, reply))
             return reply
 
         if "stop" not in told:
             if (a.lease is not None and a.lease_handoff == "explore" and core.reading is not None and core.reading.speed.valid
                     and abs(core.reading.speed.signed_mps) > 0.1):
-                a.connect("page2", now)
+                a.connect("page2", now, token=990001)
                 a.stop(now, "operator")
                 told["stop"] = now
         elif "over" not in told and now - told["stop"] > 6.0:
