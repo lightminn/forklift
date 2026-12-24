@@ -999,15 +999,18 @@ def test_a_survey_without_its_zone_is_no_handover(monkeypatch):
     assert rep["end"] == "survey_without_zone" and v.lease_requests == [] and v.holder == "page"
 
 
-def test_with_a_reach_there_is_no_zone_the_walls_bound_it_and_what_is_left_is_told(monkeypatch):
-    """As the console starts it (explorer_child.explorer_argv): the zone of the record, a small one here, does not stop it."""
+@pytest.mark.parametrize("worth", [None, 0.0])
+def test_with_a_reach_there_is_no_zone_the_walls_bound_it_and_what_is_left_is_told(monkeypatch, worth):
+    """As the console starts it (explorer_child.explorer_argv): the zone of the record, a small one here, does not stop it.
+    What stays unseen from the handover is behind a crate and not worth its way; with every corner looked into it goes there."""
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
     said = []
     monkeypatch.setattr(lcp, "explorer_status", lambda args, state, **f: said.append((state, f)))
-    room, v = _handoff(monkeypatch, script, zone=(-1.0, 4.5, -1.0, 1.0), path_m=1000.0, reach_m=18.0, worth=None)
+    room, v = _handoff(monkeypatch, script, zone=(-1.0, 4.5, -1.0, 1.0), path_m=1000.0, reach_m=18.0, worth=worth)
     rep = v.report["explore"]
     assert rep["zone_site"] == [-18.0, 18.0, -18.0, 18.0] and rep["end"] in ("complete", "partial"), rep["end"]
-    assert not room.overlaps(v.path) and max(p[1] for p in v.path) - min(p[1] for p in v.path) > 0.5
+    assert not room.overlaps(v.path)
+    assert worth is None or max(p[1] for p in v.path) - min(p[1] for p in v.path) > 0.5
     state, f = said[-1]
     assert state == "ended" and f["left"] == rep["left"][:lcp.LEFT_TOLD]
     assert all(set(u) == {"at", "size_m", "why"} and u["why"] in ("no_way", "looked", "far", "time") for u in rep["left"])
@@ -1284,19 +1287,26 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     assert not any((look.get("skipped") or {}).get("used_before") for look in rep["looks"][-3:])
 
 
-@pytest.mark.parametrize("rest", [True, False])
-def test_the_crate_room_comes_home_at_the_default_look_spacing(monkeypatch, rest):
-    if not rest:  # as before the rest of a cut leg was driven on: to the stand below
-        monkeypatch.setattr("forklift_core.survey.explore.Explorer._rest", staticmethod(lambda plan, driven_m: None))
+@pytest.mark.parametrize("found", [True, False])
+def test_the_crate_room_comes_home_at_the_default_look_spacing(monkeypatch, found):
+    if not found:  # where it stands at the end no plan leads home
+        from forklift_core.planning.hybrid_astar import PlanResult
+        from forklift_core.survey.explore import Explorer
+
+        plan, asked = Explorer._plan, []
+
+        def no_way_once(self, rear, goal, grid, deadline_s):
+            if self.mode == "return" and not asked:
+                asked.append(rear)
+                return PlanResult(False, "no_path", np.zeros((0, 3)), np.zeros(0, np.int8), np.zeros(0), 0.0, 1)
+            return plan(self, rear, goal, grid, deadline_s)
+
+        monkeypatch.setattr(Explorer, "_plan", no_way_once)
     room, v = _explore(monkeypatch, "explore_crate", explore_pose="match")
     rep = v.report["explore"]
     names = [e["event"] for e in rep["events"]]
-    if rest:
-        assert rep["end"] == "complete" and names[-1] == "home", (rep["end"], names[-6:])
-        return
-    # the stand by the crate has no plan home: it backs along the way it came and goes home from there
-    # (partial: from that stand no cluster left has a plan either, and they are parked before the way home is asked for)
-    assert rep["end"] == "partial" and names[-1] == "home" and "return_retreat" in names, (rep["end"], names[-6:])
+    assert rep["end"] == "complete" and names[-1] == "home", (rep["end"], names[-6:])
+    assert found or "return_retreat" in names, names  # it backs along the way it came and goes home from there
 
 
 def test_the_permit_region_is_kept_relative_to_the_truck_and_placed_at_the_pose_believed_later():

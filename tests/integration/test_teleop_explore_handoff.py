@@ -269,6 +269,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
         rep["end"], rep.get("summary"), rep.get("events", [])[-10:], rep.get("handover_site"))
     assert rep["paused"]["t"] == "ack" and rep["lease_release"]["t"] == "ack"
     if started_by_bridge:  # the hub's 자동 탐사: what the survey card is told
+        assert (a["explorer"].pop("left", None) or []) == rep["left"]
         assert a["explorer"] == {"state": "ended", "end": rep["end"], "code": 0, "handed_back": True,
                                  "holds_start": False, "late": False, "waits": None}
     x, y, _ = a["truth"]  # the start T is the plant's origin

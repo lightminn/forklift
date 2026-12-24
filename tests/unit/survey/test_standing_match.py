@@ -221,17 +221,19 @@ def test_correction_of_composes_back():
     assert compose(c, odom) == pytest.approx(corrected)
 
 
-@pytest.mark.parametrize("deg_per_m", [0.9, 1.5])
+@pytest.mark.parametrize("deg_per_m", [0.9, 1.2, 1.5])
 def test_a_drifting_run_with_matched_look_stops_stays_off_the_walls_and_ends_home_in_truth(deg_per_m):
     # the Isaac odometry's heading drift (0.9 degree a metre) and past the odometry-only limit (about 1.1, the
     # 2026-12-12 sweep): matching only at the legs' ends still left a 12.6 m leg 0.6 m and 11 degrees off and into a
-    # block in truth (2026-12-13); stopping every 3 m to look keeps every accepted look on the truth and the run home
+    # block in truth (2026-12-13); stopping to look keeps every accepted look on the truth and the run home. The truck's
+    # spacing, 1 m out and 3 m home: with 3 m out and every corner looked into, one drift of ten (0.95) had 5.6 m of narrow
+    # way without a look, 0.38 m off at its end and into the corner's wall (2026-12-25; the permit is not modelled here)
     cfg = ExploreConfig(plan_deadline_s=2.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6, path_budget_m=30.0,
                         home_in_bounds=True, worth_cells_per_m=0.0)
     looks = []
     ex, path, legs = run(REAL_ROOM, REAL_ZONE, (4.0, 0.0, 0.0), factory(cfg), home=(0.0, 0.0, 0.0),
                          heading_bias_per_m=math.radians(deg_per_m), matcher=StandingMatcher(FOOTPRINT, MOUNT),
-                         looks=looks, look_every_m=3.0)
+                         looks=looks, look_every_m=1.0, return_look_every_m=3.0)
     assert ex.end == "complete", ex.events[-5:]
     assert legs >= 2 and not REAL_ROOM.overlaps(path)
     assert any(e["event"] == "look_stop" for e in ex.events)
@@ -431,7 +433,8 @@ def test_a_survey_that_ends_on_refused_looks_or_a_long_unmatched_path_says_its_p
 def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
     """The first leg between the pillars (2.7 m) showed so much not seen before that the look after it was refused even
     without drift (inliers 0.51-0.53 of the 0.6 wanted), every later one too, and the survey was given up after ten
-    metres (2026-12-22). A metre apart the looks overlap enough: matched, complete, and home in truth."""
+    metres (2026-12-22). A metre apart the looks overlap enough: matched, home in truth, and nothing left but the half
+    metre behind a pillar that no stand sees (counted since 2026-12-25)."""
     cfg = ExploreConfig(plan_deadline_s=5.0, return_deadline_s=25.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6,
                         path_budget_m=30.0, home_in_bounds=True, worth_cells_per_m=0.0)
     room, start = ROOMS["pillars"]
@@ -439,7 +442,8 @@ def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
     ex, path, _ = run(room, zone_of(room), start, factory(cfg), heading_bias_per_m=math.radians(deg_per_m),
                       matcher=StandingMatcher(FOOTPRINT, MOUNT), looks=looks, look_every_m=1.0,
                       return_look_every_m=3.0)
-    assert ex.end == "complete", ex.events[-5:]
+    assert ex.end in ("complete", "partial") and ex.events[-1]["event"] == "home", ex.events[-5:]
+    assert all(u["size_m"] <= 0.5 and u["why"] == "no_way" for u in ex.left()), ex.left()
     assert not room.overlaps(path)
     refused = sum(s == "refused" for *_, s in looks)
     assert refused <= 1, refused
