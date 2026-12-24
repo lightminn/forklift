@@ -7568,7 +7568,7 @@ class RealLoop:
             vehicle_calibration=int(state.vehicle_calibration), count=int(state.lift_count),
             origin=int(state.lift_origin_count), epoch=int(state.lift_epoch), status=int(state.lift_status),
             age_us=int(state.lift_count_age_us), mcu_time_us=int(state.mcu_time_us),
-            slot=int(getattr(state, "state_slot", 0)),
+            slot=int(getattr(state, "state_slot", 0)), lift_duty_e4=int(state.duty_e4[3]),
             # the transport's PairClock: the MCU age as a MONOTONIC duration (hostclock, v3)
             raw_link=getattr(self.delay_bound, "raw_of", None) is not None))
 

@@ -42,6 +42,7 @@ from forklift_core.control.drive_permission import (
 from forklift_core.live.inside_free_gate import (
     BINDING_KEYS,
     Approval,
+    CleanScanGate,
     InsideFreeGate,
     span_margin,
 )
@@ -142,10 +143,13 @@ def _strict_bool(section: dict, key: str, default: bool) -> bool:
     return value
 
 
+CLEAN_SCAN = "clean_scan"  # grid.inside_free_observed: no approval, the scan's own beams (inside_free_gate.CleanScanGate)
+
+
 def _inside_free_flag(section: dict) -> bool:
-    """``grid.inside_free_observed``: a real boolean (the synthetic HIL's run-wide form) or the 4b mapping (PR-c1 C5),
-    whose run-wide grid flag is off -- the per-scan gate decides."""
-    if isinstance(section.get("inside_free_observed"), dict):
+    """``grid.inside_free_observed``: a real boolean (the synthetic HIL's run-wide form), or the 4b mapping (PR-c1 C5) or
+    ``clean_scan``, whose run-wide grid flag is off -- the per-scan gate decides."""
+    if isinstance(section.get("inside_free_observed"), dict) or section.get("inside_free_observed") == CLEAN_SCAN:
         return False
     return _strict_bool(section, "inside_free_observed", False)
 
@@ -160,12 +164,14 @@ def _opt_real(m: dict, key: str) -> float | None:
 
 
 def inside_free_gate_from(layer: dict, *, counts_per_m: float | None, lidar_sha256: str | None):
-    """The per-scan inside-body gate from the layer file's 4b mapping (transport plan PR-c1 C5), or None (a boolean:
-    no gate). The mapping: ``lift_speed_bound_mps`` (row 3b's measured two-way axis speed bound, null when not
+    """The per-scan inside-body gate from the layer file's 4b mapping (transport plan PR-c1 C5) or ``clean_scan``, or
+    None (a boolean: no gate). The mapping: ``lift_speed_bound_mps`` (row 3b's measured two-way axis speed bound, null when not
     measured), ``reading_error_m``, and per cargo state (``unloaded`` / ``loaded``) ``lift_m: [lo, hi]`` (row 4b's
     checked physical range in the count-based height) with ``binding`` (the calibration id, boot, count origin, epoch
     and LiDAR settings hash it was checked under). ``counts_per_m``: None when ``turns_per_m`` is not measured."""
     m = (layer.get("grid") or {}).get("inside_free_observed")
+    if m == CLEAN_SCAN:
+        return CleanScanGate()
     if not isinstance(m, dict):
         return None
     known = {"lift_speed_bound_mps", "reading_error_m", "unloaded", "loaded"}
@@ -393,6 +399,7 @@ class RealLayer:
         # PR-c1 C5: the per-scan inside-body gate ``(first_s, last_s, margin_s) -> "on" | "off:<reason>"`` (None: the
         # run-wide grid flag) and its verdicts for the record
         self.inside_free_gate = None
+        self.inside_free_clean_only = False  # ``clean_scan``: a scan with a return from inside the outline frees nothing
         self._inside_free_events: list = []
         self._request = None  # the newest refresh request (dict)
         self._installed = None  # {"key", "newest_scan_s", "scan_id", "first_used_s", "planning"}
@@ -660,6 +667,15 @@ class RealLayer:
             else:
                 self._submit(now_s)
 
+    def _returns_inside(self, ranges, scan, laser_in_rear) -> bool:
+        """Whether a beam came back from inside the truck's outline (one too close to read counts)."""
+        x0, y0, yaw = (float(v) for v in laser_in_rear)
+        near, hit = ranges == -np.inf, np.isfinite(ranges)
+        at, r = yaw + np.asarray(scan.angles_rad, dtype=float), np.where(hit, ranges, 0.0)
+        x, y = x0 + r * np.cos(at), y0 + r * np.sin(at)
+        inside = (x >= -self.body.rear_m) & (x <= self.body.front_m) & (np.abs(y) <= self.body.half_width_m)
+        return bool(np.any(near | (hit & inside)))
+
     def _place(self, sid: int, scan: RealScan, pose) -> None:
         valid = _beam_valid(scan)
         laser_in_rear, may_clear, _provenance = self.sensors[scan.sensor]
@@ -673,6 +689,8 @@ class RealLayer:
                 verdict = str(self.inside_free_gate(float(scan.first_s), float(scan.last_s), margin))
             except Exception as exc:  # noqa: BLE001 -- a failing gate is an off verdict, never a FREE
                 verdict = f"off:gate_error:{type(exc).__name__}"
+            if verdict == "on" and self.inside_free_clean_only and self._returns_inside(ranges, scan, laser_in_rear):
+                verdict = CleanScanGate.RETURNS_OFF
             inside_free = verdict == "on"
             self._inside_free_events.append({"t": "inside_free", "sensor": scan.sensor, "first_s": float(scan.first_s),
                                              "last_s": float(scan.last_s), "verdict": verdict})
