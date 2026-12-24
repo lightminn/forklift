@@ -401,6 +401,58 @@ def test_a_settings_file_changed_after_prepare_run_refuses_before_the_commit(tmp
     assert jread(journal(p, 1, 1))["state"] == "refused"
 
 
+def _older_lidar(p, a, tmp_path, change, *, kept=True):
+    """The survey as made with the test's lidar file, its copy kept by the build; the file given now changed since."""
+    if kept:
+        copy = p["survey"] / "b1/inputs/config/real/lidar.yaml"
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(Path(p["lidar"]).read_bytes())
+    _edit_report(p, lambda r: r.update(inputs={"dir": "/another/host/hall_s1/b1/inputs",
+                                               "kinds": {"lidar": "config/real/lidar.yaml"}}))
+    raw = yaml.safe_load(Path(p["lidar"]).read_text())
+    change(raw)
+    now = tmp_path / "lidar_now.yaml"
+    now.write_text(yaml.safe_dump(raw))
+    a[a.index("--lidar") + 1] = str(now)
+
+
+def test_a_survey_from_before_the_empty_directions_distance_changed_registers_with_a_warning(tmp_path, adapter_frames,
+                                                                                            capsys):
+    """Lead 2026-12-24: the distance an empty direction is cleared to draws no part of the map, so its change does not
+    ask for the room to be driven round again."""
+    a, p = _setup(tmp_path, adapter_frames)
+    _older_lidar(p, a, tmp_path, lambda raw: raw.update(no_return={"clear_m": 2.75, "ring_margin_m": 0.05}))
+    code, out = run(a, capsys)
+    assert code == 0 and out["ok"] is True, out
+    assert [(w["what"], w["which"]) for w in out["warnings"] if w["what"] == "config_changed"] == [("config_changed", "lidar")]
+    code, out = run(a, capsys)  # the rerun returns it
+    assert code == 0 and out["state"] == "committed", out
+
+
+@pytest.mark.parametrize("change, kept", [
+    (lambda raw: raw["mount"].update(yaw_deg=90.0), True),
+    (lambda raw: raw["mount"].update(xyz=[0.3, 0.0, 1.05]), True),
+    (lambda raw: raw.update(self_mask_deg=[[-10.0, 10.0]]), True),
+    (lambda raw: raw.update(no_return={"clear_m": 2.75, "ring_margin_m": 0.05}), False),
+])
+def test_a_survey_under_another_mount_or_without_its_kept_settings_is_refused(tmp_path, adapter_frames, capsys,
+                                                                             change, kept):
+    a, p = _setup(tmp_path, adapter_frames)
+    _older_lidar(p, a, tmp_path, change, kept=kept)
+    code, out = run(a, capsys)
+    assert code == 6 and out["ok"] is False and "another lidar file" in out["reason"], out
+    assert not p["registry"].exists()
+
+
+def test_a_kept_copy_that_is_not_the_surveys_is_not_read(tmp_path, adapter_frames, capsys):
+    a, p = _setup(tmp_path, adapter_frames)
+    _older_lidar(p, a, tmp_path, lambda raw: raw.update(no_return={"clear_m": 2.75, "ring_margin_m": 0.05}))
+    copy = p["survey"] / "b1/inputs/config/real/lidar.yaml"
+    copy.write_bytes(copy.read_bytes() + b"\n# edited\n")
+    code, out = run(a, capsys)
+    assert code == 6 and "another lidar file" in out["reason"], out
+
+
 def test_the_settings_are_held_against_the_calibration_writer_through_the_commit(tmp_path, adapter_frames, capsys,
                                                                                  monkeypatch):
     """Codex code round 2 P1: patch_config's lock (``<file>.lock``) cannot be taken while the commit writes."""
