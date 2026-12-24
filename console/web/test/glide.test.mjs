@@ -69,6 +69,8 @@ test("the placing is told from the wheels' pose the client had, whichever of lat
   assert.ok(far(over(two.word([3, 0, 0], [[0, 0, 0], [3, 0, 0]]), [3, 0, 0]), [3, 0]) < 1e-9);
   two.wheels([3, 0, 0], "a");
   assert.ok(far(over(two.word([0, 0, 0], [[0, 0, 0], null]), [3, 0, 0]), [3, 0]) < 1e-9);
+  for (let n = 0; n < 40; n += 1) { two.wheels([3.5, 0, 0], "a"); two.word([0, 0, 0], [[0, 0, 0], null]); } // the client is gone, a hand drives on
+  assert.ok(far(over(two.word([0, 0, 0]), [3.5, 0, 0]), [3.5, 0]) < 1e-9);
   const late = createPlacing(); // two under way, then one, just as it stops and is put right
   for (let n = 0; n < 20; n += 1) { late.wheels([0.1 * n, 0, 0], "a"); if (n > 1) late.word([0.1 * (n - 2), 0, 0]); }
   let to = null;

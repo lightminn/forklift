@@ -79,6 +79,7 @@ export function createPlacing() {
   let run = null;
   let lag = 1; // so many poses ago
   let said = null;
+  let by = []; // the placings it may mean, the newest pose's first
   let before = []; // the poses told with the last state: one of them again is old news
   let stood = 0; // so many poses the same
   let placing = null;
@@ -95,12 +96,15 @@ export function createPlacing() {
       if (pose === null) [said, placing] = [null, null];
       else if (past.length && !old) {
         said = pose;
-        const by = past.map((p) => over(pose, back(p))).reverse();
+        by = past.map((p) => over(pose, back(p))).reverse();
         const same = placing === null ? -1 : by.findIndex((f) => Math.hypot(f[0] - placing[0], f[1] - placing[1]) + Math.abs(wrap(f[2] - placing[2])) < 1e-3);
         if (same >= 0) lag = same;
         else placing = by[Math.min(lag, by.length - 1)];
       }
-      if (placing && stood >= STOOD) placing = over(said, back(past.at(-1))); // said since it stands: whatever was taken for it on the way
+      if (placing && stood >= STOOD) { // said as it came to stand here, and taken for a pose on the way: put right. An older word stays as it was taken
+        const here = over(said, back(past.at(-1)));
+        placing = by.find((f) => Math.hypot(f[0] - here[0], f[1] - here[1]) < 0.01 && Math.abs(wrap(f[2] - here[2])) < 0.005) ?? placing;
+      }
       return placing;
     },
   };
