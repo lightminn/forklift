@@ -433,7 +433,7 @@ map.addEventListener("pointerdown", (e) => {
   M.down = null;
   if (ptr.size > 1) return marks.drop_new();
   if (S.screen !== "move" || S.care || e.button !== 0 || !S.view.fitted) return;
-  if (M.pick) M.down = to;
+  if (M.pick) Object.assign(M, { down: to, gen: session.state?.control_gen });
   else if (M.can) marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can });
 });
 map.addEventListener("pointermove", (e) => {
@@ -452,7 +452,7 @@ map.addEventListener("pointermove", (e) => {
 for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
   ptr.delete(e.pointerId);
   marks.up();
-  if (t === "pointerup" && M.down && M.pick) { // where the truck is: on the release of a press that stayed
+  if (t === "pointerup" && M.down && M.pick && M.gen === session.state?.control_gen) { // where the truck is: on the release of a press that stayed, no STOP come under it
     const k = candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: M.down[0], y: M.down[1] });
     if (k !== null) task.press(M.pickFor, nowState(), { pose: M.pick[k] });
   }
