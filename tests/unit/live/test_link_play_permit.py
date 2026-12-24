@@ -26,7 +26,7 @@ from forklift_core.live.real_layer import (
     scan_motion_s,
 )
 from forklift_core.mcu_link.messages import FaultFlag
-from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, GridConfig
+from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable
 from forklift_core.plant import steer_link as sl
 from forklift_core.plant.link_play import LinkPlay
 
@@ -264,14 +264,14 @@ def test_a_use_age_past_the_error_table_has_no_free_reach(base_prep):
     assert short.at(grid.use_age_s) is None and free_reach_m(dataclasses.replace(grid, error=short)) == 0.0
 
 
-def test_only_a_run_with_the_table_splits_the_band_and_says_its_reach(base_prep):
+def test_every_run_splits_the_band_and_one_with_the_table_says_its_reach(base_prep):
     run, events = _assemble(_linked(base_prep))
     grid = run.loop.real_layer.grid_config
     row, = [r for r in events if r.get("t") == "steer_link"]
     assert grid.rho_bands_m == RHO_BANDS_M and row["free_reach_m"] == free_reach_m(grid)
     assert "free_reach_short" not in row["warnings"]
     plain, _ = _assemble(dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs()))
-    assert plain.loop.real_layer.grid_config.rho_bands_m == GridConfig.__dataclass_fields__["rho_bands_m"].default
+    assert plain.loop.real_layer.grid_config.rho_bands_m == RHO_BANDS_M
 
 
 def test_a_strong_trucks_scans_are_placed_at_the_operating_speed():
