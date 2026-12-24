@@ -327,9 +327,7 @@ def test_the_stops_of_a_session_begun_before_the_clock_was_set_are_dated_by_its_
 
 
 def test_a_check_read_before_the_clock_is_set_says_so(site, tmp_path):
-    f = undone(site)
-    refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path), now=90.0)
-    assert refused == ["precondition:C2:s5_safety:stop_check:clock"]
+    assert unchecked(site, day(tmp_path), now=90.0)["stop_check_why"] == "clock"
 
 
 @pytest.mark.parametrize("samples, seen", [(1, False), (10_000, True)])
@@ -505,43 +503,86 @@ def test_the_option_turns_exactly_those_into_warnings(site, tmp_path):
 
 
 @pytest.mark.parametrize("change, why", [
-    ({"pass": False, "missing": ["power_cut"]}, "failed"), ({"board_serial": "F" * 24}, "board_serial"),
-    ({"product": "another"}, "product"), ({"schema": "x"}, "schema"),
+    ({"pass": False, "missing": ["power_cut"]}, "incomplete"), ({"board_serial": "F" * 24}, "board_serial"),
+    ({"product": "another"}, "product"), ({"schema": "x"}, "schema"), ({"items": None}, "unreadable"),
     ({"schema": "attended_stop_check/3"}, "schema"),  # /3 passed one stop as two, and 12 cm on with 4 cm back
     ({"schema": "attended_stop_check/5"}, "schema")])  # /4, /5: a DISARM just before the pull passed as the lost command
-def test_a_stop_check_that_failed_or_is_another_boards_or_days_refuses(site, tmp_path, change, why):
+def test_a_stop_check_not_whole_or_of_another_board_is_warned(site, tmp_path, change, why):
+    """Lead 2026-12-24: a stop nobody made does not hold the try with a person beside the truck."""
+    assert unchecked(site, day(tmp_path, **change))["stop_check_why"] == why
+
+
+def unchecked(site, path, now=NOW) -> dict:
+    """C2's warning where the check does not stand; nothing is refused."""
     f = undone(site)
-    refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path, **change), now=NOW)
-    assert refused == [f"precondition:C2:s5_safety:stop_check:{why}"]
+    refused, warned = rp.attended_split(f, rp.operating_preconditions(f), DECISION, path, now=now)
+    assert refused == []
+    return next(w for w in warned if w["key"] == "s5_safety")
+
+
+def test_the_stops_made_today_are_shown_beside_those_not_made(site, tmp_path):
+    out = judge(*whole_day(), power_cut_stopped=True)
+    out["items"].update(console_stop=[], power_cut=[])
+    out.update({"pass": False, "missing": ["console_stop", "power_cut"]})
+    w = unchecked(site, day(tmp_path, out))
+    assert w["stop_check_why"] == "incomplete"
+    assert [k for k in st.KINDS if w["stop_check"][k]] == ["command_loss"]
+    # another board's: its figures are not shown as this one's
+    assert not any(unchecked(site, day(tmp_path, out, board_serial="F" * 24))["stop_check"].values())
+
+
+@pytest.mark.parametrize("why", ["too_far", "not_stopped", "moved_again", "still_armed"])
+@pytest.mark.parametrize("change", [{}, {"schema": "attended_stop_check/5"}, {"board_serial": "F" * 24}])
+def test_a_stop_made_and_failed_refuses(site, tmp_path, why, change):
+    f = undone(site)
+    out = judge(*whole_day(), power_cut_stopped=True)
+    out["items"]["command_loss"][0].update({"pass": False, "why": why})
+    out["items"]["console_stop"] = []  # with another not made too
+    refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION,
+                                   day(tmp_path, out, **{"pass": False, "missing": ["console_stop"]}, **change), now=NOW)
+    assert refused == ["precondition:C2:s5_safety:stop_check:failed"]
+
+
+def test_an_event_without_its_verdict_is_no_failed_stop(site, tmp_path):
+    assert unchecked(site, day(tmp_path, items={"console_stop": [{}], "command_loss": [], "power_cut": []}))["stop_check_why"]
+
+
+def test_a_failed_stop_outlives_a_check_that_could_not_be_made(asc, tmp_path):
+    out = tmp_path / "c.json"
+    failed = judge(*whole_day(), power_cut_stopped=True)
+    failed["items"]["console_stop"][0].update({"pass": False, "why": "too_far"})
+    for before, why in ((failed, "failed"), (judge(*whole_day(), power_cut_stopped=True), "unreadable")):
+        out.write_text(json.dumps(before))
+        assert asc.main([str(tmp_path / "none.jsonl"), "--out", str(out)]) == 2
+        assert st.refusal(out, {"usb_serial": SERIAL, "usb_product": PRODUCT}, NOW)[0] == why
+
+
+def test_a_power_cut_nobody_spoke_for_is_not_made(site, tmp_path):
+    w = unchecked(site, day(tmp_path, judge(*whole_day(), power_cut_stopped=False)))
+    assert w["stop_check_why"] == "incomplete" and w["stop_check"]["power_cut"] is None
 
 
 @pytest.mark.parametrize("kind", st.KINDS)
 @pytest.mark.parametrize("shift_h", [-13, 2])
 def test_each_stop_is_of_the_last_twelve_hours_by_its_own_time(site, tmp_path, kind, shift_h):
     """Codex attended r1 P1-4: yesterday's stops with today's record after them are yesterday's."""
-    f = undone(site)
     out = judge(*whole_day(), power_cut_stopped=True)
     for e in out["items"][kind]:
         e["wall"] += shift_h * 3600
-    refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path, out), now=NOW)
-    assert refused == ["precondition:C2:s5_safety:stop_check:old"]
+    w = unchecked(site, day(tmp_path, out))
+    assert w["stop_check_why"] == "old" and not any(w["stop_check"].values())
 
 
 def test_yesterdays_power_cut_is_not_made_today_by_todays_start(site, tmp_path):
-    f = undone(site)
     first, _ = whole_day()
     out = judge(first, after_power(first, 20 * 3600.0), power_cut_stopped=True)
     assert out["pass"]
-    refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, day(tmp_path, out),
-                                   now=WALL0 + 20 * 3600.0 + 60)
-    assert refused == ["precondition:C2:s5_safety:stop_check:old"]
+    assert unchecked(site, day(tmp_path, out), now=WALL0 + 20 * 3600.0 + 60)["stop_check_why"] == "old"
 
 
-def test_no_stop_check_refuses(site, tmp_path):
-    f = undone(site)
+def test_no_stop_check_is_warned(site, tmp_path):
     for path in (None, tmp_path / "none.json"):
-        refused, _ = rp.attended_split(f, rp.operating_preconditions(f), DECISION, path, now=NOW)
-        assert refused == ["precondition:C2:s5_safety:stop_check:missing"]
+        assert unchecked(site, path)["stop_check_why"] == "missing"
 
 
 def test_an_unknown_decision_opens_nothing(site, tmp_path):
@@ -600,8 +641,9 @@ def test_the_run_goes_on_warned_with_the_option_and_refuses_without(site, tmp_pa
     refused, prep = _run_prep(f, monkeypatch, attended=DECISION, stop_check=day(tmp_path))
     assert not lines & set(refused)
     assert {w["line"] for w in prep.precondition_warnings if w.get("attended")} == lines
-    refused, _ = _run_prep(f, monkeypatch, attended=DECISION)
-    assert lines & set(refused) == set() and "precondition:C2:s5_safety:stop_check:missing" in refused
+    refused, prep = _run_prep(f, monkeypatch, attended=DECISION)
+    assert not lines & set(refused) and not any("stop_check" in r for r in refused)
+    assert [w["stop_check_why"] for w in prep.precondition_warnings if w["key"] == "s5_safety"] == ["missing"]
 
 
 def test_a_run_that_found_no_steering_table_is_warned_not_refused(site, monkeypatch):
@@ -626,8 +668,8 @@ OPERATING = ["--run", "--client", "real", "--device", "/dev/null", "--scan-socke
 
 @pytest.mark.parametrize("extra, why", [
     (["--attended", "me", "--stop-check", "CHECK"], "attended_decision"),
-    (["--attended", DECISION], "attended_needs_stop_check"), (["--stop-check", "CHECK"], "stop_check_needs_attended"),
-    (["--attended", DECISION, "--stop-check", "none.json"], "input_missing:stop_check"),
+    (["--attended", DECISION], None), (["--stop-check", "CHECK"], "stop_check_needs_attended"),
+    (["--attended", DECISION, "--stop-check", "none.json"], None),
     (["--attended", DECISION, "--stop-check", "CHECK"], None), ([], None)])
 def test_the_arguments_are_judged_before_the_board_opens(tool, tmp_path, extra, why):
     check_ = str(day(tmp_path))
@@ -700,7 +742,7 @@ def test_the_check_tool_picks_the_days_records_from_the_consoles_folder(asc, tmp
     monkeypatch.setattr(asc.time, "time", lambda: NOW + 13 * 3600)
     assert asc.main(argv) == 2 and "지난 12 시간의 기록이" in capsys.readouterr().out
     # an earlier pass does not outlive a check that could not be made (Codex attended r2 P2-7)
-    assert st.refusal(out, {"usb_serial": SERIAL, "usb_product": PRODUCT}, NOW)[0] == "failed"
+    assert st.refusal(out, {"usb_serial": SERIAL, "usb_product": PRODUCT}, NOW)[0] == "unreadable"
     named = [str(tmp_path / n / "teleop.jsonl") for n in list(runs)[1:]]
     assert asc.main(named + argv[1:]) == 2 and "12 시간보다 오래됐" in capsys.readouterr().out
     monkeypatch.setattr(asc.time, "time", lambda: 40.0)

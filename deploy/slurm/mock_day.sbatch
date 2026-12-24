@@ -10,6 +10,9 @@
 # rewritten). The launch scripts of deploy/jetson, the build and the registration run as on the truck; what differs is
 # in the plan's table. Wall-clock: no measurement job beside it.
 #   [MOCK_ARGS=""] [MOCK_PLAY_ENTRY=0.0585] [MOCK_PALLET=3.0,0.05,0] sbatch -o <dir>/%j.log deploy/slurm/mock_day.sbatch DIR
+# MOCK_NO_MARKS=1: the survey's drive without a press of M1-M3 (2026-12-24, the truck's). MOCK_ATTENDED=1: the committed
+# config/real and S10 record as they are, the operating run --attended without a stop check. MOCK_ROOM (world.py) with
+# MOCK_ZONE=x0,x1,y0,y1. MOCK_END=register: the day ends with the registration (mock_ops.sbatch goes on from it).
 # DIR (short: a socket path under it must fit 107 bytes) gets home/ (the truck's ~), steps.tsv (step, exit, seconds),
 # the world's truth and every log. After a failed step only the hub's end and the judge run.
 set -u
@@ -67,13 +70,15 @@ others() {  # the real bundles of this host: their files, sizes and times, befor
   find "${OTHER_BUNDLES:-/home/projects/forklift/artifacts/slam_bundles}" -printf '%p %s %T@\n' 2>/dev/null | sort
 }
 others > "$J/bundles.before"
-step config_day1 run "$HERE/truck_config.py" day1 || exit 1
+DAY1=day1; [ "${MOCK_ATTENDED:-0}" = 0 ] || DAY1=lidar  # the frames' own facts alone
+step config_day1 run "$HERE/truck_config.py" "$DAY1" || exit 1
 export SLAM_BUNDLE_ROOT=$HOME/maps
 mkdir -p "$SLAM_BUNDLE_ROOT" "$HOME/.config"/forklift-{console,teleop,operating,station}
 echo 'lidar_device: /dev/serial/by-id/none' > "$HOME/.config/forklift-station/station.yaml"
 for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.config/forklift-$m/"; done
 sed "s/^site: FILL/site: mock/; s/^date: \"FILL\"/date: \"2026-12-17\"/" \
   config/real/site/line_site_record_explore.template.yaml > "$HOME/site_record.yaml"
+[ -z "${MOCK_ZONE:-}" ] || sed -i "s/^zone: .*/zone: [${MOCK_ZONE//,/, }]/" "$HOME/site_record.yaml"
 export MOCK_PALLET=${MOCK_PALLET:-3.6,0.0,0.0}  # x, y (m), yaw (deg): where the pallet really is and is registered
 IFS=, read -r PX PY PYAW <<< "$MOCK_PALLET"
 export MOCK_KIND=${MOCK_KIND:-}  # bundled: the truck's own pallet by its 45.5 cm face (world.py), registered with its size
@@ -119,10 +124,11 @@ TELEOP_EXTRA='--bench $W/bench.json $1'
 C
 }
 # one transport ends the day's run: past #964 an operating run waits for the next mission unless told so
+ATTENDED=; [ "${MOCK_ATTENDED:-0}" = 0 ] || ATTENDED="--attended lead-2026-12-22-attended"
 ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
-OPERATING_EXTRA="$ONE $LINK"
+OPERATING_EXTRA="$ONE $LINK $ATTENDED"
 OPERATING_PY=$HERE/truck_python.sh
 OPERATING_IMU=none
 OPERATING_RECORD_RECOGNITION=off
@@ -152,7 +158,13 @@ step build env VENV_PY="$MOCK_DAY_PY" PYTHONPATH=$PP nice -n 10 "$MOCK_DAY_PY" t
 BUILD_N=$(grep '^{' "$J/log/build.log" | tail -n 1 | run -c 'import json,sys; print((json.loads(sys.stdin.read() or "{}").get("build") or "b1").rsplit("b", 1)[1])')
 step register run "$HERE/register_mock.py" "$SURVEY" --build "$BUILD_N" --site-layout "$HOME/site_layout.yaml" \
   --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml
-step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+if [ "${MOCK_ATTENDED:-0}" = 0 ]; then step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+else step config_s10 true; fi  # the record as committed
+if [ "${MOCK_END:-}" = register ]; then
+  step hub_off2 run "$HERE/person.py" mode "$PORT" "$W" off
+  echo "=== steps"; cat "$J/steps.tsv"
+  [ -z "$FAILED" ]; exit
+fi
 
 # --- 4-6: back to teleop without the survey, then 운용
 teleop_env ""

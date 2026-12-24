@@ -268,18 +268,19 @@ def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_n
                          "(edit them, build again)")
     chk = report.get("site_check") or {}
     lim = chk.get("limits") or {}
-    if not (isinstance(chk.get("points"), int) and chk["points"] >= SITE_CHECK_POINTS):
+    unmarked = rs.no_marks(chk)  # a survey without marks: registered with the judgement's ``marks_missing``
+    if not unmarked and not (isinstance(chk.get("points"), int) and chk["points"] >= SITE_CHECK_POINTS):
         raise ValueError(f"{name}: the site check has {chk.get('points')!r} marks, not {SITE_CHECK_POINTS}")
     if not all(_finite(v) and v > 0 for v in (lim.get("position_m"), lim.get("yaw_rad"))):
         raise ValueError(f"{name}: the site check's limits are not set (position_m, yaw_rad)")
     obs = (chk.get("position_max_m"), chk.get("yaw_max_rad"))
-    if not all(_finite(v) and v >= 0 for v in obs):
+    if not unmarked and not all(_finite(v) and v >= 0 for v in obs):
         raise ValueError(f"{name}: the site check's observed figures are missing")
     # figures over the limits: the report's site_check_not_ok warning carries them (warn-not-refuse plan 2.4)
     return {"name": name, "site": str(report.get("site") or name), "site_record_sha256": site_record_sha256,
             "survey_report": {"path": report_name, "sha256": report_sha256}, "encoder_model": model,
             "folder": folder, "map_id": manifest["map_id"], "start_pose": [float(v) for v in start],
-            "v2": {"position_max_m": float(obs[0]), "yaw_max_rad": float(obs[1])},
+            "v2": dict(zip(("position_max_m", "yaw_max_rad"), (None, None) if unmarked else map(float, obs), strict=True)),
             "site_check_limits": {"position_m": float(lim["position_m"]), "yaw_rad": float(lim["yaw_rad"])},
             "zone": [float(v) for v in zone], "start_relocalizable": False, "start_reloc_evidence": None,
             "warnings": warnings}
@@ -377,11 +378,12 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
     supplement (beside it, ``survey_sup1.jsonl``, on the same boot), each with its own ``.ok`` listed and naming its
     hash (``survey_record.survey_complete``: written only after a clean close); no other file. Neither is synthetic, a
     refusal or another vehicle calibration's, another site record's or another lidar file's. The main record has
-    ``survey_start``, marks 1-3 and ``survey_end``; the supplement a start and an end and no mark. The records' scans,
+    ``survey_start``, marks 1-3 (or not all, when the report used none) and ``survey_end``; the supplement a start and an end and no mark. The records' scans,
     judged again through one fresh feed, are the report's ``scan_source`` and the feed accepted at least one. The
     report's lidar and chassis hashes and its vehicle calibration are those of the files this registration reads.
     ValueError naming the first problem."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from forklift_core.live import real_site as rs  # noqa: PLC0415
     from forklift_core.live.survey_record import MARKS, footer_clean, pair_problem  # noqa: PLC0415
     from forklift_core.live.survey_scans import scan_summary  # noqa: PLC0415
     from forklift_core.live.synthetic import (  # noqa: PLC0415
@@ -470,7 +472,9 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
             # a window the wrong way round holds no survey (Codex code re-review 4 P2)
             raise ValueError(f"the survey record {name}'s survey_end is not after its survey_start")
         want = list(range(1, MARKS + 1)) if p.path == main else []
-        if p.marks != want:
+        # a main drive without its three marks: only with a report that used none of them (its site check says so and
+        # the row warns ``marks_missing``; lead 2026-12-24)
+        if p.marks != want and not (p.path == main and rs.no_marks(report.get("site_check") or {})):
             raise ValueError(f"the survey record {name} has marks {p.marks}, not {want}")
     if sups:
         # after each record's own checks (one survey_start and one survey_end each), so the pair is judged on the rows
