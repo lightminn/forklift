@@ -651,7 +651,7 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
     late = [r for r in acc if r["kind"] == "DRIVE" and r["seq"] in normal and r["verdict"] == "accepted"
             and r["mono_ns"] > f_ns + 1_000_000]
     assert not late, late[:1]  # the model took no normal DRIVE after F
-    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched") and p["ns"] >= cut_ns
+    latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched", "let_go") and p["ns"] >= cut_ns
              and p["reason"] != "signal"]
     assert latch and ("measurement_stale" in str(latch[0]["reason"])
                       or "authorization_revoked" in str(latch[0]["reason"])), latch[:1]

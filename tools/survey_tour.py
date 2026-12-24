@@ -586,6 +586,11 @@ def simulate_tour(poses, directions, curvatures, *, physics_hz=120, state_hz=10.
     return {"end": end, "sim_s": sim, "progress_m": driver.best, "replans": driver.replans, "events": driver.events}
 
 
+def page_away(s: dict) -> bool:
+    """The truck stands because no page watches its goto goal: the bridge ends that wait or the goal, no ``arm`` does."""
+    return bool(((s.get("goto") or {}).get("goal") or {}).get("waiting"))
+
+
 class TourDriver:
     """The tour's teleop driver (the console probe's tour scenario; plan L2 v2.5): one call per poll with the latest
     state message, returns ``(command, end)`` -- the teleop ``(speed_ratio, curvature_ratio)`` to send now (None: keep
@@ -743,7 +748,7 @@ class TourDriver:
         self.events.append({"wall": now, "event": name, "progress_m": self.best, **fields})
 
     def _rearm_due(self, now: float) -> bool:
-        """Whether ``arm`` may be asked for (again): see the class doc."""
+        """Whether ``arm`` may be asked for (again): see the class doc. Not while the bridge waits for the goto's page."""
         if self._arm_asked is None:
             return True
         if self._arm_acked:
@@ -766,7 +771,7 @@ class TourDriver:
             self._event(now, "disarmed", stop_kind=s.get("stop_kind"), reject=s.get("last_teleop_reject"),
                         latch=s.get("stop_latch"), speed=speed if math.isfinite(speed) else None, applied=s.get("applied"),
                         **({} if self.departed else {"departed": False}))
-        else:
+        elif not page_away(s):
             self.disarmed_idle += dt_wall
         self.stand_since = None
         self.drivable_idle = self.pacing_idle = 0.0
@@ -778,7 +783,7 @@ class TourDriver:
             return (0.0, 0.0), "disarmed"
         ready = (bool(s.get("stopped_confirmed")) and bool(s.get("feedback_ok", True)) and s.get("stop_latch") is None
                  and abs(speed) < 0.03)
-        if ready and self._rearm_due(now):
+        if ready and not page_away(s) and self._rearm_due(now):
             self.rearm_request = True
         return (0.0, 0.0), None
 

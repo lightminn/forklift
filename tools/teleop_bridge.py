@@ -382,6 +382,7 @@ class Bridge:
         self.survey_zone = None  # the site record's zone the explorer must keep to (the record the survey copied)
         # the hand-driven survey's rule holds until the explorer has the lease and after it (``_explore_step``)
         self.survey_by_hand = bool(survey_advisory) and not degrade
+        self._explorer_had = False  # the explorer held the lease in the cycle before
         self.explore_unseen_shown = False  # the explorer drives past what the LiDAR has not seen (lead 2026-12-22)
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
@@ -432,7 +433,7 @@ class Bridge:
             a_.goto_request = lambda kind, msg, now, cid: goto.request(kind, msg, now, cid, a_)
             a_.goto_handoff_ok = lambda cid: goto.handoff_ok(cid, a_)
             a_.goto_taker_ok = lambda cid: goto.taker_ok(cid, a_)
-            a_.goto_watch = goto.watch
+            a_.goto_watch = lambda cid, msg, now: goto.watch(cid, msg, now, a_.conns.get(cid))
             # read when asked: the core is made below (Codex BC r1 P1-5: no handover before both MTs are measured)
             goto.wheels_ok = lambda: not self.core.degrade or self.core.mt.measured()
             if scan_permit is not None and hasattr(scan_permit, "fb_lease_ok"):
@@ -656,12 +657,13 @@ class Bridge:
         self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
 
     def _goto_step(self, now_ns: int) -> None:
-        """Plan D5/D6, before the core's cycle: the pressing page's watch (a STOP when it is lost) and the permit's
-        policy -- strict while the goto client holds the lease, the session's own otherwise."""
+        """Plan D5/D6, before the core's cycle: the pressing page's watch (the truck stands while it is lost) and the
+        permit's policy -- strict while the goto client holds the lease, the session's own otherwise."""
         now = now_ns / 1e9
         why = self.goto.step(now, self.arbiter)
         if why is not None:
             self.arbiter.stop(now, why)
+        self.core.hold_for = self.goto.waits() if self.arbiter.lease_handoff == "goto" else None
         strict = self.goto.strict(self.arbiter)
         if strict != self.goto_strict:
             self.goto_strict = strict
@@ -696,7 +698,16 @@ class Bridge:
         """Before the core's cycle: whose rule the floor permit goes by in a ``--survey-explore`` session. A person
         drives the marks: the hand-driven survey's rule. The explorer holds the lease: the permit is obeyed, and only
         what the LiDAR saw is in it (``ScanPermit.set_explorer``). With ``--obstacle-stop`` neither."""
-        on = self.survey_by_hand and self.arbiter.lease is not None and self.arbiter.lease_handoff == "explore"
+        a = self.arbiter
+        on = self.survey_by_hand and a.lease is not None and a.lease_handoff == "explore"
+        had, self._explorer_had = self._explorer_had, a.lease is not None and a.lease_handoff == "explore"
+        if had and a.lease is None and a.reserved is not None and a.mode == "PAUSED" and a.handoff is None:
+            # its lease ran out or its connection went, nobody stopped it or took the truck: offered to it again, so that
+            # a second's silence is not the survey's end (``live_console_probe.take_control``). Anyone's plain request
+            # still takes the truck once the reserve is over, a STOP ends the offer
+            a.handoff = "explore"
+            if self.record is not None:
+                self.record.put_row({"t": "explore_offered_again", "host_ns": now_ns})
         if on == self.explore_unseen_shown:
             return
         self.explore_unseen_shown = on
@@ -1331,6 +1342,9 @@ class Bridge:
 
     def _pause_told(self, now_ns: int) -> tuple[str, str] | None:
         core = self.core
+        if core.hold_for is not None:
+            goal = self.goto.goal
+            return core.hold_for, "press" if goal is not None and goal.press else "auto"
         if core.paused is not None:
             return core.paused["why"], "hand" if self.arbiter.lease_handoff is None else "auto"
         r = core.resumed
