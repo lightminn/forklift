@@ -10,12 +10,16 @@ collector's pauses into the cycles of a harness that ran the loop bare): the pag
 lease is the goto client's.
 
     python goto_page.py PORT REPORT X Y [YAW|none]
+
+GOTO_PAGE_ROLL_M: before the goal is set, this many metres back and forth under the page's own lease, as the pallet
+round's program aligns and inserts.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -105,6 +109,28 @@ async def nudge(p) -> dict:
     return got
 
 
+async def roll(p, way_m: float, leg_m: float = 0.7) -> dict:
+    """``way_m`` in all, ``leg_m`` ahead and back in turn with the steering over, then standing 6 s and PAUSED."""
+    got = {"teleop": await p.request("mode_request", to="TELEOP")}
+    got["arm"] = await p.request("arm")
+    p.arm_gen = (got["arm"] or {}).get("arm_gen", 0)
+    w0 = wheel_of(p.state or {})
+    d, end = 1, time.monotonic() + 40.0 * way_m
+    while time.monotonic() < end and wheel_of(p.state)[4] - w0[4] < way_m:
+        leg0 = wheel_of(p.state)[4]
+        while time.monotonic() < end and wheel_of(p.state)[4] - leg0 < leg_m:
+            await p.teleop(0.4 * d, 0.3 * d, True)
+            await asyncio.sleep(0.05)
+        await rest(p)
+        d = -d
+    got["way_m"] = wheel_of(p.state)[4] - w0[4]
+    for _ in range(120):
+        await p.teleop(0.0, 0.0, True)
+        await asyncio.sleep(0.05)
+    got["paused"] = await p.request("mode_request", to="PAUSED")
+    return got
+
+
 async def main(port: int, out: Path, goal: list, yaw) -> int:
     rep: dict = {"goal": goal, "yaw": yaw}
     p = Probe(port, rep)
@@ -126,6 +152,11 @@ async def main(port: int, out: Path, goal: list, yaw) -> int:
             rep["nudge"] = await nudge(p)
         rep["ready"] = await p.until(lambda s: (s.get("goto") or {}).get("ready"), 240, label="ready")
         rep["ready_view"] = (p.state or {}).get("goto")
+        if os.environ.get("GOTO_PAGE_ROLL_M"):
+            await p.until(lambda s: ((s.get("goto") or {}).get("localize") or {}).get("status") == "accepted", 240,
+                          label="placed")
+            await asyncio.sleep(8.0)  # the matching on the way is built
+            rep["roll"] = await roll(p, float(os.environ["GOTO_PAGE_ROLL_M"]))
         tasks.append(asyncio.create_task(teleop_stream(p, rep)))
         rep["set"] = await p.request("goto_set", goal=goal, yaw=yaw, goal_id=gid)
         rep["snapped"] = await p.until(

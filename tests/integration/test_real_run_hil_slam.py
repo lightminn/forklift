@@ -28,7 +28,7 @@ from fake_slam_bridge import FakeBridge  # noqa: E402
 import rt_evidence  # noqa: E402
 from test_real_run_hil import Console, Runner, complete, end_of, events, explained, mcu_model  # noqa: E402,F401
 
-SILENT_AT_MS, SILENT_MS = 9000, 400  # a same-boot STATE gap past the odometry's 0.2 s: a relocalization generation
+CUT = "M:9000:400"  # the steering angle is unreadable for 0.4 s: the odometry breaks, a relocalization generation
 
 
 # bundle 5a: the synthetic HIL's hello carries the layer file's LiDAR mount in base_link (the dls08_measured rear axle
@@ -232,7 +232,8 @@ def _written_moving(rows):
 
 
 def _approach(c, seconds):
-    """A mission with no bypass on the far pallet, driven for ``seconds``: the approach's straight run is judged."""
+    """A mission with no bypass on the far pallet, driven for ``seconds`` once its plan is there (8 to 25 s, by the host's
+    load): the approach's straight run is judged."""
     r = c.ask("pallet_register", pallet_id="P-S10", pose=FAR_PALLET)
     assert r["t"] == "ack", r
     time.sleep(0.8)
@@ -241,6 +242,7 @@ def _approach(c, seconds):
     r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
               targets_revision=r.get("targets_revision", c.status["targets_revision"]))
     assert r["t"] == "ack", r
+    c.wait(lambda s: s["permit"]["state"] == "DRIVING", 60)
     time.sleep(seconds)
 
 
@@ -271,7 +273,7 @@ def test_an_undeclared_approach_on_the_real_source_drives_past_the_declared_cap(
         c = Console(run.port)
         try:
             _lease(c)
-            _approach(c, 12.0)
+            _approach(c, 6.0)
         finally:
             code = _finish(run, c, bridge)
         rows = run.rows()
@@ -282,7 +284,7 @@ def test_an_undeclared_approach_on_the_real_source_drives_past_the_declared_cap(
 
 
 def test_declarations_on_the_real_source_through_a_lease_loss_and_a_stop(mcu_model, tmp_path):
-    """A generation opened by a 400 ms STATE silence. The bridge holds the scan in flight's reply across the first
+    """A generation opened by an unreadable steering angle. The bridge holds the scan in flight's reply across the first
     declaration's acceptance (released once the console shows the seed's mark): the stopped instance's reply comes
     after the seed -- dropped, never evidence.
     Declaration 1: its seed held 1.5 s, the lease released while the bridge reports seeding -- the attempt ends, the
@@ -291,15 +293,14 @@ def test_declarations_on_the_real_source_through_a_lease_loss_and_a_stop(mcu_mod
     seed's ready then completes nothing. Declaration 3 completes on its own seed; the approach after it, with no
     bypass, writes every moving DRIVE within 0.06 m/s (above it without the declaration: the test before)."""
     bridge = _bridge(tmp_path, seed_delay_s=1.5, hold_end=(2, 3))
-    run = _runner(mcu_model, tmp_path, bridge, 200, model_args=("--state-silent-at-ms", str(SILENT_AT_MS),
-                                                               "--state-silent-ms", str(SILENT_MS)),
+    run = _runner(mcu_model, tmp_path, bridge, 200, model_args=("--kth-invalid-at-ms", CUT),
                   config=_far_config(tmp_path))
     with explained(run):
         c = Console(run.port)
         try:
             _lease(c)
-            # the session's start generation confirmed first (7c-2c); the generation under test is the one the STATE
-            # silence opens after it (Codex 7c-2c round 1 P2)
+            # the session's start generation confirmed first (7c-2c); the generation under test is the one the cut
+            # opens after it (Codex 7c-2c round 1 P2)
             start_gen = c.status["relocalize_generation"]
             assert start_gen is not None
             _confirm_start(c)
@@ -351,7 +352,7 @@ def test_declarations_on_the_real_source_through_a_lease_loss_and_a_stop(mcu_mod
             assert s["relocalize"]["state"] == "declared", s["relocalize"]
             assert s["relocalize_generation"] is None and "relocalize" in s["bypassed"] and s["manual_only"] is None
             assert "d5_pocket" not in s["bypassed"] and "slam" not in s["bypassed"]
-            _approach(c, 12.0)
+            _approach(c, 6.0)
         finally:
             code = _finish(run, c, bridge)
         rows = run.rows()

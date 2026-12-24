@@ -4,8 +4,15 @@ STATEs, the map and its zone -- through the scan permit with the survey fallback
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+import numpy as np
 import pytest
 from hwday import goto_start_replay as gs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "survey"))
+import drive_map_fixture as fx  # noqa: E402
 
 STANDS = gs.REPO / "tests" / "fixtures" / "goto_start" / "survey_2026_12_21_stands.npz"
 
@@ -49,3 +56,35 @@ def test_the_summary_counts_stands_and_moving_moments():
     out = gs.summary(rows)
     assert out["stands"] == 2 and out["moving_asked"] == 1 and out["stands_with_a_start"] == 1
     assert out["stand_starts"]["straight+1"] == [1.0, 0.5] and out["moving_starts"]["left-1"] == 0.0
+
+
+GRID = {"data": np.zeros((160, 240), np.int8), "origin": np.array([-3.0, -4.0, 0.0]), "resolution_m": np.float32(0.05)}
+
+
+@pytest.mark.parametrize("flat", [True, False])
+def test_the_replay_judges_on_the_area_a_goto_drives_on(tmp_path, capsys, flat):
+    """Codex area r1 P2: the whole map with what the build erased, not the site record's zone -- the map and the nodes
+    beside the record (a practice map's raw folder) or where the build left them; kept with the stands."""
+    folder = fx.make_build(tmp_path, bundle=False, erased=[[(120, 0)]], removed=[(10, 20)])
+    at, nodes = (folder, folder) if flat else (folder / "b1/final/readback", folder / "b1/final/readback/dump")
+    nodes.mkdir(parents=True, exist_ok=True)
+    np.savez(at / "map.npz", **GRID)
+    (nodes / "nodes.csv").write_text("stamp_s,x,y,yaw\n1.0,0.0,0.0,0.0\n")
+    (folder / "survey.jsonl").write_text("")
+    _ev, dmap, got = gs.load_survey(folder)
+    assert dmap.zone == pytest.approx((-3.0, 9.0, -4.0, 4.0)) and got == [(1.0, 0.0, 0.0, 0.0)]
+    assert dmap.erased[80, 180] and dmap.erased[10, 20] and capsys.readouterr().err == ""
+    row = {"t_s": 1.0, "driven_m": 0.0, "standing": True, "pose": [0.0, 0.0, 0.0]}
+    ev = [(900_000_000, b"scan"), (950_000_000, dict.fromkeys(gs.STATE_FIELDS, 0))]
+    assert gs.save_stands(tmp_path / "s.npz", ev, dmap, [row, row], 1.0) == 1
+    back = next(gs.load_stands(tmp_path / "s.npz"))[1]
+    assert back.zone == dmap.zone and (back.erased == dmap.erased).all()
+
+
+def test_a_survey_without_its_mask_is_replayed_on_the_zone_and_says_so(tmp_path, capsys):
+    folder = fx.make_build(tmp_path, bundle=False, erased=None)
+    np.savez(folder / "map.npz", **GRID)
+    (folder / "nodes.csv").write_text("stamp_s,x,y,yaw\n1.0,0.0,0.0,0.0\n")
+    (folder / "survey.jsonl").write_text("")
+    dmap = gs.load_survey(folder)[1]
+    assert dmap.zone == tuple(fx.ZONE) and dmap.erased is None and "zone" in capsys.readouterr().err

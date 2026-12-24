@@ -46,6 +46,14 @@ static bool pi_valid(const pi_config *p)
            isfinite(p->deadband) && p->deadband >= 0.0f;
 }
 
+/* The most a DRIVE's wheel target may be: a DEGRADE arming's wheels run open loop, by a person's hand up to the full duty
+   (user 2026-12-23), the closed loop's limit is the vehicle's. */
+static float wheel_limit(const drive *d)
+{
+    const drive_config *c = d->cfg;
+    return d->degrade && c->open_loop_wheel_rad_s > 0.0f ? c->open_loop_wheel_rad_s : c->max_wheel_rad_s;
+}
+
 bool drive_config_valid(const drive_config *c)
 {
     const uint32_t max_us = 0x7FFFFFFFu;
@@ -120,7 +128,8 @@ bool drive_config_valid(const drive_config *c)
     if (!pi_valid(&c->wheel_pi) || !pi_valid(&c->steer_pi) || !pi_valid(&c->lift_pi) ||
         !abs_axis_config_valid(&c->steer) || !abs_axis_config_valid(&c->lift) ||
         !finite_pos(c->steer_rate_max) || !finite_pos(c->lift_rate_max) ||
-        !finite_pos(c->max_wheel_rad_s) || !drv8244_config3_valid(c->drv_config3) ||
+        !finite_pos(c->max_wheel_rad_s) || !isfinite(c->open_loop_wheel_rad_s) ||
+        !(c->open_loop_wheel_rad_s >= 0.0f) || !drv8244_config3_valid(c->drv_config3) ||
         !(c->steer_command_margin >= 0.0f) || !isfinite(c->steer_command_margin) ||
         !(c->steer.min_joint + c->steer_command_margin < c->steer.max_joint - c->steer_command_margin) ||
         !finite_pos(c->ipropi_ohm) || !finite_pos(c->ipropi_gain) || !finite_pos(c->adc_vref_v) ||
@@ -164,7 +173,7 @@ bool drive_config_valid(const drive_config *c)
         }
     }
     /* v2: slew and encoder fault detection. */
-    if (!finite_pos(c->wheel_duty_slew_per_s) || c->enc_gap_max_us < 2u * c->period_us ||
+    if (!finite_pos(c->wheel_duty_slew_per_s) || !finite_pos(c->wheel_duty_fall_per_s) || c->enc_gap_max_us < 2u * c->period_us ||
         c->enc_gap_max_us > max_us || !finite_pos(c->enc_phys_max_rad_s) ||
         !finite_pos(c->enc_jump_rad_s) || !finite_pos(c->enc_stuck_duty) ||
         c->enc_stuck_duty > 1.0f || c->enc_stuck_ms == 0 || c->enc_stuck_ms > max_ms ||
@@ -886,6 +895,11 @@ static bool lift_lower_allowed(const drive *d, const drive_config *c)
 static void lift_press_tick(drive *d)
 {
     int8_t want = d->mode == DRIVE_MODE_ARMED ? d->lower_req : 0;
+    for (int i = 0; i < 2; i++) {
+        if (want != d->lower_on && d->wheel_duty[i] != 0.0f && (d->degrade || d->wheel_ol[i])) {
+            want = 0; /* the lift never runs beside a wheel: the press starts, its time too, once their ramp is down */
+        }
+    }
     if (want != d->lower_on) { /* released, or a new press (the other way is one too) */
         d->lower_on = want;
         d->lower_since_us = d->time_us;
@@ -2296,7 +2310,7 @@ static void handle_drive(drive *d, const link_msg *m)
         d->lower_duty = press != 0 ? clip(c->lift_m, 0.0f, cfg->lift_lower.duty_max, &limited) : 0.0f;
     }
 #endif
-    float w = cfg->max_wheel_rad_s;
+    float w = wheel_limit(d);
     d->wheel_target[0] = clip(c->left_wheel_rad_s, -w, w, &limited);
     d->wheel_target[1] = clip(c->right_wheel_rad_s, -w, w, &limited);
     if (!d->steer_cut) { /* a cut axis's command is checked above and ignored (plan 1.3) */
@@ -2839,6 +2853,21 @@ static void slew_range(float prev, float step, float out_max, float *lo, float *
     }
 }
 
+/* An open-loop wheel's (user 2026-12-24): the magnitude falls by at most fall per cycle too, and a sign change passes
+   through 0 at that rate. The board's own stop for want of commands (STOPPING) goes the same way; a DISARM, a driver
+   fault, an overcurrent and the e-stop cut the outputs as ever. */
+static void ramp_range(float prev, float step, float fall, float out_max, float *lo, float *hi)
+{
+    slew_range(prev, step, out_max, lo, hi);
+    if (prev > 0.0f) {
+        *lo = fmaxf(prev - fall, 0.0f); /* one cycle at 0 before the other way */
+        *hi = fmaxf(*hi, *lo);          /* over a cap that came down: to it at the same rate */
+    } else if (prev < 0.0f) {
+        *hi = fminf(prev + fall, 0.0f);
+        *lo = fminf(*lo, *hi);
+    }
+}
+
 static float clamp_to(float x, float lo, float hi)
 {
     return x > hi ? hi : (x < lo ? lo : x);
@@ -3035,11 +3064,11 @@ void drive_finish(drive *d, drive_outputs *out)
         for (int i = 0; i < 2; i++) {
             float lo, hi;
             if (d->degrade || d->wheel_ol[i]) {
-                /* plan 1.3: open loop -- the PI's feed-forward alone, capped at kff x max_wheel_rad_s, through the
-                   same slew; the MT count is not used. A plain arming's wheel the same once its MT was judged bad
+                /* plan 1.3: open loop -- the PI's feed-forward alone, capped at kff x wheel_limit (never over the full duty),
+                   its duty growing by the same slew and falling by its own; the MT count is not used. A plain arming's wheel the same once its MT was judged bad
                    (plan 2026-12-11-fw-minimal-stops rows 14-15); the other wheel stays closed loop */
-                float cap = fabsf(c->wheel_pi.kff) * c->max_wheel_rad_s;
-                slew_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, cap, &lo, &hi);
+                float cap = fminf(fabsf(c->wheel_pi.kff) * wheel_limit(d), 1.0f);
+                ramp_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, c->wheel_duty_fall_per_s * dt, cap, &lo, &hi);
                 duty[i] = clamp_to(c->wheel_pi.kff * d->wheel_target[i], lo, hi);
             } else {
                 slew_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, c->wheel_pi.out_max, &lo,

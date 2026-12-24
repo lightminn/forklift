@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -61,10 +62,11 @@ def _room():
     return walls + BLOCKS
 
 
-def _attempt(run, base: Path, *, started_by_bridge: bool = False) -> dict:  # noqa: F811
+def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float = 30.0,
+             trouble=None) -> dict:  # noqa: F811
     """One run of the scenario in ``base``: the bridge, its server and media in this process, the explorer and the
     page in their own (``started_by_bridge``: the explorer as ``--start-explorer`` starts it, tools/explorer_child.py,
-    the bridge's cycle hearing its steps); returns what the judgement reads (the reports, the bridge's records, the MCU's stop, the
+    the bridge's cycle hearing its steps; ``trouble(now_ns, bridge, explorer)`` before each cycle); returns what the judgement reads (the reports, the bridge's records, the MCU's stop, the
     cycle timing)."""
     import teleop_media
 
@@ -115,12 +117,14 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False) -> dict:  # no
     # past a DRIVE's life (73 ms gap, COMMAND_TIMEOUT, 2026-12-12)
     probe_cmd = [sys.executable, str(REPO / "tools" / "live_console_probe.py"), "--port", str(port), "--report",
                  str(report_path), "--scenario", "explore", "--explore-handoff", "--explore-inset-per-m", "0.05",
-                 "--explore-inset-max-m", "0.6", "--explore-path-m", "30", "--explore-handoff-wait-s", "180",
+                 "--explore-inset-max-m", "0.6", "--explore-path-m", f"{path_m:g}", "--explore-handoff-wait-s", "180",
                  "--explore-time-s", "600"]
     cycle = r.b.cycle
 
     def recorded(now_ns):
         # each cycle's record and its own length kept, and the MCU model's fault flags if it goes STOPPING
+        if trouble is not None:
+            trouble(now_ns, r.b, explorer)
         t0 = time.monotonic_ns()
         before = r.b.arbiter.lease is not None and r.b.arbiter.lease_handoff == "explore"
         rec = cycle(now_ns)
@@ -146,7 +150,8 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False) -> dict:  # no
         r.b.cycle = recorded
         cli_loop(r.b, stop.is_set)  # the CLI's loop with its collector setting, as main runs it
 
-    cycler, explorer, page, out, page_out = threading.Thread(target=loop, daemon=True), None, None, b"", b""
+    explorer = None
+    cycler, page, out, page_out = threading.Thread(target=loop, daemon=True), None, b"", b""
     child = None
     try:
         threading.Thread(target=truth.run, daemon=True).start()
@@ -198,6 +203,7 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False) -> dict:  # no
     return {"r": r, "explorer": None if child is None else child.view(), "permit": permit, "rules": rules,
             "report": json.loads(report_path.read_text()),
             "page": json.loads(page_path.read_text()), "mcu_stops": mcu_stops, "truth": truth.now(),
+            "truth_path": truth.track(),
             "touched": _touched(truth.track(), _room() + bscan_t.WALLS), "record": survey.folder / "survey.jsonl",
             "timing": {"cycles": len(timing), "over_40ms": sum(1 for g, _ in gaps if g > 40.0),
                        "worst_gap_and_cycle_ms": [(round(g, 1), round(d, 1)) for g, d in worst],
@@ -210,7 +216,7 @@ def _stalled(a: dict) -> bool:
     stop it too -- that is the loop's own contract, tested elsewhere (real_teleop's loop_slow tests)."""
     s = a["mcu_stops"]
     late = bool(s) and s[0]["faults"] == ["COMMAND_TIMEOUT"] and (s[0]["gap_ms"] or 0.0) >= 40.0
-    return late or any(rec.get("stop") == "loop_slow" for rec in a["r"].recs)
+    return late or any("loop_slow" in (rec.get("stop"), rec.get("pause")) for rec in a["r"].recs)
 
 
 @pytest.mark.parametrize("started_by_bridge", [False, True], ids=["terminal", "bridge"])
@@ -264,7 +270,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     assert rep["paused"]["t"] == "ack" and rep["lease_release"]["t"] == "ack"
     if started_by_bridge:  # the hub's 자동 탐사: what the survey card is told
         assert a["explorer"] == {"state": "ended", "end": rep["end"], "code": 0, "handed_back": True,
-                                 "holds_start": False, "late": False}
+                                 "holds_start": False, "late": False, "waits": None}
     x, y, _ = a["truth"]  # the start T is the plant's origin
     assert math.hypot(x, y) <= 0.4, (a["truth"], permit.pose)
     assert a["touched"] is None, a["touched"]
@@ -279,3 +285,69 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     assert r.nonzero()  # the wheels were driven (DRIVEs to the model)
     # the permit asked on what the LiDAR saw alone while the explorer drove, and only then (lead 2026-12-22)
     assert a["rules"] == {(True, True, True, False, False), (False, False, False, True, True)}
+
+
+def test_the_explorer_silent_and_the_board_unheard_on_the_way_and_the_survey_goes_on_home(run, tmp_path):  # noqa: F811
+    """User 2026-12-24, keep-going audit item 6: each of these ended the whole survey where the truck stood. The
+    explorer's process stands still past its lease (1.5 s, then 12 s: past the 10 s its lease is kept for it), and the
+    board is unheard, which breaks the odometry (0.5 s, then 14 s). Nobody presses anything."""
+    troubles = [("silent", 0.4, 1.5), ("unheard", 0.4, 0.5), ("silent", 0.4, 12.0), ("unheard", 0.4, 14.0)]
+    told, was = [], {"way": 0.0}
+
+    def trouble(now_ns, bridge, explorer):
+        core, now = bridge.core, now_ns / 1e9
+        h = core.host
+        if told and "end" not in told[-1]:
+            if now - told[-1]["from"] >= told[-1]["s"]:
+                told[-1]["end"] = now
+                if told[-1]["what"] == "silent":
+                    explorer.send_signal(signal.SIGCONT)
+                else:
+                    h.next_frame, h.on_bytes = was["next"], was["read"]
+            return
+        a = bridge.arbiter
+        if len(told) == len(troubles) or a.lease is None or a.lease_handoff != "explore" or not a.armed:
+            return
+        if core.reading is None or not core.reading.speed.valid:
+            return
+        was["way"] += abs(core.reading.speed.signed_mps) * 0.02
+        what, way, s = troubles[len(told)]
+        if was["way"] < way or abs(core.reading.speed.signed_mps) < 0.05:
+            return
+        was["way"] = 0.0
+        told.append({"what": what, "s": s, "from": now})
+        if what == "silent":
+            explorer.send_signal(signal.SIGSTOP)
+        else:
+            was.update(next=h.next_frame, read=h.on_bytes)
+            h.next_frame, h.on_bytes = (lambda _now: None), (lambda _data, _now: [])
+
+    a = _attempt(run, tmp_path / "attempt", path_m=12.0, trouble=trouble)
+    rep, recs, path = a["report"]["explore"], a["r"].recs, a["truth_path"]
+    line = {"told": told, "end": rep["end"], "leases": rep.get("leases"), "truth": a["truth"],
+            "legs": [(g["kind"], g["end"], g.get("outcome")) for g in rep["legs"]],
+            "warnings": Counter(w["warning"] for w in rep["warnings"]), "position": rep.get("position"),
+            "stops": [x["stop"] for x in recs if x.get("stop")]}
+    print(json.dumps(line, default=str))
+    for i, x in enumerate(recs):  # what led to a stop
+        if x.get("stop"):
+            keep = ("mode", "armed", "arm_gen", "stop", "pause", "policy", "speed_invalid", "mcu_stopping", "disarm", "dt_ms",
+                    "phase", "st", "drive", "sent", "resumed")
+            for y in recs[max(0, i - 25):i + 2]:
+                print("BEFORE", json.dumps({k: y.get(k) for k in keep if y.get(k) is not None}, default=str)[:400])
+            break
+    assert len(told) == len(troubles) and all("end" in x for x in told) and not line["stops"], line
+    for x in told:  # each: the truck stood soon after it began and until it was over, then drove, nobody pressing
+        after = [(t, q[:2]) for t, q in path if t >= x["from"]]
+        still = next((t, q) for i, (t, q) in enumerate(after)
+                     if all(math.dist(q, b) <= 0.002 for s, b in after[i:] if s <= t + 0.3))
+        x["stood_after_s"] = round(still[0] - x["from"], 2)
+        assert x["stood_after_s"] <= 2.5, (x, line)  # the lease's or the board's own time-out, and the braking
+        until = max(x["end"], still[0] + 0.3)
+        assert all(math.dist(still[1], q) <= 0.01 for t, q in after if still[0] <= t <= until), (x, line)
+        went = next((t for t, q in after if t > until and math.dist(still[1], q) > 0.05), None)
+        assert went is not None and went - x["end"] < 90.0, (x, line)
+        x["drove_after_s"] = round(went - x["end"], 2)
+    print(json.dumps(told))
+    assert rep["end"] in ("complete", "partial") and rep["legs"][-1]["end"] == "arrived" and rep["leases"] >= 3, line
+    assert math.hypot(*a["truth"][:2]) <= 0.4 and a["touched"] is None, line

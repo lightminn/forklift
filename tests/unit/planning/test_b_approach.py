@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from forklift_core.planning import b_approach as ba
-from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
+from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario
 
 C_STOP = 0.8
@@ -297,9 +297,9 @@ def test_a_relook_straight_into_the_hull_is_refused_never_searched_round():
     assert not got.plan.success and got.plan.status == "approach:straight_collision"
 
 
-def test_what_a_relook_straight_leaves_behind_is_judged_by_the_trucks_own_outline():
-    """UBAI 2026-12-23: something 0.12 m behind the tail kept the truck from going forward, away from it. Beside it and
-    where it goes the clearance is as ever, and nothing may lie in the truck's own outline."""
+def test_what_a_relook_straight_leaves_behind_does_not_keep_it_from_going():
+    """UBAI 2026-12-23: something 0.12 m behind the tail kept the truck from going forward, away from it -- its marks,
+    grown, reached into the tail. Beside it and where it goes the clearance is as ever."""
     from dataclasses import replace
     from types import SimpleNamespace
 
@@ -314,7 +314,7 @@ def test_what_a_relook_straight_leaves_behind_is_judged_by_the_trucks_own_outlin
                                 lens_to_fork_tip_m=LENS_TO_TIP, relook_m=d).plan.success
 
     behind = -fp.rear_m - 0.05  # the near face of a 0.10 m thing at the tail
-    assert way(0.10, behind - 0.02) and not way(0.10, behind + 0.01)
+    assert way(0.10, behind - 0.02) and way(0.10, behind + 0.05)  # the second: a mark 5 cm into the tail
     assert not way(-0.10, behind - 0.12)
     ahead = fp.front_m + 0.05
     assert way(-0.10, ahead + 0.02) and not way(0.10, ahead + 0.12)
@@ -495,3 +495,41 @@ def test_the_shape_of_a_way_is_asked_at_every_pose_of_it():
     fp, hull = Footprint(1.29, 0.17, 0.36), ba.Rectangle(2.01, 0.0, 0.4, 3.0, 0.0)
     way = [(x, 0.0, 0.0) for x in np.linspace(0.0, 0.40, 21)]  # the tips end 0.12 m before it
     assert ba.stop_shape_clear(way[:-2], fp, hull, 0.1004, 0.48) and not ba.stop_shape_clear(way, fp, hull, 0.1004, 0.9)
+
+
+def _free_step_by_step(start, to, fp, hull, area, s, kappa, need):
+    """The way of C's move to read as it was judged before: one pose after the other."""
+    x, y, yaw = start
+    d = 0.0
+    for f in np.linspace(0.0, to, 2 + int(math.ceil(abs(to) / 0.005))):
+        pose = (x + f * math.cos(yaw), y + f * math.sin(yaw), yaw)
+        if not ba.stop_shape_clear([pose], fp, hull, s, kappa) or ba.fork_clearance(pose, fp, hull) < need:
+            return d, "hull_too_close"
+        if not ba.stop_shape_inside([pose], fp, area, s, kappa):
+            return d, "outside_area"
+        d = float(f)
+    return d, None
+
+
+def test_the_free_way_straight_is_judged_at_once_and_as_one_pose_after_the_other(monkeypatch):
+    """It is asked inside a control tick: 52 poses one by one took 50 ms there, and one cycle over 60 ms ends the mission
+    (UBAI 2026-12-24)."""
+    fp = Footprint(1.29, 0.17, 0.36)
+    rng, whys = np.random.default_rng(7), []
+    exact, asked = ba.fork_clearance, []
+    for _ in range(300):
+        start = (*rng.uniform(-0.3, 0.3, 2), rng.uniform(-0.6, 0.6))
+        ahead = fp.front_m + rng.uniform(0.02, 0.8)
+        hull = Rectangle(start[0] + ahead * math.cos(start[2]) + 0.2, start[1] + ahead * math.sin(start[2]) + rng.uniform(-0.7, 0.7),
+                         0.4, 0.5, rng.uniform(-0.6, 0.6))
+        area = Rectangle(0.4, 0.0, rng.uniform(2.2, 4.5), rng.uniform(1.0, 3.0), rng.uniform(-0.2, 0.2))
+        to, s, kappa, need = rng.choice((-0.1, 0.12, 0.26, 0.5)), rng.uniform(0.0, 0.2), rng.uniform(0.0, 1.4), rng.uniform(0.0, 0.1)
+        want = _free_step_by_step(start, to, fp, hull, area, s, kappa, need)
+        monkeypatch.setattr(ba, "fork_clearance", lambda *a: asked.append(1) or exact(*a))
+        n = len(asked)
+        got = ba.straight_free(start, to, fp, hull, area, s_m=s, kappa_max_inv_m=kappa, need_m=need)
+        monkeypatch.setattr(ba, "fork_clearance", exact)
+        assert got[0] == pytest.approx(want[0], abs=1e-12) and got[1] == want[1]
+        assert len(asked) - n <= 3, "the exact distance is asked where the bound does not tell, not at every pose"
+        whys.append((got[1], got[0] > 0.0))
+    assert {("hull_too_close", True), ("outside_area", True), (None, True)} <= set(whys), set(whys)

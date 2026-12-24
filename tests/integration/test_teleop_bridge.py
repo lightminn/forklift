@@ -32,6 +32,7 @@ from forklift_core.sensors import bench_lidar  # noqa: E402
 from forklift_core.sensors.lidar_cfg import load_lidar_config  # noqa: E402
 from real_mcu_link import TtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
+import model_board  # noqa: E402
 import rt_evidence  # noqa: E402
 import importlib.util  # noqa: E402
 
@@ -165,7 +166,7 @@ class Run:
         # verifies in ~20 s. A widened rho (0.05 until 2026-11-16) verified early with a range deviation of up to 5 %,
         # and that deviation is the delay bound's drift coefficient: ws1 showed age stales of 51-53 ms made of anchor
         # 20.8 + offset 6.7 + drift 23.8 ms at k 0.046 (job 19326) -- a harness artifact, not the operating bound
-        self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile,
+        self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile, loaded=model_board.config(tb.load_config_once),
                            rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade, survey=survey,
                            # the harness keeps plan 2.6's obstacle stop unless a test asks for the 2026-12-08 advisory
                            obstacle_advisory=obstacle_advisory, goto=goto, survey_advisory=survey_advisory)
@@ -250,7 +251,7 @@ class Run:
         if not ok:
             changes, last = [], None
             for x in recs:
-                key = (x.get("phase"), x.get("stop"), x.get("disarm"), x.get("arm_wait"), x.get("rate"),
+                key = (x.get("phase"), x.get("stop") or x.get("pause"), x.get("disarm"), x.get("arm_wait"), x.get("rate"),
                        tuple(x.get("link_events") or ()), x.get("rate_changed"))
                 if key != last:
                     changes.append(key)
@@ -810,13 +811,15 @@ def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_b
         return rtl.uncapped_teleop_limits(TeleopLimits(), cap)
 
     strict = {"on": True}
-    goto = SimpleNamespace(fix=None, step=lambda now, arb: None, strict=lambda arb: strict["on"], events=[])
+    goto = SimpleNamespace(fix=None, step=lambda now, arb: None, strict=lambda arb: strict["on"], events=[],
+                           outline=lambda: None)
     own, judging = rt_limits(1.016), rt_limits(0.3)
     arb = SimpleNamespace(config=ArbiterConfig(teleop_limits=own), drive=SimpleNamespace(limits=own))
     br = SimpleNamespace(goto=goto, arbiter=arb, goto_strict=False, core=SimpleNamespace(strict=False, limit_mps=1.27,
                                                                                    mt=SimpleNamespace(goto=False)),
                          overspeed_mps=1.27, strict_overspeed_mps=0.5, limits=own, strict_limits=judging,
                          scan_permit=None, record=None, _goto_ev=0, _fb_fix_sent=None)
+    br._use_limits = lambda lim: tb.Bridge._use_limits(br, lim)
     tb.Bridge._goto_step(br, 1_000_000_000)
     assert br.core.strict and br.core.limit_mps == 0.5 and br.core.mt.goto
     # the command cap too: the obstacle checks run at it (Codex BC r2 P1-3; DEGRADE's 1.016 m/s stop arc, HIL)
@@ -827,7 +830,7 @@ def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_b
     assert arb.config.teleop_limits is own and arb.drive.limits is own
 
 
-def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys):
+def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys, monkeypatch):
     """Drive to a spot (plan D7): its map needs the scan permit, a readable drive_map/1 file and no second map."""
     dm = tmp_path / "drive_map.json"
     sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
@@ -835,6 +838,12 @@ def test_the_cli_refuses_a_drive_map_it_cannot_run(tmp_path, capsys):
 
     dm.write_text(json.dumps(fx.bind({"format": "drive_map/1", "bundle": "b", "map_id": fx.MAP, "zone": [-1, 4, -1, 3],
                                       "start_pose": [0.34, 0.0, 0.0]}, tmp_path)))
+    import numpy as np
+    import teleop_site_map
+
+    # the map itself reads (the drive area is worked out as the bridge starts): what refuses is the arguments
+    monkeypatch.setattr(teleop_site_map, "read_bundle",
+                        lambda folder, map_id: (map_id, np.zeros((80, 100), np.int8), (-1.0, -1.0, 0.0), 0.05))
     sock = str(tmp_path / "s.sock")
     assert tb.main(["--device", "pty", "--drive-map", str(dm)]) == 2
     assert "needs the scan permit" in capsys.readouterr().err
@@ -892,7 +901,7 @@ def test_the_camera_picture_turning_off_mid_drive_leaves_the_drive_and_tells_the
         moving = r.nonzero(n)
         assert len(moving) >= 25 and moving[-1] == [m for _t, m in r.dev.sent if isinstance(m, Drive)][-1]
         assert r.b.arbiter.mode == "TELEOP" and r.b.arbiter.armed, r.recs[-1]
-        assert not any(x.get("stop") for x in r.recs[-30:]), r.recs[-1]
+        assert not any(x.get("stop") or x.get("pause") for x in r.recs[-30:]), r.recs[-1]
     finally:
         stop.set()
         cam.stop()
@@ -918,17 +927,23 @@ def test_the_cli_refuses_half_a_scan_setup(tmp_path, capsys):
     assert "not combined" in capsys.readouterr().err
 
 
-def test_a_tx_cut_lets_the_mcu_expiry_run_and_stops_the_arbiter(run):
+def test_a_tx_cut_lets_the_mcu_expiry_run_and_the_truck_goes_on_after_it(run):
     r = run()
     r.to_ready()
     r.cycles(20, teleop={"speed_ratio": 1.0})
     r.dev.tx_enabled = False
-    rec = r.cycles(60, teleop={"speed_ratio": 1.0}, until=lambda x: x.get("stop"))
-    assert str(rec.get("stop", "")).startswith("mcu_"), rec
-    assert r.b.arbiter.mode == "STOPPED"
+    rec = r.cycles(60, teleop={"speed_ratio": 1.0}, until=lambda x: x.get("stop") or x.get("pause"))
+    assert str(rec.get("pause", "")).startswith("mcu_") and not rec.get("stop"), rec
+    assert r.b.arbiter.mode == "TELEOP" and not r.b.arbiter.armed
     r.dev.tx_enabled = True
     r.cycles(40)
     assert r.b.host.state.mode == Mode.DISARMED and r.b.core.phase in ("idle", "held")
+    r.cycles(200, until=lambda _x: r.b.arbiter.preempt_latch is None and r.b.arbiter.stop_confirmed)
+    r.c.request("arm")
+    r.cycles(200, until=lambda x: x["phase"] == "ready")
+    n = len(r.dev.sent)
+    r.cycles(20, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and r.b.host.state.mode == Mode.ARMED, r.recs[-1]
 
 
 def test_a_locked_board_is_never_armed(run):
@@ -1050,7 +1065,7 @@ def test_the_cli_exits_armed_and_leaves_the_mcu_disarmed(mcu_model, tmp_path, mo
         # still in progress would cancel it with a new arm_gen (Codex 2026-12-13 P2)
         for _ in range(3):
             c.request("arm")
-            cycles(300, until=lambda r: r["phase"] == "ready" or bool(r.get("stop")) or a.preempt_latch is not None)
+            cycles(300, until=lambda r: r["phase"] == "ready" or bool(r.get("stop") or r.get("pause")) or a.preempt_latch is not None)
             if bridge.core.phase == "ready" or a.preempt_latch is None:
                 break
             cycles(400, until=lambda r: a.preempt_latch is None)

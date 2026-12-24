@@ -54,6 +54,11 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config  # noqa: E402
 # the room of tests/integration/test_teleop_explore_handoff.py (walls at the zone's edge, two blocks), x0 x1 y0 y1
 ROOM = (-1.5, 7.5, -3.0, 3.0)
 BLOCKS = [(5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9)]
+MAPPED = None  # mock_demo.sbatch: a real room, its map's occupied cells as boxes in the start's frame (a json file, never in the repository)
+if os.environ.get("MOCK_ROOM", "").endswith(".json"):
+    MAPPED = json.loads(Path(os.environ["MOCK_ROOM"]).read_text())
+elif os.environ.get("MOCK_ROOM"):  # "x0,x1,y0,y1;x0,x1,y0,y1;...", the walls and the blocks of a larger one
+    ROOM, *BLOCKS = [tuple(float(v) for v in box.split(",")) for box in os.environ["MOCK_ROOM"].split(";")]
 WALL = 0.2
 # its centre; the layout file registers the same place. At 3.6 m a start 7 cm beside and 3 deg off still needs no
 # reverse (planner table, 2026-12-17); nearer than 3.0 m a few millimetres do
@@ -100,9 +105,34 @@ TRUTH = struct.Struct("<7d")
 
 
 def boxes() -> np.ndarray:
+    if MAPPED is not None:
+        return np.array(MAPPED, dtype=float)
     x0, x1, y0, y1 = ROOM
     return np.array([(x0 - WALL, x1 + WALL, y1, y1 + WALL), (x0 - WALL, x1 + WALL, y0 - WALL, y0),
                      (x1, x1 + WALL, y0, y1), (x0 - WALL, x0, y0, y1), *BLOCKS])
+
+
+class MappedRoom:
+    """The rays through a mapped room's cells: some 2000 boxes one by one take 0.1 s a scan, a walk over its raster a tenth."""
+
+    CELL_M, STEP_M = 0.05, 0.02
+
+    def __init__(self, rects) -> None:
+        self.x0, self.y0 = rects[:, 0].min(), rects[:, 2].min()
+        k = np.rint((rects - [self.x0, self.x0, self.y0, self.y0]) / self.CELL_M).astype(int)
+        self.full = np.zeros((k[:, 1].max() + 1, k[:, 3].max() + 1), bool)
+        for a0, a1, b0, b1 in k:
+            self.full[a0:a1, b0:b1] = True
+        self.full[-1], self.full[:, -1] = False, False  # outside reads the last row or column
+
+    def cast(self, ox, oy, heading, rmax: float) -> np.ndarray:
+        way = np.arange(self.STEP_M, rmax, self.STEP_M)
+        i = np.floor((ox[:, None] + np.cos(heading)[:, None] * way - self.x0) / self.CELL_M).astype(int)
+        j = np.floor((oy[:, None] + np.sin(heading)[:, None] * way - self.y0) / self.CELL_M).astype(int)
+        out = (i < 0) | (j < 0) | (i >= self.full.shape[0]) | (j >= self.full.shape[1])
+        i[out] = j[out] = -1
+        hit = self.full[i, j]
+        return np.where(hit.any(axis=1), way[hit.argmax(axis=1)], np.inf)
 
 
 def fork_gap(rel) -> float | None:
@@ -267,6 +297,7 @@ class Lidar(threading.Thread):
         self.truth, self.rects, self.halt = truth, boxes(), threading.Event()
         self.lidar = load_lidar_config(REPO / "config/real/lidar.yaml")
         self.view = bench_lidar.bench_view()
+        self.room = None if MAPPED is None else MappedRoom(self.rects)
         self.raw, self.sdk = (ra.DatagramSender(str(scan_dir / n)) for n in ("scan.sock", "scan_sdk.sock"))
         facts = op.SDK_FACTS
         self.run_id, self.start_id = op.RUN, secrets.token_hex(8)
@@ -295,8 +326,9 @@ class Lidar(threading.Thread):
         mx, my, _mz, myaw = self.lidar.mount
         c, s = np.cos(poses[:, 2]), np.sin(poses[:, 2])
         ang = -math.pi + idx * (2 * math.pi / BEAMS)
-        r = bench_lidar.cast(poses[:, 0] + mx * c - my * s, poses[:, 1] + mx * s + my * c, poses[:, 2] + myaw + ang,
-                             self.rects, bench_lidar.SEEN_TO_M if self.view == "measured" else 12.0)
+        rays = poses[:, 0] + mx * c - my * s, poses[:, 1] + mx * s + my * c, poses[:, 2] + myaw + ang
+        rmax = bench_lidar.SEEN_TO_M if self.view == "measured" else 12.0
+        r = bench_lidar.cast(*rays, self.rects, rmax) if self.room is None else self.room.cast(*rays, rmax)
         # hidden or missed: NaN, the driver's word for a slot it has no sample of (+inf: a beam with no return)
         r = bench_lidar.seen(ang, r + self.rng.normal(0.0, NOISE_M, BEAMS), self.lidar, self.view, self.rng)
         recv, pair = ra.clock_pair()

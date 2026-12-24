@@ -16,7 +16,7 @@ import time
 
 import numpy as np
 
-from forklift_core.survey.standing_match import StandingMatchConfig, compose
+from forklift_core.survey.standing_match import compose
 
 EVERY_S = 1.0
 SCAN_S = 0.1  # one turn of the LiDAR; its middle beam is half of it after the first
@@ -27,9 +27,14 @@ GAP_S = 0.3  # encoder states further apart than this do not say where the truck
 STEP_M, STEP_RAD = 0.10, math.radians(3.0)  # a correction up to this is driven on with; the survey drives' were <= 0.05
 SAME_M, SAME_RAD = 0.05, math.radians(1.5)  # a larger one is believed when the next match says the same
 GAIN = 0.5  # of a match's correction taken: one scan is off by some cm (1.7 median, 4.8 most)
-_BOUND = StandingMatchConfig()  # what the encoders may drift from a standing look (measured: under half of it)
-# ... and never more than this, inside the next standing look's own limit (0.6 m, 10 deg); measured: 0.33 m, 3.2 deg
-FAR_M, FAR_RAD = _BOUND.bound_max_m - 0.10, _BOUND.bound_max_rad - math.radians(2.0)
+# this far from where the encoders carry the last standing look, the truck stands and asks the whole map: the encoders are
+# out by as much at times (2026-12-22 on the truck: 0.55 m and 9.3 deg after 8.2 m), and matches that pull the same way
+# each time would go on for ever
+FAR_M, FAR_RAD = 0.5, math.radians(8.0)
+SINCE_M = 1.0  # a match's bound is never less than after this path (0.25 m, 4 deg): turning, the encoders' heading was
+# 2.4 deg out in 0.1 m, and right matches were refused
+MISSES = 3  # this many matches refused in a row, and the truck may not be where it is taken to be
+FAR = "far_from_look"
 
 
 def _inv(a):
@@ -127,7 +132,7 @@ class MatchApart:
 
 
 class LiveFix:
-    """When to ask, and what an answer is worth. ``step`` once per command, on a leg only."""
+    """When to ask, and what an answer is worth. ``step`` once per command on a leg, and while the operator drives."""
 
     def __init__(self, matcher) -> None:
         self.matcher, self.trail = matcher, WheelTrail()
@@ -141,11 +146,12 @@ class LiveFix:
         self._next = 0.0
         self._last_stamp = -math.inf
         self._born = None  # the first step or idle turn
+        self.misses = 0  # matches refused in a row
 
     def stood(self, corr, restarts, driven_m) -> None:
         """An accepted standing look: what the matches on the way are held against."""
         self.drop()
-        self._look, self._since = (tuple(corr), restarts, float(driven_m)), float(driven_m)
+        self._look, self._since, self.misses = (tuple(corr), restarts, float(driven_m)), float(driven_m), 0
 
     def drop(self) -> None:
         """The leg is over, or a standing look says where the truck is: no answer still out counts, and no scan of
@@ -174,9 +180,9 @@ class LiveFix:
         self.off = why
         self.matcher.close()
 
-    def step(self, now: float, corr, restarts, scans) -> dict | None:
+    def step(self, now: float, corr, restarts, scans, every_s: float = EVERY_S) -> dict | None:
         """``corr`` the client's map <- encoders, ``scans`` [(stamp_s of the first beam, () -> (ranges, angle_min,
-        angle_increment) or None)], oldest first. None, {"look": why} (stand and look; with "back" the map <- encoders to look from), or {"corr", "driven_m",
+        angle_increment) or None)], oldest first. None, {"look": why} (stand and look; ``FAR``: on the whole map), or {"corr", "driven_m",
         "stamp_s", "rear", "stats"}: the corrected map <- encoders, and the scan it is of with the rear axle then."""
         said = None
         if self.off is None:
@@ -185,32 +191,28 @@ class LiveFix:
                 said = None if got is None else self._answer(now, got, corr, restarts)
                 self._watch(now)
                 if self.off is None and self._out is None and self.matcher.ready and now >= self._next:
-                    self._ask(now, corr, restarts, scans)
+                    self._ask(now, corr, restarts, scans, every_s)
             except (OSError, EOFError):
                 self._end("process_ended")
         if said is None and self._strayed(corr, restarts):
-            self._since = self._look[2]  # the matches since are given up, and their distance with them
-            return {"look": "far_from_look", "back": self._look[0]}
+            return {"look": FAR}
         return said
 
     def _strayed(self, corr, restarts) -> bool:
-        """The place the truck drives by is too far from its last standing look's, carried by the encoders: a heading
-        pulled aside takes it on out as it drives, matches or none, their process alive or not. The encoders drift less
-        than that: it goes back to their place and stands to look from there, so that a look refused leaves the truck
-        where it would be without the matches (Codex r3-r6 P1)."""
+        """The place the truck drives by is far from its last standing look's, carried by the encoders. One of the two
+        is out, and which is not theirs to say: the look that follows asks the whole map. Said until one is accepted,
+        so a truck that is not found drives no further."""
         w = self.trail.last()
         if w is None or self._look is None or self._look[1] != restarts:
             return False
-        return self._from_look(compose(corr, w[:3]), w)[2]
+        far, turn = self._from_look(compose(corr, w[:3]), w)
+        return far > FAR_M or turn > FAR_RAD
 
     def _from_look(self, rear, w) -> tuple:
-        """(m, rad, too far) of ``rear`` from where the encoders at ``w`` carried the last standing look."""
-        d = max(0.0, w[4] - self._look[2])
-        far, turn = apart(rear, compose(self._look[0], w[:3]))
-        return far, turn, (far > min(FAR_M, _BOUND.bound_m + _BOUND.bound_per_m * d)
-                           or turn > min(FAR_RAD, _BOUND.bound_rad + _BOUND.bound_rad_per_m * d))
+        """(m, rad) of ``rear`` from where the encoders at ``w`` carried the last standing look."""
+        return apart(rear, compose(self._look[0], w[:3]))
 
-    def _ask(self, now, corr, restarts, scans) -> None:
+    def _ask(self, now, corr, restarts, scans, every_s=EVERY_S) -> None:
         if self._look is None or self._look[1] != restarts:
             return  # no standing look to hold a match against
         for stamp, read in reversed(list(scans)):
@@ -223,9 +225,9 @@ class LiveFix:
             scan = read()
             if scan is None:
                 continue
-            self._last_stamp, self._next = mid, now + EVERY_S
+            self._last_stamp, self._next = mid, now + every_s
             self._out = (self._gen, now, w, mid)
-            self.matcher.ask(self._gen, compose(corr, w[:3]), (*scan, None), max(0.0, w[4] - self._since))
+            self.matcher.ask(self._gen, compose(corr, w[:3]), (*scan, None), max(SINCE_M, w[4] - self._since))
             return
 
     def _answer(self, now, got, corr, restarts) -> dict | None:
@@ -245,19 +247,14 @@ class LiveFix:
             return None
         if not accepted:
             self._big = None
+            self.misses += 1
             return None
         here = compose(corr, w[:3])
         off, turn = apart(rear, here)
         row.update(shift_m=round(off, 4), turn_deg=round(math.degrees(turn), 3))
-        # the matches together are held to what the encoders may have drifted since the truck last stood and looked:
-        # a wall pattern that pulls the same way each time is not followed for ever (review 2026-12-22). The next
-        # standing look is held to the same distance, so it can say the truck is where the encoders had it
-        far, far_turn, over = self._from_look(rear, w)
+        far, far_turn = self._from_look(rear, w)
         row.update(from_look_m=round(far, 4), from_look_deg=round(math.degrees(far_turn), 3),
                    path_m=round(max(0.0, w[4] - self._look[2]), 3))
-        if over:
-            row["taken"], self._big = "far_from_look", None
-            return None
         new = compose(rear, _inv(w[:3]))
         if off > STEP_M or turn > STEP_RAD:
             if self._big is not None:
@@ -269,16 +266,16 @@ class LiveFix:
             return None
         half = (here[0] + GAIN * (rear[0] - here[0]), here[1] + GAIN * (rear[1] - here[1]),
                 here[2] + GAIN * math.remainder(rear[2] - here[2], 2 * math.pi))
-        new, last = compose(half, _inv(w[:3])), self.trail.last() or w
-        self._big = None
-        if self._from_look(compose(new, last[:3]), last)[2]:  # by where the truck is now: not to be driven by
-            row["taken"] = "far_from_look"
-            return None
-        row["taken"], self._since = "yes", w[4]
+        new, self._big = compose(half, _inv(w[:3])), None
+        if self._strayed(new, restarts):  # not driven by, nor told, before the look (Codex loc r1 P1-3)
+            row["taken"] = "far"
+            return {"look": FAR}
+        row.update(taken="yes", used=[round(float(v), 4) for v in half])
+        self._since, self.misses = w[4], 0
         return {"corr": new, "rear": half, "driven_m": w[4], "stamp_s": stamp, "stats": stats}
 
     def close(self) -> None:
         self.matcher.close()
 
 
-__all__ = ["LiveFix", "MatchApart", "WheelTrail"]
+__all__ = ["FAR", "MISSES", "LiveFix", "MatchApart", "WheelTrail"]

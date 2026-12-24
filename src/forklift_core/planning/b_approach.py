@@ -360,20 +360,54 @@ def _box_spans(poses, footprint, box: Rectangle, s_m: float, kappa_max_inv_m: fl
     return out
 
 
+def _off_hull(poses, footprint, hull: Rectangle, s_m: float, kappa_max_inv_m: float) -> np.ndarray:
+    """``stop_shape_clear`` of each pose."""
+    apart = np.zeros(len(np.asarray(poses, float).reshape(-1, 3)), bool)
+    for low, high, half in _box_spans(poses, footprint, hull, s_m, kappa_max_inv_m):
+        apart |= (low > half) | (high < -half)
+    return apart
+
+
+def _in_area(poses, footprint, area: Rectangle, s_m: float, kappa_max_inv_m: float) -> np.ndarray:
+    """``stop_shape_inside`` of each pose."""
+    inside = np.ones(len(np.asarray(poses, float).reshape(-1, 3)), bool)
+    for low, high, half in _box_spans(poses, footprint, area, s_m, kappa_max_inv_m):
+        inside &= (low >= -half) & (high <= half)
+    return inside
+
+
 def stop_shape_clear(poses, footprint, hull: Rectangle, s_m: float, kappa_max_inv_m: float) -> bool:
     """Whatever stop begins at any of ``poses``, the outline stays off ``hull`` (docs/plans/2026-12-23-c-near-read.md 2).
     ``sweep_reach`` counts the tips' swing sideways as coming forward; this is the shape itself, at the same way, delay,
     deceleration, margin and steering. One side of the hull parts them, or it is refused (never less than it is)."""
-    apart = np.zeros(len(np.asarray(poses, float).reshape(-1, 3)), bool)
-    for low, high, half in _box_spans(poses, footprint, hull, s_m, kappa_max_inv_m):
-        apart |= (low > half) | (high < -half)
+    apart = _off_hull(poses, footprint, hull, s_m, kappa_max_inv_m)
     return bool(len(apart)) and bool(apart.all())
 
 
 def stop_shape_inside(poses, footprint, area: Rectangle, s_m: float, kappa_max_inv_m: float) -> bool:
     """Whatever stop begins at any of ``poses``, the outline stays inside ``area``."""
-    return all(bool(((low >= -half) & (high <= half)).all())
-               for low, high, half in _box_spans(poses, footprint, area, s_m, kappa_max_inv_m))
+    return bool(_in_area(poses, footprint, area, s_m, kappa_max_inv_m).all())
+
+
+def straight_free(start, to_m: float, footprint, hull: Rectangle, area: Rectangle, *, s_m: float, kappa_max_inv_m: float,
+                  need_m: float, step_m: float = 0.005) -> tuple[float, str | None]:
+    """(how far of ``to_m``, signed, the truck may go straight from ``start``, what ends it): at every ``step_m`` any stop
+    stays off ``hull`` and inside ``area``, and the outline ``need_m`` off ``hull``. All poses at once: it is asked inside
+    a control tick, where one after the other took 50 ms (UBAI 2026-12-24)."""
+    x, y, yaw = (float(v) for v in start)
+    way = np.linspace(0.0, to_m, 2 + int(math.ceil(abs(to_m) / step_m)))
+    poses = np.stack((x + way * math.cos(yaw), y + way * math.sin(yaw), np.full(len(way), yaw)), axis=1)
+    off = _off_hull(poses, footprint, hull, s_m, kappa_max_inv_m)
+    inside = _in_area(poses, footprint, area, s_m, kappa_max_inv_m)
+    sure = _apart_at_least(poses, footprint, hull) >= need_m  # a lower bound of the distance; the exact one where it is less
+    d = 0.0
+    for i, f in enumerate(way):
+        if not off[i] or not (sure[i] or fork_clearance(poses[i], footprint, hull) >= need_m):
+            return d, "hull_too_close"
+        if not inside[i]:
+            return d, "outside_area"
+        d = float(f)
+    return d, None
 
 
 def b_sweep_refusal(rear, footprint, hull: Rectangle, area: Rectangle, *, speed_mps: float, latency_s: float,
@@ -513,9 +547,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
 def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, clearance_m, occupancy, others, truck_parts,
                      note, done):
-    """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back). The end it moves away from is
-    judged by the truck's own outline: straight on, that end only leaves what lies behind it (the clearance there kept a
-    truck with something 0.12 m behind it from going forward)."""
+    """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back). Straight ahead the tail only
+    passes where the body stood, so the way is judged from the rear axle on: the grown marks of something 0.12 m behind
+    the tail reached into it and kept the truck from going forward. Straight back the front keeps no clearance."""
     from forklift_core.planning import other_pallets as op
 
     if not math.isfinite(d) or d == 0.0:
@@ -523,8 +557,9 @@ def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, cl
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
         scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
     goal = Pose2D(start.x_m + d * math.cos(start.yaw_rad), start.y_m + d * math.sin(start.yaw_rad), start.yaw_rad)
-    fp, end = geo.unloaded_footprint, "rear_m" if d > 0 else "front_m"
-    fp = replace(fp, **{end: max(0.0, getattr(fp, end) - clearance_m)})  # grown again by the check's margin
+    fp = geo.unloaded_footprint
+    # (the check grows the shape by its margin again)
+    fp = replace(fp, rear_m=0.0) if d > 0 else replace(fp, front_m=max(0.0, fp.front_m - clearance_m))
     path = note("relook_straight", _straight_plan(start, goal, 1 if d > 0 else -1, props + [pallet], fp, bounds,
                                                   clearance_m, occupancy))
     if not path.success:

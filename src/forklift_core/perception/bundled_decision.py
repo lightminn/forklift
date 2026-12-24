@@ -37,6 +37,7 @@ class Entry:
     blocked: bool = False        # the registration blockage of this read (``registration_blocked``)
     evidence_only: bool = False  # a failed fit with a finite face pose: never a vote, only a member's evidence
     blockage: tuple = ()         # ``opening_blockage`` of this read, for the record only (design 6.5)
+    deck_span_m: float | None = None  # how wide the deck was read; no rule here reads it
 
 
 @dataclass(frozen=True)
@@ -702,24 +703,31 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
-               b_openings_through: bool | None = None, crop=None) -> FrameRead:
+               b_openings_through: bool | None = None, crop=None, shared: dict | None = None) -> FrameRead:
     """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
     ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte). A component it keeps is labelled
     and read whole as before, so ``_outlines`` (all components) needs no crop. With ``params.floor_refit`` the frame is
     read over its own floor (``FrameRead.floor`` says how far off the stated one was), by the stated one where none is
-    found. Stage ``W``: no pallet is read, only the returns at the blades' height (the look just before the insert)."""
+    found. Stage ``W``: no pallet is read, only the returns at the blades' height (the look just before the insert).
+    ``shared``: an empty dict for one frame read under more than one stage with the same ``spec``, ``params`` and ``crop``:
+    its floor, proposals, fits and evidence are made once (``shared["scene"]``: the frame over its own floor)."""
     from forklift_core.perception import blade_way
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.floor_refit import refit
     from forklift_core.perception.instance_fit import camera_xyz
 
-    scene, floor = refit(scene) if params.floor_refit else (scene, None)
+    shared = {} if shared is None else shared
+    if "scene" not in shared:
+        shared["scene"] = refit(scene) if params.floor_refit else (scene, None)
+    scene, floor = shared["scene"]
     low = blade_way.low_points(scene) if stage in ("C", "W") and params.blade_way else None
     if stage == "W":
         return FrameRead((), floor=floor, low=low)
-    found = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
+    if "found" not in shared:
+        shared["found"] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
+    found = shared["found"]
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
-                               proposals=found.proposals)
+                               proposals=found.proposals, shared=shared.setdefault("fits", {}))
     cam = np.asarray(camera_xyz(scene), float)
     ents, counts = [], {}
     for c in cands:
@@ -737,7 +745,8 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
         along = (fx - cam[0]) * math.cos(f.yaw_rad) + (fy - cam[1]) * math.sin(f.yaw_rad)
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
                           float(along), blocked=registration_blocked(c.evidence, params, stage=stage), evidence_only=not f.ok,
-                          blockage=opening_blockage(c.evidence)))
+                          blockage=opening_blockage(c.evidence),
+                          deck_span_m=None if f.deck_span_m is None else float(f.deck_span_m)))
     big = [o for o in found.failures if o.reason == "oversize" and o.centre_xy is not None]
     outlines = _outlines(scene, [o.centre_xy for o in big], found=found) if big else ()
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)

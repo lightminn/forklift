@@ -450,6 +450,22 @@ def test_a_mask_outside_the_zone_that_takes_a_pass_from_a_zone_cell_is_zone_occu
     assert _at(LAT, lost) == [(0.5, 1.0)]
 
 
+def test_the_removed_cells_are_the_final_grids_own_wherever_they_lie():
+    """docs/plans/2026-12-22-drive-area-whole-map.md: a cell a hit held and only passes are left in, in the final
+    grid's own (row, col) -- the zone or not, in a mask or not; one still held, or off the grid, is none."""
+    final = se.KartoGrid(offset=(0.0, 0.0), resolution=RES, width=30, height=40)
+    lat = se.Lattice.around(final, ZONE)
+    g, cover = lat.karto_grid(), se.grid_cover(final, lat)
+    hit, off = _scan((0.0, 1.0, 0.0), [0.5]), _scan((-0.4, 1.0, 0.0), [0.2])
+    through = _scan((0.0, 1.0, 0.0), [1.5])
+    held = se.recount(g, [hit, off, through, through], SHORT)
+    gone = se.recount(g, [through, through, through], SHORT)
+    row, col = round(1.0 / RES), round(0.5 / RES)
+    assert se.removed_cells([held], gone, cover, 2, 0.1).tolist() == [[row, col]]
+    assert se.removed_cells([gone, held], gone, cover, 2, 0.1).tolist() == [[row, col]]  # any of them held it
+    assert se.removed_cells([held], held, cover, 2, 0.1).size == 0
+
+
 def test_the_fixed_pose_recount_keeps_the_final_grids_cell_boundaries():
     """Codex C3c-1 code round 2 P2: with the final grid's y origin at 0.012 m, a hit beam at y = 0.024 and a passing
     beam at y = 0.026 are one Karto row; masking the passing beam takes the cell from pass 3 to pass 2. On the

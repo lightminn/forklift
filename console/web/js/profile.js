@@ -237,6 +237,7 @@ export const REJECT = {
   not_stopped: "차가 멈췄는지 아직 확인되지 않았습니다",
   session_ending: "세션을 끝내는 중입니다",
   stale: "오래된 요청입니다(연결이 바뀌었거나 그 기록이 지워졌습니다)",
+  stale_wait: "그사이 차가 서 있는 까닭이 바뀌었습니다 · 화면을 보고 다시 누르세요",
   stale_control: "그사이 제어 상태가 바뀌었습니다 · 화면을 보고 다시 보내세요",
   stale_epoch: "차량 세션이 바뀌었습니다",
   stale_lease: "조종 권한이 바뀌었습니다",
@@ -423,6 +424,7 @@ export const REJECT = {
   goto_not_ready: "아직 넘길 수 없습니다 · 조종권은 그대로입니다",
   stale_snap: "화면에 보인 옮긴 자리가 바뀌었습니다 · 새 자리를 보고 다시 누르세요",
   wrong_map: "다른 지도의 이동 클라이언트입니다",
+  wrong_area: "이동 클라이언트가 읽은 이동 구역이 다릅니다 · [이동 모드]를 다시 누르세요",
   // the real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): the teleop bridge's recorder refusals
   survey_ended: "조사가 이미 끝났습니다 · 새 조사는 다리를 다시 띄워 시작하세요",
   explorer_attaching: "자동 탐사 준비 중입니다 · 준비되면 [조사 시작] 을 누르세요",

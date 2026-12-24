@@ -16,9 +16,11 @@ import pytest
 
 from forklift_core.mcu_link.framing import BODY_MAX
 from forklift_core.mcu_link.messages import (
+    ARM_DEGRADE,
     Arm,
     ClearFaults,
     Disarm,
+    Drive,
     LinkDecoder,
     McuState,
     StateFlag,
@@ -432,3 +434,57 @@ def test_a_lone_geometry_or_a_repeated_link_option_refuses_the_start(mcu_model, 
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "--steer-link" in r.stderr
 
+
+
+@pytest.mark.parametrize("bad", ("0.04:0.02:0.04:0.06:8.0", "0.04:0.02:0.04:0.06:8.0:x", "-0.1:0.02:0.04:0.06:8.0:0.4",
+                                 "0.04:0.02:0.04:1.2:8.0:0.4", "0.04:0.02:0.04:0.06:-1:0.4"))
+def test_a_bad_wheel_load_refuses_the_start(mcu_model, bad):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-load", bad], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--wheel-load" in r.stderr
+
+
+def test_the_two_models_of_the_drive_wheels_are_not_given_together(mcu_model):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-friction", "0.06:0.09",
+                        "--wheel-load", "0.02:0.02:0:0:0:0"], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "give one" in r.stderr
+
+
+def test_sigusr2_holds_the_loaded_wheels_too(mcu_model, tmp_path):
+    """SIGUSR2 stands the drive wheels whatever the duty, --wheel-load's as well, and the next one lets them go."""
+    m = Model(mcu_model, "--wheel-load", "0.04:0.04:0:0:0:0")
+    seq = [10]
+
+    def drive(seconds):
+        end, sts = time.monotonic() + seconds, []
+        while time.monotonic() < end:
+            sts += m.states(0.03)
+            s = sts[-1]
+            m.send(Drive(*((rate[0],) * 2), 0.0, 0.0, 150, True, s.arm_gen, s.boot_id, s.mcu_time_us), seq[0])
+            seq[0] += 1
+        return sts
+
+    rate = [0.0]
+    try:
+        s = m.states(0.4)[-1]
+        m.send(Arm(s.boot_id, s.mcu_time_us, ARM_DEGRADE), 9)
+        drive(0.2)
+        rate[0] = 1.0  # duty 0.1: held, 3.6 A, under the board's 5 A
+        rolling = drive(0.5)
+        assert rolling[-1].wheel_count_left - rolling[0].wheel_count_left > 300
+        m.proc.send_signal(signal.SIGUSR2)
+        held = drive(0.6)[5:]
+        assert abs(held[-1].duty_e4[0]) > 900  # the duty is on
+        assert {(x.wheel_count_left, x.wheel_count_right) for x in held} == {
+            (held[0].wheel_count_left, held[0].wheel_count_right)}
+        m.proc.send_signal(signal.SIGUSR2)
+        again = drive(0.5)
+        assert again[-1].wheel_count_left - again[0].wheel_count_left > 300
+    finally:
+        m.close()
+
+
+@pytest.mark.parametrize("args", (("--wheel-wall", "0.06"), ("--wheel-load", "0.04:0.02:0:0:0:0", "--wheel-wall", "0"),
+                                  ("--wheel-load", "0.04:0.02:0:0:0:0", "--wheel-wall", "x")))
+def test_a_bad_wheel_wall_refuses_the_start(mcu_model, args):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 2 and "--wheel-wall" in r.stderr

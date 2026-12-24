@@ -69,7 +69,9 @@ class HostConfig:
     zero_valid_ms: int  # validity of the zero DRIVE that follows ARM
     outbox_max: int  # frames waiting to be written
     gap_clock: str = "host"  # "host": receipt gaps; "mcu": MCU-time gaps (D5, the teleop bridge)
-    host_gap_max_s: float | None = None  # "mcu": a read this long after the previous one is stale (None: the cap)
+    # "mcu": a read this long after the previous one is stale (None: the cap). "host": given, a read later than
+    # ``state_max_age_s`` but not than this is no gap while the MCU time of its STATEs has none (None: always a gap)
+    host_gap_max_s: float | None = None
 
     @property
     def host_gap_s(self) -> float:
@@ -80,7 +82,7 @@ class HostConfig:
             raise ValueError("ages must be positive")
         if self.gap_clock not in ("host", "mcu"):
             raise ValueError("gap_clock is 'host' or 'mcu'")
-        if self.gap_clock == "mcu" and not (self.state_max_age_s <= self.host_gap_s <= self.cap_ms / 1000.0 + 1e-12):
+        if (self.gap_clock == "mcu" or self.host_gap_max_s is not None) and not (self.state_max_age_s <= self.host_gap_s <= self.cap_ms / 1000.0 + 1e-12):
             raise ValueError("host_gap_max_s must lie between state_max_age_s and the cap")
         for name in ("cap_ms", "zero_valid_ms", "outbox_max"):
             if not isinstance(getattr(self, name), int) or getattr(self, name) < 1:
@@ -180,6 +182,7 @@ class McuLinkHost:
         self._state: McuState | None = None
         self._state_rx_ns: int | None = None
         self._stale_reported = False
+        self._late_read_ns: int | None = None  # the read that brought STATEs later than their age (``_read_late``)
         self._seq = int(initial_seq) & 0xFFFF
         self.last_queued_seq: int | None = None  # the newest queued frame's seq (the port's result names it)
         self.last_dropped: dict[str, int] = {}  # kind -> seq of the newest frame of that kind dropped before writing
@@ -212,6 +215,7 @@ class McuLinkHost:
         self._accepted_ids: set = set()  # the STATEs this host accepted during the current on_bytes call
         self.bench_state_of: McuState | None = None  # the accepted STATE the kept BENCH_STATE came with
         self._conn_first_flags: StateFlag | None = None  # the build bits of this connection's first valid STATE
+        self.revoked_why: str | None = None  # what took the newest authorization away
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.1): the (boot_id, arm_gen) the MCU
         # armed for this host's last DEGRADE ARM, and whether that arming's steering is unknown (cut, off or NaN:
         # steering 0); both end with the arming (the revoke) or the next request (Codex impl review P1-3)
@@ -372,6 +376,7 @@ class McuLinkHost:
         if reason == "stale":
             self.stales += 1
         if self._auth != _NONE:
+            self.revoked_why = reason
             # a DEGRADE arming's revoke names whether its zero was seen: before it, the board's own command expiry
             # (STOPPING) is an ARM that never took (Codex impl review round 3 P2-5); a plain arming's as before
             degrade = self.authorized and bool(((self._arm or {}).get("flags") or 0) & ARM_DEGRADE)
@@ -458,7 +463,16 @@ class McuLinkHost:
             return
         # The gap since the previous receipt is judged before this STATE refreshes the link: a STATE
         # that arrives after a stale gap must not hide it (Codex P0-7 round 2 P1).
-        self._expire(now_ns, events)
+        if self._read_late(prev, s, now_ns):
+            if not self._fresh(now_ns):
+                self._late_read_ns = now_ns
+        elif self._late_read_ns == now_ns and prev is not None and s.boot_id == prev.boot_id \
+                and s.mcu_time_us - prev.mcu_time_us > self.cfg.state_max_age_s * 1e6:
+            self._stale_reported = True  # a gap between two STATEs of the same late read is the link's own
+            events.append(HostEvent("stale", {"age_s": (s.mcu_time_us - prev.mcu_time_us) / 1e6}))
+            self._revoke("stale", events)
+        else:
+            self._expire(now_ns, events)
         self._state, self._state_rx_ns = s, now_ns
         self._accepted_ids.add(id(s))
         if self._on_state_cb is not None:
@@ -485,6 +499,15 @@ class McuLinkHost:
             self._enqueue_disarm(now_ns)  # never leave a board armed that this host may not drive
             return
         self._advance_auth(s, now_ns, events)
+
+    def _read_late(self, prev: McuState | None, s: McuState, now_ns: int) -> bool:
+        """Whether ``s`` follows ``prev`` without a gap of its own, only read late (``host_gap_max_s``, "host" rule): the
+        STATEs waited for this program. A pending arming keeps its own deadline."""
+        if self.cfg.host_gap_max_s is None or prev is None or s.boot_id != prev.boot_id or self._stale_reported \
+                or self._auth in (_ARM_PENDING, _ZERO_PENDING):
+            return False
+        return now_ns - self._state_rx_ns <= self.cfg.host_gap_s * 1e9 \
+            and s.mcu_time_us - prev.mcu_time_us <= self.cfg.state_max_age_s * 1e6
 
     def _stale(self, why: str, value_s: float, events: list, **seen) -> None:
         """``seen``: the other clock's gap at the same moment (``host_gap_s``, ``mcu_gap_s``, ``delay_s``), so a record
@@ -765,6 +788,7 @@ class McuLinkHost:
             return Blocked("outbox_full")
         self._auth_gen += 1
         self._auth = _ARM_PENDING
+        self.revoked_why = None
         self.degrade_arming, self._steer_zero = None, False
         self._arm = {"boot": s.boot_id, "prev_gen": s.arm_gen, "gen": None, "reject_at_request": s.reject_reason,
                      "flags": flags,

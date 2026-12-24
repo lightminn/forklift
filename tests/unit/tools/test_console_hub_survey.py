@@ -156,6 +156,24 @@ def test_a_survey_not_ended_is_not_built_and_its_console_keeps_running(tmp_path)
     run(go())
 
 
+def test_a_record_closed_but_not_clean_is_built(tmp_path, monkeypatch):
+    """A dropped row or a failed sync leaves the closed record without its .ok: the page said 'wait for it' for good."""
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle,
+                       env={"FAKE_SURVEY_RECORD": str(cfg.bundle_root / "room_s1" / "survey.jsonl")}) as r:
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            folder = survey_folder(cfg, ended=False)
+            await until(lambda: r.hub.child.survey_folder == folder)
+            (cfg.bundle_root / folder / "survey.jsonl").write_text('{}\n{"t": "footer", "dropped": 2}\n')
+            started = []
+            monkeypatch.setattr(r.hub.builder, "start", started.append)
+            assert await r.hub.survey_build(folder) == (True, None) and started == [folder]
+
+    run(go())
+
+
 def test_a_build_runs_after_the_console_stops_and_is_judged_by_its_report_not_its_exit_code(tmp_path, monkeypatch):
     cfg = config(tmp_path)
     log = tmp_path / "build.json"
@@ -197,6 +215,42 @@ def test_a_build_without_a_drivable_map_shows_its_refusal_and_writes_no_drive_ma
             assert not res["drivable"] and refusal in [x["what"] for x in res["refusals"]]
             assert (await r.hub.drive_mode(folder="room_s1", build=1, report_sha256=None))[1] == "no_drivable_build"
             assert not cfg.drive_map.exists() and r.hub.mode == "off"
+
+    run(go())
+
+
+@pytest.mark.parametrize("mode, drivable", [("env_once", True), ("env", False)])
+def test_a_build_the_environment_stopped_is_run_once_more_by_itself(tmp_path, monkeypatch, mode, drivable):
+    """Keep-going audit B2, B7: a container slow to start left the survey without a map until somebody pressed."""
+    cfg = config(tmp_path)
+    monkeypatch.setenv("FAKE_BUILD", mode)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            folder = survey_folder(cfg)
+            assert await r.hub.survey_build(folder) == (True, None)
+            await until(lambda: (r.hub.status()["survey"]["build"] or {}).get("state") == "done")
+            b = r.hub.status()["survey"]["build"]
+            assert b["result"]["drivable"] is drivable and b["tries"] == 2, b
+            assert b["first_reason"] == "l4_bridge_not_started"
+            assert len((cfg.bundle_root / folder / "env_seen").read_text()) == (1 if drivable else 2)  # not for good
+
+    run(go())
+
+
+def test_a_failed_build_is_made_again_from_the_same_folder(tmp_path, monkeypatch):
+    """The page's [다시 만들기]: the hub takes the folder of a failed build again, however often it failed."""
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle) as r:
+            folder = survey_folder(cfg)
+            build = lambda: r.hub.status()["survey"]["build"] or {}  # noqa: E731
+            for mode, drivable in (("refused", False), ("refused", False), ("ok", True)):
+                monkeypatch.setenv("FAKE_BUILD", mode)
+                assert await r.hub.survey_build(folder) == (True, None)
+                await until(lambda: build().get("state") == "done")
+                assert build()["folder"] == folder and build()["result"]["drivable"] is drivable, build()
 
     run(go())
 
@@ -320,7 +374,8 @@ def test_reading_the_record_does_not_hold_the_hubs_relays(tmp_path, monkeypatch)
                     ticks += 1
             t = asyncio.get_running_loop().create_task(ticker())
             await asyncio.sleep(0)  # the ticker runs first
-            assert await r.hub.survey_build(folder) == (False, "survey_not_ended")
+            monkeypatch.setattr(r.hub.builder, "start", lambda f: None)
+            assert await r.hub.survey_build(folder) == (True, None)  # nobody records it any more: the build ends it
             assert ticks == 15 and len(reads) == 1  # counted while the record was read (Codex E r3 P2-9)
             await t
             assert await r.hub.survey_build(folder, epoch=r.hub.epoch + 5) == (False, "stale_epoch")
@@ -400,3 +455,28 @@ def test_a_report_with_an_infinite_zone_is_refused_and_published_without_it(tmp_
     r = dmf.judge_build(folder, 1, fx.read_bundle)
     assert not r["drivable"] and "zone_unreadable" in [x["what"] for x in r["refusals"]] and r["zone"] is None
     json.dumps(r, allow_nan=False)
+
+
+def test_a_survey_console_that_stuck_says_its_record_is_cut_and_its_map_can_be_made(tmp_path, monkeypatch):
+    for name, v in (("STUCK_AGE_S", 0.3), ("STUCK_KILL_S", 0.1), ("STUCK_STOP_S", 0.5)):
+        monkeypatch.setattr(ch, name, v)
+    cfg = config(tmp_path)
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=fx.read_bundle, stuck_poll_s=0.1,
+                       env={"FAKE_SURVEY_RECORD": str(cfg.bundle_root / "room_s1" / "survey.jsonl"),
+                            "FAKE_CHILD": "loop=1.0"}) as r:
+            survey_folder(cfg, ended=False)
+            assert (await r.hub.switch("teleop", teleop={"kind": "survey", "name": "room"}))[0]
+            await until(lambda: r.hub.child.survey_folder == "room_s1")
+            r.set_child("loop")
+            await until(lambda: r.hub.stuck_restart is not None)
+            assert r.hub.stuck_restart["survey_lost"] is True and r.hub.stuck_restart["folder"] == "room_s1"
+            await until(lambda: r.hub.child is not None and r.hub.child.listening)
+            assert (await wait_args(r.hub))[:2] == ["--survey", "room"]  # the same mode again
+            r.hub.child.survey_folder = "room_s2"  # where the new one records
+            started = []
+            monkeypatch.setattr(r.hub.builder, "start", started.append)
+            assert await r.hub.survey_build("room_s1") == (True, None) and started == ["room_s1"]
+
+    run(go())

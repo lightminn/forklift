@@ -132,13 +132,12 @@ def test_the_command_refuses_before_any_bridge_is_started(tmp_path, settings):
     assert rsb.main(["check", str(bad), "--laser=" + rsb.laser_arg(settings), *args]) == 2
 
 
-@pytest.mark.parametrize("case, why", [(("M1", "M1", "M3"), "mark_ids"), ((None, None, None), "mark_ids"),
-                                       ("index_twice", "mark_ids"), ("no_site_record", "site_record_unreadable"),
+@pytest.mark.parametrize("case, why", [(("M1", "M1", "M3"), None), ((None, None, None), None), ("index_twice", None),
+                                       ("no_site_record", "site_record_unreadable"),
                                        ("site_record_edited", "site_record_changed")])
-def test_a_survey_whose_marks_cannot_be_matched_is_refused_before_any_bridge(tmp_path, settings, case, why):
-    """Codex C2c review 2 P3: the presses name each of the folder's site record marks once, in rows indexed 1-3, and
-    the site record is the one the record was made with -- else ``check`` refuses before the first container (an old
-    record without ids too)."""
+def test_a_survey_of_another_site_record_is_refused_before_any_bridge(tmp_path, settings, case, why):
+    """Codex C2c review 2 P3: the site record is the one the record was made with -- else ``check`` refuses before the
+    first container. Marks that do not name each of its marks once are the fit's warning (keep-going audit B4)."""
     folder = _survey(tmp_path, settings, mark_ids=case if isinstance(case, tuple) else ("M1", "M2", "M3"))
     if case == "index_twice":
         rows = (folder / "survey.jsonl").read_text().splitlines()
@@ -152,8 +151,8 @@ def test_a_survey_whose_marks_cannot_be_matched_is_refused_before_any_bridge(tmp
         (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
     rc = rsb.main(["check", str(folder), "--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar",
                    str(LIDAR)])
-    assert rc == 2
-    assert why in [p[1] for p in rsb.check_site(folder)]
+    assert rc == (2 if why else 0)
+    assert [p[1] for p in rsb.check_site(folder)] == ([why] if why else [])
 
 
 def test_the_supplement_is_the_folders_second_record(tmp_path, settings):
@@ -292,6 +291,98 @@ def test_a_clean_run_is_bundled_with_its_forced_nodes(tmp_path, settings):
     assert forced["end"]["stamp_s"] == end["stamp_s"] and forced["end"]["graph_pose"] == pytest.approx(end["odom"])
     assert report["frame"] == "odometry_from_site_start_unfitted" and report["fit"] is None  # a first mapping
     assert report["records"] == man["survey"]["records"] and report["settings"] == rsb.settings_view(settings)
+
+
+@pytest.mark.parametrize("what", ["one_break", "many", "no_start_node", "not_complete"])
+def test_a_map_that_came_out_is_used_with_the_drives_problems_told(tmp_path, settings, what):
+    """Keep-going audit B1: one STATE gap in the whole drive (``odometry_break``) and the build stopped at its first
+    pass, the map written and unused. Without the start's node, or on a drive cut short, it still does."""
+    folder, _ = _epoch(tmp_path, settings)
+    path = tmp_path / "drive" / "drive.json"
+    d = json.loads(path.read_text())
+    d.update(ok=False, problems=[[0, "odometry_break"]])
+    if what == "many":
+        d.update(problems=[[0, "odometry_break"], [0, "start_moved"], [0, "startup_not_still"], [0, "mark_2_not_still"]],
+                 unexpected_status=[7])
+    elif what == "not_complete":
+        d["complete"] = False
+    path.write_text(json.dumps(d))
+    if what == "no_start_node":
+        s = tmp_path / "drive" / "sends.jsonl"
+        s.write_text(s.read_text().replace('"start"', '"keyframe"'))
+        path.write_text(json.dumps({**d, "sends_sha256": hashlib.sha256(s.read_bytes()).hexdigest()}))
+    report = _bundle(tmp_path, folder, settings)
+    good = what in ("one_break", "many")
+    assert report["ok"] is good, report["finalize"]
+    if good:
+        man = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
+        assert report["bundle_written"] and man["build"]["ok"] and man["build"]["problems"] == report["problems"]
+    assert report["problems"] == (["odometry_break"] if what != "many" else [
+        "odometry_break", "start_moved", "startup_not_still", "mark_2_not_still", "unexpected_status"])
+
+
+@pytest.mark.parametrize("why, good", [("odometry_break", True), ("supplement_unjoinable", False)])
+def test_a_supplement_build_goes_on_with_a_gap_and_stops_when_it_could_not_be_placed(tmp_path, settings, why, good):
+    """A gap of the main record, taken in its own build, does not fail the supplement drive made after it (Codex)."""
+    folder = _survey(tmp_path, settings)
+    ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_sup_header(settings),
+                    ok_marker=True)
+    _epoch(tmp_path, settings, folder=folder)
+    path = tmp_path / "drive" / "drive.json"
+    d = json.loads(path.read_text())
+    d.update(ok=False, problems=[[0 if good else 1, why]])
+    path.write_text(json.dumps(d))
+    report = _bundle(tmp_path, folder, settings)
+    assert len(d["records"]) == 2 and not report["records_changed"] and report["bundle_written"], report["finalize"]
+    assert report["ok"] is good and report["problems"] == [why]
+
+
+def test_a_first_scan_of_after_the_truck_drove_on_does_not_move_the_start(tmp_path, settings):
+    """Codex: no scan in the start's still and the first one 0.3 m on -- that node is the graph's, the T stays where
+    the truck stood at the button."""
+    nodes = {k: np.array(v) for k, v in {"unique_id": [0], "stamp_s": [5.0], "x": [1.0], "y": [2.0], "yaw": [np.pi / 2]}.items()}
+    row = {"scan_id": 1, "stamp_s": 5.0, "record": 0, "roles": ["start"], "status": "processed", "odom": [0.3, 0.0, 0.0]}
+    at = rsb._forced_nodes(nodes, [row])["nodes"]["start"]
+    assert at["graph_pose"] == [1.0, 2.0, np.pi / 2]
+    at = rsb._forced_nodes(nodes, [{**row, "start_odom": [0.0, 0.0, 0.0]}])["nodes"]["start"]
+    assert at["graph_pose"] == pytest.approx([1.0, 1.7, np.pi / 2]) and at["odom"] == [0.0, 0.0, 0.0]
+    assert at["node_pose"] == [1.0, 2.0, np.pi / 2]
+
+
+@pytest.mark.parametrize("what", ["no_end", "torn", "dropped"])
+def test_a_record_cut_short_is_built_up_to_there(tmp_path, settings, what):
+    """Keep-going audit B1: the console killed on the way (no end, a torn last line) or a row dropped: ``finish_cut``
+    ends it, the original stays, and the drive goes through with ``record_cut`` told."""
+    from forklift_core.live import survey_record as sv
+
+    folder = _survey(tmp_path, settings)
+    path = folder / "survey.jsonl"
+    path.with_name("survey.jsonl.ok").unlink()
+    lines = path.read_bytes().splitlines(keepends=True)
+    rows = [json.loads(x) for x in lines]
+    end = next(i for i, r in enumerate(rows) if r["t"] == "survey_end")
+    if what == "dropped":
+        left = b"".join(lines[:-1]) + (json.dumps({**rows[-1], "dropped": 3}) + "\n").encode()
+    else:
+        left = b"".join(lines[:end - 5]) + (lines[end - 5][:20] if what == "torn" else b"")
+    path.write_bytes(left)
+    assert sv.survey_complete(path) is None and sv.closed(path) is (what == "dropped")
+    cut = sv.finish_cut(folder)
+    assert cut["end_added"] is (what != "dropped") and cut["torn"] == (what == "torn")
+    assert (folder / sv.CUT_NAME).read_bytes() == left and sv.survey_complete(path) is not None
+    assert sv.finish_cut(folder) is None  # once
+    rep = _drive(tmp_path, settings, folder)
+    assert rep["complete"] and [0, "record_cut"] in rep["problems"], rep["problems"]
+    assert "start" in {f["role"] for f in rep["forced"]}
+
+
+def test_a_survey_with_problems_is_registrable_with_a_warning_that_names_them(tmp_path, settings):
+    folder, fit, final = _report_parts(tmp_path, settings)
+    final["problems"] = ["odometry_break", "start_moved"]
+    (tmp_path / "final.json").write_text(json.dumps(final))
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 1 and rep["registrable"] and rep["refusals"] == [] and rep["reasons"] == ["survey_problems"]
+    assert rep["warnings"] == [{"what": "survey_problems", "source": "survey", "reasons": ["odometry_break", "start_moved"]}]
 
 
 def test_a_second_mapping_is_bundled_as_site_fitted_with_its_fit(tmp_path, settings):
@@ -477,7 +568,8 @@ def test_a_report_that_appears_meanwhile_is_not_replaced(tmp_path, settings, mon
     assert rsb.main(_bundle_args(tmp_path, folder)) == 2
     assert (tmp_path / "report.json").read_text() == "other"
     manifest = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
-    assert manifest["build"] == {"ok": True, "drive_ok": True, "forced_missing": [], "end_problems": []}
+    assert manifest["build"] == {"ok": True, "problems": [], "drive_ok": True, "forced_missing": [],
+                                 "end_problems": []}
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
 
 
@@ -607,9 +699,9 @@ def test_the_fit_gives_the_start_for_the_second_mapping(tmp_path, settings):
 
 
 @pytest.mark.parametrize("what", ["first_build_not_ok", "not_a_first_build", "records_changed", "settings_changed",
-                                  "site_record_changed", "mark_ids", "forced_nodes"])
+                                  "site_record_changed", "forced_nodes"])
 def test_a_fit_is_made_only_from_a_good_first_build_of_this_survey(tmp_path, settings, what):
-    folder = _site_survey(tmp_path, settings, mark_ids=("M1", "M1", "M3") if what == "mark_ids" else ("M1", "M2", "M3"))
+    folder = _site_survey(tmp_path, settings)
     report = _first_report(folder, settings, (0.0, 0.0, 0.0))
     if what == "first_build_not_ok":
         report["ok"] = False
@@ -622,10 +714,29 @@ def test_a_fit_is_made_only_from_a_good_first_build_of_this_survey(tmp_path, set
     elif what == "site_record_changed":
         (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
     elif what == "forced_nodes":
-        del report["forced"]["nodes"]["mark_2"]
+        del report["forced"]["nodes"]["start"]
     rc, fit = _fit(tmp_path, folder, settings, report)
     assert rc == 2 and not fit["ok"] and what in [p[0] for p in fit["problems"]]
     assert "origin_rear" not in fit
+
+
+@pytest.mark.parametrize("what", ["one_not_still", "named_twice"])
+def test_marks_that_cannot_be_used_leave_the_map_on_the_start(tmp_path, settings, what):
+    """Keep-going audit B4: two of the three marks pressed well, and there was no map at all. The fit is then a survey's
+    without marks -- the map stays on the start as driven, a warning -- and the site check goes the same way."""
+    folder = _site_survey(tmp_path, settings, mark_ids=("M1", "M1", "M3") if what == "named_twice" else ("M1", "M2", "M3"))
+    report = _first_report(_site_survey(tmp_path / "good", settings), settings, (0.05, 0.0, 0.0))
+    report["records"] = rsb.check_records(rsb.survey_paths(folder), settings)[1]
+    if what == "one_not_still":
+        del report["forced"]["nodes"]["mark_2"]
+    rc, fit = _fit(tmp_path, folder, settings, report)
+    assert rc == 1 and fit["problems"] == [] and fit["why"] == "no_marks" and fit["transform"] == [0.0, 0.0, 0.0]
+    assert ("M2" in fit["marks_unused"]) and len(fit["origin_rear"]) == 3
+    final = {**report, "frame": "site_fitted", "map_id": "m" * 16, "fit": {
+        "origin_rear": fit["origin_rear"], "sha256": hashlib.sha256((tmp_path / "fit.json").read_bytes()).hexdigest()}}
+    rc, check = _site_check(tmp_path, folder, final, tmp_path / "fit.json")
+    assert rc == 1 and check["problems"] == [] and check["loo"]["why"] == check["direct"]["why"] == "no_marks"
+    assert check["marks_unused"] == fit["marks_unused"] and check["start"]["ok"]
 
 
 def _final_report(folder, settings, fit_path, graph_moves=None, **over):
@@ -2101,6 +2212,22 @@ def test_the_erase_check_passes_a_person_auto_erased_outside_the_zone(person_bui
                                           (b / "final" / "build_report.json").read_bytes()) is None
 
 
+def _removed_xy(block, bundle):
+    """The block's removed cells as site points, each free or unknown on the final map ``bundle``."""
+    with np.load(bundle / "grid.npz") as m:
+        data, origin, res = np.asarray(m["data"]), np.asarray(m["origin"], float), float(m["resolution_m"])
+    assert block["removed"] and all(data[r, c] < 65 for r, c in block["removed"])
+    return [(origin[0] + c * res, origin[1] + r * res) for r, c in block["removed"]]
+
+
+def test_the_erase_check_names_the_cells_of_the_final_map_the_mask_emptied(person_build, settings):
+    """docs/plans/2026-12-22-drive-area-whole-map.md: the final's own scans at its own poses, with and without the
+    mask -- where the person stood, whatever cells the mask named."""
+    folder, b, _ = person_build
+    xy = _removed_xy(_erase(b, settings, folder), folder.parent / f"{folder.name}b1")
+    assert len(xy) >= 3 and all(math.dist(p, PERSON[:2]) <= PERSON[2] + 0.1 for p in xy)
+
+
 def _tree(person_build, tmp_path):
     import shutil
 
@@ -2217,15 +2344,22 @@ def test_all_builds_a_supplement_folder_on_its_main_record_copy(tmp_path, settin
     assert (b / "runner_layout").read_text().strip() == str(b / "site_layout.yaml")
 
 
-def test_all_refuses_a_supplement_folder_whose_main_record_has_no_ok(tmp_path, settings):
-    """Codex C3c-2b-2 code round 1 P2-4: the main record without its .ok in a supplement folder is an input refusal
-    (2) before the main record's copy, not the environment (3)."""
+def test_all_ends_a_main_record_without_its_ok_and_refuses_one_never_started(tmp_path, settings):
+    """The main record of a supplement folder without its .ok (its console killed) is ended where it stopped and built
+    (keep-going audit B2), the original kept; one that holds no survey is an input refusal (2) before the main
+    record's copy, not the environment (3; Codex C3c-2b-2 code round 1 P2-4)."""
     folder, fit, final = _report_parts(tmp_path, settings)
     ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_sup_header(settings),
                     ok_marker=True)
     (folder / "survey.jsonl.ok").unlink()
+    rows = (folder / "survey.jsonl").read_text().splitlines(keepends=True)
+    _rc, line = _all(tmp_path, folder, fit, final)
+    assert (folder / "b1" / "survey_main").exists() and (folder / "survey.jsonl.ok").exists(), line
+    assert (folder / "survey.cut.jsonl").read_text() == "".join(rows)
+    (folder / "survey.jsonl.ok").unlink()
+    (folder / "survey.jsonl").write_text(rows[0])
     rc, line = _all(tmp_path, folder, fit, final)
-    assert rc == 2 and line["reason"].startswith("input_refused") and not (folder / "b1" / "survey_main").exists()
+    assert rc == 2 and line["reason"].startswith("input_refused") and not (folder / "b2").exists()
 
 
 def test_all_reports_the_runners_reason_for_a_main_drive_off_its_start(tmp_path, settings):
@@ -3067,6 +3201,7 @@ def test_the_erase_check_takes_a_supplement_that_cleared_the_suspect(tmp_path, s
     assert block["metrics_supplement"]["against"] == "final" and block["metrics_supplement"]["reasons"] == []
     assert len(block["suspects_before"]) == 1 and math.dist(block["suspects_before"][0]["centre"], SUSPECT[:2]) < 0.3
     assert block["suspects"] == []
+    assert any(math.dist(p, SUSPECT[:2]) <= SUSPECT[2] + 0.1 for p in _removed_xy(block, survey.parent / f"{survey.name}b1"))
     main = json.loads((b / "main" / "build_report.json").read_text())
     ev = block["evidence"]
     assert ev["supplement"] == {"kind": "main_only_final", "map_id": main["map_id"]} and ev["alignment"] is None
@@ -3114,6 +3249,10 @@ def test_a_supplement_that_cleared_more_than_its_suspect_fails(tmp_path, setting
                                       slam_params=params, make_inputs=rsb.make_inputs)
     assert set(diag["passes"]) == {"first", "main", "control", "final"}
     assert all(p["dims_match"] and p["cells_differ"] == 0 for p in diag["passes"].values()), diag["passes"]
+    # both kinds: the person the mask took out of the main record, and what the supplement cleared besides
+    gone = _removed_xy(block, survey.parent / f"{survey.name}{b.name}")
+    assert any(math.dist(p, PERSON[:2]) <= PERSON[2] + 0.1 for p in gone)
+    assert all(any(math.dist(p, c) <= 0.01 for p in gone) for c in block["supplement_cleared_other"])
     pillars = {p[:2]: p[2] for p in ms.ROOM_WIDE["pillars"]}
     assert all(math.dist(c, xy) <= r + 0.1 for c in block["alignment_main"]["uncovered"]
                for xy, r in [min(pillars.items(), key=lambda kv: math.dist(c, kv[0]))])

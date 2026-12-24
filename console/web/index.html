@@ -86,7 +86,7 @@
     <div class="why-banner" id="hub-why" hidden><b id="hub-why-text"></b><button class="btn" id="hub-action" type="button" hidden></button><button class="btn" id="hub-action2" type="button" hidden></button></div>
     <div class="why-banner" id="why-banner" hidden><b id="why-text"></b><button class="btn" id="why-clear" type="button" hidden>결함 지우기</button></div>
     <div class="hub-bar" id="hub-bar" hidden><b>모드</b><div class="seg" id="hub-modes" role="group" aria-label="콘솔 모드"></div><span id="hub-line"></span><span class="hint" id="hub-hint"></span><span class="chip" id="hub-gate" hidden></span><span class="hint" id="hub-msg"></span><button class="btn" id="hub-fw-open" type="button" hidden>펌웨어</button><span class="hub-fw" id="hub-fw" hidden><select id="hub-fw-image" aria-label="구울 이미지"></select><button class="btn" id="hub-fw-go" type="button">굽기</button><span class="hint" id="hub-fw-why"></span></span><span class="hub-survey" id="hub-survey" hidden><input id="hub-survey-name" type="text" placeholder="조사 이름" aria-label="조사 이름" maxlength="48"><label title="M1–M3 까지는 손으로 몰고, 그 뒤 [자동 탐사] 를 누르면 차가 구역을 돌고 시작 T 로 돌아옵니다"><input id="hub-survey-explore" type="checkbox"> 자동 탐사</label><button class="btn" id="hub-survey-go" type="button">조사 모드</button><button class="btn" id="hub-drive-go" type="button">이동 모드</button><span class="hint" id="hub-survey-site"></span></span></div>
-    <div class="why-banner" id="hub-build" hidden><b id="hub-build-line"></b><span class="hint" id="hub-build-warn" hidden></span><button class="btn" id="hub-build-drive" type="button" hidden></button></div>
+    <div class="why-banner" id="hub-build" hidden><b id="hub-build-line"></b><span class="hint" id="hub-build-warn" hidden></span><button class="btn" id="hub-build-drive" type="button" hidden></button><button class="btn" id="hub-build-again" type="button" hidden></button></div>
 
     <div class="subbar">
       <span class="legend-mode" data-m="AUTO"><i></i>자동 주행</span>
@@ -372,15 +372,22 @@
             <div class="notice" id="survey-result" hidden></div>
           </div>
           <div class="survey" id="goto" hidden aria-label="지도에서 찍은 곳으로 이동">
-            <div class="parts-cap"><b>찍은 곳으로 이동</b> <span class="chip" id="goto-state">—</span> <button class="btn" id="goto-pickmode" type="button" aria-pressed="true">찍기 (끌면 방향)</button></div>
+            <div class="parts-cap"><b>찍은 곳으로 이동</b> <span class="chip" id="goto-state">—</span> <button class="btn" id="goto-pickmode" type="button" aria-pressed="true">찍기 (끌면 방향)</button> <button class="btn" id="goto-markmode" type="button" aria-pressed="false">팔레트 찍기</button></div>
             <div class="notice crit" id="goto-top" hidden></div>
             <div class="notice warn" id="goto-warning" hidden></div>
             <div class="hint" id="goto-lines"></div>
             <div class="survey-buttons" id="goto-buttons"></div>
+            <div class="notice" id="goto-mark" hidden aria-label="찍은 팔레트">
+              <div class="notice warn" id="goto-mark-warning" hidden></div>
+              <b class="mono" id="goto-mark-numbers" hidden></b>
+              <div class="hint" id="goto-mark-lines"></div>
+              <div class="mono" id="goto-mark-args" hidden></div>
+              <div class="survey-buttons" id="goto-mark-buttons" hidden><button class="btn" id="goto-mark-copy" type="button">복사</button><button class="btn" id="goto-mark-clear" type="button">팔레트 지우기</button></div>
+            </div>
           </div>
           <div class="parts" id="parts" hidden>
             <div class="parts-cap"><b id="parts-cap">—</b>
-              <label>duty 상한 <input id="duty-cap" type="number" min="0.05" max="0.80" step="0.05" inputmode="decimal"></label>
+              <label>duty 상한 <input id="duty-cap" type="number" min="0.05" max="1.00" step="0.05" inputmode="decimal"></label>
               <span class="hint" id="parts-input">—</span></div>
             <table class="parts-table" id="parts-table" aria-label="부품 상태"></table>
             <div class="hint" id="parts-session"></div>

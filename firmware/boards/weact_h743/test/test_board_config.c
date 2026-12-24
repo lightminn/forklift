@@ -36,6 +36,10 @@ int main(void)
        tests/unit/plant/test_real_vehicle.py), above the command limit; the gap keeps it unfolded. */
     CHECK(c->enc_jump_rad_s == FW_ENC_JUMP_RAD_S && c->enc_phys_max_rad_s == FW_ENC_JUMP_RAD_S);
     CHECK(c->enc_jump_rad_s > FW_MAX_WHEEL_RAD_S);
+    /* a DEGRADE arming by hand reaches the full duty; the closed loop keeps the vehicle's limit */
+    CHECK(c->max_wheel_rad_s == FW_MAX_WHEEL_RAD_S);
+    CHECK(fabsf(c->open_loop_wheel_rad_s * c->wheel_pi.kff - 1.0f) < 1e-6f);
+    CHECK(c->open_loop_wheel_rad_s < c->enc_jump_rad_s);
     CHECK(c->enc_gap_max_us == FW_ENC_GAP_MAX_US && c->enc_gap_max_us >= 2u * c->period_us);
     /* lift multi-turn plan 2.1/2.7: the counter's bounds are vehicle.yaml lift's, inside half a turn less the zero
        band in one gap (step bound and the motor's top speed), the late bound its own 3 ms; STATE's short id */
@@ -142,10 +146,14 @@ int main(void)
         CHECK_EQ_U(c->lift_lower.press_max_ms, 3000u);
 #endif
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_M], 1);
-        /* 2026-12-08 on the floor (user): R is the reversed rear motor; the steering PI raised from kp 1.0 / 0.2 */
+        /* 2026-12-08 on the floor (user): R is the reversed rear motor; the steering PI raised from kp 1.0 / 0.2,
+           2026-12-23 from 5 with the reference's rate from 0.5 rad/s: the motor is the limit */
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_L], 1);
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_R], -1);
-        CHECK(c->steer_pi.kp == 5.0f && c->steer_pi.ki == 0.0f && c->steer_pi.out_max == 1.0f); /* lead 75dcb2e6 */
+        CHECK(c->steer_pi.kp == 8.0f && c->steer_pi.ki == 0.0f && c->steer_pi.out_max == 1.0f);
+        CHECK(c->steer_rate_max == 3.0f);
+        CHECK(c->wheel_duty_slew_per_s == 2.0f && c->wheel_duty_fall_per_s == 5.0f);
+        CHECK(1000.0f / c->wheel_duty_fall_per_s < (float)c->stop_grace_ms); /* full duty is down before the grace ends */
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
             CHECK(c->overcurrent_a[ch] == 10.0f); /* the 10 A stall figure: 5 A tripped every floor start (2026-12-08) */
         }
