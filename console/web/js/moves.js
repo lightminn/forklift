@@ -157,7 +157,7 @@ export function moveView(v) {
   const waits = held ? { ...RED, title: held.title, text: held.text }
     : job ? { ...STILL, title: { start: "시작하고 있습니다", place: "알려준 자리에서 맞춰 보고 있습니다", next: "이어 가고 있습니다" }[job.kind], text: st.lease?.holder && !v.hasLease ? WAITING.lease : stopped && standWhy(st, { waivable: true }) ? "차가 다 멈추기를 기다립니다." : refusedWords(task.refused?.why) || (job.kind === "place" ? "차는 움직이지 않습니다." : "곧 움직입니다. 차 둘레를 비워 주세요."), mid: going || job.kind === "next" ? list : "" } : null;
   const notTaken = task.refused?.step === "next" ? '<p class="note">차가 이어 가지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  if (stopped && !waits && (going || r.can?.next && !v.anew)) {
+  if (stopped && !waits && (r.state === "running" || r.can?.next && !v.anew)) {
     const mine = !going && r.why_code === "ended_by_person"; // [그만하기]: its script stops the truck itself
     const w = mine ? { title: ENDED.ended_by_person[0], text: "" } : stopWords(st.why);
     return { ...RED, title: w.title, text: `${w.text ? `${w.text} ` : ""}${load}${ON[stage] ?? ON.ready}`, mid: notTaken + list, go: GO, side: [going ? FINISH : ANEW] };
@@ -183,7 +183,7 @@ export function moveView(v) {
   if (where) return { ...ask, pick: "place", text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.` };
   const jobs = `<ul class="jobs"><li>${marks.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
   const both = ["pallet", "drop"];
-  const old = r.can?.next ? [["resume", "하던 작업 보기"]] : null; // set aside: still there to go on with
+  const old = r.can?.next ? [["oldround", "하던 작업 보기"]] : null; // set aside: still there to go on with
   const onForks = !r.can?.next && r.carrying ? '<p class="note">포크에 팔레트가 실려 있으면 [처음]의 운전하기로 먼저 내려놓으세요.</p>' : ""; // a round of another map
   if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차는 출발한 뒤에 지도에 나타납니다.</p>'), side: old, marks: both };
   if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };

@@ -462,7 +462,7 @@ const ACT = {
     marks.clear();
     Object.assign(M, { anew: true, watched: false });
   },
-  resume() { M.anew = false; },
+  oldround() { M.anew = false; },
   unmark() { marks.clear(); },
   reopen() { round.reopen(); },
   drive() {
