@@ -175,6 +175,8 @@ bool drive_config_valid(const drive_config *c)
     /* v2: slew and encoder fault detection. */
     if (!finite_pos(c->wheel_duty_slew_per_s) || !finite_pos(c->wheel_duty_fall_per_s) || c->enc_gap_max_us < 2u * c->period_us ||
         c->enc_gap_max_us > max_us || !finite_pos(c->enc_phys_max_rad_s) ||
+        !(c->wheel_regen_floor_per_rad_s >= 0.0f && c->wheel_regen_floor_per_rad_s <= 1.0f) ||
+        !(c->wheel_regen_from_rad_s >= 0.0f && isfinite(c->wheel_regen_from_rad_s)) ||
         !finite_pos(c->enc_jump_rad_s) || !finite_pos(c->enc_stuck_duty) ||
         c->enc_stuck_duty > 1.0f || c->enc_stuck_ms == 0 || c->enc_stuck_ms > max_ms ||
         c->enc_stuck_counts == 0 || !finite_pos(c->enc_polarity_duty) ||
@@ -2868,6 +2870,36 @@ static void ramp_range(float prev, float step, float fall, float out_max, float 
     }
 }
 
+/* A turning wheel's duty follows its rate down (drive_config.wheel_regen_floor_per_rad_s), whatever asked for less:
+   a release, the other way, a lower cap, STOPPING. It only holds a fall back, never raises a duty, and what it holds
+   shrinks by WHEEL_REGEN_LEAST_PER_S at least -- slower than any truck rolls out, so a rate that reads wrong ends in
+   0 all the same. A wheel whose own count stands while the other turns goes by the other's; with neither there is
+   nothing to follow and the duty falls as asked. */
+#define WHEEL_REGEN_LEAST_PER_S 0.25f
+static float regen_range(const drive *d, int i, float dt, float *lo, float *hi)
+{
+    const drive_config *c = d->cfg;
+    float prev = d->wheel_duty[i], w = d->wheel[i].rate_rad_s, other = d->wheel[1 - i].rate_rad_s;
+    if (fabsf(w) < 1.0f && fabsf(other) > c->wheel_regen_from_rad_s) {
+        w = other;
+    }
+    if (fabsf(w) <= c->wheel_regen_from_rad_s || prev * w <= 0.0f) {
+        return 0.0f;
+    }
+    float keep = fminf(fabsf(prev), c->wheel_regen_floor_per_rad_s * fabsf(w));
+    if (d->wheel_regen[i] > 0.0f) {
+        keep = fminf(keep, fmaxf(d->wheel_regen[i] - WHEEL_REGEN_LEAST_PER_S * dt, 0.0f));
+    }
+    if (prev > 0.0f) {
+        *lo = fmaxf(*lo, keep);
+        *hi = fmaxf(*hi, *lo);
+    } else {
+        *hi = fminf(*hi, -keep);
+        *lo = fminf(*lo, *hi);
+    }
+    return keep;
+}
+
 static float clamp_to(float x, float lo, float hi)
 {
     return x > hi ? hi : (x < lo ? lo : x);
@@ -3062,21 +3094,24 @@ void drive_finish(drive *d, drive_outputs *out)
     if (driving(d) && !c->commission_build) {
         float duty[DRIVE_CH_COUNT];
         for (int i = 0; i < 2; i++) {
-            float lo, hi;
+            float lo, hi, keep;
             if (d->degrade || d->wheel_ol[i]) {
                 /* plan 1.3: open loop -- the PI's feed-forward alone, capped at kff x wheel_limit (never over the full duty),
                    its duty growing by the same slew and falling by its own; the MT count is not used. A plain arming's wheel the same once its MT was judged bad
                    (plan 2026-12-11-fw-minimal-stops rows 14-15); the other wheel stays closed loop */
                 float cap = fminf(fabsf(c->wheel_pi.kff) * wheel_limit(d), 1.0f);
                 ramp_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, c->wheel_duty_fall_per_s * dt, cap, &lo, &hi);
+                keep = regen_range(d, i, dt, &lo, &hi);
                 duty[i] = clamp_to(c->wheel_pi.kff * d->wheel_target[i], lo, hi);
             } else {
                 slew_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, c->wheel_pi.out_max, &lo,
                            &hi);
+                keep = regen_range(d, i, dt, &lo, &hi);
                 duty[i] = pi_step_range(&c->wheel_pi, &d->wheel_pi[i], d->wheel_target[i],
                                         d->wheel[i].rate_rad_s, dt, lo, hi);
             }
             d->wheel_duty[i] = duty[i];
+            d->wheel_regen[i] = fabsf(duty[i]) <= keep ? keep : 0.0f; /* held there, or free of it */
         }
         d->steer_ref = slew_step(d->steer_ref, d->steer_target, c->steer_rate_max, dt);
 #if defined(FW_CORE_LIFT_MULTITURN)

@@ -316,6 +316,11 @@ typedef struct {
     float wheel_duty_slew_per_s; /* how fast a wheel's duty may grow while the outputs are on */
     float wheel_duty_fall_per_s; /* how fast an open-loop wheel's duty may fall (user 2026-12-24): cut at once, the motor's
                                     back-EMF brakes at up to 25 A and the overcurrent latched on letting go at full duty */
+    /* Above wheel_regen_from_rad_s a wheel's duty does not fall below this x its rate (the truck, 2026-12-24): under
+       its back-EMF the motor works as a boost converter into a supply the battery's diode closes, up to
+       back-EMF / duty -- so the supply stays under (V s/rad) / this. 0: off */
+    float wheel_regen_floor_per_rad_s;
+    float wheel_regen_from_rad_s;
     /* Encoder fault detection (plan 3.3); board values wait for S3/S4 measurements. */
     uint32_t enc_gap_max_us;          /* longest gap between two wheel reads */
     float enc_phys_max_rad_s;         /* physical wheel maximum (not the command limit) */
@@ -439,6 +444,7 @@ typedef struct drive {
        wrong-way reading and the bits that put it there; the steering found valid outside its range at the ARM (no
        range fault until it is back inside); and each wheel report's hold (bits 17..23) */
     bool wheel_ol[2];
+    float wheel_regen[2]; /* the duty wheel_regen_floor_per_rad_s holds a falling wheel at; 0: it does not */
     uint32_t wheel_ol_bits[2];
     bool steer_recover;
     uint64_t report_until_us[DRIVE_REPORT_COUNT];
