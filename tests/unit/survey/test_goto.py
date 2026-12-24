@@ -520,3 +520,21 @@ def test_the_looks_settings_are_the_files_and_wrong_ones_are_refused(tmp_path):
         f.write_text("schema: goto_look/1\n" + text)
         with pytest.raises(ValueError, match="goto_look"):
             G.look_settings(f)
+
+
+def test_a_platform_is_gone_round_and_one_the_truck_stands_at_does_not_hold_it():
+    m, drawn = room(), [[3.0, 0.0, 0.0, 0.6, 0.8, 0.1]]
+    far = m.round_platforms(drawn, (0.0, 0.0, 0.0), FP, 0.10)
+    s = goto.snap_goal(far, FP, PLANNER, (0.0, 0.0, 0.0), (5.5, 0.0), None)
+    checker = goto.make_checker((), FP, far.bounds(), far.grid())
+    assert s.plan is not None and all(checker.free(tuple(p[:3]), 0.0) for p in s.plan.poses)
+    assert max(abs(p[1]) for p in s.plan.poses) > 0.3  # straight on goes over it
+    assert (np.asarray(m.data) != np.asarray(far.data)).sum() * RES**2 == pytest.approx(0.7 * 0.9, abs=0.15)
+    # its tips 3 cm before it, or over it by a drawing that is off: there is a way off, and the rest of it stays in the way
+    for x in (3.0 - 0.3 - 0.03 - FP.front_m, 3.0 - FP.front_m):
+        near = m.round_platforms(drawn, (x, 0.0, 0.0), FP, PLANNER.clearance_m)
+        s = goto.snap_goal(near, FP, PLANNER, (x, 0.0, 0.0), (0.0, 1.0), None)
+        assert s.plan is not None, (x, s.reason)
+        g = near.grid()
+        assert g.occupied[int((3.29 - g.origin_x_m) / RES), int((0.0 - g.origin_y_m) / RES)]
+    assert m.round_platforms([], (0.0, 0.0, 0.0), FP, 0.1) is m

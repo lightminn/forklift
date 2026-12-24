@@ -85,6 +85,7 @@ def test_the_top_line_names_an_advisory_obstacle_only_while_armed():
     assert b._advisory() is None  # noqa: SLF001
     w = stop_why.why_view(mcu_mode=None, fault_flags=0, mode="TELEOP", stop=None, arm_wait=None, advisory="blocked")
     assert w["text"].startswith("장애물 있음(사람 판단)") and w["tone"] == "wait" and not w["clear"]
+    assert not any(stop_why.stop_text(r).isascii() for r in rt.OBSTACLE_REASONS)  # no code of the program's in what a person reads
     # a stop or a fault comes first
     w = stop_why.why_view(mcu_mode=None, fault_flags=0, mode="STOPPED", stop=("stop:console", 0), arm_wait=None,
                           advisory="blocked")

@@ -212,7 +212,7 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     assert run.loop.kappa_max == pytest.approx(play.curvature_max(0.3616)) and run.loop.kappa_max > 0.5
     row, = [e for e in events if e.get("t") == "steer_link"]
     assert row["scan_curvature_inv_m"] == pytest.approx(run.loop.kappa_max)
-    assert 0.010 < row["permit_extra_m"]["empty"] < row["permit_extra_m"]["loaded"] < 0.070  # the stop's length at 0.20 m/s (0.053 at 0.15)
+    assert 0.010 < row["permit_extra_m"]["empty"] < row["permit_extra_m"]["loaded"] < 0.075  # the stop's length at 0.20 m/s: 0.053 at 0.15, 2 cm longer with the 0.20 s budget
     assert "permit_wider" in row["warnings"]
     # the age table takes the same yaw bound the scans are held to
     plain, _ = _assemble(dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs()))

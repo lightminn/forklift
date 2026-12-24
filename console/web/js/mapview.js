@@ -58,6 +58,49 @@ export function syncView(v, b, w, h, margin = 0.04) {
   return v;
 }
 
+// As syncView, for a picture that grows while the truck drives: the view goes over to the new fit in EASE_MS instead of in
+// one frame, and takes ROOM_M more than was asked on the side that grew, so that it seldom moves. ``v.room``: what it fits.
+// ``of``: which picture it is: another one is fitted at once. ``held``: a finger is on it, and it does not move under that.
+const EASE_MS = 300;
+const ROOM_M = 2;
+const LOOSE = 1.6; // fitted to so much more than there is, with its room: fitted again
+export function easeView(v, b, w, h, now, { of = null, held = false, margin = 0.04 } = {}) {
+  const key = `${w}x${h}`;
+  const fit = (r) => fitView({}, r.w, r.h, w, h, margin, r.x0, r.y0);
+  if (v.auto && v.of !== of && !held) v.fitted = false;
+  if (!held) v.of = of;
+  if (!v.fitted) Object.assign(v, fitView(v, b.w, b.h, w, h, margin, b.x0, b.y0), { auto: true, room: b, ease: null, sizeKey: key });
+  if (!v.auto) { // the operator's own view: only a canvas of another size counts
+    v.ease = null;
+    return syncView(v, b, w, h, margin);
+  }
+  if (v.sizeKey !== key) Object.assign(v, fit(v.room), { ease: null, sizeKey: key });
+  if (held) { // gone on with from here once it is let go
+    if (v.ease) Object.assign(v.ease, { at: now, from: [v.scale, v.cx, v.cy] });
+    return v;
+  }
+  const r = v.room;
+  const [x1, y1, X1, Y1] = [r.x0 + r.w, r.y0 + r.h, b.x0 + b.w, b.y0 + b.h];
+  const past = [b.x0 < r.x0, b.y0 < r.y0, X1 > x1, Y1 > y1];
+  const wide = { x0: b.x0 - ROOM_M, y0: b.y0 - ROOM_M, w: b.w + 2 * ROOM_M, h: b.h + 2 * ROOM_M };
+  const loose = fit(wide).scale > LOOSE * fit(r).scale;
+  if (loose || past.some(Boolean)) {
+    const lo = [Math.min(r.x0, b.x0 - past[0] * ROOM_M), Math.min(r.y0, b.y0 - past[1] * ROOM_M)];
+    const hi = [Math.max(x1, X1 + past[2] * ROOM_M), Math.max(y1, Y1 + past[3] * ROOM_M)];
+    v.room = loose ? wide : { x0: lo[0], y0: lo[1], w: hi[0] - lo[0], h: hi[1] - lo[1] };
+    v.ease = { at: now, from: [v.scale, v.cx, v.cy], to: fit(v.room) };
+  }
+  if (v.ease) {
+    const { at, from, to } = v.ease;
+    const t = Math.min(1, Math.max(0, (now - at) / EASE_MS));
+    const k = t * t * (3 - 2 * t);
+    [v.scale, v.cx, v.cy] = [to.scale, to.cx, to.cy].map((q, i) => from[i] + (q - from[i]) * k);
+    v.fitScale = to.fitScale;
+    if (t === 1) v.ease = null;
+  }
+  return v;
+}
+
 // (x0, y0) is the world's lower-left corner, e.g. a ROS map origin.
 export function fitView(v, worldW, worldH, w, h, margin = 0.04, x0 = 0, y0 = 0) {
   v.fitScale = Math.min(w / worldW, h / worldH) * (1 - 2 * margin);

@@ -78,6 +78,9 @@ def test_a_wait_shows_until_the_next_word_and_an_end_stays(capsys):
     ("STOP 상태 — 콘솔에서 정지를 풀거나 --rearm 을 붙여 다시 실행", "STOP 상태 — 화면에서 정지를 풀고 [이어 가기]", "stop", None),
     ("놓을 자리에 실은 차가 갈 길이 없음 — 아직 아무것도 안 움직였습니다. 다른 자리로: pallet_round.py next --drop X Y YAW",
      "놓을 자리에 실은 차가 갈 길이 없음 — 아직 아무것도 안 움직였습니다. 내릴 자리를 다시 찍고 [이어 가기]", "drop_unreachable", None),
+    ("팔레트 앞에 설 자리가 없어 옮겨진 자리에서는 못 맞춤: 앞면까지 1.01 m, 옆 -1.20 m, +0°",
+     "팔레트 앞에 설 자리가 없어 옮겨진 자리에서는 못 맞춤: 앞면까지 1.01 m, 옆 -1.20 m, +0°", "front_taken", None),
+    ("지도에 그린 플랫폼에 막혀 팔레트로 갈 길이 없음", "지도에 그린 플랫폼에 막혀 팔레트로 갈 길이 없음", "platform", None),
     ("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 pallet_round.py next --from in",
      "들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 [이어 가기]", "lift", "in"),
     ("바닥보다 약 3 cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. 포크와 팔레트를 보고, 다 내려와 있으면 pallet_put.py out 으로 빼고, "
@@ -108,12 +111,14 @@ def say(x): print(x, flush=True)
 def leave(*_):
     say("[17:00:00.000] 정리: disarm ack, lease_release ack"); sys.exit(130)
 signal.signal(signal.SIGTERM, leave)
-r = json.loads(path.read_text()) if a[0] == "next" else {"at": time.time(), "pallet": [2.72, 1.34, 20.0], "drop": [9.32, -1.12, -27.3], "home": None, "no_home": False, "done": [], "tries": [], "lift_cm": 10.0}
+r = json.loads(path.read_text()) if a[0] == "next" else {"at": time.time(), "pallet": [2.72, 1.34, 20.0], "drop": [9.32, -1.12, -27.3], "home": None, "no_home": False, "done": [], "tries": [],
+ "lift_cm": 10.0, "map": a[a.index("--map") + 1] if "--map" in a else None}
 (looks / "args").write_text(json.dumps(a))
 how = (looks / "how").read_text().split()
 for x in ("ready", "goto", "in", "lift", "carry", "down", "home"):
     if x in r["done"]: continue
     say(f"=== {x}: 이름 ===")
+    if x == "ready": say("   [17:00:00.000] 맞추러 갑니다 (3/8)")
     if x == "goto": (looks / "home.json").write_text(json.dumps({"pose": [-0.07, 0.39, 0.356]}))
     if how[0] == x and a[0] == "start":
         if how[1] == "hang":
@@ -165,10 +170,15 @@ def test_a_round_from_the_button_to_its_end(rig):
         assert await r.start(A, [1.0, None, 0.0]) == (False, "round_places_missing")
         assert await r.start(A, B, lift_cm=40) == (False, "round_lift_cm")
         assert await r.start(A, B) == (True, None) and await r.start(A, B) == (False, "round_running")
+        await until(lambda: r.status()["doing"] is not None)
+        st = r.status()
+        assert (st["doing"], st["doing_n"], st["doing_of"], st["stage"]) == ("line_up", 3, 8, "ready") and 0.0 <= st["stage_s"] < 5.0
+        assert st["stage_at"] == pytest.approx(time.time(), abs=5.0) and st["begun_again"] == 0
         await until(lambda: not r.running)
-        assert [x["stage"] for x in seen if x["state"] == "running" and x["stage"]] == list(hr.STAGES)
+        assert list(dict.fromkeys(x["stage"] for x in seen if x["state"] == "running" and x["stage"])) == list(hr.STAGES)
         assert {x["stage"]: x["step"] for x in seen if x["step"]} == {n: k + 1 for k, n in enumerate(hr.STAGES)}
         st = r.status()
+        assert (st["doing"], st["doing_n"], st["stage_at"], st["stage_s"]) == (None,) * 4
         assert st["state"] == "done" and st["why"] is None and st["can"] == {"start": True, "next": False, "stop": False}
         assert st["home"] == pytest.approx([-0.07, 0.39, 20.4], abs=0.01) and st["pallet"] == A and st["drop"] == B
         await until(lambda: (looks / "cam_left").exists() and r.cam is None)  # ours ends with the round
@@ -203,6 +213,75 @@ def test_one_that_stops_says_why_and_goes_on_after_the_hub_was_started_again_too
 
     asyncio.run(go())
     assert json.loads((looks / "args").read_text())[:5] == ["next", "--drop", "9.000", "-1.000", "0.000"]
+
+
+def test_a_round_on_another_map_is_not_offered_and_a_new_one_begins(rig):
+    cfg, looks = rig
+    now = ["m1"]
+    cfg.map_id = lambda: now[0]
+    (looks / "how").write_text("carry fail")
+
+    async def go():
+        r = hr.Round(cfg, lambda: None, lambda x: None)
+        await r.start(A, B)
+        await until(lambda: not r.running)
+        for one in (r, hr.Round(cfg, lambda: None, lambda x: None)):  # the hub started again since, too
+            now[0] = "m2"
+            st = one.status()
+            assert st["state"] == "idle" and st["can"] == {"start": True, "next": False, "stop": False} and st["carrying"]
+            assert (st["stage"], st["step"], st["why"], st["why_code"], st["pallet"], st["drop"], st["home"], st["done"]) == (None,) * 7 + ([],)
+            assert await one.next() == (False, "round_other_map")
+            now[0] = "m1"
+            assert one.status()["can"]["next"]
+            now[0] = None  # no map reads just now: no reason to take the round away
+            assert one.status()["can"]["next"] and one.status()["stage"] == "carry"
+        now[0] = "m2"
+        assert r.status()["state"] == "idle"
+        now[0] = None  # not read as the round begins: the map read last is the one kept with it
+        (looks / "how").write_text("none none")
+        assert await r.start(B, A) == (True, None)
+        await until(lambda: not r.running)
+        assert r.status()["state"] == "done" and r.kept()["map"] == "m2"
+        await r.close()
+
+    asyncio.run(go())
+
+
+def test_the_round_keeps_the_map_it_was_begun_on(tmp_path):
+    args = ["start", "--pallet", "1", "2", "3", "--drop", "4", "5", "6", "--looks", str(tmp_path), "--no-pause"]
+    for more, want in ((["--map", "abc"], "abc"), ([], None)):
+        assert pr.main([*args, *more], run=lambda cmd: 1) == 1
+        assert json.loads((tmp_path / "round.json").read_text())["map"] == want
+
+
+def test_what_it_is_at_is_told_with_its_number(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(hr.time, "time", lambda: clock[0])
+    said = hr.Said()
+    for line, want in (("=== goto: 팔레트 앞까지 이동 ===", None), ("2 ...", {"code": "countdown", "n": 2, "of": 3}),
+                       ("[20:42:10.132] 모드 PAUSED · 무장 False", {"code": "countdown", "n": 2, "of": 3}),
+                       ("   [20:42:10.446] 갈 곳: 렌즈가 앞면 앞 1.0 m, 뒷바퀴 축이 지도 (5.55, -1.52) 22°. 길을 찾습니다", {"code": "plan"}),
+                       ("[20:42:12.287]   이동: looking (남은 거리 None)", {"code": "find_place"}),
+                       ("[20:42:12.490]   이동: driving (남은 거리 5.59)", {"code": "drive"}), ("=== in: 포크 넣기 ===", None),
+                       ("   [20:42:57.910] 서서 봅니다", {"code": "look"}), ("[20:42:57.962]   tips 56.4 cm, rough → shift 0.21", {"code": "step_nearer"}),
+                       ("[20:42:57.962]   tips 26.4 cm, rough → shift -0.3", {"code": "step_back"}),
+                       ("   [20:43:39.946] 맞추러 갑니다 (2/8)", {"code": "line_up", "n": 2, "of": 8}),
+                       ("[20:43:42.255]   선 채로 +2.6° → +20.5°: 섬 +19.9°", {"code": "line_up", "n": 2, "of": 8}),
+                       ("[20:44:20.047]   tips 24.8 cm, sure → in -0.275", {"code": "go_in"})):
+        clock[0] += 1.0
+        said.line(line)
+        assert said.doing == want, line
+    assert (said.stage_at, said.begun) == (107.0, 0)
+    for line in ("--- 잠깐 이상으로 끝난 in 를 선 자리에서 다시 합니다 (3 s 째)", "=== wheels: 바퀴 확인 ===", "=== in: 포크 넣기 ==="):
+        clock[0] += 1.0
+        said.line(line)
+    assert (said.stage, said.stage_at, said.begun, said.doing) == ("in", 107.0, 1, None)
+    said = hr.Said()  # gone on with: the wheels first, then the stage with a time of its own
+    said.line("=== wheels: 바퀴 확인 ===")
+    assert said.stage_at == clock[0]
+    clock[0] += 9.0
+    said.line("=== carry: 옮기기 ===")
+    assert (said.stage_at, said.begun) == (clock[0], 0)
 
 
 def test_the_stage_to_go_on_from_outlives_the_hub(rig):

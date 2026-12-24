@@ -1,0 +1,179 @@
+// The platforms of a map (docs/design/2026-12-24-console-prototype): low boxes the LiDAR passes over, drawn by a person and kept with
+// the map. Drawn corner to corner along the wall beside, then moved, turned, or an edge pulled. Pure module: page.js gives
+// it the finger in map metres and draws.
+//
+// {id, x, y, deg, deep, wide, high}: the middle on the map, deep along deg, wide across it, high above the floor; metres.
+
+const rad = (deg) => (deg * Math.PI) / 180;
+const cm = (v) => Math.round(v * 100) / 100;
+export const LEAST = 0.1; // smaller is no platform: the press of a finger that slipped
+export const MOST = 100; // as live/site_platforms.py MOST_M
+export const HIGH = 0.1; // the height a new one starts with
+const NEAR_M = 0.8; // the walls that give a new one its direction
+const FLUSH_M = 0.08; // an edge so near a wall stands against it
+
+// map metres into the platform's own frame (a along deg, b across) and back
+export const into = (p, [x, y]) => {
+  const [c, s] = [Math.cos(rad(p.deg)), Math.sin(rad(p.deg))];
+  return [(x - p.x) * c + (y - p.y) * s, (y - p.y) * c - (x - p.x) * s];
+};
+export const outOf = (p, [a, b]) => {
+  const [c, s] = [Math.cos(rad(p.deg)), Math.sin(rad(p.deg))];
+  return [p.x + a * c - b * s, p.y + a * s + b * c];
+};
+export const inside = (p, at) => { const [a, b] = into(p, at); return Math.abs(a) <= p.deep / 2 && Math.abs(b) <= p.wide / 2; };
+export const EDGES = { front: [-1, 0], back: [1, 0], left: [0, 1], right: [0, -1] };
+export const edgeAt = (p, e) => outOf(p, [EDGES[e][0] * p.deep / 2, EDGES[e][1] * p.wide / 2]);
+export const turnAt = (p, scale) => outOf(p, [p.deep / 2 + 34 / scale, p.wide / 2 + 34 / scale]);
+
+// The direction of the wall by a place, 0 to 90 degrees (a box has four such), or null where too little of one is near: the
+// turn at which the cells fall on the fewest lines.
+export function wallAngle(cells, [x, y], within = NEAR_M) {
+  const near = cells.filter(([u, v]) => Math.hypot(u - x, v - y) < within);
+  if (near.length < 6) return null;
+  const lines = (deg) => {
+    const [c, s] = [Math.cos(rad(deg)), Math.sin(rad(deg))];
+    const n = new Map();
+    for (const [u, v] of near) for (const k of [`a${Math.round((u * c + v * s) / 0.05)}`, `b${Math.round((v * c - u * s) / 0.05)}`]) n.set(k, (n.get(k) ?? 0) + 1);
+    return [...n.values()].reduce((sum, k) => sum + k * k, 0);
+  };
+  let best = [0, -1];
+  for (let deg = 0; deg < 90; deg += 1) { const got = lines(deg); if (got > best[1]) best = [deg, got]; }
+  return best[0];
+}
+
+// as the hub keeps one (live/site_platforms.py), and back
+export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high });
+export const asDrawn = ({ id, pose, depth_m, width_m, surface_m }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m });
+
+// what one hand changed, put onto what is kept by now (another page may have changed the rest); null: removed meanwhile
+export function putOnto(was, p, kept) {
+  if (!was) return p;
+  if (!kept) return null;
+  return { ...kept, ...Object.fromEntries(Object.entries(p).filter(([k, v]) => was[k] !== v)) };
+}
+
+export function createPlatforms({ walls = () => [], newId }) {
+  let list = [];
+  let picked = null;
+  let drag = null;
+  let was = null; // the held one as it was taken
+  const of = (id) => list.find((p) => p.id === id) ?? null;
+  // the edge being pulled, set against a wall that runs along it
+  const flush = (p, a, b, along) => {
+    const cells = walls().map((w) => into(p, w));
+    const v = along ? a : b;
+    const near = cells.filter(([u, w]) => Math.abs((along ? u : w) - v) < FLUSH_M && Math.abs(along ? w : u) < (along ? p.wide : p.deep) / 2);
+    if (near.length < 4) return v;
+    const mean = near.reduce((sum, c) => sum + (along ? c[0] : c[1]), 0) / near.length;
+    return mean;
+  };
+  const fit = (p, lo, hi) => { // its two corners in its own frame: the middle and the size
+    [p.x, p.y] = outOf(p, [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]).map(cm);
+    [p.deep, p.wide] = [cm(Math.abs(hi[0] - lo[0])), cm(Math.abs(hi[1] - lo[1]))];
+  };
+  return {
+    get list() { return list; },
+    get picked() { return of(picked); },
+    set(next) { // as the hub keeps them; not under a hand
+      if (drag) return;
+      list = next.map((p) => ({ ...p }));
+      if (!of(picked)) picked = null;
+    },
+    get was() { return was; },
+    pick(id) { picked = of(id)?.id ?? null; },
+    remove(id = picked) {
+      list = list.filter((p) => p.id !== id);
+      if (picked === id) picked = null;
+    },
+    size(what, v) { // typed, metres
+      const p = of(picked);
+      was = p && { ...p };
+      if (p && ["deep", "wide", "high"].includes(what) && Number.isFinite(v) && v > 0) p[what] = Math.min(MOST, Math.max(0.01, cm(v)));
+      return p;
+    },
+    down(at, scale) {
+      this.take(at, scale);
+      was = drag.how === "draw" ? null : { ...of(drag.id) };
+    },
+    take(at, scale) {
+      const reach = 24 / scale;
+      const far = (q) => Math.hypot(q[0] - at[0], q[1] - at[1]);
+      const near = (q) => far(q) < reach;
+      const p = of(picked);
+      if (p && near(turnAt(p, scale))) {
+        const [a, b] = into(p, at);
+        drag = { id: p.id, how: "turn", off: Math.atan2(b, a) };
+        return;
+      }
+      const edge = p && Object.keys(EDGES).find((e) => near(edgeAt(p, e)) && far(edgeAt(p, e)) < far([p.x, p.y])); // a small one is moved by its middle
+      if (edge) { drag = { id: p.id, how: edge }; return; }
+      const on = [...list].reverse().find((q) => inside(q, at));
+      if (on) {
+        picked = on.id;
+        drag = { id: on.id, how: "move", from: [on.x - at[0], on.y - at[1]] };
+        return;
+      }
+      const made = { id: newId(), x: at[0], y: at[1], deg: wallAngle(walls(), at) ?? 0, deep: 0, wide: 0, high: HIGH };
+      list = [...list, made];
+      picked = made.id;
+      drag = { id: made.id, how: "draw", from: at };
+    },
+    move(at) {
+      const p = drag && of(drag.id);
+      if (!p) return;
+      if (drag.how === "move") [p.x, p.y] = [cm(at[0] + drag.from[0]), cm(at[1] + drag.from[1])];
+      else if (drag.how === "turn") {
+        const d = ((Math.atan2(at[1] - p.y, at[0] - p.x) - drag.off) * 180) / Math.PI;
+        const wall = wallAngle(walls(), [p.x, p.y], Math.max(p.deep, p.wide) / 2 + 0.3);
+        const by = wall === null ? null : wall + 90 * Math.round((d - wall) / 90);
+        p.deg = by !== null && Math.abs(d - by) < 6 ? by : Math.round(d * 10) / 10;
+      } else if (drag.how === "draw") {
+        const f = { ...p, x: drag.from[0], y: drag.from[1] };
+        const [a, b] = into(f, at);
+        [p.x, p.y] = drag.from;
+        fit(p, [Math.min(0, a), Math.min(0, b)], [Math.max(0, a), Math.max(0, b)]);
+      } else {
+        const [ea, eb] = EDGES[drag.how];
+        const [a, b] = into(p, at);
+        const [lo, hi] = [[-p.deep / 2, -p.wide / 2], [p.deep / 2, p.wide / 2]];
+        if (ea) (ea > 0 ? hi : lo)[0] = ea * Math.max(LEAST - p.deep / 2, ea * flush(p, a, b, true));
+        else (eb > 0 ? hi : lo)[1] = eb * Math.max(LEAST - p.wide / 2, eb * flush(p, a, b, false));
+        fit(p, lo, hi);
+      }
+    },
+    up() { // the platform changed, to keep; null when nothing was
+      const p = drag && of(drag.id);
+      const how = drag?.how;
+      drag = null;
+      if (!p) return null;
+      if (how === "draw" && (p.deep < LEAST || p.wide < LEAST)) { this.remove(p.id); return null; }
+      return was && JSON.stringify(was) === JSON.stringify(p) ? null : p; // only looked at: another page's change of it stands
+    },
+    put(p) { list = list.map((q) => (q.id === p.id ? { ...p } : q)); },
+    letgo() { // a second finger: the map is meant, the platform is where it was
+      if (drag?.how === "draw") this.remove(drag.id);
+      else if (drag) list = list.map((p) => (p.id === drag.id ? was : p));
+      drag = null;
+    },
+    get held() { return drag !== null; },
+  };
+}
+
+export const LOST = '<p class="warn">플랫폼을 저장하지 못해 되돌렸습니다. 연결을 보고 다시 하세요.</p>';
+const field = (what, label) => `<label>${label}<span><input type="number" inputmode="decimal" min="1" step="1" data-size="${what}" aria-label="${label} cm">cm</span></label>`;
+// max: the highest surface the forks serve (metres), null where it is not known
+export function platformView(p, { max = null, count = 0, failed = false }) {
+  const lost = failed ? LOST : "";
+  if (!p) {
+    return { title: "플랫폼을 그리세요", text: "지도에서 플랫폼이 놓인 자리를 모서리에서 맞은편 모서리까지 끕니다.",
+      mid: lost + (count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : ""), go: { label: "다 그렸습니다", act: "platdone" } };
+  }
+  const flat = Math.abs(Math.cos(rad(p.deg))) >= Math.SQRT1_2 - 1e-9; // 가로 is the side that lies across the picture
+  const high = max !== null && p.high > max + 1e-9;
+  return { title: "플랫폼", text: "차는 이 자리를 피해 다닙니다. 크기를 재서 적으면 더 정확합니다.",
+    mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${
+      high ? `<p class="warn">높이 ${Math.floor(max * 100 + 1e-6)} cm 까지의 플랫폼에서만 팔레트를 집고 내릴 수 있습니다. 이 플랫폼은 피해 다니기만 합니다.</p>`
+        : '<p class="note">아직은 피해 다니기만 합니다. 팔레트는 바닥에서만 집고 내립니다.</p>'}`,
+    go: { label: "다 그렸습니다", act: "platdone" }, side: [["platdel", "이 플랫폼 지우기"]] };
+}

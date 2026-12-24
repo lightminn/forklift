@@ -5,6 +5,7 @@
 // A place is [x, y, deg]: the middle of the front face on the map, and the way the forks go in.
 
 import { standWhy } from "./profile.js";
+import { createTask, liftStop } from "./task.js";
 import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
 
 // ------------------------------------------------------------------ the marks
@@ -63,115 +64,28 @@ export function createMarks() {
 }
 
 // ------------------------------------------------------------------ what to ask for next
-const GAP_MS = 250;
-const SLOW_MS = 1500;
-const CLEARS = 3;
-const LONG_MS = 10000; // no word from the truck for longer: a person presses again, as js/hands.js
 export const onDrive = (hub) => hub?.mode === "teleop" && hub.teleop_variant?.kind === "drive";
-const flashing = (hub) => Boolean(hub?.flash?.job && !["done", "ended"].includes(hub.flash.job.stage));
 
-export function createTask({ now }) {
-  let open = false; // the screen is on
-  let job = null; // {kind: "start"|"next"|"place", fields, pose, ...}: "place" tells where the truck is, and nothing drives by it
-  let busy = false;
-  let nextAt = 0;
-  let asked = false; // the drive over the map asked for
-  let again = false; // once more, though the hub names it already: its program did not come up
-  let refused = null; // {step, why}
-  let seenAt = null; // the last word from the truck
-
-  function next(st, { hub, hasLease, doing }) {
-    if (!open || !hub || hub.switching || flashing(hub)) return null;
-    const round = hub.round;
-    if (!onDrive(hub) || again && !hub.child?.listening) return hub.survey?.drive_map?.ready && !doing && !asked ? "mode" : null;
-    if (!job || !hub.child?.listening || !st) return null;
-    const holder = st.lease?.holder ?? null;
-    const other = holder !== null && !hasLease;
-    if (job.kind === "place") return other ? null : !hasLease ? "lease" : job.pose ? "place" : "release";
-    if (st.mode === "STOPPED") {
-      if (other) return null;
-      if (!hasLease) return "lease";
-      if (st.why?.clear && job.clears < CLEARS) return "clear";
-      return standWhy(st, { waivable: true }) ? null : "rearm";
-    }
-    if (job.pose) return hasLease ? "place" : other ? null : "lease";
-    if (hasLease) return "release"; // the round's scripts take it themselves
-    if (job.kind === "start") return round?.can?.start ? "start" : null;
-    if (round?.can?.next) return "next";
-    return null;
-  }
-  const end = () => { job = null; };
-
-  return {
-    enter() {
-      open = true;
-      asked = again = false;
-      refused = null;
-    },
-    leave() {
-      open = false;
-      end();
-    },
-    // fields: what the last request carries; pose: the truck's own place, of several it could be in
-    press(kind, st, { fields = {}, pose = null } = {}) {
-      job = { kind, fields, pose, gen: st?.mode === "STOPPED" ? st.control_gen : null, holder: st?.lease?.holder ?? null, own: 0, clears: 0, up: st?.mode !== "STOPPED" };
-      refused = null;
-      nextAt = 0;
-    },
-    reopen() {
-      asked = false;
-      again = true;
-      refused = null;
-    },
-    halt: end,
-    observe(st, hub) {
-      if (!st) return;
-      const silent = seenAt !== null && now() - seenAt > LONG_MS;
-      seenAt = now();
-      if (!job) return;
-      if (silent) return end();
-      if (st.mode === "STOPPED") {
-        // a STOP pressed since: over a truck that was let go already, or over the one that stood at the press
-        const holder = st.lease?.holder ?? null;
-        const more = job.gen === null ? 0 : st.control_gen - job.gen - (job.holder !== null && holder !== job.holder ? 1 : 0);
-        if (job.up || more > job.own) return end();
-        if (more > 0) job.own -= more;
-        [job.gen, job.holder] = [st.control_gen, holder];
-        if (st.why?.clear && job.clears >= CLEARS) return end();
-      } else job.up = true;
-      if (job.kind === "place" && !job.pose && !busy && st.lease?.holder == null) return end();
-      if (job.kind === "next" && !job.pose && job.up && !busy && st.lease?.holder == null && hub?.round && !hub.round.can?.next) end(); // it goes on by itself, or there is nothing more
-    },
-    step(st, view, send) {
-      if (job && seenAt !== null && now() - seenAt > LONG_MS) end(); // a tick may come back before the first state
-      const what = busy || now() < nextAt ? null : next(st, view);
-      if (what === null) return null;
-      busy = true;
-      const mine = job;
-      if (what === "mode") [asked, again] = [true, false];
-      if (what === "clear") mine.clears += 1;
-      Promise.resolve(send(what, what === "place" ? { pose: mine.pose } : mine?.fields)).then((r) => {
-        const no = r?.t === "reject" || r?.ok === false;
-        const why = r?.reason ?? r?.why ?? null;
-        refused = no && (what === "place" || !String(why).startsWith("stale")) && why !== "switching" ? { step: what, why } : null;
-        if (what === "mode" && no) asked = why === "lease_held_by_another" || why === "switching" || why === "stale_epoch" ? false : asked;
-        if (!no && what === "clear") mine.own += 1;
-        if (what === "place") {
-          mine.pose = null;
-          if (no && job === mine) end(); // the places changed meanwhile: they are asked for anew
-        }
-        if (what === "start" || what === "next") {
-          if (job === mine) end();
-        }
-        nextAt = now() + (no ? SLOW_MS : what === "clear" ? 1200 : GAP_MS);
-      }).finally(() => { busy = false; });
-      return what;
-    },
-    get job() { return job; },
-    get refused() { return refused; },
-    get asked() { return asked; },
-  };
+// job.kind: "start" | "next" | "place"; "place" tells where the truck is, and nothing drives by it
+function nextOfRound({ job, st, hub, hasLease, doing, asked, again, use }) {
+  const round = hub.round;
+  if (use) return doing || asked ? null : "use"; // another map to drive on
+  if (!onDrive(hub) || again && !hub.child?.listening) return hub.survey?.drive_map?.ready && !doing && !asked ? "mode" : null;
+  if (!job || !hub.child?.listening || !st) return null;
+  const other = (st.lease?.holder ?? null) !== null && !hasLease;
+  if (job.kind === "place") return other ? null : !hasLease ? "lease" : job.pose ? "place" : "release";
+  if (st.mode === "STOPPED") return liftStop(job, st, hasLease);
+  if (job.pose) return hasLease ? "place" : other ? null : "lease";
+  if (hasLease) return "release"; // the round's scripts take it themselves
+  if (job.kind === "start") return round?.can?.start ? "start" : null;
+  if (round?.can?.next) return "next";
+  return null;
 }
+function roundGoesOn(job, st, hub) { // there is nothing more to ask for
+  if (job.pose || st.lease?.holder != null) return false;
+  return job.kind === "place" || job.kind === "next" && job.up && hub?.round && !hub.round.can?.next;
+}
+export const createRoundTask = ({ now }) => createTask({ now, next: nextOfRound, done: roundGoesOn, last: ["start", "next"] });
 
 // ------------------------------------------------------------------ the card
 const NAME = { ready: "포크와 바퀴 확인하기", goto: "팔레트 앞으로 가기", in: "포크 넣기", lift: "팔레트 들기", carry: "내릴 곳으로 가기", down: "내려놓기", home: "처음 자리로 돌아오기" };
@@ -187,6 +101,8 @@ const ENDED = {
   carrying: ["팔레트가 포크에 실려 있는 것 같습니다", "포크와 팔레트를 보고 누르세요."],
   forks_not_down: ["포크가 바닥까지 내려가지 않았습니다", "포크 밑에 걸린 것이 없는지 보고 누르세요."],
   drop_unreachable: ["내릴 곳에 차가 들어갈 자리가 없습니다", "지도에서 내릴 곳을 끌어 옮긴 뒤 누르세요."],
+  front_taken: ["팔레트 앞에 차가 설 자리가 없습니다", "팔레트 앞 2 m 안에 놓인 것이나 그려 둔 플랫폼이 없는지 보고 누르세요."],
+  platform: ["그려 둔 플랫폼에 막혀 갈 길이 없습니다", "지도의 플랫폼이 실제 자리와 크기에 맞는지 보고 누르세요."],
   no_path: ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."],
   place_unknown: ["차가 지도 어디에 있는지 모릅니다", "차를 손으로 조금 옮기거나, 벽이 잘 보이게 둘레를 치우고 누르세요."],
   lease: ["다른 화면이 차를 몰고 있어 멈췄습니다", "그 화면에서 [처음] 으로 나간 뒤 누르세요."],
@@ -204,7 +120,7 @@ const ENDED = {
 export const endedWords = (code) => ENDED[code] ?? ["하던 일이 멈췄습니다", "차 둘레를 보고 누르세요. 까닭은 [정비]에 적혀 있습니다."];
 const WAITING = { lease: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다.", place_unknown: "차가 지도 어디에 있는지 찾고 있습니다.", camera: "카메라가 켜지기를 기다립니다." };
 
-export const steps = (list, now, done) => `<ol class="steps">${list.map((x, i) => `<li class="${i === now ? "now" : done.includes(x) || (now >= 0 && i < now) ? "done" : ""}"${i === now ? ' aria-current="step"' : ""}>${NAME[x] ?? ""}</li>`).join("")}</ol>`;
+export const steps = (list, now, done, name = (x) => NAME[x] ?? "") => `<ol class="steps">${list.map((x, i) => `<li class="${i === now ? "now" : done.includes(x) || (now >= 0 && i < now) ? "done" : ""}"${i === now ? ' aria-current="step"' : ""}>${name(x)}</li>`).join("")}</ol>`;
 // what a step does over and over (the hub's ``doing``), and how long the step has taken: a minute of the same words reads as a hang
 const DOING = { countdown: "곧 움직입니다", arm: "움직일 준비를 하고 있습니다", roll: "바퀴를 조금 굴려 보고 있습니다", plan: "갈 길을 찾고 있습니다", find_place: "차가 어디 있는지 지도에서 찾고 있습니다",
   look: "서서 팔레트를 보고 있습니다", line_up: "포크를 팔레트에 맞추고 있습니다", step_back: "다시 보려고 물러나고 있습니다", step_nearer: "다시 보려고 다가가고 있습니다", go_in: "포크를 넣고 있습니다", pull_out: "포크를 빼고 있습니다" };
@@ -227,22 +143,23 @@ export function moveView(v) {
   const list = steps(r.stages, r.step === null ? -1 : r.step - 1, r.done);
   const load = r.carrying ? "팔레트를 들고 있습니다. " : "";
   const stopped = st?.mode === "STOPPED";
-  if (!going && !hub.child?.listening && !hub.switching && hub.failed || task.refused?.step === "mode" && task.refused.why !== "lease_held_by_another") {
+  if (!going && !hub.child?.listening && !hub.switching && hub.failed || ["mode", "use"].includes(task.refused?.step) && task.refused.why !== "lease_held_by_another") {
     return { ...RED, title: "지도를 열지 못했습니다", text: "차의 전원과 보드의 USB 선을 보고 누르세요. 까닭은 [정비]에 적혀 있습니다.", go: { label: "다시 열기", act: "reopen" } };
   }
-  if (!going && !onDrive(hub)) {
-    if (!hub.survey?.drive_map?.ready) return { ...STILL, title: "지도가 먼저 있어야 합니다", text: "지도를 한 번 만들어 두면 그 위에서 팔레트와 내릴 곳을 찍을 수 있습니다.", go: { label: "지도 만들기", act: v.mapAct ?? "map" } };
+  if (!going && (!onDrive(hub) || task.opens)) {
+    if (!hub.survey?.drive_map?.ready && !task.opens) return { ...STILL, title: "지도가 먼저 있어야 합니다", text: "지도를 한 번 만들어 두면 그 위에서 팔레트와 내릴 곳을 찍을 수 있습니다.", go: { label: "지도 만들기", act: v.mapAct ?? "map" } };
+    if (v.unfinished) return { ...STILL, title: "만들던 지도가 남아 있습니다", text: "팔레트를 옮기려면 지금 지도를 마저 만들거나 그만두어야 합니다.", go: { label: "지도 마저 만들기", act: "map" }, side: [["letmap", "만들던 지도 그만두기"]] };
     if (v.doing) return { ...SELF, title: `지금 ${v.doing}`, text: "그 일이 끝나거나 STOP 으로 멈추면 팔레트를 옮길 수 있습니다." };
-    if (task.refused?.step === "mode" && task.refused.why === "lease_held_by_another") return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
+    if (["mode", "use"].includes(task.refused?.step) && task.refused.why === "lease_held_by_another") return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
   }
-  if (!going && (!onDrive(hub) || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: "10초쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
+  if (!going && (!onDrive(hub) || task.opens || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: "10초쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
   const where = placesOf(st);
   const job = task.job;
   const held = job && stopped && task.refused && !refusedWords(task.refused.why) ? stopWords(st.why) : null; // what keeps it: gone, it goes on by itself
   const waits = held ? { ...RED, title: held.title, text: held.text }
     : job ? { ...STILL, title: { start: "시작하고 있습니다", place: "알려준 자리에서 맞춰 보고 있습니다", next: "이어 가고 있습니다" }[job.kind], text: st.lease?.holder && !v.hasLease ? WAITING.lease : stopped && standWhy(st, { waivable: true }) ? "차가 다 멈추기를 기다립니다." : refusedWords(task.refused?.why) || (job.kind === "place" ? "차는 움직이지 않습니다." : "곧 움직입니다. 차 둘레를 비워 주세요."), mid: going || job.kind === "next" ? list : "" } : null;
   const notTaken = task.refused?.step === "next" ? '<p class="note">차가 이어 가지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  if (stopped && !waits && (going || r.can?.next && !v.anew)) {
+  if (stopped && !waits && (r.state === "running" || r.can?.next && !v.anew)) {
     const mine = !going && r.why_code === "ended_by_person"; // [그만하기]: its script stops the truck itself
     const w = mine ? { title: ENDED.ended_by_person[0], text: "" } : stopWords(st.why);
     return { ...RED, title: w.title, text: `${w.text ? `${w.text} ` : ""}${load}${ON[stage] ?? ON.ready}`, mid: notTaken + list, go: GO, side: [going ? FINISH : ANEW] };
@@ -268,10 +185,11 @@ export function moveView(v) {
   if (where) return { ...ask, pick: "place", text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.` };
   const jobs = `<ul class="jobs"><li>${marks.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
   const both = ["pallet", "drop"];
-  const old = r.can?.next ? [["resume", "하던 작업 보기"]] : null; // set aside: still there to go on with
+  const old = r.can?.next ? [["oldround", "하던 작업 보기"]] : null; // set aside: still there to go on with
   const onForks = !r.can?.next && r.carrying ? '<p class="note">포크에 팔레트가 실려 있으면 [처음]의 운전하기로 먼저 내려놓으세요.</p>' : ""; // a round of another map
-  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks, side: old, marks: both };
+  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차는 출발한 뒤에 지도에 나타납니다.</p>'), side: old, marks: both };
   if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
+  const raised = v.raised ? '<p class="note">플랫폼 위에서는 아직 집거나 내리지 못합니다. 바닥에 있는 자리를 찍으세요.</p>' : "";
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
+  return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + raised + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
 }

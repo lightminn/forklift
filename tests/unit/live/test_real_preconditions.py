@@ -588,7 +588,7 @@ DECIDED = {"port_review"}
 DECIDED_EXCEPTIONS = [{"file": "budget", "key": "overdue_end", "decision_id": "lead-2026-11-29-overdue-end-until-s8"},
                       {"file": "vehicle", "key": "encoder_jump_limit.right",
                        "decision_id": "user-2026-12-02-encoder-limit-right-takes-left"},
-                      {"file": "budget", "key": "latency_budget", "decision_id": "lead-2026-12-08-c13-budget"}]
+                      {"file": "budget", "key": "latency_budget", "decision_id": "lead-2026-12-24-layer-budget-020"}]
 
 
 def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():

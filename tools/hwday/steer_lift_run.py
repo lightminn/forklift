@@ -33,6 +33,7 @@ STANDS_S, ARMS_S, READY_S = 8.0, 3.0, 60.0  # waited for: the confirmed stand, t
 # a fault of these a person looks at; the others (a late command, an encoder's gap) are over by themselves or show again
 PERSONS_FAULTS = ("OVERCURRENT", "DRIVER_", "ESTOP", "OUT_OF_RANGE", "CYCLE_OVERRUN", "COMMISSION")
 FREE_S = 10.0  # the lift not to be pressed yet (the wheels settling, a stop of the bridge's own) is waited for so long
+EVENT_FIRST_S = 0.5  # the state that names an event's cause may come this much after it (STATE_OLD_S ends a run without one)
 PRESS_LATE_S = 0.25  # how much later than the first lift message the console may show the press begun
 
 
@@ -103,7 +104,7 @@ class Client:
                     self.replies[m.get("request_id")] = m
                     self.put("reply", msg=m)
                 elif t == "event":
-                    self.events.append(m)
+                    self.events.append({**m, "at": time.monotonic()})
                     self.put("event", msg=m)
         except Exception as exc:  # noqa: BLE001 -- any end of the connection ends the run
             self.put("read_end", why=f"{type(exc).__name__}: {exc}")
@@ -178,14 +179,27 @@ class Client:
         if new:
             raise Passing(f"결함: {', '.join(sorted(new))} · {why}")
         bad = [e for e in self.events if e.get("kind") in END_EVENTS]
-        if bad:
+        if bad and all(e["kind"] == "mcu_stopping" for e in bad):
+            # the board stops by itself: the state says for what, and may come after the event -- a fault for a person ends
+            # the run above, a late command is begun again from
+            if time.monotonic() - bad[0]["at"] > EVENT_FIRST_S:
+                raise Passing("보드가 스스로 멈춤")
+        elif bad:
             raise End(f"차가 알린 사건: {bad[0].get('kind')} {bad[0].get('reason')}")
         if self.steer and ((s.get("parts") or {}).get("steering", "ok") != "ok" or not s.get("steering_rad")):
             raise Passing("조향 각도를 읽지 못함")
 
-    def q(self):
+    def angle(self):
+        """The measured steering (rad), or None where the board tells none."""
         v = (self.state or {}).get("steering_rad")
         return None if not v or v[0] is None else float(v[0])
+
+    def q(self):
+        """``angle``, which a run goes on: gone since the last ``check``, what took it away ends the run."""
+        q = self.angle()
+        if q is None and self.watching and self.steer:
+            self.check()
+        return q
 
     async def teleop(self, curvature_ratio, *, live, lift=0):
         self.seq += 1

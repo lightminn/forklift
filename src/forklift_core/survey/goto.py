@@ -35,6 +35,7 @@ SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
 AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
+PLATFORM_PAD_M = 0.05  # m a platform drawn on the map is planned larger by: drawn on the plan itself, beside the walls
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
@@ -113,6 +114,22 @@ class DriveMap:
             half = r / 2 * (abs(c) + abs(s))  # a turned cell's reach
             d[(np.abs(u) <= length / 2 + pad_m + half) & (np.abs(v) <= width / 2 + pad_m + half)] = 100
         return replace(self, data=d)
+
+    def round_platforms(self, platforms, pose, footprint: Footprint, clear_m: float) -> DriveMap:
+        """This map with the platforms drawn on it ([x, y, yaw, depth, width, ...], lower than the LiDAR) blocked too, for
+        the body, the forks and the load alike (docs/plans/2026-12-17-raised-drop.md 5, the approach). What the truck at
+        ``pose`` covers now, ``clear_m`` more on every side, stays as it was: one drawn over or close beside it is driven
+        away from, not a start with no way."""
+        out = self.avoiding([p[:5] for p in platforms], PLATFORM_PAD_M)
+        if out is self or pose is None:
+            return out
+        f, r, x, y, yaw = footprint, float(self.resolution_m), *pose
+        cx = self.origin[0] + (np.arange(self.data.shape[1]) + 0.5) * r - x
+        cy = self.origin[1] + (np.arange(self.data.shape[0])[:, None] + 0.5) * r - y
+        c, s, more = math.cos(yaw), math.sin(yaw), clear_m + 2 * r  # the checker's own reach past the outline
+        u, v = cx * c + cy * s, cy * c - cx * s
+        here = (u >= -f.rear_m - more) & (u <= f.front_m + more) & (np.abs(v) <= f.half_width_m + more)
+        return replace(out, data=np.where(here, self.data, out.data))
 
     def bounds(self) -> Bounds:
         x0, x1, y0, y1 = (float(v) for v in self.zone)

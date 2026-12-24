@@ -100,7 +100,9 @@ def _confirm_start(c, timeout=15.0):
             return None
         r = c.ask("relocalize_confirm", generation=gen)
         if r["t"] == "ack":
-            s = c.wait(lambda s: (s.get("relocalize") or {}).get("state") not in ("waiting", None), 15)
+            # (this attempt's: a status from before the answer still says "idle")
+            s = c.wait(lambda s: (s.get("relocalize") or {}).get("attempt") == r["attempt"]
+                       and s["relocalize"].get("state") not in ("waiting", None), 15)
             if s["relocalize"]["state"] == "confirmed":
                 return s["relocalize"]
         if time.monotonic() > end:

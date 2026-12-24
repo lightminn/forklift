@@ -24,5 +24,26 @@ The recorded STATEs were run through the bridge's own `ScanPermit`, before and a
 - The gate (0.4 1/m) was chosen on these records: 0.15 and 0.25 gave the same or up to 1.7 deg more.
 - One source alone: the table up to 9.4 deg, the wheels up to 28.4 deg on the truck (one wheel slipped or miscounted in `mainc`).
 - Cost: 0.07 to 0.11 ms a STATE on the laptop. Not measured on the Jetson.
-- Not driven on the truck with this change. A survey driven by hand (`--survey` without `--survey-explore`) still turns by the motor's
-  angle, live and in its map build: the build takes the table from the record's header, which such a survey does not carry.
+- Not driven on the truck with this change.
+- A survey driven by hand (`--survey` without `--survey-explore`) turns by the same calculation since the change after this one, live and in its
+  map build. Its record's header carries the table (`steer_link`) and `turn_wheels: true`; the build and the console give the same pose on the
+  same STATEs (`test_hand_turn.py`). Records made before carry neither and are built by the motor's angle as before. An exploring survey
+  keeps the table alone.
+
+## The map of a real hand survey, built both ways
+
+The hand survey of 2026-12-22 (one record, 51 m, 120 scans kept) was mapped twice on ws1 by `real_survey_build.sbatch` (jobs 32416, 32417) at `da548a2ad`, with the
+vehicle settings the record was made under. "Before": the record as it is. "After": the same record with `steer_link` and
+`turn_wheels` in its header, as the console writes them now. The finished map's own poses are the reference here; nothing
+was measured with a tape.
+
+| | before | after |
+|---|---|---|
+| heading, wheels against the map, per scan kept: median / 90 % / largest | 2.2 / 10.2 / 16.2 deg | 0.6 / 2.0 / 10.2 deg |
+| heading off at the end | 48.7 deg | 18.3 deg |
+| place off at the end | 14.3 m | 1.5 m |
+| the map's thick wall cells (a wall drawn twice reads thicker) | 593 | 480 |
+
+Both maps are of the same room: laid on each other their walls differ by 0 cm in the middle, 7 cm at 95 %. The scan matching had
+already put right what the wheels had wrong, in this room and at this speed. What changes is how much it has to put right,
+which matters where the scans say little (a corridor, a bare hall). One record; that case has not been tried.

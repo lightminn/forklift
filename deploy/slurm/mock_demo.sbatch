@@ -131,7 +131,10 @@ if [ -n "${PLAYWRIGHT_CORE:-}" ]; then  # the same presses on the console's own 
   step page env HOME="$J/chrome" node "$HERE/demo_page.mjs" "$PORT" "$W" demo
 elif [ -n "${MOCK_PAGE:-}" ]; then  # the same from another machine through a tunnel: demo_page.mjs leaves page_done there
   echo "$PORT" > "$W/page_port"
-  step page timeout 2400 bash -c 'until [ -e "$0/page_done" ]; do sleep 1; done; exit "$(cat "$0/page_done")"' "$W"
+  if [ "$MOCK_PAGE" = whole ]; then  # demo_whole.mjs: the pallet too is moved from the page; it is put down when put_now is left there
+    (until [ -e "$W/put_now" ]; do sleep 1; done; run "$HERE/person_demo.py" put "$PORT" "$W" "${at[@]}" > "$J/log/put.log" 2>&1) & pids+=($!)
+  fi
+  step page timeout 2700 bash -c 'until [ -e "$0/page_done" ]; do sleep 1; done; exit "$(cat "$0/page_done")"' "$W"
 else
   p survey_mode
   p survey
@@ -139,6 +142,7 @@ else
   p drive
   p roll
 fi
+if [ "${MOCK_PAGE:-}" != whole ]; then
 sleep "${MOCK_PAUSE_S:-0}"  # the demonstration waits 30 s here: the pallet is put down
 p put "${at[@]}"
 MARK=$(run -c 'import sys; v = [float(x) for x in sys.argv[1:]]; print(*(f"{a + b:.2f}" for a, b in zip(v[:3], v[3:])))' ${at[@]} $OFF)
@@ -150,6 +154,7 @@ for n in 1 2 3; do  # where it stopped the operator looks and goes on
   [ "$FAILED" = round ] || [ "$FAILED" = "next$((n - 1))" ] || break
   FAILED=; sleep 5; step "next$n" "${round[@]}" next "${ends[@]}"
 done
+fi
 sleep 3
 echo "=== steps"; cat "$J/steps.tsv"
 finish; pids=()

@@ -549,7 +549,8 @@ class Rig:
             return ra.SnapshotView(None if key is None else applied_c, applied_c,
                                    None if newest is None else int(10_000 * MS + newest * 1e9),
                                    lay.installing(), None if key is None else key.correction_gen, applied_v,
-                                   wait_ if wait_ == "layer_overdue" else None)
+                                   carried=lay.carried(applied_c),
+                                   layer_wait=wait_ if wait_ == "layer_overdue" else None)
 
         evidence = ra.Evidence(
             worker_ok=lambda n: True, baseline_ok=lambda n: True,
