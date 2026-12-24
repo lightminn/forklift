@@ -89,7 +89,7 @@ test("가로 is the side across the picture, and a height the forks do not reach
 test("it is kept in map metres and radians and comes back the same", () => {
   const p = { id: "a", x: 1.25, y: -2, deg: -28.6, deep: 1.8, wide: 0.6, high: 0.12 };
   assert.deepEqual(asDrawn(JSON.parse(JSON.stringify(toKeep(p)))), p);
-  assert.match(platformView(p, { failed: true }).mid, /저장하지 못했습니다/);
+  assert.match(platformView(p, { failed: true }).mid, /저장하지 못해/);
   assert.match(platformView(p, { max: 0.16 }).mid, /아직은 피해 다니기만/);
 });
 test("the hub is told of it as it reads it (tools/console_hub.py)", () => {
@@ -99,4 +99,19 @@ test("the hub is told of it as it reads it (tools/console_hub.py)", () => {
   assert.deepEqual([put.t, put.map_id, put.platform.surface_m], ["platform_put", "m", 0.1]);
   const del = hubRequest("platform_del", st, { platform: { map_id: "m", id: "a" } });
   assert.deepEqual([del.t, del.map_id, del.id], ["platform_del", "m", "a"]);
+});
+test("one only pressed is not told again, and a second finger puts it back where it was", () => {
+  const ps = make();
+  const kept = [{ id: "a", x: 0, y: 0, deg: 0, deep: 1, wide: 1, high: 0.1 }];
+  ps.set(kept);
+  ps.down([0.1, 0], 60);
+  assert.equal(ps.up(), null);
+  ps.down([0.1, 0], 60);
+  ps.move([2, 2]);
+  assert.equal(ps.list[0].x, 1.9);
+  ps.letgo();
+  assert.deepEqual(ps.list, kept);
+  assert.equal(ps.up(), null);
+  ps.size("deep", 1e20);
+  assert.equal(ps.picked.deep, 100);
 });

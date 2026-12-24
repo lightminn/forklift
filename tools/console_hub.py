@@ -289,6 +289,7 @@ class Hub:
         self.variant: dict | None = None
         self.previous_variant: dict | None = None
         self.teleop_args: list = []
+        self._platform_lock = asyncio.Lock()
         self._platforms: dict = {}  # map id -> (its file as it was read, the platforms)
         self.round = hub_round.Round(rounds, self.changed, log) if rounds is not None else None  # the pallet round
 
@@ -873,11 +874,10 @@ class Hub:
         if map_id not in self._map_ids():
             return False, "no_map"
         root = self.survey_cfg.bundle_root
+        change = (site_platforms.remove, remove) if remove is not None else (site_platforms.put, put)
         try:
-            if remove is not None:
-                site_platforms.remove(root, map_id, remove)
-            else:
-                site_platforms.put(root, map_id, put)
+            async with self._platform_lock:  # one after another, off the loop: a slow disk must not hold a STOP being relayed
+                await asyncio.to_thread(change[0], root, map_id, change[1])
         except ValueError as exc:
             return False, f"bad_platform:{exc}"
         except OSError as exc:

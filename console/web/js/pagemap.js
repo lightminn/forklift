@@ -194,7 +194,8 @@ function drawPlatforms(c, P, s, { list, picked, over = null }, tok) {
     Object.assign(c, { strokeStyle: tok.edge, lineWidth: 2 });
     const [x0, y0] = P(p.x, p.y);
     const r = (Math.hypot(a, b) + 0.1) * s;
-    for (let d = -r; d <= r; d += 11) {
+    const step = Math.max(11, r / 200); // so many lines at most
+    for (let i = 0, d = -r; i < 420 && d <= r; i += 1, d += step) {
       c.beginPath();
       c.moveTo(x0 + d - r, y0 + r);
       c.lineTo(x0 + d + r, y0 - r);

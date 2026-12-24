@@ -13,7 +13,7 @@ import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
 import { ahead, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
-import { asDrawn, createPlatforms, inside, platformView, toKeep } from "./platforms.js";
+import { asDrawn, createPlatforms, inside, LOST, platformView, toKeep } from "./platforms.js";
 import { pageView } from "./cards.js";
 import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
@@ -85,14 +85,16 @@ const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false 
 const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: () => `p${Date.now().toString(36)}` });
 const tellPlatform = (what, kind, platform) => {
   P.sent += 1;
-  said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => Object.assign(P, { sent: P.sent - 1, failed: !r.ok }));
+  said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => Object.assign(P, { sent: P.sent - 1, failed: !r.ok }, r.ok ? {} : { kept: null })); // not kept: the hub's list again
 };
 const keepPlatform = (p) => { if (p) tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); };
 function ofTheMap(site, id) { // the map shown now, and what was drawn on it: taken over when the hub's list changes, not under a hand
   P.site = site;
   const kept = JSON.stringify([id, hub.status?.survey?.platforms?.[id] ?? []]);
-  if (kept === P.kept || platforms.held || P.sent) return; // an answer to an older change would undo the newest
-  if (id !== P.id) platforms.pick(null);
+  if (id !== P.id) { // another map: nothing of the last one stays
+    platforms.letgo();
+    platforms.pick(null);
+  } else if (kept === P.kept || platforms.held || P.sent) return; // an answer to an older change would undo the newest
   Object.assign(P, { id, kept });
   platforms.set((hub.status?.survey?.platforms?.[id] ?? []).map(asDrawn));
 }
@@ -481,7 +483,7 @@ const ACT = {
     Object.assign(M, { anew: true, watched: false });
   },
   oldround() { M.anew = false; },
-  plat() { P.on = true; },
+  plat() { Object.assign(P, { on: true, failed: false }); },
   platdone() {
     P.on = false;
     platforms.pick(null);
@@ -649,7 +651,7 @@ function drawMap() {
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   const move = S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : null;
-  if (st.goto) ofTheMap(site, hub.status?.survey?.drive_map?.map_id);
+  if (st.goto) ofTheMap(site, st.goto.map_id);
   drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: site && st.goto ? flat() : null }, tok, S.view);
 }
 
@@ -671,7 +673,7 @@ function draw() {
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? st?.goto && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: flat().over, count: platforms.list.length, failed: P.failed }), made: card0.made } : card0;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: flat().over, count: platforms.list.length, failed: P.failed }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });

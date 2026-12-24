@@ -22,7 +22,7 @@ def test_kept_changed_and_removed_each_map_its_own(tmp_path):
 
 
 @pytest.mark.parametrize("bad", [None, {}, {**ONE, "id": ""}, {**ONE, "pose": [1, 2]}, {**ONE, "pose": [1, 2, float("nan")]},
-                                 {**ONE, "surface_m": 0}, {**ONE, "depth_m": -1}, {**ONE, "width_m": True}, {**ONE, "width_m": "1"}])
+                                 {**ONE, "surface_m": 0}, {**ONE, "depth_m": -1}, {**ONE, "depth_m": 1e20}, {**ONE, "pose": [1e20, 0, 0]}, {**ONE, "width_m": True}, {**ONE, "width_m": "1"}])
 def test_what_is_no_platform_is_not_kept(tmp_path, bad):
     with pytest.raises(ValueError):
         SP.put(tmp_path, "m1", bad)

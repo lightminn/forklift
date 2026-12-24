@@ -7,6 +7,7 @@
 const rad = (deg) => (deg * Math.PI) / 180;
 const cm = (v) => Math.round(v * 100) / 100;
 export const LEAST = 0.1; // smaller is no platform: the press of a finger that slipped
+export const MOST = 100; // as live/site_platforms.py MOST_M
 export const HIGH = 0.1; // the height a new one starts with
 const NEAR_M = 0.8; // the walls that give a new one its direction
 const FLUSH_M = 0.08; // an edge so near a wall stands against it
@@ -49,6 +50,7 @@ export function createPlatforms({ walls = () => [], newId }) {
   let list = [];
   let picked = null;
   let drag = null;
+  let was = null; // the held one as it was taken
   const of = (id) => list.find((p) => p.id === id) ?? null;
   // the edge being pulled, set against a wall that runs along it
   const flush = (p, a, b, along) => {
@@ -78,10 +80,14 @@ export function createPlatforms({ walls = () => [], newId }) {
     },
     size(what, v) { // typed, metres
       const p = of(picked);
-      if (p && ["deep", "wide", "high"].includes(what) && Number.isFinite(v) && v > 0) p[what] = cm(v);
+      if (p && ["deep", "wide", "high"].includes(what) && Number.isFinite(v) && v > 0) p[what] = Math.min(MOST, Math.max(0.01, cm(v)));
       return p;
     },
     down(at, scale) {
+      this.take(at, scale);
+      was = drag.how === "draw" ? null : { ...of(drag.id) };
+    },
+    take(at, scale) {
       const reach = 24 / scale;
       const far = (q) => Math.hypot(q[0] - at[0], q[1] - at[1]);
       const near = (q) => far(q) < reach;
@@ -133,20 +139,22 @@ export function createPlatforms({ walls = () => [], newId }) {
       drag = null;
       if (!p) return null;
       if (how === "draw" && (p.deep < LEAST || p.wide < LEAST)) { this.remove(p.id); return null; }
-      return p;
+      return was && JSON.stringify(was) === JSON.stringify(p) ? null : p; // only looked at: another page's change of it stands
     },
-    letgo() { // a second finger: the map is meant
+    letgo() { // a second finger: the map is meant, the platform is where it was
       if (drag?.how === "draw") this.remove(drag.id);
+      else if (drag) list = list.map((p) => (p.id === drag.id ? was : p));
       drag = null;
     },
     get held() { return drag !== null; },
   };
 }
 
+export const LOST = '<p class="warn">플랫폼을 저장하지 못해 되돌렸습니다. 연결을 보고 다시 하세요.</p>';
 const field = (what, label) => `<label>${label}<span><input type="number" inputmode="decimal" min="1" step="1" data-size="${what}" aria-label="${label} cm">cm</span></label>`;
 // max: the highest surface the forks serve (metres), null where it is not known
 export function platformView(p, { max = null, count = 0, failed = false }) {
-  const lost = failed ? '<p class="warn">저장하지 못했습니다. 연결을 보고 조금 옮기거나 고치면 다시 저장합니다.</p>' : "";
+  const lost = failed ? LOST : "";
   if (!p) {
     return { title: "플랫폼을 그리세요", text: "지도에서 플랫폼이 놓인 자리를 모서리에서 맞은편 모서리까지 끕니다.",
       mid: lost + (count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : ""), go: { label: "다 그렸습니다", act: "platdone" } };
