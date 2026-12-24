@@ -12,6 +12,8 @@ import numpy as np
 import pytest
 
 from forklift_core.live import c_region as cr
+from forklift_core.localization.slam_pose import compose, invert
+from forklift_core.mission import cargo
 from forklift_core.live import real_recognition as rreco
 from forklift_core.live.real_assembly import RealHooks, RealRequireFailed
 from forklift_core.live.wheel_start import WheelStart
@@ -983,12 +985,37 @@ def test_lined_up_before_the_face_the_truck_goes_straight_in_from_where_it_stand
 
 @pytest.mark.parametrize(("case", "why"), [
     ({"side_m": 0.035}, "gap"), ({"yaw_deg": 5.0}, "gap"), ({"tips_m": 0.15}, "too_near"), ({"tips_m": 1.2}, "far"),
-    ({"full": True}, "carries_on"), ({"relook": False}, "off")])
-def test_not_lined_up_or_carried_on_afterwards_the_plan_is_todays(c_open, case, why):
+    ({"relook": False}, "off")])
+def test_not_lined_up_the_plan_is_todays(c_open, case, why):
     r, _, ((inputs, kw),) = near(**case)
     assert inputs["c"]["straight_in"]["why"] == why, inputs["c"]["straight_in"]
     assert kw["geometry"].alignment_straight_m == pytest.approx(0.50)
     assert [getattr(kw["target_pickup"], k) for k in ("x_m", "y_m", "yaw_rad")] == pytest.approx(list(r.loop.frozen.pose))
+
+
+@pytest.mark.parametrize("case", [{"side_m": -0.006, "yaw_deg": 0.4}, {"side_m": 0.006, "yaw_deg": -0.4}, {}])
+def test_a_run_that_carries_on_goes_straight_in_where_the_load_will_lie_on_its_seat(c_open, case):
+    """docs/plans/2026-12-23-c-load-pose.md: within 20 mm and 0.02 rad of the nominal seat, as a load carried on after a
+    cancel is delivered."""
+    r, rear, ((inputs, kw),) = near(full=True, **case)
+    said, g = inputs["c"]["straight_in"], kw["geometry"]
+    assert said["why"] is None, said
+    # the pallet as registered, seen from the axle where the planned insert ends
+    end = compose(rear, (g.prealign_offset_m - g.inserted_offset_m, 0.0, 0.0))
+    assert said["load_rel"] == pytest.approx(compose(invert(end), tuple(r.loop.frozen.pose)), abs=1e-9)
+    assert g.alignment_straight_m < 0.50
+
+
+@pytest.mark.parametrize("limit", [("LOADED_SEAT_M", 0.004), ("LOADED_SEAT_RAD", 0.005)])
+def test_a_load_that_would_lie_off_the_seat_is_taken_the_old_way_by_a_run_that_carries_on(c_open, monkeypatch, limit):
+    """The bundled pallet's openings refuse a stand before the seat does (20 mm of room): the seat made narrower here. It
+    is the plan as ever, never a refusal, and a run that ends at the lift does not ask."""
+    monkeypatch.setattr(cargo, *limit)
+    r, _, ((inputs, kw),) = near(full=True, side_m=-0.006, yaw_deg=0.4)
+    assert inputs["c"]["straight_in"]["why"] == "load_off_seat", inputs["c"]["straight_in"]
+    assert kw["geometry"].alignment_straight_m == pytest.approx(0.50)
+    assert [getattr(kw["target_pickup"], k) for k in ("x_m", "y_m", "yaw_rad")] == pytest.approx(list(r.loop.frozen.pose))
+    assert near(side_m=-0.006, yaw_deg=0.4)[2][0][0]["c"]["straight_in"]["why"] is None
 
 
 def test_the_checks_the_insert_will_be_asked_are_asked_before_it_is_chosen(c_open, monkeypatch):

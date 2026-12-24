@@ -76,7 +76,7 @@ from forklift_core.safety.truth_access import SafetySpeed, TruthAccessViolation
 from forklift_core.control import cusp_stall as CUSP_STALL
 from forklift_core.mission.baseline import start_digest
 
-from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState
+from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState, on_the_seat
 from forklift_core.safety.pallet_permit import RECOGNISED_MARGIN_M
 from forklift_core.mission.commands import MissionCommands, Pause
 from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, fork_side_m
@@ -12958,17 +12958,17 @@ class MissionCore:
     def _c_straight_in(self, rear, c: dict) -> dict:
         """docs/plans/2026-12-23-c-near-read.md 5: the truck standing in line with the pallet goes straight in from there --
         the way is its own axis -- instead of backing up for C's ``C_ALIGNMENT_STRAIGHT_M``. ``c["line_up"]`` (the
-        loop's: the pallet as registered, the blades' room, the checks the insert will be asked) says whether; only a run
-        that ends at the lift: carried on, the load's outline and its place at the drop are reckoned as if it lay square
-        and centred on the forks (``_pallet_at``), not with the offset it was taken with. {"why": None | the reason for the plan as ever, "target": [x, y, yaw] on the axis, "straight_m", what was judged}."""
+        loop's: the pallet as registered, the blades' room, the checks the insert will be asked) says whether. Carried on,
+        the load's outline and its place at the drop are reckoned as if it lay square and centred on the forks
+        (``_pallet_at``): a run that does not end at the lift goes straight in only where it will lie on that seat
+        (``on_the_seat``; docs/plans/2026-12-23-c-load-pose.md). {"why": None | the reason for the plan as ever, "target":
+        [x, y, yaw] on the axis, "straight_m", "load_rel" the pallet from the axle at the insert's end, what was judged}."""
         before = c.get("straight_in") or {}
         if self._c_straight_failed is not None and self._c_straight_failed == self.commands.mission_id:
             # failed once in this mission: a request made anew for a newer map knows nothing of it
             return before if before.get("why") == "not_planned" else {"why": "not_planned"}
         if before.get("why") == "not_planned" or c.get("line_up") is None:
             return before or {"why": "off"}
-        if not getattr(self.options, "s10_stop_at_lift", False):
-            return {"why": "carries_on"}
         said = dict(c["line_up"](rear, float(c["approach_gap_m"])))
         if said["why"] is not None:
             return said
@@ -12978,8 +12978,12 @@ class MissionCore:
         if straight >= float(c["alignment_straight_m"]):
             return {**said, "why": "far"}
         x, y, yaw = (float(v) for v in rear)
-        ahead = (straight + float(c["approach_gap_m"]) + self.geometry_for_c().axle_to_fork_tip_m
-                 + float(c["deck_depth_m"]) / 2.0)
+        geometry_ = self.c_geometry(c)  # the seat is the C mission's own: its deck and its depth
+        ahead = straight + float(c["approach_gap_m"]) + geometry_.axle_to_fork_tip_m + float(c["deck_depth_m"]) / 2.0
+        seat = float(geometry_.inserted_offset_m)
+        said["load_rel"] = list(compose(invert(compose((x, y, yaw), (ahead - seat, 0.0, 0.0))), said.pop("pallet")))
+        if not getattr(self.options, "s10_stop_at_lift", False) and not on_the_seat(said["load_rel"], seat):
+            return {**said, "why": "load_off_seat"}
         return {**said, "straight_m": straight, "target": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw]}
 
     C_GAP_STEP_M = 0.03  # a C approach end short of the region is moved back by this ...
