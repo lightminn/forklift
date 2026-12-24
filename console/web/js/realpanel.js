@@ -385,6 +385,7 @@ export function startFields(registered, status, targets = null) {
     if (typeof bc.key !== "string") return null;
     out.b_key = bc.key;
     if (bc.relook === true) out.relook = true; // c-relook 2.2: the shown relook moves are part of what is confirmed
+    if (bc.goes_on === true) out.goes_on = true; // one press: the look, the insert and the rest of the job with it
     const p = status.b_preview;
     if (p && p.pallet_id === registered.pallet && typeof p.hash === "string") out.b_preview = p.hash;
   }

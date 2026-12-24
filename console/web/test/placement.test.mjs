@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, markHit, putMark, registeredNow, shownItems, shownMode, standMark, startLines, supportsFor, supportUnder } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
-import { liftEstimateText, preconditionRows, runWarningRows } from "../js/realpanel.js";
+import { liftEstimateText, preconditionRows, runWarningRows, startFields } from "../js/realpanel.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
 const [W, H] = [800, 600];
@@ -580,4 +580,42 @@ test("the waiting relook comes ahead of the B latch's rearm card and of a placem
   assert.equal(step(s).key, "relook");
   assert.equal(step(s, { arm: "pallet" }).key, "relook");
   assert.match(step(s).text, /앞으로 10 cm/);
+});
+
+// docs/plans/2026-12-25-one-press-camera.md
+const mapReg = (over = {}) => {
+  const s = base({ b_confirm: { pallet_id: "P1", register_serial: 2, key: "k", relook: true, goes_on: true }, preconditions: { load: {} },
+    operator_start_binding: null });
+  s.recognition.registration = { candidate_id: "M1", stage: "B", valid: true, targets_revision: 3, register_serial: 2, from_map: true, ...over };
+  return s;
+};
+
+test("a pallet placed on the map starts with one press, the camera and the rest named under it", () => {
+  const st = step(mapReg());
+  assert.deepEqual([st.key, st.buttons.map((b) => [b.do, b.label])], ["start", [["start", "시작"]]]);
+  const reg = { session_epoch: 7, pallet: "P1", revision: 3, serial: 2, stage: "B" };
+  assert.deepEqual(startFields(reg, mapReg()), { pallet_id: "P1", targets_revision: 3, register_serial: 2, still_serial: 1, b_key: "k", relook: true, goes_on: true });
+});
+
+test("its registration ended with the stand: the same card waits, no other press", () => {
+  const st = step(mapReg({ valid: false, why: "stop_changed" }));
+  assert.deepEqual([st.key, st.buttons[0].off], ["start", true]);
+});
+
+test("not read, the reason and one press that looks again and goes on", () => {
+  const s = mapReg();
+  s.recognition_handoff = { pallet_id: "P1" };
+  s.c_relook = { goes_on: true, state: "observing", moves: 0 };
+  assert.equal(step(s).key, "relook");
+  s.c_relook = { goes_on: true, state: "person", why: "opening_blocked", moves: 1 };
+  const st = step(s);
+  assert.deepEqual([st.key, st.buttons.map((b) => b.do)], ["look_again", ["go_on", "skip_camera"]]);
+  assert.match(st.text, /포크 구멍이 막혀 있습니다/);
+});
+
+test("without the camera is said to the vehicle with the place", () => {
+  assert.equal(placeFields(base(), "pallet", [1, 2, 0], { camera: false }).camera, false);
+  const s = base();
+  s.placement.pallet.no_camera = true;
+  assert.equal(step(s).key, "start");
 });

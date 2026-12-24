@@ -4,7 +4,7 @@
 // pallet's centre and the direction the truck drives in.
 import { screenToWorld, worldToScreen } from "./mapview.js";
 import { answerKey, checksKey, confirmWaitText, isSupport, liftSteps, liveSearchText, palletConfirmTexts, preconditionRows, requestText, reverseNow } from "./realpanel.js";
-import { OBSERVE_TEXT, observeOnlyNotice, recognitionOf, registeredPose, relookLine } from "./realrecognition.js";
+import { goesOnWhy, OBSERVE_TEXT, observeOnlyNotice, recognitionOf, registeredPose, relookLine } from "./realrecognition.js";
 
 export const ITEM_TEXT = { pallet: "팔레트", drop: "내려놓을 자리" };
 const DRAG_PX = 12; // a shorter drag sets no heading
@@ -191,7 +191,8 @@ export function placeFields(status, item, pose, change = {}) {
   if (pose === null) return { item, id, pose: null };
   const kind = change.kind ?? now?.kind ?? p?.default_kind;
   const support = change.support ?? now?.support ?? [(p?.kinds ?? []).find((k) => k.id === kind)?.support].find((s) => supportsFor(p, item).some((x) => x.id === s)) ?? supportsFor(p, item)[0]?.id;
-  return { item, id, ...(item === "pallet" ? { kind } : {}), support, pose: [pose[0], pose[1], wrap(pose[2])] };
+  return { item, id, ...(item === "pallet" ? { kind } : {}), support, pose: [pose[0], pose[1], wrap(pose[2])],
+    ...(change.camera === false ? { camera: false } : {}) };
 }
 
 // The pallet on the forks, registered where the truck stands (plan 2026-12-17-register-on-forks): the depth as typed, cm.
@@ -377,6 +378,7 @@ export function startLines(status, reg) {
     `팔레트를 들어 올릴 공간이 위로 비어 있습니다${Number.isFinite(up) ? ` (${up} m 들어 올림)` : ""}`,
     `시험용으로 정한 팔레트${load.test_pallet ? `(${load.test_pallet})` : ""}이고, 무게가 ${Number.isFinite(load.pallet_mass_kg) ? `${load.pallet_mass_kg} kg 이하입니다` : "정해 둔 값 이하입니다"}`,
     ...last,
+    ...(goesOn(status, reg) ? ["팔레트 앞에서 카메라로 자리를 다시 읽고, 바로 넣고 들어 내려놓을 자리까지 갑니다"] : []),
     // c-relook 2.2 (Codex 5b-2 round 2 P1-2): what this start also allows, on the card the button sends it from
     ...(status.b_confirm?.relook === true && status.b_confirm?.pallet_id === reg?.pallet
       ? ["팔레트로 다가간 뒤 C 를 못 읽으면, 차가 스스로 두 번까지 곧게(10–20 cm) 앞뒤로 움직여 다시 봅니다 · 차의 앞뒤를 비워 둡니다"] : []),
@@ -388,6 +390,8 @@ const PHASE_TEXT = { planning: "경로를 계산하고 있습니다", observe: "
   insert: "포크를 넣고 있습니다", lift: "팔레트를 들고 있습니다", extract: "팔레트를 들고 빠져나오고 있습니다",
   transport: "내려놓을 자리로 가고 있습니다", lower: "팔레트를 내려놓고 있습니다", withdraw: "포크를 빼고 있습니다", settle: "포크를 빼고 있습니다", home_settle: "출발한 자리로 돌아가고 있습니다",
   return_home: "출발한 자리로 돌아가고 있습니다" };
+// One press: the place on the map takes the truck to the pallet's front, the camera and the vehicle do the rest.
+const goesOn = (status, reg) => status.b_confirm?.goes_on === true && status.b_confirm?.pallet_id === reg?.pallet;
 export const STAGES = ["놓기", "카메라 확인", "시작"];
 
 // ctx: {status, targets, mine, arm, skipCamera, pending, moving}. Returns {key, stage, title, text, lines, buttons,
@@ -432,7 +436,7 @@ function stepOf(ctx) {
   // c-relook 2.4 (Codex 5b-2 rounds 2-3): the vehicle's own relook -- the move it is about to make, said on the card
   // ahead of the stop, rearm and placement cards (the latch it waits in is B's own; a placement edit is dropped)
   const lk = status.c_relook;
-  if (recognitionOf(status) && lk && ["waiting", "submitted", "moved", "observing"].includes(lk.state)) {
+  if (recognitionOf(status) && lk && ["waiting", "submitted", "moved", "observing", "going"].includes(lk.state)) {
     return step("relook", 1, lk.state === "waiting" ? "차가 곧 스스로 움직여 다시 봅니다" : "차가 스스로 다시 보고 있습니다",
       { text: `${relookLine(status)} · 멈추려면 정지를 누르세요`, tone: lk.state === "waiting" ? "ask" : undefined });
   }
@@ -480,9 +484,16 @@ function stepOf(ctx) {
     return step("raised_again", 1, "찍은 자리로 다시 정하세요", { text: "높은 곳의 팔레트는 카메라로 찾은 자리로는 집지 못합니다",
       buttons: [{ do: "skip_camera", label: "찍은 자리로 정하기", primary: true }] });
   }
-  const camera = rec && !raised && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
+  const camera = rec && !raised && !observeOnlyNotice(status) && !p.pallet.no_camera && (skipCamera !== p.rev || isCamera(reg));
+  // the vehicle looked and could not go on by itself: the pallet put right, one press looks again and goes on
+  if (camera && lk?.goes_on && lk.state === "person" && status.recognition_handoff) {
+    return step("look_again", 1, "팔레트를 확인해 주세요", { tone: "ask",
+      text: `${goesOnWhy(status)} · 팔레트를 바로 놓은 뒤 누르면 다시 읽고 이어서 들어갑니다`,
+      buttons: [{ do: "go_on", label: "다시 읽고 들어가기", primary: true }, { do: "skip_camera", label: "카메라 없이 시작" }] });
+  }
+  const fromMap = rec?.registration?.from_map === true; // registered from its place on the map; the camera looks later
   const near = Boolean(status.recognition_handoff); // in front of the pallet: the near look comes next
-  if (camera && (!isCamera(reg) || reg.invalid || (near && reg.stage !== "C"))) {
+  if (camera && (!isCamera(reg) || (reg.invalid && !fromMap) || (near && reg.stage !== "C"))) {
     const skip = { do: "skip_camera", label: "카메라 없이 시작" };
     const stage = near ? "C" : "B";
     const o = rec.observe;
@@ -504,9 +515,9 @@ function stepOf(ctx) {
   const own = ["pallet_confirm", ...(p.start_bypass ?? [])];
   const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !own.some((x) => r.key.endsWith(`:${x}`))).map((r) => r.text);
   const unseen = moving ? "바꾼 내용을 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
-  const wait = unseen || confirmWaitText(reg, status, targets);
+  const wait = unseen || (reg?.invalid ? "stand" : confirmWaitText(reg, status, targets));
   const lines = startLines(status, reg);
-  const first = reg?.stage === "B"; // a far look: up to the pallet's front, where the near look follows
+  const first = reg?.stage === "B" && !goesOn(status, reg); // a far look: up to the pallet's front, where the near look follows
   const broke = status.mission?.end_reason === "b_plan_changed" ? "길이 바뀌어 멈췄습니다 · 지도의 새 길을 보세요 · "
     : /blocked_by_pallet:/.test(status.mission?.end_reason ?? "") ? "다른 팔레트가 길을 막아 끝났습니다 · 지도에서 확인하세요 · "
     : ["failed", "cancelled"].includes(status.mission?.status) ? "지난 작업이 중간에 끝났습니다 · " : "";

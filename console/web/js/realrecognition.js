@@ -185,17 +185,31 @@ const RELOOK_UNSURE = {
 const RELOOK_WHY = {
   hull_too_close: "팔레트까지 더 다가갈 자리가 없습니다", tip_too_close: "팔레트까지 더 다가갈 자리가 없습니다",
   lens_too_close: "이미 가까이 와 있습니다", outside_area: "움직일 수 있는 범위의 끝입니다",
-  opening_blocked: "포크 구멍이 막혀 있습니다",
+  opening_blocked: "포크 구멍이 막혀 있습니다", relook_spent: "앞뒤로 움직이며 봐도 팔레트를 못 읽었습니다",
+  few_reads: "서로 맞는 읽기가 모자랍니다", c_ambiguous: "팔레트가 둘로 보입니다", c_unresolved: "팔레트로 확인되지 않습니다",
+  blade_way: "포크가 지나갈 자리에 물건이 보입니다", stopped: "정지를 눌렀습니다", lease_changed: "조종 권한이 바뀌었습니다",
+  lease_lost: "조종 권한이 없습니다", relocalized: "차의 위치를 다시 잡았습니다", odometry_broken: "바퀴 위치가 끊겼습니다",
+  handoff_gone: "차가 선 자리에서 움직였습니다", b_plan_changed: "팔레트 앞까지 가는 길이 계속 바뀝니다",
 };
+// one press (docs/plans/2026-12-25-one-press-camera.md): what stopped the vehicle going on by itself, for the person
+export function goesOnWhy(status) {
+  const why = status?.c_relook?.why ?? "";
+  return RELOOK_WHY[why] ?? RELOOK_WHY[why.split(":").at(-1)] ?? why;
+}
 export function relookLine(status) {
   const rl = status?.c_relook;
   if (!rl) return "";
+  if (rl.goes_on) {
+    if (rl.state === "observing") return "팔레트 앞에서 카메라로 보는 중";
+    if (rl.state === "going") return rl.step === "way" ? "길을 다시 정하는 중" : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
+    if (rl.state === "gone_in") return "";
+  }
   const cm = Math.round(Math.abs(rl.step_m ?? 0) * 100);
   const dir = (rl.step_m ?? 0) > 0 ? "앞으로" : "뒤로";
   const moves = `이동 ${rl.moves ?? 0}/2`;
   switch (rl.state) {
     case "observing": return `C 를 스스로 다시 보는 중 · ${moves}`;
-    case "waiting": return `${RELOOK_FOR[rl.look_for] ?? "C 를 못 읽어"} ${dir} ${cm} cm 곧게 움직여 다시 봅니다 · ${rl.wait_s ?? 5} 초 뒤 출발`;
+    case "waiting": return `${RELOOK_FOR[rl.look_for] ?? "C 를 못 읽어"} ${dir} ${cm} cm 곧게 움직여 다시 봅니다 · ${rl.wait_s === 0 ? "곧" : `${rl.wait_s ?? 5} 초 뒤`} 출발`;
     case "submitted": return `${dir} ${cm} cm 곧게 움직이는 중`;
     case "moved": return `${dir} ${cm} cm 움직였습니다 · 다시 보는 중 · ${moves}`;
     case "read": return `다시 봐서 읽었습니다${RELOOK_UNSURE[rl.unsure] ? ` · ${RELOOK_UNSURE[rl.unsure]}` : ""} · C 를 확인하세요 · ${moves}`;

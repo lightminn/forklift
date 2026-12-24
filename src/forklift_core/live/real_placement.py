@@ -142,6 +142,7 @@ class MapPlacement:
         self.stands: list = [dict(p) for p in self._kept.get(sp.STANDS, [])]  # what earlier jobs' pallets stood on
         self._lift_told: list | None = None  # a newly chosen plan's warnings, for the next tick
         self._stood, self._stood_of = deque(), None  # (time, map pose) of the stand going on (``_stand``)
+        self._asked_map: float | None = None  # when the way to the camera was last asked for (``_from_map_again``)
         self.judge, self._first = judge, "pallet"  # PlacementJudge on an operating run; the item placed last
 
     # --- the items ---------------------------------------------------------------------------------------------
@@ -387,7 +388,8 @@ class MapPlacement:
             self.place_drop(loop, pose)
         else:
             # on the forks the pose is the truck's own, nearer than a pick by hand: the taped search width
-            why, fields = self.place_pallet(loop, pose, source="map" if how is None else "site")
+            why, fields = self.place_pallet(loop, pose, source="map" if how is None else "site",
+                                            camera=msg.get("camera") is not False and how is None)
             if why is not None:
                 return why, {}
             if how is not None:
@@ -476,9 +478,10 @@ class MapPlacement:
             while self._stood[-1][0] - self._stood[0][0] > FORKS_WINDOW_S:
                 self._stood.popleft()
 
-    def place_pallet(self, loop, pose, *, source: str = "map") -> tuple:
+    def place_pallet(self, loop, pose, *, source: str = "map", camera: bool = True) -> tuple:
         """The pallet put at ``pose`` (None: taken off the map) and registered there: the range, what was seen under
-        the old one, the B way round and the start confirmation go in the same tick (plan 4)."""
+        the old one, the B way round and the start confirmation go in the same tick (plan 4). ``camera`` False: the job
+        goes by the place on the map alone (the operator's choice, or measured on the forks and at the pockets)."""
         from forklift_core.live.real_assembly import register_pallet
 
         core, pid, rec = loop.core, self.pallet_id, loop.recognition
@@ -492,6 +495,8 @@ class MapPlacement:
                 ranges.clear(pid)
         else:
             self.pallet = self._item("pallet", pose)
+            if not camera:
+                self.pallet["no_camera"] = True
             core.targets.place_again(pid)
             register_pallet(core, pid, self.pallet["pose"])
             if ranges is not None:
@@ -571,13 +576,40 @@ class MapPlacement:
             loop.mission_time_budget_s = float(loop.mission_budget_of(self.pallet["pose"], self.drop["pose"]))
 
     def _register(self, loop) -> dict:
-        """The placed pallet's own (A) registration on the targets' revision of now."""
+        """The placed pallet's own registration on the targets' revision of now: the way to where the camera reads it
+        (docs/plans/2026-12-25-one-press-camera.md), or A, the whole job from the map alone, while that cannot be."""
         core, pid = loop.core, self.pallet_id
+        self._asked_map = None
+        fields = self._register_from_map(loop)
+        if fields is not None:
+            return fields
         fields = loop._issue_registration(pid, int(core.targets.revision), tuple(self.pallet["pose"]))  # noqa: SLF001
         self.pallet["register_serial"] = fields["register_serial"]
         if loop.recognition is not None:
             loop.recognition.note_origin(pid, "A", fields["register_serial"], fields["targets_revision"])
         return fields
+
+    def _register_from_map(self, loop, pose=None) -> dict | None:
+        """None: not now (the truck moves, no camera yet) or not this pallet (without the camera, above the floor)."""
+        if self.pallet.get("no_camera") or not loop.goes_on_open() or loop._raised_pick():  # noqa: SLF001
+            return None
+        why, fields = loop.register_from_map(self.pallet_id, tuple(pose or self.pallet["pose"]))
+        if why is not None:
+            return None
+        self.pallet["register_serial"] = fields["register_serial"]
+        return fields
+
+    ASK_MAP_S = 0.5  # the camera is asked for again this often while the placed pallet has no way to it
+
+    def _from_map_again(self, loop, t: float) -> None:
+        """Between missions: a pallet still registered as placed, or whose way to the camera started from where the truck
+        no longer stands, is registered from where it stands now. Not while a stand in front of the pallet is kept."""
+        if (self.pallet is None or loop.core.targets.pallets[self.pallet_id].state != "available"
+                or not loop.map_registration_due(self.pallet_id)
+                or (self._asked_map is not None and t - self._asked_map < self.ASK_MAP_S)):
+            return
+        self._asked_map = float(t)
+        self._register_from_map(loop, self._camera_pose(loop))  # where the camera last had it, if it did
 
     def place_drop(self, loop, pose) -> None:
         """The drop put at ``pose`` (None: taken off). The pallet's registration, B / C included, stays: it carries the
@@ -679,6 +711,7 @@ class MapPlacement:
             if self._putting is not None:
                 self._deliver(loop)
             self._follow(loop)
+            self._from_map_again(loop, t)
         warning = self._warn_due or (None if self._writer is None else self._writer.warning)
         self._warn_due = None
         if warning is not None and warning != self._warned:
