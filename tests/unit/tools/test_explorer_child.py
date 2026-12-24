@@ -69,6 +69,20 @@ def test_the_places_left_out_are_told_and_kept_beside_the_survey_for_the_map_mad
     assert hub_maps.unseen_of(folder, [0.0, 0.0, 0.0]) is None and hub_maps.unseen_of(folder, None) is None
 
 
+@pytest.mark.parametrize("end", ["return_failed", "drive:match_lost", "complete", "partial"])
+def test_where_a_truck_that_did_not_come_home_stands_is_kept_for_the_map(tmp_path, end):
+    import hub_maps
+
+    folder = tmp_path / "2026-12-25_hub_s1"
+    folder.mkdir()
+    c = child(f"say(explorer='ended', end={end!r}, left=[], at=[2.0, -1.0])", unseen=xc.unseen_path(folder), ahead_m=0.5)
+    poll_until(c, lambda: c._fd < 0)  # noqa: SLF001
+    away = {} if end in ("complete", "partial") else {"at": [11.0, 4.5]}
+    assert hub_maps.explored_of(folder, [10.0, 3.0, math.pi / 2]) == {"end": end, **away}
+    assert hub_maps.unseen_of(folder, [10.0, 3.0, math.pi / 2]) == []
+    assert hub_maps.explored_of(tmp_path / "by_hand_s1", [0.0, 0.0, 0.0]) is None
+
+
 def test_all_seen_is_an_empty_list_and_an_end_without_a_word_is_none(tmp_path):
     for code, want in (("say(explorer='ended', end='complete', left=[])", []), ("say(explorer='ended', end='closed')", None)):
         c = child(code, unseen=tmp_path / "a_unseen.json")
@@ -257,6 +271,13 @@ def test_the_survey_ends_by_itself_once_the_explorer_is_back_and_nobody_took_the
     assert rec.state == "started"
     c.request("lease_release")
     cycles(110)
+    assert rec.state in ("ending", "ended") and rec.wait_closed(20.0)["record"]["complete"] is True
+
+
+@pytest.mark.parametrize("end", ["return_failed", "aborted", "drive:match_lost"])
+def test_a_survey_whose_truck_did_not_come_home_is_a_map_all_the_same(rig, end):
+    _b, _c, rec, cycles = explored(rig, end=end)
+    cycles(160)
     assert rec.state in ("ending", "ended") and rec.wait_closed(20.0)["record"]["complete"] is True
 
 

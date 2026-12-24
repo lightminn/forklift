@@ -3165,7 +3165,8 @@ async def explore_scenario(p: Probe, args):
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
             outcome = leg_outcome(leg_end, off, float(driver.best),
-                                  blocked_retreat=stop_block is not None and bool((ex.pending or {}).get("retreat")))
+                                  blocked_retreat=stop_block is not None
+                                  and bool((ex.pending or {}).get("retreat") or (ex.pending or {}).get("other")))
             need_ = (ex.pending or {}).get("prefix_need_m")
             if (outcome == "arrived" and need_ is not None
                     and prefix_driven_m(d.plan.poses, here, float(driver.best)) < float(need_) - 0.02):
@@ -3223,7 +3224,9 @@ async def explore_scenario(p: Probe, args):
     ex_ = seen_by[0]
     if ex_ is not None:
         rep["left"] = ex_.left()
-    explorer_status(args, "ended", end=str(rep["end"]), **({} if ex_ is None else {"left": rep["left"][:LEFT_TOLD]}), **({} if not (handoff and p.lease_id is not None) else {
+    stood = None if ex_ is None else ex_.trail_at  # where the truck stands, as it believes
+    explorer_status(args, "ended", end=str(rep["end"]), **({} if ex_ is None else {"left": rep["left"][:LEFT_TOLD]}),
+                    **({} if stood is None else {"at": [round(float(v), 2) for v in stood[:2]]}), **({} if not (handoff and p.lease_id is not None) else {
         "handed_back": let_go.get("t") == "ack" or let_go.get("reason") == "no_lease"}))
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")

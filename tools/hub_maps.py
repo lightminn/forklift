@@ -41,6 +41,21 @@ def unseen_of(folder: Path, start) -> list | None:
         return None
 
 
+def explored_of(folder: Path, start) -> dict | None:
+    """How the explorer of this survey ended (its report's word) and, where it did not come home, where the truck stood
+    in the map's frame: ``{"end", "at"?}``; None for a survey by hand or an older one. The map is as good without."""
+    try:
+        kept = json.loads((folder.parent / f"{folder.name}_unseen.json").read_text(encoding="utf-8"))
+        out = {"end": str(kept["end"])}
+        if out["end"] not in ("complete", "partial"):
+            (x, y, yaw), (u, v) = (float(a) for a in start), (float(a) for a in kept["stood"])
+            c, s = math.cos(yaw), math.sin(yaw)
+            out["at"] = [round(x + c * u - s * v, 2), round(y + s * u + c * v, 2)]
+        return out
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
 def clean_title(title) -> str | None:
     """A name as it is kept: one line, at most ``TITLE_MAX`` characters; None when it is no text."""
     if not isinstance(title, str):
@@ -110,7 +125,9 @@ class Maps:
         if not r["drivable"]:
             return None
         unseen = unseen_of(folder, r["start_pose"])
-        out = {**({} if unseen is None else {"unseen": unseen}), "folder": r["folder"], "build": r["build"], "report_sha256": r["report_sha256"], "map_id": r["map_id"],
+        explored = explored_of(folder, r["start_pose"])
+        out = {**({} if unseen is None else {"unseen": unseen}), **({} if explored is None else {"explored": explored}),
+               "folder": r["folder"], "build": r["build"], "report_sha256": r["report_sha256"], "map_id": r["map_id"],
                "made_at": round(made_at, 1), "warnings": len(r["warnings"]), "picture": None}
         try:
             _map_id, data, origin, res = seen[-1]

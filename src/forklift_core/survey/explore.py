@@ -45,7 +45,9 @@ floor pallets, which the field procedure clears from the zone (plan 6.5).
   (``return_attempts`` plans, else "return_failed"). A return found by no plan first backs the truck up to
   ``return_retreat_m`` along the way it just drove, as it believes it drove it (``drove``), looks and plans again: a
   stand the map leaves no room at was driven into, so it is driven out of the same way. After ``return_retreats`` of
-  them each goes twice as far, back to where the way began: what was driven in is a way home that needs no plan. The drive permit judges that leg on live scans as any other. ``abort_after`` decisions in a row with no plan -> what is left is given
+  them each goes twice as far, back to where the way began: what was driven in is a way home that needs no plan. A way
+  home held where the truck stands is not tried the same again: other short movements are (``_other``), each once from
+  a stand, and it is planned anew from where one took the truck; "return_failed" only with none left. The drive permit judges that leg on live scans as any other. ``abort_after`` decisions in a row with no plan -> what is left is given
   up and the truck goes home ("partial"); "aborted" is a survey that never had a scan.
 - **Odometry guard** (PR-4b, the real truck without a map pose): the inset grows with the path driven,
   ``zone_inset_m + zone_inset_per_m`` x driven, up to ``zone_inset_max_m`` -- the odometry's position error grows with
@@ -184,6 +186,11 @@ class ExploreConfig:
     return_retreat_m: float = 1.0
     return_retreat_min_m: float = 0.3
     return_retreats: int = 2
+    # a way home held where the truck stands, or the attempts used up: other movements it can make there, each once from
+    # one stand and so many in all, and the way home planned anew from where one took it (2026-12-25: the same 0.22 m
+    # back three times, then given up)
+    other_m: tuple = (0.6, 0.3, 0.2)
+    others: int = 24
     # no way is found to what it still wants to see, the stand a nook it went into: back along the way it came this
     # far, the next time twice as far, and looked for anew; so often before what is left is given up
     out_m: float = 2.5
@@ -406,6 +413,8 @@ class Explorer:
         self.return_look_stops = 0
         self.return_cut_m = math.inf  # the way home left when the last look stop cut a return leg
         self.return_retreats = 0
+        self.return_held = 0  # the last way home got nowhere: its first gear (0: it did not)
+        self.others: list = []  # (stand, movement) of the other movements tried
         self.outs = 0  # retreats since the last way found to a frontier
         self.trail: list = []  # the poses driven as the truck believes them, TRAIL_STEP_M apart, the newest last
         self._retreat_way: dict = {}  # the last retreat's points, for ``drove`` to take them off the trail
@@ -964,6 +973,10 @@ class Explorer:
             self.end = self.result
             self._event("home", end=self.end)
             return Decision("done", end=self.end)
+        if self.return_held or self.return_tries >= self.cfg.return_attempts:
+            other = self._other(states, rear)
+            if other is not None:
+                return other
         if self.return_tries >= self.cfg.return_attempts:
             self.end = "return_failed"
             self._event("return_failed", result=self.result)
@@ -991,6 +1004,38 @@ class Explorer:
             self._event("return_retreat", n=self.return_retreats, length_m=float(back.length_m))
             return Decision("return", plan=back)
         return Decision("wait", note={"return_try": self.return_tries})
+
+    def _other(self, states: np.ndarray, rear: tuple) -> Decision | None:
+        """Another movement from where a way home was held: a short arc the outline fits along on the map, the other gear
+        and the longer ones first, straight, then turned either way. What the LiDAR never saw is in the way only while
+        one without it is left (the permit judges the leg on live scans, as any). None with none left to try."""
+        if len(self.others) >= self.cfg.others:
+            return None
+        here = [m for (x, y, yaw), m in self.others if math.hypot(x - rear[0], y - rear[1]) <= 0.1
+                and abs(math.remainder(yaw - rear[2], 2 * math.pi)) <= 0.09]
+        first = -self.return_held or -1
+        occupied = OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m, (states == OCCUPIED) | self.map.soft)
+        for grid in (self.planning_grid(states), occupied):
+            checker = make_checker(self._held_now, self.footprint, self.search_bounds(rear), grid)
+            for length in self.cfg.other_m:
+                for gear in (first, -first):
+                    for turn in (0, 1, -1):
+                        if (gear, turn, length) in here:
+                            continue
+                        k, n = turn * self.planner.curvature_limit_inv_m, max(1, math.ceil(length / 0.04))
+                        along = gear * np.linspace(0.0, length, n + 1)
+                        mid = k * along / 2
+                        chord = along * np.sinc(mid / math.pi)
+                        poses = np.column_stack((rear[0] + chord * np.cos(rear[2] + mid),
+                                                 rear[1] + chord * np.sin(rear[2] + mid), rear[2] + 2 * mid))
+                        if not all(checker.free(tuple(q), 0.0) for q in poses[1:]):
+                            continue
+                        self.others.append((tuple(rear), (gear, turn, length)))
+                        self.pending = {"kind": "return", "other": True, "gear": gear}
+                        self._event("return_other", gear=gear, turn=turn, length_m=length, n=len(self.others))
+                        return Decision("return", plan=PlanResult(True, "other", poses, np.full(n + 1, gear, np.int8),
+                                                                  np.full(n + 1, k), length, 0))
+        return None
 
     def _retreat(self, states: np.ndarray, rear: tuple, most_m: float) -> PlanResult | None:
         """The way just driven, backwards, from ``rear``: up to ``most_m`` of it, as far as the outline keeps
@@ -1036,16 +1081,33 @@ class Explorer:
         kappa[0] = kappa[1]
         return PlanResult(True, "retreat", poses, gears, kappa, total, 0)
 
+    @staticmethod
+    def _first_gear(p: dict) -> int:
+        """Which way the leg ``pending`` was to start."""
+        if p.get("other") or p.get("prefix"):
+            return int(p["gear"])
+        gears = p["plan"].directions
+        return int(gears[0]) if len(gears) else -1
+
     def report(self, outcome: str, driven_m: float = 0.0) -> None:
         """Close the last drive: ``arrived`` or a stall/permit stop reason (standing scans already observed); ``look``
         is a leg cut short on purpose to look and match (PR-4c) -- neither a cluster's failure nor a return attempt.
         ``driven_m``: how far along the leg's plan the truck came."""
         p, self.pending = self.pending, None
+        if p is not None and p["kind"] == "return" and not p.get("retreat") and outcome not in ("look", "paused"):
+            self.return_held = self._first_gear(p) if outcome != "arrived" and driven_m < 0.05 else 0
         self.cut = self.cut_kind = None
         if outcome == "look" and p is not None and "plan" in p and not p.get("prefix"):
             self.cut, self.cut_kind = self._rest(p["plan"], driven_m), p["kind"]
         if not (outcome == "look" or (p is not None and p.get("prefix") and outcome == "arrived")):
             self._drop_region(f"leg:{outcome}")  # the leg planned round the region ended (PR-4d)
+        if p is not None and p.get("other"):
+            if outcome == "paused":
+                self.others.pop()  # cut by the truck's own state: not tried
+            elif driven_m >= 0.05:
+                self.return_tries = min(self.return_tries, self.cfg.return_attempts - 1)  # a plan from where it took it
+            self._event("return_other_done", outcome=outcome, driven_m=round(float(driven_m), 2))
+            return
         if outcome == "paused" and p is not None and not p.get("retreat"):
             # cut by the truck's own state (disarmed, the link, the lease), not by the way: no failure and no attempt;
             # the next decision goes on to the same goal from where it stands
@@ -1301,7 +1363,7 @@ class Explorer:
         f = np.linspace(0.0, 1.0, n + 1)
         poses = np.column_stack((sx + sign * f * length * math.cos(syaw), sy + sign * f * length * math.sin(syaw),
                                  np.full(n + 1, syaw)))
-        self.pending["prefix"] = True
+        self.pending["prefix"], self.pending["gear"] = True, sign
         self.held_backoffs += 1
         self._event("backoff_leg", kind=self.pending["kind"], length_m=length, need_m=need, n=self.held_backoffs)
         return replace(plan, poses=poses, directions=np.full(n + 1, sign, dtype=np.int8),

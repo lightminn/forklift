@@ -147,24 +147,27 @@ class ExplorerChild:
                 continue
             if msg["explorer"] == "ended":
                 self.handed_back = msg.get("handed_back") if isinstance(msg.get("handed_back"), bool) else None
-                self._keep_left(msg.get("left"))
+                self._keep_left(msg.get("left"), str(msg.get("end")), msg.get("at"))
                 self._ended(str(msg.get("end")))
             elif (msg["explorer"], msg.get("waits")) != (self.state, self.waits):
                 self.state, self.waits = msg["explorer"], msg.get("waits") if isinstance(msg.get("waits"), str) else None
                 self._row(**({} if self.waits is None and self.state != "driving" else {"waits": self.waits}))
 
-    def _keep_left(self, left) -> None:
+    def _keep_left(self, left, end: str, at) -> None:
         """``ROOT/<survey folder>_unseen.json`` beside the folder, never in it: the hub shows them on the map made of it
-        (``hub_maps``)."""
+        (``hub_maps``), and where the truck stands when it did not come home (``at``)."""
         if not isinstance(left, list):
             return
         self.left = left
         if self.unseen is None:
             return
         rows = [{**u, "at": [round(u["at"][0] - self.ahead_m, 2), u["at"][1]]} for u in left]
+        stood = {}
+        if isinstance(at, list) and len(at) == 2 and all(isinstance(v, (int, float)) for v in at):
+            stood = {"stood": [round(at[0] - self.ahead_m, 2), at[1]]}
         tmp = self.unseen.with_suffix(".tmp")
         with contextlib.suppress(OSError):  # a map without them is still a map
-            tmp.write_text(json.dumps({"about": "start_base", "unseen": rows}), encoding="utf-8")
+            tmp.write_text(json.dumps({"about": "start_base", "unseen": rows, "end": end, **stood}), encoding="utf-8")
             os.replace(tmp, self.unseen)
 
     def _ended(self, end: str) -> None:
