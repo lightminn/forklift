@@ -142,6 +142,17 @@ def test_a_retreat_that_never_moved_leaves_the_way_as_it_was(monkeypatch):
     assert d2.kind == "return" and d2.plan.length_m == pytest.approx(d.plan.length_m)
 
 
+def test_a_retreat_cut_by_the_truck_before_it_drove_is_none_of_the_two(monkeypatch):
+    # Codex explore-goes-on P2: the lease gone twice right after the plan used both retreats up where it stood
+    ex = explorer(monkeypatch, [NO_PATH])
+    here = drive(ex, [(x, 0.0, 0.0) for x in np.arange(0.0, 4.01, 0.1)])
+    for _ in range(5):
+        d = ex.decide(here, 0.0, 4.0)
+        assert d.kind == "return" and ex.return_retreats == 1
+        ex.report("paused")
+    assert ex.return_retreats == 0
+
+
 @pytest.mark.parametrize("back", (0.005, 0.02, 0.035, 0.055))
 def test_a_retreat_stalled_before_the_first_point_goes_on_backwards(monkeypatch, back):
     ex = explorer(monkeypatch, [NO_PATH])
