@@ -1088,7 +1088,8 @@ class GotoClient:
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
         sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), self.G.grown(self.footprint, goal.get("outline")),
                                                           self.planner, pose, tuple(xy), yaw, clearance_m=self.planner.clearance_m,
-                                                          back_m=float(goal.get("back_m") or 0.0)))
+                                                          back_m=float(goal.get("back_m") or 0.0),
+                                                          line_m=float(goal.get("line_m") or 0.0)))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]

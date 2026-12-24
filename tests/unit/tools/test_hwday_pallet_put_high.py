@@ -4,6 +4,7 @@ import asyncio
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from test_hwday_pallet_put import (  # noqa: F401 -- rig is a fixture
     AT,
@@ -55,6 +56,46 @@ def test_it_stands_before_the_platform_and_keeps_how_far_is_left(tmp_path, monke
     off = math.dist(put["before"][:2], AT[:2])
     assert f["goal"] == pytest.approx([4.0, 1.0 - 1.015 - off], abs=0.01) and off > 0.45
     assert -pp.pg.noted(a)["short"]["pose"][0] == pytest.approx(off, abs=0.01) and "플랫폼 앞에 도착" in capsys.readouterr().out
+
+
+def test_only_the_way_to_a_platform_stays_on_its_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    for drawn, line in (([platform(AT, 0.05, 0.12)], pp.LINE_M), ([], None)):
+        c = Console()
+        c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": drawn}
+        there(c, looks=tmp_path)
+        f = next(f for k, f in c.asked if k == "goto_set")
+        assert f.get("line_m") == line and f["back_m"] == (0.0 if drawn else pp.BACK_M)
+
+
+@pytest.mark.parametrize("turn", [0.0, 8.0])
+def test_the_spot_before_a_platform_is_not_moved_by_the_way_planned_itself(turn):
+    """0.15 m before the edge was nearer than the planner stands to anything: every one was moved, some of them aside."""
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+    from forklift_core.survey import goto
+
+    at = [6.0, 0.0, 0.0]
+    drawn = [platform(at, 0.05, 0.12, turn=turn)]
+    x, y, w = pp.standing(pp.on_platform(drawn, at, SH)["before"], SH)
+    n = 200
+    dmap = goto.DriveMap(np.zeros((n, n), np.int8), (0.0, -5.0, 0.0), 0.05, (0.0, 10.0, -5.0, 5.0), "m")
+    fp = goto.grown(Footprint(1.29, 0.17, 0.36), pp.outline(SH))
+    planner = PlannerConfig(curvature_limit_inv_m=0.3, clearance_m=0.10, max_expansions=20000, primitive_length_m=0.5,
+                            obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
+    start = (x - 1.5, y, w)
+    s = goto.snap_goal(dmap.round_platforms(drawn, start, fp, 0.10), fp, planner, start, (x, y), w, clearance_m=0.10, line_m=pp.LINE_M)
+    assert s.reason == "as_clicked", s
+
+
+@pytest.mark.parametrize("left_m, words", [(0.20, "왼쪽으로 20 cm"), (-0.10, "오른쪽으로 10 cm"), (0.04, None)])
+def test_put_down_beside_the_mark_is_said(tmp_path, monkeypatch, capsys, left_m, words):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Console(at=(-left_m, 0.0, 0.0))  # AT looks along +y
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)]}
+    there(c, looks=tmp_path)
+    said = capsys.readouterr().out
+    assert (words in said) if words else ("옆에 놓입니다" not in said)
 
 
 def test_a_platform_the_forks_do_not_reach_is_said_before_it_drives():

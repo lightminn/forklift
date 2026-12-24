@@ -48,7 +48,8 @@ ROOM_ABOVE_M = 0.0125  # above the blades in the bundled pallet's openings: held
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
 # on a platform drawn on the map: raised before it, straight in over it, down until the lift's current says the blades are on it
-BEFORE_M = 0.15  # the pallet this far before the platform's edge while the forks go up
+BEFORE_M = 0.45  # the pallet this far before the platform's edge while the forks go up: nearer, the way planned moves the spot away itself (0.40: 9 of 36)
+LINE_M = 0.5  # the spot there moved back on its own line by up to this much before it is moved aside (straight on from it: aside stays aside)
 DEEP_M, BLADE_M, BODY_M = 0.07, 0.36, 0.015  # the face at most this far past the platform's edge, and the truck itself, behind the blades, so far off it
 OVER_M, SLOW = 0.03, 0.85  # raised so far over it, 0.0125 of it the pallet's own under the blades, were the lift as slow as this share of its table
 THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
@@ -142,6 +143,8 @@ async def goto(c, a):
             if f.get("confirm"):
                 raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
             f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
+            if put is not None:  # the way in is way back out already
+                f.update(back_m=max(0.0, BACK_M - math.dist(put["before"][:2], put["at"][:2])), line_m=LINE_M)
         return await must(kind, **f)
 
     mine = {"camera_on": no_camera, "marked": lambda a, _: (drop(), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
@@ -179,7 +182,10 @@ async def goto(c, a):
     with contextlib.suppress(OSError):  # not written down: put down where it stands
         pg.note(a, put=put, short=None if short is None else dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a), face=a.placed))
     if put is not None:
-        say(f"플랫폼 앞에 도착, 지도로 {g['ended'].get('error_m')} m 어긋남. 포크를 {put['on_m'] * 100:.0f} cm 위로 올린 뒤 "
+        w = math.radians(a.at[2])
+        aside = (a.placed[1] - a.at[1]) * math.cos(w) - (a.placed[0] - a.at[0]) * math.sin(w)
+        beside = f" 표시한 곳보다 {'왼쪽' if aside > 0 else '오른쪽'}으로 {abs(aside) * 100:.0f} cm 옆에 놓입니다." if abs(aside) > 0.05 else ""
+        say(f"플랫폼 앞에 도착, 지도로 {g['ended'].get('error_m')} m 어긋남.{beside} 포크를 {put['on_m'] * 100:.0f} cm 위로 올린 뒤 "
             f"{'곧게' if short is None else f'{short * 100:.0f} cm 곧게'} 들어가 내려놓습니다", big=True)
         return
     say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
