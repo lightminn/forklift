@@ -66,6 +66,8 @@ WALL = 0.2
 # reverse (planner table, 2026-12-17); nearer than 3.0 m a few millimetres do
 PALLET = tuple(f(float(v)) for f, v in zip((float, float, math.radians),
                                           os.environ.get("MOCK_PALLET", "3.6,0,0").split(",")))
+# where the truck stands when the world comes up, in the map the day before made (x, y, deg)
+START = tuple(f(float(v)) for f, v in zip((float, float, math.radians), os.environ.get("MOCK_START", "0,0,0").split(",")))
 NOISE_M = 0.01
 # the A2M12's own frames (1,108 scans of 2026-12-22, docs/validation/2026-12-24-mock-against-truck.md): a turn of
 # 90.3 ms, a sample each 252 us laid on two of the driver's 720 slots, the last sample 1.4 ms before the receipt
@@ -167,7 +169,7 @@ class Truth:
         # the steering map's table (Codex A P2-4: at -24 deg the two differ by 0.005 1/m, a bias nobody injected)
         self.link_base_m = link_base_m
         self.fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # before the model opens it for writing
-        self.pose, self.last = (0.0, 0.0, 0.0), None
+        self.pose, self.last = START, None
         self.hist: deque = deque(maxlen=2000)  # host ns, x, y, yaw, v, kappa (2 s of 1 ms ticks)
         self.lift = self.steer = self.v = 0.0
         self.lock = threading.Lock()
