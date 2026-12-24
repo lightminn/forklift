@@ -172,6 +172,86 @@ def test_better_each_time_it_goes_on_up_to_three_ways():
     assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done"] * 4
 
 
+def moved_straight(r, step):
+    """The loop's own straight move, driven as the plan the rig's worker gives for it."""
+    n, x0 = notes(r).count("moved"), float(r.loop.recognition.handoff["end_odom_rear"][0])
+    r.plan = Plan(approach_to=x0 + step)
+    r.plan.approach = Path_(x0, x0 + step, 1 if step > 0 else -1)
+    run_until(r, lambda: notes(r).count("moved") > n or notes(r)[-1:] == ["person"], limit=8000)
+    assert notes(r).count("moved") > n, r.loop.relook_last
+    assert r.core.hooks.rear()[0] == pytest.approx(x0 + step, abs=0.03)
+    return x0
+
+
+def near_and_off_the_line(r, nearer=0.15):
+    """Not read at the stand and gone ``nearer`` to it: read there, 0.10 m nearer than placed and aside, and no way to it
+    starts from here."""
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, off=1.0)
+    steps = r.loop._relook_step  # noqa: SLF001
+    r.loop._relook_step = lambda rl: (nearer, None)  # noqa: SLF001
+    run_until(r, lambda: "waiting" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert "waiting" in notes(r), r.loop.relook_last
+    moved_straight(r, nearer)
+    r.loop._relook_step, way = steps, r.plan  # noqa: SLF001
+    camera_at_the_stand(r, -0.10, 0.05)
+    r.plan = way
+
+
+def test_out_of_line_too_near_for_a_way_to_start_it_goes_straight_back_first():
+    """UBAI 1174103: up to the pallet to read it, then ``approach:invalid_start`` from inside the approach's own keep-off."""
+    r = press_rig()
+    near_and_off_the_line(r)
+    run_until(r, lambda: notes(r).count("waiting") == 2 or notes(r)[-1:] == ["person"], limit=8000)
+    said = r.loop.relook_last
+    assert said["state"] == "waiting" and said["why"] == "not_in_line" and said["step_m"] < -0.05, said
+    x0 = moved_straight(r, said["step_m"])
+    r.plan = Plan(approach_to=x0 - 0.15)
+    r.plan.approach = Path_(x0 + said["step_m"], x0 - 0.15, 1 if said["step_m"] < -0.15 else -1)
+    assert arrived_again(r, 4) == ["approach_only_done"] * 4  # there, nearer, back, and by the approach again
+    assert r.core.targets.pallets[PID].pose.y_m == pytest.approx(0.05, abs=0.005)
+    assert goes_in(r, 5) == "complete"
+
+
+def test_out_of_line_with_no_room_behind_the_person_is_called():
+    r = press_rig()
+    near_and_off_the_line(r)
+    r.loop._relook_free = lambda *a: (0.0, "area_too_close")  # noqa: SLF001
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
+    last = r.loop.relook_last
+    assert last["why"] == "area_too_close" and last["lines"][0]["why"] == "gap"
+    assert len(r.loop.session.results) == 2
+
+
+def test_a_way_refused_before_it_starts_calls_the_person_too():
+    """The approach drawn again ends too near the pallet: not ``failed`` but ``cancelled``, and as silent before."""
+    r = press_rig()
+    near_and_off_the_line(r)
+    r.loop._go_back_m = lambda *a: 0.0  # noqa: SLF001
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.relook_last["why"] == "b_fork_clearance", r.loop.relook_last
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_no_way_to_the_pallet_the_person_is_told_why(monkeypatch, again):
+    """UBAI 1174103: the approach ended ``failed`` and the truck stood there with nothing said until the time ran out."""
+    r = press_rig()
+    put(r)
+    if again:
+        pressed(r)
+        arrived_again(r, 1)
+        off_the_line(r, 0.05)
+        run_until(r, lambda: "going" in notes(r), limit=8000)
+    r.plan.status, r.plan.approach = "approach:invalid_start", None
+    monkeypatch.setattr(Plan, "success", property(lambda self: self.status == "success"))
+    if not again:
+        pressed(r)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=4000)
+    assert r.loop.relook_last["why"] == "prepare:known:approach:invalid_start"
+
+
 def test_an_approach_that_stopped_on_its_way_is_drawn_again_from_there(monkeypatch):
     """UBAI 1174084: the approach stood out 2.8 cm before a gear change, and the joined start ended with it."""
     r = press_rig()

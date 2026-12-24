@@ -16,17 +16,18 @@ drawn on the map. This joins the steps under one [시작].
    stays as it was). The pose the insert uses is the C read alone, never the map's.
 4. **It goes in on a read** by the usual requests: rearm, register the candidate, operator start, submit. Each is judged as a person's
    would be. A refusal that passes by itself (`GO_WAITS`) is asked again for 30 s.
-   **Out of line** (`_c_straight_in` says so of the registered read: too little room beside the blades, too near, the load off its seat):
+   **Out of line** (`_c_straight_in` says so of the read, before it is registered: too little room beside the blades, too near, the load off its seat):
    it does not go in. That way in would back up about 1.5 m and come on again with the map's correction held, on the wheels alone,
    which is the whole of what they are trusted for (`HOLD_MAX_M`). Instead the approach, which follows the map, comes up again to where
-   the camera had the pallet, and looks again. Up to three times; after two when the second left no more room than the first. Then the
+   the camera had the pallet, and looks again. When the truck has gone so near to read it that no such way can start there (the approach
+   keeps the same room to the pallet at both ends), it first goes straight back by what is missing, in B's area. Up to three times; after two when the second left no more room than the first. Then the
    person, with how far aside and turned on the page.
 5. **Not read:** once more from the same stand, then the two straight moves (0.10 m, 0.20 m the other way) with a look after each.
 6. **Still not read:** the reason on the page, state `person`. The run stays up. With the pallet put right, one press looks again and goes
    on (`recognize` with `goes_on`). The vehicle does not go on by itself after this: hands may still be at the pallet.
 7. A redrawn way to the front (`b_plan_changed`) is taken again for up to 120 s without a press. An approach that stopped on its way
    (`GO_STOPS`: at a gear change, mid-leg, off its path) is drawn again from where it stopped, until 120 s go by with the truck no
-   0.05 m nearer the pallet; then the person, with that stop's reason.
+   0.05 m nearer the pallet; then the person, with that stop's reason. An approach that ended any other way calls the person at once.
 8. A stand the loop asked for itself (a slow tick's hold, a map waited for) is not counted as "no progress" at a gear change for B and C
    either (`approach_waits_known`); it was for A already.
 
