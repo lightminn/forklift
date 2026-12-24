@@ -1291,7 +1291,7 @@ class GotoClient:
             costs = (planner,) if planner is self.planner else (planner, self.planner)
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in costs]:
-                plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost: plan_hybrid_astar(
+                plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost, grid=grid: plan_hybrid_astar(
                     Pose2D(*pose), Pose2D(*target), (), footprint, self.bounds, cost, occupancy=grid,
                     deadline=time.monotonic() + self.args.plan_s, barred=left_out))
                 if plan is not None and plan.success:
