@@ -154,8 +154,8 @@ def test_the_lost_and_long_frames_of_the_survey_are_counted(tmp_path, frames):
     one = ss.scan_losses([_survey(tmp_path / "b.jsonl", cut)], CFG)
     assert (one["frames"], one["lost"], one["lost_in_a_row_max"]) == (n - 1, 1, 1)
     assert one["age_max_s"] > whole["age_max_s"] + 0.05
-    two = ss.scan_losses([_survey(tmp_path / "c.jsonl", frames[:20] + frames[23:])], CFG)
-    assert (two["lost"], two["lost_in_a_row_max"], two["old"]) == (3, 3, 1)  # 0.4 s between scans: past 0.35 s
+    two = ss.scan_losses([_survey(tmp_path / "c.jsonl", frames[:10] + frames[16:])], CFG)
+    assert (two["lost"], two["lost_in_a_row_max"], two["old"]) == (6, 6, 1)  # 0.7 s between scans: past SCAN_MAX_AGE_S
     short = ss.scan_losses([_survey(tmp_path / "d.jsonl", frames)], replace(CFG, scan_period_s=0.01))
     assert short["too_long"] == n  # over the period: the layer drops each of them
 

@@ -59,6 +59,7 @@ out.pastPallet = P.runWarningRows(st([{kind: "other_pallet_close", pallets: ["P2
 out.wait = P.runWarningRows({...st([]), plan_wait: {phase: "return_home", since_s: 23.4, detour: true, limit_s: 60}});
 out.waitPlan = P.runWarningRows({...st([]), plan_wait: {phase: "transport", since_s: 7.2, detour: false, limit_s: null}});
 out.blocked = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 22.4, limit_s: 60}});
+out.blockedHome = P.runWarningRows({...st([]), blocked_wait: {phase: "return_home", since_s: 90.2, limit_s: null, tries: 6}});
 out.covered = P.runWarningRows({...st([]), covered_wait: {phase: "approach", since_s: 75.2, sectors: [8, 9]}});
 out.slam = P.runWarningRows({...st([]), slam_wait: {since_s: 2.4, limit_s: 5}});
 out.liveDrop = P.runWarningRows({...st([]), live_search: {phase: "transport", failed: 1, since_s: 212.4}});
@@ -98,7 +99,7 @@ def test_an_answer_says_whether_the_path_changed(tmp_path):
 
 def test_the_spent_budget_states_what_the_end_offers_per_phase(tmp_path):
     out = run(tmp_path)
-    assert "5회" in texts(out["spentReturn"]) and "원격조종" in texts(out["spentReturn"])
+    assert "5번" in texts(out["spentReturn"]) and "원격조종" in texts(out["spentReturn"])
     assert "현장 복구" in texts(out["spentTransport"]) and "원격조종" not in texts(out["spentTransport"])
 
 

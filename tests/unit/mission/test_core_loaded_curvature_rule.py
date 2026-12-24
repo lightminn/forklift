@@ -122,3 +122,16 @@ def test_transport_replans_are_called_with_the_rules_configs():
 def test_the_scene_replan_and_the_reapproach_take_the_rule_in_transport():
     assert 'core.loaded_planner_configs() if ms.phase == "transport"' in SOURCE
     assert "config if config is not None else self.loaded_planner_configs()[0]" in SOURCE
+
+
+@pytest.mark.parametrize("permit_m, given", [(0.06, True), (0.0, False), (0.10, False)])
+def test_the_leg_payload_carries_the_permissions_clearance_when_it_is_the_smaller(permit_m, given):
+    c = core_with(False)
+    c.hooks.exit_prefix = None
+    c.options.real_permit_clearance_m = permit_m
+    got = c._leg_payload("return", "world", "start", {"occupancy": "grid"}, retry_on=())
+    assert ("permit_args" in got) is given is ("permit_kwargs" in got)
+    if given:
+        assert got["permit_args"][:3] == got["args"][:3] and got["permit_args"][3].clearance_m == permit_m
+        assert got["permit_kwargs"]["travel_config"].clearance_m == permit_m
+        assert got["permit_kwargs"]["occupancy"] == "grid"
