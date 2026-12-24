@@ -205,6 +205,12 @@ export const endedWords = (code) => ENDED[code] ?? ["하던 일이 멈췄습니�
 const WAITING = { lease: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다.", place_unknown: "차가 지도 어디에 있는지 찾고 있습니다.", camera: "카메라가 켜지기를 기다립니다." };
 
 export const steps = (list, now, done) => `<ol class="steps">${list.map((x, i) => `<li class="${i === now ? "now" : done.includes(x) || (now >= 0 && i < now) ? "done" : ""}"${i === now ? ' aria-current="step"' : ""}>${NAME[x] ?? ""}</li>`).join("")}</ol>`;
+// what a step does over and over (the hub's ``doing``), and how long the step has taken: a minute of the same words reads as a hang
+const DOING = { look: "팔레트를 보고 있습니다", align: "자리를 다시 맞추고 있습니다", back: "맞추려고 물러나고 있습니다", push: "포크를 넣고 있습니다", plan: "갈 길을 찾고 있습니다" };
+export const doingWords = (r) => (DOING[r.doing] ? `${DOING[r.doing]}${r.doing_n > 1 ? ` (${r.doing_n}번째)` : ""}` : null);
+export const tookWords = (s) => (!(s >= 20) ? "" : `이 단계를 ${s < 60 ? "" : `${Math.floor(s / 60)}분 `}${Math.floor(s % 60)}초째 하고 있습니다.`);
+// come back to later, a round the person ended starts with new places; with the pallet on the forks it is gone on with first
+export const setAside = (r) => Boolean(r?.can?.next && r.why_code === "ended_by_person" && !r.carrying);
 const GO = { label: "이어 가기", act: "goon", moves: true };
 const FINISH = ["finish", "그만하기"];
 const ANEW = ["anew", "처음부터 다시 찍기"];
@@ -248,7 +254,7 @@ export function moveView(v) {
     if (where && r.wait_code === "place_unknown") return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [FINISH] };
     const wait = r.wait ? WAITING[r.wait_code] ?? "" : "";
     const stands = r.wait_code === "lease" || r.wait_code === "place_unknown";
-    return { ...(stands ? STILL : SELF), title: SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : ""), mid: list, side: [FINISH], running: true };
+    return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : ""), mid: `<p class="note" data-live="took"></p>${list}`, side: [FINISH], running: true };
   }
   if (r.state === "stopped" && r.can?.next && !v.anew) {
     const [title, text] = endedWords(r.why_code);
@@ -261,7 +267,9 @@ export function moveView(v) {
   if (where) return { ...ask, pick: "place", text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.` };
   const jobs = `<ul class="jobs"><li>${marks.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
   const both = ["pallet", "drop"];
-  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", marks: both };
+  const old = r.can?.next ? [["resume", "하던 작업 보기"]] : null; // set aside: still there to go on with
+  const onForks = !r.can?.next && r.carrying ? '<p class="note">포크에 팔레트가 실려 있으면 [처음]의 운전하기로 먼저 내려놓으세요.</p>' : ""; // a round of another map
+  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks, side: old, marks: both };
   if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
   return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };

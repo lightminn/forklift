@@ -10,7 +10,7 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
-import { createMarks, createTask, placesOf } from "./moves.js";
+import { createMarks, createTask, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap } from "./pagemap.js";
 import { pageView } from "./cards.js";
@@ -72,7 +72,7 @@ const siteFetch = new SiteMapFetcher(fetchSiteBitmap, (why) => note(`지도 그�
 const hands = createHands({ clientId, now });
 const task = createTask({ now });
 const marks = createMarks();
-const M = { watched: false, anew: false, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: which marks may change, a place asked for
+const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: anew: new places are asked for, null until the round is known; which marks may change, a place asked for
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
@@ -349,7 +349,7 @@ const ACT = {
   move() {
     S.care = false;
     S.screen = "move";
-    Object.assign(M, { watched: false, anew: false });
+    Object.assign(M, { watched: false, anew: null });
     task.enter();
   },
   start() { task.press("start", nowState(), { fields: { pallet: marks.pallet, drop: marks.drop } }); },
@@ -366,6 +366,7 @@ const ACT = {
     marks.clear();
     Object.assign(M, { anew: true, watched: false });
   },
+  resume() { M.anew = false; },
   unmark() { marks.clear(); },
   reopen() { task.reopen(); },
   drive() {
@@ -503,6 +504,7 @@ function draw() {
   if (!down) S.downAt = null;
   else S.downAt ??= now();
   if (!down && st) S.doingBefore = Boolean(selfDriving(st, hub.status, session.realStatus));
+  if (S.screen === "move" && M.anew === null && hub.status?.round) M.anew = setAside(hub.status.round);
   const v = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, move: { task, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew } });
   const r = hub.status?.round;
@@ -548,6 +550,9 @@ function draw() {
   // the parts of a card that change by themselves
   const set = (k, text) => document.querySelectorAll(`[data-live="${k}"]`).forEach((e) => { if (e.textContent !== text) e.textContent = text; });
   const lift = liftControls(st);
+  if (r?.stage !== S.step?.stage || !["running", "stopping"].includes(r?.state)) S.step = { stage: r?.stage, at: now() };
+  if (Number.isFinite(r?.stage_s) && r !== S.step.of) Object.assign(S.step, { of: r, at: now() - r.stage_s * 1000 }); // the hub's own clock, once a status
+  set("took", tookWords((now() - S.step.at) / 1000));
   set("gone", S.downAt === null ? "" : `${Math.floor((now() - S.downAt) / 1000)}초`);
   set("wake", S.wait ? `${S.wait.left}초` : "");
   set("speed", Number.isFinite(st?.rear_axle_speed_mps) ? `지금 초속 ${Math.abs(st.rear_axle_speed_mps).toFixed(1)} m 입니다.` : "");
