@@ -2,7 +2,7 @@
 """Hardware day: what a round needs before its first drive, done by itself: the forks on the floor and the wheels seen to count.
 
   pallet_ready.py all       the forks down if the camera sees them up (or sees no floor), then the wheels
-  pallet_ready.py wheels    the wheels alone: straight back once, some 5 to 12 cm, unless they have rolled since the console began
+  pallet_ready.py wheels    the wheels alone: straight back once, some 5 to 12 cm (then ahead and back again, farther, while they do not count), unless they have rolled since the console began
 
 pallet_round.py runs it (start --ready). Nothing that is right already is done again. Forks that carry a pallet by
 on_forks.json are not lowered: that is told, and gone on with once they are down. Exit codes as pallet_go.py's."""
@@ -26,7 +26,10 @@ import pallet_put as pp  # noqa: E402
 import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
-BACK_M = 0.05  # a count of each wheel is enough; told 0.2 the truck went 0.27 m (2026-12-24 17:45), and it may stand loaded before a wall
+# A count of each wheel is enough; told 0.2 the truck went 0.27 m (2026-12-24 17:45), and it may stand loaded before a wall. The way
+# is by the wheels' own counts. Where they did not count it is rolled the other way and farther: what holds it, or stands in its way,
+# is on one side, and it ends near where it began.
+ROLLS = (("back", 0.05), ("ahead", 0.10), ("back", 0.20))
 BLINDS = 5  # the lift's current not told in the middle of the way down: so often gone on with
 EXTRA_S = 1.0  # pressed longer than the way down takes: ended by the floor (the held motor's current), not by the time
 
@@ -135,15 +138,28 @@ async def lower(c, a):
     say("포크가 바닥에 있음" if got is not None or landed else "포크를 끝까지 내렸음(바닥은 못 봄)", big=True)
 
 
+async def roll(c, st, a):
+    for n, (a.kind, a.number) in enumerate(ROLLS):
+        why = "굴렸는데 바퀴 카운트가 아직 확인 안 됨"
+        try:
+            await OWN["run"](c, st, a)
+        except d.Again as exc:
+            why = str(exc)
+        if measured(c):
+            return
+        await c.neutral(1.0)
+        c.put("not_counted", n=n + 1, way=a.kind, metres=a.number, why=why)
+        say(f"  바퀴가 아직 안 세어짐({why})" + ("" if n + 1 == len(ROLLS) else " — 반대쪽으로 조금 더 굴려 봅니다"))
+    raise End(f"앞뒤로 {len(ROLLS)}번 굴려 봤는데 바퀴가 안 세어짐({why}) — 바퀴가 도는지와 엔코더 선을 보고 이어 가세요")
+
+
 async def run(c, st, a):
     if a.up is not False:
         await lower(c, a)
     if a.what == "all":  # whatever it said was of the round before
         (a.looks / "on_forks.json").unlink(missing_ok=True)
     if not a.rolled:
-        await OWN["run"](c, st, a)
-        if not measured(c):
-            raise d.Again("굴렸는데 바퀴 카운트가 아직 확인 안 됨")
+        await roll(c, st, a)
     c.put("result", end="ready")
 
 
@@ -162,7 +178,7 @@ def main():
     ap.add_argument("--runs-dir", default=os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs")))
     ap.add_argument("--log-dir", default=str(Path.home() / "hwday_logs"))
     a = ap.parse_args()
-    a.kind, a.number, a.rearm, a.dry_run = "back", BACK_M, False, False  # drive_run.py's own words for the way it rolls
+    (a.kind, a.number), a.rearm, a.dry_run = ROLLS[0], False, False  # drive_run.py's own words for the way it rolls
     for k, v in OWN.items():
         setattr(d, k, v)
     d.run, d.before = run, before

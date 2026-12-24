@@ -86,6 +86,15 @@ def test_forks_on_the_floor_are_not_pressed_again(mcu_model, tmp_path):  # noqa:
     assert code == 0 and "누름" not in text and -0.25 < went < -0.02, text
 
 
+def test_wheels_that_never_count_are_rolled_three_times_and_told(mcu_model, tmp_path):  # noqa: F811
+    eye = Lens(tmp_path, up=False)
+    try:
+        code, text, went, _ = on_the_hub(mcu_model, tmp_path, HELD_A, "wheels", "--counted", tool="pallet_ready.py", model_args="--wheel-friction 0.98:0.99")
+    finally:
+        eye.ends.set()
+    assert code == 1 and text.count("반대쪽으로 조금 더") == 2 and "앞뒤로 3번 굴려 봤는데" in text and abs(went) < 0.02, text
+
+
 def test_forks_that_carry_a_pallet_are_not_lowered(mcu_model, tmp_path):  # noqa: F811
     eye = Lens(tmp_path)
     (tmp_path / "looks").mkdir()
