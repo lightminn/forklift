@@ -238,4 +238,5 @@ def test_the_ways_driven_before_do_not_count_against_the_next_start(core):
         if r.loop.odom_pose[0] - x0 > 0.1:
             break
     assert r.core.ms.phase == "return_home" and r.loop.odom_pose[0] - x0 > 0.1
-    assert max(r.loop.from_stand.used.values()) + r.loop.from_stand.back_m < 0.001
+    f = r.loop.from_stand
+    assert max(map(max, f.used.values())) + max(f._m(w, f.back[w]) for w in (0, 1)) < 0.001

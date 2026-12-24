@@ -34,7 +34,16 @@ with sixty: the search above took up to 6 s on a laptop.
 limit, with the number of ways looked for. The new page's card says it, and says as much for a covered LiDAR and while
 another way is being computed.
 
-## 4. Not here
+## 4. The marks stay as wide as they are
 
-- The marks' width (cell rounding 5 cm, the scan-motion part of a standing truck 5 cm): its own change.
-- Short moves where no way is found at the stand, shared with the explorer (#1186).
+They reach 17 cm off a wall's face on average (up to 19.5), 5 cm of it because each hit is drawn for its whole cell. Drawn
+around the hit's own point they reach 14 cm (up to 16.5). That was built, and given up. What the permission needs is FREE, and
+FREE begins 24 cm off the face (up to 26.5) either way, as it is shrunk by the error a map may have at the end of its
+use. The planner takes unknown for free, so its way came 5 cm nearer, into the strip the permission holds: the second job's
+return of a mock stood five minutes 5 cm short of a cusp beside the pillar (ws1 32597), where the same mock with this change
+alone went home (32585). (A LiDAR 0.18 s old beside a wall 0.60-0.65 m from the axle, the real layer's settings.)
+
+## 5. Not here
+
+- A truck held by unknown cells, or allowed less than its wheels turn at, asks for no way round: its own change.
+- Short moves where no way is found at the stand, shared with the map drive (#1201).
