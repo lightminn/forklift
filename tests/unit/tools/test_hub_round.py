@@ -146,7 +146,7 @@ def rig(tmp_path, monkeypatch):
     for name, text in (("fake.py", FAKE), ("cam.py", CAM)):
         (tmp_path / name).write_text(text)
     (looks / "how").write_text("none none")
-    cfg = hr.RoundConfig(8765, lambda: None, looks, tmp_path / "logs", tmp_path / "runs", [sys.executable, str(tmp_path / "fake.py")], [sys.executable, str(tmp_path / "cam.py")])
+    cfg = hr.RoundConfig(8765, looks, tmp_path / "logs", tmp_path / "runs", [sys.executable, str(tmp_path / "fake.py")], [sys.executable, str(tmp_path / "cam.py")])
     return cfg, looks
 
 
@@ -228,11 +228,13 @@ def test_a_round_on_another_map_is_not_offered_and_a_new_one_begins(rig):
             assert st["state"] == "idle" and st["can"] == {"start": True, "next": False, "stop": False} and st["carrying"]
             assert (st["stage"], st["step"], st["why"], st["why_code"], st["pallet"], st["drop"], st["home"], st["done"]) == (None,) * 7 + ([],)
             assert await one.next() == (False, "round_other_map")
-            now[0] = None  # no map reads just now: no reason to take the round away
-            assert one.status()["can"]["next"]
             now[0] = "m1"
+            assert one.status()["can"]["next"]
+            now[0] = None  # no map reads just now: no reason to take the round away
             assert one.status()["can"]["next"] and one.status()["stage"] == "carry"
         now[0] = "m2"
+        assert r.status()["state"] == "idle"
+        now[0] = None  # not read as the round begins: the map read last is the one kept with it
         (looks / "how").write_text("none none")
         assert await r.start(B, A) == (True, None)
         await until(lambda: not r.running)
@@ -271,6 +273,12 @@ def test_what_it_is_at_is_told_with_its_number(monkeypatch):
         clock[0] += 1.0
         said.line(line)
     assert (said.stage, said.stage_at, said.begun, said.doing) == ("in", 107.0, 1, None)
+    said = hr.Said()  # gone on with: the wheels first, then the stage with a time of its own
+    said.line("=== wheels: 바퀴 확인 ===")
+    assert said.stage_at == clock[0]
+    clock[0] += 9.0
+    said.line("=== carry: 옮기기 ===")
+    assert (said.stage_at, said.begun) == (clock[0], 0)
 
 
 def test_the_stage_to_go_on_from_outlives_the_hub(rig):

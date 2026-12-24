@@ -83,9 +83,11 @@ class Said:
         """Takes one line in; True when what is shown changed."""
         was = (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun)
         if (m := STAGE.match(text)) is not None:
-            if m[1] != "wheels":  # looked at in between: the page's step is the one it goes on with
+            if m[1] == "wheels":  # looked at in between: the page's step is the one it goes on with
+                self.stage_at = self.stage_at or time.time()
+            else:
                 self.begun = self.begun + 1 if m[1] == self._step else 0
-                if m[1] != self._step or self.stage_at is None:
+                if m[1] != self._step:
                     self._step, self.stage_at = m[1], time.time()
             self.stage, self.wait, self.why, self.again_from, self.doing = m[1], None, None, None, None
         elif (m := COUNT.match(text)) is not None:
@@ -113,12 +115,12 @@ class Said:
 @dataclass
 class RoundConfig:
     port: int  # the hub's own: the scripts are clients of it like any page
-    map_id: Callable[[], str | None] = lambda: None  # of the map driven on now: a round's places are places on its map
     looks: Path = field(default_factory=lambda: Path.home() / "hwday_looks")
     logs: Path = field(default_factory=lambda: Path.home() / "hwday_logs")
     runs: Path = field(default_factory=lambda: Path(os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs"))))
     round_cmd: list = field(default_factory=lambda: [sys.executable, "-u", str(REPO / "tools/hwday/pallet_round.py")])
     cam_cmd: list = field(default_factory=lambda: [sys.executable, "-u", str(REPO / "tools/hwday/pallet_cam.py"), "--save-fps", "2"])
+    map_id: Callable[[], str | None] = lambda: None  # of the map driven on now: a round's places are places on its map
 
 
 def place(v) -> list | None:
@@ -139,6 +141,7 @@ class Round:
         self._cam_task: asyncio.Task | None = None
         self._cam_until = 0.0
         self._key, self._kept = None, {}
+        self._map: str | None = None  # the last one read: one failed reading neither hides a round nor begins one without its map
 
     # --- what the page is told ------------------------------------------------------------------------------------
     @property
@@ -157,9 +160,13 @@ class Round:
             return self._kept if self.running else {}
         return self._kept
 
+    def map_now(self) -> str | None:
+        self._map = self.cfg.map_id() or self._map
+        return self._map
+
     def other_map(self, r: dict) -> bool:
         """The round kept is one on another map than the one driven on now: nothing of it holds here."""
-        on, now = r.get("map"), self.cfg.map_id() if r.get("map") and not self.running else None
+        on, now = r.get("map"), self.map_now() if not self.running else None
         return on is not None and now is not None and on != now
 
     def carrying(self) -> bool:
@@ -218,7 +225,7 @@ class Round:
         if lift_cm is not None and not (isinstance(lift_cm, (int, float)) and 2.0 <= lift_cm <= 22.0):
             return False, "round_lift_cm"
         more = [*(() if h is None else ("--home", *(f"{v:.3f}" for v in h))), *(() if lift_cm is None else ("--lift-cm", f"{lift_cm:g}")),
-                *(() if (m := self.cfg.map_id()) is None else ("--map", m))]
+                *(() if (m := self.map_now()) is None else ("--map", m))]
         return await self._run(["start", "--ready", "--pallet", *(f"{v:.3f}" for v in a), "--drop", *(f"{v:.3f}" for v in b), *more])
 
     async def next(self, drop=None, home=None) -> tuple[bool, str | None]:
