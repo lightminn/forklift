@@ -154,7 +154,7 @@ class ExploreConfig:
     max_plans_per_cluster: int = 4
     slow_plans: int = 2  # of a cluster timed out in one decision: the others first, the truck not kept standing for it
     decide_s: float = 10.0  # planned this long with a way in hand: that one is driven, no better one looked for
-    stand_plans: int = 4  # goals of one cluster planned in vain from one stand: a failure, though more are left to try
+    stand_plans: int = 4  # goals of one cluster planned in vain from one stand (three times as many with no way back yet): a failure, though more are left to try
     min_leg_m: float = 0.2
     min_used_beams: int = 20
     min_sectors: int = 9  # of twelve 30-degree sectors holding a usable beam
@@ -886,7 +886,7 @@ class Explorer:
                     worth = gain / (self._cost_m(rear, goal, self._driven_length_m(plan)) + cfg.look_cost_m)
                     if best is None or worth > best[0]:
                         best = worth, key, goal, gain, plan
-            if len(done) < (cfg.stand_plans if self.trail else cfg.max_plans) and (any(self._goal_key(c[2]) not in done for c in mine) or key not in stood):
+            if len(done) < cfg.stand_plans * (1 if self.trail else 3) and (any(self._goal_key(c[2]) not in done for c in mine) or key not in stood):
                 untried_left = True  # (the ring used up: its standing places are the next decision's)
             else:
                 exhausted.append(key)
