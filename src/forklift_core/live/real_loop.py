@@ -2915,7 +2915,10 @@ class RealLoop:
             return None
         # a later piece of the first frame: the still window closed when it was queued -- the frozen baseline above
         # stands in for it (Codex 10b-2 impl round 1 P2-1); the rest of the identity is judged again as at its start
-        why = rec_.registration_why(self._rec_view(at), token=False, stop=base is None)
+        # A place put on the map was seen from no stand: its own record may have ended (a slow computer lost half a second
+        # while it planned, UBAI 1174181) as long as the truck stands where it stood by its wheels.
+        view = self._rec_view(at)
+        why = rec_.registration_why(view, token=False, stop=base is None and not rec_.map_stand_kept(view))
         if why is not None:
             return f"rec_write:{why}"
         why = self._c_face_nearer(fz) if fz.kind == "C" and fz.c is not None and base is None else None

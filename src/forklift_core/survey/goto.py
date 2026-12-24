@@ -237,8 +237,8 @@ def gear_changes(plan) -> int:
 
 
 def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
-              yaw: float | None, *, clearance_m: float | None = None, back_m: float = 0.0, budget_s: float = SNAP_BUDGET_S,
-              plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
+              yaw: float | None, *, clearance_m: float | None = None, back_m: float = 0.0, line_m: float = 0.0,
+              budget_s: float = SNAP_BUDGET_S, plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
     """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
     unknown and the zone's edge, SNAP_EXTRA_M more) and a path reaches it, else the nearest such pose along rings of
     SNAP_STEP_M out to SNAP_MAX_M. A dragged heading is kept exactly; a plain click (``yaw`` None) tries the heading
@@ -247,7 +247,8 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     headings and the shortest wins, a gear change counted as SNAP_GEAR_M. Candidates are ordered by
     moved distance plus a quarter of that route's length; the planner runs on them in that order (at most ``max_plans``, all sharing
     ``budget_s``) and the first path wins. ``back_m``: a spot also has this much way straight back free (a truck that
-    puts a pallet down there leaves it backwards). Running out of time is "timeout", never "no path"; a spot no free-space
+    puts a pallet down there leaves it backwards). ``line_m``: the truck goes straight on from the spot afterwards, so up to
+    this much back on the asked heading's own line comes before any spot beside it. Running out of time is "timeout", never "no path"; a spot no free-space
     route reaches is not planned at all."""
     grid, bounds = dmap.grid(), dmap.bounds()
     margin = (planner.clearance_m if clearance_m is None else float(clearance_m)) + SNAP_EXTRA_M
@@ -290,12 +291,20 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                         cands.append((ring, d, k, (x, y, math.remainder(h, 2 * math.pi))))
         if len(cands) >= 8 * max_plans:
             break
+    line = []
+    if yaw is not None and line_m > 0.0:
+        h = math.remainder(float(yaw), 2 * math.pi)
+        for n in range(int(line_m / SNAP_STEP_M + 1e-9) + 1):
+            x, y = cx - n * SNAP_STEP_M * math.cos(h), cy - n * SNAP_STEP_M * math.sin(h)
+            if math.isfinite(d := reach(x, y)) and stands(x, y, h):
+                line.append((n, d, 0, (x, y, h)))
+        any_spot = any_spot or bool(line)
     # nearest to the click first, the route's length a quarter as much: a pose 0.1 m nearer that needs a loop round
     # a block loses to one beside the way (moved + REACH_WEIGHT x route), then the heading's rank
     cands.sort(key=lambda c: (round(c[0] * SNAP_STEP_M + REACH_WEIGHT * c[1], 3), c[2]))
     tried, timed_out, any_timeout, done = 0, False, False, []
     best, best_cost, best_ring = None, math.inf, None
-    for ring, _, _, pose in cands:
+    for ring, _, _, pose in line + cands:
         if tried >= (max_plans if best is None else min(max_plans, SNAP_COMPARE)):
             break
         if best is not None and ring != best_ring:

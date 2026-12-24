@@ -266,6 +266,55 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     assert abs(over - 0.006) <= 0.0045 and kept[0].high < 0.01
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("drawn, real, fast", [(0.12, 0.12, 1.1), (0.17, 0.17, 0.9), (0.12, 0.09, 1.0), (0.08, 0.10, 1.0)])
+def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  # noqa: F811
+    """Up before it, straight in, down until the lift's current says it stands, off it and out, and the forks to the floor: also with the
+    platform 3 cm lower or 2 cm higher than it is drawn."""
+    lip, case, there = 0.05, ROUNDS["0-near"], tmp_path / "under_the_forks"
+    drop = DROPS[case[4]]
+    x, y, w = on((drop[0], drop[1], math.radians(drop[2])), (0.5 / 2 - lip, 0.0, 0.0))
+    platform = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": drawn}
+
+    def over(q, ahead):
+        u, v, _ = seen_from((x, y, w), on(q, (ahead, 0.0, 0.0)))
+        return abs(u) <= 0.25 and abs(v) <= 0.35
+
+    def surface(kit):
+        while kit.p.poll() is None:
+            here = over(kit.truth.now(), kit.cam.shape.axle_tip)
+            if here != there.exists():
+                there.touch() if here else there.unlink()
+            time.sleep(0.01)
+
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface,
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{HELD_A}", "--lift-platform", f"{real}:{there}"))
+    path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_put_*.jsonl")) for q in f.read_text().splitlines()]
+    rows = np.array([[float(f[7]) / 1e9, float(f[3])] for f in (x_.split() for x_ in kept_axis(tmp_path).read_text().splitlines()) if len(f) >= 10])
+    down = next(m["mono_ns"] / 1e9 for m in path if m["e"] == "lower")
+    felt = next(m["mono_ns"] / 1e9 for m in path if m["e"] == "on_platform")
+    poses = [(t, q) for t, q in a["truth_path"] if over(q, cam.shape.axle_tip)]
+    high = np.interp([t for t, _ in poses], rows[:, 0], rows[:, 1])
+    going_in = [h for (t, _), h in zip(poses, high, strict=True) if t < down]
+    out = [h for (t, _), h in zip(poses, high, strict=True) if t > felt + 1.0]
+    # the drive there alone: the one home is written by the same program
+    spots = [m["snap"].get("reason") for m in path if m["e"] == "snap" and m["mono_ns"] / 1e9 < down]
+    print("PUT_ON", json.dumps({"drawn": drawn, "real": real, "fast": fast, "in_least_mm": round((min(going_in) - real) * 1000, 1),
+                                "out_mm": [round((min(out) - real) * 1000, 1), round((max(out) - real) * 1000, 1)], "end_mm": round(rows[-1, 1] * 1000, 1),
+                                "put_off": ev["put_off"], "moved": spots,
+                                "said": [m for m in path if m["e"] in ("on_platform", "over_platform")]}), flush=True)
+    judge(a, cam, ev)
+    assert ev["done"] == ["goto", "in", "lift", "carry", "down", "home"], ev
+    assert min(going_in) > real + 0.0125  # the pallet's own underside clear of the edge
+    assert real + 0.005 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end
+    assert math.hypot(*ev["put_off"][:2]) < 0.08
+    assert spots == ["as_clicked"]
+
+
+def kept_axis(base):
+    return next(iter(base.rglob("axis.log")))
+
+
 # the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had. The
 # face's middle is 0.24 m beside the lens's axis at 0.8 m, 0.22 on the truck; at 0.48 (until 2026-12-23) no camera has it in the picture
 HERE = {"near-20": ((-0.51, 0.60, -20.0), (0.0, 0.0, 15.0), BEND, None, "beside"), "far-0": ((0.05, 0.08, 4.0), (0.1, 0.1, 0.0), -BEND, None, "beside")}

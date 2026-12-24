@@ -599,6 +599,14 @@ class Recognition:
         return (reg is not None and pallet_id in (None, reg.pallet_id) and reg.stage == "B"
                 and bool(reg.extra.get("from_map")))
 
+    def map_stand_kept(self, view: View) -> bool:
+        """``from_map``, and the truck where it stood at the registration, by the wheels."""
+        if not self.from_map():
+            return False
+        (x, y, w), (x0, y0, w0) = view.odom_rear, self.registration.result.frozen.start_ref_odom
+        return (math.hypot(x - x0, y - y0) <= rw.D5_STILL_M
+                and abs(math.remainder(w - w0, 2 * math.pi)) <= rw.D5_STILL_RAD)
+
     def _register_locked(self, cand, res, view: View, register) -> tuple:
         fz = res.frozen
         stale = self.candidate_why(cand, res, view)  # the status's own check, under the lock (round 1 P2-4, P2-6)
