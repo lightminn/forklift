@@ -44,8 +44,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .veil { position: absolute; inset: 0; background: var(--veil); pointer-events: none; }
 .zoom { position: absolute; right: 14px; bottom: 14px; display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .zoom button { border: 0; background: none; min-width: 46px; height: 44px; padding: 0 12px; font-weight: 600; } .zoom button + button { border-left: 1px solid var(--line); }
-.cam { position: absolute; right: 14px; top: 14px; margin: 0; width: 280px; background: var(--bar); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.cam canvas { display: block; width: 100%; } .cam figcaption { font-size: 14px; padding: 4px 10px; }
+.cam { position: absolute; right: 14px; top: 14px; margin: 0; width: min(280px, calc(50% - 26px)); background: var(--bar); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.cam[data-left] { right: auto; left: 14px; } .cam canvas { display: block; width: 100%; } .cam figcaption { font-size: 14px; padding: 4px 10px; }
 
 .task { grid-area: task; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
 /* floor marking tape: runs while the truck drives itself */
