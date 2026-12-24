@@ -5,6 +5,7 @@
 // A place is [x, y, deg]: the middle of the front face on the map, and the way the forks go in.
 
 import { standWhy } from "./profile.js";
+import { createTask, liftStop } from "./task.js";
 import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
 
 // ------------------------------------------------------------------ the marks
@@ -63,115 +64,28 @@ export function createMarks() {
 }
 
 // ------------------------------------------------------------------ what to ask for next
-const GAP_MS = 250;
-const SLOW_MS = 1500;
-const CLEARS = 3;
-const LONG_MS = 10000; // no word from the truck for longer: a person presses again, as js/hands.js
 export const onDrive = (hub) => hub?.mode === "teleop" && hub.teleop_variant?.kind === "drive";
-const flashing = (hub) => Boolean(hub?.flash?.job && !["done", "ended"].includes(hub.flash.job.stage));
 
-export function createTask({ now }) {
-  let open = false; // the screen is on
-  let job = null; // {kind: "start"|"next"|"place", fields, pose, ...}: "place" tells where the truck is, and nothing drives by it
-  let busy = false;
-  let nextAt = 0;
-  let asked = false; // the drive over the map asked for
-  let again = false; // once more, though the hub names it already: its program did not come up
-  let refused = null; // {step, why}
-  let seenAt = null; // the last word from the truck
-
-  function next(st, { hub, hasLease, doing }) {
-    if (!open || !hub || hub.switching || flashing(hub)) return null;
-    const round = hub.round;
-    if (!onDrive(hub) || again && !hub.child) return hub.survey?.drive_map?.ready && !doing && !asked ? "mode" : null;
-    if (!job || !hub.child?.listening || !st) return null;
-    const holder = st.lease?.holder ?? null;
-    const other = holder !== null && !hasLease;
-    if (job.kind === "place") return other ? null : !hasLease ? "lease" : job.pose ? "place" : "release";
-    if (st.mode === "STOPPED") {
-      if (other) return null;
-      if (!hasLease) return "lease";
-      if (st.why?.clear && job.clears < CLEARS) return "clear";
-      return standWhy(st, { waivable: true }) ? null : "rearm";
-    }
-    if (job.pose) return hasLease ? "place" : other ? null : "lease";
-    if (hasLease) return "release"; // the round's scripts take it themselves
-    if (job.kind === "start") return round?.can?.start ? "start" : null;
-    if (round?.can?.next) return "next";
-    return null;
-  }
-  const end = () => { job = null; };
-
-  return {
-    enter() {
-      open = true;
-      asked = again = false;
-      refused = null;
-    },
-    leave() {
-      open = false;
-      end();
-    },
-    // fields: what the last request carries; pose: the truck's own place, of several it could be in
-    press(kind, st, { fields = {}, pose = null } = {}) {
-      job = { kind, fields, pose, gen: st?.mode === "STOPPED" ? st.control_gen : null, holder: st?.lease?.holder ?? null, own: 0, clears: 0, up: st?.mode !== "STOPPED" };
-      refused = null;
-      nextAt = 0;
-    },
-    reopen() {
-      asked = false;
-      again = true;
-      refused = null;
-    },
-    halt: end,
-    observe(st, hub) {
-      if (!st) return;
-      const silent = seenAt !== null && now() - seenAt > LONG_MS;
-      seenAt = now();
-      if (!job) return;
-      if (silent) return end();
-      if (st.mode === "STOPPED") {
-        // a STOP pressed since: over a truck that was let go already, or over the one that stood at the press
-        const holder = st.lease?.holder ?? null;
-        const more = job.gen === null ? 0 : st.control_gen - job.gen - (job.holder !== null && holder !== job.holder ? 1 : 0);
-        if (job.up || more > job.own) return end();
-        if (more > 0) job.own -= more;
-        [job.gen, job.holder] = [st.control_gen, holder];
-        if (st.why?.clear && job.clears >= CLEARS) return end();
-      } else job.up = true;
-      if (job.kind === "place" && !job.pose && !busy && st.lease?.holder == null) return end();
-      if (job.kind === "next" && !job.pose && job.up && !busy && st.lease?.holder == null && hub?.round && !hub.round.can?.next) end(); // it goes on by itself, or there is nothing more
-    },
-    step(st, view, send) {
-      if (job && seenAt !== null && now() - seenAt > LONG_MS) end(); // a tick may come back before the first state
-      const what = busy || now() < nextAt ? null : next(st, view);
-      if (what === null) return null;
-      busy = true;
-      const mine = job;
-      if (what === "mode") [asked, again] = [true, false];
-      if (what === "clear") mine.clears += 1;
-      Promise.resolve(send(what, what === "place" ? { pose: mine.pose } : mine?.fields)).then((r) => {
-        const no = r?.t === "reject" || r?.ok === false;
-        const why = r?.reason ?? r?.why ?? null;
-        refused = no && (what === "place" || !String(why).startsWith("stale")) && why !== "switching" ? { step: what, why } : null;
-        if (what === "mode" && no) asked = why === "lease_held_by_another" || why === "switching" || why === "stale_epoch" ? false : asked;
-        if (!no && what === "clear") mine.own += 1;
-        if (what === "place") {
-          mine.pose = null;
-          if (no && job === mine) end(); // the places changed meanwhile: they are asked for anew
-        }
-        if (what === "start" || what === "next") {
-          if (job === mine) end();
-        }
-        nextAt = now() + (no ? SLOW_MS : what === "clear" ? 1200 : GAP_MS);
-      }).finally(() => { busy = false; });
-      return what;
-    },
-    get job() { return job; },
-    get refused() { return refused; },
-    get asked() { return asked; },
-  };
+// job.kind: "start" | "next" | "place"; "place" tells where the truck is, and nothing drives by it
+function nextOfRound({ job, st, hub, hasLease, doing, asked, again, use }) {
+  const round = hub.round;
+  if (use) return doing || asked ? null : "use"; // another map to drive on
+  if (!onDrive(hub) || again && !hub.child) return hub.survey?.drive_map?.ready && !doing && !asked ? "mode" : null;
+  if (!job || !hub.child?.listening || !st) return null;
+  const other = (st.lease?.holder ?? null) !== null && !hasLease;
+  if (job.kind === "place") return other ? null : !hasLease ? "lease" : job.pose ? "place" : "release";
+  if (st.mode === "STOPPED") return liftStop(job, st, hasLease);
+  if (job.pose) return hasLease ? "place" : other ? null : "lease";
+  if (hasLease) return "release"; // the round's scripts take it themselves
+  if (job.kind === "start") return round?.can?.start ? "start" : null;
+  if (round?.can?.next) return "next";
+  return null;
 }
+function roundGoesOn(job, st, hub) { // there is nothing more to ask for
+  if (job.pose || st.lease?.holder != null) return false;
+  return job.kind === "place" || job.kind === "next" && job.up && hub?.round && !hub.round.can?.next;
+}
+export const createRoundTask = ({ now }) => createTask({ now, next: nextOfRound, done: roundGoesOn, last: ["start", "next"] });
 
 // ------------------------------------------------------------------ the card
 const NAME = { ready: "포크와 바퀴 확인하기", goto: "팔레트 앞으로 가기", in: "포크 넣기", lift: "팔레트 들기", carry: "내릴 곳으로 가기", down: "내려놓기", home: "처음 자리로 돌아오기" };

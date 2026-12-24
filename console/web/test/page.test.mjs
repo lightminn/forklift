@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView } from "../js/cards.js";
-import { createMarks, createTask, tailM } from "../js/moves.js";
+import { createMarks, createRoundTask, tailM } from "../js/moves.js";
 import { classify } from "../js/pagemap.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { batteryWords, forkWords, stopWords, waitWords } from "../js/words.js";
@@ -366,7 +366,7 @@ const ENDED = (why_code, over = {}) => ({ ...RUNS, state: "stopped", why_code, c
 
 function mover({ hub = { ...DRIVE, round: round() }, state = st() } = {}) {
   let t = 10000;
-  const s = { hub, state, lease: false, asked: [], sent: {}, task: createTask({ now: () => t }), marks: createMarks(), anew: false, watched: false };
+  const s = { hub, state, lease: false, asked: [], sent: {}, task: createRoundTask({ now: () => t }), marks: createMarks(), anew: false, watched: false };
   const take = { mode: () => { s.hub = { ...DRIVE, round: round() }; }, lease: () => { s.lease = true; s.state = { ...s.state, lease: { holder: ME } }; },
     rearm: () => { s.state = { ...s.state, mode: "PAUSED", why: null }; }, clear: () => { s.state = { ...s.state, control_gen: s.state.control_gen + 1, why: null }; }, place: () => {},
     release: () => { s.lease = false; s.state = { ...s.state, lease: { holder: null } }; }, start: () => { s.hub = { ...s.hub, round: RUNS }; }, next: () => { s.hub = { ...s.hub, round: RUNS }; } };
