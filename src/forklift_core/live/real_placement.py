@@ -11,11 +11,13 @@ from __future__ import annotations
 import itertools
 import math
 import statistics
+import time
 from collections import deque
 from dataclasses import replace
 
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live import site_placements as sp
+from forklift_core.live import site_platforms
 from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.mission.targets import Pose
 from forklift_core.planning.other_pallets import Support, SupportsOnRoute
@@ -102,6 +104,30 @@ def median_pose(poses) -> tuple:
     return (x, y, math.remainder(ref + dyaw, math.tau)), spread
 
 
+class DrawnPlatforms:
+    """The platforms a person drew on this map (``site_platforms``), as the file is now: looked at once a second, read
+    when it changed. One that cannot be read leaves what was read before, and is tried again."""
+    EVERY_S = 1.0
+
+    def __init__(self, root, map_id: str, clock=time.monotonic) -> None:
+        self._root, self._map, self._clock = root, map_id, clock
+        self._was, self._due, self._got = (), -math.inf, ([], None)
+
+    def __call__(self) -> tuple[list, str | None]:
+        if self._clock() < self._due:
+            return self._got
+        self._due = self._clock() + self.EVERY_S
+        try:
+            st = site_platforms.platforms_path(self._root, self._map).stat()
+            now = (st.st_mtime_ns, st.st_ino, st.st_size)
+        except OSError:
+            now = None
+        if now != self._was or self._got[1] is not None:
+            got, why = site_platforms.read_platforms(self._root, self._map)
+            self._was, self._got = now, (got if why is None else self._got[0], why)
+        return self._got
+
+
 class MapPlacement:
     """What is placed now, the ``place`` request and what ``real_status`` says of it. ``kind`` / ``size`` / the two
     pallet are the run's own. The heights are chosen here (plan D9; docs/plans/2026-12-17-raised-drop.md 3): ``chosen`` and
@@ -140,6 +166,7 @@ class MapPlacement:
         self._told = self._pair  # the pair the record, the warnings and the registration were last made for
         self.support_size = {item: list(self._kept.get(sp.SIZES, {}).get(item, self.size)) for item in ITEMS}
         self.stands: list = [dict(p) for p in self._kept.get(sp.STANDS, [])]  # what earlier jobs' pallets stood on
+        self.platforms = lambda: ([], None)  # the ones drawn on the map (``DrawnPlatforms``), gone round as the stands are
         self._lift_told: list | None = None  # a newly chosen plan's warnings, for the next tick
         self._stood, self._stood_of = deque(), None  # (time, map pose) of the stand going on (``_stand``)
         self._asked_map: float | None = None  # when the way to the camera was last asked for (``_from_map_again``)
@@ -264,31 +291,34 @@ class MapPlacement:
 
     def route_supports(self, loop):
         """The supports for the plans of the job placed now (raised drop 5): the two it uses and what earlier jobs left,
-        one standing where the job's own is being that one. A pallet put up there earlier is picked off the very one it
-        was put on. None: none."""
-        own, out = [], []
+        one standing where the job's own is being that one, and the platforms drawn on the map. A pallet put up there
+        earlier is picked off the very one it was put on, and one on a drawn platform stands on that as it was drawn.
+        None: none."""
+        own, out, drawn = [], [], self.platforms()[0]
         for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
             if it is None or not height > 0.0:
                 continue
-            role, same = "pick" if item == "pallet" else "drop", None
-            if item == "pallet":
-                same = next((p for p in self.stands if p["surface_m"] == height and stands_on(p, it["pose"], self.size)), None)
-            if out and height == out[0].height_m:  # put down on the very one it is picked off
-                s = out[0]
-                if stands_on({"pose": (s.x_m, s.y_m, s.yaw_rad), "depth_m": s.depth_m, "width_m": s.width_m}, it["pose"],
-                             self.size):
-                    out[0] = replace(s, role="pick+drop")
-                    own.append(it["pose"])
-                    continue
-            depth, width = self.support_size[item]
-            pose, ahead = support_pose(it["pose"], self.size[0], depth), 0.0
-            if same is not None:
-                pose, depth, width = (float(v) for v in same["pose"]), float(same["depth_m"]), float(same["width_m"])
-                ahead = self._ahead_m(same, it["pose"])
+            role = "pick" if item == "pallet" else "drop"
+            shared = [k for k, s in enumerate(out) if s.height_m == height and stands_on(
+                {"pose": (s.x_m, s.y_m, s.yaw_rad), "depth_m": s.depth_m, "width_m": s.width_m}, it["pose"], self.size)]
             own.append(it["pose"])
-            out.append(Support(f"{item}_support", *pose, depth, width, height, role, ahead))
+            if shared:  # put down on the very one it is picked off
+                for k in shared:
+                    out[k] = replace(out[k], role="pick+drop")
+                continue
+            under = [p for p in drawn if stands_on(p, it["pose"], self.size)]
+            if item == "pallet" and not under:
+                under = [p for p in self.stands if p["surface_m"] == height and stands_on(p, it["pose"], self.size)][:1]
+            if not under:
+                depth, width = self.support_size[item]
+                under = [{"pose": support_pose(it["pose"], self.size[0], depth), "depth_m": depth, "width_m": width}]
+            for k, p in enumerate(under):
+                out.append(Support(f"{item}_support" if k == 0 else p["id"], *(float(v) for v in p["pose"]),
+                                   float(p["depth_m"]), float(p["width_m"]), height, role,
+                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0))
         out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
-                        float(p["surface_m"])) for p in self.stands if not any(stands_on(p, at, self.size) for at in own)]
+                        float(p["surface_m"])) for p in (*self.stands, *drawn)
+                if not any(stands_on(p, at, self.size) for at in own)]
         if not out:
             return None
         plan = None if loop.raised_lift is None else loop.raised_lift.plan
@@ -613,8 +643,9 @@ class MapPlacement:
         self._asked_map = float(t)
         self.register_from_here(loop)
 
-    def register_from_here(self, loop) -> dict | None:
-        return self._register_from_map(loop, self._camera_pose(loop))  # where the camera last had it, if it did
+    def register_from_here(self, loop, pose=None) -> dict | None:
+        """At ``pose``, else where the camera last had it, if it did."""
+        return self._register_from_map(loop, pose or self._camera_pose(loop))
 
     def place_drop(self, loop, pose) -> None:
         """The drop put at ``pose`` (None: taken off). The pallet's registration, B / C included, stays: it carries the
@@ -725,6 +756,9 @@ class MapPlacement:
         if warning is not None and warning != self._warned:
             self._warned = warning
             loop.warn(t, warning.split(":", 1)[0], {"detail": warning}, key="placements")
+        drawn = self.platforms()[1]
+        if drawn is not None:  # driven without them, and told
+            loop.warn(t, "platforms_unreadable", {"detail": drawn}, key="platforms")
         told, self._lift_told = self._lift_told, None
         for w in told or ():
             loop.warn(t, w["kind"], {k: v for k, v in w.items() if k != "kind"}, key=("lift", self.rev))
@@ -831,10 +865,13 @@ def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=No
     if bundle_root is not None and map_id:
         saved, warning = sp.read_placements(bundle_root, map_id)
         writer = sp.PlacementWriter(bundle_root, map_id)
-    return MapPlacement(pallet_id=cfg.pallet_id, drop_id=cfg.destination_id, kind=cfg.pallet_kind,
-                        size=(cfg.pallet_depth_m, cfg.pallet_width_m),
-                        pick_surface_m=ra.surface_value(cfg.pallet_surface_m) or 0.0,
-                        drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
-                        drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
-                        warning=warning, judge=judge, fork_spacing_m=fork_spacing_m, lift_inputs=lift_inputs,
-                        lift_off=lift_off)
+    placement = MapPlacement(pallet_id=cfg.pallet_id, drop_id=cfg.destination_id, kind=cfg.pallet_kind,
+                             size=(cfg.pallet_depth_m, cfg.pallet_width_m),
+                             pick_surface_m=ra.surface_value(cfg.pallet_surface_m) or 0.0,
+                             drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
+                             drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
+                             warning=warning, judge=judge, fork_spacing_m=fork_spacing_m, lift_inputs=lift_inputs,
+                             lift_off=lift_off)
+    if bundle_root is not None and map_id:
+        placement.platforms = DrawnPlatforms(bundle_root, map_id)
+    return placement

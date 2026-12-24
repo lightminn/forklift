@@ -193,6 +193,8 @@ const RELOOK_WHY = {
   handoff_gone: "차가 선 자리에서 움직였습니다", b_plan_changed: "팔레트 앞까지 가는 길이 계속 바뀝니다",
   not_in_line: "다시 다가가도 팔레트와 반듯하게 서지 못했습니다", cusp_off_tolerance: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다",
   mid_leg_stall: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다", b_off_path: "길에서 자꾸 벗어납니다", cross_track_off: "길에서 자꾸 벗어납니다",
+  invalid_start: "선 자리가 팔레트나 장애물에 너무 가까워 길을 못 냅니다", no_path: "팔레트까지 가는 길을 못 찾았습니다",
+  b_fork_clearance: "팔레트에 너무 가까워 다시 다가갈 길을 못 냅니다",
 };
 // one press (docs/plans/2026-12-25-one-press-camera.md): what stopped the vehicle going on by itself, for the person
 export function goesOnWhy(status) {
@@ -214,6 +216,9 @@ export function relookLine(status) {
     if (rl.state === "going" && rl.why === "not_in_line") return `팔레트와 반듯하게 서려고 다시 다가가는 중 · ${rl.lines?.length ?? 1}번째${outOfLine(rl)}`;
     if (rl.state === "going") return rl.step === "way" ? (rl.why ? "가던 길에서 멈춰 길을 다시 정하는 중" : "길을 다시 정하는 중") : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
     if (rl.state === "gone_in") return "";
+    if (rl.why === "not_in_line" && ["waiting", "submitted", "moved"].includes(rl.state)) {
+      return `팔레트와 반듯하게 서려고 뒤로 물러나는 중${outOfLine(rl)}`;
+    }
   }
   const cm = Math.round(Math.abs(rl.step_m ?? 0) * 100);
   const dir = (rl.step_m ?? 0) > 0 ? "앞으로" : "뒤로";

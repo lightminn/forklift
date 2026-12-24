@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, markHit, putMark, registeredNow, shownItems, shownMode, standMark, startLines, supportsFor, supportUnder } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { liftEstimateText, preconditionRows, runWarningRows, startFields } from "../js/realpanel.js";
-import { relookLine } from "../js/realrecognition.js";
+import { goesOnWhy, relookLine } from "../js/realrecognition.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
 const [W, H] = [800, 600];
@@ -622,6 +622,10 @@ test("out of line: it says it comes up again, and in the end by how much", () =>
   assert.equal(relookLine(s), "팔레트와 반듯하게 서려고 다시 다가가는 중 · 1번째 (옆 5 cm, 3° 어긋남)");
   s.c_relook = { goes_on: true, state: "going", step: "way", why: "cusp_off_tolerance", moves: 0 };
   assert.equal(relookLine(s), "가던 길에서 멈춰 길을 다시 정하는 중");
+  s.c_relook = { goes_on: true, state: "waiting", step_m: -0.13, wait_s: 0, why: "not_in_line", lines, moves: 0 };
+  assert.match(relookLine(s), /반듯하게 서려고 뒤로 물러나는 중/);
+  s.c_relook = { goes_on: true, state: "person", why: "prepare:known:approach:invalid_start", moves: 0 };
+  assert.match(goesOnWhy(s), /너무 가까워/);
   s.c_relook = { goes_on: true, state: "person", why: "not_in_line", lines, moves: 0 };
   assert.match(step(s).text, /다시 다가가도 팔레트와 반듯하게 서지 못했습니다 \(옆 5 cm, 3° 어긋남\)/);
 });

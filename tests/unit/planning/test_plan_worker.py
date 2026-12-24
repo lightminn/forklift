@@ -615,3 +615,86 @@ def test_a_b_answer_out_of_time_in_its_near_retry_is_late(monkeypatch):
     assert "late" not in pw._run("plan_approach", {"args": (), "kwargs": {}})
     answers[:] = [_b_answer("approach:invalid_goal")]
     assert pw._run("plan_approach", {"args": (), "kwargs": {"deadline": time.monotonic() - 1.0}})["late"] is True
+
+
+# --- docs/plans/2026-12-24-carry-ahead.md: the carry planned as the forks go in -----------------------------------
+def _carry_job(occupied=(), start=(0.0, 0.0), drop=(3.0, 1.0), others=None, clearance_m=None):
+    """A carry in an empty 8 m hall on a 5 cm grid, as the core asks it; ``occupied``: (x, y) of 20 cm blocks."""
+    from forklift_core.planning.geometry import Bounds, Pose2D
+    from forklift_core.planning.pallet_mission import (
+        PalletSite, SyntheticMissionGeometry, TransportScenario, make_transport_planner_config)
+
+    grid = np.zeros((160, 160), bool)
+    for x, y in occupied:
+        i, j = round((x + 4.0) / 0.05), round((y + 4.0) / 0.05)
+        grid[i - 2:i + 2, j - 2:j + 2] = True
+    world = TransportScenario(0, Pose2D(0.0, 0.0, 0.0), PalletSite(1.5, 0.0, 0.0), PalletSite(*drop, 0.0), (),
+                              Bounds(-4.0, 4.0, -4.0, 4.0), others)
+    config = make_transport_planner_config(**({} if clearance_m is None else {"clearance_m": clearance_m}))
+    tight = replace(config, clearance_m=0.0)
+    kwargs = {"geometry": SyntheticMissionGeometry(), "travel_config": config,
+              "occupancy": OccupancyGrid(-4.0, -4.0, 0.05, grid)}
+    here = Pose2D(start[0], start[1], 0.0)
+    return {"kind": "transport", "args": (world, here, config), "kwargs": kwargs, "retry_on": ("invalid_start", "no_path"),
+            "tight_args": (world, here, tight), "tight_kwargs": {**kwargs, "travel_config": tight}}
+
+
+def _plan_ahead(**job):
+    pw._ahead.clear()
+    said = pw._run("leg_ahead", {"tag": 7, "leg": _carry_job(**job)})
+    assert said["status"] == "success" and said["wall_s"] > 0.0
+    return pw._ahead["answer"]
+
+
+@pytest.fixture
+def ahead():
+    yield _plan_ahead()["result"]
+    pw._ahead.clear()
+
+
+@pytest.mark.parametrize("start", [(0.0, 0.0), (0.015, -0.01)])
+def test_the_carry_planned_ahead_is_the_answer_where_it_still_holds(ahead, monkeypatch, start):
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", None)  # nothing is searched
+    out = pw._run("leg", {**_carry_job(start=start), "ahead": 7})
+    assert out["ahead"] == "taken" and out["result"] is ahead
+
+
+def test_the_carry_is_searched_where_the_one_planned_ahead_does_not_hold(ahead):
+    on_it = ahead.poses[len(ahead.poses) // 2]
+    # the block stands on the path itself, 5 cm more than the drift aside, another drop, another mission's path
+    for why, job, tag in (("blocked", _carry_job(occupied=[on_it[:2]]), 7), ("start", _carry_job(start=(0.0, 0.05)), 7),
+                          ("blocked", _carry_job(drop=(3.0, 1.2)), 7), ("none", _carry_job(), 8)):
+        out = pw._run("leg", {**job, "ahead": tag})
+        assert out["ahead"] == why and out["result"] is not ahead
+
+
+def test_a_carry_not_found_ahead_leaves_nothing_behind(ahead):
+    said = pw._run("leg_ahead", {"tag": 8, "leg": _carry_job(drop=(9.0, 0.0))})
+    assert said["status"] != "success" and not pw._ahead
+
+
+def test_a_pallet_the_load_stood_against_is_judged_from_where_the_truck_stands():
+    """Codex: the way out of a pallet met at the first pose is let through; 15 mm aside the load comes into it."""
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
+
+    front, rear, half, _ = op.load_part(SyntheticMissionGeometry())
+    beside = op.OtherPallet("P-2", (front - rear) / 2, half + 0.2 - 0.003, 0.0, 0.4, 0.4)
+    others = op.OthersOnRoute((beside,), ((0.5, 0.5, 0.2, 0.0),))
+    way = _plan_ahead(others=others, drop=(3.0, -1.0))["result"]
+    assert way.other_pallets == {"at_start": ["P-2"]}
+    out = pw._run("leg", {**_carry_job(others=others, drop=(3.0, -1.0), start=(0.0, -0.015)), "ahead": 7})
+    assert out["ahead"] == "blocked"
+    pw._ahead.clear()
+
+
+def test_a_carry_found_ahead_with_less_room_is_held_to_the_first_clearance():
+    """Codex: ``tight`` was for the grid it was planned on; on this one the asker's own first check decides."""
+    from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
+
+    half = SyntheticMissionGeometry().loaded_footprint.half_width_m
+    beside = 0.05 * np.ceil((half + 0.01) / 0.05) + 0.1  # the block's near side 1-6 cm from the straight load
+    assert _plan_ahead(occupied=[(0.0, beside)], clearance_m=0.10)["tight"] is True
+    out = pw._run("leg", {**_carry_job(occupied=[(3.0, 1.0 + beside)], clearance_m=0.10), "ahead": 7})
+    assert out["ahead"] == "blocked"
+    pw._ahead.clear()
