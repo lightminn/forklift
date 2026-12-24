@@ -532,6 +532,21 @@ def test_marks(run, tmp_path, err):  # noqa: F811
 
 
 @pytest.mark.slow
+def test_on_the_mock_days_wheels(run, tmp_path):  # noqa: F811
+    """The mock day's model (truck_model_args.py) with the mark as far off as the lead's round of 2026-12-24: lined up twice
+    at most, as the truck does. Its wheels standing apart, that round lined up eight times over and never went in."""
+    words = subprocess.run([sys.executable, str(REPO / "tests/integration/mock_day/truck_model_args.py")], capture_output=True, text=True,
+                           check=True).stdout.split()
+    wheels = [w.removeprefix("--model-arg=") for w in words]
+    wheels = wheels[wheels.index("--wheel-friction"):]
+    a, cam, job = go(lambda *args, **kw: run(*args, *wheels, **kw), tmp_path, until="in", mark=off(FACE, 0.036, -0.057, -0.4), friction=STIFF)
+    drives = job.did().count("drive")
+    print("LINED UP", drives, wheels, [(e["how"], e["pose"]) for e in job.rows() if e["e"] == "followed"])
+    judge(a, cam, job, "in")
+    assert drives <= 2, job.did()
+
+
+@pytest.mark.slow
 def test_mark_at_the_floors_edge(run, tmp_path):  # noqa: F811
     """It should go in, and does not yet: the truck stands on the floor, but the first look's 4 cm and 3 deg put the plan's
     start off it, and the third plan refused ends the run, 0.3 m back after each before (``no_path:invalid_start``,
