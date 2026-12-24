@@ -51,7 +51,7 @@ APPLIES_KEYS = ("image_id", "usb", "host", "ans_type", "sample_period_us", "baud
 
 # bundle 5b (docs/plans/2026-12-06-scan-intake-5b-no-return.md 3-5): the rule a no-return beam is cleared by, named so a
 # record binds it and a replay of another rule refuses
-NO_RETURN_RULE = "nr1-sector20-edge1-pad1-v1"
+NO_RETURN_RULE = "nr1-sector20-edge1-pad1-v2"  # v2: a beam at a sector's edge is cleared when both sides are open
 
 
 @dataclass(frozen=True)
@@ -341,15 +341,22 @@ def _widened_mask(angles: np.ndarray, mask_rad, pad: float) -> np.ndarray:
 
 def no_return_promotion(scan, cfg: LidarConfig) -> tuple[np.ndarray | None, tuple]:
     """(the beams cleared as no-return, the guard's closed sectors that held one) for a real scan (plan 3): a no-return
-    beam whose direction the ring allows, outside the widened self mask, away from a sector edge, in a sector some
-    finite return of this scan opens. (None, ()) without a policy or an nr1 frame."""
+    beam whose direction the ring allows, outside the widened self mask, in a sector some finite return of this scan
+    opens -- and beside a sector edge only when the sector over the edge is open too (the driver may have given the
+    beam the slot of its neighbour). (None, ()) without a policy or an nr1 frame."""
+    return _no_return_parts(scan, cfg)[:2]
+
+
+def _no_return_parts(scan, cfg: LidarConfig) -> tuple:
+    """``no_return_promotion``'s two, then the vehicle bearing (rad) of every beam without a value that the ring allows
+    outside the widened self mask (NaN: any other beam), then every sector no return of this scan opens."""
     pol, nr = cfg.no_return, getattr(scan, "no_return", None)
     if pol is None or nr is None:
-        return None, ()
+        return None, (), None, ()
     a = np.asarray(scan.angles, dtype=float)
     nr = np.asarray(nr, dtype=bool)
     if nr.shape != a.shape:
-        return None, ()
+        return None, (), None, ()
     slot = float(np.median(np.abs(np.diff(a)))) if a.size > 1 else 0.0
     wmask = _widened_mask(a, cfg.mask_rad, math.radians(pol.mask_pad_deg) + slot)
     w, base = math.radians(pol.sector_deg), math.radians(pol.sector_base_deg)
@@ -361,9 +368,16 @@ def no_return_promotion(scan, cfg: LidarConfig) -> tuple[np.ndarray | None, tupl
     with np.errstate(invalid="ignore"):
         opener = np.isfinite(r) & (r >= pol.range_min_m) & ~wmask & away
     open_ = np.isin(sector, np.unique(sector[opener]))
-    promote = nr & open_ & ~wmask & away & pol.ring_ok(a)
+    count = int(round(2 * math.pi / w))
+    over = np.where(away, sector, np.where(u - sector * w < 0.5 * w, sector - 1, sector + 1) % count)
+    open_over = np.isin(over, np.unique(sector[opener]))
+    usable = ~wmask & pol.ring_ok(a)
+    may = nr & usable
+    promote = may & open_ & open_over
     closed = tuple(int(v) for v in np.unique(sector[nr & ~open_]))
-    return promote, closed
+    opened = set(np.unique(sector[opener]).tolist())
+    shut = tuple(k for k in range(count) if k not in opened)
+    return promote, closed, np.where(usable & ~np.isfinite(r), a + float(pol.mount_xy_yaw[2]), np.nan), shut
 
 
 def source_facts(meta: dict) -> dict | None:
@@ -452,7 +466,7 @@ def to_layer_scan(scan, cfg: LidarConfig, start_ns: int, *, sensor: str = "lidar
     ranges = np.asarray(scan.ranges, dtype=float)
     finite = np.isfinite(ranges)
     valid, limit = finite, np.full(n, cfg.limit_m)
-    promote, closed = no_return_promotion(scan, cfg)
+    promote, closed, silent, shut = _no_return_parts(scan, cfg)
     if promote is not None:
         # bundle 5b: a promoted no-return beam is a valid +inf reading cleared to the policy's length, never marked
         valid = finite | promote
@@ -463,5 +477,7 @@ def to_layer_scan(scan, cfg: LidarConfig, start_ns: int, *, sensor: str = "lidar
                     limit_m=limit, deadline_last_s=(elo - start_ns) / 1e9,
                     origin=origin if origin is not None else ("synthetic" if scan.meta.get("synthetic") else "real"),
                     no_return=promote, no_return_closed=closed, no_return_mode=_ranges_mode(scan, cfg),
+                    silent_rad=silent, shut_sectors=shut,
+                    no_return_limit_m=None if promote is None else min(cfg.limit_m, cfg.no_return.clear_m),
                     recv_s=(int(scan.recv_mono_ns) - start_ns) / 1e9)
     return out, None

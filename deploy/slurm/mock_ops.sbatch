@@ -14,8 +14,9 @@
 # After a failed step only the hub's end runs.
 # MOCK_OPERATING_EXTRA: more real_autonomy.py arguments for the operating run (e.g. --cusp-presteer on).
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
-# judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
-# MOCK_ATTENDED=1: as mock_day.sbatch's. MOCK_LIFT=timed: the truck's lift, by drive time with no encoder that reads.
+# judge_two.py; --time=01:20:00). It writes DIR's placements; the next run on DIR sets them aside.
+# MOCK_ATTENDED=1: as mock_day.sbatch's. The lift is the truck's, by drive time with no encoder that reads;
+# MOCK_LIFT="" has the encoder's, to compare.  MOCK_BUILD: the board model's own build folder (another tree on the same DIR).
 set -u
 umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
@@ -26,6 +27,8 @@ export MOCK_DAY_BENCH=$J/${WN:?}/bench.json
 export HOME=$J/home XDG_RUNTIME_DIR=$J/x
 export GRAPH_DUMP_CACHE=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export BENCH_LIDAR_VIEW=${BENCH_LIDAR_VIEW-measured}  # the truck's beams; "": every beam answers up to 12 m
+export MOCK_LIFT=${MOCK_LIFT-timed}
 unset XDG_CONFIG_HOME
 PORT=${PORT:-$((20000 + 2 * (${SLURM_JOB_ID:-1} % 10000)))}  # two ports a job
 export FORKLIFT_STATE_DIR=$J/home/.local/state/forklift  # this truck's own recovery record: none yet, as on day 2
@@ -54,6 +57,8 @@ export MOCK_KIND=$DAY_KIND
 W=$J/$WN
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR"
 mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
+# the pallets a run before put on this map go with that run's world: kept beside its log, not placed in this one's
+[ -d "$J/home/maps/placements" ] && mv "$J/home/maps/placements" "$W/placements_before"
 pids=()
 finish() {
   for p in "${pids[@]}"; do kill -TERM "$p" 2>/dev/null; done
@@ -98,7 +103,7 @@ MOCK_ARGS=${MOCK_ARGS-$(run "$HERE/truck_model_args.py")} || { echo "no model ar
 read -r -a margs <<< "$MOCK_ARGS"
 # the operating run steers through the truck's table by default: off for a model without the link
 case " $MOCK_ARGS " in *" --model-arg=--steer-link "*) LINK="" ;; *) LINK="--steer-link none" ;; esac
-PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
+PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "${MOCK_BUILD:-$J/build}" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
 [ -s "$W/truth_now" ] || { echo "the world did not come up"; cat "$J/log/world.log"; exit 1; }

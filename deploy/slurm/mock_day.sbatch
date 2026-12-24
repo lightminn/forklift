@@ -25,6 +25,7 @@ export MOCK_DAY_BENCH=$J/world/bench.json
 export HOME=$J/home XDG_RUNTIME_DIR=$J/x
 export GRAPH_DUMP_CACHE=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export BENCH_LIDAR_VIEW=${BENCH_LIDAR_VIEW-measured}  # the truck's beams; "": every beam answers up to 12 m
 unset XDG_CONFIG_HOME
 PORT=${PORT:-$((20000 + 2 * (${SLURM_JOB_ID:-1} % 10000)))}  # two ports a job
 export FORKLIFT_STATE_DIR=$J/home/.local/state/forklift  # this truck's own recovery record: none yet, as on day 2

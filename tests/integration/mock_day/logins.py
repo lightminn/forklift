@@ -58,6 +58,24 @@ def model_board_interval() -> None:
     real_teleop.load_bridge_params = lambda *a, **k: model_board.params(load(*a, **k))
 
 
+def name_the_board(argv) -> None:
+    """The bridge reads the board's name from USB, and a pty has none: the truck's own (truck_model_args.product)."""
+    import fence
+    import truck_model_args
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import real_mcu_link
+
+    init, name = real_mcu_link.ReconnectingLink.__init__, truck_model_args.product()
+
+    def named(self, *a, **k):
+        k.setdefault("product_reader", lambda _fd: name)
+        init(self, *a, **k)
+
+    real_mcu_link.ReconnectingLink.__init__ = named
+    fence.waive(argv[0], "the board's USB product string", f"a pty has none: {name}")
+
+
 def model_port_refusal(argv) -> str | None:
     """A bridge started without the model's own port and its bench record would open the real board's."""
     at = argv.index("--device") + 1 if "--device" in argv else len(argv)
@@ -79,6 +97,7 @@ if __name__ == "__main__":
     model_board_interval()
     fence.waive(sys.argv[1], "encoder_speed.dt_min_s 0.010 -> 0.008", "the model board runs on this host's clock: its STATEs are "
                 "8.4-10.6 ms apart, the truck's 10.000")
+    name_the_board(sys.argv[1:])
     if os.environ.get("MOCK_LIFT_PRESS") == "1":  # mock_demo.sbatch: the board whose lift is pressed by time (the truck's)
         sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])))
         import teleop_bridge
