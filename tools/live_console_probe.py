@@ -2592,6 +2592,8 @@ async def explore_scenario(p: Probe, args):
         extra_ = {} if mount is None else {"lidar_ahead_m": mount[0]}
         turn_ = 0.0 if mount is None else mount[2]  # the mask is told in the scan's frame, the explorer's in the truck's
         extra_["blind_rad"] = tuple((lo + turn_, hi + turn_) for lo, hi in mask_of(p.state))
+        if getattr(args, "explore_worth", None) is not None:
+            extra_["worth_cells_per_m"] = args.explore_worth
         ex = Explorer(zone_, here_, Footprint(*args.explore_footprint), planner,
                       ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
                                     plan_deadline_s=args.explore_plan_deadline_s,
@@ -4087,6 +4089,9 @@ def main():
     ap.add_argument("--explore-reach-m", type=float, default=None,
                     help="explore scenario: no zone but this far from the start (m), along the walls as they are found; "
                          "with --explore-handoff the site record's zone does not bound the explorer then")
+    ap.add_argument("--explore-worth", type=float, default=None,
+                    help="explore scenario: cells (0.01 m2) a look must show for each metre it adds (0: every corner; "
+                         "default the explorer's own)")
     ap.add_argument("--explore-footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36),
                     metavar=("FRONT", "REAR", "HALF_WIDTH"), help="explore scenario: the unloaded footprint (m)")
     ap.add_argument("--explore-clearance-m", type=float, default=0.10)

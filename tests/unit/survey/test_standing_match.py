@@ -227,7 +227,7 @@ def test_a_drifting_run_with_matched_look_stops_stays_off_the_walls_and_ends_hom
     # 2026-12-12 sweep): matching only at the legs' ends still left a 12.6 m leg 0.6 m and 11 degrees off and into a
     # block in truth (2026-12-13); stopping every 3 m to look keeps every accepted look on the truth and the run home
     cfg = ExploreConfig(plan_deadline_s=2.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6, path_budget_m=30.0,
-                        home_in_bounds=True)
+                        home_in_bounds=True, worth_cells_per_m=0.0)
     looks = []
     ex, path, legs = run(REAL_ROOM, REAL_ZONE, (4.0, 0.0, 0.0), factory(cfg), home=(0.0, 0.0, 0.0),
                          heading_bias_per_m=math.radians(deg_per_m), matcher=StandingMatcher(FOOTPRINT, MOUNT),
@@ -433,7 +433,7 @@ def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
     without drift (inliers 0.51-0.53 of the 0.6 wanted), every later one too, and the survey was given up after ten
     metres (2026-12-22). A metre apart the looks overlap enough: matched, complete, and home in truth."""
     cfg = ExploreConfig(plan_deadline_s=5.0, return_deadline_s=25.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6,
-                        path_budget_m=30.0, home_in_bounds=True)
+                        path_budget_m=30.0, home_in_bounds=True, worth_cells_per_m=0.0)
     room, start = ROOMS["pillars"]
     looks = []
     ex, path, _ = run(room, zone_of(room), start, factory(cfg), heading_bias_per_m=math.radians(deg_per_m),

@@ -118,7 +118,7 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float 
     probe_cmd = [sys.executable, str(REPO / "tools" / "live_console_probe.py"), "--port", str(port), "--report",
                  str(report_path), "--scenario", "explore", "--explore-handoff", "--explore-inset-per-m", "0.05",
                  "--explore-inset-max-m", "0.6", "--explore-path-m", f"{path_m:g}", "--explore-handoff-wait-s", "180",
-                 "--explore-time-s", "600"]
+                 "--explore-time-s", "600", "--explore-worth", "0"]
     cycle = r.b.cycle
 
     def recorded(now_ns):

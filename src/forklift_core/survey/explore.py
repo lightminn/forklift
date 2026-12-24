@@ -139,9 +139,9 @@ class ExploreConfig:
     wide_m: float = 1.5
     wide_depth_m: float = 3.0
     # a look shows at least so many cells (0.01 m2) for each metre it adds to the way home, or it is left and told (0:
-    # any). The mock room (2026-12-24): 0 saw all of it in 43.5 m, 4 left 0.3 m of frontier for 34.2 m, 6 to 16 alike two
-    # places, 0.9 m together, for 21.9 m: from the middle of that stretch
-    worth_cells_per_m: float = 8.0
+    # any). 2026-12-24: 12 saw the same 268 m2 of the real room as 8 in 147 m for 179 m; the mock room is alike from 6
+    # to 16 (21.9 m, 0.9 m of frontier left; 4 took 34 m, 0 took 44 m)
+    worth_cells_per_m: float = 12.0
     # all of that only where the survey with the look and the way home comes to this much, the less the shorter it is: a
     # small room is seen whole
     cheap_m: float = 25.0
@@ -184,8 +184,8 @@ class ExploreConfig:
     return_retreat_m: float = 1.0
     return_retreat_min_m: float = 0.3
     return_retreats: int = 2
-    # no way is found to what it still wants to see, the stand a nook it went into: back along the way it came to the
-    # stand before, a way was found there, this far at least, and looked for anew; so often before what is left is given up
+    # no way is found to what it still wants to see, the stand a nook it went into: back along the way it came this
+    # far, the next time twice as far, and looked for anew; so often before what is left is given up
     out_m: float = 2.5
     outs: int = 2
     abort_after: int = 5
@@ -408,7 +408,6 @@ class Explorer:
         self.return_retreats = 0
         self.outs = 0  # retreats since the last way found to a frontier
         self.trail: list = []  # the poses driven as the truck believes them, TRAIL_STEP_M apart, the newest last
-        self.legs: list = []  # the lengths of the legs driven, the newest last: how far back the stands before are
         self._retreat_way: dict = {}  # the last retreat's points, for ``drove`` to take them off the trail
         self.trail_at: tuple | None = None  # where the truck last was, up to a step past the trail's newest
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
@@ -900,7 +899,6 @@ class Explorer:
             self.no_way_here.clear()
             self.outs = 0
             self.budget_limited.clear()
-            self.legs.append(float(plan.length_m))
             self.pending = {"cluster": key, "unknown_before": self.unknown_in_zone(states), "kind": "goto",
                             "goal": tuple(goal), "plan": plan}
             self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score, length_m=float(plan.length_m),
@@ -947,10 +945,7 @@ class Explorer:
         """Back along the way it came, out of a stand no way is found from; None with none to go or gone often enough."""
         if self.outs >= self.cfg.outs:
             return None
-        most = 0.0
-        while self.outs and self.legs and most < self.cfg.out_m:  # a little way first, then to the stand before
-            most += self.legs.pop()
-        if (back := self._retreat(states, rear, max(most, self.cfg.out_m))) is None:
+        if (back := self._retreat(states, rear, self.cfg.out_m * (self.outs + 1))) is None:
             return None
         self.outs += 1
         self.no_way_here.clear()
